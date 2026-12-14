@@ -185,6 +185,24 @@ Read `README.md` first: it is the chart. For an agent:
 - A vendor retry's built marker stays sticky within its step: a later failed check or review may commit nothing
   while the earlier build remains. A fresh build put must not inherit it.
   prose: repeated retries can add no commits, which only the runtime records and branch reveal.
+- Landing content memos include the branch, fork and main commit ids; a negative result changes when main moves
+  too. The slot-share's users coordinate scans through its stable directory inode, since atomically replaced
+  data files cannot carry a shared lock. Every pass still reads live origin; publication acknowledgements keep
+  their fresh reads after writes. prose: remote rewrites and concurrent users cannot be inferred from tracking refs.
+- A pass's origin snapshot cannot see a push made after it, and a build put records no tip to compare: every positive
+  answer `landed_or_closed` gives (landed at the gate, a closed PR, a gone branch) is confirmed by one live read of
+  origin's branch, and the gate judges origin's tip alone, never the queued one (an ancestry rule ran landed work again
+  for copies from before /finish's rewrite: bug-1701's fix round). The gate fails toward a run, so it asks an
+  unanswered origin once more per pass; a lock held past its bound means a fresh scan, never an `unknown`.
+  Read-only callers disable `SCAN_CACHE_WRITE` before judging, including checks made through peer adapters.
+  prose: concurrent puts, lock holders and a caller's write permission are runtime state.
+- A content memo's "no match" cannot be checked short of the scan, so a reader takes one only from its own file or,
+  on a builder login, from the owner its `builder-source` names; a positive from any user is re-checked locally.
+  landed.py's every read of another user's memo or runs.json catches any exception (deep JSON raises RecursionError,
+  no ValueError); an `unknown` from an unread origin (`ORIGIN_UNANSWERED`) proves nothing, a gone branch least.
+  prose: which Unix user wrote a share's file, and what it holds, is runtime state.
+- Pathnames from git's NUL-delimited output are decoded from bytes: text mode translates CR and CRLF even with
+  `surrogateescape`, so exact-path filters can drop real files. prose: the affected bytes depend on runtime names.
 - A completed build may have no `autofinished` line at all: its own finish never started. The tick's
   completed-build scan is separate from its finish-stop scan. `--road done` judges the build loop's
   exact tip and a current queue absence, never treats a free-text hold mentioning a transient fault

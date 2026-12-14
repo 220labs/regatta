@@ -102,6 +102,12 @@
 - S9 review fix: account cards show both waiting draft and contact-proposal counts; proposal-only accounts remain visible and confidential proposals use the same guarded shared placeholder and private scope board.
 - S9 review fix: confidential draft cards carry comms' validated scope anchor as `_cwd`, so the owning scope's board includes them. The shared overview still removes the path and exports a guarded placeholder; a regression exercises `scope_doc.build()` and the placeholder's shared key.
 - S9: shows one count-only card per mail account with waiting drafts, using comms summaries without reading mail, draft ledgers or thread refs. Zero counts withdraw cards; confidential accounts use the existing guarded placeholder and salted key. Missing comms or unreadable summaries report a fixed stderr line.
+- `dep_landed` passes the content-cache write gate to its freshly loaded landing peer; read-only dependency
+  checks leave content memos untouched, while acting checks retain caching and the same verdicts.
+- The landing judge honors its read-only and dry-run gate for content memos, including directory creation;
+  acting ticks still persist scans.
+- `ask_answered`'s landing proof (a rebase-landed answer) takes the same content-memo write gate.
+
 - The shared board deploys again: `helm board --deploy` ran past the ask poll's 240 s on a host with hundreds of run
   records, so the page stood still from 2026-11-27 to 2026-12-12 (and the tick, the same judge, timed out beside it). The
   judge reads the registry, the runs and the logins' folders once a pass, the peers side by side and a worktree's git dir

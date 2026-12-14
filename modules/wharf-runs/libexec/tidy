@@ -162,7 +162,8 @@ def guard_test():
 landed = _load_mod("tidy_landed", BIN / "landed.py")
 message_peers = _load_mod("tidy_message_peers", BIN / "message_peers.py")
 if landed is not None:
-    # S1 writes nothing anywhere: disable landed's after-landed.json cache write.
+    # S1 writes nothing anywhere: bypass the disk content memo and disable after-landed.json writes.
+    landed.on_main_once = landed.scan_main
     landed.keep_proof = lambda *a, **k: None
 
 branches_mod = _load_mod("tidy_branches", common.tool("branches.py"))

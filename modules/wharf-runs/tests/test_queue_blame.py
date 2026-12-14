@@ -1549,19 +1549,22 @@ ok(uparked["state"] == q.PARKED and uparked["park"]["cls"] == "host" and uparked
    and any(e.get("card") == "queue-parked" and "s7-repo--unc1" in str(e.get("key")) for e in events("card")),
    "  after `wharf-runs/queue-unclaimed` (6h), sweep parks the unclaimable job (`code=unclaimed`) and files `queue-parked`")
 
-# Verify `_sweep_origin_tip` deduplicates `origin_tip` (`ls-remote`) calls within one sweep pass:
-tip_calls = []
-real_origin_tip = q.origin_tip
+# `park_spent` reads origin's heads through landed.py's snapshot: one `ls-remote --heads` per repo per sweep pass
+# (bug-1701; S7 kept a memo per branch here). The one-ref confirm of a positive answer is live_tip's, not counted.
+heads_reads = []
+lm = q.landed_mod()
+real_git = lm._git
+lm.reset()
 q._SWEEPING[0] = True
-q._SWEEP_TIPS.clear()
 try:
-    with patch.object(q, "origin_tip", side_effect=lambda rp, br: (tip_calls.append((rp, br)) or SHA1)):
+    with patch.object(lm, "_git", side_effect=lambda rp, *a, **k: (
+            heads_reads.append(a) if a[:2] == ("ls-remote", "--heads") else None) or real_git(rp, *a, **k)):
         q.park_spent(uparked, "laptop")
         q.park_spent(uparked, "laptop")
 finally:
     q._SWEEPING[0] = False
-    q._SWEEP_TIPS.clear()
-ok(len(tip_calls) == 1, "  S3 leftover: `park_spent` runs `origin_tip` (`ls-remote`) at most once per branch per sweep pass")
+    lm.reset()
+ok(len(heads_reads) == 1, "  S3 leftover: `park_spent` runs `ls-remote --heads` once per repo per sweep pass (%d)" % len(heads_reads))
 
 
 # ---- Case F: `health` text/store, `audit --no-eat` clean, scope-store redaction, and all 24 `limit` keys ----

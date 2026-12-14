@@ -3942,18 +3942,7 @@ def settled(r):
 BRANCH_GONE_WHYS = ("origin's branch is gone", "its local branch is gone (forge none)")
 
 
-_SWEEP_TIPS = {}
-_SWEEP_JUDGED = {}
-
-
-def _sweep_origin_tip(repo: str, branch: str) -> "Optional[str]":
-    key = (repo, branch)
-    if _SWEEPING[0] and key in _SWEEP_TIPS:
-        return _SWEEP_TIPS[key]
-    val = origin_tip(repo, branch)
-    if _SWEEPING[0]:
-        _SWEEP_TIPS[key] = val
-    return val
+_SWEEP_JUDGED = {}   # origin's tips need no such memo: landed.py's snapshot holds every head of a repo (bug-1701)
 
 
 def _sweep_landed_judge(repo: str, branch: str, tip: str, **kw) -> tuple:
@@ -3994,38 +3983,58 @@ def landed_or_closed(repo, branch, tip="", gone=False, github=None, closed=True,
     branch pushed past its landed or closed head, an open PR, an origin or GitHub that did not answer — None, the job
     runs. GITHUB is judge's (the gate's "cached": road 3 at most once per GH_RECHECK per branch); CLOSED False skips
     the closed read (a person's entry, which a close never ends). GATE (the claim's and the put's, before any run):
-    origin's tip is the tip the proof must hold, so an older copy of the branch here (a local or archived raw build)
-    never proves work origin went on past; and a brief past main (brief_past) is new work, though judge's content
-    road reads no brief: a round seeded onto a landed branch runs (the build review's round 1). RECHECK spaces both
-    GitHub reads (judge's "cached" and the closed read) on this host; None keeps judge's GH_RECHECK and asks the closed
-    read every time."""
+    origin's tip is the tip the proof must hold, so an older copy here (a local or archived raw build) never proves
+    work origin went on past; and a brief past main (brief_past) is new work, though judge's content road reads no
+    brief: a round seeded onto a landed branch runs (the build review's round 1). Origin's tip is the pass's snapshot
+    (bug-1701), so every positive answer here (landed, a closed PR, a gone branch) is confirmed by one live
+    read of origin's branch: moved since the snapshot (a put made mid-pass) or unanswered, no proof, as main's live read
+    would have judged the newer tip. The queued tip is not judge's (main's gate judged origin's tip alone, so a copy
+    from before /finish's rewrite is proved by origin's landed tip, present here or not). RECHECK spaces both GitHub
+    reads (judge's "cached" and the closed read) on this host; None keeps judge's GH_RECHECK and asks the closed read
+    every time."""
     lm = landed_mod()
-    up = origin_tip(repo, branch) if gate else None
+    if gate:
+        lm.retry_unanswered(repo)   # a gate fails toward a run: an unanswered snapshot is asked once more this pass
+    up = lm.origin_tip(repo, branch) if gate else None
     if gate and not up:
         return None   # not on origin, or origin did not answer: nothing to prove against, it runs
+
+    def unmoved():
+        return up is not None and lm.live_tip(repo, branch) == up
+
     v, why, _ = lm.judge(repo, branch, required_tip=up if gate else tip, github=github, recheck=recheck, stamp=stamp)
     if v == "unknown" and str(why).startswith(getattr(lm, "GH_DEFERRED", "\0")):
         return None   # GitHub's word is still owed: never a gone or closed proof without it (the landing review)
+    if v == "unknown" and str(why).startswith(getattr(lm, "ORIGIN_UNANSWERED", "\0")):
+        # origin's heads or an observed tip did not read this pass: no proof at all, a gone one least (round 2's
+        # review: one failed fetch marks the pass, and a landed, deleted branch would park `branch-gone`)
+        return None
+    if v == "landed" and up is None:
+        up = lm.origin_tip(repo, branch)
+    if v == "landed" and not unmoved():
+        return None   # origin moved since the pass's snapshot: this pass proves nothing, it runs
     if v == "landed" and not (gate and brief_past(repo, branch, up)):
         return "landed", why
     if v == "landed":
         return None
     # No disappearance proof when origin did not answer; a failed GitHub read may still leave an explicit gone ref.
-    up = _sweep_origin_tip(repo, branch) if up is None else up
+    up = lm.origin_tip(repo, branch) if up is None else up
     if up == "" and gone and getattr(lm, "saw_live", lambda *a: False)(repo, branch):
-        # judge read the branch live (heads() cached it, maybe a sweep's landing read ago) and may have skipped
-        # GitHub on that: judged again on origin as it is now, the branch's leaving is asked about first (round 3)
+        # judge read the branch live and may have skipped GitHub on that: judged again on origin as it is now, the
+        # branch's leaving is asked about first (round 3). judge and up share the pass's snapshot (bug-1701), so this
+        # holds only for a reader whose heads() and origin_tip disagree; kept for that reader's sake
         lm.forget_heads(repo, branch)
         v, why, _ = lm.judge(repo, branch, required_tip=tip, github=github, recheck=recheck, stamp=stamp)
+        up = lm.origin_tip(repo, branch)
         if v == "landed":
-            return "landed", why
+            return ("landed", why) if unmoved() else None
         if v == "unknown" and str(why).startswith(getattr(lm, "GH_DEFERRED", "\0")):
             return None
     if up == "" and gone:
-        return "superseded", "origin's branch is gone"
+        return ("superseded", "origin's branch is gone") if unmoved() else None
     if up and closed:
         why = lm.closed_unmerged(repo, branch, required_tip=tip, seen=up, recheck=recheck)
-        if why:
+        if why and unmoved():
             return "superseded", why
     return None
 
@@ -4411,12 +4420,17 @@ def pin_holds_here(repo, branch):
         return True
 
 
-def landed_commits(e):
+def landed_commits(e, confirm=False):
     """{tip, sha} for a claim's landed proof of queued build E: origin's branch tip and main as judge's ls-remote read them
     (landed.heads, cached in this process), the commits no_eat's N1 asks of a landed proof since S8, as landing_sweep_op
-    names them (S1's landing review). {} when they do not read: the proof stands, its line lists it as naming no commit."""
+    names them (S1's landing review). CONFIRM requires a live branch read to match that snapshot before a sweep
+    proves completion. {} when they do not read or that confirmation fails."""
     try:
-        main, tip = landed_mod().heads(str(repo_path(e.get("repo") or "/nonexistent")), e.get("branch"))
+        lm = landed_mod()
+        repo, branch = str(repo_path(e.get("repo") or "/nonexistent")), e.get("branch")
+        main, tip = lm.heads(repo, branch)
+        if confirm and lm.live_tip(repo, branch) != (tip or ""):
+            return {}
     except Exception:   # noqa: BLE001  # cq: broad-except an unread commit leaves the proof as it was
         return {}
     return {k: v for k, v in (("tip", tip), ("sha", main)) if v and SHA_RE.fullmatch(str(v))}
@@ -11991,8 +12005,9 @@ def after_holds(qid, e, t=None, cached=False):
     """Why E waits on a predecessor (`--after`, S9), or None once every one is proved on origin/<main> —
     the one after test the claim calls (S5's filters join claimable(), beside it). landed.judge decides from
     the entry's sighting at enqueue (its tip and fork, when it was work) and this host's later ones
-    (after-seen.json: the live tip with its fork while main lacks it). A `landed` verdict is kept there too, by
-    entry and predecessor, and never judged again: once proved, a later read can only be a weaker one.
+    (after-seen.json: the live tip with its fork while main lacks it). A `landed` verdict is confirmed against
+    current origin before it is kept there, by entry and predecessor, and never judged again. A moved tip refreshes
+    the shared snapshot and is judged once more; an unanswered origin or another move holds.
     Could-not-tell holds. A predecessor archived or deleted unlanded (`gone`), or one still waiting past
     AFTER_BOUND, files one card naming both branches (helm's stalls read it); the entry stays queued either way.
     The word returned names every predecessor that holds, `after <branch>: <verdict> <why>`, joined by `; `."""
@@ -12034,8 +12049,19 @@ def after_holds(qid, e, t=None, cached=False):
                 # GitHub through the sweep's own stamp, about hourly per branch and clone, and at once for one merged
                 # since (landed.recent_merges): every claim on every clone asked of every predecessor, 56 branches a
                 # claim, and spent the machine account's 5,000 an hour (gh-quota-3, 2026-12-09)
-                v, why, new = lm.judge(prepo, a["branch"], sights, a.get("seen") or "", github="cached",
-                                       recheck=SWEEP_GH_RECHECK, stamp=SWEEP_GH_STAMP)
+                for attempt in range(2):
+                    v, why, new = lm.judge(prepo, a["branch"], sights, a.get("seen") or "", github="cached",
+                                           recheck=SWEEP_GH_RECHECK, stamp=SWEEP_GH_STAMP)
+                    if v != "landed":
+                        break
+                    up, live = lm.origin_tip(prepo, a["branch"]), lm.live_tip(prepo, a["branch"])
+                    if live is not None and live == up:
+                        break
+                    if live is None or attempt:
+                        v, why, new = "unknown", ("origin did not answer to confirm the predecessor's tip" if live is None
+                                                  else "origin moved again while confirming the predecessor's tip"), None
+                        break
+                    lm.forget_heads(prepo, a["branch"])   # refresh and judge the newest work before a permanent proof
         except Exception as x:   # any: the reader's crash is could-not-tell, never a pass
             v, why, new = "unknown", "the landed reader failed (%s: %s)" % (type(x).__name__, x), None
         if v == "waiting" and why == "not on origin yet" and not a.get("repo") and not a.get("seen"):
@@ -12604,6 +12630,8 @@ def claim(ctx, out=None, sample=True):
     """_claim, then this host's row sampled (S2 of docs/fleet-page-2026-11-01.md: "from the sweep and at each
     claim"), detached and at most once a SAMPLE_GAP; not in a DarkWake, nor on a host that claims nothing (its
     sweep samples instead)."""
+    if not _SWEEPING[0] and _LANDED:
+        _LANDED[0].reset()   # a fresh claim reads origin anew; a sweep's claims keep that pass's snapshot
     out = _claim(ctx, out)
     if sample and not _SWEEPING[0] and not _SKIPPED[0]:   # _claim's own judgement of a writes-only host or a DarkWake: pmset asked once a claim
         sample_soon()
@@ -16160,6 +16188,8 @@ def ag_tend():
 
 def cmd_sweep(a, ctx):
     finish_readiness.cache_clear()
+    if _LANDED:
+        _LANDED[0].reset()
     primary_ff_soon()
     _SWEEPING[0] = True
     try:
@@ -16171,7 +16201,6 @@ def cmd_sweep(a, ctx):
             return _sweep(a, ctx, vendor_rescued=rescued)
     finally:
         _SWEEPING[0] = False
-        _SWEEP_TIPS.clear()
         _SWEEP_JUDGED.clear()
         if ctx is not None:
             ctx._fleet_unreadable = None
@@ -21746,10 +21775,9 @@ def landing_sweep_op(k, e, t, h, fresh=False):
                                                   github=True if fresh else "cached", recheck=SWEEP_GH_RECHECK,
                                                   stamp=SWEEP_GH_STAMP)
             if verdict == "landed":
-                ref = ("refs/heads/" if no_origin(repo) else "origin/") + _main_of_clone(repo)
-                rc, main = git_in(repo, "rev-parse", "--verify", ref)
-                if rc == 0 and SHA_RE.fullmatch(main.strip()):
-                    return dict(op, op="prove", proof={"tip": tip, "why": why, "sha": main.strip()}, why=why)
+                commits = landed_commits(e, confirm=True)
+                if commits.get("sha"):
+                    return dict(op, op="prove", proof=dict(commits, tip=tip, why=why), why=why)
         if queued_branch_deletable(e, repo, h):
             # park_spent answers (road, why) since main's closed-PR road (S8's landing review, round 2): a landing proves
             # done, a closed unmerged PR over a park is main's superseded proof, and only a gone branch parks
@@ -21757,10 +21785,9 @@ def landing_sweep_op(k, e, t, h, fresh=False):
             if spent:
                 road, why = spent
                 if road == "landed":
-                    ref = ("refs/heads/" if no_origin(repo) else "origin/") + _main_of_clone(repo)
-                    rc, main = git_in(repo, "rev-parse", "--verify", ref)
-                    if rc == 0 and SHA_RE.fullmatch(main.strip()):
-                        return dict(op, op="prove", proof={"tip": tip, "why": why, "sha": main.strip()}, why=why)
+                    commits = landed_commits(e, confirm=True)
+                    if commits.get("sha"):
+                        return dict(op, op="prove", proof=dict(commits, tip=tip, why=why), why=why)
                     return None
                 if why in BRANCH_GONE_WHYS:
                     return dict(op, op="branch-gone", why=why)

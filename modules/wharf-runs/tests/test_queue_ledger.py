@@ -1743,7 +1743,8 @@ with patch.object(q, "git_in", return_value=(0, "https://github.com/test/repo.gi
 
 E, k = claimed("s8-hand", tip=SHA)
 settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
-with patch.object(q, "landed_mod", return_value=SimpleNamespace(judge=lambda *a, **kw: ("landed", "hand proof", {}))):
+with patch.object(q, "landed_mod", return_value=SimpleNamespace(judge=lambda *a, **kw: ("landed", "hand proof", {}),
+                                                            heads=lambda *a: (SHA, SHA), live_tip=lambda *a: SHA)):
     op = q.landing_sweep_op(k, E[k], 500, "laptop")
     ok(apply(E, op) == (True, "done"), "a parked built job can be proved landed by hand")
 E, k = claimed("s8-gone", tip=SHA)
@@ -1776,7 +1777,8 @@ r = apply(E, {"op": "put", "key": k, "person": True,
 ok(r == (True, "replaced"), "a person's same-tip put clears a spent budget's park (R6, round 2) (%s)" % (r,))
 E, k = claimed("s8-roads", tip=SHA)
 settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
-with patch.object(q, "landed_mod", return_value=SimpleNamespace(judge=lambda *a, **kw: ("unknown", "no read", {}))), \
+with patch.object(q, "landed_mod", return_value=SimpleNamespace(judge=lambda *a, **kw: ("unknown", "no read", {}),
+                                                            heads=lambda *a: ("c" * 40, SHA), live_tip=lambda *a: SHA)), \
         patch.object(q, "git_in", return_value=(0, "c" * 40)):
     with patch.object(q, "park_spent", return_value=("landed", "merged by hand")):
         op = q.landing_sweep_op(k, E[k], 500, "laptop")

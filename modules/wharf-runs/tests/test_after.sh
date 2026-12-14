@@ -643,7 +643,8 @@ from importlib.machinery import SourceFileLoader
 ld = SourceFileLoader("dq", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dq", ld)); ld.exec_module(m)
 said = iter([("landed", "every file it changed read so on origin/main", None), ("waiting", "not on origin/main yet", None)])
 calls = []
-m._LANDED.append(types.SimpleNamespace(judge=lambda *a, **k: (calls.append(1), next(said))[1]))
+m._LANDED.append(types.SimpleNamespace(judge=lambda *a, **k: (calls.append(1), next(said))[1],
+                                     origin_tip=lambda *a: "a" * 40, live_tip=lambda *a: "a" * 40))
 e = {"id": "e1", "repo": sys.argv[2], "branch": "claude/laptop/2026-10-29-p", "queued_at": m.now(),
      "after": [{"branch": "claude/laptop/2026-10-29-q", "seen": "", "work": False}]}
 print(m.after_holds("fleet:p", e), m.after_holds("fleet:p", e), len(calls))
@@ -1714,4 +1715,7 @@ printf 'third_road() {\n  git -C "$wt" merge --no-edit "$merging"\n}\n' >> "$T/f
 python3 "$T/check_mergers.py" "$T/fake-mod" > "$T/m6.out"; check "$?" "1" "  a new merge in dispatch itself, in a function not known: fails too"
 
 echo
+python3 "$(dirname "$0")/test_landed_scans.py" "$QB" "$T" > "$T/scans.out" 2>&1
+check "$?" "0" "75-entry sweeps share origin reads and tip-keyed content scans"
+cat "$T/scans.out"
 [ "$fails" = 0 ] && echo "test_after: all passed" || { echo "test_after: $fails failed"; exit 1; }

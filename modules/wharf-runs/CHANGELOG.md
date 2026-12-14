@@ -59,6 +59,40 @@
   logins' project folders; nobody else's read is kept.
 
 - CI success-path fixtures allow real Git/Python startup time: stale-DIRTY-after-push uses the normal per-call budget while keeping its simulated polling clock, and the merged-contract linger case gives setup thirty seconds while its local command runs longer. A refused call reports `ci-unavailable` instead of masking its reason with a missing-summary error; timeout-specific cases retain their shortened budget.
+- bug-1701 build review: a content memo's "no match" is taken only from the user's own file or, on a builder login,
+  its owner's; a builder's planted one never stops the owner's proof. Any unreadable peer file (deep JSON's
+  RecursionError included) is skipped, never stopping a pass, and a gate retries a failed fetch of an observed tip
+  once per pass, as it does an unanswered origin.
+  test_vendor's typed-pin S7 case pins the ledger switch off: it read the live switch and parked a ledger entry
+  on a loaded Linux runner where it asserts the plain entry's removal.
+  An origin that did not answer (its heads, or a fetch of an observed tip) proves nothing in a sweep: a landed,
+  deleted branch is no longer parked `branch-gone` because one fetch of main's tip failed.
+
+- bug-1701 dependency review: `after_holds` confirms current origin before keeping a permanent landed marker.
+  A moved predecessor refreshes the shared snapshot and is judged again; unanswered origin or another move
+  keeps the dependent waiting. Previously confirmed markers retain their existing permanence.
+
+- bug-1701 review fixes: parked and queued sweep completion confirms live origin before accepting a landing,
+  including builds without a recorded tip and entries still naming the old tip. Both content-proof returns
+  confirm again after reading their snapshot's commits. The slow failed-put test checks the moved origin SHA
+  across the valid refusal paths, rather than requiring one refusal phrase.
+
+- bug-1701 fix round: the regression proves both rewritten tips by content and exercises the claim's completion
+  gate with the raw queued tip also held locally and archived. Completed work stays done across curation without
+  requiring ancestry between the rewritten histories; every positive gate still confirms current origin.
+
+- A sweep's landed, closed or gone proof stands only while a live read of origin's branch agrees with the pass's
+  snapshot, so work pushed mid-pass runs; a queued copy from before a rewrite is proved by origin's landed tip, as
+  before. A content-scan lock held past its bound and one unserved tip in a combined fetch no longer turn a proof
+  `unknown`, and read-only callers can disable all content-memo writes.
+- Landing proofs preserve CR and CRLF in filenames by decoding raw tree bytes. Tidy's read-only census
+  bypasses persistent content-scan memos as well as after-landed proof writes.
+- The landing judge's reads in queue sweeps and claims take all of a repository's origin heads in one read per pass
+  (the tombstone and relayed readers still read their own branch). Content scans are memoized by
+  branch tip, fork and main tip, including unchanged waiting branches, and users sharing a Mac's slot-share reuse
+  the same scans under one lock. Tree reads use bounded arguments and are reused across branches. Fresh origin,
+  required-tip and vacuous-proof checks still guard every verdict; failed reads never become cached proofs.
+
 - finish-spine-5k: dispatch's build prompt names each review agent's report path in its brief (the verifier's too);
   the agent writes the report and hands back one line, each path named per round and removed before its
   spawn, and a hand-back whose first line says the write failed and that carries the report is written there; else a non-empty file stands; else, the file missing or empty, a hand-back holding a report is written there; else the review is run again with no path and its final message written there unless it too is an error, empty or one line.

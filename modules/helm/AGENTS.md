@@ -141,6 +141,9 @@ Read `README.md` first. For an agent:
 - check: `bash modules/helm/tests/check.sh`. No overlay needed: each suite runs on its own config
   dir and finds its peers in `modules/*/`; it passes with `REGATTA_CONFIG=$(mktemp -d)` on a
   Mac (2026-10-22; `REGATTA_LEGACY` is read by nothing since B14b, 2026-10-23). A Linux runner is untried.
+- The landing judge's write gate covers content memos as well as `after-landed.json`: pass it through to
+  landed.py's `SCAN_CACHE_WRITE` while judging and restore the peer's flag afterwards.
+  prose: a read-only board and an acting tick share the peer module in one process.
 - Board feedback actions use a document key without `#Dn` and keel's `merge` feedback field. Held feedback goes
   into `ask apply`'s intake with its branch and event id; keel's landing gate holds until intake is consumed.
   The browser keeps submitted prefixes and individual outbox ids: delayed receipts must not resend earlier text

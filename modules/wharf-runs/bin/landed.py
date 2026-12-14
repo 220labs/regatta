@@ -16,7 +16,7 @@ main's current files alone). A proof that held is kept in the repo's common git 
 road 0, valid while the branch has done nothing past the proved head), so every reader on the Mac — helm's,
 which never fetches — reads it. Three roads beside it, each one already the repo's own proof:
   1. content — every path the branch changed since its fork (deletions included) reads, mode and blob, as it
-     did at some first-parent commit of origin/<main> after that fork (wharf's `branches.tree_entries`, over the
+     did at some first-parent commit of origin/<main> after that fork (mode/blob tree entries, over the
      commits that touched those paths, the newest MAX_COMMITS): the branch's work was on main at that commit;
      The brief under `docs/handoff/` is no path of the proof: /finish removes it, so no tip before /finish matches;
   2. `bin/pr merge`'s record — a `<branch> <sha> via #N` line in the common git dir's `launched` (or `landed`)
@@ -54,13 +54,17 @@ import os
 import re
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 GIT_TIMEOUT = 60
 MAX_COMMITS = 300   # main's first-parent commits that touched the branch's paths, newest first, read for road 1
-LS_CHUNK = 500
-_HEADS = {}         # (repo, branch, fetch) -> (main's sha, tip or None) | Unknown
+SCAN_CACHE_WRITE = True   # read-only callers bypass persistent content memos, including directory creation
+_HEADS = {}         # common git dir -> origin's heads from one live read, or Unknown
+_OBJECTS = set()    # commits verified here this pass (a failed lookup is never kept across a fetch)
+_FETCH_ERRORS = {}  # an unavailable observed object is not fetched again for each entry in the same pass
+_RETRIED = set()    # repos whose unanswered snapshot a gate has asked again this pass (retry_unanswered)
 _MODS = {}
 
 
@@ -68,7 +72,7 @@ class Unknown(Exception):
     """A step that could not tell: the verdict is `unknown`, which holds."""
 
 
-def _git(repo, *args, timeout=GIT_TIMEOUT):
+def _git(repo, *args, timeout=GIT_TIMEOUT, errors="replace", raw=False):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
     for k in [k for k in env if k.startswith("GIT_") and k not in ("GIT_TERMINAL_PROMPT", "GIT_SSH", "GIT_SSH_COMMAND",
                                                                        "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")]:
@@ -78,7 +82,8 @@ def _git(repo, *args, timeout=GIT_TIMEOUT):
     try:
         # errors="replace": a file or message holding a byte that is not UTF-8 reads with U+FFFD, never a
         # UnicodeDecodeError out of every reader (ship-queue's landing review: next-guard refused a plain chain's --next)
-        return subprocess.run(["git", "-C", str(repo)] + list(args), capture_output=True, text=True, errors="replace",
+        return subprocess.run(["git", "-C", str(repo)] + list(args), capture_output=True, text=not raw,
+                              errors=None if raw else errors,
                               timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", "timeout")
@@ -100,9 +105,13 @@ def _must(repo, *args):
 
 
 def _exists(repo, sha):
-    return bool(sha) and _git(repo, "cat-file", "-e", "%s^{commit}" % sha).returncode == 0
+    key = (repo, sha)
+    if key not in _OBJECTS and sha and _git(repo, "cat-file", "-e", "%s^{commit}" % sha).returncode == 0:
+        _OBJECTS.add(key)
+    return key in _OBJECTS
 
 
+@lru_cache(maxsize=8192)
 def _anc(repo, a, b):
     """True, False — or Unknown: `merge-base --is-ancestor` says 1 for no and anything else for a failure, which
     read as "no" handed a branch on main to a proof that then called it merged (the landing review)."""
@@ -147,6 +156,7 @@ def branches_mod():
     return _mod("branches", c.tool("branches.py") if c else None)
 
 
+@lru_cache(maxsize=128)
 def main_name(repo):
     """The repo's main: workflow.json's `main` in the repo's main checkout, else `main` (branches.main_branch)."""
     top = _out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -158,43 +168,104 @@ def main_name(repo):
     return "main"
 
 
-def heads(repo, branch, fetch=True):
-    """(main's sha, the branch's sha on origin or None), read together: with FETCH one ls-remote of both refs,
-    their commits fetched where missing; without, the repo's refs/remotes/origin/*. Unknown when origin does
-    not answer or there is none."""
-    key = (str(repo), branch, fetch)
-    if key in _HEADS:
-        if isinstance(_HEADS[key], Unknown):
-            raise _HEADS[key]
-        return _HEADS[key]
-    main = main_name(repo)
+@lru_cache(maxsize=128)
+def git_dir(repo):
+    return os.path.realpath(_must(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+
+
+@lru_cache(maxsize=128)
+def remote_key(repo):
+    return git_dir(str(repo)), _out(repo, "config", "--get", "remote.origin.url")
+
+
+def remote_heads(repo):
+    """One live origin snapshot per repo per pass, shared by every branch and linked worktree. Failures
+    are kept only for this pass too; reset() starts the next one. Never substitute tracking refs."""
+    key = remote_key(str(repo))
+    if key not in _HEADS:
+        try:
+            if not key[1]:
+                raise Unknown("no origin")
+            raw = _must(repo, "ls-remote", "--heads", "origin")
+            _HEADS[key] = {ref: sha for sha, ref in (line.split("\t", 1) for line in raw.splitlines() if "\t" in line)}
+        except Unknown as x:
+            _HEADS[key] = x if not key[1] else Unknown("%s: %s" % (ORIGIN_UNANSWERED, x))
+    if isinstance(_HEADS[key], Unknown):
+        raise _HEADS[key]
+    return _HEADS[key]
+
+
+def retry_unanswered(repo):
+    """Drop REPO's unanswered snapshot once per pass, so the next read asks origin again: a gate that would run work
+    on "origin did not answer" retries a blip as main's per-entry read did (the fix round's review, item 9), and a
+    down origin costs one more ls-remote per pass, never one per entry. A failed fetch of an observed tip is the
+    same blip (round 1's review, item 4): its pass-long mark is dropped too, so main's sha is fetched again."""
     try:
+        key = remote_key(str(repo))
+    except Unknown:
+        return
+    if key in _RETRIED:
+        return
+    fetch_failed = [k for k in _FETCH_ERRORS if k[0] == key[0]]
+    if isinstance(_HEADS.get(key), Unknown) or fetch_failed:
+        _RETRIED.add(key)
+        if isinstance(_HEADS.get(key), Unknown):
+            _HEADS.pop(key)
+        for k in fetch_failed:
+            _FETCH_ERRORS.pop(k)
+
+
+def origin_tip(repo, branch):
+    """The snapshot's tip, empty for an absent branch, None for an unanswered origin."""
+    try:
+        return remote_heads(repo).get("refs/heads/%s" % branch, "")
+    except Unknown:
+        return None
+
+
+def live_tip(repo, branch):
+    """Origin's tip of BRANCH read now, past this pass's snapshot: empty for an absent branch, None for an unanswered
+    origin. One ls-remote of one ref, for the rare reader that must tell a snapshot gone stale from a tip origin
+    never held (a positive gate, gone or closed answer); it never updates the snapshot."""
+    ref = "refs/heads/%s" % branch
+    r = _git(repo, "ls-remote", "origin", ref)
+    if r.returncode:
+        return None
+    return next((sha for sha, _, name in (line.partition("\t") for line in r.stdout.splitlines()) if name == ref), "")
+
+
+def heads(repo, branch, fetch=True):
+    """(main's sha, branch's sha or None). Live heads share one snapshot; missing objects are fetched by
+    those exact shas. No-fetch readers retain their tracking-ref road and never borrow a live snapshot."""
+    main = main_name(repo)
+    if not fetch:
         if not _out(repo, "config", "--get", "remote.origin.url"):
             raise Unknown("no origin")
-        if not fetch:
-            m = _out(repo, "rev-parse", "--verify", "-q", "refs/remotes/origin/%s^{commit}" % main)
-            if not m:
-                raise Unknown("origin/%s is not here" % main)
-            res = (m, _out(repo, "rev-parse", "--verify", "-q", "refs/remotes/origin/%s^{commit}" % branch) or None)
-        else:
-            r = _git(repo, "ls-remote", "origin", "refs/heads/%s" % main, "refs/heads/%s" % branch)
-            if r.returncode != 0:
-                raise Unknown("ls-remote origin failed (%s)" % ((r.stderr.strip().splitlines() or ["exit %d" % r.returncode])[-1][:120]))
-            got = {ref: sha for sha, ref in (l.split("\t", 1) for l in r.stdout.splitlines() if "\t" in l)}
-            m, tip = got.get("refs/heads/%s" % main), got.get("refs/heads/%s" % branch)
-            if not m:
-                raise Unknown("origin has no %s" % main)
-            for sha, name in [(m, main)] + ([(tip, branch)] if tip else []):
-                if not _exists(repo, sha):
-                    f = _git(repo, "fetch", "-q", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (name, name))
-                    if f.returncode != 0 or not _exists(repo, sha):
-                        raise Unknown("could not fetch %s from origin" % name)
-            res = (m, tip)
-    except Unknown as x:
-        _HEADS[key] = x
-        raise
-    _HEADS[key] = res
-    return res
+        m = _out(repo, "rev-parse", "--verify", "-q", "refs/remotes/origin/%s^{commit}" % main)
+        if not m:
+            raise Unknown("origin/%s is not here" % main)
+        return m, _out(repo, "rev-parse", "--verify", "-q", "refs/remotes/origin/%s^{commit}" % branch) or None
+    got = remote_heads(repo)
+    m, tip = got.get("refs/heads/%s" % main), got.get("refs/heads/%s" % branch)
+    if not m:
+        raise Unknown("origin has no %s" % main)
+    for sha in (m, tip):
+        if (git_dir(str(repo)), sha) in _FETCH_ERRORS:
+            raise _FETCH_ERRORS[git_dir(str(repo)), sha]
+    missing = [sha for sha in dict.fromkeys(x for x in (m, tip) if x) if not _exists(repo, sha)]
+    if missing:
+        f = _git(repo, "fetch", "-q", "--no-tags", "--refmap=", "origin", *missing)
+        if f.returncode or any(not _exists(repo, sha) for sha in missing):
+            if len(missing) > 1:   # one sha origin no longer serves must not mark main's as unfetchable for the pass
+                for sha in missing:
+                    if not _exists(repo, sha):
+                        _git(repo, "fetch", "-q", "--no-tags", "--refmap=", "origin", sha)
+            why = Unknown("%s: could not fetch the observed tips from it" % ORIGIN_UNANSWERED)
+            for sha in [x for x in missing if not _exists(repo, x)]:
+                _FETCH_ERRORS[git_dir(str(repo)), sha] = why
+            if any(not _exists(repo, sha) for sha in missing):
+                raise why
+    return m, tip
 
 
 def sighting(repo, branch, fetch=True):
@@ -220,6 +291,7 @@ ASKED_KEEP = 300  # how long: one sweep judges a branch twice (its landing read,
 _RECENT = {}      # origin slug -> (when, recent_merges' answer): GitHub's newest closed PRs, reused in this process
 RECENT_PAGE = 100 # recent_merges' one page: about a day of this fleet's merges; an older merge waits its recheck
 RECENT_SKEW = 120 # a merge this close before the last ask still triggers one: clocks and GitHub's indexing lag
+ORIGIN_UNANSWERED = "origin did not answer"   # the why of an unread origin (its heads or an observed tip): never `gone`
 GH_DEFERRED = "GitHub not asked again yet"   # the why of a cached skip: never `gone`, never a terminal step
 GH_RECHECK = 3000              # a reader that asks GitHub through the proof file (helm) asks a branch once per this:
                                # 600 spent the machine account's 5,000 an hour once the sweep was held (gh-quota-2,
@@ -227,6 +299,7 @@ GH_RECHECK = 3000              # a reader that asks GitHub through the proof fil
                                # on one host); a merge seen late only holds a stall or a card longer
 
 
+@lru_cache(maxsize=2048)
 def changed(repo, fork, tip):
     """The paths TIP changed since FORK (renames as delete + add), bar the ones /finish drops (DROPPED), or Unknown."""
     # read as bytes and decode each name strictly: _git reads leniently, and a name that is not UTF-8 would come back
@@ -256,24 +329,32 @@ def changed(repo, fork, tip):
     return paths
 
 
-def entries(repo, treeish, paths):
-    """{path: "mode sha"} of PATHS in TREEISH (absent paths absent), or Unknown."""
-    bm = branches_mod()
-    if bm:
-        got = bm.tree_entries(repo, treeish, paths)
-        if got is None:
-            raise Unknown("ls-tree %s failed" % treeish[:10])
-        return got
+@lru_cache(maxsize=MAX_COMMITS + 128)
+def tree_entries(repo, treeish):
+    """One bounded-argv tree read, reused across branches. Include directories for file/directory replacements;
+    surrogateescape keeps invalid names distinct from real replacement characters."""
+    r = _git(repo, "ls-tree", "-r", "-t", "-z", treeish, raw=True)
+    if r.returncode:
+        raise Unknown("ls-tree %s failed" % treeish[:10])
+    # Decode bytes ourselves: text mode translates CR/CRLF, even with surrogateescape, corrupting path keys.
+    raw = r.stdout.decode("utf-8", "surrogateescape")
     out = {}
-    for i in range(0, len(paths), LS_CHUNK):
-        for item in _must(repo, "ls-tree", "-z", treeish, "--", *paths[i:i + LS_CHUNK]).split("\0"):
-            if item:
-                meta, _, path = item.partition("\t")
-                mode, _, rest = meta.partition(" ")
-                out[path] = "%s %s" % (mode, rest.split(" ")[-1])
+    for item in raw.split("\0"):
+        if item:
+            meta, _, path = item.partition("\t")
+            mode, _, rest = meta.partition(" ")
+            # Share the unchanged names and mode/blob strings across main's history; only the maps differ.
+            out[sys.intern(path)] = sys.intern("%s %s" % (mode, rest.split(" ")[-1]))
     return out
 
 
+def entries(repo, treeish, paths):
+    """{path: 'mode sha'} for the exact changed paths, absent paths absent."""
+    tree = tree_entries(repo, treeish)
+    return {p: tree[p] for p in paths if p in tree}
+
+
+@lru_cache(maxsize=2048)
 def own_work(repo, sha, main):
     """SHA holds work main lacks: it is not on MAIN, and its diff from their merge-base (the main it already
     holds, a merged-in main included) changes a path /finish keeps. A branch that merged main and resolved every
@@ -283,7 +364,131 @@ def own_work(repo, sha, main):
     return bool(changed(repo, _must(repo, "merge-base", sha, main).strip(), sha))
 
 
+def scan_store(repo):
+    """Own memo file, peer memo files and a common lock directory. Use the existing slot-share user/owner
+    checks; never create a shared root or change its permissions. Unavailable shares use the clone alone."""
+    local = Path(git_dir(str(repo))) / "claude"
+    local.mkdir(parents=True, exist_ok=True)
+    rc = _mod("landed_rc", HERE / "dispatch-rc")
+    share = rc.slot_share() if rc else None
+    if share:
+        import pwd  # noqa: PLC0415
+        me = pwd.getpwuid(os.getuid()).pw_name
+        try:
+            root = Path(share)
+            # A share is provisioned with one private-write directory per Unix user, all publicly readable.
+            rc.read_peer(share, me)
+            peers = []
+            for user in sorted(root.iterdir()):
+                try:
+                    rc.read_peer(share, user.name)
+                    peers.append((user / "landed-scans.json", pwd.getpwnam(user.name).pw_uid))
+                except Exception:   # cq: broad-silent another user's file (deep JSON's RecursionError too) never stops a scan
+                    continue
+            return root / me / "landed-scans.json", peers, root
+        except Exception:   # cq: broad-silent an unreadable share falls back to the clone's own memo
+            pass
+    return local / "content-scans.json", [(local / "content-scans.json", os.getuid())], local
+
+
+def share_owner():
+    """The owner login a builder user's `wharf-runs/builder-source` names (builder-host make writes it), else None:
+    on an owner's own login, or where it does not read. Whose "no match" a reader may take without scanning."""
+    rc = _mod("landed_rc", HERE / "dispatch-rc")
+    c = core()
+    try:
+        marker = Path(c.CONFIG) / "wharf-runs/builder-source"
+        if not os.path.lexists(marker):
+            return None
+        owner = rc.slot_data(str(marker), marker.parent.stat().st_uid).get("owner")
+        return owner if isinstance(owner, str) and owner else None
+    except Exception:   # cq: broad-except an unreadable marker trusts no peer, so this user scans for itself
+        return None
+
+
+def scan_read(path, uid):
+    """Use the slot-share's bounded, regular, owned-file reader for private memos too."""
+    rc = _mod("landed_rc", HERE / "dispatch-rc")
+    try:
+        data = rc.slot_data(str(path), uid) if rc else {}
+        return data if isinstance(data, dict) else {}
+    except Exception:   # cq: broad-except a memo another user wrote (deep JSON raises RecursionError) reads as none
+        return {}
+
+
 def on_main_once(repo, tip, fork, main):
+    """Memoize the immutable content scan, including no match, by every tip it examined. The users sharing
+    one Mac's cap share these scans too. This is never a cached origin verdict: judge still reads current
+    origin and every local/archived/required tip, and applies all its containment and vacuous-proof checks."""
+    if not SCAN_CACHE_WRITE:
+        return scan_main(repo, tip, fork, main)
+    import fcntl  # noqa: PLC0415
+    import hashlib  # noqa: PLC0415
+    import time  # noqa: PLC0415
+    key = hashlib.sha256(json.dumps([1, MAX_COMMITS, DROPPED, tip, fork, main]).encode()).hexdigest()
+    fd = None
+    try:
+        own, readers, lock = scan_store(repo)
+        owner = share_owner() if own.name == "landed-scans.json" else None
+        # flock on the existing directory's stable inode works across users without a new world-writable file.
+        fd = os.open(str(lock), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        until = time.monotonic() + GIT_TIMEOUT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    # a holder past the bound is no reason to weaken a proof: scan here, the memo left alone
+                    return scan_main(repo, tip, fork, main)
+                time.sleep(.05)
+        for path, uid in readers:
+            data = scan_read(path, uid)
+            if key in data and (data[key] is None or re.fullmatch(r"[0-9a-f]{40}", str(data[key]))):
+                at = data[key]
+                if at is None:
+                    # a "no match" cannot be checked short of the scan, so only this user's own and, on a builder
+                    # login, its owner's stand; a builder's planted one never stops the owner's proof (round 1's
+                    # review, item 7), while builders still reuse the owner's walk
+                    if path == own or (owner and path.parent.name == owner and path.parent.parent == own.parent.parent):
+                        return None
+                    continue
+                # A peer supplies a candidate commit, never authority to end work. Check its content locally.
+                paths = changed(repo, fork, tip)
+                if paths and _exists(repo, at) and at in main_commits(repo, fork, main, paths) \
+                        and entries(repo, at, paths) == entries(repo, tip, paths):
+                    return at
+        at = scan_main(repo, tip, fork, main)
+        data = scan_read(own, os.getuid())
+        data.pop(key, None)
+        data = dict(list(data.items())[-255:])   # bounded below slot_data's 64 KiB limit, no unbounded old-tip history
+        data[key] = at
+        tmp = own.with_name(".%s.%d.tmp" % (own.name, os.getpid()))
+        try:
+            tmp.write_text(json.dumps(data))
+            tmp.chmod(0o644)
+            os.replace(tmp, own)
+        except OSError:
+            pass   # cq: silent-handler an unwritable memo keeps the answer already computed
+        finally:
+            tmp.unlink(missing_ok=True)
+        return at
+    except Unknown:
+        raise
+    except Exception:   # cq: broad-except an unavailable or unreadable memo never weakens a proof, nor stops the pass
+        return scan_main(repo, tip, fork, main)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def main_commits(repo, fork, main, paths):
+    """The exact bounded first-parent history searched by a fresh proof and checked for a cached candidate."""
+    return _must(repo, "rev-list", "--first-parent", "--max-count=%d" % MAX_COMMITS,
+                 "%s..%s" % (fork, main), "--", *paths).split()
+
+
+def scan_main(repo, tip, fork, main):
     """Road 1: the first-parent commit of MAIN, after FORK, at which every path TIP changed reads as at TIP —
     or None. Only commits that touched those paths are read (between them the paths do not change), newest
     first, MAX_COMMITS of them; a branch that changed nothing /finish keeps proves nothing."""
@@ -451,10 +656,10 @@ def merged_upstream(repo, branch, tips, main, fetch=True):
 
 def closed_unmerged(repo, branch, required_tip="", seen="", recheck=None):
     """A closed, unmerged PR superseded this branch's known work, or None. An open PR, missing object,
-    unanswered origin/API or a tip past the closed head keeps the job. SEEN includes a newer origin probe even
-    when heads() cached an earlier read in this process. A name alone proves nothing. RECHECK (seconds): GitHub is
-    asked at most once per it per branch on this host, through the proof file's `gh_closed_checked`, a failed ask
-    included; None asks every time (gh-quota, 2026-12-09)."""
+    unanswered origin/API or a tip past the closed head keeps the job. SEEN: origin's tip as the caller read it; a
+    caller on a pass's snapshot confirms a positive answer live (landed_or_closed). A name alone proves nothing.
+    RECHECK (seconds): GitHub is asked at most once per it per branch on this host, through the proof file's
+    `gh_closed_checked`, a failed ask included; None asks every time (gh-quota, 2026-12-09)."""
     import time  # noqa: PLC0415
     try:
         _, live = heads(repo, branch)
@@ -494,7 +699,10 @@ def closed_unmerged(repo, branch, required_tip="", seen="", recheck=None):
 
 
 def proofs_file(repo):
-    top = _out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    try:
+        top = git_dir(str(repo))
+    except Unknown:
+        top = ""
     return Path(top or (Path(repo) / ".git")) / "claude" / "after-landed.json"
 
 
@@ -819,15 +1027,21 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
 
 
 def saw_live(repo, branch):
-    """Whether this process's fetched read of BRANCH (heads(), cached) found it on origin."""
-    got = _HEADS.get((str(repo), branch, True))
-    return isinstance(got, tuple) and bool(got[1])
+    """Whether this pass's snapshot of origin (remote_heads(), cached) holds BRANCH."""
+    try:
+        got = _HEADS.get(remote_key(str(repo)))
+    except Unknown:
+        return False
+    return isinstance(got, dict) and bool(got.get("refs/heads/%s" % branch))
 
 
 def forget_heads(repo, branch):
-    """Drop this process's reads of BRANCH's heads: a newer probe found origin changed under them."""
-    for fetch in (True, False):
-        _HEADS.pop((str(repo), branch, fetch), None)
+    """Drop this pass's snapshot of REPO's origin, so the next read asks again: a newer probe found origin changed
+    under BRANCH. The snapshot is the repo's (bug-1701), so every branch's next read shares the one new ls-remote."""
+    try:
+        _HEADS.pop(remote_key(str(repo)), None)
+    except Unknown:
+        pass
 
 
 CHECK_CI_MARK = "<!-- wharf-runs check --ci -->"   # check_ci.py's MARK and CURATED, which its PR bodies carry
@@ -931,8 +1145,13 @@ def _curated(wt, branch):
 def reset():
     """The per-process caches, cleared (a long-lived reader re-judging later; the tests)."""
     _HEADS.clear()
+    _OBJECTS.clear()
+    _FETCH_ERRORS.clear()
+    _RETRIED.clear()
     _ASKED.clear()
     _RECENT.clear()
+    for fn in (git_dir, remote_key, main_name, _anc, changed, own_work, tree_entries):
+        fn.cache_clear()
 
 
 if __name__ == "__main__":

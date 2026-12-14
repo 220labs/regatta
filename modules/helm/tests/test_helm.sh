@@ -9560,6 +9560,34 @@ sib2_prs.write_text(json.dumps({br_sib2: [
      "headRefOid": sib2_cur, "mergedAt": iso(now - 6000)}
 ]}))
 
+# The read-only judge and dry tick must not create even the content-memo directory. An acting tick still caches.
+memo_top = ls / "memo-gate"
+g(ls, "clone", "-q", str(r2_orig), str(memo_top))
+memo_lm = helmlib._landed_mod()
+memo_lm.reset()
+with helmlib.landed_cache_writable(False):
+    assert helmlib._judge_top_landed(memo_top, br_sq, [(sq_sha, now - 7000)], False, True, memo_lm)
+assert not (memo_top / ".git/claude").exists()
+assert memo_lm.SCAN_CACHE_WRITE is True
+# dep_landed loads a separate peer: its content scans must take this context's gate too, even on a fresh read.
+dep_br = "claude/t/2026-12-12-dep-unlanded"
+g(memo_top, "checkout", "-q", "-b", dep_br, "main")
+(memo_top / "dep.txt").write_text("unlanded work\n")
+g(memo_top, "add", "dep.txt")
+g(memo_top, "commit", "-qm", "dependency work")
+g(memo_top, "push", "-q", "-u", "origin", dep_br)
+dep = {"repo": str(memo_top), "branch": dep_br}
+with helmlib.landed_cache_writable(False):
+    dep_readonly = helmlib.dep_landed(dep, {}, fresh=True)
+assert dep_readonly[0] == "waiting", dep_readonly
+assert not (memo_top / ".git/claude/content-scans.json").exists()
+with helmlib.landed_cache_writable(True):
+    assert helmlib.dep_landed(dep, {}, fresh=True) == dep_readonly
+assert (memo_top / ".git/claude/content-scans.json").is_file()
+with helmlib.landed_cache_writable(True):
+    assert helmlib._judge_top_landed(memo_top, br_sq, [(sq_sha, now - 7000)], False, True, memo_lm)
+assert (memo_top / ".git/claude/content-scans.json").is_file()
+
 with helmlib.landed_cache_writable(True):
     p1 = helmlib.run_branch_landed(str(r2_top), "top", br_sq, "buildbox",
                                    peer_tip=["bb195200" * 5, now - 1000], extra_tops=(r2_top,))

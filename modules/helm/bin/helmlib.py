@@ -298,6 +298,7 @@ def dep_landed(dep, plan, fresh=False):
             spec = importlib.util.spec_from_file_location("landed", str(lib))
             m = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(m)
+            m.SCAN_CACHE_WRITE = _LANDED_CACHE_WRITE
             v, why, _ = m.judge(str(repo), br, (), "", fetch=False, github="cached")
             res = (v, why)
         except Exception as x:   # any: could not tell, which holds
@@ -2045,6 +2046,7 @@ def _judge_top_landed(top: Path, branch: str, tips: list, is_guarded: bool, no_g
     asked_prs = False
     gh_called = False
     orig_keep, orig_prs = lm.keep_proof, lm._prs
+    orig_scan_write = getattr(lm, "SCAN_CACHE_WRITE", True)
 
     def write_proof(r: object, b: object, **kw: object) -> None:
         orig_keep(r, b, **kw)
@@ -2079,6 +2081,7 @@ def _judge_top_landed(top: Path, branch: str, tips: list, is_guarded: bool, no_g
 
     sights = [sha for sha, _ in tips if sha]
     lm.keep_proof, lm._prs = tap_keep, tap_prs
+    lm.SCAN_CACHE_WRITE = _LANDED_CACHE_WRITE
     try:
         v, why, _ = lm.judge(str(top), branch, sights, "", fetch=False, github=gh_arg)
         holds = False
@@ -2106,6 +2109,7 @@ def _judge_top_landed(top: Path, branch: str, tips: list, is_guarded: bool, no_g
                         write_proof(str(top), branch, gh_checked=int(time.time()))
     finally:
         lm.keep_proof, lm._prs = orig_keep, orig_prs
+        lm.SCAN_CACHE_WRITE = orig_scan_write
     if v == "landed" and holds:
         if _LANDED_CACHE_WRITE and kept.get("landed"):
             write_proof(str(top), branch, **dict(kept, head=p_head))

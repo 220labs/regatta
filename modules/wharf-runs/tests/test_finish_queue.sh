@@ -936,7 +936,8 @@ chmod +x "$T/dispatch-qf-moves-origin-slow"
 AUTOFINISH_SEND_BUDGET=16 DISPATCH_QUEUE_PUT_PAUSE=0 DISPATCH_MAX_RUNS=5 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   AUTOFINISH_DISPATCH="$T/dispatch-qf-moves-origin-slow" AUTOFINISH_API_STUB="$T/api_stub.py" PICKUP_PRS="$T/none.json" AUTOFINISH_VERDICT_S=10 \
   "$B/autofinish-run" "$T/wt-lh" --by typed --rule C > "$T/out" 2>&1; check "$?" "6" "  slow failing put leaving < 3 s of check budget still reads origin strictly on fallback: exit 6"
-has "$T/out" "origin's $BR-lh is at" "    origin read ran past STAY_RESERVE and caught the move"
+has "$T/out" "origin's $BR-lh" "    origin read ran past STAY_RESERVE and caught the move"
+has "$T/out" "$(git -C "$T/origin.git" rev-parse --short=7 "refs/heads/$BR-lh")" "    the refusal names the moved origin tip"
 check "$([ -f "$T/start.args" ] && echo started || echo none):$(ls "$GLH/claude/" 2>/dev/null | grep -c '^autofinish\.json$')" "none:0" "    never started on the stale tip"
 git -C "$T/origin.git" update-ref "refs/heads/$BR-lh" "$TLH"
 rm -f "$T/queue.git/hooks/pre-receive" "$(cfg_own wharf-runs/features)" "$(cfg_own wharf-runs/host)" "$T/pushes" "$T/puts" "$T/start.args"

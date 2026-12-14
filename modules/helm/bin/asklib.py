@@ -800,6 +800,7 @@ def ask_answered(task, ask, fetch=False, deadline=None):
                 lib = helmlib.peer("landed.py") if not proved and git("merge-base", head, landed).returncode == 0 else None
                 if lib:
                     lm = _common().load_source("landed_for_standing_asks", str(lib))
+                    lm.SCAN_CACHE_WRITE = helmlib._LANDED_CACHE_WRITE   # a read-only board or dry tick writes no memo
                     proved = lm.judge(task["repo"], task["branch"], seen=head, fetch=False, github=False)[0] == "landed"
                 if proved:
                     ref = landed

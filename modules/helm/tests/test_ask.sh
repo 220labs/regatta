@@ -1102,6 +1102,17 @@ with isolated("recovery"):
     g("update-ref", "refs/archive/" + branch, revised_answer)
     g("update-ref", "refs/remotes/origin/main", landed)
     assert asklib.ask_answered(task, dict(question, ask_head=asked_head))
+    # The landing proof's content scan takes helm's write gate (bug-1701's round 2): a read-only board or dry tick
+    # writes no content memo; an acting caller's fresh read does. Each read starts without the kept proof.
+    claude_dir = Path(g("rev-parse", "--path-format=absolute", "--git-common-dir")) / "claude"
+    def fresh_read():
+        for name in ("content-scans.json", "after-landed.json"):
+            (claude_dir / name).unlink(missing_ok=True)
+        return asklib.ask_answered(task, dict(question, ask_head=asked_head))
+    with helmlib.landed_cache_writable(False):
+        assert fresh_read() and not (claude_dir / "content-scans.json").exists()
+    with helmlib.landed_cache_writable(True):
+        assert fresh_read() and (claude_dir / "content-scans.json").is_file()
     assert not asklib.ask_answered(task, question)   # same D-number, different question
     # No archive and an unrelated answered copy never supply lineage just by matching its text.
     g("update-ref", "-d", "refs/archive/" + branch)

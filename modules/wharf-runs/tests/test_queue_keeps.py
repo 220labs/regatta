@@ -881,7 +881,8 @@ ok(run(E, later)[0] is False, "a replayed refusal never rewrites the park twice"
 pk = dict(ljob("spent"), state=q.PARKED, park={"by": "laptop", "code": "budget"}, tip=SHA3)
 for verdict, closed, road in (("landed", None, "landed"), ("waiting", "PR #7 closed unmerged", "superseded"),
                                ("unknown", None, None), ("waiting", None, None)):
-    lm = SimpleNamespace(judge=lambda *a, **kw: (verdict, "content proof", None), closed_unmerged=lambda *a, **kw: closed)
+    lm = SimpleNamespace(judge=lambda *a, **kw: (verdict, "content proof", None), closed_unmerged=lambda *a, **kw: closed,
+                         origin_tip=lambda *a: SHA3, live_tip=lambda *a: SHA3)
     with patch.object(q, "landed_mod", return_value=lm), patch.object(q, "no_origin", return_value=False), \
             patch.object(q, "origin_tip", return_value=SHA3):
         proof = q.park_spent(pk, "laptop")
@@ -908,12 +909,14 @@ def s1_lm(verdict, closed=None, boom=False):
     def closed_unmerged(*a, **kw):
         s1_calls.append(("closed",))
         return closed
-    return SimpleNamespace(judge=judge, closed_unmerged=closed_unmerged)
+    return SimpleNamespace(judge=judge, closed_unmerged=closed_unmerged, origin_tip=lambda *a: SHA3,
+                           live_tip=lambda *a: SHA3, retry_unanswered=lambda *a: None)
 
 
-def s1_proof(e, lm, up=SHA3, t=1000, brief=False):
+def s1_proof(e, lm, up=SHA3, t=1000, brief=False, live=None):
     del s1_calls[:]
-    with patch.object(q, "landed_mod", return_value=lm), patch.object(q, "origin_tip", return_value=up), \
+    with patch.object(q, "landed_mod", return_value=lm), patch.object(lm, "origin_tip", return_value=up), \
+            patch.object(lm, "live_tip", return_value=up if live is None else live), \
             patch.object(q, "brief_past", return_value=brief), patch.object(q, "event"):
         return q.own_proof("fleet:" + e["key"], e, t)
 
@@ -926,6 +929,10 @@ ok(got and got[0] == "landed" and ("judge", "cached") in s1_calls and ("required
    "tip as the tip the proof must hold (%s)" % (got,))
 got = s1_proof(dict(unatt, id="s1-brief"), s1_lm("landed"), brief=True)
 ok(got is None, "a brief committed past the landed head is new work: it runs (round 1)")
+got = s1_proof(dict(unatt, id="s1-moved"), s1_lm("landed"), live="d" * 40)
+ok(got is None, "origin moved since the pass's snapshot (a round pushed mid-pass): the snapshot's proof stands not, it runs")
+got = s1_proof(dict(unatt, id="s1-moved-closed"), s1_lm("waiting", "its PR #7 closed unmerged at ccccccc"), live="d" * 40)
+ok(got is None, "  nor a closed PR's, once origin moved past the head it closed at")
 for held in ({"pinned_why": "uncommitted work in its worktree here", "host": "laptop"},
              {"next": {"id": "n1", "by": "sess-run", "args": []}}):
     got = s1_proof(dict(unatt, id="s1-held-%d" % len(held), **held), s1_lm("landed"))
@@ -1299,7 +1306,8 @@ pk = dict(ljob("pr"), state=q.PARKED, park={"reason": "r", "cls": "person", "cod
 q._RETIRED["v"] = set()
 ok(q.park_spent(pk, "laptop") is None, "a park another live host names is that host's to judge")
 q._RETIRED["v"] = {"gonehost"}
-with patch.object(q, "origin_tip", return_value=""), patch.object(q, "no_origin", return_value=False):
+with patch.object(q.landed_mod(), "origin_tip", return_value=""), patch.object(q.landed_mod(), "live_tip", return_value=""), \
+        patch.object(q, "no_origin", return_value=False):
     got = q.park_spent(pk, "laptop")
 q._RETIRED.pop("v", None)
 ok(got == ("superseded", "origin's branch is gone"), "  one a retired host names is any host's: proved once origin's branch is gone (%s)" % (got,))
@@ -3016,7 +3024,8 @@ with patch.object(q, "landed_mod", return_value=dlm), patch.object(q, "origin_ti
 ok(got is None and not seen_kw, "  a deferred GitHub ask with origin's branch gone proves nothing, no branch-gone (%s)" % (got,))
 seen_kw.clear()
 with patch.object(q, "landed_mod", return_value=glm), patch.object(q, "no_origin", return_value=False), \
-        patch.object(q, "origin_tip", return_value="b" * 40):
+        patch.object(q, "origin_tip", return_value="b" * 40), \
+        patch.object(glm, "origin_tip", create=True, return_value="b" * 40):   # the pass's snapshot (bug-1701)
     q.park_spent(dict(ge, state="parked"), "h2")
 ok(seen_kw and all(kw.get("recheck") == q.SWEEP_GH_RECHECK for kw in seen_kw)
    and [kw for kw in seen_kw if kw.get("road") != "closed" and kw.get("github") == "cached"]
@@ -3092,7 +3101,8 @@ def twice(*a, **kw):
 
 
 llm = SimpleNamespace(GH_DEFERRED="GitHub not asked again yet", judge=twice, saw_live=lambda r, b: True,
-                      forget_heads=lambda r, b: calls.append("forgot"), closed_unmerged=lambda *a, **kw: None)
+                      forget_heads=lambda r, b: calls.append("forgot"), closed_unmerged=lambda *a, **kw: None,
+                      origin_tip=lambda *a: "", live_tip=lambda *a: "")   # snapshot and live read agree: gone
 with patch.object(q, "landed_mod", return_value=llm), patch.object(q, "origin_tip", return_value=""):
     got = q.landed_or_closed(str(gq_repo), ge["branch"], ge["tip"], gone=True, github="cached", recheck=3000)
 ok(got == ("landed", "its PR #5 merged") and "forgot" in calls,
