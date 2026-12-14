@@ -206,7 +206,9 @@ rm -f "$PL"; mkdir -p "$T/moved-home/.local/state/memo"; : > "$T/moved-home/.loc
 out=$(env -u MEMO_STATE_DIR -u KEEL_WATCH_LAUNCH_DIR -u KEEL_WATCH_AUTO HOME="$T/moved-home" python3 "$K/lib/watchjob.py" ensure 2>&1)
 check "$out" "watch job: nothing to do (not armed, already loaded, or not on the real paths)" "a moved HOME with no stand-in variable: ensure writes nothing"
 check "$(wc -c < "$T/lc.calls" | tr -d ' ')" 0 "…no launcher call"
-check "$([ -e "$T/moved-home/Library" ] && echo y)" "" "…no plist under the moved HOME"
+# Library/LaunchAgents alone: on a Mac the Command Line Tools Python writes its bytecode cache under the
+# moved HOME's Library/Caches/com.apple.python when PYTHONPYCACHEPREFIX is unset (issue [watchjob-moved-home]).
+check "$([ -e "$T/moved-home/Library/LaunchAgents" ] && echo y)" "" "…no plist under the moved HOME"
 rm -f "$PL"; mkdir -p "$(cfg_own keel/watch-auto)"; : > "$T/lc.calls"   # a key there that cannot be read as a file
 out=$(python3 "$K/lib/watchjob.py" ensure 2>&1)
 check "$out" "watch job: nothing to do (not armed, already loaded, or not on the real paths)" "an unreadable keel/watch-auto: ensure writes nothing (an off may be in it)"

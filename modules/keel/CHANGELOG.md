@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- decision.sh's pick-any cases pass on a Mac with Chrome again (issue [keel-pickany-ui-red]): the words row is hidden
+  until its card is the question in focus, so the case's bare `focus()` on its textarea landed nowhere and each
+  keystroke read as an ended edit, keeping the typed "A" as a pick. The case brings the card forward as a click on the
+  words row does, and fails by name when the row never takes focus. The page was right; Linux CI skips these cases.
 - The lookout's `waiting_steps` reads a step's who-builds-it as helm's backlog does (issue [backlog-s4-reads]): every
   `· session|project|human` segment, not the first alone, so a `· human (…)` after `· session …` holds the step;
   `human (no)` is no hands, in a `|` column or its own segment; a session's placement `in <repo>/` counts only at its
@@ -10,6 +14,9 @@
   twin of backlog_sources' `project_names`, one rule in both). A second repo written only as a path in parentheses
   (`project `demo` (`org/other`)`) reads as this repo's: write it as a name.
 
+- watch_job.sh's moved-HOME case looks for the plist's folder, `Library/LaunchAgents`, not `Library` (issue
+  [watchjob-moved-home]): the Command Line Tools Python writes its bytecode cache under the moved HOME's
+  `Library/Caches/com.apple.python` when `PYTHONPYCACHEPREFIX` is unset, which failed the case on every Mac.
 - The answers road: a commit that changes nothing in a doc but its Answer blocks (a page Save or a board answer taken
   in, a pick typed in chat), or a receipt the page does not show yet, no longer redeploys the whole page. It goes up as
   exact replacements of the page this Mac deployed last (`create_version`), with no carry read; open tabs reload onto

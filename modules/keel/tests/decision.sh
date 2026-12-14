@@ -887,8 +887,12 @@ else
     var button=function(i,l){return card(i).querySelector(l==="none"?"button[data-none]":"button[data-letter="+l+"]");};
     var tap=function(i,l){button(i,l).querySelector(".ot").click();};
     var picked=function(i){return Array.from(card(i).querySelectorAll("button.opt.pick[data-letter]")).map(function(b){return b.dataset.letter;}).join(" + ");};
+    // The words row is display:none until its card is the question in focus (decision.css, .opt.free), so a bare
+    // w.focus() lands nowhere, each keystroke reads as an ended edit and the typed "A" stays a pick (issue
+    // [keel-pickany-ui-red]). Bring the card forward as a click on its words row does (K.focus(s, "free")), then type.
     [1,2].forEach(function(i){
-      var w=$("free-D"+i);w.focus();
+      var w=$("free-D"+i);KDC.K.focus(card(i),"free",false);w.focus();
+      if(document.activeElement!==w)errors.push("D"+i+" words row never took focus");
       ["Actually defer this","A different approach"].forEach(function(phrase){
         for(var n=1;n<=phrase.length;n++){w.value=phrase.slice(0,n);w.dispatchEvent(new Event("input",{bubbles:true}));}
         w.value="";w.dispatchEvent(new Event("input",{bubbles:true}));
