@@ -391,6 +391,37 @@ def _builder_own_limits_gate(home=None, refs=None):
         return {"account": selected["id"], "email": a["email"], "home": str(a["home"]), "builder": True}
 
 
+def _homes_in_walk(homes: list, refs: list) -> list:
+    """The builder's homes in the owner's walk order. The owner publishes its authorized logins in its registry's walk
+    (dispatch-rc's _antigravity_fences), and the first with room is the one a build should use: the walk's first login
+    ahead of its second (the owner, 2026-12-14). Folder order would put agy's own home first whichever login it holds,
+    and on the Macs that home holds the walk's second. Each home is placed by its sign-in's address, never by folder
+    name, and never by reading the sign-in file (agy alone reads it): agy's log, unless a cached reading is newer than
+    the log, the rule _builder_own_limits_gate judges the home by (a probe logs to a file of its own and a delivered
+    sign-in writes no log, so a home's log can name a login it no longer holds). A home whose address reads neither
+    way goes first: a probe that answers teaches it, where last would starve a home never used. Ordering only, never
+    a grant: each home is still judged in full, and any failure keeps the folder order."""
+    try:
+        import login_road
+        tool = common.tool("account")
+        if not tool or len(homes) < 2:
+            return homes
+        acct = common.load_source("agy_builder_account", str(tool))
+        rank = {r["email_sha256"]: i for i, r in reversed(list(enumerate(refs)))}
+
+        def place(home: Path) -> int:
+            email, email_at = acct.agy_email_at(home)
+            c = acct.read_cache({"home": home})
+            cached = c and c["limits"].get("email")
+            if cached and (not email or (email_at is not None and email_at < c["at"])):
+                email = cached
+            digest = login_road.email_digest(email) if isinstance(email, str) else None
+            return -1 if digest is None else rank.get(digest, len(refs))
+        return sorted(homes, key=place)   # stable: ties keep the folder order
+    except Exception:   # noqa: BLE001  # cq: broad-except an order that does not read leaves the folder order, which every home still passes
+        return homes
+
+
 def _builder_limits_gate(wt):
     """Both halves of the builder pre-flight, with the owner's fence checked before an own-login probe."""
     import login_road
@@ -404,6 +435,7 @@ def _builder_limits_gate(wt):
     else:
         homes = [login_road.native_home("antigravity")]
         homes += sorted((Path.home() / ".regatta-logins").glob("*/" + login_road.facts("antigravity")["dir"]))
+        homes = _homes_in_walk(homes, refs)
     last = None
     for home in homes:
         try:

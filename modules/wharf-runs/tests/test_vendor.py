@@ -1518,6 +1518,92 @@ class BuilderHookTests(unittest.TestCase):
                 with self.assertRaisesRegex(v.agybuild.LimitsHeld, "limits verdict does not read"):
                     v.agybuild.identity(self.root)
 
+    def test_builder_tries_homes_in_the_owners_walk(self):
+        """agy-walk-order (the owner, 2026-12-14: the walk's first login before its second for agy builds): the builder
+        tries its homes in the order the owner publishes its logins, each home placed by its sign-in's address, never
+        agy's own home first by folder. Both with room: the walk's first runs from its labelled home. Spent: the next.
+        A cached reading newer than agy's log places the home, as the gate judges it. A home whose address reads no
+        way goes first, so a probe that answers teaches it; a home with no authorized login goes last."""
+        import login_road
+        labels = ["acct-t", "acct-z"]
+        emails = {l: l[-1] + "@example.invalid" for l in labels}
+        refs = [dict(login_road.identity_ref(l, emails[l]), room=True) for l in labels]
+        cfg = self.root / "builder-config-walk"
+        (cfg / "wharf-runs").mkdir(parents=True)
+        me = pwd.getpwuid(os.getuid()).pw_name
+        share = self.root / "share-walk"
+        (share / me).mkdir(parents=True)
+        (cfg / "wharf-runs/slot-share").write_text(str(share))
+        (cfg / "wharf-runs/builder-source").write_text(json.dumps({"owner": me}))
+        publication = share / me / "runs.json"
+        def publish(logins):
+            fence = {"at": int(time.time()), "repos": {"project": {"eligible": True, "why": "allowed", "logins": logins}}}
+            publication.write_text(json.dumps({"at": int(time.time()), "cap": 4,
+                                              "antigravity": {"at": int(time.time()), "fence": fence}}))
+        native = self.root / ".gemini"
+        own_t = self.root / ".regatta-logins/acct-t/.gemini"
+        own_t.mkdir(parents=True)
+        signed = {native: emails["acct-z"], own_t: emails["acct-t"]}
+        logged = dict(signed)   # what agy's log says; a home it never ran from says nothing
+        logged_at = {}          # when agy last wrote that log; unset reads as unknown (the log wins)
+        week = {native: 10, own_t: 10}
+        def judge(a, lim, t, at=None):
+            return lim["seven_day"] < 90, "week %d%% (week ceiling)" % lim["seven_day"]
+        acct = SimpleNamespace(read_cache=lambda a: {"at": time.time(), "limits": {"email": signed.get(Path(a["home"])),
+                                                                                   "seven_day": week.get(Path(a["home"]), 0)}},
+                               agy_email_at=lambda h: (logged.get(Path(h)), logged_at.get(Path(h))), now=time.time, CACHE_S=600,
+                               rolled=lambda lim: lim, agy_read=lambda a: (None, None), judge=judge,
+                               login_refusal=lambda a: None, login_end_refusal=lambda *a: None,
+                               overage_on=lambda lim: False)
+        with patch.object(v.common, "CONFIG", cfg), patch.object(v.common, "read_registry", return_value=({}, None)), \
+                patch.object(v.common, "repo_key", return_value="project"), \
+                patch.object(v.common, "_checkout_of", return_value=None), \
+                patch.object(v.common, "load_source", return_value=acct), patch.object(v.common, "tool", return_value="account-stub"), \
+                patch.object(v.agybuild.agy, "_config_first", return_value="example.invalid"), \
+                patch.object(v.agybuild.agy, "_fenced_why", return_value=None), \
+                patch.object(v.agybuild.agy, "_account_tool", return_value="account-stub"), \
+                patch.object(v.subprocess, "run", return_value=subprocess.CompletedProcess([], 4, "", "")), \
+                patch.dict(v.agybuild.PICKED_LOGINS, {}, clear=True), patch.dict(v.agybuild.ACTIVE_LOGINS, {}, clear=True):
+            self.assertTrue(native.is_dir())
+            publish(refs)
+            self.assertEqual(v.agybuild.identity(self.root), (refs[0]["id"], "example.invalid", emails["acct-t"]))
+            self.assertEqual(v.agybuild.PICKED_LOGINS[str(self.root)]["home"], str(own_t))
+            # the walk's first spent: the next, from agy's own home
+            week[own_t] = 95
+            self.assertEqual(v.agybuild.identity(self.root)[0], refs[1]["id"])
+            self.assertEqual(v.agybuild.PICKED_LOGINS[str(self.root)]["home"], str(native))
+            week[own_t] = 10
+            # the owner's walk decides, not the folder: reversed, agy's own home runs first
+            publish(refs[::-1])
+            self.assertEqual(v.agybuild.identity(self.root)[0], refs[1]["id"])
+            publish(refs)
+            # no log and no reading for the labelled home: it goes first anyway (its probe teaches the address)
+            logged.pop(own_t)
+            self.assertEqual(v.agybuild._homes_in_walk([native, own_t], refs[::-1]), [native, own_t])   # its reading
+            signed.pop(own_t)
+            self.assertEqual(v.agybuild._homes_in_walk([native, own_t], refs[::-1]), [own_t, native])
+            # a home signed in as no authorized login goes after the ones that are
+            logged[own_t] = "s" + "@example.invalid"   # signed in as no authorized login
+            self.assertEqual(v.agybuild._homes_in_walk([own_t, native], refs), [native, own_t])
+            # an account tool that will not load keeps the folder order
+            with patch.object(v.common, "tool", return_value=None):
+                self.assertEqual(v.agybuild._homes_in_walk([native, own_t], refs), [native, own_t])
+            # agy's own home: an older log names the walk's first, a newer reading the second (a delivered sign-in
+            # writes no log); the labelled home has no log and its reading names the first. The reading places it.
+            logged.clear()
+            logged[native] = emails["acct-t"]
+            signed[native], signed[own_t] = emails["acct-z"], emails["acct-t"]
+            logged_at[native] = time.time() - 3600
+            self.assertEqual(v.agybuild._homes_in_walk([native, own_t], refs), [own_t, native])
+            # a log newer than the reading places it (a re-login), so the tie keeps the folder order
+            logged_at[native] = time.time() + 3600
+            self.assertEqual(v.agybuild._homes_in_walk([native, own_t], refs), [native, own_t])
+            # a log reader that raises keeps the folder order
+            def broken(h):
+                raise OSError("log unreadable")
+            with patch.object(acct, "agy_email_at", broken):
+                self.assertEqual(v.agybuild._homes_in_walk([own_t, native], refs), [own_t, native])
+
     def test_agy_home_takes_the_builders_own_signin_or_its_keychain(self):
         """agybuild.home: a builder with neither its own sign-in file nor a builder keychain is refused (never the
         owner's login item); its own file alone is enough (agy-builder-signin)."""

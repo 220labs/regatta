@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- agy-walk-order (2026-12-14): an agy builder tries its homes in the order the owner publishes its logins (the
+  registry's walk), each home placed by its sign-in's address (agy's log, unless a cached reading is newer, the
+  rule the builder's gate judges by), instead of agy's own home first. On the Macs that home holds the second login,
+  so builds ran on it while the walk's first had room. A home whose address reads neither way goes first (a probe
+  that answers teaches it); one signed in as no authorized login, last; an order that does not read keeps the folder
+  order. Ordering only: every home is still judged in full.
+
 - planmerge's git and keel calls take up to 180 s each, not 30 s: on a loaded Linux runner a recount cut at 30 s
   held a clean merge of main for a person ("merged plan headers could not be recounted", main's nightly of
   2026-12-13 and two pull requests' reruns, a different test_vendor case each time), and a settle cut there sent a
