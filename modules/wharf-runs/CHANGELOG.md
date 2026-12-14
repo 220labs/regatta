@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- planmerge's git and keel calls take up to 180 s each, not 30 s: on a loaded Linux runner a recount cut at 30 s
+  held a clean merge of main for a person ("merged plan headers could not be recounted", main's nightly of
+  2026-12-13 and two pull requests' reruns, a different test_vendor case each time), and a settle cut there sent a
+  header-only conflict to a merge run. RenderRelayTests' broker gets a 120 s render budget instead of 20 s, which a
+  stand-in's plain `--dump-dom` overran on a loaded runner (rc 124).
+
 - ci-churn (2026-12-13): `check --ci` asks for a round unless `/finish`'s marker or `--ci-full` says full. A round
   labels the PR `ci-round`, and check-linux runs only the suites the change since an earlier judged head reaches,
   posting `check-linux: round`, which no rule requires, so a round green never lands a PR; a round's wait reads that

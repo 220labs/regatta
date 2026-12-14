@@ -9430,6 +9430,14 @@ class PublishLockTests(unittest.TestCase):
         self.assertEqual(self.ncalls(), 0)
 
 
+# The setUp broker's render budget. It is a wait that ends as soon as the stand-in exits or its output is complete, so
+# a pass never spends it; 20 s failed a stand-in's plain --dump-dom (rc 124, "did not finish in 20 s") on a shared
+# Linux runner at load 20+ on 14 cores, where one short Python process start can stall that long. Every case whose
+# render must succeed takes it, as do the waits that end at an event (a Chrome start, a refusal); the one that proves
+# the timeout (test_a_timeout_keeps_what_chrome_wrote) has a 2 s broker of its own.
+RELAY_BUDGET = 120
+
+
 class RenderRelayTests(unittest.TestCase):
     """renderrelay's broker and chrome-relay, with a stand-in Chrome: what runs, what is refused, where files land."""
 
@@ -9459,7 +9467,7 @@ class RenderRelayTests(unittest.TestCase):
                 return self.real_profile(box, port, reads=reads, ro=ro) + '\n(allow file-write* (subpath "%s"))\n' % stub_out
             walls = patch.object(self.fence, "profile", side_effect=stub_profile)
             walls.start(); self.addCleanup(walls.stop)
-        self.broker = self.broker_for(self.folder, 20)
+        self.broker = self.broker_for(self.folder, RELAY_BUDGET)
 
     def broker_for(self, folder, timeout):
         b = self.rr.Broker(folder, [self.wt, self.tmp], str(self.chrome), timeout=timeout, private=str(self.private))
@@ -9478,8 +9486,10 @@ class RenderRelayTests(unittest.TestCase):
 
     def relay(self, *args, cwd=None, **env):
         e = {**os.environ, **self.broker.env(), **env}
+        # past the client's own wait (REGATTA_RENDER_WAIT: two budgets and 30 s), so a slow render answers as the relay
+        # says, never as this call's TimeoutExpired
         return subprocess.run([str(B / "chrome-relay"), *args], cwd=str(cwd or self.wt), env=e,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=2 * RELAY_BUDGET + 60)
 
     def ran(self):
         return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
@@ -9672,7 +9682,8 @@ class RenderRelayTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(len(r.stdout.encode()), 4096, "stdout relayed up to OUT_MAX")
         self.assertIn("chrome-relay: stdout cut at 4096 bytes\n", r.stderr)
-        self.assertLess(time.monotonic() - t, 10, "drained past OUT_MAX and ended once settled, not at the 20 s timeout")
+        self.assertLess(time.monotonic() - t, 10,
+                        "drained past OUT_MAX and ended once settled, not at the broker's timeout")
         wrap = len("<html><body></body></html>")
         for big, cut in ((4096 - wrap, False), (4097 - wrap, True)):   # exactly OUT_MAX is the whole page, one more is not
             with patch.object(self.rr, "OUT_MAX", 4096), patch.dict(os.environ, CHROME_BIG=str(big)):
@@ -9738,12 +9749,12 @@ class RenderRelayTests(unittest.TestCase):
     def test_no_broker_answers_at_once(self):
         r = subprocess.run([str(B / "chrome-relay"), "--headless", "page.html"], cwd=str(self.wt),
                            env={k: x for k, x in os.environ.items() if k != "REGATTA_RENDER_DIR"},
-                           capture_output=True, text=True, timeout=20)
+                           capture_output=True, text=True, timeout=RELAY_BUDGET)
         self.assertEqual(r.returncode, 127)
         self.assertIn("no render broker", r.stderr)
         quiet = self.root / "quiet"; quiet.mkdir()
         r = subprocess.run([str(B / "chrome-relay"), "--headless", "page.html"], cwd=str(self.wt),
-                           env=dict(os.environ, REGATTA_RENDER_DIR=str(quiet)), capture_output=True, text=True, timeout=20)
+                           env=dict(os.environ, REGATTA_RENDER_DIR=str(quiet)), capture_output=True, text=True, timeout=RELAY_BUDGET)
         self.assertEqual(r.returncode, 127, "a folder with no heartbeat is no broker")
 
     def test_requests_that_are_not_ours_are_left_and_bad_json_is_refused(self):
@@ -9828,7 +9839,7 @@ class RenderRelayTests(unittest.TestCase):
             r = self.relay("--headless", "--dump-dom", "page.html")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stdout.endswith("</svg>"), r.stdout)
-        self.assertLess(time.monotonic() - t, 10, "ended once settled, not at the 20 s timeout")
+        self.assertLess(time.monotonic() - t, 10, "ended once settled, not at the broker's timeout")
         for dom, html in (("<html><body>", True), ("<!DOCTYPE html>\n<HTML lang=en>", True), ("<svg/>", False),
                           ("<?xml version='1.0'?><feed/>", False), ("", False)):
             self.assertEqual(self.rr._html_root(bytearray(dom.encode())), html, dom)
@@ -9837,13 +9848,13 @@ class RenderRelayTests(unittest.TestCase):
         # the request folder sits in the turn's temp folder, a root: a call writing over it could forge another
         # call's answer, and one reading it would read the queue (the build review)
         folder = self.tmp / "regatta-render.x"; folder.mkdir()
-        b = self.broker_for(folder, 20)
+        b = self.broker_for(folder, RELAY_BUDGET)
         (folder / "p.html").write_text("<p>q</p>\n")
         e = dict(os.environ, **b.env())
         for args in (["--headless", "--screenshot=%s/0123456789abcdef.res" % folder, "page.html"],
                      ["--headless", "--dump-dom", str(folder / "p.html")]):
             r = subprocess.run([str(B / "chrome-relay"), *args], cwd=str(self.wt), env=e, capture_output=True,
-                               text=True, timeout=60)
+                               text=True, timeout=2 * RELAY_BUDGET + 60)
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
             self.assertIn("refused", r.stderr)
         self.assertFalse((folder / "0123456789abcdef.res").exists())
@@ -9854,7 +9865,7 @@ class RenderRelayTests(unittest.TestCase):
                      ["--headless", "--dump-dom", str(upper / "P.HTML")],
                      ["--headless", "--dump-dom", "file://" + str(self.tmp / "Regatta-Render.x" / "p.html")]):
             r = subprocess.run([str(B / "chrome-relay"), *args], cwd=str(self.wt), env=e, capture_output=True,
-                               text=True, timeout=60)
+                               text=True, timeout=2 * RELAY_BUDGET + 60)
             self.assertEqual(r.returncode, 2, args[-1] + ": " + r.stdout + r.stderr)
             # the hidden folder's refusal, not "no file": on a case-sensitive disk the upper-case page does not exist
             self.assertIn("is outside the worktree and the turn's temp folder", r.stderr)
@@ -9864,11 +9875,12 @@ class RenderRelayTests(unittest.TestCase):
         self.assertFalse(self.rr._hidden(str(self.tmp / "cafe" / "regatta-render.x" / "a.res"), h))
         self.assertFalse(self.rr._hidden(str(self.tmp / "caf\u00e9" / "regatta-render.xy"), h), "a sibling, not the folder")
         r = subprocess.run([str(B / "chrome-relay"), "--headless", "--screenshot=%s/t.png" % self.tmp, "page.html"],
-                           cwd=str(self.wt), env=e, capture_output=True, text=True, timeout=60)
+                           cwd=str(self.wt), env=e, capture_output=True, text=True, timeout=2 * RELAY_BUDGET + 60)
         self.assertEqual(r.returncode, 0, "the rest of the temp folder renders: " + r.stderr)
 
     def test_the_clients_wait_follows_the_brokers_timeout(self):
-        self.assertEqual(self.broker.env()["REGATTA_RENDER_WAIT"], "70", "2 x 20 s + 30")
+        folder = self.root / "render-20"; folder.mkdir()
+        self.assertEqual(self.broker_for(folder, 20).env()["REGATTA_RENDER_WAIT"], "70", "2 x 20 s + 30")
         folder = self.root / "render-long"; folder.mkdir()
         self.assertEqual(self.broker_for(folder, 900).env()["REGATTA_RENDER_WAIT"], "1830")
 
@@ -9909,7 +9921,7 @@ class RenderRelayTests(unittest.TestCase):
     def test_a_render_whose_turn_ends_after_chrome_wrote_copies_nothing(self):
         work = self.root / "late-private"; work.mkdir()
         got = self.rr.run_one(["--headless", "--screenshot=late2.png", "page.html"], str(self.wt), [str(self.wt)],
-                              str(self.chrome), 20, private=str(work),
+                              str(self.chrome), RELAY_BUDGET, private=str(work),
                               quit=lambda: any(work.rglob("*-late2.png")))
         self.assertIsNone(got)
         self.assertFalse((self.wt / "late2.png").exists())
@@ -9919,7 +9931,7 @@ class RenderRelayTests(unittest.TestCase):
         with patch.dict(os.environ, CHROME_HANG="1", CHROME_SILENT="1", CHROME_PIDFILE=str(pidf)):
             c = subprocess.Popen([str(B / "chrome-relay"), "--headless", "--dump-dom", "page.html"], cwd=str(self.wt),
                                  env=dict(os.environ, **self.broker.env()), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            end = time.monotonic() + 20
+            end = time.monotonic() + RELAY_BUDGET
             while not pidf.exists():
                 self.assertLess(time.monotonic(), end, "Chrome never started")
                 time.sleep(.05)
@@ -9941,7 +9953,7 @@ class RenderRelayTests(unittest.TestCase):
             c = subprocess.Popen([str(B / "chrome-relay"), "--headless", "--screenshot=late.png", "page.html"],
                                  cwd=str(self.wt), env=dict(os.environ, **b.env()), stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL)
-            end = time.monotonic() + 20
+            end = time.monotonic() + RELAY_BUDGET
             while not pidf.exists():
                 self.assertLess(time.monotonic(), end, "Chrome never started")
                 time.sleep(.05)
@@ -10075,7 +10087,7 @@ class RenderRelayTests(unittest.TestCase):
                          str(self.wt), [str(self.wt)], str(priv), out_roots=[str(self.tmp)])
         got = self.rr.run_one(
             ["--headless=new", "--screenshot=" + str(self.tmp / "s.png"), "page.html"],
-            str(self.wt), [str(self.wt)], str(self.chrome), 20, private=str(priv), out_roots=[str(self.tmp)],
+            str(self.wt), [str(self.wt)], str(self.chrome), RELAY_BUDGET, private=str(priv), out_roots=[str(self.tmp)],
         )
         self.assertEqual(got["rc"], 0, got["stderr"])
         self.assertEqual((self.tmp / "s.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
@@ -10094,7 +10106,7 @@ class RenderRelayTests(unittest.TestCase):
                     "REGATTA_RENDER_SHELLS": str(self.root), "STUB_FOO": "1"}
         with patch.dict(os.environ, leak_env):
             got = self.rr.run_one(["--headless=new", "--dump-dom", "page.html"],
-                                  str(self.wt), [str(self.wt)], str(env_chrome), 20, private=str(priv))
+                                  str(self.wt), [str(self.wt)], str(env_chrome), RELAY_BUDGET, private=str(priv))
         self.assertEqual(got["rc"], 0, got["stderr"])
         body = got["stdout"].split("<html>", 1)[1].rsplit("</html>", 1)[0]
         seen = json.loads(body)
@@ -10148,7 +10160,7 @@ class RenderRelayTests(unittest.TestCase):
         with patch.object(self.fence, "profile", self.real_profile):
             if sys.platform == "darwin":
                 got = self.rr.run_one(["--headless=new", "--dump-dom", "page.html"],
-                                      str(self.wt), [str(self.wt)], str(probe_chrome), 20, private=str(priv))
+                                      str(self.wt), [str(self.wt)], str(probe_chrome), RELAY_BUDGET, private=str(priv))
                 self.assertEqual(got["rc"], 0, got["stderr"])
                 verdicts = json.loads(got["stdout"].split("<html>", 1)[1].rsplit("</html>", 1)[0])
                 for k in ("forbidden", "symlink", "users", "private_tmp", "write"):
@@ -10185,7 +10197,7 @@ class RenderRelayTests(unittest.TestCase):
         p = subprocess.Popen(
             [sys.executable, str(B / "renderrelay.py"), "serve",
              "--folder", str(srv_dir), "--read", str(self.wt), "--out", str(self.tmp),
-             "--private", str(srv_priv), "--binary", str(self.chrome), "--timeout", "15"],
+             "--private", str(srv_priv), "--binary", str(self.chrome), "--timeout", str(RELAY_BUDGET)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         try:
@@ -10193,8 +10205,8 @@ class RenderRelayTests(unittest.TestCase):
             r = subprocess.run(
                 [str(B / "chrome-relay"), "--headless=new", "--screenshot=" + str(self.tmp / "srv.png"), "page.html"],
                 cwd=str(self.wt),
-                env=dict(os.environ, REGATTA_RENDER_DIR=str(srv_dir), REGATTA_RENDER_WAIT="15"),
-                capture_output=True, text=True, timeout=30,
+                env=dict(os.environ, REGATTA_RENDER_DIR=str(srv_dir), REGATTA_RENDER_WAIT=str(2 * RELAY_BUDGET + 30)),
+                capture_output=True, text=True, timeout=2 * RELAY_BUDGET + 60,
             )
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual((self.tmp / "srv.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
@@ -10277,7 +10289,7 @@ class RenderRelayTests(unittest.TestCase):
                 r = subprocess.run(
                     [env["KEEL_CHROME"], "--headless=new", "--screenshot=arm-shot.png", "page.html"],
                     cwd=str(box_dir / "copy"), env=dict(os.environ, **env),
-                    capture_output=True, text=True, timeout=30,
+                    capture_output=True, text=True, timeout=2 * RELAY_BUDGET + 60,
                 )
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual((box_dir / "copy/arm-shot.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
