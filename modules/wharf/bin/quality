@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""quality — a change may not make the code worse than its base: the diff ratchet, the trap lint, bash -n, ruff, shellcheck.
+
+  quality [<repo>] --base <ref>|auto   the change since <ref>'s merge base with HEAD (committed files only):
+                                       the ratchet over its files under modules/, the trap lint over its
+                                       files, /bin/bash -n over its shell files, every new `# cq:` marker
+                                       printed as WAIVER, and a bullet it adds under AGENTS.md's Traps
+                                       or to a `.claude/rules/traps-*.md` file held to a `rule:` or `prose:`
+                                       line (and kept out of AGENTS.md once its Traps are the files'
+                                       index), each trap file with a closed, non-empty `paths:`
+                                       frontmatter and a row in that index, no row naming a missing
+                                       file, and no new non-trap `.md` under `.claude/rules/`; ruff over every Python file under modules/ at HEAD;
+                                       shellcheck as a ratchet on its shell files (errors and SC2319 per
+                                       file, never more than at the base); each new `noqa` naming a
+                                       code ruff's select holds and each new `shellcheck disable=` printed as
+                                       WAIVER, and failed without a reason of three words or more
+  quality [<repo>] --whole [--base <ref>|auto]
+                                       hard rules only, over the whole tracked tree: the trap lint, every
+                                       marker's form, /bin/bash -n over every shell file, ruff over every
+                                       Python file under modules/ (the core's suite runs this, so the Linux
+                                       share reaches it); with --base, shellcheck's ratchet on the change since
+                                       that base too, where one resolves
+  quality [<repo>] --fetch-tools <dir> [<name>…]
+                                       fetch the pinned binaries (every tool in settings/tools.json, or those
+                                       named) for this platform into <dir>/<name>-<version>/, each checked by
+                                       sum, and print each one's folder (CI's linux-tools.sh puts them on PATH)
+  options: --waivers (--whole: print every marker, not their count) --advisory (print cut-c's hits)
+           --shellcheck-all (shellcheck over every shell file of the tree, reported by file, never failed:
+           the twin's nightly; D4-A)
+
+`--base auto`: a pull request's merge commit (GITHUB_EVENT_NAME pull_request, HEAD a merge and GITHUB_SHA: GitHub's
+test merge, never a head checkout that merged main) compares against HEAD^1; a shallow checkout (a push or the nightly: check.yml checks out at depth 1) has no base and runs as
+--whole, saying so, and so does a published copy, a HEAD with no AGENTS.md (the public twin, whose pull request
+is a publish of everything since the last one, never one change); anything else compares against origin/main. <repo> defaults
+to the current directory. Exit 0 pass, 1 a finding, 2 usage or a base that cannot be read.
+
+ruff and shellcheck are pinned binaries (settings/tools.json; code-quality S3, D1-A and D4-A), found in the tool dir
+(QUALITY_TOOLS, else the regatta config dir's tools/, where wharf's sync.py fetches ruff on a Mac) and then on PATH. A
+missing one fails where CI's linux-tools.sh ran, which fetches both (LINUX_TOOLS=1, exported by each Linux suite step
+beside its PATH line), and prints `SKIP <name>` anywhere else: a Mac, a Linux session host, the twin's CircleCI job.
+Shellcheck runs serially. Above 256 KiB of source, or after an extended pass dies by SIGKILL, it uses
+--extended-analysis=false and prints a WAIVER naming the file and the unavailable SC2319 analysis. Both ends of
+the ratchet use the same mode; basic lint errors and a failed retry still fail. This bounds extended-analysis
+input, not process RSS, and requires no runner label changes.
+
+What counts and why is lib/qualitylib.py's header; the design is docs/code-quality-2026-11-09.md ("The gate")
+in the regatta repo. Stdlib only, Python 3.9+.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # cq: path-load a tool loading its own lib
+import qualitylib as Q  # noqa: E402
+
+# the marker a finding asks for, spelled in two pieces so this file holds no marker of its own
+HINT = "`#" " cq: %s <why>`"
+
+
+class Report:
+    def __init__(self) -> None:
+        self.fails: list = []
+        self.lines: list = []
+
+    def fail(self, text: str) -> None:
+        self.fails.append(text)
+        self.lines.append("FAIL " + text)
+
+    def say(self, text: str) -> None:
+        self.lines.append(text)
+
+
+def lint_files(rep: Report, texts: dict, advisory: bool) -> int:
+    """The trap lint over {path: text}; returns the advisory count."""
+    adv = 0
+    for rel in sorted(texts):
+        for rule, ln, shown in Q.lint_text(rel, texts[rel]):
+            if rule in Q.ADVISORY:
+                adv += 1
+                if advisory:
+                    rep.say("ADVISORY %s %s:%d: %s" % (rule, rel, ln, shown))
+                continue
+            rep.fail("lint %s %s:%d: %s — %s" % (rule, rel, ln, shown, Q.RULES[rule]))
+    return adv
+
+
+def bash_files(rep: Report, texts: dict) -> int:
+    """/bin/bash -n over every shell file in texts, a few at once (each is a process of its own)."""
+    rels = [rel for rel in sorted(texts) if Q.is_bash(rel, texts[rel])]
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+        errs = list(pool.map(lambda rel: Q.bash_n(texts[rel]), rels))
+    for rel, err in zip(rels, errs):
+        if err:
+            rep.fail("bash -n %s: %s" % (rel, err.replace(Q.BASH + ": line", "line")))
+    return len(rels)
+
+
+def needed(rep: Report, name: str, env: dict, tools: dict) -> str | None:
+    """The binary's path, or None: a FAIL line where linux-tools.sh ran (LINUX_TOOLS=1), a SKIP line elsewhere."""
+    path, said = Q.find_tool(name, env, tools)
+    if path:
+        return path
+    if env.get("LINUX_TOOLS") == "1":
+        rep.fail("%s: %s, where linux-tools.sh ran (LINUX_TOOLS=1), which fetches it; by hand: quality "
+                 "--fetch-tools <dir> %s" % (name, said, name))
+    else:
+        rep.say("SKIP %s: %s" % (name, said))
+    return None
+
+
+def ruff_step(rep: Report, texts: dict, env: dict, tools: dict) -> str:
+    """ruff's select over every Python file under modules/ in texts."""
+    py = {rel: t for rel, t in texts.items() if rel.startswith("modules/") and t is not None and Q.kind(rel, t) == "py"}
+    if not py:   # nothing for ruff to read: no binary is needed, as shellcheck_step returns before asking
+        return "ruff: no Python file"
+    binary = needed(rep, "ruff", env, tools)
+    if not binary:
+        return "ruff not run"
+    hits = Q.ruff_hits(binary, py)
+    for rel, ln, msg in hits:
+        rep.fail("ruff %s:%d: %s; fix it, or mark the line `#" " noqa: <code> <why>`" % (rel, ln, msg))
+    return "ruff %d files, %d hits" % (len(py), len(hits))
+
+
+def shellcheck_step(rep: Report, names: list, base: dict, head: dict, moved_from: dict, env: dict, tools: dict) -> str:
+    """shellcheck's ratchet: per changed shell file, its errors and SC2319 findings at HEAD may not outnumber the
+    base's (a renamed file's base is its source)."""
+    rels = [p for p in names if p.startswith(("modules/", ".github/")) and Q.is_bash(p, head.get(p))]
+    if not rels:
+        return "shellcheck: no shell file changed"
+    binary = needed(rep, "shellcheck", env, tools)
+    if not binary:
+        return "shellcheck not run"
+    olds = {p: old_text(p, base, moved_from) for p in rels}
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+        found = list(pool.map(lambda p: shellcheck_pair(binary, p, olds[p], head[p]), rels))
+    was = dict(zip(rels, (pair[0] for pair in found)))
+    now = dict(zip(rels, (pair[1] for pair in found)))
+    again = [p for p in rels if now[p] and olds[p] is not None]
+    before = after = 0
+    for p in rels:
+        old, new = was.get(p, []), now[p]
+        before, after = before + len(old), after + len(new)
+        # per code: one code's fall never pays for another's rise (a malformed directive's SC1073 hides the rest)
+        was_n, now_n = Counter(sc_code(h) for h in old), Counter(sc_code(h) for h in new)
+        rose = sorted(c for c in now_n if now_n[c] > was_n[c])
+        if not rose:
+            continue
+        seen = Counter((code, text) for _, code, text in old)
+        added = []
+        for hit in new:
+            if seen[(hit[1], hit[2])] > 0:
+                seen[(hit[1], hit[2])] -= 1
+            elif sc_code(hit) in rose:
+                added.append("%d: %s" % (hit[0], hit[1]))
+        rep.fail("shellcheck %s: %s (%s); fix it, or say why on the line above with `#" " shellcheck "
+                 "disable=<code> # <why>`" % (p, ", ".join("%s rose %d -> %d" % (c, was_n[c], now_n[c]) for c in rose),
+                                             "; ".join(added[:5])))
+    return "shellcheck %d files, %d errors and SC2319 at HEAD (%d at the base of the %d that hold any)" % (
+        len(rels), after, before, len(again))
+
+
+def shellcheck_pair(binary: str, rel: str, base: str | None, head: str) -> tuple[list, list]:
+    """Compare like modes: a fallback at either end requires basic analysis at both ends."""
+    # Avoid starting an expensive extended pass when the other side already exceeds its workload bound.
+    full = max(len(head.encode("utf-8")), len((base or "").encode("utf-8"))) <= Q.SC_EXTENDED_MAX_BYTES
+    if not full:
+        Q.shellcheck_fallback(rel, "HEAD or base exceeds the %d-byte extended-analysis limit" % Q.SC_EXTENDED_MAX_BYTES)
+    now, full = Q.shellcheck_hits(binary, rel, head, extended=full)
+    was = []
+    # A file with no HEAD findings cannot have risen; read the base only where it matters.
+    if now and base is not None:
+        was, base_full = Q.shellcheck_hits(binary, rel, base, extended=full)
+        if full and not base_full:
+            now, _ = Q.shellcheck_hits(binary, rel, head, extended=False)
+    return was, now
+
+
+def sc_code(hit: tuple) -> str:
+    """A shellcheck_hits entry's code: SC2319, SC1073 …"""
+    return hit[1].split(" ", 1)[0]
+
+
+def old_text(rel: str, base: dict, moved_from: dict) -> str | None:
+    """rel's text at the base, or its rename's source's (git's -B -M pairing)."""
+    return base.get(rel) if base.get(rel) is not None else base.get(moved_from.get(rel, ""))
+
+
+def read_kind(path: str, text: str | None, head_kind: str | None) -> str | None:
+    """The kind to read a base text as: its own, unless that is "other" (no suffix, no #! line) and HEAD's file is
+    code, as when a #! line or a .py was added; a file that was code of another kind keeps its own (a shim left
+    where a tool moved, a rewrite into another language)."""
+    own = Q.kind(path, text)
+    return head_kind if own == "other" and head_kind else own
+
+
+def old_pools(names: list, base: dict, head: dict, moved_from: dict, read) -> dict:
+    """{path: Counter of the base's markers it may claim}: one Counter per base file, shared by the path itself and
+    every rename or copy git pairs with it, so a marker the base held once is excused once, not once a copy."""
+    pools, out = {}, {}
+    target_of = {s: t for t, s in moved_from.items()}
+    for rel in names:
+        src = rel if base.get(rel) is not None else moved_from.get(rel, "")
+        if src not in pools:
+            now = rel if head.get(rel) is not None else target_of.get(rel)   # a path gone at HEAD: its rename's
+            hk = Q.kind(now, head[now]) if now and head.get(now) is not None else None
+            pools[src] = Counter(read(src, base.get(src), read_kind(src, base.get(src), hk)))
+        out[rel] = pools[src]
+    return out
+
+
+def markers_step(rep: Report, names: list, base: dict, head: dict, moved_from: dict) -> int:
+    """Each new noqa (a code ruff's select holds) and shellcheck directive: a WAIVER line, failed without a reason;
+    `disable=all` fails whatever it says. A renamed file's markers are its source's, so a move adds none."""
+    n = 0
+    pools = old_pools(names, base, head, moved_from, lambda p, t, k: [m[1:] for m in Q.tool_markers(p, t, k)])
+    for rel in names:
+        if not rel.startswith(("modules/", ".github/")):
+            continue
+        old = pools[rel]
+        for ln, what, reason in Q.tool_markers(rel, head.get(rel)):
+            if old[(what, reason)] > 0:
+                old[(what, reason)] -= 1
+                continue
+            codes = what.lower().split("=", 1)[-1].split(",")
+            if "all" in codes or any("-" in c for c in codes):
+                rep.fail("waiver %s:%d: %s turns checks off by the hundred: name the codes" % (rel, ln, what))
+            elif sum(1 for w in reason.split() if any(ch.isalnum() for ch in w)) < 3:   # a dash or a `#` is no word
+                rep.fail("waiver %s:%d: %s — say why on the line, in three words or more" % (rel, ln, what))
+            else:
+                n += 1
+                rep.say("WAIVER %s:%d %s %s" % (rel, ln, what, reason))
+    return n
+
+
+def shellcheck_all(rep: Report, texts: dict, env: dict, tools: dict) -> str:
+    """--shellcheck-all: every shell file of the tree, its errors and SC2319 findings by file; reported, never failed
+    (the twin's nightly reads the trend, D4-A), bar a binary missing on Linux."""
+    rels = [p for p in sorted(texts) if p.startswith(("modules/", ".github/")) and Q.is_bash(p, texts[p])]
+    binary = needed(rep, "shellcheck", env, tools)
+    if not binary:
+        return "shellcheck-all not run"
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+        found = list(pool.map(lambda p: Q.shellcheck_hits(binary, p, texts[p])[0], rels))
+    by = Counter()
+    for p, hits in zip(rels, found):
+        for ln, code, _ in hits:
+            by[code.split()[0]] += 1
+            rep.say("SHELLCHECK %s:%d: %s" % (p, ln, code))
+    return "shellcheck-all %d files, %d findings (%s)" % (len(rels), sum(by.values()),
+                                                         ", ".join("%s %d" % kv for kv in by.most_common()) or "none")
+
+
+def change(root: str, ref: str) -> tuple:
+    """(merge base, changed paths, {path: base text}, {path: HEAD text}) of the change since ref."""
+    mb = Q.git(root, "merge-base", ref, "HEAD").strip()
+    names = [p for p in Q.git(root, "-c", "core.quotePath=false", "diff", "--name-only", "-z", "--no-renames",
+                              mb, "HEAD").split("\0") if p]
+    return mb, names, Q.blobs(root, mb, names), Q.blobs(root, "HEAD", names)
+
+
+def head_python(root: str) -> dict:
+    """{path: text} of every regular file under modules/ at HEAD that is Python, by suffix or first line, whatever
+    its name (`tool.v2` with a python #! line too): the files --whole's kind() picks from the tree."""
+    rels = []
+    for row in Q.git(root, "ls-tree", "-r", "-z", "HEAD", "--", "modules").split("\0"):
+        meta, _, rel = row.partition("\t")
+        if rel and meta.split(" ")[0] in ("100644", "100755"):
+            rels.append(rel)
+    return {p: t for p, t in Q.blobs(root, "HEAD", rels).items() if t is not None and Q.kind(p, t) == "py"}
+
+
+def fetch_main(args: list, env: dict) -> int:
+    i = args.index("--fetch-tools")
+    if i + 1 >= len(args):
+        print(__doc__, file=sys.stderr)
+        return 2
+    dest, names = args[i + 1], args[i + 2:]
+    try:
+        tools = Q.load_tools(env)
+        for name in names or sorted(tools):
+            if name not in tools:
+                raise ValueError("no tool %s in tools.json" % name)
+            print(os.path.dirname(Q.fetch_tool(name, os.path.abspath(dest), env, tools)))
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+        print("quality --fetch-tools: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+def whole(root: str, rep: Report, args: list, env: dict, tools: dict, ref: str | None) -> str:
+    paths = Q.tracked(root)
+    texts = {p: Q.read_tree(root, p) for p in paths}
+    adv = lint_files(rep, texts, "--advisory" in args)
+    by, total = {}, 0
+    for rel in sorted(texts):
+        for ln, (name, reason) in sorted(Q.waivers(texts[rel]).items()):
+            if not rel.startswith(("modules/", ".github/")):
+                continue
+            problem = Q.waiver_problem(name, reason)
+            if problem:
+                rep.fail("waiver %s:%d: cq: %s %s — %s" % (rel, ln, name, reason, problem))
+                continue
+            total += 1
+            by[name] = by.get(name, 0) + 1
+            if "--waivers" in args:
+                rep.say("WAIVER %s:%d cq: %s %s" % (rel, ln, name, reason))
+    nb = bash_files(rep, {p: t for p, t in texts.items() if p.startswith(("modules/", ".github/"))})
+    tools_said = [ruff_step(rep, texts, env, tools)]
+    if ref is not None:   # --whole --base: shellcheck's ratchet on the change, which the Linux share reaches this way
+        mb, names, base, head = change(root, ref)
+        tools_said.append(shellcheck_step(rep, names, base, head, renames(root, mb), env, tools))
+    if "--shellcheck-all" in args:
+        tools_said.append(shellcheck_all(rep, texts, env, tools))
+    return "%d files read; %d markers in the tree (%s); %d advisory; bash -n %d files under %s %s; %s" % (
+        len(paths), total, ", ".join("%s %d" % kv for kv in sorted(by.items())) or "none", adv, nb,
+        Q.BASH, Q.bash_version(), "; ".join(tools_said))
+
+
+def renames(root: str, mb: str) -> dict:
+    """{target: source} of each rename or copy git detects into modules/ and .github/ since mb; -B also pairs a move that left
+    a shim at the old path (git reports it as a copy). Detected over the whole tree, then kept by target: a pathspec would
+    hide a source outside the two trees, and a file moved in would read as new, every finding and directive its own."""
+    out = Q.git(root, "-c", "core.quotePath=false", "diff", "-B", "-M", "--name-status", "-z", mb, "HEAD").split("\0")
+    pairs, i = {}, 0
+    while i < len(out) and out[i]:
+        status = out[i]
+        if status[:1] in ("R", "C") and i + 2 < len(out):
+            if out[i + 2].startswith(("modules/", ".github/")):
+                pairs[out[i + 2]] = out[i + 1]
+            i += 3
+        else:
+            i += 2
+    return pairs
+
+
+def keeps_trap_files(root: str, mb: str) -> bool:
+    """Whether the repo keeps its traps in `.claude/rules/traps-*.md` at the base or HEAD: a trap file is there, or
+    AGENTS.md's Traps names them. Only such a repo refuses a stray rules file; another one's `.claude/rules/` is its
+    own. A tree that cannot be read counts as keeping them (the refusal stands: never a silent pass)."""
+    for ref in (mb, "HEAD"):
+        try:
+            files = Q.git(root, "ls-tree", "-r", "--name-only", "-z", ref, "--", ".claude/rules").split("\0")
+            agents = Q.blobs(root, ref, ["AGENTS.md"]).get("AGENTS.md")
+        except (Q.GitError, subprocess.TimeoutExpired):
+            return True
+        if any(Q.is_trap_file(p) for p in files) or Q.TRAP_INDEX in Q.traps_section(agents):
+            return True
+    return False
+
+
+def traps_step(rep: Report, root: str, mb: str, names: list, base: dict, head: dict) -> None:
+    """The trap-bullet rule over the change: AGENTS.md's Traps and the `.claude/rules/traps-*.md` files they moved to
+    (traps-scoped). A bullet moved between them is no new trap; a new one names its `rule:` or `prose:`; none goes
+    in AGENTS.md once its Traps are the files' index; a trap file has closed `paths:` frontmatter and an index row;
+    a new `.md` under `.claude/rules/` that is no trap file is refused where the repo keeps its traps in files
+    (Q.is_stray_rule says why); an index row naming no file fails. A tree that cannot be listed fails, never passes. One FAIL a bullet."""
+    strays = [rel for rel in names if Q.is_stray_rule(rel) and head.get(rel) is not None and base.get(rel) is None]
+    if strays and keeps_trap_files(root, mb):
+        for rel in strays:
+            rep.fail("trap %s: a new rule file the trap rule never reads; a trap file is `.claude/rules/traps-<theme>.md`, "
+                     "top level, `paths:` frontmatter and a row in AGENTS.md's Traps index" % rel)
+    traps = [p for p in names if p == "AGENTS.md" or Q.is_trap_file(p)]
+    if traps:
+        try:
+            base_files = tuple(Q.git(root, "ls-tree", "-r", "--name-only", "-z", mb, "--", ".claude/rules").split("\0"))
+        except (Q.GitError, subprocess.TimeoutExpired) as e:
+            rep.fail("trap: the base's .claude/rules could not be listed (%s), so whether AGENTS.md's Traps are the "
+                     "files' index is judged from its text alone" % str(e)[:120])
+            base_files = ()
+        indexed = Q.traps_added_to_index(base.get("AGENTS.md"), head.get("AGENTS.md"), base_files)
+        for ln, key in indexed:
+            rep.fail("trap AGENTS.md:%d: a new trap (%s) goes in the `.claude/rules/traps-*.md` file whose paths it is "
+                     "about, which AGENTS.md's Traps index names, never in that section" % (ln, key[:80]))
+        at = {ln for ln, _ in indexed}
+        for rel, ln, key in Q.new_traps_in({p: base.get(p) for p in traps}, {p: head.get(p) for p in traps}):
+            if rel == "AGENTS.md" and ln in at:
+                continue   # the line above already fails this bullet
+            rep.fail("trap %s:%d: a new trap (%s) names no `rule: <name>` and says no `prose: <why a scan "
+                     "cannot>`" % (rel, ln, key[:80]))
+    if traps or any(p.startswith(Q.RULES_DIR) for p in names):
+        # every trap file at HEAD, changed or not: a branch that drops an index row leaves its file unchanged
+        try:
+            files = [p for p in Q.git(root, "ls-tree", "-r", "--name-only", "-z", "HEAD", "--", ".claude/rules").split("\0")
+                     if Q.is_trap_file(p)]
+            texts = Q.blobs(root, "HEAD", files + ["AGENTS.md"])
+        except (Q.GitError, subprocess.TimeoutExpired) as e:
+            rep.fail("trap: HEAD's trap files could not be read (%s), so their form is unjudged" % str(e)[:120])
+            return
+        agents = texts.pop("AGENTS.md", None)
+        if agents is None:
+            return
+        for rel, why in Q.trap_file_problems(texts, agents):
+            rep.fail("trap %s: %s" % (rel, why))
+
+
+def diff(root: str, rep: Report, ref: str, args: list, env: dict, tools: dict) -> str:
+    mb, names, base, head = change(root, ref)
+    mods = [p for p in names if p.startswith("modules/")]
+    before, after, rose = dict.fromkeys(Q.METRICS, 0), dict.fromkeys(Q.METRICS, 0), {}
+    # a rename or a move of a giant is no file crossing the line anew: git's rename detection pairs each target
+    # with its source, and only a target whose source was a giant is excused
+    moved_from = renames(root, mb)
+    Q.CACHE = True
+    # the base side read as the kind HEAD gives the file (or its rename's target): a #! line or a .py added makes
+    # old code countable, which is no rise
+    target_of = {src: t for t, src in moved_from.items()}
+    def base_kind(rel: str) -> str | None:
+        t = rel if head.get(rel) is not None else target_of.get(rel)
+        return Q.kind(t, head[t]) if t and head.get(t) is not None else None
+    for rel in mods:
+        # a file moved in from outside modules/ keeps its source as its base side: no source line reaches `before`
+        # otherwise, and the move would read as new code (a source inside modules/ is counted under its own name)
+        btext, src = base.get(rel), moved_from.get(rel)
+        if btext is None and src is not None and not src.startswith("modules/"):
+            btext = base.get(src) or Q.blobs(root, mb, [src])[src]
+        cb, _, nb = Q.file_metrics(rel, btext, read_kind(rel, btext, base_kind(rel)))
+        ch, wh, nh = Q.file_metrics(rel, head.get(rel))
+        for k in Q.METRICS:
+            before[k] += cb[k]
+            after[k] += ch[k]
+            if ch[k] > cb[k]:
+                rose.setdefault(k, []).append("%s (%d -> %d)" % (rel, cb[k], ch[k]))
+        code = Q.kind(rel, head.get(rel)) != "other" and not Q.is_test(rel)
+        was_giant = src is not None and Q.file_metrics(src, base.get(src) or Q.blobs(root, mb, [src])[src])[2] > Q.GIANT
+        if code and nh > Q.GIANT >= nb and not was_giant and not Q.marked_anywhere(wh, ("giant", "new-giant")):
+            rep.fail("new-giant %s crossed %d lines (%d -> %d): split it, or mark the file %s"
+                     % (rel, Q.GIANT, nb, nh, HINT % "new-giant"))
+    for k in Q.METRICS:
+        if before[k] or after[k]:
+            state = "same" if after[k] == before[k] else "better" if after[k] < before[k] else \
+                "FAIL" if k in Q.FAIL_METRICS else "WARN"
+            rep.say("  %-15s %5d -> %-5d %s" % (k, before[k], after[k], state))
+    for k in Q.FAIL_METRICS:
+        if after[k] > before[k]:
+            rep.fail("%s rose by %d (%s): %s; fix it, or mark the line %s" % (
+                k, after[k] - before[k], Q.METRICS[k][1], "; ".join(rose.get(k, [])), HINT % k))
+    for k in Q.REPORT_METRICS:
+        if after[k] > before[k]:
+            rep.say("WARN %s rose by %d (%s; reported, not failed): %s" % (
+                k, after[k] - before[k], Q.METRICS[k][1], "; ".join(rose.get(k, []))))
+    adv = lint_files(rep, {p: head.get(p) for p in names}, "--advisory" in args)
+    nw = 0
+    cq_pools = old_pools(names, base, head, moved_from, lambda p, t, k: list(Q.waivers(t).values()))
+    for rel in names:
+        if not rel.startswith(("modules/", ".github/")):
+            continue
+        # by count, not by text: a marker copied beside an old one with the same words is new, and printed
+        old = cq_pools[rel]
+        for ln, (name, reason) in sorted(Q.waivers(head.get(rel)).items()):
+            if old[(name, reason)] > 0:
+                old[(name, reason)] -= 1
+                continue
+            problem = Q.waiver_problem(name, reason)
+            if problem:
+                rep.fail("waiver %s:%d: cq: %s %s — %s" % (rel, ln, name, reason, problem))
+            else:
+                nw += 1
+                rep.say("WAIVER %s:%d cq: %s %s" % (rel, ln, name, reason))
+    traps_step(rep, root, mb, names, base, head)
+    nb = bash_files(rep, {p: head.get(p) for p in names if p.startswith(("modules/", ".github/"))})
+    nw += markers_step(rep, names, base, head, moved_from)
+    rt = ruff_step(rep, head_python(root), env, tools)
+    st = shellcheck_step(rep, names, base, head, moved_from, env, tools)
+    rep.lines.insert(0, "quality: merge base %s, %d changed files, %d under modules/" % (mb[:12], len(names), len(mods)))
+    return "%d new markers; %d advisory; bash -n %d files under %s %s; %s; %s" % (
+        nw, adv, nb, Q.BASH, Q.bash_version(), rt, st)
+
+
+def main(argv: list) -> int:
+    t0 = time.time()
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv else 2
+    args, env = list(argv), dict(os.environ)
+    if "--fetch-tools" in args:
+        return fetch_main(args, env)
+    root = os.path.abspath(args.pop(0)) if not args[0].startswith("-") else os.getcwd()
+    if not os.path.isdir(root):
+        print("quality: no such directory: %s" % root, file=sys.stderr)
+        return 2
+    try:   # the checkout's top, so a run from a subdirectory reads the paths the rules name (modules/…)
+        root = Q.git(root, "rev-parse", "--show-toplevel").strip() or root
+    except (Q.GitError, OSError, subprocess.TimeoutExpired):
+        pass
+    whole_mode = "--whole" in args
+    if "--base" in args and args.index("--base") + 1 < len(args):
+        ref, said = Q.resolve_base(root, args[args.index("--base") + 1], env)
+    elif whole_mode and "--base" not in args:
+        ref, said = None, "--whole"
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    rep = Report()
+    try:
+        tools = Q.load_tools(env)
+        if whole_mode:
+            tail = whole(root, rep, args, env, tools, ref)
+            if said != "--whole":
+                rep.lines.insert(0, "quality: --whole; shellcheck's ratchet: %s" % (
+                    said if ref is not None else said + ": no change to judge"))
+        elif ref is None:
+            rep.say("quality: %s: hard rules only, over the whole tree" % said)
+            tail = whole(root, rep, args, env, tools, None)
+        else:
+            tail = diff(root, rep, ref, args, env, tools)
+            rep.lines.insert(0, "quality: %s" % said)
+    except (Q.GitError, Q.ToolError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+        print("quality: cannot read the change: %s" % e, file=sys.stderr)
+        return 2
+    for ln in rep.lines:
+        print(ln)
+    verdict = "FAIL — %d finding(s)" % len(rep.fails) if rep.fails else "PASS"
+    print("quality: %s; %s; %.1f s" % (verdict, tail, time.time() - t0))
+    return 1 if rep.fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

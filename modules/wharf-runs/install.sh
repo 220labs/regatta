@@ -8,6 +8,17 @@
 #                load. The sweep only judges until `autofinish arm` is run on this Mac; armed, it
 #                starts an idle branch's /finish by the start rules in its header.
 #   --remove     unload that agent and delete its plist
+#   --schedule-probe [--dry-run]
+#                write and load a second agent, `dev.regatta.canary-probe`: `bin/canary-probe` daily at
+#                04:30 (WHARF_RUNS_PROBE_TIME), the per-login canary of docs/orca-launcher-2026-10-24.md
+#                (S6): an interactive start of each enabled login on this Mac, a beat at its first turn.
+#                Install it on a Mac that runs unattended work, never by default: the install is the
+#                config that names the host. --dry-run prints the plist and writes and loads nothing.
+#                `clock check` reads it as an agent-run job on launchd unless wharf-runs/clock-scripts
+#                lists `dev.regatta.canary-probe` (the clock's DEFAULT_SCRIPTS does; an overlay's list
+#                replaces them: add the label there first)
+#   --remove-probe  unload that agent, delete its plist and the probe beats and starts in the canary
+#                dir (a removed job's beats would fail `clock canary check` for good)
 # Nothing here runs by itself: the job exists only after someone runs --schedule. Where an overlay is
 # installed (the config dir's `regatta/overlay` marker) it schedules the sweep itself — through its old path, an
 # exec shim into this module — so --schedule refuses there: two sweeps would start one branch twice. On a Mac
@@ -25,6 +36,8 @@
 #                          <wharf-runs/label-prefix>.autofinish where that key is set)
 #   WHARF_RUNS_LOG_DIR     the job's log folder   (default ~/Library/Logs/regatta)
 #   WHARF_RUNS_OS          this system's name     (default `uname`; Darwin is a Mac, anything else not)
+#   WHARF_RUNS_PROBE_LABEL the probe job's label  (default dev.regatta.canary-probe)
+#   WHARF_RUNS_PROBE_TIME  its daily HH:MM        (default 04:30, this Mac's local time)
 # The plist records the path of the autofinish it was installed from: from a linked worktree it names
 # the main checkout instead (as aurora's install.sh does), since /finish removes a worktree.
 set -eu
@@ -54,6 +67,10 @@ if [ "$os" = Darwin ]; then lc=${WHARF_RUNS_LAUNCHCTL:-launchctl}; else lc=${WHA
 logs=${WHARF_RUNS_LOG_DIR:-$HOME/Library/Logs/regatta}
 uid=$(id -u)
 plist="$la/$label.plist"
+plabel=${WHARF_RUNS_PROBE_LABEL:-dev.regatta.canary-probe}
+pplist="$la/$plabel.plist"
+ptime=${WHARF_RUNS_PROBE_TIME:-04:30}
+canary_dir=${CLOCK_CANARY_DIR:-$HOME/Library/Logs/claude-weekly/canary}
 
 case "${1:-}" in
   --check)
@@ -97,6 +114,16 @@ report = capability(common, *sys.argv[2:5])
 for key in ("schedule", "word list", "finish"):
     print("%-12s %s" % (key + ":", report[key]))
 PY_CHECK
+    # the probe job is a launchd one, for a Mac that runs unattended work: off a Mac there is none to report
+    if [ "$os" = Darwin ] && [ -f "$here/bin/canary-probe" ]; then
+      if "$lc" print "gui/$uid/$plabel" >/dev/null 2>&1; then
+        echo "probe:       loaded ($plabel, daily)"
+      elif [ -f "$pplist" ]; then
+        echo "probe:       plist written but not loaded ($pplist)"
+      else
+        echo "probe:       off (sh $here/install.sh --schedule-probe; a Mac that runs unattended work)"
+      fi
+    fi
     exit $rc
     ;;
   --schedule)
@@ -139,6 +166,47 @@ PY
     for old in $old_labels; do "$lc" bootout "gui/$uid/$old" 2>/dev/null || true; rm -f "$la/$old.plist"; done
     echo "wharf-runs: removed $label"
     ;;
-  "") echo "wharf-runs: the plugin needs no install; --schedule adds the autofinish sweep, --check says what is found" ;;
-  *) echo "usage: install.sh [--check | --schedule | --remove]" >&2; exit 2 ;;
+  --schedule-probe)
+    [ -f "$here/bin/canary-probe" ] || { echo "wharf-runs: no bin/canary-probe in $here — nothing to schedule" >&2; exit 1; }
+    case "$ptime" in [0-1][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;; *) echo "wharf-runs: WHARF_RUNS_PROBE_TIME $ptime is not HH:MM" >&2; exit 2;; esac
+    case "${2:-}" in ""|--dry-run) ;; *) echo "usage: install.sh --schedule-probe [--dry-run]" >&2; exit 2;; esac
+    dry=0; [ "${2:-}" = --dry-run ] && dry=1
+    [ "$dry" = 1 ] || mkdir -p "$la" "$logs"
+    python3 - "$job" "$plabel" "$pplist" "$logs" "$ptime" "$dry" <<'PY'
+import os, plistlib, sys
+here, label, out, logs, hhmm, dry = sys.argv[1:7]
+env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + os.path.expanduser("~/.local/bin")}
+for k in ("REGATTA_CONFIG", "REGATTA_HOME", "CLAUDE_REPOS_JSON", "CLOCK_CANARY_DIR"):
+    if os.environ.get(k):
+        env[k] = os.environ[k]
+hour, minute = (int(x) for x in hhmm.split(":"))
+plist = {
+    "Label": label,
+    "ProgramArguments": ["/usr/bin/python3", os.path.join(here, "bin", "canary-probe")],
+    # a calendar time: a Mac asleep at 04:30 runs it at the wake, once
+    "StartCalendarInterval": {"Hour": hour, "Minute": minute},
+    "EnvironmentVariables": env,
+    "StandardOutPath": os.path.join(logs, "canary-probe.log"),
+    "StandardErrorPath": os.path.join(logs, "canary-probe.log"),
+}
+if dry == "1":
+    print("would write %s and load it:" % out)
+    print(plistlib.dumps(plist).decode())
+else:
+    with open(out, "wb") as f:
+        plistlib.dump(plist, f)
+PY
+    [ "$dry" = 1 ] && { echo "wharf-runs: dry run: nothing written, nothing loaded"; exit 0; }
+    "$lc" bootout "gui/$uid/$plabel" 2>/dev/null || true
+    "$lc" bootstrap "gui/$uid" "$pplist" 2>/dev/null || { sleep 2; "$lc" bootstrap "gui/$uid" "$pplist"; }
+    echo "wharf-runs: scheduled $plabel (canary-probe daily at $ptime) — $pplist"
+    ;;
+  --remove-probe)
+    "$lc" bootout "gui/$uid/$plabel" 2>/dev/null || true
+    rm -f "$pplist"
+    rm -f "$canary_dir/probe.beat" "$canary_dir"/probe@*.beat "$canary_dir"/probe@*.start
+    echo "wharf-runs: removed $plabel and the probe beats in $canary_dir"
+    ;;
+  "") echo "wharf-runs: the plugin needs no install; --schedule adds the autofinish sweep, --schedule-probe the daily per-login probe, --check says what is found" ;;
+  *) echo "usage: install.sh [--check | --schedule | --remove | --schedule-probe [--dry-run] | --remove-probe]" >&2; exit 2 ;;
 esac

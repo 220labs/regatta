@@ -33,6 +33,10 @@ YARD = "yard"
 TTL = 900          # a skipper's lease runs 15 minutes past its last renewal; the sidecar renews every 5
 REFUSED_EXIT = 4   # what every fenced verb exits with on a refusal (wharf's 4 already reads "not yours now")
 STAND_DOWN = "stand down (helm skipper --stand-down)"
+# A lease's optional `kind` (ships-default S1): `adopted`, a ship the yard's net made from a queue job (bin/adoptlib.py),
+# which skipperlib.needs() counts only while a run's ask is open, and the sidecar takes only then. Carried through every
+# take and hand-back; a lease with none is every other ship's, as before.
+KINDS = ("adopted",)
 
 
 class Unreadable(Exception):
@@ -110,15 +114,19 @@ def note(pid, word, rec, **extra):
     return _event(pid, word, rec, **extra)
 
 
-def write_yard(pid, scope, host, why, event="held by yard"):
+def write_yard(pid, scope, host, why, event="held by yard", kind=None):
     """The yard holds the ship: gen 0 on a ship with no lease yet (wharf apply --yard), else the gen
-    after the file's (a skipper stood down, or S5's tick saw a lapse). One event, `event`."""
+    after the file's (a skipper stood down, or S5's tick saw a lapse). One event, `event`. KIND (KINDS),
+    else the file's own, stays on the lease."""
     if not helmlib.plan_dir(pid).is_dir():
         raise FileNotFoundError("no ship %s here (%s)" % (pid, helmlib.plan_dir(pid)))
     with helmlib.locked(pid):
         cur = read(pid)   # Unreadable propagates: an unreadable lease is never overwritten as if absent
         rec = {"holder": YARD, "scope": scope, "host": host, "account": None, "gen": 0 if cur is None else cur["gen"] + 1,
                "since": helmlib.now(), "until": None, "session": None, "pid": None, "why": why}
+        kind = kind or (cur or {}).get("kind")
+        if kind in KINDS:
+            rec["kind"] = kind
         _save(pid, rec)
         _event(pid, event, rec)
     return rec
@@ -315,10 +323,23 @@ def lapsed(pid, now=None, rec=None):
 
 
 def ended(pid):
-    """True once every ship recorded in the plan has ended (wharf's `ended` on its blueprint record):
-    a landed ship's lease is history, never held or renewed."""
-    bps = [r for r in ((helmlib.load_plan(pid) or {}).get("blueprints") or {}).values() if isinstance(r, dict)]
+    """True once every ship recorded in the plan has ended (wharf's `ended` on its blueprint record), or the yard's
+    net marked its adopted ship ended (every task launched or left; bin/adoptlib.py): a landed ship's lease is history,
+    never held or renewed."""
+    plan = helmlib.load_plan(pid) or {}
+    if isinstance(plan.get("adopted"), dict) and plan["adopted"].get("ended"):
+        return True
+    bps = [r for r in (plan.get("blueprints") or {}).values() if isinstance(r, dict)]
     return bool(bps) and all(r.get("ended") for r in bps)
+
+
+def kind(pid, rec=None):
+    """The lease's kind (KINDS), or None: no lease, none written, or a file that does not read."""
+    try:
+        rec = rec if rec is not None else read(pid)
+    except Unreadable:
+        return None
+    return (rec or {}).get("kind") if (rec or {}).get("kind") in KINDS else None
 
 
 def leases(scope=None, include_ended=False):

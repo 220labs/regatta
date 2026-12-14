@@ -2,12 +2,17 @@
 # Tests for bin/paste-paths — the built-in cases, then two fixture files through the real CLI.
 #   bash modules/keel/tests/paste-paths.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 T=$(cd "$T" && pwd -P)  # /var is /private/var: the hand-over line's file link is compared resolved anyway
 # before any case moves HOME: a scratch config dir, the owner Sam (tests/config.sh)
 . "$(dirname "$0")/config.sh"; keel_config "$T/config"
+# Legacy absolute-path fixtures are syntax cases, not files on this terminal.
+export REGATTA_LAPTOP=paste-tests-other-terminal
+unset REGATTA_LAPTOPS   # read before REGATTA_LAPTOP: a caller's list naming this Mac would make it the laptop
 fails=0
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 # The hand-over line (bin/keel line_findings): what this Mac knows, pinned to the suite. A stub CLI
 # makes the page owed (the hook never runs it): as course with D-items, else as local, and as space
 # (2026-10-14, 2026-10-26). SPACESHEEP_CONFIG_DIR: never the Mac's own mirror.json, so a running mirror
@@ -18,16 +23,19 @@ printf '#!/bin/sh\nexit 9\n' > "$T/spacesheep"; chmod +x "$T/spacesheep"
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_HOOK_NO_SHEEP
 unset CLAUDE_CODE_SESSION_ID CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
 for v in $(env | sed -n 's/^\(DISPATCH_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done   # a dispatched run's, by pattern: a fixed list goes stale
+unset KEEL_PASTE_PROBE_SCALE   # the self-test judges the live deadlines; the cases that want a scale set it
 unset BASH_ENV   # a CI job's PATH, re-read by every bash stub (keel.sh says why)
 form() {  # form <doc>: its spacesheep page — the form since 2026-10-14; unpinned, any page passes
   echo "https://spacesheep.dev/@sam/$(basename "$1" .md)"; }
 SPACE=https://spacesheep.dev/@sam/orch
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has() { case "$1" in *"$2"*) echo "  ok   $3" ;; *) echo "  FAIL $3: [$2] not in [$1]"; fails=$((fails+1)) ;; esac; }
 
 python3 "$B/paste-paths" --self-test > "$T/self" 2>&1; rc=$?
 check "$rc" 0 "self-test exits 0"
 check "$(grep -c '^FAIL' "$T/self")" 0 "self-test has no FAIL line"
+# a failing self-test shows what it printed beyond its ok lines: a CI runner's exit 1 with no FAIL line (a traceback)
+# was blind twice on rabbit-holes S8's landing, and never reproduced off the runner (2026-11-30)
+[ "$rc" = 0 ] || { echo "  -- the self-test's other lines:"; grep -v '^ok' "$T/self" | sed 's/^/     /' | tail -40; }
 
 cat > "$T/bad.md" <<'EOF'
 # A digest
@@ -52,7 +60,7 @@ python3 "$B/paste-paths" "$T/bad.md" > "$T/out" 2>"$T/err"; rc=$?
 check "$rc" 1 "a relative sh path is exit 1"
 check "$(grep -c "^$T/bad.md:6:" "$T/out")" 1 "the hit names file and line 6"
 check "$(grep -c 'scripts/x.sh' "$T/out")" 0 "the ssh remote path is not a hit"
-check "$(grep -c 'relative path' "$T/err")" 1 "stderr carries the one-line reason"
+check "$(grep -c 'path/SSH finding' "$T/err")" 1 "stderr carries the one-line reason"
 
 python3 "$B/paste-paths" "$T/good.md" > "$T/out" 2>&1; rc=$?
 check "$rc" 0 "absolute paths are exit 0"
@@ -88,8 +96,149 @@ check "$(sh_ "$T/t1.jsonl" | grep -c '"decision": "block"')" 1 "stop: a relative
 check "$(sh_ "$T/t1.jsonl" true | wc -c | tr -d ' ')" 0 "  but never twice (stop_hook_active)"
 tr_ "$T/t2.jsonl" 'Launched as PR #42, and see [x](vscode://file/a).'
 check "$(sh_ "$T/t2.jsonl" | grep -c 'bare PR number.*vscode')" 1 "stop: a bare PR #N and a vscode:// link are named"
+# the widened PR check (the owner, 2026-11-11): a bare #NN or repo#NN, and a PR link with no summary
+tr_ "$T/t2b.jsonl" 'Merged #648 and (house#683); see [house#589](https://github.com/samco/house/pull/589).'
+check "$(o=$(sh_ "$T/t2b.jsonl"); for k in ': #648' ' house#683' '[house#589]'; do printf %s "$o" | grep -cF -- "$k"; done | tr -d '\n')" 111 "stop: a bare #NN, a bare repo#NN and a summary-less PR link are each named"
+tr_ "$T/t2c.jsonl" 'Merged [house#683 (robots)](https://github.com/samco/house/pull/683); rank #1, step 10, &#8212;, #123456, [x.md:42](/srv/x.md#L42), https://github.com/samco/house/pull/7 too.'
+check "$(sh_ "$T/t2c.jsonl" | wc -c | tr -d ' ')" 0 "  while a summarised link, a one-digit rank, an entity, a hex colour, a line anchor and a bare URL pass"
 tr_ "$T/t3.jsonl" $'Launched: [house#42 (robots)](https://github.com/samco/house/pull/42).\n```bash\nsh /srv/sam/x.sh\n```'
 check "$(sh_ "$T/t3.jsonl" | wc -c | tr -d ' ')" 0 "stop: a clean reply passes (and an earlier turn's block is not read)"
+
+# paste-ssh: runtime config and filesystem evidence, with no reads of this Mac's SSH files.
+# A subprocess runs the real CLI/Stop entry points; replacing HOME only in that subprocess
+# confines the default SSH config lookup, and pins host_name through the core's config key.
+python3 - "$B/paste-paths" "$T" "$(cfg_own wharf-runs)" > "$T/ssh-tests" 2>&1 <<'PY'
+import importlib.util, json, os, pathlib, subprocess, sys
+from importlib.machinery import SourceFileLoader
+tool, folder, own = sys.argv[1:]  # own: the suite's own wharf-runs dir, through cfg_own
+loader = SourceFileLoader("paste_ssh_tests", tool)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+root = pathlib.Path(folder) / "paste-ssh"
+root.mkdir()
+(root / "probe").touch()
+(root / ".ssh").mkdir()
+(root / ".ssh" / "config").write_text(m.SSH_CASE_CONFIG)
+wharf = pathlib.Path(own)
+wharf.mkdir(exist_ok=True)
+(wharf / "host").write_text("terminal-test\n")
+# a loaded Mac's stat may pass the live 100 ms deadline: the cases judge the rule, not the machine's load
+env = dict(os.environ, HOME=str(root), REGATTA_LAPTOP="terminal-test", KEEL_PASTE_PROBE_SCALE="20")
+env.pop("REGATTA_LAPTOPS", None)
+def run(args, payload=None, **extra):
+    return subprocess.run([sys.executable, tool] + args, env=dict(env, **extra),
+                          input=json.dumps(payload) if payload is not None else None,
+                          text=True, capture_output=True)
+for label, line, want in m.ssh_cases(root):
+    text = "```sh\n" + line + "\n```"
+    doc = root / "paste.md"
+    doc.write_text(text)
+    cli = run([str(doc)])
+    expected_line = (8 if label.startswith("after multiple heredocs")
+                     else 5 if label.startswith(("after heredoc", "a group over lines")) else 2)
+    # the existence test and the wrong-login rule are the Stop hook's alone: a file read (/finish over
+    # dated docs) judges only what every host judges alike
+    cli_want = "" if "does not exist" in want or " logs in as " in want or "ssh -t nas-worker" in want else want
+    assert cli.returncode == bool(cli_want), (label, cli.stdout, cli.stderr)
+    assert not cli.stderr or "Traceback" not in cli.stderr, (label, cli.stderr)
+    if cli_want:
+        assert cli_want in cli.stdout and f"{doc}:{expected_line}:" in cli.stdout, (label, cli.stdout)
+    # the fixture is the reply's first block: the existence test and the login advice judge only the block the
+    # owner copies, the last message's first one (a prose first block may still draw the first-block rule's own
+    # finding, which names no reply line)
+    payload = dict(last_assistant_message=text, stop_hook_active=False)
+    hook = run(["--stop-hook"], payload)
+    assert hook.returncode == 0 and not hook.stderr, (label, hook.stderr)
+    if want:
+        block = json.loads(hook.stdout)
+        assert block["decision"] == "block" and want in block["reason"], (label, block)
+        if "does not exist" in want:
+            assert "replace the block in a new reply, never correct it in prose under it" in block["reason"], (label, block)
+        assert f"reply line {expected_line}" in block["reason"] and "and resend it:" in block["reason"], block
+        payload["stop_hook_active"] = True
+        assert not run(["--stop-hook"], payload).stdout, label
+    else:
+        assert not hook.stdout or "(reply line" not in hook.stdout, (label, hook.stdout)
+    print("ok", label)
+
+# A missing local input is evidence only on the configured laptop. Remote rules apply everywhere.
+doc.write_text(f"```sh\npython3 {root}/absent.py\n```")
+assert run([str(doc)], REGATTA_LAPTOP="another-terminal").returncode == 0
+assert run([str(doc)]).returncode == 0  # a file read never runs the existence test, on the laptop either
+assert "does not exist" in run(["--stop-hook"], dict(last_assistant_message=doc.read_text(), stop_hook_active=False)).stdout
+doc.write_text("```sh\nssh nas codex login\n```")
+assert run([str(doc)], REGATTA_LAPTOP="another-terminal").returncode == 1
+doc.write_text("```sh\ncat > scripts/new.py\n```\n\n```sh\npython3 scripts/new.py\n```")
+assert run([str(doc)]).returncode == 1  # created files never carry into an unrelated block
+
+# Include order, multiple aliases, wildcard defaults, negation and first User win as in ssh config.
+ssh = root / ".ssh"
+(ssh / "overrides").write_text("Host *\n User acct-other\n")
+(ssh / "login").write_text("User acct-worker\n")
+(ssh / "other-host").write_text("Host other\n User acct-other\n")
+os.environ["PASTE_SSH_INCLUDE"] = env["PASTE_SSH_INCLUDE"] = str(ssh / "login")
+os.environ.pop("PASTE_SSH_UNSET", None)
+env.pop("PASTE_SSH_UNSET", None)
+# the in-process alias reads get the subprocesses' scale: a loaded runner outran the live 100 ms
+os.environ["KEEL_PASTE_PROBE_SCALE"] = "20"
+worker = "/" + "/".join(("Users", "acct-worker", "task.py"))
+for label, source, expected in m.ssh_config_cases():
+    (ssh / "config").write_text(source)
+    assert m.ssh_aliases(ssh / "config")["nas"] == expected, label
+    doc.write_text(f"```sh\nssh nas 'python3 {worker}'\n```")
+    cli = run([str(doc)])
+    should_block = expected == ("acct-admin", "storage.invalid", "22")
+    assert cli.returncode == 0, (label, cli.stdout, cli.stderr)  # a doc read never reads this host's config
+    hook = run(["--stop-hook"], dict(last_assistant_message=doc.read_text(), stop_hook_active=False))
+    assert bool(hook.stdout) == should_block and not hook.stderr, (label, hook.stdout, hook.stderr)
+    if should_block:
+        assert "ssh -t nas-worker" in json.loads(hook.stdout)["reason"], label
+    print("ok", label)
+(ssh / "more").write_text("Host nas-worker nas-jobs\n HostName storage.invalid\n User acct-worker\n")
+(ssh / "config").write_text("Include more\nHost nas\n HostName storage.invalid\n User acct-admin\n"
+                            "Host * !nas\n User acct-fallback\nHost *\n User acct-default\n")
+aliases = m.ssh_aliases(ssh / "config")
+assert aliases["nas"] == ("acct-admin", "storage.invalid", "22"), aliases
+assert aliases["nas-worker"] == aliases["nas-jobs"] == ("acct-worker", "storage.invalid", "22"), aliases
+assert not m.ssh_aliases(ssh / "absent")
+
+for label, source, command, want in m.ssh_port_cases():
+    (ssh / "config").write_text(source)
+    doc.write_text("```sh\n" + command + "\n```")
+    cli = run([str(doc)])
+    cli_want = "" if "ssh -t nas-worker" in want else want  # the login rule is the Stop hook's alone
+    assert cli.returncode == bool(cli_want), (label, cli.stdout, cli.stderr)
+    hook = run(["--stop-hook"], dict(last_assistant_message=doc.read_text(), stop_hook_active=False))
+    assert bool(hook.stdout) == bool(want) and not hook.stderr, (label, hook.stdout, hook.stderr)
+    if want:
+        assert cli_want in cli.stdout and want in json.loads(hook.stdout)["reason"], label
+    print("ok", label)
+# the stalled-read and scale cases judge the live deadlines: no scale in this process from here
+os.environ.pop("KEEL_PASTE_PROBE_SCALE", None)
+for label, ok in m.filesystem_cases(root) + m.ssh_deadline_cases(root) + m.worker_stream_case(root) + m.fence_cases(root):
+    assert ok, label
+    print("ok", label)
+
+# Unknown login / unrelated physical host: no recommendation pretending to know the right alias.
+body = "ssh nas 'sudo -u acct-worker /opt/bin/task'"
+for aliases in ({}, {"nas": ("acct-admin", "storage.invalid"),
+                     "elsewhere": ("acct-worker", "other.invalid")}):
+    assert not list(m.paste_findings("```sh\n" + body + "\n```", laptop=False, aliases=aliases))
+print("ok host scope, block scope and SSH config")
+
+# The doc read prints one line per finding, a quoted body over lines included (/finish counts lines).
+doc.write_text("```sh\nssh -t nas '\ncodex login\n'\n```")
+cli = run([str(doc)])
+assert cli.returncode == 1 and len(cli.stdout.splitlines()) == 1, cli.stdout
+assert cli.stdout.rstrip().endswith("ssh -t nas '"), cli.stdout
+print("ok the doc read prints one line per finding")
+(wharf / "host").unlink()
+PY
+rc=$?
+check "$rc" 0 "paste-ssh: F1–F4 block once, P1–P4 pass through CLI and Stop; host and config scope hold"
+if [ "$rc" != 0 ]; then cat "$T/ssh-tests"; fi
+
 # the declared line (rename S4, M3): the new one is said from S4, the old one still ends a reply until S8
 tr_ "$T/t3n.jsonl" $'Pushed; the PR is WIP.\n\n✅ SAM, THIS SESSION IS DONE — IT LAUNCHES BY ITSELF.'
 check "$(sh_ "$T/t3n.jsonl" | wc -c | tr -d ' ')" 0 "stop: the declared line in its new word passes"
@@ -133,10 +282,264 @@ tr_ "$T/lb.jsonl" $'Notes for later:\n- a\n\nIn TODO.md as [a].\n\nFor another s
 check "$(sh_ "$T/lb.jsonl" | grep -c 'later work with no home (For another session:)')" 1 "  one homed list leaves a second unhomed one blocked"
 tr_ "$T/lc.jsonl" $'Follow-ups not yet filed:\n- a'
 check "$(sh_ "$T/lc.jsonl" | grep -c 'later work with no home')" 1 "  a negated done-word still defers"
+
 tr_ "$T/ld.jsonl" $'Follow-ups:\n- a\n- b\n\nBoth dispatched: claude/x/a, claude/x/b.'
 check "$(sh_ "$T/ld.jsonl" | wc -c | tr -d ' ')" 0 "  a list dispatched in the paragraph after it passes"
 tr_ "$T/le.jsonl" $'A few follow-up questions:\n- a\n\nFollow-up fixes:\n- b\n\nFor later reference:\n- c\n\nReview of `modes-followups-2`:\n- d'
 check "$(sh_ "$T/le.jsonl" | wc -c | tr -d ' ')" 0 "  questions, fixes, a reference list and a branch in inline code defer nothing"
+IS=issue  # construct fixture citations so online lint reads no synthetic key or malformed citation here
+tr_ "$T/lf.jsonl" $'Notes for later:\n- Stale readings.\n\nSee '"$IS"$' [ci-lanes-session].'
+check "$(sh_ "$T/lf.jsonl" | wc -c | tr -d ' ')" 0 "stop: issue [<id>] passes as a recorded home (issue loop S4)"
+tr_ "$T/lg.jsonl" $'Notes for later:\n- Stale readings (`'"$IS"$' [ci-lanes-session]`).\n\n### Follow-ups\n- Retry limit stops — '"$IS"$'\n  [retry-limit-stops].'
+check "$(sh_ "$T/lg.jsonl" | wc -c | tr -d ' ')" 0 "  backticked and line-wrapped issue [<id>] citations pass too"
+tr_ "$T/lg2.jsonl" $'Notes for later:\n- '"$IS"$' [stale-cache]: the cache reads stale\n- Filed '"$IS"$' [ci-lanes]: the logbook has it'
+check "$(sh_ "$T/lg2.jsonl" | wc -c | tr -d ' ')" 0 "  an issue [<id>]: followed by its description passes (only a colon then a URL is a reference definition)"
+for bad in 'Issue [ci-lanes-session]' "$IS [WIP]" "$IS [12]" "$IS [<id>]" "$IS [bad_key]" \
+           "$IS [abcdefghijklmnopqrstuvwxyz]" "$IS [foo-bar](https://example.com)" $'issue\n[foo-bar]: https://example.com'; do
+  tr_ "$T/lh.jsonl" $'Notes for later:\n- Stale readings — '"$bad"
+  check "$(sh_ "$T/lh.jsonl" | grep -c 'later work with no home')" 1 "  not an issue key ($bad): still blocks"
+done
+tr_ "$T/li.jsonl" $'Tracked earlier under '"$IS"$' [ci-lanes-session].\n\n**Notes for later:**\n- window_max.\n\nShipped.'
+check "$(sh_ "$T/li.jsonl" | grep -c 'later work with no home (Notes for later:)')" 1 "  issue [<id>] outside the list's own block homes nothing"
+tr_ "$T/lj.jsonl" $'Notes for later:\n- Stale readings (`outbox bug-0123456789abcdef0123: [stale-readings] waits`).'
+check "$(sh_ "$T/lj.jsonl" | wc -c | tr -d ' ')" 0 "stop: todo-md outbox bug-<20hex> receipt passes as a recorded home"
+tr_ "$T/lk.jsonl" $'Notes for later:\n- Deferred — outbox df-0123456789abcdef0123: 1 finding(s) wait.\n\n### Follow-ups\n- Overflow — `outbox cm-0123456789abcdef0123: 2 more wait`.\n\n### Future work\n- More — outbox\n  `mr-0123456789abcdef0123`.'
+check "$(sh_ "$T/lk.jsonl" | wc -c | tr -d ' ')" 0 "  df-, cm- and line-wrapped mr- outbox receipts pass too"
+for bad in 'Outbox bug-0123456789abcdef0123' 'outbox bug-012345' 'outbox bug-0123456789abcdef01234' \
+           'outbox xy-0123456789abcdef0123' 'outbox bug-0123456789ABCDEF0123'; do
+  tr_ "$T/ll.jsonl" $'Notes for later:\n- Stale readings — '"$bad"
+  check "$(sh_ "$T/ll.jsonl" | grep -c 'later work with no home')" 1 "  not an outbox receipt ($bad): still blocks"
+done
+tr_ "$T/ln.jsonl" $'Notes for later:\n- Stale cache — outbox bug-0123456789abcdef0123: [stale-cache] dropped, never sent: its caller is told'
+check "$(sh_ "$T/ln.jsonl" | grep -c 'later work with no home')" 1 "  a dropped, never sent outbox line is no receipt: still blocks"
+tr_ "$T/lnw.jsonl" $'Notes for later:\n- Stale cache — outbox bug-0123456789abcdef0123: [stale-cache]\n  dropped, never sent: its caller is told'
+check "$(sh_ "$T/lnw.jsonl" | grep -c 'later work with no home')" 1 "  a dropped, never sent line wrapped onto the next line still blocks"
+for def in '#anchor' '../x' '/path'; do
+  tr_ "$T/ld.jsonl" "$(printf 'Notes for later:\n- Stale cache, see the known issue\n[stale-cache]: %s' "$def")"
+  check "$(sh_ "$T/ld.jsonl" | grep -c 'later work with no home')" 1 "  a reference definition opening its line (target $def) is no issue citation: still blocks"
+done
+tr_ "$T/lm.jsonl" $'Earlier: outbox bug-0123456789abcdef0123: [x] waits.\n\n**Notes for later:**\n- window_max.\n\nShipped.'
+check "$(sh_ "$T/lm.jsonl" | grep -c 'later work with no home (Notes for later:)')" 1 "  outbox receipt outside the list's own block homes nothing"
+
+# a command handed inline (the owner, 2026-11-23: "Never ask or remind me to paste anything without such code
+# block"): a backticked shell command in the closing line, or a "your step" / "Do this now" line, must stand in
+# a fenced block of the reply too — mechanical, no reading of what the sentence asks
+INL='a command given inline only'
+tr_ "$T/p1.jsonl" $'Restarted nothing yet.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `ssh nas sudo systemctl restart beacon` on the NAS.'
+check "$(sh_ "$T/p1.jsonl" | grep -cF "$INL (\`ssh nas sudo systemctl restart beacon\`)")" 1 "inline: a command in the closing line only is refused, the finding naming it"
+check "$(sh_ "$T/p1.jsonl" | grep -c 'Do this now.*repeat that block on every reminder')" 1 "  and the fix puts it in a Do this now block at the top, repeated on every reminder"
+tr_ "$T/p2.jsonl" $'**Do this now**\n\n```bash\nssh nas sudo  systemctl restart beacon\n```\n\nRestarted nothing yet.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `ssh nas sudo systemctl restart beacon` on the NAS.'
+check "$(sh_ "$T/p2.jsonl" | grep -c "$INL")" 0 "inline: the same command also in a fenced block passes (whitespace collapsed)"
+tr_ "$T/p2b.jsonl" $'```bash\ncd /srv/sam/house\nmake check\n```\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — your `cd /srv/sam/house make check` run.'
+check "$(sh_ "$T/p2b.jsonl" | grep -c "$INL")" 0 "  as does one the block holds as a whole, its lines joined"
+tr_ "$T/p3.jsonl" $'Your step: `git push origin main` from the laptop.\nThen, Do this now: `bash /srv/sam/house/bin/check --ci`.\n\nI wait.'
+check "$(sh_ "$T/p3.jsonl" | grep -cF "$INL (\`git push origin main\`, \`bash /srv/sam/house/bin/check --ci\`)")" 1 "inline: commands in a \"your step\" and a \"Do this now\" line with no fenced block are refused"
+tr_ "$T/p3b.jsonl" $'Then: `/srv/sam/house/modules/helm/libexec/helm report` is yours to DO THIS NOW.'
+check "$(sh_ "$T/p3b.jsonl" | grep -c "$INL")" 1 "  a path holding libexec/ is a command, the phrase matched in any case"
+tr_ "$T/p4.jsonl" $'Logged out on the NAS.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — log in on the NAS (your step 2 above), then say go.'
+check "$(sh_ "$T/p4.jsonl" | grep -c "$INL")" 0 "inline: a closing line naming the step without a command passes"
+tr_ "$T/p5.jsonl" $'Updated.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — read `modules/keel/README.md` and set `wharf-runs/run-cap`.'
+check "$(sh_ "$T/p5.jsonl" | grep -c "$INL")" 0 "inline: a file path and a config key in the closing line pass"
+tr_ "$T/p6.jsonl" $'Ran `bash modules/keel/tests/check.sh`: all pass, and `git push` went through.\n\n✅ SAM, IT\'S FINE — THIS SESSION IS REALLY DONE. YOU HAVEN\'T FORGOTTEN ANYTHING.'
+check "$(sh_ "$T/p6.jsonl" | grep -c "$INL")" 0 "inline: a command in an ordinary report line passes"
+tr_ "$T/p6b.jsonl" $'✅ pushed with `git push`.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the check.'
+check "$(sh_ "$T/p6b.jsonl" | grep -c "$INL")" 0 "  as does an earlier marked line: only the last is the closing line"
+tr_ "$T/p7.jsonl" $'Notes:\n\n```text\nyour step: `ssh nas reboot` then Do this now `git pull`\n```\n\nNothing else.'
+check "$(sh_ "$T/p7.jsonl" | grep -c "$INL")" 0 "inline: a fenced line holding \"your step\" passes (a sanity case: p7b shows a fenced line is never read)"
+tr_ "$T/p7b.jsonl" $'⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — `git push` first.\n\n```text\n✅ quoted, your step\n```'
+check "$(sh_ "$T/p7b.jsonl" | grep -cF "$INL (\`git push\`)")" 1 "  nor is a fenced marked line ever the closing line: the ⏳ line above it is"
+tr_ "$T/p8.jsonl" $'Checked.\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — ran `bash tests/check.sh`, green.'
+check "$(sh_ "$T/p8.jsonl" | grep -c "$INL")" 1 "inline: the accepted cost — a ✅ line reporting a command the session ran is refused too"
+check "$(sh_ "$T/p8.jsonl" | grep -c 'name a command the session ran without backticks, or put it in a fenced code block with no heading over it')" 1 "  its fix offers no backticks or a fence with no heading, which a ✅ line can carry"
+check "$(sh_ "$T/p8.jsonl" | grep -c 'do not resend it')" 1 "  and asks for the changed lines only: its fix names no Do this now block"
+tr_ "$T/p8c.jsonl" $'Checked.\n\n🛑 SAM, THIS SESSION IS WAITING FOR NOTHING — ran `bash /srv/sam/house/tests/check.sh`, green.'
+check "$(sh_ "$T/p8c.jsonl" | grep -c 'without backticks')" 1 "  a WAITING FOR NOTHING line gets that fix whatever mark it was typed with"
+tr_ "$T/p8b.jsonl" $'```bash\nbash /srv/sam/house/tests/check.sh\n```\n\nChecked.\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — ran `bash /srv/sam/house/tests/check.sh`, green.'
+check "$(sh_ "$T/p8b.jsonl" | wc -c | tr -d ' ')" 0 "  and that fence, with no heading, passes every check"
+tr_ "$T/p9.jsonl" $'**Do this now**\n\n```bash\ngit push origin main\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `$ git push origin main`.'
+tr_ "$T/p9b.jsonl" $'🛑 SAM, THIS SESSION IS WAITING FOR YOU — run ``git log --format=`%H` `` here.'
+check "$(sh_ "$T/p9b.jsonl" | grep -cF "$INL (\`\` git log --format=\`%H\` \`\`)")" 1 "inline: a span holding a backtick is named in a longer backtick run"
+check "$(sh_ "$T/p9.jsonl" | grep -c "$INL")" 0 "inline: a \`\$ \` prompt is dropped before the span is matched"
+tr_ "$T/p10.jsonl" $'Merged #648, see [house#589](https://github.com/samco/house/pull/589) and [x](vscode://file/a).\n\n**Still owed by you:**\n- Delete the key.\n\nNotes for later:\n- a\n\n⏳ SAM, THIS SESSION IS WAITING FOR YOU — run `ssh nas sudo reboot`.'
+check "$(sh_ "$T/p10.jsonl" | grep -c 'the closing line opens with .*: start it with')" 1 "inline: its finding comes after the closing line's, so the six-finding cut keeps a wrong mark"
+
+# a paste asked for by name with no block (the owner, 2026-11-27: "this happened a dozen-too-many times"):
+# a reminder names no command, so the inline check above never saw it
+ASK='a paste asked for with no block in the reply'
+tr_ "$T/q1.jsonl" $'Both batches are building.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste so the 40 runs start, then send `ran`'
+check "$(sh_ "$T/q1.jsonl" | grep -cF "$ASK")" 1 "paste ask: a 🛑 line asking to re-run \"the same paste\" with no block is refused"
+check "$(sh_ "$T/q1.jsonl" | grep -c 'repeats the block itself')" 1 "  and the fix repeats the block, never a pointer to an earlier one"
+tr_ "$T/q2.jsonl" $'**Do this now**\n\n```\nbash /srv/sam/house/bin/start sonnet\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste so the 40 runs start, then send `ran`'
+check "$(sh_ "$T/q2.jsonl" | grep -cF "$ASK")" 0 "paste ask: the same line with the block in the reply passes"
+tr_ "$T/q3.jsonl" $'**Do this now:** the token paste from my last message is still waiting.\n\nNothing else changed.'
+check "$(sh_ "$T/q3.jsonl" | grep -cF "$ASK")" 1 "paste ask: a Do this now line pointing at an earlier message's paste is refused"
+tr_ "$T/q4.jsonl" $'The batch stopped at the cap.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — say go and I\'ll re-run it with a higher cap.'
+check "$(sh_ "$T/q4.jsonl" | grep -cF "$ASK")" 0 "paste ask: the session's own re-run is no paste asked of the owner"
+tr_ "$T/q5.jsonl" $'Your paste ran: 40 runs started.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the 40 runs, about 3 h.'
+check "$(sh_ "$T/q5.jsonl" | grep -cF "$ASK")" 0 "paste ask: a report of a paste that ran asks nothing"
+check "$(sh_ "$T/p4.jsonl" | grep -cF "$ASK")" 0 "paste ask: a step that is no paste (a login) passes"
+tr_ "$T/q6.jsonl" $'Fixed the remote copy.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the paste above in a plain terminal'
+check "$(sh_ "$T/q6.jsonl" | grep -cF "$ASK")" 1 "paste ask: \"run the paste above\" with no block anywhere is refused"
+# the boundary (the landing review's probes): only a pointer at a paste that exists elsewhere, only on a reply that asks
+n=7
+for line in 'paste the new API token into this chat, then say go' 'review the paste-paths change, then say go' \
+            'copy-paste the token into Settings' 'say go and I can re-run it with a higher cap' \
+            'approve the PR; CI will re-run the tests' 'dry-run the command and send me what it prints' \
+            'review the paste ask on the PR' 'answer D1 of the paste check design' \
+            'open Settings and click the Paste button' 'approve, then I run the command from my side' \
+            'answer the question in the line above' 'send me what the paste printed' \
+            'tell me whether the paste worked'; do
+  tr_ "$T/q$n.jsonl" "Built it."$'\n\n'"🛑 SAM, THIS SESSION IS WAITING FOR YOU — $line"
+  check "$(sh_ "$T/q$n.jsonl" | grep -cF "$ASK")" 0 "paste ask: no pointer at an earlier paste passes ($line)"
+  n=$((n + 1))
+done
+tr_ "$T/q20.jsonl" $'Your step 2 (the paste) ran fine.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the check.'
+check "$(sh_ "$T/q20.jsonl" | grep -cF "$ASK")" 0 "paste ask: a ⏳ reply's report of the paste asks nothing"
+tr_ "$T/q22.jsonl" $'Your step 2 (the paste) ran fine.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — log in to gh on the laptop'
+check "$(sh_ "$T/q22.jsonl" | grep -cF "$ASK")" 0 "paste ask: a 🛑 reply's report of the paste that ran is no pointer"
+tr_ "$T/q23.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — re-run the same command so the runs start'
+check "$(sh_ "$T/q23.jsonl" | grep -cF "$ASK")" 0 "paste ask: \"the same command\" is a miss accepted: the session's re-runs say it too"
+n=26
+for line in 'say go and I re-run the same command in a fresh session' 'CI runs the same command on Linux; approve the PR' \
+            'the last command failed with 403: log in to gh on the laptop' 'my last command timed out; approve the retry' \
+            'answer D1 in the summary block above' 'pick from the options block above' \
+            'reply go and I apply the same block to the other two repos' 'the previous block of tests failed; approve a retry' \
+            'the command above failed with 403: log in to gh on the laptop' 'the commands above all passed; approve the PR' \
+            'the command in my last message failed with 403: log in to gh on the laptop' 'the copy-paste above had a typo; approve the fix' \
+            'the copy/paste above had a typo; approve the fix' 'the copy & paste above had a typo; approve the fix' \
+            'the copy‑paste above had a typo; approve the fix' 'say go and I paste in my earlier notes'; do
+  tr_ "$T/q$n.jsonl" "Built it."$'\n\n'"🛑 SAM, THIS SESSION IS WAITING FOR YOU — $line"
+  check "$(sh_ "$T/q$n.jsonl" | grep -cF "$ASK")" 0 "paste ask: a report of the session's own command or a quote block passes ($line)"
+  n=$((n + 1))
+done
+tr_ "$T/q24.jsonl" $'Your step ran: the same paste started 40 runs.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the 40 runs.'
+check "$(sh_ "$T/q24.jsonl" | grep -cF "$ASK")" 0 "paste ask: under ⏳ a your-step line naming the same paste is a report"
+tr_ "$T/q25.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — re-run the earlier pastes so the runs start'
+check "$(sh_ "$T/q25.jsonl" | grep -cF "$ASK")" 1 "paste ask: a plural pointer (\"the earlier pastes\") is refused"
+tr_ "$T/q21.jsonl" $'Done.\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — your step is done: the paste ran'
+check "$(sh_ "$T/q21.jsonl" | grep -cF "$ASK")" 0 "paste ask: a ✅ reply naming the paste that ran asks nothing"
+tr_ "$T/q42.jsonl" $'Built it.\n\n⏳ SAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste so the runs start'
+check "$(sh_ "$T/q42.jsonl" | grep -cF "$ASK")" 1 "paste ask: a WAITING FOR YOU line typed with ⏳ asks all the same (judged by its kind)"
+n=43
+for line in 'the copy and paste above had a typo; approve the fix' 'the cut and paste above had a typo; approve the fix' \
+            'the copy+paste above had a typo; approve the fix' 'the copy–paste above had a typo; approve the fix' \
+            'the copy paste above had a typo; approve the fix' 'the copy — paste above had a typo; approve the fix'; do
+  tr_ "$T/q$n.jsonl" "Built it."$'\n\n'"🛑 SAM, THIS SESSION IS WAITING FOR YOU — $line"
+  check "$(sh_ "$T/q$n.jsonl" | grep -cF "$ASK")" 0 "paste ask: the copy-and-paste verb pair is no pointer ($line)"
+  n=$((n + 1))
+done
+tr_ "$T/q49.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — copy the same paste into the other terminal'
+check "$(sh_ "$T/q49.jsonl" | grep -cF "$ASK")" 1 "paste ask: \"copy the same paste\" still points (the verb pair is read before a place only)"
+tr_ "$T/q50.jsonl" $'**Do this now:** re-run the same paste from my last message.\n\nI checked:\n✅ tests\n✅ lint'
+check "$(sh_ "$T/q50.jsonl" | grep -cF "$ASK")" 1 "paste ask: a body checklist's ✅ lines are no ✅ closing line"
+n=51
+for line in 'copy and paste from my last message into the build terminal' 'copy paste above into the terminal' \
+            'cut and paste from my last message' 'copy + paste above, then say go'; do
+  tr_ "$T/q$n.jsonl" "Built it."$'\n\n'"🛑 SAM, THIS SESSION IS WAITING FOR YOU — $line"
+  check "$(sh_ "$T/q$n.jsonl" | grep -cF "$ASK")" 1 "paste ask: the imperative verb pair points ($line)"
+  n=$((n + 1))
+done
+tr_ "$T/q55.jsonl" $'Built it.\n\n🛑 Waiting on you: re-run the same paste'
+check "$(sh_ "$T/q55.jsonl" | grep -cF "$ASK")" 1 "paste ask: a 🛑 line that is no fixed closing line asks by its typed mark"
+tr_ "$T/q56.jsonl" $'Your step ran: the same paste started 40 runs.\n\n⏳ Waiting on the 40 runs, about 3 h.'
+check "$(sh_ "$T/q56.jsonl" | grep -cF "$ASK")" 0 "paste ask: a free-form ⏳ last line still reports"
+tr_ "$T/q57.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — approve the PR: it blocks "the paste above" pointers'
+check "$(sh_ "$T/q57.jsonl" | grep -cF "$ASK")" 0 "paste ask: a quoted phrase names the pointer, never points"
+tr_ "$T/q58.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — review the hook that refuses `the same paste` with no block'
+check "$(sh_ "$T/q58.jsonl" | grep -cF "$ASK")" 0 "  …a backticked one too"
+tr_ "$T/q59.jsonl" $'Built it.\n\nSAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste from my last message'
+check "$(sh_ "$T/q59.jsonl" | grep -cF "$ASK")" 1 "paste ask: a fixed WAITING FOR YOU line typed with no mark is judged by its kind"
+tr_ "$T/q60.jsonl" $'Built it.\n\n🛑 Waiting on you: re-run the same paste\n\n- [doc](/srv/x/a b.md)'
+check "$(sh_ "$T/q60.jsonl" | grep -cF "$ASK")" 1 "paste ask: a bulleted link, its path holding a space, is a link line after the 🛑 line"
+tr_ "$T/q61.jsonl" $'Built it.\n\n🛑 Waiting on you: the log is long; don\'t paste above 100 lines into the chat'
+check "$(sh_ "$T/q61.jsonl" | grep -cF "$ASK")" 0 "paste ask: \"paste above 100 lines\" is a quantity, no place"
+q62="$(python3 -c 'print("Built it.\n\n" + ",".join(["https://x"] * 24) + " x")')"
+tr_ "$T/q62.jsonl" "$q62"
+check "$(sh_ "$T/q62.jsonl" | grep -cF "$ASK")" 0 "paste ask: comma-joined URLs on the last line end at once (no backtracking)"
+tr_ "$T/q63.jsonl" $'Fixed the token.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste.\n\n⏳ CI still running'
+check "$(sh_ "$T/q63.jsonl" | grep -cF "$ASK")" 1 "paste ask: a ⏳ note after the fixed 🛑 line is no ⏳ report"
+tr_ "$T/q64.jsonl" $'**Do this now:** re-run the same paste from my last message.\n\nI checked:\n✅ tests\n⏳ CI'
+check "$(sh_ "$T/q64.jsonl" | grep -cF "$ASK")" 1 "paste ask: a body checklist's ⏳ line is no ⏳ closing line"
+tr_ "$T/q65.jsonl" $'**Do this now:** re-run the same paste.\n\n⏳ CI is still running on the PR.\n\nAnything else: just ask.'
+check "$(sh_ "$T/q65.jsonl" | grep -cF "$ASK")" 1 "  …nor one with prose after it"
+tr_ "$T/q66.jsonl" $'Your step ran: the same paste started 40 runs.\n\n⏳ Waiting on the 40 runs, about 3 h.\n\n[regatta#1 (x)](https://github.com/o/r/pull/1)'
+check "$(sh_ "$T/q66.jsonl" | grep -cF "$ASK")" 0 "paste ask: a free-form ⏳ last line still reports with a link after it"
+
+# closing pointer (12-07 sitting D2-A / embark 2026-12-07; me/core.md: "carries its own lines or a link, never 'the line above'")
+CP='a closing line that points elsewhere'
+tr_ "$T/cp1.jsonl" $'**Do this now**\n\n```sh\ngit status\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line above'
+check "$(sh_ "$T/cp1.jsonl" | grep -cF "$CP")" 1 "closing pointer: a 🛑 line pointing to the line above refuses even with a fenced block"
+check "$(sh_ "$T/cp1.jsonl" | grep -c "carries its own lines or a link, never 'the line above'")" 1 "  quotes core.md's words"
+check "$(sh_ "$T/cp1.jsonl" | grep -c 'do not resend it')" 1 "  asks for the changed lines only (not a resend)"
+check "$(sh_ "$T/cp1.jsonl" true | wc -c | tr -d ' ')" 0 "  refuses once (stop_hook_active)"
+for line in 'the line above' 'the command above' 'the block above' 'the link above' 'the line in Do this now' \
+            'the command above starts it' 'the command above failed' 'paste below' 'copy from my last message'; do
+  tr_ "$T/cp2.jsonl" $'**Do this now**\n\n```sh\ngit status\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — '"$line"
+  check "$(sh_ "$T/cp2.jsonl" | grep -cF "$CP")" 1 "closing pointer: refuses '$line' with block"
+  check "$(sh_ "$T/cp2.jsonl" | grep -c 'do not resend it')" 1 "  and '$line' asks for lines only"
+done
+tr_ "$T/cp3.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — the command above starts it'
+check "$(sh_ "$T/cp3.jsonl" | grep -cF "$CP")" 1 "closing pointer: refuses without a fenced block too"
+tr_ "$T/cp4.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the paste above'
+check "$(o=$(sh_ "$T/cp4.jsonl"); printf %s "$o" | grep -cF "$CP"; printf %s "$o" | grep -cF "$ASK")" "$(printf '1\n1')" \
+  "closing pointer: 'the paste above' without a block fires both findings in one stop"
+tr_ "$T/cp5.jsonl" $'**Do this now**\n\n```sh\ngit status\n```\n\nThe line above runs `git status`.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `git status`'
+check "$(sh_ "$T/cp5.jsonl" | wc -c | tr -d ' ')" 0 "closing pointer: body words pass"
+tr_ "$T/cp6.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — approve the PR: it refuses "the line above" and `the line in Do this now`'
+check "$(sh_ "$T/cp6.jsonl" | wc -c | tr -d ' ')" 0 "closing pointer: quoted and backticked phrases pass"
+tr_ "$T/cp7.jsonl" $'Done.\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — the command above passed'
+check "$(sh_ "$T/cp7.jsonl" | wc -c | tr -d ' ')" 0 "closing pointer: ✅ line passes"
+tr_ "$T/cp8.jsonl" $'Started.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — waiting on the command above'
+check "$(sh_ "$T/cp8.jsonl" | wc -c | tr -d ' ')" 0 "closing pointer: ⏳ line passes"
+tr_ "$T/cp9.jsonl" $'Built it.\n\n⏳ SAM, THIS SESSION IS WAITING FOR YOU — run the line above'
+check "$(o=$(sh_ "$T/cp9.jsonl"); printf %s "$o" | grep -cF "$CP"; printf %s "$o" | grep -c 'the closing line opens with')" "$(printf '1\n1')" \
+  "closing pointer: WAITING FOR YOU typed with ⏳ still gets judged by its kind's 🛑 mark"
+tr_ "$T/cp10.jsonl" $'Settled.\n\n🛑 SAM, THIS SESSION IS WAITING FOR NOTHING — the line above answers it'
+check "$(o=$(sh_ "$T/cp10.jsonl"); printf %s "$o" | grep -cF "$CP"; printf %s "$o" | grep -c 'the closing line opens with')" "$(printf '0\n1')" \
+  "closing pointer: WAITING FOR NOTHING typed with 🛑 stays a ✅ kind (mark finding only)"
+tr_ "$T/cp11.jsonl" $'Moved.\n\n🛑 SAM, THIS SESSION MOVED TO box — CLOSE THIS TAB. THE WORK CONTINUES THERE ONCE YOU START IT: run the command above'
+check "$(sh_ "$T/cp11.jsonl" | grep -cF "$CP")" 1 "closing pointer: a moved line with an owner step is 🛑 and refused"
+tr_ "$T/cp12.jsonl" $'Built it.\n\n🛑 Waiting on you: run the line above'
+check "$(sh_ "$T/cp12.jsonl" | grep -cF "$CP")" 1 "closing pointer: a free-form 🛑 closing line is refused"
+tr_ "$T/cp13.jsonl" $'**Do this now**\n\n```sh\ngit status\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line in `Do this now`'
+check "$(sh_ "$T/cp13.jsonl" | grep -cF "$CP")" 1 "closing pointer: refuses 'in \`Do this now\`' backticked heading"
+tr_ "$T/cp14.jsonl" $'**Do this now**\n\n```sh\ngit status\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the command in "Do this now"'
+check "$(sh_ "$T/cp14.jsonl" | grep -cF "$CP")" 1 "closing pointer: refuses 'in \"Do this now\"' quoted heading"
+tr_ "$T/cp15.jsonl" $'**Do this now**\n\n```sh\ngit status\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `git status` in `Do this now`'
+check "$(sh_ "$T/cp15.jsonl" | wc -c | tr -d ' ')" 0 "closing pointer: inline command before \`Do this now\` passes pointer check when fenced"
+tr_ "$T/cp16.jsonl" $'Built it.\n\n__🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line above__'
+check "$(sh_ "$T/cp16.jsonl" | grep -cF "$CP")" 1 "closing pointer: underscore-wrapped 🛑 closing line still refuses"
+tr2_() {  # tr2_ <file> <first message> <last message>: one turn, a tool round between its two messages
+  python3 - "$@" <<'PY2'
+import json, sys
+f, first, last = sys.argv[1:4]
+rows = [{"type": "user", "message": {"content": "a prompt"}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": first}]}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "1"}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "1"}]}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": last}]}}]
+open(f, "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
+PY2
+}
+tr2_ "$T/p11.jsonl" $'**Do this now**\n\n```bash\nssh nas sudo systemctl restart beacon\n```' $'Still down.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `ssh nas sudo systemctl restart beacon` on the NAS.'
+check "$(sh_ "$T/p11.jsonl" | grep -c "$INL")" 1 "inline: only the last message is read — a block in an earlier message of the turn carries nothing"
+tr2_ "$T/p11b.jsonl" $'Restarting.' $'**Do this now**\n\n```bash\nssh nas sudo systemctl restart beacon\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `ssh nas sudo systemctl restart beacon` on the NAS.'
+check "$(sh_ "$T/p11b.jsonl" | grep -c "$INL")" 0 "  and the block repeated in it passes"
+# a Do-this-now block's VAR= prefix path (2026-10-31: a block set CLAUDE_REPOS_JSON to a file that never
+# existed, corrected only in prose under it) — judged under paste_findings' laptop gate and deadlines
+mkdir -p "$T/dtn/bin" "$(cfg_own wharf-runs)"; : > "$T/dtn/bin/tool"
+printf 'terminal-test\n' > "$(cfg_own wharf-runs/host)"
+DT1=$'**Do this now**\n```\nREPOS_JSON='"$T"$'/dtn/repos.json '"$T"$'/dtn/bin/tool write\n```'
+DT2=$'Run:\n```\n'"$T"$'/dtn/bin/tool\n```\n\n**Do this now**\n```\nREPOS_JSON='"$T"$'/dtn/repos.json '"$T"$'/dtn/bin/tool write\n```'
+dh_() { python3 -c 'import json, sys; print(json.dumps({"last_assistant_message": sys.argv[1], "stop_hook_active": sys.argv[2] == "true"}))' "$1" "${2:-false}" | python3 "$B/paste-paths" --stop-hook; }
+dl_() { REGATTA_LAPTOP=terminal-test KEEL_PASTE_PROBE_SCALE=20 dh_ "$@"; }
+check "$(dh_ "$DT1" | wc -c | tr -d ' ')" 0 "do this now: a missing VAR= value passes off the laptop"
+check "$(dl_ "$DT1" | grep -c "repos.json does not exist on this laptop")" 1 "do this now: a missing VAR= value blocks on the laptop (the tool itself exists)"
+check "$(dl_ "$DT1" | grep -c 'replace the block in a new reply, never correct it in prose under it')" 1 "  and says to replace the block, never correct it in prose"
+check "$(dl_ "$DT1" | grep -c 'and resend it: ')" 1 "  the whole reply is resent"
+check "$(dl_ "$DT1" true | wc -c | tr -d ' ')" 0 "  but never twice (stop_hook_active)"
+check "$(dl_ "$DT2" | grep -c 'does not exist on this laptop')" 0 "do this now: a non-first block is not probed"
+rm -f "$(cfg_own wharf-runs/host)"
 
 # a reply asking D-items carries its doc's hand-over line, as `keel line` prints it (Sam, 2026-10-07)
 R="$T/repo"; mkdir -p "$R/docs"
@@ -161,6 +564,20 @@ FL="[orch-2026-10-02.md]($DOC#L1)"
 LINE="[course]($F1) | [github]($GH) | [space]($SPACE) — $FL"
 tr_ "$T/a.jsonl" "$DL"
 check "$(sc_ "$T/a.jsonl" | grep -c "keel line .*/docs/orch-2026-10-02.md")" 1 "line: a branch doc's D-list without its line blocks, naming keel line"
+check "$(sc_ "$T/a.jsonl" | grep -c "sheep wait <doc>")" 1 "  and sheep wait when the lookout is disarmed"
+mkdir -p "$T/lk-armed" && printf 'armed\n' > "$T/lk-armed/lookout-armed"
+check "$(MEMO_STATE_DIR="$T/lk-armed" sc_ "$T/a.jsonl" | grep -c "sheep wait <doc>")" 1 "  and sheep wait when armed but its first read of the doc's page is not made yet"
+# the doc's comment baseline in the lookout's state, under the key keel's own line_plan reads back
+export ASK_CACHE_DIR="$T/lk-askc"; mkdir -p "$ASK_CACHE_DIR"
+MEMO_STATE_DIR="$T/lk-armed" python3 -c 'import json, sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module()
+p = m.line_plan(sys.argv[2]); (m.state_dir() / m.LOOKOUT_STATE).write_text(json.dumps({"comments": {"%s@%s:%s" % (p["repo"], p["branch"], p["rel"]): {}}}))
+(m.ask_cache() / "asks.json").write_text(json.dumps({"asks": [{"repo": p["repo"], "branch": p["branch"], "rel": p["rel"], "item": "D1"}]}))' "$B/keel" "$DOC"
+check "$(MEMO_STATE_DIR="$T/lk-armed" sc_ "$T/a.jsonl" | grep -c "the lookout's pass (every 15 min from helm's ask poll) hails this session on a Save, a GitHub answer or new comments, so no wait is needed")" 1 \
+  "  and when the lookout is armed, says the lookout's pass hails the session so no wait is needed"
+check "$(MEMO_STATE_DIR="$T/lk-armed" sc_ "$T/a.jsonl" | grep -c "sheep wait")" 0 "  with no sheep wait when armed"
+printf '\xff' > "$T/lk-armed/lookout-armed"
+check "$(MEMO_STATE_DIR="$T/lk-armed" sc_ "$T/a.jsonl" | grep -c "sheep wait <doc>")" 1 "  and falls back to sheep wait when the lookout state does not read"
+rm -rf "$T/lk-armed" "$T/lk-askc"; unset ASK_CACHE_DIR
 check "$(sc_ "$T/a.jsonl" true | wc -c | tr -d ' ')" 0 "  but never twice (stop_hook_active)"
 check "$(sc_ "$T/a.jsonl" | grep -c 'hands no doc')" 0 "  and only the branch-doc finding, not the no-doc one too"
 tr_ "$T/b.jsonl" "$DL"$'\n\n'"$LINE"
@@ -299,9 +716,18 @@ git init -q -b main "$T/plain-main"; mkdir -p "$T/plain-main/docs"; cp "$DOC" "$
 check "$(CLAUDE_UNATTENDED=1 owed_ "$T/plain-main/docs/d.md" course | grep -c 'uncommitted changes and no checkpoint to commit them')" "1" "line: off claude/*, an uncommitted doc owes no page (sheep refuses it, nothing commits it)"
 git -C "$T/plain-main" add -A; git -C "$T/plain-main" -c user.name=t -c user.email=t@t commit -q -m d
 check "$(owed_ "$T/plain-main/docs/d.md" course)" "None" "  committed, it does"
+mkdir -p "$T/plain-main/docs/d"; printf '<svg/>\n' > "$T/plain-main/docs/d/fig.svg"
+check "$(owed_ "$T/plain-main/docs/d.md" space)" "uncommitted changes and no checkpoint to commit them — commit first" \
+  "  …but an untracked figure in its folder owes no page again: sheep refuses a dirty figure folder too"
+check "$(CLAUDE_UNATTENDED=1 owed_ "$T/plain-main/docs/d.md" course | grep -c 'uncommitted changes and no checkpoint to commit them')" "1" \
+  "  …nor a course"
+rm -rf "$T/plain-main/docs/d"
 git -C "$R" remote set-url origin /tmp/not-github
 tr_ "$T/l.jsonl" "$DL"$'\n\n'"[course]($F1) | [space]($SPACE) — $FL"
 check "$(sc_ "$T/l.jsonl" | wc -c | tr -d ' ')" 0 "line: no GitHub origin — no github part owed"
+# this tree's core, not the config dir's home (main's checkout may predate forge())
+mkdir -p "$T/rc"; (cd "$B/../../.." && pwd) > "$T/rc/home"
+check "$(REGATTA_CONFIG="$T/rc" owed_ "$DOC" github)" "no GitHub here (forge \`git\`): course and the file stand" "  and the reason names the repo's forge (github-optional S3)"
 check "$(printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s"}' "$T/a.jsonl" "$T" | python3 "$B/paste-paths" --stop-hook | grep -c 'come from')" 0 "line: outside a repo, no branch doc is matched"
 check "$(printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s"}' "$T/a.jsonl" "$T" | python3 "$B/paste-paths" --stop-hook | grep -c 'hands no doc')" 1 "  but the doc itself still is owed"
 
@@ -391,7 +817,7 @@ FIN='<command-message>finish</command-message>
 <command-name>/finish</command-name>'
 EVAC=$'<command-message>evacuate</command-message>\n<command-name>/evacuate</command-name>'
 DONE="✅ SAM, IT'S FINE — THIS SESSION IS REALLY DONE. YOU HAVEN'T FORGOTTEN ANYTHING."
-WAIT="🛑 SAM, THIS SESSION IS WAITING FOR YOU — pick option A or B."
+WAIT="🛑 SAM, THIS SESSION IS WAITING FOR YOU — say whether to deploy the plan above."
 blocks() { sh_ "$1" | grep -c "$2"; }
 quiet() { sh_ "$1" | wc -c | tr -d ' '; }
 tf_ "$T/k1.jsonl" "$FIN" 'touch "$(git rev-parse --git-dir)/claude/finishing"' $'Merged.\n\n🚢 ⛵ 🛶 **Shipped:** x'
@@ -432,6 +858,68 @@ tf_ "$T/k5q.jsonl" "plain prompt" 'ls' $'The two lines:\n- `'"$DONE"$'`\n- the o
 check "$(quiet "$T/k5q.jsonl")" 0 "closing: a line quoted in a bullet is not said"
 tf_ "$T/k6.jsonl" "plain prompt" 'ls' $'Two options above.\n\n'"$WAIT"
 check "$(quiet "$T/k6.jsonl")" 0 "closing: the WAITING line with its ask passes"
+tf_ "$T/k6c.jsonl" "plain prompt" 'ls' $'Two options above.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — pick option A or B.'
+check "$(blocks "$T/k6c.jsonl" 'a choice asked in chat')" 1 "closing: a WAITING line asking A or B in chat blocks — a choice is a card (Sam, 2026-11-23)"
+cat > "$T/choice-words.py" <<'PY'
+from importlib.machinery import SourceFileLoader
+from types import SimpleNamespace
+from pathlib import Path
+import shlex
+import sys
+p = SourceFileLoader("choice_words", sys.argv[1]).load_module()
+c = p._common()
+proxy = SimpleNamespace(**{n: getattr(c, n) for n in ("ending", "closing_kind", "bare", "asks_answers", "fenced")})
+proxy.OWNER_NAME = "O'Name Example"
+proxy.tool = lambda name: Path("/fixture") / name
+p._common = lambda: proxy
+text = sys.argv[2]
+finding = p.choice_findings(text)[0]
+assert "python3 /fixture/keel choice <slug>" in finding, finding
+assert "python3 /fixture/ask answer <doc> D1" in finding, finding
+assert "--from " + shlex.quote(proxy.OWNER_NAME) in finding, finding
+assert "--source " + shlex.quote(proxy.OWNER_NAME + ", chat") in finding, finding
+assert "ask relay" in finding, finding
+proxy.tool = lambda name: None if name == "ask" else Path("/fixture") / name
+finding = p.choice_findings(text)[0]
+assert "keel choice <slug>" in finding, finding
+assert "ask answer" not in finding and "ask relay" not in finding, finding
+assert finding.endswith("The owner answers there"), finding
+PY
+python3 "$T/choice-words.py" "$B/paste-paths" $'Two ways.\n\nSAM, THIS SESSION IS WAITING FOR YOU — A or B for the misplaced-paste errors'
+check "$?" 0 "choice finding names the scaffold and guarded chat verb, with quoted owner, or only the scaffold without helm"
+tf_ "$T/k6d.jsonl" "plain prompt" 'ls' $'Two ways:\n\n- **A — a check:** x\n- **B — a hint:** y\n\n'"$WAIT"
+check "$(blocks "$T/k6d.jsonl" 'a choice asked in chat')" 1 "  and so do A/B option bullets over a WAITING FOR YOU choice"
+tr_ "$T/k6e.jsonl" $'```\nkindly run secrets check --fix for the four repos\n```\n\nRun the block above.'
+check "$(sh_ "$T/k6e.jsonl" | grep -c 'which no shell runs')" 1 "stop: a sentence in the first paste block blocks (Sam, 2026-11-23)"
+tr2_() {  # tr2_ <file> <earlier message> <last message>: one turn, two assistant messages
+  python3 - "$1" "$2" "$3" <<'PY2'
+import json, sys
+f, first, last = sys.argv[1:4]
+rows = [{"type": "user", "message": {"content": "new prompt"}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": first}]}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "1"}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "1"}]}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": last}]}}]
+open(f, "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
+PY2
+}
+tr2_ "$T/k6m.jsonl" $'It said:\n```\nPlease make sure you have the correct access rights\n```' $'```\ngo\n```\n\nFixed.'
+check "$(sh_ "$T/k6m.jsonl" | grep -c 'which no shell runs')" 0 "stop: an earlier message's block in the turn is no paste — the owner copies from the last message"
+tr2_ "$T/k6n.jsonl" $'```\nls\n```' $'```\nplease run the fix for the repos on the laptop\n```'
+check "$(sh_ "$T/k6n.jsonl" | grep -c 'which no shell runs')" 1 "  and the last message's first block is the one judged"
+tr_ "$T/k6f.jsonl" $'```console\n$ git status\nOn branch main\nnothing to commit, working tree clean\n```'
+check "$(quiet "$T/k6f.jsonl")" 0 "stop: a short command keeps its output out of the prose check"
+tr_ "$T/k6g.jsonl" $'```\nReview the diff:\nfocus on the parser and report each finding\n```'
+check "$(blocks "$T/k6g.jsonl" 'starts with `Review`')" 1 "stop: a prose finding names the first skipped header"
+tf_ "$T/k6h.jsonl" "plain prompt" 'ls' $'- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — log in to gh on the laptop (optional: restart VS Code after).'
+check "$(quiet "$T/k6h.jsonl")" 0 "closing: optional is no choice asked in chat"
+tf_ "$T/k6i.jsonl" "plain prompt" 'ls' $'**Do this now**\n\n```\ngh auth status\n```\n\n- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `gh auth status`, which checks the login.'
+check "$(quiet "$T/k6i.jsonl")" 0 "closing: a relative which in an instruction is no choice request"
+tf_ "$T/k6ip.jsonl" "plain prompt" 'ls' $'**Do this now**\n\n```\ngh auth status\n```\n\n- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line above, which checks the login.'
+check "$(o=$(sh_ "$T/k6ip.jsonl"); printf %s "$o" | grep -cF "$CP"; printf %s "$o" | grep -c 'a choice asked in chat')" "$(printf '1\n0')" \
+  "  while pointing to 'the line above' draws the pointer finding alone, not choice"
+tf_ "$T/k6j.jsonl" "plain prompt" 'ls' $'- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — approve the merge, then I can call the deployment hook.'
+check "$(quiet "$T/k6j.jsonl")" 0 "closing: a deployment hook call after approval is no choice request"
 WD="🛑 SAM, THIS SESSION IS WAITING FOR YOU — answer D1–D4."
 tf_ "$T/kq1.jsonl" "plain prompt" 'ls' $'All four are above.\n\n'"$WD"
 check "$(blocks "$T/kq1.jsonl" 'hands no doc')" 1 "D-list doc: a WAITING line naming D-items with no doc blocks (2026-10-04)"
@@ -463,7 +951,7 @@ tf_ "$T/kg3.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAI
 check "$(quiet "$T/kg3.jsonl")" 0 "  a go that is Sam's approval, with no event to wait on, passes"
 tf_ "$T/kg4.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — the check passed; say go to merge.'
 check "$(quiet "$T/kg4.jsonl")" 0 "  an approval go beside a finished fact passes"
-tf_ "$T/kg5.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — merge regatta (#100); no need to say go once it has merged, this session polls it.'
+tf_ "$T/kg5.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — merge [regatta#100 (robots)](https://github.com/samco/regatta/pull/100); no need to say go once it has merged, this session polls it.'
 check "$(quiet "$T/kg5.jsonl")" 0 "  a negated go-ask passes"
 tf_ "$T/kg6.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — say go once the week passes.'
 check "$(quiet "$T/kg6.jsonl")" 0 "  a wait on time passes"
@@ -494,12 +982,60 @@ for l in "the reviewers, then pick A or B in D2" "the check; then log in to gh" 
 done
 tf_ "$T/kw4h.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — autofinish-run, once you approve D3'
 check "$(blocks "$T/kw4h.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "  a hand-over line that asks (D3) blocks as a pending one does"
+# "nothing for you to do" is no ask (the owner, 2026-12-02: such a ⏳ line was blocked into a 🛑 one)
+for l in "the S1 re-run branch landing from the queue; nothing for you to do" "the landing; nothing needed from you" \
+         "the check, nothing is for you" "the reviewers; nothing to do for you"; do
+  tf_ "$T/kw4n.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — '"$l"
+  check "$(quiet "$T/kw4n.jsonl")" 0 "  WAITING FOR SOMETHING saying '$l' passes"
+done
+for l in "the landing; nothing for you to do but pick A" "the check; nothing for you to do until you approve D2" \
+         "the landing; nothing for you to do, then your review" "the reviewers; nothing for you, besides your login" \
+         "the landing; nothing for you to do except D2" "the landing; nothing for you to do but the merge" \
+         "the check; nothing for you to do until it lands, then merge it" "the landing; nothing is for you to do but wait" \
+         "the landing; nothing needed from you other than D2" "the landing; nothing needed from you — except D2" \
+         "the landing; nothing for you to do; merge #12 once it is green" \
+         "the deploy; nothing for you to do now; the next step is yours" \
+         "review the PR; nothing for you to do" "the deploy; the next step is yours; nothing for you to do"; do
+  tf_ "$T/kw4q.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — '"$l"
+  check "$(blocks "$T/kw4q.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "  …but a qualified one ('$l') still asks"
+done
+# …and on a 🛑 line: a plain "nothing for you to do" is told to take another line, as NOTHING_ASKED means; a
+# qualified one is an ask and passes (the landing review, 2026-12-02)
+tf_ "$T/kw4y.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — the landing; nothing for you to do'
+check "$(blocks "$T/kw4y.jsonl" 'says there is nothing to do')" 1 "  WAITING FOR YOU saying only 'nothing for you to do' is told it asks nothing"
+for l in "nothing for you to do but the merge" "nothing for you to do but review the PR"; do
+  tf_ "$T/kw4z.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — '"$l"
+  check "$(quiet "$T/kw4z.jsonl")" 0 "  WAITING FOR YOU saying '$l' is an ask and passes"
+done
 tf_ "$T/kw5.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the PR to merge, polled here (per D6).'
 check "$(quiet "$T/kw5.jsonl")" 0 "  a D-number cited in parentheses is no ask here either"
 for l in "keel's suite (paste-paths.sh) to pass" "the review of D3's build" "the login probe on the other Mac" "the reviewers' approval verdicts" "CI's approval of PR 41" "the gh login check" "the review of the D2 doc"; do
   tf_ "$T/kw6.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — '"$l"
   check "$(quiet "$T/kw6.jsonl")" 0 "  a name ('$l') is no ask (code review, 2026-10-20)"
 done
+# a PR's link label is its summary, a name: "ask answer … no pick" asks nothing (2026-11-25); a doc's link may ask
+tf_ "$T/kw7.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the landing of [regatta#968 (ask answer refuses a take keel reads as no pick)](https://github.com/acme/regatta/pull/968)'
+check "$(quiet "$T/kw7.jsonl")" 0 "  a PR link whose summary holds 'answer' and 'pick' is no ask"
+tf_ "$T/kw7b.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — [regatta#968 (the fix)](https://github.com/acme/regatta/pull/968), then your pick in D2'
+check "$(blocks "$T/kw7b.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "  …an ask beside the PR link still blocks"
+tf_ "$T/kw7c.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — [answer D2](https://github.com/acme/regatta/blob/main/docs/d.md#d2)'
+check "$(blocks "$T/kw7c.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "  …and a doc's link that asks still blocks"
+tf_ "$T/kw7d0.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — [your answer on logbook#12 (D2)](https://github.com/acme/logbook/issues/12)'
+check "$(blocks "$T/kw7d0.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "  …an ask in an issue link's label before repo#N still blocks"
+tf_ "$T/kw7d1.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — [approve regatta#10 (fix)](https://github.com/acme/regatta/pull/10)'
+check "$(blocks "$T/kw7d1.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "  …an ask in a PR link's label before repo#N still blocks"
+tf_ "$T/kw7d2.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the reviewers [then your pick, after [regatta#10 (fix)](https://github.com/acme/regatta/pull/10)'
+check "$(blocks "$T/kw7d2.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "  …an ask after a stray [ before a PR link still blocks"
+tf_ "$T/kw7d3.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — [regatta#12 (answer D2)](https://github.com/acme/regatta/pull/12/files#diff-abc)'
+check "$(blocks "$T/kw7d3.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "  …a link into a PR's files view still blocks"
+tf_ "$T/kw7f.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — [regatta#10 (fix), then your pick (A or B)](https://github.com/acme/regatta/pull/10)'
+check "$(blocks "$T/kw7f.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "  …an ask in the label after the summary still blocks"
+tf_ "$T/kw7g.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the answer[regatta#1 (x)](https://github.com/acme/regatta/pull/1).md'
+check "$(blocks "$T/kw7g.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "  …text either side of a PR link never joins into a name"
+tf_ "$T/kw7h.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the landing of [regatta#11 (fix (again) answer)](https://github.com/acme/regatta/pull/11)'
+check "$(quiet "$T/kw7h.jsonl")" 0 "  …a title with one nested parenthesis is still a name"
+tf_ "$T/kw7e.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — [your review of regatta#12 (fix)](https://github.com/acme/regatta/pull/12); nothing to do in code'
+check "$(quiet "$T/kw7e.jsonl")" 0 "  …and a WAITING FOR YOU line asking inside a link's label is no nothing-to-do line"
 # dispatch-queue S3: the queue's closing line, as dispatch prints it — the pending kind, no ask (its cap
 # words are ASK_EXEMPT_RE's), and the branch name and its priority read as names, never a pick
 tf_ "$T/kwq.jsonl" "plain prompt" 'ls' $'Queued (dispatch: queued as fleet:regatta--queue-s4 (normal), rank 2).\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — queued claude/laptop/2026-10-27-queue-s4 (normal); the next step waits for a run to end; the skipper finishes it'
@@ -507,7 +1043,7 @@ check "$(quiet "$T/kwq.jsonl")" 0 "  the queue's closing line passes the Stop li
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.ending(sys.argv[2])[0])' "$B/../../regatta/hooks" \
   "⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — queued claude/laptop/2026-10-27-queue-s4 (high); the next step waits for a run to end; the skipper finishes it")" \
   "pending" "  …read as the pending kind (dispatch-rc's said_its_end: no end; the run ends by its hand-off)"
-tf_ "$T/kw7.jsonl" "plain prompt" 'ls' $'Two options above.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — nothing to do but pick option A or B.'
+tf_ "$T/kw7.jsonl" "plain prompt" 'ls' $'Two options above.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — nothing to do but approve the deploy above.'
 check "$(quiet "$T/kw7.jsonl")" 0 "  'nothing to do but <an ask>' stays WAITING FOR YOU"
 echo "the third wait (2026-10-29): WAITING FOR NOTHING closes a plain answer; WAITING FOR YOU with nothing owed blocks"
 tf_ "$T/kn1.jsonl" "plain prompt" 'ls' $'It reads the config dir first.\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — the answer is above.'
@@ -587,6 +1123,15 @@ check "$(blocks "$T/kh8b.jsonl" 'a doc (its hand-over line)')" 1 "  a label in b
 tf_ "$T/kh8a.jsonl" "plain prompt" 'ls' $'The design is up.\n\n'"$HL"$'\n\n'"$IDLE"$'\n\nOne more thing.'
 check "$(blocks "$T/kh8a.jsonl" 'a closing line is the very last thing said')" 1 "  an idle line that is not last gets its own finding"
 check "$(blocks "$T/kh8a.jsonl" 'a doc (its hand-over line)')" 1 "  …and this one beside it: the block fires once"
+# the PR check's landing review (2026-11-12): one finding per kind, so seven bare PRs never push the
+# closing-line finding past block_reason's found[:6] cut; a link is judged by its URL, not its text
+tf_ "$T/kp1.jsonl" "plain prompt" 'ls' $'Merged #601 #602 #603 #604 #605 #606 #607 #608 #609.\n\n'"$IDLE"$'\n\nOne more thing.'
+check "$(blocks "$T/kp1.jsonl" 'a closing line is the very last thing said')" 1 "  nine bare PRs keep the closing-line finding in the block"
+check "$(blocks "$T/kp1.jsonl" '#608 and 1 more')" 1 "  …and name eight of them, the rest counted"
+tf_ "$T/kp2.jsonl" "plain prompt" 'ls' $'See [job #75](https://circleci.com/x/75), [step #10](/srv/doc.md#L3), [foo &#8212; bar](https://x.y/z), color:#333 and style=#000, a [github](https://github.com/o/r/pull/3) line.\n\n'"$IDLE"
+check "$(quiet "$T/kp2.jsonl")" 0 "  a non-PR link with #NN, an entity in link text, a CSS colour and a hand-over label pass"
+tf_ "$T/kp3.jsonl" "plain prompt" 'ls' $'Merged [the robots PR](https://github.com/samco/house/pull/683) and [see PR #4](https://github.com/samco/house/pull/4 "t").\n\n'"$IDLE"
+check "$(blocks "$T/kp3.jsonl" 'PR link without a summary.*the robots PR.*see PR #4')" 1 "  a /pull/ link whose text is no repo#N (summary) is named, a titled one too"
 tf_ "$T/kh8f.jsonl" "$FIN" 'touch "$(git rev-parse --git-dir)/claude/finishing"' $'Merged.\n\n**Shipped:** x\n\n'"$HL"$'\n\n'"$IDLE"
 check "$(blocks "$T/kh8f.jsonl" 'ends with one of its closing lines')" 1 "  a /finish that launched owes its own line (a landed digest asks nothing)"
 check "$(blocks "$T/kh8f.jsonl" 'a doc (its hand-over line)')" 0 "  …and is never told WAITING FOR YOU"
@@ -625,7 +1170,7 @@ for l in "the pick between A and B; nothing else needed" "merge the PR; nothing 
 done
 tf_ "$T/kr3.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — nothing needed from you'
 check "$(blocks "$T/kr3.jsonl" 'ends on `[^`]*SAM, THIS SESSION IS WAITING FOR NOTHING')" 1 "  WAITING FOR YOU 'nothing needed from you' takes WAITING FOR NOTHING"
-tf_ "$T/kr4.jsonl" "plain prompt" 'ls' $'Built.\n\n**🛑** SAM, THIS SESSION IS WAITING FOR YOU — pick A or B.'
+tf_ "$T/kr4.jsonl" "plain prompt" 'ls' $'Built.\n\n**🛑** SAM, THIS SESSION IS WAITING FOR YOU — say whether to deploy it.'
 check "$(quiet "$T/kr4.jsonl")" 0 "  a mark in its own bold, then a space, passes"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.ending("x\n\n\U0001F6D1 " + common.WAITING_PREFIX + "pick A")[1] == common.WAITING_PREFIX + "pick A")' "$B/../../regatta/hooks")" "True" \
   "  ending() hands back the line without its mark, so every reader compares as before"
@@ -638,6 +1183,17 @@ tf_ "$T/kd3.jsonl" "go" 'ls' $'**Do this now**\n```\n/rename layer: x\n```\n\nBu
 check "$(blocks "$T/kd3.jsonl" '`/finish`')" 1 "  a block holding another command does not count"
 tf_ "$T/ke1.jsonl" "$FIN" 'git status' $'⚠ step 4 — one open item.\n\n'"$WAIT"
 check "$(blocks "$T/ke1.jsonl" 'finishes it from outside')" 1 "external finish: a /finish stopped on a ⚠ gate without the launcher's line blocks (2026-10-11)"
+LANDER="⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the lander's road: fix round 1 of 3"
+tf_ "$T/kel1.jsonl" "$FIN" 'touch .git/claude/finishing' $'⚠ step 1 — review findings remain.\n\n'"$LANDER"
+check "$(quiet "$T/kel1.jsonl")" 0 "lander: a machine stop owes its line, no external-finish command (stuck-ships S7)"
+tf_ "$T/kel2.jsonl" "$FIN" 'touch .git/claude/finishing' $'⚠ step 4 — an open item.\n\n⏳ RELAYED TO skipper-1 — the open item'
+check "$(quiet "$T/kel2.jsonl")" 0 "skipper: a relayed stop owes no external-finish command"
+tf_ "$T/kel3.jsonl" "$FIN" 'git status' $'⚠ step 1 — review findings remain.\n\n'"$LANDER, once you approve the merge"
+check "$(blocks "$T/kel3.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "lander: a machine line cannot hide an owner ask"
+tf_ "$T/kel4.jsonl" "$FIN" 'git status' $'⚠ step 1 — review findings remain.\n\n'"${LANDER/⏳/🛑}"
+check "$(blocks "$T/kel4.jsonl" 'the closing line opens with')" 1 "lander: the mark is an hourglass"
+tf_ "$T/kel5.jsonl" "$FIN" 'git status' "$LANDER"$'\nMore prose.'
+check "$(blocks "$T/kel5.jsonl" 'only links may follow it')" 1 "lander: still the last line"
 tf_ "$T/ke2.jsonl" "$FIN" 'git status' $'**Do this now**\n```\n/Users/x/projects/layer/bin/autofinish-run /Users/x/projects/r/.claude/worktrees/t\n```\n\n⚠ step 4 — one open item.\n\n'"$WAIT"
 check "$(quiet "$T/ke2.jsonl")" 0 "  with the line in the block at the top: passes"
 tf_ "$T/ke3.jsonl" "go" 'ls' $'⚠ step 4 — the deploy needs a hand.\n\n'"$WAIT"
@@ -670,16 +1226,17 @@ tf_ "$T/k10.jsonl" "plain prompt" 'ls' $'The lines are:\n```text\nSAM, THIS SESS
 check "$(quiet "$T/k10.jsonl")" 0 "closing: a line inside a fence is not read"
 
 # a finished step starts the next one itself (Sam, 2026-10-04): no session handed over to paste
-# where dispatch would take the branch — a workflow repo whose contract says `physical: none`
-mkdir -p "$R/.claude"; echo '{"checkpoint": true}' > "$R/.claude/workflow.json"; printf -- '- physical: none\n' > "$R/AGENTS.md"
-P2="$T/phys"; git -C "$T" init -q -b main phys; mkdir -p "$P2/.claude"; echo '{"checkpoint": true}' > "$P2/.claude/workflow.json"
-printf -- '- physical: python3 scripts/test.py --physical\n' > "$P2/AGENTS.md"
+# where dispatch would take the branch — a workflow repo
+mkdir -p "$R/.claude"; echo '{"checkpoint": true}' > "$R/.claude/workflow.json"; printf -- '# Test repository\n' > "$R/AGENTS.md"
+P2="$T/plain"; git -C "$T" init -q -b main plain
 sx_() { printf '{"transcript_path":"%s","stop_hook_active":%s,"cwd":"%s"}' "$1" "${3:-false}" "$2" | python3 "$B/paste-paths" --stop-hook; }
 WP="🛑 SAM, THIS SESSION IS WAITING FOR YOU — start step 3: \`/pickup 'claude/x/2026-10-04-s3' --fresh\`."
 tf_ "$T/h1.jsonl" "go" 'ls' $'Step 2 built.\n\n'"$WP"
 check "$(sx_ "$T/h1.jsonl" "$R" | grep -c "hands Sam a session to start.*dispatch '<branch>' --next")" 1 "handoff: a /pickup --fresh for Sam to run blocks, naming dispatch"
 check "$(sx_ "$T/h1.jsonl" "$R" | grep -c 'Do this now')" 0 "  instead of asking for a Do-this-now block"
 check "$(sx_ "$T/h1.jsonl" "$R" true | wc -c | tr -d ' ')" 0 "  but never twice (stop_hook_active)"
+tf_ "$T/h1p.jsonl" "go" 'ls' $'Step 2 built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — start step 3 with the same paste: `/pickup \'claude/x/2026-10-04-s3\' --fresh`.'
+check "$(o=$(sx_ "$T/h1p.jsonl" "$R"); printf %s "$o" | grep -c 'hands Sam a session to start'; printf %s "$o" | grep -cF 'a paste asked for with no block in the reply')" "$(printf '1\n0')" "handoff: where dispatch is named, its finding replaces the paste ask's"
 tf_ "$T/h2.jsonl" "go" 'ls' $'Step 2 built. Paste this into a fresh session:\n```text\nBuild step 3 of the model gate.\n```'
 check "$(sx_ "$T/h2.jsonl" "$R" | grep -c 'hands Sam a session to start')" 1 "handoff: a prompt to paste into a fresh session blocks"
 tf_ "$T/h2b.jsonl" "go" 'ls' $'Step 2 built; the next step\'s exact prompt is in the doc.'
@@ -723,23 +1280,23 @@ for line in "Paste this into a fresh Claude Code session." "Start step 3 in a ne
   n=$((n+1)); tf_ "$T/hp$n.jsonl" "go" 'ls' "Built. $line"
   check "$(sx_ "$T/hp$n.jsonl" "$R" | grep -c 'hands Sam a session to start')" 1 "handoff: still blocks — $line"
 done
-# the handoff's own repo decides, not the session's: dispatch refuses a repo that is not physical: none
-H="$T/home"; mkdir -p "$H/projects"; ln -s "$P2" "$H/projects/phys"; ln -s "$R" "$H/projects/repo"
-TODO_LINE="Follow-up handed off: s3 — claude/x/2026-10-04-s3 (phys) waits on Sam's answer to D2; start it with /pickup 'claude/x/2026-10-04-s3' --fresh in a phys window"
+# the handoff's own repo decides, not the session's: a repo outside the worktree workflow is not dispatched to (pickup, the Stop lint)
+H="$T/home"; mkdir -p "$H/projects"; ln -s "$P2" "$H/projects/plain"; ln -s "$R" "$H/projects/repo"
+TODO_LINE="Follow-up handed off: s3 — claude/x/2026-10-04-s3 (plain) waits on Sam's answer to D2; start it with /pickup 'claude/x/2026-10-04-s3' --fresh in a plain window"
 tf_ "$T/h8.jsonl" "go" 'ls' "Brief seeded. $TODO_LINE"
-check "$(HOME="$H" sx_ "$T/h8.jsonl" "$R" | grep -c 'hands Sam a session to start')" 0 "handoff: /todo's exception line for a physical repo passes, from a seedable session"
+check "$(HOME="$H" sx_ "$T/h8.jsonl" "$R" | grep -c 'hands Sam a session to start')" 0 "handoff: /todo's exception line for a repo without the workflow passes, from a seedable session"
 TODO_SEED="Follow-up handed off: s3 — claude/x/2026-10-04-s3 (repo) waits on Sam's answer to D2; start it with /pickup 'claude/x/2026-10-04-s3' --fresh in a repo window"
 tf_ "$T/h9.jsonl" "go" 'ls' "Brief seeded. $TODO_SEED"
-check "$(HOME="$H" sx_ "$T/h9.jsonl" "$P2" | grep -c 'hands Sam a session to start')" 1 "  and one for a seedable repo blocks, from a physical session"
+check "$(HOME="$H" sx_ "$T/h9.jsonl" "$P2" | grep -c 'hands Sam a session to start')" 1 "  and one for a seedable repo blocks, from a session without the workflow"
 git -C "$P2" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init; git -C "$P2" branch -q claude/x/2026-10-04-p3
 tf_ "$T/h10.jsonl" "go" 'ls' $'Step 2 built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — start step 3: `/pickup \'claude/x/2026-10-04-p3\' --fresh`.'
-check "$(HOME="$H" sx_ "$T/h10.jsonl" "$R" | grep -c 'hands Sam a session to start')" 0 "  a branch found only in a physical repo under ~/projects: that repo judges"
+check "$(HOME="$H" sx_ "$T/h10.jsonl" "$R" | grep -c 'hands Sam a session to start')" 0 "  a branch found only in a repo without the workflow under ~/projects: that repo judges"
 tf_ "$T/h11.jsonl" "go" 'ls' "Seeded. Not dispatched, waits on D2: start it with /pickup 'claude/x/2026-10-04-s3' --fresh in a repo window"
 check "$(HOME="$H" sx_ "$T/h11.jsonl" "$R" | grep -c 'hands Sam a session to start')" 0 "  /todo's waits-on line names dispatch, so it passes in a seedable repo too"
 
 # an opt-in kept in repos.json lives untracked in the primary only (hooks/sync.py overlay_workflow)
-OVP="$T/ovp"; git init -q -b main "$OVP" && printf -- '- physical: none\n' > "$OVP/AGENTS.md"
-git -C "$OVP" add AGENTS.md && git -C "$OVP" commit -qm one && git -C "$OVP" worktree add -q "$T/ovp-wt" -b claude/t
+OVP="$T/ovp"; git init -q -b main "$OVP" && printf -- '# Test repository\n' > "$OVP/AGENTS.md"
+git -C "$OVP" add AGENTS.md && git -C "$OVP" -c user.email=t@t -c user.name=t commit -qm one && git -C "$OVP" worktree add -q "$T/ovp-wt" -b claude/t
 mkdir -p "$OVP/.claude" && printf '{"_from": "repos.json", "checkpoint": true}\n' > "$OVP/.claude/workflow.json"
 sd_() { python3 - "$B/paste-paths" "$1" <<'EOF'
 import sys
@@ -776,6 +1333,15 @@ check "$(af_ "$AH" "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=m1 'BASH=to
 check "$(af_ 'It is in [github](https://github.com/o/r) now.\n\n'"$IDLE" "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=m1)" 0 "  …nor a plain github link"
 sk_() { printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s"}' "$1" "$AG" | env CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=m1 python3 "$B/paste-paths" --stop-hook; }
 check "$(sk_ "$T/kh1.jsonl" | grep -c 'goes to the skipper instead')" 1 "  the hook: a skippered hand-over is told to relay"
+check "$(sk_ "$T/q1.jsonl" | grep -cF 'a paste asked for with no block in the reply')" 0 "  and a skippered run is never told to repeat a paste block: its ask leaves as a relay"
+tr_ "$T/kh1c.jsonl" $'Done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `ssh nas sudo tailscale up` on the NAS.'
+check "$(o=$(sk_ "$T/kh1c.jsonl"); printf %s "$o" | grep -c 'goes to the skipper instead'; printf %s "$o" | grep -c "$INL")" "$(printf '1\n0')" "  and an inline command in its WAITING line is not also sent to a Do this now block: the relay carries it"
+tr_ "$T/kh1p.jsonl" $'Done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the six commands above, then /finish'
+check "$(o=$(sk_ "$T/kh1p.jsonl"); printf %s "$o" | grep -c 'goes to the skipper instead'; printf %s "$o" | grep -cF "$CP")" "$(printf '1\n0')" \
+  "  and a pointer on a skippered run's WAITING line relays instead of drawing the pointer finding"
+tr_ "$T/kh1d.jsonl" $'Your step: `ssh nas sudo tailscale up` on the NAS.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the check.'
+check "$(sk_ "$T/kh1d.jsonl" | grep -c "$INL")" 0 "  nor one in a \"your step\" line that draws no ask finding: a skipper's run is never told to hand Sam a Do this now block"
+check "$(sh_ "$T/kh1d.jsonl" | grep -c "$INL")" 1 "  while an attended session is"
 check "$(sk_ "$T/kh1.jsonl" | grep -c 'a doc (its hand-over line)')" 0 "  …and told one ending, the relay's, not WAITING FOR YOU too"
 tf_ "$T/kh11.jsonl" "plain prompt" 'ls' $'The design is up.\n\n'"$HL"$'\n\n'"${IDLE#✅ }"
 check "$(sk_ "$T/kh11.jsonl" | grep -c 'goes to the skipper instead')" 1 "  an unmarked idle line relays"
@@ -812,6 +1378,11 @@ done
 check "$(af_ 'done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — nothing to do yet; the reviewers are running' "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_MANAGER=m1)" 0 "  'nothing to do' is not"
 check "$(af_ 'done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — nothing to do but approve D1' "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_MANAGER=m1)" 1 "  …unless it names a D-item or a step (the signals beat the exemption)"
 check "$(af_ 'done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — nothing is owed' "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_MANAGER=m1)" 0 "  'nothing is owed' is not either: the lint sends it to WAITING FOR NOTHING, never to a relay too (landing review, 2026-10-29)"
+check "$(af_ 'done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — the landing; nothing for you to do' "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=m1)" 0 "  'nothing for you to do' is not either: one finding, never a relay beside the lint's (landing review, 2026-12-02)"
+# …while one the core reads as an ask (a D-item, even in parentheses) relays, and is not also told it asks nothing
+# (the finish review, 2026-12-03)
+tr_ "$T/kh4d.jsonl" $'done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — the landing (D2); nothing for you to do'
+check "$(o=$(sk_ "$T/kh4d.jsonl"); printf %s "$o" | grep -c 'goes to the skipper instead'; printf %s "$o" | grep -c 'says there is nothing to do')" "$(printf '1\n0')" "  '(D2); nothing for you to do' relays, with no NOTHING_ASKED lint beside it"
 check "$(af_ 'done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — merge the PR; nothing else needed' "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_MANAGER=m1)" 1 "  …while an ask with a nothing tail still relays"
 for l in "nothing pending; merge the PR when you are happy" "nothing required; the PR waits for your merge" "nothing needed; just merge #12"; do
   check "$(af_ "done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — $l" "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_MANAGER=m1)" 1 "  '$l' still relays, as on main (finish review, 2026-10-30)"
@@ -891,9 +1462,9 @@ from importlib.machinery import SourceFileLoader
 m = SourceFileLoader("pp", sys.argv[1]).load_module()
 f = m.skipper_findings("hook-2", env={"ASK_QUEUE_DIR": sys.argv[2] + "-q2", "CLAUDE_CODE_SESSION_ID": "mgr-1"}, runs=sys.argv[2],
                        listening=False, alive=lambda st: True, listen_row="talk")
-print(len(f), "--session mgr-1\x60" in f[0] if f else "-", "hook-2" in f[0] if f else "-")
+print(len(f), "--session mgr-1\x60" in f[0] if f else "-", "hook-2" in f[0] if f else "-", "--replays" not in f[0] if f else "-")
 PY
-)" "1 True False" "skipper, review gate 2026-10-16: the hook's id differs (after /clear): the run is found by CLAUDE_CODE_SESSION_ID, and listen is told that id, the one it accepts"
+)" "1 True False True" "skipper, review gate 2026-10-16: the hook's id differs (after /clear): the run is found by CLAUDE_CODE_SESSION_ID, and listen is told that id, the one it accepts; no --replays, so it takes ask's default (replays never end it: listen-replay-wake)"
 check "$(mf_ mgr-1 no yes talk)" 1 "skipper: a live run with a plan page and no listener — start one"
 check "$(mf_ mgr-1 yes yes talk)" 0 "  a listener runs: nothing"
 check "$(mf_ mgr-2 no yes talk)" 0 "  a session that manages nothing: nothing"

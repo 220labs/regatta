@@ -1,0 +1,1338 @@
+#!/usr/bin/env python3
+"""account-tokens — deliver vendor sign-ins from the vault's _secrets to each host's home.
+
+    account-tokens [deliver] [--label LABEL] [--host HOST | --local] [--check | --dry-run] [--json]
+
+Reads enabled rows in `lighthouse/accounts.json` that name `"token_secret"`, resolves their vault
+copy inside `_secrets` (`SECRETS_DIR`, else `<config>/regatta/secrets`), and writes the vendor's
+private sign-in file from the core's login table on this host, peer Macs, fenced yard nodes and
+vendor builders. Claude preserves its mint mtime; Antigravity accepts a complete JSON sign-in.
+Codex ChatGPT logins stay per host because refresh rotates the bundle: vault fan-out refuses.
+For a `"via": "orca"` row (no `home` in the shared registry), each Mac resolves the Orca profile home its
+own `account` synced into `.claude/account-orca.json` (never guessed, never `mkdir`'d or passed to
+`account add`), and each fenced node resolves the label's `home` from its own walk.
+Never prints or logs a secret value. Refuses live writes in an unattended session.
+
+`"token_secret"` formats inside `_secrets`:
+  - `<file>:<KEY>`   KEY in `<_secrets>/<file>` (optional `<KEY>_MINTED` ISO date/timestamp)
+  - `<file>`         a single-line token file `<_secrets>/<file>` (optional `<file>.minted`), or `.env`
+  - `<KEY>`          `<KEY>` in `<_secrets>/<KEY>` if a file, else the unique `*.env` defining `<KEY>`
+
+Hard limit: a `claude setup-token` login is inference-only (365 days from mint) and cannot serve
+Remote Control (`--remote-control`), Claude in Chrome (`--chrome`), or account-bound (`--bound`) work.
+"""
+import argparse
+import base64
+import datetime as dt
+import errno
+import fnmatch
+import functools
+import hashlib
+import json
+import math
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+CONFIG = Path(os.environ.get("REGATTA_CONFIG") or HOME / ".config" / "regatta").expanduser()
+REGISTRY = Path(os.environ.get("ACCOUNTS_FILE") or CONFIG / "lighthouse" / "accounts.json").expanduser()
+SECRETS = Path(os.environ.get("SECRETS_DIR") or CONFIG / "regatta" / "secrets").expanduser()
+BIN = Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN.parent / "lib"))  # cq: path-load standalone delivery needs the shared core locator
+import find_core
+_hooks = next((str(p) for p in find_core.candidates() if (p / "login_road.py").is_file()), None)
+if _hooks is None:
+    raise ImportError("account-tokens: regatta's login table is missing")
+sys.path.insert(0, _hooks)  # cq: path-load load login facts without importing private config
+import login_road
+OAUTH_FILE = ".oauth-token"
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def unattended():
+    for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED"):
+        if os.environ.get(n):
+            return f"{n}={os.environ[n]}"
+    return None
+
+
+def config_lines(rel):
+    try:
+        return [ln.strip() for ln in (CONFIG / rel).read_text(encoding="utf-8-sig").splitlines() if ln.strip()]
+    except (OSError, UnicodeDecodeError):
+        return []
+
+
+def this_host():
+    if os.environ.get("ACCOUNT_HOST"):
+        return os.environ["ACCOUNT_HOST"].strip()
+    h = config_lines("wharf-runs/host")
+    if h:
+        return h[0]
+    return os.uname().nodename.split(".")[0]
+
+
+def downloaded(path):
+    st = path.stat()
+    return st.st_size == 0 or getattr(st, "st_blocks", 1) > 0
+
+
+def parse_mint_time(raw):
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        v = raw / 1000.0 if raw > 1e11 else float(raw)
+        return v if math.isfinite(v) and v > 1577836800 else None
+    s = str(raw).strip()
+    if not s:
+        return None
+    try:
+        v = float(s)
+        return (v / 1000.0 if v > 1e11 else v) if math.isfinite(v) and v > 1577836800 else None
+    except ValueError:
+        pass
+    if len(s) == 10 and s[4:5] == "-" and s[7:8] == "-":
+        s = s + "T00:00:00+00:00"
+    elif s[-1:] in ("Z", "z"):
+        s = s[:-1] + "+00:00"
+    try:
+        d = dt.datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=dt.timezone.utc)
+    ts = d.timestamp()
+    return ts if ts > 1577836800 else None
+
+
+def valid_token(tok):
+    return isinstance(tok, str) and bool(tok) and not any(c.isspace() or ord(c) < 32 for c in tok)
+
+
+def token_digest(tok):
+    return hashlib.sha256(tok.encode("utf-8")).hexdigest()
+
+
+def parse_env_text(text):
+    out = {}
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        k = k.strip()
+        if k.startswith("export "):
+            k = k[len("export "):].strip()
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+            v = v[1:-1]
+        if k:
+            out[k] = v
+    return out
+
+
+def safe_secret_file(root, rel):
+    if not rel or not SAFE_NAME.match(rel) or ".." in rel.split("/"):
+        raise ValueError(f"invalid secret path {rel!r}")
+    cand = (root / rel).resolve()
+    if cand == root or root not in cand.parents:
+        raise ValueError(f"secret {rel!r} resolves outside {SECRETS}")
+    return cand
+
+
+def read_secret_file(path):
+    try:
+        if not downloaded(path):
+            raise ValueError(f"{path.name}: not downloaded on this Mac (pin _secrets 'Available offline')")
+        return path.read_text(encoding="utf-8-sig"), path.stat().st_mtime
+    except OSError as e:
+        if e.errno == errno.EDEADLK:
+            raise ValueError(f"{path.name}: not available offline on this Mac") from None
+        if e.errno == errno.EPERM:
+            raise ValueError(f"{path.name}: Operation not permitted (Full Disk Access required)") from None
+        raise ValueError(f"{path.name}: {e.strerror or e}") from None
+
+
+def label_keys(label):
+    """The keys derived from the label alone: the only ones a file of several keys may name its token by."""
+    stem = re.sub(r"[^A-Za-z0-9]+", "_", label).strip("_").upper()
+    keys = []
+    if stem:
+        keys.extend([f"{stem}_OAUTH_TOKEN", f"{stem}_TOKEN", stem])
+        if not stem.startswith("CLAUDE_"):
+            keys.extend([f"CLAUDE_{stem}_OAUTH_TOKEN", f"CLAUDE_{stem}_TOKEN"])
+    return list(dict.fromkeys(keys))
+
+
+def candidate_keys(label):
+    return list(dict.fromkeys(label_keys(label) + ["CLAUDE_CODE_OAUTH_TOKEN", "OAUTH_TOKEN", "TOKEN"]))
+
+
+def read_from_env_map(kv, key, mtime, src):
+    tok = kv.get(key, "").strip()
+    if not tok:
+        raise ValueError(f"{src}: {key} is missing or empty")
+    if not valid_token(tok):
+        raise ValueError(f"{src}: {key} contains whitespace or control characters")
+    # a bare MINTED speaks for the file's one secret; in a shared file it may be another's, so only <KEY>_MINTED counts
+    # there (else the file's mtime), as the token key itself is chosen (the build review)
+    data_keys = [k for k in kv if not k.endswith("_MINTED") and k != "MINTED"]
+    raw_mint = kv.get(f"{key}_MINTED") or (kv.get("MINTED") if len(data_keys) == 1 else None)
+    mint = parse_mint_time(raw_mint) if raw_mint else mtime
+    if raw_mint and mint is None:
+        raise ValueError(f"{src}: {key}_MINTED {raw_mint!r} is not an ISO date or epoch")
+    return tok, mint, f"{src}:{key}"
+
+
+def resolve_json_secret(root, spec, provider):
+    # A vault copy of the complete vendor document, made by the owner, never the CLI's live file.
+    rel, sep, key = spec.partition(":")
+    path = safe_secret_file(root, rel)
+    raw, mint = read_secret_file(path)
+    if sep:
+        raw = parse_env_text(raw).get(key, "")
+    return login_road.payload(provider, raw), mint, path.name
+
+
+def resolve_secret(label, spec, provider="claude"):
+    """→ (token, mint_ts, source_desc) or raises ValueError (never naming the token value)."""
+    if not isinstance(spec, str) or not spec.strip():
+        raise ValueError(f"token_secret for {label} must be a non-empty string")
+    if not SECRETS.is_dir():
+        raise ValueError(f"secrets folder {SECRETS} is missing (mount Drive or set SECRETS_DIR)")
+    root = SECRETS.resolve()
+    spec = spec.strip()
+    if login_road.facts(provider)["format"] == "json":
+        return resolve_json_secret(root, spec, provider)
+    if ":" in spec:
+        rel, key = spec.split(":", 1)
+        if not ENV_KEY.match(key):
+            raise ValueError(f"invalid secret key {key!r} in token_secret {spec!r}")
+        p = safe_secret_file(root, rel)
+        if not p.is_file():
+            raise ValueError(f"{p.name} is missing in {SECRETS} (add {key}=… there)")
+        text, mtime = read_secret_file(p)
+        stripped = text.strip()
+        if p.suffix.lower() == ".json" or stripped.startswith("{"):
+            try:
+                obj = json.loads(stripped)
+            except ValueError as e:
+                raise ValueError(f"{p.name}: invalid JSON ({e})") from None
+            if not isinstance(obj, dict):
+                raise ValueError(f"{p.name}: JSON secret must be an object")
+            kv = {str(k): ("" if v is None else str(v)) for k, v in obj.items() if not isinstance(v, (dict, list))}
+            return read_from_env_map(kv, key, mtime, p.name)
+        return read_from_env_map(parse_env_text(text), key, mtime, p.name)
+    cand = None
+    if SAFE_NAME.match(spec) and ".." not in spec.split("/"):
+        p = (root / spec).resolve()
+        if p != root and root in p.parents and p.is_file():
+            cand = p
+    if cand is not None:
+        text, mtime = read_secret_file(cand)
+        stripped = text.strip()
+        if stripped.startswith("{"):
+            try:
+                obj = json.loads(stripped)
+            except ValueError as e:
+                raise ValueError(f"{cand.name}: invalid JSON ({e})") from None
+            if not isinstance(obj, dict):
+                raise ValueError(f"{cand.name}: JSON secret must be an object")
+            tok = str(obj.get("token") or "").strip()
+            if not valid_token(tok):
+                raise ValueError(f"{cand.name}: missing or invalid 'token' field")
+            raw_mint = obj.get("minted_at") if "minted_at" in obj else obj.get("minted")
+            mint = parse_mint_time(raw_mint) if raw_mint is not None else mtime
+            if raw_mint is not None and mint is None:
+                raise ValueError(f"{cand.name}: invalid minted_at {raw_mint!r}")
+            return tok, mint, cand.name
+        kv = parse_env_text(text)
+        if cand.suffix == ".env" or ("=" in stripped and any(ENV_KEY.match(k) for k in kv)):
+            data_keys = [k for k in kv if not k.endswith("_MINTED") and k != "MINTED"]
+            # a file of one data key may name it by a generic key or none; a shared file by the label's own keys only,
+            # so a missing or misspelt label key never falls through to another secret's TOKEN (the landing review)
+            pool = candidate_keys(label) if len(data_keys) == 1 else label_keys(label)
+            chosen = next((k for k in pool if k in kv), data_keys[0] if len(data_keys) == 1 else None)
+            if not chosen:
+                raise ValueError(f"{cand.name}: specify '<file>:<KEY>' in token_secret for {label}")
+            return read_from_env_map(kv, chosen, mtime, cand.name)
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        if len(lines) != 1 or not valid_token(lines[0]):
+            raise ValueError(f"{cand.name}: expected a single-line token with no whitespace")
+        mint_side = cand.with_name(cand.name + ".minted")
+        mint = mtime
+        if mint_side.is_file() and root in mint_side.resolve().parents:
+            mtext, _ = read_secret_file(mint_side)
+            mint = parse_mint_time(mtext.strip())
+            if mint is None:
+                raise ValueError(f"{mint_side.name}: invalid mint date")
+        return lines[0], mint, cand.name
+    if ENV_KEY.match(spec):
+        hits, unread = [], []
+        for env_p in sorted(root.glob("*.env")):
+            if not env_p.is_file() or root not in env_p.resolve().parents:
+                continue
+            try:
+                text, mtime = read_secret_file(env_p)
+            except ValueError as e:   # another secret not downloaded here, or unreadable: not this key's file
+                unread.append(str(e))
+                continue
+            kv = parse_env_text(text)
+            if spec in kv and kv[spec].strip():
+                hits.append((env_p, kv, mtime))
+        if len(hits) > 1:
+            names = ", ".join(p.name for p, _, _ in hits)
+            raise ValueError(f"{spec} appears in multiple .env files ({names}); set token_secret to '<file>:{spec}'")
+        if len(hits) == 1:
+            p, kv, mtime = hits[0]
+            return read_from_env_map(kv, spec, mtime, p.name)
+        raise ValueError(f"no file {spec!r} and no *.env defining {spec} in {SECRETS}"
+                         + (f" (unread: {'; '.join(unread)})" if unread else ""))
+    raise ValueError(f"{spec!r} is missing in {SECRETS}")
+
+
+def expand_home(raw):
+    s = str(raw)
+    return HOME / s[2:] if s.startswith("~/") else Path(s).expanduser()
+
+
+ROUTING_ONLY_WHY = "routing only on a node's own user: its builder holds this login"
+
+
+def is_local_node():
+    """True on a Linux yard node (its `wharf-runs/node/logins` fence exists; a Mac's copy at that path is its node's)."""
+    return sys.platform.startswith("linux") and (CONFIG / "wharf-runs" / "node" / "logins").exists()
+
+
+def local_core_root():
+    try:
+        line = (CONFIG / "home").read_text(encoding="utf-8").splitlines()[0].strip()
+    except (OSError, IndexError):
+        line = ""
+    return Path(line).expanduser() if line else None
+
+
+def local_walk_note(label, thome):
+    """On a local node: a word when its own walk lacks the token row (node-up's to write), else None."""
+    if not is_local_node():
+        return None
+    walk_p = CONFIG / "lighthouse" / "accounts.json"
+    kept_p = CONFIG / "lighthouse" / ".accounts.json.node"
+    if walk_p.is_symlink() and kept_p.is_file():
+        walk_p = kept_p
+    try:
+        doc = json.loads(walk_p.read_text(encoding="utf-8"))
+        rows = doc.get("accounts") if isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        rows = None
+    if isinstance(rows, list) and any(isinstance(x, dict) and x.get("label") == label
+                                      and x.get("via") != "orca" and x.get("token_secret") for x in rows):
+        return None
+    return f"the node's walk has no token row {label}: `yard-node up --node NAME` from the Mac with --label {thome}={label} writes it"
+
+
+def local_token_info(home, provider="claude"):
+    """→ (sha256, mtime, problem_or_None) of the vendor file, without returning its contents."""
+    return login_road.inspect(provider, expand_home(home))
+
+
+def home_wired(h):
+    """True once `account add` finished in h: its skills link and the first-start keys only that add writes
+    (lastOnboardingVersion, numStartups). The skills link alone is made first, before a step that can fail, so a
+    failed add would otherwise read as wired on the next delivery and never be retried (the build review)."""
+    if not (h / "skills").is_symlink():
+        return False
+    try:
+        cfg = json.loads((h / ".claude.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(cfg, dict) and bool(cfg.get("lastOnboardingVersion")) and isinstance(cfg.get("numStartups"), int)
+
+
+def add_owed(row_home, orca_profile=False):
+    """True where a delivery into row_home would still run `account add`: the check and the dry run say so, so a
+    home whose add failed never reads ok there (the build review). Orca wires its own profiles, and a node links
+    through link-logins instead, so never there."""
+    if orca_profile or not row_home or is_local_node():
+        return False
+    h = expand_home(row_home)
+    return (h.is_dir() and h.resolve() != (HOME / ".claude").resolve() and not home_wired(h)
+            and (BIN / "account").is_file())
+
+
+def ensure_claude_json(home):
+    """Ensure `<home>/.claude.json` marks onboarding and the Chrome offer settled without touching auth keys."""
+    h = expand_home(home)
+    is_def = h.resolve() == (HOME / ".claude").resolve()
+    p = HOME / ".claude.json" if is_def else h / ".claude.json"
+    if p.is_symlink():
+        raise OSError(f"{p} is a symlink")
+    cur = {}
+    if p.exists():
+        cur = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(cur, dict):
+            raise OSError(f"{p} is not a JSON object")
+    changed = False
+    if cur.get("hasCompletedOnboarding") is not True:
+        cur["hasCompletedOnboarding"] = True
+        changed = True
+    if "claudeInChromeDefaultEnabled" not in cur:
+        cur["claudeInChromeDefaultEnabled"] = False
+        changed = True
+    if changed or not p.exists():
+        tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(cur, indent=2, ensure_ascii=False) + "\n")
+        if p.exists():
+            os.chmod(tmp, p.stat().st_mode & 0o777)
+        os.replace(tmp, p)
+
+
+def write_local_token(label, row_home, tok, mint_ts, orca_profile=False, provider="claude"):
+    h = expand_home(row_home)
+    if h.is_symlink():
+        raise OSError(f"{h} is a symlink")
+    if orca_profile:
+        if not h.is_dir():
+            raise OSError(f"Orca profile dir {tilde_home(h)} is missing (sign {label} in through Orca, then `account orca-sync`)")
+    else:
+        was_missing = not h.is_dir()
+        h.mkdir(parents=True, exist_ok=True)
+        if was_missing and h.resolve() != (HOME / ".claude").resolve():
+            os.chmod(h, 0o700)
+    want_sha = token_digest(tok)
+    wrote, v_mint = login_road.write(provider, h, tok, mint_ts)
+    p = login_road.signin_path(provider, h)
+    if not login_road.facts(provider)["onboard"]:
+        return "delivered" if wrote else "ok", v_mint
+    ensure_claude_json(h)
+    is_def = h.resolve() == (HOME / ".claude").resolve()
+    wired, step = None, None
+    try:
+        if is_local_node():
+            core_root = local_core_root()
+            ll = core_root / "modules" / "wharf-runs" / "node" / "link-logins" if core_root else None
+            if ll and ll.is_file():
+                step = "link-logins"
+                wired = subprocess.run(["sh", str(ll)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        elif not orca_profile and not is_def and not home_wired(h) and (BIN / "account").is_file():
+            step = f"account add {label} --no-login"
+            wired = subprocess.run([sys.executable, str(BIN / "account"), "add", label, "--no-login"],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise OSError(f"token written, but `{step}` timed out") from None
+    v_sha, v_mint, v_prob = local_token_info(h)
+    if v_prob or v_sha != want_sha:
+        raise OSError(v_prob or f"{p}: read-back digest mismatch")
+    if wired is not None and wired.returncode != 0:
+        # the token stands, the home is not wired (no hooks, no links): a fail, never "delivered"; the next
+        # delivery retries the add until home_wired holds (the landing review)
+        last = ((wired.stderr or wired.stdout or "").strip().splitlines() or ["no output"])[-1]
+        raise OSError(f"token written, but `{step}` exited {wired.returncode}: {last}")
+    return "delivered" if wrote else "ok", v_mint
+
+
+REMOTE_AGENT = Path(login_road.__file__).read_text(encoding="utf-8") + r"""
+import base64, hashlib, json, os, stat, subprocess, sys
+from pathlib import Path
+
+req = json.loads(sys.stdin.read())
+mode = req["mode"]
+kind = req["kind"]
+label = req["label"]
+provider = req.get("provider", "claude")
+login_facts = facts(provider)
+via = req.get("via") or ""
+rel_home = req.get("home") or ""
+want_sha = req["sha256"]
+mint_ts = float(req["mint_ts"])
+
+HOME = Path.home()
+CFG = Path(os.environ.get("REGATTA_CONFIG") or HOME / ".config" / "regatta").expanduser()
+
+def tilde(path):
+    pt = Path(path).expanduser()
+    try:
+        return "~/" + str(pt.relative_to(HOME))
+    except ValueError:
+        return str(pt)
+
+def fail(msg, status="fail", code=1):
+    print(json.dumps({"ok": False, "status": status, "error": msg}))
+    sys.exit(code)
+
+fence_p = CFG / "wharf-runs" / "node" / "logins"
+# a Linux host with a node's fence is a node, whatever the caller called it; a Mac keeps its own yard node's
+# settings at that same path, which never mark it (hosts' rule), so a peer Mac is judged by its kind alone
+if kind == "node" or (sys.platform.startswith("linux") and fence_p.exists()):
+    kind = "node"
+    if not fence_p.is_file():
+        fail(f"node fence {fence_p} missing")
+    fenced = {ln.strip() for ln in fence_p.read_text(encoding="utf-8").splitlines() if ln.strip()}
+    if label not in fenced:
+        print(json.dumps({"ok": True, "status": "skipped", "why": f"not in {fence_p}"}))
+        sys.exit(0)
+
+if kind == "node" and not login_facts["onboard"]:
+    # a node's own user keeps this vendor's home routing-only (node-up's walk row: made, empty and closed, the owner's
+    # verdict for its builder's fence) and never runs it (agy's D1-B): the node's builder user holds the sign-in
+    # (the build review's round 2)
+    print(json.dumps({"ok": True, "status": "skipped",
+                      "why": "routing only on a node's own user: its builder holds this login"}))
+    sys.exit(0)
+
+orca_profile = False
+if via == "orca":
+    # a node takes a via-orca row's home from its own walk; this Mac's Orca profile otherwise
+    if kind == "node":
+        walk_p = CFG / "lighthouse" / "accounts.json"
+        kept_p = CFG / "lighthouse" / ".accounts.json.node"
+        if walk_p.is_symlink() and kept_p.is_file():
+            walk_p = kept_p
+        miss_st = "owed" if mode in ("check", "dry-run") else "fail"
+        if not walk_p.is_file():
+            fail(f"the node's walk ({tilde(walk_p)}) is missing — {signin_first(provider)}run `yard-node up --node <node> --label <dir>={label}` to write its login row", status=miss_st)
+        try:
+            wdoc = json.loads(walk_p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            fail(f"the node's walk ({tilde(walk_p)}) does not read ({e})")
+        wrows = wdoc.get("accounts") if isinstance(wdoc, dict) else None
+        if not isinstance(wrows, list):
+            fail(f"the node's walk ({tilde(walk_p)}) does not read")
+        wrow = next((x for x in wrows if isinstance(x, dict) and x.get("label") == label
+                     and x.get("provider", "claude") == provider), None)
+        wh = wrow.get("home") if isinstance(wrow, dict) and wrow.get("via") != "orca" else None
+        if not isinstance(wh, str) or not wh.strip():
+            fail(f"the node's walk ({tilde(walk_p)}) has no home for {label} — {signin_first(provider)}run `yard-node up --node <node> --label <dir>={label}` to write its login row",
+                 status=miss_st)
+        rel_home = wh.strip()
+    else:
+        orca_f = HOME / ".claude" / "account-orca.json"
+        if orca_f.is_symlink() or orca_f.exists():
+            try:
+                synced = json.loads(orca_f.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                fail(f"{tilde(orca_f)} does not read ({e})")
+            if not isinstance(synced, dict):
+                fail(f"{tilde(orca_f)} does not read")
+        else:
+            synced = {}
+        ent = synced.get(label)
+        if ent is None or (isinstance(ent, dict) and ent.get("provider", "claude") != "claude"):
+            print(json.dumps({"ok": True, "status": "skipped",
+                              "why": f"its login is not in Orca here (no {label} in {tilde(orca_f)}; run `account orca-sync` if signed in)"}))
+            sys.exit(0)
+        if not isinstance(ent, dict) or not isinstance(ent.get("home"), str) or not ent["home"].strip():
+            fail(f"{tilde(orca_f)}'s entry for {label} does not read")
+        rel_home = ent["home"].strip()
+        orca_profile = True
+
+if not rel_home:
+    fail("row has no home")
+if kind.startswith("builder-") and provider != "claude":
+    # a vendor builder reads its native home and its home folder's .regatta-logins/<label>/<dir> alone (agybuild's own-limits walk,
+    # node-up's antigravity_dirs): the owner's row home is the owner's layout, never the builder's, so the native
+    # home stays native and any other row takes its secondary home (the build review's item 6)
+    try:
+        h = builder_home(provider, label, rel_home, HOME)
+    except ValueError as e:
+        fail(str(e))
+    rel_home = tilde(h)
+h = HOME / rel_home[2:] if rel_home.startswith("~/") else Path(rel_home).expanduser()
+tilde_h = tilde(h)
+oauth_name = login_facts["file"]
+p = h / oauth_name
+rel_p = f"{tilde_h}/{oauth_name}"
+refusal = home_refusal(provider, h) or shadow_refusal(provider, environment(provider, h))
+if refusal:
+    fail(refusal)
+if orca_profile:
+    if h.is_symlink():
+        fail(f"{h} is a symlink")
+    if not h.is_dir():
+        fail(f"Orca profile dir {tilde_h} is missing (sign {label} in through Orca, then `account orca-sync`)",
+             status="owed" if mode == "check" else "fail")
+
+def inspect_here():
+    digest, mint, why = inspect(provider, h)
+    return digest, mint, why.replace(str(p), rel_p) if why else None
+
+cur_sha, cur_mint, prob = inspect_here()
+
+def walk_note():
+    # on a node: a word when its own walk lacks the row (node-up's to write, never this agent's), else None
+    if kind != "node":
+        return None
+    walk_p = CFG / "lighthouse" / "accounts.json"
+    kept_p = CFG / "lighthouse" / ".accounts.json.node"
+    if walk_p.is_symlink() and kept_p.is_file():
+        walk_p = kept_p
+    try:
+        doc = json.loads(walk_p.read_text(encoding="utf-8"))
+        rows = doc.get("accounts") if isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        rows = None
+    if isinstance(rows, list) and any(isinstance(x, dict) and x.get("label") == label
+                                      and x.get("via") != "orca" and x.get("token_secret") for x in rows):
+        return None
+    return f"the node's walk has no token row {label}: `yard-node up --node NAME` from the Mac with --label {tilde_h}={label} writes it"
+
+def wired_here():
+    # as the local road's home_wired: the skills link and the first-start keys only `account add` writes
+    if not (h / "skills").is_symlink():
+        return False
+    try:
+        cfg = json.loads((h / ".claude.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(cfg, dict) and bool(cfg.get("lastOnboardingVersion")) and isinstance(cfg.get("numStartups"), int)
+
+core_line = ""
+try:
+    core_line = (CFG / "home").read_text(encoding="utf-8").splitlines()[0].strip()
+except (OSError, IndexError):
+    pass
+core_root = Path(core_line).expanduser() if core_line else None
+
+def add_owed():
+    # a peer's home a delivery would still `account add` (its tool here, not the default home, never Orca's): the check says so
+    acct = core_root / "modules" / "lighthouse" / "bin" / "account" if core_root else None
+    return (login_facts["onboard"] and kind != "node" and not orca_profile and acct is not None and acct.is_file() and h.is_dir()
+            and h.resolve() != (HOME / ".claude").resolve() and not wired_here())
+
+# agy rewrites its file on each refresh: the same login, newer than the vault copy, stands (login_road.refreshed)
+fresh = prob is None and cur_sha != want_sha and refreshed(provider, h, req.get("email"), mint_ts)
+
+if mode == "check":
+    late_mint = prob is None and cur_sha == want_sha and cur_mint > mint_ts
+    unwired = prob is None and cur_sha == want_sha and not late_mint and add_owed()
+    ok = fresh or (prob is None and cur_sha == want_sha and not late_mint and not unwired)
+    why = (f"{rel_p}: refreshed on this host since the vault copy (the same login)" if fresh else
+           prob or (f"{rel_p}: digest differs from vault" if cur_sha != want_sha else
+                   f"{rel_p}: mint timestamp is later than vault" if late_mint else
+                   f"{tilde_h}: home not wired (account add)" if unwired else
+                   f"{rel_p}: mode 0600"))
+    print(json.dumps({"ok": ok, "status": "ok" if ok else "owed", "home": tilde_h, "why": why,
+                      "mint_ts": cur_mint, "note": walk_note()}))
+    sys.exit(0 if ok else 1)
+
+if mode == "dry-run":
+    eff_mint = cur_mint if (cur_sha == want_sha and cur_mint and cur_mint <= mint_ts) else mint_ts
+    need = not fresh and (prob is not None or cur_sha != want_sha or cur_mint > mint_ts or add_owed())
+    print(json.dumps({"ok": True, "status": "would-deliver" if need else "ok", "home": tilde_h,
+                      "mint_ts": eff_mint, "note": walk_note()}))
+    sys.exit(0)
+
+if fresh:
+    print(json.dumps({"ok": True, "status": "ok", "home": tilde_h, "mint_ts": cur_mint,
+                      "why": f"{rel_p}: refreshed on this host since the vault copy (the same login): kept"}))
+    sys.exit(0)
+tok = base64.b64decode(req["token_b64"].encode("ascii")).decode("utf-8")
+if hashlib.sha256(tok.encode("utf-8")).hexdigest() != want_sha:
+    fail("payload digest mismatch")
+try:   # a linked or foreign home is checked_path's refusal: the agent's own JSON answer, never a traceback
+    wrote, eff_mint = write(provider, h, tok, mint_ts)
+except (ValueError, OSError) as e:
+    fail(str(e))
+if not login_facts["onboard"]:
+    try:
+        v_sha, v_mint, v_prob = inspect_here()
+    except (ValueError, OSError) as e:
+        fail(str(e))
+    if v_prob or v_sha != want_sha:
+        fail(v_prob or "read-back digest mismatch")
+    print(json.dumps({"ok": True, "status": "delivered" if wrote else "ok", "home": tilde_h, "mint_ts": v_mint}))
+    sys.exit(0)
+
+cj = HOME / ".claude.json" if h.resolve() == (HOME / ".claude").resolve() else h / ".claude.json"
+if cj.is_symlink():
+    fail(f"{cj} is a symlink")
+cobj = json.loads(cj.read_text(encoding="utf-8")) if cj.exists() else {}
+if not isinstance(cobj, dict):
+    fail(f"{cj} is not a JSON object")
+c_changed = False
+if cobj.get("hasCompletedOnboarding") is not True:
+    cobj["hasCompletedOnboarding"] = True
+    c_changed = True
+if "claudeInChromeDefaultEnabled" not in cobj:
+    cobj["claudeInChromeDefaultEnabled"] = False
+    c_changed = True
+if c_changed or not cj.exists():
+    ctmp = cj.with_name(f".{cj.name}.{os.getpid()}.tmp")
+    fd = os.open(ctmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(cobj, indent=1) + "\n")
+    if cj.exists():
+        os.chmod(ctmp, cj.stat().st_mode & 0o777)
+    os.replace(ctmp, cj)
+
+wired, step = None, None
+try:
+    if kind == "node":
+        ll = core_root / "modules" / "wharf-runs" / "node" / "link-logins" if core_root else None
+        if ll and ll.is_file():
+            step = "link-logins"
+            wired = subprocess.run(["sh", str(ll)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    else:
+        acct = core_root / "modules" / "lighthouse" / "bin" / "account" if core_root else None
+        if add_owed():
+            step = f"account add {label} --no-login"
+            wired = subprocess.run([sys.executable, str(acct), "add", label, "--no-login"],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+except subprocess.TimeoutExpired:
+    fail(f"token written, but `{step}` timed out")
+
+v_sha, v_mint, v_prob = inspect_here()
+if v_prob or v_sha != want_sha:
+    fail(v_prob or "read-back digest mismatch")
+if wired is not None and wired.returncode != 0:
+    # the token stands, the home is not wired: a fail, never "delivered" (the landing review)
+    last = ((wired.stderr or wired.stdout or "").strip().splitlines() or ["no output"])[-1]
+    fail(f"token written, but `{step}` exited {wired.returncode}: {last}")
+print(json.dumps({"ok": True, "status": "delivered" if wrote else "ok", "home": tilde_h, "mint_ts": v_mint, "note": walk_note()}))
+"""
+
+
+def tilde_home(raw_home):
+    s = str(raw_home or "").strip()
+    if s.startswith("~/"):
+        return s
+    p = expand_home(s)
+    try:
+        return "~/" + str(p.relative_to(HOME))
+    except ValueError:
+        return str(p)
+
+
+def discover_targets(local_only=False, want_host=None):
+    """→ [(name, kind, alias_or_None, fenced_labels_or_None)] in deterministic order."""
+    me = this_host()
+    targets = [(me, "local", None, None)]
+    node_names = {}   # a node folder's host name (its `name` file), which `--host` takes too: account's lines print it
+    if not local_only:
+        # the nodes first: a node folder is a node, its `logins` fence read, even where `wharf-runs/ssh` also lists
+        # its name or alias (a peer line for it would deliver unfenced: the build review, round 1)
+        seen, nodes, peer_names = {me.lower()}, [], set()
+        node_fences = {}   # a node's folder, alias and host names → its logins fence, which a builder on it takes too
+        nodes_dir = CONFIG / "wharf-runs" / "nodes"
+        if nodes_dir.is_dir():
+            for nd in sorted(nodes_dir.iterdir()):
+                if not nd.is_dir() or nd.name.startswith(".") or nd.name.lower() in seen:
+                    continue
+                alias_lines = config_lines(f"wharf-runs/nodes/{nd.name}/ssh")
+                alias = alias_lines[0] if alias_lines else f"{nd.name}-agent"
+                fenced = set(config_lines(f"wharf-runs/nodes/{nd.name}/logins"))
+                host_lines = config_lines(f"wharf-runs/nodes/{nd.name}/name")
+                seen |= {nd.name.lower(), alias.lower()} | ({host_lines[0].lower()} if host_lines else set())
+                if host_lines:
+                    node_names[nd.name.lower()] = host_lines[0].lower()
+                nodes.append((nd.name, "node", alias, fenced))
+                for key in {nd.name.lower(), alias.lower(), alias.rpartition("@")[2].lower()} | \
+                        ({host_lines[0].lower()} if host_lines else set()):
+                    node_fences[key] = fenced
+        for line in config_lines("wharf-runs/ssh"):
+            host, sep, alias = line.partition(":")
+            host, alias = host.strip(), alias.strip()
+            if sep and host and alias and not host.startswith("#") and host.lower() not in seen \
+                    and alias.lower() not in seen:
+                seen.add(host.lower())
+                targets.append((host, "peer", alias, None))
+                peer_names |= {host.lower(), alias.lower(), alias.rpartition("@")[2].lower()}
+        targets += nodes
+        for line in config_lines("regatta/fleet-ssh"):
+            host, sep, alias = line.partition(":")
+            host, alias = host.strip(), alias.strip()
+            # a builder is its alias's user, `<vendor>@host`, as builder-host writes the line (`make VENDOR --host H`
+            # takes any H) and the fence reads it; never a Claude row's (no builder logs in as claude for a token)
+            user, at, far = alias.partition("@")
+            if sep and alias and not at and not host.startswith("#"):
+                # an ssh-config alias (`box-codex: box-codex`, its User in the ssh config): ssh's own resolution,
+                # a local read that opens no connection (the landing review, 2026-12-08)
+                user, far = ssh_config_of(alias)
+                at = "@" if user else ""
+                resolved = True
+            else:
+                resolved = False
+            vendor = user if at and user in login_road.VENDORS and user != "claude" else None
+            if sep and host and not vendor and not host.startswith("#") and \
+                    any(host.endswith("-" + v) for v in login_road.VENDORS if v != "claude"):
+                print(f"account-tokens: skipped {host}: its alias names no vendor user (fleet-ssh `{host}: <vendor>@<host>`)",
+                      file=sys.stderr)
+            if sep and vendor and host and not host.startswith("#") and host.lower() not in seen:
+                seen.add(host.lower())
+                # a builder user on a node meets that node's login fence: named `<node>-<vendor>`, or reached through
+                # the node's alias or host (the build review's item 1); its own config dir holds no fence to read
+                base = host[:-len("-" + vendor)].lower() if host.endswith("-" + vendor) else host.lower()
+                fence = node_fences.get(base, node_fences.get(far.lower()))
+                if fence is None:
+                    # where it is, from the line's own host part: a HostName ssh resolves (a tunnel's localhost, a
+                    # peer's address) says nothing of whose builder it is (the landing review, 2026-12-08)
+                    fence = unmatched_builder_fence("" if resolved else far.lower(), peer_names, me.lower(), base)
+                targets.append((host, "builder-" + vendor, alias.strip(), fence))
+    if want_host:
+        w = want_host.strip().lower()
+        targets = [t for t in targets if t[0].lower() == w or (t[2] and t[2].lower() == w)
+                   or (t[1] == "node" and node_names.get(t[0].lower()) == w)]
+        if not targets:
+            raise ValueError(f"unknown --host {want_host!r} (not this host, in wharf-runs/ssh, or under wharf-runs/nodes/)")
+    return targets
+
+
+LOCAL_NAMES = {"localhost", "127.0.0.1", "::1"}
+
+
+def _holds(key, entry):
+    """KEY is held by tenant ENTRY as account's denied() matches (yard-node's tenant_holds): equal, a glob over the
+    key (its `*` spans `/`), or a literal folder above it."""
+    return bool(entry) and (key == entry or fnmatch.fnmatchcase(key, entry) or key.startswith(entry + "/"))
+
+
+@functools.lru_cache(maxsize=None)
+def builder_tenancy_refusal(label, host):
+    """Why LABEL's sign-in may not go to the builder user HOST (its whole name, `<base>-<vendor>`), or None: builder-host's
+    own rule (its _open_repos), so the sign-in goes only where the builder may take that login's work (the landing
+    reviews, 2026-12-08). No tenants written: builder-host filters nothing, and nor does this. A login in no tenant is
+    the owner's. The owner tenant is the one tenant holding the vault's key; every other tenant's repos are off every
+    builder, so its logins are refused. An owner-tenant login confined (`confined`, or #350's `confine`, which confines
+    to nothing) passes only where an entry of its confinement holds one of HOST's open-scope repos. A tenants file that
+    does not read, no vault key or more than one owner tenant refuses, as builder-host refuses."""
+    try:
+        reader = account_reader()
+        if not reader.tenants_file():
+            return None
+        tenants = reader.read_tenants_file(quiet=True)
+        if not isinstance(tenants, dict) or reader.CLOSED in tenants:
+            return "the tenants file does not read"
+        mine = [n for n, t in tenants.items() if isinstance(t, dict) and label in reader.tenant_members(t)]
+        if not mine:
+            return None
+
+        def entries(t):   # `repos` read only as a list, as account and builder-host read it
+            rs = t.get("repos") if isinstance(t, dict) and isinstance(t.get("repos"), list) else []
+            return [e for e in (reader.tenant_entry(r) for r in rs) if e]
+        vault = (config_lines("lighthouse/vault") or [""])[0].strip().strip("/")
+        owners = [n for n, t in tenants.items() if vault and any(_holds(vault, e) for e in entries(t))]
+        if len(owners) != 1:
+            return "the vault has no single owner tenant, so builder-host takes no tenant's repos as the owner's"
+        if any(n != owners[0] for n in mine):
+            return "it belongs to a tenant other than the vault's owner, whose repos builder-host keeps off every builder"
+        t = tenants[owners[0]]
+        conf, first = reader.tenant_confined(t), reader.first_form(t)
+        if label not in conf and label not in first:
+            return None
+        allowed = conf[label] if label in conf else []
+        import common
+        reg, torn = common.read_registry()
+        if torn:
+            return "the scope registry does not read"
+        keys = common.open_scope_repos(reg or {}, host)
+    except Exception as e:  # cq: broad-except a tenancy read fails closed
+        return "its tenancy does not read (%s)" % type(e).__name__
+    if any(_holds(k, e) for e in allowed for k in keys):
+        return None
+    return "its confinement holds no open-scope repo this builder takes"
+
+
+def builder_held(label, tname, tkind, args):
+    """process_row's row for a builder target builder_tenancy_refusal holds LABEL from (`fail` where the call named
+    this host and label, else `skipped`), or None."""
+    if not tkind.startswith("builder-"):
+        return None
+    why = builder_tenancy_refusal(label, tname.lower())
+    if not why:
+        return None
+    return {"label": label, "host": tname, "status": "fail" if (args.host and args.label) else "skipped",
+            "why": f"{label}: {why}"}
+
+
+def ssh_config_of(alias):
+    """(user, hostname) ssh's config gives ALIAS (`ssh -G`, which reads the config and connects nowhere; the command is
+    ACCOUNT_TOKENS_SSH_G's where set, for the suites), ("", "") where it does not answer."""
+    cmd = shlex.split(os.environ.get("ACCOUNT_TOKENS_SSH_G") or "ssh") + ["-G", alias]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return "", ""
+    got = {}
+    for ln in (r.stdout if r.returncode == 0 else "").splitlines():
+        k, _, v = ln.strip().partition(" ")
+        got.setdefault(k.lower(), v.strip())
+    return got.get("user", ""), got.get("hostname", "")
+
+
+class Unmatched(frozenset):
+    """The empty fence of a builder no node names: equal to frozenset(), told apart from a matched node whose logins
+    file is empty by its type (CPython shares one empty frozenset, so identity cannot; the landing review, 2026-12-08)."""
+
+
+def unmatched_builder_fence(far, peer_names, me, base=None):
+    """The fence of a builder no node's folder, alias or host names: on a yard node, a builder on this host meets the
+    node's own `wharf-runs/node/logins`; a builder on this Mac or on a `wharf-runs/ssh` peer Mac is unfenced (None);
+    any other host is fenced to nothing, so a builder line whose spelling misses its node never takes every login
+    (the build review's fix round)."""
+    if far in LOCAL_NAMES or far == me or (base and base.lower() == me):
+        if is_local_node():
+            return frozenset(ln.strip() for ln in config_lines("wharf-runs/node/logins") if ln.strip())
+        return None
+    if far in peer_names or (base and base.lower() in peer_names):   # a peer Mac's builder, by its host's name too
+        return None
+    return Unmatched()
+
+
+def ssh_cmd(alias):
+    over = os.environ.get("ACCOUNT_TOKENS_SSH") or os.environ.get("ACCOUNT_SSH")
+    if over:
+        return shlex.split(over) + [alias]
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias]
+
+
+def resolve_local_home(r):
+    """→ (home_str_or_None, why_or_None, hard_error, orca_profile) for row r on this host; hard_error is "routing"
+    for a vendor a node's own user only routes, which the local target skips."""
+    label = r["label"]
+    local_node = is_local_node()
+    if local_node:
+        fence_p = CONFIG / "wharf-runs" / "node" / "logins"
+        if not fence_p.is_file():
+            return None, f"node fence {fence_p} missing", True, False
+        try:
+            fenced = {ln.strip() for ln in fence_p.read_text(encoding="utf-8").splitlines() if ln.strip()}
+        except OSError as e:
+            return None, f"node fence {fence_p}: {e.strerror or e}", True, False
+        if label not in fenced:
+            return None, f"not in {fence_p}", False, False
+        if not login_road.facts(r.get("provider", "claude"))["onboard"]:
+            # the node's own user keeps this vendor's walk-row home routing-only, as the node target and the far
+            # agent skip it: its builder user holds the sign-in (the build review's fix round)
+            return None, ROUTING_ONLY_WHY, "routing", False
+    if r.get("via") != "orca":
+        raw = r.get("home")
+        if not isinstance(raw, str) or not raw.strip():
+            return None, "row has no home", True, False
+        return raw.strip(), None, False, False
+    if local_node:
+        walk_p = CONFIG / "lighthouse" / "accounts.json"
+        kept_p = CONFIG / "lighthouse" / ".accounts.json.node"
+        if walk_p.is_symlink() and kept_p.is_file():
+            walk_p = kept_p
+        if not walk_p.is_file():
+            return None, f"the node's walk ({tilde_home(walk_p)}) is missing — {login_road.signin_first(r.get('provider', 'claude'))}run `yard-node up --node <node> --label <dir>={label}` to write its login row", "owed", False
+        try:
+            wdoc = json.loads(walk_p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            return None, f"the node's walk ({tilde_home(walk_p)}) does not read ({e})", True, False
+        wrows = wdoc.get("accounts") if isinstance(wdoc, dict) else None
+        if not isinstance(wrows, list):
+            return None, f"the node's walk ({tilde_home(walk_p)}) does not read", True, False
+        wrow = next((x for x in wrows if isinstance(x, dict) and x.get("label") == label
+                     and x.get("provider", "claude") == r.get("provider", "claude")), None)
+        wh = wrow.get("home") if isinstance(wrow, dict) and wrow.get("via") != "orca" else None
+        if not isinstance(wh, str) or not wh.strip():
+            return None, f"the node's walk ({tilde_home(walk_p)}) has no home for {label} — {login_road.signin_first(r.get('provider', 'claude'))}run `yard-node up --node <node> --label <dir>={label}` to write its login row", "owed", False
+        return wh.strip(), None, False, False
+    orca_f = Path(os.environ.get("ACCOUNT_ORCA_FILE") or HOME / ".claude" / "account-orca.json").expanduser()
+    if orca_f.is_symlink() or orca_f.exists():
+        try:
+            synced = json.loads(orca_f.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            return None, f"{tilde_home(orca_f)} does not read ({e})", True, True
+        if not isinstance(synced, dict):
+            return None, f"{tilde_home(orca_f)} does not read", True, True
+    else:
+        synced = {}
+    ent = synced.get(label)
+    if ent is None or (isinstance(ent, dict) and ent.get("provider", "claude") != "claude"):
+        return None, f"its login is not in Orca here (no {label} in {tilde_home(orca_f)}; run `account orca-sync` if signed in)", False, True
+    if not isinstance(ent, dict) or not isinstance(ent.get("home"), str) or not ent["home"].strip():
+        return None, f"{tilde_home(orca_f)}'s entry for {label} does not read", True, True
+    raw_dir = ent["home"].strip()
+    h = HOME / raw_dir[2:] if raw_dir.startswith("~/") else Path(raw_dir).expanduser()
+    if h.is_symlink():
+        return None, f"{h} is a symlink", True, True
+    if not h.is_dir():
+        return None, f"Orca profile dir {tilde_home(h)} is missing (sign {label} in through Orca, then `account orca-sync`)", True, True
+    return str(h), None, False, True
+
+
+def run_remote(alias, kind, mode, label, row, tok, want_sha, mint_ts):
+    via_orca = row.get("via") == "orca"
+    payload = {
+        "mode": mode,
+        "kind": kind,
+        "label": label,
+        "provider": row.get("provider", "claude"),
+        "via": "orca" if via_orca else "",
+        "home": "" if via_orca else tilde_home(row.get("home")),
+        "sha256": want_sha,
+        "mint_ts": mint_ts,
+        "email": row.get("email") or "",   # the row's login, which login_road.refreshed matches a host's newer file by
+    }
+    if mode == "deliver":
+        payload["token_b64"] = base64.b64encode(tok.encode("utf-8")).decode("ascii")
+    # ssh joins its words into one command line the far login's shell parses: the script goes as one quoted word
+    # and a plain ssh login lacks the login's .local/bin, where `claude` lives, which `account add` reads its version from
+    # (lighthouse AGENTS.md; account's own peer legs prepend it the same way)
+    cmd = ssh_cmd(alias) + ['PATH="$HOME/.local/bin:$PATH" python3 -c ' + shlex.quote(REMOTE_AGENT)]
+    env = {k: v for k, v in os.environ.items() if k not in ("ACCOUNTS_FILE", "ACCOUNT_ORCA_FILE")}
+    try:
+        # past the far agent's own 60 s `account add` and link-logins, so a slow one is never cut mid-way
+        r = subprocess.run(cmd, input=json.dumps(payload), capture_output=True, text=True, timeout=150, env=env)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"ok": False, "status": "fail", "why": f"ssh {alias}: {e}"}
+    out = (r.stdout or "").strip().splitlines()
+    last = out[-1] if out else ""
+    try:
+        ans = json.loads(last) if last else None
+    except ValueError:
+        ans = None
+    if isinstance(ans, dict):
+        if not ans.get("ok"):
+            return {"ok": False, "status": ans.get("status") or "fail", "home": ans.get("home"),
+                    "why": ans.get("error") or ans.get("why") or "failed", "note": ans.get("note")}
+        return {"ok": True, "status": ans.get("status") or "ok", "home": ans.get("home"), "why": ans.get("why") or "ok",
+                "mint_ts": ans.get("mint_ts"), "note": ans.get("note")}
+    err = (r.stderr or r.stdout or "").strip().splitlines()
+    return {"ok": False, "status": "fail", "why": f"ssh {alias}: {err[-1][:160] if err else f'exit {r.returncode}'}"}
+
+
+def load_token_rows(want_label=None):
+    if not REGISTRY.is_file():
+        raise ValueError(f"no account registry at {REGISTRY}")
+    try:
+        doc = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{REGISTRY} does not read ({e})") from None
+    if not isinstance(doc, dict) or not isinstance(doc.get("accounts", []), list):
+        raise ValueError(f"{REGISTRY} does not read (not an object with an accounts list)")
+    rows = [r for r in (doc.get("accounts") or []) if isinstance(r, dict) and isinstance(r.get("label"), str)]
+    if want_label:
+        hit = next((r for r in rows if r["label"] == want_label), None)
+        if not hit:
+            raise ValueError(f"no account {want_label!r} in {REGISTRY}")
+        if "token_secret" not in hit:
+            raise ValueError(f"{want_label} has no token_secret in {REGISTRY}")
+        return [hit]
+    selected = [r for r in rows if "token_secret" in r and r.get("enabled", True)]
+    return selected
+
+
+def fmt_date(ts):
+    if not ts:
+        return "?"
+    return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%d")
+
+
+def file_note(provider, home, mint):
+    name = login_road.facts(provider)["file"]
+    life = login_road.facts(provider).get("life_s")
+    expiry = f", minted {fmt_date(mint)}, ends {fmt_date(mint + life)}" if life else ""
+    return f"{home}/{name} (mode 0600{expiry})"
+
+
+def process_local_target(label, tname, loc_home, loc_why, loc_hard, orca_prof, tok, want_sha, mint_ts, src_desc, args,
+                         provider="claude", email=None):
+    """→ (result_dict, new_mint_ts, is_bad) for the local target."""
+    if loc_hard == "routing":   # a node's own user, a vendor it only routes: skipped however it was named
+        return {"label": label, "host": tname, "status": "skipped", "why": loc_why}, mint_ts, False
+    if loc_home is None:
+        if not loc_hard and (not args.label or (not args.local_only and not args.host)):
+            return {"label": label, "host": tname, "status": "skipped", "source": src_desc,
+                    "sha256_prefix": want_sha[:12], "why": loc_why}, mint_ts, False
+        st = "owed" if ((args.check and loc_hard) or (args.dry_run and loc_hard == "owed")) else "fail"
+        return {"label": label, "host": tname, "status": st, "source": src_desc,
+                "sha256_prefix": want_sha[:12], "why": loc_why}, mint_ts, True
+    thome = tilde_home(loc_home)
+    refusal = login_road.home_refusal(provider, expand_home(loc_home))
+    if not refusal:
+        refusal = login_road.shadow_refusal(provider, login_road.environment(provider, expand_home(loc_home)))
+    if refusal:
+        return {"label": label, "host": tname, "status": "fail", "why": refusal}, mint_ts, True
+    note = local_walk_note(label, thome)
+    note_s = f" — {note}" if note else ""
+    loc_sha, loc_mint, loc_prob = local_token_info(loc_home, provider)
+    onboard = login_road.facts(provider)["onboard"]
+    file_name = login_road.facts(provider)["file"]
+    # agy rewrites its file on each refresh: the same login, newer than the vault copy, stands and is never overwritten
+    if loc_prob is None and loc_sha != want_sha and login_road.refreshed(provider, expand_home(loc_home), email, mint_ts):
+        return {"label": label, "host": tname, "status": "ok", "home": thome, "source": src_desc,
+                "sha256_prefix": want_sha[:12],
+                "why": f"{thome}/{file_name}: refreshed on this host since the vault copy (the same login)" + note_s}, mint_ts, False
+    if args.check:
+        late_mint = loc_prob is None and loc_sha == want_sha and loc_mint > mint_ts
+        unwired = loc_prob is None and loc_sha == want_sha and not late_mint and onboard and add_owed(loc_home, orca_prof)
+        ok = loc_prob is None and loc_sha == want_sha and not late_mint and not unwired
+        why = loc_prob or (f"{thome}/{file_name}: digest differs from vault" if loc_sha != want_sha
+                           else f"{thome}/{file_name}: mint timestamp is later than vault" if late_mint
+                           else f"{thome}: home not wired (account add)" if unwired
+                           else file_note(provider, thome, loc_mint or mint_ts))
+        return {"label": label, "host": tname, "status": "ok" if ok else "owed", "home": thome,
+                "source": src_desc, "sha256_prefix": want_sha[:12], "why": why + note_s}, mint_ts, not ok
+    if args.dry_run:
+        need = loc_prob is not None or loc_sha != want_sha or loc_mint > mint_ts or (onboard and add_owed(loc_home, orca_prof))
+        return {"label": label, "host": tname, "status": "would-deliver" if need else "ok", "home": thome,
+                "source": src_desc, "sha256_prefix": want_sha[:12],
+                "why": file_note(provider, thome, mint_ts) + note_s}, mint_ts, False
+    try:
+        st_word, v_mint = write_local_token(label, loc_home, tok, mint_ts, orca_profile=orca_prof, provider=provider)
+        new_mint = min(mint_ts, v_mint) if v_mint else mint_ts
+        return {"label": label, "host": tname, "status": st_word, "home": thome,
+                "source": src_desc, "sha256_prefix": want_sha[:12],
+                "why": file_note(provider, thome, v_mint) + note_s}, new_mint, False
+    except (OSError, ValueError, subprocess.SubprocessError) as e:   # a torn .claude.json, a slow add
+        return {"label": label, "host": tname, "status": "fail", "why": f"{type(e).__name__}: {e}"}, mint_ts, True
+
+
+def _load_source(name, path):
+    """The core's loader, kept standalone so delivery does not require importing private config."""
+    import importlib.machinery
+    import importlib.util
+    import sys
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_file_location(name, str(path), loader=loader)
+    mod = sys.modules.get(name)
+    fresh = mod is None
+    if fresh:
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+    else:
+        mod.__spec__, mod.__file__, mod.__loader__ = spec, spec.origin, loader
+        if spec.cached is not None:
+            mod.__cached__ = spec.cached
+    try:
+        loader.exec_module(mod)  # cq: path-load the loader itself
+    except BaseException:  # cq: broad-except re-raised, a fresh entry dropped first
+        if fresh:
+            sys.modules.pop(name, None)
+        raise
+    return sys.modules[name]
+
+
+@functools.lru_cache(maxsize=1)
+def account_reader():
+    return _load_source("account_tokens_account", BIN / "account")
+
+
+def row_email(r):
+    """The login a row expects, as account's row_email reads it: the row's own `email`, else the logins file's
+    entry for its label (ACCOUNT_LOGINS, else the config dir's lighthouse/logins.json, its local copy
+    `.<filename>.last` copy), or None. Drive links outside claude-host use only the copy; other reads try the
+    file before the copy, continuing when a source lacks the label. The shared reader bounds Drive reads and
+    this lookup never rewrites the copy. A live agy row keeps its address in the logins file alone, and without
+    it the vault's identity check and login_road.refreshed could never fire (the landing review, round 2).
+    Raises LoginsUnreadable when a source exists and none reads as a logins object: "unknown" is not "no entry",
+    as account's pick fails closed on the same state (the build review's item 3)."""
+    if isinstance(r.get("email"), str) and r["email"].strip():
+        return r["email"].strip()
+    reader = account_reader()
+    lp = reader.logins_path() or CONFIG / "lighthouse" / "logins.json"
+    paths = [reader.local_copy(lp)]
+    present, answered, why = False, False, None
+    if not reader.local_first(lp):
+        paths.insert(0, lp)
+    elif lp.is_symlink() or lp.exists():
+        # a Drive link this host may not open: the copy must answer for it, or the login is unknown
+        present, why = True, f"{lp.name} cannot be read outside claude-host and its local copy does not read"
+    for lp in paths:
+        if not (lp.is_symlink() or lp.exists()):
+            continue
+        present = True
+        try:
+            got = json.loads(reader.config_text(lp))
+        except (OSError, ValueError) as e:
+            why = why or f"{lp.name}: {e}"
+            continue
+        logins = got.get("logins") if isinstance(got, dict) else None
+        if not isinstance(got, dict) or ("logins" in got and not isinstance(logins, dict)):
+            why = why or f"{lp.name}: no logins object"
+            continue
+        answered = True
+        e = (logins or {}).get(r.get("label"))
+        if e is None:
+            continue
+        # an entry or address that is there and does not read is unknown, never absent (account's
+        # antigravity_refusal refuses the same entry)
+        if not isinstance(e, dict) or ("email" in e and not (isinstance(e["email"], str) and e["email"].strip())):
+            raise LoginsUnreadable(f"{lp.name}'s entry for {r.get('label')} does not read")
+        if "email" in e:
+            return e["email"].strip()
+    if present and not answered:
+        raise LoginsUnreadable(why or "the logins file does not read")
+    return None
+
+
+class LoginsUnreadable(ValueError):
+    """No logins source read, though one exists: the row's expected login is unknown, not absent."""
+
+
+def expected_login(provider, tok, email):
+    """The login a delivery of TOK expects for a vendor whose sign-in names one: the row's EMAIL, which the vault copy
+    must match (ValueError otherwise), else the vault copy's own, so a host file newer than the vault copy stands only
+    when it is that login (login_road.refreshed; the build review's fix round). EMAIL as given for any other vendor."""
+    identity_key = login_road.facts(provider).get("identity")
+    if not identity_key:
+        return email
+    try:
+        vault_login = str(json.loads(tok)[identity_key]).strip()
+    except (KeyError, TypeError) as e:
+        raise ValueError(f"vault sign-in names no {identity_key}") from e
+    if email and vault_login.casefold() != email.casefold():
+        raise ValueError("vault sign-in belongs to another login than this registry row")
+    return email or vault_login or None
+
+
+def process_row(r, targets, args):
+    """→ (results_list, had_failure) for one token_secret registry row."""
+    try:
+        email, email_why = row_email(r), None
+    except LoginsUnreadable as e:
+        email, email_why = None, str(e)
+    r = dict(r, email=email or "")   # run_remote and the local road read it from the row
+    label = r["label"]
+    provider = r.get("provider", "claude")
+    if r.get("enabled") is False:
+        return [{"label": label, "host": "-", "status": "skipped", "why": "login is parked"}], False
+    if provider not in login_road.VENDORS:
+        return [{"label": label, "host": "-", "status": "fail", "why": "unknown login provider"}], True
+    if email_why and login_road.facts(provider).get("identity"):
+        # the vault's identity check and the keep-the-newer-host-file rule both need the expected login
+        return [{"label": label, "host": "-", "status": "fail",
+                 "why": f"the row's expected login does not read ({email_why}); nothing delivered"}], True
+    if not login_road.facts(provider)["deliver"]:
+        return [{"label": label, "host": "-", "status": "fail",
+                 "why": "Codex ChatGPT sign-in stays per host: refresh rotation forbids vault fan-out; sign in on each host"}], True
+    if r.get("via") != "orca" and (not isinstance(r.get("home"), str) or not r["home"].strip()):
+        return [{"label": label, "host": "-", "status": "fail", "why": "row has no home"}], True
+    loc_home, loc_why, loc_hard, orca_prof = resolve_local_home(r)
+    try:
+        tok, secret_mint, src_desc = resolve_secret(label, r.get("token_secret"), provider)
+        email = expected_login(provider, tok, email)
+        r["email"] = email or ""
+    except ValueError as e:
+        return [{"label": label, "host": "-", "status": "fail", "why": str(e)}], True
+    want_sha = token_digest(tok)
+    loc_sha, loc_mint, _ = local_token_info(loc_home, provider) if loc_home else (None, None, loc_why)
+    mint_ts = loc_mint if (loc_sha == want_sha and loc_mint and loc_mint < secret_mint) else secret_mint
+    out, bad = [], False
+    rmode = "check" if args.check else ("dry-run" if args.dry_run else "deliver")
+
+    for tname, tkind, talias, tfence in targets:
+        if tkind.startswith("builder-") and tkind != "builder-" + provider:
+            continue
+        if tkind == "node" and not login_road.facts(provider)["onboard"]:
+            # routing only on a node's own user (node-up's walk row); the node's builder user holds the sign-in
+            out.append({"label": label, "host": tname, "status": "skipped", "why": ROUTING_ONLY_WHY})
+            continue
+        if (tkind == "node" or tkind.startswith("builder-")) and tfence is not None and label not in tfence:
+            fail_here = bool(args.host and args.label)
+            st = "fail" if fail_here else "skipped"
+            bad = bad or fail_here
+            out.append({"label": label, "host": tname, "status": st,
+                        "why": f"{label + ' is ' if fail_here else ''}not in "
+                               + (f"wharf-runs/nodes/{tname}/logins" if tkind == "node"
+                                  else "its node's logins fence" if not isinstance(tfence, Unmatched)
+                                  else "any node's logins fence (no node's folder, alias or name matches its host)")})
+            continue
+        held = builder_held(label, tname, tkind, args)
+        if held:
+            bad = bad or held["status"] == "fail"
+            out.append(held)
+            continue
+        if tkind == "local":
+            item, mint_ts, lbad = process_local_target(
+                label, tname, loc_home, loc_why, loc_hard, orca_prof, tok, want_sha, mint_ts, src_desc, args, provider,
+                r.get("email"))
+            bad = bad or lbad
+            out.append(item)
+            continue
+        ans = run_remote(talias, tkind, rmode, label, r, tok if rmode == "deliver" else None, want_sha, mint_ts)
+        if not ans["ok"]:
+            bad = True
+            why = ans["why"] + (f" — {ans['note']}" if ans.get("note") else "")
+            item = {"label": label, "host": tname, "status": ans["status"],
+                    "source": src_desc, "sha256_prefix": want_sha[:12], "why": why}
+            if ans.get("home"):
+                item["home"] = ans["home"]
+            out.append(item)
+            continue
+        if ans["status"] == "skipped" and args.host and args.label:
+            bad = True
+            out.append({"label": label, "host": tname, "status": "fail",
+                        "source": src_desc, "sha256_prefix": want_sha[:12], "why": ans["why"]})
+            continue
+        rhome = ans.get("home") or (tilde_home(r.get("home")) if r.get("home") else "?")
+        rmint = ans.get("mint_ts") or mint_ts
+        if ans["status"] == "skipped":
+            why = ans["why"]
+        elif args.check:
+            why = file_note(provider, rhome, rmint) if ans["status"] == "ok" else ans["why"]
+        elif args.dry_run:
+            why = f"via ssh {talias} → " + file_note(provider, rhome, rmint)
+        else:
+            why = file_note(provider, rhome, rmint)
+        if ans.get("note"):
+            why += f" — {ans['note']}"
+        item = {"label": label, "host": tname, "status": ans["status"],
+                "source": src_desc, "sha256_prefix": want_sha[:12], "why": why}
+        if ans.get("home"):
+            item["home"] = ans["home"]
+        out.append(item)
+    if args.label and out and not bad and all(it["status"] == "skipped" for it in out):
+        bad = True
+        out[0]["status"] = "owed" if args.check else "fail"
+    return out, bad
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="account-tokens", description=__doc__.splitlines()[0])
+    ap.add_argument("verb", nargs="?", default="deliver", choices=("deliver",))
+    ap.add_argument("--label", help="deliver or check this token login row only")
+    grp = ap.add_mutually_exclusive_group()
+    grp.add_argument("--host", help="deliver or check on this target host or node only")
+    grp.add_argument("--local", dest="local_only", action="store_true", help="deliver or check on this machine only")
+    mgrp = ap.add_mutually_exclusive_group()
+    mgrp.add_argument("--check", action="store_true", help="verify vault secrets and target .oauth-token files without writing")
+    mgrp.add_argument("--dry-run", action="store_true", help="report what would be delivered without writing")
+    ap.add_argument("--json", action="store_true", help="emit machine-readable summary (never secret values)")
+    args = ap.parse_args(argv)
+
+    if not (args.check or args.dry_run) and unattended():
+        print(f"account-tokens: refused in an unattended session ({unattended()}) — use --check or --dry-run", file=sys.stderr)
+        return 2
+    try:
+        rows = load_token_rows(args.label)
+        targets = discover_targets(local_only=args.local_only, want_host=args.host)
+    except ValueError as e:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(e), "results": []}))
+        else:
+            print(f"account-tokens: {e}", file=sys.stderr)
+        return 1
+    if not rows:
+        if args.json:
+            print(json.dumps({"ok": True, "results": []}))
+        else:
+            print(f"account-tokens: no enabled login row in {REGISTRY} declares token_secret")
+        return 0
+
+    results, bad = [], False
+    for r in rows:
+        r_items, r_bad = process_row(r, targets, args)
+        results.extend(r_items)
+        bad = bad or r_bad
+    if args.json:
+        print(json.dumps({"ok": not bad, "results": results}, ensure_ascii=False))
+    else:
+        for item in results:
+            mark = "!!" if item["status"] in ("fail", "owed") else ("--" if item["status"] == "skipped" else "ok")
+            print(f"{mark} {item['label']}@{item['host']}: {item['status']} — {item['why']}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

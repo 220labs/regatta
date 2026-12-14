@@ -3,26 +3,41 @@
 # and stand-ins for launchctl, pgrep and scutil that keep the "running" hosts in files. No
 # launchd job and no real host is touched.
 #   bash modules/wharf-runs/tests/test_rc_hosts.sh
+#   TEST_RC_HOSTS_PART=portable|darwin bash …   (one part; test_rc_hosts_mac.sh is the darwin one)
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
+# Two parts (harness-linux, 2026-11-22), so a Mac runner runs only what needs a Mac: `portable` is every case before
+# claude-host's, which needs no overlay and passes on Linux (launchctl, pgrep, ps, lsof and scutil are this suite's
+# stand-ins, and a plist is read with Python's plistlib, as rc-hosts reads one); `darwin` is claude-host's build and
+# every case after it, which compile wharf-runs' claude-host.c (the overlay's before coding-scope S2) with clang, sign it with codesign, inject a dylib,
+# read TCC's rows with csreq and plutil, and stand on that build. Unset: both on a Mac, the portable part elsewhere.
+part="${TEST_RC_HOSTS_PART:-}"
+case "$part" in ""|portable|darwin) ;; *) echo "FAIL TEST_RC_HOSTS_PART must be portable or darwin, or unset: got [$part]"; exit 2;; esac
+if [ "$(uname)" != Darwin ] && [ "$part" != portable ]; then
+  echo "  --   test_rc_hosts: the darwin part skipped off macOS (claude-host's build: clang, codesign, TCC, plutil)"
+  [ -z "$part" ] || exit 0
+  part=portable
+fi
+want() { [ -z "$part" ] || [ "$part" = "$1" ]; }
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/ (B7: the suites moved to tests/)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
 hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: unexpected [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"   # the suite's own config dir, never the login's (config_fixture.sh)
 unset ACCOUNTS_FILE ACCOUNT_ORCA_FILE   # rc-hosts reads the login dirs in every case: never the caller's registry
+unset CLAUDE_UNATTENDED REGATTA_UNATTENDED   # --grant refuses an unattended caller: an unattended landing runs this suite too
 export HOME="$T/home"
 # a recursive delete under HOME goes through rm_own: only under this suite's own $T, so a block of the
 # suite run outside it (its HOME the real one; F2, 2026-10-25) deletes nothing (the core's check, home_rm)
-rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
 # a stand-in overlay: the checkout claude-host's allowlist names (rc-hosts primary()), marked in the
 # suite's config dir with the core's keys beside it (B14b: the marker is how an overlay is named)
-echo "$HOME/projects/overlay" > "$REGATTA_CONFIG/regatta/overlay"
-for k in guarded orca-deny; do [ -e "$REGATTA_CONFIG/regatta/$k" ] || : > "$REGATTA_CONFIG/regatta/$k"; done
-[ -e "$REGATTA_CONFIG/regatta/log-dir" ] || echo "$T/logs" > "$REGATTA_CONFIG/regatta/log-dir"
-[ -e "$REGATTA_CONFIG/regatta/projects" ] || echo "$HOME/projects" > "$REGATTA_CONFIG/regatta/projects"
+echo "$HOME/projects/overlay" > "$(cfg_own regatta/overlay)"
+for k in guarded orca-deny; do [ -e "$REGATTA_CONFIG/regatta/$k" ] || : > "$(cfg_own "regatta/$k")"; done
+[ -e "$REGATTA_CONFIG/regatta/log-dir" ] || echo "$T/logs" > "$(cfg_own regatta/log-dir)"
+[ -e "$REGATTA_CONFIG/regatta/projects" ] || echo "$HOME/projects" > "$(cfg_own regatta/projects)"
 mkdir -p "$HOME/projects/demo" "$HOME/.local/bin" "$HOME/Library/LaunchAgents" "$HOME/.claude/sessions" "$T/coding/bin" "$T/stub" "$T/pids" "$T/kids"
 touch "$HOME/.local/bin/claude"; chmod +x "$HOME/.local/bin/claude"   # claude-host always starts this file: a launcher needs it executable
 # Links, not copies (B7): rc-hosts finds the core from its own resolved path (lib/core_path.py), and
@@ -30,10 +45,10 @@ touch "$HOME/.local/bin/claude"; chmod +x "$HOME/.local/bin/claude"   # claude-h
 ln -s "$B/rc-hosts" "$T/coding/bin/rc-hosts"
 mkdir -p "$HOME/projects/overlay/bin"; ln -s "$B/rc-hosts" "$HOME/projects/overlay/bin/rc-hosts"   # the primary's, which the walk's job runs
 export CLAUDE_REPOS_JSON="$T/coding/repos.json" RC_HOSTS_SOURCE="$T/coding/bin/claude-host.c" RC_HOSTS_CLOSING="$T/closing"
-# claude-host.c is the overlay's (it names the overlay's scripts), in the caller's overlay checkout
-# (SUITE_OVERLAY); the launcher cases build it, so without one the suite says so and stops
-CH="${SUITE_OVERLAY:+$SUITE_OVERLAY/bin/claude-host.c}"; [ -f "$CH" ] || CH=""
-[ -n "$CH" ] || { echo "  --   test_rc_hosts skipped: no claude-host.c here (the overlay's launcher source)"; exit 0; }
+# claude-host.c lives in wharf-runs/bin/ (coding-scope S2), else the caller's overlay checkout
+# (SUITE_OVERLAY); the darwin part builds it, so without one that part says so and is skipped (the portable part
+# never reads it: it runs on a host with no overlay, CI's included)
+CH="$B/claude-host.c"; [ -f "$CH" ] || CH="${SUITE_OVERLAY:+$SUITE_OVERLAY/bin/claude-host.c}"; [ -f "$CH" ] || CH=""
 echo '{"repos": {"demo": {"hosts": ["laptop"], "rc": true}}}' > "$T/coding/repos.json"
 # launchctl: a host is running while $T/pids/<label> holds its pid; every call is logged.
 cat > "$T/stub/launchctl" <<EOF
@@ -54,12 +69,14 @@ case "\$1" in
   bootstrap) [ -f "$T/bootstrap-fails" ] && exit 5; label=\$(basename "\$3" .plist); echo 500 > "$T/pids/\$label"
              # the Full Disk Access probe: ok once $T/fda exists; $T/fda-next says denied once, then grants
              # the privacy job (--probe-all, the walk): its plist kept for the suite, and $T/tcc.json
-             # as its answer, else every service ok; $T/tcc-next once, then ok (a switch turned on)
+             # as its answer, else every service ok but fda, which follows $T/fda as the probe does
+             # (--grant reads it first: fda_held); $T/tcc-next once, then ok (a switch turned on)
              if [ "\$label" = org.example.claude.tcc-probe ]; then
                cp "\$3" "$T/tcc-job.plist"; plutil -extract ProgramArguments json -o - "\$3" >> "$T/tcc-jobs"
                if [ -f "$T/tcc-next" ]; then cp "$T/tcc-next" "$HOME/Library/Logs/claude-host/tcc-probe.json"; rm -f "$T/tcc-next"
                elif [ -f "$T/tcc.json" ]; then cp "$T/tcc.json" "$HOME/Library/Logs/claude-host/tcc-probe.json"
-               else echo '{"results": {"fda": {"what": "Full Disk Access", "result": "ok"}, "app-management": {"what": "App Management", "result": "ok"}}}' > "$HOME/Library/Logs/claude-host/tcc-probe.json"; fi
+               else if [ -f "$T/fda" ]; then fda=ok; else fda="denied (Operation not permitted)"; [ -f "$T/fda-next" ] && touch "$T/fda"; fi
+                 echo '{"results": {"fda": {"what": "Full Disk Access", "result": "'"\$fda"'"}, "app-management": {"what": "App Management", "result": "ok"}}}' > "$HOME/Library/Logs/claude-host/tcc-probe.json"; fi
              fi
              if [ "\$label" = org.example.claude.fda-probe ]; then
                if [ -f "$T/fda" ]; then echo "probe: ok"; else echo "probe: denied"; [ -f "$T/fda-next" ] && touch "$T/fda"; fi \
@@ -96,6 +113,15 @@ chmod +x "$T/stub/"*
 export PATH="$T/stub:$PATH"
 L=org.example.claude.host.demo; LOG="$HOME/Library/Logs/claude-host/demo.log"
 RC() { python3 "$T/coding/bin/rc-hosts" "$@" > "$T/out" 2>&1; echo $?; }
+# plx KEY FILE: `plutil -extract KEY json -o - FILE` on any OS (plutil is macOS's): the value at the dotted KEY as compact JSON
+cat > "$T/plx.py" <<'PY'
+import json, plistlib, sys
+v = plistlib.load(open(sys.argv[2], "rb"))
+for k in sys.argv[1].split("."):
+    v = v[int(k)] if isinstance(v, list) else v[k]
+print(json.dumps(v, separators=(",", ":")))
+PY
+plx() { python3 "$T/plx.py" "$@"; }
 session() {  # session <pid> <idle|busy> [minutes since]: a host child with Claude Code's record of it
   echo "$1" > "$T/kids/$(cat "$T/pids/$L")"
   echo "{\"pid\":$1,\"sessionId\":\"5e55$1-0000\",\"status\":\"$2\",\"statusUpdatedAt\":$(( ($(date +%s) - ${3:-0} * 60) * 1000 )),\"cwd\":\"$HOME/projects/demo\"}" > "$HOME/.claude/sessions/$1.json"
@@ -108,12 +134,50 @@ repo() {  # repo <dir> [days ago]: a git repo whose one commit is that old (rc-h
 }
 repo "$HOME/projects/demo"
 
+if want portable; then   # the portable part: every case before claude-host's
 echo "setup"
 check "$(RC)" "0" "a missing host is written and loaded"
 has "$T/out" "missing  demo · laptop → writing and loading" "…said"
 check "$(cat "$T/pids/$L")" "500" "…and running"
-check "$(plutil -extract ProgramArguments json -o - "$HOME/Library/LaunchAgents/$L.plist" | grep -o '"--permission-mode","[a-zA-Z]*"')" '"--permission-mode","auto"' "…in auto mode, as the laptop's sessions (host parity, 2026-10-04)"
+check "$(plx ProgramArguments "$HOME/Library/LaunchAgents/$L.plist" | grep -o '"--permission-mode","[a-zA-Z]*"')" '"--permission-mode","auto"' "…in auto mode, as the laptop's sessions (host parity, 2026-10-04)"
 printf 'Ready · demo · main\n    Capacity: 0/2\n' >> "$LOG"
+
+echo "a host runs at the owner's interactive priority, which its sessions inherit (rc-host-priority, 2026-11-25)"
+P="$HOME/Library/LaunchAgents/$L.plist"
+check "$(plx ProcessType "$P")" '"Interactive"' "…ProcessType Interactive: unset, launchd still throttles CPU and I/O lightly"
+check "$(python3 -c 'import plistlib,sys;d=plistlib.load(open(sys.argv[1],"rb"));print("Nice" in d,"LowPriorityIO" in d)' "$P")" "False False" "…no Nice, no LowPriorityIO"
+check "$(RC --check)" "0" "--check on that host"
+hasnt "$T/out" "background priority" "…no priority failure"
+bg() { python3 -c 'import plistlib,sys;d=plistlib.load(open(sys.argv[1],"rb"));d.update(ProcessType="Background",Nice=10,LowPriorityIO=True);plistlib.dump(d,open(sys.argv[1],"wb"))' "$P"; }
+bg   # a host loaded from the first version's plist, as every host was until this change
+check "$(RC --check)" "1" "--check, a loaded host whose plist says Background"
+has "$T/out" "FAIL     demo · laptop: loaded at background priority (ProcessType Background, Nice 10, LowPriorityIO)" "…a FAIL naming each key"
+has "$T/out" "rc-hosts --restart demo (ends its sessions)" "…and the way out"
+hasnt "$T/out" "differs" "…never a bare \"differs\""
+mkdir -p "$T/down"; touch "$T/down/$L"; mv "$T/pids/$L" "$T/pid-held"   # loaded, its process down (KeepAlive)
+check "$(RC --check)" "1" "--check, the same host loaded with its process down"
+has "$T/out" "loaded at background priority" "…still a FAIL: launchd starts it again at that priority"
+rm -f "$T/down/$L"; mv "$T/pid-held" "$T/pids/$L"
+session 711 busy; : > "$T/calls"
+check "$(RC)" "0" "a plain run, the host holding a busy session"
+has "$T/out" "differs  demo · laptop: running" "…leaves it to the reaper, as any changed plist"
+hasnt "$T/calls" "bootout" "…dropping no session"
+check "$(plx ProcessType "$P")" '"Background"' "…its plist untouched"
+check "$(RC --restart demo)" "1" "--restart while that session is busy"
+check "$(plx ProcessType "$P")" '"Background"' "…refused: still Background"
+session 711 idle
+check "$(RC --restart demo)" "0" "--restart once it is idle"
+check "$(plx ProcessType "$P")" '"Interactive"' "…writes Interactive"
+check "$(python3 -c 'import plistlib,sys;d=plistlib.load(open(sys.argv[1],"rb"));print("Nice" in d,"LowPriorityIO" in d)' "$P")" "False False" "…and drops Nice and LowPriorityIO"
+nosession
+check "$(RC --check)" "0" "--check after the restart"
+hasnt "$T/out" "FAIL" "…clean"
+bg; launchctl bootout "gui/$(id -u)/$L"   # the old plist on disk, its job not loaded
+check "$(RC --check)" "0" "--check, the old plist not loaded: no FAIL, nothing runs at it"
+has "$T/out" "differs  demo · laptop" "…a plain run's to rewrite"
+check "$(RC)" "0" "the plain run"
+check "$(plx ProcessType "$P")" '"Interactive"' "…rewrites and loads it at Interactive"
+check "$(cat "$T/pids/$L")" "500" "…running"
 
 echo "--restart restarts, in sync or not (it used to print \"in sync\" and do nothing)"
 : > "$T/calls"
@@ -296,7 +360,69 @@ has "$T/out" "missing  plain · laptop" "…a repo with no rc key wants a host"
 hasnt "$T/out" "off · laptop" "…\"rc\": false wants none"
 hasnt "$T/out" "elsewhere" "…nor a repo this host does not clone"
 RC >/dev/null
-check "$(plutil -extract ProgramArguments json -o - "$HOME/Library/LaunchAgents/org.example.claude.host.plain.plist" | grep -o '"--spawn","[a-z-]*","--capacity","[0-9]*"')" '"--spawn","worktree","--capacity","8"' "…its defaults: a worktree per session, 8 of them"
+check "$(plx ProgramArguments "$HOME/Library/LaunchAgents/org.example.claude.host.plain.plist" | grep -o '"--spawn","[a-z-]*","--capacity","[0-9]*"')" '"--spawn","worktree","--capacity","2"' "…its defaults: a worktree per session, 2 of them (the owner, 2026-11-25; 8 before)"
+
+echo "one host per scope: its anchor's, in use while any of its repos is; a leaf gets none (the owner, 2026-11-25)"
+repo "$HOME/projects/anchor" 45; repo "$HOME/projects/leaf" 2; repo "$HOME/projects/loner" 2; repo "$HOME/projects/orphan" 2
+echo '{"repos": {"anchor": {"hosts": ["laptop"]}, "leaf": {"hosts": ["laptop"]}, "loner": {"hosts": ["laptop"]}, "far": {"hosts": ["buildbox"]}, "orphan": {"hosts": ["laptop"]}}, "scopes": {"s": {"repos": ["anchor", "leaf"]}, "t": {"repos": ["far", "orphan"]}}}' > "$T/coding/repos.json"
+check "$(RC --check)" "0" "--check over two scopes"
+has "$T/out" "missing  anchor · laptop" "…the anchor wants a host, idle 45 days itself while its leaf is not"
+hasnt "$T/out" "leaf · laptop" "…its leaf wants none"
+has "$T/out" "missing  loner · laptop" "…a repo in no scope keeps its own"
+has "$T/out" "missing  orphan · laptop" "…and so does a leaf whose anchor this host does not clone"
+# read-only: the spawn and --settings wanted() gives a host (a plain run here would retire the cases above' hosts)
+cat > "$T/want.py" <<'PY'
+import importlib.machinery, importlib.util, json, sys
+l = importlib.machinery.SourceFileLoader("rch", sys.argv[1]); s = importlib.util.spec_from_loader("rch", l)
+m = importlib.util.module_from_spec(s); l.exec_module(m)
+for label, name, plist, repo in m.wanted("laptop"):
+    if label.endswith("." + sys.argv[2]):
+        a = plist["ProgramArguments"]
+        out = [a[a.index("--spawn") + 1]]
+        if "--settings" in a:
+            f = a[a.index("--settings") + 1]
+            out += [str(json.loads(m._SETTINGS[f])["permissions"]["additionalDirectories"]), str(f.startswith(str(m.HOST_SETTINGS)))]
+        print(" ".join(out))
+PY
+WANT() { python3 "$T/want.py" "$T/coding/bin/rc-hosts" "$1"; }
+check "$(WANT anchor)" "same-dir ['$HOME/projects/leaf'] True" "…the anchor's host spawns in its own folder, its --settings naming every leaf (the owner, 2026-11-26)"
+check "$(WANT loner)" "worktree" "…a repo in no scope: a worktree per session, no --settings"
+python3 -c 'import json,sys;json.dump({"projects": {sys.argv[1]: {"hasTrustDialogAccepted": True}}}, open(sys.argv[2], "w"))' "$HOME/projects/leaf" "$HOME/.claude.json"   # the anchor untrusted
+check "$(RC --check)" "0" "--check, the anchor untrusted"
+has "$T/out" "missing  leaf · laptop" "…its leaf keeps a host of its own: the anchor's would only wait for trust"
+check "$(WANT leaf)" "worktree" "…a plain host, serving nothing"
+rm -f "$HOME/.claude.json"
+cat > "$T/settings.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys
+l = importlib.machinery.SourceFileLoader("rch", sys.argv[1]); s = importlib.util.spec_from_loader("rch", l)
+m = importlib.util.module_from_spec(s); l.exec_module(m)
+plist = next(p for lab, n, p, r in m.wanted("laptop") if lab.endswith(".anchor"))
+a = plist["ProgramArguments"]; f = a[a.index("--settings") + 1]
+print(m.settings_ok(plist), end=" ")            # never written: this run only remembers it
+print(m.write_settings("anchor", plist), m.settings_ok(plist), end=" ")
+os.remove(f); print(m.settings_ok(plist), end=" ")
+print(m.write_settings("anchor", plist), os.path.isfile(f))
+PY
+check "$(python3 "$T/settings.py" "$T/coding/bin/rc-hosts")" "False True True False True True" "…a missing settings file reads not ok, and is written back in place"
+echo '{"repos": {"anchor": {"hosts": ["laptop"], "rc": false}, "leaf": {"hosts": ["laptop"]}}, "scopes": {"s": {"repos": ["anchor", "leaf"]}}}' > "$T/coding/repos.json"
+check "$(RC --check)" "0" "--check, the anchor saying \"rc\": false"
+has "$T/out" "missing  leaf · laptop" "…its leaf keeps a host of its own, so the scope is never left with none"
+echo '{"repos": {"anchor": {"hosts": ["laptop"]}, "leaf": {"hosts": ["laptop"], "rc": false}, "loner": {"hosts": ["laptop"]}}, "scopes": {"s": {"repos": ["anchor", "leaf", "loner"]}}}' > "$T/coding/repos.json"
+check "$(WANT anchor)" "same-dir ['$HOME/projects/loner'] True" "…an \"rc\": false leaf is not reached through its anchor"
+echo '{"repos": {"anchor": {"hosts": ["laptop"]}, "leaf": {"hosts": ["laptop"]}, "loner": {"hosts": ["laptop"]}}, "scopes": {"s": {"repos": ["anchor", "leaf"]}, "t": {"repos": ["leaf", "loner"]}}}' > "$T/coding/repos.json"
+check "$(RC --check)" "0" "--check, a repo in two scopes (a registry scopes check refuses)"
+has "$T/out" "missing  loner · laptop" "…no leaf is made under a repo in two scopes"
+# the clone rule is the core's (repo_clones_on, scope-hosts-readers): with no `hosts` a repo inherits its scope's berths,
+# an open scope with none the fleet, so a registry that drops the open repos' lists retires no Remote Control host
+echo '{"repos": {"anchor": {}, "leaf": {}, "loner": {}, "far": {}, "orphan": {}}, "scopes": {"s": {"repos": ["anchor", "leaf"]}, "u": {"repos": ["loner"], "berths": ["Laptop"]}, "t": {"repos": ["far", "orphan"], "berths": ["buildbox"]}}}' > "$T/coding/repos.json"
+check "$(RC --check)" "0" "--check, a registry with no hosts lists"
+has "$T/out" "missing  anchor · laptop" "…an open scope with no berths: its anchor wants a host here (the fleet inherits)"
+hasnt "$T/out" "leaf · laptop" "…its leaf still none: the anchor's host serves it"
+has "$T/out" "missing  loner · laptop" "…a repo inheriting its scope's berths that name this host (case-blind)"
+hasnt "$T/out" "orphan · laptop" "…nor a repo whose scope's berths leave this host out"
+echo '{"repos": {"anchor": {}, "leaf": {}}, "scopes": {"s": {"repos": ["anchor", "leaf"], "berths": []}}}' > "$T/coding/repos.json"
+check "$(RC --check)" "0" "--check, an open scope's berths: []"
+hasnt "$T/out" "anchor · laptop" "…berths: [] admits no host, never read as no filter"
 
 echo "only repos worked on in the last 30 days, never a public twin (rc-slots D4)"
 repo "$HOME/projects/fresh" 2; repo "$HOME/projects/stale" 45; repo "$HOME/projects/twin"; repo "$HOME/projects/unlisted"
@@ -309,7 +435,7 @@ hasnt "$T/out" "stale · laptop" "…45 days old wants none"
 hasnt "$T/out" "twin · laptop" "…nor a public twin"
 has "$T/out" "unregistered  unlisted: no host until repos.json lists it" "…a repo on disk repos.json lacks is named"
 has "$T/out" "unwanted org.example.claude.host.demo: retires on the next run" "…a host no repo claims is named"
-check "$(plutil -extract ProgramArguments json -o - "$HOME/Library/LaunchAgents/org.example.claude.host.plain.plist" | grep -c no-create-session-in-dir)" "1" "no pre-created session (rc-slots D3)"
+check "$(plx ProgramArguments "$HOME/Library/LaunchAgents/org.example.claude.host.plain.plist" | grep -c no-create-session-in-dir)" "1" "no pre-created session (rc-slots D3)"
 echo 900 > "$T/pids/org.example.claude.host.held"; echo 901 > "$T/kids/900"
 cp "$HOME/Library/LaunchAgents/org.example.claude.host.plain.plist" "$HOME/Library/LaunchAgents/org.example.claude.host.held.plist"
 check "$(RC --check)" "0" "an unwanted host holding a session"
@@ -347,12 +473,90 @@ echo 951 > "$T/kids/$(cat "$T/pids/org.example.claude.host.plain")"; rm -f "$T/k
 check "$(RC --reap)" "0" "--reap after a capacity change"
 has "$T/out" "loading    fresh · laptop: plist changed, no session" "…reloads the empty host"
 hasnt "$T/out" "plain · laptop" "…not the one holding a session"
-check "$(plutil -extract ProgramArguments json -o - "$HOME/Library/LaunchAgents/org.example.claude.host.plain.plist" | grep -o '"--capacity","[0-9]*"')" '"--capacity","8"' "…whose plist stays as it was"
+check "$(plx ProgramArguments "$HOME/Library/LaunchAgents/org.example.claude.host.plain.plist" | grep -o '"--capacity","[0-9]*"')" '"--capacity","2"' "…whose plist stays as it was"
 has "$T/out" "retiring org.example.claude.host.held" "…and retires held once it is empty"
 rm -f "$T/pids/org.example.claude.host.fresh"   # its plist in sync, the job not loaded: a failed bootstrap
 check "$(RC --reap)" "0" "--reap with fresh's job not loaded"
 has "$T/out" "loading    fresh · laptop: not loaded" "…loads it again"
+if [ "$(uname)" != Darwin ]; then   # --owed off a Mac: no TCC, no sitting, whatever plists a node writes
+  check "$(RC --owed)$(wc -c < "$T/out" | tr -d ' ')" "00" "--owed off a Mac: nothing said"
+fi
+check "$(python3 - "$B/rc-hosts" "$T" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys
+af = os.path.join(sys.argv[2], "rc-tok-accounts.json")
+th = os.path.join(sys.argv[2], "rc-tok-home")
+os.makedirs(th, exist_ok=True)
+json.dump({"accounts": [{"label": "acct-tok", "provider": "claude", "home": th, "token_secret": "S"}]}, open(af, "w"))
+os.environ["ACCOUNTS_FILE"] = af
+l = importlib.machinery.SourceFileLoader("rch_tok", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("rch_tok", l)); l.exec_module(m)
+d, why = m.login_home("acct-tok")
+print(d is None, "setup-token login (inference-only)" in (why or ""))
+PY
+)" "True True" "rc-hosts holds a confidential scope's Remote Control host when its login is a setup-token row"
 
+echo "wharf-runs/launcher-bin (coding-scope S2): rc-hosts, dispatch-rc and blueprintlib follow launcher-bin past a flipped overlay"
+mkdir -p "$T/s2-layer/bin" "$T/s2-overlay/bin" "$T/s2-cfg/regatta" "$T/s2-cfg/wharf-runs"
+printf '#!/bin/sh\n' > "$T/s2-layer/bin/dispatch"; chmod +x "$T/s2-layer/bin/dispatch"
+printf '#!/bin/sh\n' > "$T/s2-overlay/bin/dispatch"; chmod +x "$T/s2-overlay/bin/dispatch"
+printf '/* layer source */\n' > "$T/s2-layer/bin/claude-host.c"
+printf '/* overlay source */\n' > "$T/s2-overlay/bin/claude-host.c"
+printf 'owner\n' > "$T/s2-cfg/regatta/owner"; printf 'g\n' > "$T/s2-cfg/regatta/guarded"
+: > "$T/s2-cfg/regatta/orca-deny"; printf '%s/logs\n' "$T" > "$T/s2-cfg/regatta/log-dir"; printf '%s/proj\n' "$T" > "$T/s2-cfg/regatta/projects"
+printf '%s/s2-overlay\n' "$T" > "$T/s2-cfg/regatta/overlay"
+printf '%s/s2-layer/bin\n' "$T" > "$T/s2-cfg/wharf-runs/launcher-bin"
+cat > "$T/s2-readers.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys
+from pathlib import Path
+B, T = Path(sys.argv[1]), Path(sys.argv[2])
+def load(name, path):
+    l = importlib.machinery.SourceFileLoader(name, str(path))
+    s = importlib.util.spec_from_loader(name, l)
+    m = importlib.util.module_from_spec(s)
+    l.exec_module(m)
+    return m
+rch = load("rch_s2", B / "rc-hosts")
+layer_bin = T / "s2-layer" / "bin"
+ov_bin = T / "s2-overlay" / "bin"
+print("rc_dir", rch.launcher_dir() == layer_bin, rch.allowed([str(layer_bin / "dispatch")]), rch.allowed([str(ov_bin / "dispatch")]))
+print("rc_claimer", rch.claimer(str(layer_bin / "dispatch")), rch.claimer(str(ov_bin / "dispatch")))
+print("rc_src", rch.source() in (layer_bin / "claude-host.c", B / "claude-host.c"), rch.source() != ov_bin / "claude-host.c")
+drc = load("drc_s2", B / "dispatch-rc")
+print("drc_bin", drc.primary_bin("dispatch") == str(layer_bin / "dispatch"))
+sys.path.insert(0, str(B))
+bp = load("bp_s2", B / "blueprintlib.py")
+past = "\n".join(bp._past_rules())
+print("bp_past", str(layer_bin / "check") in past, str(ov_bin / "check") not in past)
+# stamp equality (R11): source_sha() depends on file bytes alone, never on path
+copy_a, copy_b = T / "s2-copy-a.c", T / "s2-copy-b.c"
+copy_a.write_bytes((layer_bin / "claude-host.c").read_bytes())
+copy_b.write_bytes((layer_bin / "claude-host.c").read_bytes())
+os.environ["RC_HOSTS_SOURCE"] = str(copy_a); sha_a = rch.source_sha()
+os.environ["RC_HOSTS_SOURCE"] = str(copy_b); sha_b = rch.source_sha()
+print("stamp_same", bool(sha_a) and sha_a == sha_b)
+PY
+check "$(env -u RC_HOSTS_SOURCE REGATTA_CONFIG="$T/s2-cfg" python3 "$T/s2-readers.py" "$B" "$T" | tr '\n' '|')" \
+  "rc_dir True True False|rc_claimer ('dispatch', True) ('dispatch', False)|rc_src True True|drc_bin True|bp_past True True|stamp_same True|" \
+  "  rc-hosts, dispatch-rc and blueprintlib all follow wharf-runs/launcher-bin after an overlay flip, and source_sha() is path-independent"
+if [ -f "$B/claude-host.c" ] && [ -n "${SUITE_OVERLAY:-}" ] && [ -f "$SUITE_OVERLAY/bin/claude-host.c" ]; then
+  cmp -s "$B/claude-host.c" "$SUITE_OVERLAY/bin/claude-host.c"; check "$?" "0" \
+    "  R11: wharf-runs' bin/claude-host.c is byte-identical to the layer's copy"
+  sha_mod=$(RC_HOSTS_SOURCE="$B/claude-host.c" python3 -c 'import importlib.machinery, importlib.util, sys; l=importlib.machinery.SourceFileLoader("r", sys.argv[1]); s=importlib.util.spec_from_loader("r", l); m=importlib.util.module_from_spec(s); l.exec_module(m); print(m.source_sha())' "$B/rc-hosts")
+  sha_old=$(RC_HOSTS_SOURCE="$SUITE_OVERLAY/bin/claude-host.c" python3 -c 'import importlib.machinery, importlib.util, sys; l=importlib.machinery.SourceFileLoader("r", sys.argv[1]); s=importlib.util.spec_from_loader("r", l); m=importlib.util.module_from_spec(s); l.exec_module(m); print(m.source_sha())' "$B/rc-hosts")
+  check "$sha_mod" "$sha_old" "  R11: rc-hosts source_sha() stamp on modules/wharf-runs/bin/claude-host.c equals the layer copy's"
+  SH="$(dirname "$(dirname "$B")")/sextant/libexec/sextant-host.c"
+  if [ -f "$SUITE_OVERLAY/bin/sextant-host.c" ]; then cmp -s "$SH" "$SUITE_OVERLAY/bin/sextant-host.c"; check "$?" "0" \
+    "  R11: sextant's libexec/sextant-host.c is byte-identical to the layer's copy"; fi
+else
+  echo "  --   R11's copy cases skipped: no overlay here holding bin/claude-host.c (SUITE_OVERLAY)"
+fi
+fi   # the portable part's end
+
+if want darwin && [ -z "$CH" ]; then echo "  --   test_rc_hosts: the darwin part skipped: no claude-host.c here (the overlay's launcher source)"; fi
+if want darwin && [ -n "$CH" ]; then   # the darwin part: claude-host's build and every case after it
+if [ "$part" = darwin ]; then   # run alone: what the portable part leaves behind that these cases read
+  repo "$HOME/projects/fresh" 2
+fi
 echo "claude-host: hosts start through it once --grant has seen it hold Full Disk Access (2026-10-17)"
 cp "$CH" "$T/coding/bin/claude-host.c"
 nosession; rm -f "$T/pids/"*
@@ -363,8 +567,13 @@ check "$(RC --check)" "0" "--check before any grant"
 has "$T/out" "claude-host: not built" "…names the launcher as missing"
 RC --reap >/dev/null
 check "$(prog)" "$HOME/.local/bin/claude" "…and hosts run claude directly, as before"
-touch "$T/fda-next"
+touch "$T/fda-next"; asked=$(grep -c "org.example.claude.fda-probe" "$T/calls")
+check "$(CLAUDE_UNATTENDED=1 RC --grant)" "2" "--grant from an unattended run: refused (the sitting is the owner's, at the screen)"
+has "$T/out" "refused: an unattended run" "  …said"
+check "$(REGATTA_UNATTENDED=1 RC --grant)" "2" "  …REGATTA_UNATTENDED alike"
 check "$(RC --grant)" "0" "--grant, switched on while it waits"
+check "$(grep -c "org.example.claude.fda-probe" "$T/calls")" "$asked" "…read through the TCC job's fda row, never claude-host --probe while that row answers"
+has "$T/tcc-jobs" '"--tcc-run","probe","fda"]' "…which ran rc-hosts --tcc-run probe fda"
 has "$T/out" "built    $HOME/.local/bin/claude-host" "…builds the launcher"
 check "$(codesign -dv "$HOME/.local/bin/claude-host" 2>&1 | grep '^Identifier=')" "Identifier=org.example.claude-host" "…signed with its own identifier"
 "$HOME/.local/bin/claude-host" -p hi > "$T/launcher.out" 2>&1; check $? 2 "the launcher refuses anything but remote-control and --probe"
@@ -616,6 +825,24 @@ check "$(RC --agents)" "0" "a file neither Python nor plutil reads is skipped"
 has "$T/out" "org.example.shop.odd: not a plist dict Python or plutil can read — not checked" "…and named as not checked"
 has "$T/out" "every job it could read that starts claude" "…and the ok line says some were not read"
 rm -f "$LA/org.example.shop.odd.plist"
+# a run's own job sits in the run jobs' folder (quiet-dispatch), never in LaunchAgents: walked too, fixed where it sits
+RJ="$HOME"/.local/state/wharf-runs/jobs; mkdir -p "$RJ"
+python3 -c 'import plistlib,sys; open(sys.argv[1],"wb").write(plistlib.dumps({"Label":sys.argv[2],"ProgramArguments":sys.argv[3:],"StartCalendarInterval":{"Hour":9}}))' \
+  "$RJ/org.example.claude.dispatch.x.z.202611010900.plist" org.example.claude.dispatch.x.z.202611010900 "$P/dispatch" claude/z --repo r
+check "$(RC --agents)" "1" "a bare run job in the run jobs' folder fails the check as one in LaunchAgents does"
+has "$T/out" "BARE     org.example.claude.dispatch.x.z.202611010900:" "…named"
+check "$(RC --agents --fix)" "0" "--fix rewrites it"
+check "$(python3 -c 'import plistlib,sys; print(" ".join(plistlib.load(open(sys.argv[1],"rb"))["ProgramArguments"]))' "$RJ/org.example.claude.dispatch.x.z.202611010900.plist")" \
+  "$H $P/dispatch claude/z --repo r" "…in the run jobs' folder, claude-host first"
+check "$([ -e "$LA/org.example.claude.dispatch.x.z.202611010900.plist" ] && echo moved || echo stayed)" "stayed" "…never written into LaunchAgents (a notice on a Mac)"
+rm -f "$RJ/org.example.claude.dispatch.x.z.202611010900.plist" "$T/pids/org.example.claude.dispatch.x.z.202611010900"
+# the login loader (jobguard.py ensure_loader): through claude-host, in LaunchAgents, never loaded before the next login
+mkplist org.example.claude.jobs-load "$H" "$P/dispatch" --load-jobs
+check "$(RC --agents)" "0" "the login loader, written and not loaded, is no UNLOADED job: it waits for the next login by design"
+hasnt "$T/out" "jobs-load" "…and is not named"
+check "$(RC --agents --fix)" "0" "--fix leaves it"
+hasnt "$T/out" "jobs-load" "…never loading it mid-session (it would load the run jobs' folder outside a login)"
+rm -f "${LA:?}/org.example.claude.jobs-load.plist"
 # the parse errors beyond ExpatError (review, 2026-10-19), a root that is no dict, and the
 # reaper's quiet run, which names nothing it skips
 check "$(python3 - "$T/coding/bin/rc-hosts" "$T" <<'PY'
@@ -732,7 +959,24 @@ rm -f "${G:?}"
 check "$(RC --agents)" "0" "before this Mac's sitting, a bare job is a note, never a failure (the laptop's check must not stop on it)"
 has "$T/out" "--       org.example.claude.dispatch.x.z.202611010900" "…named"
 has "$T/out" "the sitting is rc-hosts --grant" "…with the sitting"
+# --owed (2026-11-25): what every session start and the overlay's setup say while a Mac's sitting is owed; a laptop
+# that never had one passed every check for a week, each reader quiet before the sitting by design
+check "$(RC --owed)" "0" "--owed before this Mac's sitting: exit 0"
+has "$T/out" "this Mac owes its claude-host sitting: " "…one line naming the sitting owed"
+has "$T/out" "/bin/rc-hosts --grant, at this Mac's screen" "…and the command that does it"
+check "$(wc -l < "$T/out" | tr -d ' ')" "1" "…one line only"
+python3 -c 'import plistlib, sys; plistlib.dump({"Label": "org.example.claude.bad", "ProgramArguments": 5}, open(sys.argv[1], "wb"))' "$LA/org.example.claude.bad.plist"
+check "$(RC --owed)" "0" "--owed with a plist whose ProgramArguments is no list: still exit 0"
+has "$T/out" "this Mac owes its claude-host sitting: " "…and still says the sitting"
+rm -f "$LA/org.example.claude.bad.plist"
+check "$(RC_HOSTS_SOURCE="$T/no-such/claude-host.c" RC --owed)$(wc -c < "$T/out" | tr -d ' ')" "00" "--owed with no claude-host.c: nothing said, as --grant could not build it"
+mkdir -p "$T/noov-cfg"; cp -R "$REGATTA_CONFIG/." "$T/noov-cfg/"; rm -f "$T/noov-cfg/regatta/overlay" "$T/noov-cfg/wharf-runs/launcher-bin"
+check "$(env -u RC_HOSTS_SOURCE REGATTA_CONFIG="$T/noov-cfg" python3 "$T/coding/bin/rc-hosts" --owed > "$T/out" 2>&1; echo $?)$(wc -c < "$T/out" | tr -d ' ')" "00" "--owed with no overlay and no launcher-bin, wharf-runs' own claude-host.c present: nothing said (S2 review), as the launcher --grant builds would refuse this Mac's jobs"
+mkdir -p "$T/la.owed"; mv "$LA/"*.plist "$T/la.owed/"
+check "$(RC --owed)$(wc -c < "$T/out" | tr -d ' ')" "00" "--owed before the sitting with no job that starts claude: nothing owed, nothing said"
+mv "$T/la.owed/"*.plist "$LA/"
 cp "$T/granted.keep" "$G"
+check "$(RC --owed)$(wc -c < "$T/out" | tr -d ' ')" "00" "--owed once the sitting is done: nothing said, a bare job left or not"
 rm_own "${LA:?}"/*.plist "$T/pids/org.example.claude.ok"; mv "$T/la.keep/"*.plist "$LA/" 2>/dev/null
 
 echo "--probe-all: per service, from claude-host's child as launchd starts it"
@@ -772,20 +1016,80 @@ has "$T/out" "does not know --tcc-run yet: land this first" "…saying why"
 check "$(grep -c . "$T/tcc-jobs")" "0" "…and loads no job that would run it"
 check "$(RC --grant)" "2" "--grant too"
 mv "$T/primary.keep" "$HOME/projects/overlay/bin/rc-hosts"
+# macOS 27.2: App Management has no row anyone can read; --grant opens its pane once and never waits for an
+# ok that cannot come, and --probe-all names it as a switch to check, not a library a session will be asked for
+printf '{"results": {"fda": {"what": "Full Disk Access", "result": "ok"}, "app-management": {"what": "App Management", "result": "unproven (this macOS keeps no user TCC database in the home Library)"}}}\n' > "$T/tcc.json"
+: > "$T/opened"; started=$(date +%s)
+check "$(RC --grant)" "0" "--grant on a macOS whose App Management no probe reads"
+check "$(( $(date +%s) - started < 120 ))" "1" "…never waits out the 10-minute switch loop"
+has "$T/opened" "Privacy_AppBundles" "…opens its pane once"
+has "$T/out" "App Management: unproven (this macOS keeps no user TCC database in the home Library) — switch claude-host on in the list; nothing here can confirm it" "…and says nothing can confirm it"
+hasnt "$T/out" "waiting for the switch" "…without the wait"
+has "$T/out" "unproven, not denied: App Management — this macOS lets no probe read it; check its switch in System Settings" "--probe-all names an unreadable switch as one"
+hasnt "$T/out" "App Management — asked once" "…never with the libraries' explanation"
+rm -f "$T/tcc.json"
+# Since B14b the primary's rc-hosts is a source shim into the core's checkout: judged by the file it runs
+# (rc-hosts-shim-knows, 2026-11-13: every Mac refused --probe-all on the shim's own text)
+mkdir -p "$T/shimcore-new/modules/wharf-runs/bin" "$T/shimcore-old/modules/wharf-runs/bin"
+ln -s "$B/rc-hosts" "$T/shimcore-new/modules/wharf-runs/bin/rc-hosts"
+printf '#!/usr/bin/env python3\nprint("an rc-hosts from before the walk")\n' > "$T/shimcore-old/modules/wharf-runs/bin/rc-hosts"
+cat > "$T/shim-knows.py" <<'PY'
+import importlib.machinery as m, importlib.util as u, sys
+from pathlib import Path
+l = m.SourceFileLoader("r", sys.argv[1]); s = u.spec_from_loader("r", l); r = u.module_from_spec(s); l.exec_module(r)
+r.PRIMARY = Path(sys.argv[2])
+print(r.primary_knows())
+PY
+mkdir -p "$T/shimprimary/bin"
+printf '%s\n' '#!/usr/bin/env python3' '# Source shim: this file moved to the regatta checkout, at modules/wharf-runs/bin/rc-hosts.' \
+  'def _regatta_load(rel):' '    raise ImportError(rel)' '' '' \
+  "__file__, _regatta_code = _regatta_load('modules/wharf-runs/bin/rc-hosts')" 'del _regatta_load' 'exec(_regatta_code)' > "$T/shimprimary/bin/rc-hosts"
+check "$(REGATTA_HOME="$T/shimcore-new" python3 "$T/shim-knows.py" "$T/coding/bin/rc-hosts" "$T/shimprimary" 2>&1 | tail -1)" "True" \
+  "a shim primary whose core file knows --tcc-run is no refusal"
+check "$(REGATTA_HOME="$T/shimcore-old" python3 "$T/shim-knows.py" "$T/coding/bin/rc-hosts" "$T/shimprimary" 2>&1 | tail -1)" "False" \
+  "…a shim into a core from before the walk still refuses"
+check "$(REGATTA_HOME="$T/no-such-core" python3 "$T/shim-knows.py" "$T/coding/bin/rc-hosts" "$T/shimprimary" 2>&1 | tail -1)" "False" \
+  "…and a shim whose core file is missing refuses"
 check "$(RC --bogus)" "2" "an unknown flag is an error, never a plain run"
 has "$T/out" "rc-hosts: unknown --bogus" "…named"
 
 echo "--tcc-run: the job's own half, on this suite's scratch home (no Apple event is ever sent here)"
 mkdir -p "$HOME/Desktop"
-check "$(python3 - "$T/coding/bin/rc-hosts" "$HOME" <<'PY'
+printf 'x' > "$T/locked"; chmod 000 "$T/locked"; printf 'y' > "$T/open"
+check "$(python3 - "$T/coding/bin/rc-hosts" "$HOME" "$T" <<'PY'
 import importlib.machinery as m, importlib.util as u, sys
 l = m.SourceFileLoader("r", sys.argv[1]); s = u.spec_from_loader("r", l); r = u.module_from_spec(s); l.exec_module(r)
-print(r.tcc_one("dir", sys.argv[2] + "/Desktop", 2), r.tcc_one("dir", sys.argv[2] + "/nope", 2),
-      r.tcc_one("file", sys.argv[2] + "/nope", 2).split(" ")[0])
-print(r.tcc_one("dir+row", (sys.argv[2] + "/Desktop", "kTCCServiceAddressBook"), 2))
+H, T = sys.argv[2], sys.argv[3]
+r.USER_TCC.parent.mkdir(parents=True, exist_ok=True); r.USER_TCC.write_bytes(b"")   # up to macOS 26: there
+print(r.tcc_one("dir", H + "/Desktop", 2), r.tcc_one("dir", H + "/nope", 2),
+      r.tcc_one("file", T + "/locked", 2).split(" ")[0])
+print(r.tcc_one("dir+row", (H + "/Desktop", "kTCCServiceAddressBook"), 2))
 PY
 )" "ok n/a denied
 unproven (its folder opens by Full Disk Access; no grant of its own)" "a readable folder is ok, a missing one n/a, an unreadable file denied; a library's folder without its own row is unproven"
+# macOS 27.2 has no user TCC.db (2026-11-14): the Full Disk Access probe reads the first of its targets that
+# is there, and none there is unproven, never denied; a library's row with no user database is unproven too
+check "$(python3 - "$T/coding/bin/rc-hosts" "$HOME" "$T" <<'PY'
+import importlib.machinery as m, importlib.util as u, sys
+l = m.SourceFileLoader("r", sys.argv[1]); s = u.spec_from_loader("r", l); r = u.module_from_spec(s); l.exec_module(r)
+H, T = sys.argv[2], sys.argv[3]
+r.USER_TCC.unlink()   # macOS 27.2: gone
+print(r.tcc_one("file", T + "/nope", 2))
+print(r.tcc_one("file", (T + "/nope", T + "/gone"), 2))
+print(r.tcc_one("file", (T + "/nope", T + "/open"), 2), r.tcc_one("file", (T + "/nope", T + "/locked"), 2).split(" ")[0],
+      r.tcc_one("file", (T + "/locked", T + "/open"), 2).split(" ")[0])
+print(r.result_kind(r.tcc_one("file", T + "/nope", 2)))
+print(r.FDA_TARGETS == (r.USER_TCC, r.SYSTEM_TCC), dict((k, t) for k, _, kind, t in r.tcc_services())["fda"] == r.FDA_TARGETS)
+print(r.on_disk(T + "/nope"), r.on_disk(T + "/open/below"), r.on_disk(T + "/locked"))
+print(r.tcc_one("dir+row", (H + "/Desktop", "kTCCServiceAddressBook"), 2))
+PY
+)" "unproven ($T/nope not on this macOS)
+unproven ($T/nope nor $T/gone not on this macOS)
+ok denied denied
+unproven
+True True
+False False True
+unproven (its folder opens by Full Disk Access; its own row is unreadable on this macOS)" "the Full Disk Access file: missing is unproven naming it, the first target there decides, an unreadable one is denied"
 check "$(python3 - "$T/coding/bin/rc-hosts" <<'PY'
 import importlib.machinery as m, importlib.util as u, sys
 l = m.SourceFileLoader("r", sys.argv[1]); s = u.spec_from_loader("r", l); r = u.module_from_spec(s); l.exec_module(r)
@@ -848,9 +1152,29 @@ out = []
 for user, system in ((2, None), (None, 2), (0, None), (None, None), (0, 2)):
     r.USER_TCC, r.SYSTEM_TCC = db("user.db", user), db("system.db", system)
     out.append(r.tcc_one("row", "kTCCServiceSystemPolicyAppBundles", 1))
+r.USER_TCC = T / "no-such" / "TCC.db"   # macOS 27.2: no user database, an allowing system row or none
+for system in (2, None):
+    r.SYSTEM_TCC = db("system.db", system)
+    out.append(r.tcc_one("row", "kTCCServiceSystemPolicyAppBundles", 1).split(" (")[0])
 print("|".join(out))
 PY
-)" "ok|ok|denied (switched off, or granted to an older build)|denied (not in the list)|denied (switched off, or granted to an older build)" "App Management: the user's row decides, the system's only when the user has none; a refusal is never hidden"
+)" "ok|ok|denied (switched off, or granted to an older build)|denied (not in the list)|denied (switched off, or granted to an older build)|unproven|unproven" "App Management: the user's row decides, the system's only when the user has none; a refusal is never hidden; no user database is unproven, never ok or denied"
+# --grant's Full Disk Access check (fda_held): the TCC job's fda row decides; claude-host --probe, which
+# reads the user TCC.db alone (gone on macOS 27.2), is asked only when that row has no answer or no target
+check "$(python3 - "$T/coding/bin/rc-hosts" <<'PY'
+import importlib.machinery as m, importlib.util as u, sys
+l = m.SourceFileLoader("r", sys.argv[1]); s = u.spec_from_loader("r", l); r = u.module_from_spec(s); l.exec_module(r)
+out, calls = [], []
+for said in (True, False):
+    for got in ({"fda": {"result": "ok"}}, {"fda": {"result": "denied (Operation not permitted)"}},
+                {"fda": {"result": "unproven (x not on this macOS)"}}, None, {}, {"fda": {"result": "no answer"}}):
+        calls.clear()
+        r.probe = lambda said=said: calls.append(1) or said
+        r.tcc_job = lambda mode, only=(), timeout=60, got=got: (calls.append((mode, only)), got)[1]
+        out.append(f"{r.fda_held()}:{len(calls)}")
+print(" ".join(out), calls[0])
+PY
+)" "True:1 False:1 True:2 True:2 True:2 True:2 True:1 False:1 False:2 False:2 False:2 False:2 ('probe', ('fda',))" "--grant: the fda row decides; claude-host --probe only when the row is unproven, unanswered or timed out"
 
 echo "--tcc-survey: refusals charged to a versioned claude, from the unified log"
 cat > "$T/tcc.log" <<'LOG'
@@ -1030,7 +1354,7 @@ mv "$NH" "$OH"; mv "$T/pids/org.example.claude.host.demo" "$T/pids/org.old.jobs.
 check "$(RC --check)" "0" "no previous key: --check"
 has "$T/out" "missing  demo · laptop" "…a host under another prefix is not demo's (today's behaviour)"
 hasnt "$T/out" "org.old.jobs" "…nor any job of the other prefix"
-echo org.old.jobs > "$REGATTA_CONFIG/wharf-runs/label-prefix-previous"
+echo org.old.jobs > "$(cfg_own wharf-runs/label-prefix-previous)"
 L=org.old.jobs.host.demo session 901 idle 30; : > "$T/calls"
 check "$(RC --check)" "0" "with it: --check"
 has "$T/out" "would relabel demo · laptop: org.old.jobs.host.demo → org.example.claude.host.demo — ends its sessions" "…names the relabel, and that it ends a session"
@@ -1081,20 +1405,20 @@ check "$(ls "$LA" | grep -c rc-reap)" "0" "--unschedule-reap removes the reaper 
 rh() { python3 -c 'import importlib.machinery, sys; m = importlib.machinery.SourceFileLoader("rh", sys.argv[1]).load_module(); print(eval(sys.argv[2]))' "$T/coding/bin/rc-hosts" "$1"; }
 check "$(rh '(m.ours("org.old.jobs.autofinish"), m.is_host("org.old.jobs.host.x"), m.ours("com.example.other"))')" "(True, True, False)" \
   "--agents and its --fix read a job under the previous prefix as ours"
-echo org.example.claude > "$REGATTA_CONFIG/wharf-runs/label-prefix-previous"
+echo org.example.claude > "$(cfg_own wharf-runs/label-prefix-previous)"
 check "$(rh '(m.PREV_PREFIX, m.ours("org.old.jobs.autofinish"))')" "('', False)" "a previous key equal to the current one is none"
-rm -f "$REGATTA_CONFIG/wharf-runs/label-prefix-previous"
+rm -f "$(cfg_own wharf-runs/label-prefix-previous)"
 check "$(rh 'm.LAUNCHER_ID')" "org.example.claude-host" "no launcher-id key: claude-host's identifier is the prefix's, as before"
 STAMP=$(rh 'm.source_sha()')
-echo org.new.claude > "$REGATTA_CONFIG/wharf-runs/label-prefix"
+echo org.new.claude > "$(cfg_own wharf-runs/label-prefix)"
 check "$(rh 'm.source_sha()' | grep -c "^$STAMP\$")" "0" "…so a label move alone changes the stamp, which reads as a rebuild owed"
-echo org.example.claude-host > "$REGATTA_CONFIG/wharf-runs/launcher-id"
+echo org.example.claude-host > "$(cfg_own wharf-runs/launcher-id)"
 check "$(rh '(m.LAUNCHER_ID, m.SIGN[-1])')" "('org.example.claude-host', 'org.example.claude-host')" "wharf-runs/launcher-id: the identifier codesign is given"
 check "$(rh 'm.source_sha()')" "$STAMP" "…and the stamp stays the build's across the move"
-echo org.example.claude > "$REGATTA_CONFIG/wharf-runs/label-prefix"; rm -f "$REGATTA_CONFIG/wharf-runs/launcher-id"
+echo org.example.claude > "$(cfg_own wharf-runs/label-prefix)"; rm -f "$(cfg_own wharf-runs/launcher-id)"
 
 echo "wharf-runs/rc-hosts: the Macs that run Remote Control hosts (the key absent: every Mac)"
-RK="$REGATTA_CONFIG/wharf-runs/rc-hosts"; rm -f "$RK"
+RK="$(cfg_own wharf-runs/rc-hosts)"; rm -f "$RK"
 rm_own "$LA"/org.example.claude.host.*.plist; rm -f "$T/pids/"* "$T/kids/"*; : > "$T/calls"
 echo '{"repos": {"demo": {"hosts": ["laptop"]}}}' > "$T/coding/repos.json"
 check "$(RC)" "0" "no key: a plain run"
@@ -1204,6 +1528,7 @@ has "$T/out" "retiring org.example.claude.host.node" "…retires it"
 check "$(RC --restart demo)" "1" "--restart of a host on a Mac the key leaves out"
 has "$T/out" "wharf-runs/rc-hosts keeps hosts off on laptop" "…names the key, not an empty list"
 rm -f "$RK"
+fi   # the darwin part's end
 
 echo
 [ "$fails" -eq 0 ] && echo "all rc-hosts tests pass" || { echo "$fails rc-hosts test(s) FAILED"; exit 1; }

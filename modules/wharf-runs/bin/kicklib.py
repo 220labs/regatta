@@ -19,7 +19,8 @@ The payload is the same on every road: `kick`, `from` (the kicker) and `full` (t
 names, never a repo, branch, scope or entry. The receiver (`dispatch --claim --full …`, or the sheep button's
 `--from-stream`) notes the kick and kickstarts its own queue-sweep job, which holds back for higher-ranked
 hosts of unknown room and claims under its own identity: nothing reads the registry inside an Orca terminal
-or a listener (AGENTS.md's Drive trap).
+or a listener (AGENTS.md's Drive trap). A Linux node also relays the same host-only payload through sudo to its
+configured builder users, whose receivers start their own sweeps. No ssh key or group crosses the user wall.
 
 Which roads reach a peer: its line in `wharf-runs/kick-roads` (`<host>:<road>[,<road>…]`, or `none`), else
 what exists — `orca` where `wharf-runs/orca-pairs` names this host's pair with it, `ssh` where `wharf-runs/ssh`
@@ -32,6 +33,9 @@ file exists, the switch as `queue-repo` is the queue's: a fleet that set no line
 ssh fixture reaches a real alias. Python 3.9, stdlib — bar the sheep road's socket client, the `websockets` package
 (14.0+, its blocking client; the owner's pick, 2026-11-02), imported inside the road as blueprintlib imports PyYAML:
 a python3 without it makes the sheep road one line in kicks.jsonl saying so, and the next road is tried.
+Builder rows `<name>-agent-antigravity` and `<name>-agent-codex` inherit the node's ssh road where they have no alias
+of their own. An explicit `none` on either row still disables that row's derived road. This inheritance belongs
+to kicks alone: message and placement readers keep their own alias rules.
 """
 import json
 import os
@@ -54,6 +58,7 @@ HOST_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
 ROADS = ("sheep", "orca", "ssh")
 ROADS_KEY = "wharf-runs/kick-roads"
 KICK_SSH_KEY = "wharf-runs/kick-ssh"   # aliases shared with hail; placement never reads this key
+BUILDERS = {"antigravity": "agy", "codex": "codex"}
 TIMEOUT = 15             # one road's call, at most: each returns well under it (the receiver only notes and kickstarts)
 ORCA_WAIT_MS = 10000     # `terminal wait --for exit`, as the component names it
 PROVE_S = float(os.environ.get("DISPATCH_KICK_PROVE_S") or 8)   # kick-listen's one bounded proving run (the suites shorten it)
@@ -143,6 +148,26 @@ def ssh_alias(peer):
     return next((b for a, b in _pairs("wharf-runs/ssh") + _pairs(KICK_SSH_KEY) if a == peer), None)
 
 
+def builder_parent(peer):
+    """Only node-up's builder row shape, never a guessed login or an arbitrary host suffix."""
+    parent, _, vendor = peer.rpartition("-")
+    return parent if vendor in BUILDERS and parent.endswith("-agent") and host_ok(parent) else None
+
+
+def ssh_target(peer):
+    """(alias, receiver host) for a kick; direct aliases win, else a builder uses its node's ssh road."""
+    alias = ssh_alias(peer)
+    if alias:
+        return alias, peer
+    parent = builder_parent(peer)
+    parent_roads = line_of(parent) if parent else []
+    if parent and (parent_roads is None or "ssh" in parent_roads):
+        alias = ssh_alias(parent)
+        if alias:
+            return alias, parent
+    return None, peer
+
+
 def orca_paired(me, peer):
     return any(a == me and b.lower() == peer for a, b in _pairs("wharf-runs/orca-pairs"))
 
@@ -182,11 +207,12 @@ def line_of(host):
 
 def derived(peer, me):
     """The roads that exist from ME to PEER: orca where the pairing runs this way, ssh where the alias is.
-    Never sheep: a kicker cannot see the peer's listener."""
+    A node builder may use its parent's ssh alias, as ssh_target judges. Never sheep: a kicker cannot see the
+    peer's listener."""
     out = []
     if orca_paired(me, peer):
         out.append("orca")
-    if ssh_alias(peer):
+    if ssh_target(peer)[0]:
         out.append("ssh")
     return out
 
@@ -203,13 +229,14 @@ def reached(h):
     """A kick road reaches host H (item 12 of the S2a review, stated here): the kick is on (the roads file
     exists), and H's line names a road, or H has no line and a road exists to it from some host — a pairing
     naming H as the peer, or an alias for H in `wharf-runs/ssh` or `wharf-runs/kick-ssh` (the overlay writes one
-    table for every host). `none`, or no file, is not reached: the pending poll is then H's way to hear of room."""
+    table for every host). A node builder may inherit its parent's ssh road (ssh_target). `none`, or no file, is not
+    reached: the pending poll is then H's way to hear of room."""
     if not kicks_on():
         return False
     named = line_of(h)
     if named is not None:
         return bool(named)
-    return bool(ssh_alias(h)) or any(b.lower() == h for _, b in _pairs("wharf-runs/orca-pairs"))
+    return bool(ssh_target(h)[0]) or any(b.lower() == h for _, b in _pairs("wharf-runs/orca-pairs"))
 
 
 # ---------------------------------------------------------------------------- the roads
@@ -219,7 +246,7 @@ def receiver_args(pl):
 
 
 def road_ssh(peer, pl):
-    alias = ssh_alias(peer)
+    alias, receiver = ssh_target(peer)
     if not alias:
         return False, "no ssh alias for %s (wharf-runs/ssh, %s)" % (peer, KICK_SSH_KEY)
     ssh = os.environ.get("DISPATCH_SSH") or "ssh"
@@ -231,7 +258,78 @@ def road_ssh(peer, pl):
         return False, "ssh %s: %s" % (alias, type(x).__name__)
     if r.returncode != 0:
         return False, "ssh %s: exit %d %s" % (alias, r.returncode, (r.stderr.strip().splitlines() or [""])[-1][:160])
-    return True, "ssh %s" % alias
+    return True, "ssh %s%s" % (alias, " via %s" % receiver if receiver != peer else "")
+
+
+# Run as the builder, from /, with a clean environment: the node user's home is closed to it and its config,
+# DISPATCH_HOST and vendor homes must never follow the payload. Read only the builder's own local setup, never a
+# registry. The make receipt binds this row to the node user; a builder receiver never relays again (only is set).
+BUILDER_RECEIVER = r'''
+import json, os, sys
+from pathlib import Path
+cfg = Path.home() / ".config" / "regatta"
+row, owner, feature = sys.argv[1:4]
+try:
+    if not os.path.lexists(cfg / "wharf-runs/host"):
+        sys.exit(3)
+    assert (cfg / "wharf-runs/host").read_text().strip().lower() == row
+    assert (cfg / "wharf-runs/only").read_text().split() == [feature]
+    assert json.loads((cfg / "wharf-runs/builder-source").read_text())["owner"] == owner
+    core = Path((cfg / "home").read_text().splitlines()[0])
+except (OSError, ValueError, KeyError, IndexError, TypeError, AssertionError):
+    print("builder kick: local host, only, make receipt or core does not match", file=sys.stderr)
+    sys.exit(2)
+dispatch = core / "modules/wharf-runs/bin/dispatch"
+os.execv(str(dispatch), [str(dispatch)] + sys.argv[4:])
+'''
+
+
+def kick_builders(me, pl):
+    """A Linux receiver's local relay, with the node user's existing sudo, never a builder's ssh login. Each
+    configured builder hears the kick as itself, in parallel and bounded. No accounts/config made here, and no
+    relays from a builder. Missing accounts/setup are skipped; sudo, setup and receiver failures are logged.
+    A builder is known by its make receipt, `wharf-runs/builder-source`, which builder-host writes and
+    BUILDER_RECEIVER requires: never by `only`, which a builder-role node's own user carries too (yard-node's
+    `only_files`) while it still has builder users. lexists, so a receipt that will not read still counts."""
+    if sys.platform != "linux" or os.path.lexists(os.path.join(str(common.CONFIG), "wharf-runs/builder-source")):
+        return {}
+    import pwd
+    owner = pwd.getpwuid(os.getuid()).pw_name
+    # by absolute path, as builder-host's own sudo; DISPATCH_SUDO is the suites' stand-in, so a case run on a node
+    # never reaches its real builder accounts
+    sudo = os.environ.get("DISPATCH_SUDO") or "/usr/bin/sudo"
+    out = {}
+
+    def one(vendor, feature, user):
+        row = "%s-%s" % (me, vendor)
+        env = ["HOME=" + user.pw_dir, "USER=" + vendor, "LOGNAME=" + vendor,
+               "PATH=/usr/local/bin:/usr/bin:/bin"]
+        cmd = [sudo, "-n", "-u", vendor, "-H", "/usr/bin/env", "-i"] + env + [
+            "/usr/bin/python3", "-c", BUILDER_RECEIVER, row, owner, feature] + receiver_args(pl)
+        try:
+            r = subprocess.run(cmd, cwd="/", stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+            if r.returncode == 3:   # no host row made for this account
+                return
+            ok = r.returncode == 0
+            why = ((r.stdout if ok else r.stderr).strip().splitlines() or ["exit %d" % r.returncode])[-1][:200]
+        except (OSError, subprocess.TimeoutExpired) as x:
+            ok, why = False, type(x).__name__
+        out[row] = ok
+        log("builder-kick", host=me, to=row, by=pl["from"], ok=ok, why=why)
+
+    threads = []
+    for vendor, feature in BUILDERS.items():
+        try:
+            user = pwd.getpwnam(vendor)
+        except KeyError:
+            continue
+        if user.pw_uid != os.getuid():
+            threads.append(threading.Thread(target=one, args=(vendor, feature, user)))
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return out
 
 
 def orca_bin():
@@ -600,16 +698,41 @@ def kick_peer(peer, me, pl, kid):
     return None
 
 
+def receiver_groups(peers, me):
+    """[(the row kicked, [every row it answers for])]: builder rows that inherit their node's ssh road reach the
+    node's one receiver, which relays to every builder there, so they share one kick, sent on the node's own row
+    when it is a peer too (any road that reaches the node relays), else on the first such row. Only a row whose
+    roads are that inherited ssh road alone is folded: a row with its own alias, a line naming another road
+    (orca, sheep: those reach the builder's own receiver, which never relays) or no road is kicked as itself, so
+    it never loses its own roads, at worst hearing twice (the builder-kick-road landing review: a plain entry sent
+    three ssh kicks to one node, six builder relays, where one does)."""
+    groups, order = {}, []
+    for p in peers:
+        key = p
+        alias, receiver = ssh_target(p)
+        if alias and receiver != p and roads_for(p, me)[0] == ["ssh"]:
+            key = receiver
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(p)
+    return [((key if key in groups[key] else groups[key][0]), groups[key]) for key in order]
+
+
 def kick(peers, me, full, kid=""):
-    """Kick every peer in PEERS in parallel; {peer: the road that took it, or None}."""
+    """Kick every peer in PEERS in parallel, one kick per receiver; {peer: the road that took it, or None}."""
     pl = payload(me, full)
     out = {}
 
-    def one(p):
-        out[p] = kick_peer(p, me, pl, kid)
+    def one(p, rows):
+        road = kick_peer(p, me, pl, kid)
+        for r in rows:
+            out[r] = road
+            if r != p:
+                log("kick", kid=kid, to=r, road=road, ok=bool(road), why="answered by %s's kick (one receiver)" % p)
     # not daemons, joined with no bound of their own: each road is bounded by its calls' timeouts, and a process that
     # exited mid-road left an Orca tab open and the roads after it untried (the S8 review)
-    ts = [threading.Thread(target=one, args=(p,)) for p in peers]
+    ts = [threading.Thread(target=one, args=g) for g in receiver_groups(peers, me)]
     for t in ts:
         t.start()
     for t in ts:
@@ -848,7 +971,8 @@ def roads_lines(me, launchctl):
     host reaches, and this host's own sheep listener where launchd holds it. One line per host: the overlay merges
     the hosts' words before writing, and a reader takes a host's first line."""
     peers = sorted({a for a, _ in _pairs("wharf-runs/ssh") + _pairs(KICK_SSH_KEY)}
-                   | {b.lower() for a, b in _pairs("wharf-runs/orca-pairs") if a == me} | set(road_lines()))
+                   | {b.lower() for a, b in _pairs("wharf-runs/orca-pairs") if a == me} | set(road_lines())
+                   | {h for h, _ in _pairs("wharf-runs/features") if builder_parent(h) and ssh_target(h)[0]})
     out = []
     for p in peers:
         if p == me:

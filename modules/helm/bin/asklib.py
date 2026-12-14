@@ -115,8 +115,7 @@ def sheep_key():
     if os.environ.get("ASK_NO_KEY_FILES"):  # tests
         return None
     try:
-        from importlib.machinery import SourceFileLoader
-        v = SourceFileLoader("sheep_tool", str(_peer("sheep"))).load_module().env_value("SPACESHEEP_KEY")
+        v = _common().load_source("sheep_tool", str(_peer("sheep"))).env_value("SPACESHEEP_KEY")
         if v:
             return v.strip().strip("'\"")
     except Exception:  # Drive offline, no Full Disk Access, no bin/sheep (a cloud VM)
@@ -421,6 +420,24 @@ def _peer_runs_read(p):
     return runs
 
 
+# keel's own-reply mark (keel's ACK) leads, so a replay answered on a page comment never reads as a session's answer
+ACK_TEXT = "memo: received; no reply needed"   # a replay, a REPORT stored, or a status the dial suppressed
+ACK_BUDGET = 60   # seconds a listen body spends answering its replays (Talk.ack); the rest come back and are answered later
+
+
+class AskReadDeferred(Exception):
+    """The tick's shared read budget ended: unknown, never evidence for an escalation or clear."""
+
+
+def read_budget(deadline=None):
+    if deadline is None:
+        return PEER_TIMEOUT
+    left = deadline - time.time()
+    if left <= 0:
+        raise AskReadDeferred("the shared ask-read deadline passed")
+    return min(PEER_TIMEOUT, left)
+
+
 def peer_skipper(ctx):
     """(alias, answer, why) for a skipper on a peer this Mac reaches, or None when ctx's skipper is not
     elsewhere or its host has no alias here. answer is the peer's {"record", "alive"}, None when the peer
@@ -432,7 +449,9 @@ def peer_skipper(ctx):
     if not alias:
         return None
     if (alias, m) not in _PEER_SEEN:
-        out, why = peer_ssh(alias, [m], PEER_PROBE)
+        deadline = ctx.get("read_deadline")
+        out, why = peer_ssh(alias, [m], PEER_PROBE, timeout=read_budget(deadline)) if deadline is not None else \
+            peer_ssh(alias, [m], PEER_PROBE)
         ans = None
         if out is not None:
             try:
@@ -566,12 +585,18 @@ def resolve(ctx):
         return ctx, ("gone", "a skipper's own ask goes to the owner (skipper · %s relays to no skipper)" % os.environ["SKIPPER_SCOPE"])
     # each live by its own test: its pid and its session's registry pid
     sk = scope_skipper(ctx.get("plan"))
+    if not sk and ctx.get("ship_scope"):
+        # ships-default S3: the scope the run's put named (DISPATCH_SCOPE), its ship's lease not here (another host's
+        # run, or the net has not adopted it yet): that scope's skipper live on this host hears it. Off the yard there
+        # is none, and the ask waits for helm's tick, which takes it to the yard at once (stalls' scoped road)
+        sk = standing_skipper(scope=ctx["ship_scope"])
     if sk and sk.get("manager") == ctx.get("session"):
         sk = None
     sm = sk or standing_skipper()
     if not sm:
         return ctx, st
     out = dict(ctx)
+    out["scope"] = sm.get("scope")   # the skipper put in says whose it is, never a scope the caller's env named
     out.update({k: v for k, v in sm.items() if k != "plan"})
     out["plan"] = ctx.get("plan") or sm.get("plan")
     out["stand_in"] = True   # put in for the caller's missing skipper: relay() reads it (the file road)
@@ -583,6 +608,214 @@ def with_standing(ctx):
     return resolve(ctx)[0]
 
 
+def standing_asks(ctx, repo, branch, rel, item, title):
+    """A durable ship for a shipless relay, independent of its worktree and skipper's lifetime.
+    One record per checkout, branch and question; concurrent first relays share the ship lock.
+    Existing ships keep their own record. This is a store, never a replacement skipper session."""
+    import hashlib
+    import helmlib
+    if ctx.get("plan") and helmlib.load_plan(ctx["plan"]):
+        return ctx["plan"], None
+    key = json.dumps([str(repo), branch, rel, item])
+    pid = "asks-" + hashlib.sha256(key.encode()).hexdigest()[:20]
+    helmlib.plan_dir(pid).mkdir(parents=True, exist_ok=True)
+    with helmlib.locked(pid):
+        p = helmlib.load_plan(pid) or {}
+        if not p.get("standing_asks"):
+            # one save holding the flag and the task (new_plan's shape): a reader, or a kill, between two saves
+            # would leave a flagless record that never closes; a torn one from before heals here
+            if not p:
+                p = {"id": pid, "topic": "Standing asks", "created": helmlib.now(),
+                     "manager": {"session": ctx.get("manager"), "host": ctx.get("manager_host")}, "space": None,
+                     "repo": None, "tasks": {}, "milestones": [], "salt": os.urandom(8).hex()}
+            p["standing_asks"] = True
+            p.setdefault("tasks", {})["ask"] = {"title": title, "repo": str(repo), "branch": branch}
+            helmlib.save_plan(p)
+            (helmlib.plan_dir(pid) / "events.jsonl").touch()
+    return pid, "ask"
+
+
+def standing_records_here():
+    """Whether this host has an unleased asks store to tend, including its answered records:
+    the notification tick must keep running until open issues have been withdrawn too."""
+    import helmlib
+    import leaselib
+    for pid in helmlib.list_plans():
+        try:
+            if helmlib.load_plan(pid) and leaselib.read(pid) is None:
+                return True
+        except (OSError, ValueError, leaselib.Unreadable):
+            continue   # an unread lease is never an unleased record
+    return False
+
+
+def ask_fallback(st, ask=None, deadline=None, observed=None, gone=None):
+    """Whether the standing record owes this ship/question to the owner. A remote skipper whose
+    registry cannot be read is unknown, not a delivery: the board shows it now, the tick waits its
+    unanswered-relay hold before mentioning the owner. A later live read cancels that fallback.
+    A relay with no road already belongs to the owner, even if the skipper later returns."""
+    read_budget(deadline)
+    if ask and ask.get("status") == "waiting":
+        if gone is not None:
+            gone.append(True)
+        return True
+    manager = st.get("manager") or {}
+    ctx = {"manager": (ask or {}).get("to") or manager.get("session"),
+           "manager_host": (ask or {}).get("to_host") or manager.get("host"), "read_deadline": deadline}
+    state = skipper_state(ctx)[0]
+    if state == "gone" and ctx["manager"] and not elsewhere(ctx) and _live_in_registries(ctx["manager"]):
+        state = "live"   # ~/.claude/sessions is not every registry: an Orca profile's newer record may be live (AGENTS trap)
+    read_budget(deadline)   # a timeout at the shared deadline defers the plan, not an unanswered verdict
+    if state == "gone" and gone is not None:
+        gone.append(True)
+    if state == "live" and observed is not None:
+        observed.append(ask["ref"] if ask else True)
+    return state != "live"
+
+
+def _newest_record(session):
+    """The newest record of SESSION across every login's registry, Orca profiles included, or None."""
+    c = _common()
+    folders = set([sessions_dir()] + (c.session_dirs(_home()) if c else []))
+    best = None
+    for folder in folders:
+        try:
+            files = list(folder.glob("*.json"))
+        except OSError:
+            continue
+        for f in files:
+            try:
+                rec = json.loads(f.read_text())
+                if rec.get("sessionId") == session and (best is None or rec.get("updatedAt", 0) > best.get("updatedAt", 0)):
+                    best = rec
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
+    return best
+
+
+def _live_in_registries(session):
+    rec = _newest_record(session)
+    return bool(rec and pid_alive(rec.get("pid")))
+
+
+def _ask_writer(gitdir):
+    """A fresh checkpoint owner with a live session still owns this worktree's answer.
+    Read every login's registry, including Orca's; a torn owner record keeps its doc authoritative."""
+    state = Path(gitdir) / "claude"
+    try:
+        owner = json.loads((state / "owner.json").read_text())
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    c = _common()
+    if not c or not isinstance(owner, dict):
+        return True
+    if not owner.get("session") or owner.get("handover") or time.time() - float(owner.get("seen") or 0) >= c.OWNER_TTL:
+        return False
+    return _live_in_registries(owner["session"])
+
+
+def ask_answered(task, ask, fetch=False, deadline=None):
+    """Read the asker's doc, or a newer committed answer when its writer has gone. Cached branch,
+    cleanup archive and landed copies must hold this question's lineage and content; fetch once
+    under read_budget only when asked before mentioning a standing ask whose skipper reads gone."""
+    import helmlib
+    import skipperlib
+    if skipperlib.doc_answer(ask):
+        return True
+    try:
+        doc = ask.get("doc")
+        if not doc or not task.get("repo") or not task.get("branch") or not ask.get("ask_head"):
+            return False
+        rel, sep, item = str(ask.get("ref") or "").rpartition("#")
+        if not sep:
+            return False
+        def git(*args, top=None):
+            return subprocess.run(["git", "-C", str(top or task["repo"]), *args],
+                                  capture_output=True, text=True, timeout=5)
+        def out(*args, top=None):
+            r = git(*args, top=top)
+            if r.returncode:
+                raise ValueError("git read failed")
+            return r.stdout.strip()
+        def ancestor(a, b):
+            r = git("merge-base", "--is-ancestor", a, b)
+            if r.returncode not in (0, 1):
+                raise ValueError("lineage unread")
+            return r.returncode == 0
+        keel = helmlib.peer("keel")
+        if not keel:
+            return False
+        m = _common().load_source("keel_for_standing_asks", str(keel))
+        def question(text):
+            return helmlib.doc_decisions(m, text, open_ids=[item])[1][item]["hash"]
+        if fetch:
+            timeout = read_budget(deadline)
+            try:
+                subprocess.run(["git", "-C", str(task["repo"]), "fetch", "-q", "origin",
+                                "+refs/heads/%s:refs/remotes/origin/%s" % (task["branch"], task["branch"])],
+                               capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            read_budget(deadline)
+        asked = out("show", "%s:%s" % (ask["ask_head"], rel))
+        identity = question(asked)
+        head = ask["ask_head"]
+        if Path(doc).exists():
+            top = out("rev-parse", "--show-toplevel", top=Path(doc).parent)
+            gd = out("rev-parse", "--absolute-git-dir", top=top)
+            if _ask_writer(gd) or Path(doc).resolve().relative_to(Path(top).resolve()).as_posix() != rel:
+                return False
+            if out("rev-parse", "--path-format=absolute", "--git-common-dir", top=top) != \
+                    out("rev-parse", "--path-format=absolute", "--git-common-dir"):
+                return False
+            # Local edits (including a reopened box) remain authoritative even after a writer exits.
+            if out("status", "--porcelain", "--", rel, top=top) or question(Path(doc).read_text()) != identity:
+                return False
+            head = out("rev-parse", "HEAD", top=top)
+            if not ancestor(ask["ask_head"], head):
+                return False
+        names = ["refs/heads/" + task["branch"], "refs/remotes/origin/" + task["branch"],
+                 "refs/archive/" + task["branch"], "refs/archive/origin/" + task["branch"]]
+        refs = dict(line.split(" ", 1) for line in out("for-each-ref", "--format=%(refname) %(objectname)", *names).splitlines()
+                    if line.split(" ", 1)[0] in names)
+        live = [refs[n] for n in names[:2] if n in refs]
+        tips = live or [refs[n] for n in names[2:] if n in refs]
+        # An older local copy cannot overrule a newer open tip; divergent copies hold the ask.
+        ref = next((t for t in tips if all(ancestor(s, t) for s in [head] + tips)), None)
+        if not live:
+            try:
+                main = json.loads((Path(task["repo"]) / ".claude/workflow.json").read_text()).get("main") or "main"
+            except FileNotFoundError:
+                main = "main"
+            main_names = ["refs/remotes/origin/" + main, "refs/heads/" + main]
+            mains = dict(line.split(" ", 1) for line in out("for-each-ref", "--format=%(refname) %(objectname)", *main_names).splitlines()
+                         if line.split(" ", 1)[0] in main_names)
+            landed = next((mains[n] for n in main_names if n in mains), None)
+            if landed:
+                proved = all(ancestor(s, landed) for s in [head] + tips)
+                # Rebase landings lose ancestry. Use the existing local landing proof, pinned to
+                # this question's head as well as every known branch/archive tip, with no GitHub call.
+                lib = helmlib.peer("landed.py") if not proved and git("merge-base", head, landed).returncode == 0 else None
+                if lib:
+                    lm = _common().load_source("landed_for_standing_asks", str(lib))
+                    proved = lm.judge(task["repo"], task["branch"], seen=head, fetch=False, github=False)[0] == "landed"
+                if proved:
+                    ref = landed
+        if not ref:
+            return False
+        text = out("show", "%s:%s" % (ref, rel))
+        if question(text) != identity:
+            return False   # a reused D-number or changed options are another question
+        it = next((i for i in m.parse(text)[1] if i["id"] == item), None)
+        return bool(it and not helmlib.doc_item_open(m, Path(task["repo"]), rel, text, it, ref=ref, strict=True))
+    except AskReadDeferred:
+        raise
+    except (Exception, SystemExit):   # unread or a missing peer never settles a question
+        return False
+
+
 # Who answered a relayed D-item, from bin/ask answer's line `Relayed from <who> (<source>, <date>):
 # <text>` (bin/ask RELAYED_ANSWER). One predicate for bin/keel (taken_answer: an answer the owner
 # never gave is `taken`, which rule D never launches) and bin/ask (log_relay: escalated vs answered),
@@ -590,9 +823,10 @@ def with_standing(ctx):
 # holding a parenthesis, `--from "skipper (buildbox)"`, and ask tested for the name anywhere in the
 # source). The owner's only when the source names the owner (`regatta/owner`) AND one of the routes
 # the owner's own word arrives on — the form, GitHub, chat, the Session tab signed on the owner's
-# device; anything else (`skipper`, `yes item`, the bare name, an unsigned tab line, a line this
-# cannot parse) is somebody else's, so it fails closed.
-OWNER_ROUTES = r"(?:'s|\u2019s|,)?\s+(?:form|github|chat|session tab(?:,\s*|\s+)\(?signed\)?)$"
+# device, or the board's local POST token road (`board (signed)`, helm-board-ux S4: a room event on
+# live_events can never carry it); anything else (`skipper`, `yes item`, the bare name, an unsigned
+# tab or room board line, a line this cannot parse) is somebody else's, so it fails closed.
+OWNER_ROUTES = r"(?:'s|\u2019s|,)?\s+(?:form|github|chat|(?:session tab|board)(?:,\s*|\s+)\(?signed\)?)$"
 RELAYED_HEAD_RE = re.compile(r"^\s*Relayed from (.*?), \d{4}-\d{2}-\d{2}\): ")
 
 
@@ -620,6 +854,66 @@ def relayed_by_owner(line):
         if owner_source(head[i + 2:]):
             return True
         i += 2
+
+
+def _viewer_norm(n):
+    return " ".join(str(n or "").replace("`", "'").split())[:40].casefold()
+
+
+def owner_viewer(name):
+    """Whether a board room viewer's name is the owner's, by the drain's own rule (helm_render's owner_seen, which keel's
+    owner_viewer then narrows on the commit road): with `keel/owner-viewers` unset, the owner's name or its display
+    form only; with names listed, those names only (keel's rule), so both roads judge one answer alike. Never keel's
+    "unset means every viewer": a typed `<anyone>, board` line would then read as the owner's (the landing review)."""
+    c = _common()
+    names = {_viewer_norm(n) for n in ((c.config_lines("keel/owner-viewers") if c else None) or []) if n.strip()}
+    v = _viewer_norm(name)
+    if not v:
+        return False
+    if names:
+        return v in names
+    own = owner()
+    try:
+        import helmlib  # noqa: PLC0415 — its display form of the owner's name, as the drain reads it
+        disp = helmlib.display(own)
+    except Exception:   # noqa: BLE001 — no helmlib: the name alone
+        disp = own
+    return v in (_viewer_norm(own), _viewer_norm(disp))
+
+
+def board_room_who(line):
+    """The viewer of a board room answer line, `Relayed from <v> (<v>, board, <date>): …`, the shape helm's
+    held-worktree drain writes, or None. A `who` may hold a parenthesis of its own, so every " (" split is tried."""
+    m = RELAYED_HEAD_RE.match(line or "")
+    head = m.group(1) if m else ""
+    i = head.find(" (")
+    while i >= 0:
+        who, src = head[:i].strip(), head[i + 2:]
+        b = re.match(r"^(.*?),\s*board$", " ".join(src.split()), re.I)
+        if b and _viewer_norm(b.group(1)) == _viewer_norm(who) and who:
+            return who
+        i = head.find(" (", i + 2)
+    return None
+
+
+def typed_board_source(source):
+    """Whether an `ask answer --source` ends `, board`: that wording is the board drain's own (helm act writes it with
+    the room event's id), never a caller's, so `ask answer` and `ask apply --answer` refuse it."""
+    return bool(re.search(r",\s*board\s*$", " ".join(str(source or "").split()), re.I))
+
+
+def said_by_owner(line):
+    """None when line is not a `Relayed from` answer; else whether the owner said it, for keel's `taken_answer` (who
+    answered, for landing). Adds to relayed_by_owner the board's room answer as helm's held-worktree drain writes it,
+    `Relayed from <viewer> (<viewer>, board, <date>)`, when the viewer is the owner's (owner_viewer): the commit road
+    takes the same answer as the owner's, so an answer counts alike whether or not a run held the worktree (the landing
+    review, class A). No caller may type that wording (typed_board_source). The no-pick release stays with
+    relayed_by_owner's routes: helm's drain refuses a reopened item off the signed road, and `ask answer` refuses one."""
+    r = relayed_by_owner(line)
+    if r is not False:
+        return r
+    who = board_room_who(line)
+    return bool(who and owner_viewer(who))
 
 
 _BEFORE_H2 = {"standing_manager": "standing_skipper", "manager_dir": "skipper_dir",
@@ -761,6 +1055,8 @@ class Talk:
         sid = ctx.get("session") or os.environ.get("CLAUDE_CODE_SESSION_ID")
         r = subprocess.run([cli, "talk", "listen", "--once"] + (["--session", sid] if sid else []),
                            capture_output=True, text=True)
+        self.last_rc = r.returncode
+        self.last_err = r.stderr or ""
         out = []
         for line in r.stdout.splitlines():
             line = line.strip()
@@ -778,6 +1074,35 @@ class Talk:
         if out:
             return out
         return [{"stopped": True, "raw": r.stdout[-500:]}] if r.returncode == 0 else None
+
+    def ack(self, ctx, ids):
+        """Answer each Talk message id the listener stored or dropped as a replay (`talk reply --to ID`), so the link stops
+        handing it back. Unanswered, every message a listener ever took came back on every listen, marked
+        `redelivered` (twenty of them, two days old, on 2026-11-22), and a link handing back only that backlog is
+        what the listener died on. Best effort: a failed reply leaves the message to come back and be dropped
+        again. Only a message carrying its id is answered, within ACK_BUDGET seconds a body. The ids the CLI
+        confirmed answering, or False when the CLI's reply did not name the id it answered (a build that drops --to answers the session's
+        newest message instead, which may be a live ask): the caller then stops answering."""
+        cli = sheep_cli()
+        sid = ctx.get("session") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+        done, until = [], time.time() + ACK_BUDGET
+        for i in ids:
+            if not cli or not isinstance(i, int) or isinstance(i, bool):
+                continue
+            left = until - time.time()
+            if left < 1:
+                break
+            try:
+                r = subprocess.run([cli, "talk", "reply", ACK_TEXT, "--to", str(i)]
+                                   + (["--session", sid] if sid else []), capture_output=True, text=True,
+                                   timeout=min(30, left))
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if r.returncode == 0 and not re.search(r"\breply_to\W+%d\b" % i, r.stdout or ""):
+                return False
+            if r.returncode == 0:
+                done.append(i)
+        return done
 
     def curl(self, ctx, text):
         """The exact POST for a brief (a cloud run has no bin/ask): the key stays a variable, since a
@@ -838,10 +1163,15 @@ class File:
         """A live skipper on this Mac: its registry record with a live pid (finding 4). A plan dir
         left behind by a session that ended is not one — the queue would wait for a prompt that
         never comes. Or a live skipper on a peer this Mac reaches over ssh (peer-manager-relay): its
-        own queue there, which its prompt hook prints as it prints a local one."""
+        own queue there, which its prompt hook prints as it prints a local one. `keep` (hail's moved notice,
+        lookout-realtime S8): a line kept here for the session's next prompt whatever its process does — a gone
+        session prints it once resumed — so no live pid is asked for and no peer's queue is written."""
         if not ctx.get("manager"):
             return False, "no skipper id"
         rec = registry(ctx["manager"])
+        if ctx.get("keep"):
+            live = rec is not None and pid_alive(rec.get("pid"))
+            return True, "this Mac, pid %s" % rec.get("pid") if live else "this Mac, kept for its next prompt (no live process)"
         if rec is None:
             peer = peer_skipper(ctx)
             if peer and peer[1] and peer[1].get("alive"):
@@ -852,8 +1182,11 @@ class File:
         return True, "this Mac, pid %s" % rec.get("pid")
 
     def send(self, ctx, text):
-        line = json.dumps({"t": int(time.time()), "from": ctx.get("session"), "text": text}, ensure_ascii=False)
-        if registry(ctx["manager"]) is None and peer_skipper(ctx):
+        row = {"t": int(time.time()), "from": ctx.get("session"), "text": text}
+        if ctx.get("kind"):   # `moved`: the prompt hook prints it under its own header
+            row["kind"] = ctx["kind"]
+        line = json.dumps(row, ensure_ascii=False)
+        if not ctx.get("keep") and registry(ctx["manager"]) is None and peer_skipper(ctx):
             alias = peer_skipper(ctx)[0]
             # ascii(): a literal Python 3.9 reads from stdin whatever the line holds (hail's bundle())
             out, why = peer_ssh(alias, [ctx["manager"]], "LINE = %s\n%s" % (ascii(line), PEER_QUEUE))

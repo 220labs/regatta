@@ -41,10 +41,10 @@
 # opens (E1). 2 classify — `bin/repos --branches --fetch --classify --reap`, the week's one
 # archive of superseded branches, its report kept for the branches section. 3 branches — the
 # section's judgement of what classify left — skipped on a quiet week, when the report has no
-# C3–C6 and no probably-launched line: this script writes the section's log.md line itself, and
-# no Fable session starts. 4 charts. 5 review (planned). 6 dream — each a `claude -p` of its own, so
+# C3–C6, no probably-launched line and no set-aside rows to carry: this script writes the section's
+# log.md line itself, and no Fable session starts. 4 charts. 5 review (planned). 6 dream — each a `claude -p` of its own, so
 # one that exits costs only itself. 7 asks — plumb's `asks run` (evolve S1), the week's owner prompts through the gate
-# into plumb's ledger, no session, about $1 list. 8 trim — plumb's `trim` collect, report and verdict over each tuned
+# into plumb's ledger, no session, about $1 list. 8 trim — plumb's `trim` collect, report, verdict and advise over each tuned
 # repo, zero tokens and no session, last because on a Sunday night it waits until 00:30 for the other
 # hosts' day files (trim_step below). A session that hangs, or trim's calls together, are killed at WEEKLY_CAP
 # seconds (aurora 3600 per section, 3× the longest dream; sextant 10800, its 68 min ×2.6) —
@@ -395,17 +395,19 @@ if [ "$job" = sextant ]; then
     tools+=("Bash($sb/../../libexec/sextant-run where)")
   done
   tools+=("Bash($REG usage-report numbers:*)" "Bash($REG which:*)")
-  q=$(tool soundings); regs=("$REG"); [[ "$REG" == "$HOME"/* ]] && regs+=("~${REG#"$HOME"}")
+  q=$(tool soundings); sxbin=$(tool sextant); regs=("$REG"); [[ "$REG" == "$HOME"/* ]] && regs+=("~${REG#"$HOME"}")
   for r in "${regs[@]}"; do
-    for v in next list brief mark refresh; do tools+=("Bash($r soundings $v:*)"); done
-    tools+=("Bash($r pickup seed * --no-start)" "Bash($r keel lint:*)")
+    for v in next list brief mark refresh admit; do tools+=("Bash($r soundings $v:*)"); done
+    tools+=("Bash($r sextant portfolio:*)" "Bash($r pickup seed * --no-start)" "Bash($r keel lint:*)")
     tools+=("Bash($r dispatch * --at reset --if-room)" "Bash($r dispatch * --at reset+30 --if-room)"
             "Bash($r dispatch * --at reset+60 --if-room)")  # soundings' SLOTS, each written out (the greps)
   done
-  for v in next list brief mark refresh; do [ -n "$q" ] && tools+=("Bash($q $v:*)"); done
+  for v in next list brief mark refresh admit; do [ -n "$q" ] && tools+=("Bash($q $v:*)"); done
+  [ -n "$sxbin" ] && tools+=("Bash($sxbin portfolio:*)")
   for base in ${bases[@]+"${bases[@]}"}; do
     tools+=("Bash($base/bin/soundings next:*)" "Bash($base/bin/soundings list:*)" "Bash($base/bin/soundings brief:*)"
-            "Bash($base/bin/soundings mark:*)" "Bash($base/bin/soundings refresh:*)"
+            "Bash($base/bin/soundings mark:*)" "Bash($base/bin/soundings refresh:*)" "Bash($base/bin/soundings admit:*)"
+            "Bash($base/bin/sextant portfolio:*)"
             "Bash($base/bin/pickup seed * --no-start)" "Bash($base/bin/keel lint:*)")
     tools+=("Bash($base/bin/dispatch * --at reset --if-room)" "Bash($base/bin/dispatch * --at reset+30 --if-room)"
             "Bash($base/bin/dispatch * --at reset+60 --if-room)")
@@ -449,17 +451,32 @@ except BaseException:
 verb = sys.argv[2]
 def verticals(r):
     return sorted(f for f in Path(r).glob("trim/*.json") if not f.name.startswith("."))
-if verb == "repos":
+if verb in ("repos", "note"):
     mark = sys.argv[4:5] == ["--mark"]
     lines, why = common.config_read("aurora/trim-repos")
     if why:
+        if verb == "note":
+            print("NOTE aurora/trim-repos cannot be read (%s): no repo is tuned; framework overhead will not refresh" % why)
+            sys.exit(0)
         sys.stderr.write("aurora/trim-repos cannot be read (%s): no repo is tuned\n" % why)
         if mark:
             print("unreadable")
         sys.exit(0)
-    if lines is None:
+    absent = lines is None
+    if absent:
         lines = [sys.argv[3]] if sys.argv[3] else []
     lines = [os.path.expanduser(r) for r in lines if r]
+    if verb == "note":
+        if absent:
+            if any(verticals(r) for r in lines):
+                print("NOTE aurora/trim-repos is absent: using the core checkout default; set one absolute repo path per line to choose what the night tunes")
+            else:
+                print("NOTE aurora/trim-repos is absent and the core checkout has no trim/<vertical>.json: no repo is tuned; framework overhead will not refresh")
+        elif not lines:
+            print("NOTE aurora/trim-repos is empty: no repo is tuned; framework overhead will not refresh")
+        elif not any(verticals(r) for r in lines):
+            print("NOTE aurora/trim-repos names no repo with trim/<vertical>.json: no repo is tuned; framework overhead will not refresh")
+        sys.exit(0)
     if mark:
         print("ok" if all(os.path.isdir(r) for r in lines) else "partial")
     for r in lines:
@@ -604,6 +621,7 @@ in_order() {
 plan() {
   local n=0 s step what
   echo "aurora ${AURORA_TODAY:-$day} ${AURORA_HOUR:-$(date +%H)}h — the night's order (dry run: nothing runs, nothing is recorded)"
+  [ -n "${WEEKLY_TRIM:-}$TRIM" ] && python3 -c "$TRIM_PY" "$HOOKS" note "${REG%/modules/regatta/bin/regatta}"
   [ -z "$sections" ] && echo "  nothing due tonight: no step runs, the tend neither"
   for step in tend classify charts review dream asks trim; do
     n=$((n + 1)); s=$step; [ "$step" = classify ] && s=branches; [ "$step" = tend ] && s=""
@@ -923,7 +941,7 @@ classify_step() {
 # vertical the night no longer tunes is retired (TRIM_PY's `retire`). WEEKLY_TRIM replaces the command and
 # WEEKLY_SLEEP the wait's sleep, for the suite.
 trim_step() {
-  local r f vt name out rc c cmd=() pairs=() w target wait short t0 left n list
+  local r f vt name out rc c line cmd=() pairs=() w target wait short t0 left n list
   echo "== trim at $(date)"
   if [ -z "${WEEKLY_TRIM:-}${TRIM}" ]; then step_failed trim "plumb's trim is not installed (regatta which trim)"; return; fi
   if [ -n "${WEEKLY_TRIM:-}" ]; then read -ra cmd <<<"$WEEKLY_TRIM"; else cmd=("$TRIM"); fi
@@ -964,7 +982,9 @@ trim_step() {
       if [ "$c" != 4 ]; then
         echo "REFUSED trim $vt $day: trim's fence, asked by the night (a confidential scope's repo)"; continue
       fi
-      tcall collect --repo "$r" --vertical "$vt" --night
+      # trim's own 600 s default would cut the night short of its cap: give the collect what is left of it
+      left=$((CAP - (SECONDS - t0) - 30)); [ "$left" -gt 1 ] || left=1
+      tcall collect --repo "$r" --vertical "$vt" --night --timeout "$left"
       if [ $rc = 3 ]; then  # neither trim's words nor the repo's name: embark-memo quotes this log into a pushed memo
         if printf '%s\n' "$out" | grep -q "registry cannot be read" || python3 -c "$TRIM_PY" "$HOOKS" torn; then
           step_failed trim "the repo registry cannot be read (a torn write?): trim refused, the step stopped here (regatta check)"; return
@@ -985,6 +1005,24 @@ trim_step() {
         0|3) echo "TRIM $name $vt $day: $(printf '%s\n' "$out" | sed -n 's/^trim verdict: wrote .*verdict\.json — //p' | tail -1)" ;;
         *)   step_failed trim "trim verdict in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)" ;;
       esac
+      # the advice (overhead-roi S9): at most `max` lines, set by nobody; its one owner line goes into this log as
+      # ADVISE, which embark-memo quotes into the memo, and its run into the advice ledger the board's card reads
+      left=$((CAP - (SECONDS - t0) - 30)); [ "$left" -gt 1 ] || left=1
+      tcall advise --repo "$r" --vertical "$vt" --night --write --timeout "$left"
+      [ $rc = 124 ] && { step_failed trim "trim advise in $name ($vt) $out"; return; }
+      if [ $rc = 3 ]; then  # the fence, as collect's: never trim's words (they name the scope) in a log the memo quotes
+        if printf '%s\n' "$out" | grep -q "registry cannot be read" || python3 -c "$TRIM_PY" "$HOOKS" torn; then
+          step_failed trim "the repo registry cannot be read (a torn write?): trim refused, the step stopped here (regatta check)"; return
+        fi
+        echo "REFUSED trim $vt $day: trim's fence (a confidential scope's repo)"
+      elif [ $rc = 0 ]; then
+        printf '%s\n' "$out" | sed -n '/^## Advice/,$p'
+        line=$(printf '%s\n' "$out" | sed -n 's/^> trim: /trim: /p' | tail -1)
+        case "$line" in "trim: no dial to move"*|"trim: the overhead group's values were not read"*|"") ;;
+          *) echo "ADVISE $name $vt $day: $line" ;; esac
+      else
+        step_failed trim "trim advise in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)"
+      fi
     done
   done <<<"$(printf '%s\n' "$list" | sed 1d)"
   # never on a list that did not read whole: an unreadable key tunes no repo, and an unmounted one is
@@ -1014,15 +1052,18 @@ asks_step() {
 
 # A quiet week (open feedback 2026-10-05): classify's report has no C3–C6 line and no
 # probably-launched group — nothing to judge, no "B would have archived" line, so the section would
-# write no file — and this script appends the section's log.md line and commits it instead of
-# starting a Fable session. A missing or failed report is never quiet: the section gathers for itself.
+# write no file — and no earlier set-aside list needs carrying forward. This script appends the
+# section's log.md line and commits it instead of starting a Fable session. A missing or failed
+# report is never quiet: the section gathers for itself.
 quiet_week() {
-  local a
+  local a aside
   [ -s "$classified" ] || return 1
   grep -qE '^    C[3-6] |^  probably launched \(' "$classified" && return 1   # the new word only: S3 switched the writer (M22)
+  aside=$(python3 "$MOD/bin/embark-memo" --vault "$P" --date "$day" --set-aside-count) || return 1
+  [ "$aside" = 0 ] || return 1
   a=$(grep -c ' — archived: ' "$classified")
   echo "== branches: a quiet week (no C3–C6, nothing probably launched) — its log.md line, no session"
-  printf -- '- %s branches: %s archived by code, 0 judged (0 drop, 0 pick up, 0 wait), 0 would be archived under B — a quiet week, written by weekly-run\n' "$day" "$a" >> "$P/log.md"
+  printf -- '- %s branches: %s archived by code, 0 judged (0 drop, 0 pick up, 0 wait, 0 set aside), 0 would be archived under B — a quiet week, written by weekly-run\n' "$day" "$a" >> "$P/log.md"
   if ${WEEKLY_COMMIT:-"${KC:-knowledge-commit-missing}"} "$VAULT_NAME" -m "Branches: $day (a quiet week, no session)" log.md 2>&1; then
     branches_check
   else  # the line is in log.md, not on main: say that, not "no line" (review 2026-10-05)
@@ -1071,10 +1112,14 @@ scope_refused() {  # $1: why the pass did not start, $2: account's detail, for t
   post "Aurora's scope pass did not run" "weekly-run aurora --scope $scope $day: $1. Log: $log"
 }
 scope_account() {
-  local acct out rc line
+  local acct out rc line err detail
   [ -n "$sp_login" ] && [ "$sp_login" != none ] || { echo "== account: the one this run started on (scope $scope names none)"; return 0; }
   acct=${WEEKLY_ACCOUNT:-$(tool account)}
-  if [ -n "$acct" ]; then out=$("$acct" pick --repo "$cwd" --json 2>&1); rc=$?; else out="lighthouse's account is not installed"; rc=127; fi
+  err=$(mktemp)
+  if [ -n "$acct" ]; then out=$("$acct" pick --repo "$cwd" --json 2>"$err"); rc=$?; else out="lighthouse's account is not installed"; rc=127; fi
+  # Warnings (including a Drive timeout recovered from a local copy) are log detail, never JSON.
+  detail=$(cat "$err"); rm -f "$err"
+  [ -z "$detail" ] || printf '== account stderr: %s\n' "$detail"
   line=$(printf '%s' "$out" | python3 -c '
 import json, sys
 rc = int(sys.argv[1]); text = sys.stdin.read()
@@ -1083,14 +1128,14 @@ try:
 except ValueError:
     d = None
 if rc == 0 and isinstance(d, dict) and d.get("account"):
-    print("ok\x1f%s\x1f%s" % (d["account"], (d.get("env") or {}).get("CLAUDE_CONFIG_DIR", "")))
+    print("ok\x1f%s\x1f%s\x1f%s" % (d["account"], (d.get("env") or {}).get("CLAUDE_CONFIG_DIR", ""), d.get("token_file") or ""))
 elif rc == 3 and isinstance(d, dict):
     print("no\x1f\x1f" + "; ".join("%s: %s" % (l, w) for l, w in d.get("skipped") or []))
 else:
     print("unknown\x1f\x1f" + (text.strip().splitlines() or ["no answer"])[-1][:160])
 ' "$rc")
-  local verdict label dir
-  IFS=$'\x1f' read -r verdict label dir <<<"$line"
+  local verdict label dir tokf
+  IFS=$'\x1f' read -r verdict label dir tokf <<<"$line"
   # pick finds the scope by the anchor itself and walks every row when it cannot (another scope
   # listing the anchor first, its core import failing): an answer that is not the scope's login is
   # no proof (S5 landing review).
@@ -1102,6 +1147,12 @@ else:
       export CLAUDE_CONFIG_DIR="$dir"
       tools+=("Bash($dir/skills/aurora/../../bin/weekly-run where)")  # the skill's form in the picked login
     else unset CLAUDE_CONFIG_DIR; fi
+    # a token login (lighthouse's account names its file, never the token): read here, into this run's env only
+    if [ -n "$tokf" ]; then
+      CLAUDE_CODE_OAUTH_TOKEN=$(tr -d '\r\n' < "$tokf") || { scope_refused "its login $sp_login's token does not read" "$dir"; return 1; }
+      export CLAUDE_CODE_OAUTH_TOKEN
+    else unset CLAUDE_CODE_OAUTH_TOKEN   # an OAuth row: a caller's inherited token would outrank its dir
+    fi
     echo "== account $label${dir:+ ($dir)}: scope $scope runs on $sp_login"; return 0
   fi
   if [ "$verdict" = no ]; then

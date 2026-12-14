@@ -159,6 +159,61 @@
   color-scheme: dark;
 }
 
+/* Night (the owner, 2026-11-21: "a small theme with work-at-night colors"): a layer over the dark set, never a third
+   copy of it. theme.js writes data-theme="dark" with data-night beside it, so everything keyed on the dark theme (the
+   diagrams' dark drawings, the icons, art and fx) stays as dark draws it, and only these tokens move: warm paper and
+   ink, less blue, every accent dimmer and warmer, each hue still meaning what it means in the other two themes. The
+   flag is a dimmer violet than dark's, so a picked option's fill is no lamp at 2 a.m., and still the one colour Recommended
+   and Save wear. `keel ui check` measures every pair here too. */
+:root[data-theme="dark"][data-night] {
+  --ground: #110E0B;
+  --surface: #17130F;
+  --wash: #1F1A14;
+  --wash-2: #27211A;
+  --ink: #E8DCC6;
+  --ink-2: #CDBFA6;
+  --graphite: #A39479;
+  --rule: #2B241C;
+  --rule-strong: #3D3427;
+  --flag: #A097D4;
+  --flag-ink: #110E0B;
+  --flag-wash: #221D2B;
+  --flag-line: #564C78;
+  --safe: #8CC79B;      --safe-wash: #172419;
+  --irr: #EFA066;       --irr-wash: #2D1E12;
+  --held: #DE9CCF;      --held-wash: #2C1A28;
+  --yours: #E8DCC6;     --yours-wash: #29231B;
+  --ok: #A8C3A2;        --ok-wash: #1D211A;
+  --run: #94B0D8;       --run-wash: #1A1F29;
+  --wait: #DDB55E;      --wait-wash: #2A2210;
+  --bad: #EE8E80;       --bad-wash: #2F1814;
+  --park: #ACA394;      --park-wash: #24201A;
+  --hue-violet: #B3A4F0;
+  --hue-teal: #73C2BE;
+  --hue-rose: #EE94AE;
+  --hue-orange: #EFA066;
+  --hue-green: #8DCB8F;
+  --hue-blue: #8FB5E0;
+  --hue-gold: #E0BE5E;
+  --hue-magenta: #E39AD9;
+  --hue-slate: #A39A8A;
+  --stripe: color-mix(in srgb, #A097D4 8%, var(--surface));
+  --sky-top: #0B0805;
+  --sky-bottom: #2E1D10;
+  --sea-top: #24170C;
+  --sea-bottom: #070503;
+  --band-text: #F4E8D2;
+  --band-dim: #CDB896;
+  --band-safe: #9FDDB0;
+  --band-irr: #F7C089;
+  --band-held: #EEB4E2;
+  --wave-1: #3A2817;
+  --wave-2: #6A4B2C;
+  --wave-3: #A27D52;
+  --glass: rgba(17, 14, 11, .86);
+  --scrim: rgba(0, 0, 0, .6);
+}
+
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body {
@@ -171,6 +226,9 @@ body {
 }
 a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: .18em; }
 button { font: inherit; color: inherit; }
+/* Inline code breaks where it must: one unbroken path in a code span widened a Course page to 413 px at 390
+   (keel-code-wrap, 2026-11-06). Never `pre`, which scrolls in its own box. */
+:not(pre) > code { overflow-wrap: anywhere; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .dim { color: var(--graphite); }
 .nowrap { white-space: nowrap; }

@@ -146,7 +146,7 @@ EOF
     unit_text
     if [ "$linger" != yes ]; then echo "+ loginctl enable-linger $me"; fi
     echo "+ screen -S orca-serve -X quit"
-    echo "+ pkill -f '$SERVE_PROC'"
+    echo "+ pkill -f '$SERVE_PROC'"  # cq: pkill-f the dry run prints the command it would run
     echo "+ (wait up to 30 s for it to go)"
     echo "+ systemctl --user daemon-reload"
     echo "+ systemctl --user enable $unit"
@@ -172,7 +172,7 @@ EOF
   mv "$file.new" "$file"
   echo "stopping the Orca running now (up to 30 s)..."
   screen -S orca-serve -X quit >/dev/null 2>&1 || true
-  pkill -f "$SERVE_PROC" 2>/dev/null || true
+  pkill -f "$SERVE_PROC" 2>/dev/null || true  # cq: pkill-f the serve process's own command line, no shared folder
   for i in $(seq 1 15); do pgrep -f "$SERVE_PROC" >/dev/null || break; sleep 2; done
   echo "starting ${unit}..."
   systemctl --user daemon-reload
@@ -261,7 +261,7 @@ if [ "$DRYRUN" = 1 ]; then
   echo "+ plutil -lint $plist"
   remove_old
   echo "+ screen -S orca-serve -X quit"
-  echo "+ pkill -f 'Orca.app/Contents/MacOS/Orca .*serve'"
+  echo "+ pkill -f 'Orca.app/Contents/MacOS/Orca .*serve'"  # cq: pkill-f the dry run prints the command it would run
   echo "+ (wait up to 30 s for the Orca app to quit)"
   run launchctl bootout "gui/$uid/$label" 2>/dev/null
   run launchctl bootstrap "gui/$uid" "$plist"
@@ -277,7 +277,7 @@ mv "$plist.new" "$plist"
 remove_old
 echo "stopping the Orca running now (up to 30 s)..."
 screen -S orca-serve -X quit >/dev/null 2>&1 || true
-pkill -f "Orca.app/Contents/MacOS/Orca .*serve" 2>/dev/null || true
+pkill -f "Orca.app/Contents/MacOS/Orca .*serve" 2>/dev/null || true  # cq: pkill-f the Orca app's serve process, no shared folder
 for i in $(seq 1 15); do pgrep -x Orca >/dev/null || break; sleep 2; done
 echo "starting ${label}..."
 launchctl bootout "gui/$uid/$label" 2>/dev/null || true

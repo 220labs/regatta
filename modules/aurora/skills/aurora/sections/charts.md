@@ -120,7 +120,8 @@ skipped topics.
   worktree, pushes the branch and opens the PR "Aurora charts <date> — dry run" with that body;
   Embark merges or closes it with the owner.
 - **mode live**: spawn the `reviewer` agent on `git -C <wt> diff main` — brief: every chart
-  claim against the file it links (R1), and one WRONG per paragraph of reasoning (R6). Fix its
-  WRONGs, save its report beside the PR body, then
+  claim against the file it links (R1), and one WRONG per paragraph of reasoning (R6), and a report
+  path beside the PR body, which it writes itself, handing back one line (`rm -f` the path before spawning; once it
+  ended, a hand-back whose first line says the write failed and that carries the report after that line is written over the file; else a non-empty file stands; else, the file missing or empty, a hand-back that holds a report (a verdict: block, the no-findings report, or for the code reviewer a JSON list, [] included) is written to the path; else the review did not land: spawn the agent again with no report path and write its final message to the path unless that too is an error, empty or one line (never write a one-line hand-back, an error or an empty reply as a report)). Fix its WRONGs, then
   `<regatta> knowledge-commit <layer-name> --in <wt> --review <report> -m "Charts: <date>"`.
   A `NOT launched` (or `NOT landed`) line is the run's last word: say why; the worktree stays for Embark.

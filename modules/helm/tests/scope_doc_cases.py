@@ -1,0 +1,188 @@
+"""The in-process cases of test_scope_doc.sh: one board pass with a fixture's cards from confidential scopes, an open
+one and an umbrella `*` listed first, the suite's real ship and two sessions' folders; the shared files before and after
+the scopes' documents are written; each document's cards, fields and keys. Prints one `ok`/`FAIL` line per case. It
+writes boards and documents, so it refuses (exit 2) unless HOME, the board cache and the config dir lie under ROOT,
+the suite's own temp folder.
+    python3 scope_doc_cases.py <helm bin> <placeholders probe> <root>"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+B, PROBE, ROOT = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, str(Path(B).resolve().parent.parent / "regatta" / "tests"))
+import own_config  # noqa: E402
+own_config.own(ROOT, "test_scope_doc.sh", extra=("PLAN_CACHE_DIR",))
+sys.path.insert(0, B)
+import helm_render as h  # noqa: E402
+import helmlib  # noqa: E402
+import scope_doc  # noqa: E402
+
+fails = 0
+
+
+def check(got, want, label):
+    global fails
+    if got == want:
+        print("  ok   " + label)
+    else:
+        fails += 1
+        print("  FAIL %s: expected [%s] got [%s]" % (label, want, got))
+
+
+owner = helmlib.columns()[0]
+now = time.time()
+P = Path.home() / "projects"
+
+
+def mk(kind, title, col, repo, **kw):
+    return h._card(kind, title, col, repo=repo, guarded=helmlib.guarded(repo) or None, **kw)
+
+
+FIX = [
+    mk("human", "kestrel: read the draft", owner, "kestrel-notes", by="sam"),
+    mk("human", "kestrel: read the draft", owner, "kestrel-notes", by="sam"),   # a tie: key_cards numbers it ~2
+    mk("stall", "kestrel-app stalled", "Blocked", "kestrel-app", by="buildbox", evidence="no reply", stall="S2", rule="r1", updated=now),
+    mk("task", "kestrel-app: build it", "Running", "kestrel-app", cost=2.0, updated=now, status="running"),
+    mk("human", "osprey: pick a name", owner, "osprey-notes", by="sam"),
+    mk("human", "duo: two scopes take it", owner, "duo-lib", by="sam"),
+    mk("human", "plain: open work", owner, "plain", by="sam"),
+]
+h.todo_cards = lambda: json.loads(json.dumps(FIX))
+# two sessions waiting on the owner: kestrel's in a subfolder of its repo, and osprey's in a folder of osprey's
+# checkout that is named like kestrel's repo (the card's `repo` is the folder's last part in both)
+_waiting = h.waiting_cards
+h.waiting_cards = lambda judged, here=None: _waiting({"waiting": [
+    {"host": "testhost", "session_id": "s-kestrel", "cwd": str(P / "kestrel-app" / "src"), "branch": "claude/ks", "since": now},
+    {"host": "testhost", "session_id": "s-osprey", "cwd": str(P / "osprey-notes" / "kestrel-app"), "branch": "claude/os", "since": now}],
+    "prompts": []}, here)
+# a stall of another scope's run in a folder named like kestrel's repo: its card names only that last part
+import stalls  # noqa: E402
+stalls.judge = lambda **kw: {"stalls": [{
+    "class": "S2", "title": "osprey's run stalled", "column": owner, "repo": "kestrel-app", "host": "testhost",
+    "since": now, "evidence": ["no reply"], "action": "raise", "rule": "r2", "run": "o-run", "session": "s-ostall",
+    "guarded": True, "dispatch": {"repo": str(P / "osprey-notes" / "kestrel-app")}}], "waiting": [], "prompts": []}
+DEPLOYED = h.BOARD_DEPLOYED
+# the clocks alone: an epoch (as_of, at, ages) and the backlog's ISO as_of
+EPOCH = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:[+-]\d\d:\d\d|Z)?|1[0-9]{9}(?:\.[0-9]+)?")
+
+
+def shared_files():
+    h.overview()
+    d = h.cache_root() / "overview"
+    return {f: EPOCH.sub("T", (d / f).read_text(encoding="utf-8")) for f in DEPLOYED}
+
+
+def masked(st):
+    return EPOCH.sub("T", json.dumps(st, sort_keys=True))
+
+
+def scribble(cards, owner, private):   # a take that wrecks what it is handed
+    for c in cards + list(private["cards"].values()) + private["tasks"]:
+        c.clear()
+
+
+check(masked(h.overview_state(scope_take=scribble)), masked(h.overview_state()),
+      "a scope's take changes nothing in the shared pass's state, whatever it does with its copy")
+before = shared_files()
+check(sum(1 for c in json.loads((h.cache_root() / "overview" / "state.json").read_text())["columns"][0]["cards"] if c.get("guarded")), 9,
+      "the shared pass strips the nine scope cards of the owner's column to placeholders")
+
+os.chdir(P / "kestrel-app")
+line = scope_doc.write("kestrel")
+os.chdir(P / "osprey-notes")
+scope_doc.write("osprey")
+after = shared_files()
+check([f for f in DEPLOYED if before[f] != after[f]], [], "the four deployed files are the same with and without scope documents")
+common = helmlib._common()
+words = ["kestrel", "osprey", "heron", '"_cwd":', '"_ship":'] + [common.scope_marker(n) for n in ("kestrel", "osprey", "heron")]
+check([(f, w) for f in DEPLOYED for w in words if w.casefold() in after[f].casefold()], [],
+      "no confidential scope's name or scope_marker, and no field the take alone reads, in any deployed file")
+check(("kestrel" in line, common.scope_marker("kestrel") in line), (False, True), "the pass's line names the scope by its marker")
+
+gd = Path(subprocess.check_output(["git", "-C", str(P / "kestrel-notes"), "rev-parse", "--path-format=absolute",
+                                   "--git-common-dir"], text=True).strip())
+con = gd / "console"
+check(sorted(x.name for x in con.iterdir()), ["backlog.json", "engine.json", "key", "state.json"],
+      "the document is three files and a key, in the anchor's git common dir's console/")
+check(sorted({oct(x.stat().st_mode & 0o777) for x in con.iterdir()} | {oct(con.stat().st_mode & 0o777)}), ["0o600", "0o700"],
+      "the folder is 0700 and every file 0600")
+key = (con / "key").read_text().strip()
+check((len(key), set(key) <= set("0123456789abcdef")), (32, True), "the key is 32 hex")
+os.chdir(P / "kestrel-app")
+scope_doc.write("kestrel")
+check((con / "key").read_text().strip(), key, "a second pass keeps the key")
+
+st = json.loads((con / "state.json").read_text())
+cards = [c for col in st["columns"] for c in col["cards"]]
+check(sorted(c["title"] for c in cards if c["kind"] != "waiting"),
+      ["docs/d.md#D1", "kestrel-app stalled", "kestrel-app: build it", "kestrel-app: ship it", "kestrel-notes: decide", "kestrel: read the draft", "kestrel: read the draft"],
+      "kestrel's document holds its cards whole, and nothing of another scope, the open repo or the split repo")
+check([c.get("session") for c in cards if c["kind"] in ("waiting", "stall") and c.get("session")], ["s-kestrel"],
+      "a session and a stall are judged by their folders: kestrel's in a subfolder is its; osprey's in a folder named like kestrel's repo is not")
+check(sorted(c.get("title") for c in cards if "secret" in str(c.get("title"))), [],
+      "another scope's ships named like kestrel's repo (a plain folder of osprey's, a clone acme's glob takes) are not kestrel's")
+ship = next((c for c in cards if c.get("title") == "kestrel-app: ship it"), {})
+check((ship.get("kind"), ship.get("repo"), ship.get("cost"), ship.get("plan_id"), "_ship" in ship), ("task", "kestrel-app", 1.5, "k1", False),
+      "the scope's ship card is its private copy (the shared pass's reads `guarded`), its ids the shared pass's")
+check(ship.get("blockers"), ["waits on guarded"],
+      "a blocker naming the ship's task in another confidential scope reads `guarded` in this scope's document")
+check("tax-return" in json.dumps(cards), False, "  … and that task's id is nowhere in kestrel's document")
+docs = (st.get("queue") or {}).get("docs") or []
+check([(d.get("rel"), d.get("title"), d.get("open")) for d in docs], [("docs/d.md", "docs/d.md", 1)],
+      "the scope's decision (its ship's ask, made by `helm report --ask`) is grouped under its doc, titled by its path")
+check((st["kind"], st["scope"], st["header"]["split"], st["header"]["marker"]), ("scope", "kestrel", 4, common.scope_marker("kestrel")),
+      "its header: kind, scope, the four cards it shares with another scope (a session, a stall, two ships), its marker")
+stall = next(c for c in cards if c["kind"] == "stall")
+check((stall.get("host"), "by" in stall), ("buildbox", False), "a stall's host is a typed field, out of `by`")
+task = next(c for c in cards if c.get("title") == "kestrel-app: build it")
+check((task.get("cost"), task.get("cost_eff")), (2.0, round(2.0 * 0.0166, 4)), "a cost in list and effective dollars, each its own field")
+hdr = st["header"]
+check((hdr["host"], sorted(hdr["login"]), hdr["login"]["label"], hdr["login"]["five_hour"], hdr["today_cost"], hdr["today_cost_eff"]),
+      ("testhost", ["five_hour", "label", "week"], "acct-k", None, 2.0, round(2.0 * 0.0166, 4)),
+      "the header's host, login label, week and 5-hour figures and today's cost (its ships' tasks, a planned one with no card too) are typed fields")
+owned = [c for c in cards if c["column"] == owner]
+check((len({c["shared_key"] for c in owned}), all(c["shared_key"].startswith("guarded:") for c in owned)), (len(owned), True),
+      "the tied pair carries two shared keys, each a placeholder's salted key")
+shared_st = json.loads((h.cache_root() / "overview" / "state.json").read_text())
+ph = {c.get("key") or c.get("hash") for col in shared_st["columns"] for c in col["cards"] if c.get("guarded")}
+check(sorted(c["kind"] for c in cards if c.get("shared_key") in ph), ["ask", "human", "human", "stall", "task", "task", "task", "waiting"],
+      "every kestrel card's shared_key is a placeholder on the shared page (a keyless column's by its hash)")
+ost = json.loads((gd.parent.parent / "osprey-notes" / ".git" / "console" / "state.json").read_text())
+check(([c["title"] for col in ost["columns"] for c in col["cards"]], ost["header"]["split"]), (["osprey: pick a name", "osprey-notes: cross"], 4),
+      "osprey's document holds its cards (kestrel's ship's task in its repo included); the repo three scopes take and its session, stall and ship in kestrel's name are in neither, counted")
+eng = json.loads((con / "engine.json").read_text())
+check(eng["sources"]["hosts"]["state"], "unread", "the engine document reads unread until S2's hosts --scope")
+
+if not Path(PROBE).is_file():   # the design's folder is private: the public twin's copy has no probe to run
+    print("  skip placeholders.py's keyed match: no design folder here (the public twin)")
+else:
+    out = subprocess.run([sys.executable, PROBE, str(h.cache_root() / "overview" / "state.json"), str(con / "state.json"),
+                          str(gd.parent.parent / "osprey-notes" / ".git" / "console" / "state.json")],
+                         capture_output=True, text=True).stdout.strip().splitlines()[-1]
+    check(re.sub(r"written -?\d+ min", "written N min", out), "board written N min ago: 16 cards, 15 placeholders, 10 readable (2 scope documents read)",
+          "placeholders.py: every placeholder a scope document holds is readable by its shared_key; the split card is not")
+
+# a done given on the shared page names the placeholder: it holds the card in the document too
+shared_st = json.loads((h.cache_root() / "overview" / "state.json").read_text())
+draft = next(c for c in shared_st["columns"][0]["cards"] if c.get("guarded") and c.get("key") in {x.get("shared_key") for x in cards})
+h.board_state_file().write_text(json.dumps({"later": [{"key": draft["key"], "hash": draft["hash"], "kind": "done", "until": None, "at": now}]}))
+os.chdir(P / "kestrel-app")
+scope_doc.write("kestrel")
+st2 = json.loads((con / "state.json").read_text())
+check((len(st2["later"]), st2["header"]["needs_owner"]), (1, st["header"]["needs_owner"] - 1),
+      "a done on a placeholder holds its card in the scope's document, which then needs the owner once less")
+# a link planted at the old guessable temp name is never followed: the files are written under fresh names
+victim = Path(ROOT) / "victim"
+victim.write_text("untouched")
+for f in ("state.json", "engine.json", "backlog.json"):
+    (con / (".%s.%d.tmp" % (f, os.getpid()))).symlink_to(victim)
+scope_doc.write("kestrel")
+check((victim.read_text(), any((con / f).is_symlink() for f in ("state.json", "engine.json", "backlog.json"))), ("untouched", False),
+      "a link planted at a temp name is neither written through nor renamed onto a document file")
+for x in con.glob(".*.tmp"):
+    x.unlink()
+print("FAILS %d" % fails)

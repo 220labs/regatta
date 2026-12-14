@@ -12,7 +12,7 @@ its ships. So the value waits for that tick, and for the blueprint ships laid he
     `blueprint` is set) running or relayed at any age, or not yet over and updated within --within hours
     (12). Those are the ships the fence would strand. A ship with no blueprint task (a typed session's,
     a skipper's own) is not one: the fence never refuses it, and counting it refused every arming while
-    any session on this host was at work (the laptop, 2026-11-01; TODO.md [arm-yard] (b)). A task whose repo's
+    any session on this host was at work (the laptop, 2026-11-01; issue [arm-yard] (b)). A task whose repo's
     scope cannot be told (no core, a path outside the projects folder, a torn registry) counts, as the fence
     fails closed; a repo the registry reads and puts in no scope does not, as the fence refuses nothing there.
     A repo is looked up by its registry key as the fence does (blueprintlib's repo_key: nested keys such
@@ -45,7 +45,7 @@ def tick_mode(host):
     for a node's peer this Mac has no alias for (yard-on reaches no node yet)."""
     alias = sendlib.alias_of(host)
     if not alias and host.lower().endswith("-agent"):   # every node's peer (orca-host's NODE_ROLE)
-        return "node", ("%s is a node's peer: yard-on reaches no node yet (TODO.md [node-road-left] (g)); read "
+        return "node", ("%s is a node's peer: yard-on reaches no node yet (issue [node-road-left] (g)); read "
                       "`helm tick --status` on it and write the yard with `scopes set`, never a wharf-runs/ssh row "
                       "for it" % host)
     if not alias:

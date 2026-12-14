@@ -1,0 +1,12 @@
+{
+  "name": "shakedown",
+  "version": "0.1.0",
+  "description": "End-to-end verification of Regatta: one scenario set across a nightly guest from zero, live builders, and an isolated environment.",
+  "author": {
+    "name": "220 Labs"
+  },
+  "dependencies": [
+    "regatta",
+    "wharf-runs"
+  ]
+}

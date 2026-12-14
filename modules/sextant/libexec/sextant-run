@@ -44,7 +44,6 @@ import signal
 import subprocess
 import sys
 import time
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 MOD = Path(__file__).resolve().parent.parent
@@ -66,14 +65,14 @@ def atlas():
     f = m / "lib" / "atlaslib.py" if m else None
     if not f or not f.is_file():
         return None
-    return SourceFileLoader("atlaslib", str(f)).load_module()
+    return common.load_source("atlaslib", str(f))
 
 
 def ideas():
     """Sparks' pool, the first topic-split notes folder its configs name, or None."""
     argv, sys.argv = sys.argv, ["sparks"]
     try:
-        return (SourceFileLoader("sparks", str(MOD / "bin" / "sparks")).load_module().pool_dirs() or [None])[0]
+        return (common.load_source("sparks", str(MOD / "bin" / "sparks")).pool_dirs() or [None])[0]
     except (Exception, SystemExit):
         return None
     finally:
@@ -86,7 +85,7 @@ def reports():
     if not f:
         return None
     try:
-        return SourceFileLoader("usage_report", str(f)).load_module().load_config().get("local_reports")
+        return common.load_source("usage_report", str(f)).load_config().get("local_reports")
     except (Exception, SystemExit):
         return None
 

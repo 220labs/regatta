@@ -10,17 +10,18 @@
 # Scratch HOME and config dir; no network, no key, no real web session (the mint is stood in). Synthetic names.
 #   bash modules/wharf-runs/tests/test_kick_socket.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 unset WEEKLY_RUN REGATTA_UNATTENDED CLAUDE_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR XPC_SERVICE_NAME
 unset $(compgen -v | grep '^DISPATCH_')   # every DISPATCH_* a run carries (AGENTS.md: a fixed list goes stale)
 unset SPACESHEEP_KEY SPACESHEEP_APP_ORIGIN SPACESHEEP_CONFIG_DIR XDG_CONFIG_HOME http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"
 # the user site stays where it was (a Mac's websockets sits there) once HOME moves, as test_queue keeps it
 export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"
 export HOME="$T/home"; mkdir -p "$HOME"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if printf '%s' "$1" | grep -qF -- "$2"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1)); fi; }
 
 # k.py: kicklib loaded; each case a function named on the command line, printing its answer
@@ -279,12 +280,12 @@ echo "== the kick space (wharf-runs/kick-space)"
 check "$(k no_space)" "False unavailable: no kick space (wharf-runs/kick-space)" "no space id configured: unavailable, nothing minted"
 check "$(k bad_space)" "False unavailable: no kick space (wharf-runs/kick-space)" "a space id that is no id (a path, a query) is never put in the URL"
 check "$(k ready)" "False unavailable: no kick space (wharf-runs/kick-space, the id of the page that declares kick/*) None" "press_ready says what is missing"
-printf '# the kick page, published once\n\n0f1e2d3c-aaaa-bbbb-cccc-000000000001   (kick/*)\n' > "$REGATTA_CONFIG/wharf-runs/kick-space"
+printf '# the kick page, published once\n\n0f1e2d3c-aaaa-bbbb-cccc-000000000001   (kick/*)\n' > "$(cfg_own wharf-runs/kick-space)"
 check "$(k ready)" "False unavailable: no full key on this host 0f1e2d3c-aaaa-bbbb-cccc-000000000001" "the space read past a # line, a blank one and a note; then the key is what is missing"
 export XDG_CONFIG_HOME="$T/xdg"; mkdir -p "$XDG_CONFIG_HOME/spacesheep"; echo '{}' > "$XDG_CONFIG_HOME/spacesheep/config.json"
 check "$(k ready)" "True  0f1e2d3c-aaaa-bbbb-cccc-000000000001" "with the CLI's login present: ready (presence only, no key read)"
 check "$(STAND_WS=1 k roads)" "# this host's sheep press: ready (space 0f1e2d3c-aaaa-bbbb-cccc-000000000001)" "  and dispatch --roads says so"
-rm -f "$XDG_CONFIG_HOME/spacesheep/config.json" "$REGATTA_CONFIG/wharf-runs/kick-space"; unset XDG_CONFIG_HOME
+rm -f "$XDG_CONFIG_HOME/spacesheep/config.json" "$(cfg_own wharf-runs/kick-space)"; unset XDG_CONFIG_HOME
 
 echo "== the whole press, against a local stub socket server"
 if [ "$HAS_WS" != 1 ]; then

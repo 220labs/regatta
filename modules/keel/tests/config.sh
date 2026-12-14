@@ -5,6 +5,16 @@
 # `home` file is copied (the core is found through it from a plugin cache); no overlay marker, so the
 # core asks for none of the overlay's keys, and every peer is found in modules/*/ (since B14b the
 # core never looks in an overlay's checkout). With an empty config dir (CI) the same suite runs.
+keel_git_config() {  # <dir>: no caller's Git discovery, config, identity or template hooks
+  local d="$1" v
+  # Do not ask git for its local environment names: a caller's malformed GIT_CONFIG_PARAMETERS
+  # can refuse even that query. This suite creates and changes only repositories of its own.
+  for v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+  mkdir -p "$d/template"
+  printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$d/config"
+  export GIT_CONFIG_GLOBAL="$d/config" GIT_CONFIG_NOSYSTEM=1 GIT_TEMPLATE_DIR="$d/template"
+}
+
 keel_config() {  # <dir>
   local src="${REGATTA_CONFIG:-"$HOME"/.config/regatta}" d="$1"
   mkdir -p "$d/regatta" "$d/atlas"

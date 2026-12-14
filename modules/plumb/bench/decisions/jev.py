@@ -10,7 +10,6 @@ Cost is what bin/jev computed from the response's `usage`, so the total is measu
 item is recorded with its error and the run goes on. Stdlib only, Python 3.9.
 """
 import argparse
-import importlib.machinery
 import json
 import os
 import sys
@@ -27,7 +26,7 @@ def load_client():
     """The core's jev, through common.tool() (G37)."""
     sys.path.insert(0, os.path.dirname(HERE))
     import _regatta
-    return importlib.machinery.SourceFileLoader("jev", _regatta.need("jev")).load_module()
+    return _regatta.common().load_source("jev", _regatta.need("jev"))
 
 
 def main():

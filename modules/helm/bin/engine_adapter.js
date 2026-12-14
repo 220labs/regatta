@@ -17,12 +17,11 @@
      headroom judges memory only (its three rules), so a host at its cap reads `room: true`; `room: null` is a memory
      that did not read; `runs: null` with fence.runs_unread is unknown, never none; `checks` {busy, cap, waiting} and
      `features` are S4's (absent: unknown; the desk's host takes the ops row's check); an entry's needs is a list,
-     refused_by {host: at}; pin_kind, pinned_why, by and pin_login are S4's too (absent: a pin whose kind and login the
+     refused_by {host: at}; pin_kind, pinned_why, by and pin_login are S4's too (absent: a pin whose kind the
      page cannot tell, so no Unpin); `records.stale` null is unknown, never 0; a budget whose state is not ok has no
      numbers; the week share, reserve and margin live in ci-budgets.json and the alarm level is budget_level()'s
      arithmetic (ops), its issue in ci-budget-alarms.json.
-   The pins, as S4 built the verbs (docs/engine-room-2026-11-02.md, "S4 as built"): Unpin only for a typed pin whose
-   `pin_login` is false (repin never moves a pin whose run names a login); a held pin (pinned_why) lifts when its run
+   The pins: Unpin for a known host pin, independently of `pin_login` (2026-11-11); a held pin (pinned_why) lifts when its run
    ends; a Pin is a typed pin, and the run's own --next inherits it. A finish (kind `finish`, a fleet entry since
    finish-as-task) is never pinned from here and every pinned finish is held, so a finish gets no Pin and Unpin only
    where it has no host and a preference (Unpin then drops the preference). */
@@ -47,6 +46,10 @@
       return m ? { ship: m[1], step: 'S' + m[2] + (m[3] ? ' ' + m[3] : '') } : l ? { ship: l[1], step: 'landing' } : { ship: null, step: String(topic) };
     };
     var STALE = 30;   // min: a row older than this, when the poll read it, reads unread
+    // min: a row older than this has gone quiet (board-fixes, 2026-11-14: five hosts dead for 104 h led the room). It
+    // leaves the Hosts list's lead for a folded group, and Needs a hand counts the quiet ones in one line, with the
+    // verb that takes a dead host off the page (`dispatch-queue retire`: a retired host's row never reaches here)
+    var QUIET = 48 * 60;
     // a row's staleness is judged at the document's own time, never the viewer's: the deployed page keeps one document
     // up to an hour while the fleet is unchanged (board_sig), and every row would turn unread at 30 min (round-1 review)
     var docAt = srcAt('hosts') != null ? srcAt('hosts') : num(H.at) != null ? H.at : num(src.at) != null ? src.at : now;
@@ -61,7 +64,7 @@
     var hosts = Object.keys(H.hosts && typeof H.hosts === 'object' ? H.hosts : {}).sort().map(function (name) {
       var r = H.hosts[name];
       if (!r || typeof r !== 'object' || r.no_sample || num(r.at) == null) {
-        return { id: name, os: '', role: '', here: false, source: 'ref', state: 'unread', word: 'unread', runs: [0, 0], live: 0, reserved: 0, checks: null, features: null, load: null, mem: null, swap: '', rate: 0, age: null,
+        return { id: name, os: '', role: '', here: false, source: 'ref', ci: !!(r && r.ci === true), builder: !!(r && r.builder === true), quiet: false, state: 'unread', word: 'unread', runs: [0, 0], live: 0, reserved: 0, checks: null, features: null, load: null, mem: null, swap: '', rate: 0, age: null,
           note: 'no sample: ' + (r && typeof r.no_sample === 'string' ? r.no_sample : 'its row does not read'), room: null, reason: '', near: [], limits: {}, runsList: [], runsUnread: true, unreadable: false, confined: 0, stale: 0, oldest: 0, history: [] };
       }
       var age = mins(r.at), stale = docAt - r.at > STALE * 60;   // engine_sig's rule exactly: seconds, no rounding
@@ -78,6 +81,7 @@
       var rec = r.records && typeof r.records === 'object' ? r.records : null;
       return {
         id: name, os: typeof r.os === 'string' ? r.os : '', role: typeof r.role === 'string' ? r.role : '', here: r.source === 'here', source: r.source || 'ref',
+        ci: r.ci === true, builder: r.builder === true, quiet: stale && r.source !== 'here' && (docAt - r.at) > QUIET * 60,
         state: stale ? 'unread' : 'awake',
         word: stale ? 'unread' : room === false ? 'no room' : full ? 'full' : room == null || slotsUnread ? 'room ?' : 'room',
         runs: [busy, cap], live: live, reserved: slotsUnread ? 0 : reserved, slotsUnread: slotsUnread,
@@ -94,6 +98,10 @@
         history: Array.isArray(r.history) ? r.history : []
       };
     });
+    // the machines that build first (this host leading them), then the CI runners, then the quiet ones (board-fixes)
+    hosts.forEach(function (x) { x.group = x.quiet ? 'quiet' : x.ci ? 'ci' : 'build'; });
+    var GROUP = { build: 0, ci: 1, quiet: 2 };
+    hosts.sort(function (a, b) { return GROUP[a.group] - GROUP[b.group] || (b.here ? 1 : 0) - (a.here ? 1 : 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0); });
     var byHost = {}; hosts.forEach(function (x) { byHost[x.id] = x; });
     var awake = hosts.filter(function (x) { return x.state === 'awake'; });
     var withRoom = awake.filter(function (x) { return x.room !== false && !x.full && !x.slotsUnread; });
@@ -105,20 +113,40 @@
     var queue = (Array.isArray(Q.entries) ? Q.entries : []).filter(function (e) { return e && typeof e === 'object'; }).map(function (e) {
       var ts = topicStep(e.topic), store = String(e.qid || '').split(':')[0], pin = e.host || null, finish = e.kind === 'finish';
             // a finish with a host is held whatever its pin_kind (S4's rule: the ladder or held_here pinned it, never a person)
-      var held = (!!e.pinned_why && !e.pin_kind) || (finish && !!pin);
+      // a diverged copy's hold whatever the pin's kind: a scoped --pin here can carry it, and no host claims it (the landing review)
+      var div = typeof e.pinned_why === 'string' && e.pinned_why.indexOf('diverged work:') === 0;
+      var held = (!!e.pinned_why && !e.pin_kind) || (finish && !!pin) || div;
+      var pinWhy = typeof e.pin_why === 'string' && e.pin_why ? e.pin_why : null;
+      // queue-no-eat S3: `keep` is built in (dispatch-queue's keep_needs adds it to every ledger put once protocol 3 is on,
+      // and no host's features row lists a built-in), so it is no need a person reads: it never reaches the chip or the meets check
+      var needs = (Array.isArray(e.needs) ? e.needs : []).filter(function (n) { return n !== 'keep'; });
       var q = { qid: String(e.qid || ''), store: store, finish: finish, prio: e.priority || 'normal', kind: e.kind || 'step',
         step: (ts.ship || last(e.repo)) + ' ' + ts.step, ship: ts.ship, repo: last(e.repo),
-        on: e.prefer || null, released: num(e.prefer_off) != null, pin: pin, held: held ? String(e.pinned_why || 'a finish is held where its landing must run') : null,
-        pinKind: pin ? (held ? 'held' : e.pin_kind === 'typed' || e.pin_kind === 'login' ? e.pin_kind : null) : null, by: typeof e.by === 'string' && e.by ? e.by.slice(0, 8) : null,
+        on: e.state === 'relayed' || e.state === 'parked' ? null : (e.prefer || null), released: num(e.prefer_off) != null, pin: pin, held: held ? String(e.pinned_why || 'a finish is held where its landing must run') : null,
+        pinKind: pin ? (held ? 'held' : e.pin_kind === 'typed' || e.pin_kind === 'login' ? e.pin_kind : null) : null,
+        pinWhy: pin && !held && e.pin_kind === 'typed' ? pinWhy : null, by: typeof e.by === 'string' && e.by ? e.by.slice(0, 8) : null,
         pinLogin: typeof e.pin_login === 'boolean' ? e.pin_login : null,
-        needs: Array.isArray(e.needs) && e.needs.length ? e.needs.join(', ') : null, needList: Array.isArray(e.needs) ? e.needs : [],
+        modelWhy: typeof e.model_why === 'string' ? e.model_why : null,
+        accountWhy: typeof e.account_why === 'string' ? e.account_why : null,
+        needs: needs.length ? needs.join(', ') : null, needList: needs,
         after: Array.isArray(e.after) && e.after.length ? e.after.map(function (t) { return topicStep(t).step; }).join(', ') : null,
         age: mins(e.queued_at) || 0, attempts: num(e.attempts) || 0, refusal: typeof e.last_refusal === 'string' && e.last_refusal ? e.last_refusal : null,
         refusedBy: e.refused_by && typeof e.refused_by === 'object' ? Object.keys(e.refused_by).sort() : [], runningOn: e.running_on || null, claimedAt: mins(e.claimed_at),
-        queued: e.state === 'queued', why: '', state: '', tone: 'wait', acts: [] };
+        queued: e.state === 'queued', relayed: e.state === 'relayed', parked: e.state === 'parked', why: '', state: '', tone: 'wait', acts: [] };
       var pinned = q.pin && byHost[q.pin];
-      if (e.state === 'running' || e.state === 'claimed') { q.state = (e.state === 'claimed' ? 'claimed by ' : 'running on ') + (q.runningOn || e.claimed_by || '?') + (q.claimedAt != null ? ' · ' + q.claimedAt + ' min ago' : ''); q.tone = 'run'; q.acts = ['watch', 'end']; }
+      // ask-resume-road S1: a build whose run ended on its RELAYED line, kept for the skipper's answer. No host claims
+      // it, so it is neither queued nor claimed, never aged into bad (it waits on a person by design, up to its 7 days)
+      // and never in Needs a hand; Cancel is its one act (dispatch-queue's cancel removes it as a queued entry)
+      if (q.relayed) { q.state = 'relayed · waits for an answer'; q.tone = 'wait'; q.why = 'its run' + (typeof e.ran_on === 'string' && e.ran_on ? ' on ' + e.ran_on : '') + ' relayed an ask; the answer starts the branch again'; q.acts = ['cancel']; }
+      // queue-no-eat S3: a ledger job parked (built and waiting for its landing, an answer, or a person's --person).
+      // As a relayed row: no host claims it, never aged into bad, never counted as claimed; Cancel is its one act
+      else if (q.parked) { q.state = 'parked · ' + (typeof e.park === 'string' && e.park ? e.park : 'for a person'); q.tone = 'wait'; q.why = 'no host claims it' + (typeof e.ran_on === 'string' && e.ran_on ? '; its run was on ' + e.ran_on : ''); q.acts = ['cancel']; }
+      else if (e.state === 'running' || e.state === 'claimed') { q.state = (e.state === 'claimed' ? 'claimed by ' : 'running on ') + (q.runningOn || e.claimed_by || '?') + (q.claimedAt != null ? ' · ' + q.claimedAt + ' min ago' : ''); q.tone = 'run'; q.acts = ['watch', 'end']; }
       else if (e.state === 'waiting') { q.state = 'waiting on ' + (q.runningOn || e.claimed_by || '?'); q.tone = 'wait'; q.acts = ['watch', 'end']; }
+      else if (q.held && q.held.indexOf('diverged work:') === 0) { q.state = 'needs branch reconciliation'; q.why = q.held; q.tone = 'bad'; q.acts = ['cancel']; }
+      else if (e.finish_hold) { q.state = String(e.finish_hold); q.why = 'the landing floor: no host claims a landing below normal; a raise (autofinish-run --priority high) lifts it'; q.acts = ['kick', 'raise', 'cancel']; }
+      else if (e.wip_hold) { q.state = String(e.wip_hold); q.tone = 'wait'; q.why = 'wharf-runs/wip-limit: an unattended new design step waits while the repo is over its open-PR limit; it starts once open PRs drop to the limit, or when dispatched by hand'; q.acts = ['kick', 'cancel']; }
+      else if (e.start_hold) { q.state = String(e.start_hold) + (e.start_hold_on ? ' on ' + e.start_hold_on : ''); q.why = q.pin ? 'pinned to ' + q.pin + ': it starts there once that floor drops, or on a raise' : 'the floor on that host holds this start; another eligible host may claim it'; q.acts = ['kick', 'raise', 'cancel']; }
       else if (q.after) { q.state = 'waits for ' + q.after; q.tone = 'wait'; q.why = 'after: its step must land first'; q.acts = ['cancel']; }
       else if (q.pin && !pinned) { q.state = 'cannot start: ' + q.pin + ' has no row'; q.tone = 'bad'; q.why = 'pinned to a host the hosts ref does not list'; q.acts = ['cancel']; }
       else if (q.pin && pinned.state !== 'awake') { q.state = 'cannot start: ' + q.pin + ' ' + pinned.state; q.tone = 'bad'; q.why = 'pinned to ' + q.pin + ' · ' + pinned.note; q.acts = ['cancel']; }
@@ -128,25 +156,26 @@
       else if (q.attempts >= 3 && q.refusal) { q.state = 'refused ' + q.attempts + ' times'; q.tone = 'bad'; q.why = 'last: ' + q.refusal + (q.refusedBy.length ? ' (' + q.refusedBy.join(', ') + ')' : ''); q.acts = ['kick', 'raise', 'cancel']; }
       else if (withRoom.length) { q.state = 'claimable: ' + withRoom.map(function (x) { return x.id; }).join(', ') + (withRoom.length === 1 ? ' has' : ' have') + ' room'; q.tone = 'ok'; q.why = q.refusal ? 'last: ' + q.refusal : ''; q.acts = ['kick', 'raise', 'cancel']; }
       else { q.state = 'waits for room'; q.tone = 'wait'; q.why = q.refusal ? 'last: ' + q.refusal : ''; q.acts = ['kick', 'raise', 'cancel']; }
-      if (q.needs && q.tone !== 'run') {
+      if (q.needs && q.tone !== 'run' && !q.relayed && !q.parked) {
         // S4's `features`: which awake host meets every need; before it, the rows carry none and the page says so
         var meets = featured.filter(function (x) { return q.needList.every(function (n) { return x.features.indexOf(n) >= 0; }); }).map(function (x) { return x.id; });
         q.why = (q.why ? q.why + ' · ' : '') + 'needs ' + q.needs + (featured.length ? (meets.length ? ': ' + meets.join(', ') + (meets.length === 1 ? ' meets it' : ' meet it') : ': no awake host lists it') + (featured.length < awake.length ? ' (' + (awake.length - featured.length) + ' unread)' : '') : ': the rows carry no features, so which host meets it is not shown');
       }
-      if (q.released && q.on) q.why = (q.why ? q.why + ' · ' : '') + 'preferred ' + q.on + ', released: any host with room claims it';
-      if (q.age >= 12 * 60 && q.tone !== 'run') { q.tone = 'bad'; q.why = (q.why ? q.why + ' · ' : '') + 'waiting ' + Math.round(q.age / 60) + ' h'; }
-      // S4's repin moves a queued entry only, never one a run already holds (running_on), never a login's pin
-      var movable = e.state === 'queued' && !q.runningOn && q.pinLogin !== true;
+      if (q.released && q.on && !q.relayed && !q.parked) q.why = (q.why ? q.why + ' · ' : '') + 'preferred ' + q.on + ', released: any host with room claims it';
+      if (q.age >= 12 * 60 && q.tone !== 'run' && !q.relayed && !q.parked) { q.tone = 'bad'; q.why = (q.why ? q.why + ' · ' : '') + 'waiting ' + Math.round(q.age / 60) + ' h'; }
+      // repin moves a queued entry only, never one a run already holds. Login and host pins are independent.
+      var movable = e.state === 'queued' && !q.runningOn;
       if (movable && !q.after) {
         if (q.finish) { if (!q.pin && q.on) q.acts.push('unpin'); }   // a finish: no Pin; Unpin drops its preference only
-        else if (q.pin && q.pinKind === 'typed' && q.pinLogin === false) q.acts.push('unpin');   // a typed pin no login holds
+        else if (q.pin && (q.pinKind === 'typed' || q.pinKind === 'login')) q.acts.push('unpin');
         else if (!q.pin) q.acts.push('pin');
       }
       return q;
     });
     var prioN = { force: 0, high: 1, normal: 2, low: 3 };
     queue.sort(function (a, b) { return (prioN[a.prio] == null ? 4 : prioN[a.prio]) - (prioN[b.prio] == null ? 4 : prioN[b.prio]) || b.age - a.age || (a.qid < b.qid ? -1 : a.qid > b.qid ? 1 : 0); });
-    var queued = queue.filter(function (q) { return q.queued; }), claimed = queue.filter(function (q) { return !q.queued; });
+    // a relayed row is in neither list (ask-resume-road S1): `claimed` was every row not queued, which the headline counts
+    var queued = queue.filter(function (q) { return q.queued; }), claimed = queue.filter(function (q) { return !q.queued && !q.relayed && !q.parked; });
 
     /* the logins: the five-hour window against account's pace (its rule: the window's elapsed share), the week against
        its ceiling, a standing in one word from the judge's own line */
@@ -207,7 +236,10 @@
     /* what needs a hand: one line each, the action beside it — the page's first list, and its badge */
     var needs = [];
     if (unread.hosts && !off.hosts) needs.push({ tone: 'bad', text: 'the hosts did not read at the poll: hosts, the queue and the logins are unknown here', act: null });
+    var quiet = hosts.filter(function (x) { return x.quiet; });
+    if (quiet.length) needs.push({ tone: 'wait', text: quiet.length + (quiet.length === 1 ? ' host has' : ' hosts have') + ' sent no sample for over ' + QUIET / 60 + ' h (' + quiet.map(function (x) { return x.id; }).join(', ') + '): bring ' + (quiet.length === 1 ? 'it' : 'each') + ' back, or retire it with dispatch-queue retire HOST --why TEXT', act: null });
     hosts.forEach(function (x) {
+      if (x.quiet) return;   // counted once above
       if (x.stale == null && x.state === 'awake') needs.push({ tone: 'wait', text: x.id + ': its peer records did not read, so the stale ones are unknown', act: null, host: x.id });
       else if (x.stale) needs.push({ tone: 'wait', text: x.stale + ' stale peer records on ' + x.id + ', the oldest ' + x.oldest + ' d', act: 'settle', host: x.id, target: x.id });
       if (x.state === 'unread') needs.push({ tone: 'bad', text: x.id + ': ' + x.note, act: null, host: x.id });
@@ -241,7 +273,7 @@
       intake: { label: 'the desk', at: srcAt('intake'), age: unread.intake || off.intake || I.why ? null : srcAt('intake') != null ? mins(srcAt('intake')) : opsAge, unread: unread.intake, off: !unread.intake && (off.intake || !!I.why), live: unread.intake ? 'unread: ops intake --json did not answer at the poll' : off.intake || I.why ? OFF.intake : 'the desk\'s 10-minute job' }
     };
     return {
-      here: H.here || '', at: num(H.at) != null ? H.at : num(src.at), unread: unread, queueUnknown: queueUnknown, hosts: hosts, queue: queue, queued: queued, claimed: claimed, dropped: num(Q.dropped) || 0, fenceUnreadable: !!Q.fence_unreadable, queueUnreadable: !!Q.unreadable, ref: H.ref && typeof H.ref === 'object' ? H.ref : {},
+      here: H.here || '', at: num(H.at) != null ? H.at : num(src.at), unread: unread, queueUnknown: queueUnknown, hosts: hosts, queue: queue, queued: queued, claimed: claimed, dropped: num(Q.dropped) || 0, localOnly: num(Q.local_only) || 0, fenceUnreadable: !!Q.fence_unreadable, queueUnreadable: !!Q.unreadable, ref: H.ref && typeof H.ref === 'object' ? H.ref : {},
       ops: { runs: runs, runsUnknown: runsUnknown, runsPartial: counted.length < awake.length, reserved: reserved, checks: checks, ci: ciWeek, logins: logins, ci_budgets: budgets, partial: !!(row && row.partial), host: opsHost, stale: !!(row && O.stale) },
       records: H.records && typeof H.records === 'object' ? { stale: num(H.records.stale), oldest_days: num(H.records.oldest_days) || 0 } : { stale: unread.hosts ? null : 0, oldest_days: 0 },
       intake: intake, intakeGuarded: guarded, alarms: alarms, needs: needs, sources: sources, guardUnread: !!Q.guard_unread,

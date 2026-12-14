@@ -1,0 +1,777 @@
+#!/usr/bin/env python3
+"""shakedown — end-to-end verification of Regatta across a nightly guest, live builders, and an environment.
+
+    shakedown list [--target node|live|env] [--json] [--scenarios-dir DIR]
+        list scenario files in execution order with NEEDS, TIMEOUT_MIN, SPENDS and TARGETS
+    shakedown report [--target node|live|env] [--run ID] [--file PATH] [--state-dir DIR] [--json]
+        print the latest run's markdown report (or JSON with --json)
+    shakedown provision [--node NAME] [--tree REF] [--state-dir DIR] [--dry-run]
+        launch and bring up the ephemeral guest under shakedown's isolated state dir
+    shakedown run [--target node|live|env] [--only a,b] [--keep] [--reuse] [--tree REF] [--node NAME]
+                  [--wall-min N] [--night-max USD] [--mem-floor-mib N]
+                  [--out DIR] [--fixture FILE] [--scenarios-dir DIR] [--state-dir DIR] [--dry-run]
+        run the selected scenarios, sampling host available memory each minute, and write the report
+    shakedown drop [--node NAME] [--state-dir DIR] [--dry-run]
+        drop the ephemeral guest and remove shakedown's trial config and per-run ssh folder
+
+Exit codes:
+    0  all selected scenarios green (or read-only / --dry-run succeeded)
+    1  at least one scenario red
+    2  refused (unattended caller, bad arguments, missing/unreadable config)
+    3  no scenario red, at least one blocked (unmet need, lost node, memory floor, wall or cost limit)
+    4  could not tell: shakedown itself failed (an uncaught error; its traceback is on stderr)
+
+Write verbs (`provision`, `run`, `drop`) refuse any caller marked with CLAUDE_UNATTENDED,
+REGATTA_UNATTENDED, or AUTOFINISH_CALLER_UNATTENDED unless --dry-run is given.
+
+Stdlib only, Python 3.9+.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+try:
+    import shakedown_runner as R
+except Exception as _e:  # cq: broad-except a runner that will not import exits could-not-tell, never red
+    sys.stderr.write("shakedown: could not tell (the runner did not import: %s: %s)\n" % (type(_e).__name__, _e))
+    sys.exit(4)
+
+EXIT_OK = 0
+EXIT_RED = 1
+EXIT_REFUSED = 2
+EXIT_BLOCKED = 3
+# Never 1 (red) for shakedown's own failure: AGENTS.md's "A probe's refuse exit must not be 1".
+EXIT_ERROR = 4
+
+UNATTENDED_VARS = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED")
+DEFAULT_NODE = "shakedown-1"
+DEFAULT_PROVIDER = "incus"
+DEFAULT_SIZE = "4 4GiB 40GiB"
+NODE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+class Refused(Exception):
+    """Invalid input, unreadable config, or refused unattended write."""
+
+
+# ---------------------------------------------------------------- config and paths
+
+
+def module_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def config_dir() -> Path:
+    raw = os.environ.get("REGATTA_CONFIG")
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".config" / "regatta"
+
+
+def state_dir(override: str | None = None) -> Path:
+    if override:
+        return Path(override).expanduser()
+    env_state = os.environ.get("SHAKEDOWN_STATE")
+    if env_state:
+        return Path(env_state).expanduser()
+    reg_state = os.environ.get("REGATTA_STATE")
+    if reg_state:
+        return Path(reg_state).expanduser() / "shakedown"
+    return Path.home() / ".local" / "state" / "regatta" / "shakedown"
+
+
+def node_state(sdir: Path, node_name: str) -> tuple[Path, Path]:
+    """One node's trial config and ssh folders: a drop removes its own node's alone, never a kept other node's."""
+    base = sdir / "nodes" / node_name
+    return base / "config", base / "ssh"
+
+
+def _remove_node_state(ssh_dir: Path, trial_cfg: Path) -> None:
+    for folder in (ssh_dir, trial_cfg):
+        if folder.is_dir():
+            shutil.rmtree(folder)
+    parent = trial_cfg.parent
+    if parent.is_dir() and not any(parent.iterdir()):
+        parent.rmdir()
+
+
+def _read_config_path(p: Path, *, first_line: bool = False) -> str | None:
+    """Read a config file with lstat/parent-link/S_ISREG/UTF-8 checks; return None only when absent."""
+    try:
+        os.lstat(p)
+    except FileNotFoundError:
+        for up in (p.parent, p.parent.parent):
+            if os.path.islink(up) and not os.path.exists(up):
+                raise Refused("%s does not read (dangling link at %s)" % (p, up)) from None
+        return None
+    except OSError as e:
+        raise Refused("%s does not read (%s)" % (p, e.strerror or type(e).__name__)) from None
+    try:
+        st = os.stat(p)
+    except OSError as e:
+        raise Refused("%s does not read (%s)" % (p, e.strerror or type(e).__name__)) from None
+    if not stat.S_ISREG(st.st_mode):
+        raise Refused("%s is not a regular file" % p)
+    try:
+        text = p.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise Refused("%s is not valid UTF-8" % p) from None
+    except OSError as e:
+        raise Refused("%s does not read (%s)" % (p, e.strerror or type(e).__name__)) from None
+    lines = [re.sub(r"(?:^|\s+)#.*$", "", ln).strip() for ln in text.splitlines()]
+    non_empty = [ln for ln in lines if ln]
+    if not non_empty:
+        return None
+    return non_empty[0] if first_line else " ".join(non_empty).strip()
+
+
+def read_config_key(key: str) -> str | None:
+    """Read `<config>/shakedown/<key>` as a single trimmed string, or None only when absent."""
+    return _read_config_path(config_dir() / "shakedown" / key)
+
+
+def read_positive_int(key: str, default: int, *, allow_zero: bool = False) -> int:
+    raw = read_config_key(key)
+    if raw is None:
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        raise Refused("shakedown/%s must be an integer, got %r" % (key, raw)) from None
+    if val < 0 or (not allow_zero and val == 0):
+        raise Refused("shakedown/%s must be %s, got %d" % (key, ">= 0" if allow_zero else "> 0", val))
+    return val
+
+
+def read_positive_float(key: str) -> float | None:
+    raw = read_config_key(key)
+    if raw is None:
+        return None
+    try:
+        val = float(raw)
+    except ValueError:
+        raise Refused("shakedown/%s must be a number, got %r" % (key, raw)) from None
+    if not math.isfinite(val) or val <= 0:
+        raise Refused("shakedown/%s must be a finite positive number, got %r" % (key, raw))
+    return val
+
+
+def validate_node_name(name: str) -> str:
+    if not NODE_NAME_RE.match(name):
+        raise Refused("invalid node name %r (expected lowercase letters, digits and hyphens)" % (name,))
+    return name
+
+
+def validate_alias(alias: str) -> str:
+    if not ALIAS_RE.match(alias) or alias.startswith("-"):
+        raise Refused("invalid hypervisor ssh alias %r" % (alias,))
+    return alias
+
+
+def validate_run_id(run_id: Any, runs_dir: Path | None = None) -> str:
+    if not isinstance(run_id, str):
+        raise Refused("invalid run id %r" % (run_id,))
+    if not run_id or not run_id.strip() or run_id != run_id.strip():
+        raise Refused("invalid run id %r" % (run_id,))
+    if "/" in run_id or "\\" in run_id or "\x00" in run_id or run_id in (".", "..") or ".." in run_id:
+        raise Refused("invalid run id %r" % (run_id,))
+    if runs_dir is not None:
+        base = runs_dir.resolve()
+        dest = (base / run_id).resolve()
+        if dest.parent != base:
+            raise Refused("invalid run id %r" % (run_id,))
+    return run_id
+
+
+def find_yard_node() -> str:
+    env_bin = os.environ.get("SHAKEDOWN_YARD_NODE")
+    if env_bin:
+        if not (os.path.isfile(env_bin) and os.access(env_bin, os.X_OK)):
+            raise Refused("SHAKEDOWN_YARD_NODE names no executable file: %s" % env_bin)
+        return env_bin
+    sibling = module_root().parent / "wharf-runs" / "bin" / "yard-node"
+    if sibling.is_file():
+        return str(sibling)
+    on_path = shutil.which("yard-node")
+    if on_path:
+        return on_path
+    raise Refused("yard-node binary not found (install wharf-runs or set SHAKEDOWN_YARD_NODE)")
+
+
+def require_attended(verb: str, dry_run: bool) -> None:
+    """R17: refuse write verbs when an unattended caller marker is set (unless --dry-run)."""
+    if dry_run:
+        return
+    for name in UNATTENDED_VARS:
+        val = os.environ.get(name)
+        if val:
+            raise Refused(
+                "%s writes live state: refused under %s=%s (use --dry-run, or run outside an unattended session)"
+                % (verb, name, val)
+            )
+
+
+def resolve_scenarios(
+    scenarios_dir: Path, only_raw: str | None, target: str = "node", built_roads_only: bool = False
+) -> list[tuple[str, Path, Any]]:
+    discovered = R.discover_scenarios(scenarios_dir)
+    if not discovered:
+        raise Refused("no scenarios found in %s" % scenarios_dir)
+    loaded: list[tuple[str, Path, Any]] = []
+    for name, path in discovered:
+        try:
+            mod = R.load_scenario(path)
+        except R.ScenarioError as e:
+            raise Refused(str(e)) from None
+        loaded.append((name, path, mod))
+    eligible = [row for row in loaded if target in row[2].TARGETS]
+    if not only_raw:
+        if built_roads_only:
+            # A bare real run leaves out the build roads its target has not built yet (node: S5, S9): they could
+            # only block, turning a green run's exit 3, and their pre-drive limit check could drop a --keep
+            # guest. A typed --only still runs one and blocks honestly; `list` and stand-ins see all of them.
+            built = getattr(R.load_target(target), "ROADS_BUILT", None)
+            if built is not None:
+                eligible = [
+                    row for row in eligible
+                    if not row[0].startswith("build-") or row[0][len("build-"):] in built
+                ]
+        return eligible
+    wanted = [x.strip() for x in only_raw.split(",") if x.strip()]
+    if not wanted:
+        raise Refused("--only named no scenarios")
+    known = {name for name, _, _ in loaded}
+    unknown = [x for x in wanted if x not in known]
+    if unknown:
+        raise Refused("unknown scenario(s) in --only: %s (known: %s)" % (", ".join(unknown), ", ".join(sorted(known))))
+    unsupported = [name for name, _, mod in loaded if name in wanted and target not in mod.TARGETS]
+    if unsupported:
+        raise Refused("scenario(s) unavailable on target %s: %s" % (target, ", ".join(unsupported)))
+    want_set = set(wanted)
+    return [row for row in eligible if row[0] in want_set]
+
+
+def runs_dir(sdir: Path, target: str) -> Path:
+    return sdir / "runs" if target == "node" else sdir / "targets" / target / "runs"
+
+
+def _default_run_id() -> str:
+    return "sd-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
+
+
+def _verify_tree_ref(tree_root: Path, ref: str) -> str:
+    """The full commit --tree names, read once: a ref moves during a run (sync.py fast-forwards main), and every
+    later read of the tree uses this commit. Refuse a --tree that names no commit here, before any guest is built
+    (a usage error is no red)."""
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(tree_root), "rev-parse", "--verify", "--quiet", "%s^{commit}" % ref],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=R._git_env(),
+            timeout=R.GIT_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Refused("could not verify --tree %r in %s: %s" % (ref, tree_root, e)) from None
+    commit = r.stdout.strip()
+    if r.returncode != 0 or not commit:
+        raise Refused("--tree %r names no commit in %s" % (ref, tree_root))
+    return commit
+
+
+def _tree_sha(tree_root: Path, ref: str) -> str:
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(tree_root), "rev-parse", "--short", ref],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=R._git_env(),
+            timeout=10,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    return "unknown"
+
+
+# ---------------------------------------------------------------- verbs
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    sdir = Path(args.scenarios_dir).expanduser() if args.scenarios_dir else module_root() / "scenarios"
+    rows = resolve_scenarios(sdir, None, args.target)
+    data = [
+        {
+            "name": name,
+            "file": path.name,
+            "needs": list(mod.NEEDS),
+            "timeout_min": mod.TIMEOUT_MIN,
+            "spends": list(mod.SPENDS),
+            "targets": list(mod.TARGETS),
+            "why_not": getattr(mod, "WHY_NOT", {}),
+            "summary": (getattr(mod, "__doc__", "") or "").strip().splitlines()[0] if getattr(mod, "__doc__", "") else "",
+        }
+        for name, path, mod in rows
+    ]
+    if args.json:
+        sys.stdout.write(json.dumps(data, indent=2) + "\n")
+        return EXIT_OK
+    for item in data:
+        needs = ",".join(item["needs"]) or "none"
+        spends = ",".join(item["spends"]) or "none"
+        targets = ",".join(item["targets"]) or "none"
+        sys.stdout.write(
+            "%s  needs=%s  timeout=%dm  spends=%s  targets=%s\n"
+            % (item["name"], needs, item["timeout_min"], spends, targets)
+        )
+    return EXIT_OK
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    if args.file:
+        p = Path(args.file).expanduser()
+        if not p.is_file():
+            raise Refused("report file not found: %s" % p)
+        meta = p if p.suffix == ".json" else p.with_name("report.json")
+        if args.target is None and not meta.is_file():
+            # A Markdown report kept on its own (a copy in a doc's folder): printed as before targets, unverified.
+            sys.stdout.write(p.read_text(encoding="utf-8"))
+            return EXIT_OK
+        try:
+            recorded = json.loads(meta.read_text(encoding="utf-8"))["run"].get("target", "node")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            raise Refused("could not read report target from %s: %s" % (meta, e)) from None
+        if recorded != (args.target or "node"):
+            raise Refused("report target is %s, requested %s" % (recorded, args.target or "node"))
+        sys.stdout.write(p.read_text(encoding="utf-8"))
+        return EXIT_OK
+    args.target = args.target or "node"
+    reports = runs_dir(state_dir(args.state_dir), args.target)
+    if args.run is not None:
+        validate_run_id(args.run, reports)
+    if not reports.is_dir():
+        raise Refused("no shakedown runs recorded under %s" % reports)
+    if args.run:
+        target_dir = (reports.resolve() / args.run).resolve()
+        if target_dir.parent != reports.resolve() or not target_dir.is_dir():
+            raise Refused("run %r not found under %s" % (args.run, reports))
+    else:
+        candidates = sorted(
+            [d for d in reports.iterdir() if d.is_dir() and (d / "report.json").is_file()],
+            key=lambda d: ((d / "report.json").stat().st_mtime, d.name),
+        )
+        if not candidates:
+            raise Refused("no shakedown reports found under %s" % reports)
+        target_dir = candidates[-1]
+    fname = "report.json" if args.json else "report.md"
+    report_path = target_dir / fname
+    if not report_path.is_file():
+        raise Refused("%s missing for run %s" % (fname, target_dir.name))
+    sys.stdout.write(report_path.read_text(encoding="utf-8"))
+    return EXIT_OK
+
+
+def _read_optional_config_file(rel: str) -> str | None:
+    """Read `<config>/<rel>`'s first non-empty line, raising Refused if present-but-unreadable."""
+    return _read_config_path(config_dir() / rel, first_line=True)
+
+
+def skiff_repo_arg(skiff_repo: str | None) -> str | None:
+    """Map shakedown/repo to the guest's cloned directory path under projects/ (relative to guest home)."""
+    if not skiff_repo:
+        return None
+    name = skiff_repo.strip().rstrip("/").split("/")[-1]
+    if name.endswith(".git") and len(name) > 4:
+        name = name[:-4]
+    return ("projects/" + name) if name else None
+
+
+def stop_ephemeral_guest(hv: str, node_name: str, ssh_bin: str = "ssh") -> tuple[bool, str]:
+    """R19 safety fence: verify user.regatta.ephemeral on the hypervisor before force-stopping the guest."""
+    base = [ssh_bin, "-o", "BatchMode=yes", "-o", "ConnectTimeout=30", hv]
+    check_remote = "incus config get %s user.regatta.ephemeral" % shlex.quote(node_name)
+    try:
+        chk = subprocess.run(
+            base + [check_remote],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, "ephemeral check failed: %s" % e
+    mark = chk.stdout.strip().lower() if chk.returncode == 0 else ""
+    if mark not in ("true", "yes", "1"):
+        return False, "refused stop: guest %s is not marked user.regatta.ephemeral (got %r)" % (node_name, mark)
+    stop_remote = "incus stop --force %s" % shlex.quote(node_name)
+    try:
+        res = subprocess.run(
+            base + [stop_remote],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, "incus stop failed: %s" % e
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout).strip() or ("exit %d" % res.returncode)
+        return False, "incus stop failed: %s" % detail
+    return True, ""
+
+
+def drop_live_guest(node: R.LiveNode, node_name: str, ssh_dir: Path, trial_cfg: Path) -> tuple[bool, str]:
+    """Drop guest through yard-node and remove trial ssh/config folders only on success."""
+    try:
+        node.sh("yard-node drop --node %s" % node_name)
+    except (RuntimeError, R.Transport) as e:
+        return False, str(e)
+    _remove_node_state(ssh_dir, trial_cfg)
+    return True, ""
+
+
+def cmd_provision(args: argparse.Namespace) -> int:
+    require_attended("provision", args.dry_run)
+    node_name = validate_node_name(args.node or read_config_key("node") or DEFAULT_NODE)
+    hv = read_config_key("hypervisor")
+    if hv is not None:
+        validate_alias(hv)
+    provider = read_config_key("provider") or DEFAULT_PROVIDER
+    size = read_config_key("size") or DEFAULT_SIZE
+    sdir = state_dir(args.state_dir)
+    trial_cfg, ssh_dir = node_state(sdir, node_name)
+    if args.dry_run:
+        lines = [
+            "dry-run: provision",
+            "  node: %s (provider=%s, size=%s, tree=%s)" % (node_name, provider, size, args.tree),
+            "  hypervisor: %s" % (hv or "(unset: configure shakedown/hypervisor)"),
+            "  trial config: %s" % trial_cfg,
+            "  ssh config: %s" % (ssh_dir / "ssh_config"),
+            "  would run: yard-node launch --node %s" % node_name,
+            "  would run: yard-node up --node %s" % node_name,
+        ]
+        sys.stdout.write("\n".join(lines) + "\n")
+        return EXIT_OK
+    if not hv:
+        raise Refused("shakedown/hypervisor is unset under %s" % (config_dir() / "shakedown"))
+    yard_bin = find_yard_node()
+    trial_cfg.mkdir(parents=True, exist_ok=True)
+    ssh_dir.mkdir(parents=True, exist_ok=True)
+    node = R.LiveNode(node_name, yard_bin, trial_cfg, ssh_dir, ssh_bin=os.environ.get("SHAKEDOWN_SSH", "ssh"))
+    launched = False
+    try:
+        node.sh("yard-node launch --node %s" % node_name)
+        launched = True
+        node.sh("yard-node up --node %s" % node_name)
+    except (R.Blocked, R.Transport) as e:
+        sys.stderr.write("shakedown provision blocked: %s\n" % e)
+        if not launched and node.guest_launched:
+            # a launch cut by its timeout or its lost ssh may have made the guest (carry/S1-from-S2.md): drop it
+            ok, why = drop_live_guest(node, node_name, ssh_dir, trial_cfg)
+            sys.stderr.write("shakedown provision: %s\n" % ("dropped the half-made guest" if ok else "drop failed: " + why))
+        return EXIT_BLOCKED
+    except RuntimeError as e:
+        sys.stderr.write("shakedown provision failed: %s\n" % e)
+        return EXIT_RED
+    if any(R.UP_FAIL_RE.match(ln) for ln in node.last_up_stdout.splitlines()):
+        sys.stderr.write("shakedown provision failed: up verdict reported FAIL lines\n")
+        return EXIT_RED
+    sys.stdout.write("provisioned %s\n" % node_name)
+    return EXIT_OK
+
+
+def cmd_drop(args: argparse.Namespace) -> int:
+    require_attended("drop", args.dry_run)
+    node_name = validate_node_name(args.node or read_config_key("node") or DEFAULT_NODE)
+    sdir = state_dir(args.state_dir)
+    trial_cfg, ssh_dir = node_state(sdir, node_name)
+    if args.dry_run:
+        lines = [
+            "dry-run: drop",
+            "  node: %s" % node_name,
+            "  would run: yard-node drop --node %s" % node_name,
+            "  would remove: %s, %s" % (ssh_dir, trial_cfg),
+        ]
+        sys.stdout.write("\n".join(lines) + "\n")
+        return EXIT_OK
+    yard_bin = find_yard_node()
+    node = R.LiveNode(node_name, yard_bin, trial_cfg, ssh_dir, ssh_bin=os.environ.get("SHAKEDOWN_SSH", "ssh"))
+    try:
+        node.sh("yard-node drop --node %s" % node_name)
+    except R.Transport as e:
+        sys.stderr.write("shakedown drop blocked: %s\n" % e)
+        return EXIT_BLOCKED
+    except RuntimeError as e:
+        sys.stderr.write("shakedown drop failed: %s\n" % e)
+        return EXIT_RED
+    _remove_node_state(ssh_dir, trial_cfg)
+    sys.stdout.write("dropped %s\n" % node_name)
+    return EXIT_OK
+
+
+def _resolve_run_bounds(args: argparse.Namespace, fx: dict[str, Any] | None) -> tuple[int, float | None, int]:
+    wall = args.wall_min if args.wall_min is not None else (
+        fx["wall_min"] if fx and "wall_min" in fx else read_positive_int("wall-min", R.DEFAULT_WALL_MIN)
+    )
+    if not isinstance(wall, int) or isinstance(wall, bool) or wall <= 0:
+        raise Refused("--wall-min must be a positive integer, got %r" % (wall,))
+    night_max = args.night_max if args.night_max is not None else (
+        fx["night_max"] if fx and "night_max" in fx else read_positive_float("night-max")
+    )
+    if night_max is not None:
+        if isinstance(night_max, bool) or not isinstance(night_max, (int, float)) or not math.isfinite(night_max) or night_max <= 0:
+            raise Refused("--night-max must be a positive finite number, got %r" % (night_max,))
+        night_max = float(night_max)
+    mem_floor = args.mem_floor_mib if args.mem_floor_mib is not None else (
+        fx["mem_floor_mib"] if fx and "mem_floor_mib" in fx else read_positive_int("mem-floor-mib", R.DEFAULT_MEM_FLOOR_MIB, allow_zero=True)
+    )
+    if not isinstance(mem_floor, int) or isinstance(mem_floor, bool) or mem_floor < 0:
+        raise Refused("--mem-floor-mib must be a non-negative integer, got %r" % (mem_floor,))
+    return wall, night_max, mem_floor
+
+
+def _run_fixture(
+    args: argparse.Namespace,
+    selected: list[tuple[str, Any]],
+    sdir: Path,
+) -> int:
+    fx_path = Path(args.fixture).expanduser()
+    try:
+        fx = json.loads(fx_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Refused("could not read fixture %s: %s" % (fx_path, e)) from None
+    if not isinstance(fx, dict) or not isinstance(fx.get("run"), dict):
+        raise Refused("fixture %s must be a JSON object with a 'run' dict" % fx_path)
+    wall_min, night_max, mem_floor = _resolve_run_bounds(args, fx)
+    run: dict[str, Any] = dict(fx["run"])
+    run["target"] = args.target
+    run["status_context"] = R.status_context(args.target)
+    run["red_destination"] = R.load_target(args.target).RED_DESTINATION
+    run.setdefault("id", _default_run_id())
+    reports = runs_dir(sdir, args.target)
+    run["id"] = validate_run_id(run["id"], reports)
+    run.setdefault("tree", args.tree)
+    run.setdefault("sha", "0000000")
+    if args.node:
+        run["node"] = validate_node_name(args.node)
+    else:
+        run.setdefault("node", read_config_key("node") or DEFAULT_NODE)
+    run.setdefault("file_max", R.DEFAULT_FILE_MAX)
+    if args.reuse:
+        run["reuse"] = True
+    node = R.FixtureNode(dict(fx.get("node") or {}))
+    truth = R.FixtureTruth(dict(fx.get("truth") or {}))
+    mem_samples = fx.get("memory_mib")
+    stopped_reasons: list[str] = []
+    dropped_reasons: list[str] = []
+    mem_sampler = R.FixtureMemory(mem_samples) if mem_samples is not None else None
+    monitor = R.MemoryMonitor(
+        mem_sampler.sample if mem_sampler is not None else None,
+        floor_mib=mem_floor,
+        stop_guest=stopped_reasons.append,
+    )
+    results = R.run_scenarios(
+        selected,
+        node,
+        truth,
+        run,
+        memory=monitor,
+        poll_seconds=0.0,
+        wall_min=wall_min,
+        night_max=night_max,
+        drop_guest=dropped_reasons.append,
+        keep_node=args.keep,
+    )
+    run_dest = (reports.resolve() / run["id"]).resolve()
+    if run_dest.parent != reports.resolve():
+        raise Refused("invalid run id %r" % (run["id"],))
+    md = R.write_report(run_dest, run, results)
+    if args.out:
+        R.write_report(Path(args.out).expanduser(), run, results)
+    sys.stdout.write(md)
+    return _run_exit(run, results)
+
+
+def _run_live(args: argparse.Namespace, selected: list[tuple[str, Any]], sdir: Path) -> int:
+    return R.load_target(getattr(args, "target", "node")).run(args, selected, sdir, sys.modules[__name__])
+
+
+def _run_live_scenarios(
+    args: argparse.Namespace,
+    selected: list[tuple[str, Any]],
+    sdir: Path,
+    node: Any,
+    truth: Any,
+    run: dict[str, Any],
+    monitor: Any,
+    drop_guest: Any,
+    created_dirs: list[Path],
+    *,
+    poll_s: float,
+    wall_min: int,
+    night_max: float | None,
+) -> int:
+    results = R.run_scenarios_under_term(
+        selected,
+        node,
+        truth,
+        run,
+        memory=monitor,
+        poll_seconds=poll_s,
+        wall_min=wall_min,
+        night_max=night_max,
+        drop_guest=drop_guest,
+        keep_node=args.keep,
+    )
+    if not node.owns_guest(run):
+        for d in created_dirs:
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+    run_dest = runs_dir(sdir, run["target"]) / run["id"]
+    md = R.write_report(run_dest, run, results)
+    if args.out:
+        R.write_report(Path(args.out).expanduser(), run, results)
+    sys.stdout.write(md)
+    return _run_exit(run, results)
+
+
+def _run_exit(run: dict[str, Any], results: list[dict[str, Any]]) -> int:
+    if run.get("error"):
+        sys.stderr.write(str(run.get("error_trace") or run["error"]))
+        sys.stderr.write("shakedown: could not tell (internal error, exit %d)\n" % EXIT_ERROR)
+        return EXIT_ERROR
+    return R.verdict_exit_code(results)
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    require_attended("run", args.dry_run)
+    sdir_scenarios = Path(args.scenarios_dir).expanduser() if args.scenarios_dir else module_root() / "scenarios"
+    rows = resolve_scenarios(sdir_scenarios, args.only, args.target, built_roads_only=not args.fixture)
+    selected = [(name, mod) for name, _, mod in rows]
+    if not selected:
+        raise Refused("no scenarios support target %s" % args.target)
+    unavailable = getattr(R.load_target(args.target), "UNAVAILABLE_REASON", None)
+    if unavailable and not args.fixture:
+        raise R.TargetError(unavailable)
+    sdir = state_dir(args.state_dir)
+    if args.dry_run:
+        wall_min, night_max, mem_floor = _resolve_run_bounds(args, None)
+        node_name = validate_node_name(args.node or read_config_key("node") or DEFAULT_NODE)
+        lines = [
+            "dry-run: run",
+            "  target: %s (status=%s)" % (args.target, R.status_context(args.target)),
+            "  node: %s (tree=%s, keep=%s, reuse=%s)" % (node_name, args.tree, args.keep, args.reuse),
+            "  scenarios: %s" % ", ".join(name for name, _ in selected),
+            "  limits: wall=%dm, night_max=%s, mem_floor=%dMiB"
+            % (wall_min, ("$%.2f" % night_max) if night_max is not None else "unset", mem_floor),
+            "  state: %s" % sdir,
+        ]
+        sys.stdout.write("\n".join(lines) + "\n")
+        return EXIT_OK
+    if args.fixture:
+        return _run_fixture(args, selected, sdir)
+    return _run_live(args, selected, sdir)
+
+
+# ---------------------------------------------------------------- CLI
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="shakedown", description="End-to-end verification runner for Regatta.")
+    sub = p.add_subparsers(dest="verb", required=True)
+
+    p_list = sub.add_parser("list", help="list scenarios in execution order")
+    p_list.add_argument("--json", action="store_true", help="emit JSON")
+    p_list.add_argument("--scenarios-dir", help="override scenarios directory")
+
+    p_rep = sub.add_parser("report", help="show a recorded run's report")
+    p_rep.add_argument("--run", help="run id (default: latest)")
+    p_rep.add_argument("--file", help="explicit report file path")
+    p_rep.add_argument("--state-dir", help="override shakedown state directory")
+    p_rep.add_argument("--json", action="store_true", help="emit report.json instead of report.md")
+
+    p_prov = sub.add_parser("provision", help="launch and bring up the ephemeral guest")
+    p_prov.add_argument("--node", help="guest name (default: shakedown/node or shakedown-1)")
+    p_prov.add_argument("--tree", default="main", help="git ref under test (default: main)")
+    p_prov.add_argument("--state-dir", help="override shakedown state directory")
+    p_prov.add_argument("--dry-run", action="store_true", help="print plan without writing live state")
+
+    p_drop = sub.add_parser("drop", help="drop the ephemeral guest and clean trial state")
+    p_drop.add_argument("--node", help="guest name (default: shakedown/node or shakedown-1)")
+    p_drop.add_argument("--state-dir", help="override shakedown state directory")
+    p_drop.add_argument("--dry-run", action="store_true", help="print plan without writing live state")
+
+    p_run = sub.add_parser("run", help="run scenarios and write the report")
+    p_run.add_argument("--only", help="comma-separated scenario names to run")
+    p_run.add_argument("--keep", action="store_true", help="keep the guest standing after the run")
+    p_run.add_argument("--reuse", action="store_true", help="reuse an existing guest instead of launching")
+    p_run.add_argument("--tree", default="main", help="git ref under test (default: main)")
+    p_run.add_argument("--node", help="guest name")
+    p_run.add_argument("--wall-min", type=int, help="wall-clock limit in minutes (R16)")
+    p_run.add_argument("--night-max", type=float, help="cost ceiling in USD (R16)")
+    p_run.add_argument("--mem-floor-mib", type=int, help="host available memory floor in MiB (R19)")
+    p_run.add_argument("--out", help="also write report.md and report.json into DIR")
+    p_run.add_argument("--fixture", help="JSON stand-in fixture file (no VM, no network)")
+    p_run.add_argument("--scenarios-dir", help="override scenarios directory")
+    p_run.add_argument("--state-dir", help="override shakedown state directory")
+    p_run.add_argument("--dry-run", action="store_true", help="print plan without running or writing state")
+    for command in (p_list, p_run):
+        command.add_argument("--target", choices=R.TARGET_NAMES, default="node", help="where scenarios run (default: node)")
+    # report's default stays None so a lone Markdown --file prints unverified; every other road reads it as node.
+    p_rep.add_argument("--target", choices=R.TARGET_NAMES, default=None, help="where the run ran (default: node)")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    dispatch = {
+        "list": cmd_list,
+        "report": cmd_report,
+        "provision": cmd_provision,
+        "drop": cmd_drop,
+        "run": cmd_run,
+    }
+    try:
+        return dispatch[args.verb](args)
+    except (Refused, R.TargetError) as e:
+        sys.stderr.write("shakedown: %s\n" % e)
+        return EXIT_REFUSED
+    except (KeyboardInterrupt, R.Interrupted):
+        # stopped outside the run's own handling (before a guest, or by Ctrl-C while its report is written; a
+        # live run's SIGTERM waits for its report): could not tell
+        sys.stderr.write("shakedown: interrupted (exit %d)\n" % EXIT_ERROR)
+        return EXIT_ERROR
+    except Exception:  # cq: broad-except an internal error exits could-not-tell, never red
+        import traceback
+
+        traceback.print_exc()
+        sys.stderr.write("shakedown: could not tell (internal error, exit %d)\n" % EXIT_ERROR)
+        return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    sys.exit(main())

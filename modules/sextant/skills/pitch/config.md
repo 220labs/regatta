@@ -13,7 +13,8 @@ fixtures use it to change one setting each.
 The worked example is sextant's `tests/fixtures/pitch/pitch.json`, with a passing document, its
 renders and its sidecar in `tests/fixtures/pitch/passing/`; beside it, `tests/fixtures/pitch/review/`
 holds an invented captain review with its own config, its generated page, its sidecar, and both decks
-built from one fence. A config `pitch` cannot read as written
+built from one fence; `plan/`, `pilot/` and `spike/` hold plan-first reviews, each with a config that
+sets `review.plan_from`. A config `pitch` cannot read as written
 (a `publish` value outside its set, a glyph table measuring another face) stops the check with
 exit 2, never a finding.
 
@@ -33,12 +34,15 @@ exit 2, never a finding.
 | `large_text_px` | `44` | where "large" starts (the Slides type's threshold) | `44` |
 | `mark_contrast` | `3.0` | the ratio a painted mark needs against what it sits on | `3.0` |
 | `headline_exempt` | `{}` | `"<document stem>/<slide id>": "<reason, four words or more>"`: slides whose title may name rather than assert | `{"spring-plan-2026-03-01/cover": "a cover names the deck it opens"}` |
-| `extra_verbs` | `[]` | base-form verbs added to the title heuristic's lexicon, when a true message fails for want of its verb | `["hire", "rent"]` |
+| `extra_verbs` | `[]` | base-form verbs added to the title heuristic's lexicon, when a true message fails for want of its verb; each counts with its -s and past forms. The lexicon's plan verbs (`approve`, `open`, `book`, …) count in their base form alone, so a sentence that needs one's -s form (`The board approves …`) names it here | `["paint", "approve"]` |
 | `dangling_words` | `["a", "an", "the", "of", "to", "in", "on", "at", "by", "for", "and", "or", "with"]` | words a wrapped line may not end on | as default |
 
-## 2. `runtime`: the Slides runtime's own numbers
+## 2. `runtime`: the source deck format's numbers
 
-Change these only when the runtime changes; they are its facts, not the method's choices.
+These came from the former Slides runtime and remain the checked source format: canvas and margins
+hold the fit estimate, and note/element caps bound source complexity. The spacesheep HTML shell
+scales the whole canvas, without the old runtime's box-by-box shrink-to-fit. Change the source
+format and estimate together, deliberately; publishing to spacesheep does not require a Slides service.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -78,7 +82,7 @@ slide). Neither is part of any check.
 | Key | Default | Meaning | Neutral example |
 | --- | --- | --- | --- |
 | `min_font_px` | `16` | the floor for a memo page and a single-file deck | `16` |
-| `allowed_load_hosts` | `["https://cdnjs.cloudflare.com/", "https://fonts.googleapis.com/", "https://fonts.gstatic.com/"]` | URL prefixes a memo may load scripts, styles and media from (the artifact runtime's allowlist); `publish.asset_host` joins them when set | as default |
+| `allowed_load_hosts` | `["https://cdnjs.cloudflare.com/", "https://fonts.googleapis.com/", "https://fonts.gstatic.com/"]` | the project's resource policy: URL prefixes a memo may load scripts, styles and media from; retained for reproducible, bounded page dependencies on spacesheep. `publish.asset_host` joins them when set | as default |
 
 ## 6. `furniture`: page numbers and captions
 
@@ -124,12 +128,14 @@ slide). Neither is part of any check.
 
 ## 10. `layout`: the builder's look
 
-None of these is a rule; the rules above hold whatever they produce. Colours must be in the palette.
+None of these is a rule; the rules above hold whatever they produce. Colours must be in the palette. On the
+generated page of a plan-first captain review, `captain.contrast` holds `ink`, `muted` and `accent` on `paper`, and
+`ink` on `raised`, at 4.5:1 (section 14 for the dark set).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `ink`, `muted`, `accent`, `paper`, `raised` | black, grey, blue, white, light grey | text, secondary text and outlines, dots and bars, the background of even and odd slides |
-| `head_px`, `cover_head_px` | `104`, `150` | title size on content slides and on the cover |
+| `head_px`, `cover_head_px` | `104`, `150` | title size on content slides and on the cover. A plan's step as a title runs long: at 104 px a 56-character title (`The desk volunteers run four pilot Saturdays to 25 April`) takes three lines, past the two-line limit, and `pitch build` refuses it; shorten the title first, and where a plan's titles are long as a set, lower `head_px` to about `84`, which sets it on two (renders-plan probe 17). Never below the smallest type (`min_font_px`) |
 | `statement_px`, `lone_statement_px`, `cover_statement_px` | `68`, `76`, `60` | statement size; one statement alone gets more |
 | `leading` | `1.25` | statement line-height |
 | `text_w`, `head_w` | `1500`, `1560` | statement and title widths, px |
@@ -140,32 +146,73 @@ None of these is a rule; the rules above hold whatever they produce. Colours mus
 
 ## 11. `publish`: how the renders reach a reader
 
-Read by the skill when it publishes; of the check, only `asset_host` changes what passes. Every key
-is optional.
+Spacesheep is the one publish road: `pitch publish <document.md> [--render captain|commodore|admiral|all]`.
+`--dry-run` prints the deploy commands, without a deploy or sidecar change. The command runs the CLI
+from the document's git checkout root. Pitch loads its `.env` `SPACESHEEP_KEY` into the child
+environment unless the caller already supplied that variable; credentials are never printed.
+Each temporary directory contains
+only the render's `index.html` and is removed afterwards. The captain goes first, then the commodore,
+then the admiral. First publish the captain separately and link its URL in the commodore's closing
+slide. Each deck is one HTML page; its source folders remain the checked build format. HTML and
+Print / Save PDF replace the former Slides artifact's native `.pptx` download; editable PPTX needs
+a separately requested conversion. Configured webfonts may still load over HTTPS.
+
+Publication uses keel's shared registry and guarded-document policy; that peer must be available.
+Protected documents, including those with authorized Team grants, are refused before any CLI call:
+this publisher does not support the verified Team lifecycle. Deck font resources come from
+`deck.json`'s `faces`, with Google Fonts css2 stylesheets supported and Slides-only `src` paths
+refused; a configured `face.href` still loads as well. Local resource checks include `srcset` on
+both `img` and `source`, `input` `src`, plus `href` and `xlink:href` on SVG `image`, `use` and
+`feImage`. An inline SVG fragment such as `#mark` needs no external file and passes. `object` data, `embed` and `track`
+sources and CSS `image-set` string candidates are also checked for local files. CSS comments
+are ignored when extracting resource URLs.
+SVG presentation attributes (filters, clipping, masks, paints, markers, cursors and colour profiles)
+use the same local URL check; internal `url(#id)` fragments pass. Nonempty iframe `srcdoc` pages
+are refused, so inline their contents into the parent page first; empty placeholders still pass.
+A duplicate attribute, or a CSS escape outside a string in a style or SVG presentation value,
+refuses too: a browser reads the first value and decodes escaped names, which the check does not.
+Each style attribute and `<style>` body is read on its own, left to right, as CSS tokenizes it;
+an unclosed `url(` still counts as a load, as do a table's `background` and a link's `imagesrcset`.
+The preflight is a best-effort reader, not a browser: it catches the loads a render or a careful
+hand edit makes, and a miss costs a broken image on a private page, never an upload.
+Nonempty inline `type="module"` scripts are refused: the publisher does not resolve or stage their
+dependency graphs. Bundle them into a classic inline script first. This conservative requirement
+also applies to modules without imports; empty module placeholders need no dependency files.
+
+The keys below supply brand and asset inputs. Only `asset_host` changes a check's verdict. Every key
+is optional; none selects another publishing service.
 
 | Key | Default | Meaning | Neutral example |
 | --- | --- | --- | --- |
-| `design_system` | `""` | a Design System artifact's https URL; its tokens win over `brand` | `"https://example.com/artifact/design-system"` |
+| `design_system` | `""` | a design-system reference's https URL (an older Artifact may still supply tokens); its tokens win over `brand`, and no render is published there | `"https://example.com/design-system"` |
 | `brand` | `""` | the brand doc, relative to the config: ink, paper, accent, muted, the faces, the wordmark | `"docs/brand-2026-01-05.md"` |
 | `images` | `"none"` | the image route: `none` (the wordmark and drawn figures only), `design` (the Design artifact type), `agy` (an image CLI on the project's own login), `flow` (an image model in a browser, a person present), `imagen` (a paid image API, real money per image) | `"design"` |
-| `asset_host` | `""` | a host name alone, no scheme or path: a memo may also load from `https://<host>/`, for an artifact store that returns uploads as absolute URLs | `"assets.example.com"` |
+| `asset_host` | `""` | a host name alone, no scheme or path: a memo may also load from `https://<host>/`, for the project's own HTTPS assets. Publish refuses local resource paths; inline SVG needs no host | `"assets.example.com"` |
 
 ## 12. The sidecar: where each render was published
 
-An artifact is keyed by the file path it was published from, so a render published again from
-another working copy becomes a second artifact with a second URL ([method.md](method.md), trap 5).
-The sidecar `<stem>.pitch.json`, beside the document and committed with it, carries each render's
-URL so the next publish updates the same artifact. The skill writes it at each publish; `pitch
-check` holds its shape (`sidecar.shape`) whenever one is there.
+The sidecar `<stem>.pitch.json`, beside the document and committed with it, carries a separate
+spacesheep space id, URL and source version per render. Every republish passes `--space <id>` and
+`--base <base_sha>`, including from another session or
+checkout; a first publish uses `--new --visibility private`. The CLI's folder manifest is disabled
+with `--no-manifest`, so the sidecar alone selects the destination. `pitch publish` saves each
+successful deploy before starting another render; `pitch check` holds its shape (`sidecar.shape`).
+Live publishes hold a per-sidecar lock from checking and loading through deploying and recording.
+An overlapping invocation refuses immediately; retry it after the active publisher exits. The
+reusable lock file lives in the checkout's git dir (`pitch-locks/<sidecar path>.lock`, per
+worktree), out of reach of a hook that commits every file; it is not removed on release, so its inode
+continues to coordinate other processes. Successful saves use unique temporary files and atomic
+replacement. A dry run neither creates a lock file nor saves the sidecar.
 
 ```json
 {"document": "spring-plan-2026-03-01.md",
  "published": {
-   "memo":         {"url": "https://…", "first_published": "2026-03-02", "file": "spring-plan-2026-03-01-memo.html"},
-   "commodore_deck": {"url": "https://…", "first_published": "2026-03-03", "type_url": "https://…",
-                      "folder": "spring-plan-2026-03-01-commodore-deck"},
-   "admiral_deck": {"url": "https://…", "first_published": "2026-03-03", "type_url": "https://…",
-                    "folder": "spring-plan-2026-03-01-admiral-deck", "slides": 9}},
+   "memo": {"provider": "spacesheep", "space": "space-memo-001", "url": "https://example.com/pages/memo",
+            "first_published": "2026-03-02", "base_sha": "0123456789abcdef"},
+   "commodore_deck": {"provider": "spacesheep", "space": "space-commodore-002", "url": "https://example.com/pages/sent-deck",
+                      "first_published": "2026-03-03", "base_sha": "123456789abcdef0"},
+   "admiral_deck": {"provider": "spacesheep", "space": "space-admiral-003", "url": "https://example.com/pages/spoken-deck",
+                    "first_published": "2026-03-03", "base_sha": "23456789abcdef01", "slides": 9}},
  "assets": {"cover.png": "https://…"},
  "images": [{"file": "cover.png", "route": "design", "prompt": "…"}]}
 ```
@@ -174,13 +221,29 @@ check` holds its shape (`sidecar.shape`) whenever one is there.
 | --- | --- | --- |
 | `document` | no | the document's file name; when present it must be the one the sidecar sits beside |
 | `published` | yes, one render or more | one entry per published render, keyed by the render: `memo` (the captain page), `commodore_deck` or `admiral_deck` |
-| `published.<render>.url` | yes | the artifact's https URL, the one every later publish updates |
+| `published.<render>.provider` | written by the publisher | `"spacesheep"`; when present it must have that value |
+| `published.<render>.space` | yes, for spacesheep | the space id from the CLI's `uuid`, `id` or `space_id`; text containing letters, digits, `_` or `-`, beginning with a letter or digit, at most 128 characters. No two renders may share it |
+| `published.<render>.url` | yes | the space's https URL, the one every later publish updates |
+| `published.<render>.base_sha` | for updates | the source version, 12–64 hex characters: the deploy response's `sha`, or after a merge its `merged.base_sha` (falling back to the base explicitly sent). Never the merged result's `sha`, since local sources lack its server changes |
 | `published.<render>.first_published` | yes | the date of the first publish, `YYYY-MM-DD` |
-| `published.admiral_deck.type_url`, `published.commodore_deck.type_url` | yes, for a deck | the https URL of the artifact type the deck was created from |
-| `assets` | no | `{"<file>": "<url>"}`: each uploaded file and the URL the upload returned, https or the deck's own `/_blob/<id>` |
+| `published.<render>.type_url` | legacy decks only | the old Artifact type's https URL; never required for a spacesheep deck |
+| `published.<render>.previous_artifact` | no | the complete old entry kept when an explicit publish moves that render to spacesheep; no remote Artifact is edited or deleted |
+| `assets` | no | `{"<file>": "<url>"}`: HTTPS asset URLs; old `/_blob/<id>` records still validate, but must be replaced with portable resources before publishing |
 | `images` | no | `[{"file", "route", "prompt"}]`: each generated image, its route (any `publish.images` route but `none`) and its prompt |
 
-Any other key, at the top or inside a render's entry (`file`, `folder`, `slides` above, or a note
+An old entry without `space` or `provider` keeps the Artifact shape: URL and first-publish date,
+and `type_url` for a deck. Checks accept it and print a republish note on stderr, preserving JSON
+stdout and every original byte on disk. Nothing rewrites a published Artifact; only an explicit
+`pitch publish` creates its replacement on spacesheep and archives its old entry. No automatic
+retry creates another space when a pinned space is missing or a deploy result cannot be read.
+
+Older spacesheep records without `base_sha` still validate, but publishing an update refuses until
+the version these local files were built on is recorded. Never substitute the current live version
+without establishing that it matches the files. If a successful deploy returns no usable source
+version, the publisher saves the space link and stops; later updates refuse until its base is
+recovered. This prevents a retry from creating another space or overwriting unseen server changes.
+
+Any other key, at the top or inside a render's entry (`file`, `folder`, `slides`, or a note
 saying which working copy published it), is a free-form note and passes. `sidecar.shape` fires on a
 sidecar that is not JSON, lacks a required key, names a render key it does not know, holds a URL that
 is not https or a date that is not one, or sits beside no document (the document renamed and its
@@ -242,10 +305,16 @@ runtime and title lexicon are the admiral's; its sizes are `layout.commodore`.
 | `max_lines` | `3` | lines a title or block may run to | `3` |
 | `min_font_px` | `40` | the smallest type any block may render at; the caption floor, so no body line is furniture | `40` |
 | `max_slides` | `12` | slides in one commodore deck, the `"admiral": false` ones included | `12` |
-| `link_prefixes` | `["https://"]` | what every link's URL must start with (`commodore.links`); each entry must itself start `https://`, so a project can narrow it to a host, never widen it to http | `["https://claude.ai/"]` |
+| `link_prefixes` | `["https://"]` | what every link's URL must start with (`commodore.links`); each entry must itself start `https://`, so a project can narrow it to a host, never widen it to http | `["https://spacesheep.dev/"]` |
 
 Not a parameter: each link's URL must also be in the document's body (the deck fence cut) or in its
 sidecar. A link the document never names is a claim it cannot correct.
+
+## 16. `review`: the captain review's cutover to the plan first
+
+| Key | Default | Meaning | Neutral example |
+| --- | --- | --- | --- |
+| `plan_from` | `"2026-12-01"` | the first title date held to the plan-first template (`plan.block`, `plan.dated`, `captain.contrast`, its five sections); an older review, or one whose title date does not read, keeps the older template's rules, and one holding `## The plan` is plan first at any date. The default is a date after the plan-first template landed, so no review written in the older template before then turns red. A value that is no `yyyy-mm-dd` date exits 2 | `"2027-01-01"` |
 
 ## What is deliberately not a parameter
 

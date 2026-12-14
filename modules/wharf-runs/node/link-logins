@@ -1,0 +1,103 @@
+#!/bin/sh
+# link-logins — the modules' skills and agents in every login dir of a yard node, one link each into the core the
+# home file names, and each dir's workspace trust with the external-imports dialog answered (below), as the overlay's
+# plain bootstrap and lighthouse's account set the Macs' up (every module's here: the Macs' curated
+# list is the overlay's, which a node never reads). Without them every dispatched /finish ended "Unknown command:
+# /finish", and the review gate had no reviewer agents (the first scope node, 2026-10-31).
+#
+# Who runs it: the clone unit (the payload's /usr/local/bin/yard-node-clone, at each start: each boot, yard-join.path's
+# config pushes, node-up), and yard-link.timer every 5 minutes, so a login made after boot is linked within minutes
+# with no hand step (four landings never started on nodes whose logins were made days after boot,
+# 2026-11-07..09: node-login-links). It lives in the core, not in the payload's root-owned script, so a fix reaches
+# every node at its clone's next fast-forward rather than only at a new node's first boot. Idempotent: a run that
+# finds everything linked writes no link. Its last step fast-forwards the node's clones (below), a write each pass may make.
+#
+# A login dir is the default `.claude`, or a `.claude-*` holding a `.claude.json` (never a backup or another tool's
+# folder; node-up's claude_dirs reads the same rule). Another dir's missing skills/ or agents/ becomes a link to the
+# default dir's, as lighthouse's `account add` makes it (a real folder there would cut it off from the default dir's
+# for good); one that is a link already reaches the default dir's through it. A real folder (a login's first run
+# makes `skills/synced/`) is linked into entry by entry. An entry already there is left alone, bar a link into some
+# core's modules that dangles (a module file moved or went), which is removed and linked again where a module still
+# has the name; a module agent that is itself a link is another module's file.
+# Every link is `ln -sn`: the clone unit and the timer can run this at once, and where the other run made the link
+# between the test and the `ln`, a plain `ln -s` would follow it and write a link inside its target (the core's
+# own skill folder); -n makes the late one fail "File exists" and leave it (the build review, 2026-11-09).
+set -u
+lm=$(head -n 1 "$HOME/.config/regatta/home" 2>/dev/null)
+[ -f "$lm/modules/regatta/hooks/common.py" ] || { echo "link-logins: the home file names no core: no skills or agents linked" >&2; exit 0; }
+D="$HOME/.claude"   # the default login dir; every other dir is a .claude-* beside it
+mkdir -p "$D"   # first, so another dir's folder link never reaches an empty one
+for d in "$D" "${D}"-*; do
+  [ -d "$d" ] && ! [ -L "$d" ] || continue
+  [ "$d" = "$D" ] || [ -f "$d/.claude.json" ] || [ -f "$d/.oauth-token" ] || continue
+  for kind in skills agents; do
+    [ -L "$d/$kind" ] && continue
+    if [ "$d" != "$D" ] && ! [ -e "$d/$kind" ]; then
+      mkdir -p "$D/$kind" && ln -sn "$D/$kind" "$d/$kind"
+      continue
+    fi
+    mkdir -p "$d/$kind"
+    for t in "$d/$kind"/*; do
+      [ -L "$t" ] && ! [ -e "$t" ] || continue
+      case "$(readlink "$t")" in */modules/*/"$kind"/*) rm -f "$t" ;; esac
+    done
+    for src in "$lm"/modules/*/"$kind"/*; do
+      case "$kind" in
+        skills) [ -f "$src/SKILL.md" ] || continue ;;
+        *) case "$src" in *.md) ;; *) continue ;; esac; ! [ -L "$src" ] || continue ;;
+      esac
+      t="$d/$kind/$(basename "$src")"
+      [ -e "$t" ] || [ -L "$t" ] || ln -sn "$src" "$t"
+    done
+  done
+done
+# Then each login dir's workspace trust and the external-imports dialog's No: lighthouse's trust-projects, as
+# dispatch runs it for a run's login before the start and the Macs' `account setup` writes it. A node's login dirs link
+# no CLAUDE.md, so the default dir's, read as the home folder's project memory, imports from outside every repo and an
+# interactive start waits at "This project's CLAUDE.md or .claude/rules imports files outside the current working
+# directory" with no one to answer (three landings on a node, 2026-11-26: regatta#1047). A login dir with no
+# .claude.json yet (a token-only one before its first start) is left to node-up's first-run step and the next pass:
+# trust-projects never makes the file. Its no-change pass (`  ok  all …`) says nothing; anything else is printed with
+# its exit, and never fails this script. A core without lighthouse's trust-projects skips the step.
+tp="$lm/modules/lighthouse/bin/trust-projects"
+if [ -f "$tp" ]; then
+  for d in "$D" "${D}"-*; do
+    [ -d "$d" ] && ! [ -L "$d" ] || continue
+    if [ "$d" = "$D" ]; then cj="$D.json"; else cj="$d/.claude.json"; fi   # the default dir's sits beside it
+    [ -f "$cj" ] || continue
+    out=$(if [ "$d" = "$D" ]; then unset CLAUDE_CONFIG_DIR; else CLAUDE_CONFIG_DIR="$d"; export CLAUDE_CONFIG_DIR; fi
+          python3 "$tp" 2>&1)
+    rc=$?
+    case "$rc:$out" in
+      "0:  ok  "*) ;;
+      *) printf 'link-logins: trust-projects for %s (exit %s):\n%s\n' "$d" "$rc" "$out" >&2 ;;
+    esac
+  done
+fi
+# Then the node's clones, fast-forwarded where clean and on their default branch (node-up's `clones` verb), on the
+# same timer: between `yard-node up` runs only a Claude session's start moved a node's checkouts, and one node ran
+# queue code 75 commits old past a landed fix (2026-11-14). Its failure never fails the linking above. node-up runs
+# from the core it updates, so where it cannot run at all (any exit but 0 and its own 3: a crash, a missing file) the
+# core alone is fast-forwarded here, or a broken node-up on main could never fetch its own fix (the landing review).
+# A core with no node-up (a public twin's: node-up is off its allowlist) takes the core's road quietly. The fetch is
+# bounded (yard-link.service is a oneshot with no start timeout: a stalled fetch would stop the timer).
+nu="$lm/modules/wharf-runs/node/node-up.py"
+rc=2
+[ -f "$nu" ] && { python3 "$nu" clones; rc=$?; }
+if [ "$rc" != 0 ] && [ "$rc" != 3 ]; then
+  [ -f "$nu" ] && why="node-up clones exited $rc" || why=""
+  if [ "$(git -C "$lm" symbolic-ref --short -q HEAD 2>/dev/null)" != main ]; then
+    [ -z "$why" ] || echo "link-logins: $why; the core is not on main: not fast-forwarded" >&2
+  elif [ -n "$(git -C "$lm" status --porcelain --untracked-files=no)" ]; then
+    [ -z "$why" ] || echo "link-logins: $why; the core has changed files: not fast-forwarded" >&2
+  else
+    old=$(git -C "$lm" rev-parse HEAD)
+    if git -C "$lm" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 fetch -q origin main && git -C "$lm" merge -q --ff-only FETCH_HEAD; then
+      new=$(git -C "$lm" rev-parse HEAD)
+      [ -z "$why" ] && [ "$old" = "$new" ] || echo "link-logins: ${why:+$why; }the core at ${new%"${new#????????}"}$([ "$old" = "$new" ] || echo " (was ${old%"${old#????????}"})")" >&2
+    else
+      echo "link-logins: ${why:+$why; }the core's fast-forward failed" >&2
+    fi
+  fi
+fi
+exit 0
