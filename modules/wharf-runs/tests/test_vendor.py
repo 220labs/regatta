@@ -9442,7 +9442,10 @@ class PublishLockTests(unittest.TestCase):
         self.rc.peer_slots([], 0)
         gate()   # fresh: carried, it still routes
         stale = self.publish_block(v.agybuild.SLOT_FRESH + 60)
-        self.rc.peer_slots([], 0)
+        # the count starts a detached refresh of the due block (agy-fence-domain): held here, so the carry is judged
+        with patch.object(self.rc.subprocess, 'Popen') as popen:
+            self.rc.peer_slots([], 0)
+        self.assertEqual(popen.call_count, 1, 'a count of a due block started one refresh')
         self.assertEqual(self.runs()['antigravity'], stale)
         self.assertLessEqual(time.time() - self.runs()['at'], 5, 'the runs themselves are fresh')
         with self.assertRaisesRegex(v.agybuild.LimitsHeld, 'Antigravity publication is stale'):
@@ -9453,12 +9456,15 @@ class PublishLockTests(unittest.TestCase):
         loader = importlib.machinery.SourceFileLoader('queue_publock', str(B / 'dispatch-queue'))
         q = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(q)
-        # the oldest block a builder reads: a sweep that found it just under AG_REFRESH skips, the next one SWEEP later
-        # refreshes, and its `at` is stamped as the probe starts; 300 s of probe at load (an owner Mac's 132 calls were ~5 min,
-        # the shared reads halve them) still fits inside the builder's bound and the peers' freshness
-        self.assertLessEqual(self.rc.AG_REFRESH + q.SWEEP + 300, v.agybuild.SLOT_FRESH)
+        # the oldest block a builder reads: a tick that found it just under AG_REFRESH skips, the next one AG_TEND later
+        # refreshes, and its `at` is stamped as the probe starts; a probe held to AG_PROBE_BUDGET (the pool) fits inside
+        # the builder's bound and the peers' freshness whatever a sweep's length (agy-fence-domain: no SWEEP term)
+        self.assertLessEqual(self.rc.AG_REFRESH + self.rc.AG_TEND + self.rc.AG_PROBE_BUDGET, v.agybuild.SLOT_FRESH)
         self.assertLessEqual(v.agybuild.SLOT_FRESH, self.rc.PEER_FRESH)
-        sweep = __import__('inspect').getsource(q._sweep)
+        inspect = __import__('inspect')
+        self.assertIn('with ag_tend():', inspect.getsource(q.cmd_sweep), 'the whole sweep runs under the ticker')
+        self.assertIn('refresh_soon()', inspect.getsource(self.rc.peer_slots), 'each count triggers it too')
+        sweep = inspect.getsource(q._sweep)
         # before the sweep's early returns: a retired or writes-only host still refreshes for a builder on its Mac
         self.assertLess(sweep.index('rc_mod().refresh_soon()'), sweep.index('if h in retired:'))
         self.assertLess(sweep.index('rc_mod().refresh_soon()'), sweep.index('if not claims_here():'))
@@ -9514,6 +9520,59 @@ class PublishLockTests(unittest.TestCase):
             self.assertEqual(len(started), 2, started)
         self.assertEqual(len(started), 2)
         self.assertEqual(self.ncalls(), 0)
+
+    def test_a_count_refreshes_a_due_block_once_while_its_child_runs(self):
+        # agy-fence-domain (2026-12-14): every count is a trigger, so the block's age never waits on a sweep's start;
+        # a child this process started that still runs (not yet holding its lock) stops a second start
+        class Child:
+            rc = None
+
+            def poll(self):
+                return self.rc
+        kids = []
+
+        def popen(argv, **kw):
+            kids.append(Child())
+            return kids[-1]
+        with patch.object(self.rc.subprocess, 'Popen', side_effect=popen):
+            self.publish_block(10)
+            self.rc.peer_slots([], 0)
+            self.assertEqual(kids, [], 'a fresh block: no refresh')
+            self.publish_block(self.rc.AG_REFRESH + 5)
+            self.rc.peer_slots([], 0)
+            self.assertEqual(len(kids), 1, 'a due block: one refresh from the count')
+            self.rc.peer_slots([], 0, publish=False)   # the minute room check, same instant
+            self.rc.refresh_soon()                      # the ticker, same instant
+            self.assertEqual(len(kids), 1, 'our child still starting: no second one')
+            kids[0].rc = 0   # it ended, and the block is still due (its probe failed to land)
+            self.rc.peer_slots([], 0, publish=False)
+            self.assertEqual(len(kids), 2, 'an ended child frees the next start')
+        self.assertEqual(self.ncalls(), 0)
+
+    def test_the_sweep_ticker_refreshes_during_a_long_sweep(self):
+        loader = importlib.machinery.SourceFileLoader('queue_agtend', str(B / 'dispatch-queue'))
+        q = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(q)
+        ticks = []
+        with patch.object(q, 'rc_mod', return_value=self.rc), patch.object(self.rc, 'AG_TEND', 0.05), \
+                patch.object(self.rc, 'refresh_soon', side_effect=lambda: ticks.append(time.monotonic())):
+            t0 = time.monotonic()
+            with q.ag_tend():
+                end = time.monotonic() + 10   # a sweep body that runs on: at least three ticks before it ends
+                while len(ticks) < 3 and time.monotonic() < end:
+                    time.sleep(0.02)
+            self.assertGreaterEqual(len(ticks), 3, 'the ticker called refresh_soon while the body ran')
+            self.assertTrue(all(t >= t0 for t in ticks))
+            n = len(ticks)
+            time.sleep(0.3)
+            self.assertEqual(len(ticks), n, 'no tick after the sweep ended')
+        # a dispatch-rc that does not load: the body still runs, with no thread
+        ran = []
+        with patch.object(q, 'rc_mod', side_effect=OSError('gone')), patch.object(q, 'event') as ev:
+            with q.ag_tend():
+                ran.append(1)
+        self.assertEqual(ran, [1])
+        self.assertIn('no ticker', ev.call_args.kwargs.get('why', ''))
 
 
 # The setUp broker's render budget. It is a wait that ends as soon as the stand-in exits or its output is complete, so

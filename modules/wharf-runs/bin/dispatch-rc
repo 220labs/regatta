@@ -2303,13 +2303,20 @@ def _publish_antigravity(mine):
 #   * a count never probes: it carries the last runs.json's `antigravity` block, its `at` and `fence.at` as they are, so
 #     a stale block still reads stale at the builder (agybuild's SLOT_FRESH), and it waits COUNT_WAIT at most for the
 #     flock, then counts without publishing (the peers are still read);
-#   * only the unlocked publications refresh the block: the `refresh` verb, which the sweep (dispatch-queue's _sweep),
-#     the watcher's start and the `publish` verb start detached (refresh_soon) once the block is AG_REFRESH old; it
-#     probes BEFORE the flock, under `.antigravity.lock` taken non-blocking, so two refreshers never both probe, and
-#     the flock is held only for the count and the write.
-# The block's age at a builder's read is at most AG_REFRESH + the sweep's interval + one probe's time (the `at` is
-# stamped as the probe starts): 300 + 600 + the probe, inside SLOT_FRESH (1200) while a probe takes under 300 s.
+#   * only the unlocked publications refresh the block: the `refresh` verb, started detached (refresh_soon) once the
+#     block is AG_REFRESH old; it probes BEFORE the flock, under `.antigravity.lock` taken non-blocking, so two
+#     refreshers never both probe, and the flock is held only for the count and the write.
+# refresh_soon is cheap (two file reads, a non-blocking lock, at most one Popen) and is called from every road that
+# runs often: each count (peer_slots: a claim's, dispatch's start, the pending poll's minute room check), the watcher's
+# start, the `publish` verb, the sweep's start, and a ticker every AG_TEND seconds for as long as a sweep runs
+# (dispatch-queue's ag_tend). Until agy-fence-domain (2026-12-14) only a sweep's START triggered it, and the bound
+# assumed a sweep starts every SWEEP (600 s): on a Linux node whose systemd timer counts from a sweep's end, sweeps ran
+# 10-30 min back to back, the block reached 1423 s and every agy build and review there held "stale".
+# The block's age at a builder's read is at most AG_REFRESH + AG_TEND + one probe's time (the `at` is stamped as the
+# probe starts), whatever a sweep's length: 300 + 60 + AG_PROBE_BUDGET (120), inside SLOT_FRESH (1200).
 AG_REFRESH = 300
+AG_TEND = 60           # a running sweep's refresh_soon period (dispatch-queue's ag_tend)
+AG_PROBE_BUDGET = 120  # what one refresh at ~50 open repos x 2 labels is held to (_publish_antigravity's pool)
 COUNT_WAIT = 3       # a count's wait for the publish flock: the hold is a count and a write, seconds at most
 UNLOCKED_WAIT = 60   # a publication no start lock waits on (the watcher's, the publish and refresh verbs)
 AG_PROBED = False    # set once this process's publish_slots probed the Antigravity block (`refresh --force` reads it)
@@ -2400,25 +2407,37 @@ def ag_due(mine, now=None):
     return False
 
 
+_REFRESH_MUTEX = threading.Lock()   # a sweep's ticker thread and its main thread's counts both call refresh_soon
+_REFRESH_CHILD = []                 # the refresh this process started last, while it may still run
+
+
 def refresh_soon():
-    """Start `dispatch-rc refresh` detached when this user's Antigravity block is due (ag_due), else nothing: the
-    sweep's, the watcher's start and the `publish` verb's road to a fresh block, so none of them waits on the probe.
-    Never raises, never waits; the child's `.antigravity.lock` stops a second prober."""
+    """Start `dispatch-rc refresh` detached when this user's Antigravity block is due (ag_due), else nothing: every
+    frequent road's way to a fresh block (the section above), so none of them waits on the probe. Never raises, never
+    waits; the child's `.antigravity.lock` stops a second prober, and a child this process started that still runs
+    stops a second start before that child has taken its lock (a count in the same second as the ticker)."""
     try:
-        if not _ag_publisher():
-            return None
-        mine = _own_folder()
-        if not mine or not ag_due(mine):
-            return None
-        fd = _own_lock(mine, ".antigravity.lock")
-        try:
-            if not _flock_within(fd, 0):
-                return None   # a refresh is probing now: another child would only carry and publish again
-        finally:
-            os.close(fd)   # released before the child takes it
-        return subprocess.Popen([sys.executable, os.path.abspath(__file__), "refresh"], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                                cwd=mine)
+        with _REFRESH_MUTEX:
+            if _REFRESH_CHILD and _REFRESH_CHILD[0].poll() is None:
+                return None   # ours is still starting or probing (poll() also reaps one that ended)
+            del _REFRESH_CHILD[:]
+            if not _ag_publisher():
+                return None
+            mine = _own_folder()
+            if not mine or not ag_due(mine):
+                return None
+            fd = _own_lock(mine, ".antigravity.lock")
+            try:
+                if not _flock_within(fd, 0):
+                    return None   # a refresh is probing now: another child would only carry and publish again
+            finally:
+                os.close(fd)   # released before the child takes it
+            child = subprocess.Popen([sys.executable, os.path.abspath(__file__), "refresh"], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                                     cwd=mine)
+            if callable(getattr(child, "poll", None)):
+                _REFRESH_CHILD.append(child)
+            return child
     except Exception as e:   # noqa: BLE001  # cq: broad-except a refresh never stops its caller
         say_once("dispatch-rc: the Antigravity refresh did not start (%s: %s)" % (type(e).__name__, e))
         return None
@@ -2578,6 +2597,9 @@ def peer_slots(runs=None, held=None, publish=True):
         return 0
     if publish:
         publish_slots(runs, held, refresh=False, wait=COUNT_WAIT)   # a count: no probe, a short wait (the section above)
+    # every count, the minute room check's too: a detached refresh once the carried block is due, so its age never
+    # waits on a sweep's start (agy-fence-domain; the section above). Never waits, never raises
+    refresh_soon()
     me, n = _me(), 0
     try:
         names = sorted(os.listdir(d))

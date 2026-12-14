@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- agy-fence-domain (2026-12-14): the owner's Antigravity block in its slot-share `runs.json` is refreshed whatever a
+  sweep's length. `dispatch-rc refresh_soon` (cheap: two file reads, a non-blocking lock, at most one detached
+  `refresh`) is now called at every count (`peer_slots`, the pending poll's minute room check too) and by a ticker
+  every `AG_TEND` (60 s) for as long as a sweep runs (dispatch-queue's `ag_tend` around `cmd_sweep`), beside the
+  sweep's start, a watcher's start and `publish`. Before, only a sweep's start triggered it, and on a Linux node whose
+  timer counts from a sweep's end, sweeps of 10-30 min let the block reach 1423 s, past agybuild's `SLOT_FRESH`
+  (1200): every agy build and review there held "owner's fence: limits unknown (… stale …)". The bound is now
+  `AG_REFRESH + AG_TEND + AG_PROBE_BUDGET` (300 + 60 + 120). A child this process started that still runs stops a
+  second start.
+
 - telegram-rig S3 (2026-12-14): clock's `DEFAULT_SCRIPTS` holds `dev.regatta.telegram-rig.ideas`, the rig's 15-minute
   ideas intake, so `clock check` reads it as a script job where no overlay's `wharf-runs/clock-scripts` replaces the list.
 - agy-walk-order (2026-12-14): an agy builder tries its homes in the order the owner publishes its logins (the

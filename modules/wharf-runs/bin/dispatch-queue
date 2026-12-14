@@ -16124,15 +16124,46 @@ def silent_word(e, t, last, host_rows):
     return why, ("retire %s" % e.get("claimed_at")) if retire else None
 
 
+@contextmanager
+def ag_tend():
+    """dispatch-rc's refresh_soon every AG_TEND seconds while the body runs, from a daemon thread: the owner's
+    Antigravity block in its slot-share runs.json stays inside agybuild's SLOT_FRESH however long a sweep takes
+    (agy-fence-domain, 2026-12-14: a Linux node's timer counts from a sweep's end, its sweeps ran 10-30 min back to
+    back, and a refresh only at each start let the block reach 1423 s). refresh_soon never waits and never raises
+    (two file reads, a non-blocking lock, at most one detached Popen), so the thread touches nothing the sweep holds;
+    no thread starts where dispatch-rc does not load."""
+    try:
+        rc = rc_mod()   # loaded here, in the caller's thread: the ticker never loads a module
+        period = float(rc.AG_TEND)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except the sweep's own start call already said it
+        event("ag-refresh", host=host_name(), why="no ticker: %s: %s" % (type(x).__name__, x))
+        yield
+        return
+    stop = threading.Event()
+
+    def tick():
+        while not stop.wait(period):
+            rc.refresh_soon()
+    th = threading.Thread(target=tick, name="ag-refresh", daemon=True)
+    th.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        th.join(5)   # a tick in flight is a Popen at most
+
+
 def cmd_sweep(a, ctx):
     finish_readiness.cache_clear()
     primary_ff_soon()
     _SWEEPING[0] = True
     try:
-        if ctx is not None:
-            drop_leaks(ctx)   # a suite's job in the real launchd, booted out before this pass judges anything
-        rescued = vendor_tend()   # only acknowledged publication permits a dead vendor claim to move
-        return _sweep(a, ctx, vendor_rescued=rescued)
+        # the ticker spans vendor_tend too: a slow node spends minutes there before _sweep's own start call
+        with ag_tend():
+            if ctx is not None:
+                drop_leaks(ctx)   # a suite's job in the real launchd, booted out before this pass judges anything
+            rescued = vendor_tend()   # only acknowledged publication permits a dead vendor claim to move
+            return _sweep(a, ctx, vendor_rescued=rescued)
     finally:
         _SWEEPING[0] = False
         _SWEEP_TIPS.clear()
@@ -16386,9 +16417,10 @@ def _sweep(a, ctx, vendor_rescued=()):
     a claim — every SWEEP seconds from the queue-sweep job (`jobs` installs it), by hand `dispatch --sweep`."""
     h = host_name()
     # the owner's Antigravity block in its slot-share runs.json, probed in a detached `dispatch-rc refresh` once it is
-    # AG_REFRESH old: a count's publication carries it and never probes (publish-lock-convoy), so this sweep's cadence
-    # is what keeps it inside agybuild's SLOT_FRESH — first, so a retired or writes-only host's early return still
-    # refreshes it for a builder sharing the Mac. Never waits, never raises; a no-op without a slot share
+    # AG_REFRESH old: a count's publication carries it and never probes (publish-lock-convoy); this start, each count
+    # (peer_slots) and cmd_sweep's ticker (ag_tend) keep it inside agybuild's SLOT_FRESH — first, so a retired or
+    # writes-only host's early return still refreshes it for a builder sharing the Mac. Never waits, never raises; a
+    # no-op without a slot share
     try:
         rc_mod().refresh_soon()
     except Exception as x:   # noqa: BLE001  # cq: broad-except never stops a sweep
