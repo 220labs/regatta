@@ -143,7 +143,7 @@ check "$(vf codex "$(vc 'find . \( -name "*.py" -o -name "*.sh" \) -exec grep -l
 # round 6: vendor-hooks wires secrets_guard from the main checkout while a session works in a linked worktree
 BM="$T/bmain"
 mkdir -p "$BM/modules/lighthouse/hooks" "$BM/modules/atlas/hooks" "$BM/modules/atlas/lib"
-cp "$LH/hooks/vendor_hook.py" "$LH/hooks/secrets_guard.py" "$BM/modules/lighthouse/hooks/"
+cp "$LH/hooks/vendor_hook.py" "$LH/hooks/secrets_guard.py" "$LH/hooks/secrets_shell.py" "$LH/hooks/secrets_policy.py" "$BM/modules/lighthouse/hooks/"
 cp "$MODS/atlas/lib/atlaslib.py" "$BM/modules/atlas/lib/"
 printf '#!/usr/bin/env python3\nprint("secret")\n' > "$BM/modules/atlas/hooks/bulletin.py"
 git init -q "$BM" && git -C "$BM" add -A && git -C "$BM" commit -qm base

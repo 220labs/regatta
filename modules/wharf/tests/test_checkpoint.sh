@@ -2157,7 +2157,9 @@ ok "  …and by the Write tool, attended or not" \
 om=$(cd "$MOD/hooks" && env -u CLAUDE_UNATTENDED HOME="$T/rh" python3 - <<'PYOVER'
 import importlib.util as u
 s = u.spec_from_file_location("cp_over", "checkpoint.py"); m = u.module_from_spec(s); s.loader.exec_module(m)
-home = m.os.environ["HOME"]
+# Pure text: a short synthetic home keeps the 80-character diagnostic from clipping the mark name.
+home = "/fixture"
+m.os.environ["HOME"] = home
 OR = "/Library/Caches/run-seed/overrule"   # each home spelled in two halves: the publish gate reads a typed home path
 T, H, HB = "~", "$" + "HOME", "$" + "{HOME}"
 deny = ["touch " + T + OR + "/s1", "echo x > " + H + OR + "/s1", "mkdir -p " + HB + OR, "cp /tmp/m " + home + OR + "/s1"]
@@ -3291,6 +3293,91 @@ ok "  Write into a --separate-git-dir without .git in its path: denied" \
 ok "  while .github and .gitignore inside the worktree stay allowed" \
   '[ "$(tool A Write "{\"file_path\":\"$VW/.github/x.yml\"}" "$VW")" = allow ] && [ "$(tool A Edit "{\"file_path\":\"$VW/.gitignore\"}" "$VW")" = allow ]'
 
+echo "checkpoint: the NAS root is judged by its text, never looked up (the core's nolookup; D1 A)"
+# lighthouse/nas in a config dir of the case's own; every stat, lstat, scandir and git under the root raises (a
+# BaseException, past the hook's own `except Exception`), patched before pathlib is imported, as instances. Branch
+# logging is on, as in a live session (the suite turns it off above): its walk follows every cd and -C too.
+NASC="$T/nas-config"; NASR="$T/nasroot"; mkdir -p "$NASC/regatta" "$NASC/lighthouse" "$T/nas-nokey/regatta" "$NASR/share" "$NASR/projects/repo" "$T/nowf/.claude"
+ln -s "$T/repo/.claude" "$T/nas-lk"   # a link past the root: only the passage through it is cut, so nas-lk/.. is the primary
+# a link before it: nas-u/L/../.. reads as $T by its text, so nas-u/L/../../nasroot as the root, but realpath lands in nas-w,
+# whose entry of the root's name links to the primary
+mkdir -p "$T/nas-u" "$T/nas-w/a/b"; ln -s "$T/nas-w/a/b" "$T/nas-u/L"; ln -s "$T/repo" "$T/nas-w/nasroot"
+echo "never the workflow" > "$T/nowf/.claude/no-workflow"
+echo Ada > "$NASC/regatta/owner"; echo "$NASR" > "$NASC/lighthouse/nas"; echo Ada > "$T/nas-nokey/regatta/owner"
+cat > "$T/nas_spy.py" <<'PY'
+import contextlib, io, json, os, subprocess, sys
+from pathlib import Path
+class LookedUp(BaseException): pass
+class Spy:
+    def __init__(self, f): self.f = f
+    def __call__(self, p, *a, **k):
+        x = os.fspath(p) if isinstance(p, (str, bytes, os.PathLike)) else " ".join(map(str, p)) if isinstance(p, (list, tuple)) else ""
+        if "/nasroot" in (x.decode() if isinstance(x, bytes) else x):
+            raise LookedUp("looked up: %s" % x)
+        return self.f(p, *a, **k)
+for n in ("stat", "lstat", "scandir", "listdir"):
+    setattr(os, n, Spy(getattr(os, n)))
+subprocess.run, subprocess.Popen = Spy(subprocess.run), Spy(subprocess.Popen)
+for k in [k for k in os.environ if k.startswith(("DISPATCH_", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_HOOK_NO_BRANCH_LOG"))]:
+    del os.environ[k]
+sys.path.insert(0, sys.argv[1])
+import checkpoint as c
+n, out = sys.argv[3], []
+units = [c.resolve_dir("/", n + "/share"), c.nearest_dir(n + "/share/f"), c.in_git_dir(n + "/x"), c.in_git_dir(n + "/.git/config"),
+         c.in_records(n + "/x"), c.in_force(n + "/x"), c.no_lookup(n + "/a/../../elsewhere"), c.no_lookup(sys.argv[2] + "/x/../nasroot/s/../../y"),
+         c.no_lookup(sys.argv[2] + "/elsewhere"),
+         c.cd_dirs("cd %s/share && cd ../../repo && python3 - <<EOF\nx\nEOF" % n, sys.argv[2] + "/padA") == [Path(os.path.realpath(sys.argv[2] + "/repo"))]]
+out.append(" ".join(map(str, units)))
+for unattended, tool, inp in json.loads(sys.argv[4]):
+    os.environ.pop("CLAUDE_UNATTENDED", None)
+    if unattended:
+        os.environ["CLAUDE_UNATTENDED"] = "dispatch"
+    sys.stdin = io.StringIO(json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": "sessA-0000",
+                                        "cwd": sys.argv[5], "tool_input": inp}))
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            c.main()
+    except LookedUp as e:
+        out.append(str(e)); continue
+    out.append("deny" if '"deny"' in buf.getvalue() else "allow")
+print(" ".join(out))
+PY
+NASCASES=$(jq -nc --arg n "$NASR" '[[false, "Write", {file_path: ($n + "/projects/repo/x.md")}],
+  [false, "Bash", {command: ("cd " + $n + "/share && python3 - <<EOF\nprint(1)\nEOF")}], [false, "Bash", {command: ("git -C " + $n + "/share status")}],
+  [true, "Bash", {command: ("cat " + $n + "/share/x && bash " + $n + "/share/tests/check.sh && cd " + $n + "/share && python3 deploy.py")}],
+  [false, "Edit", {file_path: ($n + "/share/../projects/repo/.claude/workflow.json")}],
+  [false, "Bash", {command: ("cd " + $n + "/share && ls")}], [false, "Bash", {command: ("cd " + $n + "/share && git commit -m x")}],
+  [false, "Bash", {command: ("git -C " + $n + "/share add f")}], [false, "Write", {file_path: ($n + "/../repo/x.md")}],
+  [false, "Write", {file_path: ($n + "/../nowf/.claude/workflow.json")}],
+  [false, "Write", {file_path: ($n + "/a/../../nas-lk/../x.md")}]]')
+ok "resolve_dir, nearest_dir, in_git_dir, the record and force folders, a Write, a cd, a -C, an unattended run's words: nothing under the root looked up" \
+  '[ "$(REGATTA_CONFIG="$NASC" python3 "$T/nas_spy.py" "$MOD/hooks" "$T" "$NASR" "$NASCASES" "$R" 2>&1 | cut -d" " -f1-15)" = "None None False True False False True True False True allow allow allow allow allow" ]'
+ok "  a cd or -C there, branch logging on, and a git write there from main: no checkout of the workflow's, allowed, nothing claimed" \
+  '[ "$(REGATTA_CONFIG="$NASC" python3 "$T/nas_spy.py" "$MOD/hooks" "$T" "$NASR" "$NASCASES" "$R" 2>&1 | cut -d" " -f16-18)" = "allow allow allow" ]'
+ok "  a Write that only passes through the root is judged by its folded path: into the primary on main (also through a link past the root), or a no-workflow repo, denied" \
+  '[ "$(REGATTA_CONFIG="$NASC" python3 "$T/nas_spy.py" "$MOD/hooks" "$T" "$NASR" "$NASCASES" "$R" 2>&1 | cut -d" " -f19-)" = "deny deny deny" ]'
+cat > "$T/nas_form.py" <<'PY'
+import contextlib, io, json, os, sys
+for k in [k for k in os.environ if k.startswith(("DISPATCH_", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_HOOK_NO_BRANCH_LOG", "CLAUDE_UNATTENDED"))]:
+    del os.environ[k]
+sys.path.insert(0, sys.argv[1])
+import checkpoint as c
+t = sys.argv[2]
+out = [c.nas_form(t + "/nasroot/a/../../u/l/../y") == t + "/u/l/../y", c.nas_form(t + "/l/../nasroot/s/../../y") == t + "/y",
+       c.nas_form(t + "/nasroot/a/../../l/../nasroot/b/../../y") == t + "/y", c.nas_form(t + "/l/../nasroot/y"), c.nas_form(t + "/l/../y") == t + "/l/../y",
+       c.nas_form(t + "/nas-u/L/../../nasroot/y") == t + "/nas-w/nasroot/y"]
+sys.stdin = io.StringIO(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Write", "session_id": "sessA-0000", "cwd": sys.argv[3],
+                                    "tool_input": {"file_path": t + "/nas-u/L/../../nasroot/x.md"}}))
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    c.main()
+print(" ".join(map(str, out + ["deny" if '"deny"' in buf.getvalue() else "allow"])))
+PY
+ok "  nas_form cuts each passage through the root, keeps the parts outside as typed and resolves a .. after a link before it: a Write there is judged where it lands" \
+  '[ "$(REGATTA_CONFIG="$NASC" python3 "$T/nas_form.py" "$MOD/hooks" "$T" "$R" 2>&1)" = "True True True None True True deny" ]'
+ok "  …and with no lighthouse/nas the same Write looks there up, as before (no key, no skip)" \
+  'REGATTA_CONFIG="$T/nas-nokey" python3 "$T/nas_spy.py" "$MOD/hooks" "$T" "$NASR" "$(jq -nc --arg n "$NASR" '"'"'[[false, "Write", {file_path: ($n + "/projects/repo/x.md")}]]'"'"')" "$R" 2>&1 | grep -q "looked up: $NASR"'
 echo "worktree_allow.py: worktrees never ask, and an unattended run refuses every other permission prompt (unattended-ask-deny)"
 WA_HOOK="$MOD/hooks/worktree_allow.py"
 wa_req() { jq -nc --arg t "$1" --argjson i "$2" --arg c "${3:-$VW}" \

@@ -28,6 +28,10 @@
   owner's native row, else `.regatta-logins/<label>/<dir>`), one rule for account-tokens' delivery and builder-host's
   report.
 
+- Path classification follows `spec_from_file_location` with computed paths, tracing literal Python filenames
+  through local assignments. The NAS predicate is explicitly on the leak review list; classification cases prove
+  that its dynamic import remains detectable even without explicit coverage.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Compatibility cases run beside the finder parity check.
 
 - The core's confinement cases keep JSON arguments outside a nested quoted command substitution, so Bash 3.2
@@ -228,6 +232,14 @@
   standard 20, thorough 100). limit.sh: a real lean preset now passes every reader's trial (landing-road reads bands),
   writes a row a key it changed under the one why, keeps every key on a second run, and is unset again.
 - `common.load_source(name, path)` (code-quality S4): the one loader of a peer's file, doing what a `SourceFileLoader`'s load_module() did, which Python 3.15 removed (the same sys.modules entry, a reload into the same object re-bound to its path, no entry left by a failed first load). A file that runs without the core keeps a `_load_source` copy, held to its body by the new `tests/load_source.py`, which also probes it against load_module where the interpreter still has it and fails any code outside the suites that calls load_module. `bin/gate` loads jev through its copy, `vendorbox` the fence, `fence` agy's hook through the core; `path_classes` reads `load_source(` as it read `SourceFileLoader(` (the judge and leak walks unchanged). A module calling it needs a core at this version or later; review-gate, council and sparks, which load the gate at import, fall back to the loader's own steps on an older core (`_core_load`), and `tests/gate_sites.py` reads that spelling too.
+- `hooks/nolookup.py`: the NAS root, the config dir's `lighthouse/nas` (a file's first line or a link's target,
+  never followed), whose paths lighthouse's secrets_guard and wharf's checkpoint judge by their text and never look
+  up. A path counts whether it lies there as typed, once `..` is folded, or only on the way through, as realpath
+  would walk it; `fold()` gives the text a hook may look up for one that only passes through: each passage through
+  the root cut out and the parts outside kept as typed, so a `..` after a link still follows the link; with the
+  resolver the hooks pass (realpath), a `..` after a link before the root is resolved first, so a path whose text
+  only seems to enter the root is followed where it lands. No key, no root; a relative root, `/` and the home folder or above are dropped. Stdlib, loaded by its path (the home repo's
+  NAS-hang record, D1 A).
 - `write_owner(..., handover_by=)`: the lock's hand-over can say who made it; `dispatch` for a typed dispatch's
   (typed-send Do 4), which checkpoint does not withdraw on a prompt for OWNER_TTL (2 h) from the hand-over.
 

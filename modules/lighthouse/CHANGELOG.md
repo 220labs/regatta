@@ -117,6 +117,18 @@
   login windows, inside the scope, including authorized peer reads; missing readers stay unread.
   Daily health checks document ages and Team receipts by scope marker, reporting stale documents
   and published pages left without their valid `sheep` block.
+- `secrets_guard`'s child sends its verdict before its fence.log line, and the parent keeps a verdict it has
+  read until the child exits or the budget ends: a logging stall never turns a decided deny into the text-only
+  fallback (which compared a path's text with the fence's real-path forms, so a path through a link, a Mac's
+  `/var/folders`, passed). The vault folders the Drive glob finds and atlas's vault (recorded before the walls for a
+  vendor call) reach the fallback too. The budget and the relay move to `secrets_policy.py`, loaded before the
+  fork. tests/secrets_budget.py builds its root through a link; hooks.sh stalls past the budget with a mounted
+  Drive and an atlas vault. Every small policy file (accounts, the guarded dirs, the projects folder) is read
+  before the Drive glob; past the budget the fence's retained real-path forms are joined by their text forms, a
+  walker's word no longer counts as a walked folder, and a bulletin path counts as there; the parent closes the
+  pipe when it gives up, so a late child logs nothing. Cases: secrets_budget's `*-user-stall` (retention) and
+  `*-glob-stall`.
+
 - `quiet-account --self [--check]` disables eleven per-user Apple indexing and knowledge agents
   without sudo or logging out. `--fleet [--check]` sends the script over ssh to the overlay's
   `lighthouse/quiet-logins`, including Macs with no checkout; unreachable aliases do not stop
@@ -130,6 +142,22 @@
   week bar and run at 69%.
 
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
+
+- `secrets_guard` retains completed worktree discovery, fence roots and user-home expansions through timeout.
+  Confidential external worktrees and linked memory stay closed if logging stalls; fallback never repeats
+  `~user` database lookups. The missing-core connector fixture now copies both guard helpers.
+
+- `secrets_guard` sends completed policy reads through its verdict pipe and uses only those snapshots and
+  literal rules after a timeout. The parent never retries registry discovery or fence logging; tests stall
+  the registry reads and logging directory themselves, including a configured home retained from policy.
+  The local helper import now declares its required path load to the quality gate.
+
+- `secrets_guard` keeps the NAS `.env` rules active when no Drive secrets folder is mounted: Read, Edit and Bash
+  still refuse those names without looking up the NAS path. `.env.example`, link removal and ordinary paths
+  keep their previous verdicts. Regression cases run with filesystem lookups trapped.
+- The guard's pure shell parser moves unchanged into `hooks/secrets_shell.py`, loaded inside its existing
+  budget. This keeps `secrets_guard.py` below the quality gate's 3,000-line limit; the vendor fixture carries
+  the helper beside the guard.
 
 - `publish` classifies failures reading source descriptor metadata as source errors, both before
   and after streaming. Fault-injection regressions verify no new queue entries, unchanged older
@@ -397,6 +425,17 @@
   Antigravity reading's buckets, provider, primary, `same_as` and `rolled`: `account limits --cached --json` keeps,
   as `rolled_from`, the figure and reset of each window its roll read as 0, so a week ends on its last real reading.
   G4's open login counts a lend row while its week is under its bar. Cases: tests/drain.sh, tests/ops.sh, tests/account.sh.
+- secrets_guard never freezes a session on a stuck mount (the home repo's NAS-hang record, D1 A+B). (A) A path
+  under `lighthouse/nas` (the core's `hooks/nolookup.py`) is judged by its text, with no realpath, stat, glob or git,
+  and a `.env` there is refused by its name (in any case, on a Mac's case-insensitive disk); one that only passes
+  through the root has each passage through it cut
+  out (the core's `nolookup.fold`: the parts outside kept as typed, so a `..` after a link still follows the link),
+  then is followed as before. (B) The checks, the import's Drive glob included, run in a forked child
+  under a 5-second budget (`SECRETS_GUARD_BUDGET` in tests; a bad value means 5). Past it the parent judges by the
+  text alone: no lookups, a `.env` refused by its name, the fence by its paths as typed and its door shut. It says
+  so on stderr and exits without waiting for the child, which then logs no fence refusal of its own. A fork that
+  fails checks in place. Cost: median 237 to
+  255 ms per call on a Linux node at load 50 (30 calls each, interleaved). Cases: tests/hooks.sh, "a stuck mount".
 - `publish` streams (publish-stream-port): a copy goes to the temp name in 8 MB chunks, hashed as the bytes pass,
   and the read-back is a chunked sha256. A 1 GiB publish to two local scratch destinations peaked at 56.25 MiB RSS
   in 25.43 s (Linux, 2026-12-10, child `getrusage`; GNU time unavailable), below the 100 MB target even with both

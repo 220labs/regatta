@@ -54,6 +54,9 @@
   to the shared architect body in `agents/architect.md`, `agents/sr-architect.md`, `agents/principal-architect.md`
   and sextant's `agents/sounder.md`, with assertions in `tests/test_agents.sh`.
 
+- `test_checkpoint` uses a short synthetic home in its pure-text overrule case, so a long temporary path
+  cannot truncate the diagnostic before the mark name and fail the reason assertion. The hook is unchanged.
+
 - todo-md-stream: `todo-md lint --base` and `check-id` read TODO.md's history line by line instead of holding it whole.
   This repo's had grown to 2.5 GB in memory, so a CI runner with less killed the lint (exit 137, no output) and the
   core's suite went red on branches that never touched the list.
@@ -774,6 +777,14 @@
   overhead-s6-left, closed). `tests/test_floors.py`: every overhead dial at its loosest on a scratch config, each of the
   ten floors still refusing.
 
+- checkpoint judges a path under the NAS root (`lighthouse/nas`, the core's `hooks/nolookup.py`) by its text and
+  never looks it up: `cd` targets and `-C` folders (the branch log's walk included), a file tool's path, the record
+  and force folders' checks, an unattended run's words and suites (the home repo's NAS-hang record, D1 A). Such a
+  path is outside every checkout: a git step whose folder lies there is allowed and claims nothing. A path that only
+  passes through the root on the way has each passage through it cut out first (the core's `nolookup.fold`, the
+  parts outside kept as typed) and is judged where it lands. It has no time budget
+  of its own, unlike lighthouse's secrets_guard (TODO.md [checkpoint-budget]). Cases: tests/test_checkpoint.sh, "the
+  NAS root".
 - checkpoint's, branches', sync's and worktree_allow's broad-and-silent handlers carry their boundary reason as a
   `cq: broad-silent` marker (code-quality S11).
 - checkpoint: a hand-over tagged `handover_by: dispatch` (dispatch's hand_lock, typed-send Do 4) survives the

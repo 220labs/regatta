@@ -16,8 +16,9 @@ file, so it is never stopped here. Values go in by the owner's hand.
 Which folders: `_secrets` and `_contacts` in every Google Drive shared drive this Mac mounts (a
 shared drive is a vault when it holds one). Their names, for a path the hook cannot resolve (a
 shell variable it never sees), are those shared drives' plus the config dir's `lighthouse/vaults`
-(one per line), checked only while at least one such folder is mounted: with none mounted the hook
-lets everything through, as the files are then not on this Mac (B9 review). No core is
+(one per line), checked only while at least one such folder is mounted, a NAS root is set or the
+budget ran out: otherwise the hook lets everything through, as the files are then not on this Mac
+(B9 review). No core is
 imported: the guard runs where the regatta core is missing too. The owner's name in the refusals
 is the config dir's `regatta/owner` (else "the owner"). The session-start hook's `secrets check --fix` (empty `KEY=` lines) runs as
 a hook, not a tool call, so nothing here reaches it.
@@ -149,6 +150,19 @@ Each CLI's own hooks and trust files (Codex's `hooks.json` and `config.toml`, wh
 `config/hooks.json`) are closed to a file tool the way the live settings.json is (CLI_HOOKS_REASON): the
 entries there are what make that CLI meet these guards, and `vendor-hooks apply` is their writer.
 
+Also, since 2026-11-29 (the home repo's NAS-hang record of 2026-10-11, its D1 A+B): a stuck mount never freezes
+the session. On 2026-10-11 one wedged NAS share left every lookup into it asleep in the kernel, this hook's
+`realpath` among them, and the session waited on its hook for hours. (A) A path under the NAS root, the config dir's
+`lighthouse/nas` as the core's hooks/nolookup.py reads it, is judged by its text and never looked up (no realpath,
+stat, glob or git), whether it lies there as typed, once `..` is folded, or only on the way through (nolookup's
+docstring). A `.env` there is refused by its name, since where it links cannot be seen; any other link there into a
+closed folder goes unseen, like the gaps above. Without a core beside this module or in the `home` file's checkout,
+(A) is off. (B) The checks run in a forked child under a 5-second budget (the block after config_lines()). Past it
+the parent judges the call by its text alone: every path as typed, no glob, git or Drive lookup, a `.env` refused by
+its name, the fence's door shut. It says so on stderr and exits without waiting for the child, which may sleep on
+until a reboot. Not covered: a tool that then uses the stuck path freezes in the tool instead of here, and wharf's
+checkpoint skips (A)'s lookups but has no budget of its own.
+
 The same decisions reach a Codex or Antigravity session through hooks/vendor_hook.py, which turns that CLI's
 PreToolUse payload into this one's and this answer into that CLI's (bin/vendor-hooks writes the entries).
 
@@ -160,11 +174,14 @@ from __future__ import annotations
 import fnmatch
 import functools
 import glob
+import importlib.util
+import io
 import itertools
 import json
 import os
 import pwd
 import re
+import select
 import shlex
 import subprocess
 import sys
@@ -182,28 +199,189 @@ CONFIG = os.path.expanduser(os.environ.get("REGATTA_CONFIG") or os.path.join("~"
 
 
 def _regatta_config():
-    return os.path.expanduser(os.environ.get("REGATTA_CONFIG") or os.path.join("~", ".config", "regatta"))
+    return CONFIG if globals().get("TEXT_ONLY") else os.path.expanduser(os.environ.get("REGATTA_CONFIG") or os.path.join("~", ".config", "regatta"))
 
 
 def _regatta_state():
-    return os.path.expanduser(os.environ.get("REGATTA_STATE") or os.path.join("~", ".local", "state", "regatta"))
+    return STATE if globals().get("TEXT_ONLY") else os.path.expanduser(os.environ.get("REGATTA_STATE") or os.path.join("~", ".local", "state", "regatta"))
 
 
 STATE = _regatta_state()
+
+
+def policy_text(path, encoding="utf-8"):
+    return _policy_read(path, encoding, TEXT_ONLY, POLICY, VERDICT_W)
 
 
 def config_lines(name):
     """The config dir's `<name>`: its non-blank lines, or [] (the core's reader, kept here so the
     guard needs no core)."""
     try:
-        with open(os.path.join(CONFIG, name), encoding="utf-8-sig") as f:
-            return [l.strip() for l in f if l.strip()]
+        return [l.strip() for l in policy_text(os.path.join(CONFIG, name), "utf-8-sig").split("\n") if l.strip()]
     except (OSError, UnicodeDecodeError):
         return []
 
 
+# ---- a stuck mount never freezes the session (the home repo's NAS-hang record of 2026-10-11, its D1 A+B) ----
+# B: run as the hook, this file forks here, before anything below it looks at the disk (the Drive glob and the
+# guarded dirs' real paths at import, every check after), and the child does all of it with the session's pipes
+# out of reach: its stdin, stdout and stderr are /dev/null and it sends its verdict up a pipe. The parent waits
+# the budget and relays the verdict. Past the budget it abandons the child, never waiting for it (a child asleep in
+# the kernel cannot be killed, and a thread asleep there would keep this process from exiting), and judges the call
+# itself by the text alone (TEXT_ONLY: nothing is looked up, a `.env` is refused by its name), saying so on stderr.
+# A fork that fails checks in place, unbounded, as before B. An import (the tests, vendor_hook's parity) never forks.
+# The budget (5 s, not D1's 2: a cold start on a busy Mac took over 1 s, and a false timeout weakens the guard) and
+# the verdict's relay live in secrets_policy, loaded before the fork from this file's own folder.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # cq: path-load own stdlib helpers beside the guard
+from secrets_policy import budget, complete as _complete, relay as _relay  # noqa: E402 — stdlib, before the fork
+
+
+def _gate() -> tuple:
+    """(stdin's text, the verdict pipe's write end in the child or None, whether to judge by the text alone). The
+    child returns at once and goes on with the rest of this file; the parent ends in _relay, or returns past the
+    budget."""
+    try:
+        raw = sys.stdin.read()
+    except (OSError, ValueError):   # fails open, as main's own read always did
+        sys.exit(0)
+    global PARENT
+    PARENT = os.getpid()
+    try:
+        r, w = os.pipe()
+        pid = os.fork()
+    except OSError:   # out of processes (abandoned children pile up): check in place, as before
+        return raw, None, False
+    if pid == 0:
+        os.close(r)
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        os.closerange(3, w)
+        os.closerange(w + 1, 1024)
+        sys.stdout = io.StringIO()   # what main prints, sent up `w` at the end
+        return raw, w, False
+    os.close(w)
+    limit = budget()
+    deadline, got, verdict = time.monotonic() + limit, b"", b""
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([r], [], [], left)[0]:
+            break
+        chunk = os.read(r, 65536)
+        if not chunk:   # the child is done: its verdict, or nothing, an allow
+            _relay(verdict or got, pid)
+        got += chunk
+        while b"\n" in got:
+            line, got = got.split(b"\n", 1)
+            try:
+                record = json.loads(line)
+                key, value = record["_policy"]
+            except (ValueError, TypeError, KeyError):   # the verdict, sent before its fence.log line: kept until EOF
+                verdict = verdict or line + b"\n"
+                continue
+            POLICY[key] = value
+    if verdict or (got and _complete(got)):   # it had decided: a deny a stalled fence.log write never undoes
+        _relay(verdict or got, pid)
+    os.close(r)   # a verdict later than this fails EPIPE in the child, which then logs nothing
+    sys.stderr.write("secrets_guard: the checks took over %gs (a stuck mount?); judged by the text alone\n" % limit)
+    return raw, None, True
+
+
+PARENT = None   # the process that forked the checks (fence_log asks)
+POLICY = {}   # completed policy reads from the child; fallback never reopens their sources
+RAW, VERDICT_W, TEXT_ONLY = _gate() if __name__ == "__main__" else (None, None, False)
+
+
+# Import after the fork so loading the parser is inside the checks' wall budget.
+from secrets_shell import (  # noqa: E402 — load the parser inside the supervised child
+    HEREDOC as HEREDOC, WRAPPERS, _PRINTF_SPEC as _PRINTF_SPEC,
+    _QUOTED_PUNCT as _QUOTED_PUNCT, _Quoted,
+    _XARGS_LONG as _XARGS_LONG, _XARGS_LONG_VALUE as _XARGS_LONG_VALUE,
+    _XARGS_OPTIONAL as _XARGS_OPTIONAL, _XARGS_VALUE as _XARGS_VALUE,
+    _exec_harmless, _filter_pos_args, _prep_shell as _prep_shell, _printf_words, _unwrap_xargs,
+    blank_single_quoted, is_redirect, segments, segments_with_seps, split_heredocs,
+    unquoted_newlines_to_semicolons as unquoted_newlines_to_semicolons, verb_of,
+)
+from secrets_policy import read_policy as _policy_read, remember as _remember, expand_home as _expand_home, snapshot as _snapshot  # noqa: E402 — supervised policy readers
+
+
+def expanduser(path):
+    return _expand_home(path, POLICY, VERDICT_W, TEXT_ONLY)
+
+
+if VERDICT_W is not None:   # retain every small policy file before discovery (the Drive glob) or a stall can block
+    for _p in [os.environ.get("CLAUDE_REPOS_JSON") or os.path.join(CONFIG, "wharf", "repos.json"),
+               os.environ.get("ACCOUNTS_FILE") or os.path.join(CONFIG, "lighthouse", "accounts.json"),
+               os.environ.get("ACCOUNT_ORCA_FILE") or str(Path.home() / ".claude" / "account-orca.json")] + [
+               os.path.join(CONFIG, k) for k in ("regatta/owner", "home", "lighthouse/vaults", "lighthouse/gated-tools",
+                                                 "lighthouse/guarded-dirs", "regatta/projects", "regatta/log-dir")]:
+        try:
+            policy_text(_p, "utf-8-sig" if _p.startswith(CONFIG + os.sep) and not _p.endswith(".json") else "utf-8")
+        except (OSError, ValueError):
+            pass
+
+
 OWNER = (config_lines("regatta/owner") or ["the owner"])[0]
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # this module, for claude-settings' path
+
+
+def _nolookup() -> object:
+    """A: the core's hooks/nolookup.py (the NAS root, the config dir's `lighthouse/nas`), loaded by its path from the
+    core beside this module, else the `home` file's checkout. None without a core: the guard runs there too, and B
+    still bounds its lookups. Not needed once the budget ran out, when nothing is looked up."""
+    if TEXT_ONLY:
+        return None
+    for d in [os.path.join(os.path.dirname(TOOLS), "regatta")] + [
+            os.path.join(expanduser(h), "modules", "regatta") for h in config_lines("home")[:1]]:
+        f = os.path.join(d, "hooks", "nolookup.py")
+        if os.path.isfile(f):
+            try:
+                spec = importlib.util.spec_from_file_location("secrets_guard_nolookup", f)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)   # cq: path-load the core's stdlib nolookup, by its path
+                return mod
+            except Exception:   # cq: broad-except a broken core never stops the guard
+                return None
+    return None
+
+
+NAS = _nolookup()
+
+
+def look_form(p: "str | os.PathLike") -> "str | None":
+    """The text the guard may stat, realpath, glob or run git on for path `p`: `p` itself off the NAS root; where it
+    only passes through the root on the way (`<root>/x/../../y`), its text with each passage cut out and the parts
+    outside kept as typed (the core's nolookup.fold), so the lookup never walks the share and a link before or after
+    a passage still resolves (a fold of the whole text would drop a `..` after a link, `u/link/../f` read as `u/f`);
+    None where the path ends under the root (A), and for every path once the budget ran out (B)."""
+    if TEXT_ONLY:
+        return None
+    if NAS is None or not NAS.under(p):
+        return os.fspath(p)
+    return NAS.fold(p, os.path.realpath)
+
+
+def may_look(p: "str | os.PathLike") -> bool:
+    """The guard may look up path text `p`, or its folded form (look_form)."""
+    return look_form(p) is not None
+
+
+def real(p: "str | os.PathLike") -> str:
+    """The real path where the guard may look, else the text, normalised."""
+    f = look_form(p)
+    return os.path.realpath(f) if f is not None else os.path.normpath(p)
+
+
+def there(p: str) -> bool:
+    """os.path.lexists where the guard may look; a path it may not look up counts as there."""
+    f = look_form(p)
+    return os.path.lexists(f) if f is not None else True
+
+
+def globbed(pattern: str) -> list:
+    """glob.glob where the guard may look, else no matches."""
+    f = look_form(pattern)
+    return glob.glob(f) if f is not None else []
 REASON = ("⛔ Drive's _secrets folder is closed to agents — no reads, no writes ({owner}, "
           "2026-09-25): {what}. Apps read their values themselves through the repo's .env "
           "link: run the app, don't open the file. Linking to it is fine (`ln -s`), and so are "
@@ -223,23 +401,19 @@ SETTINGS_REASON = ("⛔ {tool} of the live settings.json is refused: that file i
 # the messaging tool in its own process, never by an agent's tool — a Read would put a colleague's
 # number in a transcript, on any login, the employer seats included.
 FOLDERS = ("_secrets", "_contacts")
-DRIVE_GLOB = os.path.join(os.path.expanduser("~"), "Library", "CloudStorage", "GoogleDrive-*", "Shared drives", "*")
+DRIVE_GLOB = os.path.join(expanduser("~"), "Library", "CloudStorage", "GoogleDrive-*", "Shared drives", "*")
 
 
+@_snapshot(lambda: (POLICY, VERDICT_W, TEXT_ONLY))   # past the budget the walls keep the drives the child found
 def mounted():
     """The guarded folders on this Mac's Drive: each shared drive's `_secrets` and `_contacts`."""
-    return [d for f in FOLDERS for d in glob.glob(os.path.join(DRIVE_GLOB, f))]
+    return [d for f in FOLDERS for d in globbed(os.path.join(DRIVE_GLOB, f))]
 
 
 VAULTS = sorted(set(config_lines("lighthouse/vaults")) | {os.path.basename(os.path.dirname(d)) for d in mounted()})
 LITERAL = re.compile(r"(^|/)(%s)/(%s)(/|$)" % ("|".join(map(re.escape, VAULTS)), "|".join(FOLDERS))) if VAULTS else None
 CANDIDATE = re.compile(r"[^\s'\"()\[\]{},;=<>|&`]*(?:\.env|_secrets|_contacts)[^\s'\"()\[\]{},;=<>|&`]*")
 SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
-# A heredoc's opener: `<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"END-DOC"`, `<<\EOF`, `<<EOF.md`. Groups:
-# 1 the dash, 2 a quote and 3 the quoted delimiter, 4 a backslash and 5 the bare one.
-HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:(['\"])([^'\"\s]+)\2|(\\?)([A-Za-z_][A-Za-z0-9_.-]*))")
-# rtk (a token-filtering CLI) runs the command after it: `rtk grep -r` walks as grep does (2026-11-17).
-WRAPPERS = {"sudo", "command", "env", "nohup", "time", "exec", "nice", "xargs", "rtk"}
 # Never open a file's content: metadata, printing a word, and git (it stores a link as a link).
 HARMLESS = {"ls", "stat", "readlink", "realpath", "test", "[", "echo", "printf", "git"}
 LINK_ITSELF = {"rm", "unlink", "rmdir", "mv"}
@@ -320,12 +494,12 @@ SESSIONPIPE_REASON = ("⛔ `{what}` takes the private-repo gate off sessionpipe'
 
 def secrets_dirs():
     override = os.environ.get("SECRETS_GUARD_DIR")   # the tests
-    return [os.path.realpath(d) for d in ([override] if override else mounted())]
+    return [real(d) for d in ([override] if override else mounted())]
 
 
 # `lighthouse/guarded-dirs` (the docstring): absolute after `~`; a relative line would name a different
 # folder from every cwd, so it is dropped rather than guessed
-GUARDED = [os.path.realpath(p) for p in (os.path.expanduser(l) for l in config_lines("lighthouse/guarded-dirs"))
+GUARDED = [real(p) for p in (expanduser(l) for l in config_lines("lighthouse/guarded-dirs"))
            if os.path.isabs(p)]
 GUARDED_REASON = ("⛔ {what}: that folder is closed to agents (the config dir's `lighthouse/guarded-dirs`) — a "
                   "credential only its own job reads, the operations desk's token among them ({owner}'s D5-A, "
@@ -336,7 +510,7 @@ GUARDED_REASON = ("⛔ {what}: that folder is closed to agents (the config dir's
 def _tail(d):
     """The part of a guarded folder a command behind a variable still spells: below the config dir
     (`lighthouse/secrets`), else its last two names."""
-    cfg = os.path.realpath(CONFIG)
+    cfg = real(CONFIG)
     if d.startswith(cfg + os.sep):
         return d[len(cfg) + 1:]
     return os.sep.join(d.split(os.sep)[-2:])
@@ -373,27 +547,27 @@ _RIG_CFG_PREFIXES = "|".join(dict.fromkeys([
     r"\.config/regatta",
     r"\$\{?REGATTA_CONFIG(?::-[^}\s'\"]*)?\}?",
     re.escape(os.path.normpath(CONFIG)),
-    re.escape(os.path.realpath(CONFIG)),
+    re.escape(real(CONFIG)),
 ]))
 _RIG_STATE_PREFIXES = "|".join(dict.fromkeys([
     r"\.local/state/regatta",
     r"\$\{?REGATTA_STATE(?::-[^}\s'\"]*)?\}?",
     re.escape(os.path.normpath(STATE)),
-    re.escape(os.path.realpath(STATE)),
+    re.escape(real(STATE)),
 ]))
 MAIL_RIGS = ("gmail-rig", "outlook-rig")
 _MAIL_RIG = r"(?:gmail-rig|outlook-rig)/[^/\s'\"]+"
 _MAIL_CLIENT = r"(?:client\.json|\.client\.json\.[^/\s'\"]+\.tmp)"
 _MAIL_TOKEN = r"(?:token\.json|\.token\.json\.[^/\s'\"]+\.tmp)"
 _COMMS_STATE = r"comms/(?:[^/\s'\"]+/proposals\.json|salt)"
-_DISCORD_CHANNEL_DIRS = ([os.path.expanduser(os.environ["DISCORD_STATE_DIR"])]
+_DISCORD_CHANNEL_DIRS = ([expanduser(os.environ["DISCORD_STATE_DIR"])]
                          if os.environ.get("DISCORD_STATE_DIR") else [])
 if os.environ.get("CLAUDE_CONFIG_DIR"):
-    _DISCORD_CHANNEL_DIRS.append(os.path.join(os.path.expanduser(os.environ["CLAUDE_CONFIG_DIR"]), "channels", "discord"))
+    _DISCORD_CHANNEL_DIRS.append(os.path.join(expanduser(os.environ["CLAUDE_CONFIG_DIR"]), "channels", "discord"))
 _DISCORD_STATE_PREFIXES = "|".join(dict.fromkeys([
     r"(?:\.claude[^/\s'\"]*|\$\{?CLAUDE_CONFIG_DIR\}?|claude-profiles/[^/\s'\"]+/home)/channels/discord",
     r"\$\{?DISCORD_STATE_DIR(?::-[^}\s'\"]*)?\}?",
-    *[re.escape(resolve(p)) for p in _DISCORD_CHANNEL_DIRS for resolve in (os.path.normpath, os.path.realpath)],
+    *[re.escape(resolve(p)) for p in _DISCORD_CHANNEL_DIRS for resolve in (os.path.normpath, real)],
 ]))
 _CLI_FLAGS = re.IGNORECASE if DARWIN else 0
 CLI_LOGINS_LITERAL = re.compile(
@@ -433,11 +607,11 @@ def registry_homes(provider):
         registry = os.environ.get("ACCOUNTS_FILE") or os.path.join(_regatta_config(), "lighthouse", "accounts.json")
         orca = os.environ.get("ACCOUNT_ORCA_FILE") or os.path.join(base, ".claude", "account-orca.json")
         try:
-            rows = json.loads(Path(registry).expanduser().read_text(encoding="utf-8")).get("accounts") or []
+            rows = json.loads(policy_text(registry)).get("accounts") or []
         except (OSError, ValueError, UnicodeError, AttributeError, RecursionError):
             continue  # the guard's existing literal rules still close conventional login paths
         try:
-            synced = json.loads(Path(orca).expanduser().read_text(encoding="utf-8"))
+            synced = json.loads(policy_text(orca))
         except (OSError, ValueError, UnicodeError, RecursionError):
             synced = {}
         for row in rows if isinstance(rows, list) else []:
@@ -447,7 +621,7 @@ def registry_homes(provider):
             entry = (synced.get(label) or {}) if isinstance(synced, dict) and isinstance(label, str) else {}
             raw = entry.get("home") if row.get("via") == "orca" and isinstance(entry, dict) else row.get("home")
             if isinstance(raw, str) and raw:
-                path = os.path.join(base, raw[2:]) if raw.startswith("~/") else os.path.expanduser(raw)
+                path = os.path.join(base, raw[2:]) if raw.startswith("~/") else expanduser(raw)
                 if os.path.isabs(path):
                     homes.add(path)
     return homes
@@ -457,25 +631,25 @@ def claude_homes():
     """Every Claude home this Mac may have whose `.oauth-token` is guarded, without importing the core."""
     homes = registry_homes("claude")
     if os.environ.get("CLAUDE_CONFIG_DIR"):
-        homes.add(os.path.expanduser(os.environ["CLAUDE_CONFIG_DIR"]))
+        homes.add(expanduser(os.environ["CLAUDE_CONFIG_DIR"]))
     for h in own_homes():
         homes.add(os.path.join(h, ".claude"))
-        homes |= set(glob.glob(os.path.join(h, ".claude-*")))
-    orca = os.environ.get("ACCOUNT_ORCA_DATA") or os.path.join(os.path.expanduser("~"), "Library", "Application Support", "orca")
-    homes |= set(glob.glob(os.path.join(orca, "claude-profiles", "*", "home")))
+        homes |= set(globbed(os.path.join(h, ".claude-*")))
+    orca = os.environ.get("ACCOUNT_ORCA_DATA") or os.path.join(expanduser("~"), "Library", "Application Support", "orca")
+    homes |= set(globbed(os.path.join(orca, "claude-profiles", "*", "home")))
     return sorted(h for h in homes if h)
 
 
 def codex_homes():
     """Every Codex home this Mac may have (the docstring); registry homes found by their shape, without the core."""
-    home = os.path.expanduser("~")
+    home = expanduser("~")
     homes = {os.environ.get("CODEX_HOME") or "", os.path.join(home, ".codex")} | registry_homes("codex")
-    homes |= set(glob.glob(os.path.join(home, ".codex-*")))
+    homes |= set(globbed(os.path.join(home, ".codex-*")))
     # Orca's own data folder only (lighthouse's `account`, ORCA_DATA): a glob over every app's folder lstat'd
     # TCC-guarded ones on every tool call (the finish review, 2026-10-31); another app's login, spelled, still
     # meets CLI_LOGINS_LITERAL by its `codex-accounts/<id>/home` shape
     orca = os.environ.get("ACCOUNT_ORCA_DATA") or os.path.join(home, "Library", "Application Support", "orca")
-    homes |= set(glob.glob(os.path.join(orca, "codex-accounts", "*", "home")))
+    homes |= set(globbed(os.path.join(orca, "codex-accounts", "*", "home")))
     return sorted(h for h in homes if h)
 
 
@@ -483,25 +657,29 @@ def own_homes():
     """`~` and the user's own home by uid. A Linux agy build turn moves HOME to its scratch box while it runs
     as its builder user (never the node's own, D1-B), whose native sign-in and hooks then sit outside `~` at the
     same uid."""
-    homes = [os.path.expanduser("~")]
+    homes = [expanduser("~")]
+    if TEXT_ONLY:
+        return POLICY.get("homes", homes)
     try:
         homes.append(pwd.getpwuid(os.getuid()).pw_dir)
     except (KeyError, OSError):
         pass
-    return [h for i, h in enumerate(homes) if h and h not in homes[:i]]
+    homes = [h for i, h in enumerate(homes) if h and h not in homes[:i]]
+    _remember(POLICY, VERDICT_W, "homes", homes)
+    return homes
 
 
 def own_login_homes():
     """Each own home's per-login agy homes, `<home>/.regatta-logins/<label>/.gemini` (login_road's node_home): a
     builder with no registry picks from them (agybuild's own-limits walk), so registry_homes never names them there
     (the build review's item 8)."""
-    return {g for h in own_homes() for g in glob.glob(os.path.join(h, ".regatta-logins", "*", ".gemini"))}
+    return {g for h in own_homes() for g in globbed(os.path.join(h, ".regatta-logins", "*", ".gemini"))}
 
 
 def ag_home():
     # Linux agy ignores GEMINI_CLI_HOME; guard its native home and hook file even with an override set.
     return ((None if sys.platform.startswith("linux") else os.environ.get("GEMINI_CLI_HOME"))
-            or os.path.join(os.path.expanduser("~"), ".gemini"))
+            or os.path.join(expanduser("~"), ".gemini"))
 
 
 def cli_logins():
@@ -516,7 +694,7 @@ def cli_logins():
     files += [os.path.join(h, "channels", "discord", ".env") for h in claude_homes()]
     files += [os.path.join(h, ".claude", "channels", "discord", ".env") for h in own_homes()]
     if os.environ.get("DISCORD_STATE_DIR"):
-        files.append(os.path.join(os.path.expanduser(os.environ["DISCORD_STATE_DIR"]), ".env"))
+        files.append(os.path.join(expanduser(os.environ["DISCORD_STATE_DIR"]), ".env"))
     files += [os.path.join(h, "auth.json") for h in codex_homes()]
     homes = {os.path.join(h, ".gemini") for h in own_homes()} | {os.environ.get("GEMINI_CLI_HOME") or ag_home()}
     homes |= registry_homes("antigravity") | own_login_homes()
@@ -525,7 +703,7 @@ def cli_logins():
     registered += [os.path.join(h, "antigravity-cli", "antigravity-oauth-token") for h in registry_homes("antigravity")]
     for ag in homes:
         for n in AG_LOGINS:
-            files += [os.path.join(ag, n)] + glob.glob(os.path.join(ag, "*", n)) + glob.glob(os.path.join(ag, "*", "*", n))
+            files += [os.path.join(ag, n)] + globbed(os.path.join(ag, "*", n)) + globbed(os.path.join(ag, "*", "*", n))
     for cfg in {_regatta_config()} | {os.path.join(h, ".config", "regatta") for h in own_homes()}:
         files.append(os.path.join(cfg, "discord-rig", "bot.json"))
         files += [os.path.join(cfg, "telegram-rig", n) for n in TG_CONFIG_LOGINS]
@@ -535,7 +713,7 @@ def cli_logins():
         files += [os.path.join(st, "telegram-rig", n) for n in TG_STATE_LOGINS]
         files += comms_state_logins(st)
     files += anchor_logins()
-    return sorted({os.path.realpath(f) for f in files if os.path.lexists(f)} | {os.path.realpath(f) for f in registered})
+    return sorted({real(f) for f in files if there(f)} | {real(f) for f in registered})
 
 
 def _anchor_dir_rows(base: str) -> list:
@@ -570,7 +748,7 @@ def _anchor_roots(projects: Path, proj_bases: list) -> list:
     for base_dir in proj_bases:
         try:
             esc = glob.escape(str(base_dir))
-            for reg in glob.glob(os.path.join(esc, "*", ".regatta")) + glob.glob(os.path.join(esc, "*", "*", ".regatta")):
+            for reg in globbed(os.path.join(esc, "*", ".regatta")) + globbed(os.path.join(esc, "*", "*", ".regatta")):
                 add(Path(reg).parent)
         except Exception:   # cq: broad-except unreadable projects dir skips its glob
             continue
@@ -589,20 +767,20 @@ def anchor_logins() -> list:
     for root in _anchor_roots(projects, proj_bases):
         try:
             rows = _anchor_dir_rows(str(root / ".regatta" / "comms-state"))
-            out += [os.path.realpath(f) for f in rows if os.path.lexists(f)]
+            out += [real(f) for f in rows if there(f)]
         except Exception:   # cq: broad-except one anchor's failure drops only its rows
             continue
     return list(dict.fromkeys(out))
 
 def _mail_logins(base: str, name: str) -> list:
     return [p for rig in MAIL_RIGS for pattern in (name, f".{name}.*.tmp")
-            for p in glob.glob(os.path.join(glob.escape(base), rig, "*", pattern))]
+            for p in globbed(os.path.join(glob.escape(base), rig, "*", pattern))]
 
 
 def comms_state_logins(state: str) -> list:
     """Mail credentials and contact data in either the state dir or a scope's own state root."""
     return ([os.path.join(state, "comms", "salt")]
-            + glob.glob(os.path.join(glob.escape(state), "comms", "*", "proposals.json"))
+            + globbed(os.path.join(glob.escape(state), "comms", "*", "proposals.json"))
             + _mail_logins(state, "token.json"))
 
 
@@ -621,7 +799,7 @@ def cli_hooks_files():
     out = [os.path.join(h, n) for h in codex_homes() for n in ("hooks.json", "config.toml")]
     agy = {ag_home()} | {os.path.join(h, ".gemini") for h in own_homes()} | registry_homes("antigravity") | own_login_homes()
     out += [os.path.join(g, "config", "hooks.json") for g in agy]
-    return {os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p)) for p in out}
+    return {os.path.join(real(os.path.dirname(p)), os.path.basename(p)) for p in out}
 
 
 class Rules:
@@ -632,23 +810,34 @@ class Rules:
 
     def __init__(self, dirs: list, literal: object, candidate: object, harmless: set,
                  fence: bool = False, files: bool = False, anchor_grep: bool = False,
-                 custody_git: bool = False) -> None:
+                 custody_git: bool = False, env_names: bool = False) -> None:
         self.dirs, self.literal, self.candidate, self.harmless, self.fence = dirs, literal, candidate, harmless, fence
         self.files = files   # the wall's entries are files (the CLI logins): a word the shell expands is judged by its matches
+        self.env_names = env_names   # the secrets wall: a `.env` whose link cannot be looked up is refused by its name
         self.anchor_grep = anchor_grep
         # git's own walks (`add -f`, `clean -x`, `diff --no-index`…) judged against the wall: the custody
         # wall's alone; every other wall keeps main's reading of git (the bulletin's tracked file, the
         # guarded and secrets dirs; comms-s5's landing review)
         self.custody_git = custody_git
-        self.present = [d for d in dirs if os.path.lexists(d)] if fence or files else dirs
+        self.present = [d for d in dirs if there(d)] if fence or files else dirs
         self.dirs_cmp = [_fold(d) for d in dirs]
         self.present_cmp = [_fold(d) for d in self.present]
 
 
+def joined(path: str, cwd: str) -> str:
+    """Home and variable expansion relative to cwd; fallback uses completed expansions without lookups."""
+    p = expanduser(os.path.expandvars(path))
+    return p if os.path.isabs(p) else os.path.join(cwd, p)
+
+
+# A repo's `.env` and its variants, which may link into the vault; not the `.env.example` beside them
+ENV_NAME = re.compile(r"^\.env(?:\.(?!example$)[^/]*)?$")
+
+
 def resolve(path, cwd, follow=True):
-    p = os.path.expanduser(os.path.expandvars(path))
-    if not os.path.isabs(p):
-        p = os.path.join(cwd, p)
+    p = look_form(joined(path, cwd))
+    if p is None:   # under the NAS root, or past the budget: the text, `..` folded (nolookup's docstring)
+        return os.path.normpath(joined(path, cwd))
     if follow:
         return os.path.realpath(p)
     return os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
@@ -670,6 +859,8 @@ def inside(path: str, cwd: str, r: Rules, follow: bool = True) -> bool:
             if any(x.startswith(d + os.sep) for d in r.dirs_cmp):
                 return True
     p = resolve(path, cwd, follow)
+    if r.env_names and follow and ENV_NAME.match(_fold(os.path.basename(p))) and not may_look(joined(path, cwd)):
+        return True   # where it links cannot be looked up: a .env is refused by its name (`.ENV` too, on a Mac's disk)
     # A relative filename is still closed before creation, when discovery has no entry for it.
     if r.files and r.literal and r.literal.search(p):
         return True
@@ -724,8 +915,9 @@ def expand(word: str, cwd: str) -> list:
     """The shell's matches of a word with `*?[` (at most 2000), else the word itself."""
     if not any(c in word for c in "*?["):
         return [word]
-    e = os.path.expanduser(os.path.expandvars(word))
-    pat = e if os.path.isabs(e) else os.path.join(cwd, e)
+    pat = look_form(joined(word, cwd))
+    if pat is None:   # no glob under the NAS root, nor past the budget: the word as typed
+        return [word]
     hits = list(itertools.islice(glob.iglob(pat), 2000))
     if DARWIN:
         seen = {_fold(os.path.abspath(h)) for h in hits}
@@ -739,140 +931,6 @@ def expand(word: str, cwd: str) -> list:
     else:
         hits = hits or _iglob_icase(pat)
     return hits or [word]
-
-
-class _Quoted(str):
-    """A word token whose shell punctuation was quoted or escaped (`\\;`, `';'`, `\\(`, `'>'`…)."""
-
-
-_QUOTED_PUNCT = "\x00"
-
-
-def unquoted_newlines_to_semicolons(cmd):
-    out, quote, esc = [], None, False
-    for ch in cmd:
-        if esc:
-            esc = False
-        elif ch == "\\" and quote != "'":
-            esc = True
-        elif quote:
-            quote = None if ch == quote else quote
-        elif ch in "'\"":
-            quote = ch
-        elif ch == "\n":
-            ch = ";"
-        out.append(ch)
-    return "".join(out)
-
-
-def _prep_shell(cmd):
-    """Unquoted newlines → `;`, and quoted or escaped `;&|()<>` marked so shlex's stripped tokens
-    keep `find … \\; -exec …`, `';'`, `\\( … \\)` and `'>'` inside the command (round 3 S3, 2026-11-07)."""
-    out, quote, esc = [], None, False
-    for ch in cmd.replace(_QUOTED_PUNCT, ""):
-        if esc:
-            esc = False
-            out.append(ch + (_QUOTED_PUNCT if ch in ";&|()<>" else ""))
-            continue
-        if ch == "\\" and quote != "'":
-            esc = True
-            out.append(ch)
-            continue
-        if quote:
-            if ch == quote:
-                quote = None
-                out.append(ch)
-            else:
-                out.append(ch + (_QUOTED_PUNCT if ch in ";&|()<>" else ""))
-            continue
-        if ch in "'\"":
-            quote = ch
-            out.append(ch)
-            continue
-        out.append(";" if ch == "\n" else ch)
-    return "".join(out)
-
-
-def segments_with_seps(cmd):
-    """[(simple command's words, the separator token before it — '' for the first)]."""
-    lex = shlex.shlex(_prep_shell(cmd), posix=True, punctuation_chars=True)
-    lex.whitespace_split = True
-    lex.commenters = ""
-    seg, sep = [], ""
-    for tok in lex:
-        clean = tok.replace(_QUOTED_PUNCT, "")
-        # `<(` and `>(` open a process substitution: a command of its own (review S2e, 2026-10-16)
-        if clean and _QUOTED_PUNCT not in tok and (
-                set(clean) <= set(";&|()") or (clean.endswith("(") and set(clean) <= set("<>("))):
-            if seg:
-                yield seg, sep
-            seg, sep = [], clean
-        else:
-            seg.append(_Quoted(clean) if _QUOTED_PUNCT in tok and set(clean) <= set("<>&0123456789") else clean)
-    if seg:
-        yield seg, sep
-
-
-def segments(cmd):
-    for seg, _ in segments_with_seps(cmd):
-        yield seg
-
-
-def is_redirect(tok):
-    return (not isinstance(tok, _Quoted) and bool(tok)
-            and set(tok) <= set("<>&0123456789") and bool(set(tok) & set("<>")))
-
-
-def blank_single_quoted(cmd):
-    """cmd with each single-quoted span outside double quotes emptied and each `\\``, `\\$` dropped:
-    what is left is where bash runs `$(…)` and backticks. A `'[^']*'` regex took the apostrophe
-    in "the owner's `…`" for a quote and hid the backticks (review S2b, 2026-10-16)."""
-    out, quote, i = [], None, 0
-    while i < len(cmd):
-        ch = cmd[i]
-        if quote == "'":
-            if ch == "'":
-                quote = None
-                out.append(ch)
-            i += 1
-            continue
-        if ch == "\\":
-            nxt = cmd[i + 1:i + 2]
-            out.append("_" if nxt in ("`", "$") and nxt else ch + nxt)
-            i += 2
-            continue
-        if quote == '"':
-            if ch == '"':
-                quote = None
-        elif ch in "'\"":
-            quote = ch
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def split_heredocs(cmd):
-    """The command without its heredoc bodies, and [(the line that opens one, its body, whether
-    its delimiter is quoted)]: an unquoted one's body still runs `$(…)` and backticks."""
-    lines, kept, bodies, i = cmd.split("\n"), [], [], 0
-    while i < len(lines):
-        line = lines[i]
-        kept.append(line)
-        i += 1
-        for m in HEREDOC.finditer(line):
-            delim, body = m.group(3) or m.group(5), []
-            while i < len(lines) and (lines[i].lstrip("\t") if m.group(1) else lines[i]) != delim:
-                body.append(lines[i])
-                i += 1
-            i += 1
-            bodies.append((line, "\n".join(body), bool(m.group(2) or m.group(4))))
-    return "\n".join(kept), bodies
-
-
-def verb_of(words):
-    while words and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]) or words[0] in WRAPPERS):
-        words = words[1:]
-    return os.path.basename(words[0]) if words else ""
 
 
 SHELL_OPS = {";", "&", "&&", "|", "||", "|&"}
@@ -895,7 +953,7 @@ def code_hit(verb, code, cwd, r, depth):
             hit = re.search(pattern, code, r.literal.flags)
             if hit:
                 return f"`{verb}` code that names {hit.group()}"
-        home = os.path.realpath(os.path.expanduser("~")).rstrip(os.sep) + os.sep
+        home = real(expanduser("~")).rstrip(os.sep) + os.sep
         for path in r.dirs:
             forms = [path]
             if path.startswith(home):
@@ -1113,7 +1171,7 @@ def fence_hit(verb, rest, args, cwd, r, piped=False):
             words = words[1:]
         if verb in COPIERS:
             words = words[:-1]
-        found = [m for a in words for m in expand(a, cwd) if os.path.lexists(resolve(m, cwd))]
+        found = [m for a in words for m in expand(a, cwd) if there(resolve(m, cwd))]
         depth = _find_depth(rest) if verb == "find" else None
 
         def reaches(m):
@@ -1129,19 +1187,13 @@ def fence_hit(verb, rest, args, cwd, r, piped=False):
         if hit:
             return f"`{verb}` over {hit}, which holds the folder", args
         # GNU find with no path walks the cwd (a Linux host; BSD find refuses one), as the other walls judge it
-        if walks and (verb in CWD_WALKERS or (verb == "find" and not words)) and not any(os.path.isdir(resolve(m, cwd)) for m in found) and holds(cwd, cwd, r):
+        # a NAS path counts as a folder the walker walks, never as a sign it walks the cwd; past the budget no word
+        # counts as one (an unset `$X` the shell drops leaves the walker on the cwd), which fails closed
+        if walks and (verb in CWD_WALKERS or (verb == "find" and not words)) and not any(
+                (NAS is not None and NAS.under(x)) or (not TEXT_ONLY and os.path.isdir(x))
+                for x in (resolve(m, cwd) for m in found)) and holds(cwd, cwd, r):
             return f"`{verb}` over {cwd}, which holds the folder", args
     return None, args
-
-
-def _exec_harmless(rest, harmless):
-    """A `find`'s -exec/-execdir/-ok/-okdir commands are each one whose verb is in `harmless` (none is too).
-    Only a rule whose harmless verbs name `find` asks (the bulletin's): there a find that runs nothing, or
-    runs a grep, is no run of its file, while `-exec python3 {}` is judged as the walk it is."""
-    for i, w in enumerate(rest[:-1]):
-        if w in ("-exec", "-execdir", "-ok", "-okdir") and os.path.basename(rest[i + 1]) not in harmless:
-            return False
-    return True
 
 
 def _step_dir_cmd(verb: str, args: list, cwd: str, stack: list, r: Rules) -> tuple:
@@ -1157,7 +1209,7 @@ def _step_dir_cmd(verb: str, args: list, cwd: str, stack: list, r: Rules) -> tup
             nxt = stack.pop()
             stack.append(cwd)
             return True, nxt
-        return True, os.path.expanduser("~")
+        return True, expanduser("~")
     if verb == "pushd":
         stack.append(cwd)
     target = expand(args[0], cwd)[0] if (r.fence or r.files) else args[0]
@@ -1210,57 +1262,6 @@ def _unwrap_env(words: list, cmd_cwd: str, r: Rules) -> tuple:
         else:
             break
     return words, cmd_cwd
-
-
-# xargs' short options, GNU's and BSD's together, read as getopt reads a word: left to right, and the first option
-# that takes a value ends the word, its value the rest of the word or else the next word (`-0I{}`, `-rI{}`, `-Ipath`:
-# the `a` in `path` is I's value, never `-a`; the narrow round's findings 1, 2 and 5, comms S5). GNU's `-e`, `-i`
-# and `-l` take an optional value, attached only; `-i` alone is `-I {}`.
-_XARGS_VALUE = frozenset("adEIJLnPRSs")
-_XARGS_OPTIONAL = frozenset("eil")
-_XARGS_LONG = ("arg-file", "delimiter", "eof", "exit", "interactive", "max-args", "max-chars", "max-lines",
-               "max-procs", "no-run-if-empty", "null", "open-tty", "process-slot-var", "replace", "show-limits",
-               "verbose", "version", "help")
-_XARGS_LONG_VALUE = frozenset({"arg-file", "delimiter", "max-args", "max-chars", "max-procs", "process-slot-var"})
-
-
-def _unwrap_xargs(words: list) -> tuple:
-    """Strip `xargs` and its options, returning (remaining words, -a files, the replacement string or "").
-    getopt takes a long option's unambiguous prefix (`--arg=F`); an ambiguous one is read as each name it could be."""
-    words, arg_files, repl = words[1:], [], ""
-    while words:
-        w, take = words[0], 1
-        if w == "--":
-            words = words[1:]
-            break
-        if not w.startswith("-") or w == "-":
-            break
-        if w.startswith("--"):
-            name, eq, val = w[2:].partition("=")
-            names = [n for n in _XARGS_LONG if n.startswith(name)]
-            if not eq and set(names) & _XARGS_LONG_VALUE and len(words) > 1:
-                val, take = words[1], 2
-            if "arg-file" in names and (eq or take == 2):
-                arg_files.append(val)
-            if "replace" in names:
-                repl = val or "{}"
-        else:
-            for i, c in enumerate(w[1:], 1):
-                if c in _XARGS_VALUE:
-                    val = w[i + 1:]
-                    if not val and len(words) > 1:
-                        val, take = words[1], 2
-                    if c == "a" and val:
-                        arg_files.append(val)
-                    elif c in "IJ" and val:
-                        repl = val
-                    break
-                if c in _XARGS_OPTIONAL:
-                    if c == "i":
-                        repl = w[i + 1:] or "{}"
-                    break
-        words = words[take:]
-    return words, arg_files, repl
 
 
 def _unwrap_cmd(words: list, cwd: str, r: Rules) -> tuple:
@@ -1323,7 +1324,7 @@ def _git_clean_env(rp: str, *, ceiling: bool = True) -> dict:
     """Clean env for git inspection: strips all GIT_* vars and optionally sets ceiling above rp."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     if ceiling:
-        parent = os.path.dirname(os.path.realpath(rp))
+        parent = os.path.dirname(real(rp))
         if parent:
             env["GIT_CEILING_DIRECTORIES"] = parent
     return env
@@ -1332,6 +1333,8 @@ def _git_clean_env(rp: str, *, ceiling: bool = True) -> dict:
 def _git_clean_run(args: list, rp: str, stdin_bytes: bytes | None = None, *, ceiling: bool = True) -> subprocess.CompletedProcess | None:
     """Run git in rp with hooks, fsmonitor and custom excludes disabled; ignore lines matched by
     exact case, as ripgrep matches them (a repo's core.ignorecase would let a miscased line pass)."""
+    if not may_look(rp):   # no git under the NAS root, nor past the budget (the callers refuse or allow nothing)
+        return None
     cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.excludesFile=", "-c", "core.ignorecase=false", "-C", rp] + args
     try:
         return subprocess.run(cmd, input=stdin_bytes, capture_output=True, env=_git_clean_env(rp, ceiling=ceiling), timeout=5)
@@ -1351,10 +1354,12 @@ def _has_unignored_custody(target: str, cwd: str, r: Rules) -> bool:
     held = _held_rows_under(rp, r)
     if not held:
         return False
+    if not may_look(rp):   # its repo cannot be read (the NAS root, or past the budget): the rows count as unignored
+        return True
     top_r = _git_clean_run(["rev-parse", "--show-toplevel"], rp, ceiling=False)
     if top_r is None or top_r.returncode != 0:
         return False
-    real_top = os.path.realpath(top_r.stdout.decode("utf-8", "replace").strip())
+    real_top = real(top_r.stdout.decode("utf-8", "replace").strip())
     rels = []
     for d in held:
         try:
@@ -1455,10 +1460,10 @@ def _implicit_diff_no_index(rp: str, sub_args: list) -> bool:
     top = _git_clean_run(["rev-parse", "--show-toplevel"], rp, ceiling=False)
     if top is None or top.returncode != 0:
         return True
-    real_top = _fold(os.path.realpath(top.stdout.decode("utf-8", "replace").strip())).rstrip(os.sep)
+    real_top = _fold(real(top.stdout.decode("utf-8", "replace").strip())).rstrip(os.sep)
     for a in sub_args:
         resolved = resolve(a, rp)
-        if os.path.exists(resolved):
+        if not may_look(resolved) or os.path.exists(resolved):
             folded = _fold(resolved)
             if folded != real_top and not folded.startswith(real_top + os.sep):
                 return True
@@ -1502,7 +1507,6 @@ def _git_nonfence_hit(rest: list, cwd: str, r: Rules) -> str | None:
     return None
 
 
-_PRINTF_SPEC = re.compile(r"%(%|[-+ #0]*\d*(?:\.\d+)?[a-zA-Z])")
 _FILTER_VAL_OPTS = {
     "head": {"-n", "-c", "--lines", "--bytes"},
     "tail": {"-n", "-c", "--lines", "--bytes"},
@@ -1520,52 +1524,6 @@ _FILTER_VAL_OPTS = {
     "nawk": {"-F", "--field-separator", "-v", "--assign", "-f", "--file"},
 }
 _PASSTHROUGH_SIMPLE = {"cat", "tac", "rev", "strings"}
-
-
-def _printf_words(vals: list) -> list:
-    if not vals:
-        return []
-    fmt = vals[0].replace("\\n", "\n").replace("\\t", "\t").replace("\\0", "\n")
-    if "%" not in fmt:
-        return [tok for v in vals for tok in v.replace("\\n", "\n").replace("\\t", "\t").replace("\\0", "\n").split()]
-    fargs = vals[1:]
-    out, idx, specs = [], 0, 0
-    while True:
-        used = [False]
-
-        def _sub(m: re.Match) -> str:
-            nonlocal idx
-            if m.group(1) == "%":
-                return "%"
-            used[0] = True
-            val = fargs[idx] if idx < len(fargs) else ""
-            idx += 1
-            return val.replace("\\n", "\n").replace("\\t", "\t").replace("\\0", "\n") if m.group(1).endswith("b") else val
-
-        out.append(_PRINTF_SPEC.sub(_sub, fmt))
-        specs += 1
-        if not used[0] or idx >= len(fargs) or specs > 2000:
-            break
-    return [tok for chunk in out for tok in chunk.split()]
-
-
-def _filter_pos_args(rest: list, val_opts: set) -> tuple[list, list]:
-    opts, pos, skip, stop = [], [], False, False
-    for w in rest:
-        if skip:
-            skip = False
-        elif stop:
-            pos.append(w)
-        elif w == "--":
-            stop = True
-        elif w in val_opts:
-            opts.append(w)
-            skip = True
-        elif w.startswith("-") and w != "-":
-            opts.append(w)
-        else:
-            pos.append(w)
-    return opts, pos
 
 
 def _is_stdin_passthrough(verb: str, rest: list, opts: list) -> bool:
@@ -1670,7 +1628,7 @@ def _nonfence_walk_hit(verb: str, rest: list, opts: list, cmd_cwd: str, r: Rules
         if holds(a, cmd_cwd, r):
             return f"`{verb}` over {a}, which holds the folder"
     if walks and (is_rec_grep or verb in WALKS_BY_DEFAULT):
-        found = [m for a in words for m in expand(a, cmd_cwd) if os.path.lexists(resolve(m, cmd_cwd))]
+        found = [m for a in words for m in expand(a, cmd_cwd) if there(resolve(m, cmd_cwd))]
         if not found and holds(cmd_cwd, cmd_cwd, r):
             return f"`{verb}` over {cmd_cwd}, which holds the folder"
     return None
@@ -1961,7 +1919,7 @@ def _main_bash_hit(cmd, cwd, r, depth=0):
         opts = [w for w in rest if w.startswith("-")]
         args = [w for w in rest if not w.startswith("-")]
         if verb == "cd" or (r.fence and verb == "pushd"):   # the fence takes a glob's first match, as the shell does
-            cwd = resolve(expand(args[0], cwd)[0] if r.fence else args[0], cwd) if args else os.path.expanduser("~")
+            cwd = resolve(expand(args[0], cwd)[0] if r.fence else args[0], cwd) if args else expanduser("~")
             continue
         if (verb == "secrets" or any(w.endswith("bin/secrets") for w in words)) and "--fix" in words:
             return ("`secrets check --fix` — link with `ln -s`; empty placeholders arrive at the "
@@ -2074,7 +2032,7 @@ def _is_script(word):
     """A command word that names a script by its path (`bin/memo`, `<home>/…/hooks/bulletin.py`), not a
     system tool or one that runs its arguments as a command."""
     base = os.path.basename(word)
-    return ("/" in word and not _tool(word) and not os.path.expanduser(word).startswith(SYSTEM_DIRS)
+    return ("/" in word and not _tool(word) and not expanduser(word).startswith(SYSTEM_DIRS)
             and base not in SHELL and base not in RUNNERS and not INTERPRETER.match(base))
 
 
@@ -2246,8 +2204,8 @@ def sheep():
 def module_tool(module, name):
     """A regatta module's bin tool by the path a session can run (the `home` file's checkout), else its bare name."""
     base = config_lines("home")
-    if base and os.path.isfile(os.path.join(os.path.expanduser(base[0]), "modules", module, "bin", name)):
-        return os.path.join(os.path.expanduser(base[0]), "modules", module, "bin", name)
+    if not TEXT_ONLY and base and os.path.isfile(os.path.join(expanduser(base[0]), "modules", module, "bin", name)):
+        return os.path.join(expanduser(base[0]), "modules", module, "bin", name)
     return name
 
 
@@ -2288,16 +2246,14 @@ def module_tool(module, name):
 #   running Codex shell (write_stdin) is judged at the start, so a `cd` that shell already ran is not seen.
 #   Left to intent, as the rule from before always did: `claude --project-config-root <scope>`, a
 #   launch flag that names the project dir, and a directory move the user makes in Claude Code itself.
-# Every refusal appends one line to the log dir's fence.log — time, scope, tool, cwd, session — and
-# never the path asked for: the weekly dream reads that log (G3), and a file name inside the scope is
-# the scope's.
+# Refusals inside the budget append time, scope, tool, cwd and session to fence.log, never the requested path.
+# Fallback skips logging: that filesystem may be stalled too. The weekly dream reads the log (G3).
 
 def _registry():
     """(repos, scopes), as the core's scope_registry(): ({}, {}) when the registry cannot be read."""
     p = os.environ.get("CLAUDE_REPOS_JSON") or os.path.join(CONFIG, "wharf", "repos.json")
     try:
-        with open(p, encoding="utf-8") as f:
-            d = json.load(f)
+        d = json.loads(policy_text(p))
         repos, scopes = d.get("repos") or {}, d.get("scopes") or {}
         return (repos, scopes) if isinstance(repos, dict) and isinstance(scopes, dict) else ({}, {})
     except (OSError, ValueError, AttributeError):
@@ -2306,7 +2262,7 @@ def _registry():
 
 def _path_key(name, default):
     v = (config_lines("regatta/" + name) or [""])[0]
-    return Path(v).expanduser() if v and os.path.isabs(os.path.expanduser(v)) else default
+    return Path(expanduser(v)) if v and os.path.isabs(expanduser(v)) else default
 
 
 def _members(scope, repos):
@@ -2325,13 +2281,13 @@ def _login_dirs(home):
     that exists, the Orca logins read back included, in the core's order (account_rows, account_home)."""
     def load(p):
         try:
-            return json.loads(Path(p).read_text())
+            return json.loads(policy_text(p))
         except Exception:
             return None
     orca = os.environ.get("ACCOUNT_ORCA_FILE") or str(home / ".claude" / "account-orca.json")
     try:
         f = os.environ.get("ACCOUNTS_FILE") or os.path.join(CONFIG, "lighthouse", "accounts.json")
-        rows = json.loads(Path(f).read_text(encoding="utf-8")).get("accounts") or []
+        rows = json.loads(policy_text(f)).get("accounts") or []
     except (OSError, ValueError, AttributeError):
         rows = []
     rows = [dict(a) for a in rows or [] if isinstance(a, dict)]
@@ -2352,13 +2308,16 @@ def _login_dirs(home):
             d = None
         if d and d not in out:
             out.append(d)
-    return [d for d in out if d.is_dir()]
+    return [d for d in out if not may_look(str(d)) or d.is_dir()]
 
 
 @functools.lru_cache(maxsize=None)   # scope_paths() and _scratch() both ask, once per hook call
+@_snapshot(lambda: (POLICY, VERDICT_W, TEXT_ONLY), paths=True)
 def _trees(top):
     """[Path] — a checkout and every `git worktree list` entry, one per real folder, the first form kept."""
     trees = [top]
+    if not may_look(str(top)):   # no git under the NAS root, nor past the budget
+        return tuple(trees)
     try:
         env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_TERMINAL_PROMPT": "0"}
         g = subprocess.run(["git", "-C", str(top), "worktree", "list", "--porcelain"],
@@ -2366,14 +2325,12 @@ def _trees(top):
         trees += [Path(l[len("worktree "):]) for l in g.stdout.splitlines() if l.startswith("worktree ")] if g.returncode == 0 else []
     except (OSError, subprocess.SubprocessError):
         pass
-    return tuple(t for n, t in enumerate(trees) if os.path.realpath(t) not in {os.path.realpath(x) for x in trees[:n]})
+    return tuple(t for n, t in enumerate(trees) if real(t) not in {real(x) for x in trees[:n]})
 
 
+@_snapshot(lambda: (POLICY, VERDICT_W, TEXT_ONLY))
 def scope_paths(name, home=None):
-    """[str] — the core's scope_paths(name): per repo of the scope its checkout and every
-    `git worktree list` entry, PROJECTS/transcripts/<repo>/, and each login dir's
-    projects/<slug>/ for each of those trees, its transcripts and memory both (S2's D1-A,
-    2026-10-21). [] for a scope the registry lacks."""
+    """Scope checkouts, worktrees and their session folders; [] for an unknown scope (S2's D1-A)."""
     repos, scopes = _registry()
     if name not in scopes:
         return []
@@ -2383,7 +2340,7 @@ def scope_paths(name, home=None):
     out, seen = [], set()
 
     def add(p):
-        r = os.path.realpath(p)
+        r = real(p)
         if r not in seen:
             seen.add(r)
             out.append(str(p))
@@ -2400,23 +2357,21 @@ def scope_paths(name, home=None):
     return out
 
 
+@_snapshot(lambda: (POLICY, VERDICT_W, TEXT_ONLY), union=True)
 def _forms(paths):
-    """Each path as the prefix test meets it: its real path, its parent's real path joined to its
-    own name (a link that is itself the path: `rm` of it), and the real path of a `memory` link in
-    it — a login's memory dir linked elsewhere (knowledge-home, a vault) is the scope's wherever it
-    points, as it was when scope_paths() named `…/<slug>/memory` itself."""
+    """Resolved path, parent plus basename (link removal), and linked memory root, retained for fallback."""
     out = []
     for p in paths:
         m = os.path.join(p, "memory")
-        forms = [os.path.realpath(p), os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))]
-        for f in forms + ([os.path.realpath(m)] if os.path.islink(m) else []):
+        forms = [real(p), os.path.join(real(os.path.dirname(p)), os.path.basename(p))]
+        for f in forms + ([real(m)] if may_look(m) and os.path.islink(m) else []):
             if f not in out:
                 out.append(f)
     return out
 
 
 def _within(p, dirs):
-    r = os.path.realpath(p)
+    r = real(p)
     return any(r == d or r.startswith(d + os.sep) for d in dirs)
 
 
@@ -2471,6 +2426,7 @@ def fences(cwd, transcript=None, vendor=None):
 fences.inner = []   # the dirs of the scopes this session is inside: its cwd there is never logged
 
 
+@_snapshot(lambda: (POLICY, VERDICT_W, TEXT_ONLY))
 def _gone_trees(name, repos, scopes):
     """Each login's session folders of a scope's worktrees that are gone (`<slug>--claude-worktrees-<topic>`):
     scope_paths() names only the trees alive now, and a merged worktree's logs outlive it (the core's
@@ -2480,10 +2436,11 @@ def _gone_trees(name, repos, scopes):
         if key in repos:
             slug = re.sub(r"[^A-Za-z0-9]", "-", str(projects / key))
             for d in _login_dirs(Path.home()):
-                out += sorted(glob.glob(os.path.join(glob.escape(str(d / "projects")), glob.escape(slug) + "--claude-worktrees-*")))
+                out += sorted(globbed(os.path.join(glob.escape(str(d / "projects")), glob.escape(slug) + "--claude-worktrees-*")))
     return out
 
 
+@_snapshot(lambda: (POLICY, VERDICT_W, TEXT_ONLY))
 def _scratch(name, repos, scopes):
     """The scope's sessions' scratch folders: Claude Code keeps one per start folder at
     `<tmp>/claude-<uid>/<slug>/` (the session's own folder and its work files below it), whose parent
@@ -2497,18 +2454,18 @@ def _scratch(name, repos, scopes):
     root = os.environ.get("SECRETS_GUARD_SCRATCH_ROOT") or os.path.join(
         os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp", "claude-%d" % getattr(os, "getuid", lambda: 0)())
     projects, out = _path_key("projects", Path.home() / "projects"), []
-    real = os.path.realpath(projects)
+    preal = real(projects)
     for key in _members(scopes.get(name), repos):
         if key in repos:
             # git names a worktree by its real path, a session by the folder it started in: a tree under
             # the projects folder's real path is also slugged under the folder as written (a linked one)
             for t in _trees(projects / key):
-                forms = [str(t), os.path.realpath(t)]
-                forms += [str(projects) + f[len(real):] for f in forms[1:] if f.startswith(real + os.sep)]
+                forms = [str(t), real(t)]
+                forms += [str(projects) + f[len(preal):] for f in forms[1:] if f.startswith(preal + os.sep)]
                 out += [os.path.join(root, re.sub(r"[^A-Za-z0-9]", "-", f)) for f in forms]
-            for top in dict.fromkeys((str(projects / key), os.path.realpath(projects / key))):
+            for top in dict.fromkeys((str(projects / key), real(projects / key))):
                 slug = re.sub(r"[^A-Za-z0-9]", "-", top)
-                out += sorted(glob.glob(os.path.join(glob.escape(root), glob.escape(slug) + "--claude-worktrees-*")))
+                out += sorted(globbed(os.path.join(glob.escape(root), glob.escape(slug) + "--claude-worktrees-*")))
     return list(dict.fromkeys(out))
 
 
@@ -2558,7 +2515,20 @@ def fence_what(tool, inp, cwd, r):
 
 
 def fence_log(scope, tool, cwd, session):
-    """One line in the log dir's fence.log; a log that cannot be written never stops the refusal."""
+    """One line in the log dir's fence.log; a log that cannot be written never stops the refusal. Never from a
+    child whose parent gave up on it past the budget. Fallback logging could hit the same stalled filesystem."""
+    if TEXT_ONLY or (VERDICT_W is not None and os.getppid() != PARENT):
+        return
+    if VERDICT_W is not None:   # the child: written once its verdict is up the pipe, so a stall here never drops it
+        LOG_LATER.append((scope, tool, cwd, session))
+        return
+    _fence_log_now(scope, tool, cwd, session)
+
+
+LOG_LATER = []
+
+
+def _fence_log_now(scope, tool, cwd, session):
     try:
         d = _path_key("log-dir", Path.home() / ".local" / "state" / "regatta")
         d.mkdir(parents=True, exist_ok=True)
@@ -2589,16 +2559,17 @@ def door_tool(word, tool, cwd, runner):
     runs a file of the cwd's, and another folder's copy (an old worktree's, a forged one) has no door."""
     if "/" not in word:
         return not runner
-    real = resolve(word, cwd)
+    at = resolve(word, cwd)
     home = module_tool("wharf-runs", tool)   # its bare name when no `home` file names a checkout: never a path then
-    own = {os.path.realpath(os.path.join(os.path.dirname(TOOLS), "wharf-runs", "bin", tool))} \
-        | ({os.path.realpath(home)} if os.path.isabs(home) else set())
-    return os.path.isfile(real) and real in own
+    own = {real(os.path.join(os.path.dirname(TOOLS), "wharf-runs", "bin", tool))} \
+        | ({real(home)} if os.path.isabs(home) else set())
+    return at in own and may_look(at) and os.path.isfile(at)
 
 
 def door_ok(cmd, cwd, scope, r):
     """True when CMD is the door's exact shape into SCOPE (module comment above)."""
-    if any(os.environ.get(n) for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED")) or DOOR_BAD.search(cmd):
+    # past the budget (TEXT_ONLY) the door stays shut: it is judged by real paths, and the refusal stands
+    if TEXT_ONLY or any(os.environ.get(n) for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED")) or DOOR_BAD.search(cmd):
         return False
     try:
         words = shlex.split(cmd)
@@ -2635,7 +2606,7 @@ def door_ok(cmd, cwd, scope, r):
         return False
     repos, scopes = _registry()
     projects = _path_key("projects", Path.home() / "projects")
-    checkouts = {os.path.realpath(projects / k) for k in _members(scopes.get(scope), repos) if k in repos}
+    checkouts = {real(projects / k) for k in _members(scopes.get(scope), repos) if k in repos}
     if resolve(got["--repo"], cwd) not in checkouts:
         return False
     return tool != "pickup" or not inside(got["--file"], cwd, r)
@@ -2705,6 +2676,8 @@ def atlas_vault():
     (what vendor-hooks' pointer names), and atlaslib's `repo("vault")` last, which an environment override may move
     elsewhere (what atlas's own tools, the bulletin among them, then read); both are walled, so an override in the CLI's
     environment never opens the configured vault (the finish review, 2026-11-07). Empty: atlas absent, no key, a crash."""
+    if TEXT_ONLY:
+        return POLICY.get("atlas-vault", [])
     if not os.path.isfile(os.path.join(ATLAS_LIB, "atlaslib.py")):
         return []
     sys.path.insert(0, ATLAS_LIB)
@@ -2719,7 +2692,13 @@ def atlas_vault():
         return []
     finally:
         sys.path.remove(ATLAS_LIB)
-    return list(dict.fromkeys(str(v) for v in vs if v))
+    vs = list(dict.fromkeys(str(v) for v in vs if v))
+    _remember(POLICY, VERDICT_W, "atlas-vault", vs)
+    return vs
+
+
+if VERDICT_W is not None and "regatta_cli" in (RAW or ""):
+    atlas_vault()   # retained now, before the walls: a later stall keeps the vault wall
 
 
 def _bulletins(cwd, own):
@@ -2729,17 +2708,17 @@ def _bulletins(cwd, own):
     cands = [os.path.join(os.path.dirname(TOOLS), "atlas", "hooks", "bulletin.py")]
     for t in _trees(Path(TOOLS).parent.parent):
         p = os.path.join(str(t), "modules", "atlas", "hooks", "bulletin.py")
-        if os.path.lexists(p):
+        if there(p):
             cands.append(p)
     for r in [cwd, *(own if isinstance(own, list) else [])]:
         if not (isinstance(r, str) and r):
             continue
-        e = os.path.abspath(os.path.expanduser(r))
-        for base in dict.fromkeys((e, os.path.realpath(e))):
+        e = os.path.abspath(expanduser(r))
+        for base in dict.fromkeys((e, real(e))):
             for d in (Path(base), *Path(base).parents):
                 for rel in (("modules", "atlas", "hooks", "bulletin.py"), ("atlas", "hooks", "bulletin.py")):
                     p = os.path.join(str(d), *rel)
-                    if os.path.lexists(p):
+                    if there(p):
                         cands.append(p)
     return _forms(cands)
 
@@ -2754,7 +2733,7 @@ def vault_wall(data):
     # a session whose workspace is in a vault is the owner's choice for that vault alone: each is exempted on its own,
     # so a workspace in an override's folder never opens the configured vault (the finish review's round 2)
     mine = lambda rl: bool(own) and all(isinstance(w, str) and _within(w, [rl]) for w in own)
-    pairs = [(v, os.path.realpath(os.path.expanduser(v))) for v in vs]
+    pairs = [(v, real(expanduser(v))) for v in vs]
     bulletin_open = mine(pairs[-1][1])   # the bulletin prints repo("vault")'s, the list's last
     pairs = [(v, rl) for v, rl in pairs if not mine(rl)]
     if not pairs:
@@ -2765,8 +2744,8 @@ def vault_wall(data):
     # a path behind a shell variable the hook never sees: `$P/<the vault's name>/…`, as fences() reads a scope's keys;
     # never a name a module folder beside this one has (atlas's own default vault is `…/atlas`, and `$M/atlas/…` is the
     # module, not the vault: the landing review's round 3, 2026-11-06)
-    names = sorted(n for n in {*map(os.path.basename, reals), *(os.path.basename(os.path.expanduser(v).rstrip(os.sep)) for v in vs)}
-                   if n and not os.path.isdir(os.path.join(os.path.dirname(TOOLS), n)))
+    names = sorted(n for n in {*map(os.path.basename, reals), *(os.path.basename(expanduser(v).rstrip(os.sep)) for v in vs)}
+                   if n and (TEXT_ONLY or not os.path.isdir(os.path.join(os.path.dirname(TOOLS), n))))
     literal = re.compile(r"\$\{?\w+\}?/(?:%s)(?:/|$)" % "|".join(map(re.escape, names))) if names else None
     what = fence_what(tool, inp, cwd, Rules(_forms(vs), literal, FENCE_CANDIDATE, FENCE_HARMLESS, fence=True))
     cli_name = {"codex": "Codex"}.get(cli, "Antigravity")
@@ -2781,16 +2760,16 @@ def vault_wall(data):
     return None
 
 
-def main():
-    data = json.loads(sys.stdin.read())
+def main(raw=None):
+    data = json.loads(sys.stdin.read() if raw is None else raw)
     if data.get("hook_event_name") != "PreToolUse":
         return
     cwd = data.get("cwd") or os.getcwd()
     tool, inp = data.get("tool_name"), data.get("tool_input") or {}
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         path = inp.get("file_path") or inp.get("notebook_path") or ""
-        live = os.path.join(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")), "settings.json")
-        if path and resolve(path, cwd) == os.path.realpath(live):
+        live = os.path.join(expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")), "settings.json")
+        if path and resolve(path, cwd) == real(live):
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason": SETTINGS_REASON.format(
@@ -2825,8 +2804,10 @@ def main():
         return
     def walls():   # each wall built as it is judged: one that cannot be built never costs the ones before it
         dirs = secrets_dirs()
-        if dirs:
-            yield Rules(dirs, LITERAL, CANDIDATE, HARMLESS), REASON
+        # NAS .env names need this wall even without a mounted Drive folder. Past the budget the Drive glob
+        # is skipped too, so the wall stands by the vault names and .env names alone.
+        if dirs or TEXT_ONLY or (NAS is not None and NAS.roots()):
+            yield Rules(dirs, LITERAL, CANDIDATE, HARMLESS, env_names=True), REASON
         r = guarded_rules()
         if r:
             yield r, GUARDED_REASON
@@ -2915,7 +2896,7 @@ def _anchor_grep_ok(path: str, cwd: str, r: Rules, inp: dict, data: dict | None)
         return False
     rp = resolve(path, cwd)
     held_raw = _held_rows_under(rp, r)
-    if not held_raw:
+    if not held_raw or not may_look(rp):   # no allow from a root that may not be looked up
         return False
     try:
         has_exact_reg = any(ent.name == ".regatta" and ent.is_dir(follow_symlinks=False) for ent in os.scandir(rp))
@@ -2991,8 +2972,26 @@ def touches(tool: str, inp: dict, cwd: str, r: Rules, data: dict | None = None) 
 
 
 if __name__ == "__main__":
+    try:   # the tests: a lookup that never returns; a value that is no number stalls nothing and never skips main
+        stall = float(os.environ.get("SECRETS_GUARD_STALL") or 0) if VERDICT_W is not None else 0
+    except ValueError:
+        stall = 0
     try:
-        main()
+        if stall > 0:
+            time.sleep(min(stall, 3600))
+        main(RAW)
     except Exception:  # cq: broad-silent the hook's boundary: fail open, see the docstring
         pass
+    if VERDICT_W is not None:   # the child: its verdict up the pipe, then out
+        try:
+            data = sys.stdout.getvalue().encode("utf-8")
+            while data:
+                data = data[os.write(VERDICT_W, data):]
+            if os.getppid() == PARENT:   # still waited for: the refusal's fence.log line, then EOF
+                for args in LOG_LATER:
+                    _fence_log_now(*args)
+        except BaseException:   # cq: broad-silent the child always reaches os._exit, a closed pipe (the parent gave up) included
+            pass
+        finally:
+            os._exit(0)
     sys.exit(0)

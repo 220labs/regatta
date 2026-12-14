@@ -3,6 +3,7 @@
 The caller supplies the file set and reader: the check reads disk; a review reads
 git trees, so a branch cannot remove its own protection. No config or IO at import.
 """
+import ast
 import re
 from pathlib import PurePosixPath
 
@@ -42,6 +43,47 @@ def module_source(name):
     parts = PurePosixPath(name).parts
     return (len(parts) >= 4 and parts[0] == "modules" and parts[2] in ("bin", "hooks", "lib", "libexec")
             and "__pycache__" not in parts)
+
+
+def spec_sources(text):
+    """Literal Python filenames reachable from each spec's path expression and its local assignments."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return {PurePosixPath(p).name for p in re.findall(r'["\']([^"\']+\.py)["\']', text)}
+    found = set()
+    scopes = [tree] + [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    for scope in scopes:
+        nodes, queue = [], list(scope.body)
+        while queue:
+            node = queue.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            nodes.append(node)
+            queue.extend(ast.iter_child_nodes(node))
+        assignments = {}
+        for node in nodes:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        assignments.setdefault(target.id, []).append(node.value)
+            elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and isinstance(node.target, ast.Name):
+                assignments.setdefault(node.target.id, []).append(node.value)
+
+        def filenames(expr, seen):
+            if isinstance(expr, ast.Name):
+                if expr.id in seen:
+                    return set()
+                return set().union(*(filenames(value, seen | {expr.id}) for value in assignments.get(expr.id, ())))
+            if isinstance(expr, ast.Constant) and isinstance(expr.value, str) and expr.value.endswith(".py"):
+                return {PurePosixPath(expr.value).name}
+            return set().union(*(filenames(child, seen) for child in ast.iter_child_nodes(expr))) if expr else set()
+
+        for node in nodes:
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "spec_from_file_location":
+                path = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "location"), None)
+                found.update(filenames(path, set()))
+    return found
 
 
 class PathClasses:
@@ -85,6 +127,9 @@ class PathClasses:
             if imports and not any(m.groups()[4:]):
                 continue
             found += named(next(g for g in m.groups() if g))
+        if "spec_from_file_location" in text:
+            for name in spec_sources(text):
+                found += named(name)
         if imports:
             return set(found) - {p}
         for m in PARENT.finditer(text):   # the name as spelt: a folder part ("bin") matches no file

@@ -209,5 +209,29 @@ PY
 )
 check "$out" none "no entry of autofinish_exclude lies under one of its folder entries"
 
+echo "dynamic spec loaders: computed paths remain import and leak edges"
+out=$(python3 -I -B - "$ROOT" <<'PY'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / "modules/regatta/hooks"))
+from path_classes import PathClasses
+guard, target = "modules/lighthouse/hooks/secrets_guard.py", "modules/regatta/hooks/nolookup.py"
+sample = 'import importlib.util as loader\nmessage = "bulletin.py"\nspec = loader.spec_from_file_location("stub", env["STUB"])\ndef load():\n    message = "bulletin.py"\n    path = join(base, "hooks", "nolookup.py")\n    return loader.spec_from_file_location("nas", path)\ndef message():\n    return "bulletin.py"\n'
+files = {guard: sample, target: "", "modules/atlas/hooks/bulletin.py": ""}
+classes = PathClasses(files, files.__getitem__, (guard,))
+assert classes.edges(guard, imports=True) == {target}
+assert target in classes.leaks   # removing explicit coverage must still leave a detectable leak edge
+wf = root / ".claude/workflow.json"
+if wf.is_file() and (root / guard).is_file():
+    config = json.loads(wf.read_text())
+    classes = PathClasses(files, lambda p: (root / p).read_text(), (guard,))
+    assert target in classes.edges(guard, imports=True) and target in classes.leaks
+    assert any(target.startswith(p) for p in config["autofinish_leaks"])
+print("ok")
+PY
+)
+check "$out" ok "a variable spec path is detected, unrelated function paths are not, and nolookup is protected"
+
 [ "$fails" -eq 0 ] && echo "classes: all ok" || echo "classes: $fails failed"
 [ "$fails" -eq 0 ]

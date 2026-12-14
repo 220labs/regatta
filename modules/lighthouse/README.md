@@ -348,7 +348,7 @@ an override is never exported.
 | `lighthouse/design-host` | where a design start is dispatched | `design_route` | — | the hand-off stays on this Mac |
 | `lighthouse/cc-prefix` | what `cc X` puts before X to make a label | `cc.zsh` | — | none: X is the label |
 | `lighthouse/shares` | each scope's share, `data:<name>`, `vault:<name>` | `publish` | — | `data`, `vault` |
-| `lighthouse/nas`, `lighthouse/drive` | publish's two roots: the NAS mount, the Drive's folder of shares | `publish` | `PUBLISH_NAS`, `PUBLISH_DRIVE` | that destination left out; none: refused |
+| `lighthouse/nas`, `lighthouse/drive` | publish's two roots: the NAS mount, the Drive's folder of shares; the NAS root is also where the deny hooks judge a path by its text and never look it up (the core's `hooks/nolookup.py`) | `publish`; `lighthouse/nas` also `secrets_guard` and wharf's checkpoint | `PUBLISH_NAS`, `PUBLISH_DRIVE` (publish only) | that destination left out; none: refused; no `lighthouse/nas`: the hooks look up every path |
 | `lighthouse/yabairc` | the yabai rc `.yabairc` links to (a link) | `tiling` | — | this module's `settings/yabairc` |
 | `wharf-runs/ssh` | `<host>:<ssh alias>` per peer Mac (wharf-runs' key, read here) | `account` | — | no peer: doctor and setup stay local |
 | `wharf-runs/serve-label` | the Orca serve agent's launchd label (wharf-runs' key, read here) | `health` | — | `org.regatta.orca-serve`; no such LaunchAgent on the Mac: the line is skipped |

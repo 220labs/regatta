@@ -159,7 +159,8 @@ class Floors(unittest.TestCase):
         """No dial names the scope registry's fence, the council's fence or secrets_guard."""
         self.assertEqual(names_a_dial(["modules/regatta/hooks/fence.py", "modules/regatta/hooks/agy_hook.py",
                                        "modules/regatta/hooks/vendorbox.py", "modules/lighthouse/hooks/secrets_guard.py",
-                                       "modules/wharf/bin/scopes", "modules/wharf/bin/council"]), {})
+                                       "modules/lighthouse/hooks/secrets_shell.py", "modules/lighthouse/hooks/secrets_policy.py",
+                                       "modules/regatta/hooks/nolookup.py", "modules/wharf/bin/scopes", "modules/wharf/bin/council"]), {})
 
     def test_f3_the_landings_held_paths(self):
         """Under the yard's road, a handed landing still holds a binary and a .gitattributes change."""

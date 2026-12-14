@@ -37,6 +37,8 @@ sg() { python3 -c 'import json,sys; print(json.dumps({"hook_event_name":"PreTool
 sg_path() { sg "$1" "$(python3 -c 'import json,sys; print(json.dumps({sys.argv[1]: sys.argv[2]}))' "$2" "$3")"; }
 sg_bash() { sg Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$1")"; }
 check "$(sg_path Read file_path "$SGV/_secrets/app.env")" 1 "Read of a file in _secrets is refused"
+check "$(REGATTA_CONFIG='~acct-gone/config' sg_path Read file_path "$SGV/_secrets/app.env") $(REGATTA_CONFIG='~acct-gone/config' sg_bash "cat $SGV/_secrets/app.env")" "1 1" \
+  "  a config dir under a ~user this host cannot expand reads as missing, and the guard still judges"
 check "$(sg_path Read file_path "$T/sg/x/alpha_vault/_contacts/work.txt") $(sg_bash "cat '$T/sg/x/alpha_vault/_contacts/work.txt'")" "1 1" \
   "  and of a contact book in a vault's _contacts, Read and cat alike (work contacts, 2026-10-18)"
 check "$(sg_bash 'python3 tools/messenger.py contacts add work "Jane Doe" +15550000006')" 0 \
@@ -941,6 +943,126 @@ check "$(REGATTA_UNATTENDED=1 fbash "$OUT" "$SEEDC") $(CLAUDE_UNATTENDED=1 fbash
 check "$(fraw "$OUT" Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$NEXTC --on here")" | python3 -c 'import json,sys; r=json.load(sys.stdin)["hookSpecificOutput"]["permissionDecisionReason"]; print("`node`" in r)')" \
   "True" "  a refused near-miss gets the fence's own refusal"
 
+echo "a stuck mount never freezes the session: the NAS root by its text, the checks under a budget (D1 A+B)"
+# The root is lighthouse/nas, whatever its name; a sleep stands in for the stuck lookup. $FH is the suite's home
+# folder and $TL its tilde, kept apart so a command hands the guard the tilde unexpanded.
+TL='~'; NAS="$FH/nasroot"; mkdir -p "$NAS/share" "$NAS/projects/repo" "$FH/elsewhere"
+ln -s "$SGV/_secrets/app.env" "$NAS/share/link.env"; ln -s "$SGV/_secrets/app.env" "$FH/elsewhere/link.env"
+ln -s "$SGV/_secrets/app.env" "$NAS/projects/repo/.env"; echo "A=" > "$NAS/projects/repo/.env.example"
+check "$(sg_bash "cat $NAS/share/link.env")" 1 "no lighthouse/nas: a link under that folder is followed like any other (no key, no skip)"
+echo "$TL/nasroot" > "$(cfg_own lighthouse/nas)"
+check "$(sg_bash "cat $FH/elsewhere/link.env")" 1 "secrets_guard: a link into the vault is still followed outside the NAS root"
+check "$(sg_bash "cat $NAS/share/link.env")" 0 "  under the root (lighthouse/nas) a path is judged by its text, never looked up"
+check "$(sg_bash "cat $TL/nasroot/share/x && cat .env")" 1 "  the rest of the command is still checked"
+check "$(sg_bash "cd $TL/nasroot/projects/repo && cat .env") $(sg_path Read file_path "$NAS/projects/repo/.env")" "1 1" \
+  "  a .env there is refused by its name (where it links cannot be looked up), by Bash and Read"
+check "$(sg_bash "cd $TL/nasroot/projects/repo && cat .env.example") $(sg_bash "cd $TL/nasroot/projects/repo && rm .env")" "0 0" \
+  "  …but not its .env.example, nor an rm of the link itself"
+ln -s "$SGV" "$FH/via"
+check "$(sg_bash "cat $NAS/../via/_secrets/app.env") $(sg_bash "cat $NAS/share/../../via/_secrets/app.env")" "1 1" \
+  "  a path that only passes through the root is folded first, then followed: a link past it still resolves"
+mkdir -p "$FH/u"; ln -s "$SGV/notes" "$FH/u/vlink"; ln -s "$SGV/notes" "$FH/vlink"
+NL1="$NAS/a/../../u/vlink/../_secrets/app.env"; NL2="$FH/vlink/../nasroot/a/../../_secrets/app.env"
+NL3="$NAS/a/../../vlink/../nasroot/b/../../_secrets/app.env"
+check "$(sg_path Read file_path "$NL1") $(sg_bash "cat $NL1") $(sg_path Read file_path "$NL2") $(sg_bash "cat $NL2") $(sg_path Read file_path "$NL3") $(sg_bash "cat $NL3")" \
+  "1 1 1 1 1 1" "  only each passage through the root is cut: a .. after a link before, between or after one still follows the link"
+mkdir -p "$FH/w/a/b"; ln -s "$FH/w/a/b" "$FH/u/L"; ln -s "$SGV/_secrets" "$FH/w/nasroot"
+NL4="$FH/u/L/../../nasroot/app.env"   # by its text under the root; realpath lands in w/, whose entry of the root's name links into the vault
+check "$(sg_path Read file_path "$NL4") $(sg_bash "cat $NL4")" "1 1" \
+  "  a .. after a link before the root is resolved first: a path whose text only seems to enter the root is followed where it lands"
+NE=0; [ "$(uname)" = Darwin ] && NE=1   # a Mac's disk opens .ENV as .env; elsewhere .ENV is another file
+check "$(sg_path Read file_path "$NAS/projects/repo/.ENV") $(sg_bash "cd $TL/nasroot/projects/repo && cat .Env") $(sg_bash "cd $TL/nasroot/projects/repo && cat .ENV.EXAMPLE")" "$NE $NE 0" \
+  "  the .env name rule under the root takes any case where the disk does (a Mac), never .env.example"
+rm -f "$(cfg_own lighthouse/nas)"; ln -s "$NAS" "$(cfg_own lighthouse/nas)"
+check "$(sg_bash "cat $NAS/share/link.env")" 0 "  the key as a link to the folder, as publish reads it: its target, never followed"
+rm -f "$(cfg_own lighthouse/nas)"; echo "$TL/nasroot" > "$(cfg_own lighthouse/nas)"
+# every lookup the guard could make, refused for a path that reaches the root on the way (a BaseException, past its
+# own `except Exception`): os.stat and os.lstat under realpath, exists and isdir, os.scandir under glob, and git;
+# patched before pathlib is imported, as instances (AGENTS.md's trap on Python 3.9's pathlib)
+cat > "$T/nas_spy.py" <<'PY'
+import contextlib, importlib.util as u, io, json, os, subprocess, sys
+class LookedUp(BaseException): pass
+class Spy:
+    def __init__(self, f): self.f = f
+    def __call__(self, p, *a, **k):
+        x = os.fspath(p) if isinstance(p, (str, bytes, os.PathLike)) else " ".join(map(str, p)) if isinstance(p, (list, tuple)) else ""
+        if "/nasroot" in (x.decode() if isinstance(x, bytes) else x):
+            raise LookedUp("looked up: %s" % x)
+        return self.f(p, *a, **k)
+for n in ("stat", "lstat", "scandir", "listdir"):
+    setattr(os, n, Spy(getattr(os, n)))
+subprocess.run, subprocess.Popen = Spy(subprocess.run), Spy(subprocess.Popen)
+s = u.spec_from_file_location("sg", sys.argv[1]); g = u.module_from_spec(s); s.loader.exec_module(g)
+out = []
+for cwd, tool, inp in json.loads(sys.argv[2]):
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            g.main(json.dumps({"hook_event_name": "PreToolUse", "cwd": cwd, "tool_name": tool, "tool_input": inp, "session_id": "s-1"}))
+    except LookedUp as e:
+        out.append(str(e)); continue
+    out.append("deny" if '"deny"' in buf.getvalue() else "pass")
+print(" ".join(out))
+PY
+NASCASES=$(python3 -c 'import json,sys; n, h, o, t = sys.argv[1:5]; b = lambda c: [o, "Bash", {"command": c}]; print(json.dumps([
+  b("cat %s/share/x && cat docs/n.md" % n), b("cd %s/share && cat a b > c" % n), b("cat %s/nasroot/share/a/../../../elsewhere/x" % t),
+  b("cat %s/elsewhere/../nasroot/share/../../x" % h), b("rg foo %s/share" % n), b("cat %s/share/*.md" % n), b("cd %s/nasroot/share && git log" % t),
+  [o, "Read", {"file_path": n + "/projects/repo/.env"}], [o, "Grep", {"path": n + "/share"}], [o, "Glob", {"pattern": "**/*.md", "path": n}],
+  [n + "/share", "Bash", {"command": "cat x && find . -name y"}], b("cat %s/a/../../u/vlink/../_secrets/app.env" % n),
+  [o, "Read", {"file_path": n + "/a/../../u/vlink/../_secrets/app.env"}]]))' "$NAS" "$FH" "$OUT" "$TL")
+check "$(FENV env SECRETS_GUARD_DIR="$SGV/_secrets" python3 "$T/nas_spy.py" "$SG" "$NASCASES" 2>&1)" \
+  "pass pass pass pass pass pass pass deny pass pass pass deny deny" \
+  "  nothing under the root is stat'd, resolved, globbed or handed to git: as typed, left by .., passed through, a walk, a glob, a cwd there, a link past it"
+NASEMPTY=$(python3 -c 'import json,sys; n, o = sys.argv[1:]; b = lambda c: [o, "Bash", {"command": c}]; print(json.dumps([
+  [o, "Read", {"file_path": n + "/projects/repo/.env"}], [o, "Edit", {"file_path": n + "/share/.env.production"}],
+  b("cd %s/projects/repo && cat .env" % n), b("cd %s/projects/repo && cat .env.example" % n),
+  b("cd %s/projects/repo && rm .env" % n), [o, "Read", {"file_path": o + "/.env"}]]))' "$NAS" "$OUT")
+check "$(FENV env SECRETS_GUARD_DIR= python3 "$T/nas_spy.py" "$SG" "$NASEMPTY" 2>&1)" \
+  "deny deny deny pass pass pass" \
+  "  without any mounted secrets folder, NAS .env names stay closed, examples, link removal and ordinary paths stay open"
+# a link into the vault not named .env: only the child's lookup refuses it, so a relayed verdict is told from the text's
+ln -s "$SGV/_secrets/app.env" "$SGR/key.txt"
+sg_cmd() { python3 -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":sys.argv[1],"tool_name":"Bash","tool_input":{"command":sys.argv[2]}}))' "$SGR" "$1"; }
+sg_t0=$(date +%s)
+sg_out=$(sg_cmd "cat notes.md" | SECRETS_GUARD_DIR="$SGV/_secrets" SECRETS_GUARD_BUDGET=1 SECRETS_GUARD_STALL=8 python3 "$SG" 2>"$T/sg-err" | cat)
+sg_took=$(( $(date +%s) - sg_t0 ))
+check "$([ "$sg_took" -lt 4 ] && echo fast || echo "slow ${sg_took}s")" fast "the checks past the budget: the hook returns and its pipes close while the stuck child sleeps on"
+check "$(grep -c 'judged by the text alone' "$T/sg-err")" 1 "  …saying why on stderr"
+check "$(printf '%s' "$sg_out" | grep -c '"deny"')" 0 "  …and allows a call the text clears"
+check "$(sg_cmd "cat .env" | SECRETS_GUARD_DIR="$SGV/_secrets" SECRETS_GUARD_BUDGET=1 SECRETS_GUARD_STALL=8 python3 "$SG" 2>/dev/null | grep -c '"deny"') $(sg_cmd "cat key.txt" | SECRETS_GUARD_DIR="$SGV/_secrets" SECRETS_GUARD_BUDGET=1 SECRETS_GUARD_STALL=8 python3 "$SG" 2>/dev/null | grep -c '"deny"')" "1 0" \
+  "  …a .env still refused by its name, while a link of another name is judged by its text (following it is the lookup that may hang)"
+check "$(SECRETS_GUARD_BUDGET=1 SECRETS_GUARD_STALL=8 fpath "$OUT" Read file_path "$IN/memory/plan.md" 2>/dev/null) $(SECRETS_GUARD_BUDGET=1 SECRETS_GUARD_STALL=8 fpath "$OUT" Read file_path "$OUT/docs/n.md" 2>/dev/null)" \
+  "deny pass" "  …and the fence still refuses a confidential scope's checkout by its text, the open repo passing"
+rm -rf "$FL"; SECRETS_GUARD_BUDGET=0.5 SECRETS_GUARD_STALL=2 fpath "$OUT" Read file_path "$IN/memory/plan.md" >/dev/null 2>&1; sleep 3
+check "$([ ! -e "$FL/fence.log" ] && echo quiet || echo logged)" quiet \
+  "  …no logging from fallback or the abandoned child: the logging filesystem may be stalled too"
+check "$(sg_cmd "cat key.txt" | SECRETS_GUARD_DIR="$SGV/_secrets" SECRETS_GUARD_BUDGET=3 SECRETS_GUARD_STALL=0.2 python3 "$SG" 2>"$T/sg-err" | grep -c '"deny"') $(grep -c 'text alone' "$T/sg-err")" "1 0" \
+  "  checks inside the budget: the child's own verdict, relayed (its lookup refuses the link)"
+for sg_b in abc 0 nan; do
+  check "$(sg_cmd "cat key.txt" | SECRETS_GUARD_DIR="$SGV/_secrets" SECRETS_GUARD_BUDGET=$sg_b python3 "$SG" 2>/dev/null | grep -c '"deny"'; echo "rc=${PIPESTATUS[1]}")" "1
+rc=0" "  a budget of '$sg_b' means the default: the child still judges, exits 0"
+done
+# walls whose roots only discovery finds keep them past the budget: the vault folders the Drive glob finds, atlas's vault
+DR="$T/sg-disc"; DRS="$DR/acct/Library/CloudStorage/GoogleDrive-a/Shared drives/V/_secrets"
+mkdir -p "$DRS" "$DR/cfg/atlas" "$DR/state" "$DR/vault" "$DR/work"; echo X=1 > "$DRS/app.env"; echo n > "$DR/vault/log.md"
+printf 'vault\n%s\n' "$DR/vault" > "$DR/cfg/atlas/vault"; echo '{"repos":{},"scopes":{}}' > "$DR/repos.json"
+dr_run() { python3 -c 'import json,sys; e=dict(hook_event_name="PreToolUse",tool_name="Bash",tool_input={"command":"cat \"%s\"" % sys.argv[1]},cwd=sys.argv[2],session_id="d")
+if sys.argv[3]: e.update(regatta_cli=sys.argv[3],regatta_workspace=[sys.argv[2]])
+print(json.dumps(e))' "$1" "$DR/work" "${3-}" | env HOME="$DR/acct" REGATTA_CONFIG="$DR/cfg" REGATTA_STATE="$DR/state" CLAUDE_REPOS_JSON="$DR/repos.json" \
+    ACCOUNTS_FILE="$DR/acc.json" ACCOUNT_ORCA_FILE="$DR/orca.json" CODEX_HOME= CLAUDE_CONFIG_DIR= SECRETS_GUARD_DIR="" ATLAS_VAULT="" \
+    SECRETS_GUARD_BUDGET=1 SECRETS_GUARD_STALL="$2" python3 "$SG" 2>/dev/null | grep -c '"deny"'; }
+check "$(dr_run "$DRS/app.env" "") $(dr_run "$DRS/app.env" 3) $(dr_run "$DR/vault/log.md" "" codex) $(dr_run "$DR/vault/log.md" 3 codex)" "1 1 1 1" \
+  "  …a mounted Drive's _secrets and atlas's vault (a Codex call) stay walled past the budget, as inside it"
+sleep 3
+check "$(sg_cmd "cat key.txt" | SECRETS_GUARD_DIR="$SGV/_secrets" SECRETS_GUARD_STALL=x python3 "$SG" 2>/dev/null | grep -c '"deny"')" 1 \
+  "  a stall that is no number stalls nothing and still judges"
+check "$(sg_cmd "cat key.txt" | SECRETS_GUARD_DIR="$SGV/_secrets" python3 -c 'import os, runpy, sys
+def nofork(): raise OSError(11, "probe: no fork")
+os.fork = nofork
+runpy.run_path(sys.argv[1], run_name="__main__")' "$SG" 2>&1 | grep -c '"deny"')" 1 "  a fork that fails: the checks run in place, as before B (the link still followed)"
+rm -f "$SGR/key.txt"
+rm -f "$(cfg_own lighthouse/nas)"
+python3 "$C/tests/secrets_budget.py" "$SG" "$T" || fails=$((fails+1))
 echo "claude-settings (docs/record/machine-settings-2026-09-29.md)"
 CS="$C/bin/claude-settings"; CSD="$T/cs"; mkdir -p "$CSD/cfg"
 cs() { CLAUDE_CONFIG_DIR="$CSD/cfg" CLAUDE_SETTINGS_DECLARED="$CSD/user.json" CLAUDE_SETTINGS_HOST="${CSH:-laptop}" python3 "$CS" "$@"; }

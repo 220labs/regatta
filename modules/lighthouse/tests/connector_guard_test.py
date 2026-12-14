@@ -615,7 +615,7 @@ class Connectors(unittest.TestCase):
         copied = self.root / "standalone" / "lighthouse"
         (copied / "hooks").mkdir(parents=True)
         (copied / "lib").mkdir()
-        for name in ("connector_guard.py", "design_route.py", "secrets_guard.py"):
+        for name in ("connector_guard.py", "design_route.py", "secrets_guard.py", "secrets_shell.py", "secrets_policy.py"):
             shutil.copyfile(MODULE / "hooks" / name, copied / "hooks" / name)
         shutil.copyfile(MODULE / "lib" / "find_core.py", copied / "lib" / "find_core.py")
         script = copied / "hooks" / "connector_guard.py"
