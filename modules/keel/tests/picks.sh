@@ -60,6 +60,21 @@ cases = [
     ("none", abc, "B - prefer c"), ("none", abc, "B - same as a"), ("none", abc, "a - lot of work but fine"),
     ("none", abc, "B - but not this week"), ("none", abc, "B - with the other road's cron"),
     ("none", abc, "Taken in chat (Sam, 2026-12-13 06:00Z): Other — B - veto"),
+    # round 2: smart apostrophes, judgements after "the" or "but", and refusals right after the lead pick nothing; words
+    # that only end in "nt" and the project's own imperatives still pick
+    ("none", abc, "B - but I don’t like it"), ("none", abc, "B - but it won’t work"),
+    ("none", abc, "B - but I can’t support this"), ("none", abc, "B - the worst of the three"),
+    ("none", abc, "B - the cost is too high"), ("none", abc, "B - the first one is better"),
+    ("none", abc, "B - the answer is the first"), ("none", abc, "B - but too risky"), ("none", abc, "B - but honestly it's a mess"),
+    ("none", abc, "B - but I prefer the first"), ("none", abc, "B - so B is out"), ("none", abc, "B - but it's out of scope"),
+    ("none", abc, "B - and that's a mistake"), ("none", abc, "B - also too slow"), ("none", abc, "B - but reject it"),
+    ("none", abc, "B - and drop it"), ("none", abc, "B - but I'm against"),
+    ("letter", abc, "B - but I want tests first"), ("letter", abc, "B - but the client must retry"),
+    ("letter", abc, "B - with the agent's own login"), ("letter", abc, "B - make sure the content is escaped"),
+    ("letter", abc, "B - but the account must be the owner's"), ("letter", abc, "B - with the current config"),
+    ("letter", abc, "B - but test against the real API"), ("letter", abc, "B - and the other hosts too"),
+    ("letter", abc, "B - without the cron"), ("letter", abc, "B - add tests"), ("letter", abc, "B - please add tests"),
+    ("letter", abc, "B - once S3 lands"), ("letter", abc, "B - run it from the owner's user"),
     ("none", abc, "B - no, a cron job"), ("none", abc, "B - but I'm not convinced"), ("none", abc, "B - why?"),
     ("none", abc, "B - I'd rather not"), ("none", abc, "A - with C"), ("none", abc, "B - not really"),
     ("none", abc, "B - but none of these work"), ("none", abc, "B -- simpler"), ("none", abc, "B — with tests, as before"),
@@ -971,7 +986,7 @@ print("but without a comma:", k.pick_of("recommended but overkill", ab), k.pick_
       k.pick_of("recommended with tests", ab))
 PY
 KEEL="$B/keel" python3 "$T/classes.py" > "$T/classes.out" 2>&1
-check "$(grep -c "^ok  " "$T/classes.out")" "1394" "every classifier case as the hand-check and the review rounds read it"
+check "$(grep -c "^ok  " "$T/classes.out")" "1424" "every classifier case as the hand-check and the review rounds read it"
 lacks "$T/classes.out" "FAIL" "…none misread"
 grep '^FAIL' "$T/classes.out" | sed 's/^/         | /'
 has "$T/classes.out" "taps misread: 0 of" "every fixture option, tapped in chat as light_write writes it, reads as its own letter (the S1)"

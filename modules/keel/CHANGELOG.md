@@ -5,9 +5,10 @@
 - An answer of the owner's own written `B - <words>` (a capital letter, a spaced hyphen or en dash, then words) picks B,
   the words its condition for the building session, on the page and in a chat questionnaire's Other. It was read as no
   pick, which reopened the item and refused every later board Save for it (sheep-teams D1, 2026-12-13). The words must
-  open as a condition does ("but …", "with …", "make sure …", "the …"), hold no negation in their first words, and name
-  no refusal, deferral or other option anywhere ("B - veto", "B - absolutely not", "B - but not this week" pick
-  nothing); a comma, colon or em dash after the letter reads as before, and so does a skipper's relay.
+  open as a condition does ("but …", "with …", "without …", "make sure …", "add …", "the … should …"), neither negate
+  nor refuse the option in their first words, and name no judgement, deferral or other option anywhere ("B - veto",
+  "B - absolutely not", "B - but not this week", "B - the worst of the three" pick nothing; a smart apostrophe reads as
+  a plain one); a comma, colon or em dash after the letter reads as before, and so does a skipper's relay.
 - The answers road: a commit that changes nothing in a doc but its Answer blocks (a page Save or a board answer taken
   in, a pick typed in chat), or a receipt the page does not show yet, no longer redeploys the whole page. It goes up as
   exact replacements of the page this Mac deployed last (`create_version`), with no carry read; open tabs reload onto

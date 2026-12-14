@@ -17,7 +17,7 @@
   marks its questions "answered on its page" within seconds: keel's watch notes each Save it sees and holds the pages a
   reader has open, and the board's listener pushes the note to the shared board, a peer's note read over ssh every 15 s.
   A Save on the board drains within seconds: the ask poll keeps `helm act --listen` running on the host that deploys
-  the board (it re-execs itself hourly; an unattended caller starts none, `helm/listen` set to `off` turns it off), where it ran only beside a local `helm board --open`; the drain had waited for
+  the board (it re-execs itself hourly; an unattended caller starts none; `helm/listen` set to `off` starts none and ends a running one at its hour's end), where it ran only beside a local `helm board --open`; the drain had waited for
   the poll's board step, which a loaded poll skipped. An answer the writer took reads "saved here · in git" where it
   stood, never owed again before the poll drops its card.
 - Your saves, at the top of Decide: each answer saved on the board, from sent through the writer, committed and pushed

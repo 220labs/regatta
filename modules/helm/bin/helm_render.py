@@ -652,9 +652,22 @@ def _unattended():
         return ""
 
 
+def _listen_off():
+    """The config key `helm/listen` reads `off`, or will not read (it may hold an off): no listener starts, and a running
+    one ends at its life's end instead of its next exec (the landing review, round 2)."""
+    common = helmlib._common()
+    if common is None:
+        return False
+    try:
+        lines, why = common.config_read("helm/listen")
+    except (AttributeError, OSError, ValueError, SystemExit):
+        return True
+    return bool(why) or [w.lower() for w in (lines or [])][:1] == ["off"]
+
+
 def _start_act_listen(root, me):
     """Start `helm act --listen` detached when the board has a pinned space and a key (helm-board-ux S4)."""
-    if os.environ.get("PLAN_NO_DEPLOY") or not (Path(root) / "overview-space.txt").is_file():
+    if os.environ.get("PLAN_NO_DEPLOY") or not (Path(root) / "overview-space.txt").is_file() or _listen_off():
         return
     lf = Path(root) / ".listen.json"
     try:
@@ -5581,6 +5594,8 @@ def public_receipts(rcpts):
         # the owner's own words ride on a receipt (its `text`, shown on the card in every browser): words that name what
         # the fence hides stay here, the receipt goes without them (the landing review, item 1)
         said = {w.removesuffix(".git") for w in re.split(r"[^\w.-]+", str(v.get("text") or "")) if w and w not in (".", "..")}
+        # each word and its parts: a name ends a sentence ("the vault.") or sits in a dotted or hyphenated word (round 2)
+        said |= {x for w in said for x in re.split(r"[.-]+", w) if x}
         if any(w.casefold() in hidden or helmlib.guarded(w) for w in said):
             rv = {f: x for f, x in v.items() if f != "text"}
         out[k] = rv
@@ -6317,6 +6332,12 @@ def _drain_doc_saves(doc_key, items, bstate, now):
             bstate["receipts"][doc_key] = rec
             bstate["drained"][eid] = now
             continue
+        if loc.get("origin_only") and not (pushed or no_origin):
+            # past a diverged branch no branch holds the commit (keel keeps it under refs/keel/pending/): a "not pushed"
+            # would read as taken while the doc never gets it, so it is refused, its words kept on the card (round 2)
+            _refuse(bstate, eid, env.get("kind"), env.get("key"), doc_key, now,
+                    "not pushed past this host's diverged branch (%s): answer again where the doc is" % (why_push or "")[:100])
+            continue
         rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
                "status": st_word, "state": st_word, "sha": sha[:7],
                "steps": ["sent", "drained", "committed", st_word], "at": now}
@@ -6933,15 +6954,9 @@ def ensure_listener(root=None):
     if os.environ.get("HELM_NO_LISTEN"):
         return
     # a standing writer (each drain commits and pushes answers), so as open_page: an unattended caller starts none, and
-    # the config key `helm/listen` set to `off` turns it off (the landing review, item 2)
+    # the config key `helm/listen` set to `off` turns it off (the landing review, item 2; _start_act_listen reads it)
     if _unattended():
         return
-    common = helmlib._common()
-    try:
-        if common is not None and [w.lower() for w in (common.config_lines("helm/listen") or [])][:1] == ["off"]:
-            return
-    except (AttributeError, OSError, ValueError, SystemExit):
-        return   # a key that will not read may hold an off
     _start_act_listen(Path(root or cache_root()), str(Path(__file__).resolve()))
 
 
@@ -7122,7 +7137,8 @@ if __name__ == "__main__" and len(sys.argv) >= 3 and sys.argv[1] in ("serve", "l
         # disk now, in place (an exec keeps the pid _start_act_listen recorded); a room that failed five times in a row,
         # a host with no board space, no client or another listener's lock ends it, and the next ask poll starts it again
         rc = act_listen(sys.argv[2], idle=LISTEN_LIFE)
-        if rc == 0 and _LIVED[0] and board_space(Path(sys.argv[2])) and not os.environ.get("HELM_LISTEN_ONCE"):
+        if rc == 0 and _LIVED[0] and board_space(Path(sys.argv[2])) and not os.environ.get("HELM_LISTEN_ONCE") \
+                and not _listen_off():
             os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())] + sys.argv[1:])
         sys.exit(rc)
     elif sys.argv[1] == "drain":   # act_drain_fresh's child: one pass, its result as JSON on stdout

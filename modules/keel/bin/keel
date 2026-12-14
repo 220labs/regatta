@@ -1459,13 +1459,25 @@ def _lead(b, letters):
 # capital, so the article "a" never picks A. An answer that fails stays none and reopens, as before the rule.
 LETTER_NOTE_RE = re.compile(r"^[*_]{0,2}([A-Z])[*_]{0,2}[ \t]+[-–][ \t]+(?=\S)(.+)$", re.S)
 NOTE_LEAD_RE = re.compile(
-    r"^(?:but|with|and|plus|also|only|after|provided|as\s+long\s+as|keep|keeping|make\s+sure|ensure|including|using|use|"
-    r"the|then|so)\b[\s,:]*", re.I)
-NOTE_EARLY_NO_RE = re.compile(r"^(?:\S+\s+){0,2}?(?:no|not|never|nope|nah|none|nothing|neither|nor|\S*n'?t)\b", re.I)
+    r"^(?:but|with|without|and|plus|also|only|after|once|provided|as\s+long\s+as|keep|keeping|make\s+sure|ensure|"
+    r"including|using|use|then|so|add|run|put|write|test|ship|(?:please\s+)?(?:add|run|use|keep|make\s+sure)|"
+    # "the" only where a directive follows within a few words ("the sessions should also publish"); "the worst of the
+    # three" and "the cost is too high" are judgements, never a condition (the landing review, round 2)
+    r"the(?=\s+(?:\S+\s+){0,4}?(?:should|must|needs?\s+to|has\s+to|have\s+to)\b))\b[\s,:]*", re.I)
+# the option refused or put off in the first words after the lead ("but reject it", "and drop it", "but later")
+NOTE_EARLY_REFUSE_RE = re.compile(
+    r"^(?:\S+\s+)?(?:reject\w*|refuse\w*|deny|denied|declin\w*|skip\w*|defer\w*|drop|scrap|kill|abandon|later)\b", re.I)
+# a negation among the first words after the lead: a word "not", "no" … or a contraction ending n't (bare spellings
+# listed, so "want", "client" or "agent" never read as one: the landing review, round 2)
+NOTE_EARLY_NO_RE = re.compile(
+    r"^(?:\S+\s+){0,2}?(?:no|not|never|nope|nah|none|nothing|neither|nor|\w+n't|dont|cant|wont|isnt|arent|doesnt|"
+    r"didnt|shouldnt|wouldnt|couldnt|mustnt|havent|hasnt|wasnt|werent|aint)\b", re.I)
 NOTE_STRONG_RE = re.compile(
-    r"\b(?:vetoe?d?|reject\w*|refus\w*|deny|denied|declin\w*|disagree\w*|against|postpone\w*|defer\w*|tbd|undecided|"
-    r"hate|dislike|discuss\w*|dead\s+body|hard\s+no|god\s+no|hell\s+no|no\s+way|wrong|instead|other|another|neither|"
-    r"none|later|skip)\b", re.I)
+    r"\b(?:vetoe?d?|disagree\w*|against(?=\s*(?:$|[.,;!]|\s+(?:it|this|that)\b))|postpone\w*|other\s+(?:one|option|road|choice)|tbd|undecided|hate|dislike|"
+    r"discuss\w*|dead\s+body|hard\s+no|god\s+no|hell\s+no|no\s+way|wrong|instead|another|neither|none|"
+    r"too\s+(?:risky|slow|costly|expensive|much|big|high|hard|complex|complicated|early|late|soon)|worst|worse|"
+    r"risk(?:y|ier)?|mistake|mess|out\s+of\s+scope|prefer\w*|better|costly|expensive|regret\w*|is\s+out|not\s+this)\b",
+    re.I)
 NOTE_REFUSES_RE = re.compile(
     r"^(?:(?:but|though|although|and|so|well|honestly|actually)\b[\s,]*)*"
     r"(?:no\b|nope\b|nah\b|not\b|never\b|neither\b|none\b|nothing\b|denied\b|declined\b|refused\b|rejected\b|wrong\b|bad\b|"
@@ -1489,7 +1501,7 @@ def letter_note(a, letters):
     hit = _lead(a, letters)
     if not hit or hit[0] != m.group(1).upper():
         return None
-    words = m.group(2).strip()
+    words = m.group(2).strip().replace("\u2019", "'").replace("\u2018", "'")   # smart punctuation's apostrophes (round 2)
     if not re.search(r"[A-Za-z]{2}", words) or "?" in words:
         return None
     lead = NOTE_LEAD_RE.match(words)
@@ -1497,7 +1509,7 @@ def letter_note(a, letters):
         return None   # "B - veto", "B - later", "B - I disagree": no condition's opening, no pick
     rest = words[lead.end():]
     if NOTE_REFUSES_RE.match(words) or NOTE_REFUSES_RE.match(rest) or NOTE_DOUBTS_RE.search(words) \
-            or NOTE_EARLY_NO_RE.match(rest) or NOTE_STRONG_RE.search(words):
+            or NOTE_EARLY_NO_RE.match(rest) or NOTE_EARLY_REFUSE_RE.match(rest) or NOTE_STRONG_RE.search(words):
         return None
     for x in letters:
         if x == hit[0]:
@@ -13848,8 +13860,9 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         fam = {}
         for sid in ctx["ss"]:
             fam[id_family(sid)] = fam.get(id_family(sid), 0) + 1
-        whole = bool(figs_on_disk(p) if p else src.get("figs")) or \
-            any(fam.get(id_family(sid), 0) > 1 for sid in (pin.get("aliases") or {}))
+        # a figure as the render reads one (an .svg line of its own; figs_on_disk and figs_in_git are readers, never empty)
+        figs = any((im := IMAGE_LINE_RE.match(l.strip())) and "://" not in im.group(2) for l in text.split("\n"))
+        whole = figs or any(fam.get(id_family(sid), 0) > 1 for sid in (pin.get("aliases") or {}))
         if not whole and answers_road(key, pin, text, road, "answers %s@%s" % (branch, sha[:7]), deadline):
             out = page_dir(key)
             out.mkdir(parents=True, exist_ok=True)
@@ -17879,13 +17892,15 @@ def page_saves_note(space, keys, events, now):
         # lines alone and needs none
         with open(p.with_suffix(".lock"), "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
-            with open(p, "a", encoding="utf-8") as f:
+            # owner-only, as helm keeps its copy of the peers' notes: the doc keys may name a confidential doc (round 2)
+            with os.fdopen(os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as f:
                 for r in rows:
                     f.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
             lines = p.read_text(encoding="utf-8").splitlines()
             if len(lines) > 2 * PAGE_SAVES_KEEP:
                 tmp = p.with_name("%s.%d.%d.tmp" % (p.name, os.getpid(), threading.get_ident()))
-                tmp.write_text("\n".join(lines[-PAGE_SAVES_KEEP:]) + "\n", encoding="utf-8")
+                with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines[-PAGE_SAVES_KEEP:]) + "\n")
                 os.replace(tmp, p)
     except Exception:   # cq: broad-except the note is a courtesy to the board: the watch's own work never waits on it
         pass
