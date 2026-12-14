@@ -117,6 +117,8 @@ Codex rows read their sign-in through their own probe (a signed-out home is "lim
 their own keychain login: neither is judged here. An agy row's sign-in is checked on its own road instead
 (antigravity_refusal, row_email: the agy log's login against the row's or the logins file's e-mail, the same file read
 the same way, its copy outside claude-host; an entry or e-mail that does not read refuses the row, as the guard does).
+The agy log speaks only while it is the newest evidence of the home's login: a newer cached probe naming the row's
+login outdates it (_agy_log_outdated, agy-fence-domain 2026-12-14).
 
 The login's end (docs/orca-logins-2026-11-19.md R1, R2, S2; the owner, 2026-11-19): a claude.ai login ends 27.6 to 29.6
 days after its sign-in, and only a browser sign-in renews it. `claude auth status` names the date (`loginExpiresAt`,
@@ -4183,6 +4185,24 @@ def _write_probe_cache(a, lim, at, started=None):
             pass
 
 
+# A home's sign-in log speaks for its login only while it is the newest evidence of it (agy-fence-domain, 2026-12-14).
+# A node's agy home kept a cli.log last written a week earlier, naming a login whose sign-in file had once been copied
+# in; that file was since replaced by the row's own, and a probe read the row's own address, yet every failed probe (one
+# 8 s try under a loaded refresh) fell back to the log and refused the row "agy is signed in as <the other>". The log
+# yields only to a newer reading of the home that names the row's login (a cached probe). Never to the sign-in file's
+# mtime (the landing's review, 2026-12-14): agy saves each refreshed token back into that file (login_road.refreshed)
+# while runs log to their own --log-file, so after one refresh a home still signed in as another login would read as
+# outdated; and a delivered file carries its vault mint as its mtime. With no such cache the log refuses, as before.
+def _agy_log_outdated(home, at, a=None, c=None):
+    """True when the sign-in log HOME's agy wrote last at AT (epoch seconds) is not the newest evidence of its login:
+    C, a cached reading of this home naming row A's own login, was sampled after it. An unknown AT is never outdated
+    (the log decides, as before)."""
+    if at is None:
+        return False
+    em = c["limits"].get("email") if c and a is not None else None
+    return bool(em) and not _agy_email_mismatch(a, em) and at < c["at"]
+
+
 def _agy_log_mm(a, c):
     """The home log's login against the row's when no agy probe vouches for the login after the log was written: the
     refusal, or None. A cached reading vouches only when it names a login (its `email`) and was sampled after the log's
@@ -4190,16 +4210,20 @@ def _agy_log_mm(a, c):
     2026-11-07: the council's agy arm reads only a `--cached` pick)."""
     got, at = agy_email_at(a["home"])
     mm = _agy_email_mismatch(a, got)
-    if not mm:
-        return None
-    if c and c["limits"].get("email") and at is not None and at < c["at"]:
+    if not mm or _agy_log_outdated(a["home"], at, a, c):
         return None
     return mm
 
 
 def _orca_mm(a):
-    """The home log's login against the row's, for an Orca card (which names no account): the reason or None."""
-    return _agy_email_mismatch(a, agy_email(a["home"]))
+    """The home log's login against the row's, for an Orca card (which names no account) and a failed probe's
+    fallback: the reason or None. An outdated log (_agy_log_outdated: a newer cached reading naming the row's login)
+    refuses nothing."""
+    got, at = agy_email_at(a["home"])
+    mm = _agy_email_mismatch(a, got)
+    if not mm or _agy_log_outdated(a["home"], at, a, read_cache(a)):
+        return None
+    return mm
 
 
 def agy_read(a):

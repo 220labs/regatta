@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- agy-fence-domain (2026-12-14): `account`'s Antigravity home log (`cli.log`, `log/cli-*.log`, `logs/agy.log`)
+  refuses a row only while it is the newest evidence of the home's login. A node's agy home kept a week-old `cli.log`
+  naming the login whose sign-in file had once been copied in; every failed live probe (one 8 s try under dispatch-rc's
+  refresh) fell back to it and refused the row "agy is signed in as <the other>", though a probe moments later read the
+  row's own address. The log now yields (`_agy_log_outdated`) to a cached probe of the home naming the row's login
+  sampled after it, in the failed probe's fallback and Orca's card (`_orca_mm`) and the `--cached` read (`_agy_log_mm`).
+  The home's sign-in file never outdates it: agy saves each refreshed token back into that file while runs log
+  elsewhere, so its mtime is no evidence of a new login (the landing's review). With no such cache the log refuses.
+
 - `hosts`' park word: a `merge-conflict` park whose wake is set reads "conflicts with main" (queue-no-eat
   S11); past its wakes it reads as any job park.
 - `ops`: the open `ops:auto` PR count skips a registry owner GitHub's search will not search for the

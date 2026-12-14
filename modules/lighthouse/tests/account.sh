@@ -5290,7 +5290,35 @@ check "$(H1 pick --provider antigravity --repo "$PR/app" --json --cached)" 3 \
 h1d null 30 120
 check "$(AGY_STUB_LOG_LINE='Print mode: authenticated as g@example.com' H1 pick --provider antigravity --repo "$PR/app" --json) $(field "['account']")" \
   "0 agy-dot" "live: the CACHE_S shortcut skips a cache that vouches for no login, and the probe's own login passes"
-rm -f "$AG_DOT/antigravity-cli/cli.log" "$AG_DOT/usage-probe.json"
+# H1e (agy-fence-domain, 2026-12-14): a home log is no refusal once a cached probe naming the row's login, sampled
+# after it, outdates it (a node's week-old cli.log named the login whose sign-in file was once copied in, and each
+# failed probe refused the row on it). The home's sign-in file never does: agy saves each refreshed token back into it
+# while runs log elsewhere, so a newer file is no evidence of a new login (the landing's review, 2026-12-14)
+SIGNIN="$AG_DOT/antigravity-cli/antigravity-oauth-token"
+signin_at() {   # $1 the sign-in file's age before WED (the file is a stand-in: nothing reads its bytes)
+  echo '{}' > "$SIGNIN"
+  python3 -c 'import os,sys; t=float(sys.argv[2])-float(sys.argv[3]); os.utime(sys.argv[1],(t,t))' "$SIGNIN" "$WED" "$1"
+}
+h1d null 60 7200; signin_at 60
+check "$(H1 pick --provider antigravity --repo "$PR/app" --json --cached)" 3 \
+  "--cached: a sign-in file rewritten after the home log (a token refresh) leaves the log's other login refusing"
+has "$T/out" "agy is signed in as other@example.com, not g@example.com (agy-dot)" "…naming the home log's login"
+rm -f "$SIGNIN"
+# a failed live probe (one try, as dispatch-rc's refresh runs it) falls back to the home log only while it is the newest
+# evidence: a cached probe naming the row's login, sampled after the log, outdates it (the node's case)
+echo fail > "$AG_DOT/stub-mode"
+h1d g@example.com 3600 7200
+check "$(ACCOUNT_PROBE_TRIES=1 H1 limits agy-dot --json) $(field "[0]['eligible'], 'signed in as' in d[0]['why']")" \
+  "0 False False" "live, failed probe: a home log older than the row's own cached probe refuses nothing (limits unknown)"
+h1d g@example.com 3600 60
+check "$(ACCOUNT_PROBE_TRIES=1 H1 limits agy-dot --json) $(field "[0]['eligible'], 'agy is signed in as other@example.com' in d[0]['why']")" \
+  "0 False True" "live, failed probe: a home log written after the cached probe still refuses"
+rm -f "$AG_DOT/stub-mode" "$AG_DOT/usage-probe.json"
+# a probe that answers with no login of its own takes the home log's login (parse_agy), a newer sign-in file or not
+h1d null 60 7200; rm -f "$AG_DOT/usage-probe.json"; signin_at 60
+check "$(H1 pick --provider antigravity --repo "$PR/app" --json)" 3 \
+  "live: a probe naming no login takes the home log's other login though the sign-in file is newer, and refuses"
+rm -f "$SIGNIN" "$AG_DOT/antigravity-cli/cli.log" "$AG_DOT/usage-probe.json"
 
 # H2: Orca fallback throttled by CACHE_S on live calls, and probed_at beats older usage-probe.json under --cached
 rm -f "$AG1/usage-probe.json" "$T/orca-ag.seen" "$T/agy-calls" "$T/orca-ag.calls"
