@@ -2974,8 +2974,9 @@ STUB_REPLY="$T/stop.txt" laf --on here > "$T/out" 2>&1; check "$?" "0" "here, a 
 has "$T/out" "$LB reset from ${GOLD:0:7} to ${GCUR:0:7}, origin's tip, a peer's curated rewrite of what it held (origin's branch held ${GOLD:0:7})" "  saying so in one line"
 check "$(lhead)/$(lfield tip)" "$GCUR/$GCUR" "  the worktree at origin's tip, and the run's state names it"
 check "$(git -C "$L" rev-parse "refs/heads/$LB-local-pre-reset")" "$GOLD" "  the old tip on the local backup branch, its seed brief with it"
-check "$(calls)" "$((N + 1))" "  a session began"
+# the session starts detached: count its call once its end is recorded, never before (a loaded runner, 2026-12-13)
 lended
+check "$(calls)" "$((N + 1))" "  a session began"
 has "$T/at-start.$(lfield session).bundle" "reset this worktree from ${GOLD:0:7} (kept on the local branch $LB-local-pre-reset" "  its bundle names the reset and the backup"
 
 lnext "gate: equal"; lsync; GOLD=$(lhead)
