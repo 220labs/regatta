@@ -98,7 +98,7 @@ class RefusalTable(unittest.TestCase):
         broker = lambda folder, roots: FakeBroker(folder, roots)
         cases = [
             (build(cli="gemini"), "linux", "no CLI the box knows: 'gemini'"),
-            (build(tree_kind="clone"), "linux", "no tree kind the box knows: 'clone'"),
+            (build(tree_kind="bare"), "linux", "no tree kind the box knows: 'bare'"),
             (build(wall="docker"), "linux", "no wall the box knows: 'docker'"),
             (build(door="vpn"), "linux", "no door the box knows: 'vpn'"),
             (build(login="lent"), "linux", "no login road the box knows: 'lent'"),
@@ -901,6 +901,80 @@ class Seatbelt(unittest.TestCase):
             self.assertEqual(len(fds), 1 + (1 if getattr(box.proxy.server, "fileno", lambda: -1)() >= 0 else 0))
         self.assertIsNone(box._broker)
         self.assertEqual(box.close_fds(), [])
+
+
+class WritesWall(unittest.TestCase):
+    """queue-no-eat S11: a clone's turn writes in its clone and its temp folder, nowhere else. The real wall, on the
+    platform this runs on; a host that cannot raise it fails here, once, naming why."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = Path(os.path.realpath(t.name))
+        self.clone, self.out = self.root / "clone", self.root / "out"
+        self.clone.mkdir()
+        self.out.mkdir()
+        (self.out / "kept").write_text("kept\n")
+
+    def spec(self, **kw):
+        return vb.Spec("claude", str(self.clone), **dict(dict(tree_kind="clone", wall="writes", temp="t.",
+                                                              temp_parent=str(self.root)), **kw))
+
+    def turn(self, script):
+        with vb.Box(self.spec()) as box:
+            p = box.run(["/bin/sh", "-c", script, "sh", str(self.out)], env=box.environ(dict(PATH="/usr/bin:/bin")),
+                        group=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL)
+            said, _ = p.communicate(timeout=60)
+            box.stop(p)
+        return p.returncode, said
+
+    def test_the_wall_holds_on_this_host(self):
+        self.assertEqual(vb.write_wall_why(), "")
+
+    def test_writes_inside_land(self):
+        rc, said = self.turn('echo a > here && mkdir d && mv here d/there && echo b > "$TMPDIR/x" && echo c > /dev/null '
+                             '&& rm "$TMPDIR/x" && echo e > /dev/stderr && echo o > /dev/fd/1')
+        self.assertEqual((rc, said), (0, "e\no\n"))
+        self.assertEqual((self.clone / "d" / "there").read_text(), "a\n")
+
+    def test_every_write_outside_is_refused(self):
+        for what, script in (("a new file", 'echo x > "$1/new"'), ("an append", 'echo x >> "$1/kept"'),
+                             ("a truncation", ': > "$1/kept"'), ("a removal", 'rm -f "$1/kept"'),
+                             ("a folder", 'mkdir "$1/d"'), ("a move out", 'echo x > f; mv f "$1/f"'),
+                             ("a move in", 'mv "$1/kept" taken'), ("a link out of the clone", 'ln -s "$1" l; echo x > l/new'),
+                             ("a hard link, then a write", 'ln "$1/kept" h; echo x >> h'),
+                             ("a child's write", "(/bin/sh -c 'echo x > \"$1/new\"' sh \"$1\")")):
+            with self.subTest(what):
+                self.turn(script + " 2>/dev/null")
+                self.assertEqual([p.name for p in self.out.iterdir()], ["kept"])
+                self.assertEqual((self.out / "kept").read_text(), "kept\n")
+
+    def test_a_clone_sharing_a_file_is_refused(self):
+        (self.clone / "objects").mkdir()
+        os.link(self.out / "kept", self.clone / "objects" / "pack")   # as a plain local `git clone` links its objects
+        with self.assertRaisesRegex(vb.Refused, "second link"):
+            vb.Box(self.spec()).__enter__()
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["clone", "out"])   # no temp folder left
+        (self.clone / "objects" / "pack").unlink()
+        self.assertEqual(self.turn("true"), (0, ""))
+
+    def test_the_table(self):
+        self.assertIsNone(vb.refusal(self.spec()))
+        for kw in (dict(tree_kind="copy"), dict(tree_kind="worktree"), dict(wall="vendor"), dict(user="acct-a"),
+                   dict(door="proxy"), dict(temp=None)):
+            with self.subTest(kw):
+                self.assertIsNotNone(vb.refusal(self.spec(**kw)))
+        self.assertIn("no writes wall", vb.refusal(self.spec(), "win32"))
+
+    def test_never_bare_and_never_the_whole_disk(self):
+        box = vb.Box(self.spec())
+        with self.assertRaises(vb.Refused):
+            box.run(["/bin/sh", "-c", "true"], env={})   # not entered: no temp folder to bound it to
+        with box, self.assertRaises(vb.Refused):
+            box.command(["/bin/sh"])
+        for roots in ([], ["/"], [str(self.root / "missing")]):
+            with self.assertRaises(vb.Refused):
+                vb.write_wall(["true"], roots)
 
 
 class Listing(unittest.TestCase):

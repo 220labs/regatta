@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- queue-no-eat S11: `vendorbox` learns the tree kind `clone` and the wall `writes`, always together: the turn and its
+  children write in the clone and the turn's temp folder only (Landlock on Linux, the seatbelt on macOS), and a host
+  that cannot raise the wall starts nothing. It bounds writes, not reads or the network, and on Linux not a file's mode, owner, times or xattrs (Landlock
+  handles none of them; macOS's seatbelt does); a clone holding a file with a
+  second hard link is refused. On macOS it allows `/dev/fd/N`, so `> /dev/stderr` works inside it. No tool uses it yet.
+
 - agents-md-cap: the core's check caps AGENTS.md at 20,000 bytes (it loads into every session; skipped where
   there is none, the public twin), and `classes.sh` reads the gated `bin/` tools from `docs/contract/autofinish.md`'s
   "The gated tools" section, failing when the doc, the section or its `bin/` names are missing, instead of AGENTS.md's

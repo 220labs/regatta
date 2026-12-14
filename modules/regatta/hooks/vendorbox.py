@@ -35,8 +35,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 CLIS = ("codex", "agy", "claude")
-TREES = ("worktree", "copy")        # a worktree a build commits in; a git-made copy of one commit (a council arm's)
-WALLS = ("vendor", "seatbelt")      # the vendor's sandbox on its commands; ours over the whole CLI (fence.profile)
+TREES = ("worktree", "copy", "clone")   # a worktree a build commits in; a git-made copy of one commit (a council
+#                                         arm's); a throwaway clone with no remote (a remedy run's and its judge's)
+WALLS = ("vendor", "seatbelt", "writes")   # the vendor's sandbox on its commands; ours over the whole CLI
+#                                         (fence.profile); writes under the box's own folders alone (write_wall)
 DOORS = (None, "proxy")             # no door (a command has no network); our proxy the one door (fence.Proxy)
 LOGINS = ("kept", "withdrawn")      # the login kept for the turn; withdrawn at the CLI's first vendor request
 RUNNER_ROAD = "-"                   # a user meaning "the runner's own road here" (fence.RUNNER_ROAD's word)
@@ -84,9 +86,12 @@ class Spec:
 
     cli        codex, agy or claude.
     tree       the folder the turn runs in (its cwd).
-    tree_kind  worktree, or copy (a git-made copy of one commit).
+    tree_kind  worktree, copy (a git-made copy of one commit), or clone (a throwaway clone with no remote,
+               made `--no-hardlinks` or `--shared`: a plain local clone's objects are the source's own files, so the box
+               refuses a clone holding a file with a second link).
     user       None: the caller's own user; a user name: that macOS user through sudo; RUNNER_ROAD: the runner's road.
-    wall       vendor, or seatbelt.
+    wall       vendor, seatbelt, or writes (a clone's: every process of the turn writes under TREE and the turn's
+               temp folder alone; it bounds no read and no network).
     door       None, or proxy.
     login      kept, or withdrawn.
     review     a read-only turn: no relay (a review renders nothing) and, on agy's road, no temp folder of its own.
@@ -130,6 +135,11 @@ REFUSALS = (
     (lambda s, p: s.tree_kind == "copy" and (s.door != "proxy" or s.login != "withdrawn"),
      "an arm's door is the proxy and its login withdrawn, on either wall (R4)"),
     (lambda s, p: s.wall == "seatbelt" and p != "darwin", "the seatbelt is macOS's: no seatbelt on %(platform)s"),
+    # queue-no-eat S11: a remedy run merges in a throwaway clone and may write nowhere else, whichever CLI it is
+    (lambda s, p: (s.tree_kind == "clone") != (s.wall == "writes"), "a clone runs behind the writes wall, and nothing else does"),
+    (lambda s, p: s.wall == "writes" and p != "darwin" and not p.startswith("linux"), "no writes wall on %(platform)s"),
+    (lambda s, p: s.wall == "writes" and (s.user is not None or s.door is not None or s.broker is not None or not s.temp),
+     "a clone's turn is the caller's own user, with a temp folder of its own, no door and no relay"),
     (lambda s, p: s.broker is not None and (s.user == RUNNER_ROAD or (s.tree_kind == "copy" and not s.user)),
      "no render relay on the runner's road"),
     (lambda s, p: s.broker is not None and s.review, "a review renders nothing: no relay"),
@@ -163,6 +173,96 @@ def refusal(spec, platform=None):
 def _fence():
     """The core's fence beside this file, loaded as codex's adapter loads it (a module of its own per call)."""
     return _load_source("fence", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fence.py"))
+
+
+# The writes wall on Linux: Landlock, which a process puts on itself and no child can take off. Run as `python3 -I -c`
+# ahead of the CLI. Every right that makes, changes, moves or removes a file is refused but under the folders given
+# (and the null devices); a kernel without Landlock, or any call that fails, ends it before the CLI starts. Rights: bits
+# 1 write, 4-12 remove and make, 13 refer (ABI 2: until then a move between folders is refused everywhere), 14 truncate
+# (ABI 3, kernel 6.2: an older kernel would leave truncate(2) open, so it is refused as no wall).
+_LANDLOCK = """\
+import ctypes, json, os, struct, sys
+roots, argv = json.loads(sys.argv[1]), sys.argv[2:]
+libc = ctypes.CDLL(None, use_errno=True)
+def call(n, *a):
+    r = libc.syscall(ctypes.c_long(n), *a)
+    if r < 0:
+        sys.exit("writes wall: landlock call %d: %s" % (n, os.strerror(ctypes.get_errno())))
+    return r
+abi = call(444, None, ctypes.c_size_t(0), ctypes.c_uint32(1))
+if abi < 3:
+    sys.exit("writes wall: this kernel's landlock (ABI %d) does not hold a truncate" % abi)
+on_file = 1 << 1 | 1 << 14
+every = on_file | sum(1 << i for i in range(4, 14))
+rules = call(444, ctypes.create_string_buffer(struct.pack("=Q", every)), ctypes.c_size_t(8), ctypes.c_uint32(0))
+for r in roots + ["/dev/null", "/dev/zero", "/dev/tty"]:
+    try:
+        fd = os.open(r, os.O_PATH | os.O_CLOEXEC)
+    except OSError as e:
+        if r in roots:
+            sys.exit("writes wall: %s: %s" % (r, e.strerror))
+        continue
+    rule = struct.pack("=Qi", every if os.path.isdir(r) else on_file, fd)
+    call(445, ctypes.c_int(rules), ctypes.c_int(1), ctypes.create_string_buffer(rule), ctypes.c_uint32(0))
+    os.close(fd)
+if libc.prctl(38, 1, 0, 0, 0):
+    sys.exit("writes wall: no_new_privs: " + os.strerror(ctypes.get_errno()))
+call(446, ctypes.c_int(rules), ctypes.c_uint32(0))
+os.close(rules)
+os.execvp(argv[0], argv)
+"""
+
+
+def write_wall(argv: Sequence[str], roots: Sequence[str], platform: Optional[str] = None) -> List[str]:
+    """ARGV behind the writes wall: it and every process it starts may make, change, move or remove files under ROOTS
+    (real folders) and nowhere else by path: a file there with a second hard link outside is written outside too (Box
+    refuses such a clone). Reads and the network are not bounded, nor on Linux a file's mode, owner, times and xattrs
+    (Landlock handles none of them; macOS's file-write* bounds them, probed on 27.2.1), so a process outside the wall
+    that answers on a socket may still write for it. Fails closed: where the wall cannot be raised the command exits non-zero and ARGV never starts (write_wall_why says so ahead)."""
+    p = sys.platform if platform is None else platform
+    real = [os.path.realpath(str(r)) for r in roots]
+    if not real or any(r == "/" or not os.path.isdir(r) for r in real):
+        raise Refused("vendorbox: the writes wall needs real folders, never the whole disk: %r" % (list(roots),))
+    if p == "darwin":
+        under = " ".join("(subpath %s)" % json.dumps(r, ensure_ascii=False) for r in real)
+        # /dev/fd/N (and /dev/stdout, /dev/stderr, which resolve to it) reopens a descriptor the process already
+        # holds (fd(4)), so it grants no new file; without it `> /dev/stderr` and bash's >(…) fail inside the wall
+        # (probed on macOS 27.2.1; a file opened read-only outside still cannot be reopened for write through it).
+        return ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny file-write*)(allow file-write* %s "
+                '(literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") '
+                '(regex #"^/dev/fd/[0-9]+$"))' % under,
+                *argv]
+    if p.startswith("linux"):
+        return [sys.executable, "-I", "-c", _LANDLOCK, json.dumps(real), *argv]
+    raise Refused("vendorbox: no writes wall on %s" % p)
+
+
+def _second_link(tree: str) -> Optional[str]:
+    """The first file under TREE with more than one hard link, or None. A folder that does not list raises OSError."""
+    def stop(e: OSError) -> None:
+        raise e
+    for folder, _, names in os.walk(tree, onerror=stop):
+        for n in names:
+            p = os.path.join(folder, n)
+            if os.lstat(p).st_nlink > 1:
+                return p
+    return None
+
+
+def write_wall_why() -> str:
+    """Why the writes wall does not hold on this host, or "": a write inside it must land and one beside it must not."""
+    with tempfile.TemporaryDirectory(prefix="writes-wall.") as t:
+        box, out = os.path.join(t, "in"), os.path.join(t, "out")
+        os.mkdir(box)
+        try:
+            r = subprocess.run(write_wall(["/bin/sh", "-c", 'echo x > "$1/f" || exit 7; echo x > "$2" 2>/dev/null; exit 0',
+                                           "sh", box, out], [box]),
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.TimeoutExpired, Refused) as e:
+            return "the writes wall did not start (%s)" % (str(e) or type(e).__name__)[:160]
+        if r.returncode or not os.path.exists(os.path.join(box, "f")):
+            return "the writes wall did not start (%s)" % ((r.stderr or "").strip()[-160:] or "exit %d" % r.returncode)
+        return "the writes wall let a write out" if os.path.exists(out) else ""
 
 
 def listing(argv: Sequence[str], env: Optional[dict], cwd: Optional[str] = None, timeout: float = 60,
@@ -268,6 +368,10 @@ class Box:
 
     def __enter__(self):
         try:
+            linked = _second_link(str(self.spec.tree)) if self.spec.tree_kind == "clone" else None
+            if linked:
+                raise Refused("vendorbox: a file of the clone has a second link, which the writes wall cannot keep in "
+                              "(clone with --no-hardlinks): %s" % linked)
             if self.spec.temp:
                 self.temp = tempfile.mkdtemp(prefix=self.spec.temp, dir=self.spec.temp_parent)
                 self._stack.callback(_rmtree, self.temp)
@@ -346,6 +450,8 @@ class Box:
         """Refuse ROAD (run() or a terminal), which starts its argv bare, for a Spec that asks for an arm's parts: the
         seatbelt, the proxy and a withdrawn login are raised by seatbelt() and put on the argv by wrap(), and the
         caller's own launcher starts it (council's run_cli, harness research's wrapper). Never run without them."""
+        if self.spec.wall == "writes" and road != "run()":
+            raise Refused("vendorbox: %s starts its argv bare: the writes wall goes through run()" % road)
         parts = [w for w, on in (("the seatbelt", self.spec.wall == "seatbelt"), ("the proxy", self.spec.door == "proxy"),
                                  ("a withdrawn login", self.spec.login == "withdrawn")) if on]
         if parts:
@@ -521,6 +627,10 @@ class Box:
         if user is not None and not USER_NAME.match(str(user)):
             raise Refused("vendorbox: not a user name: %r" % (user,))
         argv = list(argv)
+        if self.spec.wall == "writes":
+            if not self.temp:
+                raise Refused("vendorbox: enter the box before starting a turn behind the writes wall")
+            argv = write_wall(argv, [self.spec.tree, self.temp])
         if user:
             argv, env, group = self.fence.sudo_as(user, argv, env), None, True
         p = subprocess.Popen(argv, cwd=str(cwd if cwd is not None else self.spec.tree), env=env,
