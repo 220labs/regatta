@@ -5563,6 +5563,14 @@ def scrub(text):
     return PATH_RE.sub("…", str(text or ""))[:200]
 
 
+def _word_runs(w, most=6):
+    """Every run of up to `most` contiguous dot- or hyphen-separated parts of word `w`, separators kept and its ends
+    trimmed: "the-acme-corp-side." gives "acme-corp" among the rest."""
+    bits = re.split(r"([.-]+)", w.strip(".-"))
+    parts = bits[0::2]
+    return {"".join(bits[2 * i:2 * j + 1]) for i in range(len(parts)) for j in range(i, min(len(parts), i + most))} - {""}
+
+
 def public_receipts(rcpts):
     """The receipts that may leave this host: none of a guarded repo's (its cards are salted, so its receipts would name
     what they hide; round 2's review), and none at all while the guard list will not read."""
@@ -5591,13 +5599,13 @@ def public_receipts(rcpts):
         # the owner's own words ride on a receipt (its `text`, shown on the card in every browser): words that name what
         # the fence hides stay here, the receipt goes without them (the landing review, item 1)
         said = {w.removesuffix(".git") for w in re.split(r"[^\w.-]+", str(v.get("text") or "")) if w and w not in (".", "..")}
-        # each word and its parts, and each hidden or guarded name searched whole: a name ends a sentence ("the vault.",
-        # "leave acme-corp.") or sits in a longer hyphenated word ("the acme-corp-side job"; the review's rounds 2 and 3)
-        said |= {x for w in said for x in re.split(r"[.-]+", w) if x}
+        # guarded() stays the one judge, asked of every run of a word's dot- and hyphen-joined parts ("leave acme-corp.",
+        # "the acme-corp-side job"), and the names this host knows are found as plain substrings ("the vault2 copy"): a
+        # false hit costs only the words on a card, the receipt still goes (the landing review's rounds 2 to 4)
+        said = {x for w in said for x in _word_runs(w)}
         low = str(v.get("text") or "").casefold()
         names = hidden | {str(g).casefold() for g in (getattr(helmlib, "GUARDED", ()) or ())}
-        if any(w.casefold() in hidden or helmlib.guarded(w) for w in said) or \
-                any(re.search(r"(?<!\w)%s(?!\w)" % re.escape(n), low) for n in names if n):
+        if any(w.casefold() in hidden or helmlib.guarded(w) for w in said) or any(n in low for n in names if n):
             rv = {f: x for f, x in v.items() if f != "text"}
         out[k] = rv
     return out

@@ -2663,11 +2663,27 @@ assert sorted(pub) == ["e3", "e6"], pub
 # the owner's words on a receipt stay here where they name a hidden or guarded repo, whole or as a part, at a sentence's
 # end or inside a longer hyphenated word (the landing review's rounds 1-3); the receipt itself still goes
 helmlib.repo_tops = lambda: {"hushrepo": [work / "hushrepo"], "hush-two": [work / "hush-two"], "demo": [work / "demo"]}
-helmlib.guarded = lambda r, **k: Path(str(r)).name in ("hushrepo", "peeronly", "hush-two")
+helmlib.guarded = lambda r, **k: Path(str(r)).name in ("hushrepo", "peeronly", "hush-two", "peer-only")
+texts = ["B, keep hushrepo.", "B - leave hush-two.", "B - the hush-two-side job", "B - leave peer-only.", "B - keep the hushrepos",
+         "B, with tests"]   # peer-only: guarded, cloned on no host here (the landing review's round 4)
 said = {"t%d" % i: {"id": "t%d" % i, "kind": "answer", "key": "demo@claude/x:docs/a.md#D%d" % i, "state": "pushed", "text": t}
-        for i, t in enumerate(["B, keep hushrepo.", "B - leave hush-two.", "B - the hush-two-side job", "B, with tests"])}
+        for i, t in enumerate(texts)}
 pub = h.public_receipts(said)
-assert sorted(pub) == ["t0", "t1", "t2", "t3"] and [("text" in pub["t%d" % i]) for i in range(4)] == [False, False, False, True], pub
+assert sorted(pub) == ["t%d" % i for i in range(6)] and [("text" in pub["t%d" % i]) for i in range(6)] == [False] * 5 + [True], pub
+# the board's listener switch (helm/listen): off, or no core, starts none; absent, it starts as before
+real_c = helmlib._common
+class _Core:   # a stand-in core: the key's (lines, why) as config_read gives them, never the suite's config dir
+    def __init__(self, got): self.got = got
+    def config_read(self, name): assert name == "helm/listen", name; return self.got
+for got, off in (((None, None), False), ((["on"], None), False), ((["off"], None), True), ((["OFF"], None), True),
+                 ((None, "unreadable"), True)):
+    helmlib._common = lambda got=got: _Core(got)
+    assert h._listen_off() is off, (got, off)
+def _no_core():
+    raise ImportError("no core")
+helmlib._common = _no_core
+assert h._listen_off(), "no core"
+helmlib._common = real_c
 # a Course page's Save that keel's watch noted (page_saves_note): a rung per item, the newest Save of an item wins, none
 # past PAGE_RUNG_HOURS, a torn line skipped, read_receipts carries them, and none of a guarded repo leaves this host
 ms7 = work / "memo-state-7e"; ms7.mkdir(exist_ok=True)
