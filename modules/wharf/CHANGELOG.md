@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- linux-rest-x64: `.github/ci/linux-fast.json`'s `rest_labels` is `["X64"]` again (the owner, 2026-12-13), so the
+  light suites run on the burst VMs and the standing X64 runners, and the ARM64 runners serve the seven heavy suites
+  alone instead of queueing them behind light jobs any runner could take. The note says to empty it before the burst
+  VMs stop. It changes nothing while `CI_LINUX_ROUTING` is `off`, when every suite, heavy ones included, takes any
+  share runner.
+
 - `scopes`' config-freeze fallback (coding-scope S1's landing review): a registry repo whose trunk is not `main`
   answers from a ref whose own workflow.json names it the trunk (never HEAD's tip), else HEAD's policy, instead
   of refusing every write; git's mount-point "not a git repository" counts as a non-repository, a dangling
