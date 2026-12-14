@@ -16126,26 +16126,31 @@ def silent_word(e, t, last, host_rows):
 
 @contextmanager
 def ag_tend():
-    """dispatch-rc's refresh_soon every AG_TEND seconds while the body runs, from a daemon thread: the owner's
-    Antigravity block in its slot-share runs.json stays inside agybuild's SLOT_FRESH however long a sweep takes
-    (agy-fence-domain, 2026-12-14: a Linux node's timer counts from a sweep's end, its sweeps ran 10-30 min back to
-    back, and a refresh only at each start let the block reach 1423 s). refresh_soon never waits and never raises
-    (two file reads, a non-blocking lock, at most one detached Popen), so the thread touches nothing the sweep holds;
-    no thread starts where dispatch-rc does not load."""
+    """dispatch-rc's refresh_soon at the body's start and every AG_TEND seconds while it runs, from a daemon thread: the
+    owner's Antigravity block in its slot-share runs.json stays inside agybuild's SLOT_FRESH however long a sweep takes
+    (agy-fence-domain, 2026-12-14: a Linux node's sweeps ran longer than SWEEP, 10-30 min back to back, and a refresh
+    only at each start let the block reach 1423 s). refresh_soon never waits and never raises (two file reads, a
+    non-blocking lock, at most one detached Popen), so the thread touches nothing the sweep holds. A ticker that cannot
+    start (dispatch-rc does not load, or no thread can start: a process limit, memory) is said once and the sweep runs
+    on without it, as every other refresh road never stops a sweep (the landing's review)."""
+    th = stop = None
     try:
         rc = rc_mod()   # loaded here, in the caller's thread: the ticker never loads a module
         period = float(rc.AG_TEND)
-    except Exception as x:   # noqa: BLE001  # cq: broad-except the sweep's own start call already said it
+        rc.refresh_soon()   # at entry: _sweep's own call comes only after drop_leaks and vendor_tend
+        stop = threading.Event()
+
+        def tick():
+            while not stop.wait(period):
+                rc.refresh_soon()
+        th = threading.Thread(target=tick, name="ag-refresh", daemon=True)
+        th.start()
+    except Exception as x:   # noqa: BLE001  # cq: broad-except the sweep runs on with no ticker, said once
         event("ag-refresh", host=host_name(), why="no ticker: %s: %s" % (type(x).__name__, x))
+        th = None
+    if th is None:   # yielded outside the except, so the sweep's own error never carries this one as its context
         yield
         return
-    stop = threading.Event()
-
-    def tick():
-        while not stop.wait(period):
-            rc.refresh_soon()
-    th = threading.Thread(target=tick, name="ag-refresh", daemon=True)
-    th.start()
     try:
         yield
     finally:

@@ -9456,10 +9456,12 @@ class PublishLockTests(unittest.TestCase):
         loader = importlib.machinery.SourceFileLoader('queue_publock', str(B / 'dispatch-queue'))
         q = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(q)
-        # the oldest block a builder reads: a tick that found it just under AG_REFRESH skips, the next one AG_TEND later
-        # refreshes, and its `at` is stamped as the probe starts; a probe held to AG_PROBE_BUDGET (the pool) fits inside
-        # the builder's bound and the peers' freshness whatever a sweep's length (agy-fence-domain: no SWEEP term)
-        self.assertLessEqual(self.rc.AG_REFRESH + self.rc.AG_TEND + self.rc.AG_PROBE_BUDGET, v.agybuild.SLOT_FRESH)
+        # the oldest block a builder reads: a trigger that found it just under AG_REFRESH skips; the next comes AG_TEND
+        # later inside a sweep, or at the next sweep's start (at most SWEEP away) on a host that makes no count between
+        # sweeps; the refresh's reads are held to AG_PROBE_BUDGET (its `at` stamped as the probe starts) and its publish
+        # waits up to UNLOCKED_WAIT for the flock. That whole sum fits the builder's bound (the landing's review)
+        self.assertLessEqual(self.rc.AG_REFRESH + max(self.rc.AG_TEND, q.SWEEP) + self.rc.AG_PROBE_BUDGET
+                             + self.rc.UNLOCKED_WAIT, v.agybuild.SLOT_FRESH)
         self.assertLessEqual(v.agybuild.SLOT_FRESH, self.rc.PEER_FRESH)
         inspect = __import__('inspect')
         self.assertIn('with ag_tend():', inspect.getsource(q.cmd_sweep), 'the whole sweep runs under the ticker')
@@ -9549,6 +9551,56 @@ class PublishLockTests(unittest.TestCase):
             self.assertEqual(len(kids), 2, 'an ended child frees the next start')
         self.assertEqual(self.ncalls(), 0)
 
+    def many_repos(self, n, labels):
+        """N open repos and LABELS agy rows, the account stand-in sleeping SLEEP_FAST a call (agy-fence-domain)."""
+        keys = ['r%02d' % i for i in range(n)]
+        for k in keys:
+            (self.projects / k).mkdir(parents=True, exist_ok=True)
+        doc = json.dumps({'repos': {k: {} for k in ['regatta', *keys]}, 'scopes': {'open': {'repos': ['*']}}})
+        (self.cfg / 'wharf/repos.json').write_text(doc)
+        (self.root / 'repos.json').write_text(doc)
+        Path(os.environ['ACCOUNTS_FILE']).write_text(json.dumps(
+            {'accounts': [{'label': l, 'provider': 'antigravity'} for l in labels]}))
+        acct = Path(os.environ['HARNESS_ACCOUNT'])
+        acct.write_text(acct.read_text().replace('time.sleep(%r)' % self.SLEEP, 'time.sleep(%r)' % self.SLEEP_FAST))
+        return keys
+    SLEEP_FAST = 0.2
+
+    def test_one_refresh_at_53_repos_and_two_labels_runs_its_reads_at_once(self):
+        # agy-fence-domain (2026-12-14): an owner with 53 open repos and two agy rows made 2 probes and 106 --repo reads
+        # one after another (6+ min at an owner Mac's load). Every read still happens, each after its label's probe, in
+        # AG_POOL at a time: one after another they take at least 108 x SLEEP_FAST (21.6 s); at once, a fraction
+        keys = self.many_repos(53, ['agy-main', 'agy-two'])
+        serial = (2 + 2 * (len(keys) + 1)) * self.SLEEP_FAST
+        t0 = time.monotonic()
+        ag = self.rc._publish_antigravity(str(self.mine))
+        took = time.monotonic() - t0
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(len(calls), 2 + 2 * (len(keys) + 1), 'every read made, none twice')
+        self.assertEqual(len(set(calls)), len(calls))
+        probes = [i for i, c in enumerate(calls) if '--repo' not in c]
+        self.assertEqual(probes, [0, 1], 'both labels probed before any per-repo read')
+        self.assertLess(took, serial / 3, 'the reads ran at once: %.1f s against %.1f s one after another' % (took, serial))
+        print('    measured: one refresh at 54 open repos x 2 labels, %.1f s (one after another: >= %.1f s)'
+              % (took, serial), file=sys.stderr)
+        self.assertTrue(ag['eligible'])
+        self.assertTrue(all(ag['repos'][k]['eligible'] for k in keys), ag['repos'])
+        self.assertTrue(all(ag['fence']['repos'][k]['eligible'] for k in keys))
+        self.assertLessEqual(ag['at'], int(time.time()) - int(took), 'at is stamped as the probe starts')
+
+    def test_a_refresh_past_its_budget_starts_no_more_reads_and_fails_closed(self):
+        keys = self.many_repos(20, ['agy-main'])
+        # a budget that ends inside the probe: no --repo read starts, and every repo reads unknown, never eligible
+        with patch.object(self.rc, 'AG_PROBE_BUDGET', self.rc._AG_READ_TIMEOUT):
+            ag = self.rc._publish_antigravity(str(self.mine))
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertFalse(ag['eligible'], ag)
+        for k in ['regatta', *keys]:
+            self.assertFalse(ag['repos'][k]['eligible'], k)
+            self.assertIn('limits unknown', ag['repos'][k]['why'])
+            self.assertFalse(ag['fence']['repos'][k]['eligible'], k)
+
     def test_the_sweep_ticker_refreshes_during_a_long_sweep(self):
         loader = importlib.machinery.SourceFileLoader('queue_agtend', str(B / 'dispatch-queue'))
         q = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -9573,6 +9625,34 @@ class PublishLockTests(unittest.TestCase):
                 ran.append(1)
         self.assertEqual(ran, [1])
         self.assertIn('no ticker', ev.call_args.kwargs.get('why', ''))
+        # no thread can start (a process limit, memory): said once, the sweep body still runs, and its own error is
+        # not chained to the ticker's (the landing's review)
+        ran = []
+        with patch.object(q, 'rc_mod', return_value=self.rc), patch.object(self.rc, 'refresh_soon', lambda: None), \
+                patch.object(q.threading.Thread, 'start', side_effect=RuntimeError("can't start new thread")), \
+                patch.object(q, 'event') as ev:
+            with self.assertRaises(ValueError) as cm:
+                with q.ag_tend():
+                    ran.append(1)
+                    raise ValueError("the sweep's own error")
+        self.assertEqual(ran, [1])
+        self.assertIn("no ticker: RuntimeError", ev.call_args.kwargs.get('why', ''))
+        self.assertIsNone(cm.exception.__context__)
+
+    def test_a_label_probe_with_an_undecodable_byte_reads_unknown_not_a_lost_publication(self):
+        # main's loop caught a text subprocess's UnicodeDecodeError (a ValueError) as "limits unknown"; the pool keeps it
+        bad = UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
+        with patch.object(self.rc.subprocess, 'run', side_effect=bad):
+            got = self.rc._probe_labels('/nonexistent/account', ['agy-a', 'agy-b'], {})
+        self.assertEqual(sorted(got), ['agy-a', 'agy-b'])
+        self.assertTrue(all(isinstance(x, ValueError) for x in got.values()))
+        # and a per-repo read that raised it stays in the memo, so no reader asks it again past the deadline
+        memo = {}
+        with patch.object(self.rc.subprocess, 'run', side_effect=bad) as run:
+            self.rc._prefetch_repos('/nonexistent/account', ['agy-a'], ['k1'], {}, memo, time.monotonic() + 60)
+            with self.assertRaises(ValueError):
+                self.rc._limits_repo('/nonexistent/account', 'agy-a', 'k1', {}, memo)
+        self.assertEqual(run.call_count, 1)
 
 
 # The setUp broker's render budget. It is a wait that ends as soon as the stand-in exits or its output is complete, so

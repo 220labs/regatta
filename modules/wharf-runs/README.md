@@ -897,7 +897,12 @@ node, one in no home of its own, which `account-tokens --check` on the Mac reads
 Confidential scopes are omitted and tenancy/confinement still apply even
 when the owner's quota is unknown or exhausted. A missing, stale or older publication
 without the verdict and identity references holds with `owner's fence:`; no combined quota bit
-grants permission. Owner publications retain their combined verdicts for older
+grants permission. A publication is stale past `SLOT_FRESH` (1200 s). The owner keeps its block younger than
+`AG_REFRESH` + the longer of `AG_TEND` and the gap to its next sweep's start + `AG_PROBE_BUDGET` + the publish wait
+(300 + 600 + 120 + 60 s at most; a count in the gap shortens it) whatever its sweep's length: every count, the
+sweep's start and a ticker every 60 s while a sweep runs start a detached `dispatch-rc refresh` once the block is 300 s old, and a refresh makes
+its per-repo `account limits --repo --cached` reads 8 at a time, starting none past its budget (a repo it did not
+read is refused for that login until the next refresh). Owner publications retain their combined verdicts for older
 readers, whose limits still hold them until they update. Hosts with `accounts.json`
 keep their existing `account pick` road.
 

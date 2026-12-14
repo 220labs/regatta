@@ -107,8 +107,9 @@
                                start a detached refresh when the Antigravity block is due
     dispatch-rc refresh [--force]
                                as an owner: probe the Antigravity login's limits and routing verdicts and republish
-                               them, once the published block is AG_REFRESH old (--force: now); the sweep, a
-                               watcher's start and `publish` start it detached, outside every lock
+                               them, once the published block is AG_REFRESH old (--force: now); every count, the
+                               sweep's start and its ticker, a watcher's start and `publish` start it detached,
+                               outside every lock
     dispatch-rc trusted REPO [--config-dir DIR]   exit 0 if REPO's workspace trust is accepted in DIR
                                (default ~/.claude; rc-hosts' trusted(), work-account E5) and its
                                external-imports dialog answered there (either answer; regatta#1047):
@@ -2036,18 +2037,76 @@ def _limits_repo(acct, label, key, env, memo):
     """`account limits LABEL --repo <KEY's checkout> --cached --json` once per publication: (returncode, stdout), read
     once and kept in MEMO for the fence and the eligibility loop alike (each asked the same until publish-lock-convoy,
     2N calls a publication: about 5 min at load 15 on an owner Mac). `--cached` never probes, so neither reader's
-    answer depends on when the other asked, after the label's own probe. Raises as subprocess.run does."""
+    answer depends on when the other asked, after the label's own probe. Raises as subprocess.run does; an OSError,
+    a ValueError (an undecodable byte) or a timeout is kept in MEMO and raised again, so no reader asks it twice."""
     k = (label, key)
     if k not in memo:
         try:
             r = subprocess.run([acct, "limits", label, "--repo", str(common.PROJECTS / key), "--cached", "--json"],
-                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25, env=env)
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=_AG_READ_TIMEOUT, env=env)
             memo[k] = (r.returncode, r.stdout)
-        except (OSError, subprocess.TimeoutExpired) as e:
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
             memo[k] = e
     if isinstance(memo[k], BaseException):
         raise memo[k]
     return memo[k]
+
+
+# One refresh's per-repo reads, at once (agy-fence-domain, 2026-12-14). Each `account limits --repo --cached` is a whole
+# `account` process: 0.7 s on an idle node, 3-4 s at an owner Mac's load, and an owner with 53 open repos and two agy
+# labels asked 106 of them one after another, still probing past 6 min while the block it would replace aged (its `at`
+# is stamped as the probe starts). The reads are independent (`--cached` never probes, never writes a cache), so they
+# run AG_POOL at a time, after every label's own probe (the order the comment in _publish_antigravity keeps), and a read
+# not STARTED by the refresh's deadline (AG_PROBE_BUDGET from its start, less one read's own 25 s timeout) is not made:
+# its pair reads "limits unknown", which refuses that repo for that login until the next refresh (fail closed), rather
+# than holding the whole block past SLOT_FRESH. No lock is held but the refresher's own `.antigravity.lock`.
+AG_POOL = 8
+_AG_READ_TIMEOUT = 25   # _limits_repo's and the label probe's own subprocess timeout
+
+
+def _ag_deadline(started):
+    """The monotonic time past which a refresh starts no new `account` read."""
+    return started + max(0, AG_PROBE_BUDGET - _AG_READ_TIMEOUT)
+
+
+def _prefetch_repos(acct, labels, keys, env, memo, deadline):
+    """Fill MEMO with every (label, key) `_limits_repo` read, AG_POOL at a time; a pair not started by DEADLINE gets a
+    TimeoutExpired, which every reader of MEMO already takes as "limits unknown". Never raises; a read that raised
+    something _limits_repo does not keep (none it expects) is left out of MEMO, so its reader asks it again."""
+    import concurrent.futures
+    todo = [(label, key) for label in labels for key in keys if (label, key) not in memo]
+
+    def read(pair):
+        if time.monotonic() >= deadline:
+            memo[pair] = subprocess.TimeoutExpired([acct, "limits", pair[0], "--repo"], 0)
+            return
+        try:
+            _limits_repo(acct, pair[0], pair[1], env, memo)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass   # kept in MEMO: its reader raises it again and reads it as unknown
+        except Exception:   # noqa: BLE001  # cq: broad-except its serial reader asks again and judges it
+            memo.pop(pair, None)
+    if not todo:
+        return
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(AG_POOL, len(todo)))) as pool:
+        list(pool.map(read, todo))
+
+
+def _probe_labels(acct, labels, env):
+    """Each label's own `account limits LABEL --json` (the live probe), at once: {label: CompletedProcess or the
+    OSError, ValueError (an undecodable byte: main's loop caught it too) or TimeoutExpired it raised}."""
+    import concurrent.futures
+
+    def probe(label):
+        try:
+            return subprocess.run([acct, "limits", label, "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, timeout=_AG_READ_TIMEOUT, env=env)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            return e
+    if not labels:
+        return {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(AG_POOL, len(labels)))) as pool:
+        return dict(zip(labels, pool.map(probe, labels)))
 
 
 # a login's own narrowing bars, each key as its registry row writes it (account's NARROWING_RULES and their old
@@ -2216,6 +2275,7 @@ def _publish_antigravity(mine):
                 "why": "limits unknown (owner scope registry unreadable)", "repos": {}}
     probe_env = dict(os.environ, ACCOUNT_PROBE_TIMEOUT="8", ACCOUNT_PROBE_TRIES="1", ACCOUNT_ORCA_TIMEOUT="8")
     memo = {}
+    deadline = _ag_deadline(time.monotonic())   # the reads' pool (above): `at` stays now_s, stamped as the probe starts
     prev = None
     try:
         prev = json.loads(Path(mine, "runs.json").read_text()).get("antigravity")
@@ -2231,6 +2291,7 @@ def _publish_antigravity(mine):
             pr = prev_repos.get(k) if isinstance(prev_repos.get(k), dict) else None
             repos_out[k] = {"eligible": False,
                             "why": _sanitize_antigravity_why(pr.get("why")) if pr else prev_why}
+        _prefetch_repos(acct, labels, open_keys, probe_env, memo, deadline)
         return {"at": now_s, "probed_at": prev["probed_at"], "eligible": False,
                 "probe_ok": False, "why": prev_why, "repos": repos_out,
                 "fence": _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env, bar_rules)}
@@ -2238,10 +2299,15 @@ def _publish_antigravity(mine):
     probe_ok = False
     repos_out = {k: {"eligible": False, "why": "limits unknown"} for k in open_keys}
     repo_whys = {k: [] for k in open_keys}
+    # every label's probe first, at once, then every per-repo --cached read in the pool: each read comes after its
+    # label's probe, as when they ran one label at a time; the loop below judges from what they left
+    probed = _probe_labels(acct, labels, probe_env)
+    _prefetch_repos(acct, labels, open_keys, probe_env, memo, deadline)
     for label in labels:
         try:
-            r = subprocess.run([acct, "limits", label, "--json"],
-                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25, env=probe_env)
+            r = probed[label]
+            if isinstance(r, BaseException):
+                raise r
             arr = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
         except (OSError, ValueError, subprocess.TimeoutExpired):
             whys.append("limits unknown")
@@ -2310,10 +2376,12 @@ def _publish_antigravity(mine):
 # runs often: each count (peer_slots: a claim's, dispatch's start, the pending poll's minute room check), the watcher's
 # start, the `publish` verb, the sweep's start, and a ticker every AG_TEND seconds for as long as a sweep runs
 # (dispatch-queue's ag_tend). Until agy-fence-domain (2026-12-14) only a sweep's START triggered it, and the bound
-# assumed a sweep starts every SWEEP (600 s): on a Linux node whose systemd timer counts from a sweep's end, sweeps ran
-# 10-30 min back to back, the block reached 1423 s and every agy build and review there held "stale".
-# The block's age at a builder's read is at most AG_REFRESH + AG_TEND + one probe's time (the `at` is stamped as the
-# probe starts), whatever a sweep's length: 300 + 60 + AG_PROBE_BUDGET (120), inside SLOT_FRESH (1200).
+# assumed a sweep starts every SWEEP (600 s): on a Linux node, sweeps longer than SWEEP ran 10-30 min back to back, the
+# block reached 1423 s and every agy build and review there held "stale".
+# The block's age at a builder's read is at most AG_REFRESH + the longer of AG_TEND (inside a sweep) and the gap to the
+# next sweep's start (at most SWEEP, on a host that makes no count between sweeps) + one refresh's reads
+# (AG_PROBE_BUDGET; the `at` is stamped as the probe starts) + its wait for the publish flock (UNLOCKED_WAIT):
+# 300 + 600 + 120 + 60 = 1080, inside SLOT_FRESH (1200); a count in the gap shortens it. test_vendor pins the sum.
 AG_REFRESH = 300
 AG_TEND = 60           # a running sweep's refresh_soon period (dispatch-queue's ag_tend)
 AG_PROBE_BUDGET = 120  # what one refresh at ~50 open repos x 2 labels is held to (_publish_antigravity's pool)

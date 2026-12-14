@@ -7,10 +7,17 @@
   `refresh`) is now called at every count (`peer_slots`, the pending poll's minute room check too) and by a ticker
   every `AG_TEND` (60 s) for as long as a sweep runs (dispatch-queue's `ag_tend` around `cmd_sweep`), beside the
   sweep's start, a watcher's start and `publish`. Before, only a sweep's start triggered it, and on a Linux node whose
-  timer counts from a sweep's end, sweeps of 10-30 min let the block reach 1423 s, past agybuild's `SLOT_FRESH`
-  (1200): every agy build and review there held "owner's fence: limits unknown (… stale …)". The bound is now
-  `AG_REFRESH + AG_TEND + AG_PROBE_BUDGET` (300 + 60 + 120). A child this process started that still runs stops a
-  second start.
+  sweeps ran 10-30 min back to back, the block reached 1423 s, past agybuild's `SLOT_FRESH` (1200): every agy build
+  and review there held "owner's fence: limits unknown (… stale …)". The bound is now `AG_REFRESH` + the longer of
+  `AG_TEND` and the gap to the next sweep (at most `SWEEP`) + `AG_PROBE_BUDGET` + the publish wait (300 + 600 + 120 +
+  60 = 1080 at most, whatever a sweep's length). A child this process started that still runs stops a second start; a
+  ticker that cannot start is said once and the sweep runs on. A label probe or read whose output does not decode
+  reads "limits unknown", as on main, never a lost publication.
+  One refresh now probes its labels at once, then makes every per-repo `account limits --repo --cached` read
+  `AG_POOL` (8) at a time, after its label's probe as before, and starts none past `AG_PROBE_BUDGET` less one read's
+  25 s timeout: a pair not read reads "limits unknown" (fail closed) for that refresh. An owner with 53 open repos and
+  two agy rows asked 108 `account` processes one after another (6+ min at load; the block's `at` is stamped at the
+  probe's start, so it aged meanwhile); with a stand-in sleeping 0.2 s a call, 28.4 s one after another, 4.9 s now.
 
 - telegram-rig S3 (2026-12-14): clock's `DEFAULT_SCRIPTS` holds `dev.regatta.telegram-rig.ideas`, the rig's 15-minute
   ideas intake, so `clock check` reads it as a script job where no overlay's `wharf-runs/clock-scripts` replaces the list.
