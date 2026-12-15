@@ -164,6 +164,12 @@ wharf-runs/wip-limit  plain  15  bin/dispatch-queue wip-limit --trial
 # that fires the run.
 # bounds: on|off
 wharf-runs/base-merge  plain  on  bin/dispatch --base-merge
+# deny-prompting: whether an interactive dispatched run's --settings sets permissions.denyInsteadOfPrompting (dispatch's
+# runner_text; the landing review of 2026-12-15 asked for a switch, as a refusal streak under the key ends the turn).
+# off drops the key on every host that reads it; on, the default, keeps it. A fleet value, one word; read at each
+# launch on the host that starts the run.
+# bounds: on|off
+wharf-runs/deny-prompting  plain  on  bin/dispatch --deny-prompting
 # queue-no-eat S7 (docs/queue-no-eat-2026-11-16.md, R12–R16): the job ledger's switch, budget, waits, poison rules,
 # breakers, canary/cool-downs and sweep bounds, read live by bin/dispatch-queue (through bin/queue_blame.py).
 # bounds: on|off

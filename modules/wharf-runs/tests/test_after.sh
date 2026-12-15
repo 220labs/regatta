@@ -620,6 +620,16 @@ rm -f "$(cfg_own live/wharf-runs/base-merge)"; printf 'maybe\n' > "$(cfg_own wha
 "$B/dispatch" --base-merge > "$T/out" 2>&1
 has "$T/out" "wharf-runs/base-merge reads maybe, which is not off: on, the default here" "  a word that is not off reads on, said"
 rm -f "$(cfg_own wharf-runs/base-merge)"
+# deny-prompting's switch, the same shape: dispatch --deny-prompting, the limits file's trial reader
+check "$("$B/dispatch" --deny-prompting 2>/dev/null)" "on" "dispatch --deny-prompting: on by default"
+printf ' Off\n' > "$(cfg_own wharf-runs/deny-prompting)"
+check "$("$B/dispatch" --deny-prompting 2>/dev/null)" "off" "  off in the config, trimmed and lower-cased"
+printf 'on\n' > "$(cfg_own live/wharf-runs/deny-prompting)"
+check "$("$B/dispatch" --deny-prompting 2>/dev/null)" "on" "  the live layer over the config (regatta limit set)"
+rm -f "$(cfg_own live/wharf-runs/deny-prompting)"; printf 'maybe\n' > "$(cfg_own wharf-runs/deny-prompting)"
+"$B/dispatch" --deny-prompting > "$T/out" 2>&1
+has "$T/out" "wharf-runs/deny-prompting reads maybe, which is not off: on, the default here" "  a word that is not off reads on, said"
+rm -f "$(cfg_own wharf-runs/deny-prompting)"
 
 echo "dispatch: --after's words, and a brief's After: line"
 "$B/dispatch" "$BR-x" --repo "$T/repo" --after main --dry-run > /dev/null 2> "$T/err"; check "$?" "2" "--after main: refused"

@@ -95,8 +95,11 @@
   `attention.py`, which already refuses an unattended run's prompts, where that hook is missing or fails. Under the
   key a streak of refusals ends the turn, auto mode's billed-classifier fallback refuses every classified call, and
   an EnterWorktree outside the run's own repo's `.claude/worktrees/` is refused (no hook may answer that ask), read
-  from the CLI's code, not probed live. Attended sessions and headless `-p` launches (which have no interactive
-  prompt to wait on) are unchanged.
+  from the CLI's code, not probed live (Claude Code 2.1.347 does start with the merged JSON: `claude -p --settings …`
+  exited 0 with no settings warning, 2026-12-15). Attended sessions and headless `-p` launches (which have no
+  interactive prompt to wait on) are unchanged. A new live limit, `wharf-runs/deny-prompting` (`on` by default;
+  `dispatch --deny-prompting` is its trial reader), drops the key fleet-wide with `off`, no landing needed, should a
+  refusal streak end dispatched turns early.
 
 - agy-fence-domain (2026-12-14): the owner's Antigravity block in its slot-share `runs.json` is refreshed whatever a
   sweep's length. `dispatch-rc refresh_soon` (cheap: two file reads, a non-blocking lock, at most one detached

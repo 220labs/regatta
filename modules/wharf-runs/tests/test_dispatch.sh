@@ -1277,6 +1277,11 @@ CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$WTS" "fini
 check "$(python3 -c 'import shlex, sys; line = next((l for l in open(sys.argv[1]) if l.startswith("exec env ")), ""); toks = shlex.split(line); vals = [toks[i + 1] for i, t in enumerate(toks) if t == "--settings" and i + 1 < len(toks)]; print(len(vals), *vals)' "$T/out")" \
   '1 {"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}' \
   "  and started with no inward --settings: its one merges Remote Control off and denyInsteadOfPrompting"
+printf 'off\n' > "$(cfg_own wharf-runs/deny-prompting)"
+CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$WTS" "finish · spawn" --dry-run > "$T/out" 2>&1; check "$?" "0" "  with wharf-runs/deny-prompting off"
+check "$(python3 -c 'import shlex, sys; line = next((l for l in open(sys.argv[1]) if l.startswith("exec env ")), ""); toks = shlex.split(line); vals = [toks[i + 1] for i, t in enumerate(toks) if t == "--settings" and i + 1 < len(toks)]; print(len(vals), *vals)' "$T/out")" \
+  '1 {"remoteControlAtStartup":false}' "  its one --settings keeps Remote Control off and drops denyInsteadOfPrompting"
+rm -f "$(cfg_own wharf-runs/deny-prompting)"
 (cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$T/wt-stale" "finish · stale" --dry-run > /dev/null 2> "$T/err"); check "$?" "2" "  a --start from inside the node on an unvouched tree: refused"
 echo "confidential-reach S6's landing review: whose brief needs the review, whose scope the caller is in"
 s6pl() { ls "$S6LA"/org.example.claude.dispatch.repo."$1".[0-9]*.plist 2>/dev/null; }

@@ -624,8 +624,9 @@
 # mode is `auto`, as interactive sessions run: acceptEdits + an allowlist refused git fetch/merge,
 # web and curl in four of seven runs on 2026-10-04 (docs/record/run-seed-permissions-2026-10-04.md).
 # The allowlist only spares the classifier read-only and commit calls. Interactive (the default
-# since 2026-10-04), a call that would prompt may wait at its prompt instead of being denied —
-# answerable in its window — and the watcher ends only an idle session; neither is probed yet.
+# since 2026-10-04), a call that would prompt is refused, never left waiting: plumb's attention.py denies it under
+# CLAUDE_UNATTENDED, and runner_text's --settings sets permissions.denyInsteadOfPrompting as the backstop
+# (deny-prompting; the live limit wharf-runs/deny-prompting turns it off); the watcher ends only an idle session.
 # `reset` is read from THIS
 # Mac's plan cache: it is the reset of the account signed in here, so state which account the
 # job will run under. Log: the path printed when scheduled (~/Library/Logs/claude-weekly/).
@@ -663,7 +664,7 @@ core=""; overlay=""; lbin=""; p_account=""; p_trust=""; p_keel=""; p_ask=""; p_h
 # themselves, so a missing key is a default and never a broken run. One exception by choice: the spawn
 # gate (confidential-reach S6, spawn_judge) needs the core, and a core that does not load refuses whatever
 # may be a spawn, as a torn registry does (spawn_nocore); a run asked from inside its own repo goes on.
-peers=""; dhost=""; runcaps=""; lprefix="org.regatta.claude"; lprev=""; ldom="gui"; hostkey=""; laptop="laptop"; owner=""; handover=""; pendpre=""; waitpre=""; projects="$HOME/projects"; qkeys=""; basemerge=""
+peers=""; dhost=""; runcaps=""; lprefix="org.regatta.claude"; lprev=""; ldom="gui"; hostkey=""; laptop="laptop"; owner=""; handover=""; pendpre=""; waitpre=""; projects="$HOME/projects"; qkeys=""; basemerge=""; denyprompt=""
 eval "$(python3 - "$here" <<'CORE'
 import os, re, shlex, sys
 sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
@@ -716,6 +717,7 @@ out["lprev"] = first("wharf-runs/label-prefix-previous")
 out["lprev"] = "" if out["lprev"] == out["lprefix"] else out["lprev"]
 out["slotshare"] = first("wharf-runs/slot-share")
 out["basemerge"] = first("wharf-runs/base-merge")   # off: a run starts on its own base, never main merged first (base_merge)
+out["denyprompt"] = first("wharf-runs/deny-prompting")   # off: the --settings of an interactive run drops denyInsteadOfPrompting (runner_text)
 out["sessionkeys"] = "".join("<key>%s</key><string>%s</string>" % kv for kv in
                             (common.launchd_session_keys() if common and hasattr(common, "launchd_session_keys") else {}).items())
 out["ldom"] = first("wharf-runs/launchd-domain", "gui")   # `user` on a builder host (DOM below)
@@ -766,6 +768,14 @@ for k, v in out.items():
     print("%s=%s" % (k, shlex.quote(v)))
 CORE
 )"
+deny_prompting() {   # on|off: wharf-runs/deny-prompting as runner_text reads it (a live limit; the landing review's switch)
+  local w; w=$(printf '%s' "$denyprompt" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+  case "$w" in
+    off) echo off;;
+    ''|on) echo on;;
+    *) echo on; echo "dispatch: wharf-runs/deny-prompting reads $denyprompt, which is not off: on, the default here" >&2;;
+  esac
+}
 # The run prompt names helm's own files, which tool() finds (bin/ask, libexec/helm), since B14a
 # (2026-10-23): until then it named the overlay's shims, the paths each account dir's allow rules
 # named. The overlay's bootstrap.sh --hooks writes rules for the module paths since that step, and it
@@ -1225,6 +1235,9 @@ while [ $# -gt 0 ]; do
                     ''|on) echo on;;
                     *) echo on; echo "dispatch: wharf-runs/base-merge reads $basemerge, which is not off: on, the default here" >&2;;
                   esac; exit 0;;
+    # deny-prompting trial reader (the limits file): what runner_text reads, off or on; any other word reads as on,
+    # said, trimmed and lower-cased as --base-merge reads its key
+    --deny-prompting) deny_prompting; exit 0;;
     # the reservations count beside the records: a claimed run holds its slot before its record exists
     --slots) n=$(python3 "$here/bin/dispatch-rc" live --no-reap "" "" 2>/dev/null) || n="?"
              [ -n "$n" ] && [ "$n" != "?" ] && n=$((n + $(qreserved))); echo "${n:-?} $max_runs"; exit 0;;
@@ -6121,8 +6134,12 @@ runner_text() {   # PROMPT DIR SESSION-NAME PIDFILE — with $sid set; claude-ho
   # is refused; and an EnterWorktree outside this repo's own worktree folder is refused, as that ask is
   # one no hook may answer, so worktree_allow.py's allow no longer reaches it (a run reaches another repo's
   # worktree by `git -C`/`cd`). Attended sessions keep their own settings; headless -p launches stay unchanged.
+  # The live limit wharf-runs/deny-prompting `off` drops the key fleet-wide with no landing (`regatta limit set`),
+  # should the refusal streak end dispatched turns early (TODO.md [deny-prompting-check] counts them).
+  local rsettings='{"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}'
+  [ "$(deny_prompting 2>/dev/null)" = off ] && rsettings='{"remoteControlAtStartup":false}'
   printf ' %q' "${renv[@]}" "${chain[@]}" ${hw[@]+"${hw[@]}"} "${CL[@]}" "$1" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} --model "$model" --effort "$effort" \
-    --permission-mode auto -n "$3" --settings '{"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}' --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}"
+    --permission-mode auto -n "$3" --settings "$rsettings" --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}"
   echo
 }
 
