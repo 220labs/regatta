@@ -2797,6 +2797,11 @@ class NoAccount(Exception):
     """No row of the registry may run this now; args[0] is each row's reason."""
 
 
+class PickUnanswered(NoAccount):
+    """The pick could not answer under a login skip (no account tool, a pick that failed, timed out or found no
+    registry): start_here refuses it as NoAccount, while login_room_here reads it as no verdict and keeps its pin."""
+
+
 _LAST_PICKED_TOKEN = ["_UNSET"]
 
 
@@ -2844,7 +2849,7 @@ def _caller_account_state(skip_list, skip_norm):
             _LAST_PICKED_TOKEN[0] = caller_tok
             return ("oauth-token", None, "the caller's CLAUDE_CODE_OAUTH_TOKEN, kept"), cfg, "", False, False, None
     if skip_list and not ACCOUNT:
-        raise NoAccount("no account tool (lighthouse not installed): cannot apply the login skip")
+        raise PickUnanswered("no account tool (lighthouse not installed): cannot apply the login skip")
     if not ACCOUNT and not cfg:
         return (None, None, "no account tool (lighthouse not installed) — the login this run was started with"), cfg, "", False, False, None
     label, cooling, unskilled, kept = "", False, False, None
@@ -2934,7 +2939,7 @@ def account_pick(t, cached=False, skip=()):
 
     def unanswered(why):
         if skip_list:
-            raise NoAccount(why)   # an unknown selection could reuse the login this relaunch must skip
+            raise PickUnanswered(why)   # an unknown selection could reuse the login this relaunch must skip
         if not kept:
             return None, None, why + " — the login this run was started with"
         os.environ.pop("ACCOUNT_OVERDRAW_PICK", None)   # as the kept road: no pick's overdraw rides on it
@@ -4935,7 +4940,7 @@ def ladder_stay(t, args, by):
     if getattr(t, "chain_holds", False):
         # stuck-ships S5: a claim of another host's put takes no hold (its record is the putting host's), so a chain
         # relaunch that will push onto a ready PR stays here, where start_here holds it (the build review, round 1)
-        return "a chain relaunch onto a ready PR is held here (lander-hold, this host's lander.json)"
+        return CHAIN_HOLD_WHY
     return None
 
 
@@ -4958,6 +4963,39 @@ def ladder_travels(t, args, by):
     if ladder[0]:
         return False
     return ladder[1] in (None, "", "default")
+
+
+# ladder_stay's pin for a chain relaunch onto a ready PR (stuck-ships S5); enqueue lifts it after a usage-limit stop
+# where no login here has room (login_room_here)
+CHAIN_HOLD_WHY = "a chain relaunch onto a ready PR is held here (lander-hold, this host's lander.json)"
+
+
+def login_room_here(t: object, args: object) -> bool:
+    """False only when this host's own pick says no login here may run the landing now (NoAccount), its relaunch's
+    skipped logins left out as start_here's pick leaves them; a pick that could not tell, or any error, is True: the
+    pin stays as before (PickUnanswered: no account tool, a pick that failed, timed out or found no registry). The
+    pick's cached readings decide (a put waits on no probe), and nothing it sets in the environment leaks into this
+    run's later start (its overdraw word and the picked token are restored); account may still log its drain notes."""
+    saved = (os.environ.get("ACCOUNT_OVERDRAW_PICK"), _LAST_PICKED_TOKEN[0])
+    try:
+        skip = live_skip(args, t)
+        if skip:
+            account_pick(t, cached=True, skip=skip)
+        else:
+            account_pick(t, cached=True)
+        return True
+    except PickUnanswered:
+        return True   # under the skip, an unanswered pick is no verdict: the pin stays
+    except NoAccount:
+        return False
+    except Exception:   # noqa: BLE001  # cq: broad-except a pick that could not tell keeps the pin, as before
+        return True
+    finally:
+        if saved[0] is None:
+            os.environ.pop("ACCOUNT_OVERDRAW_PICK", None)
+        else:
+            os.environ["ACCOUNT_OVERDRAW_PICK"] = saved[0]
+        _LAST_PICKED_TOKEN[0] = saved[1]
 
 
 def finish_runs_here():
@@ -5034,9 +5072,9 @@ def enqueue(t, args, by, via):
     mode_here = t.ladder[1]
     gate0, _, stop_text = (last_stop(t) or "").partition(" ") if asked_by == "chain" else ("", "", "")
     is_limit_stop = gate0 == "no-landing" and bool(LIMIT_RE.search(stop_text)) and not LOGIN_RE.search(stop_text)
-    limit_chain = (asked_by == "chain" and (bool(getattr(args, "skip_login", None)) or is_limit_stop)
-                   and by in ("chain", HANDED) and mode_here not in LAND_BY and args.rule != "M"
-                   and not getattr(t, "chain_holds", False))
+    limit_relaunch = (asked_by == "chain" and (bool(getattr(args, "skip_login", None)) or is_limit_stop)
+                      and by in ("chain", HANDED) and mode_here not in LAND_BY and args.rule != "M")
+    limit_chain = limit_relaunch and not getattr(t, "chain_holds", False)
     if (prepared and args.on != "here" and by not in ("ship", "brief", "lander")
             and (asked_by == by or (asked_by == "chain" and by == HANDED)) and not finish_runs_here()):
         # the prepared evidence keeps the finish here, and this host claims none: a pin no host could take would wait
@@ -5060,6 +5098,16 @@ def enqueue(t, args, by, via):
             unpinned, pin = pin, None
             print("autofinish-run: not pinned here (%s): its verdict rides in the entry, so any host with room takes it, "
                   "this one first%s" % (unpinned, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""), file=say_out)
+    elif (pin == CHAIN_HOLD_WHY and limit_relaunch and not prepared and not args.dry
+          and not login_room_here(t, args)):
+        # lander-limit-pin (2026-12-15): chain_holds keeps a relaunch onto a ready PR here, where start_here takes its
+        # relaunch hold; after a stop on the login's limit with no other login here that has room, that pin waited for
+        # the week's reset (3 days, held 11 h until a person relaunched it from another Mac). A login with no room is a
+        # wait another host's login clears: the fleet takes it, unheld, as every other usage-limit relaunch goes
+        unpinned, pin = pin, None
+        print("autofinish-run: not pinned here (%s): no login here has room after the usage-limit stop, so any host "
+              "with a login with room takes it%s" % (unpinned, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""),
+              file=say_out)
     pushed_fail = None
     cached_origin = t.__dict__.pop("origin_tip", _UNSET)
     remote = read_origin(t) if cached_origin is _UNSET or warm_stopped or head_moved else cached_origin

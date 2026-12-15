@@ -1628,6 +1628,60 @@ with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "
     a3.skip_login = ["acct-c"]
     assert af.enqueue(t3, a3, "handed", " via=chain") == 0
 assert "--prefer" in enq_lines[0] and "--pin" not in enq_lines[0], enq_lines
+# lander-limit-pin: a chain relaunch onto a ready PR (chain_holds) after a usage-limit stop stays pinned here only while
+# a login here has room; with none it goes to the fleet, where another host's login clears the wait
+for room, want_pin in ((False, False), (True, True), ("unsure", True)):
+    enq_lines.clear()
+    t4 = af.Tree(wt); t4.warm_ended = True; t4.ladder = (None, None, False, None); t4.asked = ("chain", False, None)
+    t4.handover = (False, []); t4.chain_holds = True
+    a4 = type("A", (), dict(on=None, rule="C", by="chain", merge=False, hold=False, digest=None,
+                            skip_login=["acct-c"], skip_until=1900000000, priority=None, session=None, dry=False))()
+    pick = dict(side_effect=af.NoAccount("acct-d: cooling down")) if room is False else \
+        dict(side_effect=RuntimeError("pick crashed")) if room == "unsure" else dict(return_value=("acct-d", None, "room"))
+    with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t4.tip), \
+            patch.object(af, "fleet_held", return_value=None), \
+            patch.object(af, "last_stop", return_value=LIMIT), patch.object(af, "read_state", return_value=done), \
+            patch.object(af, "live_skip", return_value=["acct-c"]), patch.object(af, "account_pick", **pick) as picked, \
+            patch.object(af, "count_chain"), patch.object(af, "lander_after_start"), patch.object(af, "log"), \
+            patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+        assert af.enqueue(t4, a4, "chain", " via=chain") == 0
+    assert picked.call_args[1].get("skip") == ["acct-c"] and picked.call_args[1].get("cached") is True, picked.call_args
+    cmd = enq_lines[0]
+    assert ("--pin" in cmd) is want_pin, (room, cmd)
+    if want_pin:
+        assert "--why=" + af.CHAIN_HOLD_WHY in cmd, cmd
+    else:
+        assert "--prefer" not in cmd, cmd
+# a pick that cannot answer under the skip (no account tool, a failed pick, no registry) is no verdict: the real
+# account_pick raises PickUnanswered there, and the pin stays (the landing review)
+for acct, reply in ((None, None), ("account", subprocess.CompletedProcess(["account"], 1, "", "picker failed")),
+                    ("account", subprocess.CompletedProcess(["account"], 4, "", "no registry"))):
+    enq_lines.clear()
+    with patch.dict(os.environ):
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t4.tip), \
+                patch.object(af, "fleet_held", return_value=None), \
+                patch.object(af, "last_stop", return_value=LIMIT), patch.object(af, "read_state", return_value=done), \
+                patch.object(af, "live_skip", return_value=["acct-c"]), patch.object(af, "ACCOUNT", acct), \
+                patch.object(af.common, "run_group", return_value=reply), \
+                patch.object(af, "count_chain"), patch.object(af, "lander_after_start"), patch.object(af, "log"), \
+                patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+            assert af.enqueue(t4, a4, "chain", " via=chain") == 0
+    assert "--pin" in enq_lines[0] and "--why=" + af.CHAIN_HOLD_WHY in enq_lines[0], (acct, reply, enq_lines)
+# a chain relaunch onto a ready PR with no limit stop keeps its pin, and asks no pick
+enq_lines.clear()
+a4.skip_login = []
+with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t4.tip), \
+        patch.object(af, "fleet_held", return_value=None), \
+        patch.object(af, "last_stop", return_value="no-landing API Error: 500 Internal server error"), \
+        patch.object(af, "read_state", return_value=done), \
+        patch.object(af, "account_pick", side_effect=AssertionError("a pick for a relaunch no limit stopped")), \
+        patch.object(af, "count_chain"), patch.object(af, "lander_after_start"), patch.object(af, "log"), \
+        patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+    assert af.enqueue(t4, a4, "chain", " via=chain") == 0
+assert "--pin" in enq_lines[0], enq_lines
+print("limit-chain-unpinned")
 # fleet_held: a held_here that raises is no verdict, and holds
 class DQ:
     def __init__(self, r): self.r = r
@@ -2032,6 +2086,7 @@ has "$T/out" "inherited-skip-picked" "  inherited directories use the picker und
 has "$T/out" "end-tip-before-release" "  waiter and recovery keep the owned HEAD; a commit after release stays outside the limit road"
 has "$T/out" "pushed-snapshot" "  an up-to-date push uses the owned HEAD snapshot; a later writer's HEAD cannot trigger a retry"
 has "$T/out" "fleet-held" "  held here (pending answers, uncommitted work, no verdict): the limit put keeps this host first"
+has "$T/out" "limit-chain-unpinned" "  a ready-PR chain relaunch after a limit stop: pinned here only while a login here has room"
 has "$T/out" "chain-lineage" "  the chain cap counts a stop's lineage: a relaunch on its curated tip keeps the earlier count"
 has "$T/out" "skip-unrelated-kept" "  inferred resets expire only the stopped login's exclusions, keeping unrelated exclusions through a claim"
 for w in "a login stop" "a weekly-model limit" "a WAITING line quoting it" "a G4 stop" "a lander start" "the gate off" "origin unread" "a run that went on" "another session's end" "the opt-out"; do

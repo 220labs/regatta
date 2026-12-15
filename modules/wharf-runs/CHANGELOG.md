@@ -153,6 +153,16 @@
   hand-over judge refuses the build (a Codex builder's S15, 2026-12-14). Each builder takes it at its next
   `builder-host make`, which `check` shows as owed until then; it also addresses the builder's closing lines.
 
+- lander-limit-pin (2026-12-15): a chain relaunch onto a ready PR (`chain_holds`, pinned to the putting host for its
+  relaunch hold) after a usage-limit stop stays pinned only while a login there has room: where this host's own pick
+  (cached, the relaunch's skipped logins left out) says no login may run it, the put goes to the fleet unpinned, as
+  every other usage-limit relaunch goes, unheld. Before, it waited pinned to the spent login's host until the week's
+  reset (11 h until a person relaunched it from another Mac). A pick that could not tell keeps the pin: under the
+  relaunch's login skip, account_pick raises `PickUnanswered` (a `NoAccount`, so a start still refuses it) for no
+  account tool, a failed or timed-out pick and no registry. The trade: the relaunch then runs on the claiming host
+  unheld, so automerge may merge the ready PR's head before its relaunched landing's review ends (TODO.md
+  [finish-ladder]).
+
 - handover-gaps (2026-12-15): the lander's done road consents to a vendor build by the landing switch now (its record
   never carries `handed`) when the build started in mode `default` (its `dispatch_mode`; one started in ask, yolo or
   dnd and lowered since is the owner's /finish) and, for a resumed session, reads the build's own record that says `handed` rather than
