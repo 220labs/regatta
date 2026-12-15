@@ -4076,12 +4076,16 @@ queue_unreserve() {
 # (--no-retry-down: a second slow round would hold the lock past them). An unanswered one (exit 4: its write lost the
 # swap at every ask, said `contended:`, or the home did not read) hands the claim back queued
 # (claim_back), never ends the entry; a moved/stale one (exit 3) is not this job's to move and starts nothing.
-qstarted=0; qstarted_word=""; qspawned=0
+qstarted=0; qstarted_word=""; qspawned=0; qfencing=0
 queue_start_fence() {
   local fq="${fromq:-}" fl="${DISPATCH_LABEL:-}" fw frc=0
   [ -z "${landq:-}" ] || { fq="$landq"; fl="$qlabel"; }
   [ -n "$fq" ] || return 0
+  # qfencing: a signal bash holds until `started` returns finds qstarted still 0 though the entry may be running;
+  # cleanup's s5 hand-back reads this flag too (its `refused --start-held` is conditional, safe either way)
+  qfencing=1
   fw=$(python3 "$Q" started "$fq" --label "$fl" --session "$sid" --no-retry-down "${qctx[@]}" 2>&1) || frc=$?
+  qfencing=0
   if [ "$frc" = 0 ]; then
     qstarted=1; qstarted_word="$fw"
     [ -n "$fromq" ] && qnoclaim="started"
@@ -5368,7 +5372,8 @@ cleanup() {
   # (rc_screen_fail's lock_back), a wait: a shutdown is no fault of the finish nor of this host. Judged by the spawn
   # (qspawned), never an empty cpid: the rc road reads cpid only after a pid poll of up to 10 s while its detached
   # screen may already run the /finish, which a hand-back would let a second claim start again (the landing review)
-  if [ -n "$qsig" ] && [ -n "$landq" ] && [ -z "$fromq" ] && [ "${qstarted:-0}" = 1 ] && [ "${qspawned:-0}" = 0 ] \
+  if [ -n "$qsig" ] && [ -n "$landq" ] && [ -z "$fromq" ] && { [ "${qstarted:-0}" = 1 ] || [ "${qfencing:-0}" = 1 ]; } \
+      && [ "${qspawned:-0}" = 0 ] \
       && [ "$qdone" = 0 ] && [ "$dry" = 0 ]; then
     set_fail_class wait signal
     lock_why="a signal ended the start of $landq on $self_host after its start fence, before its CLI started"

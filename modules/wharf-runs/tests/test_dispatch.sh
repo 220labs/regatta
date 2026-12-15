@@ -5559,7 +5559,7 @@ check "$(sed -n '/^cleanup() {$/,/^}$/p' "$B/dispatch" | grep -c '^    landq_unc
 # claim back held (lock_back), never `failed`, which would tombstone the finish at its tip though nothing ran
 sed -n '/^cleanup() {$/,/^}$/p' "$B/dispatch" > "$T/fencesig.sh"
 cat >> "$T/fencesig.sh" <<'SH'
-landq=fleet:repo--demo; fromq=""; qlabel=org.example.claude.finish.demo; qsig=$1; qstarted=$2; qspawned=$3; cpid=$5; qdone=0; dry=0
+landq=fleet:repo--demo; fromq=""; qlabel=org.example.claude.finish.demo; qsig=$1; qstarted=$2; qspawned=$3; cpid=$5; qfencing=$6; qdone=0; dry=0
 self_host=laptop; log=$4; qlog0=0; qctx=(); Q=/dev/null; LC=true; DOM=gui/0; DISPATCH_LABEL=""
 drop_lock() { :; }
 rm_job() { :; }
@@ -5585,6 +5585,14 @@ has "$T/fencesig.log" "word: failed fleet:repo--demo" "  its \`failed\` as befor
 bash "$T/fencesig.sh" 1 1 1 "$T/fencesig.log" "" > "$T/fencesig.out" 2>&1
 hasnt "$T/fencesig.log" "held back" "  spawned but its pid not read yet (the rc road's pid poll): never handed back, the run may be going"
 has "$T/fencesig.log" "word: failed fleet:repo--demo" "  its \`failed\`, whose tombstone keeps a second claim off a running /finish"
+: > "$T/fencesig.log"
+bash "$T/fencesig.sh" 1 0 0 "$T/fencesig.log" "" 1 > "$T/fencesig.out" 2>&1
+has "$T/fencesig.log" "held back: a signal ended the start" \
+  "  a signal bash held until the fence's own \`started\` returned (qfencing, qstarted still 0): handed back held too"
+hasnt "$T/fencesig.log" "word: failed" "  never \`failed\` there either (the finish landing review)"
+: > "$T/fencesig.log"
+bash "$T/fencesig.sh" 1 0 0 "$T/fencesig.log" "" > "$T/fencesig.out" 2>&1
+hasnt "$T/fencesig.log" "held back" "  before any fence (neither flag): not this road's"
 # the landing review (2026-12-05): a stopped run's end still records why no landing started
 sed -n '/^note_launch() {/,/^}$/p; /^queue_ended() {/,/^}$/p' "$B/dispatch" > "$T/stopped.sh"
 cat >> "$T/stopped.sh" <<'SH'

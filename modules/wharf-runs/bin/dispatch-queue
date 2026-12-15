@@ -20622,6 +20622,16 @@ def end_claim(a, s, k, cond, h):
     return r
 
 
+def _refuse_op(a, k, h, cond):
+    """`refused`'s op for an entry off the ledger (cmd_fire's other road)."""
+    return {"op": "refuse", "key": k, "host": h, "at": now(), "why": a.why or "refused", "cond": cond,
+            "start_hold": bool(getattr(a, "start_held", False)),
+            "refund": bool(getattr(a, "contended", False)),
+            "skip": bool(a.skip_hour or a.host_failure), "host_fail": bool(a.host_failure),
+            "skip_until": cooldown_end(a.why, now(), getattr(a, "refused_at", None)) if not a.host_failure else None,
+            "keep_on": h if branch_live_here(k, records()) else None}
+
+
 def _refused_settle_op(a, k, e, h, cond):
     """Build S4 ledger settle op for a fire-path refusal, keeping start-held and unskipped prefer release semantics."""
     t = now()
@@ -20815,12 +20825,7 @@ def cmd_fire(a, ctx):
                 if (r == PARKED or (r == "set" and _as_dict(op.get("fields")).get("state") == "ended")) and not s.offline:
                     park_card(s, k, e, h, why_text, op["at"], code=op.get("code"))
             else:
-                r = s.do([{"op": "refuse", "key": k, "host": h, "at": now(), "why": a.why or "refused", "cond": cond,
-                           "start_hold": bool(getattr(a, "start_held", False)),
-                           "refund": bool(getattr(a, "contended", False)),
-                           "skip": bool(a.skip_hour or a.host_failure), "host_fail": bool(a.host_failure),
-                           "skip_until": cooldown_end(a.why, now(), getattr(a, "refused_at", None)) if not a.host_failure else None,
-                           "keep_on": h if branch_live_here(k, records()) else None}], "refused %s on %s" % (k, h))[0]
+                r = s.do([_refuse_op(a, k, h, cond)], "refused %s on %s" % (k, h))[0]
         event("refused", key=a.qid, host=h, why=a.why, host_failure=bool(a.host_failure) or None)
     else:
         r = end_claim(a, s, k, cond, h)
