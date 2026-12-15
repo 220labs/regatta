@@ -13,11 +13,15 @@ What it does, each pass of the desk's 10-minute job (after `ops land`), and on `
             account and `gh` must be signed in as one of ours, or the pass refuses).
             The first pass after the state file is made records what it sees and starts
             nothing (a baseline): `ops prs --round URL` takes one now, and leaves the baseline to the next pass.
+            A pull request met later is judged from the first whole read of the queries that found it (a query added
+            months on rounds no settled thread; one a pass missed, by search lag or a query that did not read, rounds).
   round     one `claude -p` on the gate row `lighthouse.pr-triage` with no tools at all (`--tools ""`: a turn with
             tools starts only through the core's vendorbox, its lint says): the pull request's facts, its thread, its
             diff and the files it touches as they stand at its head (FILES_MAX of them, read through the API) go in as
             data, and a maintainer's answer comes back as JSON — a reply, a review event, whether a fix is wanted and
             its brief. The round holds no write and no tool: a stranger's text steers a call that can only answer.
+            A failure every round shares (the gate row, no CLI, a usage limit, a login) holds the pass after the first,
+            with one line, and spends no try (HOLD_PASSES bounds the holds one fingerprint's round may bring on).
   go        the owner's one click: an assignment of the machine account to the pull request, by one of ours other
             than the machine itself, read from the issue's events (who assigned it, never only that it is assigned).
             A go not yet spent starts a round at once (no cooldown); the round that reads it spends it, whatever it
@@ -31,10 +35,12 @@ What it does, each pass of the desk's 10-minute job (after `ops land`), and on `
             and its clone on this host.
   post      the desk posts the reply as the machine account (a review, or a comment on a pull request we wrote),
             armed only (`ops arm`), once: the body carries a marker the thread is read for first, and a line saying
-            what became of a wanted fix.
+            what became of a wanted fix. A refused post is kept and posted on the next pass with no second round
+            (the trust judged then; ROUND_TRIES refusals drop it; the owner's `--round` replaces it).
   merge     never (the doc's S3).
 
-State: the log dir's `ops-prs.json` ({"prs": {url: {...}}, "baseline": t}); rows: `ops-prs.jsonl`, one per act or
+State: the log dir's `ops-prs.json` ({"prs": {url: {...}}, "baseline": t, "queries": {query: its first whole read}};
+a record holds its `since`, a kept reply's `pending` and a held round's `held` beside its fingerprint); rows: `ops-prs.jsonl`, one per act or
 refusal. Unarmed, every write is a `would` row; the round itself still runs only armed (it costs a model call).
 `--dry-run` writes no state. In a session only `--dry-run` and the owner's `--round` run (the desk's refusal).
 """
@@ -43,6 +49,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,7 +62,12 @@ DEFAULTS = {"queries": [], "self": [], "trusted": [], "trusted_roles": ["OWNER",
 SITE = "lighthouse.pr-triage"
 MARK = "<!-- ops-desk: pr %s -->"
 ROUND_TIMEOUT = 900       # s one round's claude -p may take: a pass holds the desk's job while it runs
-ROUND_TRIES = 3           # failed rounds one fingerprint gets before the desk gives up on it
+REPLY_MAX = 60000         # characters of a reply posted (GitHub refuses a body over 65,536 characters)
+HELD = "held — "          # a round's failure the same for every pull request: it holds the pass, spends no try
+ROUND_TRIES = 3           # failed rounds one fingerprint gets before the desk gives up on it; a kept reply's posts too
+HOLD_PASSES = 36          # passes one fingerprint's round may be held (6 h of 10-minute passes, past a 5-hour limit's
+                          # window) before its next hold counts as a failed round: a hold one pull request's own
+                          # round brings on never holds every pass for good
 SEARCH_PER_PAGE = 100     # pull requests a search page holds, most recently updated first
 SEARCH_PAGES = 10         # pages a query reads at most (GitHub's search stops at 1000 results)
 UNSEEN_KEEP = 7 * 86400   # s a record no query found is kept (a pull request off the pages for a while is no new one)
@@ -344,7 +356,23 @@ def gate_flags(o):
         return None, None, "the gate row %s does not start a claude round: %s" % (SITE, e)
     if row is None:
         return None, None, "the gate row %s is off" % SITE
+    cmd = os.environ.get("CLAUDE_BIN", "claude")   # the gate's own spelling: an empty CLAUDE_BIN runs "", never claude
+    if not cmd or not shutil.which(cmd):
+        return None, None, "the gate row %s runs %s, not found on this job's PATH" % (SITE, cmd or '""')
     return gate, flags, None
+
+
+# an error the CLI prints for every round alike (a usage limit, a login): no try spent on one pull request. Only the
+# CLI's account-wide phrases: a bare "limit" would hold the pass on one pull request's own error (a context limit)
+HOLD_ERROR = re.compile(r"usage limit|hit your (?:usage |session )?limit|rate.?limit|credit balance|usage credits|"
+                        r"/login|not logged in|logged out|invalid api key|oauth token|authenticat|overloaded|\b529\b",
+                        re.I)
+
+
+def held(why):
+    """The round's failure holds the pass (the gate row, a missing CLI, a limit or login error), never one pull
+    request's try."""
+    return isinstance(why, str) and (why.startswith("the gate row %s " % SITE) or why.startswith(HELD))
 
 
 def run_round(o, text):
@@ -360,7 +388,9 @@ def run_round(o, text):
     try:
         with tempfile.TemporaryDirectory(prefix="pr-round-") as empty:
             p = subprocess.run(cmd, input=text, env=env, capture_output=True, text=True, timeout=ROUND_TIMEOUT, cwd=empty)
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except OSError as e:
+        return None, 0.0, HELD + "claude -p did not start (%s)" % type(e).__name__
+    except subprocess.TimeoutExpired as e:
         return None, 0.0, "claude -p did not answer (%s)" % type(e).__name__
     try:
         res = json.loads(p.stdout)
@@ -373,7 +403,8 @@ def run_round(o, text):
     except (TypeError, ValueError):
         cost = 0.0
     if res.get("is_error"):
-        return None, cost, "claude -p: %s" % str(res.get("result"))[:200]
+        err = str(res.get("result"))[:200]
+        return None, cost, (HELD if HOLD_ERROR.search(err) else "") + "claude -p: %s" % err
     got = res.get("structured_output")
     if not isinstance(got, dict):
         try:
@@ -406,7 +437,10 @@ def post(o, slug, n, ans, fp, ours_pr, trust, sha, note=""):
     author's round is posted as COMMENT (the desk's approval vouches for no stranger, and a change request the desk
     could never take back would hold their pull request). `note`: the desk's own line on a wanted fix, under the
     reply. Returns what it posted."""
-    text = "\n\n".join(x for x in (ans["reply"].strip(), note) if x)
+    reply = ans["reply"].strip()
+    if len(reply) > REPLY_MAX:
+        reply = reply[:REPLY_MAX] + "\n\n…(reply cut at %d characters)" % REPLY_MAX
+    text = "\n\n".join(x for x in (reply, note) if x)
     body = text + "\n\n" + (MARK % fp)
     event = ans["event"]
     if ours_pr or event == "NONE":
@@ -557,9 +591,11 @@ def want_fix(o, cfg, reg, us, key, where, ans, trust, rec, go, last_sha, now, ma
 # ---- the pass --------------------------------------------------------------------------------------------------
 
 def search(o, cfg):
-    """{url: search item} of every open pull request the queries find; a query that fails is named, never the end."""
-    found, failed = {}, []
+    """({url: search item} of every open pull request the queries find, the failures named, {url: the queries that
+    found it}, the queries read to their end); a query that fails is named, never the end."""
+    found, failed, by_q, read = {}, [], {}, []
     for q in cfg["queries"]:
+        ok = True
         for page in range(1, SEARCH_PAGES + 1):
             path = "search/issues?q=%s&sort=updated&order=desc&per_page=%d&page=%d" % (
                 urllib.parse.quote("is:pr is:open " + q), SEARCH_PER_PAGE, page)
@@ -567,20 +603,30 @@ def search(o, cfg):
                 d = o.gh_json(path)
             except o.Refused as e:
                 failed.append("%s: %s" % (q, e))
+                ok = False
                 break
             items = (d or {}).get("items") if isinstance(d, dict) else None
             items = items if isinstance(items, list) else []
             for it in items:
                 if isinstance(it, dict) and "pull_request" in it and it.get("html_url"):
                     found.setdefault(it["html_url"], it)
+                    by_q.setdefault(it["html_url"], set()).add(q)
             if len(items) < SEARCH_PER_PAGE:
                 break
-    return found, failed
+        if ok:
+            read.append(q)
+    return found, failed, by_q, read
 
 
 def keys_by_slug(reg):
     repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
     return {e["github"].lower(): k for k, e in repos.items() if isinstance(e, dict) and isinstance(e.get("github"), str)}
+
+
+def pr_ref(url):
+    """(owner/repo, number) of a pull request's URL; (None, 0) for any other URL."""
+    m = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)$", url)
+    return (m.group(1), int(m.group(2))) if m else (None, 0)
 
 
 def pass_ready(o, say):
@@ -622,8 +668,7 @@ def prs(o, now=None, dry=False, only=None, say=print):
     if ready is None:
         return rc
     cfg, reg, us = ready
-    machine = norm_login(reg.get("machine_account"))
-    host, by_slug = o.common.host_name(), keys_by_slug(reg)
+    machine, host, by_slug = norm_login(reg.get("machine_account")), o.common.host_name(), keys_by_slug(reg)
     armed, arm_why = o.armed()
     live = armed and not dry
     st = read_state(o)
@@ -631,32 +676,28 @@ def prs(o, now=None, dry=False, only=None, say=print):
     st = st or {"prs": {}, "baseline": now}
     # a baseline pass: the first, or the first ordinary one after a lone `--round` made the state file
     baseline = (first or st.get("baseline_pending")) and not only
-    found, failed = search(o, cfg)
+    found, failed, by_q, read = search(o, cfg)
     for f in failed:
         say("ops prs: a query did not read — %s" % f)
-    seen = set(found)
+    qs, seen = query_reads(st, cfg, read, now), set(found)
     if only:
         found = {only: found.get(only) or {"html_url": only}}
         if first:
             st["baseline_pending"] = True   # the next ordinary pass records the rest as a baseline
-    rounds, acted = 0, []
-
-    def save():
-        if not dry:
-            save_state(o, st)
+    rounds, acted, hold, waiting = 0, [], None, 0
+    save = (lambda: None) if dry else (lambda: save_state(o, st))
 
     for url, item in sorted(found.items(), key=lambda kv: kv[1].get("updated_at") or "", reverse=True):
-        m = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)$", url)
-        if not m:
+        slug, n = pr_ref(url)
+        if not slug:
             continue
-        slug, n = m.group(1), int(m.group(2))
         key = by_slug.get(slug.lower())
         if key and o.repo_fenced(key, reg, host):
             continue   # a confidential scope's pull requests are its own yard's
         rec = st["prs"].setdefault(url, {})
-        new = "fp" not in rec and "round_at" not in rec
-        rec["seen"] = now
-        if not only and not (live and "would" in rec) and item.get("updated_at") and item.get("updated_at") == rec.get("updated"):
+        new = note_seen(rec, qs, by_q.get(url, ()), st["baseline"], now, only)
+        owed = live and ("would" in rec or isinstance(rec.get("pending"), dict))   # a would or a kept reply to act on
+        if not only and not owed and item.get("updated_at") and item.get("updated_at") == rec.get("updated"):
             continue   # nothing moved since the last read: no detail reads
         try:
             pr, entries = read_pr(o, slug, n)
@@ -667,6 +708,12 @@ def prs(o, now=None, dry=False, only=None, say=print):
         fp = fingerprint(pr, entries, us)
         sha = (pr.get("head") or {}).get("sha") or ""
         rec["updated"] = item.get("updated_at") or pr.get("updated_at")
+        trust = trusted(cfg, us, pr, slug)   # judged now: a kept reply posts with today's trust, never its round's
+        if live and isinstance(rec.get("pending"), dict):
+            if only:   # the owner's round answers the same activity: the kept reply is dropped, never posted twice
+                drop_pending(o, url, fp, rec, "the owner's --round answers it", say)
+            else:
+                post_pending(o, url, slug, n, entries, fp, us, rec, trust, say)
         if baseline:
             rec["fp"], rec["sha"] = fp, sha
             if go:
@@ -679,12 +726,7 @@ def prs(o, now=None, dry=False, only=None, say=print):
             continue
         if isinstance(rec.get("fail"), dict) and rec["fail"].get("fp") != fp:
             rec.pop("fail", None)
-        if (not only and new and pr_before(pr, st["baseline"]) and not newer_outside(entries, us, st["baseline"])
-                and not (go and go[1] > iso(st["baseline"]))):
-            rec["fp"], rec["sha"] = fp, sha   # met late (off the pages before) with nothing said since the baseline
-            if go:
-                rec["go_spent"] = go[0]
-            rec.pop("would", None)
+        if not only and new and met_late(rec, pr, entries, us, go, st["baseline"], fp, sha):
             continue
         if not only and isinstance(rec.get("fail"), dict) and rec["fail"].get("fp") == fp and int(rec["fail"].get("n") or 0) >= ROUND_TRIES:
             continue
@@ -695,17 +737,23 @@ def prs(o, now=None, dry=False, only=None, say=print):
             rec["updated"] = None
             say("ops prs: %s waits — this pass's %d rounds are spent" % (url, cfg["max_rounds_pass"]))
             continue
-        trust = trusted(cfg, us, pr, slug)
         if not live:
             would_round(o, url, fp, trust, rec, dry, armed, arm_why, say, go)
             continue
-        if take_round(o, cfg, (reg, key, us, machine), url, (slug, n, pr, entries, fp), trust, rec, now, say, save,
-                      only=bool(only), go=go):
-            rounds += 1
-            acted.append(url)
+        if hold:   # a held round holds the pass: no other round starts into the same refusal
+            rec["updated"], waiting = None, waiting + 1
+            continue
+        took = take_round(o, cfg, (reg, key, us, machine), url, (slug, n, pr, entries, fp), trust, rec, now, say, save,
+                          only=bool(only), go=go)
+        if isinstance(took, str):
+            hold, waiting = took, waiting + 1
+        elif took:
+            rounds, acted = rounds + 1, acted + [url]
         save()
     if baseline:
         st.pop("baseline_pending", None)
+    if hold:
+        say("ops prs: rounds held — %s; %d waiting" % (hold[len(HELD):] if hold.startswith(HELD) else hold, waiting))
     if not failed:
         prune(st, seen, now)
     save()
@@ -714,12 +762,84 @@ def prs(o, now=None, dry=False, only=None, say=print):
     return 0
 
 
+def note_seen(rec, qs, queries, baseline, now, only):
+    """Mark the record seen; True when it is new (never fingerprinted, never rounded). A new one met late is judged
+    from the first read of the queries that found it, never the first pass's baseline (a query added months on would
+    otherwise round every thread someone wrote on since); one a pass missed (search lag, a query that did not read)
+    is judged from its query's first read, and rounds."""
+    new = "fp" not in rec and "round_at" not in rec
+    if new and not only and "since" not in rec:
+        rec["since"] = min([qs.get(q, now) for q in queries] or [baseline])
+    rec["seen"] = now
+    return new
+
+
+def met_late(rec, pr, entries, us, go, baseline, fp, sha):
+    """A new record met late (off the pages before) with nothing said since its query's first read and no go since the
+    baseline: recorded as answered, no round. True when it was."""
+    since = rec.get("since") or baseline
+    if not pr_before(pr, since) or newer_outside(entries, us, since) or (go and go[1] > iso(baseline)):
+        return False
+    rec["fp"], rec["sha"] = fp, sha
+    if go:
+        rec["go_spent"] = go[0]
+    rec.pop("would", None)
+    return True
+
+
 def read_pr(o, slug, n):
     """(the pull request, its whole thread), every page of it; Refused when a read does not answer."""
     pr = o.gh_json("repos/%s/pulls/%d" % (slug, n))
     return pr, thread(o.gh_lines("repos/%s/issues/%d/comments?per_page=100" % (slug, n)),
                       o.gh_lines("repos/%s/pulls/%d/reviews?per_page=100" % (slug, n)),
                       o.gh_lines("repos/%s/pulls/%d/comments?per_page=100" % (slug, n)))
+
+
+def query_reads(st, cfg, read, now):
+    """{query: its first whole read}: a state from before this record counts its queries from the baseline; a query
+    dropped from prs.json is forgotten, so one added again later is new again."""
+    qs = st.setdefault("queries", {q: st["baseline"] for q in cfg["queries"]})
+    for q in list(qs):
+        if q not in cfg["queries"]:
+            del qs[q]
+    for q in read:
+        qs.setdefault(q, now)
+    return qs
+
+
+def drop_pending(o, url, fp, rec, why, say, act="kept-dropped"):
+    """Drop a kept reply, with one line and a row saying why."""
+    rec.pop("pending", None)
+    say("ops prs: %s — the kept reply is dropped: %s" % (url, why))
+    log(o, url=url, act=act, fp=fp, why=why)
+
+
+def post_pending(o, url, slug, n, entries, fp, us, rec, trust, say):
+    """Post the reply a refused post left (take_round kept it): once, unless the thread moved since the round (a new
+    round answers that) or the reply is on the thread already; with `trust` as the pass judges it now (a login
+    dropped from prs.json since the round gets no APPROVE); dropped after ROUND_TRIES refused posts (a locked
+    thread, an archived repo refuse it for good)."""
+    pend = rec["pending"]
+    if pend.get("fp") != fp:
+        return drop_pending(o, url, fp, rec, "the thread moved since its round (a new round answers it)", say)
+    if posted(entries, pend.get("mark") or "", us):
+        return drop_pending(o, url, fp, rec, "it is on the thread already", say)
+    try:
+        did = post(o, slug, n, {"reply": pend.get("reply") or "", "event": pend.get("event") or "COMMENT"},
+                   pend.get("mark") or "", bool(pend.get("ours_pr")), trust, pend.get("sha") or "",
+                   pend.get("note") or "")
+    except o.Refused as e:
+        pend["n"] = int(pend.get("n") or 0) + 1
+        log(o, url=url, act="post-failed", fp=fp, tries=pend["n"], why=str(e)[:200])
+        if pend["n"] >= ROUND_TRIES:
+            return drop_pending(o, url, fp, rec, "its post was refused %d times, the last: %s" % (pend["n"], e), say,
+                                act="post-gave-up")
+        rec["updated"] = None   # read again next pass
+        say("ops prs: %s — the kept reply did not post: %s" % (url, e))
+        return
+    rec.pop("pending", None)
+    say("ops prs: %s — the kept reply posted [%s]" % (url, did))
+    log(o, url=url, act="posted-kept", fp=fp, did=[did])
 
 
 def would_round(o, url, fp, trust, rec, dry, armed, arm_why, say, go=None):
@@ -756,25 +876,33 @@ def take_round(o, cfg, who, url, seen, trust, rec, now, say, save=lambda: None, 
     """One round on one pull request (`who`: the registry, the repo's key, our logins, the machine account; `seen`:
     slug, number, the pull request, its thread, the fingerprint; `go`: the owner's go not yet spent), then the desk's
     writes: a wanted fix's start, then the reply saying what became of it. The record is saved once the round is
-    paid for (the go spent with it), before any write. Returns False when the gate row skipped the round."""
+    paid for (the go spent with it), before any write; a refused post keeps the reply for the next pass (post_pending).
+    Returns True once a round ran, or why it was held (the gate row, a missing CLI, a limit or login error), which
+    spends no try and holds the rest of the pass."""
     reg, key, us, machine = who
     _, _, gwhy = gate_flags(o)
     if gwhy:
         rec["updated"] = None
         save()
-        say("ops prs: %s — %s" % (url, gwhy))
-        return False
+        return gwhy
     slug, n, pr, entries, fp = seen
     ours_pr = login_of(pr)[0] in us
     sha = (pr.get("head") or {}).get("sha") or ""
     files = touched(o, slug, n, sha or "HEAD")
     text = prompt(pr, slug, entries, pr_diff(o, slug, n, cfg["diff_max"]), trust, ours_pr, rec.get("fp"), files, go)
     ans, cost, why = run_round(o, text)
-    if ans is None and isinstance(why, str) and why.startswith("the gate row %s " % SITE):
-        rec["updated"] = None
-        save()
-        say("ops prs: %s — %s" % (url, why))
-        return False
+    if ans is None and held(why):
+        if cost:
+            log(o, url=url, act="round-held", fp=fp, why=why[:200], cost_usd=round(cost, 4))
+        h = rec.get("held") if isinstance(rec.get("held"), dict) and rec["held"].get("fp") == fp else {}
+        rec["held"] = {"fp": fp, "n": int(h.get("n") or 0) + 1}
+        if rec["held"]["n"] <= HOLD_PASSES:
+            rec["updated"] = None
+            save()
+            return why
+        rec.pop("held", None)   # held past HOLD_PASSES on this fingerprint: this one counts as a failed round
+    else:
+        rec.pop("held", None)
     rec["round_at"] = now
     rec.pop("would", None)
     if ans is None:
@@ -796,7 +924,7 @@ def take_round(o, cfg, who, url, seen, trust, rec, now, say, save=lambda: None, 
         rec["go_spent"] = go[0]   # the round that read the go spends it, whatever it decides
     save()
     # a go's round answers the same activity as the round before it: its own marker, or its reply would read as posted
-    did, note, mark = [], "", (fp or ("manual-%d" % now)) + ("-go%s" % go[0] if go else "")
+    did, note, mark, posting = [], "", (fp or ("manual-%d" % now)) + ("-go%s" % go[0] if go else ""), False
     try:
         if ans["fix_wanted"]:
             act, note = want_fix(o, cfg, reg, us, key, (slug, n, pr, entries, ours_pr), ans, trust, rec, go,
@@ -804,9 +932,19 @@ def take_round(o, cfg, who, url, seen, trust, rec, now, say, save=lambda: None, 
             did.append(act)
             save()
         if (ans["reply"].strip() or note) and (only or not posted(entries, mark, us)):
+            posting = True
             did.append(post(o, slug, n, ans, mark, ours_pr, trust, sha, note))
     except o.Refused as e:
         did.append("a write failed: %s" % e)
+        if posting:
+            # the paid reply is kept: the next pass posts it (after posted() reads the thread, with the trust it
+            # judges then), with no second round; a fix's start that was refused is not (S11: nothing kept, nothing
+            # retried), nor the owner's --round's reply (the owner saw the refusal)
+            if not only:
+                rec["pending"] = {"fp": fp, "mark": mark, "reply": ans["reply"], "event": ans["event"], "sha": sha,
+                                  "ours_pr": ours_pr, "note": note, "n": 0}
+                rec["updated"] = None
+            log(o, url=url, act="post-failed", fp=fp, why=str(e)[:200])
     rec["sha"] = sha
     save()
     say("ops prs: %s — %s%s" % (url, ans["summary"][:160], (" [" + "; ".join(did) + "]") if did else ""))

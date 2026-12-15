@@ -270,7 +270,7 @@ check(len(ROUNDS), 1, "…and leaves the activity for the live pass")
 
 world([pr(26)], comments={26: [c("acct-stranger", "a")]}, updated="b6")
 run()
-P.run_round = lambda o, text: (ROUNDS.append(text), (None, 0.0, "overloaded"))[1]
+P.run_round = lambda o, text: (ROUNDS.append(text), (None, 0.0, "the round's answer is not the schema's"))[1]
 world([pr(26)], comments={26: [c("acct-stranger", "a"), c("acct-stranger", "b", "2026-12-14T02:00:00Z")]}, updated="b7")
 rc, out = run()
 check(("the round failed" in out, rec(26).get("updated")), (True, None), "a failed round leaves the activity unread")
@@ -387,7 +387,7 @@ check((len(ROUNDS), "would" in rec(48)), (1, False),
       "…a live pass skips the updated shortcut on a record holding would, rounds it, and clears would")
 
 # 11. failing rounds are capped at 3 per fp with one round-gave-up row, and reset when fp changes
-P.run_round = lambda o, text: (ROUNDS.append(text), (None, 0.01, "overloaded"))[1]
+P.run_round = lambda o, text: (ROUNDS.append(text), (None, 0.01, "the round's answer is not the schema's"))[1]
 world([pr(52)], comments={52: [c("acct-stranger", "try me")]}, updated="n11a")
 tries52 = 0
 for _ in range(4):
@@ -432,8 +432,14 @@ good = {"summary": "s", "reply": "r", "event": "COMMENT", "fix_wanted": False, "
 stub_says({"structured_output": good, "total_cost_usd": 0.5})
 ans, cost, why = P.run_round(ops.OPS, "p")
 check((ans, cost, why), (good, 0.5, None), "a structured answer reads, with its cost")
-stub_says({"is_error": True, "result": "overloaded"})
-check(P.run_round(ops.OPS, "p")[2], "claude -p: overloaded", "an error reply is the round's failure")
+stub_says({"is_error": True, "result": "the request was malformed"})
+check(P.run_round(ops.OPS, "p")[2], "claude -p: the request was malformed", "an error reply is the round's failure")
+stub_says({"is_error": True, "result": "Claude usage limit reached"})
+check(P.held(P.run_round(ops.OPS, "p")[2]), True, "a usage limit or login error holds the pass, never one PR's try")
+os.environ["CLAUDE_BIN"] = os.path.join(T, "no-such-claude")
+check(P.run_round(ops.OPS, "p")[2].startswith("the gate row lighthouse.pr-triage runs "), True,
+      "a claude not on the job's PATH is the gate row's hold, as the bug desk's gate_down")
+os.environ["CLAUDE_BIN"] = stub
 stub_says({"structured_output": dict(good, event="MERGE")})
 check(P.run_round(ops.OPS, "p")[2], "the round's answer is not the schema's", "an event off the list is refused")
 stub_says({"structured_output": dict(good, fix_wanted="yes")})
@@ -539,6 +545,218 @@ world([own62], comments={62: [c("acct-bot", body62, "2026-12-14T04:00:00Z")]}, u
 rc, out = run(only=U % 62, now=1797300060)
 check(len([w for w in WRITES if "comments" in w[1]]), 1, "…and a second --round URL on fp None still posts")
 
+print("ops prs: the landing's review fixes")
+import calendar
+import time
+
+
+def at(stamp):
+    return calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+# a PR met late (a query added months on) is judged from that query's first read, never the first baseline
+import urllib.parse
+P.read_pr = orig_read_pr
+P.run_round = run_round
+ANSWER.update(summary="s", reply="r", event="COMMENT")
+Gate.resolve = staticmethod(lambda site: {"site": site, "provider": "claude", "model": "m"})
+
+
+def only_query(q, prs_):
+    """This query alone finds `prs_`, each with the updated_at world() gave the search."""
+    upd = {it["html_url"]: it["updated_at"] for it in GH["search/issues"]["items"]}
+    GH["search/issues?q=" + urllib.parse.quote("is:pr is:open " + q)] = {"items": [
+        {"html_url": x["html_url"], "pull_request": {}, "updated_at": upd[x["html_url"]]} for x in prs_]}
+
+
+fresh()
+cfg()
+world([pr(70)], comments={70: [c("acct-stranger", "base", "2026-09-01T00:00:00Z")]}, updated="m1")
+run(now=at("2026-09-02T00:00:00Z"))
+p71 = dict(pr(71), created_at="2026-01-01T00:00:00Z")
+p72 = dict(pr(72), created_at="2026-01-01T00:00:00Z")
+cfg(queries=["user:acme", "user:other"])
+world([pr(70), p71, p72], comments={70: [c("acct-stranger", "base", "2026-09-01T00:00:00Z")],
+                                   71: [c("acct-stranger", "old ask", "2026-09-05T00:00:00Z")]}, updated="m2")
+only_query("user:acme", [pr(70)])
+only_query("user:other", [p71, p72])
+rc, out = run(now=at("2026-12-01T00:00:00Z"))
+check((len(ROUNDS), WRITES), (0, []), "a PR a newly added query finds, its outside words older than that query: no round")
+world([pr(70), p71, p72], comments={70: [c("acct-stranger", "base", "2026-09-01T00:00:00Z")],
+                                   71: [c("acct-stranger", "old ask", "2026-09-05T00:00:00Z")],
+                                   72: [c("acct-stranger", "fresh ask", "2026-12-01T00:05:00Z")]}, updated="m3")
+only_query("user:acme", [pr(70)])
+only_query("user:other", [p71, p72])
+rc, out = run(now=at("2026-12-01T00:10:00Z"))
+check(len(ROUNDS), 1, "…while a word after that first read still starts its round")
+cfg()
+
+# a PR one pass missed (search lag, or its query did not read) still rounds when it is found
+for how in ("lag", "queryfail"):
+    fresh()
+    world([pr(80)], comments={80: [c("acct-stranger", "base", "2026-12-10T00:00:00Z")]}, updated="l1")
+    run(now=at("2026-12-10T00:00:00Z"))
+    p81 = dict(pr(81), created_at="2026-12-10T00:09:00Z")
+    comments = {80: [c("acct-stranger", "base", "2026-12-10T00:00:00Z")],
+                81: [c("acct-stranger", "please look", "2026-12-10T00:09:30Z")]}
+    world([pr(80), p81], comments=comments, updated="l2")
+    if how == "lag":
+        only_query("user:acme", [pr(80)])
+    else:
+        GH["search/issues"] = ops.Refused("HTTP 502")
+    run(now=at("2026-12-10T00:10:00Z"))
+    world([pr(80), p81], comments=comments, updated="l3")
+    rc, out = run(now=at("2026-12-10T00:20:00Z"))
+    check(len(ROUNDS), 1, "a PR one pass missed (%s) rounds once it is found" % how)
+
+# a refused post keeps the paid answer and posts it on the next pass, with no second round
+fresh()
+world([pr(74)], comments={74: [c("acct-stranger", "base")]}, updated="k1")
+run()
+world([pr(74)], comments={74: [c("acct-stranger", "base"), c("acct-stranger", "ask", "2026-12-14T02:00:00Z")]},
+      updated="k2")
+
+
+def refuse(m, path, body):
+    raise ops.Refused("HTTP 502")
+
+
+ops.gh_write = refuse
+run()
+check((len(ROUNDS), WRITES, bool(rec(74).get("pending")), len(log_rows(74, "post-failed"))), (1, [], True, 1),
+      "a refused post keeps the round's answer and logs post-failed")
+ops.gh_write = lambda m, p, b: WRITES.append((m, p, b))
+run()
+check((len(ROUNDS), len(WRITES), rec(74).get("pending")), (0, 1, None), "…the next pass posts it, with no new round")
+run()
+check((len(ROUNDS), WRITES), (0, []), "…once")
+
+# a held round (a limit, a missing CLI) spends no PR's tries
+P.run_round = lambda o, text: (ROUNDS.append(text), (None, 0.0, P.HELD + "claude -p: usage limit reached"))[1]
+fresh()
+world([pr(75)], comments={75: [c("acct-stranger", "base")]}, updated="h1")
+run()
+world([pr(75)], comments={75: [c("acct-stranger", "base"), c("acct-stranger", "ask", "2026-12-14T02:00:00Z")]},
+      updated="h2")
+for _ in range(4):
+    run()
+check((rec(75).get("fail"), log_rows(75, "round-gave-up")), (None, []), "a held round spends no tries and gives nothing up")
+world([pr(n) for n in (90, 91, 92, 93)], comments={n: [c("acct-stranger", "base")] for n in (90, 91, 92, 93)},
+      updated="g1")
+fresh()
+run()
+world([pr(n) for n in (90, 91, 92, 93)],
+      comments={n: [c("acct-stranger", "base"), c("acct-stranger", "ask", "2026-12-14T02:00:00Z")] for n in (90, 91, 92, 93)},
+      updated="g2")
+rc, out = run()
+check((len(ROUNDS), out.count("rounds held"), [rec(n).get("updated") for n in (90, 91, 92, 93)]),
+      (1, 1, [None] * 4), "a held round holds the pass: one start, one line, every waiting PR read again next pass")
+P.run_round = run_round
+
+# a reply is cut under GitHub's body limit
+del WRITES[:]
+P.post(ops.OPS, "acme/app", 76, {"reply": "x" * 70000, "event": "COMMENT"}, "f", True, None, "")
+check(len(WRITES[0][2]["body"]) < 60100, True, "a reply past GitHub's limit is cut, so its post is not refused")
+check("reply cut at" in WRITES[0][2]["body"], True, "…and says it was cut")
+
+print("ops prs: the landing review's second fixes")
+ok_write = lambda m, p, b: WRITES.append((m, p, b))
+ANSWER.clear()
+ANSWER.update(summary="s", reply="r", event="COMMENT")
+
+
+def kept(n, pre="q"):
+    """A PR whose round's post was refused: its reply kept."""
+    fresh()
+    world([pr(n)], comments={n: [c("acct-stranger", "base")]}, updated=pre + "1")
+    run()
+    world([pr(n)], comments={n: [c("acct-stranger", "base"), c("acct-stranger", "ask", "2026-12-14T02:00:00Z")]},
+          updated=pre + "2")
+    ops.gh_write = refuse
+    run()
+    ops.gh_write = ok_write
+    return bool(rec(n).get("pending"))
+
+
+# an unarmed pass between the refusal and the next armed pass leaves the kept reply owed
+check(kept(100), True, "a kept reply")
+ARMED[0] = False
+run()
+ARMED[0] = True
+run()
+check((len(ROUNDS), len(WRITES), rec(100).get("pending")), (0, 1, None),
+      "an unarmed pass in between: the next armed pass still posts the kept reply")
+
+# a kept reply posts with the trust the pass judges, never its round's
+cfg(role_owners=["acme"])
+fresh()
+world([pr(101, author="acct-member", assoc="MEMBER")], comments={101: [c("acct-x", "base")]}, updated="r1")
+run()
+world([pr(101, author="acct-member", assoc="MEMBER")],
+      comments={101: [c("acct-x", "base"), c("acct-x", "ask", "2026-12-14T02:00:00Z")]}, updated="r2")
+ANSWER.update(event="APPROVE")
+ops.gh_write = refuse
+run()
+ops.gh_write = ok_write
+cfg(role_owners=["acme"], trusted_roles=[])
+run()
+check([w[2]["event"] for w in WRITES if w[1].endswith("/reviews")], ["COMMENT"],
+      "a kept APPROVE whose author lost trust since its round posts as COMMENT")
+ANSWER.update(event="COMMENT")
+cfg()
+
+# the owner's --round replaces a kept reply: one post, never two
+check(kept(102), True, "a kept reply")
+rc, out = run(only=U % 102)
+check((len(ROUNDS), len(WRITES), rec(102).get("pending"), len(log_rows(102, "kept-dropped"))), (1, 1, None, 1),
+      "--round on a kept reply: the new round posts once, the kept one is dropped with a row")
+ops.gh_write = refuse
+run(only=U % 102)
+ops.gh_write = ok_write
+check(rec(102).get("pending"), None, "…and a refused --round post is not kept (the owner saw it)")
+
+# a kept reply refused for good is dropped after ROUND_TRIES, with a row
+check(kept(103), True, "a kept reply")
+ops.gh_write = refuse
+for _ in range(P.ROUND_TRIES + 2):
+    run()
+ops.gh_write = ok_write
+check((rec(103).get("pending"), len(log_rows(103, "post-gave-up")), len(log_rows(103, "post-failed"))),
+      (None, 1, 1 + P.ROUND_TRIES), "a kept reply refused for good gives up after ROUND_TRIES posts, a row each")
+
+# a kept reply is dropped with a line when the thread moved, or when it landed despite the refusal
+check(kept(104), True, "a kept reply")
+world([pr(104)], comments={104: [c("acct-stranger", "base"), c("acct-stranger", "ask", "2026-12-14T02:00:00Z"),
+                                 c("acct-stranger", "more", "2026-12-14T03:00:00Z")]}, updated="q3")
+rc, out = run()
+check((len(ROUNDS), len(WRITES), "the thread moved" in out, len(log_rows(104, "kept-dropped"))), (1, 1, True, 1),
+      "the thread moved: the kept reply is dropped with a line, a new round answers")
+check(kept(105), True, "a kept reply")
+mark = rec(105)["pending"]["mark"]
+world([pr(105)], comments={105: [c("acct-stranger", "base"), c("acct-stranger", "ask", "2026-12-14T02:00:00Z"),
+                                 c("acct-bot", "r\n\n" + P.MARK % mark, "2026-12-14T02:01:00Z")]}, updated="q3")
+rc, out = run()
+check((len(ROUNDS), len(WRITES), "on the thread already" in out), (0, 0, True),
+      "the kept reply landed despite the refusal: dropped with a line, nothing posted")
+
+# only the CLI's account-wide phrases hold; a hold one PR brings on is bounded
+for text, want in (("Claude AI usage limit reached|1797300000", True), ("Not logged in · Please run /login", True),
+                   ("Credit balance is too low", True), ("API Error: Repeated 529 Overloaded errors", True),
+                   ("input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000", False),
+                   ("API Error: 413 payload exceeds size limit", False)):
+    check(bool(P.HOLD_ERROR.search(text)), want, "HOLD_ERROR on %r" % text[:40])
+P.run_round = lambda o, text: (ROUNDS.append(text), (None, 0.0, P.HELD + "claude -p: usage limit reached"))[1]
+hold_passes, P.HOLD_PASSES = P.HOLD_PASSES, 2
+fresh()
+world([pr(106)], comments={106: [c("acct-stranger", "base")]}, updated="b1")
+run()
+world([pr(106)], comments={106: [c("acct-stranger", "base"), c("acct-stranger", "ask", "2026-12-14T02:00:00Z")]},
+      updated="b2")
+outs = [run()[1] for _ in range(3)]
+check((rec(106).get("fail") or {}).get("n"), 1, "a round held past HOLD_PASSES on one fingerprint counts as a failed round")
+check("rounds held — claude -p" in outs[0], True, "the hold line names the reason once")
+P.HOLD_PASSES = hold_passes
+P.run_round = run_round
 
 print("ops prs: the fix road")
 import urllib.parse

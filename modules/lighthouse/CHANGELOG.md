@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- pr-desk S1's landing review (`ops prs`, `lib/ops_prs.py`): a pull request met late is judged from the first read of
+  the queries that found it (`ops-prs.json`'s `queries`), so a query added months on rounds no settled thread, and one
+  a pass missed (search lag, a query that did not read) still rounds; a refused post keeps the paid reply and the next
+  pass posts it (`post-failed`, `posted-kept` rows), never a second round; a failure every round shares (a `claude`
+  not on the job's PATH, a usage limit or login error, the CLI not starting) holds the pass with one line, spending no
+  pull request's tries; a reply is cut under GitHub's body limit, and says so. A kept reply posts with the trust the
+  pass judges then, survives an unarmed pass, gives up after three refused posts (`post-gave-up`), and is dropped with
+  a line and a `kept-dropped` row when the thread moved, it landed after all, or the owner's `--round` answers it; only
+  the CLI's account-wide errors hold the pass, and a round held 36 passes on one fingerprint counts as a failed one.
+  `tests/ops_prs.sh`.
+
 - Queue no-eat S10: `hosts` carries a running queue job's uncertainty flag and unseen age to the board.
 
 - `burst tick` runs in the armed minute desk job: configured cloud VMs start by price efficiency and stop after
