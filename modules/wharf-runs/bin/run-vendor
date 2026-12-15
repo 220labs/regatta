@@ -346,6 +346,17 @@ def identity_args(wt, cli):
 
 CHECK_FOR_NOW = ("ps cannot read", "cannot make")
 CHECK_RETRY_S = int(os.environ.get("VENDOR_CHECK_RETRY_S", "30"))
+# builder-check-timeout (logbook #1388, 2026-12-03: a build whose review ended clean was discarded `failed` when the
+# check, bounded by what was left of the build's cap, met it on a loaded host): the check's CI window is what is left of
+# the cap less CHECK_CAP_MARGIN (its setup, local inputs' stop and summary, then this end's push), at most check's own
+# 120 min, so CI's silence ends the check PENDING inside the cap; a cap the check meets all the same ends the build
+# `pending` too (CheckPending), its work kept for the queue's later look at CI, never a failure no fix turn answers
+CHECK_CI_WAIT_MIN = 120
+CAP_PENDING = ("PENDING CI — the build's time cap ended inside its check: no verdict on this tree; the queue looks at "
+               "CI again by itself")
+CAP_PENDING_BEFORE = ("PENDING CI — the build's time cap ended before its check ran: no verdict on this tree; the queue "
+                      "looks at CI again by itself")
+CHECK_CAP_MARGIN = int(os.environ.get("VENDOR_CHECK_CAP_MARGIN", "300"))
 
 FOR_NOW = ("does not read", "does not walk", "did not answer", "another vendor launcher", "another session holds",
            "vendor-hooks apply")
@@ -1840,16 +1851,27 @@ def run(a):
                 args = [exe, str(wt), "--builder", "--out", str(checks[-1])]
                 if prepared:
                     args.append("--ci-no-merge")
+                try:
+                    left = remaining()
+                except v.Refused as ex:
+                    if getattr(ex, "turn_cap", False):
+                        # the cap ended between the last turn and its check: the build is on the branch, unjudged
+                        raise CheckPending(CAP_PENDING_BEFORE) from None
+                    raise
+                args += ["--ci-wait", str(max(0, min(CHECK_CI_WAIT_MIN, int((left - CHECK_CAP_MARGIN) // 60))))]
                 p = subprocess.Popen(args, env=env, start_new_session=True)
                 try:
                     rc = p.wait(timeout=remaining())
-                except BaseException:
+                except BaseException as ex:
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(p.pid, signal.SIGTERM)
                     try:
                         p.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         os.killpg(p.pid, signal.SIGKILL); p.wait()
+                    if isinstance(ex, subprocess.TimeoutExpired) or getattr(ex, "turn_cap", False):
+                        # the cap ended inside the check: no verdict, no red (builder-check-timeout, above)
+                        raise CheckPending(CAP_PENDING) from None
                     raise
                 # a refusal of the load the slots exist for (ps under fork pressure, a slot folder not made) passes
                 # on a re-run a little later: one wait, then it is read as any other refusal

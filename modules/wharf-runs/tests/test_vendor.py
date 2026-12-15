@@ -3095,6 +3095,8 @@ class VendorTests(unittest.TestCase):
                          '[ "$REGATTA_UNATTENDED" = vendor-build ] || exit 97\n'
                          '[ "$3" = --out ] || exit 98\n'
                          'if [ -n "$CHECK_CALLS" ]; then echo call >> "$CHECK_CALLS"; fi\n'
+                         'if [ -n "$CHECK_ARGS" ]; then printf "%s\\n" "$*" >> "$CHECK_ARGS"; fi\n'
+                         'if [ -n "$CHECK_SLEEP" ]; then sleep "$CHECK_SLEEP"; fi\n'
                          'if [ -n "$CHECK_MAIN_MOVED" ] && { [ ! -f "$CHECK_MAIN_MOVED" ] || [ -n "$CHECK_MAIN_ALWAYS" ]; }; then\n'
                          '  touch "$CHECK_MAIN_MOVED"\n'
                          '  task_main=$(git -C "$1" commit-tree "refs/heads/main^{tree}" -p refs/heads/main -m "fixture: main moved") || exit 99\n'
@@ -3415,6 +3417,29 @@ class VendorTests(unittest.TestCase):
         self.assertIn("PENDING CI — no CI verdict within --ci-wait",s["end_reason"]); self.assertFalse(s["retry_claude"])
         self.assertEqual(s.get("hold_code"),"ci")   # park-prevention S2: CheckPending's code, a wake a sweep proves
         self.assertEqual(calls.read_text().splitlines(),["call"])
+        self.assertEqual([c["mode"] for c in self.calls()],["build"])
+
+    def test_the_check_ci_wait_stays_inside_the_cap(self):
+        # builder-check-timeout (logbook #1388): the check's --ci-wait is what is left of the build's cap less its
+        # margin, at most check's 120 min, so CI's silence ends the check PENDING inside the cap
+        args=self.root / "check.args"
+        r=self.launch(CLEAN_REVIEWS="1",CHECK_ARGS=str(args))
+        self.assertEqual(self.state()["outcome"],"clean",r.stdout+r.stderr)
+        words=args.read_text().splitlines()[0].split()
+        self.assertIn("--ci-wait",words)
+        self.assertTrue(0 < int(words[words.index("--ci-wait")+1]) <= 120, words)
+
+    def test_a_cap_the_check_meets_ends_the_build_pending(self):
+        # builder-check-timeout (logbook #1388): a check the cap still cuts ends the build `pending`, its work kept for
+        # the queue's later look at CI, never `failed` (a reviewed build was discarded so on a loaded host)
+        # (the cap is the whole build's, not the check's alone: 60 s leaves a loaded runner room to reach the check)
+        args=self.root / "check.args"
+        r=self.launch("--timeout","60",CLEAN_REVIEWS="1",CHECK_ARGS=str(args),CHECK_SLEEP="240")
+        s=self.state(); self.assertEqual(s["outcome"],"pending",r.stdout+r.stderr)
+        self.assertEqual((s["failure_class"], s["failure_code"], s["built"]), ("wait", "vendor-ci-pending", True))
+        self.assertIn("the build's time cap ended inside its check",s["end_reason"]); self.assertFalse(s["retry_claude"])
+        self.assertEqual(s.get("hold_code"), "ci")   # its park's wake reads the tip's CI
+        self.assertIn("--ci-wait 0",args.read_text())   # 60 s of cap less the 300 s margin: no CI window at all
         self.assertEqual([c["mode"] for c in self.calls()],["build"])
 
     def held_check(self, last):

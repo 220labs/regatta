@@ -704,7 +704,7 @@ else
            l="PENDING CI — the helper could not answer (exit $rc): the verdict on head $(head -1 "$out/ci-pushed" | cut -c1-12) (on origin, its PR open) is owed"
            echo "$l" >> "$out/summary"; echo "$l"; exit 4
          elif [ -n "$builder" ] && [ -n "$ci" ]; then
-           l="PENDING CI — the helper could not answer (exit $rc): no CI verdict on this tree, and a vendor build runs no local line; the step is held until it is dispatched again"
+           l="PENDING CI — the helper could not answer (exit $rc): no CI verdict on this tree, and a vendor build runs no local line; the queue looks at CI again by itself"
            echo "$l" >> "$out/summary"; echo "$l"; exit 75
          elif [ -n "$ci" ]; then ci_fallback "helper could not answer"
          else echo "check: CI unavailable (helper could not answer); falling back to local check"; fi ;;

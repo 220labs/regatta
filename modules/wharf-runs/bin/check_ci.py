@@ -99,11 +99,25 @@ def _knob(name, default):
 LOCAL_BOUND = _knob("CHECK_CI_LOCAL_BOUND", (1800.0,))[0] or 1800.0
 PENDING = 76   # check_ci's own: check says nothing more and exits 75 (EX_TEMPFAIL)
 REFUSED_TRIES = 3   # --builder: refused gh reads in a row tried again on the road (patient)
+# --builder on the road: a refusal that clears by itself (GitHub's rate limits, an HTTP 5xx, the network) is waited out
+# while the --ci-wait window lasts, never counted against REFUSED_TRIES (vendor-ci-wait, 2026-12-15: of the stall alerts
+# of 2026-12-01..15 that quoted PENDING CI, most named `gh pr checks` or `gh pr view` refused on a rate limit, each a
+# vendor build ended PENDING and requeued for half an hour although GitHub answered again within minutes). An auth
+# refusal or an unclassified one keeps REFUSED_TRIES, then PENDING with its cause. A rate limit pauses longer: GitHub's
+# secondary limits ask a minute or more, and a poll every 15 s only feeds it
+TRANSIENT_REFUSALS = ("rate limit", "server error", "network")
+REFUSED_SHAPE_RE = re.compile(r"^command refused: gh .*\(exit -?\d+, ([a-z ]+)\)$")
 
 
 # One call's timeout, and the pauses before a timed-out call is tried again (the last repeats).
 CALL_TIMEOUT = _knob("CHECK_CI_CALL_TIMEOUT", (60.0,))[0] or 60.0
 BACKOFF = _knob("CHECK_CI_BACKOFF", (15.0, 30.0, 60.0))
+RATE_BACKOFF = _knob("CHECK_CI_RATE_BACKOFF", (60.0, 120.0, 300.0))
+# s between the wait's reads: the first for POLL_FAST_S of the wait, the second after it (vendor-ci-wait): every read is
+# two or three gh calls on the login every build on a host shares, and a Linux run takes 30 min to hours, so a read a
+# minute past the first ten costs a verdict at most a minute and cuts a long wait's calls by three quarters
+POLL = _knob("CHECK_CI_POLL", (15.0, 60.0))
+POLL_FAST_S = 600.0
 # A hosted job queued this long with no runner never started (hosted-ci-never-blocks): GitHub's pool gives one a
 # runner in seconds. A self-hosted queue is our runners' own load and is waited for (the core's job_not_started).
 QUEUE_BOUND = _knob("CHECK_CI_QUEUE_BOUND", (600.0,))[0]
@@ -136,6 +150,12 @@ class Deadline(Unavailable):
     """The --ci-wait window ended before a call started: propagated past non-fatal API catchers like Timeout."""
 
 
+class WaitedOut(Deadline):
+    """The --ci-wait window ended while patient() waited out a refusal that clears by itself (TRANSIENT_REFUSALS): the
+    window's end, as a Deadline is to every reader, its words the refusal's (vendor-ci-wait's landing review: raised as a
+    plain refusal, a cancelled run's red stood FAILED where the window's end leaves it PENDING)."""
+
+
 class Dirty(Unavailable):
     """The PR reads DIRTY and GitHub runs no CI for it: no verdict will come, so no wait (dirty-pr-ci-wait)."""
 
@@ -161,6 +181,12 @@ def dirty_why(number: object) -> str:
 
 def _transient_wait(e: Unavailable) -> bool:
     return isinstance(e, (Timeout, Deadline)) or str(e) == WAIT_EXPIRED
+
+
+def refused_shape(e: BaseException) -> "str | None":
+    """The fixed shape (refused_why's) of a refused gh call's Unavailable, or None: a timeout, a git call, no shape."""
+    m = REFUSED_SHAPE_RE.match(str(e)) if isinstance(e, Unavailable) and not isinstance(e, Timeout) else None
+    return m[1] if m else None
 
 
 def call_words(args: tuple) -> str:
@@ -237,6 +263,9 @@ class CI:
     def __init__(self, wt, out, minutes, merge_main, reuse_only=False):
         self.wt, self.out = Path(wt), Path(out)
         self.minutes, self.merge_main = minutes, merge_main
+        # the --ci-wait window in seconds; CHECK_CI_WAIT_S stands in for the suites (minutes are too long for a case),
+        # as check's CHECK_PENDING_SECONDS does for --ci-pending
+        self.window_s = _knob("CHECK_CI_WAIT_S", (minutes * 60.0,))[0]
         self.slug = None
         self.deadline = None
         self.reuse_only = reuse_only
@@ -317,30 +346,40 @@ class CI:
         if self.reuse_only:
             return call(*args, **kwargs)
         tries = 0
+        waited_out = None   # the transient refusal this call is waiting out: the window's end says it, not the window
         while True:
             try:
                 answer = call(*args, **kwargs)
                 self.refused = 0   # an answer ends the run of refusals: only refusals in a row end the road
                 return answer
             except Unavailable as e:
-                # --builder on the road: a refused gh read (an HTTP 5xx) is tried again too, REFUSED_TRIES times in a
-                # row, so a blip never ends a vendor build PENDING; a timeout as before, while the window lasts
-                if not isinstance(e, Timeout) and not (
-                        self.builder and self.on_road and str(e).startswith("command refused: gh ")
-                        and self.refused < REFUSED_TRIES):
+                if isinstance(e, Deadline) and waited_out is not None:
+                    raise WaitedOut(str(waited_out)) from None
+                # --builder on the road: a refused gh read is tried again too, REFUSED_TRIES times in a row, so a blip
+                # never ends a vendor build PENDING; one that clears by itself (TRANSIENT_REFUSALS: a rate limit, a
+                # 5xx, the network) while the window lasts, as a timeout is (vendor-ci-wait)
+                road = self.builder and self.on_road and str(e).startswith("command refused: gh ")
+                shape = refused_shape(e) if road else None
+                transient = shape in TRANSIENT_REFUSALS
+                if not isinstance(e, Timeout) and not transient and not (road and self.refused < REFUSED_TRIES):
                     raise
-                if not isinstance(e, Timeout):
+                if not isinstance(e, Timeout) and not transient:
                     self.refused += 1
-                end = next(e for e in (self.deadline, self.window_end, self.started + self.minutes * 60)
+                waited_out = e if transient else None
+                end = next(e for e in (self.deadline, self.window_end, self.started + self.window_s)
                            if e is not None)
                 if self.pending is not None:
                     end = min(end, self.pending)
                 left = end - time.monotonic()
                 if left <= 0:
+                    if transient:
+                        raise WaitedOut(str(e)) from None
                     raise
-                pause = min(BACKOFF[min(tries, len(BACKOFF) - 1)], left)
-                print("check: a CI call %s; trying again in %ds" % ("did not answer" if isinstance(e, Timeout)
-                                                                 else "was refused", round(pause)), flush=True)
+                steps = RATE_BACKOFF if shape == "rate limit" else BACKOFF
+                pause = min(steps[min(tries, len(steps) - 1)], left)
+                print("check: a CI call %s; trying again in %ds" % (
+                    "did not answer" if isinstance(e, Timeout) else "was refused (%s)" % shape if transient
+                    else "was refused", round(pause)), flush=True)
                 time.sleep(pause)
                 tries += 1
 
@@ -865,7 +904,20 @@ class CI:
                 self.existing_red = False
                 raise Unavailable("hosted CI did not start: " + why)
             if not self.cancelled_whole(fresh, head):
-                return ""
+                # ci-mixed-no-verdict (logbook #915): reds each either a job GitHub never started or a run cancelled
+                # whole (check-linux cancelled by hand beside a job billing never started) are no verdict either:
+                # the never-started road, as when every red is one. Judged a row at a time, only past both whole reads
+                unstarted = []
+                for r in fresh if len(fresh) > 1 else ():
+                    why = self.red_why([r], head)
+                    if why:
+                        unstarted.append(why)
+                    elif not self.cancelled_whole([r], head):
+                        return ""
+                if not unstarted:
+                    return ""
+                self.existing_red = False
+                raise Unavailable("hosted CI did not start: %s (beside a run cancelled whole)" % "; ".join(unstarted))
             for r in fresh:
                 m = RUN_RE.search(str(r.get("link") or ""))
                 self.void_cancels[self._red_key(head, r)] = "%s (run %s)" % (r.get("name"), m[1])
@@ -1248,7 +1300,8 @@ class CI:
 
     def wait(self, number, head, names, finish=True):
         self.head_moved = False
-        deadline = time.monotonic() + self.minutes * 60
+        began = time.monotonic()
+        deadline = began + self.window_s
         if self.pending is not None:
             deadline = min(deadline, self.pending)   # --ci-pending: the window from check's start
         self.deadline = self.window_end = deadline
@@ -1261,7 +1314,18 @@ class CI:
                 return self.failed("CI head moved or PR closed; rerun check for the current head")
             # gh returns 8 for pending checks and 1 for failures or no checks yet. Missing
             # required contexts wait; malformed output and command errors are unavailable.
-            rows = self.pend_going(self.patient(self.checks, number))
+            try:
+                rows = self.patient(self.checks, number)
+            except Unavailable as e:
+                # ci-dirty-checks-refused (logbook #913): on a PR GitHub reads DIRTY, `gh pr checks` may exit 1 with no
+                # JSON and no "no checks reported" line. A plain refusal there (no fixed shape: not a rate limit, a 5xx,
+                # the network or auth) is read as no context reported, so dirty_seen's two probes judge the DIRTY
+                # road as for an empty list; on a PR that does not read DIRTY it stays the refusal it was
+                if (isinstance(e, Timeout) or not str(e).startswith("command refused: gh pr checks")
+                        or refused_shape(e) or self.merge_state(number) != "DIRTY"):
+                    raise
+                rows = []
+            rows = self.pend_going(rows)
             groups = [[r for r in rows if r.get("name") == n] for n in self.judged_names(names, rows)]
             # A required failure is already a red verdict, even with another context pending
             # or absent. Waiting for both would let a timeout erase it via a local fallback.
@@ -1313,7 +1377,8 @@ class CI:
                 for i, row in enumerate(failures, 1):
                     self.say(time.strftime("%H:%M") + " rc=1 0s CI " + row["name"] + " — " + self.failure_lines(row, i))
                 return self.failed("%d/%d CI checks passed" % (passed, len(names)))
-            time.sleep(min(15, max(0, deadline - time.monotonic())))
+            step = POLL[0] if time.monotonic() - began < POLL_FAST_S else POLL[-1]
+            time.sleep(min(step, max(0, deadline - time.monotonic())))
         raise Deadline(WAIT_EXPIRED)
 
     def dirty_seen(self, number: object, head: str) -> None:
@@ -1443,7 +1508,7 @@ class CI:
             # the wait may have lasted hours: a session's edit or commit since is never rebased or merged around
             return self.failed("CI head moved or worktree changed; rerun check")
         self.retaken = True
-        self.window_end = time.monotonic() + self.minutes * 60   # retake's own calls get a window, not the spent one
+        self.window_end = time.monotonic() + self.window_s   # retake's own calls get a window, not the spent one
         common = self._core()
         branch = self.git("symbolic-ref", "--quiet", "--short", "HEAD")
         self.hold(pr, common)   # before any push: held already where check or /finish took it, else held now
@@ -1468,22 +1533,33 @@ class CI:
                 return self.failed("rebase onto origin/main conflicted: %s (%s)" % (", ".join(files) or "?", why))
             self.local_red = []   # the inputs judged a tree main has now changed; they run again on the new head
             self.existing_red = False
+            step = "inputs"
             try:
                 commands = self.refresh_inputs()
                 head = self.git("rev-parse", "HEAD")
+                step = "label"
                 self.round_label(pr)   # a full ask must not leave a round's label for its new head (the S1 review)
                 self.ask_ci(pr)   # right before push: avoids spurious labeled run on old tip or leak on rebase conflict
+                step = "push"
                 self.push_lease(branch, remote, head)
             except PushUncertain:
                 print("check: the lease push timed out and origin could not be read; keeping the rebase", flush=True)
                 raise
-            except Unavailable:
+            except Unavailable as e:
                 # a rebased branch no PR holds would diverge from origin for good: back to the head it read
                 try:
                     self.git("reset", "--keep", self.local_head, cleanup=True)
                 except Unavailable:
                     return self.failed("lease push refused, and the rebase could not be undone; inspect the worktree")
-                print("check: the lease push did not land; the rebase is undone", flush=True)
+                # the step that failed, named by where it failed, never by its text (wharf-runs-ask-ci-line, logbook
+                # #2136: a refused ci-asked label read as a failed push that was never tried; a timed-out label write
+                # or the window's end read as the inputs, the landing review)
+                print("check: %s; the rebase is undone" % (
+                    "the --ci-wait window ended before the push (no push was tried)"
+                    if isinstance(e, Deadline) and step != "push"
+                    else "the lease push did not land" if step == "push"
+                    else "a label on the PR did not land (no push was tried)" if step == "label"
+                    else "the contract's inputs did not read (no push was tried)"), flush=True)
                 raise
             self.local_head = head
             self.mark_entered(head)
@@ -1771,8 +1847,11 @@ def main():
             # A job GitHub never started is no road at all: it keeps check's scoped local line, as on main
             # (hosted-ci-never-blocks: hosted runners never block a build).
             ci.defer_failure = False
-            ci.say("PENDING CI — %s: no verdict on this tree, and a vendor build runs no local line; the step is "
-                   "held until it is dispatched again" % why)
+            # Its last words say what follows (vendor-ci-wait, 2026-12-15: "held until it is dispatched again" was
+            # never so since vendor-pending-retry: dispatch's queue requeues the step for a later look at CI, then
+            # parks it on its `ci` wake, which a sweep proves on the tip's checks; a stall card quoted the old words)
+            ci.say("PENDING CI — %s: no verdict on this tree, and a vendor build runs no local line; the queue "
+                   "looks at CI again by itself" % why)
             return PENDING
         # check says the line (and asks headroom before any local fallback): one writer for it
         try:

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- vendor-ci-wait (2026-12-15): a vendor build's CI wait no longer ends PENDING on what clears by itself. Under
+  `check --builder`, a `gh` read refused on a rate limit, an HTTP 5xx or the network is read again while the
+  `--ci-wait` window lasts, never counted against the three refusals in a row (a rate limit pauses 60, 120, then
+  300 s; `CHECK_CI_RATE_BACKOFF`), and a window that ends on one names it; an auth or unclassified refusal keeps the
+  three tries, then PENDING with its cause. The wait reads CI every 15 s for its first ten minutes, then every 60 s
+  (`CHECK_CI_POLL`), cutting a long wait's calls on the login every build on a host shares by three quarters. The
+  PENDING line says what follows ("the queue looks at CI again by itself": the requeue, then the `ci` wake), where
+  it said "held until it is dispatched again", which stall cards quoted. run-vendor passes the check a `--ci-wait`
+  of what is left of the build's cap less 300 s (at most 120 min), and a cap the check meets ends the build
+  `pending`, its work kept, never `failed` (logbook #1388). A refused `gh pr checks` on a PR that reads DIRTY is no
+  context reported, so the DIRTY road takes it (#913); reds each a run cancelled whole or a job never started are no
+  verdict (#915); the DIRTY retake names a refused label write, never a push it did not try (#2136).
+  `CHECK_CI_WAIT_S` stands in for `--ci-wait`'s minutes in the suites.
+
 - yard-host-agent-agent (2026-12-15): `yard-node up` and `add` refuse a named node whose `name` key holds its guest's
   own row, `<folder>-agent` (`add` before it writes anything), instead of passing `--host <folder>-agent-agent` to
   node-up, which failed against the row the node held and left its walk unwritten. The row stays `<name>-agent`, the

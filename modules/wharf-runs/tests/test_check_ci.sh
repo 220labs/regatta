@@ -194,6 +194,8 @@ elif a == ['pr', 'checks', '17', '--json', 'name,bucket,link']:
     if (d.get('dirty') or d.get('dirty_views')) and dirty():
         # GitHub runs no workflow for a PR that conflicts with its base
         d['dirty_polls'] = d.get('dirty_polls', 0) + 1; save()
+        if d.get('dirty_checks_refused'):   # gh's refusal with no JSON and no "no checks reported" line (#913)
+            print('unclassified refusal ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr); sys.exit(1)
         print("no checks reported on the '%s' branch" % branch, file=sys.stderr); sys.exit(1)
     if not d.get('pushed') and not d.get('pre_green'):
         emit([dict(name='mac-tests', bucket='pending', link='')]); sys.exit(8)
@@ -209,6 +211,8 @@ elif a == ['pr', 'checks', '17', '--json', 'name,bucket,link']:
                {'checks': [{'context': 'mac-tests'}, {'context': 'linux-tests'}]}))
     names = rule.get('checks', []) + [dict(context=n) for n in rule.get('contexts', [])]
     rows = [dict(name=n['context'], bucket='pass', link='') for n in names]
+    if d['polls'] <= d.get('pending_polls', 0):   # CI still running for this many reads (vendor-ci-wait's poll case)
+        rows[0]['bucket'] = 'pending'; emit(rows); sys.exit(0)
     if d.get('pending_once') and d['polls'] == 1:
         # gh --json returns 0 for pending rows; its non-JSON road returns 8.
         rows[0]['bucket'] = 'pending'; emit(rows); sys.exit(0)
@@ -658,9 +662,17 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         # gives no verdict (gh gone quiet, the --ci-wait window) is PENDING, exit 75, never FAILED
         self.builder_contract()
         self.env['CHECK_CI_BACKOFF'] = '0'   # a refused read is tried again first (the next case): no pause here
-        for state, args, why in (({'checks_error': True}, (), 'command refused: gh pr checks (exit 1, server error)'),
-                                 ({}, ('--ci-wait', '0'), 'no CI verdict within --ci-wait')):
+        # a 5xx is waited out while the window lasts (vendor-ci-wait): 3 s stand in for --ci-wait's minutes
+        for state, args, why, wait_s in (
+                ({'checks_error': True}, (), 'command refused: gh pr checks (exit 1, server error)', '3'),
+                ({'checks_error': True, 'checks_stderr': 'gh: not logged into any GitHub hosts'}, (),
+                 'command refused: gh pr checks (exit 1, auth)', None),
+                ({}, ('--ci-wait', '0'), 'no CI verdict within --ci-wait', None)):
             with self.subTest(why=why):
+                if wait_s:
+                    self.env['CHECK_CI_WAIT_S'] = wait_s
+                else:
+                    self.env.pop('CHECK_CI_WAIT_S', None)
                 self.set_state(pr=True, **state)
                 (self.root / 'local').unlink(missing_ok=True)
                 p = self.run_check('--builder', *args)
@@ -693,6 +705,112 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         self.set_state(pr=True, checks_errors=1)
         p = self.run_check()
         self.assertIn('falling back to local check', p.stdout)
+
+    def test_builder_rate_limit_is_waited_out_never_pending(self):
+        # vendor-ci-wait (2026-12-15): most PENDING CI stall alerts of 2026-12-01..15 named `gh pr checks` or `gh pr
+        # view` refused on a rate limit; one clears by itself, so the wait reads it out past REFUSED_TRIES (3), at its
+        # own longer pauses, and the verdict that follows stands
+        self.builder_contract()
+        self.env.update(CHECK_CI_BACKOFF='0', CHECK_CI_RATE_BACKOFF='0')
+        self.set_state(pr=True, checks_errors=5,
+                       checks_stderr='You have exceeded a secondary rate limit (HTTP 403)')
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'), p.stdout)
+        self.assertIn('was refused (rate limit); trying again', p.stdout)
+        self.assertEqual(json.loads(self.state.read_text())['errs'], 5)
+        self.assertFalse((self.root / 'local').exists())
+        # an auth refusal does not clear by itself: REFUSED_TRIES, then PENDING with its cause
+        self.set_state(pr=True, checks_errors=5, checks_stderr='HTTP 401: Bad credentials')
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith('PENDING CI — command refused: gh pr checks (exit 1, auth)'), last)
+        self.assertTrue(last.endswith('the queue looks at CI again by itself'), last)
+        self.assertEqual(json.loads(self.state.read_text())['errs'], 4)
+
+    def test_rate_limit_pauses_and_the_wait_polls_slower_past_its_first_minutes(self):
+        # vendor-ci-wait: a rate limit pauses at RATE_BACKOFF (60, 120, then 300 s), and a wait reads CI every 15 s for
+        # its first ten minutes, then every 60 s, on a fake clock
+        m = self.ci_module()
+        self.assertEqual((m.RATE_BACKOFF, m.POLL, m.POLL_FAST_S), ((60.0, 120.0, 300.0), (15.0, 60.0), 600.0))
+        self.out.mkdir()
+        self.set_state(pr=True, pushed=True, pending_polls=10 ** 6)
+        from unittest.mock import patch
+        tick, pauses = [0], []
+        def sleep(seconds): pauses.append(seconds); tick[0] += seconds
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+        with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+            ci = m.CI(self.wt, self.out, 11, False)
+            ci.slug = 'example/checks'
+            with self.assertRaises(m.Deadline):
+                ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
+        self.assertEqual(pauses, [15.0] * 40 + [60.0])   # 600 s at 15, then the window's last minute at 60
+        # and the refusals' pauses: a rate limit's own, a 5xx's BACKOFF
+        for stderr_msg, want in (('API rate limit exceeded (HTTP 403)', [60.0, 120.0, 300.0, 300.0]),
+                                 ('HTTP 502 Bad Gateway', [15.0, 30.0, 60.0, 60.0])):
+            self.set_state(pr=True, pushed=True, checks_errors=4, checks_stderr=stderr_msg)
+            tick[0], pauses[:] = 0, []
+            with patch.dict(os.environ, dict(self.env, CHECK_CI_BUILDER='1'), clear=True), \
+                    patch.object(m, 'time', clock), patch.object(m, 'BACKOFF', (15.0, 30.0, 60.0)):
+                ci = m.CI(self.wt, self.out, 120, False)
+                ci.slug, ci.on_road = 'example/checks', True
+                self.assertEqual(ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests']), 0)
+            self.assertEqual(pauses, want, stderr_msg)
+
+    def test_a_refusal_waited_out_to_the_windows_end_is_the_windows_end(self):
+        # vendor-ci-wait's landing review: a rate limit still refused when the window ends is the window's end, a
+        # Deadline to every reader (a cancelled run's red is then no verdict, never FAILED), in the refusal's words
+        m = self.ci_module()
+        from unittest.mock import patch
+        tick = [0]
+        def sleep(seconds): tick[0] += seconds
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+        refusal = 'command refused: gh api (exit 1, rate limit)'
+        def refused():
+            raise m.Unavailable(refusal)
+        for deadline in (None, 90):   # the setup reads' window from check's start, and wait()'s deadline
+            with self.subTest(deadline=deadline), patch.dict(os.environ, dict(self.env, CHECK_CI_BUILDER='1'),
+                                                             clear=True), patch.object(m, 'time', clock):
+                tick[0] = 0
+                ci = m.CI(self.wt, self.out, 1, False)
+                ci.on_road, ci.deadline = True, deadline
+                with self.assertRaises(m.WaitedOut) as cm:
+                    ci.patient(refused)
+                self.assertIsInstance(cm.exception, m.Deadline)
+                self.assertTrue(m._transient_wait(cm.exception))
+                self.assertEqual(str(cm.exception), refusal)
+                self.assertEqual(ci.refused, 0)   # a refusal waited out is never counted against REFUSED_TRIES
+        # an auth refusal is no window's end: REFUSED_TRIES, then the refusal itself
+        def auth():
+            raise m.Unavailable('command refused: gh api (exit 1, auth)')
+        with patch.dict(os.environ, dict(self.env, CHECK_CI_BUILDER='1'), clear=True), patch.object(m, 'time', clock):
+            tick[0] = 0
+            ci = m.CI(self.wt, self.out, 1, False)
+            ci.on_road = True
+            with self.assertRaises(m.Unavailable) as cm:
+                ci.patient(auth)
+            self.assertNotIsInstance(cm.exception, m.Deadline)
+
+    def test_a_timed_out_label_write_in_the_retake_names_the_label(self):
+        # vendor-ci-wait's landing review: the retake names the step that failed by where it failed, so a label write
+        # that timed out says the label, never the inputs, and no push runs
+        from unittest.mock import patch
+        self.advance_main()
+        old = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True)
+        m = self.ci_module()
+        def timed_out(ci_self, pr):
+            raise m.Timeout('command could not answer: gh pr edit (timed out)')
+        buf = []
+        with patch.object(m.CI, 'ask_ci', timed_out), \
+                patch('builtins.print', lambda *a, **k: buf.append(' '.join(str(x) for x in a))):
+            self.run_main(m, minutes='1')
+        out = '\n'.join(buf)
+        self.assertIn('a label on the PR did not land (no push was tried); the rebase is undone', out)
+        self.assertNotIn("the contract's inputs did not read", out)
+        self.assertFalse(any(e[:2] == ['git', 'push'] for e in self.events()), self.events())
+        self.assertEqual(self.g('rev-parse', 'HEAD'), old)
 
     def test_a_kill_of_checks_group_stops_its_local_inputs(self):
         # each local input runs in a group of its own (so the bound stops what it started); a kill of check's group,
@@ -1388,6 +1506,19 @@ First step description.
         self.assertEqual(state['pushed_head'], self.g('rev-parse', 'HEAD'))
         self.assertFalse((self.root / 'local').exists())
 
+    def test_dirty_in_the_wait_with_its_checks_read_refused_merges_main(self):
+        # ci-dirty-checks-refused (logbook #913): gh refusing `pr checks` on a DIRTY PR (exit 1, no JSON, no "no checks
+        # reported" line) is no context reported, so the DIRTY road takes it as for an empty list, never a fallback
+        moved = self.main_commit()
+        self.set_state(pr=True, dirty=True, main_moves_to=moved, dirty_checks_refused=True)
+        m = self.ci_module()
+        rc, tick = self.run_main(m, minutes='2')
+        self.assertEqual(rc, 0, (self.out / 'summary').read_text())
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
+        self.assertEqual(self.g('merge-base', 'HEAD', 'origin/main'), moved)
+        self.assertFalse((self.out / 'ci-unavailable').exists())
+        self.assertFalse((self.root / 'local').exists())
+
     def test_dirty_in_the_wait_under_no_merge_is_main_moved(self):
         # "FAILED main moved;" is the prefix run-vendor reads as a moved main to prepare again, never a red tree
         moved = self.main_commit()
@@ -1449,6 +1580,19 @@ First step description.
         p = self.local()
         self.assertIn('the lease push did not land; the rebase is undone', p.stdout)
         self.assertIn('CI unavailable (command refused: git push (exit 1))', p.stdout)
+        self.assertEqual(self.g('rev-parse', 'HEAD'), old)
+        self.assertEqual(self.g('status', '--porcelain'), '')
+
+    def test_a_refused_ask_label_in_the_retake_names_the_label_not_the_push(self):
+        # wharf-runs-ask-ci-line (logbook #2136): a refused ci-asked add before the lease push undoes the rebase, as
+        # before, but says the label, and no push runs
+        self.advance_main()
+        old = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True, ask_refused=True)
+        p = self.local()
+        self.assertIn('a label on the PR did not land (no push was tried); the rebase is undone', p.stdout)
+        self.assertNotIn('the lease push did not land', p.stdout)
+        self.assertFalse(any(e[:2] == ['git', 'push'] for e in self.events()), self.events())
         self.assertEqual(self.g('rev-parse', 'HEAD'), old)
         self.assertEqual(self.g('status', '--porcelain'), '')
 
@@ -2189,6 +2333,27 @@ First step description.
                     self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                     self.assertIn('CI unavailable (CI run cancelled whole: mac-tests (run 9)', p.stdout)
                     self.assertTrue((self.root / 'local').exists())
+
+    def test_a_cancel_beside_a_job_never_started_is_no_verdict(self):
+        # ci-mixed-no-verdict (logbook #915): one context cancelled whole, the other a job GitHub never started, is no
+        # red: the never-started road (the local line), never FAILED 0/2
+        unrun = dict(status='completed', conclusion='cancelled', runner_name='linux-1',
+                     steps=[dict(name='Set up job', conclusion='cancelled')])
+        self.set_state(pr=True, rows=[['cancel', self.JOB + '36'], ['fail', self.JOB + '30']],
+                       jobs={'36': dict(unrun, id=36), '30': self.UNSTARTED})
+        p = self.local()
+        self.assertIn('hosted CI did not start: linux-tests — the job has no steps and no runner', p.stdout)
+        self.assertIn('(beside a run cancelled whole)', p.stdout)
+        self.assertNotIn('FAILED', (self.out / 'summary').read_text())
+        # a job that ran and failed beside the cancel stays that red
+        self.tearDown(); self.doCleanups(); self.setUp()
+        ran = dict(status='completed', runner_name='mac-1', conclusion='failure',
+                   steps=[dict(name='Set up job', conclusion='success'), dict(name='suite', conclusion='failure')])
+        self.set_state(pr=True, rows=[['cancel', self.JOB + '36'], ['fail', self.JOB + '31']],
+                       jobs={'36': dict(unrun, id=36), '31': dict(ran, id=31)})
+        p = self.run_check()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertFalse((self.root / 'local').exists())
 
     def test_a_cancel_waits_for_the_other_contexts(self):
         # a context cancelled whole is no verdict, but another still running is waited for: its red stays a red
@@ -3325,9 +3490,10 @@ First step description.
         # non-gh commands keep their plain exit-code wording even when stderr mentions HTTP 403 or rate limit
         self.assertEqual(m.refused_why(('git', 'push', 'origin', 'HEAD'), 128, 'HTTP 403 rate limit secret'),
                          'command refused: git push (exit 128)')
-        # and through check --builder, the fixed shape reaches PENDING CI without echoing stderr
+        # and through check --builder, the fixed shape reaches PENDING CI without echoing stderr; a rate limit or a
+        # 5xx is waited out until the window ends (vendor-ci-wait: 3 s stand in for its minutes), then names its cause
         self.builder_contract()
-        self.env['CHECK_CI_BACKOFF'] = '0'
+        self.env.update(CHECK_CI_BACKOFF='0', CHECK_CI_RATE_BACKOFF='0', CHECK_CI_WAIT_S='3')
         for stderr_msg, shape in (('gh: not logged into any GitHub hosts', 'auth'),
                                   ('You have exceeded a secondary rate limit (HTTP 403)', 'rate limit'),
                                   ('HTTP 502 Bad Gateway', 'server error')):

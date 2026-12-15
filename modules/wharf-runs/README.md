@@ -1230,8 +1230,14 @@ a GitHub origin and main's required checks read), a builder's check never runs t
 local line: a CI with no verdict (the `--ci-wait` window, gh refusing four reads in
 a row, no PR, the helper killed by a signal) or a local input past
 `CHECK_CI_LOCAL_BOUND` (1800 s) ends the summary `PENDING CI — <why>` and exits 75,
-and the run holds the step until it is dispatched again (builder-ci-only,
-2026-11-28). Each input's watcher enforces its bound while CI waits; if no watcher
+and the run ends `pending`, which the queue requeues for a later look at CI and
+then parks on its `ci` wake (builder-ci-only, 2026-11-28; vendor-pending-retry).
+A refusal that clears by itself (a rate limit, an HTTP 5xx, the network) is waited
+out within the window, a rate limit at 60, 120, then 300 s, and counts as none of
+the four; the wait reads CI every 15 s for its first ten minutes, then every 60 s
+(vendor-ci-wait, 2026-12-15). run-vendor bounds the check's `--ci-wait` by what is
+left of the build's time cap, and a cap that ends inside the check ends the build
+`pending` with its work kept, never `failed`. Each input's watcher enforces its bound while CI waits; if no watcher
 thread can start, the input is bounded before the CI wait. Timeout and signal
 cleanup kills the input's process group, including children that ignore TERM
 after their parent exits. The local fallback stays for a repo with no CI road for the checkout
