@@ -1804,6 +1804,26 @@ def run_refused(why_str):
 assert "--skip-hour" in run_refused("no account may run this now — all busy"), ref_calls
 assert "--skip-hour" in run_refused("no login has room now (busy): the limit road waits"), ref_calls
 assert "--skip-hour" not in run_refused("the worktree's lock is held by session 12345678"), ref_calls
+# stuck-key-requeue (2026-12-05): a claimed --by chain finish a stuck lander key refuses is handed back with a wait of
+# STUCK_BACKOFF_S (the settle's not_before), never plain, which every sweep claimed again (1,361 times in 60 h)
+def run_stuck(by):
+    ref_calls.clear()
+    row = {"branch": branch, "tip": tip, "repo": repo, "put_at": 0, "host": "laptop",
+           "finish": {"by": by, "rule": "C", "from": "laptop"}}
+    def qw(*a):
+        ref_calls.append(a)
+        return (0, json.dumps(row), "") if a[0] == "mine" else (0, "", "")
+    def stuck_run(args_ns):
+        args_ns.refused_why = af.Refusal("%s is stuck past the lander's caps: no start but a person's until it is reset"
+                                         % branch, af.STUCK_RC)
+        return af.STUCK_RC
+    with patch.object(af, "queue_word", side_effect=qw), patch.object(af, "queued_worktree", return_value=(wt, 0, "")), \
+            patch.object(af, "run_main", side_effect=stuck_run), patch.dict(os.environ, DISPATCH_LABEL="job-stuck"):
+        af.queued_main(["fleet:repo--stuck", "--branch", branch, "--repo", repo])
+    return ref_calls[-1]
+w = run_stuck("chain")
+assert w[0] == "refused" and "--wait-s" in w and w[w.index("--wait-s") + 1] == str(af.STUCK_BACKOFF_S) \
+    and "lander-stuck" in w, w
 # Finding 4: tomb_state preserves owed, handover, hold (as str), hold_from, and keel_hold after a remote stop
 gd_v = dq.git_in(wt, "rev-parse", "--absolute-git-dir")[1]
 sf_v = dq.Path(gd_v) / "claude" / ("autofinish" + ".json")

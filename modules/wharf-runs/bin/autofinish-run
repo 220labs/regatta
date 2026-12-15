@@ -700,6 +700,7 @@ HOLD_REASONS = ("refinish", "relaunch", "round")
 LANDER_HOLD = "lander-hold"
 STUCK_RC = 9       # state `stuck`, or the road's cap spent: the owner's (never 1, a crash; never 7; never 6, the
                    # origin gate's ORIGIN_RC, which cold_prompt blocks on)
+STUCK_BACKOFF_S = 3600   # stuck-key-requeue: a claimed finish a stuck key refused waits this long before any claim
 DEAD_ROAD_RC = 8   # the road's predicate can never hold (a hold label, no D-list doc): raised once (S3)
 VERDICT_WAIT_KEY = "wharf-runs/verdict-wait"   # limits: plain whole hours (1-168, default 6; R10)
 VERDICT_WAIT_DEFAULT, VERDICT_WAIT_MAX = 6, 168
@@ -5429,7 +5430,7 @@ def queued_main(argv):
     f, tip = e.get("finish") or {}, str(e.get("tip") or "")
     repo = os.path.realpath(a.repo)
 
-    def back(word, why, cls=None, code=None):
+    def back(word, why, cls=None, code=None, wait_s=0):
         # CLS and CODE name a refusal's class for the ledger's settle (S4); a classless one reads `unknown`, which
         # spends the finish's budget, so a refusal from this host's own state says so (S4's landing review)
         if word == "failed" and why == gone_branch(a.branch):
@@ -5449,6 +5450,8 @@ def queued_main(argv):
             why.startswith("no account may run this now") or why.endswith(": the limit road waits")) else ()
         if cls:
             extra += ("--cls", cls) + (("--code", code) if code else ())
+        if wait_s > 0:
+            extra += ("--wait-s", str(int(wait_s)))
         queue_word(word, a.qid, "--label", label, "--why", why[:300], *extra)
         return 0
     if e.get("branch") != a.branch or not tip:
@@ -5544,6 +5547,14 @@ def queued_main(argv):
             tip[:7], why)
     if final:
         return back("failed", why)
+    if rc == STUCK_RC:
+        # stuck-key-requeue (2026-12-05): a stuck lander key refuses every start but a person's until `lander reset`,
+        # so a claim of another launch (by chain, or another host's put) handed back plain was claimed again at every
+        # sweep: one entry 1,361 times in 60 h, each a claim, a refusal and a job on the one queue ref every host
+        # writes. Not final, so its `failed` never outlives the reset (claim_final); a wait of STUCK_BACKOFF_S
+        # instead, fleet-wide (the settle's not_before), so a reset starts it within the hour and a person's start
+        # at once (the direct road reads no queue backoff)
+        return back("refused", why, "wait", "lander-stuck", wait_s=STUCK_BACKOFF_S)
     # this host's state (a lock, a busy worktree, its store, a start under way): a wait here, never the finish's
     # budget nor a fleet backoff (the second landing review)
     return back("refused", why, "wait", "start-refused")
