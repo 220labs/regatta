@@ -3075,6 +3075,334 @@ finally:
     git(W, "reset", "-q", "--hard", saved_head)
     clear_store()
 
+print("never-block S2: the lookout restarts no landing (R2's question, read from keel)")
+import ast  # noqa: E402
+with open(os.path.join(B, "..", "..", "keel", "bin", "keel")) as f:
+    keel_src = f.read()
+lookouts = {n.name: ast.get_source_segment(keel_src, n) or "" for n in ast.parse(keel_src).body
+            if isinstance(n, ast.FunctionDef) and n.name.startswith("lookout")}
+check(sorted(n for n, src in lookouts.items() if "autofinish-run" in src or "autofinish_run" in src), [],
+      "no keel lookout function starts autofinish-run: an answer relaunches no stopped landing")
+check("--beside" in lookouts.get("lookout_spawn", "") + lookouts.get("lookout_start", ""), True,
+      "  an answer on a branch no session holds is seeded beside it (lookout_start), a build, never the landing")
+
+print("never-block S2: `lander wait` and the unblocked road")
+clear_store()
+saved_wait_head = head()
+os.makedirs(os.path.join(W, "docs"), exist_ok=True)
+with open(os.path.join(W, "docs", "wait.md"), "w") as f:
+    f.write("# Waits\n\n1. **D1 — one**\n  - A — a\n\n  ➤ Answer:\n\n2. **D2 — two**\n  - A — a\n\n  ➤ Answer:\n")
+with open(os.path.join(W, "docs", "prose.md"), "w") as f:
+    f.write("# Prose\n\nSee D2 of the old memo.\n")
+with open(os.path.join(W, "docs", "unmarked.md"), "w") as f:
+    f.write("# Unmarked\n\n**D3 — no list marker**\n- A — a\n\n➤ Answer:\n")
+with open(os.path.join(W, "docs", "fenced.md"), "w") as f:
+    f.write("# Fenced\n\nAn example:\n\n```\n2. **D2 — an example item**\n```\n")
+git(W, "add", "docs/wait.md", "docs/prose.md", "docs/unmarked.md", "docs/fenced.md")
+git(W, "commit", "-q", "-m", "a doc with two items")
+ANSWERED = os.path.join(T, "item-answered")
+UNREAD = os.path.join(T, "item-unread")
+with open(os.path.join(T, "item_stub.py"), "w") as f:
+    f.write("import os, json\n"
+            "def answered(task, ask):\n"
+            "    with open(os.environ['ITEM_STUB_LOG'], 'a') as f:\n"
+            "        f.write(json.dumps([task, ask]) + '\\n')\n"
+            "    if os.path.exists(%r):\n"
+            "        return None\n"
+            "    return os.path.exists(%r)\n" % (UNREAD, ANSWERED))
+os.environ["AUTOFINISH_ITEM_ANSWERED"] = os.path.join(T, "item_stub.py")
+os.environ["ITEM_STUB_LOG"] = os.path.join(T, "item-stub.log")
+SID_W = str(uuid.uuid4())
+os.environ["CLAUDE_CODE_SESSION_ID"] = SID_W
+PR.clear()   # no open PR: a road takes no hold (S5), so the start reads the road alone
+armed = patch.multiple(m, lander_armed=lambda: None, roads_dead=lambda p: None)
+set_prev(session=SID_W, ended=None, outcome=None, gate=None)
+with armed:
+    check(verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D2")[0], 0, "an item wait on an armed host: exit 0")
+    clear_store()
+    set_prev(session=SID_W)
+    check((verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D2")[0], entry().get("wait")), (3, None),
+          "no run going on the worktree (a typed /finish here): exit 3, nothing written, the lander's line stays")
+    set_prev(session=str(uuid.uuid4()), ended=None, outcome=None, gate=None)
+    check(verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D2")[0], 3,
+          "  nor for a run of another session than the caller's")
+    set_prev(session=SID_W, ended=None, outcome=None, gate=None)
+    check(verb("wait", "--worktree", W, "--on", "item", "--what", "./docs/wait.md#D2")[0], 2,
+          "an item's doc spelt otherwise than git names it: exit 2 (one key, one reader's spelling)")
+    check((verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D2", "--dry")[0], entry().get("wait")),
+          (2, None), "`lander wait --dry`: exit 2, nothing written (another verb's flag)")
+    check(verb("wait", "--worktree", W, "--on", "item", "--what", "docs/prose.md#D2")[0], 2,
+          "a doc that names the id in prose only, no item of it: exit 2")
+    check(verb("wait", "--worktree", W, "--on", "item", "--what", "docs/fenced.md#D2")[0], 2,
+          "an item header inside a fenced example only: exit 2, no item keel reads (the fix round)")
+    check(verb("wait", "--worktree", W, "--on", "item", "--what", "docs/unmarked.md#D3")[0], 0,
+          "an item header with no list marker (`**D3 — …**`, keel's ITEM_RE reads it): recorded (round 1)")
+    clear_store()
+    t_r = tree()
+    m.lander_update(m.lander_key(t_r.primary, t_r.branch), lambda e: e.update(wait={"on": "x", "key": "k"}), replace=True)
+    check(judge("sweep")[0], 3, "a wait in a shape no writer makes: the store's entry does not read")
+    check(verb("reset", "--worktree", W)[0], 0, "  `lander reset` on it")
+    check(("wait" in entry(), judge("sweep")[1].startswith("the lander's store")), (False, False), "  drops it: the entry reads again")
+with patch.multiple(m, lander_armed=lambda: "the relaunch gate is off", roads_dead=lambda p: None):
+    clear_store()
+    rc, said = verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D2")
+    check((rc, m.WAIT_RECORDED in said, entry().get("wait")), (3, False, None),
+          "not armed: exit 3, no recorded line, nothing written — the stop keeps the lander's line")
+with armed:
+    clear_store()
+    check(verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D9")[0], 2, "an item HEAD's doc does not name: exit 2")
+    check(verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md")[0], 2, "an item without its #D<n>: exit 2")
+    check(verb("wait", "--worktree", W, "--on", "item")[0], 2, "--on without --what: exit 2")
+    set_prev(session=SID_W, ended=None, outcome=None, gate=None, hold="mode ask holds it")
+    rc, said = verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D2")
+    check((rc, m.WAIT_RECORDED in said), (3, False), "a held launch's stop: exit 3, the lander's line stays")
+    set_prev(session=SID_W, ended=None, outcome=None, gate=None)
+    rc, said = verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D2")
+    w = entry().get("wait") or {}
+    check((rc, said.startswith(m.WAIT_RECORDED)), (0, True), "a stop's item wait: recorded, its success line first")
+    check((w.get("key"), w.get("tip"), w.get("session")), ("item:docs/wait.md#D2", head(), SID_W),
+          "  keyed by the item, at HEAD, under the finishing session")
+
+print("  the road judges the stop the wait is its own")
+stop_tip = head()
+set_prev(session=SID_W, tip=stop_tip, outcome="stopped", gate="G4")
+check(judge("lander", "unblocked")[0], 3, "an item not answered on origin's branch: a wait (exit 3)")
+check(m.OWNER_MOVE in judge("lander", "unblocked")[1], True, "  marked as the owner's move not made yet (no 3 h card)")
+open(UNREAD, "w").close()
+rc, said = judge("lander", "unblocked")
+check((rc, "did not run" in said, m.OWNER_MOVE in said), (3, True, False),
+      "a reader that could not read (None): a wait the 3 h bound cards, never the owner's move (round 1)")
+os.remove(UNREAD)
+import importlib.util  # noqa: E402
+sys.path.insert(0, os.path.join(B, "..", "..", "helm", "bin"))
+_spec = importlib.util.spec_from_file_location("asklib_for_unread", os.path.join(B, "..", "..", "helm", "bin", "asklib.py"))
+asklib_u = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(asklib_u)
+nowhere = {"repo": os.path.join(T, "no-such-repo"), "branch": "b"}
+nowhere_ask = {"doc": os.path.join(T, "no-such-repo", "d.md"), "ref": "d.md#D1", "ask_head": "0" * 40}
+check((asklib_u.ask_answered(nowhere, nowhere_ask), asklib_u.ask_answered(nowhere, nowhere_ask, unread=None)), (False, None),
+      "  asklib.ask_answered: a read that fails says False by default, the unread value the road passes (None) when asked")
+ER = os.path.join(T, "edit-repo")
+os.makedirs(os.path.join(ER, "docs"))
+
+
+def eg(*a):
+    return subprocess.run(["git", "-C", ER, *a], capture_output=True, text=True, check=True).stdout.strip()
+
+
+eg("init", "-q", "-b", "main")
+eg("checkout", "-q", "-b", "claude/x/2026-11-30-t")
+EDOC = "# Waits\n\n## Decisions\n\n1. **D1 — one**\n  - A — alpha\n  - B — beta\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n%s\n## Open feedback\n"
+
+
+def eput(text, msg):
+    with open(os.path.join(ER, "docs", "w.md"), "w") as f:
+        f.write(text)
+    eg("add", "docs/w.md")
+    eg("commit", "-q", "-m", msg)
+    return eg("rev-parse", "HEAD")
+
+
+e_t0 = eput(EDOC % "", "asked")
+e_task = {"repo": ER, "branch": "claude/x/2026-11-30-t"}
+e_ask = {"doc": os.path.join(ER, "docs", "w.md"), "ref": "docs/w.md#D1", "ask_head": e_t0}
+eg("update-ref", "refs/remotes/origin/claude/x/2026-11-30-t", eput(EDOC % "\n  A\n", "answered"))
+eg("reset", "-q", "--hard", e_t0)
+check(asklib_u.ask_answered(e_task, e_ask, unread=None), True, "  asklib: origin answers, the worktree at the asked head: answered")
+e_c1 = eput((EDOC % "").replace("beta", "gamma"), "options edited")
+eg("update-ref", "refs/remotes/origin/claude/x/2026-11-30-t", eput((EDOC % "\n  A\n").replace("beta", "gamma"), "answered"))
+eg("reset", "-q", "--hard", e_c1)
+check((asklib_u.ask_answered(e_task, e_ask), asklib_u.ask_answered(e_task, e_ask, unread=None)), (False, None),
+      "  a local commit edited the question, then origin answered: unread for the road (a 3 h card), never the owner's "
+      "move (the finish review's round 2); False as before by default")
+with open(os.path.join(W, "docs", "wait.md"), "a") as f:
+    f.write("  B\n")
+rc, said = judge("lander", "unblocked")
+check((rc, "uncommitted" in said, m.OWNER_MOVE in said), (3, True, False),
+      "an answer typed in the worktree, not committed: a wait the 3 h bound raises, never a restart")
+git(W, "checkout", "-q", "--", "docs/wait.md")
+check("not answered" in judge("lander", "unblocked")[1], True, "  saying so")
+open(ANSWERED, "w").close()
+check(judge("lander", "unblocked"), (0, ""), "the item answered: the road holds")
+with open(os.environ["ITEM_STUB_LOG"]) as f:
+    task, ask = json.loads(f.read().splitlines()[-1])
+check((task["branch"], ask["ref"], ask["ask_head"]), (tree().branch, "docs/wait.md#D2", stop_tip),
+      "  the reader asked for the waited item, from the wait's own tip")
+set_prev(session=str(uuid.uuid4()), tip=stop_tip, outcome="stopped", gate="G4")
+check(judge("lander", "unblocked")[0], m.DEAD_ROAD_RC, "a stop the wait is not its own (another session's): dead, the owner's")
+set_prev(session=SID_W, tip=stop_tip, outcome="stopped", gate="G4", hold="the keel holds it (--hold)")
+check(judge("lander", "unblocked")[0], m.DEAD_ROAD_RC, "a held launch's stop: dead (the owner's tap)")
+set_prev(session=SID_W, tip=stop_tip, outcome="stopped", gate="G11")
+check(judge("lander", "unblocked")[0], m.DEAD_ROAD_RC, "a G11 stop: dead (the owner's)")
+set_prev(session=SID_W, tip=stop_tip, outcome="stopped", gate="G4")
+with open(os.path.join(W, "docs", "wait.md"), "a") as f:
+    f.write("  B\n")
+git(W, "commit", "-q", "-am", "the owner's answer")
+check(judge("lander", "unblocked"), (0, ""), "HEAD past the stop by the answer's commit alone (the waited doc): passes")
+with open(os.path.join(W, "other.txt"), "w") as f:
+    f.write("more\n")
+git(W, "add", "other.txt")
+git(W, "commit", "-q", "-m", "other work")
+rc, said = judge("lander", "unblocked")
+check((rc, "more than docs/wait.md's answer" in said), (3, True), "every other commit since the stop still refuses")
+git(W, "reset", "-q", "--hard", stop_tip)
+with open(os.path.join(W, "docs", "wait.md")) as f:
+    doc_text = f.read()
+with open(os.path.join(W, "docs", "wait.md"), "w") as f:
+    f.write(doc_text.replace("# Waits", "# Waits, a plan changed") + "  B\n")
+git(W, "commit", "-q", "-am", "the answer and a plan edit")
+rc, said = judge("lander", "unblocked")
+check((rc, "changed outside its D-list" in said), (3, True), "  a commit on the waited doc that edits its plan too: refused")
+git(W, "reset", "-q", "--hard", stop_tip)
+with open(os.path.join(W, "docs", "wait.md"), "w") as f:
+    f.write(doc_text.replace("  ➤ Answer:\n\n2.", "  ➤ Answer:\n  A\n\n2.") + "  B\n")
+git(W, "commit", "-q", "-am", "one Save answers D1 and D2")
+check(judge("lander", "unblocked"), (0, ""), "  one commit answering the waited item and another (one keel Save): passes")
+reopen_doc = ("# Doc\n\n## Decisions\n\n- **D1 — Which road**\n  - A — the first road\n  - B — the second road\n\n"
+              "  ➤ Answer:\n  A\n\n  > **Reopened.** the first road needs a host; the owner's new Answer, please\n\n"
+              "## After\n\nText.\n")
+with open(os.path.join(W, "docs", "reopen.md"), "w") as f:
+    f.write(reopen_doc)
+git(W, "add", "docs/reopen.md")
+git(W, "commit", "-q", "-m", "a box a session reopened")
+check(m.keel_item_answered(tree(), "docs/reopen.md", "D1"), False,
+      "keel's reading: a filled box a session reopened (`> **Reopened.**`) is open, as G4 counts it (round 2)")
+with open(os.path.join(W, "docs", "reopen.md"), "w") as f:
+    f.write(reopen_doc.replace("  > **Reopened.** the first road needs a host; the owner's new Answer, please\n\n", ""))
+git(W, "commit", "-q", "-am", "the box alone")
+check((m.keel_item_answered(tree(), "docs/reopen.md", "D1"), m.keel_item_answered(tree(), "docs/reopen.md", "D7"),
+       m.keel_item_answered(tree(), "docs/none.md", "D1")), (True, None, None),
+      "  the box alone reads answered; an item or a doc keel does not find reads None, a wait")
+git(W, "reset", "-q", "--hard", stop_tip)
+fenced_was = "# Doc\n\n1. **D1 — one**\n```\n# a shell comment\n```\n  ➤ Answer:\n\nAfter.\n"
+check(m.outside_dlist(fenced_was) == m.outside_dlist(fenced_was.replace("➤ Answer:\n", "➤ Answer:\n  A\n")), True,
+      "  a `#` line inside a fenced block in an item is no heading: an answer below it stays inside the item (round 1)")
+for marker in ("### Open feedback", "## Feedback from the owner", "## 2. Open feedback"):
+    fb_was = "# Doc\n\n1. **D1 — one**\n  ➤ Answer:\n\n%s\n\n" % marker
+    check(m.outside_dlist(fb_was) == m.outside_dlist(fb_was.replace("➤ Answer:\n", "➤ Answer:\n  A\n") + "a note\n"),
+          True, "  feedback under keel's marker %r rides with the answer (the fix round)" % marker)
+fb_was = "# Doc\n\n1. **D1 — one**\n  ➤ Answer:\n\n### Open feedback\n\n## After\n\nText.\n"
+check(m.outside_dlist(fb_was) == m.outside_dlist(fb_was + "more plan\n"), False,
+      "  the feedback section ends at the next heading: plan text after it is outside the D-list")
+fetched = []
+fake_asklib = type(sys)("asklib")
+fake_asklib.ask_answered = lambda task, ask, **kw: fetched.append(kw.get("fetch"))
+t_dry = tree()
+t_dry.dry_pred = True
+stub_was = os.environ.pop("AUTOFINISH_ITEM_ANSWERED")
+with patch.dict(sys.modules, {"asklib": fake_asklib}):
+    m.item_answered(t_dry, {"on": "item", "what": "docs/wait.md#D2", "key": "item:docs/wait.md#D2"})
+    m.item_answered(tree(), {"on": "item", "what": "docs/wait.md#D2", "key": "item:docs/wait.md#D2"})
+os.environ["AUTOFINISH_ITEM_ANSWERED"] = stub_was
+check(fetched, [False, True], "the item reader fetches nothing for a --dry judgement, and fetches otherwise (the fix round)")
+git(W, "reset", "-q", "--hard", stop_tip)
+with open(os.path.join(W, "own.txt"), "w") as f:
+    f.write("the stopped run's own commit\n")
+git(W, "add", "own.txt")
+git(W, "commit", "-q", "-m", "the stopped run's learnings")
+run_tip = head()
+with open(os.path.join(W, "docs", "wait.md"), "a") as f:
+    f.write("  B\n")
+git(W, "commit", "-q", "-am", "the owner's answer")
+set_prev(session=SID_W, tip=stop_tip, end_tip=run_tip, outcome="stopped", gate="G4")
+check(judge("lander", "unblocked"), (0, ""), "a stop that committed past its start (end_tip): the answer is judged from there")
+git(W, "reset", "-q", "--hard", stop_tip)
+set_prev(session=SID_W, tip=stop_tip, outcome="stopped", gate="G4")
+print("  an answer made on GitHub, on origin's branch alone")
+saved_origin = git(W, "ls-remote", "origin", "refs/heads/" + tree().branch).split()[0]
+with open(os.path.join(W, "docs", "wait.md"), "a") as f:
+    f.write("  B\n")
+git(W, "commit", "-q", "-am", "the owner's answer on GitHub")
+answer = head()
+subprocess.run(["git", "-C", W, "send-pack", "--force", os.path.join(T, "origin.git"), "+HEAD:refs/heads/" + tree().branch],
+               capture_output=True, check=True)
+git(W, "update-ref", "refs/remotes/origin/" + tree().branch, answer)
+git(W, "reset", "-q", "--hard", stop_tip)
+t_o = tree()
+t_o.lander_wait = m.lander_read()[m.lander_key(t_o.primary, t_o.branch)]["wait"]
+a_unb = argparse.Namespace(by="lander", road="unblocked", rule="C", dry=False, queue=None, on=None)
+check(m.unblocked_follow(t_o, a_unb), True, "origin ahead by the answer's commit alone: the gate may fast-forward the tree")
+check(m.unblocked_follow(t_o, argparse.Namespace(by="lander", road="stand", rule="C", dry=False, queue=None, on=None)), False,
+      "  never for another road")
+check(bool(m.tip_gate(t_o, a_unb, follow=m.unblocked_follow(t_o, a_unb))) and head() == answer, True,
+      "  the gate moves HEAD to the answer and stops; the next tick starts on it")
+check(judge("lander", "unblocked"), (0, ""), "  where the road then holds")
+git(W, "reset", "-q", "--hard", stop_tip)
+with open(os.path.join(W, "other.txt"), "w") as f:
+    f.write("more\n")
+git(W, "add", "other.txt")
+git(W, "commit", "-q", "-m", "other work on GitHub")
+git(W, "update-ref", "refs/remotes/origin/" + tree().branch, head())
+git(W, "reset", "-q", "--hard", stop_tip)
+check(m.unblocked_follow(tree(), a_unb), False, "  origin ahead by any other commit: no fast-forward (the sweep's)")
+subprocess.run(["git", "-C", W, "send-pack", "--force", os.path.join(T, "origin.git"), "+%s:refs/heads/%s" % (saved_origin, tree().branch)],
+               capture_output=True, check=True)
+git(W, "update-ref", "refs/remotes/origin/" + tree().branch, saved_origin)
+rc, err = start("lander", road="unblocked")
+check(rc, 0, "the unblocked start runs")
+check((entry().get("waits"), (entry().get("spent") or {}).get("wait")), ({"item:docs/wait.md#D2": 1}, "item:docs/wait.md#D2"),
+      "  its spend counts this wait, never the branch")
+os.environ["CLAUDE_CODE_SESSION_ID"] = state()["session"]   # the restart's own session, its run going
+spent_entry = json.loads(json.dumps(entry()))
+with armed:
+    rc, said = verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D1")
+check((rc, said.startswith(m.WAIT_RECORDED)), (0, True), "the restart stops on another item: recorded")
+check(entry().get("waits"), {}, "  the restart got past D2: its spent count is dropped (the finish review's round 1)")
+end_run(gate="G4", session=state()["session"])
+check(judge("lander", "unblocked"), (0, ""), "  and that wait gets its own restart")
+m.write_state(tree(), dict(state(), ended=None, outcome=None))
+with armed:
+    rc, said = verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D2")
+check((rc, said.startswith(m.WAIT_RECORDED), entry().get("state")), (0, True, None),
+      "  a later stop on D2 after a different wait: a new wait, recorded, never stuck by the old count")
+
+
+def back_to_spent(e):
+    e.clear()
+    e.update(spent_entry)
+
+
+m.lander_update(m.lander_key(tree().primary, tree().branch), back_to_spent)
+with armed:
+    rc, said = verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D2")
+check((rc, m.WAIT_RECORDED in said, entry().get("state")), (m.STUCK_RC, False, "stuck"),
+      "a restart that stops again on the same wait: STUCK_RC, the key stuck, the lander's line stays")
+end_run(gate="G4", session=state()["session"])
+m.lander_update(m.lander_key(tree().primary, tree().branch), lambda e: e.update(state=None, wait=dict(
+    e["wait"], key="item:docs/wait.md#D2", what="docs/wait.md#D2")))
+check(judge("lander", "unblocked")[0], m.STUCK_RC, "  the road on a spent wait: STUCK_RC (the tick sets it stuck)")
+
+print("  main's red is main-red's shared card, never a wait (the port onto main-red, 2026-12-15)")
+clear_store()
+os.environ["CLAUDE_CODE_SESSION_ID"] = SID_W
+set_prev(session=SID_W, ended=None, outcome=None, gate=None)
+with armed:
+    # argparse refuses a choice outside WAIT_ONS by SystemExit(2), which in-process would end this file: read its code
+    try:
+        rc, said = verb("wait", "--worktree", W, "--on", "main", "--what", "check")
+    except SystemExit as exc:
+        rc = exc.code
+check((rc, entry().get("wait")), (2, None),
+      "`lander wait --on main`: exit 2, nothing written — a red main waits on main_red.py's card and its main-red road")
+with armed:
+    check(verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D2")[0], 0, "an item wait: recorded")
+set_prev(session=SID_W, tip=head(), outcome="stopped", gate="G4")
+with open(os.path.join(W, "other.txt"), "w") as f:
+    f.write("later\n")
+git(W, "add", "other.txt")
+git(W, "commit", "-q", "-m", "a later commit")
+m.lander_update(m.lander_key(tree().primary, tree().branch), lambda e: e.pop("wait", None) and None)
+rc, said = judge("lander", "unblocked")
+check((rc, "no wait was recorded" in said), (m.DEAD_ROAD_RC, True),
+      "  no wait recorded, HEAD past the stop's tip: the dead refusal, never a plain wait (the fix round)")
+git(W, "reset", "-q", "--hard", saved_wait_head)
+os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+for k in ("AUTOFINISH_ITEM_ANSWERED", "ITEM_STUB_LOG"):
+    os.environ.pop(k, None)   # the later cases read the real item reader, never this block's stand-in
+if os.path.exists(ANSWERED):
+    os.remove(ANSWERED)
+clear_store()
+
 print("queue-claim-dead: a run dispatch ended on its lost queue claim lets its tip go again")
 clear_store()
 os.makedirs(m.RUNS, exist_ok=True)

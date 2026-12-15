@@ -40,9 +40,21 @@ A ⚠ stop's closing line: choose its line by who owns the next move (stuck-ship
 - **A skipper:** an item actually relayed to a standing skipper ends on the line `ask relay` prints,
   `⏳ RELAYED TO <skipper> — <what was relayed>`. The relay must have succeeded; naming a skipper
   alone does not hand it over.
+- **The owner, one move** (never-block S2, docs/never-block-redesign-2026-11-24.md R1): a G4 item only the
+  owner answers (keel's stand never takes it), this run's own stop doc's included. Record the wait first, as a Bash
+  call of its own that sets both variables (as the formatter below does: shell state does not carry between calls)
+  or spells the tool's absolute path: `AUTOFINISH_RUN=<the tool>; FINISH_WORKTREE=<this worktree>;
+  "$AUTOFINISH_RUN" lander wait --worktree "$FINISH_WORKTREE" --on item --what <doc>#D<n>` (the doc's path in the
+  repo, committed; with several open, the first: a restart that stops on the next records that one, its own
+  restart). Only its `lander wait: recorded …` line (exit 0) permits ending `🛑 <OWNER>, THIS SESSION IS WAITING FOR
+  YOU — <the one move: answer D<n> on its page, with the doc's handover line>`, with no **Do this now** block and no
+  lander line: helm's tick restarts the landing once when the item reads answered (`--road unblocked`; a restart
+  that stops again on the same item is `stuck`, a card). Any other exit — the lander not armed here, a held launch,
+  this wait's restart spent, a store that does not write — is the next class. Main's red is never such a wait: it
+  is check.md's `main-red` card (a ⏳ line), else the next class.
 - **The owner:** a check red that neither `check --main-red` cleared nor `main_red.py compare` put on a card (a CI red
   only once check.md's one `pr rerun-red` came back red, its line quoted; a check with no verdict only after check.md's
-  hour of waiting), G11, a held launch, an unstandable item, a spent cap or a
+  hour of waiting), an unanswered item whose wait was not recorded, G11, a held launch, a spent cap or a
   refused road ends `🛑 <OWNER>, THIS SESSION IS WAITING FOR YOU — <the owner's next move>` with
   the **Do this now** block. An unknown class stays the owner's too.
 
@@ -78,4 +90,5 @@ works once the answers arrive as a commit (`memo pull`); say so beside it. Each 
 interruption — `bin/interruptions` counts it as a hand-off of kind `window` — so give it only where
 the stop really needs the owner. `bin/paste-paths --stop-hook` blocks a `/finish` reply once when a
 `⚠ step` ends on the owner's line without it. A lander or successful skipper relay owes no manual
-external-finish command; its ⚠ evidence remains in the report.
+external-finish command; its ⚠ evidence remains in the report. Nor does a stop whose `lander wait` printed its
+recorded line (the owner's one move, above): the hook reads that call and its result in the turn.

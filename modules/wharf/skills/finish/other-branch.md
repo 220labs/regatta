@@ -10,7 +10,9 @@ Name the branch it resolved to in your first line. When it names one this sessio
 follow the numbered steps below.
 
 Already on that branch: the argument changes nothing. `--merge` is the owner's explicit yes to merge
-this branch's PR, given in the same message — on the other Mac step 11.4 then merges without asking.
+this branch's PR, given in the same message. Step 11.4 merges on every host without it (never-block S2), so
+what it adds is the person's word carried into a hand-off (cold_prompt passes it on every host): autofinish-run
+counts such a start as a person's, resetting the lander's caps.
 It covers this PR only (never a sibling repo's, never a later `/finish` — bar the one unattended run
 `autofinish-run --merge` starts on it, unattended.md) and never answers the
 open-items gate in step 4, which still stops.

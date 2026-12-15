@@ -11,18 +11,18 @@ and step 4's asks come from it and the commit bodies. **First act, before step 0
 the text word for word — the sessions open on this branch learn it is taken and by which run
 (The owner, 2026-10-18). Nothing to send is fine; a send that fails is no stop. A live but idle session on this branch is
 expected: its commits are the work to finish, as in other-branch.md's step 3, not another session's to pause
-on. Every ask is a stop — wherever this skill asks, warns or pauses (steps 0, 1, 4, 10, 11.4) —
+on. Every ask is a stop — wherever this skill asks, warns or pauses (steps 0, 1, 4, 10; 11.4 only where the ladder held the launch) —
 bar the review's real findings, which this run fixes itself, taking a reversible recommended pick
 where a fix needs a choice (step 1; review-loop.md, "Unattended, the landing fixes what it can"):
 end with the ⚠ block, its first line naming the step (`⚠ step 4 — …`), never a DONE line; the
 launcher posts it on the PR, and nothing retries on this tip. The report is the PR body (step
 11.3). The owner may be watching the window `finish · <topic>` and may type: answer
 them as in any session. A launch with `autofinish-run --merge` carries the owner's `--merge` (the prompt ends
-`--unattended --merge`): step 11.4 then merges on the other Mac without asking, this branch's PR only.
+`--unattended --merge`), this branch's PR only.
 So does a ship's launch by the yard's tick (`autofinish-run --merge --by ship`: the keel's merge
 default, re-read from the pinned blueprint; skipper-resilience S6); where the keel said no, it
-launches `--hold` instead ("`--yolo`, `--dnd`, `--hold`" below). A landing the laptop sent to the other Mac ends
-`--from=<the laptop>`: step 11.4 takes the laptop's path there (D2-A, 2026-10-23; other-mac.md). Nothing else differs.
+launches `--hold` instead ("`--yolo`, `--dnd`, `--hold`" below). A landing another host put ends
+`--from=<that host>`; step 11.4 merges there as it does on every host (other-mac.md). Nothing else differs.
 
 **`--yolo`, `--dnd`, `--hold`** (with `--unattended` only; autofinish E12 and skipper-modes S3b —
 `bin/autofinish-run --by yolo|dnd`, or the sweep's rule M, started this launch). Some of the branch's
@@ -32,7 +32,7 @@ included, and under `--dnd` all but the held classes (skipper-modes D1). Under `
 step 4 counts them as answered, and the report lists them first. Whether this run merges is not
 yours to judge: `autofinish-run` read the ship's mode from `plan.json` (only the owner raises it) and the
 held slice before it started you, and said so in the prompt. **Without `--hold`** — the mode is the
-yes: step 11 takes the laptop's path on any host, `bin/pr merge` included, and the report ends with
+yes: step 11.4 merges on any host, `bin/pr merge` included, and the report ends with
 the rollback line `pr merge` prints. **With `--hold`** — mode `ask`, the dnd slice (money, a public
 publish, a deletion of data), a mode lowered since, or the keel's no (a ship's `--hold`, S6): step 11.3 as `bin/pr
 ready --hold --body-file <report>`, always `--hold` (automerge would otherwise launch what the owner never

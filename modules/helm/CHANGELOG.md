@@ -864,6 +864,12 @@
   The fallback handles missing imports and helpers explicitly; unrelated core errors propagate.
 - stalls_tick's `ARM_WORD` reads wharf-runs' tenth builder arm, `opus-xhigh`, and its coin 9, as buildercoin's
   grammar does.
+- The tick roads a stop that recorded its wait (`autofinish-run lander wait`, never-block S2) by the lander's
+  `unblocked` road: judge_launches tags it where this Mac's store holds a wait that is the stop's own (its session),
+  any gate bar a login stop's, G11 and main-red (main's red is the `main-red` road's card), a G4 stop included in
+  place of the stand road; STUCK_RC sets the key stuck.
+- asklib's `ask_answered` takes `unread`, what a read that could not be made returns (False by default, as
+  before): the unblocked road passes None, so a failed fetch or read is a wait the tick cards, never "not answered".
 - The board's S6 (`helm-board-ux` S6): **Skippers** (`?view=skippers`, `G` `K`) draws each active or won't-start skipper
   as a watch card across two balanced columns, troubled first, with its lease ring, context and age meters, ship
   coordinates, open asks inline on keel's decision component (Save and `⌘⏎`), recent updates and stream sheet, a

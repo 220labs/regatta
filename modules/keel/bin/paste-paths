@@ -3484,8 +3484,25 @@ FINISH_BASH = re.compile(r"review-gate|claude/finishing|\bbin/pr\b|\bmemo\s+pull
 EXTERNAL_FINISH = re.compile(r"\bbin/autofinish-run\s+['\"]?/")
 
 
+# never-block S2 (docs/never-block-redesign-2026-11-24.md R1): a ⚠ stop that recorded the doc item it waits on, which
+# the owner answers, with `autofinish-run lander wait`, which records it only where the lander is armed for
+# the worktree and the landing is not held, names the owner's one move and never the restart: helm's tick restarts it
+# (`--road unblocked`). Read from shapes only (R9): the turn's own call of the verb and its result's success line
+# (autofinish-run's WAIT_RECORDED), which turn_facts turns into LANDER_WAITED in the turn's bash; every other stop, and
+# one whose call failed or was refused, still owes the line. Main's red records no wait (autofinish-run refuses `--on
+# main` since the port onto main-red, 2026-12-15: main_red.py's card is its one road), so only `--on item` counts.
+# the tool by its path, or through the variable the skill's formatter names it by (`"$AUTOFINISH_RUN" lander wait`),
+# its words split over `\`-continued lines too
+LANDER_WAIT = re.compile(r"(?:\bautofinish-run|\$\{?AUTOFINISH_RUN\}?)['\"]?(?:\s|\\\n)+lander(?:\s|\\\n)+wait\b"
+                         r"(?:[^\n]|\\\n)*--on[\s=]+['\"]?item\b")
+LANDER_RECORDED = "lander wait: recorded"
+LANDER_WAITED = "\0lander-waited"   # no command holds a NUL: only turn_facts writes it
+
+
 def external_finish_findings(text: str, command=None, bash=()) -> list:
     if not STOP_STEP.search(text) or in_do_this_now(text, None, EXTERNAL_FINISH):
+        return []
+    if LANDER_WAITED in bash:
         return []
     if not (command == "finish" or FINISH_TEXT.search(text) or any(FINISH_BASH.search(b) for b in bash)):
         return []
@@ -3582,6 +3599,7 @@ def turn_facts(entries: list) -> tuple:
     a background task. The turn starts at the owner's own prompt: a record with `origin.kind` other
     than human (a background task's notification) is not one."""
     bash, last, skill, background = [], None, None, False
+    results = {}   # tool_use_id -> (its result's text, is_error): read before its call, the walk going backwards
     for e in reversed(entries):
         content = (e.get("message") or {}).get("content")
         if e.get("type") == "assistant" and isinstance(content, list):
@@ -3594,6 +3612,10 @@ def turn_facts(entries: list) -> tuple:
                 args = c.get("input") or {}
                 if c.get("name") == "Bash":
                     bash.append(str(args.get("command", "")))
+                    said, failed = results.get(c.get("id"), ("", True))
+                    if LANDER_WAIT.search(bash[-1]) and not failed and any(
+                            ln.startswith(LANDER_RECORDED) for ln in said.splitlines()):
+                        bash.append(LANDER_WAITED)
                 if c.get("name") == "Agent" or args.get("run_in_background"):
                     background = True
                 if c.get("name") == "Skill" and args.get("skill") in ("finish", "evacuate"):
@@ -3606,6 +3628,12 @@ def turn_facts(entries: list) -> tuple:
             else:
                 parts = [c for c in content or [] if isinstance(c, dict)]
                 if any(c.get("type") == "tool_result" for c in parts):
+                    for c in parts:
+                        if c.get("type") == "tool_result" and c.get("tool_use_id"):
+                            body = c.get("content")
+                            if isinstance(body, list):
+                                body = "\n".join(str(b.get("text", "")) for b in body if isinstance(b, dict))
+                            results[c["tool_use_id"]] = (str(body or ""), bool(c.get("is_error")))
                     continue
                 text = " ".join(str(c.get("text", "")) for c in parts if c.get("type") == "text")
             m = COMMAND.search(text)

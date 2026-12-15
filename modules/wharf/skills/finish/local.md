@@ -15,9 +15,9 @@ GitHub is the whole check line passed for the exact tree that lands:
    review part: `review.md`, or `covered.md`) on the rebased tip, before the merge.
 3. On `git`, push the branch exactly as step 11.2 does (its named lease, `--force-with-lease=refs/heads/<branch>:<tip>`,
    and its ancestor test first); on `none` nothing is pushed.
-4. `carried.py <primary checkout> <branch>`, then `pr merge` — on the laptop at once, on the other
-   Mac on the same one-question yes as other-mac.md asks (no answer: stop, and name `pr merge` from this
-   worktree as the owner's line). It refuses without step 2's pass, fast-forwards `main` in the
+4. `carried.py <primary checkout> <branch>`, then `pr merge` — on every host, as step 11.4 (never-block
+   S2), unless the ladder held the launch (`--hold`: stop, and name `pr merge` from this worktree as the
+   owner's line). It refuses without step 2's pass, fast-forwards `main` in the
    primary checkout, and on `git` pushes `main` through the repo's pre-push, which admits it only
    there (A2); never `GIT_PUSH_OK=1`. Copy its `rollback:` line into the report; a `merged
    locally, NOT pushed` says `main` is ahead of origin — report it, never retry by another road.

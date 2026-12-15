@@ -19,14 +19,12 @@ run reads the branch and the runner's bundle (the old session's prompts and repl
   runner command, run by the session itself; a runner that refuses leaves the `/finish` to run here.
   The summary goes first because the runner takes the lock, after which this panel writes nothing.
 
-On the laptop (`common.LAPTOP`) the runner gets `--merge` too, on both roads: there the owner's typed
-`/finish` is the yes to merge (the finish skill's step 11.4), and the run may land on the peer (D3-A,
-the night-landings digest of 2026-10-25: "your typed word stays the yes, wherever the run lands"). The
-peer's `--from=<laptop>` (D2-A) already takes the laptop's path for every landing the laptop sends;
-`--merge` is the typed word's own, so it holds where `--from` is not honoured (a peer whose
-`regatta/laptop` names another host) and the run's state says `merge`. On any other Mac a typed `/finish` merges only on the owner's explicit yes, which a
-hand-off cannot ask: no `--merge` there. autofinish-run still refuses `--merge` to an unattended caller
-and to any `--by` but a person's.
+The runner gets `--merge` too, on both roads and on every host: the owner's typed `/finish` is the yes to
+merge (the finish skill's step 11.4), wherever the run lands. Until never-block S2 (2026-11-25; the owner's D2-B of
+2026-10-25: "let's make all machines merge their PRs") only the laptop's carried it (D3-A of the night-landings
+digest, 2026-10-25), and on any other Mac 11.4 asked a question a hand-off cannot ask. The ladder's hold still
+holds it (autofinish-run's landing()), and autofinish-run still refuses `--merge` to an unattended caller and to
+any `--by` but a person's.
 
 The runner pre-writes the worktree lock in its own session's name, so this panel is locked out from
 then on and checkpoint.py says why at its next prompt. `/finish` with any other argument (`--here`,
@@ -53,8 +51,7 @@ stops at its first gate with nothing written: a wasted run, never two writers (r
 Never exits non-zero (exit 2 on UserPromptSubmit erases the prompt), stdlib, Python 3.9.
 Tests: modules/wharf-runs/tests/cold_prompt.sh (moved from the overlay's hooks/test_hooks.sh with
 S7). Seams: COLD_PROMPT_NOW, CLAUDE_AUTOFINISH_RUN,
-COLD_PROMPT_TIMEOUT (seconds, in place of RUN_TIMEOUT_S), COLD_PROMPT_HOST (this Mac, in place of
-common.host_name(); REGATTA_LAPTOP names the laptop).
+COLD_PROMPT_TIMEOUT (seconds, in place of RUN_TIMEOUT_S).
 """
 import json
 import os
@@ -139,15 +136,9 @@ def age(s):
     return f"{int(s // 3600)} h" if s >= 3600 else f"{int(s // 60)} min"
 
 
-def on_laptop():
-    """True on the laptop, where a typed /finish is the owner's yes to merge (the header)."""
-    here = os.environ.get("COLD_PROMPT_HOST") or common.host_name()
-    return bool(here) and here.lower() == str(common.LAPTOP).lower()
-
-
 def runner_args():
-    """What follows the worktree on the runner's line: a typed hand-off, with the yes on the laptop."""
-    return ["--rule", "C", "--by", "typed"] + (["--merge"] if on_laptop() else [])
+    """What follows the worktree on the runner's line: a typed hand-off, with the owner's yes, on every host."""
+    return ["--rule", "C", "--by", "typed", "--merge"]
 
 
 def handover_context(ctx, model, top, sid):

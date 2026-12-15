@@ -1,6 +1,6 @@
 ---
 name: finish
-description: "End-of-session wrap-up — run the project's check, clean up test state, learnings into the right home — then curate this claude/* branch into clean history and, once no open items remain, launch it automatically through GitHub: pushed and readied as a pull request, merged too on the laptop, left for the owner's tap on the other Mac; --local merges into local main instead (offline). Invoke it yourself only in a main session (never a subagent) when the owner's own message asked to finish, land or launch this work, or when a chain the owner started reaches its end with the check green (memo's After-Save rule) — never because the work merely looks done"
+description: "End-of-session wrap-up — run the project's check, clean up test state, learnings into the right home — then curate this claude/* branch into clean history and, once no open items remain, launch it automatically through GitHub: pushed, readied as a pull request and merged on every host unless the landing ladder holds it; --local merges into local main instead (offline). Invoke it yourself only in a main session (never a subagent) when the owner's own message asked to finish, land or launch this work, or when a chain the owner started reaches its end with the check green (memo's After-Save rule) — never because the work merely looks done"
 effort: medium
 ---
 
@@ -207,7 +207,7 @@ Steps 6–9 in full: `curate.md`; read it as step 6 starts, past step 4's gate.
    message. Commits from another session are a reason to pause and ask before merging. Everything else is
    reporting, not a gate: go straight on to step 11 in the same turn. The vault launches by `vault.md`.
 
-11. **Launch it — automatic, no approval pause (on the other Mac, one merge question).** Read `launch.md` at this
+11. **Launch it — automatic, no approval pause, on every host.** Read `launch.md` at this
     step, in full, and follow it (11.1–11.4). Without GitHub (`pr status` says the forge is `none` or `git`) or
     for `/finish --local`: `local.md` in place of 11.1–11.4.
 
@@ -220,12 +220,13 @@ Steps 6–9 in full: `curate.md`; read it as step 6 starts, past step 4's gate.
        red: fix, commit, rebase, repeat until both pass; no other push before `pr ready`.
     3. `pr ready --body-file <report>` (`--hold` in this `/finish`'s arguments: `pr ready --hold --body-file
        <report>`, then no 11.4).
-    4. **On the laptop (this host is `regatta/laptop`)** — the owner's `/finish` (typed, or asked for: "An agent
-       may run it" above) and the gate are the approval: `bin/pr merge`, then `carried.py <primary checkout>
+    4. **On every host** (never-block S2: the other Mac's yes is retired) — the owner's
+       `/finish` (typed, or asked for: "An agent may run it" above), or a launch the ladder did not hold, and the
+       gate are the approval; `--hold` (11.3) is the only stop: `bin/pr merge`, then `carried.py <primary checkout>
        --pull`, remove the `finishing` marker. **Do not delete the branch** — no agent may. Carried branches:
        `carried.md`'s step 11.4 part. Copy the `rollback:` line `pr merge` prints into the report. `pr merge`
-       refuses: `merge-refused.md`. **On any other host (the other Mac)**: read `other-mac.md` now, in full, and
-       follow it. A `live:` restart: `live.md`'s step 11.4 part.
+       refuses: `merge-refused.md`. Automerge, a `merge: auto` repo or a landing another host put: `other-mac.md`.
+       A `live:` restart: `live.md`'s step 11.4 part.
 
     **A sibling repo** this session committed in: after this launch, `siblings.md`.
     Then, in a worktree, **leave it with `ExitWorktree`** — `remove` when the branch has just been merged, `keep`

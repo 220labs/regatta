@@ -989,6 +989,80 @@ reset_calls()
 check(lander_tick.upkeep([R], "dry", True), [], "a dry tick: no upkeep")
 check(calls(), [], "  nothing called")
 
+print("never-block S2: a stop that recorded its wait is the unblocked road's")
+afr = lander_tick.afr_mod()
+skey = afr.lander_key(str(R), BRANCHES["stand"])
+stand_tip = git("rev-parse", "HEAD", cwd=WT["stand"])
+
+
+def put_wait(session):
+    afr.lander_update(skey, lambda e: e.update(wait={"on": "item", "what": "docs/x.md#D2", "key": "item:docs/x.md#D2",
+                                                     "tip": stand_tip, "base": None, "session": session, "at": "x"}))
+
+
+put_wait("s-stand")
+rows_w, _ = stalls.judge_launches("testhost", set(), NOW)
+byw = {x["branch"]: x for x in rows_w}
+check(byw[BRANCHES["stand"]].get("lander_road"), "unblocked", "a G4 stop whose own session recorded an item wait: the unblocked road, no stand")
+check(stalls.column(byw[BRANCHES["stand"]]), helmlib.columns()[0],
+      "  the board files it in the owner's column: it waits on the owner's named move (the finish review's round 1)")
+put_wait("s-other")
+rows_w, _ = stalls.judge_launches("testhost", set(), NOW)
+check({x["branch"]: x for x in rows_w}[BRANCHES["stand"]].get("lander_road"), "stand",
+      "  a wait another session recorded is not this stop's: the stand road as before")
+afr.lander_update(afr.lander_key(str(R), BRANCHES["g11"]), lambda e: e.update(wait={
+    "on": "item", "what": "docs/x.md#D2", "key": "item:docs/x.md#D2", "tip": stand_tip, "base": None, "session": "s-g11",
+    "at": "x"}))
+rows_w, _ = stalls.judge_launches("testhost", set(), NOW)
+check({x["branch"]: x for x in rows_w}[BRANCHES["g11"]].get("lander_road"), None, "a G11 stop keeps no road, a wait recorded or not")
+put_wait("s-stand")
+rows_w, _ = stalls.judge_launches("testhost", set(), NOW)
+row_u = {x["branch"]: x for x in rows_w}[BRANCHES["stand"]]
+gate(True)
+tick_armed()
+fresh_log()
+reset_calls()
+rcs()
+r = run_tick([row_u])
+af = [c["argv"] for c in calls("autofinish-run") if WT["stand"] in c["argv"]]
+check((dec_of(r, BRANCHES["stand"])[1]["action"], af), ("retry", [[WT["stand"], "--by", "lander", "--road", "unblocked", "--rule", "E"]]),
+      "the tick starts it: `autofinish-run W --by lander --road unblocked --rule E`, no `lander stand`")
+fresh_log()
+reset_calls()
+rcs(road_unblocked={"rc": 3, "err": "autofinish-run: not starting x — docs/x.md#D2 is not answered on origin's branch: the "
+                                    "unblocked road waits — the owner's move is not made yet"})
+r = run_tick([row_u])
+check(dec_of(r, BRANCHES["stand"])[1]["action"], "wait", "an item not answered yet: a wait, asked again next tick")
+os.environ["STALLS_NOW"] = str(NOW + 8 * 3600)
+r = run_tick([row_u])
+check(dec_of(r, BRANCHES["stand"])[1]["action"], "wait",
+      "  8 h on, still a wait: the stop named the owner's one move, no second card past the 3 h bound")
+rcs(road_unblocked={"rc": 6, "err": "autofinish-run: not starting x — origin's branch moved on: judged on abc, not def"})
+os.environ["STALLS_NOW"] = str(NOW + 8 * 3600 + 300)
+r = run_tick([row_u])
+check(dec_of(r, BRANCHES["stand"])[1]["action"], "wait",
+      "  the answer's pass (an rc 6 fast-forward) after 8 h of owner-move waits: a wait, the bound counts from after them")
+del os.environ["STALLS_NOW"]
+fresh_log()
+rcs(road_unblocked={"rc": 3, "err": "autofinish-run: not starting x — commit abc changed README.md since the stop: the sweep's to judge"})
+r = run_tick([row_u])
+os.environ["STALLS_NOW"] = str(NOW + 4 * 3600)
+r = run_tick([row_u])
+check(dec_of(r, BRANCHES["stand"])[1]["action"], "raise",
+      "  any other wait of the road (work since the stop) is raised past the 3 h bound, as every road's")
+del os.environ["STALLS_NOW"]
+fresh_log()
+reset_calls()
+rcs(road_unblocked={"rc": 9, "err": "autofinish-run: the unblocked road is spent on x for item:docs/x.md#D2 (1 of 1)"})
+r = run_tick([row_u])
+s, line = dec_of(r, BRANCHES["stand"])
+check((line["action"], line.get("lander")), ("raise", "stuck"), "a restart that stopped again on the same wait: STUCK_RC, raised stuck")
+check(["lander", "stuck", "--worktree", WT["stand"]] in [c["argv"] for c in calls("autofinish-run")], True,
+      "  and the key set stuck through `lander stuck`")
+for k in (skey, afr.lander_key(str(R), BRANCHES["g11"])):
+    afr.lander_update(k, lambda e: e.clear(), replace=True)
+rcs()
+
 print("completed builds with no autofinished line reach the tick")
 done_branch = "claude/testhost/2026-11-25-done-build"
 done_wt = str(R / ".claude" / "worktrees" / "done-build")

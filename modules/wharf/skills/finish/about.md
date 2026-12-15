@@ -20,8 +20,8 @@ takes it back). Never Ctrl+Enter it: that sends now and backgrounds the running 
 docs/subagent-cache-2026-10-04.md: "why are we limiting finish to just myself if we're replicating
 the agentic version anyways"; it was `disable-model-invocation` until then). The gates make a
 launch safe, not who typed the command: step 4 stops on any open item, step 9 proves the
-rewrite, and on the other Mac step 11.4 asks before merging — except in a `merge: auto` repo
-(the two knowledge repos), where nothing asks, and for a landing the laptop sent there (`--from=<the laptop>`). So a main session calls it when
+rewrite, and step 11.4 merges on every host only past the landing ladder (a held launch stops at a ready PR for
+the owner's tap; never-block S2). So a main session calls it when
 the owner's message said finish, land or launch, or when a chain the owner started ends green (the keel skill, `modules/keel/skills/keel/`, "After
 Save, go on"). Not when the work merely looks done, not on "ship it" (rule: git-workflow — "ship
 it" is not merge), and never from a subagent, whose prompt is the parent's, not the owner's. The
@@ -89,6 +89,5 @@ whole text in `check-road.md`, `wrap-up.md`, `curate.md`, `report.md` and `launc
 i.e. no open items — Phase 3 launches the branch automatically; there is no separate approval
 pause. The open-items gate in Phase 1 **is** the approval: getting past it, for a session
 working solo on this checkout, means the launch happens without a further check-in. The
-launch goes through GitHub (step 11): the pull request is readied on every host, merged too
-on the laptop, and on the other Mac merged on the owner's explicit yes to one question — or left for their
-tap. A sibling repo this session committed in launches the same way, in the same turn.
+launch goes through GitHub (step 11): the pull request is readied and merged on every host, unless
+the landing ladder held it (`--hold`), which leaves it for the owner's tap (never-block S2). A sibling repo this session committed in launches the same way, in the same turn.

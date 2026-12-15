@@ -18,6 +18,11 @@ The roads, by class (the design's stop table; each an `autofinish-run` exit read
               `autofinish-run lander round --worktree W` (S5: the ready PR held `round`, one dispatched fix round)
     refinish  a ready PR `pr stuck` lists DIRTY with a request (S4, under S1 (a)'s predicate):
               `autofinish-run W --by lander --road refinish`
+    unblocked an owner's stop that recorded the doc item it waits on (`autofinish-run lander wait`, never-block S2;
+              stop_wait, any gate bar a login stop's and G11; main's red is main-red's card, never a wait here):
+              `autofinish-run W --by lander --road unblocked`,
+              which waits (exit 3) until the wait reads settled, starts the landing once per wait, and answers STUCK_RC
+              for a wait whose restart is spent — the key then set `stuck` and raised, as every road's
     settle    each pass, every hold this Mac's store keeps on a branch with a worktree here: `lander settle` (S5)
     reset     a store entry with counts or a state whose branch is gone from this repo: `lander reset` (S1's list)
 A landing's usage-limit stop stays decide()'s S4 (overhead S12: a chain relaunch, or
@@ -61,7 +66,7 @@ import helmlib  # noqa: E402
 import stalls  # noqa: E402
 
 KEY_KIND = "lander"
-STALL_ROADS = ("login", "stand", "round", "done", "main-red")   # the launch/build judges' tags; refinish comes from pr stuck
+STALL_ROADS = ("login", "stand", "round", "done", "main-red", "unblocked")   # the launch/build judges' tags; refinish: pr stuck
 WAIT_RCS = (3, 5, 6)                        # a plain wait, dispatch's refusal (REFUSED_RC), the origin gate (ORIGIN_RC)
 MAIN_RED_WAIT = "waiting on the shared main-red helm card"   # wharf-runs' main_red.py MAIN_RED_WAIT
 DEAD_ROAD_RC, STUCK_RC = 8, 9               # autofinish-run's; test_lander_tick.sh compares them with its constants
@@ -79,6 +84,7 @@ OTHER_DIRTY_S = 60 * 60                     # a DIRTY PR no road takes is raised
 PR_TIMEOUT = float(os.environ.get("STALLS_PR_TIMEOUT") or 120)
 LOGIN_ENV = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")   # autofinish-run picks its own login (relaunch_cmd's)
 RAISED_ONCE = ("dead", "stuck")
+OWNER_MOVE = "the owner's move is not made yet"   # autofinish-run's OWNER_MOVE: an unblocked wait on the stop's named move
 FIRE = "fire"                               # road_cmds' mark: the caller's firing line goes on record here
 TEXT_LINE = getattr(stalls, "TEXT_LINE", 160)             # the evidence line's length (stalls.TEXT_LINE)
 
@@ -148,6 +154,24 @@ def store_key(repo, branch):
     try:
         return afr_mod().lander_key(str(repo), branch)
     except Exception:   # noqa: BLE001
+        return None
+
+
+def stop_wait(repo, branch, rec):
+    """The wait this Mac's store records for the branch's stop (`autofinish-run lander wait`, never-block S2) when it
+    is that stop's own — REC the worktree's last run, or the stop a refused lander start passed on (autofinish-run's
+    road_stop) — judged by autofinish-run's own stop_waits; else None (no store, no entry, an entry no writer makes)."""
+    st = store()
+    if st is None or not isinstance(rec, dict):
+        return None
+    e = st.get(store_key(repo, branch) or "")
+    if not isinstance(e, dict) or _entry_problem(e) or not isinstance(e.get("wait"), dict):
+        return None
+    try:
+        afr = afr_mod()
+        stop = afr.road_stop(rec, e)
+        return e["wait"] if afr.stop_waits(stop, e["wait"]) else None
+    except Exception:   # noqa: BLE001  # cq: broad-except an older peer without the reader: no wait read
         return None
 
 
@@ -285,6 +309,8 @@ def drive(road, s, mode_now, t, deadline=0, brake=None, fire=None):
                     "why": "the %s road was refused for good (exit %d): %s — the owner's" % (road, rc, text)}
         if rc in WAIT_RCS:
             w = {"action": "wait", "rc": rc, "why": "the %s road waits (exit %d): %s" % (road, rc, text)}
+            if road == "unblocked" and OWNER_MOVE in (out or "") + "\n" + (err or ""):
+                w["owner_move"] = True   # read from the whole text: the why is cut to a line (never-block S2)
             dl = stands_at(out, err)
             if dl:
                 w["stands_at"] = dl   # read from the whole text: the why is cut to a line (the S3 landing review)
@@ -412,6 +438,11 @@ def bound_wait(mem, s, line, t, road, floor=None):
         return line
     if line.get("action") != "wait" or "rc" not in line:
         return line
+    if road == "unblocked" and line.get("rc") == 3 and line.get("owner_move"):
+        # never-block S2: the stop already named the owner's one move (answer the item), and this wait is
+        # that move not made yet — an item may be answered days later — so no second card for it (round 1). Any other
+        # wait of the road (work since the stop, a reader that does not run) is bounded as every road's (round 2)
+        return line
     first = t
     deadline = float(line.get("stands_at") or 0)
     for ln in reversed(mem.by_ident.get(stalls_tick.ident(s), [])):
@@ -425,6 +456,9 @@ def bound_wait(mem, s, line, t, road, floor=None):
         # (round 3: a stop seen through the dry hours was raised on its first armed wait)
         if "rc" not in ln or ln.get("action") not in ("wait", "raise") or ln.get("lander"):
             break
+        if road == "unblocked" and ln.get("owner_move"):
+            break      # the owner's move not made yet is no wait of the road's: the bound counts from after it, so
+                       # the pass an answer arrives on (an rc 6 fast-forward) is no raise (never-block S2, round 2)
         first = min(first, ln.get("t") or t)
         deadline = max(deadline, float(ln.get("stands_at") or 0))
     if road == "stand" and deadline:

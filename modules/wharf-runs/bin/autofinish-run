@@ -3,10 +3,10 @@
 
     autofinish-run WORKTREE --by board --signed FILE [--dry]   a land the owner signed on the board (A board land, below)
     autofinish-run WORKTREE [--rule A|B|C|D|E|L|M] [--by sweep|override|brief|typed|yolo|dnd|chain|ship|handed|lander|tidy|yard]
-                   [--road refinish|login|limit|stand|main-red|done|red] [--merge | --hold]
+                   [--road refinish|login|limit|stand|main-red|done|red|unblocked] [--merge | --hold]
                    [--digest D] [--session ID] [--on here] [--priority high|force] [--dry]
     autofinish-run notify [WORKTREE]      the run's own session: whom to message, and the text (below)
-    autofinish-run lander VERB …          the lander's store: show|hold|lift|stuck|reset|spend|armed|stand|handover|verdict (below)
+    autofinish-run lander VERB …          the lander's store: show|hold|lift|stuck|reset|spend|armed|stand|wait|handover|verdict (below)
     autofinish-run lander handover --worktree W --summary CHECK_OUT --body-file REPORT [--dry]
                                          this worktree's unattended finish: record a pending verdict, then pr ready
     autofinish-run lander verdict (--worktree W | --repo R --branch B) [--dry]
@@ -86,10 +86,11 @@ with gate `held` and the class (`stopped <branch> held held (<why>): …`), whic
 (helmlib.raise_refusal), so an unattended caller typing `--by yolo` gets what plan.json says. Defaults: --rule C, --by override (a person
 calling it by hand is closest to `/autofinish`). --merge: the owner's `--merge` (/finish's: their explicit
 yes to merge this branch's PR, given up front), carried into the run: the prompt becomes
-`/finish <branch> --unattended --merge`, and on the build Mac step 11.4 then merges without asking. It
-covers that one branch's PR only, and only a person gives it: `--by override` or `--by typed` (cold_prompt
-passes `--by typed --merge` on the laptop, where a typed /finish is that yes, so a finish another host claims
-carries it into that host's prompt with `--from`; the night-landings digest's D3-A, 2026-10-25); with
+`/finish <branch> --unattended --merge`. Step 11.4 merges on every host past the ladder (never-block S2), so the
+flag is the person's word itself: it makes the start a person's (lander_after_start's reset; mode ask holds no
+person's launch). It covers that one branch's PR only, and only a person gives it: `--by override` or `--by
+typed` (cold_prompt passes `--by typed --merge` on every host since never-block S2, a typed /finish being that
+yes; until then on the laptop alone, the night-landings digest's D3-A, 2026-10-25); with
 `--by sweep`, `chain` or `yolo` it is refused at once (exit 2) — the sweep and the chain have no
 person's yes, and a yolo launch outside a `"merge": "auto"` repo stops at a held PR on purpose (E12).
 So is any caller with CLAUDE_UNATTENDED set (exit 2): every dispatched run has it, and its allow rules
@@ -97,8 +98,8 @@ pass `bin/*` unseen, so a run the sweep started could otherwise launch another t
 AUTOFINISH_CALLER_UNATTENDED (a claimed finish whose put came from an unattended caller: queued_main sets it). The putting host's refusal is the one that
 counts: the claim's job carries the entry's yes, judged at its put (finish_bad() refuses a merge no person gave). The label
 is all that is checked otherwise, the caller's word that a person said yes. A chain relaunch of a
-`--merge` run does not carry it, nor a sweep retry of one that died: either stops at the PR on the
-claiming host, while a retry from the laptop merges by the laptop's path (`--from` wherever it is claimed). --session: the caller's own session (E7's hook
+`--merge` run does not carry it, nor a sweep retry of one that died: either is judged by the ladder as its own
+`--by` (mode ask holds it at a ready PR; otherwise 11.4 merges, as on every host). --session: the caller's own session (E7's hook
 passes the panel's), never a lock holder it is refused for. A skipper (SKIPPER_SCOPE set) is refused
 --merge as an unattended run is: its yes is the keel's, carried as `--by ship`, never its own word.
 
@@ -207,7 +208,8 @@ name (exit 2 without one, and `--road` with any other `by`), judged in refusal()
     tick, so the cap must not answer first): a plain wait, exit 3. A lander finish queued in the fleet writes nothing
     here: a second put while it waits is the queue's `queued already` (exit 0), and its road is spent at its claimed
     start, judged again there;
-  - the road's cap in lander.json (re-finishes 2; a `login`, `limit` or `stand` relaunch 1 each; `done` 1 per tip), exit STUCK_RC;
+  - the road's cap in lander.json (re-finishes 2; a `login`, `limit` or `stand` relaunch 1 each; `done` 1 per tip;
+    `unblocked` 1 per wait), exit STUCK_RC;
   - the road's predicate, judged on the stop: the last run, or, when that run is a start dispatch refused before any
     session (a REFUSED_GATES record, with no base_tip and the new pick's login), the stop the refused lander start
     passed on, kept in the entry's `stop` with `stop_for` its session (as for a lander start that never replied or
@@ -229,7 +231,14 @@ name (exit 2 without one, and `--road` with any other `by`), judged in refusal()
     `resets_at` has passed (S2, revision 10); `stand`: that stop is G4, `keel status --json` reads no open item on any
     doc keel's `stand --list` names (keel's own reading of which changed docs hold D-items, S6), none `taken` (keel
     yolo's answers never land so: DEAD_ROAD_RC), and `keel landing` reads no open step — `lander stand` (below)
-    stood the items and marked the steps first. A predicate that can never hold — a PR labelled `hold`, a G4 stop
+    stood the items and marked the steps first; `unblocked` (never-block S2, docs/never-block-redesign-2026-11-24.md):
+    the stop recorded the doc item it waits on (`lander wait`, below) and that stop is the judged one (the wait's
+    session, else its tip), it is no held launch's and no G11, and origin's branch answers the item (helm's
+    asklib.ask_answered, the branch fetched). Main's red is never such a wait: it is main_red.py's shared card and the
+    `main-red` road's (the port onto main-red, 2026-12-15). HEAD is the stop's tip, or past it by the answer's commits
+    alone (plain commits changing only the waited doc: moved_since_wait). Its cap is 1 per wait (`waits`, keyed
+    `item:<doc>#D<n>`), never per branch or the stop's tip, whose rebase makes a new one each restart. A predicate
+    that can never hold — a PR labelled `hold`, a G4 stop
     with no D-list doc keel reads items in and no step marked since, a step keel's mark left open, or a doc keel
     refuses (its `memo:` exit 1) — exits DEAD_ROAD_RC
     (8), which the tick raises once as the owner's; one not holding yet (main unmoved, no login with room or a reset
@@ -268,7 +277,8 @@ The store, `lander.json` in autofinish's state dir beside `armed` (this Mac's; A
 `<repo key>/<branch>`: {first_stop, starts, relaunches: {login, limit, stand, red}, reruns, refinishes, rounds, round_at
 (the round's spend time, cleared by its refund), refusals: {tip, n, first, last, by, logged}, hold: {label, head,
 reason, started, session}, verdict: {head, tree, pr, at, session} (a hand-over's, which `lander verdict` moves;
-plus green_at, unarmed_at, merge_tried, from_heads), state}, every write under flock on
+plus green_at, unarmed_at, merge_tried, from_heads), wait: {on, what, key, tip, session, at} (the last stop's,
+`lander wait`'s), waits: {key: restarts} (the unblocked road's cap), state}, every write under flock on
 `lander.json.lock`, through a rename; a file that does not parse, or an entry with a key in a shape no writer makes,
 refuses every start that is not a person's, makes `lander armed` say no, and is never written over: a malformed entry
 bar a `reset` of its own key, a file that does not parse bar `reset --aside`, which sets it aside and clears every
@@ -335,6 +345,15 @@ DEAD_ROAD_RC in a repo whose automerge.yml on origin's main does not read `lande
                                     road's start judges the rest), 3 a wait (`stands-at`), DEAD_ROAD_RC the owner's
                                     (an item no stand takes, a doc with no link, a step the mark left open: the tick
                                     relays it, S3), STUCK_RC stuck or the road spent; spends nothing
+    autofinish-run lander wait --worktree W --on item --what <doc>#D<n>
+                                    a /finish ⚠ stop's own record of the doc item it waits on (never-block S2,
+                                    lander_wait; main's red is main_red.py's card, never a wait here):
+                                    `lander wait: recorded …`, exit 0, where a road will move it (`lander armed`
+                                    with the worktree), the landing is not held and this wait's one restart is not
+                                    spent; then the stop ends naming the owner's one move, no lander line (the finish
+                                    skill), and the tick starts `--road unblocked` once it reads settled. 3 not armed,
+                                    held or unwritten (the lander's line stays); STUCK_RC this wait's restart spent —
+                                    the key set `stuck` — or the key stuck; any caller, an unattended finish's own
 
 `reset` is refused an unattended caller and a skipper (PRIO_UNATTENDED; exit 2): it clears a stuck ship's caps, the tick's or a person's to do. The
 counts and the state reset, the hold kept until `lift`, also when a person's start runs (`typed`, or one carrying
@@ -627,6 +646,7 @@ import io
 import json
 import os
 import pathlib
+import posixpath
 import random
 import re
 import shlex
@@ -693,8 +713,19 @@ CHAIN_KEEPS = LAND_BY + ("brief", "ship", HANDED, "lander")   # the launches a c
 # The lander (stuck-ships S1, docs/stuck-ships-2026-10-31.md; the header's "The lander"): its roads, their caps, the
 # one store, and the exits a road's refusal takes beside today's 3
 LANDER = "lander.json"   # this Mac's, in autofinish's state dir beside `armed`, keyed <repo key>/<branch>
-ROADS = ("refinish", "login", "limit", "stand", "main-red", "done", "red")
-ROAD_CAPS = {"refinish": 2, "login": 1, "limit": 1, "stand": 1, "main-red": 1, "done": 1, "red": 1}   # done is per tip; the others per branch
+ROADS = ("refinish", "login", "limit", "stand", "main-red", "done", "red", "unblocked")
+ROAD_CAPS = {"refinish": 2, "login": 1, "limit": 1, "stand": 1, "main-red": 1, "done": 1, "red": 1,
+             "unblocked": 1}   # done is per tip; unblocked per wait (its `key`, never-block S2: `waits`); the others per branch
+# `lander wait --on`: a doc item the owner answers (never-block S2). Main's red was a second `main` wait here until the
+# port onto main (2026-12-15): main_red.py's shared card and the `main-red` road are its one mechanism now
+WAIT_ONS = ("item",)
+WAIT_ITEM_RE = re.compile(r"^(?P<rel>[^#\s]+\.md)#(?P<id>D\d+)$")   # `--on item --what <doc>#D<n>`, the doc's path in
+                                                                     # the repo, spelt as git names it (lander_wait)
+WAIT_RECORDED = "lander wait: recorded"   # the verb's success line, the one keel's paste-paths reads (never-block S2)
+OWNER_MOVE = "the owner's move is not made yet"   # an unblocked wait on the move the stop named: helm's tick never
+                                                  # raises it past its 3 h bound (lander_tick.bound_wait), every other is
+WAIT_ITEM_HEAD = r"^\s*(?:(?:[-*]|\d+\.)\s+)?\*{0,2}%s\*{0,2}\s*[\u2014\u2013\-.:]"   # a D-item's own header line,
+                                                     # keel's ITEM_RE: the list marker and the bold optional (round 1)
 SPEND_CAPS = {"reruns": 2, "rounds": 1}   # reruns spent through `lander spend` by pr stuck (S4); rounds by `lander round` (S5)
 HOLD_REASONS = ("refinish", "relaunch", "round")
 LANDER_HOLD = "lander-hold"
@@ -1200,8 +1231,11 @@ def fresh_entry():
 def reset_entry(e, reset_id=None):
     """The counts and the state fresh; the hold kept until `lift` takes the label off (S1's resets), and the kept stop,
     which records the last stop, not a count (a lander start refused after a reset still has it to judge: review 3)."""
-    # the hold, and the last stop: no counts; a kept key in a shape no writer makes is dropped (entry_problem)
-    keep = {k: e[k] for k in ("hold", "stop", "stop_for") if k in e and (k == "stop_for" or isinstance(e[k], dict))}
+    # the hold, the last stop and its recorded wait: no counts (a wait's restarts, `waits`, go with them); a kept key
+    # in a shape no writer makes is dropped (entry_problem)
+    keep = {k: e[k] for k in ("hold", "stop", "stop_for", "wait") if k in e and (k == "stop_for" or isinstance(e[k], dict))}
+    if "wait" in keep and wait_problem(keep["wait"]):
+        del keep["wait"]   # a reset is the remedy for a wait no writer makes: never written back (round 2)
     e.clear()
     e.update(fresh_entry(), **keep)
     # A journalled reset (S8's architect) carries its id; any other reset leaves none, which differs from every
@@ -1262,7 +1296,8 @@ def prune_entries(d, keep=None):
     now = time.time()
     for k in [k for k in d if k != keep]:
         e = d[k]
-        if entry_problem(e) or any(e.get(n) for n in ("hold", "state", "stop", "spent", "stop_for", "first_stop", "round_at", "reset_id", "verdict")):
+        if entry_problem(e) or any(e.get(n) for n in ("hold", "state", "stop", "spent", "stop_for", "first_stop", "round_at",
+                                                      "reset_id", "verdict", "wait", "waits")):
             continue
         if any(e.get(n) for n in COUNTERS) or any((e.get("relaunches") or {}).values()):
             continue
@@ -1312,9 +1347,16 @@ def entry_problem(e):
         # narrows, never reads as no round (the S3 landing's fix round); a time no clock prints (inf, milliseconds)
         # would crash the tick's wait text every pass (its round 1)
         return "has round_at %r, no time" % (e.get("round_at"),)
-    for k in ("spent", "stop", "hold", "refusals", "road_logged", "verdict"):
+    for k in ("spent", "stop", "hold", "refusals", "road_logged", "verdict", "wait"):
         if e.get(k) is not None and not isinstance(e.get(k), dict):
             return "has %s %r, no object" % (k, e.get(k))
+    waits = e.get("waits")
+    # the unblocked road's cap, per wait (never-block S2): a count that does not read narrows, as a road's does
+    if ("waits" in e and waits is None) or waits is not None and not (
+            isinstance(waits, dict) and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in waits.values())):
+        return "has waits %r, no counts" % (waits,)
+    if e.get("wait") is not None and wait_problem(e["wait"]):
+        return "has wait %r, which `lander wait` never writes" % (e["wait"],)
     if "done_tips" in e and not (isinstance(e["done_tips"], dict) and all(
             isinstance(k, str) and len(k) in (40, 64) and re.fullmatch(r"[0-9a-f]+", k) and isinstance(v, int)
             and not isinstance(v, bool) and v >= 0 for k, v in e["done_tips"].items())):
@@ -1324,6 +1366,11 @@ def entry_problem(e):
                           or not isinstance(v.get("pr"), int) or isinstance(v["pr"], bool) or v["pr"] <= 0):
         return "has a verdict without head, tree, PR, time and session"
     return None
+
+
+def wait_problem(w):
+    """True for a recorded wait in a shape `lander wait` never writes (no `on` it knows, no key)."""
+    return not (isinstance(w, dict) and w.get("on") in WAIT_ONS and isinstance(w.get("key"), str) and w["key"])
 
 
 def lander_entry(t):
@@ -1337,10 +1384,23 @@ def lander_entry(t):
     return e
 
 
-def road_add(e, road, delta, tip=None):
-    """The road's counter moved by DELTA, never below 0: re-finishes, else the relaunch of that class."""
+def wait_key(e):
+    """The recorded wait's key (`item:<doc>#D<n>`), the unblocked road's cap key; None without one."""
+    w = e.get("wait") if isinstance(e.get("wait"), dict) else None
+    return w.get("key") if w and isinstance(w.get("key"), str) else None
+
+
+def road_add(e, road, delta, tip=None, key=None):
+    """The road's counter moved by DELTA, never below 0: re-finishes, the unblocked road's wait KEY (the recorded
+    wait's when none is named), else the relaunch of that class; `done` counts its TIP too."""
     if road == "refinish":
         e["refinishes"] = max(0, int(e.get("refinishes") or 0) + delta)
+    elif road == "unblocked":
+        key = key or wait_key(e)
+        if key:
+            waits = e.get("waits") if isinstance(e.get("waits"), dict) else {}
+            waits[key] = max(0, int(waits.get(key) or 0) + delta)
+            e["waits"] = waits
     else:
         rel = e.get("relaunches") if isinstance(e.get("relaunches"), dict) else {}
         rel[road] = max(0, int(rel.get(road) or 0) + delta)
@@ -1351,11 +1411,15 @@ def road_add(e, road, delta, tip=None):
     e["starts"] = max(0, int(e.get("starts") or 0) + delta)
 
 
-def road_spent(e, road, tip=None):
+def road_spent(e, road, tip=None, key=None):
     if road == "done":
         return (e.get("done_tips") or {}).get(tip, 0)
     if road == "refinish":
         return int(e.get("refinishes") or 0)
+    if road == "unblocked":
+        key = key or wait_key(e)
+        waits = e.get("waits") if isinstance(e.get("waits"), dict) else {}
+        return int(waits.get(key) or 0) if key else 0
     return int(((e.get("relaunches") or {}) if isinstance(e.get("relaunches"), dict) else {}).get(road) or 0)
 
 
@@ -1910,6 +1974,117 @@ def keel_unread(af, t, doc):
     return "keel status failed for %s (exit %d): the stand road waits" % (doc, r.returncode), 3
 
 
+def stop_waits(prev, w):
+    """True when the recorded wait W is the judged stop PREV's own: written by that stop's session (`lander wait` keeps
+    CLAUDE_CODE_SESSION_ID), else, where either has no session, at a tip that stop started, curated or pushed."""
+    if not (prev and isinstance(w, dict)):
+        return False
+    if w.get("session") and prev.get("session"):
+        return same_session(w["session"], prev["session"])
+    return bool(w.get("tip")) and w["tip"] in (prev.get("tip"), prev.get("end_tip"), prev.get("pushed"))
+
+
+def item_answered(t, w):
+    """True when origin's branch reads the waited item answered: helm's asklib.ask_answered, the reader a relayed ask
+    is settled by (ask-resume-road's), asked from the wait's own tip, the branch fetched first. AUTOFINISH_ITEM_ANSWERED
+    names a stand-in file defining answered(task, ask) (the tests'). None when the reader did not run: a wait."""
+    m_ = WAIT_ITEM_RE.match(str(w.get("what") or ""))
+    task = {"repo": t.path, "branch": t.branch}
+    ask = {"doc": os.path.join(t.path, m_.group("rel")) if m_ else "", "ref": str(w.get("what") or ""),
+           "ask_head": w.get("tip")}
+    stub = os.environ.get("AUTOFINISH_ITEM_ANSWERED")
+    try:
+        if stub:
+            spec = importlib.util.spec_from_file_location("item_answered_stub", stub)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)  # cq: path-load the suites' stand-in for the item reader
+            said = mod.answered(task, ask)
+            return None if said is None else bool(said)
+        lib = common.tool("asklib.py")
+        if not lib:
+            return None
+        if str(lib.parent) not in sys.path:
+            sys.path.append(str(lib.parent))  # cq: path-load helm's asklib, found through the core's tool()
+        import asklib
+        # unread=None: a reader that failed (a fetch that did not run, a missing peer, a git read) says None, a wait
+        # the tick's 3 h bound cards, never "not answered", which carries OWNER_MOVE and is never carded (round 1)
+        # a --dry judgement fetches nothing, as every other dry road (the fix round's review)
+        said = asklib.ask_answered(task, ask, fetch=not getattr(t, "dry_pred", False),
+                                   deadline=time.time() + ITEM_READ_S, unread=None)
+        if said and m_:
+            # asklib honours an intake's no-pick reopen only; keel's G4 also holds a filled box a session reopened
+            # (`> **Reopened.**` under it), which only the owner's new answer releases (round 2)
+            return keel_item_answered(t, m_.group("rel"), m_.group("id"))
+        return None if said is None else bool(said)
+    except Exception:   # noqa: BLE001  # cq: broad-except a reader that did not run settles nothing: a wait
+        return None
+
+
+def keel_item_answered(t, rel, item):
+    """keel's own reading of ITEM in REL at the branch's newest tip (origin's when it holds HEAD, else HEAD), the one
+    its G4 counts open items by (keel's `answered`): True answered, False open (a box a session reopened included),
+    None when keel or the doc does not read."""
+    kb = common.tool("keel")
+    ot = git(t.path, "rev-parse", "-q", "--verify", "refs/remotes/origin/%s^{commit}" % t.branch)
+    ref = ot if ot and is_ancestor(t.path, t.tip, ot) else "HEAD"
+    rc, text, _ = quiet_git(t.path, "show", "%s:%s" % (ref, rel))
+    if not kb or rc:
+        return None
+    try:
+        km = common.load_source("keel_for_unblocked", str(kb))
+        lines, items, _ = km.parse(text)
+        it = next((i for i in items if i.get("id") == item), None)
+        return None if it is None else bool(km.answered(it, lines))
+    except Exception:   # noqa: BLE001  # cq: broad-except keel that does not read settles nothing: a wait
+        return None
+
+
+ITEM_READ_S = 30   # the item reader's budget, its fetch included (asklib's read_budget)
+
+
+def wait_unowned(t, prev):
+    """The unblocked road's dead refusal when the stop recorded no wait, or the wait is not its own, else None. Asked
+    before moved_since_wait too, which would read a missing wait as a plain one (the fix round's review)."""
+    w = getattr(t, "lander_wait", None)
+    if not isinstance(w, dict) or not w.get("key"):
+        return Refusal("no wait was recorded for this stop (`autofinish-run lander wait`): no unblocked road", DEAD_ROAD_RC)
+    if not stop_waits(prev, w):
+        return Refusal("the recorded wait (%s) is not the last run's (session %s): no unblocked road for this stop" % (
+            w["key"], str(prev.get("session"))[:8]), DEAD_ROAD_RC)
+    return None
+
+
+def road_unblocked(t, prev):
+    """(e, never-block S2): the stop recorded a wait (`lander wait`) on a doc item the owner answers, and origin's
+    branch answers it (item_answered). Never a held launch's stop, a G11, or a stop the wait is not its own (another
+    session's, an older stop's): those are the owner's. Main's red is road_main_red's, on main_red.py's card."""
+    no = wait_unowned(t, prev)
+    if no:
+        return no
+    w = t.lander_wait
+    if prev.get("outcome") != "stopped":
+        return Refusal("its last run ended %s: the unblocked road takes a stop" % prev.get("outcome"), DEAD_ROAD_RC)
+    if prev.get("hold"):
+        return Refusal("its last run was held (%s): it lands by the owner's tap, never by the unblocked road"
+                       % prev["hold"], DEAD_ROAD_RC)
+    if prev.get("gate") == "G11":
+        return Refusal("a G11 stop (a push or a merge refused) is the owner's: no unblocked road", DEAD_ROAD_RC)
+    m_ = WAIT_ITEM_RE.match(str(w.get("what") or ""))
+    rc, dirty, _ = quiet_git(t.path, "status", "--porcelain", "--", m_.group("rel")) if m_ else (1, "", "")
+    if rc or dirty.strip():
+        # the answer the road takes is a commit (origin's, or the local `keel pull`): an edit on disk is no answer
+        # (asklib's first reader reads the file as it is), and the restart would carry it uncommitted (round 2)
+        return Refusal("%s is %s in the worktree: the unblocked road takes a committed answer only, it waits" % (
+            m_.group("rel") if m_ else w.get("what"), "edited and uncommitted" if not rc else "unread"))
+    said = item_answered(t, w)
+    if said is None:
+        return Refusal("the reader of %s did not run: the unblocked road waits" % w.get("what"))
+    if not said:
+        return Refusal("%s is not answered on origin's %s: the unblocked road waits — %s" % (w.get("what"), t.branch,
+                                                                                          OWNER_MOVE))
+    return None
+
+
 def road_red(t, prev):
     """(e): finish-two-phase S3 (R8): the verdict record's head has a required check that ran and failed,
     not a job GitHub never started (R9), and `pr restack` has no move left; the hold comes first."""
@@ -2247,7 +2422,7 @@ def done_let_go(t):
 
 
 ROAD_PREDICATES = {"refinish": road_refinish, "login": road_login, "limit": road_limit, "stand": road_stand,
-                   "main-red": road_main_red, "done": road_done, "red": road_red}
+                   "main-red": road_main_red, "done": road_done, "red": road_red, "unblocked": road_unblocked}
 STOP_KEYS = ("session", "started", "tip", "by", "rule", "host", "land_by", "eff_mode", "hold", "account", "ended", "outcome", "pr", "gate",
              "base", "base_tip", "pushed", "end_tip", "keel_hold", "hold_from", "handover", "owed", "priority")   # pushed: the refinish road's HEAD test on a kept stop (moved_since_stop)
 
@@ -2290,7 +2465,7 @@ def refund_spent(e, restore=False):
     sp = e.pop("spent", None)
     if not isinstance(sp, dict) or sp.get("road") not in ROADS:
         return
-    road_add(e, sp["road"], -1, tip=sp.get("tip"))
+    road_add(e, sp["road"], -1, tip=sp.get("tip"), key=sp.get("wait"))
     if restore and "stop_for_before" in sp:
         if sp["stop_for_before"]:
             e["stop_for"] = sp["stop_for_before"]
@@ -2329,6 +2504,9 @@ def lander_refusal(t, prev, road, e, dry=False):
     predicate (DEAD_ROAD_RC when it can never hold), then today's same-tip test, which a road whose predicate holds lifts."""
     if road not in ROADS:
         return Refusal("a lander start names its road: --road %s" % "|".join(ROADS))
+    if road == "unblocked":   # never-block S2: its cap and predicate read the stop's recorded wait
+        t.lander_wait = e.get("wait") if isinstance(e.get("wait"), dict) else None
+        t.wait_key = wait_key(e)
     if prev and not prev.get("ended") and prev.get("session"):
         return Refusal("a run on this worktree started %s (session %s) has not ended%s: the %s road waits" % (
             prev.get("started"), str(prev.get("session"))[:8], ", on %s" % prev["host"] if ran_elsewhere(prev) else "", road))
@@ -2350,8 +2528,8 @@ def lander_refusal(t, prev, road, e, dry=False):
         return why
     spent = road_spent(e, road, tip=t.tip)
     if spent >= ROAD_CAPS[road]:
-        return Refusal("the %s road is spent on %s (%d of %d): stuck, the owner's" % (road, t.branch, spent, ROAD_CAPS[road]),
-                       STUCK_RC)
+        return Refusal("the %s road is spent on %s%s (%d of %d): stuck, the owner's" % (
+            road, t.branch, " for %s" % wait_key(e) if road == "unblocked" else "", spent, ROAD_CAPS[road]), STUCK_RC)
     if road == "done":
         return road_done(t, prev)
     if not prev:
@@ -2399,6 +2577,8 @@ def moved_since_stop(t, prev, road):
         return None
     if not tip:
         return Refusal("its stop recorded no tip: the %s road cannot tell what it judged" % road, DEAD_ROAD_RC)
+    if road == "unblocked":
+        return wait_unowned(t, prev) or moved_since_wait(t, prev)
     if tip == t.tip or (road != "stand" and t.tip in (prev.get("pushed"), prev.get("end_tip"))):
         # the stop's start tip, or the tip its own run pushed or curated to at its end (a /finish that curated — and
         # pushed, or stopped before pushing — then hit the limit or a login failure: its rewrite is the stop's, not work
@@ -2432,6 +2612,121 @@ def moved_since_stop(t, prev, road):
             return Refusal("commit %s changed %s since the stop (%s): more than a stand's answers, the sweep's to judge" % (
                 commit[:7], ", ".join(other[:3]), tip[:7]))
     return None
+
+
+def newest_tip(where, tips, head):
+    """The newest of TIPS that HEAD holds — the one every other held tip precedes — or None: a stop that committed past
+    its start tip (its end_tip, its pushed tip) is judged from there, never from the start (round 1)."""
+    held = [x for x in dict.fromkeys(tips) if x and is_ancestor(where, x, head)]
+    return next((x for x in held if all(is_ancestor(where, y, x) for y in held)), None)
+
+
+_FEEDBACK_MARKER = []
+
+
+def feedback_marker():
+    """keel's own test of a line that opens a feedback section (`is_feedback_marker`: any heading level, numbered, a
+    `Feedback from <owner>` heading or a bold lead), loaded once; the plain `## Open feedback` heading where keel does
+    not read, which refuses more answers, never fewer (the fix round's review)."""
+    if not _FEEDBACK_MARKER:
+        fn = None
+        try:
+            kb = common.tool("keel")
+            fn = getattr(common.load_source("keel_for_feedback", str(kb)), "is_feedback_marker", None) if kb else None
+        except Exception:   # noqa: BLE001  # cq: broad-except keel that does not read falls back to the plain heading
+            fn = None
+        _FEEDBACK_MARKER.append(fn or (lambda ln: ln.rstrip().lower() == "## open feedback"))
+    return _FEEDBACK_MARKER[0]
+
+
+def outside_dlist(text):
+    """TEXT's lines bar every D-item's block (its header line to the next D-item's header or heading), the doc's
+    `Status:` line, which keel restamps as items are answered, and its feedback section (keel's marker, to the next
+    heading): what the owner's answers never change. One keel Save, or one edit on GitHub, answers every item the owner took, with its notes and
+    feedback, in one commit (round 2 of the resumed run: an answer to the waited item and another was refused)."""
+    out, inside, feedback = [], False, False
+    item = re.compile(WAIT_ITEM_HEAD % r"D\d+")
+    marker = feedback_marker()
+    lines = text.split("\n")
+    for ln, fence in zip(lines, common.fenced(lines)):
+        if fence:
+            pass   # a `#` line inside a fenced block is no heading: the item's block goes on (round 1)
+        elif marker(ln):
+            inside, feedback = False, True
+        elif ln.startswith("#"):
+            inside, feedback = False, False
+        elif item.match(ln):
+            inside = True
+        if not (inside or feedback or ln.startswith("Status:")):
+            out.append(ln)
+    return out
+
+
+def answer_commits(t, base, head, rel, item=None):
+    """A refusal unless every commit in BASE..HEAD is one plain commit changing nothing but REL (the waited doc) and,
+    with ITEM, the doc changed nowhere but its D-list's answers (outside_dlist), else None: the answer's commits alone
+    (`keel pull`, an answer on GitHub, other items answered in the same Save included) — never an edit of the plan
+    riding with it (round 2). Whether ITEM itself is answered is the predicate's (item_answered)."""
+    rc, out, err = quiet_git(t.path, "rev-list", "--parents", "%s..%s" % (base, head))
+    if rc:
+        return Refusal("the commits since the stop could not be listed (%s): the unblocked road waits"
+                       % (err.strip()[-120:] or rc))
+    for row in out.splitlines():
+        commit, *parents = row.split()
+        if len(parents) != 1:
+            return Refusal("commit %s since the stop (%s) is a merge: more than the answer, the sweep's to judge"
+                           % (commit[:7], base[:7]))
+        rc, names, err = quiet_git(t.path, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", commit)
+        if rc:
+            return Refusal("commit %s could not be read (%s): the unblocked road waits" % (commit[:7], err.strip()[-120:] or rc))
+        other = [p for p in names.split("\0") if p and p != rel]
+        if other:
+            return Refusal("commit %s changed %s since the stop (%s): more than %s's answer, the sweep's to judge" % (
+                commit[:7], ", ".join(other[:3]), base[:7], rel))
+    if item:
+        was = quiet_git(t.path, "show", "%s:%s" % (base, rel))
+        now = quiet_git(t.path, "show", "%s:%s" % (head, rel))
+        if was[0] or now[0]:
+            return Refusal("%s could not be read at %s or %s: the unblocked road waits" % (rel, base[:7], head[:7]))
+        if outside_dlist(was[1]) != outside_dlist(now[1]):
+            return Refusal("%s changed outside its D-list since the stop (%s): more than %s's answer, the sweep's to "
+                           "judge" % (rel, base[:7], item))
+    return None
+
+
+def moved_since_wait(t, prev):
+    """The unblocked road's half of moved_since_stop (never-block S2): HEAD at a tip the stop ran, curated or pushed, or
+    past the newest of them by the answer's commits alone — on an `item` wait, plain commits changing nothing but the
+    waited doc (`keel pull`, an answer on GitHub that unblocked_follow fast-forwarded in). Any other commit since is new
+    work: the sweep's to judge."""
+    w = getattr(t, "lander_wait", None) or {}
+    tips = [x for x in (prev.get("tip"), prev.get("end_tip"), prev.get("pushed")) if x]
+    if t.tip in tips:
+        return None
+    base = newest_tip(t.path, tips, t.tip)
+    if not base:
+        return Refusal("HEAD %s holds no tip of the stop (%s): the unblocked road takes the answer's commits on it only"
+                       % (t.tip[:7], str(prev.get("tip"))[:7]))
+    m_ = WAIT_ITEM_RE.match(str(w.get("what") or "")) if w.get("on") == "item" else None
+    if not m_:
+        return Refusal("HEAD %s is past the stop's tip %s and the wait names no item: no commit since is an answer, the "
+                       "sweep's to judge" % (t.tip[:7], base[:7]))
+    return answer_commits(t, base, t.tip, m_.group("rel"), m_.group("id"))
+
+
+def unblocked_follow(t, args):
+    """True when an unblocked start may let the origin gate fast-forward its tree (round 1: an answer made on GitHub is
+    on origin alone, and a lander start's gate never moves the tree): origin's branch, as the item reader just fetched
+    it, holds HEAD and adds the waited doc's answer commits alone. The gate then moves the tree and stops, and the next
+    tick judges the new HEAD (moved_since_wait takes those commits)."""
+    w = getattr(t, "lander_wait", None) or {}
+    if args.by != "lander" or getattr(args, "road", None) != "unblocked" or w.get("on") != "item":
+        return False
+    m_ = WAIT_ITEM_RE.match(str(w.get("what") or ""))
+    ot = git(t.path, "rev-parse", "-q", "--verify", "refs/remotes/origin/%s^{commit}" % t.branch)
+    if not (m_ and ot) or ot == t.tip or not is_ancestor(t.path, t.tip, ot):
+        return False
+    return answer_commits(t, t.tip, ot, m_.group("rel"), m_.group("id")) is None
 
 
 def checked_lander_entry(t, by, sent=False):
@@ -3575,7 +3870,7 @@ def landing(t, by, rule):
         branch's mode still that flag), as that mode's launch;
       - a fix branch (autofinish's fix_branch) on any other road but a person's own launch: as a handed one
         (the issue loop's S6: its scope's ops_mode and the size cap, whatever label the start carries);
-      - anything else: None, today's rules (a plain /finish --unattended, step 11.4 by host).
+      - anything else: None, today's rules (a plain /finish --unattended: step 11.4 merges on every host since never-block S2).
     `eff` is the mode a mode or ship launch was judged by (None for any other), for autofinish.json's
     `eff_mode`: bin/pr judges the launch again by it where the branch has no mode by then.
     A board land (`--by board`, helm-board-ux S5) is judged by board_hold alone: the owner's passkey over this PR's
@@ -8973,7 +9268,7 @@ def lander_cmd(argv):
     """`autofinish-run lander VERB` — the store's verbs (the header's "The lander")."""
     ap = argparse.ArgumentParser(prog="autofinish-run lander")
     ap.add_argument("verb", choices=("show", "hold", "lift", "stuck", "reset", "spend", "armed", "settle", "readied",
-                                     "round", "stand", "handover", "verdict"))
+                                     "round", "stand", "handover", "verdict", "wait"))
     ap.add_argument("what", nargs="?", choices=tuple(SPEND_CAPS), help="spend's counter")
     ap.add_argument("--worktree")
     ap.add_argument("--repo")
@@ -8997,7 +9292,20 @@ def lander_cmd(argv):
     ap.add_argument("--dry", action="store_true",
                     help="stand: say what it would mark and stand; write nothing. round: judge it and say the dispatch, "
                          "spending nothing")
+    # `item` only: main's red is main_red.py's card (the port onto main-red, 2026-12-15), so `--on main` is a usage error
+    ap.add_argument("--on", choices=WAIT_ONS, help="wait: what the stop waits on, a doc item the owner answers")
+    ap.add_argument("--what", dest="wait_what", help="wait: <doc>#D<n>, the doc's path as git names it")
     a = ap.parse_args(argv)
+    if a.verb != "wait" and (a.on or a.wait_what):
+        print("autofinish-run lander: --on and --what go with wait only", file=sys.stderr)
+        return 2
+    if a.verb == "wait":
+        if not (a.worktree and a.on and a.wait_what) or a.repo or a.branch or a.what or a.dry or a.head or a.reason \
+                or a.started or a.session or a.aside or a.road or a.road_left or a.summary or a.body_file or a.here \
+                or a.keep_local or a.reset_id is not None or a.if_reset_id is not None:
+            print("autofinish-run lander: wait takes --worktree W --on item --what <doc>#D<n>", file=sys.stderr)
+            return 2
+        return lander_wait(a.worktree, a.on, a.wait_what)
     if a.reset_id is not None or a.if_reset_id is not None:
         if (a.verb != "reset" or not re.fullmatch(r"[0-9a-f]{32}", a.reset_id or "")
                 or not re.fullmatch(r"none|[0-9a-f]{32}", a.if_reset_id or "") or a.aside):
@@ -9170,6 +9478,98 @@ def lander_cmd(argv):
         return 3
     print(said[-1] if said else "", file=sys.stderr if rc else sys.stdout)
     return rc
+
+
+def wait_item_named(t, what):
+    """True when WHAT (`<doc>#D<n>`, the doc spelt as git names it) is an item header in HEAD's doc, outside fences."""
+    m_ = WAIT_ITEM_RE.match(what)
+    if m_ and (m_.group("rel") != posixpath.normpath(m_.group("rel")) or m_.group("rel").startswith(("/", "../"))):
+        return False   # one spelling per doc: the key, the reader and the answer's diff all name it as git does (round 1)
+    rc, text, _ = quiet_git(t.path, "show", "HEAD:%s" % m_.group("rel")) if m_ else (1, "", "")
+    if rc:
+        return False
+    lines = text.split("\n")
+    # an item header inside a fenced example is no item keel reads: the stop ends on the owner's line (the fix round's
+    # review), as outside_dlist reads the same fences
+    head_re = re.compile(WAIT_ITEM_HEAD % re.escape(m_.group("id")))
+    return any(head_re.match(ln) for ln, fence in zip(lines, common.fenced(lines)) if not fence)
+
+
+def lander_wait(path, on, what):
+    """`autofinish-run lander wait --worktree W --on item --what <doc>#D<n>` (never-block S2): a /finish's ⚠ stop that
+    waits on a doc item the owner answers (the item in HEAD's doc) records it in lander.json under its lock — {on, what,
+    key, tip, session (CLAUDE_CODE_SESSION_ID, else the running state's), at} — so helm's tick starts the landing once,
+    `--by lander --road unblocked`, when it reads settled (road_unblocked). Prints WAIT_RECORDED, exit 0; only then
+    may the stop end without the lander's line (the finish skill's closing line; keel's paste-paths reads that line
+    in the call's result). Not here: 3 where no road would move the stop (lander_armed, roads_dead: the line stays),
+    a held launch (the owner's tap) or the store not written; STUCK_RC where the key is stuck, or this very wait's one
+    restart is spent — the key then set `stuck` (a restart that stopped again on the same wait); 2 for a usage error
+    or an item HEAD's doc does not name. Main's red records no wait here: it is main_red.py's shared card, which the
+    `main-red` road re-puts from (the port onto main, 2026-12-15; the branch's own `main` wait read main's checks and
+    nightly a second time)."""
+    try:
+        t = Tree(os.path.abspath(os.path.expanduser(path)))
+        if not t.primary or not t.branch:
+            raise ValueError("%s is not a branch's worktree" % path)
+    except ValueError as e:
+        print("autofinish-run lander wait: %s" % e, file=sys.stderr)
+        return 2
+    if on not in WAIT_ONS or not wait_item_named(t, what):
+        print("autofinish-run lander wait: --what %r names no D-item in HEAD's doc (<doc>#D<n>, the doc's path in the "
+              "repo)" % what, file=sys.stderr)
+        return 2
+    why = lander_armed() or roads_dead(t.path)
+    if why:
+        print("autofinish-run lander wait: not armed: %s — no road restarts this stop: the lander's line stays" % why,
+              file=sys.stderr)
+        return 3
+    st = read_state(t) or {}
+    caller = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not st.get("session") or st.get("ended") or (caller and not same_session(caller, st["session"])):
+        # only autofinish-run's run records a stop the tick reads (record()'s autofinished line): a typed /finish here,
+        # or a session that is not the running run, would end on no line with nothing to restart it (round 1)
+        print("autofinish-run lander wait: no autofinish-run run of this session is going on this worktree (a typed "
+              "/finish here, or another session's): no tick reads its stop, the lander's line stays", file=sys.stderr)
+        return 3
+    if st.get("hold"):
+        print("autofinish-run lander wait: this landing is held (%s): it lands by the owner's tap, the lander's line "
+              "stays" % st["hold"], file=sys.stderr)
+        return 3
+    key = "%s:%s" % (on, what)
+    sid = st["session"]
+    said = []
+
+    def put(e):
+        if e.get("state") == "stuck":
+            said.append("%s is stuck past the lander's caps: no road restarts it, the lander's line stays" % t.branch)
+            return STUCK_RC
+        prev = e["wait"].get("key") if isinstance(e.get("wait"), dict) else None
+        if prev != key and isinstance(e.get("waits"), dict):
+            # "stops again on the same wait" is the wait just before this one: a different wait recorded in between
+            # means the restart got past it, so its count is dropped (the finish review's round 1, the landing's pick
+            # A). A restart that stops on a gate recording no wait (a review stop) leaves the count, so a later wait on
+            # the same item still reads spent and goes stuck, failing safe (TODO.md [never-block-restarts])
+            e["waits"] = {}
+        n = road_spent(e, "unblocked", key=key)
+        if n >= ROAD_CAPS["unblocked"]:
+            e["state"] = "stuck"   # its one restart stopped again on this wait: the owner's (never-block S2)
+            said.append("the unblocked road is spent on %s for %s (%d of %d): stuck, the owner's — the lander's line "
+                        "stays" % (t.branch, key, n, ROAD_CAPS["unblocked"]))
+            return STUCK_RC
+        e["wait"] = {"on": on, "what": what, "key": key, "tip": t.tip, "session": sid, "at": now_iso()}
+        return 0
+    try:
+        rc = lander_update(lander_key(t.primary, t.branch), put)
+    except (OSError, StoreUnreadable) as e:
+        print("autofinish-run lander wait: %s does not write — %s; no wait recorded, the lander's line stays"
+              % (lander_path(), e), file=sys.stderr)
+        return 3
+    if rc:
+        print("autofinish-run lander wait: %s" % said[-1], file=sys.stderr)
+        return rc
+    print("%s %s for %s at %s: the lander restarts this landing once (--road unblocked) when it reads settled" % (
+        WAIT_RECORDED, key, t.branch, t.tip[:7]))
+    return 0
 
 
 def lander_stand(path, dry=False):
@@ -9465,12 +9865,19 @@ def lander_spend(t, args, n, sid=None, restore=False):
             # the key's state again, under the store's lock: a `lander stuck` written between the judgement and this
             # spend refuses the start as the judgement would have (S1's (7), the start-spend half; S3)
             raise RoadSpent(-1)
+        key = wait_key(e) if road == "unblocked" else None
+        if road == "unblocked" and (not key or key != getattr(t, "wait_key", None)):
+            # the wait judged is no longer the one recorded (a `lander wait` written between the judgement and this
+            # spend): the start refuses as stuck would not, a plain wait, judged again next pass (never-block S2)
+            raise RoadSpent(-2)
         if road_spent(e, road, tip=t.tip) >= ROAD_CAPS[road]:
             # the cap again, under the store's lock: lander_refusal read it without one, and a start lock gone stale
             # past a slow predicate lets a second lander start reach here (the /finish review, 2026-11-03)
             raise RoadSpent(road_spent(e, road, tip=t.tip))
         road_add(e, road, 1, tip=t.tip)
         e["spent"] = {"session": sid, "road": road, "tip": t.tip, "stop_for_before": e.get("stop_for")}
+        if key:
+            e["spent"]["wait"] = key
         e["first_stop"] = e.get("first_stop") or stop.get("ended")
         if stop and stop.get("gate") not in REFUSED_GATES:
             e["stop"] = {k: stop.get(k) for k in STOP_KEYS}
@@ -9481,6 +9888,9 @@ def lander_spend(t, args, n, sid=None, restore=False):
         lander_update(lander_key(t.primary, t.branch), spend)
         return True
     except RoadSpent as e:
+        if e.args[0] == -2:
+            return Refusal("%s's recorded wait changed while this start was judged: the unblocked road judges it again"
+                           % t.branch)
         if e.args[0] < 0:
             return Refusal("%s is stuck (set while this start was judged): no %s road until a reset, the owner's" % (
                 t.branch, road), STUCK_RC)
@@ -10266,8 +10676,10 @@ def start(t, args):
     # a claimed finish lands the tip its entry names: queued_worktree put its tree there, or stale_move moves it below
     # once tip_gate and refusal() pass (neither reads HEAD).
     # A lander start judged its tip whole above: tip_gate never moves the tree or ends a warm run for it (round 3:
-    # a fast-forward before judged_stop's refusal left HEAD past the stop's tip, and every road refused it after)
-    why = tip_gate(t, args, follow=not args.queue and args.by != "lander")
+    # a fast-forward before judged_stop's refusal left HEAD past the stop's tip, and every road refused it after) — bar
+    # the unblocked road's fast-forward onto the answer's commits alone (unblocked_follow), which judged_stop then stops
+    # and the next tick judges (never-block S2)
+    why = tip_gate(t, args, follow=not args.queue and (args.by != "lander" or unblocked_follow(t, args)))
     if why:
         return refuse_tip(t, args, why)
     # a lander start was judged whole above, on this very tip (tip_gate refuses it any other): its road's predicate

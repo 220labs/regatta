@@ -816,6 +816,10 @@ rows = [{"type": "user", "message": {"content": "<command-message>finish</comman
         {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": cmd}}]}},
         {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "1"}]}}]
 flags = sys.argv[5:]
+for said in (a[7:] for a in flags if a.startswith("result=")):  # the Bash call's own output (never-block S2)
+    rows[-1]["message"]["content"][0]["content"] = [{"type": "text", "text": said}]
+if "error" in flags:   # the call exited non-zero
+    rows[-1]["message"]["content"][0]["is_error"] = True
 if "bg" in flags:
     rows.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "2", "name": "Bash",
                  "input": {"command": "bash check.sh", "run_in_background": True}}]}})
@@ -1232,6 +1236,24 @@ tf_ "$T/kel4.jsonl" "$FIN" 'git status' $'⚠ step 1 — review findings remain.
 check "$(blocks "$T/kel4.jsonl" 'the closing line opens with')" 1 "lander: the mark is an hourglass"
 tf_ "$T/kel5.jsonl" "$FIN" 'git status' "$LANDER"$'\nMore prose.'
 check "$(blocks "$T/kel5.jsonl" 'only links may follow it')" 1 "lander: still the last line"
+# never-block S2: an armed host's recorded item wait names one move, no lander line; every other stop owes it
+AW='/r/modules/wharf-runs/bin/autofinish-run lander wait --worktree /r/.claude/worktrees/t --on item --what docs/a.md#D2'
+REC='lander wait: recorded item:docs/a.md#D2 for claude/x at 1a2b3c4: the lander restarts this landing once (--road unblocked) when it reads settled'
+ONE="🛑 SAM, THIS SESSION IS WAITING FOR YOU — answer D2 of docs/a.md; the lander restarts the landing then"
+tf_ "$T/knb1.jsonl" "$FIN" "$AW" $'⚠ step 4 — D2 of docs/a.md is open.\n\n'"$ONE" "result=$REC"
+check "$(blocks "$T/knb1.jsonl" 'finishes it from outside')" 0 "never-block: an item wait the lander recorded owes no external-finish line"
+tf_ "$T/knb2.jsonl" "$FIN" "${AW/--on item --what docs\/a.md#D2/--on main --what check}" $'⚠ step 1 — the check is red from main.\n\n'"$WAIT" "result=${REC/item:docs\/a.md#D2/main:check}"
+check "$(blocks "$T/knb2.jsonl" 'finishes it from outside')" 1 "  a main red is no wait (main-red's card is its road): it still owes the line"
+tf_ "$T/knb3.jsonl" "$FIN" "$AW" $'⚠ step 4 — D2 of docs/a.md is open.\n\n'"$ONE" "result=autofinish-run lander wait: not armed: the relaunch gate is off" error
+check "$(blocks "$T/knb3.jsonl" 'finishes it from outside')" 1 "  a wait the verb refused (not armed, held, a spent cap) still owes the line"
+tf_ "$T/knb4.jsonl" "$FIN" "$AW; echo done" $'⚠ step 4 — D2 of docs/a.md is open.\n\n'"$ONE" "result=autofinish-run lander wait: the unblocked road is spent: stuck"$'\ndone'
+check "$(blocks "$T/knb4.jsonl" 'finishes it from outside')" 1 "  a call that exited 0 without the recorded line still owes it"
+tf_ "$T/knb5.jsonl" "$FIN" "echo '$REC'" $'⚠ step 4 — D2 of docs/a.md is open.\n\n'"$ONE" "result=$REC"
+check "$(blocks "$T/knb5.jsonl" 'finishes it from outside')" 1 "  the recorded line from any other command does not count"
+tf_ "$T/knb7.jsonl" "$FIN" $'AUTOFINISH_RUN=/r/modules/wharf-runs/bin/autofinish-run; FINISH_WORKTREE=/r/w\n"$AUTOFINISH_RUN" lander wait --worktree "$FINISH_WORKTREE" \\\n  --on item --what docs/a.md#D2' $'⚠ step 4 — D2 of docs/a.md is open.\n\n'"$ONE" "result=$REC"
+check "$(blocks "$T/knb7.jsonl" 'finishes it from outside')" 0 "  the skill's own shape, \"\$AUTOFINISH_RUN\" lander wait over a continued line, counts"
+tf_ "$T/knb6.jsonl" "$FIN" "$AW" $'⚠ step 4 — D2 of docs/a.md is open.\n\n'"$ONE"
+check "$(blocks "$T/knb6.jsonl" 'finishes it from outside')" 1 "  nor a call whose result is not in the transcript yet"
 tf_ "$T/ke2.jsonl" "$FIN" 'git status' $'**Do this now**\n```\n/Users/x/projects/layer/bin/autofinish-run /Users/x/projects/r/.claude/worktrees/t\n```\n\n⚠ step 4 — one open item.\n\n'"$WAIT"
 check "$(quiet "$T/ke2.jsonl")" 0 "  with the line in the block at the top: passes"
 tf_ "$T/ke3.jsonl" "go" 'ls' $'⚠ step 4 — the deploy needs a hand.\n\n'"$WAIT"

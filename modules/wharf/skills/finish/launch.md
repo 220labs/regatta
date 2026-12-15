@@ -5,7 +5,7 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 11, every r
 **The vault (`pr route` says `route: vault`) launches through `knowledge-commit`, not 11.1–11.4**:
 vault.md says how — read `<this skill's base directory>/vault.md` now, in full, and follow it if step 1 did not.
 
-11. **Launch it — automatic, no approval pause (on the other Mac, one merge question).** Reaching this step already means Phase 1's
+11. **Launch it — automatic, no approval pause, on every host.** Reaching this step already means Phase 1's
     ⚠ gate found no open items, and step 9 proved the curated branch matches `-raw`
     exactly; that is the approval. Since 2026-09-22 (D3, `docs/record/repo-sync-2026-09-22.md`) the
     launch goes **through GitHub on every machine**, and only the last step differs by host (a repo
@@ -71,8 +71,11 @@ vault.md says how — read `<this skill's base directory>/vault.md` now, in full
        It releases only a tool-owned hold (holds.md, read at step 11.2 when a hold applies). An owner's unmarked hold,
        or this landing's explicit `--hold`, stays. Since this tip is already green, `pr merge`
        and automerge consume that same run; do not start another local check.
-    4. **On the laptop (this host is `regatta/laptop`)** — the owner's `/finish` (typed,
-       or asked for: "An agent may run it" above) and the gate are the approval: `bin/pr merge` (a rebase merge, or a merge commit where the repo allows only that; GitHub deletes
+    4. **On every host** (never-block S2, docs/never-block-redesign-2026-11-24.md R3; the owner's D2-B of 2026-10-25:
+       "let's make all machines merge their PRs. I don't recall any significant issues from merges, our CI is
+       robust" — the explicit-yes question the other Mac asked from 2026-09-24 is retired) — the owner's `/finish`
+       (typed, or asked for: "An agent may run it" above), or a launch the ladder did not hold, and the gate are the
+       approval; `--hold` (step 11.3) is the only stop: `bin/pr merge` (a rebase merge, or a merge commit where the repo allows only that; GitHub deletes
        the branch on merge), then `carried.py <primary checkout> --pull` (about.md says what it does), remove the
        `finishing` marker. **Do not delete the branch** — no agent may (about.md says why); hence `ExitWorktree` with `remove`
        below. `-raw` stays; the hook sweeps it later.
@@ -81,10 +84,8 @@ vault.md says how — read `<this skill's base directory>/vault.md` now, in full
        Copy the `rollback:` line `pr merge` prints into the report, on any repo.
        No session adds `"merge": "auto"` to a repo's workflow.json (other-mac.md).
        **`pr merge` refuses** (`NOT merged — …` or `merge refused — …`): read `<this skill's base directory>/merge-refused.md` now, in full, and follow it.
-       **On any other host (the other Mac)**: read `<this skill's base directory>/other-mac.md` now, in full, and follow it —
-       it says when this host takes the laptop's path above (`--merge`, a `--yolo` or `--dnd` run without `--hold`
-       (unattended.md), a `merge: auto` repo, a landing a laptop put in the queue, automerge) and otherwise asks the
-       one merge question.
+       **A repo with automerge, a `merge: auto` repo, or a landing another host put in the queue**: read `<this
+       skill's base directory>/other-mac.md` now, in full, and follow it. No host asks "Merge now?" any more.
        A `live:` system's restart after the pull: read `<this skill's base directory>/live.md` now, in full, and follow
        its step 11.4 part.
 

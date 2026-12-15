@@ -11,9 +11,8 @@ _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_S
 # every prompt of an unattended session untouched.
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_HOOK_NO_AUTOFINISH
 for v in $(env | sed -nE 's/^((DISPATCH|RUN_SEED|SKIPPER|HELM|AUTOFINISH|COLD_PROMPT)_[A-Za-z0-9_]*)=.*/\1/p'); do unset "$v"; done
-# Not the laptop unless a case says so: there the hand-off carries --merge (the hook's header), and the
-# Mac that runs the suite must not decide what the cases expect.
-export REGATTA_LAPTOP=laptop COLD_PROMPT_HOST=buildbox
+# The host never decides the hand-off's --merge (never-block S2: every host merges), whichever Mac runs the suite.
+export REGATTA_LAPTOP=laptop
 M="$(cd "$(dirname "$0")/.." && pwd)"
 H="$M/hooks"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -66,7 +65,7 @@ has "$ctx" "re-read this 40k context on Opus" "  names the context and the model
 has "$ctx" "Do not follow the finish skill's phases in this turn" "  holds the skill back"
 has "$ctx" "1. Write the branch's commit summary to commit-summary.md" "  the summary first"
 has "$ctx" "git -C $TOP add -A && git -C $TOP commit -q --allow-empty -F <that file>" "  committed in this worktree, empty allowed"
-has "$ctx" "2. Hand the branch over: \`$CP/runner $TOP --rule C --by typed --session $CPSID\`" "  then the runner, by typed, with this session's id"
+has "$ctx" "2. Hand the branch over: \`$CP/runner $TOP --rule C --by typed --merge --session $CPSID\`" "  then the runner, by typed, with this session's id"
 has "$ctx" "If step 2 is denied or exits non-zero" "  a refusal or a denial leaves the /finish here"
 has "$ctx" "/finish --here" "  and --here named"
 check "$([ -e "$CP/calls" ] && echo called || echo none)" "none" "  the hook started no runner: the session runs it after its summary"
@@ -81,7 +80,7 @@ out=$(python3 -c 'import json,sys; print(json.dumps({"prompt": "/finish", "cwd":
   | env -u CLAUDE_HOOK_NO_AUTOFINISH -u CLAUDE_UNATTENDED COLD_PROMPT_NOW=$CPNOW AUTOFINISH_STATE_DIR="$CP/state" \
     CLAUDE_AUTOFINISH_RUN="$CP/runner" python3 "$H/cold_prompt.py")
 ctx=$(echo "$out" | field 'd["hookSpecificOutput"]["additionalContext"]')
-has "$ctx" "--rule C --by typed\`" "no session id in the input: the command carries no --session"
+has "$ctx" "--rule C --by typed --merge\`" "no session id in the input: the command carries no --session"
 
 echo "cold or Fable: the hook starts the runner and blocks"
 out=$(cpr "/finish" "$COLD")
@@ -89,7 +88,7 @@ check "$(echo "$out" | field 'd["decision"]')" "block" "armed, cold 2 h: blocked
 why=$(echo "$out" | field 'd["reason"]')
 has "$why" 'cold 312k (2 h) — /finish runs by itself in the window "finish · cold · host"' "  the reason names the context, the age and the window"
 has "$why" '/finish --here runs it in this tab at the full re-write (~$2.50 (' "  and the way to run it here, priced (312k at Opus's 1-hour write)"
-check "$(cat "$CP/calls")" "$TOP --rule C --by typed --session $CPSID" \
+check "$(cat "$CP/calls")" "$TOP --rule C --by typed --merge --session $CPSID" \
   "  the runner started on the worktree, by typed, with this session's id (its own lock is no refusal)"
 : > "$CP/calls"
 out=$(cpr /finish "$FAB")
@@ -125,22 +124,19 @@ check "$(echo "$out" | field 'd["decision"]')" "block" "Fable with a <synthetic>
 has "$(echo "$out" | field 'd["reason"]')" "on Fable, 312k" "  its context the real call's, not 0k"
 : > "$CP/calls"
 
-echo "on the laptop: the typed /finish is the yes, so the hand-off carries --merge (D3-A)"
-out=$(COLD_PROMPT_HOST=laptop cpr /finish "$COLD")
-check "$(echo "$out" | field 'd["decision"]')" "block" "cold on the laptop: blocked, the runner started"
+echo "on every host the typed /finish is the yes, so the hand-off carries --merge (never-block S2)"
+out=$(cpr /finish "$COLD")
+check "$(echo "$out" | field 'd["decision"]')" "block" "cold: blocked, the runner started"
 check "$(cat "$CP/calls")" "$TOP --rule C --by typed --merge --session $CPSID" "  by typed, with --merge"
 : > "$CP/calls"
-ctx=$(COLD_PROMPT_HOST=laptop cpr /finish "$SMALL" | field 'd["hookSpecificOutput"]["additionalContext"]')
-has "$ctx" "2. Hand the branch over: \`$CP/runner $TOP --rule C --by typed --merge --session $CPSID\`" "warm on the laptop: the session's runner line carries --merge too"
-out=$(COLD_PROMPT_HOST=LAPTOP cpr /finish "$COLD")
-check "$(cat "$CP/calls")" "$TOP --rule C --by typed --merge --session $CPSID" "the host's case does not matter"
-: > "$CP/calls"
+ctx=$(cpr /finish "$SMALL" | field 'd["hookSpecificOutput"]["additionalContext"]')
+has "$ctx" "2. Hand the branch over: \`$CP/runner $TOP --rule C --by typed --merge --session $CPSID\`" "warm on another host: the session's runner line carries --merge too"
 cpr /finish "$COLD" > /dev/null
-check "$(cat "$CP/calls")" "$TOP --rule C --by typed --session $CPSID" "the other Mac: no --merge (there a typed /finish merges only on an explicit yes)"
+check "$(cat "$CP/calls")" "$TOP --rule C --by typed --merge --session $CPSID" "the other Mac: --merge as well (11.4 asks no host a question)"
 : > "$CP/calls"
 check "$(python3 -c 'import json,sys; print(json.dumps({"prompt": "/finish", "cwd": sys.argv[1], "transcript_path": sys.argv[2]}))' "$CP/repo" "$COLD" \
-  | env COLD_PROMPT_HOST=laptop CLAUDE_UNATTENDED=dispatch COLD_PROMPT_NOW=$CPNOW AUTOFINISH_STATE_DIR="$CP/state" \
-    CLAUDE_AUTOFINISH_RUN="$CP/runner" python3 "$H/cold_prompt.py")" "" "an unattended session on the laptop: passes, so nothing carries --merge for it"
+  | env CLAUDE_UNATTENDED=dispatch COLD_PROMPT_NOW=$CPNOW AUTOFINISH_STATE_DIR="$CP/state" \
+    CLAUDE_AUTOFINISH_RUN="$CP/runner" python3 "$H/cold_prompt.py")" "" "an unattended session: passes, so nothing carries --merge for it"
 check "$(wc -c < "$CP/calls" | tr -d ' ')" "0" "  and no runner"
 
 echo "what passes untouched"

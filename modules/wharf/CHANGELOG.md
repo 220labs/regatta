@@ -873,6 +873,11 @@
 - `new-project` starts every repo at `autofinish: all`, one without a check included: its template
   `check.yml` fails on purpose and `pr merge` waits for main's required `check`, so nothing lands until
   the check exists.
+- /finish: step 11.4 merges on every host unless the landing ladder held the launch; the other Mac's "Merge now?"
+  question is gone (never-block S2, the owner's D2-B of 2026-10-25; other-mac.md keeps automerge, `merge: auto` and a
+  landing another host put). An owner's stop on an unanswered item records its wait (`autofinish-run lander wait`)
+  and names one move, no lander line (stops.md); main's red stays check.md's `main-red` card; every other owner stop
+  keeps the line. `pr merge`'s docstring says the same.
 - `repos --github` and `github-repo`: every repo's `main` gets baseline protection where it has none (a pull
   request required, no review, no check, no force-push, no deletion, admins not enforced; `common.baseline_protection`,
   after the CI settings, so a required `check` they set survives). Protection that exists is never overwritten; a

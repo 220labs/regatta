@@ -2248,6 +2248,16 @@
   High 2, Hydrogen xhigh 1, Carbon 1; 4:0:0:2:0:1:0:1:1 before). The owner's ask named sr-worker only for Opus xhigh,
   but an unsized brief draws by `builder-odds` alone, so its 1 there draws that arm for an unsized brief too. Positional
   live values take up to ten places.
+- The lander's `unblocked` road (never-block S2, docs/never-block-redesign-2026-11-24.md): a /finish ⚠ stop
+  that waits on a doc item the owner answers records it with `autofinish-run lander wait --worktree W --on item
+  --what <doc>#D<n>` (only where `lander armed` says a road moves it and the landing is not held), and helm's tick
+  starts the landing once, `--by lander --road unblocked`, when origin's branch answers the item (helm's
+  asklib.ask_answered). Its cap is 1 per wait, never per branch or tip; a restart that stops again on the same
+  wait sets the key `stuck`. HEAD may hold the stop's tip plus the answer's commits on the waited doc, nothing else.
+  The stop then names the owner's one move, no lander line. Main's red records no such wait: the branch's own `main`
+  wait (main's checks and nightly read a second time) was folded into main_red.py's shared card and the `main-red`
+  road when it was ported onto main (2026-12-15), so `--on main` is a usage error. cold_prompt hands every host's
+  typed /finish over with `--merge`: step 11.4 merges on every host.
 - A Codex run's reasoning effort has a ceiling, `xhigh` by default (the owner, 2026-11-09: GPT-6 Astra had run at
   `ultra` in hand-run panels): `wharf-runs/codex-effort-max`, a live limit (`regatta limit set`). An ask above it runs at
   it, said on stderr, never refused; a level the adapter does not know reads as above every known one. Every road the

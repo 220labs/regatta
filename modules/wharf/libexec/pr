@@ -45,8 +45,8 @@
   pr merge [--drops-ok]           rebase-merge it (D9's method); a repo that allows merge
                                   commits only gets a merge commit, and one allowing neither
                                   is refused, never squashed (common.merge_method). Only
-                                  on the owner's approval — at the laptop's keyboard, or their
-                                  explicit yes to this PR on the other Mac; /finish asks. Then, for
+                                  on the owner's approval: their /finish and its gates, on every
+                                  host (never-block S2, D2-B), never past the ladder's hold. Then, for
                                   every branch this one CARRIES whose content is then proved
                                   on origin/main: close its open PR as "Launched via #N",
                                   record it with its commit; sync.py archives it at the next start.

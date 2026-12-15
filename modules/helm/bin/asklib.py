@@ -716,10 +716,25 @@ def _ask_writer(gitdir):
     return _live_in_registries(owner["session"])
 
 
-def ask_answered(task, ask, fetch=False, deadline=None):
+def _fetch_branch(task, timeout):
+    """Fetch origin's copy of the task's branch into its remote-tracking ref; True when git said it did."""
+    try:
+        got = subprocess.run(["git", "-C", str(task["repo"]), "fetch", "-q", "origin",
+                              "+refs/heads/%s:refs/remotes/origin/%s" % (task["branch"], task["branch"])],
+                             capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return got.returncode == 0
+
+
+def ask_answered(task, ask, fetch=False, deadline=None, unread=False):
     """Read the asker's doc, or a newer committed answer when its writer has gone. Cached branch,
     cleanup archive and landed copies must hold this question's lineage and content; fetch once
-    under read_budget only when asked before mentioning a standing ask whose skipper reads gone."""
+    under read_budget only when asked before mentioning a standing ask whose skipper reads gone.
+    UNREAD is what a read that could not be made returns (a missing field or peer, a fetch that
+    failed, a git read, no ref, a question that changed): False by default, as every caller here
+    reads it; autofinish-run's unblocked road passes None, so a failed read is a wait its tick
+    cards and never "not answered" (never-block S2's round 1)."""
     import helmlib
     import skipperlib
     if skipperlib.doc_answer(ask):
@@ -727,10 +742,10 @@ def ask_answered(task, ask, fetch=False, deadline=None):
     try:
         doc = ask.get("doc")
         if not doc or not task.get("repo") or not task.get("branch") or not ask.get("ask_head"):
-            return False
+            return unread
         rel, sep, item = str(ask.get("ref") or "").rpartition("#")
         if not sep:
-            return False
+            return unread
         def git(*args, top=None):
             return subprocess.run(["git", "-C", str(top or task["repo"]), *args],
                                   capture_output=True, text=True, timeout=5)
@@ -746,18 +761,14 @@ def ask_answered(task, ask, fetch=False, deadline=None):
             return r.returncode == 0
         keel = helmlib.peer("keel")
         if not keel:
-            return False
+            return unread
         m = _common().load_source("keel_for_standing_asks", str(keel))
         def question(text):
             return helmlib.doc_decisions(m, text, open_ids=[item])[1][item]["hash"]
         if fetch:
             timeout = read_budget(deadline)
-            try:
-                subprocess.run(["git", "-C", str(task["repo"]), "fetch", "-q", "origin",
-                                "+refs/heads/%s:refs/remotes/origin/%s" % (task["branch"], task["branch"])],
-                               capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+            if not _fetch_branch(task, timeout) and unread is not False:
+                return unread   # a stale origin ref is no reading of origin (the default keeps the old reading)
             read_budget(deadline)
         asked = out("show", "%s:%s" % (ask["ask_head"], rel))
         identity = question(asked)
@@ -771,11 +782,11 @@ def ask_answered(task, ask, fetch=False, deadline=None):
                     out("rev-parse", "--path-format=absolute", "--git-common-dir"):
                 return False
             # Local edits (including a reopened box) remain authoritative even after a writer exits.
-            if out("status", "--porcelain", "--", rel, top=top) or question(Path(doc).read_text()) != identity:
+            if out("status", "--porcelain", "--", rel, top=top):
                 return False
             head = out("rev-parse", "HEAD", top=top)
-            if not ancestor(ask["ask_head"], head):
-                return False
+            if question(Path(doc).read_text()) != identity or not ancestor(ask["ask_head"], head):
+                return unread   # a local question edit or HEAD off the asked head reads no answer (never-block S2)
         names = ["refs/heads/" + task["branch"], "refs/remotes/origin/" + task["branch"],
                  "refs/archive/" + task["branch"], "refs/archive/origin/" + task["branch"]]
         refs = dict(line.split(" ", 1) for line in out("for-each-ref", "--format=%(refname) %(objectname)", *names).splitlines()
@@ -805,16 +816,16 @@ def ask_answered(task, ask, fetch=False, deadline=None):
                 if proved:
                     ref = landed
         if not ref:
-            return False
+            return unread
         text = out("show", "%s:%s" % (ref, rel))
         if question(text) != identity:
-            return False   # a reused D-number or changed options are another question
+            return unread   # a reused D-number or changed options are another question
         it = next((i for i in m.parse(text)[1] if i["id"] == item), None)
         return bool(it and not helmlib.doc_item_open(m, Path(task["repo"]), rel, text, it, ref=ref, strict=True))
     except AskReadDeferred:
         raise
     except (Exception, SystemExit):   # unread or a missing peer never settles a question
-        return False
+        return unread
 
 
 # Who answered a relayed D-item, from bin/ask answer's line `Relayed from <who> (<source>, <date>):

@@ -491,6 +491,9 @@
   before, and the page and the printed line say why. A page of such items alone shows no mode switch nor Accept all,
   which take recommendations it has none of. Like the trailer test it feeds, this fences accidents, not intent: a
   process holding the page's token can post as the page.
+- paste-paths: a /finish ⚠ stop whose turn ran `autofinish-run lander wait --on item` and got its `lander
+  wait: recorded` line back owes no external-finish line (never-block S2: the lander restarts it); a refused or
+  failed call, the line from any other command, and every other stop still owe it.
 - `pick_of` reads helm's `ask answer --pick` relay, `Relayed from <who> (<source>, <date>): B — session <id>`,
   as letter B when the answer is not the owner's (taken_answer); any words after the session are judged by the closed
   shapes, so an owner's same-line correction on a page Save reads as none and reopens (relay-letter, 2026-11-24, and

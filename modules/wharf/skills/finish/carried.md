@@ -28,7 +28,7 @@ and it prints `Carried branches launched — archived at the next session start:
 that line in the report (the hook archives them; no agent deletes a branch, D1). A
 carried branch that does not prove — a part was taken, the merge dropped
 something, or it moved on — is reported as "carried by [repo#N (this landing)](…/pull/N) but not proved on main — left
-open" and nothing is written for it. On the other Mac's tap path (other-mac.md) nothing closes; the next
+open" and nothing is written for it. On a held launch (`--hold`) nothing closes; the next
 session's start note lists what is proved, or a later `bin/pr carried --launched-via <N>`
 from this worktree does what `merge` would have — it checks first that #N is this
 branch's merged PR.

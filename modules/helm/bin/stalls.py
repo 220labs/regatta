@@ -1578,6 +1578,16 @@ def diverging_ask(wt):
     return None
 
 
+def _stop_waits(repo, branch, rec):
+    """True when this Mac's lander store records a wait for the branch's stop REC (lander_tick.stop_wait); False when
+    it does not, or does not read: the stop is judged as before."""
+    try:
+        import lander_tick
+        return bool(lander_tick.stop_wait(str(repo), branch, rec))
+    except Exception:   # noqa: BLE001  # cq: broad-except a judge never fails on the lander's store
+        return False
+
+
 def _git_dir(wt):
     """WT's own git dir, read from its `.git` (a worktree's is a file naming it): a pass asks once a worktree, hundreds
     of them, and a git process each was a fifth of it. Anything else, a folder below the top included, is git's to say."""
@@ -1853,6 +1863,13 @@ def judge_launches(host, live_branches, now, asked=frozenset(), queued=None, que
                     ev = ev + ["fix round: %s (a finish's tail, ahead of the builds)" % line]
                     kw["suggested"] = "the fix round: %s — never a plain normal dispatch" % line
                     kw["lander_road"] = "round"   # stuck-ships S3: `autofinish-run lander round`, where the tick roads
+                if not kw.get("lander_road") and rule != "login" and gate not in ("G11", "main-red"):
+                    # never-block S2: an owner's stop that recorded the doc item it waits on (`autofinish-run lander
+                    # wait`) is the unblocked road's, a G4 one included — its item is the owner's, no stand. Main's red
+                    # is the main-red road's shared card alone (the port onto main-red, 2026-12-15)
+                    wts = worktrees(repo) if wts is None else wts
+                    if wts.get(branch) and _stop_waits(repo, branch, _run_record(wts[branch])):
+                        kw["lander_road"] = "unblocked"
                 if not kw.get("lander_road") and rule == "login" and gate == "no-landing":
                     kw["lander_road"] = "login"   # S3: one `--road login` relaunch (S2 parked the login)
                 elif not kw.get("lander_road") and rule == "gate G4":
@@ -2970,6 +2987,11 @@ def column(s, now=None):
         return "Blocked" if live_limit(s, time.time() if now is None else now)["action"] == "wait" else helmlib.columns()[0]
     if s["action"] in ("retry", "start", "relaunch", "relay", "road") or s.get("raise_to") in RAISE_TO_SKIPPER:
         return "Blocked"
+    if s.get("lander_road") == "unblocked":
+        # never-block S2: the stop recorded the owner's one move (answer the item) and waits on it, so the
+        # owner's column lists it; the tick restarts it on the pass that reads the move made (the finish review's
+        # round 1, the landing's pick A: in Blocked no card ever came for it)
+        return helmlib.columns()[0]
     if s.get("lander_road") and roads_here():
         # a stop the tick roads here (stuck-ships S3) is the machine's while it moves: Blocked on the board, which reads
         # this judge, though its action stays `raise` for a Mac that roads nothing (the S3 fix round's round 2)
