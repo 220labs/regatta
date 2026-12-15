@@ -6036,6 +6036,9 @@ def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
     budget of its own. A finish carries no dispatch flags, env or --after (finish_bad), nor a build's arm, vendor
     retry or end. Its rank is the landing's own --priority where one was given, else its build's (priority-carry)."""
     t = _whole(t) or now()
+    canary_pin = (cur.get("pin_kind") == "typed" and entry_provider(cur) in ("codex", "antigravity")
+                  and re.fullmatch(r"claude/shakedown/\d{4}-\d{2}-\d{2}-canary-[1-6]-[A-Za-z0-9-]+",
+                                   str(cur.get("branch") or "")))
     built = carried_rank(cur, step=True)
     cur.update(kind=FINISH, tip=tip, finish=finish, state="queued", mode="", args=[], env={},
                needs=sorted({FINISH_NEED, KEEP_NEED}), freed_at=t, priority=built or "normal", rank=RANKS[built or "normal"])
@@ -6050,10 +6053,11 @@ def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
               "vendor_wake", "woke", "base_woke", "woke_n", "wake_carded",
               "account", "prefer_off", "prefer_why", *VENDOR_WAIT_FIELDS):
         cur.pop(f, None)
-    if cur.get("pinned_why") and not cur.get("pin_kind"):
+    if canary_pin or (cur.get("pinned_why") and not cur.get("pin_kind")):
         # a held pin was the build's worktree's work, which the built proof put on origin (as the --next road drops
         # it): kept, it pins the landing to a builder that may never meet FINISH_NEED (S2's build review, round 2)
-        for f in ("host", "pinned_why"):
+        # A canary's vendor pin tests its builder, never its landing host; only this proved transition releases it.
+        for f in ("host", "pinned_why", "pin_kind", "pin_why"):
             cur.pop(f, None)
     meta = _as_dict(meta)
     if meta.get("host") and (not cur.get("host") or meta.get("pin_kind") == "typed"):

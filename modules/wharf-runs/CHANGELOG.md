@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- S15 review fixes: a proved vendor canary build in the reserved `claude/shakedown/` namespace releases its builder pin when converted to a finish, preserving ordinary typed pins and explicit landing placement. The check-scope fixture counts the required shakedown fence alongside plugin, TODO and quality commands.
+
 - gate-pass-memory-base (2026-12-15): `check`'s remembered pass for a command naming HEAD (the publish gate) is keyed
   on HEAD's merge base with origin/<primary> too (the primary branch as the gate reads it; the local one without a
   remote), recorded as `<HEAD>@<merge base>`, read at the lookup and before and after the command runs (a pass whose
