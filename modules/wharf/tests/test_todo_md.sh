@@ -383,10 +383,13 @@ else
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 H="$T/home"; P="$H/projects"; mkdir -p "$P"
 export REGATTA_HOME="$(cd "$B/../../.." && pwd)" REGATTA_CONFIG="$T/config" HOME="$H" CLAUDE_REPOS_JSON="$T/repos.json" \
-  ASK_GH_API="$STUB" ASK_GH_WRITE_GAP=0 GH_STUB_STATE="$T/gh.json" GH_STUB_CALLS="$T/calls" REGATTA_BUG_OUTBOX="$T/outbox" BEACON_CONFIG="$T/beacon.json"
+  ASK_GH_API="$STUB" ASK_GH_WRITE_GAP=0 GH_STUB_STATE="$T/gh.json" GH_STUB_CALLS="$T/calls" REGATTA_BUG_OUTBOX="$T/outbox" BEACON_CONFIG="$T/beacon.json" \
+  GATE_TODO_SAME_PROVIDER=off CLAUDE_BIN="$T/judge" GATE_LOG="$T/gate.jsonl"
+# S2's cases run with S24's judge off (its row's override, which skips the search too), so their GitHub calls are
+# S2's alone; S24's section turns it on against the stand-in judge. CLAUDE_BIN is the stand-in throughout: no model.
 unset XDG_STATE_HOME CLAUDE_PROJECT_DIR GH_TOKEN GITHUB_TOKEN CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR \
   CODEX_THREAD_ID CODEX_SESSION_ID CODEX_CI AGY_SESSION_ID AGY_CLI GEMINI_SESSION_ID GEMINI_CLI GEMINI_CLI_HOME \
-  PLAN_HARNESS CLAUDE_UNATTENDED REGATTA_UNATTENDED
+  PLAN_HARNESS CLAUDE_UNATTENDED REGATTA_UNATTENDED GATE_TABLE
 while IFS= read -r _v; do [ -n "$_v" ] && unset "$_v"; done <<< "$(compgen -v ANTIGRAVITY_)"
 mkdir -p "$(cfg_own helm)" "$(cfg_own regatta)"
 echo synthetic/logbook > "$(cfg_own helm/logbook-repo)"; echo '@sam' > "$(cfg_own helm/mention)"
@@ -402,7 +405,7 @@ EOF
 cp "$T/repos.json" "$T/repos.good"
 gh_reset() {
   printf '{"repos": {"synthetic/logbook": {"private": true, "visibility": "private", "has_issues": true, "archived": false, "permissions": {"pull": true, "triage": true, "push": true}}, "synthetic/vault-log": {"private": true, "has_issues": true, "archived": false, "permissions": {"push": true}}, "synthetic/public-log": {"private": false, "visibility": "public", "has_issues": true, "archived": false, "permissions": {"push": true}}, "synthetic/inbox": {"private": true, "has_issues": true, "archived": false, "permissions": {"push": true}}}%s}\n' "${1:-}" > "$T/gh.json"
-  : > "$T/calls"; rm -rf "$T/outbox" "$H/.local/state/regatta/bug-loops"
+  : > "$T/calls"; rm -rf "$T/outbox" "$H/.local/state/regatta/bug-loops" "$H/.local/state/regatta/bug-seen"
 }
 issues_of() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["repos"][sys.argv[2]]["issues"]; print(len(d))' "$T/gh.json" "${1:-synthetic/logbook}"; }
 one() {  # one() <key> [class] [finding] [body]: a finding's JSON
@@ -1010,6 +1013,246 @@ EOF
 check "$rc|$(cat "$T/n")" "0|2 [a-one],[a-two] 1 True" \
   "a loop over the live cap (2, neither the base's 1 nor the default) files two, class A first, and lists the rest in one comment on its first"
 rm -f "$(cfg_own wharf/bug-file-max)" "$(cfg_own live/wharf/bug-file-max)"
+
+echo "== S24: a filing adds to the bug it repeats"
+unset GATE_TODO_SAME_PROVIDER
+CI=issue   # a citation's word, kept apart from its brackets so the lint never reads a case's expected text as one
+# The stand-in judge: a label per item, by the issue number its item opens with (`#<n> …`), from $T/judge.json
+# ({"<n>": "same"|"similar"}; any other number is different); $T/judge.fail makes it answer an error, $T/judge.bad a
+# reply that does not read, $T/judge.close names an issue it closes as it answers (closed between the judge's read
+# and the comment) and $T/judge.gone one it deletes (404). Every prompt is appended to $T/judge.log, to prove what
+# reached the model.
+cat > "$T/judge" <<'PY'
+#!/usr/bin/env python3
+import json, os, re, sys
+argv = sys.argv[1:]
+schema = json.loads(argv[argv.index("--json-schema") + 1])
+prompt = sys.stdin.read()
+T = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(T, "judge.log"), "a") as f:
+    f.write(prompt + "\n=====\n")
+if os.path.exists(os.path.join(T, "judge.fail")):
+    print(json.dumps({"is_error": True, "result": "stand-in refused", "total_cost_usd": 0}))
+    sys.exit(0)
+if os.path.exists(os.path.join(T, "judge.bad")):
+    print(json.dumps({"is_error": False, "structured_output": {}, "total_cost_usd": 0.01}))
+    sys.exit(0)
+try:
+    want = json.load(open(os.path.join(T, "judge.json")))
+except (OSError, ValueError):
+    want = {}
+for name in ("judge.close", "judge.gone"):
+    cp = os.path.join(T, name)
+    if os.path.exists(cp):
+        n = open(cp).read().strip()
+        st = json.load(open(os.environ["GH_STUB_STATE"]))
+        iss = st["repos"]["synthetic/logbook"]["issues"]
+        if name == "judge.close":
+            iss[n]["state"] = "closed"
+        else:
+            del iss[n]
+        json.dump(st, open(os.environ["GH_STUB_STATE"], "w"))
+out = {}
+for i in schema["required"]:
+    num = re.search(r"^%s: #(\d+) " % i, prompt, re.M).group(1)
+    out[i] = want.get(num, "different")
+print(json.dumps({"is_error": False, "structured_output": out, "total_cost_usd": 0.02}))
+PY
+chmod +x "$T/judge"
+# seed <n> <repo> <where> <title words> [state] [label]: an open (or closed) bug in the logbook, its head as a filing's
+seed() {
+  python3 - "$T/gh.json" "$@" <<'PY'
+import json, sys
+p, n, repo, where, words = sys.argv[1:6]
+state = sys.argv[6] if len(sys.argv) > 6 else "open"
+extra = sys.argv[7:8]
+d = json.load(open(p))
+iss = d["repos"]["synthetic/logbook"].setdefault("issues", {})
+body = "Repo: %s\nWhere: %s\nFound: a review\nClass: A\nSize: s\nAuto: yes\nReversible: yes\nDone means: fixed\nKey: k%s\n\nevidence %s\n" % (repo, where, n, n)
+iss[n] = {"number": int(n), "title": "%s: %s [k%s]" % (repo, words, n), "body": body, "state": state,
+          "labels": ["bug"] + extra, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "comments": []}
+json.dump(d, open(p, "w"))
+PY
+}
+# fnd <key> <finding> <where>: a finding's JSON
+fnd() { python3 -c 'import json,sys; k,f,w=sys.argv[1:4]; print(json.dumps({"finding": f, "where": w, "found": "the S24 suite", "class": "A", "size": "s", "auto": "yes", "reversible": "yes", "done_means": "the case passes", "key": k, "body": "ping @sam: evidence for " + k}))' "$@"; }
+# st24 <expr>: a fact of the logbook's issues (I: the issues by number)
+st24() { python3 -c 'import json,sys; I=json.load(open(sys.argv[1]))["repos"]["synthetic/logbook"].get("issues",{}); print(eval(sys.argv[2]))' "$T/gh.json" "$1"; }
+s24() { gh_reset "${1:-}"; rm -f "$T/judge.json" "$T/judge.fail" "$T/judge.bad" "$T/judge.close" "$T/judge.gone"; : > "$T/judge.log"; }
+calls24() { grep -c '^=====' "$T/judge.log" | tr -d ' '; }
+outbox24() { ls "$T/outbox" 2>/dev/null | grep -c "^$1-.*\.json$" | tr -d ' '; }
+
+s24; seed 1 open "bin/cache.py:12 (load)" "the loader keeps old rows"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-new "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')" "0|1|1" \
+  "a finding with another key on the same file, judged the same defect: a comment on the open bug, no new issue"
+has "$out" "seen again: [k-new] added to synthetic/logbook#1 [k1]" "  the road said"
+has "$out" "cite $CI [k1]" "  citing the bug it went to by that bug's key, never its own (which no issue carries)"
+has "$out" "same as synthetic/logbook#1" "  and the judge's verdict"
+has "$out" '($0.02' "  with its cost: list"
+has "$out" 'effective' "  and effective (a figure, or unknown where no ratio is set)"
+check "$(st24 'I["1"]["comments"][0]["body"].splitlines()[0]')" "Seen again: the S24 suite" "  the comment opens Seen again: <Found>"
+check "$(st24 'all(x in I["1"]["comments"][0]["body"] for x in ("Where: bin/cache.py:40", "Done means: the case passes", "evidence for k-new", "<!-- regatta-op: bug-"))')" \
+  "True" "  with its Where, Done means, evidence and its operation's marker"
+check "$(st24 '"@sam" in I["1"]["comments"][0]["body"]')" "False" "  under a filing's fences: it mentions nobody"
+check "$(grep -c '^c0: #1 ' "$T/judge.log" | tr -d ' ')|$(calls24)" "1|1" "  one judge call for the filing, the candidate in it"
+grep -q '"site": "todo.same"' "$T/gate.jsonl"; check "$?" 0 "  through the gate's todo.same row, logged with its cost"
+check "$(ls "$T/outbox" 2>/dev/null | grep -c '\.json$' | tr -d ' ')" 0 "  and nothing left in the outbox, the call's own entry included"
+check "$(ls "$H/.local/state/regatta/bug-seen" 2>/dev/null | grep -c '^bug-.*\.json$' | tr -d ' ')" 1 "  the host records where it went"
+echo '{}' > "$T/judge.json"   # the judge would answer otherwise now: a re-filing never asks it
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')|$(calls24)" "0|1|1|1" \
+  "the same finding filed again goes where it went, never judged again, its marker settling it: never a second"
+has "$out" "went to synthetic/logbook#1 [k1] before: not judged again" "  said"
+rm -rf "$H/.local/state/regatta/bug-seen"   # another host, which has no record: the candidates' markers settle it
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')|$(calls24)" "0|1|1|1" \
+  "  and from a host with no record, the candidate's marker settles it: no judge, no issue, no second comment"
+has "$out" "is on synthetic/logbook#1 [k1] already: not judged again" "  said"
+
+s24; seed 1 open "bin/other.py" "stale entries after reload"
+echo '{"1": "similar"}' > "$T/judge.json"
+fnd k-sim "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')" "0|2|0" \
+  "a similar one, found by the parenthesised title search on another file: an issue of its own, no comment"
+has "$out" "similar to synthetic/logbook#1 [k1], a new issue linked to it" "  said"
+has "$out" "filed synthetic/logbook#2 [k-sim] (related to #1)" "  and filed under its own key, the citation"
+check "$(st24 'I["2"]["body"].split("\n\n")[1].splitlines()[0]')" "Related: $CI [k1] (#1)" \
+  "  its evidence opens with the Related line, the near bug's key read off its title"
+check "$(st24 'I["2"]["body"].split("\n\n")[0].count("Related")')" 0 "  never a head line: the desk's head reader refuses an unknown field"
+check "$(grep -c 'in%3Atitle%20%28' "$T/calls" | tr -d ' ')" 1 "  the OR group in parentheses, so the repo qualifier binds it all"
+
+s24; seed 1 open "bin/cache.py" "the loader keeps old rows"
+fnd k-dif "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')" "0|2|0" "a different one: filed as a new issue"
+has "$out" "different, a new issue" "  said"
+has "$out" "filed synthetic/logbook#2 [k-dif]" "  and filed"
+check "$(st24 '"Related" in I["2"]["body"]')" "False" "  with no Related line"
+
+s24 ', "fail_list_skip": 1, "fail_list": 1'; seed 1 open "bin/cache.py" "stale entries"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-srch "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')|$(wc -c < "$T/judge.log" | tr -d ' ')" "0|2|0|0" \
+  "a list that does not read: filed as a new issue, the judge never called"
+has "$out" "not judged, filed as before: the open bugs did not read" "  said"
+
+s24 ', "fail_or_search": 1'; seed 1 open "bin/cache.py" "the loader keeps old rows"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-osf "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')|$(calls24)" "0|1|1|1" \
+  "a title search that fails keeps the same file's bugs: judged on those, the comment posted"
+has "$out" "the title search did not read" "  said"
+
+s24; seed 1 open "bin/cache.py" "stale entries reload"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-nof "stale entries survive a reload" "the loader, somewhere" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(grep -c 'labels=bug' "$T/calls" | tr -d ' ')|$(st24 'len(I["1"]["comments"])')" "0|0|1" \
+  "a Where naming no file reads no list: the title search alone finds the bug it repeats"
+
+s24 ', "search_foreign": "synthetic/public-log"'; seed 1 open "bin/other.py" "stale entries reload survive"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-for "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')|$(wc -c < "$T/judge.log" | tr -d ' ')" "0|2|0|0" \
+  "a search hit of another repository is no candidate, whatever its number: never read nor judged"
+
+s24; seed 1 open "bin/cache.py" "stale entries reload" open ops:auto; seed 2 open "bin/cache.py" "stale entries reload" open stall
+echo '{"1": "same", "2": "same"}' > "$T/judge.json"
+fnd k-auto "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"]) + len(I["2"]["comments"])')|$(wc -c < "$T/judge.log" | tr -d ' ')" "0|3|0|0" \
+  "a bug at sea (ops:auto) or an alarm is no candidate: the fix road reads no comment on it, so the finding is filed"
+
+s24; seed 1 open "bin/cache.py" "stale entries"; touch "$T/judge.fail"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-jf "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')" "0|2|0" "a judge that does not answer: filed as a new issue"
+has "$out" "not judged, filed as before: the judge did not answer" "  said"
+s24; seed 1 open "bin/cache.py" "stale entries"; touch "$T/judge.bad"
+fnd k-jb "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(calls24)" "0|2|1" "  a reply that does not read is not asked again: one attempt within the call's 60 s, then filed"
+
+s24; seed 1 open "bin/cache.py" "stale entries" closed
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-cl "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')|$(wc -c < "$T/judge.log" | tr -d ' ')" "0|2|0|0" \
+  "a closed bug is no candidate: filed as a new issue, the judge never called"
+for how in close gone; do
+  s24; seed 1 open "bin/cache.py" "stale entries"; echo 1 > "$T/judge.$how"
+  echo '{"1": "same"}' > "$T/judge.json"
+  out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+  check "$rc|$(st24 'len(I)')|$(st24 'sum(len(x["comments"]) for x in I.values())')|$(outbox24 bug)" "0|$([ "$how" = close ] && echo 1 || echo 0)|0|1" \
+    "a candidate ${how}d between the judge's read and the comment: no comment, nothing created now, a bug entry waits"
+  has "$out" "filed by the next drain (#1, the bug it repeats, is" "  said"
+  out=$(cd "$P/open" && "$TM" drain); rc=$?
+  check "$rc|$(st24 'len(I)')|$(outbox24 bug)" "0|$([ "$how" = close ] && echo 2 || echo 1)|0" "  the next drain key-checks it and files it as an issue of its own"
+  has "$out" "filed as synthetic/logbook#" "  said"
+done
+
+s24 ', "lose_comment": 1'; seed 1 open "bin/cache.py" "stale entries"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-lost "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')" "0|1|1" "a lost reply is settled by a read: one comment, never a second"
+has "$out" "seen again: [k-lost] added to synthetic/logbook#1 [k1]" "  and said as posted"
+s24 ', "fail_comment": 1'; seed 1 open "bin/cache.py" "stale entries"
+echo '{"1": "same"}' > "$T/judge.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I["1"]["comments"])')|$(outbox24 bug)" "0|0|1" \
+  "a refused comment waits in the outbox, its marker on disk"
+has "$out" "waits, to be posted on synthetic/logbook#1 [k1]: cite issue [k1] by the next drain" "  the road said, with the key to cite"
+out=$(cd "$P/open" && "$TM" drain); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')|$(calls24)" "0|1|1|1" "  the drain posts it on the bug it repeats, judging nothing"
+has "$out" "seen again on synthetic/logbook#1 [k1]: cite $CI [k1]" "  and says the road, and the key to cite"
+out=$(cd "$P/open" && "$TM" drain); check "$(st24 'len(I["1"]["comments"])')" "1" "  a second drain posts nothing"
+
+s24; seed 1 open "bin/cache.py" "stale entries reload"; seed 2 sec "bin/cache.py" "stale entries reload survive"
+seed 3 off "bin/cache.py" "stale entries reload survive"
+echo '{"1": "different", "2": "same", "3": "same"}' > "$T/judge.json"
+fnd k-fen "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["2"]["comments"])')" "0|4|0" \
+  "a confidential scope's bug (and another repo's) in the logbook is no candidate: the finding is filed"
+check "$(grep -c '^c[0-9]*: #1 ' "$T/judge.log" | tr -d ' ')|$(grep -c '^c[0-9]*: #[23] ' "$T/judge.log" | tr -d ' ')|$(grep -c 'evidence [23]' "$T/judge.log" | tr -d ' ')" "1|0|0" \
+  "  never read: the judge reads the repo's own open bug, and neither of the others"
+hasnt "$out" "#2" "  nor named"
+
+# the slots: half to the title search's hits in its order, the rest to the newest bugs on the same file
+s24; for n in 1 2 3 4 5 6 7; do seed "$n" open "bin/cache.py" "unrelated words $n"; done
+for n in 8 9 10 11 12 13; do seed "$n" open "bin/other.py" "stale entries reload $n"; done
+fnd k-slot "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+got=""; for n in 13 12 11 10 9 8 7 6 5 4 3 2 1; do got="$got$(grep -c "^c[0-9]*: #$n " "$T/judge.log" | tr -d ' ')"; done
+check "$rc|$got" "0|1111101111100" "ten candidates: the search's first five, then the five newest on the same file"
+
+s24; seed 1 open "bin/cache.py" "stale entries"
+echo '{"1": "same"}' > "$T/judge.json"
+mkdir -p "$(cfg_own wharf)"; echo 1 > "$(cfg_own wharf/bug-file-max)"
+python3 -c 'import json; f=lambda k,w: {"finding": "defect "+k, "where": w, "found": "the S24 suite", "class": "A", "size": "s", "auto": "yes", "reversible": "yes", "done_means": "d", "key": k, "body": "e"}; print(json.dumps([f("c-one","bin/cache.py"), f("c-two","bin/zzz.py")]))' > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json" --loop S24L); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')|$(outbox24 cm)" "0|2|1|0" \
+  "a Seen again comment counts against the cap but is no anchor: until the loop files an issue the cap holds nothing back"
+has "$out" "#2 [c-two]" "  the next finding is filed as the loop's first, never left waiting for an issue no round files"
+rm -f "$(cfg_own wharf/bug-file-max)"
+
+s24; seed 1 open "bin/cache.py" "stale entries"
+fnd k-dry "stale entries survive a reload" "bin/cache.py" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json" --dry-run); rc=$?
+check "$rc|$(wc -l < "$T/calls" | tr -d ' ')|$(wc -c < "$T/judge.log" | tr -d ' ')" "0|0|0" "a dry run reads nothing and judges nothing"
+has "$out" "takes it as a Seen again comment instead" "  and says the road a finding may take"
+has "$out" "linked from the new issue's Related line" "  both roads"
+out=$(cd "$P/off" && "$TM" file --json "$T/f.json"); check "$?|$(wc -c < "$T/judge.log" | tr -d ' ')" "1|0" "filing off: the TODO.md road, no search, no judge (R1)"
+export GATE_TODO_SAME_PROVIDER=off
 fi
 
 echo "== S4: every follow-up writer routes through todo-md route"
@@ -1018,6 +1261,12 @@ for sk in "$M/skills/todo/SKILL.md" "$M/skills/finish/SKILL.md" "$M/skills/evacu
   grep -q 'todo-md route' "$sk" && grep -q 'todo-md file' "$sk"; check "$?" 0 "$(basename "$(dirname "$sk")") routes through todo-md route and todo-md file"
 done
 grep -q '^Issue:' "$M/skills/todo/SKILL.md"; check "$?" 0 "  /todo handoff names the brief's Issue: line"
+# S24: a `seen again` line's finding went onto another bug, whose key it prints: every filer cites that key
+for sk in "$M/skills/todo/SKILL.md" "$M/skills/finish/review.md" "$M/skills/evacuate/SKILL.md" \
+          "$ROOT/modules/aurora/skills/embark/SKILL.md"; do
+  [ -f "$sk" ] || continue
+  tr '\n' ' ' < "$sk" | grep -q 'seen again` line.*cite the key'; check "$?" 0 "  $(basename "$(dirname "$sk")") cites the key a seen again line names"
+done
 # /finish's review gate lives in review.md beside SKILL.md (finish-diet): the skill is the folder's run-facing
 # files, never about.md (the reasons, which no run reads), so a rule kept only there fails here
 grep -rqs --include='*.md' --exclude=about.md -- '--loop' "$M/skills/finish" &&

@@ -48,7 +48,8 @@ parallel, then one merged list.
   most `wharf/bug-file-max` quiet issues for the loop, class A first, and lists the rest one line each in one
   comment on its first, an `outbox` receipt counting as recorded and class C, class D and refuted items never
   filed; on `todo <why>`, exit 1, no `TODO.md` line, as before this road. Name them in the step 10 report,
-  citing `issue [<key>]` (or its `outbox <op>` receipt) where filed; the rest (refuted, `OK-BUT`) are listed
+  citing `issue [<key>]` (or its `outbox <op>` receipt) where filed (after a `seen again` line, cite the key it
+  names: the open bug the finding went onto as a comment); the rest (refuted, `OK-BUT`) are listed
   there as not real, and anything left unresolved is an open item for step 4.
 - **Unattended, with an S1, S2, S? or `WRONG` item in the merged list**, the landing fixes what it can and
   lands: read `<this skill's base directory>/review-loop.md` now, in full, and follow it — its loop and cap, a split's carried

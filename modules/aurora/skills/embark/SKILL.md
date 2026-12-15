@@ -105,7 +105,8 @@ section.
 - The sextant's items: the owner's answer goes on that decision's `➤ Answer:` line in `<layer>/DESIGN.md`,
   in the layer's embark worktree (below). A FAILED line answered A: route through `<todo-md> route
   <regatta's checkout>` — `<todo-md> file <regatta's checkout> --json <file>` for the module the item
-  names when it says `issues <dest>` (exit 0, its `issue [<key>]` or outbox receipt counting as recorded),
+  names when it says `issues <dest>` (exit 0, its `issue [<key>]` or outbox receipt counting as recorded;
+  after a `seen again` line, cite the key it names),
   else one item in regatta's `TODO.md` (`todo <why>`, exit 1, or where the failure is hands or a decision).
 - Every `**Decide:**` in any project's `TODO.md` whose `Applies … on <date>` has passed:
   apply the default it names, unless the owner overruled it in the sitting (Q5, 2026-09-29).

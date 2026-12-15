@@ -64,7 +64,8 @@ session reads it first).
 - Route leftover follow-ups through `/todo` (`todo-md route <repo>`, run by its main-checkout
   module path from `regatta which todo-md`): where it prints `issues <dest>` (exit 0), file each
   confirmed class A or B defect with `todo-md file <repo> --json <file>` (`issue [<key>]` or its
-  outbox receipt counts as recorded, as a seed does, a `dropped, never sent` line never; never
+  outbox receipt counts as recorded, as a seed does, a `dropped, never sent` line never; after a
+  `seen again` line, cite the key it names; never
   write a second copy to `TODO.md`). Run the `/todo` honesty check on `TODO.md` on every
   evacuation, whatever the route says: delete what is done, keep ≤ 5 where possible. Add what is
   left to it on `todo <why>` (exit 1), and for decisions, physical checks and non-defect work. A decision only the owner can make is `**Decide:**`; a physical check is

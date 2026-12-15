@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- issue-loop S24: before `todo-md file` opens an issue it reads the destination's open bugs of the same repo (those
+  whose `Where:` names the finding's file and the title search's hits, ten at most) and asks the core's gate row
+  `todo.same` once, before the outbox lock and within 60 s. `same`: a `Seen again` comment on that bug instead of a new
+  issue, counted against the loop's cap as a filing and printed with that bug's key to cite; `similar`: an issue of its
+  own whose evidence opens `Related: issue [<key>] (#<n>)`; anything that does not read files the finding as before. A
+  host record and the candidates' markers keep a re-filing from being judged again; a target closed or gone since
+  the judge read it is filed by the next drain. `/todo`, `/finish`, `/evacuate` and `/embark` cite the key a
+  `seen again` line names.
+
 - issue-loop S23: `/finish` keeps a fix branch's `Covers:`, `Duplicate:` and `Left:` lines in its curated commit
   messages and its report (the pull request's body), where the lander's size cap and the desk read them.
 - landing-ci-reds (2026-12-15): `pr rerun-red <N> --head <sha>`, a landing's one rerun of a CI red on its own tip.

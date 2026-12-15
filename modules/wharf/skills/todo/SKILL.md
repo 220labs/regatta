@@ -20,7 +20,8 @@ no `TODO.md` gets one on the first `add`, and `.gitattributes` gets the line `TO
 worktree's copy). Exit 0 prints `issues <owner/name>`: a confirmed defect (class A, met in normal use, or
 class B, latent or edge-case, with concrete evidence; never class C, which the check refuses, class D, text
 only, or a refuted finding) is filed as a quiet logbook `bug` issue with `todo-md file <repo> --json <file>`,
-never written to `TODO.md`, and cited `issue [<key>]` (`todo-md lint` checks the form offline). A send that
+never written to `TODO.md`, and cited `issue [<key>]` (`todo-md lint` checks the form offline). After a `seen again`
+line (the finding was the same defect as an open bug, and went onto it as a comment), cite the key that line names. A send that
 did not go through waits in the outbox (`outbox <op>: …`, drained by the next `file` or the ask poll) and
 counts as recorded (a `dropped, never sent` line is no receipt) — never add a `TODO.md` line for it; on `FAIL [<key>] …` (exit 3, key held by another
 defect) pick a fresh key, or cite `issue [<key>]` if it is the same defect (exit 4 is an unexpected error,
