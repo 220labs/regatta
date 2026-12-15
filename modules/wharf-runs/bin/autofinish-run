@@ -7333,7 +7333,9 @@ def handover_unrun(t, lines):
     passed, now = set(), int(time.time())
     for row in rows:
         fields = row.split("\t", 3)
-        if len(fields) != 4 or fields[1] not in ("attended", "unattended") or fields[2] != t.tip:
+        # a command naming HEAD is recorded `<HEAD>@<merge base>` (check's gate-pass-memory-base): the head alone
+        # is matched here, as `check --verify` matches it
+        if len(fields) != 4 or fields[1] not in ("attended", "unattended") or fields[2].split("@", 1)[0] != t.tip:
             continue
         try:
             age = now - int(fields[0])

@@ -540,6 +540,7 @@ check "$(hk "bash $tl/x/lint.sh" "$T/hm/x/lint.sh")" "SKIP " "…and a key of th
 
 echo "the pass memory: a script that passed on this exact tree is not run again"
 export CHECK_PASS_TTL=3600
+git -C "$U" update-ref refs/remotes/origin/main main   # a tracking ref: the base the HEAD key reads first
 "$B/check" --local "$T/wtu" --out "$T/u1" > /dev/null; ( cd "$T/wtu" && git add -A && git -c user.name=t -c user.email=t@t commit -qm p ) > /dev/null 2>&1
 "$B/check" --local "$T/wtu" --out "$T/u2" > /dev/null
 check "$(grep -c '^PASSED' "$T/u2/summary"):$(grep -c 'rc=0 [0-9]*s bash gate.sh --ref HEAD' "$T/u2/summary")" "2:1" "a command naming HEAD is remembered with the commit: after a commit of the same tree it runs again, the others are PASSED"
@@ -553,6 +554,50 @@ sleep 60 & lp=$!; mkdir -p "$T/slots/slot-1"; echo $lp > "$T/slots/slot-1/pid"; 
 "$B/check" --local "$T/wtu" --out "$T/u6" > "$T/u6.out"; rc=$?
 check "$rc:$(tail -1 "$T/u6/summary"):$(grep -c waiting "$T/u6.out")" "0:DONE 3/3:0" "a run remembered whole takes no slot: DONE at once while the slot is held"
 kill $lp 2>/dev/null; wait $lp 2>/dev/null; rm -rf "$T/slots/slot-1"
+X=$(git -C "$U" commit-tree "main^{tree}" -p main -m elsewhere); git -C "$U" update-ref refs/remotes/origin/main "$X"
+"$B/check" --local "$T/wtu" --out "$T/u6a" > /dev/null
+check "$(grep -c '^PASSED.* bash gate.sh --ref HEAD$' "$T/u6a/summary")" "1" "a main that moves elsewhere keeps a command naming HEAD's pass (its merge base is the same)"
+( cd "$U" && git merge -q --ff-only claude/u ) > /dev/null 2>&1
+check "$(git -C "$U" rev-parse main)" "$(git -C "$T/wtu" rev-parse HEAD)" "…(the fixture's local main took HEAD)"
+"$B/check" --local "$T/wtu" --out "$T/u6b" > /dev/null
+check "$(grep -c '^PASSED.* bash gate.sh --ref HEAD$' "$T/u6b/summary")" "1" "…and so does a local main taking HEAD in while origin/main has not: origin/main is the base"
+git -C "$U" update-ref refs/remotes/origin/main claude/u
+"$B/check" --local "$T/wtu" --out "$T/u7" > /dev/null
+check "$(grep -c '^PASSED.* bash gate.sh --ref HEAD$' "$T/u7/summary"):$(grep -c 'rc=0 [0-9]*s bash gate.sh --ref HEAD' "$T/u7/summary")" "0:1" "a command naming HEAD is remembered with its merge base too: once main fast-forwards onto that commit (the gate's whole-tree case) it runs again"
+check "$(grep -c '^PASSED' "$T/u7/summary")" "2" "…while the suites not naming HEAD that passed before keep their passes"
+H=$(git -C "$T/wtu" rev-parse HEAD); ut=$(ls -t "$T/logs/passed" | head -1)
+check "$(awk -F'\t' '$4 == "bash gate.sh --ref HEAD" { print $3 }' "$T/logs/passed/$ut" | sort -u | grep -c "^$H@$H\$"):$(awk -F'\t' '$4 != "bash gate.sh --ref HEAD" && index($3, "@") { n++ } END { print n + 0 }' "$T/logs/passed/$ut")" "1:0" "…recorded as <HEAD>@<merge base>, the gate's row only"
+"$B/check" --local "$T/wtu" --out "$T/u8" > /dev/null
+check "$(grep -c '^PASSED.* bash gate.sh --ref HEAD$' "$T/u8/summary")" "1" "…then is remembered for that merge base"
+git -C "$U" update-ref refs/remotes/origin/main "$X"
+printf 'git update-ref refs/remotes/origin/main HEAD; echo gate "$@"\n' > "$T/wtu/gate.sh"
+"$B/check" --local "$T/wtu" --out "$T/u8r" > /dev/null
+# u8r's tree is new (gate.sh changed), so the newest record is its own: a pass kept under the fork read after
+# the run (no compare) or before it would leave a gate row there; the reset and u8s below catch only the latter
+check "$(awk -F'\t' '$4 == "bash gate.sh --ref HEAD"' "$T/logs/passed/$(ls -t "$T/logs/passed" | head -1)" | wc -l | tr -d ' ')" "0" "…nor kept under either fork: u8r's tree holds no gate row"
+git -C "$U" update-ref refs/remotes/origin/main "$X"   # the fork as u8r's gate started: a pass kept under it would answer
+"$B/check" --local "$T/wtu" --out "$T/u8s" > /dev/null
+check "$(grep -c 'rc=0 [0-9]*s bash gate.sh --ref HEAD' "$T/u8r/summary"):$(grep -c 'rc=0 [0-9]*s bash gate.sh --ref HEAD' "$T/u8s/summary")" "1:1" "a pass whose fork moved onto HEAD while it ran is not remembered: it runs again"
+git -C "$T/wtu" checkout -q -- gate.sh
+git -C "$U" update-ref -d refs/remotes/origin/main
+"$B/check" --local "$T/wtu" --out "$T/u8f" > /dev/null
+check "$(grep -c '^PASSED.* bash gate.sh --ref HEAD$' "$T/u8f/summary")" "1" "…without origin/main the key reads the local main (HEAD in it: the whole-tree pass)"
+I=$(git -C "$U" rev-parse "$X^"); git -C "$U" update-ref refs/remotes/origin/trunk "$X"
+mkdir -p "$U/.claude"; printf '{"main": "trunk"}\n' > "$U/.claude/workflow.json"   # untracked, in the main checkout
+printf 'echo gate2 "$@"\n' > "$T/wtu/gate.sh"; "$B/check" --local "$T/wtu" --out "$T/u8w" > /dev/null
+check "$(awk -F'\t' '$4 == "bash gate.sh --ref HEAD" { print $3 }' "$T/logs/passed/$(ls -t "$T/logs/passed" | head -1)")" "$H@$I" "the key's base is the primary branch the main checkout's workflow.json names (origin/trunk, not main)"
+rm -rf "$U/.claude"; git -C "$U" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
+printf 'echo gate3 "$@"\n' > "$T/wtu/gate.sh"; "$B/check" --local "$T/wtu" --out "$T/u8h" > /dev/null
+check "$(awk -F'\t' '$4 == "bash gate.sh --ref HEAD" { print $3 }' "$T/logs/passed/$(ls -t "$T/logs/passed" | head -1)")" "$H@$I" "…else origin's HEAD"
+git -C "$U" symbolic-ref -d refs/remotes/origin/HEAD; git -C "$U" update-ref -d refs/remotes/origin/trunk; git -C "$T/wtu" checkout -q -- gate.sh
+"$B/check" "$T/wtu" --verify > "$T/u9.out"; rc=$?
+check "$rc:$(grep -c '^PASSED.* bash gate.sh --ref HEAD$' "$T/u9.out")" "0:1" "--verify takes a HEAD command's <HEAD>@<base> pass on that commit"
+python3 -c 'import sys; p, h = sys.argv[1:]; r = [l for l in open(p) if "\t" + h + "@" + h + "\t" not in l]; open(p, "w").writelines(r)' "$T/logs/passed/$ut" "$H"
+"$B/check" "$T/wtu" --verify > "$T/u10.out"; rc=$?
+check "$rc:$(grep -c '^PASSED.* bash gate.sh --ref HEAD$' "$T/u10.out")" "0:1" "…whatever fork it was judged from (a delta pass before main moved)"
+python3 -c 'import sys; p, h = sys.argv[1:]; t = open(p).read(); open(p, "w").write(t.replace("\t" + h + "@", "\t" + "0" * 40 + "@"))' "$T/logs/passed/$ut" "$H"
+"$B/check" "$T/wtu" --verify > "$T/u11.out"; rc=$?
+check "$rc:$(grep -c '^MISSING.* bash gate.sh --ref HEAD$' "$T/u11.out")" "1:1" "…but never another commit's"
 rm -rf "$T/logs/passed"
 echo m > "$S/modules/a/new"
 "$B/check" --local "$S" --out "$T/m1" > /dev/null; rc=$?

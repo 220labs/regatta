@@ -3456,7 +3456,8 @@ def handover_cases():
             json.dump(value, f)
 
     write(protection, {"required_status_checks": {"checks": [{"context": "check"}, {"context": "linux"}]}})
-    commands = ["python3 scripts/new_check.py", "python3 scripts/extra_check.py"]
+    # the second names HEAD, so its receipt is check's `<HEAD>@<merge base>` form (gate-pass-memory-base)
+    commands = ["python3 scripts/new_check.py", "python3 scripts/extra_check.py --ref HEAD"]
     with open(os.path.join(repo, "AGENTS.md"), "w") as f:
         f.write("- check: `" + " && ".join(commands) + "`\n")
     os.makedirs(os.path.join(repo, "scripts"))

@@ -73,7 +73,9 @@
 # — counted as passed, not run, and said before any slot is taken (a run remembered whole never
 # waits) — so /finish does not repeat the build run's green. A record holds the mode (attended or
 # unattended, which must match: a suite may pass in one only) and HEAD, which must match for a command
-# naming HEAD (the publish gate reads the commit). A record lives $CHECK_PASS_TTL seconds (default
+# naming HEAD (the publish gate reads the commit), with HEAD's merge base with origin/<the primary branch> beside
+# it (that branch without a remote), as the gate's default_base picks it: the gate judges a branch's change from that fork and scans the whole tree once HEAD is in
+# main, so a pass judged from another fork is not reused (gate-pass-memory-base). A record lives $CHECK_PASS_TTL seconds (default
 # 86400; 0 turns the memory off, the suites' setting), pruned past that; --fresh ignores the records and
 # runs everything in scope. The record is the tree's, never the environment's: a changed overlay, peer
 # repo or login is not seen, which the day's TTL bounds.
@@ -106,7 +108,8 @@
 #   --full       the whole line, whatever changed; --fresh: run what is in scope, remembered or not.
 #   --out        the log folder; default $CHECK_LOGS (~/Library/Caches/check-runs)/<checkout>-<stamp>-<pid>
 #   --verify     run nothing: whether the pass memory holds the WHOLE line for one commit's tree
-#                (--commit, default HEAD) — the gate a merge takes where no GitHub CI stands before it
+#                (--commit, default HEAD; a command naming HEAD passes on that commit from any fork, the
+#                whole-tree one included: the branch's verdict before it lands, main's whole-tree scan not required) — the gate a merge takes where no GitHub CI stands before it
 #                (github-optional A3, 2026-10-24: wharf's `pr merge` on a forge that is not GitHub, and
 #                its pre-push judge, lib/main_push.py). The line is the union of the commit's and the
 #                base's (--base, default origin/main, else main), so a branch can neither drop a suite
@@ -443,10 +446,12 @@ if [ -n "$verify" ]; then
           fi ;;
       esac
     fi
+    # a command naming HEAD: the record's commit, whatever base it was judged against (`<HEAD>@<base>` since
+    # gate-pass-memory-base): --verify asks whether a branch's head passed before it lands, not main's whole tree
     h=""; case "$c" in *HEAD*) h="$c_sha" ;; esac
     at=""
     [ -f "$pd" ] && at=$(awk -F'\t' -v c="$c" -v h="$h" -v now="$now" -v ttl="$ttl" \
-      '$4 == c && (h == "" || $3 == h) && now - $1 <= ttl { t = $1 } END { if (t) print t }' "$pd")
+      '$4 == c && (h == "" || $3 == h || index($3, h "@") == 1) && now - $1 <= ttl { t = $1 } END { if (t) print t }' "$pd")
     if [ -n "$at" ]; then
       echo "PASSED $(date -r "$at" '+%Y-%m-%d %H:%M' 2>/dev/null || date -d "@$at" '+%Y-%m-%d %H:%M') $c"
     else
@@ -836,8 +841,13 @@ fi
 # --- the pass memory (the header): this tree's passed scripts, by command -------------------------
 # A record: <epoch> <mode> <HEAD> <command>, tab-separated, in $passed_dir/<tree>. The mode (attended or
 # unattended: a suite may pass only in one, AGENTS.md's trap) must match; HEAD must match for a command
-# that names HEAD (the publish gate reads the commit, not the tree it is remembered under).
-ttl="${CHECK_PASS_TTL:-86400}"; tree=""; head=""; passed_dir="${CHECK_LOGS:-$HOME/Library/Caches/check-runs}/passed"
+# that names HEAD (the publish gate reads the commit, not the tree it is remembered under), and so must the fork
+# beside it, `<HEAD>@<merge base>`: since publish-gate-delta the gate judges a branch's change from its merge base
+# with origin/<the primary branch> (that branch without a remote) and scans the whole tree when that merge base is HEAD (HEAD in main), so a delta pass is no
+# answer once main fast-forwards onto that HEAD, while a main moving elsewhere keeps it. Read at the lookup, and
+# before and after the command runs: a pass is remembered only when the two agree, since the gate read its fork as
+# it started and main may move onto HEAD while it runs (a delta pass recorded under the whole-tree key otherwise).
+ttl="${CHECK_PASS_TTL:-86400}"; tree=""; head=""; pbranch=main; passed_dir="${CHECK_LOGS:-$HOME/Library/Caches/check-runs}/passed"
 case "$ttl" in ''|*[!0-9]*) refuse "CHECK_PASS_TTL must be a number of seconds (got $ttl)" ;; esac
 mode="attended"; [ -z "$unatt" ] || mode="unattended"
 if [ "$ttl" -gt 0 ] && in_git; then
@@ -847,18 +857,42 @@ if [ "$ttl" -gt 0 ] && in_git; then
   tree=$( cd "$wt" && GIT_INDEX_FILE="$ix" git add -A . 2>/dev/null && GIT_INDEX_FILE="$ix" git write-tree 2>/dev/null ) || tree=""
   rm -f "$ix"
   head=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
+  # the primary branch as the gate's default_base reads it (the core's primary_branch): workflow.json's "main" in
+  # the main checkout (the common dir's folder, where sync.py may leave it untracked), else origin's HEAD, else main
+  wtop="$wt"; cdir=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || cdir=""
+  case "$cdir" in */.git) wtop="${cdir%/.git}" ;; esac
+  pbranch=$(python3 -c 'import json, re, sys
+try:
+    v = json.load(open(sys.argv[1], encoding="utf-8")).get("main")
+except (OSError, ValueError, AttributeError):
+    v = None
+print(v if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9._/-]+", v) else "")' "$wtop/.claude/workflow.json" 2>/dev/null)
+  if [ -z "$pbranch" ]; then
+    pbranch=$(git -C "$wt" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)
+    case "$pbranch" in */*) pbranch="${pbranch#*/}" ;; *) pbranch=main ;; esac
+  fi
   find "$passed_dir" -type f -mmin "+$(( ttl / 60 + 1 ))" -delete 2>/dev/null   # records past their life
 fi
+# head_key: a HEAD-naming command's record field, `<HEAD>@<merge base with origin/<primary>, else <primary>>`
+# (empty after the @ where neither reads), the base the gate's default_base picks
+head_key() {
+  local b="origin/$pbranch" mb=""
+  git -C "$wt" rev-parse -q --verify "$b^{commit}" > /dev/null 2>&1 || b="$pbranch"
+  mb=$(git -C "$wt" merge-base "$head" "$b" 2>/dev/null) || mb=""
+  printf '%s@%s' "$head" "$mb"
+}
 # remembered_at <command>: the youngest usable record's time (epoch), nothing when none
 remembered_at() {
   [ -n "$tree" ] && [ -z "$fresh" ] && [ -f "$passed_dir/$tree" ] || return 0
-  local h=""; case " $1 " in *" HEAD "*|*HEAD*) h="$head" ;; esac
+  local h=""; case "$1" in *HEAD*) h="$(head_key)" ;; esac
   awk -F'\t' -v c="$1" -v m="$mode" -v h="$h" -v now="$(date +%s)" -v ttl="$ttl" \
     '$4 == c && $2 == m && (h == "" || $3 == h) && now - $1 <= ttl { t = $1 } END { if (t) print t }' "$passed_dir/$tree"
 }
-remember() {   # <command>: this tree passed it now
+remember() {   # <command> [<head_key read before it ran>]: this tree passed it now
   [ -n "$tree" ] || return 0
-  mkdir -p "$passed_dir" 2>/dev/null && printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$mode" "$head" "$1" >> "$passed_dir/$tree"
+  local h="$head"
+  case "$1" in *HEAD*) h="$(head_key)"; [ "$h" = "${2:-}" ] || return 0 ;; esac   # the fork moved while it ran
+  mkdir -p "$passed_dir" 2>/dev/null && printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$mode" "$h" "$1" >> "$passed_dir/$tree"
 }
 # what is remembered is said now, and never waits for a slot; what is left runs under one
 todo=()
@@ -1075,6 +1109,7 @@ for c in "${run[@]}"; do
   # its own process group (set -m), so a signal to check stops the script and everything it started
   # a window ending between the spawn and child=$!, or between the script's end and its count, is deferred (busy):
   # on_linger then never misses a running group nor reads a red script's end as no red
+  hk=""; case "$c" in *HEAD*) [ -z "$tree" ] || hk="$(head_key)" ;; esac   # the fork as the command starts: remember's
   busy=1; cur="$c"
   set -m; (cd "$wt" && exec bash -c "$c") > "$log" 2>&1 < /dev/null &
   child=$!; set +m; busy=""; [ -z "$fire" ] || { fire=""; on_linger; }
@@ -1082,7 +1117,7 @@ for c in "${run[@]}"; do
   # a window deferred while wait ran returns it as the signal's 128+n: the script's own status is asked again
   if [ -n "$fire" ] && [ "$rc" -gt 128 ]; then wait "$child"; rc=$?; fi
   busy=1
-  if [ "$rc" -eq 0 ]; then passed=$((passed + 1)); ok_cmds="$ok_cmds$c$nl"; remember "$c"; else red=$((red + 1)); fi
+  if [ "$rc" -eq 0 ]; then passed=$((passed + 1)); ok_cmds="$ok_cmds$c$nl"; remember "$c" "$hk"; else red=$((red + 1)); fi
   child=""; cur=""
   printf '%s\t%s\t%s\n' "$rc" "$(basename "$log")" "$c" >> "$out/.check-commands.tsv"   # --main-red's map to the log
   l="$(date +%H:%M) rc=$rc $(( $(date +%s) - t0 ))s $c"

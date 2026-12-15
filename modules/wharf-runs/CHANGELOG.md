@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- gate-pass-memory-base (2026-12-15): `check`'s remembered pass for a command naming HEAD (the publish gate) is keyed
+  on HEAD's merge base with origin/<primary> too (the primary branch as the gate reads it; the local one without a
+  remote), recorded as `<HEAD>@<merge base>`, read at the lookup and before and after the command runs (a pass whose
+  fork moved while it ran is not remembered). The gate judges a branch's change from that fork and scans the whole tree once
+  HEAD is in main, so a delta pass is no longer reported PASSED after main fast-forwards onto that HEAD, while a
+  main that moves elsewhere keeps it. `--verify` and autofinish-run's handover receipts match the commit alone,
+  any fork: they ask whether a branch's head passed before it lands. An autofinish-run started before this landed
+  holds the old reader and refuses a new receipt (fail-safe) until it restarts.
+
 - lookout-unknown-sub (2026-12-13): `dispatch-queue has --repo R --each` answers the branches on stdin, a JSON line
   each (`branch`, `rc`, `line`, as `has --branch` answers it), from one read of each store, for keel's lookout, which
   asked one branch at a time, each call fetching every store under the queue clone's lock. `has --branch` is
