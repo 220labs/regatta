@@ -315,6 +315,27 @@
 
 - S15 review fixes: a proved vendor canary build in the reserved `claude/shakedown/` namespace releases its builder pin when converted to a finish, preserving ordinary typed pins and explicit landing placement. The check-scope fixture counts the required shakedown fence alongside plugin, TODO and quality commands.
 
+- park-prevention S3's build fix round (2026-12-15): a remedy's ancestor proof (`_check_remedy_ancestor`) runs
+  before either remedy merges, never only on its early return, and judges every commit HEAD would push: an unpushed
+  merge of a main tip any ledger row of the branch ran a session on (any slot, any tip; a `waiting` row started none)
+  holds unless it is a proven head or a clean merge (`clean_merge`: its tree is git's conflict-free merge of its
+  parents, git 2.38 or newer, else a hold); HEAD already on `origin/<branch>` is judged no further; a sandbox retry
+  takes its proven commit under clean merges of main (dispatch's base merge between an interrupted push and the retry).
+
+- park-prevention S3's landing fix round (2026-12-15): a claimed remedy entry defers an `origin/main` fire-time
+  conflict to `run-vendor`'s merge (`merge_for=vendor`) rather than running `dispatch`'s Claude start-merge road
+  ahead of `run_remedy` (which bypassed `REMEDY_READY` and `remedy_merge` and could park the entry with its arm
+  unrestored); `run_remedy` re-checks `start_floor_gate claude` under the start lock and issues/cleans up a one-use
+  `merge-receipt` (`DISPATCH_MERGE_RECEIPT`) for its nested `dispatch --start`; `run-vendor`'s `merge_run` treats a
+  remedy's ledger row as a Claude start-merge's (`interrupted` stopped or dead-pid rows retry, a live launcher and
+  repeated start refusals wait with exit 4 instead of holding and spending the job's one remedy); `remedy()` rejects
+  any builder row (`wharf-runs/only` present or unreadable), checks `merge_live` and pre-existing `MERGE_HEAD`
+  (holding `other` without aborting), marks `MERGE_LIVE` around `merge_run`, proves `is_ancestor` early returns
+  against `merge-runs.json` (and origin/ledger head for `sandbox`), and propagates `launcher stopped by signal`
+  unchanged across fetch, `planmerge`, and `protected_dropped`; and `vendorcheckpoint.spent_dirt` checks every
+  ancestor with `lstat` + `S_ISDIR` and suppresses `NotADirectoryError` before unlinking untracked paths so a
+  restored file or symlink never aborts cleanup or deletes through a restored symlink.
+
 - gate-pass-memory-base (2026-12-15): `check`'s remembered pass for a command naming HEAD (the publish gate) is keyed
   on HEAD's merge base with origin/<primary> too (the primary branch as the gate reads it; the local one without a
   remote), recorded as `<HEAD>@<merge base>`, read at the lookup and before and after the command runs (a pass whose
@@ -560,6 +581,25 @@
   the run's TMPDIR where /tmp is refused. Still refused inside a Codex run: binding a Unix socket and a
   second seatbelt, which a few suites' cases need. A live `codex sandbox` case with a temp-root control runs in the Mac shard where codex is installed.
 
+- park-prevention S3's confirmed review fixes: remedies remain disabled in the queue and launcher until S11's
+  intent judge and checkout/scratch write boundary are built and tested. Cleanup preserves a distinct staged
+  version unless its index tree is independently saved as HEAD or the published snapshot. The remedy dispatcher
+  initializes its session before the claim fence; the unreleased launcher publishes its exact validated tip and
+  reads origin back even when a retry starts on an already-committed remedy. S3 lands so, gated (its D5-B: R9
+  revised): queue-no-eat S11 sets `holdcode.REMEDY_READY` once its judge and wall pass; fixtures alone exercise the gated internals.
+
+- park-prevention S3's fix round (2026-12-14): with the remedy gate off, a failed vendor end coded `merge` or
+  `sandbox` keeps its budgeted retry on its arm as before (it had parked); only a held one parks. Behind the gate:
+  a sandbox remedy holds when its snapshot omits a tracked protected path, the builder's dirty-tree pin is dropped
+  only on a builder row, a push that only failed is tried three times in the run before it holds while a rejected
+  push holds at once, and a no-conflict merge failure the next claim would repeat holds `merge`, as does a path main
+  adds that stands untracked or ignored. A tainted end reads no git for its `hold_main`. The sandbox remedy judges
+  the builder's work from the snapshot's parent with no rename detection, a merge remedy settles and recounts keel
+  plan headers as the arm's merge does, and spending builder dirt counts both paths of a moved file. Its review
+  rounds: a sandbox remedy counts a marker line as its own only where neither parent (HEAD, which the fire's base
+  merge may have moved, and the snapshot) has it, and a remedy whose mode was torn at its fire reads it unreadable
+  and starts no merge run, as the arm's own run does.
+
 - The Claude adapter reports a current-turn `terminal_limit` independently of the last reply's words and
   API-error flag, so Helm can recognize a waiting limit stop without treating a superseded stop as current, and
   that stop row's own time (`terminal_limit_at`), which Helm's 30-minute bound counts from. A transcript row whose
@@ -617,6 +657,17 @@
 - The vendor pending-answer regression explicitly tests both protocols: a seeded protocol-3 host
   retains the refused job as parked, while the disabled ledger removes it with its failure card.
   Both preserve the stored answer; readiness no longer depends on an asynchronous host sample.
+- park-prevention S3's confirmed review fixes: spending builder dirt refuses ignored descendants beneath a
+  directory HEAD would replace, preserving the worktree and index. A snapshot-fetch timeout returns exit 4
+  without spending the remedy, and the fetch runs under `LC_ALL=C` so missing refs remain terminal sandbox holds
+  under an inherited non-English locale. Regressions cover preservation, timeout settlement and retry, and locale.
+
+- park-prevention S3's fix round: a sandbox remedy judges new conflict markers against its pushed snapshot,
+  allowing marker-shaped fixture text already there. The proof covers every path the remedy changed, including
+  files outside the snapshot; new markers hold the remedy and leave origin untouched. Merge holds retain their
+  existing whole-file marker proof. Builder cleanup also retains dirty protected files: their omission from a
+  snapshot proves none of their unpublished content.
+
 - The watcher's idle-end reason rechecks the next-run marker after its idle checks, so a successor arriving during those checks is named. A deterministic regression reproduces the dispatch-2 missing-reason failure without processes or sockets.
 - `dispatch --ship` keeps owner picks (ship-steps S3): `--step SN=BRANCH`, `--skip`, `--only` and
   `--clear-picks`, stored on origin's `refs/ship-picks/<doc path>-<sha256>` as an orphan commit under the store's
@@ -941,6 +992,16 @@
   followed by a read of the PR's `mergeable_state`, held and handed on to /finish while it reads `unknown` (up to four
   reads) or `dirty`, never recorded `launched`; a PR automerge merged meanwhile reads as launched, never as a
   hold that finds no PR.
+- A vendor build held `merge` or `sandbox` (park-prevention S3) gets the road to one Claude remedy run of the same job,
+  built and switched off (D5-B: such a hold parks for the owner until queue-no-eat S11 sets `holdcode.REMEDY_READY`); once on: the queue turns the entry to the Claude road for one step (never a builder row's), and
+  `run-vendor --remedy` on that host merges origin's main, or opens the builder's pushed snapshot (`refs/wip/<branch>`)
+  as a merge, a conflict or the unfinished work taken by one Claude run through `dispatch --start`. The launcher proves
+  and commits what the run left before anything is pushed; then the step goes back to its drawn arm, resuming, and
+  the arm's rotation row names the remedy (`remedied_by`). Once per job, code and main tip: a second hold, the remedy's
+  own hold or an unpushed snapshot parks as before. The builder that held a sandbox remedy keeps its uncommitted
+  work until dispatch's next fire there, which resets it once origin's branch holds it as a snapshot. A branch whose own name holds a confidential scope's name falls back
+  to Claude at its pre-flight, even while a draw stands. A wall on the remedy's writes outside its checkout waits for
+  queue-no-eat S11.
 - The lander's `done` road starts a completed build's first finish after a transient review-loop hold or host loss,
   once per tip, with current queue and local run absence required. The existing landing gates and holds still apply;
   a closed or merged PR of this tip with none open, or a branch origin lacks, is never revived, and an ended loop needs

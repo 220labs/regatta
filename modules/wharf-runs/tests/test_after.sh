@@ -426,8 +426,9 @@ git -C "$T/wtb" reset -q --hard "$merged"
 has "$T/out" "== base merge: kept, $BR-base moved past it" "a commit after the merge: base_unmerge keeps it, said"
 has "$T/out" "tip=turn" "  the commit stands"
 git -C "$T/wtb" reset -q --hard "$merged"
-# each launch takes it (base_took): run_headless and run-vendor before their session, run_rc once its screen started
-check "$(grep -c '^  base_took' "$B/dispatch")" "3" "each road's launch takes the merge (base_took, three roads)"
+# each launch takes it (base_took): run_headless and run-vendor before their session, run_rc once its screen started,
+# and park-prevention S3's run_remedy before its launcher
+check "$(grep -c '^  base_took' "$B/dispatch")" "4" "each road's launch takes the merge (base_took, four roads)"
 check "$(sed -n '/^queue_started() {/,/^}/p' "$B/dispatch" | grep -c 'bm_tip=')" "0" "  queue_started no longer clears it before any turn"
 main_edit f-clash "main side"
 (cd "$T/wtb" && echo branch-side > f-clash && git add -A && git commit -qm clash)
@@ -484,7 +485,16 @@ check "$(git -C "$T/wtb" rev-parse HEAD)" "$own" "  on its own base"
   eval "$callsite"; echo "past the merge lines" ) > "$T/out" 2>&1
 has "$T/out" "FAILED: merging origin/main into $BR-base conflicts (base merge); not running" "  in a Claude build whose merge run refuses: FAILED"
 hasnt "$T/out" "past the merge lines" "  and no run starts"
-check "$(grep -c '^  merge_for=""; ! vendor_pending || merge_for=vendor$' "$B/dispatch")" "1" "  the fire path says which build it is"
+check "$(grep -c '^  if vendor_pending || { \[ -n "\$remedy_code" \] && \[ -n "\$fromq" \]; }; then merge_for=vendor; fi$' "$B/dispatch")" "1" "  the fire path says which build it is (vendor or claimed remedy)"
+merge_for_line=$(sed -n '/^  merge_for=""$/{N;p;}' "$B/dispatch")
+check "$( ( vendor_pending() { return 1; }; remedy_code=merge; fromq=fleet:x; eval "$merge_for_line"; echo "$merge_for" ) )" "vendor" \
+  "  a claimed remedy leaves an origin/main conflict to run-vendor's merge"
+check "$( ( vendor_pending() { return 1; }; remedy_code=merge; fromq=""; eval "$merge_for_line"; echo "$merge_for" ) )" "" \
+  "  a direct non-queued run with DISPATCH_REMEDY stays on the Claude merge road"
+check "$( ( vendor_pending() { return 1; }; remedy_code=""; fromq=fleet:x; eval "$merge_for_line"; echo "$merge_for" ) )" "" \
+  "  a plain claimed Claude build stays on the Claude merge road"
+check "$( ( vendor_pending() { return 0; }; remedy_code=""; fromq=""; eval "$merge_for_line"; echo "$merge_for" ) )" "vendor" \
+  "  a vendor build leaves its conflict to run-vendor's merge"
 check "$(sed -n '/^  if \[ "\$sm_left" = 1 \]; then$/,/^  fi$/p' "$B/dispatch" | grep -c 'after_merge || exit 1; else base_merge || exit 1')" "1" \
   "  a vendor build that fell back to Claude takes the conflict left to run-vendor by its own road"
 # a merge run left alive in the worktree: no run starts beside it, whichever build
@@ -1731,7 +1741,7 @@ DISPATCH_CLAUDE="$T/claude-stub" "$B/dispatch" --probe --repo "$T/s2-repo" --hea
 check "$(git -C "$T/s2-repo" rev-parse HEAD)" "$PROBE_HEAD" "probe merges nothing"
 mv "$T/queue-repo.off2" "$(cfg_own wharf-runs/queue-repo)"
 
-# 7. R11 grep: list the six known main mergers across modules/; a seventh fails it
+# 7. R11 grep: list the known main mergers across modules/; one more fails it
 cat > "$T/check_mergers.py" <<'PY'
 import pathlib, re, sys
 
@@ -1754,6 +1764,8 @@ known = {
     ("modules/wharf-runs/bin/run-vendor", "merge_main"),         # its start and check merges
     ("modules/wharf-runs/bin/run-vendor", "merge_run"),          # a builder turn's open merge
     ("modules/wharf-runs/bin/run-vendor", "merge_prompt"),       # the same merge, a Claude merge run's prompt
+    ("modules/wharf-runs/bin/run-vendor", "remedy_merge"),       # park-prevention S3: a merge remedy's launcher merge
+    ("modules/wharf-runs/bin/run-vendor", "sandbox_prompt"),     # park-prevention S3: a sandbox remedy's snapshot merge
 }
 SH_FN = re.compile(r'(\w+)\(\) *\{')
 PY_FN = re.compile(r'(\s*)def (\w+)\(')
@@ -1808,7 +1820,7 @@ if missing:
 print(f"OK:{len(found)}")
 PY
 REPO_ROOT="$(cd "$B/../../.." && pwd)"
-check "$(python3 "$T/check_mergers.py" "$REPO_ROOT")" "OK:7" "R11 grep: lists exactly the known main mergers' sites across modules/"
+check "$(python3 "$T/check_mergers.py" "$REPO_ROOT")" "OK:9" "R11 grep: lists exactly the known main mergers' sites across modules/"
 mkdir -p "$T/fake-mod/modules/wharf-runs/bin" "$T/fake-mod/modules/other/bin"
 cp "$B/dispatch" "$B/check_ci.py" "$B/run-vendor" "$T/fake-mod/modules/wharf-runs/bin/"
 printf '#!/bin/sh\ngit merge --no-edit origin/main\ngit -C "$wt" merge -m x origin/main\ngit -c a=b merge --no-ff "$tip"\n' > "$T/fake-mod/modules/other/bin/sixth"

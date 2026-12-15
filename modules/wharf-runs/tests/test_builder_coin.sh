@@ -989,6 +989,18 @@ rm -f "$OVR"
 fire worker "argon-high:2:$UNTIL:0"
 check "$(cat "$T/claude.calls" 2>/dev/null | grep -c -- '--model claude-opus-5-5')" "0" "the draw stands (no draw-override): an argon-high word whose pre-flight fails runs no Claude"
 has "$H/fire-worker.log" "the draw stands" "  said in the log"
+# park-prevention S3 (R4): a branch whose own name holds a confidential scope's name falls back at pre-flight, even while
+# the draw stands: no vendor turn may read it (the fixture scope's name in the topic alone, its repos elsewhere)
+seed qz-sealed-sync "Tier: worker"
+echo '{"repos": {}, "scopes": {"open": {"repos": ["*"]}, "qz-sealed": {"repos": ["elsewhere"], "confidential": true}}}' > "$T/repos.json"
+clean
+for w in "gpt-big:3:$UNTIL:0" "argon-high:2:$UNTIL:0"; do
+  : > "$H/fire-qz-sealed-sync.log"
+  fire qz-sealed-sync "$w"
+  check "$(grep -c -- '--model claude-opus-5-5' "$T/claude.calls" 2>/dev/null)|$(grep -c 'the draw stands' "$H/fire-qz-sealed-sync.log")" "1|0" \
+    "a ${w%%:*} word on a branch naming a confidential scope runs Claude though the draw stands (R4)"
+done
+cp "$T/open.json" "$T/repos.json"
 echo claude > "$OVR"
 clean
 fire worker "opus-high:2:$UNTIL:0"

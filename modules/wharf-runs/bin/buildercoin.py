@@ -1072,6 +1072,9 @@ def write_row(arm, a):
         # from the end row alone once the run's record has expired (since framework-overhead S1); the row's own `ts` is its end
         row.update({k: end.get(k) for k in ("conversation", "cost", "overhead_cost", "turns", "rounds", "outcome", "started",
                                             "initial", "ended", "last_answer", "stopped")})
+        if end.get("remedied_by"):
+            # park-prevention S3 (R11): the Claude remedy run (`<code>:<session>`) the step took before this arm's run
+            row["remedied_by"] = str(end["remedied_by"])[:80]
         rmodel = end.get("review_model")
         if not isinstance(rmodel, str) or not rmodel:
             efforts = end.get("review_efforts")

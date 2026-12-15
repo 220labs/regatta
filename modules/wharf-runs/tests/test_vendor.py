@@ -40,6 +40,140 @@ for k in list(os.environ):
 import vendorlib as v
 
 
+class RemedySlotTests(unittest.TestCase):
+    """park-prevention S3's round 1: the remedy's merge run shares the remedy's one slot (dispatch-rc live's SHARE, item 1),
+    and a dead remedy record, which ran no vendor turn, is confirmed at once by the sweep's rescue (item 18)."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=T)
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.rc = importlib.machinery.SourceFileLoader('remedy_slot_rc', str(B / 'dispatch-rc')).load_module()
+        runs = self.root / 'runs'
+        runs.mkdir()
+        p = patch.object(self.rc, 'RUNS', str(runs))
+        p.start(); self.addCleanup(p.stop)
+        self.repo = str(self.root / 'repo')
+        base = {'repo': self.repo, 'topic': 'build', 'pid': os.getpid(), 'mode': 'vendor'}
+        for name, extra in (('rem', {'session': 'sess-rem', 'remedy': 'merge'}), ('arm', {'session': 'sess-arm'}),
+                            ('other', {'session': 'sess-other', 'topic': 'elsewhere'})):
+            (runs / (name + '.json')).write_text(json.dumps(dict(base, **extra)))
+
+    def sessions(self, share):
+        return sorted(st['session'] for _, st in self.rc.live(self.repo, 'merge · build', False, share))
+
+    def test_s3_queued_remedy_initializes_its_session_before_the_claim_fence(self):
+        source = (B / "dispatch").read_text()
+        functions = "\n".join(re.search(r"^" + name + r"\(\) \{[^\n]*\n.*?^\}\n", source,
+                                        re.M | re.S).group(0) for name in ("run_remedy", "queue_start_fence"))
+        script = self.root / "remedy-road.sh"
+        script.write_text("set -u\n" + functions + r'''
+unset sid
+here=$CASE_ROOT; Q=$CASE_ROOT/queue; repo=$CASE_ROOT/repo; topic=build; branch=claude/laptop/build
+fromq=fleet:fixture; landq=; qctx=(--fixture); chain=(FIXTURE=1); prio=force
+remedy_cli=codex; remedy_code=merge; remedy_snap=; self_host=laptop
+wt=$CASE_ROOT; brief=$CASE_ROOT/brief; log=$CASE_ROOT/log; max_s=60
+roomy() { :; }
+refresh_cap() { :; }
+take_lock() { :; }
+qreserved() { echo 0; }
+own_full() { return 1; }
+pcap() { echo 9; }
+start_floor_gate() { echo "floor $*" >> "$CASE_ROOT/events"; }
+skipper_chain() { :; }
+resolve_mode() { mode=default; mode_torn=0; }
+new_state() { sid=sess-remedy; state=$CASE_ROOT/state; echo state >> "$CASE_ROOT/events"; }
+chain_record() { crec=(parent=build); echo chain >> "$CASE_ROOT/events"; }
+record() { echo "record $*" >> "$CASE_ROOT/events"; }
+pstart() { echo fixture; }
+drop_lock() { :; }
+queue_started() { [ "$qstarted" = 1 ]; }
+owed_claim() { :; }
+base_took() { :; }
+base_back() { :; }
+queue_ended() { echo ended >> "$CASE_ROOT/events"; }
+queue_claim() { :; }
+git() { echo "$CASE_ROOT/gd"; }
+python3() {
+  case "$1" in
+    -c) command python3 "$@" ;;
+    "$Q")
+      [ "$2" = started ] && [ "$sid" = sess-remedy ] || return 71
+      case "$*" in *'--session sess-remedy'*) ;; *) return 72;; esac
+      echo "fence $sid" >> "$CASE_ROOT/events" ;;
+    */dispatch-rc) [ "$2" != live ] || echo 0 ;;
+    */run-vendor)
+      echo "launcher receipt=${DISPATCH_MERGE_RECEIPT:-} file=$(cat "$CASE_ROOT/gd/claude/merge-receipt" 2>/dev/null || echo missing)" >> "$CASE_ROOT/events" ;;
+    *) return 73 ;;
+  esac
+  return 0
+}
+env() {
+  local rcpt=""
+  while [ "$1" != python3 ]; do
+    case "$1" in DISPATCH_MERGE_RECEIPT=*) rcpt="${1#DISPATCH_MERGE_RECEIPT=}";; esac
+    shift
+  done
+  DISPATCH_MERGE_RECEIPT="$rcpt" "$@"
+}
+run_remedy
+''')
+        r = subprocess.run(["bash", str(script)], env=dict(os.environ, CASE_ROOT=str(self.root)),
+                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        events = (self.root / "events").read_text().splitlines()
+        self.assertEqual(events[:4], ["floor claude", "state", "chain", "fence sess-remedy"])
+        launch_line = next(e for e in events if e.startswith("launcher "))
+        m = re.match(r"^launcher receipt=([0-9a-f]{32}) file=([0-9a-f]{32}) force$", launch_line)
+        self.assertIsNotNone(m, launch_line)
+        self.assertEqual(m.group(1), m.group(2))
+        self.assertFalse((self.root / "gd/claude/merge-receipt").exists(), "unspent receipt removed after run-vendor exits")
+        self.assertIn("ended", events)
+
+    def test_a_merge_run_shares_only_its_remedys_slot(self):
+        self.assertEqual(self.sessions(None), ['sess-arm', 'sess-other', 'sess-rem'])
+        self.assertEqual(self.sessions('sess-rem'), ['sess-arm', 'sess-other'], "the remedy's slot is its merge run's")
+        self.assertEqual(self.sessions('sess-arm'), ['sess-arm', 'sess-other', 'sess-rem'],
+                         "an arm's own merge run still counts its build, as before")
+
+    def test_own_room_shares_the_remedys_slot_too(self):
+        # round 2's review: the merge run's --start asks own-room before the run cap, which counted the remedy too
+        home, cfg = self.root / 'home', self.root / 'cfg'
+        runs = home / 'Library/Logs/claude-weekly/run-seed-runs'
+        runs.mkdir(parents=True)
+        (cfg / 'wharf-runs').mkdir(parents=True)
+        (cfg / 'wharf-runs/own-cap').write_text('laptop:2\n')
+        base = {'repo': self.repo, 'topic': 'build', 'pid': os.getpid(), 'mode': 'vendor'}
+        (runs / 'rem.json').write_text(json.dumps(dict(base, session='sess-rem', remedy='merge')))
+        (runs / 'other.json').write_text(json.dumps(dict(base, session='sess-other', topic='elsewhere')))
+        def own_room(**env):
+            e = dict(os.environ, HOME=str(home), REGATTA_CONFIG=str(cfg), DISPATCH_HOST='laptop', DISPATCH_RC_VENDORS='0')
+            e.pop('DISPATCH_MERGE_FOR', None)
+            return subprocess.run([sys.executable, str(B / 'dispatch-rc'), 'own-room', self.repo, 'merge · build', '0'],
+                                  env=dict(e, **env), capture_output=True, text=True, timeout=30)
+        r = own_room()
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        r = own_room(DISPATCH_MERGE_FOR='sess-rem')
+        self.assertEqual(r.returncode, 0, "the remedy's merge run takes the remedy's slot: " + r.stdout + r.stderr)
+
+    def test_a_dead_remedy_record_is_confirmed_at_once(self):
+        sys.path.insert(0, str(B))
+        import vendorcheckpoint as c
+        folder = self.root / 'records'
+        folder.mkdir()
+        wt = self.root / 'wt'
+        wt.mkdir()
+        rec = {'mode': 'vendor', 'remedy': 'merge', 'turns': 0, 'session': 'sess-rem', 'wt': str(wt),
+               'branch': 'claude/laptop/build', 'started': 1, 'pid': os.getpid()}
+        (folder / 'rem.json').write_text(json.dumps(rec))
+        key = ('sess-rem', str(wt), 'claude/laptop/build')
+        got = c.rescue(folder)
+        self.assertNotIn(key, got)
+        self.assertEqual(got.why.get(key), 'its vendor process has not ended yet')
+        (folder / 'rem.json').write_text(json.dumps(dict(rec, pid=None)))
+        got = c.rescue(folder)
+        self.assertIn(key, got, got.why)
+
+
 class OwnCapTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=T)
@@ -2067,7 +2201,8 @@ owner = json.load(open(os.path.join(gd, "claude", "owner.json"))).get("session")
 if os.environ.get("MERGE_CALLS"):
     with open(os.environ["MERGE_CALLS"], "a") as out:
         out.write(json.dumps({"argv": a, "merge_for": os.environ.get("DISPATCH_MERGE_FOR"), "owner": owner,
-                              "agent": os.environ.get("REGATTA_BUILD_AGENT")}) + "\n")
+                              "agent": os.environ.get("REGATTA_BUILD_AGENT"),
+                              "merge_live": os.path.exists(os.path.join(gd, "claude", "merge-run-live"))}) + "\n")
 what = os.environ.get("MERGE_STUB")
 log = os.environ.get("DISPATCH_LOG")
 if not what:
@@ -2079,11 +2214,17 @@ rec = {"session": opts["--session-id"], "repo": top, "merge_for": os.environ.get
 if os.environ.get("MERGE_RUN_CONFIG_DIR"):   # dispatch records the login it picked only when it is not the default
     rec["config_dir"] = os.environ["MERGE_RUN_CONFIG_DIR"]
 json.dump(rec, open(os.path.join(runs, "merge-%s.json" % opts["--session-id"]), "w"))
-tip = re.search(r"git merge --no-edit ([0-9a-f]{40})", prompt).group(1)
+m = re.search(r"git merge (--no-edit|--no-ff --no-commit) ([0-9a-f]{40})", prompt)
+tip = m.group(2)
 verdict = re.search(r"Write the file (\S+), one line", prompt).group(1)
 git = lambda *x: subprocess.run(["git", "-C", wt, *x], capture_output=True, text=True)
-assert git("merge", "--no-edit", tip).returncode
+if m.group(1) == "--no-edit":
+    assert git("merge", "--no-edit", tip).returncode
+else:   # park-prevention S3's sandbox remedy: the builder's snapshot opened as a merge, no conflict
+    assert git("merge", "--no-ff", "--no-commit", tip).returncode == 0
 files = git("diff", "--name-only", "--diff-filter=U").stdout.split()
+if what == "stop":   # park-prevention S3's round 1: the launcher's own stop mid-merge (a cancel, a lid, a sign-out)
+    import signal, time; os.kill(os.getppid(), signal.SIGTERM); time.sleep(5); sys.exit(0)
 if what == "hang":   # past VENDOR_MERGE_TIMEOUT, mid-merge: the launcher ends it and resets
     import time; time.sleep(60)
 if what == "fail":
@@ -2097,6 +2238,14 @@ for f in files:
     git("add", f)
 if what in ("commits", "commithang"):   # against the prompt: the launcher resets it off the branch
     git("commit", "-q", "--no-edit")
+if what == "ending":   # park-prevention S3's round 2: dispatch-rc end_run's word on the remedy's record mid-run
+    rec = os.environ["MERGE_ENDING_RECORD"]
+    st = json.load(open(rec)); st["ending"] = "requeued (lid)"; json.dump(st, open(rec, "w"))
+if what == "sandboxmarkers":
+    name = os.environ.get("MERGE_MARKER_PATH", "café.md")
+    with open(os.path.join(wt, name), "a") as out:
+        out.write("<<<<<<< HEAD\nunfinished remedy\n>>>>>>> remedy\n")
+    assert git("add", "--", name).returncode == 0
 if what == "commithang":   # committed, then past VENDOR_MERGE_TIMEOUT: with MERGE_END_FAIL, a session that may still run
     import time; time.sleep(60)
 open(verdict, "w").write("MERGED: suites failed (keel)\n" if what == "suitesfailed" else "MERGED: suites passed\n")
@@ -4846,6 +4995,939 @@ sys.exit(m.main())
                 if what == "commits":
                     self.assertIn("its commit kept as refs/merge-runs/", self.state()["end_reason"])
                     self.assertTrue(v.git(self.wt, "for-each-ref", "refs/merge-runs/"), "the run's head is kept")
+
+    # park-prevention S3 (R9, R10): a vendor hold's one Claude remedy run, its launcher run-vendor --remedy on a host
+    # with a Claude login (no `wharf-runs/only` row): the run's work proved and committed by the launcher, then pushed
+    def claude_row(self):
+        cfg = Path(os.environ["REGATTA_CONFIG"])
+        only = (cfg / "wharf-runs/only").read_text()
+        (cfg / "wharf-runs/only").unlink()
+        self.addCleanup((cfg / "wharf-runs/only").write_text, only)
+
+    def origin_tip(self):
+        r = cmd("git", "--git-dir", self.root / "origin.git", "rev-parse", "-q", "--verify", "refs/heads/claude/laptop/build")
+        return r.stdout.strip() or None
+
+    def remedy(self, code, **env):
+        # Exercise the unreleased internals only in this scratch process. Production has no gate override.
+        driver = self.root / "unreleased-remedy.py"
+        driver.write_text('''import importlib.machinery, importlib.util, sys
+sys.path.insert(0, sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("fixture_remedy", sys.argv[1] + "/run-vendor")
+spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+m.holdcode.REMEDY_READY = True
+sys.argv = ["run-vendor"] + sys.argv[2:]
+sys.exit(m.main())
+''')
+        return cmd(sys.executable, driver, B, self.wt, "--cli", "codex", "--record", self.record,
+                   "--brief", self.brief, "--effort", "xhigh", "--remedy", code,
+                   env=dict(os.environ, MERGE_CALLS=str(self.root / "merge.calls"), **env))
+
+    def test_s3_remedies_are_disabled_until_s11(self):
+        self.claude_row()
+        before = v.git(self.wt, "rev-parse", "HEAD")
+        for code in ("merge", "sandbox"):
+            with self.subTest(code=code):
+                r = self.launch("--remedy", code, MERGE_CALLS=str(self.root / "merge.calls"))
+                self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+                self.assertIn("disabled pending queue-no-eat S11", r.stderr)
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before)
+        self.assertEqual(self.merge_calls(), [])
+        self.assertFalse(self.audit.exists())
+
+    def test_s3_a_merge_remedy_settles_the_conflict_and_pushes_only_after_its_proof(self):
+        self.claude_row()
+        tip = self.conflict_on_main("g.py")
+        before = self.origin_tip()
+        r = self.remedy("merge", MERGE_STUB="resolve")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        s = self.state()
+        self.assertEqual((s["outcome"], s["remedy"], s.get("hold_code")), ("remedied", "merge", None), r.stdout + r.stderr)
+        self.assertEqual((self.wt / "g.py").read_text(), "branch side\nmain side\n")
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        self.assertEqual(cmd("git", "-C", self.wt, "merge-base", "--is-ancestor", tip, head).returncode, 0)
+        self.assertEqual(v.git(self.wt, "log", "-1", "--format=%B", head).splitlines()[-1], "Merge-run: suites passed")
+        self.assertNotEqual(self.origin_tip(), before)
+        self.assertEqual(self.origin_tip(), head, "pushed once the launcher proved and committed the merge")
+        [call] = self.merge_calls()
+        self.assertEqual(call["merge_for"], s["session"])
+        self.assertFalse(self.audit.exists(), "a remedy runs no vendor turn")
+        rows = json.loads((self.repo / ".git/claude/merge-runs.json").read_text())
+        self.assertEqual([r.get("remedy") for r in rows], ["merge"], "its slot is the remedy's own")
+
+    def test_s3_a_merge_remedy_whose_run_holds_pushes_nothing_and_holds_with_its_code(self):
+        self.claude_row()
+        self.conflict_on_main()
+        head, before = v.git(self.wt, "rev-parse", "HEAD"), self.origin_tip()
+        r = self.remedy("merge", MERGE_STUB="fail")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        s = self.state()
+        self.assertEqual((s["outcome"], s["hold_code"]), ("held", "merge"))
+        self.assertIn("the two edits of f.py contradict each other", s["end_reason"])
+        self.assertEqual((v.git(self.wt, "rev-parse", "HEAD"), self.origin_tip()), (head, before), "nothing reached origin")
+        # an unfinished run, whose closing verdict says merged: its launcher judges the tree, never the line (R10)
+        self.record.write_text(json.dumps({"session": "second", "repo": str(self.repo), "topic": "build"}))
+        main = self.git("rev-parse", "HEAD")
+        (self.repo / "f.py").write_text("main again\n")
+        self.git("commit", "-qam", "main again"); self.git("push", "-q", "origin", "main")
+        r = self.remedy("merge", MERGE_STUB="unfinished")
+        s = self.state()
+        self.assertEqual((s["outcome"], s["hold_code"]), ("held", "merge"), r.stdout + r.stderr)
+        self.assertIn("left unmerged paths", s["end_reason"])
+        self.assertEqual((v.git(self.wt, "rev-parse", "HEAD"), self.origin_tip()), (head, before))
+        self.assertNotEqual(main, self.git("rev-parse", "HEAD"))
+
+    def test_s3_a_clean_merge_remedy_needs_no_run(self):
+        self.claude_row()
+        (self.repo / "other.py").write_text("main only\n")
+        self.git("add", "other.py"); self.git("commit", "-qm", "main moved"); self.git("push", "-q", "origin", "main")
+        r = self.remedy("merge", MERGE_STUB="resolve")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("merged cleanly by the launcher", self.state()["end_reason"])
+        self.assertEqual(self.merge_calls(), [])
+        self.assertEqual(self.origin_tip(), v.git(self.wt, "rev-parse", "HEAD"))
+
+    def test_s3_a_remedy_on_a_builder_row_is_refused_for_now(self):
+        self.conflict_on_main()
+        before = self.origin_tip()
+        only_path = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/only"
+        orig_only = only_path.read_text()
+        self.addCleanup(only_path.write_text, orig_only)
+        initial = self.state()
+        for content in ("codex\n", "agy\n", ""):
+            with self.subTest(only=content):
+                only_path.write_text(content)
+                self.record.write_text(json.dumps(initial))
+                r = self.remedy("merge", MERGE_STUB="resolve")
+                self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+                self.assertIn("never a builder row", r.stderr)
+                self.assertEqual((self.merge_calls(), self.origin_tip()), ([], before))
+
+    def sandbox_snapshot(self, push=True, name="new.py", text="the builder's work\n"):
+        """The builder's uncommitted work, saved as a snapshot commit on the branch's tip and (PUSH) on origin's wip ref."""
+        (self.wt / name).write_text(text)
+        v.git(self.wt, "add", name)
+        tree = v.git(self.wt, "write-tree")
+        snap = v.git(self.wt, "commit-tree", tree, "-p", "HEAD", "-m", "snapshot\n\nRegatta-Vendor-Snapshot: 1")
+        v.git(self.wt, "reset", "-q", "--hard", "HEAD")
+        if push:
+            v.git(self.wt, "push", "-q", "origin", "%s:refs/wip/claude/laptop/build" % snap)
+        else:
+            v.git(self.wt, "update-ref", "refs/keep/unpushed", snap)
+        return snap
+
+    def test_s3_a_sandbox_remedy_starts_from_the_pushed_snapshot(self):
+        self.claude_row()
+        snap = self.sandbox_snapshot()
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        s = self.state()
+        self.assertEqual((s["outcome"], s["remedy_snap"]), ("remedied", snap), r.stdout + r.stderr)
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        self.assertEqual(v.git(self.wt, "show", head + ":new.py"), "the builder's work")
+        self.assertEqual(v.git(self.wt, "log", "-1", "--format=%B", head).splitlines()[-1], "Merge-run: suites passed")
+        self.assertEqual(self.origin_tip(), head)
+        [call] = self.merge_calls()
+        self.assertIn("git merge --no-ff --no-commit " + snap, call["argv"][1])
+
+    def test_s3_a_remedy_stopped_by_a_signal_records_a_stop_never_a_hold(self):
+        # round 1's review, item 5: a stop mid-merge is the queue's to hand back (vendor_end_op reads `stopped`), never
+        # a failed remedy that parks the job for the owner
+        self.claude_row()
+        self.conflict_on_main()
+        head, before = v.git(self.wt, "rev-parse", "HEAD"), self.origin_tip()
+        r = self.remedy("merge", MERGE_STUB="stop")
+        s = self.state()
+        self.assertEqual((s["outcome"], s["stopped"], s["remedy"]), ("held", True, "merge"), r.stdout + r.stderr)
+        self.assertTrue(s["end_reason"].startswith("launcher stopped by signal"), s["end_reason"])
+        self.assertNotIn("hold_code", s)
+        self.assertEqual((v.git(self.wt, "rev-parse", "HEAD"), self.origin_tip()), (head, before), "nothing reached origin")
+        self.assertNotEqual(cmd("git", "-C", self.wt, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode, 0,
+                            "the open merge is undone")
+        # landing fix round: a stopped remedy's ledger row is interrupted, so its retry on the same host and tip runs
+        self.record.write_text(json.dumps({"session": "retry-after-stop", "repo": str(self.repo), "topic": "build"}))
+        r = self.remedy("merge", MERGE_STUB="resolve")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()["outcome"], "remedied", r.stdout + r.stderr)
+        self.assertEqual(self.origin_tip(), v.git(self.wt, "rev-parse", "HEAD"))
+
+    def test_s3_a_remedy_ledger_handles_live_dead_and_repeated_waits(self):
+        # landing fix round: merge_run treats a remedy's own ledger row as cli=="claude" does — live launcher waits
+        # (exit 4), dead/reused-pid started row retries, and repeated start refusals keep waiting instead of holding
+        self.claude_row()
+        tip = self.conflict_on_main("h.py")
+        before = self.origin_tip()
+        ledger = self.repo / ".git/claude/merge-runs.json"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        initial = self.state()
+        # 1. live remedy launcher: exit 4 (ForNow), nothing spent or pushed
+        ledger.write_text(json.dumps([{"branch": "claude/laptop/build", "main": tip, "remedy": "merge",
+                                       "session": "live-rem", "at": int(time.time()), "outcome": "started",
+                                       "pid": os.getpid()}]))
+        r = self.remedy("merge", MERGE_STUB="resolve")
+        self.assertEqual((r.returncode, self.origin_tip()), (4, before), r.stdout + r.stderr)
+        self.assertIn("may still run", r.stderr)
+        self.assertEqual(self.merge_calls(), [])
+        # 2. repeated start refusals past MERGE_WAITS: still exit 4 (never MergeHeld)
+        ledger.write_text(json.dumps([{"branch": "claude/laptop/build", "main": tip, "remedy": "merge",
+                                       "session": "wait-rem", "at": int(time.time()), "outcome": "waiting",
+                                       "waits": 10}]))
+        self.record.write_text(json.dumps(initial))
+        r = self.remedy("merge", MERGE_STUB="")
+        self.assertEqual((r.returncode, self.origin_tip()), (4, before), r.stdout + r.stderr)
+        self.assertEqual(json.loads(ledger.read_text())[0]["outcome"], "waiting")
+        # 3. crashed/dead-pid started row (interrupted): retried and settled cleanly
+        dead = subprocess.Popen([sys.executable, "-c", ""])
+        dead.wait()
+        ledger.write_text(json.dumps([{"branch": "claude/laptop/build", "main": tip, "remedy": "merge",
+                                       "session": "dead-rem", "at": int(time.time()), "outcome": "started",
+                                       "pid": dead.pid, "pid_start": "Mon Jan 1 00:00:00 2020"}]))
+        self.record.write_text(json.dumps(initial))
+        r = self.remedy("merge", MERGE_STUB="resolve")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()["outcome"], "remedied", r.stdout + r.stderr)
+        self.assertEqual(self.origin_tip(), v.git(self.wt, "rev-parse", "HEAD"))
+        calls = self.merge_calls()
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[-1]["merge_live"], "MERGE_LIVE stands while the remedy's merge_run works")
+        gd = Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude"
+        self.assertFalse((gd / "merge-run-live").exists(), "MERGE_LIVE is cleared after merge_run exits")
+
+    def test_s3_a_remedy_holds_on_preexisting_merge_head_without_aborting(self):
+        self.claude_row()
+        before = self.origin_tip()
+        # Open an unrelated merge with staged work and verify remedy() holds without aborting it.
+        v.git(self.wt, "branch", "other-side", "HEAD")
+        (self.wt / "other.txt").write_text("unrelated staged change\n")
+        v.git(self.wt, "add", "other.txt")
+        other_tip = v.git(self.wt, "commit-tree", v.git(self.wt, "write-tree"), "-p", "HEAD", "-m", "other")
+        v.git(self.wt, "reset", "-q", "--hard", "HEAD")
+        v.git(self.wt, "merge", "--no-ff", "--no-commit", other_tip)
+        self.assertEqual(cmd("git", "-C", self.wt, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode, 0)
+        r = self.remedy("merge", MERGE_STUB="resolve")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        s = self.state()
+        self.assertEqual((s["outcome"], s["hold_code"]), ("held", "other"), r.stdout + r.stderr)
+        self.assertIn("already open", s["end_reason"])
+        self.assertEqual(cmd("git", "-C", self.wt, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode, 0,
+                         "pre-existing MERGE_HEAD must not be aborted")
+        self.assertTrue((self.wt / "other.txt").exists(), "pre-existing merge work must stay intact")
+        self.assertEqual((self.merge_calls(), self.origin_tip()), ([], before))
+
+    def test_s3_a_remedy_refuses_unproven_ancestor_and_marks_merge_live(self):
+        self.claude_row()
+        tip = self.conflict_on_main("rogue.py")
+        v.git(self.wt, "push", "-q", "origin", "HEAD:refs/heads/claude/laptop/build")
+        v.git(self.wt, "fetch", "-q", "origin")
+        before = self.origin_tip()
+        head_before = v.git(self.wt, "rev-parse", "HEAD")
+        gd = Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude"
+        gd.mkdir(parents=True, exist_ok=True)
+        # 1. live MERGE_LIVE mark makes a concurrent remedy wait (exit 4)
+        (gd / "merge-run-live").write_text(json.dumps({"pid": os.getpid(), "at": int(time.time()),
+                                                       "branch": "claude/laptop/build"}))
+        r = self.remedy("merge", MERGE_STUB="resolve")
+        self.assertEqual((r.returncode, self.origin_tip()), (4, before), r.stdout + r.stderr)
+        self.assertIn("may still work", r.stderr)
+        (gd / "merge-run-live").unlink()
+        # 2. rogue merge commit on HEAD beside an interrupted started ledger row: holds, pushes nothing (R10)
+        dead = subprocess.Popen([sys.executable, "-c", ""])
+        dead.wait()
+        ledger = self.repo / ".git/claude/merge-runs.json"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(json.dumps([{"branch": "claude/laptop/build", "main": tip, "remedy": "merge",
+                                       "session": "killed-rem", "at": int(time.time()), "outcome": "started",
+                                       "pid": dead.pid}]))
+        v.git(self.wt, "merge", "-s", "ours", "--no-edit", tip)
+        self.record.write_text(json.dumps({"session": "retry-rogue-merge", "repo": str(self.repo), "topic": "build"}))
+        r = self.remedy("merge", MERGE_STUB="resolve")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        s = self.state()
+        self.assertEqual((s["outcome"], s["hold_code"]), ("held", "merge"), r.stdout + r.stderr)
+        self.assertIn("unproven merge", s["end_reason"])
+        self.assertEqual(self.origin_tip(), before, "rogue merge commit must never reach origin")
+        # 3. rogue sandbox commit on HEAD with no merged ledger row and not on origin/<branch>: holds, pushes nothing
+        v.git(self.wt, "reset", "-q", "--hard", head_before)
+        ledger.write_text("[]")
+        snap = self.sandbox_snapshot(name="rogue-sb.py", text="unproven\n")
+        v.git(self.wt, "merge", "--no-ff", "--no-edit", snap)
+        self.record.write_text(json.dumps({"session": "retry-rogue-sb", "repo": str(self.repo), "topic": "build"}))
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        s = self.state()
+        self.assertEqual((s["outcome"], s["hold_code"]), ("held", "sandbox"), r.stdout + r.stderr)
+        self.assertIn("unproven", s["end_reason"])
+        self.assertEqual(self.origin_tip(), before, "rogue sandbox commit must never reach origin")
+
+    def remedy_ledger(self, *rows):
+        ledger = self.repo / ".git/claude/merge-runs.json"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(json.dumps([dict({"branch": "claude/laptop/build", "session": "s-%d" % i,
+                                            "at": int(time.time())}, **row) for i, row in enumerate(rows)]))
+
+    def main_moves(self, name):
+        """origin's main gains NAME, which merges cleanly into the branch; its tip."""
+        (self.repo / name).write_text("main later\n")
+        self.git("add", name); self.git("commit", "-qm", "main moved: " + name); self.git("push", "-q", "origin", "main")
+        return self.git("rev-parse", "HEAD")
+
+    def test_s3_a_remedy_holds_an_orphaned_merge_under_a_newer_main_in_any_slot(self):
+        # the fix round's item 1: an orphaned session's merge of T1, then main at T2, merged by the remedy or by
+        # dispatch's base merge, whatever slot its row is in: nothing reaches origin
+        self.claude_row()
+        t1 = self.conflict_on_main("orphan.py")
+        v.git(self.wt, "push", "-q", "origin", "HEAD:refs/heads/claude/laptop/build")
+        before = self.origin_tip()
+        v.git(self.wt, "merge", "-s", "ours", "--no-edit", t1)   # the orphaned session committed its merge itself
+        rogue = v.git(self.wt, "rev-parse", "HEAD")
+        self.main_moves("later.py")
+        initial = self.state()
+        for slot in ("merge", None):
+            for base_merged in (False, True):
+                with self.subTest(slot=slot, base_merged=base_merged):
+                    v.git(self.wt, "reset", "-q", "--hard", rogue)
+                    self.remedy_ledger(dict({"main": t1, "outcome": "stopped"}, **({"remedy": slot} if slot else {})))
+                    if base_merged:
+                        v.git(self.wt, "fetch", "-q", "origin")
+                        v.git(self.wt, "merge", "--no-edit", "origin/main")
+                    self.record.write_text(json.dumps(initial))
+                    r = self.remedy("merge", MERGE_STUB="resolve")
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    s = self.state()
+                    self.assertEqual((s["outcome"], s["hold_code"]), ("held", "merge"), r.stdout + r.stderr)
+                    self.assertIn("%s, a merge of main %s" % (rogue[:12], t1[:12]), s["end_reason"])
+                    self.assertEqual((self.origin_tip(), self.merge_calls()), (before, []))
+
+    def test_s3_a_remedy_passes_a_run_that_started_no_session_or_was_undone(self):
+        # the fix round's item 2: a `waiting` row ran no session, and a run undone before a plain merge of its main
+        # left no commit of its own; neither holds, on origin already or merged here since
+        self.claude_row()
+        tip = self.main_moves("plain.py")
+        v.git(self.wt, "fetch", "-q", "origin")
+        v.git(self.wt, "merge", "--no-edit", "origin/main")
+        initial = self.state()
+        rows = [{"main": tip, "outcome": "waiting", "remedy": "merge"}, {"main": tip, "outcome": "stopped"},
+                {"main": tip, "outcome": "waiting", "remedy": "sandbox"}]
+        for pushed in (False, True):
+            with self.subTest(pushed=pushed):
+                if pushed:
+                    v.git(self.wt, "push", "-q", "origin", "HEAD:refs/heads/claude/laptop/build")
+                self.remedy_ledger(*rows)
+                self.record.write_text(json.dumps(initial))
+                r = self.remedy("merge", MERGE_STUB="resolve")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(self.state()["outcome"], "remedied", r.stdout + r.stderr)
+                self.assertEqual(self.origin_tip(), v.git(self.wt, "rev-parse", "HEAD"))
+
+    def test_s3_a_sandbox_retry_publishes_its_proven_commit_under_a_clean_base_merge(self):
+        # the fix round's item 3: the remedy's proven commit H1, its push interrupted, then dispatch's base merge of a
+        # newer main (H2): the retry publishes H2; a merge that changed anything beyond main's holds
+        self.claude_row()
+        snap = self.sandbox_snapshot(name="proven.py")
+        v.git(self.wt, "merge", "--no-ff", "--no-edit", snap)
+        h1 = v.git(self.wt, "rev-parse", "HEAD")
+        self.remedy_ledger({"main": snap, "remedy": "sandbox", "outcome": "merged", "head": h1})
+        self.main_moves("newer.py")
+        v.git(self.wt, "fetch", "-q", "origin")
+        initial = self.state()
+        v.git(self.wt, "merge", "--no-commit", "origin/main")
+        (self.wt / "extra.py").write_text("not main's\n")
+        v.git(self.wt, "add", "extra.py"); v.git(self.wt, "commit", "-qm", "a merge with more than main")
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no proven remedy merge row", self.state()["end_reason"])
+        self.assertIsNone(self.origin_tip())
+        v.git(self.wt, "reset", "-q", "--hard", h1)
+        v.git(self.wt, "merge", "--no-edit", "origin/main")
+        h2 = v.git(self.wt, "rev-parse", "HEAD")
+        self.record.write_text(json.dumps(initial))
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.state()["outcome"], self.origin_tip()), ("remedied", h2))
+        self.assertEqual(self.merge_calls(), [], "the retry needs no Claude run")
+
+    def test_s3_a_remedy_propagates_signal_stop_across_fetch_planmerge_and_protected_dropped(self):
+        self.claude_row()
+        self.conflict_on_main("sig.py")
+        # Create a snapshot that deletes a tracked file so protected_dropped enters safe_names
+        (self.wt / "drop.py").write_text("tracked\n")
+        v.git(self.wt, "add", "drop.py")
+        v.git(self.wt, "commit", "-qm", "add drop")
+        v.git(self.wt, "push", "-q", "origin", "HEAD:refs/heads/claude/laptop/build")
+        (self.wt / "drop.py").unlink()
+        v.git(self.wt, "rm", "-q", "drop.py")
+        snap_del = v.git(self.wt, "commit-tree", v.git(self.wt, "write-tree"), "-p", "HEAD",
+                         "-m", "snapshot\n\nRegatta-Vendor-Snapshot: 1")
+        v.git(self.wt, "reset", "-q", "--hard", "HEAD")
+        v.git(self.wt, "push", "-q", "origin", "%s:refs/wip/claude/laptop/build" % snap_del)
+        driver = self.root / "sig-remedy.py"
+        driver.write_text('''import importlib.machinery, importlib.util, os, sys
+sys.path.insert(0, sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("sig_remedy", sys.argv[1] + "/run-vendor")
+spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+m.holdcode.REMEDY_READY = True
+where = os.environ["SIG_WHERE"]
+sig = m.v.Refused("launcher stopped by signal 15")
+if where == "fetch":
+    real_git = m.v.git
+    def fake_git(wt, *args, **kw):
+        if args and args[0] == "fetch":
+            raise sig
+        return real_git(wt, *args, **kw)
+    m.v.git = fake_git
+elif where == "planmerge":
+    def fake_settle(*a, **kw):
+        raise sig
+    m.planmerge.settle = fake_settle
+elif where == "protected":
+    import vendorcheckpoint
+    def fake_safe(self, names):
+        raise sig
+    vendorcheckpoint.Checkpoints.safe_names = fake_safe
+sys.argv = ["run-vendor"] + sys.argv[2:]
+sys.exit(m.main())
+''')
+        for where, code, extra in (("fetch", "merge", {}), ("planmerge", "merge", {}),
+                                   ("protected", "sandbox", {"DISPATCH_REMEDY_SNAP": snap_del})):
+            with self.subTest(where=where):
+                self.record.write_text(json.dumps({"session": "sig-" + where, "repo": str(self.repo), "topic": "build"}))
+                r = cmd(sys.executable, driver, B, self.wt, "--cli", "codex", "--record", self.record,
+                        "--brief", self.brief, "--remedy", code,
+                        env=dict(os.environ, SIG_WHERE=where, MERGE_CALLS=str(self.root / "merge.calls"), **extra))
+                s = self.state()
+                self.assertEqual((r.returncode, s["stopped"]), (1, True), r.stdout + r.stderr)
+                self.assertNotIn("hold_code", s, r.stdout + r.stderr)
+                self.assertTrue(s["end_reason"].startswith("launcher stopped by signal"), s["end_reason"])
+                self.assertEqual(self.merge_calls(), [], "signal stop must never start merge_run")
+                self.assertNotEqual(cmd("git", "-C", self.wt, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode, 0)
+
+    def test_s3_a_sandbox_snapshot_with_markers_under_a_non_ascii_name_holds(self):
+        # Marker-shaped fixtures in the snapshot are allowed; new markers from the remedy still hold (round 2).
+        self.claude_row()
+        snap = self.sandbox_snapshot(name="café.md", text="<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n")
+        before = self.origin_tip()
+        r = self.remedy("sandbox", MERGE_STUB="sandboxmarkers", DISPATCH_REMEDY_SNAP=snap)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        s = self.state()
+        self.assertEqual((s["outcome"], s["hold_code"]), ("held", "sandbox"), r.stdout + r.stderr)
+        self.assertIn("conflict markers in café.md", s["end_reason"])
+        self.assertEqual(self.origin_tip(), before, "nothing reached origin")
+
+    def test_s3_a_sandbox_remedy_keeps_marker_shaped_fixture_text_from_the_snapshot(self):
+        self.claude_row()
+        text = "<<<<<<< HEAD\nfixture\n=======\nfixture\n>>>>>>> main\n"
+        snap = self.sandbox_snapshot(name="café.md", text=text)
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.wt / "café.md").read_text(), text)
+        self.assertEqual(self.origin_tip(), v.git(self.wt, "rev-parse", "HEAD"))
+
+    def test_s3_a_sandbox_remedy_checks_markers_in_files_outside_the_snapshot(self):
+        self.claude_row()
+        snap = self.sandbox_snapshot()
+        before = self.origin_tip()
+        r = self.remedy("sandbox", MERGE_STUB="sandboxmarkers", DISPATCH_REMEDY_SNAP=snap,
+                        MERGE_MARKER_PATH="new-conflict.md")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("conflict markers in new-conflict.md", self.state()["end_reason"])
+        self.assertEqual(self.origin_tip(), before)
+
+    def test_s3_an_unpushed_sandbox_snapshot_holds_with_no_run(self):
+        self.claude_row()
+        snap = self.sandbox_snapshot(push=False)
+        before = self.origin_tip()
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        s = self.state()
+        self.assertEqual((s["outcome"], s["hold_code"]), ("held", "sandbox"))
+        self.assertIn("is not on origin", s["end_reason"])
+        self.assertEqual((self.merge_calls(), self.origin_tip()), ([], before))
+
+    def test_s3_a_remedy_records_its_own_pid_and_an_end_asked_mid_run_pushes_nothing(self):
+        # round 2's review: dispatch-rc's end signals the record's pid, so it must be the launcher's, and an `ending`
+        # written while the remedy ran is the end's reason, a stop, never overwritten by the launcher's own save
+        self.claude_row()
+        self.conflict_on_main()
+        before = self.origin_tip()
+        d = self.state(); d["pid"] = os.getpid(); self.record.write_text(json.dumps(d))
+        r = self.remedy("merge", MERGE_STUB="ending", MERGE_ENDING_RECORD=str(self.record))
+        s = self.state()
+        self.assertEqual((s["stopped"], s["end_reason"], s["ending"]), (True, "requeued (lid)", "requeued (lid)"),
+                         r.stdout + r.stderr)
+        self.assertNotEqual(s["pid"], os.getpid(), "the launcher's own pid, not its caller's")
+        self.assertIn("proc_start", s)
+        self.assertNotIn("hold_code", s)
+        self.assertEqual(self.origin_tip(), before, "nothing reached origin after the end was asked")
+
+    def test_s3_a_snapshot_fetch_that_does_not_answer_is_a_wait_never_a_hold(self):
+        # round 2's review: a blip on the refs/wip fetch spends no remedy, as one on main's fetch does not
+        self.claude_row()
+        snap = self.sandbox_snapshot()
+        stub = self.root / "blipgit"
+        stub.mkdir()
+        real = shutil.which("git")
+        (stub / "git").write_text('#!/bin/sh\ncase "$*" in *fetch*refs/wip/*) echo "fatal: unable to access: '
+                                  'The requested URL returned error: 503" >&2; exit 128;; esac\nexec %s "$@"\n' % real)
+        (stub / "git").chmod(0o755)
+        before = self.origin_tip()
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap,
+                        PATH="%s:%s" % (stub, os.environ["PATH"]))
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("did not answer", r.stderr)
+        self.assertEqual(self.state()["exit"], 4, "the queue hands an exit 4 back (vendor_end_op), spending nothing")
+        self.assertEqual((self.merge_calls(), self.origin_tip()), ([], before))
+
+    def test_s3_a_snapshot_fetch_timeout_leaves_the_remedy_available(self):
+        self.claude_row()
+        snap = self.sandbox_snapshot()
+        driver = self.root / "fetch-timeout.py"
+        driver.write_text('''import importlib.machinery, importlib.util, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("timeout_remedy", sys.argv[1] + "/run-vendor")
+spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+m.holdcode.REMEDY_READY = True
+real = subprocess.run
+def run(argv, *args, **kw):
+    if "fetch" in argv and any(str(x).startswith("+refs/wip/") for x in argv):
+        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+    return real(argv, *args, **kw)
+subprocess.run = run
+sys.argv = ["run-vendor"] + sys.argv[2:]
+sys.exit(m.main())
+''')
+        state = dict(self.state(), mode="vendor", remedy="sandbox")
+        self.record.write_text(json.dumps(state))
+        before = self.origin_tip()
+        r = cmd(sys.executable, driver, B, self.wt, "--cli", "codex", "--record", self.record,
+                "--brief", self.brief, "--remedy", "sandbox",
+                env=dict(os.environ, DISPATCH_REMEDY_SNAP=snap, MERGE_CALLS=str(self.root / "merge.calls")))
+        rec = self.state()
+        self.assertEqual((r.returncode, rec["exit"]), (4, 4), r.stdout + r.stderr)
+        self.assertIn("fetch timed out", rec["end_reason"])
+        self.assertEqual((self.merge_calls(), self.origin_tip(), rec.get("turns", 0)), ([], before, 0))
+        q = v.common.load_source("timeout_remedy_queue", str(B / "dispatch-queue"))
+        entry = {"remedy": {"code": "sandbox", "main": "1" * 40},
+                 "remedies": [{"code": "sandbox", "main": "1" * 40, "outcome": "queued"}]}
+        kept = copy.deepcopy(entry)
+        self.assertIsNone(q.vendor_end_op("fixture", entry, rec, str(self.repo), "laptop", "fleet:fixture"))
+        self.assertEqual(entry, kept, "exit 4 makes no terminal remedy settle")
+        self.assertIsNone(q.remedy_spent(entry, "sandbox", "1" * 40))
+        self.record.write_text(json.dumps(state))
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_s3_a_missing_snapshot_ref_is_terminal_under_an_inherited_locale(self):
+        self.claude_row()
+        snap = self.sandbox_snapshot()
+        stub = self.root / "localized-git"
+        stub.mkdir()
+        real = shutil.which("git")
+        (stub / "git").write_text('#!/bin/sh\ncase "$*" in *fetch*refs/wip/*)\n'
+                                  '  if [ "$LC_ALL" = C ]; then printf "%%s\\n" "fatal: couldn\x27t find remote ref refs/wip/gone" >&2;\n'
+                                  '  else printf "%%s\\n" "fatal: reference distante absente" >&2; fi\n'
+                                  '  exit 128;; esac\nexec %s "$@"\n' % real)
+        (stub / "git").chmod(0o755)
+        before = self.origin_tip()
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap,
+                        PATH="%s:%s" % (stub, os.environ["PATH"]), LC_ALL="fr_FR.UTF-8")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.state()["hold_code"], "sandbox", r.stdout + r.stderr)
+        self.assertIn("is not on origin", self.state()["end_reason"])
+        self.assertEqual((self.merge_calls(), self.origin_tip()), ([], before))
+
+    def test_s3_a_builders_dirt_that_origin_holds_as_a_snapshot_is_spent(self):
+        # round 2's review: the builder that held keeps its uncommitted work after the remedy committed it elsewhere;
+        # that dirt, exactly a snapshot origin's branch holds, is reset so the arm's next fire fast-forwards
+        sys.path.insert(0, str(B))
+        import vendorcheckpoint as c
+        (self.wt / "f.py").write_text("the builder's edit\n")
+        (self.wt / "new.py").write_text("the builder's new file\n")
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        tree = c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).tree(head)
+        snap = v.git(self.wt, "commit-tree", tree, "-p", head, "-m", "snapshot\n\n" + c.TAG)
+        merged = v.git(self.wt, "commit-tree", tree, "-p", head, "-p", snap, "-m", "the remedy's merge")
+        v.git(self.wt, "push", "-q", "origin", "%s:refs/heads/claude/laptop/build" % merged)
+        v.git(self.wt, "fetch", "-q", "origin")
+        remote = "origin/claude/laptop/build"
+        (self.wt / "extra.txt").write_text("not the snapshot's\n")
+        self.assertIsNone(c.spent_dirt(self.wt, remote), "dirt the snapshot does not hold stays")
+        self.assertTrue((self.wt / "extra.txt").exists())
+        self.assertEqual((self.wt / "f.py").read_text(), "the builder's edit\n")
+        (self.wt / "extra.txt").unlink()
+        said = c.spent_dirt(self.wt, remote)
+        self.assertIn("snapshot %s" % snap[:12], said or "")
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+        self.assertEqual(cmd("git", "-C", self.wt, "merge", "--ff-only", remote).returncode, 0)
+        self.assertEqual((self.wt / "new.py").read_text(), "the builder's new file\n")
+
+    def test_s3_a_builders_moved_file_that_origin_holds_is_spent(self):
+        # fix round, round 2: a move is a deletion and a new file in the dirt, and both paths of the snapshot's diff
+        import vendorcheckpoint as c
+        (self.wt / "big.txt").write_text("".join("line %d of a file the builder moves\n" % i for i in range(40)))
+        v.git(self.wt, "add", "big.txt"); v.git(self.wt, "commit", "-qm", "a file to move")
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        os.rename(self.wt / "big.txt", self.wt / "moved.txt")
+        with open(self.wt / "moved.txt", "a") as f:
+            f.write("one more line\n")
+        tree = c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).tree(head)
+        snap = v.git(self.wt, "commit-tree", tree, "-p", head, "-m", "snapshot\n\n" + c.TAG)
+        merged = v.git(self.wt, "commit-tree", tree, "-p", head, "-p", snap, "-m", "the remedy's merge")
+        v.git(self.wt, "push", "-q", "origin", "%s:refs/heads/claude/laptop/build" % merged)
+        v.git(self.wt, "fetch", "-q", "origin")
+        self.assertIn("R", v.git(self.wt, "diff", "--name-status", head, snap), "git reads the move as a rename")
+        said = c.spent_dirt(self.wt, "origin/claude/laptop/build")
+        self.assertIn("snapshot %s" % snap[:12], said or "")
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+        self.assertEqual(cmd("git", "-C", self.wt, "merge", "--ff-only", "origin/claude/laptop/build").returncode, 0)
+
+    def test_s3_a_builders_ignored_descendants_are_never_spent(self):
+        import vendorcheckpoint as c
+        item = self.wt / "item"
+        item.write_text("tracked file\n")
+        (self.wt / ".gitignore").write_text("item/.env\nitem/ignored/cache.bin\n")
+        v.git(self.wt, "add", "item", ".gitignore")
+        v.git(self.wt, "commit", "-qm", "tracked file to be restored")
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        item.unlink()
+        (item / "ignored").mkdir(parents=True)
+        (item / "saved.txt").write_text("the builder's saved work\n")
+        (item / ".env").write_text("ignored fixture\n")
+        (item / "ignored/cache.bin").write_bytes(b"ignored nested fixture\n")
+        tree = c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).tree(head)
+        snap = v.git(self.wt, "commit-tree", tree, "-p", head, "-m", "snapshot\n\n" + c.TAG)
+        merged = v.git(self.wt, "commit-tree", tree, "-p", head, "-p", snap, "-m", "the remedy's merge")
+        v.git(self.wt, "push", "-q", "origin", "%s:refs/heads/claude/laptop/build" % merged)
+        v.git(self.wt, "fetch", "-q", "origin")
+        status = v.git(self.wt, "status", "--porcelain", "--untracked-files=all")
+        index = v.git(self.wt, "diff", "--cached", "--raw")
+        self.assertNotIn(".env", status)
+        self.assertNotIn("cache.bin", v.git(self.wt, "ls-tree", "-r", "--name-only", snap))
+        self.assertIsNone(c.spent_dirt(self.wt, "origin/claude/laptop/build"))
+        self.assertEqual((item / ".env").read_text(), "ignored fixture\n")
+        self.assertEqual((item / "ignored/cache.bin").read_bytes(), b"ignored nested fixture\n")
+        self.assertEqual((item / "saved.txt").read_text(), "the builder's saved work\n")
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), head)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain", "--untracked-files=all"), status)
+        self.assertEqual(v.git(self.wt, "diff", "--cached", "--raw"), index)
+
+    def test_s3_spent_dirt_skips_restored_file_and_symlink_parents(self):
+        import vendorcheckpoint as c
+        # 1. Tracked symlink replaced by a directory holding an untracked file: reset restores the symlink,
+        #    and spent_dirt must not traverse the restored symlink to delete outside files.
+        outside = self.root / "outside-target"
+        outside.mkdir()
+        victim = outside / "bar.py"
+        victim.write_text("must not be deleted\n")
+        os.symlink(str(outside), self.wt / "lnk")
+        v.git(self.wt, "add", "lnk")
+        v.git(self.wt, "commit", "-qm", "tracked symlink")
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "lnk").unlink()
+        (self.wt / "lnk").mkdir()
+        (self.wt / "lnk/bar.py").write_text("builder file inside dir\n")
+        (self.wt / "extra.py").write_text("another untracked file\n")
+        tree = c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).tree(head)
+        snap = v.git(self.wt, "commit-tree", tree, "-p", head, "-m", "snapshot\n\n" + c.TAG)
+        merged = v.git(self.wt, "commit-tree", tree, "-p", head, "-p", snap, "-m", "the remedy's merge")
+        v.git(self.wt, "push", "-q", "origin", "%s:refs/heads/claude/laptop/build" % merged)
+        v.git(self.wt, "fetch", "-q", "origin")
+        said = c.spent_dirt(self.wt, "origin/claude/laptop/build")
+        self.assertIn("snapshot %s" % snap[:12], said or "")
+        self.assertTrue((self.wt / "lnk").is_symlink(), "tracked symlink restored")
+        self.assertTrue(victim.exists(), "outside symlink target file must not be deleted")
+        self.assertEqual(victim.read_text(), "must not be deleted\n")
+        self.assertFalse((self.wt / "extra.py").exists(), "plain untracked file cleaned")
+        self.assertEqual(v.git(self.wt, "status", "--porcelain", "--untracked-files=all"), "")
+        # 2. Tracked regular file replaced by a directory holding an untracked file beside another untracked file:
+        #    spent_dirt must not abort on NotADirectoryError and must clean the remaining untracked file too.
+        item = self.wt / "item"
+        item.write_text("tracked file\n")
+        v.git(self.wt, "add", "item")
+        v.git(self.wt, "commit", "-qm", "tracked regular file")
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        item.unlink()
+        item.mkdir()
+        (item / "saved.txt").write_text("saved inside dir\n")
+        (self.wt / "z_after.py").write_text("untracked after item\n")
+        (self.wt / "f.py").write_text("tracked edit\n")
+        tree = c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).tree(head)
+        snap = v.git(self.wt, "commit-tree", tree, "-p", head, "-m", "snapshot\n\n" + c.TAG)
+        merged = v.git(self.wt, "commit-tree", tree, "-p", head, "-p", snap, "-m", "the remedy's merge")
+        v.git(self.wt, "push", "-qf", "origin", "%s:refs/heads/claude/laptop/build" % merged)
+        v.git(self.wt, "fetch", "-q", "origin")
+        said = c.spent_dirt(self.wt, "origin/claude/laptop/build")
+        self.assertIn("snapshot %s" % snap[:12], said or "")
+        self.assertTrue(item.is_file(), "tracked regular file restored")
+        self.assertFalse((self.wt / "z_after.py").exists(), "later untracked file cleaned without NotADirectoryError abort")
+        self.assertEqual(v.git(self.wt, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_s3_a_builders_dirty_protected_file_is_never_spent(self):
+        import vendorcheckpoint as c
+        protected = self.wt / ".env"
+        protected.write_text("tracked fixture\n")
+        v.git(self.wt, "add", "-f", ".env")
+        v.git(self.wt, "commit", "-qm", "tracked protected fixture")
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        protected.write_text("unpublished fixture\n")
+        (self.wt / "f.py").write_text("the builder's edit\n")
+        tree = c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).tree(head)
+        snap = v.git(self.wt, "commit-tree", tree, "-p", head, "-m", "snapshot\n\n" + c.TAG)
+        merged = v.git(self.wt, "commit-tree", tree, "-p", head, "-p", snap, "-m", "the remedy's merge")
+        v.git(self.wt, "push", "-q", "origin", "%s:refs/heads/claude/laptop/build" % merged)
+        v.git(self.wt, "fetch", "-q", "origin")
+        self.assertIsNone(c.spent_dirt(self.wt, "origin/claude/laptop/build"))
+        self.assertEqual(protected.read_text(), "unpublished fixture\n")
+        self.assertEqual((self.wt / "f.py").read_text(), "the builder's edit\n")
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), head)
+
+    def test_s3_cleanup_preserves_a_third_version_staged_only_in_the_index(self):
+        import vendorcheckpoint as c
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "f.py").write_text("staged version\n")
+        v.git(self.wt, "add", "f.py")
+        staged = v.git(self.wt, "write-tree")
+        (self.wt / "f.py").write_text("working version\n")
+        tree = c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).tree(head)
+        snap = v.git(self.wt, "commit-tree", tree, "-p", head, "-m", "snapshot\n\n" + c.TAG)
+        merged = v.git(self.wt, "commit-tree", tree, "-p", head, "-p", snap, "-m", "the remedy's merge")
+        v.git(self.wt, "push", "-q", "origin", "%s:refs/heads/claude/laptop/build" % merged)
+        v.git(self.wt, "fetch", "-q", "origin")
+        self.assertIn("MM f.py", v.git(self.wt, "status", "--porcelain"))
+        self.assertIsNone(c.spent_dirt(self.wt, "origin/claude/laptop/build"))
+        self.assertEqual(v.git(self.wt, "show", "HEAD:f.py"), "start")
+        self.assertEqual(v.git(self.wt, "show", ":f.py"), "staged version")
+        self.assertEqual((self.wt / "f.py").read_text(), "working version\n")
+        self.assertEqual(v.git(self.wt, "write-tree"), staged)
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), head)
+        # Once the index itself holds the published tree, it is independently proved saved too.
+        v.git(self.wt, "add", "f.py")
+        self.assertIsNotNone(c.spent_dirt(self.wt, "origin/claude/laptop/build"))
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+
+    def test_s3_a_retry_publishes_a_remedy_committed_before_its_failed_push(self):
+        self.claude_row()
+        v.git(self.wt, "push", "-q", "origin", "HEAD:refs/heads/claude/laptop/build")
+        before = self.origin_tip()
+        (self.repo / "another.py").write_text("main side\n")
+        self.git("add", "another.py"); self.git("commit", "-qm", "main moved cleanly")
+        self.git("push", "-q", "origin", "main")
+        stub = self.root / "push-once"
+        stub.mkdir()
+        real = shutil.which("git")
+        (stub / "git").write_text('#!/bin/sh\ncase "$*" in *push*refs/heads/claude/laptop/build*)\n'
+                                  '  echo "fixture push interrupted" >&2; exit 1;; esac\nexec %s "$@"\n' % real)
+        (stub / "git").chmod(0o755)
+        initial = self.state()
+        r = self.remedy("merge", PATH="%s:%s" % (stub, os.environ["PATH"]))
+        # a push that keeps failing is tried again here, then holds with its commit kept (fix round, rounds 1 and 2):
+        # a hand-back would send the job to a host that lacks this commit
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("did not take the remedy's push after 3 tries", self.state()["end_reason"])
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        self.assertNotEqual(head, before, "the launcher committed the clean merge before its push failed")
+        self.assertEqual(self.origin_tip(), before)
+        self.record.write_text(json.dumps(initial))
+        r = self.remedy("merge")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.origin_tip(), head, "an unchanged HEAD still owes its publication")
+        self.assertEqual(self.state()["outcome"], "remedied")
+        self.assertEqual(self.merge_calls(), [], "the retry needs no Claude run")
+
+    def test_s3_a_remedy_needs_origin_to_acknowledge_its_result(self):
+        self.claude_row()
+        stub = self.root / "unconfirmed-origin"
+        stub.mkdir()
+        real = shutil.which("git")
+        (stub / "git").write_text('#!/bin/sh\ncase "$*" in *ls-remote*refs/heads/claude/laptop/build*)\n'
+                                  '  exit 0;; esac\nexec %s "$@"\n' % real)
+        (stub / "git").chmod(0o755)
+        r = self.remedy("merge", PATH="%s:%s" % (stub, os.environ["PATH"]))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.state()["outcome"], "held")
+        self.assertIn("origin did not confirm", self.state()["end_reason"])
+
+    def test_s3_a_push_that_fails_once_is_tried_again_in_the_same_run(self):
+        self.claude_row()
+        (self.repo / "another.py").write_text("main side\n")
+        self.git("add", "another.py"); self.git("commit", "-qm", "main moved cleanly")
+        self.git("push", "-q", "origin", "main")
+        stub, mark = self.root / "push-blip", self.root / "push-blip.done"
+        stub.mkdir()
+        real = shutil.which("git")
+        (stub / "git").write_text('#!/bin/sh\ncase "$*" in *push*refs/heads/claude/laptop/build*)\n'
+                                  '  if [ ! -e "%s" ]; then : > "%s"; echo "fixture: connection reset" >&2; exit 1; fi;; esac\n'
+                                  'exec %s "$@"\n' % (mark, mark, real))
+        (stub / "git").chmod(0o755)
+        r = self.remedy("merge", PATH="%s:%s" % (stub, os.environ["PATH"]))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(mark.exists(), "the first push failed")
+        self.assertEqual(self.state()["outcome"], "remedied")
+        self.assertEqual(self.origin_tip(), v.git(self.wt, "rev-parse", "HEAD"))
+
+    def test_s3_a_push_origin_rejects_holds(self):
+        self.claude_row()
+        stub = self.root / "push-rejected"
+        stub.mkdir()
+        real = shutil.which("git")
+        (stub / "git").write_text('#!/bin/sh\ncase "$*" in *push*refs/heads/claude/laptop/build*)\n'
+                                  '  echo " ! [rejected]        x -> claude/laptop/build (non-fast-forward)" >&2; exit 1;; esac\n'
+                                  'exec %s "$@"\n' % real)
+        (stub / "git").chmod(0o755)
+        r = self.remedy("merge", PATH="%s:%s" % (stub, os.environ["PATH"]))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.state()["outcome"], "held")
+        self.assertIn("origin rejected the remedy's push", self.state()["end_reason"])
+
+    def test_s3_a_merge_of_main_stuck_with_no_conflict_holds_never_a_wait(self):
+        # fix round, rounds 1 and 2: a file where main adds one, untracked (a merge stops on it on every claim) or
+        # ignored (a merge would overwrite it with no word), holds `merge`: never a wait, never an overwrite
+        self.claude_row()
+        (self.repo / "other.py").write_text("main only\n")
+        self.git("add", "other.py"); self.git("commit", "-qm", "main adds other.py"); self.git("push", "-q", "origin", "main")
+        exclude = Path(v.git(self.wt, "rev-parse", "--git-path", "info/exclude"))
+        if not exclude.is_absolute():
+            exclude = self.wt / exclude
+        initial = self.state()
+        for ignored in (False, True):
+            with self.subTest(ignored=ignored):
+                self.record.write_text(json.dumps(initial))
+                if ignored:
+                    exclude.parent.mkdir(parents=True, exist_ok=True)
+                    with open(exclude, "a") as f:
+                        f.write("other.py\n")
+                (self.wt / "other.py").write_text("a local file in the way\n")
+                head, before = v.git(self.wt, "rev-parse", "HEAD"), self.origin_tip()
+                r = self.remedy("merge", MERGE_STUB="resolve")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                s = self.state()
+                self.assertEqual((s["outcome"], s.get("hold_code")), ("held", "merge"), r.stdout + r.stderr)
+                self.assertIn("stands untracked or ignored", s["end_reason"])
+                self.assertEqual((self.merge_calls(), v.git(self.wt, "rev-parse", "HEAD"), self.origin_tip()),
+                                 ([], head, before))
+                self.assertEqual((self.wt / "other.py").read_text(), "a local file in the way\n")
+
+    def test_s3_a_sandbox_snapshot_omitting_a_tracked_protected_path_holds(self):
+        # fix round, round 1: the snapshot leaves a tracked protected file out, so merging it would delete that file
+        import vendorcheckpoint as c
+        self.claude_row()
+        protected = self.wt / ".env"
+        protected.write_text("tracked fixture\n")
+        v.git(self.wt, "add", "-f", ".env")
+        v.git(self.wt, "commit", "-qm", "tracked protected fixture")
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "f.py").write_text("the builder's edit\n")
+        tree = c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).tree(head)
+        snap = v.git(self.wt, "commit-tree", tree, "-p", head, "-m", "snapshot\n\n" + c.TAG)
+        v.git(self.wt, "checkout", "-q", "--", "f.py")
+        v.git(self.wt, "push", "-q", "origin", "%s:refs/wip/claude/laptop/build" % snap)
+        before = self.origin_tip()
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        s = self.state()
+        self.assertEqual((s["outcome"], s.get("hold_code")), ("held", "sandbox"), r.stdout + r.stderr)
+        self.assertIn("omits a tracked protected path (.env)", s["end_reason"])
+        self.assertEqual((self.merge_calls(), v.git(self.wt, "rev-parse", "HEAD"), self.origin_tip()), ([], head, before))
+        self.assertEqual(protected.read_text(), "tracked fixture\n")
+
+    def test_s3_a_protected_path_dropped_beside_a_copy_still_holds(self):
+        # fix round, round 2: git reads a dropped protected path beside a similar new file as a rename, not a deletion
+        import vendorcheckpoint as c
+        self.claude_row()
+        (self.wt / ".codex").mkdir(exist_ok=True)
+        (self.wt / ".codex/config.toml").write_text("model = 'fixture'\n" * 8)
+        v.git(self.wt, "add", "-f", ".codex/config.toml")
+        v.git(self.wt, "commit", "-qm", "tracked protected fixture")
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "codex-config.toml").write_text("model = 'fixture'\n" * 8)
+        tree = c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).tree(head)
+        snap = v.git(self.wt, "commit-tree", tree, "-p", head, "-m", "snapshot\n\n" + c.TAG)
+        (self.wt / "codex-config.toml").unlink()
+        v.git(self.wt, "push", "-q", "origin", "%s:refs/wip/claude/laptop/build" % snap)
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("omits a tracked protected path (.codex/config.toml)", self.state()["end_reason"])
+        self.assertEqual((self.merge_calls(), v.git(self.wt, "rev-parse", "HEAD")), ([], head))
+
+    def test_s3_a_sandbox_remedy_judges_the_builders_work_from_the_snapshots_parent(self):
+        # fix round, round 2: base_merge may move this host's HEAD past the builder's; a protected file main added
+        # since is no deletion of the snapshot's, and main's files are no builder work
+        self.claude_row()
+        snap = self.sandbox_snapshot()
+        (self.wt / ".env").write_text("tracked after the builder's fork\n")
+        v.git(self.wt, "add", "-f", ".env")
+        v.git(self.wt, "commit", "-qm", "main's newer protected file, merged by base_merge")
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        self.assertEqual(v.git(self.wt, "show", head + ":.env"), "tracked after the builder's fork")
+        self.assertEqual(v.git(self.wt, "show", head + ":new.py"), "the builder's work")
+        [call] = self.merge_calls()
+        self.assertNotIn(".env", call["argv"][1], "main's file is no builder work in the run's prompt")
+
+    def test_s3_a_sandbox_remedy_keeps_marker_shaped_text_main_brought_in(self):
+        # fix round, round 2's review: a marker-shaped line on HEAD's side (main, by the fire's base merge) is no
+        # line of the run's own, so it neither holds nor spends the remedy
+        self.claude_row()
+        snap = self.sandbox_snapshot()
+        text = "<<<<<<< HEAD\nmain's fixture\n=======\nfixture\n>>>>>>> other\n"
+        (self.wt / "doc.md").write_text(text)
+        v.git(self.wt, "add", "doc.md")
+        v.git(self.wt, "commit", "-qm", "main's marker-shaped fixture, merged by base_merge")
+        r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        self.assertEqual(v.git(self.wt, "show", head + ":doc.md") + "\n", text)
+        self.assertEqual(v.git(self.wt, "show", head + ":new.py"), "the builder's work")
+        self.assertEqual(self.origin_tip(), head)
+
+    def test_s3_a_merge_remedy_on_a_mode_torn_at_its_fire_starts_no_merge_run(self):
+        # fix round, round 2's review: run()'s rule, a torn mode reads unreadable, never the hint `default`
+        self.claude_row()
+        self.conflict_on_main("g.py")
+        d = json.loads(self.record.read_text()) if self.record.exists() else {}
+        d.update(mode_unread=1)
+        d.pop("task_mode", None)
+        self.record.write_text(json.dumps(d))
+        before = self.origin_tip()
+        env = {k: val for k, val in os.environ.items() if k != "DISPATCH_MODE"}
+        with patch.dict(os.environ, env, clear=True):
+            r = self.remedy("merge", MERGE_STUB="resolve")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        s = self.state()
+        self.assertEqual((s["outcome"], s.get("hold_code")), ("held", "merge"), r.stdout + r.stderr)
+        self.assertEqual(self.merge_calls(), [], "no merge run on a mode that did not read")
+        self.assertEqual(self.origin_tip(), before)
+
+    def test_s3_the_arms_run_after_a_remedy_names_it_on_its_rotation_row(self):
+        d = self.state(); d["remedied_by"] = "merge:sess-rem"; self.record.write_text(json.dumps(d))
+        r = self.launch(CLEAN_REVIEWS="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = [json.loads(l) for l in (Path.home() / "Library/Logs/claude-weekly/builder-rotation.jsonl").read_text().splitlines()]
+        row = next(x for x in rows if x["session"] == self._testMethodName and x["primary"] == str(self.repo))
+        self.assertEqual((row["agent"], row["remedied_by"]), ("codex", "merge:sess-rem"), "R11: both runs named")
+
+    def test_s3_a_branch_naming_a_confidential_scope_falls_back_at_preflight(self):
+        reg = Path(os.environ["CLAUDE_REPOS_JSON"])
+        old = reg.read_text() if reg.exists() else None
+        self.addCleanup(lambda: reg.write_text(old) if old is not None else reg.unlink())
+        reg.write_text(json.dumps({"repos": {}, "scopes": {"open": {"repos": ["*"]},
+                                                           "qz-sealed": {"repos": [], "confidential": True}}}))
+        v.git(self.wt, "checkout", "-q", "-b", "claude/laptop/qz-sealed-sync")
+        r = self.launch("--preflight", "--coin")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("the branch's name holds a confidential scope's name", r.stderr)
+        self.assertNotIn("qz-sealed", r.stderr.splitlines()[-1].replace("claude/laptop/qz-sealed-sync", ""))
+        self.assertFalse(self.audit.exists(), "no vendor turn reads it")
+        reg.write_text("{torn")   # a registry that does not read: no vendor turn either (the fence's fallback, or a wait)
+        r = self.launch("--preflight", "--coin")
+        self.assertIn(r.returncode, (3, 4), r.stdout + r.stderr)
+        self.assertFalse(self.audit.exists())
 
     def module_conflict(self):
         """A conflict in modules/m/x.py, whose module suite passes only on a merge that keeps both sides, and a check
@@ -9664,6 +10746,8 @@ class AntigravityTests(unittest.TestCase):
         state=json.loads(self.record.read_text())
         self.assertEqual(state['outcome'], 'held', r.stdout+r.stderr)
         self.assertIn('config or hooks', state['end_reason'])
+        # park-prevention S3's fix round: a tainted end reads no git for its hold's main tip either
+        self.assertIsNone(state.get('hold_main'), 'no git runs after a tainted turn')
 
     def test_non_utf8_hook_symlink_and_exec_only_hooks_dir_hold_without_push(self):
         gd=Path(v.git(self.wt,'rev-parse','--path-format=absolute','--git-common-dir'))

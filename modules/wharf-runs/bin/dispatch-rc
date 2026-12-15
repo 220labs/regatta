@@ -2701,10 +2701,13 @@ def say_once(line):
             pass
 
 
-def live(skip_repo=None, skip_topic=None, reap=True):
+def live(skip_repo=None, skip_topic=None, reap=True, share=None):
     """[(path, state)] of every run whose claude is this run's and not ended; idle orphans are
     ended on the way unless reap is False (the count under dispatch's start lock: a reap waits up
-    to 20 s per run). Records of runs that died without an end fail same() and are skipped."""
+    to 20 s per run). Records of runs that died without an end fail same() and are skipped.
+    SHARE, a merge run's DISPATCH_MERGE_FOR: the park-prevention S3 remedy record of that session is skipped, its
+    launcher idle while the merge run works, so the remedy's one slot is the merge run's (round 1's review, item 1);
+    an arm's own merge run still counts its build, as before."""
     out = []
     for path in sorted(glob.glob(os.path.join(RUNS, "*.json"))):
         try:
@@ -2712,6 +2715,8 @@ def live(skip_repo=None, skip_topic=None, reap=True):
         except (OSError, ValueError):
             continue
         if st.get("ended") or (st.get("topic") == skip_topic and same_repo(st.get("repo"), skip_repo)):
+            continue
+        if share and st.get("session") == share and st.get("remedy") and same_repo(st.get("repo"), skip_repo):
             continue
         if not same(st):
             continue
@@ -5251,7 +5256,7 @@ if __name__ == "__main__":
         repo, topic = sys.argv[-2:]
         out, sys.stdout = sys.stdout, sys.stderr   # say() from a reap must not join the count
         try:
-            n = counted(live(repo, topic, reap)) + vendor_slots() + peer_slots()
+            n = counted(live(repo, topic, reap, os.environ.get("DISPATCH_MERGE_FOR") or None)) + vendor_slots() + peer_slots()
         finally:
             sys.stdout = out
         print(n)
@@ -5284,7 +5289,9 @@ if __name__ == "__main__":
         if cap is not None:
             out, sys.stdout = sys.stdout, sys.stderr
             try:
-                why = own_refusal(counted(live(sys.argv[2], sys.argv[3], False)) + vendor_slots() + int(sys.argv[4]), cap)
+                # a remedy's merge run shares its remedy's slot here too, as on `live` (round 2's review)
+                why = own_refusal(counted(live(sys.argv[2], sys.argv[3], False, os.environ.get("DISPATCH_MERGE_FOR") or None))
+                                  + vendor_slots() + int(sys.argv[4]), cap)
             finally:
                 sys.stdout = out
         if why:

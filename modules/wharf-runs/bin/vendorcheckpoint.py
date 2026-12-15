@@ -1112,6 +1112,14 @@ def rescue(folder: Path) -> Rescued:
             if tainted_record(state):
                 confirmed.why[key] = "the run left an unsafe worktree (a taint or an unproven tree): nothing is pushed"
                 continue
+            if state.get("remedy") and not state.get("turns"):
+                # park-prevention S3: a remedy runs no vendor turn, so it never records a receipt or trust digest and
+                # nothing of a builder's is owed here: confirmed once its launcher is gone (round 1's review, item 18)
+                if process_gone(state.get("pid"), state.get("proc_start")):
+                    confirmed.add(key)
+                else:
+                    confirmed.why[key] = "its vendor process has not ended yet"
+                continue
             if not any(k in state for k in FEATURE_KEYS):
                 confirmed.why[key] = "a run from before vendor checkpoints: it recorded no receipt or trust digest"
                 continue
@@ -1165,3 +1173,79 @@ def rescue(folder: Path) -> Rescued:
             confirmed.why[key] = str(ex).replace("\n", " ")[:300]
             print("== vendor rescue: " + confirmed.why[key], flush=True)
     return confirmed
+
+
+def spent_dirt(wt: Path | str, remote: str) -> str | None:
+    """park-prevention S3 (round 2's review): a builder whose sandbox held keeps its work uncommitted in its worktree
+    (a snapshot never changes the builder's index or HEAD), while the remedy run on another host committed that work
+    from the pushed snapshot; the arm's next fire there then fails dispatch's fast-forward to origin's branch on that
+    dirt, and stalecopy refuses a dirty tree. The dirt is spent when the worktree, read as a snapshot reads it, is a
+    snapshot commit of HEAD that origin's branch REMOTE holds, and every dirty path is one that snapshot changed:
+    then the tracked files go back to HEAD and the snapshot's untracked files are removed (origin holds every byte),
+    and the line saying so is returned. Anything else (more dirt, a rename, another tree, a read that fails) returns
+    None with the tree untouched, and the fire's road goes on as before."""
+    wt = Path(wt)
+    try:
+        cp = Checkpoints(wt, "codex", {}, lambda: None, recorded=True)
+        rows = [r for r in cp.command("status", "--porcelain=v1", "-z", "--untracked-files=all").split(b"\0") if r]
+        if not rows or any(r[:1] in (b"R", b"C") or r[1:2] in (b"R", b"C") for r in rows):
+            return None   # nothing to spend, or a rename's second path would be misread
+        dirty = {os.fsdecode(r[3:]) for r in rows}
+        if not dirty <= set(cp.safe_names(dirty)):
+            return None   # a snapshot omits protected paths; their deletion from its tree proves none of their bytes
+        head = cp.command("rev-parse", "HEAD").decode().strip()
+        trees = {cp.tree(head, filters=True), cp.tree(head, filters=False)}
+        found = None
+        for line in cp.command("rev-list", "--format=%T %P", head + ".." + remote).decode().splitlines():
+            if line.startswith("commit "):
+                sha = line.split()[1]
+                continue
+            parts = line.split()
+            if parts and parts[0] in trees and parts[1:2] == [head] \
+                    and TAG in cp.command("cat-file", "commit", sha).decode(errors="replace"):
+                found = (sha, parts[0])
+                break
+        if not found:
+            return None
+        index = cp.command("write-tree").decode().strip()
+        if index not in (cp.command("rev-parse", head + "^{tree}").decode().strip(), found[1]):
+            return None   # reset also replaces the index: its independent version must be saved on origin too
+        # no rename detection: a move lists both its paths, as the dirt (a deletion and a new file) does
+        changed = {os.fsdecode(p) for p in cp.command("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z",
+                                                       head, found[1]).split(b"\0") if p}
+        if not dirty <= changed:
+            return None   # dirt the snapshot does not hold is no one's to drop
+        ignored = cp.command("ls-files", "--others", "--ignored", "--exclude-standard", "-z").split(b"\0")
+        if any(ignored):
+            restored = {row.split(b"\t", 1)[1] for row in cp.command("ls-tree", "-r", "-z", head).split(b"\0")
+                        if row.startswith((b"100", b"120"))}
+            for name in ignored:
+                parts = name.split(b"/")
+                if any(b"/".join(parts[:i]) in restored for i in range(1, len(parts))):
+                    return None   # reset would remove this ignored descendant with the directory blocking HEAD
+        untracked = {os.fsdecode(r[3:]) for r in rows if r[:2] == b"??"}
+        cp.command("reset", "-q", "--hard", "HEAD")
+        for p in sorted(untracked):
+            with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+                parents = [parent for parent in reversed(Path(p).parents) if parent != Path(".")]
+                if not all(stat.S_ISDIR((wt / parent).lstat().st_mode) for parent in parents):
+                    continue
+                if not stat.S_ISDIR((wt / p).lstat().st_mode):
+                    (wt / p).unlink()
+        if cp.command("status", "--porcelain=v1", "-z", "--untracked-files=all").strip(b"\0"):
+            return None
+        return "the worktree's uncommitted work is snapshot %s, which origin's %s holds: reset to HEAD" % (
+            found[0][:12], remote)
+    except (v.Refused, v.Held, OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:2] == ["spent"] and len(sys.argv) == 4:
+        said = spent_dirt(sys.argv[2], sys.argv[3])
+        if said:
+            print(said)
+        sys.exit(0 if said else 1)
+    print("usage: vendorcheckpoint.py spent <worktree> <remote ref>", file=sys.stderr)
+    sys.exit(2)

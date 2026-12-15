@@ -7,6 +7,8 @@ successor; a capped review loop parks for a bounded fix round or an answer.
 Exit 3 means pre-flight failed before a vendor ran: dispatch uses today's
 builder. Every failure after the first process starts counts against the vendor.
 """
+# cq: new-giant one launcher whose run, merge run and park-prevention S3 remedy share its record, lock and ledger;
+# a split of the merge and remedy roads into lib/ is a change of its own
 import argparse
 import contextlib
 import fcntl
@@ -20,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import vendorlib as v
@@ -261,10 +264,13 @@ def merge_drivers(wt):
 def git_id(wt, cli, *args):
     """vendorlib.git with identity_args: a merge or commit the launcher makes itself (git refuses a non-fast-forward
     merge before merging where it has no identity and user.useConfigOnly is set)."""
+    # LC_ALL=C: a caller reads git's words (remedy_merge's MERGE_STUCK), which a translated git would change
     r = subprocess.run(["git", "-c", "core.fsmonitor=false", *identity_args(wt, cli), "-C", str(wt), *args],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=dict(os.environ, LC_ALL="C"))
     if r.returncode:
-        raise v.Refused("git %s failed: %s" % (args[0], (r.stdout + r.stderr).strip()[-800:]))
+        out = (r.stdout + r.stderr).strip()
+        # head and tail: git's verdict line comes first, ahead of a long list of paths (remedy_merge's MERGE_STUCK)
+        raise v.Refused("git %s failed: %s" % (args[0], out if len(out) <= 800 else out[:300] + " … " + out[-500:]))
     return r.stdout.strip()
 
 
@@ -433,6 +439,21 @@ PARKED_STANDS = v.PARKED_STANDS
 parked_stands = v.parked_stands
 
 
+def branch_fence(wt):
+    """park-prevention S3 (R4): holdcode's SCOPE_BRANCH when this worktree's branch's own name holds a confidential
+    scope's name, or None: no vendor turn reads such a branch, and dispatch reads the words as a fallback to Claude
+    even while a draw stands. A registry that does not read is a wait (ForNow), never a turn on an unjudged name. A
+    branch git cannot read is no name to judge: the fence and the run's own git calls meet that tree."""
+    try:
+        branch = v.git(wt, "branch", "--show-current")
+    except v.Refused:
+        return None
+    why = holdcode.branch_scope(branch)
+    if why and why != holdcode.SCOPE_BRANCH:
+        raise ForNow("the branch's name could not be judged: " + why)
+    return why or None
+
+
 def record_arm_model(record_path, cli):
     """The record's arm model when it runs on CLI, so a direct run-vendor call without --model still runs the arm's model."""
     if not record_path:
@@ -562,10 +583,11 @@ def ledger_locked(home):
 
 
 def merge_note(home, row, drop=False, locked=False):
-    """Add, update or (DROP) remove ROW, keyed by branch and main tip, in the repo's ledger: the cap's one record.
+    """Add, update or (DROP) remove ROW, keyed by branch, main tip and remedy, in the repo's ledger: the cap's one record.
     LOCKED: the caller holds ledger_locked already (a second flock of the file in one process would wait on it)."""
     with contextlib.nullcontext() if locked else ledger_locked(home):
-        rows = [r for r in merge_ledger(home) if (r.get("branch"), r.get("main")) != (row["branch"], row["main"])]
+        key = (row["branch"], row["main"], row.get("remedy"))   # a remedy's row is its own (park-prevention S3)
+        rows = [r for r in merge_ledger(home) if (r.get("branch"), r.get("main"), r.get("remedy")) != key]
         v.save(Path(home) / MERGE_LEDGER, (rows if drop else rows + [row])[-200:])
 
 
@@ -782,7 +804,7 @@ def _drop_merge_owner(gd, owner, branch, live=False):
 
 
 def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, owner, timeout, turn=None, model=None,
-              judge=None):
+              judge=None, held=None, prompt_of=None, message=None, hold_cls=None, remedy=None):
     """Settle origin/MAIN's conflict (its sha TIP) with BRANCH through one merge run, or raise MergeHeld with its
     reason (MergeWait where dispatch refused to start a Claude run). On a builder row the run is TURN(prompt, seconds):
     one fresh turn of the builder's own CLI (D1-B), handed the launcher's open merge; elsewhere a Claude run through
@@ -799,8 +821,13 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     holds (remedy.judge); only `pass` commits that very tree, `fail` or `unsure` holds. No judge, a vendor judge not
     ready here or diffs past its cap (remedy.too_large) hold before the resolver is paid; no writes wall for a Claude
     judge is the host's (ForNow). JUDGE(cli, model, prompt, seconds) is a vendor judge's turn (run-vendor's closure);
-    VENDOR_MERGE_JUDGE, the suites' stand-in, answers for any judge, skipping the wall and the pre-flight."""
-    held = "held: origin/%s does not merge cleanly into %s (%s)" % (main, branch, ", ".join(files)[:300])
+    VENDOR_MERGE_JUDGE, the suites' stand-in, answers for any judge, skipping the wall and the pre-flight.
+
+    park-prevention S3's remedy run passes its own HELD line, PROMPT_OF(name, verdict) (its Claude run's prompt, which
+    opens the merge of TIP itself and leaves it open), MESSAGE (the commit's subject) and HOLD_CLS (its hold's code):
+    the same proof, commit and one run per (branch, TIP), whatever TIP is merged."""
+    MergeHeld = hold_cls or globals()["MergeHeld"]   # noqa: N806  # the hold's class: its code is the remedy's
+    held = held or "held: origin/%s does not merge cleanly into %s (%s)" % (main, branch, ", ".join(files)[:300])
     if mode not in MERGE_MODES:
         raise MergeHeld("%s; the branch's mode is %s, so no merge run starts: a person resolves it" % (held, mode))
     exe = os.environ.get("VENDOR_MERGE_RUN")
@@ -869,15 +896,19 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     log = Path(record).parent / ("%s.merge-%s.log" % (Path(record).stem, msid[:8]))
     row = {"branch": branch, "main": tip, "session": msid, "at": int(time.time()), "outcome": "started", "pid": os.getpid(),
            "pid_start": proc_start(os.getpid())}
+    if remedy:
+        row["remedy"] = remedy   # park-prevention S3: a remedy's slot is its own, beside the arm's merge run on the tip
+    remedy_or_claude = cli == "claude" or bool(remedy)
     with ledger_locked(home):
-        mine = [r for r in merge_ledger(home) if r.get("branch") == branch and r.get("main") == tip]
-        if cli == "claude" and any(r.get("outcome") == "started" and interrupted(r) == "live" for r in mine):
+        mine = [r for r in merge_ledger(home) if r.get("branch") == branch and r.get("main") == tip
+                and r.get("remedy") == row.get("remedy")]
+        if remedy_or_claude and any(r.get("outcome") == "started" and interrupted(r) == "live" for r in mine):
             # its launcher may still run (a dispatch shell killed while this child lives on): it ends the row itself
             raise MergeWait("%s; a merge run's launcher on main %s may still run; the next step waits for a run to end"
                             % (held, tip[:9]))
         # `unjudged`: the judge gave no result (MergeJudgeLost), which is the host's, so the tip's merge run is not spent
         done = [r for r in mine if r.get("outcome") not in ("waiting", "unjudged")
-                and not (cli == "claude" and interrupted(r) is True)]
+                and not (remedy_or_claude and interrupted(r) is True)]
         if done:
             raise MergeHeld("%s; a merge run already ran on main %s (%s%s): a person or a Claude build resolves it"
                             % (held, tip[:9], done[-1].get("outcome") or "?",
@@ -900,7 +931,8 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     # dispatch's topic for the NAME (`tr -cs 'A-Za-z0-9-' '-'`, lower case), which `dispatch --end` matches
     slug = re.sub(r"-+", "-", re.sub(r"[^A-Za-z0-9-]+", "-", "merge · " + topic)).strip("-").lower()
     repo = os.path.realpath(str(home.parent.parent))   # the toplevel, as dispatch's --start records the run's repo
-    prompt = merge_prompt(name, cli, main, tip, branch, wt, files, merge_suites(wt, files), verdict)
+    prompt = (prompt_of(name, verdict) if prompt_of else
+              merge_prompt(name, cli, main, tip, branch, wt, files, merge_suites(wt, files), verdict))
     exe = exe or str(v.HERE / "dispatch")
     argv = [exe, "--start", prompt, str(wt), "merge · " + topic, "--session-id", msid,
             "--model", MERGE_MODEL, "--effort", MERGE_EFFORT,
@@ -1120,7 +1152,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
         # the build itself keeps at its run cap would refuse every start, so the tip holds after MERGE_WAITS
         refused = failed or "dispatch exit %s; log %s" % (rc, log)
         row.update(outcome="waiting", waits=row.get("waits", 0) + 1, why=refused[:300])
-        if row["waits"] >= MERGE_WAITS and cli != "claude":   # a start merge holds no slot: its step waits on the queue
+        if row["waits"] >= MERGE_WAITS and not remedy_or_claude:   # a start merge or remedy holds no extra slot: its step waits on the queue
             row.update(outcome="held", ended=int(time.time()))
             merge_note(home, row)
             raise MergeHeld("%s; its merge run could not start %d times (%s): a person or a Claude build resolves it"
@@ -1167,21 +1199,51 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
         # Include the path's configured marker size, keeping the size captured before the turn even if attributes
         # changed meanwhile. A Setext `=======` underline is no marker; a path in the index that
         # git cannot show reads as marked, one resolved by its deletion (out of the index) as resolved
-        def staged_marked(f):
-            r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "show", ":" + f], capture_output=True)
+        def added(ref, f):
+            """The lines the staged merge adds to F over REF, or None where git cannot say."""
+            r = subprocess.run(["git", "-c", "core.fsmonitor=false", "--literal-pathspecs", "-C", str(wt),
+                                "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--text",
+                                "--unified=0", ref, "--", f], capture_output=True, timeout=60,
+                               stdin=subprocess.DEVNULL)
             if r.returncode:
-                return subprocess.run(["git", "-c", "core.fsmonitor=false", "--literal-pathspecs", "-C", str(wt),
-                                       "ls-files", "--error-unmatch", "--", f], capture_output=True).returncode == 0
+                return None
+            return {line[1:] for line in r.stdout.splitlines() if line.startswith(b"+")}
+
+        def staged_marked(f):
+            if remedy == "sandbox":
+                # A snapshot may hold marker-shaped fixtures and main (the fire's base merge, on HEAD's side) may
+                # too: a line is the run's own only where neither parent has it (round 2 of the fix round's review)
+                over_tip, over_head = added(tip, f), added("HEAD", f)
+                if over_tip is None or over_head is None:
+                    return True
+                content = b"\n".join(sorted(over_tip & over_head))
+            else:
+                r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "show", ":" + f], capture_output=True)
+                if r.returncode:
+                    return subprocess.run(["git", "-c", "core.fsmonitor=false", "--literal-pathspecs", "-C", str(wt),
+                                           "ls-files", "--error-unmatch", "--", f], capture_output=True).returncode == 0
+                content = r.stdout
             sizes = {7, marker_sizes.get(f, 7), merge_marker_size(wt, f)}
-            return any(re.search(rb"^(?:<{%d}|>{%d})(?: |\r?$)" % (n, n), r.stdout, re.M) for n in sizes)
-        marked = [f for f in files if staged_marked(f)]
+            return any(re.search(rb"^(?:<{%d}|>{%d})(?: |\r?$)" % (n, n), content, re.M) for n in sizes)
+        marker_files = files
+        if remedy == "sandbox":
+            changed = []
+            for ref in (tip, "HEAD"):   # what the staged merge changes over each parent: the run's own lie in both
+                r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "diff", "--cached",
+                                    "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", ref],
+                                   capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+                if r.returncode:
+                    return "the launcher could not read the remedy's staged changes"
+                changed.append({os.fsdecode(f) for f in r.stdout.split(b"\0") if f})
+            marker_files = sorted(changed[0] & changed[1])
+        marked = [f for f in marker_files if staged_marked(f)]
         if marked:
             return "the merge run left conflict markers in " + ", ".join(marked)[:200]
         return None
 
     import tempfile
     scratch = Path(tempfile.mkdtemp(prefix="merge-judge."))   # the check's logs and the judge's box, outside the tree
-    msg = "Merge origin/%s (%s) into %s, resolved by %s" % (main, tip[:12], branch, name)
+    msg = (message or "Merge origin/%s (%s) into %s" % (main, tip[:12], branch)) + ", resolved by " + name
 
     def ask():
         """The judge's ASK for remedy.judge: the suites' stand-in, the Claude judge on the merge run's own login, or
@@ -1335,6 +1397,462 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     return head
 
 
+def fire_hint(state):
+    """The mode hint a run's fire left: `unreadable` where the mode was torn there, which refuses a merge run, never
+    `default` (run()'s rule; the remedy reads it too since round 2 of S3's fix-round review)."""
+    return ("unreadable" if state.get("mode_unread")
+            else (os.environ.get("DISPATCH_MODE") or state.get("task_mode") or "default"))
+
+
+class SandboxHeld(v.Held):
+    """A `sandbox` hold's remedy run that did not settle it (park-prevention S3): its hold's code is `sandbox`, so the
+    queue parks it for the owner, the job's one remedy for that code spent."""
+    code = "sandbox"
+
+
+REMEDY_DONE = "the vendor launcher reads the remedy"
+
+
+def sandbox_prompt(name, cli, branch, wt, snap, files, suites, verdict, brief):
+    """The `sandbox` remedy run's prompt: the builder's pushed snapshot opened as a merge, finished and checked."""
+    check = str(v.HERE / "check")
+    run = ("; ".join("`%s %s --only '%s'`" % (check, wt, s) for s in suites) if suites else
+           "the project's check (AGENTS.md's check line) through `%s %s --only <script>`, scoped to what the work "
+           "reaches" % (check, wt))
+    return ("%s\n\n"
+            "A vendor build's builder (%s) could not commit or check its work on %s, this worktree's branch, inside its "
+            "sandbox; the work it left was saved as the snapshot %s (%s). You are its remedy run: unattended, so decide "
+            "and never ask. Work only in this worktree. "
+            "1. Run `git merge --no-ff --no-commit %s` (that commit exactly: do not fetch): it stages the builder's work "
+            "as an open merge. "
+            "2. Read the brief %s and the staged work; keep the builder's work, fix what keeps it from building or its "
+            "check from passing, no conflict marker left, and `git add` each file you change. "
+            "3. Run %s, and fix what fails (staged too). "
+            "4. Leave the merge open: never commit it and never abort it; the launcher checks the work and commits it. "
+            "5. Write the file %s, one line: `MERGED: suites passed` when the work is staged and the suites pass, else "
+            "`HELD: <why>` (work you could not finish as the brief asks, or a suite still failing). Delete nothing else "
+            "and leave no other file behind. "
+            "Never commit, rebase, reset, push, amend, run /finish, pr or dispatch, and start no other agent. End your "
+            "reply with exactly: %s"
+            % (name, cli, branch, snap[:12], named(files), snap, brief, run, verdict, v.common.IDLE_PREFIX + REMEDY_DONE))
+
+
+def is_ancestor(wt, a, b):
+    """Whether commit A is an ancestor of B in WT (a bounded git call; any failure reads as no)."""
+    return subprocess.run(["git", "-C", str(wt), "merge-base", "--is-ancestor", a, b], capture_output=True,
+                          timeout=120, stdin=subprocess.DEVNULL).returncode == 0
+
+
+# git's words (LC_ALL=C, git_id) for a merge that fails with no conflict and would fail alike on the next claim
+MERGE_STUCK = re.compile(r"would be overwritten by merge|refusing to merge unrelated histories|not something we can merge")
+
+
+def added_in_the_way(wt, tip):
+    """The paths TIP adds since its merge base with HEAD that HEAD does not track and that stand in WT (untracked or
+    ignored): a merge would stop on an untracked one and overwrite an ignored one with no word (dispatch's base_merge
+    refuses the same, traps-overlay's "git's own worktree moves overwrite an ignored file")."""
+    mb = subprocess.run(["git", "-C", str(wt), "merge-base", "HEAD", tip], capture_output=True, text=True,
+                        timeout=120, stdin=subprocess.DEVNULL)
+    r = subprocess.run(["git", "-C", str(wt), "diff", "-z", "--name-only", "--no-renames", "--no-ext-diff",
+                        "--diff-filter=A", (mb.stdout.strip() if mb.returncode == 0 else "") or "HEAD", tip],
+                       capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        raise MergeHeld("held: the paths main %s adds did not read (git diff exit %d)" % (tip[:9], r.returncode))
+    inway = []
+    for name in (os.fsdecode(f) for f in r.stdout.split(b"\0") if f):
+        tracked = subprocess.run(["git", "-C", str(wt), "cat-file", "-e", "HEAD:" + name], capture_output=True,
+                                 timeout=60, stdin=subprocess.DEVNULL).returncode == 0
+        if not tracked and os.path.lexists(os.path.join(str(wt), name)):
+            inway.append(name)
+    return inway
+
+
+@contextlib.contextmanager
+def _remedy_live_mark(wt: Path, gd: Path, branch: str) -> Iterator[None]:
+    """Mark WT while a remedy's merge_run works (as _claude_merge_run does), cleared on exit."""
+    mark = gd / MERGE_LIVE
+    tmp = gd / (".%s.%d" % (MERGE_LIVE, os.getpid()))
+    tmp.write_text(json.dumps({"pid": os.getpid(), "pid_start": proc_start(os.getpid()), "at": int(time.time()),
+                               "branch": branch, "head": v.git(wt, "rev-parse", "HEAD")}))
+    tmp.replace(mark)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            mark.unlink()
+
+
+def clean_merge(wt, commit, parents):
+    """Whether COMMIT is a two-parent merge whose tree is exactly the conflict-free merge of its PARENTS: what a
+    launcher's or dispatch's plain merge of main makes, and no merge session's resolution can (a session ran only on a
+    conflict). Any git that cannot say (older than 2.38, a failed read) reads as no: the caller holds."""
+    if len(parents) != 2:
+        return False
+    r = subprocess.run(["git", "-C", str(wt), "version"], capture_output=True, text=True, timeout=30,
+                       stdin=subprocess.DEVNULL)
+    version = re.search(r"git version (\d+)\.(\d+)", r.stdout)
+    if not version or tuple(int(p) for p in version.groups()) < (2, 38):
+        return False
+    r = subprocess.run(["git", "-C", str(wt), "merge-tree", "--write-tree", parents[0], parents[1]],  # cq: git-floor git 2.38 checked just above
+                       capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    if r.returncode or not r.stdout.strip():
+        return False
+    tree = subprocess.run(["git", "-C", str(wt), "rev-parse", commit + "^{tree}"], capture_output=True, text=True,
+                          timeout=30, stdin=subprocess.DEVNULL)
+    return tree.returncode == 0 and r.stdout.split()[0] == tree.stdout.strip()
+
+
+# the most unpushed commits a remedy's early return judges; more holds (a branch so far ahead is no retry's to push)
+UNPUSHED_MAX = 1000
+
+
+def _check_remedy_ancestor(wt: Path, branch: str, main: str, target: str, code: str,
+                           hold_cls: type[v.Held], require_proven: bool = False) -> None:
+    """Before a remedy merges, or returns early on is_ancestor(wt, target, HEAD), prove HEAD carries no unproven merge (R10).
+    HEAD already on origin/<branch> pushes nothing, so nothing is judged. Else each unpushed merge of a main tip some
+    ledger row of the branch ran a session on (any slot, any tip; `waiting` started none) is a proven head or a clean
+    merge, so an orphaned session's commit holds while a cleanly undone run followed by dispatch's base merge does not.
+    REQUIRE_PROVEN (the sandbox): HEAD is a proven remedy head, or one with only clean merges of main after it on its
+    first parents (base_merge or --after between the interrupted push and this retry; the fix round, item 3)."""
+    head = v.git(wt, "rev-parse", "HEAD")
+    pushed = "refs/remotes/origin/" + branch
+    if is_ancestor(wt, head, pushed):
+        return
+    rows = [r for r in merge_ledger(merge_home(wt)) if r.get("branch") == branch]
+    proven = {r.get("head") for r in rows if r.get("outcome") == "merged" and r.get("head")}
+    suspects = {r.get("main") for r in rows if r.get("outcome") not in ("merged", "waiting") and r.get("main")}
+    has_pushed = subprocess.run(["git", "-C", str(wt), "rev-parse", "-q", "--verify", pushed + "^{commit}"],
+                                capture_output=True, timeout=30, stdin=subprocess.DEVNULL).returncode == 0
+    r = subprocess.run(["git", "-C", str(wt), "rev-list", "--parents", "--max-count=%d" % (UNPUSHED_MAX + 1), "HEAD",
+                        "--not", "refs/remotes/origin/" + main] + ([pushed] if has_pushed else []),
+                       capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    lines = [l.split() for l in r.stdout.splitlines() if l.strip()]
+    if r.returncode or len(lines) > UNPUSHED_MAX:
+        raise hold_cls("held: %s %s is on HEAD and the commits it would push did not read (%s); not pushing unproven "
+                       "merge" % (code, target[:12], "git rev-list exit %d" % r.returncode if r.returncode
+                                  else "more than %d" % UNPUSHED_MAX))
+    for c, *parents in lines:
+        if c not in proven and set(parents[1:]) & suspects and not clean_merge(wt, c, parents):
+            raise hold_cls("held: %s %s is on HEAD and so is %s, a merge of main %s a merge run's session worked on "
+                           "with no proven ledger row; not pushing unproven merge"
+                           % (code, target[:12], c[:12], (set(parents[1:]) & suspects).pop()[:12]))
+    if not require_proven or head in proven:
+        return
+    main_ref = "refs/remotes/origin/" + main
+    graph = {c: parents for c, *parents in lines}
+    c, ok = head, False
+    while c in graph:   # HEAD's first parents back to a proven head (or to origin/<branch>), each a clean merge of main
+        parents = graph[c]
+        if not (clean_merge(wt, c, parents) and is_ancestor(wt, parents[1], main_ref)):
+            break
+        c = parents[0]
+        if c in proven or (has_pushed and is_ancestor(wt, c, pushed)):
+            ok = True
+            break
+    if not ok:
+        raise hold_cls("held: %s %s is on HEAD (%s) with no proven remedy merge row and not on origin/%s; "
+                       "not pushing unproven work" % (code, target[:12], head[:12], branch))
+
+
+def remedy_merge(a, wt, gd, state, branch, code, common_args):
+    """The `merge` remedy: origin's main merged by the launcher, as the arm's merge_main merges it: a conflict confined
+    to keel plan headers settled by keel's rule (planmerge), any other through merge_run's Claude road, the merged plan
+    headers recounted after either; a path main adds standing here untracked or ignored holds first."""
+    tip = v.git(wt, "rev-parse", "origin/" + common_args["main"])
+    state["remedy_main"] = tip
+    # before any merge, never only on the early return: a clean merge of a newer main over an orphaned session's
+    # commit would carry that commit to origin too (the fix round, item 1)
+    _check_remedy_ancestor(wt, branch, common_args["main"], tip, code, MergeHeld)
+    if is_ancestor(wt, tip, "HEAD"):
+        return "remedied merge: the branch holds main %s already" % tip[:12]
+    inway = added_in_the_way(wt, tip)
+    if inway:
+        raise MergeHeld("held: main %s adds a path that stands untracked or ignored in this worktree (%s), which a "
+                        "merge would stop on or overwrite" % (tip[:9], ", ".join(inway[:3])))
+    merge_drivers(wt)   # keel's plan-header driver, as run() installs it before its merges
+    before = v.git(wt, "rev-parse", "HEAD")
+    how = "merged cleanly by the launcher"
+    try:
+        git_id(wt, a.cli, "merge", "--no-edit", tip)
+    except v.Refused as refused:
+        if str(refused).startswith("launcher stopped by signal"):
+            if subprocess.run(["git", "-C", str(wt), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                              capture_output=True, timeout=30, stdin=subprocess.DEVNULL).returncode == 0:
+                with contextlib.suppress(v.Refused):
+                    v.git(wt, "merge", "--abort")
+            raise
+        try:
+            conflicts = unmerged(wt)
+        except Exception:   # cq: broad-except never left mid-merge, a list that will not read included; re-raised
+            with contextlib.suppress(v.Refused):
+                v.git(wt, "merge", "--abort")
+            raise
+        try:
+            if not conflicts or not planmerge.settle(wt, v.common):
+                raise v.Refused("not a plan header conflict")
+            git_id(wt, a.cli, "commit", "--no-edit", "--cleanup=strip")
+            how = "merged by keel's plan-header rule"
+        except v.Refused as ex:
+            with contextlib.suppress(v.Refused):
+                v.git(wt, "merge", "--abort")
+            if str(ex).startswith("launcher stopped by signal"):
+                raise
+            if not conflicts and MERGE_STUCK.search(str(refused)):
+                # the same on every claim of this worktree (unrelated histories, local changes in the way): a hold,
+                # never a wait handed back with no bound (round 1 of the fix round's review)
+                raise MergeHeld("held: the launcher's merge of main %s failed with no conflict: %s"
+                                % (tip[:9], refused))
+            if not conflicts:
+                raise ForNow("the launcher's merge of main %s failed with no conflict: %s" % (tip[:9], refused))
+            with _remedy_live_mark(wt, gd, branch):
+                merge_run(wt, gd, tip=tip, files=conflicts, remedy=code, **common_args)
+            how = "merged by its remedy run"
+    if not planmerge.recount(wt, v.common, before, tip):
+        raise MergeHeld("held: the merged plan headers could not be recounted")
+    return "remedied merge: main %s %s" % (tip[:12], how)
+
+
+def protected_dropped(wt, cli, snap):
+    """The paths HEAD tracks that the snapshot SNAP deletes only because the snapshot leaves protected names out
+    (vendorcheckpoint's safe_names: `.codex/`, `.gemini/`, env files, vault folders); a list that will not read holds."""
+    # from the snapshot's own parent (the builder's HEAD), never this host's HEAD, which base_merge may have moved;
+    # no rename detection: a protected path dropped beside a similar copy is a deletion too
+    r = subprocess.run(["git", "-C", str(wt), "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+                        "--diff-filter=D", snap + "^", snap], capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        raise SandboxHeld("held: the snapshot %s's deletions did not read (git diff exit %d)" % (snap[:12], r.returncode))
+    gone = [os.fsdecode(f) for f in r.stdout.split(b"\0") if f]
+    if not gone:
+        return []
+    import vendorcheckpoint
+    try:
+        safe = set(vendorcheckpoint.Checkpoints(wt, cli, {}, lambda: None).safe_names(gone))
+    except (OSError, ValueError, v.Refused) as ex:
+        if str(ex).startswith("launcher stopped by signal"):
+            raise
+        raise SandboxHeld("held: the snapshot %s's deletions could not be judged: %s" % (snap[:12], ex)) from ex
+    return [p for p in gone if p not in safe]
+
+
+def remedy_sandbox(a, wt, gd, state, branch, code, common_args):
+    """The `sandbox` remedy: the builder's pushed snapshot (DISPATCH_REMEDY_SNAP) opened as a merge for one Claude run
+    to finish, judged and committed by merge_run; an unpushed snapshot holds (it parks)."""
+    snap = str(os.environ.get("DISPATCH_REMEDY_SNAP") or state.get("remedy_snap") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", snap):
+        raise SandboxHeld("held: no pushed snapshot names the builder's work, so no remedy run starts")
+    state["remedy_snap"] = snap
+    try:
+        r = subprocess.run(["git", "-C", str(wt), "fetch", "-q", "--refmap=", "origin",
+                            "+refs/wip/%s:refs/remotes/vendor-wip/%s" % (branch, branch)],
+                           capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, LC_ALL="C"))
+    except subprocess.TimeoutExpired as ex:
+        raise ForNow("origin's snapshot ref did not answer: fetch timed out") from ex
+    if r.returncode and "couldn't find remote ref" not in r.stderr:
+        # a blip (a 5xx, a timeout, auth) spends no remedy, as origin's main not answering does (round 2's review)
+        raise ForNow("origin's snapshot ref did not answer: %s" % (r.stderr.strip()[-200:] or "exit %d" % r.returncode))
+    if r.returncode or subprocess.run(["git", "-C", str(wt), "cat-file", "-e", snap + "^{commit}"],
+                                      capture_output=True, timeout=60, stdin=subprocess.DEVNULL).returncode:
+        raise SandboxHeld("held: the builder's snapshot %s is not on origin, so no remedy run starts" % snap[:12])
+    held_already = is_ancestor(wt, snap, "HEAD")
+    _check_remedy_ancestor(wt, branch, common_args["main"], snap, code, SandboxHeld, require_proven=held_already)
+    if held_already:
+        return "remedied sandbox: the branch holds the snapshot %s already" % snap[:12]
+    dropped = protected_dropped(wt, a.cli, snap)
+    if dropped:
+        # a snapshot leaves out every protected name, tracked ones too (vendorcheckpoint's tree), so it reads as
+        # deleting them: a merge would stage those deletions, the proof would pass them and the push carry them
+        raise SandboxHeld("held: the snapshot %s omits a tracked protected path (%s), so merging it would delete it"
+                          % (snap[:12], ", ".join(dropped[:3])))
+    # NUL-separated, as unmerged() reads: a quoted non-ASCII name would escape merge_run's marker proof (round 1, item 14)
+    # the builder's own work: from the snapshot's parent, not this host's HEAD (base_merge may have merged main since)
+    r = subprocess.run(["git", "-C", str(wt), "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+                        snap + "^", snap], capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        raise v.Refused("git diff of the snapshot %s exit %d" % (snap[:12], r.returncode))
+    files = [os.fsdecode(f) for f in r.stdout.split(b"\0") if f]
+    brief = a.brief or "docs/handoff (the branch's brief)"
+    held = "held: the builder's sandbox left its work uncommitted on %s (snapshot %s)" % (branch, snap[:12])
+    with _remedy_live_mark(wt, gd, branch):
+        merge_run(wt, gd, tip=snap, files=files, held=held, hold_cls=SandboxHeld, remedy=code,
+                  prompt_of=lambda name, verdict: sandbox_prompt(name, a.cli, branch, wt, snap, files,
+                                                                 merge_suites(wt, files), verdict, brief),
+                  message="Commit %s's snapshot %s on %s" % (a.cli, snap[:12], branch), **common_args)
+    return "remedied sandbox: the snapshot %s committed by its remedy run" % snap[:12]
+
+
+def record_on_disk(record):
+    """RECORD as another writer left it (dispatch-rc end_run's `ending`), {} where it does not read."""
+    try:
+        return json.loads(Path(record).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def merged_ending(record, state):
+    """The keys another writer added to RECORD merged into STATE (merge_disk's rule: never dropped by a save), and
+    dispatch-rc end_run's `ending` among them, or None."""
+    for k, val in record_on_disk(record).items():
+        state.setdefault(k, val)
+    return state.get("ending")
+
+
+# git push's words (LC_ALL=C) for origin refusing the tip itself: a hold; any other failed push is a blip
+PUSH_REJECTED = re.compile(r"\[rejected\]|\[remote rejected\]|non-fast-forward|stale info|fetch first")
+
+
+def remedy_publish(wt, head, ref, delays=(3, 10)):
+    """Push HEAD (the proved commit) to REF on origin, never forced, and read origin back. A push origin rejects, or a
+    tip it does not confirm, holds. A push or read that only failed (a network blip, a hang-up, a timeout) is tried
+    again here, after each of DELAYS: a hand-back would skip this host, and another host, lacking this commit, would
+    run the remedy again from scratch (round 2 of the fix round). Still failing, it holds with the commit kept here."""
+    env = dict(os.environ, LC_ALL="C")
+    said = ""
+    for wait in (0, *delays):
+        time.sleep(wait)
+        try:
+            r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "push", "origin", head + ":" + ref],
+                               capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL, env=env)
+        except subprocess.TimeoutExpired:
+            said = "it timed out"
+            continue
+        if r.returncode and PUSH_REJECTED.search(r.stderr):
+            raise v.Held("held: origin rejected the remedy's push: %s" % r.stderr.strip()[-300:])
+        if r.returncode:
+            said = r.stderr.strip()[-200:] or "exit %d" % r.returncode
+            continue
+        try:
+            r = subprocess.run(["git", "-C", str(wt), "ls-remote", "--exit-code", "origin", ref], capture_output=True,
+                               text=True, timeout=120, stdin=subprocess.DEVNULL, env=env)
+        except subprocess.TimeoutExpired:
+            said = "its read-back timed out"
+            continue
+        if r.returncode not in (0, 2):   # 2: --exit-code's "no such ref", an answer: the tip is not confirmed
+            said = "its read-back: " + (r.stderr.strip()[-200:] or "exit %d" % r.returncode)
+            continue
+        if r.stdout.split() != [head, ref]:
+            raise v.Held("held: origin did not confirm the remedy's resulting tip")
+        return
+    raise v.Held("held: origin did not take the remedy's push after %d tries (%s); its proved commit %s stays in "
+                 "this worktree" % (1 + len(delays), said, head[:12]))
+
+
+def _remedy_preflight(wt: Path) -> None:
+    """Refuse a remedy before touching git if another merge run is alive/marked or an unrelated MERGE_HEAD is open."""
+    left = merge_left(wt)
+    if left:
+        raise v.Held("held: a merge run was left alive in this worktree (%s)" % left)
+    live = merge_live(wt)
+    if live:
+        raise ForNow("a merge run's launcher (pid %s) may still work in this worktree; the next step waits for a run to end"
+                     % live.get("pid", "?"))
+    if subprocess.run(["git", "-C", str(wt), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                      capture_output=True, timeout=30, stdin=subprocess.DEVNULL).returncode == 0:
+        ex = v.Held("held: a merge is already open in this worktree")
+        ex.code = "other"
+        raise ex
+
+
+def remedy(a):
+    """park-prevention S3 (R9, R10): the one Claude remedy run of a vendor hold coded A.remedy (holdcode.REMEDY), on a
+    host with a Claude login, never a builder row. `merge`: origin's main merged by the launcher, a conflict through
+    merge_run's Claude road; `sandbox`: the builder's pushed snapshot (DISPATCH_REMEDY_SNAP) through the same road, its
+    run finishing what the builder could not commit. merge_run proves and commits what its run left (never the run's
+    closing line), and only then does the launcher push the branch. The record ends `remedied` (the queue returns the
+    step to its drawn arm, a resume) or `held` with its code (the queue parks it: the job's remedy is spent). Exit 0
+    remedied, 1 held, 4 refused for now (nothing ran: dispatch hands the entry back)."""
+    code = a.remedy
+    if code not in holdcode.REMEDY:
+        raise v.Refused("no remedy for a hold coded %s" % code)
+    if not holdcode.REMEDY_READY:
+        raise ForNow(holdcode.REMEDY_WAIT)
+    only_rows, only_bad = v.common.config_read("wharf-runs/only")
+    if only_bad or only_rows is not None:
+        # any builder row (`wharf-runs/only` present, whatever CLI it names, or unreadable) has no Claude login
+        raise ForNow("a remedy runs on a host with a Claude login, never a builder row")
+    wt = Path(a.worktree).resolve()
+    branch = v.git(wt, "branch", "--show-current")
+    if not branch.startswith("claude/"):
+        raise v.Refused("a remedy needs its seeded claude/* branch")
+    gd = Path(v.git(wt, "rev-parse", "--absolute-git-dir")) / "claude"
+    gd.mkdir(parents=True, exist_ok=True)
+    record = Path(a.record)
+    state = json.loads(record.read_text())
+    sid = state.get("session")
+    if not sid:
+        raise v.Refused("the remedy's record names no session")
+    main = v.main_name(wt)
+    # the launcher's own pid, as run()'s: dispatch-rc's end signals it, never dispatch's shell (round 2's review)
+    state.update(pid=os.getpid(), proc_start=v.codex._pstart(os.getpid()))
+    v.save(record, dict(record_on_disk(record), **state))
+    with (gd / "vendor.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ForNow("another vendor launcher holds this worktree")
+        owner = v.common.read_owner(gd)
+        if (owner and owner.get("session") != sid and not owner.get("handover")
+                and time.time() - owner.get("seen", 0) < v.common.OWNER_TTL):
+            raise ForNow("another session holds this worktree")
+        v.common.write_owner(gd, sid, branch)
+        merge_owner = {"session": sid, "pause": threading.Event(), "lock": threading.Lock()}
+        outcome, exit_code, why, held_code, head = "held", 1, "remedy failed", code, None
+        stopped = False
+        try:
+            _remedy_preflight(wt)
+            try:
+                v.git(wt, "fetch", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (main, main))
+            except v.Refused as ex:
+                if str(ex).startswith("launcher stopped by signal"):
+                    raise
+                raise ForNow("origin's main did not answer: %s" % str(ex)[-200:])   # a blip spends no remedy
+            mode = merge_mode(fire_hint(state), branch, state.get("repo"))   # torn: refused, as in run()
+            common_args = dict(cli=a.cli, branch=branch, main=main, topic=state.get("topic") or branch, mode=mode,
+                               record=record, owner=merge_owner, timeout=a.timeout)
+            why = (remedy_merge if code == "merge" else remedy_sandbox)(a, wt, gd, state, branch, code, common_args)
+            head = v.git(wt, "rev-parse", "HEAD")
+            left = merge_left(wt)
+            if left:
+                raise v.Held("held: not pushing: a merge run was left alive in this worktree (%s)" % left)
+            ending = record_on_disk(record).get("ending")
+            if ending:   # a person's end or a requeue asked while the remedy ran: nothing reaches origin
+                raise v.Refused("launcher stopped by signal 0: %s" % ending)
+            # The same HEAD on entry can be an earlier attempt's commit whose push was interrupted. Publish the
+            # exact validated commit even then, never force, and read origin back before returning the arm (R10).
+            ref = "refs/heads/" + branch
+            remedy_publish(wt, head, ref)
+            outcome, exit_code, held_code = "remedied", 0, None
+        except ForNow:
+            raise   # nothing ran: main() ends the record "refused for now" and dispatch hands the entry back
+        except MergeWait as ex:
+            raise ForNow(str(ex))   # dispatch refused the remedy run's start: a wait, as for now (merge_run counts it)
+        except v.Held as ex:
+            why, held_code = str(ex), getattr(ex, "code", None) or code
+        except (v.Refused, OSError, ValueError, subprocess.SubprocessError) as ex:
+            if str(ex).startswith("launcher stopped by signal"):
+                # a stop (a cancel, a lid, a sign-out) is no failed remedy: the bare reason and `stopped`, which the
+                # queue's vendor_end_op reads as any stopped vendor run's, never a hold of the remedy (round 1, item 5)
+                why, held_code, stopped = str(ex), None, True
+            else:
+                why, held_code = "held: the remedy launcher failed: %s" % (str(ex)[-300:] or type(ex).__name__), "other"
+        except Exception as ex:   # cq: broad-except a launcher bug must still reach the end handling, as run()'s
+            why, held_code = "held: the remedy launcher failed: %s: %s" % (type(ex).__name__, str(ex)[-300:]), "other"
+        finally:
+            owner = v.common.read_owner(gd)
+            if owner and owner.get("session") == sid:
+                with contextlib.suppress(OSError):
+                    (gd / "owner.json").unlink()
+    if merged_ending(record, state):   # a person's end, a lid's requeue: the end's reason, a stop (run()'s rule)
+        stopped, why, held_code = True, str(state["ending"]), None
+    state.update(ended=int(time.time()), exit=exit_code, outcome=outcome, end_reason=why, turn_pid=None, tip=head,
+                 turns=0, remedy=code, retry_claude=False, retry_vendor=False, stopped=stopped)
+    if held_code:
+        state["hold_code"] = holdcode.code_of("held", why, held_code)
+    v.save(record, state)
+    print("== vendor remedy: %s — %s" % (outcome, why))
+    return exit_code
+
+
 def last_round_line(wt, branch):
     r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "log", "-1", "--format=%b",
                         "--grep=^Build-review: round", "refs/build-review/" + branch],
@@ -1393,7 +1911,7 @@ def run(a):
             raise
         print("vendor pre-flight fallback: " + str(ex), file=sys.stderr)
         return 3
-    why = v.preflight(a.cli, a.model, a.effort, wt) or redesign_stands(wt) or parked_stands(wt)
+    why = branch_fence(wt) or v.preflight(a.cli, a.model, a.effort, wt) or redesign_stands(wt) or parked_stands(wt)
     if why:
         if not a.preflight:
             raise ForNow("the vendor pre-flight changed since it passed: " + why)
@@ -1485,8 +2003,7 @@ def run(a):
 
         owner_thread = threading.Thread(target=keep_owner, daemon=True)
         owner_thread.start()
-        dispatch_mode = ("unreadable" if state.get("mode_unread")
-                         else (os.environ.get("DISPATCH_MODE") or state.get("task_mode") or "default"))
+        dispatch_mode = fire_hint(state)
         state.pop("initial", None)
         state.pop("last_builder_call", None)
         state["overhead_cost"] = {}
@@ -2215,6 +2732,7 @@ def run(a):
                     except MergeHeld as ex:
                         state["merge_runs"][-1].update(outcome="held", why=str(ex)[-300:])
                         save_state()
+                        ex.main_tip = merging   # park-prevention S3: the tip its one remedy run is keyed by
                         raise
                     state["merge_runs"][-1].update(outcome="merged", head=head)
                     save_state()
@@ -2225,6 +2743,7 @@ def run(a):
 
         outcome, exit_code, why = "failed", 1, "launcher failed"
         said_code = None   # the hold's code its exception's class names (park-prevention S2: MergeHeld, CheckPending)
+        said_main = None   # the main tip a merge hold met (park-prevention S3: its remedy's key)
         tainted = False
         base_tip = None
         # the review record's end, once taken: a stop raised after it (the restore push) must not end it again, as a
@@ -2313,8 +2832,11 @@ def run(a):
                            "fix what the failure below names; commit nothing when nothing is left, and the launcher's "
                            "check and review rounds go on from this tip.")
             elif resuming and wake_resume:
-                prompt += ("\n\nThe build is already on this branch: the run before committed it and held for CI, "
-                           "which has answered since (" + str(state["vendor_wake"])[:200] + "). Read what the branch "
+                # park-prevention S3: a remedy's return is a wake too, its hold settled by a Claude remedy run
+                held_for = ("its hold, which a Claude remedy run settled since" if str(state["vendor_wake"]).startswith(
+                    "remedy ") else "CI, which has answered since")
+                prompt += ("\n\nThe build is already on this branch: the run before committed it and held for " + held_for
+                           + " (" + str(state["vendor_wake"])[:200] + "). Read what the branch "
                            "holds and finish what the brief still asks; commit nothing when nothing is left, and the "
                            "launcher's check and review rounds go on from this tip.")
             elif resuming:
@@ -2588,6 +3110,7 @@ def run(a):
             why = "vendor build exceeded its time cap" if getattr(ex, "turn_cap", False) else str(ex)
             outcome = "held" if isinstance(ex, v.Held) else "failed"
             said_code = getattr(ex, "code", None) if isinstance(ex, v.Held) else None
+            said_main = getattr(ex, "main_tip", None)   # park-prevention S3: the main a merge hold met (merge_main)
             state["failure_class"] = "unfinished" if isinstance(ex, v.Held) or getattr(ex, "turn_cap", False) else "unknown"
             state["failure_code"] = ("vendor-lifetime-cap" if getattr(ex, "turn_cap", False) else
                                      "vendor-held" if isinstance(ex, v.Held) else "vendor-failed")
@@ -2654,6 +3177,16 @@ def run(a):
                 # park-prevention S2 (R5): the hold's code of the closed table, which the queue's park reads (a pending
                 # CI end's `ci`, its park after vendor-pending-retry's waits); a stop or a limit is no hold
                 state["hold_code"] = holdcode.code_of(outcome, why, said_code)
+                # park-prevention S3 (R9): the main tip the hold met, which keys its one remedy run per job and code;
+                # a merge's own tip where one ran (origin's name may have moved since), else origin's main as fetched;
+                # never a git read after a tainted turn (the tip's rule above: the turn may have planted config that
+                # runs a command, a promisor's sshCommand say), so a tainted end keys on said_main alone
+                if said_main or tainted:
+                    state["hold_main"] = said_main
+                else:
+                    with contextlib.suppress(v.Refused, OSError, NameError):
+                        state["hold_main"] = v.git(
+                            wt, "rev-parse", "-q", "--verify", "refs/remotes/origin/%s^{commit}" % main)
             if "initial" not in state and state.get("last_builder_call") is not None:
                 state["initial"] = dict(cut=state["last_builder_call"], rule="no-review-in-run",
                                         cost=json.loads(json.dumps(state["cost"])))
@@ -2913,6 +3446,8 @@ def main():
     ap.add_argument("--next", action="store_true")
     ap.add_argument("--discard-wip", action="store_true", help="start without restoring unfinished side-ref work")
     ap.add_argument("--timeout", type=int, default=7200)
+    ap.add_argument("--remedy", choices=holdcode.REMEDY, default="",
+                    help="park-prevention S3: run the one Claude remedy of a vendor hold of this code, not the build")
     def stopped(signum, frame):
         raise v.Refused("launcher stopped by signal %d" % signum)
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
@@ -2957,7 +3492,7 @@ def main():
         return 0
     refusal_why = None
     try:
-        code = run(args)
+        code = remedy(args) if args.remedy else run(args)
     except (v.Refused, OSError, ValueError) as ex:
         refusal_why = str(ex)
         if isinstance(ex, ForNow) or any(w in str(ex) for w in FOR_NOW):

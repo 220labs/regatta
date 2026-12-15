@@ -690,11 +690,16 @@ FLAGS = {"--model": r"[A-Za-z0-9.\[\]_-]{1,40}", "--effort": r"low|medium|high|x
 # list predates it skips the entry, as an unknown flag, so no host runs a drawn arm without recording it
 # DISPATCH_ARM_STEP: the step's word beside it (buildercoin.py's STEP_GRAMMAR, a case holds ARM_STEP): an older host
 # skips an entry carrying it as it skips the word, so no host runs a kept arm whose row would not say so
-ENV_OK = re.compile(r"DISPATCH_(DEPTH|MODE|SKIPPER|MANAGER|SKIPPER_ACCOUNT|MANAGER_ACCOUNT|SHIP|PLAN|PLAN_SPACE|SKIPPER_HOST|MANAGER_HOST|SKIPPER_TYPED|SKIPPER_SCOPE|SCOPE|ARM|ARM_STEP|PARENT|SID)")
+ENV_OK = re.compile(r"DISPATCH_(DEPTH|MODE|SKIPPER|MANAGER|SKIPPER_ACCOUNT|MANAGER_ACCOUNT|SHIP|PLAN|PLAN_SPACE|SKIPPER_HOST|MANAGER_HOST|SKIPPER_TYPED|SKIPPER_SCOPE|SCOPE|ARM|ARM_STEP|PARENT|SID|REMEDY|REMEDY_CLI|REMEDY_SNAP|REMEDY_DONE)")
 # the child link (dispatch's header): the session a run is for, a file name in Sheepfold's reader, and the child's id
 # its caller linked, one claude takes as --session-id
 LINK_ENV = {"DISPATCH_PARENT": re.compile(r"[A-Za-z0-9_-]{1,128}"),
             "DISPATCH_SID": re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")}
+# park-prevention S3: the remedy's words a queued run may carry (remedy_op, remedy_end_op), each held to dispatch's own
+# parse of it, so a turned entry is claimable and a word dispatch would drop is refused here first
+REMEDY_ENV = {"DISPATCH_REMEDY": re.compile(r"merge|sandbox"), "DISPATCH_REMEDY_CLI": re.compile(r"codex|antigravity"),
+              "DISPATCH_REMEDY_SNAP": re.compile(r"[0-9a-f]{40}"),
+              "DISPATCH_REMEDY_DONE": re.compile(r"(merge|sandbox):[A-Za-z0-9-]{0,64}")}
 ARM_WORD = re.compile(r"(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh|neon-xhigh):([0-9]|10):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]")   # buildercoin's WORD_GRAMMAR, a case holds it
 ARM_STEP = re.compile(r"kept:[A-Za-z0-9-]{1,64}|new|redrawn:(odds0|confidential)")   # buildercoin's STEP_GRAMMAR, a case holds it
 BRANCH_OK = re.compile(r"claude/[A-Za-z0-9._/-]{1,200}")
@@ -4893,7 +4898,8 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
     """
     outcome = rec.get("outcome")
     keep_clean = outcome == "clean" and e.get("vendor_retries")
-    if (rec.get("mode") != "vendor" or (outcome not in ("failed", "held", "cap", "limit", "pending") and not keep_clean)
+    if (rec.get("mode") != "vendor" or (outcome not in ("failed", "held", "cap", "limit", "pending", "remedied")
+                                        and not keep_clean)
             or rec.get("stopped") or rec.get("ending") or rec.get("exit") == 4
             or str(rec.get("end_reason") or "").startswith("launcher stopped by signal")):
         return None
@@ -4915,9 +4921,18 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
               "outcome": rec["outcome"], "end_why": why, "tip": rec.get("tip"),
               "vendor_end_session": rec["session"], "vendor_next": next_move}
     fields.update(recovery)
+    env_now = e.get("env") if isinstance(e.get("env"), dict) else {}
+    if "DISPATCH_REMEDY_DONE" in env_now and not rec.get("remedy"):
+        # park-prevention S3 (R11): the arm's run after a remedy named it on its record; a later run of the step does not
+        fields["env"] = {ek: ev for ek, ev in env_now.items() if ek != "DISPATCH_REMEDY_DONE"}
     cond = {"id": e.get("id"), "session": e.get("session"), "state": e.get("state"),
             "running_on": e.get("running_on"), "claimed_by": e.get("claimed_by"), "claimed_at": e.get("claimed_at")}
     retirement_owed = isinstance(completion, dict) and not completion.get("consumed") and not completion.get("superseded")
+    if rec.get("remedy") and ledger(e) and outcome != "limit":
+        # park-prevention S3: the remedy run's own end, back to its arm or parked for the owner (never a retry)
+        return remedy_end_op(k, e, rec, repo, h, qid, cond, fields, why)
+    if outcome == "remedied":
+        return None   # a remedy's end on an entry that is no ledger build: nothing of the queue's to settle
     if outcome == "limit":
         return vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retirement_owed, rescue_why)
     if outcome == "pending":
@@ -4929,6 +4944,10 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
         waited = (rescue_why or rec.get("checkpoint_error") or (snapshot or {}).get("push_note")
                   or (completion or {}).get("note") or "origin has not acknowledged the vendor snapshot")
         return vendor_retry_hold(k, e, rec, repo, h, qid, cond, why, recovery, retirement_owed, waited)
+    if outcome in ("held", "failed"):
+        rem, retry = remedy_turn(k, e, rec, repo, h, qid, cond, fields, why, code, recovery, retry)
+        if rem:
+            return rem
     if retry:
         args, i = [], 0
         old = e.get("args") or []
@@ -4966,6 +4985,162 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
     if not ledger(e):
         return {"op": "set", "key": k, "fields": fields, "cond": cond}
     return vendor_end_settle(k, e, rec, repo, h, qid, cond, fields, why, retry, code)
+
+
+# park-prevention S3 (R9, R10, R11), off until queue-no-eat S11 sets holdcode.REMEDY_READY (D5-B; until then every end goes
+# on as on main): a vendor hold coded `merge` or `sandbox` (holdcode's REMEDY) turns the ledger build to
+# the Claude road for one remedy run of the same job (run-vendor --remedy, which dispatch fires on a host with a Claude
+# login: claude_turn's only_refusal keeps it off every builder row), and back to its drawn arm once the remedy's launcher
+# proved and pushed its work. Once per job, code and main tip (`remedies`); a second hold of that code there, or the
+# remedy's own hold, parks for the owner. The arm's own fields ride on the entry's `remedy` while the remedy runs
+REMEDY_ARM = ("args", "env", "needs", "arm_need", "model_why")
+# held_here's sentence for a dirty worktree: a `sandbox` hold leaves the builder's work so, and its pushed snapshot holds the
+# same work on origin (refs/wip), so this reason alone pins no remedy to the builder (round 1's review, item 8)
+UNCOMMITTED_HERE = "uncommitted work in its worktree here"
+REMEDY_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def remedy_spent(e, code, main):
+    """The job's remedy row for CODE on MAIN, or None: once per job, code and main tip (R9). A row still `queued` is no
+    remedy that ran: a re-put that replaced the queued remedy (ledger_carry keeps `remedies`, never `remedy`) left it
+    (round 2's review)."""
+    for r in e.get("remedies") or []:
+        if isinstance(r, dict) and r.get("code") == code and str(r.get("main") or "") == str(main or "") \
+                and r.get("outcome") != "queued":
+            return r
+    return None
+
+
+def remedy_turn(k, e, rec, repo, h, qid, cond, fields, why, code, recovery, retry):
+    """(op, retry) for a held or failed vendor end: park-prevention S3 (R9), a `merge` or `sandbox` hold takes its one
+    Claude remedy run before a park or a retry on the same arm (which would meet the same hold), remedy_op's settle; and
+    a second hold of the code on a main tip whose remedy ran parks, never a retry into the same wall (the failed
+    "committed nothing" shape of a sandbox hold read as a retry: round 2's review), RETRY then False and FIELDS' next
+    move said. (None, RETRY) where no remedy applies: the end goes on as before."""
+    if not hold_mod().REMEDY_READY:
+        # the road lands switched off (D5-B): every end goes on exactly as on main, a held one parking and a failed one
+        # ("the builder committed nothing") keeping its budgeted retry on its arm (round 1 of the fix round's review)
+        return None, retry
+    rem = remedy_op(k, e, rec, repo, h, qid, cond, fields, why, code, recovery)
+    if rem:
+        return rem, retry
+    if retry and code in hold_mod().REMEDY and ledger(e) and remedy_spent(e, code, str(rec.get("hold_main") or "")):
+        fields["vendor_next"] = "its %s remedy on this main tip is spent: a person resolves it" % code
+        return None, False
+    return None, retry
+
+
+def remedy_op(k, e, rec, repo, h, qid, cond, fields, why, code, recovery):
+    """The settle that turns ledger build E, whose vendor end REC held with CODE, to its one Claude remedy run, or None
+    where no remedy applies (the end then parks or retries as before): another code, a legacy or non-vendor entry, a run
+    that was the remedy itself, the job's remedy for this code and main tip spent, a host pin (a builder that holds
+    unpushed work, or a typed pin: no Claude run reaches it), or a `sandbox` hold whose snapshot origin does not hold
+    ("an unpushed one parks"). A wait, so nothing of the step's budget is spent."""
+    if not hold_mod().REMEDY_READY or code not in hold_mod().REMEDY or not ledger(e) or not vendor_road(e) \
+            or e.get("remedy") or rec.get("remedy"):
+        return None
+    main = str(rec.get("hold_main") or "")
+    if remedy_spent(e, code, main):
+        return None
+    snap = None
+    if code == "sandbox":
+        s = _as_dict(recovery.get("vendor_snapshot"))
+        if not (s.get("pushed") and REMEDY_SHA.fullmatch(str(s.get("sha") or ""))):
+            return None
+        snap = s["sha"]
+    # whether the step built before this hold: a `sandbox` hold's snapshot holds the builder's work, and a held run that
+    # built, or an entry an earlier run built, resumes; a `merge` hold at the run's start built nothing, so its arm runs
+    # the step again after the remedy, never a resume of a build that is not there (the landing review, item 4)
+    built = bool(code == "sandbox" or rec.get("built") or e.get("vendor_retry_built") or e.get("vendor_limit_built")
+                 or e.get("vendor_pending_built") or e.get("vendor_wake"))
+    t = now()
+    free = free_fields(e, repo, h, t, qid)
+    # a held pin to this host (pinned_why, no kind) is free_fields' to judge again, as its own pin is (round 2's review)
+    held_pin = bool(e.get("host") and _low(e["host"]) == h.lower() and e.get("pinned_why") and not e.get("pin_kind"))
+    # H is the ending host, this one (the settle runs where the run's record is): a builder row has `wharf-runs/only`
+    builder_row = bool(only_here()[0])
+    if snap and builder_row and (not e.get("host") or held_pin) and free.get("host") \
+            and free.get("pinned_why") == UNCOMMITTED_HERE:
+        # the builder's tree holds what its pushed snapshot holds: no pin to a builder row, which no remedy reaches; any
+        # other reason to keep the step here (commits origin lacks, answers waiting, a diverged tip) still pins it.
+        # The dirt left there is dispatch's to spend at that builder's next fire (vendorcheckpoint's spent_dirt). A
+        # Claude row keeps its pin: it could claim the remedy itself, where nothing spends the dirt and the launcher
+        # would hold "not clean", spending the one remedy (round 1 of the fix round's review)
+        free = dict({f: v for f, v in free.items() if f not in ("prefer", "pinned_why")}, host="")
+        if held_pin:
+            free["pinned_why"] = None
+    if (free["host"] if "host" in free else e.get("host")):
+        return None
+    turned = copy.deepcopy(e)
+    claude_turn(turned)
+    if vendor_road(turned):
+        return None
+    mwhy = "park-prevention: the Claude remedy of a %s hold" % code
+    args = list(turned.get("args") or [])
+    for i, a in enumerate(args[:-1]):
+        if a == "--model-why":
+            args[i + 1] = mwhy   # the reason the run states is the remedy's, never the pre-flight fallback's
+    cli = rec.get("agent") or ("antigravity" if AGY_NEED in (e.get("needs") or []) or e.get("arm_need") == AGY_NEED
+                               else "codex")
+    env = {ek: ev for ek, ev in (turned.get("env") or {}).items() if ek != "DISPATCH_REMEDY_DONE"}
+    env.update(DISPATCH_REMEDY=code, DISPATCH_REMEDY_CLI=str(cli))
+    if snap:
+        env["DISPATCH_REMEDY_SNAP"] = snap
+    row = {"code": code, "main": main, "at": t, "held": rec.get("session") or "", "outcome": "queued"}
+    if snap:
+        row["snap"] = snap
+    rf = {f: v for f, v in fields.items() if f not in ("tip", "outcome", "end_why", "ended_at", "ran_on")}
+    rf.update(free)
+    rf.update(dict.fromkeys(VENDOR_WAIT_FIELDS))
+    rf.update(state="queued", session="", started=None, args=args, env=env,
+              needs=turned.get("needs") or [], arm_need=None, model_why=mwhy,
+              remedy={"code": code, "main": main, "snap": snap, "at": t, "built": built, "arm": dict(
+                  {f: copy.deepcopy(e.get(f)) for f in REMEDY_ARM},
+                  env={ek: ev for ek, ev in (e.get("env") or {}).items() if ek != "DISPATCH_REMEDY_DONE"})},
+              remedies=[r for r in e.get("remedies") or [] if isinstance(r, dict)][-9:] + [row],
+              vendor_next="a Claude remedy run of this %s hold is queued, then its arm goes on" % code,
+              vendor_retry_why=None, vendor_retry_built=None, vendor_wake=None, remedy_at=t)
+    return settle_op(k, e, cond, rec.get("outcome") or "held", "wait", "remedy-" + code, why,
+                     int(_num(rec.get("ended"))) or None, rf)
+
+
+def remedy_end_op(k, e, rec, repo, h, qid, cond, fields, why):
+    """The remedy run's own end (REC carries `remedy`): `remedied` returns the step to the drawn arm its entry kept, a
+    resume (vendor_wake: the arm goes on from the branch's tip, its check first) whose run names the remedy beside the
+    arm (DISPATCH_REMEDY_DONE, its record's `remedied_by`, R11); any other end parks for the owner, the arm put back so a
+    person's --person runs the draw again, never the Claude road for good (D1-B, not C)."""
+    rem = _as_dict(e.get("remedy"))
+    code = rem.get("code") or rec.get("remedy") or "other"
+    end_at = int(_num(rec.get("ended"))) or None
+    t = now()
+    hist = [dict(r) for r in e.get("remedies") or [] if isinstance(r, dict)]
+    if hist and hist[-1].get("code") == code:
+        hist[-1].update(outcome=rec.get("outcome") or "unknown", session=rec.get("session") or "",
+                        head=rec.get("tip") or None, ended=end_at)
+    arm = _as_dict(rem.get("arm"))
+    back = {f: copy.deepcopy(arm.get(f)) for f in REMEDY_ARM} if arm.get("args") is not None or arm.get("env") else {}
+    rf = {f: v for f, v in fields.items() if f not in ("tip", "outcome", "end_why", "ended_at", "ran_on")}
+    rf.update(back)
+    rf.update(remedy=None, remedies=hist, remedy_at=None)
+    if rec.get("outcome") == "remedied" and back:
+        env = dict(back.get("env") or {})
+        env["DISPATCH_REMEDY_DONE"] = "%s:%s" % (code, rec.get("session") or "")
+        rf.update(free_fields(e, repo, h, t, qid))
+        rf.update(dict.fromkeys(VENDOR_WAIT_FIELDS))
+        if rem.get("built", True):
+            rf.update(state="queued", session="", started=None, env=env, vendor_wake=("remedy %s: %s" % (code, why))[:200],
+                      vendor_next="remedied (%s): the step goes back to its arm, resuming from the branch's tip" % code)
+        else:
+            # nothing built before the hold: the arm builds the step afresh on the remedied tip, a requeue of a started
+            # step (requeued_at: no new design step to wip-limit), never a resume (the landing review, item 4)
+            rf.update(state="queued", session="", started=None, env=env, vendor_wake=None, requeued_from=h, requeued_at=t,
+                      vendor_next="remedied (%s): the step goes back to its arm, which builds it on the branch's tip" % code)
+        return settle_op(k, e, cond, "remedied", "wait", "remedied-" + code, why, end_at, rf)
+    rf["vendor_next"] = "parked for a person (its %s remedy ended %s): `dispatch <branch> --person` queues it again" % (
+        code, rec.get("outcome") or "unknown")
+    op = settle_op(k, e, cond, rec.get("outcome") or "held", "unfinished", code, why, end_at, rf)
+    return vendor_park(op, dict(e, woke_n=hold_mod().WAKE_MAX), code, "unfinished",
+                       reason=hold_mod().park_why("its %s remedy run ended %s: %s" % (code, rec.get("outcome"), why), code))
 
 
 def vendor_end_settle(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
@@ -5752,8 +5927,10 @@ def ledger_carry(new, cur, op, fresh=False):
     new["lease_n"] = max(ledger_lease(cur, op), _whole(new.get("lease_n")))
     if not op.get("person"):
         # park-prevention S2's landing review: a re-put over a woken job keeps its wake count (WAKE_MAX's bound), and,
-        # on the same tip, the wake's resume word, or the run builds again and holds "the builder committed nothing"
-        for f in ("woke_n",) + (() if fresh else ("woke", "base_woke", "vendor_wake")):
+        # on the same tip, the wake's resume word, or the run builds again and holds "the builder committed nothing".
+        # park-prevention S3 (R9): the job's remedies ride on too, so a re-put never grants a second remedy of a code on
+        # one main tip (round 1's review, item 3); a person's put is the newer word and starts them afresh
+        for f in ("woke_n", "remedies") + (() if fresh else ("woke", "base_woke", "vendor_wake")):
             if (new.get("kind") or "build") != (cur.get("kind") or "build"):
                 break   # a finish over a build (or a build over a finish) is another step: no wake of the old one
             if f in cur and f not in new:
@@ -6315,7 +6492,7 @@ def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
               "vendor_retry_built", "vendor_limit_built", "vendor_pending_retries", "vendor_pending_built",
               "vendor_pending_at", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why",
               "vendor_snapshot", "vendor_snapshot_completion",
-              "vendor_wake", "woke", "base_woke", "woke_n", "wake_carded",
+              "vendor_wake", "woke", "base_woke", "woke_n", "wake_carded", "remedy", "remedy_at", "remedies",
               "account", "prefer_off", "prefer_why", *VENDOR_WAIT_FIELDS):
         cur.pop(f, None)
     if canary_pin or (cur.get("pinned_why") and not cur.get("pin_kind")):
@@ -7701,6 +7878,10 @@ def apply_op(entries, op):
         # hour's skip, and a pinned entry's re-offer at once, were both wrong for a run cut by a lid
         if not _match(cur, op.get("cond")):
             return False, "moved"
+        if cur.get("started") and not cur.get("remedy") and "DISPATCH_REMEDY_DONE" in _as_dict(cur.get("env")):
+            # park-prevention S3 (R11): the run after the remedy started and was handed back; the next names no remedy,
+            # or two rotation rows would count one (round 2's review)
+            cur["env"] = {ek: ev for ek, ev in cur["env"].items() if ek != "DISPATCH_REMEDY_DONE"}
         for f in ("claimed_by", "claimed_at", "running_on", "job", "started", "wip_hold", "wip_unjudged"):
             cur.pop(f, None)
         _clear_round_trial(k, cur.get("lease_n"))
@@ -10400,10 +10581,11 @@ def is_unattended_new_step(repo: str, branch: str, attended: bool = False, next_
 
 def _entry_wip_disqualified(e: dict) -> bool:
     # a run of it started already: a requeue, a vendor retry, a ledger job's settle that goes on (`continue`) or a
-    # wake (`woke`, `vendor_wake`) re-queues work in progress, never a new step (round 1 of the build review)
+    # wake (`woke`, `vendor_wake`) re-queues work in progress, never a new step (round 1 of the build review); so does a
+    # park-prevention S3 remedy of a held run (`remedy`: the landing review, item 3)
     if (e.get("kind") == FINISH or e.get("requeued_from") or e.get("requeued_at")
             or e.get("vendor_retries") or e.get("vendor_started")
-            or e.get("continue") or e.get("woke") or e.get("vendor_wake")):
+            or e.get("continue") or e.get("woke") or e.get("vendor_wake") or e.get("remedy")):
         return True
     args = e.get("args")
     if not isinstance(args, list) or not all(isinstance(x, str) for x in args):
@@ -12712,6 +12894,8 @@ def bad_args(e):
             return "env %s %r is no session id" % (k, str(v)[:40])
         if k == "DISPATCH_ARM_STEP" and not (ARM_STEP.fullmatch(str(v)) and (e.get("env") or {}).get("DISPATCH_ARM")):
             return "env DISPATCH_ARM_STEP %r is no step of a builder arm" % str(v)[:40]
+        if k in REMEDY_ENV and not REMEDY_ENV[k].fullmatch(str(v)):
+            return "env %s %r is no remedy word" % (k, str(v)[:40])
     own = {KEEP_NEED} if ledger(e) else set()
     if "--needs" in a and (not isinstance(e.get("needs"), list) or sorted(set(",".join(a[a.index("--needs") + 1:a.index("--needs") + 2]).split(",")) - own) != sorted(set(e["needs"]) - own)):
         # a ledger entry's `keep` is the queue's own need (S2), never a dispatch flag: a typed one is the same need,
@@ -21775,7 +21959,7 @@ def held_here(repo, branch, prepared_only=False, quiet=False):
         if rc != 0:
             unread.append("git status exit %s" % rc)
         elif dirty:
-            local_need = local_need or "uncommitted work in its worktree here"
+            local_need = local_need or UNCOMMITTED_HERE
     elif prepared_only:
         if unread and not local_need:
             raise RuntimeError("; ".join(unread))

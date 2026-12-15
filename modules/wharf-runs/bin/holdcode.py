@@ -2,9 +2,11 @@
 
 Every held, capped or spent vendor end carries one code of a closed table, and each code's row says what follows it:
 
-    merge       a merge of main its builder could not settle      remedy (S3: one Claude remedy run), today the owner's
-    sandbox     the builder's sandbox could not commit or check   remedy (S3), today the owner's
-    scope-word  a verdict held a confidential scope's name        no vendor turn (S3's pre-flight), today the owner's
+    merge       a merge of main its builder could not settle      remedy (S3, off until S11): one Claude run, its arm
+    sandbox     the builder's sandbox could not commit or check   remedy (S3, off until S11), from its snapshot
+    scope-word  a verdict held a confidential scope's name        no vendor turn: S3's pre-flight falls a branch whose
+                                                                  name holds one back to Claude; a hold that still
+                                                                  arises is the owner's
     ci          CI gave no verdict inside the build's wait        wake `ci`: a sweep reads the tip's CI and queues it again
     cap         the review loop hit its round cap                 vendor-cap-park's fix round, then the owner
     ask         the builder asked a person (a D-item, a relay)    the owner
@@ -24,7 +26,8 @@ import sys
 from pathlib import Path
 
 CODES = ("merge", "sandbox", "scope-word", "ci", "cap", "ask", "other")
-# what follows each code (the design's System): `remedy` and `preflight` are S3's roads, the owner's until it lands
+# what follows each code (the design's System): `remedy` is S3's remedy run (dispatch-queue's remedy_op), `preflight`
+# its pre-flight fallback (run-vendor's branch_fence), so a `scope-word` hold that still arises parks for the owner
 ROWS = {
     "merge": {"road": "remedy", "wake": None},
     "sandbox": {"road": "remedy", "wake": None},
@@ -41,6 +44,16 @@ WAKE_BOUND = 48 * 3600
 # wait every round would otherwise loop build, wait, wake for good (the S2 build review)
 WAKE_MAX = 2
 WHY_MAX = 200
+# park-prevention S3 (R9): the codes whose hold starts one Claude remedy run of the same job, once per job, code and
+# main tip; a second hold of the code on that tip, or the remedy run's own hold, parks for the owner
+REMEDY = tuple(c for c, row in ROWS.items() if row["road"] == "remedy")
+# S11 must supply the intent judge (documented merges and side-dropping controls) and a checkout/scratch write wall
+# before this road may start. No config or environment override: the incomplete launcher is not a live remedy.
+REMEDY_READY = False
+REMEDY_WAIT = "remedies are disabled pending queue-no-eat S11's intent judge and checkout write boundary"
+# run-vendor's pre-flight words for a branch whose own name holds a confidential scope's name (R4): dispatch reads them
+# as a fallback to Claude even while a draw stands, since no vendor turn may read that branch
+SCOPE_BRANCH = "no vendor turn: the branch's name holds a confidential scope's name"
 
 SCOPE_WORD_RE = re.compile(r"holds a confidential scope name")
 # first match wins; the census's patterns (docs/park-prevention-2026-12-06/collect.py), ordered so a cause outranks a
@@ -132,6 +145,24 @@ def leaks(text, registry=None):
     for name, scope in ((reg or {}).get("scopes") or {}).items():
         if isinstance(scope, dict) and scope.get("confidential") is True and name and scope_named(str(name), text):
             return "a confidential scope's name"
+    return ""
+
+
+def branch_scope(branch, registry=None):
+    """park-prevention S3 (R4): why BRANCH may not reach a vendor turn, or "": its name holds a confidential scope's name
+    (SCOPE_BRANCH), or the registry does not read (a wait, never a turn on an unjudged name). The name is never said."""
+    if registry is None:
+        try:
+            import common
+            registry = common.read_registry()
+        except Exception:   # noqa: BLE001  # cq: broad-except a registry that does not read judges nothing
+            registry = (None, True)
+    reg, bad = registry
+    if bad:
+        return "the scope registry does not read"
+    for name, scope in ((reg or {}).get("scopes") or {}).items():
+        if isinstance(scope, dict) and scope.get("confidential") is True and name and scope_named(str(name), str(branch or "")):
+            return SCOPE_BRANCH
     return ""
 
 

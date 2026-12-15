@@ -2703,7 +2703,9 @@ HOLDS = (("merge", "held", "held: origin/main does not merge cleanly; its merge 
          ("other", "held", "agy turn timed out", None),
          ("merge", "held", "the launcher's own words", "merge"))
 for want, outcome, words, said in HOLDS:
-    E, k = lrun("h2" + want.replace("-", "") + str(len(words)), **VARM)
+    # park-prevention S3: a merge or sandbox hold whose one remedy (this job, code and main) is spent parks as S2's did
+    E, k = lrun("h2" + want.replace("-", "") + str(len(words)), **VARM,
+                **({"remedies": [{"code": want, "main": ""}]} if want in q.hold_mod().REMEDY else {}))
     rec = {"mode": "vendor", "outcome": outcome, "turns": 3, "session": "sess-run", "end_reason": words, "tip": "a" * 40,
            "ended": 270}
     if said:
@@ -2800,7 +2802,7 @@ class CardStore(ViewStore):
 
 for want, words in (("ci", "PENDING CI — no CI verdict within --ci-wait"),
                     ("merge", "held: origin/main does not merge cleanly")):
-    E, k = lrun("h2card" + want, **VARM)
+    E, k = lrun("h2card" + want, **VARM, **({"remedies": [{"code": "merge", "main": ""}]} if want == "merge" else {}))
     rec = {"mode": "vendor", "outcome": "held", "turns": 3, "session": "sess-run", "end_reason": words, "tip": "a" * 40,
            "ended": 300}
     got = []
@@ -3172,6 +3174,235 @@ ok(len(off_cards()) == 1 and wo.get("wake_carded") == po and wo.get("state") == 
    and not [ev for ev in events("parked-woke") if ev.get("key", "").endswith("h2off")],
    "  past twice the bound another host cards it once, marks it, and never wakes it (%s)" % (off_cards(),))
 
+# park-prevention S3 (docs/park-prevention-2026-12-06.md): a merge or sandbox hold takes one Claude remedy run of the
+# same job, judged by its launcher, and the step goes back to its drawn arm; a second hold of the code on that main parks
+print("  park-prevention S3: a merge or sandbox hold's one Claude remedy run, then its arm; a second hold parks")
+MAIN1, MAIN2, SNAP = "1" * 40, "2" * 40, "5" * 40
+
+
+def hold_rec(code, words, main=MAIN1, outcome="held", session="sess-run", **kw):
+    rec = {"mode": "vendor", "agent": "codex", "outcome": outcome, "turns": 3, "session": session, "end_reason": words,
+           "tip": "a" * 40, "ended": 270, "hold_code": code, "hold_main": main}
+    rec.update(kw)
+    return rec
+
+
+for gated_code in ("merge", "sandbox"):
+    E, k = lrun("s3gated" + gated_code, **VARM)
+    rec = hold_rec(gated_code, "held: its remedy is unavailable")
+    op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+    ok(run(E, op) == (True, "parked") and "remedy" not in E[k] and E[k]["park"]["code"] == gated_code,
+       "  without S11, %s holds park without starting an unjudged or unwalled remedy" % gated_code)
+# with the gate off a failed end keeps main's budgeted retry on its arm: the switch changes nothing that runs today
+E, k = lrun("s3gatedfail", **VARM)
+op = q.vendor_end_op(k, E[k], hold_rec("sandbox", "the builder committed nothing: done", outcome="failed",
+                                        model="gpt-big", effort="high"),
+                     REPO, "laptop", "fleet:" + k)
+ok(run(E, op) == (True, "queued") and E[k].get("vendor_retries") == 1 and "DISPATCH_REMEDY" not in json.dumps(E[k]),
+   "  without S11, a failed sandbox end retries on its arm as on main (%s)" % E[k].get("vendor_next"))
+# Test the unreleased transition in this process only; production has no override.
+remedy_gate = patch.object(q.hold_mod(), "REMEDY_READY", True)
+remedy_gate.start()
+E, k = lrun("s3merge", **VARM)
+arm = {f: copy.deepcopy(E[k].get(f)) for f in ("args", "env", "needs")}
+op = q.vendor_end_op(k, E[k], hold_rec("merge", "held: origin/main does not merge cleanly; its merge turn held",
+                                        built=True), REPO, "laptop", "fleet:" + k)
+r = run(E, op)
+x = E[k]
+ok(r == (True, "queued") and op["cls"] == "wait" and op["code"] == "remedy-merge" and "park" not in x
+   and "--harness" not in x["args"] and not q.vendor_road(x) and x["env"].get("DISPATCH_REMEDY") == "merge"
+   and x["env"].get("DISPATCH_REMEDY_CLI") == "codex" and x["remedy"]["arm"]["args"] == arm["args"]
+   and x["args"][x["args"].index("--model-why") + 1].startswith("park-prevention: the Claude remedy")
+   and x["remedy"]["arm"]["env"] == arm["env"] and x["remedies"][-1]["code"] == "merge"
+   and x["remedies"][-1]["main"] == MAIN1 and not q.step_counted(x),
+   "  a merge hold turns the job to the Claude road for one remedy run, its arm kept, no budget spent (%s, %s)"
+   % (r, {f: x.get(f) for f in ("args", "env", "remedies")}))
+with patch.object(q, "only_here", return_value=({"codex"}, None)):
+    ok(q.only_refusal(x), "  a builder row takes no remedy entry: it needs no vendor feature (%s)" % q.only_refusal(x))
+# the remedy run's own end: remedied goes back to the arm as a resume, naming the remedy
+q.apply_op(E, {"op": "claim", "key": k, "host": "mac", "at": 300, "job": "lab.s3merge"})
+q.apply_op(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "sess-rem", "started": 310}})
+op = q.vendor_end_op(k, E[k], {"mode": "vendor", "remedy": "merge", "outcome": "remedied", "session": "sess-rem",
+                               "end_reason": "remedied merge: main 111111111111 merged by its remedy run", "tip": "b" * 40,
+                               "turns": 0, "ended": 400}, REPO, "mac", "fleet:" + k)
+r = run(E, op)
+x = E[k]
+ok(r == (True, "queued") and x["args"] == arm["args"] and x["env"].get("DISPATCH_ARM") == arm["env"]["DISPATCH_ARM"]
+   and x["env"].get("DISPATCH_REMEDY_DONE") == "merge:sess-rem" and "DISPATCH_REMEDY" not in x["env"]
+   and q.vendor_road(x) and "remedy" not in x and str(x.get("vendor_wake", "")).startswith("remedy merge: ")
+   and x["remedies"][-1].get("outcome") == "remedied" and x["remedies"][-1].get("head") == "b" * 40,
+   "  a remedied end returns the step to its drawn arm, a resume naming the remedy (%s)"
+   % ({f: x.get(f) for f in ("args", "env", "vendor_wake", "remedies")},))
+# the arm's run after it names the remedy once: its own end drops the mark
+q.apply_op(E, {"op": "claim", "key": k, "host": "laptop", "at": 500, "job": "lab.s3merge"})
+q.apply_op(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "sess-arm2", "started": 510}})
+op = q.vendor_end_op(k, E[k], hold_rec("merge", "held: origin/main does not merge cleanly; its merge turn held",
+                                        session="sess-arm2"), REPO, "laptop", "fleet:" + k)
+r = run(E, op)
+x = E[k]
+ok(r == (True, "parked") and x["park"]["code"] == "merge" and "DISPATCH_REMEDY_DONE" not in x["env"]
+   and len(x["remedies"]) == 1,
+   "  a second merge hold on the same main parks for the owner, never a second remedy (%s)" % (x.get("park"),))
+# a merge hold at the run's start built nothing: after its remedy the arm builds the step on the remedied tip, never a
+# resume of a build that is not there, and the remedy entry is no new design step to wip-limit (the landing review)
+E, k = lrun("s3mergeunbuilt", wip_step=True, **VARM)
+op = q.vendor_end_op(k, E[k], hold_rec("merge", "held: origin/main does not merge cleanly; its merge turn held"),
+                     REPO, "laptop", "fleet:" + k)
+r = run(E, op)
+x = E[k]
+ok(r == (True, "queued") and x["remedy"].get("built") is False and not q.entry_wip_step(x),
+   "  a remedy of a start's merge hold records that nothing built and is no wip-limit step (%s, %s)"
+   % (x.get("remedy", {}).get("built"), q.entry_wip_step(x)))
+q.apply_op(E, {"op": "claim", "key": k, "host": "mac", "at": 300, "job": "lab.s3mergeunbuilt"})
+q.apply_op(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "sess-rem", "started": 310}})
+op = q.vendor_end_op(k, E[k], {"mode": "vendor", "remedy": "merge", "outcome": "remedied", "session": "sess-rem",
+                               "end_reason": "remedied merge: main 111111111111 merged by its remedy run", "tip": "b" * 40,
+                               "turns": 0, "ended": 400}, REPO, "mac", "fleet:" + k)
+r = run(E, op)
+x = E[k]
+ok(r == (True, "queued") and q.vendor_road(x) and not x.get("vendor_wake") and x.get("requeued_at")
+   and x["env"].get("DISPATCH_REMEDY_DONE") == "merge:sess-rem" and not q.entry_wip_step(x),
+   "  a remedied start hold goes back to its arm as a requeue that builds, no resume wake (%s)"
+   % ({f: x.get(f) for f in ("vendor_wake", "requeued_at", "vendor_next")},))
+# a new main tip: the job's remedy for it is its own
+E, k = lrun("s3main", **VARM, remedies=[{"code": "merge", "main": MAIN1, "outcome": "remedied"}])
+op = q.vendor_end_op(k, E[k], hold_rec("merge", "held: origin/main does not merge cleanly", main=MAIN2),
+                     REPO, "laptop", "fleet:" + k)
+ok(run(E, op) == (True, "queued") and E[k]["remedies"][-1]["main"] == MAIN2,
+   "  a merge hold on a newer main tip takes its own remedy run (%s)" % E[k].get("remedies"))
+# the remedy's own hold parks, its arm put back for a person's --person
+E, k = lrun("s3remheld", **VARM)
+run(E, q.vendor_end_op(k, E[k], hold_rec("merge", "held: origin/main does not merge cleanly"), REPO, "laptop", "fleet:" + k))
+q.apply_op(E, {"op": "claim", "key": k, "host": "mac", "at": 300, "job": "lab.s3remheld"})
+q.apply_op(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "sess-rem", "started": 310}})
+op = q.vendor_end_op(k, E[k], {"mode": "vendor", "remedy": "merge", "outcome": "held", "session": "sess-rem", "turns": 0,
+                               "end_reason": "held: origin/main does not merge cleanly; its merge run m1 did not settle it",
+                               "hold_code": "merge", "hold_main": MAIN1, "ended": 400}, REPO, "mac", "fleet:" + k)
+r = run(E, op)
+x = E[k]
+ok(r == (True, "parked") and x["park"]["code"] == "merge" and x["park"]["wake"] is None and "remedy" not in x
+   and q.vendor_road(x) and "--harness" in x["args"] and "DISPATCH_REMEDY" not in x["env"]
+   and x["remedies"][-1]["outcome"] == "held",
+   "  the remedy run's own hold parks for the owner, its arm put back (%s)" % ({f: x.get(f) for f in ("park", "args")},))
+# sandbox: the pushed snapshot is the remedy's start; an unpushed one parks
+E, k = lrun("s3sand", **VARM)
+op = q.vendor_end_op(k, E[k], hold_rec("sandbox", "the builder committed nothing: done", outcome="failed",
+                                        snapshot={"ref": "refs/wip/x", "sha": SNAP, "pushed": True, "files": 2}),
+                     REPO, "laptop", "fleet:" + k)
+r = run(E, op)
+ok(r == (True, "queued") and E[k]["env"].get("DISPATCH_REMEDY") == "sandbox"
+   and E[k]["env"].get("DISPATCH_REMEDY_SNAP") == SNAP and not E[k].get("vendor_retries"),
+   "  a sandbox failure with a pushed snapshot takes a remedy from it, never a retry on its arm (%s)" % (E[k].get("env"),))
+E, k = lrun("s3sandheld", **VARM)
+op = q.vendor_end_op(k, E[k], hold_rec("sandbox", "builder held: the sandbox refused the commit",
+                                        snapshot={"ref": "refs/wip/x", "sha": SNAP, "pushed": False, "files": 2}),
+                     REPO, "laptop", "fleet:" + k)
+ok(run(E, op) == (True, "parked") and E[k]["park"]["code"] == "sandbox" and "remedy" not in E[k],
+   "  a sandbox hold whose snapshot origin does not hold parks (%s)" % (E[k].get("park"),))
+E, k = lrun("s3sandnone", **VARM)
+op = q.vendor_end_op(k, E[k], hold_rec("sandbox", "the builder committed nothing: nothing to add", outcome="failed",
+                                        model="gpt-big", effort="high"),
+                     REPO, "laptop", "fleet:" + k)
+ok(op.get("code") != "remedy-sandbox" and "DISPATCH_REMEDY" not in json.dumps(op),
+   "  a sandbox failure with no snapshot takes no remedy: its arm's retry, as before (%s)" % op.get("code"))
+# no remedy where no Claude run reaches it, nor for a code off the remedy rows
+E, k = lrun("s3pin", **VARM)
+E[k].update(host="buildbox", pin_kind="typed", pin_why="a device only it reaches")
+op = q.vendor_end_op(k, E[k], hold_rec("merge", "held: origin/main does not merge cleanly"), REPO, "laptop", "fleet:" + k)
+ok(op.get("code") == "merge" and "park" in op, "  a merge hold pinned to a host parks: no Claude run reaches it (%s)" % op.get("code"))
+E, k = lrun("s3ci", **VARM)
+op = q.vendor_end_op(k, E[k], hold_rec("other", "agy turn timed out"), REPO, "laptop", "fleet:" + k)
+ok(op.get("code") == "other" and "park" in op, "  an `other` hold takes no remedy (%s)" % op.get("code"))
+E, k = lrun("s3claude", env={}, args=[])
+op = q.vendor_end_op(k, E[k], hold_rec("merge", "held: origin/main does not merge cleanly"), REPO, "laptop", "fleet:" + k)
+ok("remedy" not in json.dumps(op.get("fields") or {}), "  an entry off the vendor road takes no remedy")
+ok(q.hold_mod().REMEDY == ("merge", "sandbox") and q.hold_mod().branch_scope(
+    "claude/x/2026-12-08-qz-sealed-sync", SEALED) == q.hold_mod().SCOPE_BRANCH
+   and q.hold_mod().branch_scope("claude/x/2026-12-08-plain", SEALED) == ""
+   and q.hold_mod().branch_scope("claude/x/y", (None, True)) == "the scope registry does not read",
+   "  the remedy codes are holdcode's rows; a branch naming a fixture scope is the pre-flight's, never said")
+# round 1's review: the turned entries are claimable (item 7), a re-put keeps the job's remedies (item 3), and a builder's
+# dirty tree, the work its pushed snapshot holds, pins no sandbox remedy to the builder (item 8)
+E, k = lrun("s3claim", **dict(VARM, needs=["codex"]))   # a real arm's entry: its --harness beside its need
+ok(q.bad_args(E[k]) is None, "  the drawn arm's own entry reads before its hold (%s)" % q.bad_args(E[k]))
+run(E, q.vendor_end_op(k, E[k], hold_rec("merge", "held: origin/main does not merge cleanly"), REPO, "laptop", "fleet:" + k))
+x = E[k]
+ok(x["env"].get("DISPATCH_REMEDY") == "merge" and q.bad_args(x) is None
+   and q.bad_args(dict(x, env=dict(x["env"], DISPATCH_REMEDY="rebase")))
+   and q.bad_args(dict(x, env=dict(x["env"], DISPATCH_REMEDY_SNAP="nope"))),
+   "  a remedy entry reads as one a queued run may carry, a word dispatch would drop does not (%s)" % q.bad_args(x))
+q.apply_op(E, {"op": "claim", "key": k, "host": "mac", "at": 300, "job": "lab.s3claim"})
+q.apply_op(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "sess-rem", "started": 310}})
+run(E, q.vendor_end_op(k, E[k], {"mode": "vendor", "remedy": "merge", "outcome": "remedied", "session": "sess-rem",
+                                 "end_reason": "remedied merge: main merged", "tip": "b" * 40, "turns": 0, "ended": 400},
+                       REPO, "mac", "fleet:" + k))
+x = E[k]
+ok(x["env"].get("DISPATCH_REMEDY_DONE") == "merge:sess-rem" and q.bad_args(x) is None,
+   "  the arm's entry after a remedy reads too (%s)" % q.bad_args(x))
+new = {"kind": "build", "args": list(x["args"]), "env": dict(x["env"])}
+q.ledger_carry(new, x, {})
+mine = {"kind": "build", "args": list(x["args"]), "env": dict(x["env"])}
+q.ledger_carry(mine, x, {"person": True})
+ok(new.get("remedies") == x["remedies"] and "remedies" not in mine,
+   "  an unattended re-put keeps the job's remedies, a person's put starts afresh (%s, %s)" % (new.get("remedies"), mine.get("remedies")))
+dirty = {"running_on": None, "freed_at": 1, "host": "laptop", "prefer": "", "pinned_why": q.UNCOMMITTED_HERE}
+builder_here = patch.object(q, "only_here", return_value=({"codex"}, None))   # the ending host is a builder row
+with patch.object(q, "free_fields", return_value=dict(dirty)):
+    E, k = lrun("s3sandclauderow", **VARM)
+    # a model and effort, as s3gatedfail's: the kept pin takes main's retry road, which reads them for an undrawn arm
+    op = q.vendor_end_op(k, E[k], hold_rec("sandbox", "the builder committed nothing: done", outcome="failed",
+                                            model="gpt-big", effort="high",
+                                            snapshot={"ref": "refs/wip/x", "sha": SNAP, "pushed": True, "files": 2}),
+                         REPO, "laptop", "fleet:" + k)
+    ok(op.get("code") != "remedy-sandbox",
+       "  a Claude row's dirty tree keeps its pin: it would claim the remedy and hold not clean (%s)" % op.get("code"))
+with patch.object(q, "free_fields", return_value=dict(dirty)), builder_here:
+    E, k = lrun("s3sanddirty", **VARM)
+    op = q.vendor_end_op(k, E[k], hold_rec("sandbox", "the builder committed nothing: done", outcome="failed",
+                                            snapshot={"ref": "refs/wip/x", "sha": SNAP, "pushed": True, "files": 2}),
+                         REPO, "laptop", "fleet:" + k)
+    ok(op.get("code") == "remedy-sandbox" and not (op.get("fields") or {}).get("host"),
+       "  a builder's dirty tree pins no sandbox remedy whose snapshot origin holds (%s, %s)"
+       % (op.get("code"), (op.get("fields") or {}).get("host")))
+    E, k = lrun("s3mergedirty", **VARM)
+    op = q.vendor_end_op(k, E[k], hold_rec("merge", "held: origin/main does not merge cleanly"), REPO, "laptop", "fleet:" + k)
+    ok(op.get("code") == "merge" and "park" in op, "  a merge hold whose builder holds work stays pinned there (%s)" % op.get("code"))
+with patch.object(q, "free_fields", return_value=dict(dirty, pinned_why="unpushed commits in its worktree here")):
+    E, k = lrun("s3sandcommits", **VARM)
+    op = q.vendor_end_op(k, E[k], hold_rec("sandbox", "the builder committed nothing: done", outcome="failed",
+                                            model="gpt-big", effort="high",
+                                            snapshot={"ref": "refs/wip/x", "sha": SNAP, "pushed": True, "files": 2}),
+                         REPO, "laptop", "fleet:" + k)
+    ok(op.get("code") != "remedy-sandbox", "  any other reason to keep the step on its builder still pins it (%s)" % op.get("code"))
+# round 2's review: a held pin to the builder judged again (item 16), a queued row is no spent remedy (item 11), a second
+# sandbox hold of the failed shape parks (R9), and a requeue after the arm's run started drops its remedy word (item 15)
+with patch.object(q, "free_fields", return_value=dict(dirty)), builder_here:
+    E, k = lrun("s3sandheld", **VARM)
+    E[k].update(host="laptop", pinned_why=q.UNCOMMITTED_HERE)
+    op = q.vendor_end_op(k, E[k], hold_rec("sandbox", "the builder committed nothing: done", outcome="failed",
+                                            snapshot={"ref": "refs/wip/x", "sha": SNAP, "pushed": True, "files": 2}),
+                         REPO, "laptop", "fleet:" + k)
+    f = op.get("fields") or {}
+    ok(op.get("code") == "remedy-sandbox" and f.get("host") == "" and f.get("pinned_why") is None,
+       "  a held pin to the builder for its dirty tree is judged again: the remedy runs (%s, %r)" % (op.get("code"), f.get("host")))
+ok(q.remedy_spent({"remedies": [{"code": "merge", "main": MAIN1, "outcome": "queued"}]}, "merge", MAIN1) is None
+   and q.remedy_spent({"remedies": [{"code": "merge", "main": MAIN1, "outcome": "held"}]}, "merge", MAIN1),
+   "  a remedy row still queued (a re-put replaced it) is no remedy that ran")
+E, k = lrun("s3sandagain", **VARM)
+E[k]["remedies"] = [{"code": "sandbox", "main": MAIN1, "outcome": "remedied"}]
+op = q.vendor_end_op(k, E[k], hold_rec("sandbox", "the builder committed nothing: done", outcome="failed",
+                                        model="gpt-big", effort="high",
+                                        snapshot={"ref": "refs/wip/x", "sha": SNAP, "pushed": True, "files": 2}),
+                     REPO, "laptop", "fleet:" + k)
+ok("park" in op and op.get("code") != "remedy-sandbox" and "spent" in str((op.get("fields") or {}).get("vendor_next")),
+   "  a second sandbox hold on a tip whose remedy ran parks, never a retry (%s, %s)" % (op.get("code"), op.get("cls")))
+for state, kept in (("running", False), ("claimed", True)):
+    E, k = lrun("s3requeue" + state, state=state, **dict(VARM, env=dict(VARM["env"], DISPATCH_REMEDY_DONE="merge:sess-rem")))
+    run(E, {"op": "requeue", "key": k, "host": "laptop", "at": 400})
+    ok(("DISPATCH_REMEDY_DONE" in E[k]["env"]) == kept and E[k]["env"].get("DISPATCH_ARM"),
+       "  a requeue %s the remedy's word once the arm's run %s" % ("keeps" if kept else "drops",
+                                                                   "had not started" if kept else "started"))
+remedy_gate.stop()
 # gh-quota (2026-12-09): the sweep asks GitHub of a branch at most once per SWEEP_GH_RECHECK on a host. It asked every
 # queued, parked and launched-ended branch on every host's sweep (judge's github=True), about 116 calls a sweep, and the
 # fleet spent the machine account's 5,000 an hour.

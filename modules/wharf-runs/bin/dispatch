@@ -1144,6 +1144,16 @@ vendor_retry_why="${DISPATCH_VENDOR_RETRY_WHY:-}"; vendor_retry_built="${DISPATC
 vendor_limit_built="${DISPATCH_VENDOR_LIMIT_BUILT:-}"; vendor_pending_built="${DISPATCH_VENDOR_PENDING_BUILT:-}"
 vendor_wake="${DISPATCH_VENDOR_WAKE:-}"   # park-prevention S2: a proved `ci` wake's words, the run resumes its build
 unset DISPATCH_VENDOR_RETRY_WHY DISPATCH_VENDOR_RETRY_BUILT DISPATCH_VENDOR_LIMIT_BUILT DISPATCH_VENDOR_PENDING_BUILT DISPATCH_VENDOR_WAKE
+# park-prevention S3: a vendor hold's Claude remedy run (dispatch-queue's remedy_op turned the entry to it): its code, the
+# vendor CLI it serves and the builder's pushed snapshot (a `sandbox` hold); and, on the arm's run after it, the remedy
+# that ran before (its record's `remedied_by`, which the rotation row names beside the arm). Read once, never handed on
+remedy_code="${DISPATCH_REMEDY:-}"; remedy_cli="${DISPATCH_REMEDY_CLI:-codex}"; remedy_snap="${DISPATCH_REMEDY_SNAP:-}"
+remedy_done="${DISPATCH_REMEDY_DONE:-}"
+unset DISPATCH_REMEDY DISPATCH_REMEDY_CLI DISPATCH_REMEDY_SNAP DISPATCH_REMEDY_DONE
+case "$remedy_code" in merge|sandbox) ;; *) remedy_code="";; esac
+case "$remedy_cli" in codex|antigravity) ;; *) remedy_cli=codex;; esac
+[[ "$remedy_snap" =~ ^[0-9a-f]{40}$ ]] || remedy_snap=""
+[[ "$remedy_done" =~ ^(merge|sandbox):[A-Za-z0-9-]{0,64}$ ]] || remedy_done=""
 # the word's grammar is buildercoin.py's WORD_GRAMMAR (its case in test_builder_coin.sh holds this copy and the draw's)
 [[ "$arm_word" =~ ^(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh|neon-xhigh):([0-9]|10):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]$ ]] || arm_word=""
 # `new` with no word: the caller starts the next step by a plain dispatch (helm's S2, a refused --next its tick starts):
@@ -5984,6 +5994,7 @@ chain_record() {
   [ "$vendor_limit_built" = 1 ] && crec+=(vendor_limit_built=1)   # a limit stop after its build: the run resumes
   [ "$vendor_pending_built" = 1 ] && crec+=(vendor_pending_built=1)   # a CI pending wait after its build: the run resumes
   [ -n "$vendor_wake" ] && crec+=(vendor_wake="$vendor_wake")   # a proved wake after its build: the run resumes
+  [ -n "$remedy_done" ] && crec+=(remedied_by="$remedy_done")   # park-prevention S3 (R11): the remedy before this arm's run
   crec+=(prio="$prio")   # the run's rank in the queue (dispatch --priority); S4's --next inherits it
   [ -n "$parent" ] && crec+=(parent="$parent")   # the session it was started for (header, The child link)
   crec+=(max_h="$max_h")   # the lifetime cap's hours, dispatch-rc's watcher's (run_max_s); `life` names a landing's
@@ -6224,6 +6235,9 @@ run_vendor() {
     "3:vendor pre-flight fallback: a Redesign? question stands on the branch "*|\
     "3:vendor pre-flight fallback: a Cap park item stands in the branch's brief "*) [ -z "$coin" ] || claude_only=1;;
   esac
+  # park-prevention S3 (R4): a branch whose own name holds a confidential scope's name (holdcode's SCOPE_BRANCH) falls back
+  # to Claude even while a draw stands: no vendor turn may read it, so waiting for its vendor would wait for ever
+  case "$vrc:$why" in "3:"*"the branch's name holds a confidential scope's name"*) vendor_cancel_why="$why";; esac
   if [ "$vrc" = 3 ] && [ -z "$claude_only${vendor_cancel_why:-}" ] && [ "$(python3 "$here/bin/buildercoin.py" override 2>/dev/null)" != claude ]; then
     # a draw stands (buildercoin's OVERRIDE_KEY): a failed pre-flight waits for its vendor, never a Claude run in its place.
     # Not an arm call 1 cancelled for waiting answers (S7): only a Claude run applies them, so waiting would wait for ever.
@@ -6381,6 +6395,79 @@ run_vendor() {
   exit "$vrc"
 }
 
+
+# park-prevention S3 (R9, R10): a vendor hold's one Claude remedy run, the entry turned to this road by dispatch-queue's
+# remedy_op (a builder row never claims it: no Claude login there). run-vendor --remedy is its launcher here: the merge
+# of main or the builder's pushed snapshot, a conflict or the unfinished work taken by one Claude run through this
+# script's --start road (merge_run), which the launcher proves and commits before anything is pushed. Its record is a
+# vendor one (mode=vendor, remedy=<code>), whose end the queue settles back to the drawn arm or parks (remedy_end_op);
+# no build review, rotation row or hand-over of its own. Exit 4 from the launcher (nothing ran) hands the entry back.
+run_remedy() {
+  local vrc n room=0 why menv=() mrf mnonce mrl
+  vendor_cli="$remedy_cli"
+  python3 "$here/bin/dispatch-rc" reap
+  why=$(roomy) || room=1
+  refresh_cap
+  take_lock back || exit 1
+  n=$(python3 "$here/bin/dispatch-rc" live --no-reap "$repo" "$topic") || n=0
+  n=$((n + $(qreserved)))
+  if own_full || [ "$n" -ge "$(pcap)" ] || [ "$room" = 1 ]; then
+    drop_lock
+    set_fail_class wait "${ownwhy:+own-cap}"
+    [ -n "$qcode" ] || { [ "$n" -ge "$(pcap)" ] && qcode=run-cap || qcode=headroom; }
+    queue_refused "remedy run waits: ${ownwhy:-${why:-the run cap}}" \
+      || echo "FAILED: the remedy run waits; the next step waits for a run to end"
+    exit 1
+  fi
+  start_floor_gate claude   # Claude's floor, under the start lock (its held road drops it), before issuing the merge receipt
+  skipper_chain; resolve_mode
+  new_state; chain_record
+  queue_start_fence
+  local rkind=codex; [ "$remedy_cli" = antigravity ] && rkind=agy
+  record mode=vendor agent="$remedy_cli" cli="$rkind" remedy="$remedy_code" branch="$branch" repo="$repo" topic="$topic" \
+    session="$sid" pid="$$" proc_start="$(pstart $$)" started="$(date +%s)" log="$log" wt="$wt" watcher="$$" watcher_start="$(pstart $$)" \
+    "${crec[@]}"
+  drop_lock
+  queue_started
+  owed_claim
+  if [ "${claim_lost:-0}" = 1 ]; then
+    # as run_vendor's: the claim moved before the launcher started, so the record ends now and no end word is sent
+    python3 -c 'import json, os, sys, time; p = sys.argv[1]; s = json.load(open(p)); s.get("ended") or s.update(ended=int(time.time()), end_reason="never started: its claim moved (S14)"); t = "%s.%d.tmp" % (p, os.getpid()); json.dump(s, open(t, "w"), indent=1); os.replace(t, p)' "$state" 2>/dev/null || true
+    exit 1
+  fi
+  python3 "$here/bin/dispatch-rc" publish 2>/dev/null || true
+  [ "$mode_torn" = 1 ] || menv=(DISPATCH_MODE="$mode")
+  # one-use merge receipt (as merge_conflict's): the remedy passed Claude's floor above at its own priority, so
+  # run-vendor's nested `dispatch --start` keeps that floor clearance and force's cap/headroom priority
+  mrf="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)/claude/merge-receipt"; mnonce=""
+  if [ "$mrf" != /claude/merge-receipt ] && mkdir -p "${mrf%/*}" 2>/dev/null; then
+    mnonce=$(python3 -c 'import secrets; print(secrets.token_hex(16))' 2>/dev/null) \
+      && [ -n "$mnonce" ] && rm -f "$mrf" && printf '%s %s\n' "$mnonce" "${prio:-normal}" > "$mrf" || mnonce=""
+  fi
+  echo "== remedy run ($remedy_code) for its $remedy_cli build, on $self_host"
+  # a session starts on the fire's base merge, as run_vendor's: the remedy may push that very merge (main merges clean
+  # now), which cleanup's base_unmerge would otherwise take back here (the landing review, item 2)
+  base_took
+  env -u DISPATCH_MODE -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN "${chain[@]}" ${menv[@]+"${menv[@]}"} \
+    DISPATCH_REMEDY_SNAP="$remedy_snap" DISPATCH_MERGE_RECEIPT="$mnonce" \
+  python3 "$here/bin/run-vendor" "$wt" --cli "$remedy_cli" --record "$state" --brief "$brief" --remedy "$remedy_code" \
+    --timeout "$max_s"; vrc=$?
+  # a receipt the run never spent (clean merge, refusal, stop) is spent here: none outlives its run
+  mrl=$(cat "$mrf" 2>/dev/null) || mrl=""
+  [ -z "$mnonce" ] || [ "${mrl%% *}" != "$mnonce" ] || rm -f "$mrf"
+  if [ "$vrc" = 4 ]; then
+    base_back   # no turn ran: queue_refused below takes the base merge back before its word
+    python3 -c 'import json, os, sys, time; p = sys.argv[1]; s = json.load(open(p)); s.get("ended") or s.update(ended=int(time.time()), end_reason="refused for now"); t = "%s.%d.tmp" % (p, os.getpid()); json.dump(s, open(t, "w"), indent=1); os.replace(t, p)' "$state" 2>/dev/null || true
+    set_fail_class wait vendor-for-now
+    queue_refused "remedy run waits: its launcher refused this worktree for now" \
+      || echo "FAILED: the remedy run's launcher refused this worktree for now (see above); the next step waits for a run to end"
+    exit 1
+  fi
+  queue_ended vendor   # the remedy's record: its end goes back to the arm or parks (remedy_end_op)
+  queue_claim
+  echo "== exit $vrc at $(date)"
+  exit "$vrc"
+}
 
 machine() {   # $host, and $shown: the name as the config keys spell it (regatta/laptop, the dispatch host, the ssh peers)
   local n
@@ -7950,7 +8037,12 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   # reset to origin, its old tip kept on a local backup branch (finish-stale-tip (h): bin/stalecopy.py, the landing's
   # origin gate's test and settle too); any other stops here — every checkpoint push would be refused and the work would
   # sit here unread. A host failure: the claim goes back to the queue with the why (host_fail), or FAILED on a direct run
-  if [ "$dforge" != none ] && ! git -C "$wt" merge --ff-only "origin/$branch" 2>&1; then
+  # park-prevention S3 (round 2's review): a builder whose sandbox held keeps its uncommitted work, which the remedy on
+  # another host committed from its pushed snapshot; dirt that is exactly a snapshot origin's branch holds is spent
+  # (vendorcheckpoint's spent_dirt), reset here, and the fast-forward tried once more. Any other dirt stays as it was
+  if [ "$dforge" != none ] && ! git -C "$wt" merge --ff-only "origin/$branch" 2>&1 \
+     && { ! spent=$(python3 "$here/bin/vendorcheckpoint.py" spent "$wt" "origin/$branch" 2>/dev/null) \
+          || ! git -C "$wt" merge --ff-only "origin/$branch" 2>&1 || ! echo "== $spent"; }; then
     # main as origin has it, fetched first: the settle's path guard diffs origin's tip from its fork from main (a
     # branch name made again on origin); a fetch that fails passes "no main" (--main=), never the main this host last saw
     sm=$(python3 "$here/bin/landed.py" main "$repo" 2>/dev/null) || sm=main
@@ -7984,8 +8076,10 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
       exit 0
     fi
   fi
-  # a vendor build's conflict is run-vendor's to merge, on either road below
-  merge_for=""; ! vendor_pending || merge_for=vendor
+  # a vendor build's conflict, and a claimed remedy's (park-prevention S3: run_remedy owns its merge and its gate),
+  # are run-vendor's to merge, on either road below
+  merge_for=""
+  if vendor_pending || { [ -n "$remedy_code" ] && [ -n "$fromq" ]; }; then merge_for=vendor; fi
   # the WIP limit judges the brief before an --after merge: origin/main's files merged in here would read as the step's
   # own work since its brief, "already started" (the wip-limit build review, round 2)
   [ ${#afters[@]} -eq 0 ] || [ -z "$rel" ] || wip_limit_gate "$wt/$rel"
@@ -8096,6 +8190,8 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
     [ -n "$arm_drop_why" ] && arm_dead="$arm_was"
   fi
   [ "$dry" = 1 ] || stored_vendor   # S7's call 1: answers waiting here turn a vendor build to the Claude road
+  # park-prevention S3: a claimed remedy entry runs its launcher here, never the brief's Claude session
+  if [ -n "$remedy_code" ] && [ -n "$fromq" ] && [ "$dry" = 0 ] && ! vendor_pending; then run_remedy; fi
   if vendor_pending; then
     # an arm cancelled at fire (a brief now principal among the causes) takes run_vendor's fallback road: only a
     # vendor build still meant to run is refused for a principal tier
