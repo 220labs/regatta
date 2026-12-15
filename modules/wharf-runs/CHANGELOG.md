@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- builder-host-row (2026-12-15): a make, check or repos with no `--host` and no `DISPATCH_HOST` takes the host row from
+  the owner's `wharf-runs/host` before the core's host name. Root under sudo has no config dir of its own, so the core
+  read the kernel's name, which on a node need not be its fleet name: a bare make there wrote `<kernel name>-<vendor>`
+  rows, failed its check and took both builders off the fleet until a make with `--host` put them back.
+
 - queue-fire-race (2026-12-15): a start word (`mine`, `started`) whose write keeps losing the queue ref's lease to
   other hosts' writes is asked again with a growing jittered pause for up to `START_CONTEND_S` (60 s) and
   `START_LOST_MAX` (6) asks, the whole question re-read each time; an unanswered push keeps its one more ask. Exhausted
