@@ -12497,12 +12497,13 @@ class StandsPreflightTests(unittest.TestCase):
     def setUpClass(cls):
         cls.rv = importlib.machinery.SourceFileLoader("stands_fixture_rv", str(B / "run-vendor")).load_module()
 
-    def judged(self, fn, rc, verb):
+    def judged(self, fn, rc, verb, out=None):
         seen = []
 
         def run(argv, **kw):
             seen.append(argv)
-            return SimpleNamespace(returncode=rc, stdout="abcdef1234567\n" if rc == 0 else "", stderr="why %d" % rc)
+            return SimpleNamespace(returncode=rc, stdout=out if out is not None else "abcdef1234567\n" if rc == 0 else "",
+                                   stderr="why %d" % rc)
         with patch.object(self.rv.subprocess, "run", side_effect=run):
             why = fn(str(T))
         self.assertEqual(seen[-1][-1], str(T))
@@ -12513,9 +12514,34 @@ class StandsPreflightTests(unittest.TestCase):
 
     def test_a_cap_park_item_declines_a_vendor_draw(self):
         self.assertIn("a Cap park item stands", self.judged(self.rv.parked_stands, 0, "parked"))
-        self.assertIn("exit 2", self.judged(self.rv.parked_stands, 2, "parked"))
-        self.assertIn("exit 1", self.judged(self.rv.parked_stands, 1, "parked"))   # a crash falls back to Claude too
+        stands = self.judged(self.rv.parked_stands, 2, "parked", out=self.rv.PARKED_STANDS + "\n")
+        self.assertIn("a Cap park item stands", stands)
+        self.assertIn("exit 2", stands)
         self.assertIsNone(self.judged(self.rv.parked_stands, 3, "parked"))
+
+    def test_a_parked_read_that_judged_nothing_is_no_cap_park_item(self):
+        # a crash (1), and an exit 2 without build-review's own line (where()'s "no git checkout", an argparse error):
+        # still exit 3's opposite, a Claude run judges it, but in words dispatch keeps an arm fault while a draw stands
+        for rc in (1, 2):
+            with self.subTest(rc=rc):
+                why = self.judged(self.rv.parked_stands, rc, "parked")
+                self.assertIn("could not judge (exit %d: why %d)" % (rc, rc), why.replace("the branch ", ""))
+                self.assertNotIn("Cap park item stands", why)
+
+    def test_the_stands_line_is_build_reviews_own(self):
+        br = v.common.load_source("stands_fixture_br", B / "build-review")
+        self.assertEqual(self.rv.PARKED_STANDS, br.PARKED_STANDS)
+
+    def test_a_parked_read_of_no_checkout_judges_nothing(self):
+        # the real build-review: where() exits 2 before the parked verb, with no stands line
+        bare = Path(tempfile.mkdtemp(dir=T))
+        with patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(bare.parent)}):
+            r = subprocess.run([sys.executable, str(B / "build-review"), "parked", "--read", str(bare)],
+                               capture_output=True, text=True, timeout=60)
+            why = self.rv.parked_stands(str(bare))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn(self.rv.PARKED_STANDS, r.stdout)
+        self.assertIn("could not judge the branch (exit 2: build-review: %s is no git checkout)" % bare, why)
 
     def test_a_redesign_hit_declines_a_vendor_draw(self):
         self.assertIn("abcdef123", self.judged(self.rv.redesign_stands, 0, "hit"))
@@ -12682,6 +12708,195 @@ class ResearchWallTests(unittest.TestCase):
             for damage in ("id", "wall", "source", "review", "ended", "missing", "torn", "writable"):
                 with self.subTest(wall=wall, damage=damage):
                     self.research_start({}, wall, candidate=True, damage=damage, refused="monthly fences candidate")
+
+
+class DispatchPreflightTests(unittest.TestCase):
+    """The real fire path's pre-flight routing, then the queue's same-job fallback and breaker fold."""
+    @classmethod
+    def setUpClass(cls):
+        cls.rv = v.common.load_source("arm_trip_vendor", B / "run-vendor")
+        cls.q = v.common.load_source("arm_trip_queue", B / "dispatch-queue")
+        cls.qb = v.common.load_source("arm_trip_blame", B / "queue_blame.py")
+        source = (B / "dispatch").read_text()
+        preflight = source.split("run_vendor() {", 1)[1].split('  if [ "$vrc" = 4 ]; then', 1)[0]
+        cls.fire_source = "run_vendor() {" + preflight + "}\nrun_vendor\n"
+
+    def fire(self, why, *, cancelled=False, fallback_rc=0, preflight_rc=3, fromq=None, config=None, harness="",
+             qpin=""):
+        # Everything up to the pre-flight's answer is stood in; run_vendor's routing is the checked-in shell.
+        script = r'''
+here=/fixture; Q=/queue; wt=/fixture/worktree; fromq=${FROMQ-fleet:shop--build}
+vendor_cli=codex; model=gpt-6.1-sol; effort=xhigh; arm_word=gpt-big:3:2099-01-01:0
+harness=$HARNESS; model_given=0; effort_given=0; self_host=laptop; qctx=(); qpin=$QPIN; tier=; acct_short=
+bm_tip=fixture; qcls=; qcode=; vendor_cancel_why=
+if [ "$CANCELLED" = 1 ]; then vendor_cancelled=1; vendor_cancel_why="$WHY"; fi
+spawn_judge() { return 0; }
+spawn_back() { exit 96; }
+python3() {
+  case "$1" in
+    "$here/bin/run-vendor") printf '%s\n' "$WHY" >&2; return "$PREFLIGHT_RC";;
+    "$here/bin/buildercoin.py") case "$2" in fallback) printf '%s\n' opus-high:3:2099-01-01:0;; *) printf '%s\n' none;; esac;;
+    "$Q") printf 'QUEUE:%s\n' "$2"; return "$FALLBACK_RC";;
+    *) exit 97;;
+  esac
+}
+set_fail_class() { qcls=$1; qcode=$2; printf 'CLASS:%s:%s\n' "$1" "$2"; }
+queue_refused() { printf 'REFUSED:%s:%s:%s\n' "$qcls" "$qcode" "${2:-}"; return 0; }
+base_unmerge() { echo BASE-RETURNED; }
+q_done() { echo DONE; }
+queue_claim() { echo CLAIM; }
+arm_apply() { echo ARM-APPLIED; }
+start_floor_gate() { echo "FLOOR:$1"; }
+pick_account() { return 0; }
+'''
+        env = dict(os.environ, WHY=why, CANCELLED=str(int(cancelled)), FALLBACK_RC=str(fallback_rc),
+                   PREFLIGHT_RC=str(preflight_rc), TMPDIR=str(T), HARNESS=harness, QPIN=qpin)
+        if fromq is not None:
+            env["FROMQ"] = fromq
+        if config is not None:
+            env["REGATTA_CONFIG"] = str(config)
+        # the road that returns (the local Opus fallback) says what it leaves for the Claude build after it
+        after = 'echo "END:class=$qcls:$qcode model=$model effort=$effort arm=$arm_word harness=[$harness]"\n'
+        return subprocess.run(["bash", "-c", script + self.fire_source + after], env=env, capture_output=True, text=True,
+                              timeout=15)
+
+    def judged_words(self, cases):
+        words = []
+        for judge, rc, err, *out in cases:
+            res = subprocess.CompletedProcess([], rc, out[0] if out else "abc", err)
+            with patch.object(self.rv.subprocess, "run", return_value=res):
+                words.append("vendor pre-flight fallback: " + judge(Path("/fixture")))
+        return words
+
+    def branch_words(self):
+        # a real answer: a Redesign? hit (exit 0), a Cap park item (parked exit 0 or 2)
+        return self.judged_words([(self.rv.redesign_stands, 0, ""), (self.rv.parked_stands, 0, ""),
+                                  (self.rv.parked_stands, 2, "", self.rv.PARKED_STANDS + "\n")])
+
+    def unjudged_words(self):
+        # a judge that could not judge: a crash (a traceback over several lines), a ref that does not read, or a
+        # parked exit 2 with no stands line (where()'s "no git checkout")
+        tb = "Traceback (most recent call last):\n  File \"x\", line 1\nKeyError: 'sha'"
+        return self.judged_words([(self.rv.redesign_stands, 1, tb), (self.rv.redesign_stands, 2, "unread"),
+                                  (self.rv.parked_stands, 1, tb),
+                                  (self.rv.parked_stands, 2, "build-review: /fixture is no git checkout", "")])
+
+    def test_claude_only_words_override_a_standing_draw(self):
+        for why in self.branch_words() + ["answers wait for this branch, which a Claude run applies"]:
+            with self.subTest(why=why):
+                r = self.fire(why, cancelled=why.startswith("answers wait"))
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("QUEUE:vendor-fallback", r.stdout)
+                self.assertIn("BASE-RETURNED", r.stdout)
+                self.assertIn("CLASS:wait:vendor-preflight", r.stdout)
+                self.assertNotIn("CLASS:arm:", r.stdout)
+                self.assertNotIn("REFUSED:", r.stdout)
+
+    def test_an_unconfirmed_claude_fallback_never_blames_the_arm(self):
+        # a wait spends no budget and trips no breaker, so it skips this host the hour (pinned here or not), or a host
+        # whose fallback write keeps failing would claim it again at every sweep
+        for why in self.branch_words() + ["answers wait for this branch, which a Claude run applies"]:
+            with self.subTest(why=why):
+                r = self.fire(why, cancelled=why.startswith("answers wait"), fallback_rc=4)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("REFUSED:wait:vendor-preflight:skip", r.stdout)
+                self.assertNotIn("CLASS:arm:", r.stdout)
+
+    def test_a_typed_vendor_keeps_its_wait_on_claude_only_words(self):
+        # only a builder's coin draw goes to Claude: a vendor the owner typed waits on its own arm, as before
+        for why in self.branch_words():
+            with self.subTest(why=why):
+                r = self.fire(why, harness="codex")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("REFUSED:arm:vendor-preflight", r.stdout)
+                self.assertNotIn("QUEUE:vendor-fallback", r.stdout)
+
+    def test_a_builder_row_pinned_entry_is_refused_for_good_not_queued_unclaimable(self):
+        cfg = Path(tempfile.mkdtemp(dir=T))
+        (cfg / "wharf-runs").mkdir()
+        (cfg / "wharf-runs" / "only").write_text("codex\n")
+        for why in self.branch_words():
+            for pin in ("typed", "login"):
+                with self.subTest(why=why, pin=pin):
+                    r = self.fire(why, config=cfg, qpin=pin)
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertIn("CLASS:job:refused-for-good", r.stdout)
+                    self.assertIn("FAILED: refused for good, its entry is pinned (%s) to laptop, a builder row no Claude run starts on: "
+                                  "vendor pre-flight fallback: " % pin, r.stdout)
+                    self.assertNotIn("QUEUE:vendor-fallback", r.stdout)
+            with self.subTest(why=why, pin="held or none"):
+                # a held pin reaches dispatch as pin_kind "" (only typed and login are written): it goes back to the queue
+                r = self.fire(why, config=cfg, qpin="")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("QUEUE:vendor-fallback", r.stdout)
+
+    def test_a_one_shot_on_an_owner_host_runs_the_opus_fallback(self):
+        cfg = Path(tempfile.mkdtemp(dir=T))   # no `only`: this host has a Claude login
+        for why in self.branch_words():
+            with self.subTest(why=why):
+                r = self.fire(why, fromq="", config=cfg)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("ARM-APPLIED", r.stdout)
+                self.assertIn("FLOOR:claude", r.stdout)
+                # no fail class rides into the Claude build: a later refusal there is its own, never vendor-preflight's
+                self.assertIn("END:class=: model=claude-opus-5-5 effort=high arm=opus-high:3:2099-01-01:0 harness=[]",
+                              r.stdout)
+                self.assertNotIn("CLASS:", r.stdout)
+
+    def test_a_real_vendor_preflight_fault_keeps_the_draw_and_arm_class(self):
+        r = self.fire("vendor pre-flight fallback: codex login status failed")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("REFUSED:arm:vendor-preflight", r.stdout)
+        self.assertNotIn("QUEUE:vendor-fallback", r.stdout)
+
+    def test_a_judge_that_could_not_judge_keeps_the_draw_and_arm_class(self):
+        # a broken build-review is this host's fault: it must trip a breaker, never turn every draw into Opus unseen
+        for why in self.unjudged_words():
+            with self.subTest(why=why):
+                self.assertNotIn("Cap park item stands", why)
+                r = self.fire(why)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("REFUSED:arm:vendor-preflight", r.stdout)
+                self.assertNotIn("QUEUE:vendor-fallback", r.stdout)
+
+    def test_a_builder_row_one_shot_is_handed_back_not_refused_for_good(self):
+        cfg = Path(tempfile.mkdtemp(dir=T))
+        (cfg / "wharf-runs").mkdir()
+        (cfg / "wharf-runs" / "only").write_text("codex\n")
+        for why in self.branch_words():
+            with self.subTest(why=why):
+                r = self.fire(why, fromq="", config=cfg)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("REFUSED:wait:vendor-preflight", r.stdout)
+                self.assertNotIn("refused for good", r.stdout)
+
+    def test_fallback_keeps_the_job_and_pin_without_spending_its_budget_or_tripping(self):
+        q, qb = self.q, self.qb
+        moves = []
+        for i, why in enumerate(self.branch_words(), 1):
+            key, job_id = "shop--build-%d" % i, "job-%d" % i
+            e = dict(id="entry-%d" % i, job_id=job_id, step=1, lease_n=i, state="claimed", claimed_by="laptop",
+                     claimed_at=10, repo="shop", branch="claude/laptop/build-%d" % i, host="laptop", pin_kind="typed",
+                     pin_why="fixture pin", needs=["codex"], arm_need="codex", args=[], priority="high",
+                     env={"DISPATCH_ARM": "gpt-big:3:2099-01-01:0"})
+            before = copy.deepcopy(e)
+            op = q.vendor_fallback_op(key, e, {}, why)
+            changed, result = q.apply_op({key: e}, op)
+            self.assertTrue(changed, result)
+            self.assertEqual((e["job_id"], e["state"], e["host"], e["pin_kind"]), (job_id, "queued", "laptop", "typed"))
+            self.assertEqual(e["env"]["DISPATCH_ARM"], "opus-high:3:2099-01-01:0")
+            self.assertNotIn("codex", e["needs"])
+            self.assertEqual(q.step_counted(e), [])
+            attempt = q.step_attempts(e)[-1]
+            self.assertEqual((attempt["cls"], attempt["code"]), ("wait", "vendor-preflight"))
+            self.assertIn(attempt["code"], q.ARM_NOT_RUN)
+            moves += [dict(m, at=10 + i, host="laptop") for m in q.op_moves(op, before, e, None)]
+        health = qb.fold_moves(moves, now=30)
+        self.assertEqual(qb.breaker(health, "laptop", "arm:codex", 30), "closed")
+        self.assertEqual(qb.breaker(health, "*", "arm:codex", 30), "closed")
+        # Control: the same ring with the old arm class really does trip this host's breaker.
+        faulty = qb.fold_moves([dict(m, cls="arm") for m in moves], now=30)
+        self.assertEqual(qb.breaker(faulty, "laptop", "arm:codex", 30), "open")
 
 
 def load_tests(loader, tests, pattern):

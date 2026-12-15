@@ -5990,14 +5990,14 @@ arm_redraw() {
 
 # The vendor-neutral build loop. Exit 3 is pre-flight only; no vendor has run.
 run_vendor() {
-  local vrc why vflags=() menv=()
+  local vrc why vflags=() menv=() claude_only="" coin=""
   if ! spawn_judge "$wt" "${bm_pre:-HEAD}"; then spawn_back; fi
   if [ "${vendor_cancelled:-0}" = 1 ]; then
     vrc=3; why="${vendor_cancel_why:-the vendor arm was disabled before fire}"
   else
     # Only a coin draw may fall back on the vendor fence. A typed harness or
     # model still refuses, even if this fire also carried an old coin word.
-    [ -n "$arm_word" ] && [ -z "$harness" ] && [ "$model_given$effort_given" = 00 ] && vflags+=(--coin)
+    [ -n "$arm_word" ] && [ -z "$harness" ] && [ "$model_given$effort_given" = 00 ] && { vflags+=(--coin); coin=1; }
     # the verdict is run-vendor's last stderr line: a note a peer printed first (harness's public-repos warning)
     # is shown in the log, never made the FAILED line's head, which helm reads alone (FOR_GOOD_RE)
     local verr; verr=$(mktemp "${TMPDIR:-/tmp}/run-vendor.XXXXXX")
@@ -6014,7 +6014,18 @@ run_vendor() {
   esac
   # a claimed entry whose drawn arm is dead or owes a re-draw goes back before the draw-stands road (arm_redraw)
   if [ "$vrc" = 3 ] && [ -z "${vendor_cancel_why:-}" ] && [ -n "${arm_dead:-}" ] && [ -n "$fromq" ]; then arm_redraw; fi
-  if [ "$vrc" = 3 ] && [ -z "${vendor_cancel_why:-}" ] && [ "$(python3 "$here/bin/buildercoin.py" override 2>/dev/null)" != claude ]; then
+  # These are branch-state reads, not broken vendor arms. Only the Claude build prompt acts on them;
+  # keeping the vendor draw would send the same branch around the fleet for ever. Match run-vendor's words for a
+  # real answer only (hit exit 0, parked exit 0, or 2 with its stands line), on its pre-flight fallback exit. A judge
+  # that could not judge (a crash, a ref that does not read) is this host's fault, not the branch's: it keeps the arm
+  # class, so a broken build-review trips a breaker rather than turning every draw into an Opus run unseen. A coin draw
+  # only: a vendor the owner typed (--harness, --model, --effort) keeps its road from before, a wait on its own arm,
+  # never an Opus run in its place unsaid (the landing review).
+  case "$vrc:$why" in
+    "3:vendor pre-flight fallback: a Redesign? question stands on the branch "*|\
+    "3:vendor pre-flight fallback: a Cap park item stands in the branch's brief "*) [ -z "$coin" ] || claude_only=1;;
+  esac
+  if [ "$vrc" = 3 ] && [ -z "$claude_only${vendor_cancel_why:-}" ] && [ "$(python3 "$here/bin/buildercoin.py" override 2>/dev/null)" != claude ]; then
     # a draw stands (buildercoin's OVERRIDE_KEY): a failed pre-flight waits for its vendor, never a Claude run in its place.
     # Not an arm call 1 cancelled for waiting answers (S7): only a Claude run applies them, so waiting would wait for ever.
     # A login past its limits (agybuild's preflight words for LimitsSpent) skips this host the hour, pinned here or not,
@@ -6032,16 +6043,40 @@ run_vendor() {
     # A builder row claims only vendor work. Return its entry to the fleet;
     # running Claude here would use the vendor user's absent Claude login.
     if [ -n "$fromq" ]; then
+      if [ -n "$claude_only" ] && [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ]; then
+        # an entry pinned here by type or login can be met by no Claude run (this row has no Claude login, and the
+        # fallback keeps its pin): failed with its card, as stored_vendor fails waiting answers, never queued as a
+        # Claude job no host claims (the pin leads the line: the queue keeps 200 characters); a held or no pin goes back below
+        case "${qpin:-}" in typed|login)
+          [ -z "${bm_tip:-}" ] || base_unmerge
+          set_fail_class job refused-for-good
+          echo "FAILED: refused for good, its entry is pinned ($qpin) to $self_host, a builder row no Claude run starts on: $why"
+          exit 2;;
+        esac
+      fi
+      # Claude-only answers settle as a wait (ARM_NOT_RUN: no vendor turn ran), set here and on the builder row below
+      # only, never left on the local Opus road, which goes on into a Claude build (the landing review)
+      [ -z "$claude_only${vendor_cancel_why:-}" ] || set_fail_class wait vendor-preflight
       # a fallback the queue did not take waits as queue_unsure's does, never a removed entry with no reason
       [ -z "${bm_tip:-}" ] || base_unmerge   # the entry goes back to the fleet: no run here took the merge
       python3 "$Q" vendor-fallback "$fromq" --label "${DISPATCH_LABEL:-}" --why "$why" "${qctx[@]}" || {
-        set_fail_class arm vendor-fallback
-        queue_refused "vendor build waits: the queue did not take its fallback on $self_host" \
+        # a Claude-only wait spends no budget and trips no breaker, so it skips this host the hour, pinned here or
+        # not: a host whose fallback write keeps failing would claim it again at every sweep (the landing review)
+        local fsk=""
+        if [ -n "$claude_only${vendor_cancel_why:-}" ]; then fsk=skip; else set_fail_class arm vendor-fallback; fi
+        queue_refused "vendor build waits: the queue did not take its fallback on $self_host" "$fsk" \
           || echo "FAILED: the vendor fallback was not put; the next step waits for a run to end"
         exit 1; }
       q_done; queue_claim; exit 0
     fi
     if [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ]; then
+      if [ -n "$claude_only" ]; then
+        # a one-shot with no fleet entry: hand it back as before this road (a later claim reaches the fallback)
+        set_fail_class wait vendor-preflight
+        queue_refused "vendor build waits: its pre-flight failed on $self_host ($why)" \
+          || echo "FAILED: vendor pre-flight failed ($why); the next step waits for a run to end"
+        exit 1
+      fi
       set_fail_class job refused-for-good
       echo "FAILED: ${vendor_cancel_why:-vendor pre-flight failed} on a builder row with no fleet entry to hand its Claude fallback to: refused for good here"; exit 1
     fi

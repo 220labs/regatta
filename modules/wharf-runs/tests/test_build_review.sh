@@ -4612,6 +4612,7 @@ has "$out" "no D-item written" "  saying why no item"
 # parked: what the owner's answer to the newest Cap park item tells the run it resumes
 out=$(br parked "$W5"); check "$?" "3" "parked with no Cap park item: exit 3, build as the brief says"
 out=$(br parked "$PW"); check "$?" "2" "parked with the newest item open: exit 2"
+case "$out" in *"a Cap park item stands"*) check "stands line" "none" "  a session's parked prints no --read stands line";; *) check none none "  a session's parked prints no --read stands line";; esac
 has "$out" "D2 is unanswered" "  naming the newest item, not D1"
 pans() { python3 - "$1" "$2" "$3" <<'PYA'
 import sys
@@ -4708,6 +4709,7 @@ has "$out" "one more fix round" "  the fix round's order"
 check "$(taken)" "1" "  recorded once"
 git -C "$W17" update-ref -d "refs/build-review/$B17"
 out=$(br parked --read "$W17"); check "$?" "2" "  with no taken record the restore commit reads as an agent's pick: exit 2"
+has "$out" "build-review: parked: a Cap park item stands" "  with the stands line run-vendor reads an exit 2 by (PARKED_STANDS)"
 # the owner answers a Cap park item on keel serve's page (cap-answer-on-page, 2026-11-24): its options are buttons, and a
 # Save from the page is committed by serve with no agent's trailer, so parked takes it with no session in the loop;
 # a session's own pick, or one riding along in a Save, still reads as none

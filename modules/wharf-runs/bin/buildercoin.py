@@ -192,7 +192,10 @@ ODDS_KEY = "wharf-runs/builder-odds"
 # A draw stands (the owner, 2026-11-11: "a draw should be respected by default, any overrides need to be made by lighthouse
 # process, or initiated by me"): a vendor draw never becomes Claude by itself. `claude` here is the owner's own override,
 # the old roads back (the coin's Opus fallback for a draw with no fresh builder host, the queue's 30-minute re-draw,
-# dispatch's pre-flight fallback); absent, `none` or unreadable, every vendor draw waits for its builder host.
+# dispatch's pre-flight fallback); absent, `none` or unreadable, every vendor draw waits for its builder host —
+# bar a branch only a Claude run can move (waiting answers, ask-resume-road S7; a Redesign? question or a Cap park item
+# on a coin draw: dispatch's run_vendor, the builder's pick per queue-no-eat S8 after the owner's "let's fix that" on
+# a tripped breaker, 2026-12-13).
 OVERRIDE_KEY = "wharf-runs/draw-override"
 # Every arm 1 but Argon and Neon, one value on every host (the owner, 2026-11-14: "return claude arms back in builds. same odds for claude,
 # codex, and agy - 2 models each"; 2026-11-20: "that build should fix all the limits to be the same"). Hosts with no

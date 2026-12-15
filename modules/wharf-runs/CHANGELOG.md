@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Branch-state vendor pre-flight refusals (a Redesign? question or a Cap park item) take the Claude fallback even
+  while a builder draw stands, for a builder's coin draw only: a vendor typed with `--harness`, `--model` or
+  `--effort` keeps its arm fault, which its breaker counts, as before. They settle as waits, including an unconfirmed fallback, so
+  they cannot trip the vendor arm breaker; vendor setup failures, and a `build-review` that could not judge (its
+  crash, and a `parked --read` exit 2 without its new stands line, such as no git checkout, have their own words,
+  never a Cap park item's), keep their arm classification and standing draw. Waiting answers' unconfirmed fallback
+  is a wait too (was `arm/vendor-fallback`); either one skips the host the hour, pinned there or not. An entry pinned
+  by type or login to a builder row is refused for good with its card, as waiting answers are, never queued as a
+  Claude job no host claims. On a builder row with no fleet entry such a refusal is handed back to the queue as
+  before, never refused for good.
+
 - issue-loop S23: a fix branch's size cap grows by one `FIX_MAX_INSERTED` for each rider its commits name on a
   `Covers: <ref>[ [<key>]]` line (not its own bug's) that its own seed brief's `Rider:` lines carried on the logbook
   (`helm/logbook-repo`; the brief read from the branch's history or its `-raw` backup), at most `helm/bug-group-max`

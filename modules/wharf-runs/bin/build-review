@@ -7195,6 +7195,10 @@ def text_items(rel, text):
 CAP_ANSWERS = {"A": ("fix", re.compile(r"(?i)^\s*one more fix round\b")),
                "B": ("split", re.compile(r"(?i)^\s*split\b")),
                "C": ("stop", re.compile(r"(?i)^\s*stop\b"))}
+# `parked --read`'s stdout line on its exit 2, printed only once parked() itself judged the item open (or its answer
+# unread): exit 2 is also where()'s "no git checkout" and any argparse error, which judged nothing, so run-vendor's
+# parked_stands reads a Cap park item from this line, never from the code alone (preflight-arm-trip's landing review)
+PARKED_STANDS = "build-review: parked: a Cap park item stands"
 
 
 def park_taken(wt, branch, rel, iid, kind, sync):
@@ -7627,7 +7631,7 @@ def main(argv):
     pa.add_argument("--dry", action="store_true")
     pd = sub.add_parser("parked")
     pd.add_argument("worktree")
-    pd.add_argument("--read", action="store_true", help="a read: no round-ref sync, no taken record (run-vendor); origin's round ref peeked, the wake line printed")
+    pd.add_argument("--read", action="store_true", help="a read: no round-ref sync, no taken record (run-vendor); origin's round ref peeked, the wake line printed; exit 2 adds PARKED_STANDS's line")
     ht = sub.add_parser("hit")
     ht.add_argument("worktree")
     sd = sub.add_parser("stands")
@@ -8012,8 +8016,11 @@ def main(argv):
         # a read, as hit is, bar the taken answer a session's call records (the landing review); run-vendor's
         # pre-flight asks it with --read, which records nothing and syncs no round ref (round 2's verifier), reading
         # origin's as peeked (origin_trailers)
-        return parked(a.worktree, branch, "" if a.read else os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
-                      repo if a.read else None)
+        rc = parked(a.worktree, branch, "" if a.read else os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
+                    repo if a.read else None)
+        if a.read and rc == 2:
+            print(PARKED_STANDS)
+        return rc
     if a.verb == "checked":
         # any session, a tick's included: the run's files, the record and the commits are judged, never the caller's word
         return checked_verb(a.worktree, path, branch, repo, d, phase, a.summary)

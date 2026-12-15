@@ -409,14 +409,28 @@ def redesign_stands(wt):
         r.returncode, r.stderr.strip()[-200:])
 
 
+# build-review's PARKED_STANDS: the line `parked --read` adds to its exit 2 once it judged an item open (StandsPreflightTests
+# holds the two equal)
+PARKED_STANDS = "build-review: parked: a Cap park item stands"
+
+
 def parked_stands(wt):
     """Why a vendor build may not take this branch now, or None: a Cap park item stands in its brief (build-review
-    parked, exit 0 or 2), whose answer only dispatch's build prompt reads: B and C change no code, and an open one waits
+    parked, exit 0, or 2 with its PARKED_STANDS line), whose answer only dispatch's build prompt reads: B and C change no code, and an open one waits
     for the owner, so a Claude run takes it, as a standing Redesign? question does (build-cap-park's round 2 verifier:
     a resumed run's coin could draw a vendor arm that built against an owner's C)."""
     r = subprocess.run([sys.executable, str(v.HERE / "build-review"), "parked", "--read", str(wt)], capture_output=True, text=True)
     if r.returncode == 3:   # no Cap park item; any other exit (1 is an uncaught error's) falls back
         return None
+    # exit 2 is an open item only with build-review's own line for it (PARKED_STANDS): where()'s "no git checkout"
+    # and an argparse error exit 2 too, having judged nothing (the landing review)
+    stands = r.returncode == 0 or (r.returncode == 2 and PARKED_STANDS in r.stdout.splitlines())
+    if not stands:
+        # a crash is no Cap park item: its own words, so dispatch's Claude-only match (run_vendor) leaves it an arm
+        # fault while a draw stands, and a broken build-review trips the host's breaker instead of every draw going to Opus
+        # stderr's last line alone: dispatch reads the verdict as one line (a traceback's head would replace it)
+        return "build-review parked could not judge the branch (exit %d: %s): a Claude run judges it" % (
+            r.returncode, (r.stderr.strip().splitlines() or [""])[-1][-200:])
     return "a Cap park item stands in the branch's brief (build-review parked exit %d): a Claude run acts on it" % (
         r.returncode)
 
