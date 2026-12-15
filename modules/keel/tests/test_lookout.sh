@@ -449,6 +449,49 @@ check "$("$B/keel" lookout --if-due 2>&1)" "" "--if-due within 15 min of the las
 has "$T/st" "lookout: armed" "--status: armed"
 has "$T/st" "1 hailed" "…and the week's acts"
 
+echo "lookout — a Team page helm's poll never lists (a guarded repo's): its open items read here, its Save taken in"
+BTM=claude/laptop/2026-10-21-jteam
+doc "$BTM" "Claude-Session: sesstm"
+session sesstm idle
+pin "$BTM" sp-tm
+python3 - "$MEMO_SHEEP_STATE/sheep.json" "demo@$BTM:docs/d.md" "$(cd "$P/.git" && pwd -P)" <<'EOF'
+import json, sys
+f, key, gd = sys.argv[1:]
+d = json.load(open(f))
+import datetime as dt
+now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()   # within LOOKOUT_DAYS: a page deployed today
+d[key].update({"team": "t1", "team_space": "sp-tm", "checkout": gd, "deployed": now})   # the Team deploy's own fields
+json.dump(d, open(f, "w"), indent=1)
+EOF
+mkdir -p "$(cfg_own keel)"; printf 'owner\n' > "$(cfg_own keel/owner-viewers)"   # a Team page takes a listed viewer's Save only (team_owner_viewer)
+save sp-tm 1 owner D1 "B — the other way"
+TIPT0=$(git -C "$P" rev-parse "$BTM")
+HT0=$(hails)
+lk
+check "$(git -C "$P" rev-parse "$BTM^") $(answers "$BTM")" "$TIPT0 D1=B — the other way D2=" \
+  "a Save on a Team page that asks.json does not list is drained and taken in by the pass, one commit (issue [watch-team-saves])"
+has "$T/out" "save demo@$BTM:docs/d.md D1" "…a save event, as for a doc helm's poll lists"
+check "$(hails)" "$((HT0 + 1))" "…and its session hailed, as for a doc helm's poll lists"
+lk
+check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["open"][sys.argv[2]]["items"])' "$MEMO_STATE_DIR/lookout-state.json" "demo@$BTM:docs/d.md")" "['D2']" \
+  "…and the next pass counts its one open item from the doc itself"
+has "$T/out" "2 docs with open items" "…in the pass's count too: the asks doc and the Team doc"
+check "$(python3 - "$B/keel" <<'EOF'
+import sys, types
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+w = m.Watch(None)
+w.say = lambda msg: None
+w.refresh(types.SimpleNamespace(busy=None, bound=0, abandoned=False))
+print("sp-tm" in w.pages, sorted((w.pages.get("sp-tm") or {}).get("keys") or []))
+EOF
+)" "True ['demo@claude/laptop/2026-10-21-jteam:docs/d.md']" "…so the watch reads that page too, and its next Save reaches the note and the pass in seconds"
+save sp-tm 2 owner D2 "yes"
+lk --only "demo@$BTM:docs/d.md"
+check "$(answers "$BTM")" "D1=B — the other way D2=yes" "the watch's road: a one-doc pass on the Team doc drains its page and takes the Save in"
+rm -f "$(cfg_own keel/owner-viewers)"   # later cases need the key unset
+
 echo "lookout — a GitHub answer: a working session waits, a refused hail retries, then once"
 BB=claude/laptop/2026-10-21-b
 doc "$BB"

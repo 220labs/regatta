@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The lookout reads a Team page's open items from its doc (`team_asks`, issue [watch-team-saves]): helm's ask poll never
+  scans a guarded repo's branches, so the pass drained a confidential scope's Team page, took its Saves in and read
+  its threads only while its doc's own session listened. Now the pass merges those docs into its asks (open by
+  `helmlib.doc_item_open` at the branch tip, a branch origin still has, a Team pin of this checkout seen within
+  LOOKOUT_DAYS; a failed read keeps the last items), and the watch reads their pages, so a Save there is taken in
+  within seconds. `team_pin_foreign` takes the pins and checkout a caller already read.
 - The lookout's pass notes what became of each page Save beside the watch's note of it in `page-saves.jsonl` (issue
   [page-rung-outcome]): `taken`, `refused` with the merge's why, or `held` with the plumb's (a worktree a session
   holds, a host rule overridden, a commit not pushed). Each noted Save also carries keel's verdict on its viewer

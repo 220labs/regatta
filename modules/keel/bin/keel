@@ -13042,14 +13042,15 @@ def team_checkout(top):
     return os.path.realpath(r.stdout.strip()) if r is not None and r.returncode == 0 and r.stdout.strip() else None
 
 
-def team_pin_foreign(pin, top, space=None):
+def team_pin_foreign(pin, top, space=None, every=None, here=None):
     """A pin holding a Team page, or its Saves, made in another checkout; or page SPACE, which a pin of another
     checkout on this Mac holds as its Team page (or held, or let go). A pin key's repo name is a folder name, so two
     checkouts of one folder name share a key when branch and doc path match too, and a routing picks the newest pin of
     a doc by folder name and path alone: an open repo's deploy, Stop, pull, threads, reply or wait would read and write
     the other's Team page (the S4 fix round's review, rounds 1 and 2). A Team pin with no checkout it can name counts
-    as another's: fail closed. Only a Team deploy writes `checkout`, so an open repo's own pins never read as foreign."""
-    here = team_checkout(top)
+    as another's: fail closed. Only a Team deploy writes `checkout`, so an open repo's own pins never read as foreign.
+    EVERY: the pins already read (a caller judging many keys), else pins(); HERE: team_checkout(top), when known."""
+    here = team_checkout(top) if here is None else here
     if isinstance(pin, dict):
         marks = list(pin.get("team_strays") or []) + ([pin.get("team_miss")] if pin.get("team_miss") else [])
         if any(isinstance(st, dict) and st.get("checkout") and st["checkout"] != here for st in marks):
@@ -13060,7 +13061,7 @@ def team_pin_foreign(pin, top, space=None):
         if not have or have != here:
             return True
     if space:
-        for q in pins().values():
+        for q in (pins() if every is None else every).values():
             if not isinstance(q, dict) or not q.get("checkout") or q["checkout"] == here:
                 continue
             q_miss = q.get("team_miss") if isinstance(q.get("team_miss"), dict) else {}
@@ -13702,8 +13703,9 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
             # the Routed line's page, which this Mac never deployed: the host that made it holds its Team binding, so
             # this host neither writes to it nor makes a second page for the doc (S2's one page); only a page this
             # Mac made itself is let go (the S4 fix round's round 2). Nothing redeploys this host's commits there:
-            # the lookout's redeploy reaches this same Stop, and its Save road drains only asks.json's keys, which no
-            # confidential repo reaches (round 3; issue [sheep-teams-s4-left])
+            # the lookout's redeploy reaches this same Stop, and its Save road (asks.json's keys, and team_asks' Team
+            # pages, bound to the page this checkout made: team_space == space) never drains such a page (round 3;
+            # issue [sheep-teams-s4-left], issue [watch-team-saves])
             raise Stop("spacesheep: %s's page %s is its Routed: line's, checked into team %s on another host — this "
                        "host neither writes to it nor makes a second page; only a deploy on that host updates it"
                        % (rel, pin.get("url") or lost, block["team"]))
@@ -22224,7 +22226,8 @@ def lookout_state():
         d = {}
     d = d if isinstance(d, dict) else {}
     return {"open": d.get("open") or {}, "comments": d.get("comments") or {}, "pending": d.get("pending") or [],
-            "read": d.get("read") if isinstance(d.get("read"), dict) else {}}
+            "read": d.get("read") if isinstance(d.get("read"), dict) else {},
+            "team": [k for k in d.get("team") or [] if isinstance(k, str)] if isinstance(d.get("team"), list) else []}
 
 
 def lookout_armed():
@@ -22304,6 +22307,77 @@ def talks_on(k, p):
                 and drain_due_ts(p) >= now_ts() - LOOKOUT_DAYS * 86400)
 
 
+def team_asks(asks, pinned, only=None, prev_open=None):
+    """{doc key: [open D-ids]} of this host's Team pages that helm's asks.json does not list: helm's poll never scans a
+    guarded repo's branches, so the pass would read such a doc's GitHub answers alone (`paged`) and never drain its page,
+    take its Saves or read its threads, and the watch would never hold it (issue [watch-team-saves]: the owner's Save on
+    a confidential scope's Team page reached its doc only because the doc's own session was listening). Read as helm's
+    poll reads a doc it scans: a Team pin on a session branch, seen within LOOKOUT_DAYS, made in this checkout
+    (team_pin_foreign), whose branch origin still has (a landed, deleted branch is never written to again: its stale
+    tracking ref would read open), its items open by helmlib.doc_item_open at the tip of the checkout's last fetch (a
+    reopened no-pick answer included; never fetched for, as `paged` reads it). A read that fails carries the doc's last
+    items from PREV_OPEN, as the poll carries a failed scan's rows, so its comment baseline is never pruned by one."""
+    import types
+    out = {}
+    tops = repo_tops(pinned)
+    horizon = now_ts() - LOOKOUT_DAYS * 86400
+    here_of, heads_of = {}, {}
+    lib = _helmlib()
+    judge = getattr(lib, "doc_item_open", None) if lib else None
+    me = types.SimpleNamespace(**globals()) if judge else None   # doc_item_open reads keel through a module's attributes
+    for key, pin in sorted(pinned.items()):
+        if key in asks or (only is not None and key not in only) or not isinstance(pin, dict):
+            continue
+        if not (pin.get("team") and pin.get("space")) or pin.get("moved_to") or drain_due_ts(pin) < horizon:
+            continue
+        if pin.get("team_space") != pin.get("space"):   # a Routed: line's page another host checked in: sheep()'s
+            continue                                     # binding, so only the host that made it drains it
+        items = None
+        try:
+            name, branch, rel = key_parts(key)
+            top = tops.get(name)
+            if not branch.startswith("claude/") or not top:
+                continue
+            if top not in here_of:
+                here_of[top] = team_checkout(top)
+            if team_pin_foreign(pin, top, pin["space"], every=pinned, here=here_of[top]):
+                continue
+            if top not in heads_of:
+                heads_of[top] = origin_heads(top)
+            if heads_of[top] is not None and branch not in heads_of[top]:
+                continue
+            view = origin_view(top, branch, fetch_first=False) if heads_of[top] is not None else None
+            tip = git(view[0], "rev-parse", view[1], check=False).stdout.strip() if view else ""
+            text = git(view[0], "show", "%s:%s" % (tip, rel), check=False).stdout if tip else ""
+            if tip and not text and answers_in(view[0], tip, rel) == {}:
+                items = []   # the doc is gone from its live branch (moved, deleted): no longer open, as the poll reads it
+            elif text:
+                lines, its, _ = parse(text)
+                items = sorted((i["id"] for i in its if (judge(me, Path(view[0]), rel, text, i, ref=tip) if judge
+                                                         else not answered(i, lines))), key=id_key)
+        except Exception:  # cq: broad-except a checkout, ref or doc that will not read: its last items stand, below
+            items = None
+        if items is None:
+            was = (prev_open or {}).get(key)
+            items = [d for d in was.get("items") or [] if isinstance(d, str)] if isinstance(was, dict) else []
+        if items:
+            out[key] = items
+    return out
+
+
+def origin_heads(top):
+    """{branch} origin has now (one `ls-remote` a repo), or None when it does not answer within 30 s (the watch's tips
+    bound): the pass holds lookout.lock while it waits."""
+    try:
+        r = subprocess.run(["git", "-C", str(top), "ls-remote", "--heads", "origin"], capture_output=True, text=True,
+                           timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode:
+        return None
+    return {ln.split("refs/heads/", 1)[1].strip() for ln in r.stdout.splitlines() if "refs/heads/" in ln}
+
+
 def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
     """The pass's events, and the new state. mcp_box: [Mcp or None, calls], filled lazily.
     `only` (lookout-realtime S2, the one-doc pass): the doc keys read and judged, the rest untouched —
@@ -22347,7 +22421,7 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
             return key_parts(k)[1].startswith("claude/")
         except Stop:
             return False
-    watched = scope({k for k, r in prev["open"].items() if (r or {}).get("items")} | set(asks))
+    watched = scope({k for k, r in prev["open"].items() if isinstance(r, dict) and r.get("items")} | set(asks))
     paged = scope({k for k, pin in pinned.items() if isinstance(pin, dict) and drain_due_ts(pin) >= horizon
                    and session_branch(k)}) - watched
     # routed pages (routed comments S2, finding C): every doc whose `Routed:` line is within ROUTED_DAYS,
@@ -22613,7 +22687,8 @@ def lookout_merge(prev, new, only):
             "comments": dict({k: v for k, v in prev["comments"].items() if not mine(k)}, **new["comments"]),
             "pending": [q for q in prev["pending"] if q.get("doc") not in only and (q.get("doc"), q.get("id")) not in ids]
                        + new["pending"],
-            "read": dict({k: v for k, v in (prev.get("read") or {}).items() if not mine(k)}, **(new.get("read") or {}))}
+            "read": dict({k: v for k, v in (prev.get("read") or {}).items() if not mine(k)}, **(new.get("read") or {})),
+            "team": sorted({k for k in prev.get("team") or [] if k not in only} | set(new.get("team") or []))}
 
 
 STOP_WORD_RE = re.compile(r"^\s*stop\b", re.I)
@@ -23961,7 +24036,12 @@ def lookout_pass(t0, now, stamp, dry, here, asks, blind, collected, carried, onl
         asks = {k: v for k, v in asks.items() if k in only}
     prev, pinned, runs, notes = lookout_state(), pins(), run_records(), []
     box = [None, 0]
-    events, new_state = lookout_events(asks, prev, pinned, runs, box, dry, notes, only=only)
+    # this host's Team pages helm's poll never lists, their open items read here (issue [watch-team-saves]); the redeploy
+    # below keeps helm's asks and the docs the pass acted on (lookout_redeploy), a Team page through sheep()'s Team block
+    teamed = {} if blind else team_asks(asks, pinned, only=only, prev_open=prev["open"])
+    seen = dict(asks, **teamed)
+    events, new_state = lookout_events(seen, prev, pinned, runs, box, dry, notes, only=only)
+    new_state["team"] = sorted(teamed)   # the watch's Team pages: the keys this pass drained, never a carried record
     events = list({(ev["doc"], ev["id"]): ev for ev in events}.values())   # a carried event found again is one
     last = {}
     for r in pass_rows():
@@ -24024,11 +24104,11 @@ def lookout_pass(t0, now, stamp, dry, here, asks, blind, collected, carried, onl
         tmp.replace(state_dir() / LOOKOUT_STATE)
         if only is None:   # the full pass's stamp: --if-due and --status read the backstop's, never a one-doc pass's
             stamp.write_text(json.dumps({"ts": now, "secs": round(secs, 2), "calls": box[1], "events": len(events),
-                                         "acted": len(rows), "docs": len(asks)}) + "\n")
+                                         "acted": len(rows), "docs": len(seen)}) + "\n")
         lookout_trim(now)
     print("lookout%s: %d doc%s with open items, %d event%s, %d acted on, %d spacesheep call%s, %.1fs%s" % (
         "" if only is None else " --only %s" % ", ".join(sorted(only)),
-        len(asks), "" if len(asks) == 1 else "s", len(events), "" if len(events) == 1 else "s", len(rows),
+        len(seen), "" if len(seen) == 1 else "s", len(events), "" if len(events) == 1 else "s", len(rows),
         box[1], "" if box[1] == 1 else "s", secs, " (dry run)" if dry else ""))
     return rows
 
@@ -24662,7 +24742,7 @@ class Watch:
             return
         pin = page.get("pin") or {}
         try:
-            words = open_words(comment_threads(res, sent=pin.get("sent"), team=team_read(pin)), pin)
+            words = open_words(comment_threads(res, sent=pin.get("sent"), team=page.get("team", team_read(pin))), pin)
         except Exception as e:  # an answer comment_threads cannot read: the pass reads the page itself
             self.say("comments of %s not read (%s)" % (space[:8], str(e)[:120]))
             return
@@ -24695,18 +24775,45 @@ class Watch:
         if wk.abandoned:
             return
         talked = {k for k, p in pinned.items() if talks_on(k, p)}
-        pages = {}
-        for key in sorted(set(asks) | talked | set(routed)):
-            pin = pinned.get(key) or {}
-            space = (routed.get(key) or {}).get("space") or (pin.get("space") if not pin.get("moved_to") else None)
-            if not space:
-                continue
-            pg = pages.setdefault(space, {"keys": set(), "pin": pin, "cursor": None})
-            pg["keys"].add(key)
-            if pin.get("space") == space and isinstance(pin.get("events_after"), int):
-                pg["cursor"] = max(pg["cursor"] or 0, pin["events_after"])
+        # the Team pages the pass reads its own open items for (team_asks): helm's asks.json never lists a guarded repo's
+        # docs, so the watch takes the keys the last pass drained with open items (its state's `team` list; issue
+        # [watch-team-saves]), never a record the state carries for a landed branch, whose page no pass drains
+        opened = {k for k, r in (st.get("open") or {}).items() if isinstance(r, dict) and r.get("items")}
+        teamed = (set(st.get("team") or []) & opened) - set(asks)
+        pages, here_of = {}, {}
+        wk.busy, wk.bound = time.time(), self.k["pass"]   # the git reads below sit under the stall bound too
+        try:
+            for key in sorted(set(asks) | teamed | talked | set(routed)):
+                pin = pinned.get(key) or {}
+                space = (routed.get(key) or {}).get("space") or (pin.get("space") if not pin.get("moved_to") else None)
+                if not space:
+                    continue
+                try:   # another checkout's Team pin or page under a shared folder-name key is never read here, as in the pass
+                    top = tops.get(key_parts(key)[0])
+                    if top not in here_of:
+                        here_of[top] = team_checkout(top)
+                    if team_pin_foreign(pin, top, space, every=pinned, here=here_of[top]):
+                        continue
+                except Exception:  # cq: broad-except a key or checkout that will not read: not read, the pass's rule
+                    continue
+                pg = pages.setdefault(space, {"keys": set(), "pin": pin, "cursor": None, "top": top})
+                pg["keys"].add(key)
+                if pin.get("space") == space and isinstance(pin.get("events_after"), int):
+                    pg["cursor"] = max(pg["cursor"] or 0, pin["events_after"])
+            for pg in pages.values():
+                # the comment polls' Team verdict, once a refresh: with the checkout and a key, as the pass judges it (a
+                # confidential doc's page reached with no Team pin still reads by the Team's rules); one that will not
+                # read is the Team's, the stricter rule
+                try:
+                    pg["team"] = any(team_read(pinned.get(k) or pg["pin"], pg["top"], k) for k in sorted(pg["keys"]))
+                except Exception:  # cq: broad-except fail closed: the Team rules only hold words back
+                    pg["team"] = True
+        finally:
+            wk.busy = None
+        if wk.abandoned:
+            return
         branches = {}
-        for key in set(asks) | {k for k, r in st["open"].items() if (r or {}).get("items")} | set(routed):
+        for key in set(asks) | opened | set(routed):
             try:
                 name, branch, _rel = key_parts(key)
             except Stop:
