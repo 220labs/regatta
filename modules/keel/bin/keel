@@ -6780,7 +6780,9 @@ def team_seam(key, pin, top=None, path=None, text=None):
                     d = d.parent
                 r = _local_repo(d if d.is_dir() else d.parent) if d != d.parent else None
                 if r and home and r[1] == home:   # a worktree gone since the render reads as its file in the repo
-                    rel_p = (c.resolve() if c.exists() else c).relative_to(r[0]).as_posix()
+                    # a gone file is placed from its nearest folder still here, resolved as _local_repo's top is
+                    # (a symlinked root would otherwise never sit under it)
+                    rel_p = (c.resolve() if c.exists() else d.resolve() / c.relative_to(d)).relative_to(r[0]).as_posix()
                     at = re.sub(r"^\.claude/worktrees/[^/]+/", "", rel_p)
                     # gone, renamed or switched since the render: a worktree's address may name any branch
                     wt = at != rel_p or "/.claude/worktrees/" in str(r[0])

@@ -1505,7 +1505,7 @@ setpin({"space": "sp-R", "deployed": m.dt.datetime.now(m.dt.timezone.utc).strfti
 m.sheep_drain()
 sv = m.pins()[K]["saves"][0]
 print("drain", a1(sv), sv.get("unwired"), sv.get("room_data") == raw["data"],
-      m.save_event_id("sp-R", sv) == m.save_event_id("sp-R", {"seq": raw["seq"], "at": raw["at"], "from": "Sam", "data": raw["data"]}))
+      m.save_event_id("sp-R", sv) == m.save_event_id("sp-R", {"seq": raw["seq"], "at": raw["at"], "from": "Sam", "data": raw["data"], "space": "sp-R"}))
 two = dict(sv, data=dict(sv["data"], items=dict(sv["data"]["items"], D2="A — one")))   # a later answer the doc lacks
 print("held", m.fold_page_saves(top, "docs/seam.md", text, [two])[1].get("changed"))
 setpin({"space": "sp-R"}); m.drain_saves(mcp, K, "sp-R", path=doc)   # sheep pull's drain of a page-only pin
