@@ -6,7 +6,9 @@ B="$(cd "$(dirname "$0")/../bin" && pwd)"
 # in /tmp, never the login's busy $TMPDIR: the Codex fence walks a temp root that holds HOME or the checkout, a row
 # per entry, and the runner's ran past the argument limit (Errno 7, the reconcile's macOS check; test_harness's T too)
 # inside a Codex run the fence refuses /tmp: the run's own TMPDIR then, a small folder; a named root never falls back
-T=$(mktemp -d "${TEST_VENDOR_TMPDIR:-/tmp}/test-vendor.XXXXXX" 2>/dev/null || mktemp -d "${TEST_VENDOR_TMPDIR:-${TMPDIR:-/tmp}}/test-vendor.XXXXXX"); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
+# u+rwx before rm: a slice cut mid-case skips its cleanups, and a fixture's mode-000 folder (the Antigravity
+# fixture's owner-home) then fails rm and stays in a persistent runner's /tmp (job 151801629385, 2026-12-14)
+T=$(mktemp -d "${TEST_VENDOR_TMPDIR:-/tmp}/test-vendor.XXXXXX" 2>/dev/null || mktemp -d "${TEST_VENDOR_TMPDIR:-${TMPDIR:-/tmp}}/test-vendor.XXXXXX"); T=$(cd "$T" && pwd -P); trap 'chmod -R u+rwx "$T" 2>/dev/null || true; rm -rf "$T"' EXIT
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 export HOME="$T/home" REGATTA_CONFIG="$T/config" CODEX_HOME="$T/codex"
 export PYTHONPYCACHEPREFIX="$T/pycache"
@@ -72,4 +74,7 @@ wait
 r=0; failed=""
 for k in $(seq "$jobs"); do [ "$(cat "$T/slice-$k/rc" 2>/dev/null)" = 0 ] || { r=1; failed="$failed $k"; }; done
 [ "$r" = 0 ] && echo "test_vendor: $jobs slices, all passed" || echo "FAIL test_vendor: slice(s)$failed of $jobs failed (lines [k] above)"
+# a full disk fails every slice's cases at once, as test failures (four runners of one host, 2026-12-14 16:20:11 UTC,
+# Errno 28 in one transcript only): name the free space, so the log says which it was
+[ "$r" = 0 ] || df -Pk "$T" 2>/dev/null | awk 'NR == 2 { printf "  (test_vendor: %d MiB free on %s)\n", $4 / 1024, $6 }'
 exit $r

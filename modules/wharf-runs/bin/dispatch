@@ -5796,7 +5796,7 @@ run_headless() {   # $prompt in $wt — with the start lock held; drops it once 
   # CLAUDE_UNATTENDED reaches its hooks: checkpoint.py keeps the run read-only on live systems.
   local hpf="$state.claude-pid" hw; rm -f "$hpf" "$state.cut"; hw=($(hpf_env "$hpf"))
   base_took   # a session starts on the base merge: from here only a road that ends it before a turn takes it back
-  (cd "$wt" && exec env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS "${SKIPPER_UNSET[@]}" -u DISPATCH_REPO "${renv[@]}" "${chain[@]}" ${hw[@]+"${hw[@]}"} "${CL[@]}" -p "$prompt" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} --model "$model" --effort "$effort" --permission-mode auto --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}" --output-format text) &
+  (cd "$wt" && exec env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS "${SKIPPER_UNSET[@]}" -u DISPATCH_REPO "${renv[@]}" "${chain[@]}" ${hw[@]+"${hw[@]}"} "${CL[@]}" -p "$prompt" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} --model "$model" --effort "$effort" --permission-mode auto --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}" --output-format text) 3>&- 4>&- &
   kpid=$!; cpid=$(pid_of_claude "$kpid" "$hpf"); chain_record
   record mode=headless background="$bgeff" branch="$branch" repo="$repo" topic="$topic" session="$sid" ${lresume:+resumed_from="$lresume"} pid="$cpid" proc_start="$(pstart "$cpid")" started="$(date +%s)" log="$log" wt="$wt" \
     watcher="$$" watcher_start="$(pstart $$)" "${crec[@]}" ${acct_label:+login="$acct_label"}
@@ -5806,21 +5806,33 @@ run_headless() {   # $prompt in $wt — with the start lock held; drops it once 
   owed_claim
   overdraw_started
   python3 "$here/bin/dispatch-rc" publish 2>/dev/null || true   # the shared run cap: no watcher publishes a headless run
-  # the maximum lifetime: a -p session has no idle to wait for, only an end
-  # (its sleep dies with it, and neither leaves a "Terminated" line in the log)
-  ( trap 'kill $! 2>/dev/null; exit 0' TERM; sleep "$max_s" & wait $!
-    kill -0 "$cpid" 2>/dev/null && { echo "$(date +%T) ending claude $cpid: still running after $max_h h ($max_key)"
+  # the maximum lifetime: a -p session has no idle to wait for, only an end. A poll with no trap, so the TERM below
+  # ends it at once: a trapped TERM landing between `sleep &` and `wait` ran only when that wait returned (bash 3.2:
+  # two stub runs sat 8 h, 2026-10-06), and the `pkill -P` by name that followed misses a sleep not yet exec'd (a stub
+  # claude's case sat at its 300 s bound on a loaded runner, job 151583421006). It ends by itself once the session
+  # has, and it holds none of the caller's pipes (fds 3 and 4, `exec 3>&1 4>&2`) nor leaves a sleep holding them.
+  # It counts its own sleeps, not $SECONDS: awake time, as the old `sleep "$max_s"` did and dispatch-rc's watcher
+  # does (time.monotonic), so a lid closed for hours never cuts a run at wake. Once the cut starts it traps TERM, so
+  # the parent's `wait` below holds for the pre-end push, as the old trap's deferral did; a command trap, never
+  # `trap '' TERM`, whose ignore the push's own children would inherit. The parent sends that TERM only once the
+  # session has ended, so the trap's mark skips the last kill: its pid may be another process's by then
+  ( slept=0
+    while [ "$slept" -lt "$max_s" ]; do
+      kill -0 "$kpid" 2>/dev/null || exit 0
+      step=$((max_s - slept)); [ "$step" -le 10 ] || step=10
+      sleep "$step" </dev/null >/dev/null 2>&1; slept=$((slept + step))
+    done
+    unset ended; trap 'ended=1' TERM
+    [ -z "${ended-}" ] && kill -0 "$cpid" 2>/dev/null && { echo "$(date +%T) ending claude $cpid: still running after $max_h h ($max_key)"
       : > "$state.cut"
       python3 "$here/bin/dispatch-rc" push "$state" 2>&1   # a -p run is one turn: its Stop push never came
-      kill -0 "$cpid" 2>/dev/null && kill -TERM "$cpid"; } ) 2>/dev/null & dog=$!   # again: the push takes time
+      [ -z "${ended-}" ] && kill -0 "$cpid" 2>/dev/null && kill -TERM "$cpid"; } ) 2>/dev/null 3>&- 4>&- & dog=$!   # again: the push takes time
   # no caffeinate off macOS (a node that never sleeps; another tool of that name: Ubuntu's caffeine package lists /usr/bin/caffeinate, per packages.ubuntu.com, probed 2026-11-01; its flags are not probed):
   # the wait alone. $OSTYPE, not uname: no fork; DISPATCH_POWER_OS is the suites' stand-in, as in powerlib.on_macos
-  case "${DISPATCH_POWER_OS:-$OSTYPE}" in [Dd][Aa][Rr][Ww][Ii][Nn]*) command -v caffeinate >/dev/null && { caffeinate -i -w "$kpid" & };; esac
+  case "${DISPATCH_POWER_OS:-$OSTYPE}" in [Dd][Aa][Rr][Ww][Ii][Nn]*) command -v caffeinate >/dev/null && { caffeinate -i -w "$kpid" 3>&- 4>&- & };; esac
   wait "$kpid"; rc=$?
-  # its sleep first: a TERM that reaches the watchdog after its trap is set but before its `wait`
-  # starts runs the trap only once that wait returns — bash 3.2 — so the watchdog, and this run,
-  # sat 8 h (two test runs of 2026-10-06, each a stub claude that exits at once)
-  pkill -TERM -P "$dog" sleep 2>/dev/null; kill "$dog" 2>/dev/null; wait "$dog" 2>/dev/null
+  kill "$dog" 2>/dev/null; wait "$dog" 2>/dev/null   # no trap in its poll: the TERM ends it at once (its sleep, 10 s at most, on
+  # /dev/null); a cut under way defers it, is waited for, and then sends no TERM of its own
   # an end already recorded (dispatch --end) stays
   local hcut=0; [ -f "$state.cut" ] && { hcut=1; rm -f "$state.cut"; }
   python3 -c 'import json, os, sys, time

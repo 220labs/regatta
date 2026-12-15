@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- vendor-flakes (2026-12-15): a headless run's lifetime watchdog is a poll with no TERM trap. A TERM landing between
+  its `sleep &` and `wait` ran only when the 8 h wait returned, and the `pkill -P … sleep` against that missed a
+  sleep not yet exec'd, so a stub run sat at its case's 300 s bound on a loaded runner. The new watchdog ends at its
+  TERM at once, ends by itself once the session has, still cuts at the cap counted in awake time (its own sleeps, as
+  the old sleep and dispatch-rc's watcher count), and, once a cut starts, defers TERM with a command trap (never an
+  ignore the push's children would inherit), so the run's end waits for the pre-end push and the cut then sends no
+  TERM of its own to a session that has ended. Neither it, the session nor caffeinate holds the caller's fds 3 and 4. test_vendor: the full vendor builds' bound is 300 s (a 92 s run on a loaded runner met 90); the
+  `security` stand-in runs under a 300 s bound; a `dump-dom` case whose stand-in exits 3 no longer reads a complete
+  dump first; a bound that runs out prints the output so far, the run log's tail and what still runs under the
+  suite's folder; the suite's EXIT trap restores a mode-000 folder a cut slice left, and a failed run prints the
+  disk's free space.
+
 - vendor-ci-wait (2026-12-15): a vendor build's CI wait no longer ends PENDING on what clears by itself. Under
   `check --builder`, a `gh` read refused on a rate limit, an HTTP 5xx or the network is read again while the
   `--ci-wait` window lasts, never counted against the three refusals in a row (a rate limit pauses 60, 120, then

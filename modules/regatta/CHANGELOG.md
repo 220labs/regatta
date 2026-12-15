@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `fence.py`'s `security` calls share one floor, `SECURITY_S` (20 s, as before), which a suite's stand-in raises:
+  a loaded CI runner stalled one stand-in start past 20 s and an agy narrow round read it as a keychain that hung.
+
 - The suites' shared `check` fails a call with no description, and `has` one with no description or an empty
   needle (issue [keel-check-empty-ok]): a case whose arguments broke (bash 3.2 brace-expanding a `{a, b}` inside
   `"$(…)"`, the Python behind it then failing) printed a bare `ok`, so a suite passed with a case that never ran,

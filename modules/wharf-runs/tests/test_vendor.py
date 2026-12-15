@@ -860,7 +860,22 @@ if os.environ.get('FAIL_EXEC'): print(json.dumps({'type':'turn.failed','error':{
 
 
 def cmd(*a, **kw):
-    return subprocess.run(list(map(str, a)), capture_output=True, text=True, **kw)
+    try:
+        return subprocess.run(list(map(str, a)), capture_output=True, text=True, **kw)
+    except subprocess.TimeoutExpired as e:
+        # a bound that ran out says where the call was: its output so far, its run log's tail, and what still runs under
+        # the suite's folder (a child holding the capture pipe reads as a hang after the call has exited; job 151583421006
+        # printed nothing at all)
+        def text(x):
+            return x.decode(errors="replace") if isinstance(x, bytes) else (x or "")
+        log = (kw.get("env") or os.environ).get("DISPATCH_LOG", "")
+        tail = Path(log).read_text(errors="replace")[-4000:] if log and Path(log).is_file() else "(no run log)"
+        ps = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,etime=,command="], capture_output=True, text=True,
+                            stdin=subprocess.DEVNULL).stdout
+        live = "\n".join(l for l in ps.splitlines() if str(T) in l) or "(none)"
+        raise AssertionError("%s\n--- stdout so far ---\n%s\n--- stderr so far ---\n%s\n--- %s (tail) ---\n%s\n"
+                             "--- still running under %s ---\n%s" % (e, text(e.stdout)[-4000:], text(e.stderr)[-4000:],
+                                                                     log or "no DISPATCH_LOG", tail, T, live)) from e
 
 
 def _hold_re():
@@ -4214,7 +4229,7 @@ sys.exit(m.main())
         check=self.root/"check-env"
         check.write_text('#!/bin/sh\nenv | grep -E "^DISPATCH_(MODE|TASK)=" > "%s"\nexit 0\n' % probe); check.chmod(0o755)
         env=self.fire_env(VENDOR_CHECK=str(check),CLEAN_REVIEWS="1")
-        r=cmd(B/"dispatch","claude/laptop/build","--repo",self.repo,"--harness","codex",env=env,timeout=90)
+        r=cmd(B/"dispatch","claude/laptop/build","--repo",self.repo,"--harness","codex",env=env,timeout=300)
         self.assertEqual(r.returncode,0,self.log.read_text() if self.log.exists() else r.stderr)
         self.assertIn("DISPATCH_MODE=default",probe.read_text())   # DISPATCH_TASK rides the same chain, with a skipper
 
@@ -6383,7 +6398,10 @@ First step description.
         env=dict(os.environ, DISPATCH_LABEL="org.example.claude.dispatch.repo.build.202611040000",
                  DISPATCH_LOG=str(log), DISPATCH_LAUNCHCTL=str(lc), DISPATCH_DEFAULT_ON="",
                  HEADROOM_SAMPLE="60 0 0", DISPATCH_HOST="laptop")
-        r=cmd(B / "dispatch","claude/laptop/build","--repo",self.repo,"--harness","codex",env=env,timeout=90)
+        # a whole vendor build with two review rounds (about 1,350 process starts): 10-56 s on CI, 92 s on a loaded
+        # runner (job 151836442474); 300 here and on the other full builds. The bound ends at the call's exit, so a
+        # long one costs a pass nothing
+        r=cmd(B / "dispatch","claude/laptop/build","--repo",self.repo,"--harness","codex",env=env,timeout=300)
         text=log.read_text() if log.exists() else r.stdout+r.stderr
         self.assertEqual(r.returncode,0,text)
         self.assertIn("vendor end: clean",text)
@@ -6401,7 +6419,7 @@ First step description.
         self.rotation_on("sr-worker")
         self.assertEqual(v.buildercoin.rotates("Tier: sr-worker\n"),"gpt-big")
         env=self.fire_env(DISPATCH_ARM="gpt-big:3:2099-01-01:0",CLEAN_REVIEWS="1")
-        r=cmd(B/"dispatch","claude/laptop/build","--repo",self.repo,env=env,timeout=90)
+        r=cmd(B/"dispatch","claude/laptop/build","--repo",self.repo,env=env,timeout=300)
         text=self.log.read_text() if self.log.exists() else r.stdout+r.stderr
         self.assertIn("vendor end: clean",text); self.assertNotIn("dropped",text)
         self.assertFalse(Path(os.environ["CLAUDE_AUDIT"]).exists())
@@ -6473,7 +6491,7 @@ First step description.
         # line helm reads alone must be the verdict, "refused for good", not the warning
         Path(os.environ["CLAUDE_REPOS_JSON"]).write_text(json.dumps({"repos": {}, "scopes": {"open": {"repos": ["*"], "rotation": False}}}))
         env = self.fire_env()
-        r = cmd(B / "dispatch", "claude/laptop/build", "--repo", self.repo, "--harness", "codex", env=env, timeout=90)
+        r = cmd(B / "dispatch", "claude/laptop/build", "--repo", self.repo, "--harness", "codex", env=env, timeout=300)
         text = self.log.read_text() if self.log.exists() else r.stdout + r.stderr
         self.assertEqual(r.returncode, 2, text)
         failed = [l for l in text.splitlines() if l.startswith("FAILED")]
@@ -7504,6 +7522,9 @@ class AntigravityTests(unittest.TestCase):
         security.chmod(0o755)
         self.security = security
         self.f = v.codex._fence(); self.f.SECURITY = str(security)
+        # the stand-in's start is the whole call: a long bound costs a pass nothing, and a loaded runner's stalled start
+        # (over 20 s, job 151931538829) no longer reads as a keychain that hung
+        sbound = patch.object(self.f, 'SECURITY_S', 300); sbound.start(); self.addCleanup(sbound.stop)
         for mod in (self.f, v.agybuild.agy):
             plat = patch.object(mod, 'sys', SimpleNamespace(platform=self.platform, executable=sys.executable,
                                                           stderr=sys.stderr, path=sys.path))
@@ -8517,7 +8538,7 @@ class AntigravityTests(unittest.TestCase):
             'import json, os, sys\n'
             'sys.path[:0] = [%r, %r, %r]\n'
             'import agybuild, common\n'
-            'f = agybuild.codex._fence(); f.SECURITY = %r; agybuild.codex._fence = lambda: f\n'
+            'f = agybuild.codex._fence(); f.SECURITY = %r; f.SECURITY_S = 300; agybuild.codex._fence = lambda: f\n'
             # the Mac road this fixture builds (a keychain), on any runner
             'from types import SimpleNamespace\n'
             'f.sys = agybuild.agy.sys = SimpleNamespace(platform="darwin", executable=sys.executable, stderr=sys.stderr, path=sys.path)\n'
@@ -8822,7 +8843,7 @@ class AntigravityTests(unittest.TestCase):
         dispatch=bins/'dispatch'; dispatch.write_text((B/'dispatch').read_text()); dispatch.chmod(0o755)
         wrapper=bins/'run-vendor'
         wrapper.write_text('import os,sys,runpy\nfrom types import SimpleNamespace\nsys.path.insert(0,%r)\nimport vendorlib as v\n'
-                           'f=v.codex._fence(); f.SECURITY=%r\nv.codex._fence=lambda:f\n'
+                           'f=v.codex._fence(); f.SECURITY=%r; f.SECURITY_S=300\nv.codex._fence=lambda:f\n'
                            'platform=SimpleNamespace(platform=%r,executable=sys.executable,stderr=sys.stderr,path=sys.path)\n'
                            'f.sys=platform; v.agybuild.agy.sys=platform\n'
                            'v.agybuild.owner_of=lambda n: SimpleNamespace(pw_uid=os.getuid()+1,pw_dir=%r)\n'
@@ -9917,11 +9938,13 @@ class RenderRelayTests(unittest.TestCase):
         r = self.relay("--headless", "--dump-dom", "--virtual-time-budget=5000", str(self.wt / "page.html"))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("page.html</html>", r.stdout)
-        # the stand-in reads these from the broker's environment, the launcher's
-        with patch.dict(os.environ, CHROME_RC="3", CHROME_ERR="chrome said\n"):
+        self.assertNotIn("stdout cut", r.stderr, "a dump under OUT_MAX carries no cut note")
+        # the stand-in reads these from the broker's environment, the launcher's. No DOM on this call: a dump ending
+        # `</html>` reads "complete" (rc 0) the moment the broker sees it, exited or not, so a stand-in still tearing
+        # down after its write answered 0 on a loaded runner (job 152067534746, 2026-12-14); a silent one ends by exit
+        with patch.dict(os.environ, CHROME_RC="3", CHROME_ERR="chrome said\n", CHROME_SILENT="1"):
             r = self.relay("--headless", "--dump-dom", "page.html")
         self.assertEqual((r.returncode, "chrome said" in r.stderr), (3, True))
-        self.assertNotIn("stdout cut", r.stderr, "a dump under OUT_MAX carries no cut note")
 
     def test_a_dump_past_out_max_ends_cut_with_a_note(self):
         # past OUT_MAX the broker keeps draining and drops the rest; the dump then ends "complete" once it stops growing,

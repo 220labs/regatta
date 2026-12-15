@@ -1677,7 +1677,7 @@ fi
 cat > "$T/claude" <<EOF
 #!/bin/bash
 env >> "$T/env.calls"; echo "claude \$*" >> "$T/claude.calls"; pwd >> "$T/claude.calls"
-case " \$* " in *" -p "*) [ -n "\${STUB_HANG:-}" ] && { trap 'echo "TERM -p" >> "$T/claude.calls"; exit 143' TERM; while [ -d "$T" ] && [ \$SECONDS -lt 900 ]; do sleep 0.2; done; }; echo ok; exit 0;; esac
+case " \$* " in *" -p "*) [ -n "\${STUB_HANG:-}" ] && { trap 'echo "TERM -p" >> "$T/claude.calls"; exit 143' TERM; while [ -d "$T" ] && [ \$SECONDS -lt \${STUB_HANG_S:-900} ]; do sleep 0.2; done; }; echo ok; exit 0;; esac
 sid=; prev=; for a in "\$@"; do [ "\$prev" = --session-id ] && sid=\$a; [ "\$prev" = --resume ] && [ -z "\$sid" ] && sid=\$a; prev=\$a; done
 rec="\$HOME/.claude/sessions/\$\$.json"; mkdir -p "\$HOME/.claude/sessions" "\$HOME/.claude/projects/x"
 old=\$(( (\$(date +%s) - 700) * 1000 ))
@@ -2094,6 +2094,23 @@ STUB_HANG=1 DISPATCH_MAX_H=0.0005 DISPATCH_LOG="$HOME/maxh2.log" "$B/dispatch" $
 has "$HOME/maxh2.log" "still running after 0.0005 h (DISPATCH_MAX_H)" "  a headless one too"
 has "$T/claude.calls" "TERM -p" "  its claude -p got SIGTERM"
 grep -qE "push before its end: (pushed|nothing to push: origin has) $BR" "$HOME/maxh2.log"; check "$?" "0" "  its branch pushed before the TERM, the outcome logged"
+# the cut's push under way when the session ends by itself (vendor-flakes' review, round 5): the run's end waits for the
+# push, the push's children keep TERM at its default (a command trap, never `trap '' TERM`), and the cut sends no
+# TERM of its own to a session that has ended (its pid may be another process's by then)
+cat > "$T/ckpt-slow.py" <<'PY'
+import os, signal, sys, time
+f = os.environ["CKPT_ARGS"]
+open(f, "w").write("TERM %s" % ("ignored" if signal.getsignal(signal.SIGTERM) == signal.SIG_IGN else "default"))
+time.sleep(6)
+open(f, "a").write(" done")
+print("pushed claude/x")
+PY
+: > "$T/claude.calls"; rm -f "$T/ckpt-slow.args"
+CKPT_ARGS="$T/ckpt-slow.args" DISPATCH_CHECKPOINT="$T/ckpt-slow.py" STUB_HANG=1 STUB_HANG_S=5 DISPATCH_MAX_H=0.0005 \
+  DISPATCH_LOG="$T/maxh-mid.log" "$B/dispatch" $BR --repo "$T/repo" --headless
+has "$T/maxh-mid.log" "still running after 0.0005 h (DISPATCH_MAX_H)" "a headless session that ends by itself while the cut pushes"
+check "$(cat "$T/ckpt-slow.args" 2>/dev/null)" "TERM default done" "  the push ran with TERM at its default and ended before the run did"
+hasnt "$T/claude.calls" "TERM -p" "  its claude -p never got the cut's TERM"
 
 # D3-B of docs/finish-stops-2026-11-30.md: a landing (--start --life finish) lives DISPATCH_FINISH_MAX_H, 16 h; any other
 # run DISPATCH_MAX_H, 8 h; the record carries the hours both ends read (max_h), and `life` names a landing

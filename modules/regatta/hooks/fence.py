@@ -75,6 +75,10 @@ login_road = _LoginRoad()
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 SECURITY = "/usr/bin/security"
+# one `security` call's bound: a prompt it cannot show must not hang an unattended run. A suite's stand-in for
+# SECURITY raises it, as its start is the whole call (a loaded CI runner stalled one stand-in start past 20 s,
+# job 151931538829)
+SECURITY_S = 20
 
 # the OS's folders an arm reads (h-lib.sh's template, H6), /Library narrowed by S4's trial: with none of it, the three
 # CLIs, curl through the proxy and their live turns ran, while /usr/bin/git and python3 (xcrun's shims) died loading
@@ -1179,7 +1183,7 @@ def _keychain_read(service, account, env=None):
     would prompt cannot hang an unattended run), or FenceError."""
     try:
         r = subprocess.run([SECURITY, "find-generic-password", "-s", service, "-a", account, "-w"], capture_output=True,
-                           stdin=subprocess.DEVNULL, timeout=20, env=env)
+                           stdin=subprocess.DEVNULL, timeout=SECURITY_S, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise FenceError("the keychain item %r did not read (%s)" % (service, type(e).__name__))
     if r.returncode == KEYCHAIN_LOCKED:
@@ -1203,10 +1207,10 @@ BUILDER_KC = os.path.join("Library", "Keychains", "builder-agy.keychain-db")
 BUILDER_PW = os.path.join("Library", "Keychains", "builder-agy.pw")
 
 
-def _security_i(cmd, env, timeout=20):
+def _security_i(cmd, env, timeout=None):
     """`security -i` with CMD on stdin — a password or a secret never on argv (`ps` shows argv to every account)."""
     try:
-        return subprocess.run([SECURITY, "-i"], input=cmd.encode(), capture_output=True, env=env, timeout=timeout)
+        return subprocess.run([SECURITY, "-i"], input=cmd.encode(), capture_output=True, env=env, timeout=timeout or SECURITY_S)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise FenceError("security: %s" % type(e).__name__)
 
@@ -1293,7 +1297,7 @@ def builder_signin_read(home):
         raise FenceError("the builder keychain did not unlock (security exit %d)" % r.returncode)
     try:
         r = subprocess.run([SECURITY, "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w", kc],
-                           capture_output=True, stdin=subprocess.DEVNULL, timeout=20, env=env)
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=SECURITY_S, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise FenceError("the builder keychain's item did not read (%s)" % type(e).__name__)
     if r.returncode or not r.stdout.strip():
@@ -1644,15 +1648,15 @@ def _home_agy(box, research=False, source_home=None):
     kenv = {"HOME": h, "PATH": "/usr/bin:/bin"}
     try:
         r = subprocess.run([SECURITY, "create-keychain", "-p", "council", kc], capture_output=True, env=kenv,
-                           stdin=subprocess.DEVNULL, timeout=20)
+                           stdin=subprocess.DEVNULL, timeout=SECURITY_S)
         if r.returncode:
             raise FenceError("the per-run keychain was not made (security exit %d)" % r.returncode)
         subprocess.run([SECURITY, "set-keychain-settings", kc], capture_output=True, env=kenv,
-                       stdin=subprocess.DEVNULL, timeout=20)
+                       stdin=subprocess.DEVNULL, timeout=SECURITY_S)
         if kind == "keychain":
             # the secret on stdin as hex, never on argv (`ps` shows argv to every account)
             cmd = 'add-generic-password -s gemini -a antigravity -T %s -X %s "%s"\n' % (SECURITY, secret.hex(), kc)
-            r = subprocess.run([SECURITY, "-i"], input=cmd.encode(), capture_output=True, env=kenv, timeout=20)
+            r = subprocess.run([SECURITY, "-i"], input=cmd.encode(), capture_output=True, env=kenv, timeout=SECURITY_S)
             if r.returncode:
                 raise FenceError("agy's item was not copied into the per-run keychain (security exit %d)" % r.returncode)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -1843,7 +1847,7 @@ def _drop_box(box, user, shared=False):
         for argv in ([sudo_as(user, [SECURITY, "delete-keychain", kc], kenv)] if os.path.lexists(kc) else []) + \
                 [sudo_as(user, ["/bin/rm", "-rf", box])]:
             try:
-                subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, cwd="/")
+                subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=max(SECURITY_S, 120), cwd="/")
             except (OSError, subprocess.TimeoutExpired):
                 pass
         if os.path.isdir(box) and not os.path.islink(box):
@@ -1851,7 +1855,7 @@ def _drop_box(box, user, shared=False):
         return
     if sys.platform == "darwin" and os.path.exists(kc) and in_box(box, kc):
         try:
-            subprocess.run([SECURITY, "delete-keychain", kc], capture_output=True, stdin=subprocess.DEVNULL, timeout=20,
+            subprocess.run([SECURITY, "delete-keychain", kc], capture_output=True, stdin=subprocess.DEVNULL, timeout=SECURITY_S,
                            env={"HOME": os.path.join(box, "home"), "PATH": "/usr/bin:/bin"})
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -1995,7 +1999,7 @@ class Credential:
         if self.keychain and os.path.lexists(self.keychain) and in_box(os.path.dirname(home), self.keychain):
             try:
                 subprocess.run([SECURITY, "delete-keychain", self.keychain], capture_output=True, stdin=subprocess.DEVNULL,
-                               timeout=20, env={"HOME": home, "PATH": "/usr/bin:/bin"})
+                               timeout=SECURITY_S, env={"HOME": home, "PATH": "/usr/bin:/bin"})
             except (OSError, subprocess.TimeoutExpired) as e:
                 errs.append("delete-keychain: %s" % type(e).__name__)
             try:
@@ -2025,7 +2029,7 @@ class Credential:
             return ["as %s: %s" % (self.user, type(e).__name__)]
         for a in argv:
             try:
-                r = subprocess.run(a, capture_output=True, stdin=subprocess.DEVNULL, timeout=20, cwd="/")
+                r = subprocess.run(a, capture_output=True, stdin=subprocess.DEVNULL, timeout=max(SECURITY_S, 20), cwd="/")
                 if r.returncode and "/bin/rm" in a:
                     errs.append("rm as %s: exit %d" % (self.user, r.returncode))
             except (OSError, subprocess.TimeoutExpired) as e:
