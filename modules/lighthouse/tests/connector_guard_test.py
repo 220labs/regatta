@@ -454,7 +454,7 @@ class Connectors(unittest.TestCase):
                     for entry in hooks["PreToolUse"] if re.fullmatch(entry["matcher"], tool)
                     for hook in entry["hooks"]]
 
-        self.assertEqual(matched("Bash"), ["secrets_guard.py"])
+        self.assertEqual(matched("Bash"), ["scratch_allow.py", "secrets_guard.py"])
         self.assertEqual(matched("Read"), ["secrets_guard.py"])
         self.assertEqual(matched("Artifact"), ["design_route.py"])
         self.assertEqual(matched(self.tool), ["connector_guard.py"])

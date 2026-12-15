@@ -27,6 +27,7 @@ from the secrets folders, the live settings file and the repos a login may not o
 | `bin/quiet-account` | disables eleven Apple media, photo, Spotlight and knowledge agents: `--self [--check]` runs as the service login (refuses root, never logs out); `--fleet [--check]` sends itself over ssh to configured service logins, without a remote checkout or sudo, one `ok`, `made`, `owed` or `unreachable` line per alias. The existing `sudo sh quiet-account USER` also logs the desktop out unless `--keep-session`; never a system account or sudo's caller, never the screen's account unless `--console` |
 | `hooks/account_guard.py` | refuses a prompt in a repo the session's login may not open |
 | `hooks/secrets_guard.py` | closes the secrets folders, the coding CLIs' own logins, telegram-rig's credentials (`bot.json`, `api.json`, `user.session`), the mail rigs' clients and tokens, comms' books, proposed contacts and hash key, and the live settings file to agents, a confidential scope's paths to a session outside it (the fence), and atlas's vault to a Codex or Antigravity call |
+| `hooks/scratch_allow.py` | approves simple Bash file operations whose named paths resolve within the current worktree and this session's own scratch folder; anything outside its small grammar, interpreters and removals outside that folder get no answer |
 | `hooks/connector_guard.py` | refuses MCP calls outside their server row's confidential scope; Slack server keys, including `claude_ai_Slack`, require a row; `--explain SERVER` prints the same numbered verdict |
 | `hooks/vendor_hook.py` | runs the Claude PreToolUse guards unchanged, at once, inside Codex's or Antigravity's own hooks (`<cli> guards`): their payload in, one answer out; and adds the CLI's `Co-Authored-By` to its commits |
 | `bin/vendor-hooks` | `apply`, `check`, `homes`, `sessions`: that one named entry and a rules pointer in every Codex and Antigravity home this Mac has (`install.sh --vendor`), then keel's `sheep gate` where a hooks file reads never hooked; `sessions` is sheep's verdict on those files |
@@ -368,6 +369,43 @@ verb that needs it says so in one line and the rest runs (the design's G16–G18
 nothing from the core, so it guards where the core is missing too; `account_guard` and
 `design_route` fail closed when the core is missing or broken (a refusal naming the repair). They
 stop accidents, not intent: each header says what it does not see.
+
+`scratch_allow` is a separate Bash PreToolUse hook. It answers allow only for a command it
+proves stays in the current git worktree and the session's own scratch folder, which it computes
+for Claude Code 2.1.339's layout (a folder named from the session id's sha256) and the older
+per-project one, respecting `CLAUDE_CODE_TMPDIR`; the payload names no such folder, so a CLI that
+moves it again leaves the hook silent. The proof reads the raw text by a small grammar of its own,
+because the Bash tool runs zsh and a lenient tokenizer reads comments, quoted assignments, `$'…'`,
+`$S:h`, `=cmd` and `<->` otherwise than the shell: plain and double-quoted words, `;`, newline,
+`&&` and `|`, standalone `<`, `>` and `>>`, leading `S=`, `V=`, `SP=` or `d=` assignments of an
+absolute path, and file utilities with the short options BSD and GNU read alike before their
+operands (no `=` in an argument, printf `%s` and `%%` only, one unary test). The fence engine judges
+every path, symlinks included. Each write uses the scratch folder in its own words or its
+pipeline; an unused assignment grants nothing. An allow also skips auto mode's classifier, so no
+interpreter or shell runs a script through it, rm, rmdir and mv act on scratch-folder paths only,
+recursive copies (`cp -R` and `cp -r`), directory transfers, moving symlinks and directory diffs
+get no answer: they can introduce links at names later segments use, or read implicit children.
+File copies and moves check the implicit child of a directory destination too. Other
+recursion needs every operand in the scratch folder and no option follows links, and nothing under `.git`,
+`.claude` or a listed tool config (`.gemini`, `.codex`, `.mcp.json` and others), in the worktree
+or the scratch folder, is an operand or an implicit copy/move target, in any letter case. The list is no wall: a
+worktree file a later command runs stays writable. Plan mode and a call asking to leave the
+sandbox get no answer, as do malformed input and lookup errors. It never denies or rewrites a call.
+Removals must finish the command and stay outside pipelines: removing and recreating a link or
+ancestor can invalidate later path checks. Copy destinations and their implicit children must
+also lie inside an allowed root by their own name, since a forced copy may replace a link.
+Containment uses exact resolved paths on every platform; case aliases defer to normal checks.
+Protected components are checked in the original absolute pathname too, before parent symlinks
+can erase them during resolution. A regular file with a second hard link gets no answer (its
+bytes may be a file outside both roots, as a uv venv's cache files are on ext4), and a git root
+that is the home folder or holds it is no worktree.
+`sort -o` and `uniq` with an output operand meet the same per-write scratch-folder requirement.
+Claude Code combines concurrent hook results with deny first, and permission deny rules still
+block hook approvals ([hook contract](https://code.claude.com/docs/en/hooks#pretooluse-decision-control));
+this hook requires no result from another hook. The plugin wires it on Bash only; an overlay
+wires it into each login's settings through its installer, and until it does only a plugin
+install runs it.
+Tests: `tests/scratch_allow.sh` (included in `tests/check.sh`).
 
 The credential wall also closes `discord-rig/bot.json` in the config dir and the Discord channel
 plugin's `.env` under the home folder's `.claude/channels/discord` (other Claude homes and

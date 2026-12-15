@@ -45,6 +45,22 @@
   merge; healthy runs and queue entries remain available beside the unread source.
 - `publish` and `drive-limits` stalled-probe regressions allow healthy lookups 2 seconds to answer
   on a loaded runner; the linked-config case retains its 15-second outer timeout.
+- `scratch_allow` removes only Git's terminating newline from the worktree root,
+  preserving trailing whitespace and keeping trimmed sibling paths outside its allowance.
+  It reads Git's answer as bytes (`os.fsdecode` after one `\n`): text mode had turned a
+  root's own trailing `\r\n` into `\n`, trimming the root to its sibling's name. A regular
+  file with a second hard link gets no answer (a uv venv's files share the cache's bytes on
+  ext4), and a git root that is the home folder or holds it is no worktree.
+
+- `scratch_allow` consumes printf `%s` and `%%` as complete format tokens, preserves
+  success-gated pipelines after `cd`, and distinguishes reverse ordering (`sort -r`,
+  `ls -r`) from recursive operations. Writes can use scratch-folder participation
+  from any stage of their own pipeline; sequential groups cannot borrow it.
+
+- `scratch_allow` validates the implicit current-directory operand of operandless `ls`
+  calls. Recursive listings of the worktree defer to normal permissions; listings inside
+  the scratch folder retain their allowance, and protected cwd components stay closed.
+
 - Scope console S2: `hosts --json --scope NAME` reads only that confidential scope's runs, queue and
   login windows, inside the scope, including authorized peer reads; missing readers stay unread.
   Daily health checks document ages and Team receipts by scope marker, reporting stale documents
@@ -77,6 +93,20 @@
   that lend bar, including overdraw and held room, while builds and limits keep the plain bar. Invalid values
   fall back to the plain lend bar; finish ceilings and routing fences still apply.
 
+- `scratch_allow` requires exact resolved containment, including copy destination names and
+  implicit children, instead of relying on the deny fence's macOS case folding. Protected
+  components are checked in the original absolute pathname as well as resolved spellings,
+  so a parent symlink cannot hide them.
+
+- `scratch_allow` defers removals before later commands or inside pipelines, validates copy
+  destinations by their own name as well as their target, and treats `sort -o` and `uniq`'s
+  output operand as writes requiring scratch-folder use in that command or pipeline.
+
+- `scratch_allow` defers recursive copies, directory transfers, symlink moves and directory
+  diffs to normal permission checks. A copy or move cannot install nested links under a new
+  name before a later segment uses it, and `diff` cannot follow an unchecked implicit child.
+  File moves check implicit destination children as copies do; ordinary file work still passes.
+
 - `publish` retains the source and fails if its identity or streamed digest changes between destination
   copies; a move verifies its identity and digest again before deletion. Destination configuration bounds
   target inspection while accepting both folder symlinks and symlinks to files containing paths. An unanswered
@@ -91,6 +121,18 @@
   for `account vscode <label>` per existing token login (orca-sync makes a profile only at a login's first sync), and
   a profile whose wrapper path no longer starts (a removed worktree's copy) is no longer counted as ready.
 
+- `scratch_allow`: a Bash PreToolUse hook approves simple file work (cat, cp, ls, mkdir,
+  redirects, pipes and the like) once every named path resolves inside this session's own
+  scratch folder or current worktree, at least one in the folder. It reads the leading `S=`,
+  `V=`, `SP=` and `d=` assignments the permission prompts showed, computes the folder for Claude
+  Code 2.1.339's layout and the older one (the payload names none), and proves the command by a
+  small raw-text grammar, since the Bash tool's zsh reads comments, quoted assignments, `$'…'`,
+  `$S:h`, `=cmd` and `<->` otherwise than a lenient tokenizer. It stays silent on outside paths,
+  symlink escapes, substitutions, traversal, interpreters, long options, the worktree's `.git`
+  and `.claude` in any case, rm, rmdir and mv outside the folder, plan mode and unsandboxed
+  calls. It never denies; deny rules and parallel deny hooks keep precedence. The plugin wires
+  Bash only; an overlay wires it into login settings through its installer, and until it does
+  only a plugin install runs it (`tests/scratch_allow.sh`).
 - code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py`, migrated identical test helpers to `modules/regatta/tests/lib/suite.sh`, and documented `mac_setup.sh` and `parity.sh`'s `check()` variants.
 - `health` skips macOS's PID 0 `kernel_task` row in the process-memory snapshot, preserving other processes'
   footprint alarms and restart advice instead of marking a valid snapshot blind.
