@@ -4485,6 +4485,15 @@ has "$(cat "$W6/docs/handoff/2026-11-20-capland.md")" "### Build fix round " "a 
 check "$(fr "$W6/docs/handoff/2026-11-20-capland.md")" "True" "  so the brief still reads as a fix round, whose landing is handed over"
 git -C "$W6" commit -q --allow-empty -m more; capped "$W6" pk11; CLAUDE_CODE_SESSION_ID=pk11 br park "$W6" >/dev/null
 check "$(fr "$W6/docs/handoff/2026-11-20-capland.md") $(grep -c '^- \*\*D1 — Cap park' "$W6/docs/handoff/2026-11-20-capland.md")" "True 1" "  and so with the ask's item under its D-list"
+# logbook #2614: a brief that ends with the owner's Open feedback heading, the fix round written above it (keel's
+# stop_docs.insert), is still a fix round to both readers; a fix round's own text under a later real section is not
+fbr="$T/fb-brief.md"
+printf '# a step\n\n## Fix round 2026-12-14\n\nthe landing review left one\n\n## Open feedback\n\nKeep a copy.\n' > "$fbr"
+check "$(fr "$fbr")" "True" "a landing's fix round above a trailing ## Open feedback: still a fix round (handover)"
+printf '# a step\n\n## Build fix round 2026-12-14\n\nthe cap park\n\n## Open feedback\n\nKeep a copy.\n' > "$T/fb-park.md"
+printf '# a step\n\n## Build fix round 2026-12-14\n\nthe cap park\n\n## Next step\n\nmore\n\n## Open feedback\n' > "$T/fb-next.md"
+fbq=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import shipqueue as q; print(q.fix_round(open(sys.argv[2]).read()), q.fix_round(open(sys.argv[3]).read()), q.fix_round(open(sys.argv[4]).read()))' "$B" "$T/fb-park.md" "$fbr" "$T/fb-next.md" 2>&1)
+check "$fbq" "True True False" "  the park's section above a trailing Open feedback is a fix round to shipqueue too; a later real section still ends it"
 # a brief keel cannot read: never numbered blind (redesign's rule); the findings written, a WAITING line
 pkrepo capblind; W7="$T/wt-capblind"
 printf '\n- **D1 — one**\n\n  ➤ Answer:\n\n- **D1 — two**\n\n  ➤ Answer:\n' >> "$W7/docs/handoff/2026-11-20-capblind.md"

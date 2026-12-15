@@ -56,6 +56,9 @@
   verdict (#915); the DIRTY retake names a refused label write, never a push it did not try (#2136).
   `CHECK_CI_WAIT_S` stands in for `--ci-wait`'s minutes in the suites.
 
+- handover-gaps (2026-12-15): a brief's trailing `## Open feedback` heading, which keel keeps last and a stop doc's
+  section is written above, no longer hides its fix round from `handover.fix_round` or `shipqueue.fix_round`
+  (logbook #2614).
 - handover-gaps (2026-12-15): a clean vendor build hands its landing over from its state, whatever words its last reply
   ended on (`vendorhandover.prepare_handover`): its outcome clean, its review record clean on the tip, no D-item or open
   step the branch adds and no ask, ⚠ or Do-this-now in the reply (`handover.judge`, as dispatch's Claude road already

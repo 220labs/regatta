@@ -1836,10 +1836,14 @@ def brief_ship(text):
 def fix_round(text):
     """True when the brief's last section is a fix round: build-review park's `## Build fix round` (`###` under a
     landing's fix round), or a stopped landing's `## Fix round` as handover.fix_round reads it."""
+    import handover  # noqa: PLC0415
     heads = [l for l in own_lines(text).splitlines() if HEAD3.match(l)]
+    # park writes its section above a trailing Open feedback heading (keel's stop_docs.insert): that heading,
+    # the owner's, is no next section (logbook #2614)
+    while heads and handover.FEEDBACK_SECTION.match(heads[-1]):
+        heads.pop()
     if heads and PARK_HEAD.match(heads[-1]):
         return True
-    import handover  # noqa: PLC0415
     return bool(handover.fix_round(text))
 
 

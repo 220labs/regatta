@@ -397,6 +397,9 @@ def finish_note(top, branch, base, keel=None, owed=None):
 FIX_ROUND_HEAD = re.compile(r"^## Fix round\b")
 SECTION_HEAD = re.compile(r"^#{1,2} ")   # a level-1 heading (a next step's brief written after it) ends a section too
 D_SECTION = re.compile(r"^## D-list\b")   # a stop's D-items, in keel's `- **D<n> — …**` lines under their own heading
+# the owner's Open feedback as its own heading, which keel keeps last: a stop doc's insert writes its section above it
+# (keel's stop_docs.insert), so a trailing one hides no fix round (logbook #2614)
+FEEDBACK_SECTION = re.compile(r"^ {0,3}#{1,6}\s+(?:\d+(?:\.\d+)*\.?\s+)?[*_]*open feedback\b", re.I)
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HEADING_ITEM = re.compile(r"^#{3,6}\s+\**D\d+\**\s*[—–\-.:]")   # a D-item written as a heading: keel reads none
 BLOB = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -410,7 +413,8 @@ def fix_round(text):
     section, or one whose fix round is followed by another `#` or `##` section (a next step written over it), is no
     fix round.
     Fenced code is skipped as CommonMark fences it (a backtick or tilde run of three or more, closed only by a run of
-    the same character at least as long with nothing after it), so a quoted heading never counts."""
+    the same character at least as long with nothing after it), so a quoted heading never counts. A trailing Open
+    feedback heading (FEEDBACK_SECTION), the owner's, is skipped as a D-list is."""
     heads, fence, heading_item, in_round = [], None, False, False
     for line in (text or "").splitlines():
         m = FENCE.match(line)
@@ -425,11 +429,11 @@ def fix_round(text):
             heads.append(line)
             if FIX_ROUND_HEAD.match(line):
                 heading_item, in_round = False, True   # judged from the last fix round's head on
-            elif not D_SECTION.match(line):
+            elif not (D_SECTION.match(line) or FEEDBACK_SECTION.match(line)):
                 in_round = False
         elif in_round and HEADING_ITEM.match(line):
             heading_item = True
-    while heads and D_SECTION.match(heads[-1]):
+    while heads and (D_SECTION.match(heads[-1]) or FEEDBACK_SECTION.match(heads[-1])):
         heads.pop()
     return bool(heads and FIX_ROUND_HEAD.match(heads[-1])) and not heading_item
 
