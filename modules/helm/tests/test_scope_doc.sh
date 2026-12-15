@@ -97,6 +97,7 @@ grep -E '^  (ok|FAIL|skip)' "$T/cases.out"
 n=$(sed -n 's/^FAILS //p' "$T/cases.out")
 [ -n "$n" ] || { echo "  FAIL the in-process cases did not finish:"; tail -20 "$T/cases.err"; n=1; }
 fails=$((fails+n))
+python3 "$TD/scope_report_cases.py" "$B" "$T" || fails=$((fails+1))
 
 echo
 [ "$fails" = 0 ] && echo "test_scope_doc: all passed" || { echo "test_scope_doc: $fails failed"; exit 1; }

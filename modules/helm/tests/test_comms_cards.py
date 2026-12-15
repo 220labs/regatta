@@ -220,14 +220,17 @@ class DraftCards(unittest.TestCase):
         sources = {"ops_json": None, "poll_cards": [], "memo_cards": [], "lookout_cards": [],
             "stall_cards": ([], {}), "run_cards": [], "waiting_cards": [], "road_cards": [], "trim_cards": [],
             "todo_cards": [], "held_cards": [], "pr_cards": ([], 0), "done_cards": [], "intake_cards": [],
-            "read_later": [], "read_receipts": [], "skippers_view": [], "reports_view": [], "day_reports": {},
+            "read_later": [], "read_receipts": [], "skippers_view": [], "day_reports": {},
             "ops_row": None, "week_line": None, "paused_note": None, "talk_note": None,
             "timeline": [], "_doc_ships_safe": [], "deployed_board_url": None}
         import main_check
         import scope_doc
+        reports_view = self.h.reports_view
         with contextlib.ExitStack() as ctx:
             for name, value in sources.items():
                 ctx.enter_context(patch.object(self.h, name, return_value=value))
+            ctx.enter_context(patch.object(self.h, "reports_view", side_effect=lambda prs, at, empty=False, **kw:
+                              reports_view(prs, at, empty=True) if empty else []))
             ctx.enter_context(patch.object(self.h.helmlib, "list_plans", return_value=[]))
             ctx.enter_context(patch.object(main_check, "cards", return_value=[]))
             ctx.enter_context(patch.dict(os.environ, {"PLAN_NO_GH": "1"}))

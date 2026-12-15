@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Scope reports retain confidential adopted and completed ships across all seven report windows, dating completion
+  by `built_at`. Landings follow the repo's forge as the core reads it: on GitHub one merged-since search per scope
+  repo (its absolute entries included) counts each PR merged in the windows once, by url, a launch's or a hand
+  merge's alike; off GitHub each launch line in the windows is the merge, at its own time. `landed` reads as
+  `launched`, a line dated before the windows is skipped unjudged, an unread landing log or checkout stays unread,
+  and historical Dream verdicts verify their matching committed exports (`unverified` on a host with no vault). The
+  hosts read and the four report readers start before the shared pass, under one deadline 20 s before the child's
+  kill; a timed-out child takes its process group with it, and its pipes are drained for 5 s at most. The writer is
+  the yard, else the primary laptop, by health's rule (an empty yard is none). Spend judges each folder once and is unread when any host's
+  `calls/` folder will not list; a skipper record's runs are no finished steps; a `"yard": null` scope writes on the
+  primary laptop. Named-scope dry runs are refused before any document write.
+
 - A current terminal usage-limit stop in a live waiting or idle session reaches limit handling before the
   prompt and warm-idle rules. For 5-hour, weekly and session limits the tick waits for dispatch to end its
   process while its watcher lives, and raises the card once dispatch has not ended it 30 minutes after the stop
@@ -13,6 +25,11 @@
   the stop without a requeue, or a run carded earlier while it lived, waits out its backoff from the end. Ordinary
   prompts, model quotations and sidechains keep their existing behavior; a stop superseded by a new turn is no
   limit stop, live or ended.
+
+- A confidential scope's document now includes its reports, backlog and weekly pass verdicts, with list and effective
+  spend in separate fields and each unread source kept explicit. The separate scope-console job refreshes documents
+  every five minutes on each scope's yard, or the configured primary laptop when it has no yard; its log names only
+  scope markers. `install.sh --plist-scope` previews it; attended `--schedule-scope` installs it on macOS or Linux.
 
 - A Save on a Course page reads answered on the board only while the lookout's pass has not refused or held it, and
   only when it was the owner's (issue [page-rung-outcome]): keel's pass now notes what became of each Save, and its rung

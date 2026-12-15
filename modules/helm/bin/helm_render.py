@@ -3274,7 +3274,7 @@ def overview_state(scope_take=None):
     OPS_READ.update(ops=ops_doc, intake=intake_doc)
     states, standing, documents, standing_ids, skippers, skipper_ids = [], [], {}, set(), [], set()
     ship_docs = set()   # every listed plan's docs, a rolled-off one's too: none of them becomes a doc ship (doc-ships)
-    ship_cards, private, raws = [], {}, {}
+    ship_cards, private, report_tasks = [], {}, []
     at = time.time()   # one clock for every ship's ladder and the timeline's bars
     fired = fired_rungs()   # S6: the stall road's log read once for every ship's question cards
     for pid in helmlib.list_plans():
@@ -3284,13 +3284,20 @@ def overview_state(scope_take=None):
                              if isinstance(t, dict) and t.get("doc"))
         except (AttributeError, TypeError, ValueError):
             raw_plan = {}
-        if helmlib.adopted_fenced(raw_plan):
-            continue   # ships-default R7: a confidential scope's adopted ship is on no shared board, lane or card
-        ended = (raw_plan.get("adopted") or {}).get("ended") if isinstance(raw_plan.get("adopted"), dict) else None
-        if isinstance(ended, (int, float)) and not isinstance(ended, bool) and not _today(ended):
-            continue   # an adopted ship the net ended rolls off the day after, a step that left keeping its last word (round 3's item 15)
         try:
-            st = helmlib.state(pid, at)
+            # Private reports span seven windows, independently of shared-board fencing and retention.
+            st = helmlib.state(pid, at) if scope_take is not None else None
+            if st is not None and not st.get("standing_asks"):
+                report_tasks.extend(dict({k: t.get(k) for k in ("id", "title", "status", "cost", "built_at", "updated")},
+                                         _cwd=t.get("repo") or st.get("repo"), repo=t.get("repo") or st.get("repo"),
+                                         skipper_record=bool(st.get("skipper_record")))
+                                    for t in st["tasks"])
+            if helmlib.adopted_fenced(raw_plan):
+                continue   # ships-default R7: confidential adopted ships stay off the shared board
+            ended = (raw_plan.get("adopted") or {}).get("ended") if isinstance(raw_plan.get("adopted"), dict) else None
+            if isinstance(ended, (int, float)) and not isinstance(ended, bool) and not _today(ended):
+                continue   # an ended adoption rolls off the shared board the day after
+            st = st if st is not None else helmlib.state(pid, at)
             ship_docs.update(st.get("docs") or [])
             if all(t["status"] in helmlib.ENDED and not _today(t.get("updated")) for t in st["tasks"]) and st["tasks"]:
                 continue  # a finished plan rolls off the board the day after
@@ -3309,8 +3316,6 @@ def overview_state(scope_take=None):
         st = plan_view(st, at)
         if names:
             st["charter_names"] = names
-        if scope_take is not None:
-            raws[st["id"]] = raw
         # S6's rung names ride on every ship's question cards (plan_cards' FIRED); _ship_private's private copy, read
         # for the scope's own document, is built without them
         ship = ((lambda st, raw=raw: _ship_private(plan_cards(st, fired), raw, at, private)) if scope_take is not None
@@ -3379,9 +3384,7 @@ def overview_state(scope_take=None):
     owner = helmlib.columns()[0]
     key_cards([c for c in cards if c.get("column") == owner])
     if scope_take is not None:
-        tasks = [{"_cwd": t.get("repo") or raws[st["id"]].get("repo"), "cost": t.get("cost"), "updated": t.get("updated")}
-                 for st in states + skippers if st["id"] in raws for t in raws[st["id"]]["tasks"]]
-        scope_take(copy.deepcopy(cards), owner, copy.deepcopy({"cards": private, "tasks": tasks}))
+        scope_take(copy.deepcopy(cards), owner, copy.deepcopy({"cards": private, "tasks": report_tasks}))
     for c in cards:
         for k in SCOPE_ONLY:
             c.pop(k, None)

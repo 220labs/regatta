@@ -24,8 +24,8 @@ can show them; it is written inside the scope and never deployed by the shared p
   and the header's host, login label, week figure and 5-hour figure, so S7's allowlist leaves each behind by name.
 - Runs, queue and login windows: lighthouse's separately authorized `hosts --scope` reader (S2), never
   the public engine's redacted sample or this process's own login's week. Missing readers stay unread.
-- Not yet: its pull requests, done
-  and held cards (the shared readers skip every guarded repo before the take); its reports and backlog (S3).
+- Reports, weekly passes and backlog: scope_reports' bounded private readers (S3), never the shared cache.
+- Not yet: its pull requests and held cards (the shared readers skip every guarded repo before the take).
   Stdlib only."""
 import json
 import os
@@ -38,6 +38,50 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+
+# The scope job's whole child ends at this epoch (scope_job.refresh sets it below its own kill): every bounded
+# reader inside it gets only the time left, so slow readers go unread and the document is still written.
+DEADLINE_ENV = "SCOPE_DOC_DEADLINE"
+
+
+def time_left(cap):
+    """CAP seconds, or less when the job's deadline is nearer (a few seconds kept for the write); 0: none left."""
+    try:
+        left = float(os.environ.get(DEADLINE_ENV) or "inf") - time.time() - 5
+    except ValueError:
+        left = float("inf")
+    return max(0.0, min(float(cap), left))
+
+
+def bounded(cmd, timeout, session=True, **kw):
+    """subprocess.run's result for CMD, the leader of its own process group: past TIMEOUT the whole group is
+    killed, its git, gh and ssh children with it (run() kills the one child), and TimeoutExpired raised.
+    SESSION=False, for a call made inside a bounded child: CMD stays in that child's group, which its own
+    bound's kill reaches; past TIMEOUT CMD alone is killed. After a kill the pipes are drained for a few seconds at
+    most, then the child is left behind: a grandchild outside the group, or one stuck in the kernel (a hung mount),
+    may hold them open, and the bound must still end (run() waits likewise, bpo-37424). Output is decoded with
+    replacement: a stray non-UTF-8 byte from git, gh or ssh is never an exception here."""
+    if timeout <= 0:
+        raise subprocess.TimeoutExpired(cmd, 0)
+    import signal
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, errors="replace", start_new_session=session, **kw)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            if session:
+                os.killpg(p.pid, signal.SIGKILL)
+            else:
+                p.kill()
+        except OSError:
+            pass
+        try:
+            p.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass   # a pipe held past the kill: abandoned, the bound kept
+        raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 import helmlib  # noqa: E402
 
 REFUSED = 3
@@ -230,6 +274,16 @@ def masked_blocker(b, sibs, judge_card):
 def build(name, c, reg, sc):
     """The three files' documents for scope NAME: (state, engine, backlog)."""
     import helm_render as hr
+    import scope_reports
+    from concurrent.futures import ThreadPoolExecutor
+    # The hosts read and the four report readers start first, beside the shared pass: their bounds count from
+    # now, so a slow shared pass never starves them (and hosts keeps its own 150 s collect inside the 180 s wait).
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        hosts_f, early = ex.submit(scoped_hosts, name), scope_reports.start(ex, name)
+        return _build(name, c, reg, sc, hr, scope_reports, hosts_f, early)
+
+
+def _build(name, c, reg, sc, hr, scope_reports, hosts_f, early):
     got = {}
     shared = hr.overview_state(scope_take=lambda cards, owner, private: got.update(cards=cards, owner=owner, private=private))
     cards, owner = got.get("cards") or [], got.get("owner") or helmlib.columns()[0]
@@ -302,13 +356,18 @@ def build(name, c, reg, sc):
                                   "week": None, "five_hour": None},
                         "today_cost": today, "today_cost_eff": round(today * ratio, 4) if isinstance(ratio, (int, float)) else None,
                         "ratio": ratio, "split": split, "marker": c.scope_marker(name)}}
-    engine = scope_engine(name, sc, state, now)
-    backlog = hr.backlog_empty("the scope's backlog is in its document from S3")
+    engine = scope_engine(name, sc, state, now, hosts_f.result())
+    backlog = scope_reports.attach(state, name, c, reg, sc, tasks, ratio, early=early)
     return state, engine, backlog
 
 
-def scope_engine(name, sc, state, now):
-    hosts = scoped_hosts(name)
+_READ = object()
+
+
+def scope_engine(name, sc, state, now, hosts=_READ):
+    """HOSTS: the scoped hosts read build() started early; omitted, it is read here (S2's callers)."""
+    if hosts is _READ:
+        hosts = scoped_hosts(name)
     sources = hosts.get("sources") if hosts else None
     readable = isinstance(sources, dict) and bool(sources) and all(
         isinstance(r, dict) and r.get("state") == "ok" for r in sources.values())
@@ -336,8 +395,7 @@ def scoped_hosts(name):
     if not tool:
         return None
     try:
-        r = subprocess.run([sys.executable, str(tool), "--json", "--scope", name],
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
+        r = bounded([sys.executable, str(tool), "--json", "--scope", name], time_left(180))
         d = json.loads(r.stdout) if r.returncode == 0 else None
         return d if isinstance(d, dict) and d.get("scope") == name else None
     except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):   # RecursionError: JSON nested too deep

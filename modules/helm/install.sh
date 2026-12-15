@@ -12,6 +12,7 @@
 # and the backlog's starter (backlog S4): `helm backlog start` every hour at minute 25, after the queue sweep's
 # first pass of the hour; it acts only on weekly_host("backlog") and starts nothing until `helm/backlog-arm` says on (or bugs, bugs alone):
 #   --plist-backlog | --schedule-backlog | --remove-backlog   the same three for that job
+#   --plist-scope | --schedule-scope | --remove-scope   the confidential scope documents' own five-minute job
 # A landing's end on that host kickstarts it (wharf-runs' autofinish-run), so the next step need not wait the hour.
 # Nothing here runs by itself: the job exists only after someone runs --schedule (or the overlay's).
 #
@@ -45,17 +46,21 @@ uid=$(id -u)
 plist="$la/$label.plist"
 blabel=${HELM_BACKLOG_LABEL:-dev.regatta.helm.backlog}
 bplist="$la/$blabel.plist"
+slabel=${HELM_SCOPE_LABEL:-dev.regatta.helm.scope-console}
+splist="$la/$slabel.plist"
 
 write_plist() {  # <out> [backlog]: the plist, to a file or - for stdout; backlog: the starter's job
-  python3 - "$job" "$label" "${HELM_LOG:-}" "$1" "${2:-}" "$blabel" <<'PY'
+  python3 - "$job" "$label" "${HELM_LOG:-}" "$1" "${2:-}" "$blabel" "$slabel" <<'PY'
 import os, plistlib, sys
-here, label, log, out, kind, blabel = sys.argv[1:7]
+here, label, log, out, kind, blabel, slabel = sys.argv[1:8]
 sys.path.insert(0, os.path.join(here, "lib"))
 import find_core
 sys.path.insert(0, find_core.hooks())
 import common
 if kind == "backlog":
     label, log = blabel, ""
+if kind == "scope":
+    label, log = slabel, str(common.LOG_DIR / "scope-console.log")
 if not log:
     common.LOG_DIR.mkdir(parents=True, exist_ok=True)
     log = str(common.LOG_DIR / ("backlog.log" if kind == "backlog" else "ask-poll.log"))
@@ -81,6 +86,9 @@ if kind == "backlog":
     plist.pop("StartInterval")
     plist.update(ProgramArguments=["/usr/bin/python3", os.path.join(here, "libexec", "helm"), "backlog", "start"],
                  StartCalendarInterval={"Minute": 25}, RunAtLoad=False)
+if kind == "scope":
+    common.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    plist["ProgramArguments"] = ["/usr/bin/python3", os.path.join(here, "bin", "scope_job.py")]
 if out == "-":
     sys.stdout.buffer.write(plistlib.dumps(plist))
 else:
@@ -127,6 +135,34 @@ PY
     ;;
   --plist) write_plist - ;;
   --plist-backlog) write_plist - backlog ;;
+  --plist-scope) write_plist - scope ;;
+  --schedule-scope|--remove-scope)
+    python3 - "$here/bin" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])  # cq: path-load installer loads its own module to judge the unattended caller
+import helmlib
+if helmlib._common().unattended_caller():
+    sys.exit("helm: scope job installation is attended; use --plist-scope to inspect it")
+PY
+    if [ "$1" = --remove-scope ]; then
+      "$lc" bootout "gui/$uid/$slabel" 2>/dev/null || true
+      rm -f "$splist"
+      echo "helm: removed $slabel"
+    else
+      # an unread scope here (no clone of its anchor) is named and skipped by every pass; it never stops the others' job
+      rc=0; python3 "$job/bin/scope_job.py" --dry-run || rc=$?
+      case $rc in
+        0) ;;
+        3) echo "helm: a scope above reads unread on this host; the job refreshes the rest" ;;
+        *) echo "helm: the scope job's dry run failed ($rc); nothing installed" >&2; exit "$rc" ;;
+      esac
+      mkdir -p "$la"
+      write_plist "$splist" scope
+      "$lc" bootout "gui/$uid/$slabel" 2>/dev/null || true
+      "$lc" bootstrap "gui/$uid" "$splist" 2>/dev/null || { sleep 2; "$lc" bootstrap "gui/$uid" "$splist"; }
+      echo "helm: scheduled $slabel (every 5 min) — $splist"
+    fi
+    ;;
   --schedule-backlog)
     mkdir -p "$la"
     write_plist "$bplist" backlog
@@ -153,5 +189,5 @@ PY
     echo "helm: removed $label"
     ;;
   "") echo "helm: the plugin needs no install; --schedule adds the ask poll, --check says what is found" ;;
-  *) echo "usage: install.sh [--check | --plist | --schedule | --remove | --plist-backlog | --schedule-backlog | --remove-backlog]" >&2; exit 2 ;;
+  *) echo "usage: install.sh [--check | --plist | --schedule | --remove | --plist-backlog | --schedule-backlog | --remove-backlog | --plist-scope | --schedule-scope | --remove-scope]" >&2; exit 2 ;;
 esac

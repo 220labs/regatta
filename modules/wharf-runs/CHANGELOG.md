@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- clock: helm's scope-console job (`dev.regatta.helm.scope-console`, every 5 min) is a script job by default, so
+  `clock check` no longer fails it as an agent-run calendar job (scope-console S3). An overlay that sets its own
+  `wharf-runs/clock-scripts` adds the label there before the job is installed.
+
 - S15 review fixes: a proved vendor canary build in the reserved `claude/shakedown/` namespace releases its builder pin when converted to a finish, preserving ordinary typed pins and explicit landing placement. The check-scope fixture counts the required shakedown fence alongside plugin, TODO and quality commands.
 
 - gate-pass-memory-base (2026-12-15): `check`'s remembered pass for a command naming HEAD (the publish gate) is keyed

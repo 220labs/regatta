@@ -437,7 +437,13 @@ def health():
         return ["scope console: registry unreadable"]
     here, lines = common.host_name().lower(), []
     for name, sc in common.confidential_scopes(reg=reg or {}).items():
-        writer = str(sc.get("yard") or common.primary_laptop() or "").lower()
+        # helm's scope_job.writer rule: a null, empty or blank yard is none (the primary laptop writes); a yard
+        # that is not a string is unread, never the laptop
+        yard = sc.get("yard")
+        if yard is not None and not isinstance(yard, str):
+            lines.append("%s: document unread; its yard does not read" % common.scope_marker(name))
+            continue
+        writer = ((yard.strip() if isinstance(yard, str) and yard.strip() else common.primary_laptop()) or "").lower()
         aliases = peers(name, sc, reg, also=(writer,))
         row = remote(aliases[writer], name, "health") if writer and writer != here and aliases.get(writer) else (
             None if writer != here else health_one(name, sc, reg=reg))

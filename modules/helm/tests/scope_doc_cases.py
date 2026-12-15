@@ -5,12 +5,14 @@ writes boards and documents, so it refuses (exit 2) unless HOME, the board cache
 the suite's own temp folder.
     python3 scope_doc_cases.py <helm bin> <placeholders probe> <root>"""
 import json
+import datetime as dt
 import os
 import re
 import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 B, PROBE, ROOT = sys.argv[1], sys.argv[2], sys.argv[3]
 sys.path.insert(0, str(Path(B).resolve().parent.parent / "regatta" / "tests"))
@@ -20,6 +22,7 @@ sys.path.insert(0, B)
 import helm_render as h  # noqa: E402
 import helmlib  # noqa: E402
 import scope_doc  # noqa: E402
+import scope_reports  # noqa: E402
 
 fails = 0
 
@@ -36,6 +39,22 @@ def check(got, want, label):
 owner = helmlib.columns()[0]
 now = time.time()
 P = Path.home() / "projects"
+
+
+def report_reader(name, kind):
+    if kind == "usage":
+        return {"rows": [{"at": now, "cost_list": 12.5}], "sampled": now}
+    if kind == "landings":
+        return {"rows": [{"at": now, "repo": name + "-app", "branch": "claude/landed"}]}
+    if kind == "weekly":
+        return {"rows": [{"what": "Evolve", "day": "2026-11-01", "word": "quiet", "note": name + " pass", "cost_list": 1.0}]}
+    return {"items": [{"project": name + "-app", "group": "ready", "title": name + " backlog"},
+                      {"project": "duo-lib", "group": "ready", "title": "overlap"},
+                      {"project": "plain", "group": "ready", "title": "outside"}],
+            "projects": [], "counts": {"ready": 3}, "sources": {"steps": "ok"}}
+
+
+scope_reports.read = report_reader
 
 
 def mk(kind, title, col, repo, **kw):
@@ -187,6 +206,13 @@ check(([c["title"] for col in ost["columns"] for c in col["cards"]], ost["header
       "osprey's document holds its cards (kestrel's ship's task in its repo included); the repo three scopes take and its session, stall and ship in kestrel's name are in neither, counted")
 eng = json.loads((con / "engine.json").read_text())
 check(eng["sources"]["hosts"]["state"], "unread", "the engine document reads unread until S2's hosts --scope")
+rep = st["reports"]
+check((rep["spend_list"], rep["spend_eff"], rep["landed_week"], rep["weekly"][0]["note"]),
+      (12.5, round(12.5 * 0.0166, 4), 1, "kestrel pass"),
+      "the private reports keep scope spend in two typed fields, its landing and its weekly note")
+bl = json.loads((con / "backlog.json").read_text())
+check(([i["title"] for i in bl["items"]], bl["counts"], bl["items_real"]), (["kestrel backlog"], {"ready": 1}, 1),
+      "the scoped backlog is judged again: open and overlapping items do not enter the document")
 
 if not Path(PROBE).is_file():   # the design's folder is private: the public twin's copy has no probe to run
     print("  skip placeholders.py's keyed match: no design folder here (the public twin)")
@@ -216,4 +242,35 @@ check((victim.read_text(), any((con / f).is_symlink() for f in ("state.json", "e
       "a link planted at a temp name is neither written through nor renamed onto a document file")
 for x in con.glob(".*.tmp"):
     x.unlink()
+
+# At 06:00 the current report window still owns yesterday's 22:00 completion, although the shared
+# board's calendar-day retention has already removed that ship. Older windows retain their ships too.
+clock = dt.datetime.now(h._tz_info()).replace(hour=6, minute=0, second=0, microsecond=0).timestamp()
+windows = h.reports_view([], clock, empty=True)
+plans, states = {}, {}
+for i, day in enumerate(windows):
+    built = dt.datetime.fromisoformat(day["date"]).replace(hour=22, tzinfo=h._tz_info()).timestamp()
+    pid = "past-%d" % i
+    plans[pid] = {"id": pid, "repo": "kestrel-app"}
+    states[pid] = dict(plans[pid], tasks=[{"id": pid, "title": pid, "status": "done", "built_at": built, "updated": built}])
+plans["private-adopted"] = {"id": "private-adopted", "repo": "kestrel-app", "adopted": {"confidential": True}}
+states["private-adopted"] = dict(plans["private-adopted"], tasks=[
+    {"id": "adopted-task", "title": "adopted-task", "status": "done", "built_at": clock - 3600, "updated": clock}])
+old_built = states["past-5"]["tasks"][0]["built_at"]
+states["private-adopted"]["tasks"] += [
+    {"id": "updated-later", "title": "updated-later", "status": "done", "built_at": old_built, "updated": clock},
+    {"id": "outside", "title": "outside", "repo": "osprey-notes", "status": "done", "updated": clock}]
+taken = []
+with patch.object(helmlib, "list_plans", return_value=list(plans)), \
+        patch.object(helmlib, "load_plan", side_effect=plans.get), patch.object(helmlib, "state", side_effect=lambda pid, at: states[pid]), \
+        patch.object(h.time, "time", return_value=clock):
+    shared = h.overview_state(scope_take=lambda cards, owner, private: taken.extend(private["tasks"]))
+check(len(taken), 10, "private report tasks are collected before confidential adoption and calendar-day exclusions")
+check(any(c.get("plan_id") in plans for col in shared["columns"] for c in col["cards"]), False,
+      "collecting private report tasks restores no excluded ship to the shared board")
+reported = {"as_of": clock}
+scope_reports.attach(reported, "kestrel", common, reg, reg["scopes"]["kestrel"], taken, 0.1)
+check([[t["task"] for t in d["finished"]] for d in reported["days"]],
+      [["past-0"], ["past-1"], ["past-2"], ["past-3"], ["past-4"], ["past-5", "updated-later"], ["past-6", "adopted-task"]],
+      "all seven report windows keep completed ships, prefer built_at over later updates and exclude other scopes")
 print("FAILS %d" % fails)

@@ -46,6 +46,8 @@ check "$(py 'import asklib; asklib._MESSAGE_PEERS[:] = [object()]; print(asklib.
       "{'buildbox': 'buildbox-ssh'}" "an older message reader without discovery keeps the configured roads"
 mkdir -p "$T/home/.claude/projects/p"; printf '{"type":"assistant","message":{"model":"m","usage":{"output_tokens":5}}}\n' > "$T/home/.claude/projects/p/s1.jsonl"
 check "$(py 'import helmlib; print(helmlib.session_cost("s1"))')" "None" "G26: no usage-report (plumb) — no cost, no crash"
+check "$(py 'import scope_reports as r, helmlib; from pathlib import Path; c=helmlib._common(); print(r.usage("dock", c, {}), r.weekly("dock", c, Path.cwd()))')" \
+      "None None" "no plumb or aurora: the scope spend and weekly readers stay unread"
 check "$(py 'import helm_render; print(helm_render.week_line())')" "None" "G26: no tier_check (plumb) — no week line"
 out=$(py 'import helm_render; print(helm_render.draft_cards())')
 has "$out" "comms not installed; draft cards skipped" "no comms: draft cards name the missing peer"
