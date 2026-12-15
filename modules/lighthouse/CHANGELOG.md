@@ -130,6 +130,49 @@
   local commands and Git membership reads, retaining completed rows on expiry. Login rows require
   a nonempty label and well-formed supplied limits before sanitization (a null `limits` is account's own
   "no reading"). Peer regression baselines refresh after the fixture's queue-ID change and keep timestamps fixed.
+- token-store: the login registry is the one store of every account token a tool may use. Claude logins stay its
+  `accounts` rows; any other token (a GitHub fine-grained token, an Atlassian key) is one entry of a new top-level
+  `tokens` list — `name`, `provider`, `token_secret` (`<file>:<KEY>` in `_secrets`), optional `env`, `scope`,
+  `expires` (ISO date), `enabled` (true or false; any other value refuses the token) — kept apart from the rows so pick, limits, doctor, the guards and
+  account-tokens' delivery never meet a row that is no login (no host delivery for these: a tool resolves its token
+  where it runs). `lib/tokenstore.py` resolves a name through account-tokens' own `resolve_secret` (one parser) and
+  never prints, logs or puts a value on a command line. `account tokens [NAME] [--check] [--json]` lists names,
+  providers, scope and expiry, never a value (`--check` reads each secret and drops it). A missing, unreadable,
+  disabled or expired token is a refusal naming the key and the `_secrets` file (a disabled one, the registry); one ending
+  within 14 days runs with a warning on stderr. For the runner's follow-up branch, the call:
+  from a shell, `<checkout>/modules/lighthouse/bin/account run-with <name>:<ENV> [<name>:<ENV>…] -- <cmd> [args…]`
+  (a bare `<name>` fills its entry's `env`; exit 2 on a refusal, 127 when the command does not start, else the
+  command's own; `env`, `printenv`, `echo` and the like are refused as commands, an accident's guard: a child
+  handed a token can still print it); from Python,
+  `sys.path.append(f"{checkout}/modules/lighthouse/lib"); import tokenstore;
+  env = tokenstore.token_env(["<name>:GH_TOKEN"])` then `subprocess.run(cmd, env=env)`, catching
+  `tokenstore.Refused` (all or nothing, an unreadable registry or vault included; the caller's import path and
+  module names are left as they were; `<checkout>` is the main checkout the config dir's `home` file names).
+  From the landing review: `expires` is absent, a `YYYY-MM-DD` string, or refused, the same verdict on every Python, and a
+  token works through that day in UTC; a token may not go into a variable a command reads as a path or a setting
+  (HOME, PATH, TMPDIR, BASH_ENV and the like, or a name under a prefix such as `GIT_`, `LD_`, `NODE_` or `PYTHON`
+  unless it ends `_TOKEN`, `_KEY`, `_SECRET` or `_PASSWORD`, as `NODE_AUTH_TOKEN` does, bar git's two key paths); a
+  registry other than
+  the config dir's own with no `SECRETS_DIR` is refused, so a fixture reads the live vault only when `SECRETS_DIR`
+  names it; a secret is read in a child process for 20 s at most, then refused, since a vault on a synced drive may
+  never answer an app without the grant, and is not tried again for a minute within one Python process (each `account run-with` is
+  a fresh process, so a fresh 20 s try); the paths follow the environment at each call; the command
+  run-with starts gets SIGPIPE's default back; `account tokens NAME --json` lists a disabled or malformed entry
+  rather than printing nothing; a malformed `env` or a `token_secret` (or `env`) whose file or key starts with a known
+  token prefix (`gh[pousr]_`, `github_pat_`, `ATATT`, `sk-`) is refused and left out of listings and refusals, never
+  echoed; only a missing secret file or missing/empty key asks the owner to add it by hand (an unreadable file is
+  reported as unread). The Python road prints no expiry warning itself: `tokenstore.warnings(specs)` gives the lines
+  `account run-with` prints. From the second landing review: a field a listing prints is printed only once it
+  validates, and a name, provider, scope or expires holding a vendor token's prefix anywhere a word starts
+  (`GH_TOKEN=ghp_…`, a leading space, `token:ghp_…`, a string inside a list or an object; a name or provider of
+  the name's own shape, such as `openai-sk-admin`, is judged by its start as `env` and `token_secret` are) is
+  refused, never echoed, whichever problem is named first, and a name that does not validate is refused naming its
+  problem when asked for by its text (a bad `expires` or
+  `enabled` is named without its text); a vault file that is no UTF-8 text is refused as such, never with the
+  decoder's byte of the file; every `<scheme>_proxy` in any case and the JVM's option variables join the reserved
+  ones; every entry of a name given twice is refused, the first too; `token_env` keeps no value read before a later
+  refusal, nor `run_with` after an exec that fails; `run_with` from a worker thread leaves the signals as they are.
+
 - Scoped peers are the hosts the scope names (its yard and berths, else its repos' `hosts`), never the whole
   fleet: a builder login or another scope's node never hears the scope's name, and a peer with no member clone
   is left out rather than read unread (a clone a glob entry takes counts as a member, found by the core's own

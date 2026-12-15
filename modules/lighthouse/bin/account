@@ -18,6 +18,8 @@
     account env LABEL                                           the start env: CLAUDE_CONFIG_DIR=… (or nothing)
     account env --panel                                         bin/vscode-claude's: the env of this process's dir, its token checked; exit 4 where its panel must not start
     account run LABEL [CLAUDE ARGS…]                            exec claude on that login here; refuses a denied cwd or a disabled row
+    account tokens [NAME] [--check] [--json]                    the registry's named non-login tokens: name, provider, scope, expiry (never a value); --check: each one's secret reads
+    account run-with NAME[:ENV]… -- CMD [ARGS…]                 exec CMD with those named tokens in its environment (lib/tokenstore.py); a missing or expired one is refused, naming its key and file
     account exhausted --window W --resets-at T [--session S]    record a locked window (bin/statusline calls it)
     account drain-mode                                          this host's lighthouse/drain mode (on, advise, off) as judge reads it; exit 2 on a line that does not read
     account limit-read KEY LABEL                                a login's live limit for regatta limit's trial read, or none; exit 2 on a bad line
@@ -45,7 +47,9 @@ command is printed) and worktree_allow.py (without it that check is skipped), pl
 `overlay_root()`) is named where a fix is its; without one the fix says so.
 
 The registry: {"accounts": [{label, provider, home, rules, token_secret?, primary?, enabled?}, …],
-"capabilities": {provider: [kind, …]}}. Order is the walk order for free work; the one row with
+"capabilities": {provider: [kind, …]}, "tokens": [{name, provider, token_secret, env?, scope?, expires?, enabled?}, …]}
+(`tokens`: the named non-login tokens a tool may use, read by lib/tokenstore.py alone; no login reader walks them).
+Order is the walk order for free work; the one row with
 `primary: true` runs account-bound work (Remote Control, connectors, Artifact, Chrome, routines,
 every VS Code panel session). A step is free unless the caller says --bound.
 
@@ -10028,6 +10032,13 @@ def limits_json(a, lim, at, t, repo=None, reg=None, own=False):
     return out
 
 
+def tokenstore():
+    """lib/tokenstore.py: the named non-login tokens (the registry's `tokens` list) and their one resolver."""
+    sys.path.insert(0, str(BIN.parent / "lib"))  # cq: path-load the module's own lib, as core_hooks() reaches find_core
+    import tokenstore as ts
+    return ts
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="account", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -10097,6 +10108,12 @@ def main(argv):
     p = sub.add_parser("run")
     p.add_argument("label")
     p.add_argument("claude_args", nargs=argparse.REMAINDER)
+    p = sub.add_parser("tokens", help="the named non-login tokens: name, provider, scope, expiry, never a value (lib/tokenstore.py)")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--check", action="store_true", help="read each secret (and drop it): ok, or why not")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("run-with", help="exec a command with named tokens in its environment: NAME[:ENV]… -- CMD …")
+    p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("exhausted")
     p.add_argument("--window", required=True, choices=WINDOWS)
     p.add_argument("--resets-at", required=True)
@@ -10183,6 +10200,10 @@ def main(argv):
         done = record_exhaustion(current_home(), args.window, float(ra) if ra.replace(".", "", 1).isdigit() else ra,
                                  args.used, args.session)
         return 1 if done is None else 0   # not recorded: the status line marks only a 0, so it tries again
+    if args.cmd == "tokens":   # the `tokens` list only: no login row, Orca or budget read
+        return tokenstore().cli_tokens(args.name, args.check, args.json)
+    if args.cmd == "run-with":
+        return tokenstore().cli_run_with(args.rest)
     if args.cmd == "refresh":   # before load_registry: the copies are refreshed whatever the registry says
         return cmd_refresh(args.force)
     if args.cmd == "tenant" and unattended():
