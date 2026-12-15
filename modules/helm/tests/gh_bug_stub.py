@@ -13,7 +13,9 @@ is, exit 1 and nothing on stdout — the lost reply), `fail_create` (a count: re
 `fail_list` (a count: list reads refused, HTTP 502, once `fail_list_skip` reads have passed), `now` (the time every write stamps; the clock's when absent), `lose_comment` and `fail_comment` (as the two
 for creates, for a comment's post), `fail_search` (search reads refused), `search_lag` (issue numbers the search
 index has not caught up with), `patch_404` (a count: a comment's edit answers 404 though the list still holds it,
-as for a token that may read it and not edit it). `/search/issues` takes only the query ask's issue_search sends. A list honours `state`,
+as for a token that may read it and not edit it). `/search/issues` takes only the query ask's issue_search sends, and
+todo-md's S24 one (`… is:open label:bug in:title (a OR b)`: open bugs whose title holds any word, best match first;
+`search_foreign`, a slug, names another repository on each hit; `fail_or_search`, a count, refuses that one alone). A list honours `state`,
 `labels`, `since` (an issue's `updated_at` at or after it), `sort`/`direction` (created, newest first by default) and
 the pages. Every name is synthetic."""
 import datetime
@@ -65,19 +67,35 @@ def main(argv):
         if method != "GET" or set(q) - {"q", "per_page", "page"}:
             die("gh: Validation Failed (HTTP 422)")
         mq = re.fullmatch(r'repo:([^ ]+/[^ ]+) is:issue in:title "([^"]+)"', q.get("q", ""))
-        if not mq or mq.group(1) not in st.get("repos", {}):
+        # todo-md's S24 search: open `bug` issues whose title holds any of up to five words (GitHub's operator cap)
+        # (the OR group in parentheses: unparenthesised, GitHub reads `(repo:… a) OR b`, which leaves the repo)
+        mo = None if mq else re.fullmatch(r"repo:([^ ]+/[^ ]+) is:issue is:open label:bug in:title \(([a-z0-9]+(?: OR [a-z0-9]+){0,4})\)",
+                                          q.get("q", ""))
+        m1 = mq or mo
+        if not m1 or m1.group(1) not in st.get("repos", {}):
             die("gh: Validation Failed (HTTP 422)")
-        if count_down(st, "fail_search"):
+        if count_down(st, "fail_search") or (mo and count_down(st, "fail_or_search")):
             with open(st_path, "w") as f:
                 json.dump(st, f)
             die("gh: Server Error (HTTP 502)")
-        words = re.findall(r"[a-z0-9]+", mq.group(2).lower())
         lag = set(st.get("search_lag") or [])     # numbers the index has not caught up with yet
-        hits = [x for _, x in sorted(st["repos"][mq.group(1)].get("issues", {}).items(), key=lambda kv: -int(kv[0]))
-                if x["number"] not in lag and " ".join(words) in " ".join(re.findall(r"[a-z0-9]+", x["title"].lower()))]
+        rows = [x for _, x in sorted(st["repos"][m1.group(1)].get("issues", {}).items(), key=lambda kv: -int(kv[0]))
+                if x["number"] not in lag]
+        if mo:
+            ors = mo.group(2).split(" OR ")
+            score = lambda x: sum(w in re.findall(r"[a-z0-9]+", x["title"].lower()) for w in ors)
+            hits = sorted((x for x in rows if x["state"] == "open" and "bug" in x.get("labels", []) and score(x)),
+                          key=lambda x: -score(x))   # best match first, as GitHub's default sort; newest within a tie
+        else:
+            words = re.findall(r"[a-z0-9]+", mq.group(2).lower())
+            hits = [x for x in rows if " ".join(words) in " ".join(re.findall(r"[a-z0-9]+", x["title"].lower()))]
         per, page = int(q.get("per_page", 30)), int(q.get("page", 1))
         print(json.dumps({"total_count": len(hits), "incomplete_results": False,
-                          "items": [dict(x, comments=len(x["comments"])) for x in hits[(page - 1) * per:page * per]]}))
+                          # each hit's repository, as GitHub's search gives it; `search_foreign` (a slug) names
+                          # another, as a query GitHub parsed past its `repo:` would
+                          "items": [dict(x, comments=len(x["comments"]), repository_url="https://api.github.com/repos/"
+                                         + (st.get("search_foreign") or m1.group(1)))
+                                    for x in hits[(page - 1) * per:page * per]]}))
         return
     m = re.fullmatch(r"/repos/([^/]+/[^/]+)(/issues(?:/(\d+)(/comments)?|/comments/(\d+))?)?", u.path)
     if not m or m.group(1) not in st.get("repos", {}):

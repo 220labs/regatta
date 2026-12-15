@@ -67,6 +67,17 @@ def bug_evidence(body, head):
     return "\n".join(lines).strip()
 
 
+def s24_fields(row, head, filers, ops):
+    """Issue loop S24's fields of a bug item: `related`, a `similar` filing's link to its near bug (a reason to ride
+    beside the shared file), read by lighthouse ops' one reader (`related_of`, the desk's too; none where ops is not
+    here); `issue_comments` and `issue_filers`, which the seed's brief reads the filer's `Seen again` comments by
+    (backlog_start's seen_again_lines; no count, no read), the filer as the desk reads R6's."""
+    reader = getattr(ops, "related_of", None)
+    return {"related": reader(row.get("body")) if head and callable(reader) else None,
+            "issue_comments": row["comments"] if type(row.get("comments")) is int else None,
+            "issue_filers": [f.lower() for f in filers if isinstance(f, str) and f]}
+
+
 def issue_keys(text):
     """Issue references outside quoted examples. Only qualified references count: a bare `#N` may name any
     repo's own tracker (twin issues share numbers), so it never marks a logbook bug at sea. The todo skill's
@@ -681,7 +692,7 @@ class Sources:
                      issue_where=head.get("Where"), done_means=head.get("Done means"),
                      # S23: the files its Where names, the first its own: a lead's riders share it (the desk's reader)
                      where_files=ops.where_files(head.get("Where")) if callable(getattr(ops, "where_files", None)) else [],
-                     evidence=bug_evidence(row.get("body"), head))
+                     evidence=bug_evidence(row.get("body"), head), **s24_fields(row, head, filers, ops))
             keyed.setdefault(key, []).append(i)
             self.add(i, repo)
             self.bug_aliases.setdefault("bug:" + ref, i["key"])

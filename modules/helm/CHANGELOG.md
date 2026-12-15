@@ -43,6 +43,11 @@
   builds on the record still, else on the version this Mac last read for it (`overview-cli.txt`). A replaced live
   version is said in the poll's log, and a data version refused near the pass's kill time leaves the whole page to
   the next pass. A failed deploy's log line quotes the CLI's `✗` message, its cause.
+- issue-loop S24: a bug's seed brief quotes its filer's `Seen again` comments (every page, inside pickup's caps), and
+  its Done means takes each sighting in: fixed, or named on a `Left:` line; a size or arm read never reads them.
+  The rider pick (S23) takes a `Related:` line either way between lead and candidate as a reason to ride beside the
+  shared file, said on the rider's block; every other gate is the same.
+
 - A running job's unseen age (`unseen_s`) no longer redeploys an unchanged board; audit uncertainty still changes its signature.
   Nor does the day's put and done count aging out.
 
