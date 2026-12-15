@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The board's data alone goes up again (issue [board-data-conflict]): every version of the board's space builds on
+  the one this Mac published last (`overview-version.txt`), the data's `create_version` as its `parent` and the
+  whole page's CLI deploy as its `--base`. Without a parent spacesheep laid each data version on the MCP client's
+  own last version and refused it, as a line clash with the CLI's newer page or as `no_base`, so the whole page went
+  every pass. With no version recorded the data waits and the whole page replaces the live version (`--replace`).
+  The record is cleared before each deploy and written once it returns, so a killed or failed one leaves none, and a
+  whole deploy refused on its base goes again at once with `--replace` while the pass has time (any other failure, a
+  cap or the network, goes once), and a `--replace` that cannot read the space's newest version goes with neither
+  flag. A version the server merged, rebased or replayed with another writer's part is not recorded, and a
+  spacesheep CLI older than 1.36.0 (no `--base` or `--replace`; a pre-release of it counts as older) deploys as
+  before and records nothing, so the data road stays off there; one whose version does not read (a loaded Mac)
+  builds on the record still, else on the version this Mac last read for it (`overview-cli.txt`). A replaced live
+  version is said in the poll's log, and a data version refused near the pass's kill time leaves the whole page to
+  the next pass. A failed deploy's log line quotes the CLI's `✗` message, its cause.
 - A running job's unseen age (`unseen_s`) no longer redeploys an unchanged board; audit uncertainty still changes its signature.
   Nor does the day's put and done count aging out.
 

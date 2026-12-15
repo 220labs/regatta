@@ -18,12 +18,12 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/helm-board.XXXXXX"); trap 'rm -rf "$T"' EXIT
 export PLANS_DIR="$T/plans" PLAN_HOST=testhost PLAN_PROJECTS_DIR="$T/projects" PLAN_CACHE_DIR="$T/cache" HOME="$T/home" \
   PLAN_NO_GH=1 PLAN_NO_DEPLOY=1 SURFACES_FILE="$T/surfaces.json" ASK_SESSIONS_DIR="$T/sess" ASK_CACHE_DIR="$T/askcache" \
   COST_RATIO="$T/ratio.json" PLAN_NO_MEMO=1 PLAN_PROJECTS_ROOT="$T/projects-root" USAGE_DATA="$T/usage" \
-  STALLS_PEERS= STALLS_REPOS= STALLS_ORCA=0 STALLS_CANARY=0 PLAN_NO_WHARF=1 PLAN_NO_HOSTS=1   # test_helm.sh's guards (PLAN_NO_HOSTS: no `hosts --json`, test_engine.sh's): no ssh, no Orca app, no real repo
+  STALLS_PEERS= STALLS_REPOS= STALLS_ORCA=0 STALLS_CANARY=0 PLAN_NO_WHARF=1 PLAN_NO_HOSTS=1 MEMO_SHEEP_BIN=   # test_helm.sh's guards (PLAN_NO_HOSTS: no `hosts --json`, test_engine.sh's): no ssh, no Orca app, no real repo
 unset CLAUDE_CONFIG_DIR   # the week line from the moved HOME, never this login's
 # the moved HOME drops check.yml's git identity, and the S4 case commits through keel's plumb_commit (AGENTS.md's trap)
 printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$T/gitconfig"; export GIT_CONFIG_GLOBAL="$T/gitconfig"
 printf %s "{\"providers\": {\"anthropic\": {\"ratio\": 0.0166, \"week_ending\": \"2026-11-01\"}}}" > "$T/ratio.json"
-unset CLAUDE_CODE_SESSION_ID CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS HELM_BOARD_POLL
+unset CLAUDE_CODE_SESSION_ID CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS HELM_BOARD_POLL STALLS_DEADLINE
 mkdir -p "$HOME" "$PLANS_DIR" "$PLAN_PROJECTS_DIR"
 fails=0
 

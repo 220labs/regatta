@@ -268,14 +268,89 @@ def sheep_line(pid, st, d, deploy, rows):
     return deploy_plan(pid, st, d)
 
 
-def deploy_dir(src, files, space=None, title=None, message=None, by="helm"):
+class BaseRefused(RuntimeError):
+    """deploy_dir's refusal of a deploy's base: the server could not lay the files on the version named (a clash,
+    `no_base`), or --base named none of the space's versions. Nothing was deployed; --replace may go at once."""
+
+
+# The CLI's words for a refused base (spacesheep's lib/deploy.js, 1.36.0 on): every clash it explains names the way to
+# publish over it (last, or second in a no_base refusal from 1.38), a --base it cannot place says "Nothing was
+# deployed.", and a refusal it cannot explain (no `code` on it) reaches stderr as the bare word, on its ✗ line or as
+# refusalError's "refused — conflict". A cap, the network or a missing key say none of these, and a "conflict" inside
+# other words (a staging clash) is no refused base. All of stderr is searched, never err's 200-character tail.
+BASE_REFUSED = re.compile(r"To publish yours over the live version|Nothing was deployed\.|(?:✗|refused —)\s*conflict\b")
+# --replace's own refusal when the space's newest version did not read (deploy.js newestVersion): nothing was deployed
+NO_NEWEST = "--replace reads the space's newest version first"
+
+
+class NoNewest(RuntimeError):
+    """deploy_dir's --replace refused before deploying: the space's newest version did not read."""
+
+
+class NoDataRoad(RuntimeError):
+    """board_deploy's data road refused before any create_version (no CLI, one too old, no version recorded): it took
+    no time, so the whole page goes in the same pass whatever time is left (board_data_alone; round 16's review)."""
+
+
+# the CLI's first release with --base and --replace: npm's 1.35.0 package has neither in lib/deploy.js, 1.36.0 both
+SHEEP_PINS = (1, 36, 0)
+_SHEEP_VERSION = {}
+_SHEEP_READ = set()   # the CLIs whose --version this process really read (board_cli_seen keeps only those)
+
+
+def sheep_pins(cli, env=None):
+    """True when CLI takes --base and --replace (SHEEP_PINS or newer), False when it is older (as keel's CLI_FLOOR
+    judges, though stricter: the first line's version, and a pre-release reads below its release), None when
+    its --version did not read (a timeout on a loaded Mac is no older CLI). Read once per
+    process, an unread answer too: the board's pass is a process of its own, so the next pass asks again and one pass
+    never pays the 15 s timeout twice. ENV, the CLI's environment or a function making it, is built on a read only."""
+    if cli not in _SHEEP_VERSION:
+        try:
+            r = subprocess.run([cli, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               env=env() if callable(env) else env, timeout=15)
+            # the first line's version (1.38.0, or "spacesheep 1.38.0"); a pre-release (1.36.0-beta.1) reads as below
+            # its release, build metadata (+x) as the release
+            m = re.search(r"(?<![\d.])(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?![\d.])",
+                          (r.stdout or "").strip().split("\n")[0])
+            _SHEEP_VERSION[cli] = (tuple(int(x) for x in m.groups()[:3]) + (0 if m.group(4) else 1,)
+                                   if m and not r.returncode else None)
+        except (OSError, subprocess.SubprocessError, ValueError):   # ValueError: a byte that is no UTF-8
+            _SHEEP_VERSION[cli] = None
+        if _SHEEP_VERSION[cli] is None:
+            _SHEEP_READ.discard(cli)
+        else:
+            _SHEEP_READ.add(cli)
+    v = _SHEEP_VERSION[cli]
+    return None if v is None else v >= SHEEP_PINS + (1,)
+
+
+def sheep_version_words(cli):
+    """The version sheep_pins read for CLI, as the CLI prints it (a pre-release marked), or "unread"."""
+    v = _SHEEP_VERSION.get(cli)
+    return "unread" if v is None else ".".join(map(str, v[:3])) + ("" if v[3] else " pre-release")
+
+
+def _js_true(v):
+    """A JSON value as JavaScript's `if` reads it: false for null, false, 0 and "", true for anything else ({} and [])."""
+    return not (v is None or v is False or v == "" or (isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0))
+
+
+def deploy_dir(src, files, space=None, title=None, message=None, by="helm", base=None, got=None, replace=False):
     """The CLI's deploy of `files` from `src` (a folder of its own: never the tails). Returns
     (uuid, url) or raises RuntimeError with the CLI's words, a cap refusal named as such; each
-    publish goes in the core's deploy log as `by`."""
+    publish goes in the core's deploy log as `by`. BASE, the version the files are built on, goes as
+    the CLI's --base; REPLACE, with no base, as --replace (the CLI builds on the live version it reads);
+    neither, the CLI takes what this folder published last. Both are for an existing SPACE only (the
+    CLI refuses them on a new one), and for a CLI that has them (sheep_pins): an older one deploys with
+    neither and names no version. A refused base raises BaseRefused. GOT, a dict, is given the new
+    version's id as "version" when the server names it (board_version's record), only for a version
+    saved as sent: a merged, rebased or replayed one holds another writer's part, so the next deploy
+    replaces on purpose rather than building on that part without a word (deploy_data alike).
+    A --replace whose newest-version read failed raises NoNewest (nothing deployed)."""
     sys.path.insert(0, str(HERE))
     import asklib
     if "index.html" not in files:
-        return deploy_data(src, files, space, title=title, message=message, by=by)
+        return deploy_data(src, files, space, title=title, message=message, by=by, parent=base, got=got)
     cli = asklib.sheep_cli()
     if not cli:
         raise RuntimeError("no spacesheep CLI on this Mac")
@@ -287,30 +362,73 @@ def deploy_dir(src, files, space=None, title=None, message=None, by="helm"):
     cmd += ["--space", space] if space else ["--title", title or src.name]
     if message:
         cmd += ["-m", message]
-    r = subprocess.run(cmd, capture_output=True, text=True, env=asklib.sheep_env(cli), timeout=120)
+    # a version is named (GOT) and built on only with a CLI that takes --base and --replace: an older one's would turn
+    # the data road on with nothing to build the whole page on after it
+    env = asklib.sheep_env(cli)
+    # an unread version with a recorded BASE still builds on it: only a CLI that read as new enough recorded one
+    ok = sheep_pins(cli, env) if (space and (base or replace)) or got is not None else False
+    pins = ok is True or (ok is None and bool(space and base))
+    if pins and space and base:
+        cmd += ["--base", base]
+    elif pins and space and replace:
+        cmd += ["--replace"]
+    # errors="replace": a byte that is no UTF-8 in the CLI's words (a server's, a path's) reads, never a traceback
+    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env=env,
+                       timeout=120)
     try:
         res = json.loads(r.stdout)
     except ValueError:
         res = {}
+    if not isinstance(res, dict):   # `null`, a list or a string: no answer read
+        res = {}
     uuid = res.get("uuid") or res.get("id") or res.get("space_id")
     c = asklib._common()
     if r.returncode or not uuid:
-        err = res.get("message") or res.get("error") or r.stderr.strip()[-200:] or "exit %d" % r.returncode
+        said = res.get("message") or res.get("error")
+        # text, never a structured error (a dict would raise TypeError past the caller's except)
+        err = str(said or r.stderr.strip()[-200:] or "exit %d" % r.returncode)
         if c and hasattr(c, "sheep_cap_refusal") and c.sheep_cap_refusal(err):
             # kept in the log with its retry, which pauses helm's redeploys (budget_hold) until then
             c.sheep_record(by, ok=False, what=title or space or src.name, err=err)
             err = "%s — %s" % (c.sheep_cap_line(c.sheep_budget(asklib.sheep_plan())), err)
+        else:
+            # the CLI's ✗ message, from its ✗ line to the blank line after it, names the cause where stderr's tail is cut
+            # mid-word: a no_base refusal's way over and the clash's lines come after its first line (deploy.js's
+            # clashWords), and a preflight refusal's first line is a header, its causes the "•" lines under it
+            ls = (r.stderr or "").splitlines()
+            i = next((k for k, x in enumerate(ls) if x.strip().startswith("✗")), None)
+            blk = [] if i is None else [ls[i].strip()[1:].strip()]
+            for x in ([] if i is None else ls[i + 1:]):
+                if not x.strip():
+                    break
+                blk.append(x.strip())
+            lead = " ".join(blk)
+            if lead and not said:
+                err = lead[:200]
+            if pins and space and base and BASE_REFUSED.search("%s\n%s" % (r.stderr or "", err)):
+                raise BaseRefused(err)
+            if pins and space and replace and not base and NO_NEWEST in "%s\n%s" % (r.stderr or "", err):
+                raise NoNewest(err)
         raise RuntimeError(err)
     if c and hasattr(c, "sheep_record"):
         c.sheep_record(by, what=title or space or src.name)
+    # merged as the CLI reads it (deploy.js's `if (id && result.merged)`), `{}` too
+    mixed = _js_true(res.get("merged")) or res.get("outcome") not in (None, "saved")
+    if pins and got is not None and not mixed and isinstance(res.get("sha"), str) and res["sha"]:
+        got["version"] = res["sha"]
     return uuid, res.get("url")
 
 
-def deploy_data(src, files, space, title=None, message=None, by="helm"):
+def deploy_data(src, files, space, title=None, message=None, by="helm", parent=None, got=None):
     """The data files alone (deploy_dir's road for a list without index.html): one version of the pinned space that
     sends `files` and keeps every other file as it is (create_version's keep_others), as a background refresh. The
     page already up reads them beside it (the owner, 2026-12-13: answers and data "deployed without the full page
-    redeploys"; the page still redeploys whole when it changes). (space, url or None), or RuntimeError."""
+    redeploys"; the page still redeploys whole when it changes). (space, url or None), or RuntimeError.
+    PARENT is the version the files build on. Without it spacesheep lays the files on this client's own
+    last version: one never saved is refused as `conflict` (`no_base`) where the CLI published the live
+    version (the whole board does), and an older one merged line by line, where one-line JSON both changed
+    clashes. On one Mac, 2026-12-14, all 26 tries were refused, 18 as a clash and 8 as `no_base` (logbook
+    issue [board-data-conflict]). GOT, a dict, is given the new version's id as "version"."""
     import asklib
     if not space:
         raise RuntimeError("the data alone needs the page's space")
@@ -323,9 +441,12 @@ def deploy_data(src, files, space, title=None, message=None, by="helm"):
     if mcp is None:
         raise RuntimeError("no spacesheep key or keel on this Mac")
     try:
-        res = mcp.call("create_version", {"space_id": space, "keep_others": True, "background": True,
-                                          "label": ("data " + (message or ""))[:80].strip(),
-                                          "files": [{"path": f, "content": (src / f).read_text(encoding="utf-8")} for f in files]})
+        args = {"space_id": space, "keep_others": True, "background": True,
+                "label": ("data " + (message or ""))[:80].strip(),
+                "files": [{"path": f, "content": (src / f).read_text(encoding="utf-8")} for f in files]}
+        if parent:
+            args["parent"] = parent
+        res = mcp.call("create_version", args)
     except Exception as e:  # noqa: BLE001  # cq: broad-except keel's Stop, the network, an unreadable file: the caller deploys whole
         raise RuntimeError("the data alone: %s" % str(e)[:160])
     if isinstance(res, dict) and (res.get("ok") is False or res.get("error")):
@@ -333,7 +454,15 @@ def deploy_data(src, files, space, title=None, message=None, by="helm"):
     c = asklib._common()
     if c and hasattr(c, "sheep_record"):
         c.sheep_record(by, what=title or space)
-    return space, (res.get("url") if isinstance(res, dict) else None)
+    ver = res.get("version") if isinstance(res, dict) else None
+    # merged, rebased or replayed (laid again on a save that landed meanwhile): another writer's part, deploy_dir's rule
+    merged = isinstance(res, dict) and (_js_true(res.get("merged")) or res.get("outcome") not in (None, "saved"))
+    if got is not None and not merged and isinstance(ver, dict) and isinstance(ver.get("id"), str) and ver["id"]:
+        got["version"] = ver["id"]
+    # create_version names the page's link under its space (the landing review)
+    sp = res.get("space") if isinstance(res, dict) else None
+    url = (sp.get("url") if isinstance(sp, dict) else None) or (res.get("url") if isinstance(res, dict) else None)
+    return space, url
 
 
 # The publish budget (the core's sheep_budget(): this Mac's deploys in 24 h against its part of the
@@ -4776,10 +4905,162 @@ BOARD_DEPLOYED = ("index.html", "state.json", "engine.json", "backlog.json")
 # that answers can be deployed without the full page redeploys? the page should still redeploy fully on other
 # changes"): while the page (board_page's shell, every snapshot left out) is the one last deployed whole, a change of
 # cards, receipts or the Engine room sends these three files alone and keeps index.html (deploy_data); the page reads
-# them at load and every 30 s. A new shell, a new space, an unrecorded address or a whole deploy older than
-# BOARD_SHELL_AGE sends the whole page, so its inlined first paint is never older than that.
+# them at load and every 30 s. A new shell, a new space, an unrecorded address, a whole deploy older than
+# BOARD_SHELL_AGE (so its inlined first paint is never older than that) or no version of the space recorded on this
+# Mac (board_deploy) sends the whole page.
 BOARD_DATA = ("state.json", "engine.json", "backlog.json")
 BOARD_SHELL_AGE = 86400
+
+
+def board_version(space):
+    """The board space's version this Mac published last (overview-version.txt, "<space> <version>"), or None. Both
+    roads build on it: the data's create_version as its `parent`, the whole page's CLI deploy as its --base. Without
+    it the CLI would build on its own last deploy and merge the data versions since line by line (one-line JSON both
+    sides changed is a clash), and the data road meets `no_base` (deploy_data's docstring)."""
+    try:
+        sp, ver = (cache_root() / "overview-version.txt").read_text(encoding="utf-8").split()
+    except (OSError, ValueError):
+        return None
+    return ver if sp == space else None
+
+
+# A deploy goes again in the same pass only with this many seconds left before the pass's kill time (STALLS_DEADLINE,
+# which the ask poll gives its board pass: BOARD_RESERVE's 240 s at most): the CLI's deploy runs 120 s at most
+RETRY_LEFT = 125
+
+
+def board_time_left():
+    """Seconds before the pass is killed (STALLS_DEADLINE), or None for a run with no deadline (a hand-run; 0 or unset,
+    as helmlib and the stall judge read it)."""
+    try:
+        dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+    except ValueError:
+        dl = 0
+    return dl - time.time() if dl else None
+
+
+def board_may_retry():
+    left = board_time_left()
+    return left is None or left > RETRY_LEFT
+
+
+def board_data_alone(d, space, last, mark, out):
+    """The pass's data alone (BOARD_DATA, board_deploy's data road), marking LAST with MARK once it went. True when the
+    pass is done: the data went, or a create_version was tried and failed with too little time left for the whole page
+    (board_may_retry: a whole deploy started this late would meet the pass's kill time mid-deploy; round 15's review),
+    and the next pass, the record forgotten, goes whole at once (NoDataRoad). False when the whole page goes now,
+    always after a refusal that took no time (NoDataRoad), else a late pass would wait on every pass while the shell
+    mark stays fresh (round 16's review). Each outcome is a line in OUT."""
+    try:
+        board_deploy(d, BOARD_DATA, space)
+        _write(last, mark)
+        out.append("sheep: the board's data alone (%s)" % space)
+        return True
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        why, tried = str(e)[:160], not isinstance(e, NoDataRoad)
+    if tried and not board_may_retry():
+        # short: the poll's log line is cut at 300 characters
+        out.append("sheep: the data alone did not go (%s) — the whole board next pass (too late)" % why)
+        return True
+    out.append("sheep: the data alone did not go (%s) — the whole board goes" % why)
+    return False
+
+
+def board_cli_seen(cli, ok):
+    """The version this Mac last read for CLI, kept across passes (overview-cli.txt): written on a read (OK not None),
+    and on an unread one (a 15 s timeout on a loaded Mac) taken in its place when it names the same CLI, so a pass
+    with no record still replaces (--replace) rather than deploy plain onto the CLI folder's own older base, which
+    the data versions since have moved past (round 15's review). Returns OK, or what the kept read says."""
+    f = cache_root() / "overview-cli.txt"
+    try:
+        if ok is not None:
+            if cli in _SHEEP_READ and _SHEEP_VERSION.get(cli):   # a version read, never the record's stand-in
+                _write(f, "%s %s\n" % (cli, ".".join(map(str, _SHEEP_VERSION[cli]))))
+            return ok
+        c, v = f.read_text(encoding="utf-8").rsplit(None, 1)
+        t = tuple(int(x) for x in v.split("."))
+        if c != cli or len(t) != 4:
+            return ok
+    except (OSError, ValueError):   # no kept read, or one that does not parse: the pass judges as unread
+        return ok
+    _SHEEP_VERSION[cli] = t
+    return t >= SHEEP_PINS + (1,)
+
+
+def board_deploy(d, files, space, out=None):
+    """deploy_dir of the board's FILES, recording the version it made (board_version_keep). (uuid, url), or deploy_dir's
+    exceptions. The data alone goes only on the version this Mac recorded (create_version's parent): with none it raises
+    at once and the whole page goes. The whole page builds on the record (--base), else replaces the live version
+    (--replace: the CLI reads the newest version itself, one list_versions inside its own timeout); the board is the
+    only writer of its space. The record is forgotten before each deploy and written again only once one returns, so a
+    pass killed mid-deploy (the poll's board limit) or any failure leaves none, and the next deploy replaces. A whole
+    deploy refused on its base (BaseRefused) goes again at once with --replace while the pass has time for it
+    (board_may_retry; else the next pass replaces), never waiting a pass; any other failure (a
+    cap, the network, no CLI) is raised as it came, so one pass makes one failed deploy (the landing review). A
+    --replace whose newest-version read comes back empty (NoNewest) goes once with neither flag (time allowing), as
+    before this record; a read that fails outright is a failed pass like any other, and the next one tries again. A CLI older than --base and --replace (sheep_pins) names no
+    version and turns the data road off, a record or none. An unread version (a loaded Mac) takes the record as proof
+    of a new enough CLI, else the version this Mac last read for it (board_cli_seen). OUT, the pass's log lines, is told
+    when a refused base was replaced. Two board runs at once (a hand-run beside the poll) can still cost one
+    refused deploy and one --replace."""
+    data = "index.html" not in files
+    base = board_version(space) if space else None
+    import asklib
+    cli = asklib.sheep_cli()
+    if data and not cli:
+        raise NoDataRoad("no spacesheep CLI on this Mac")
+    if cli:
+        ok = board_cli_seen(cli, sheep_pins(cli, lambda: asklib.sheep_env(cli)))
+        # the data road needs a CLI whose whole deploys build on a version too: an older one's would go with no base
+        # onto a live version the MCP client wrote, the refusal this record exists to end (the landing review)
+        if data and ok is False:
+            raise NoDataRoad("the data alone needs spacesheep %s or newer (%s)" % (
+                ".".join(map(str, SHEEP_PINS)), sheep_version_words(cli)))
+        if ok is None and base:
+            # an unread version is no older CLI: a record was written only by one that read as new enough, so this
+            # pass takes it as such, the --replace after a refused base or a failed data road included (else those
+            # go plain, onto the CLI folder's own older base: the clash this record ends; round 13's review)
+            _SHEEP_VERSION[cli] = SHEEP_PINS + (1,)
+    if data and not base:
+        raise NoDataRoad("no version of the space recorded on this Mac")
+    board_version_keep(space, {})
+    got = {}
+
+    def go(base, replace=True):
+        return deploy_dir(d, files, space=space, title="Helm · board", message=time.strftime("%Y-%m-%d %H:%M"),
+                          by="helm-board", base=base, got=got, replace=replace and not base)
+    try:
+        try:
+            uuid, url = go(base)
+        except BaseRefused:   # the data road never raises it: only a --base deploy does
+            if not board_may_retry():
+                raise
+            uuid, url = go(None)
+            if out is not None:   # whatever the live version held past the record is gone: the log says so, in
+                # words true of every BaseRefused (a clash, no base, a short id), never that it moved (round 16's review)
+                out.append("sheep: its recorded base was refused, so the whole board replaced the live version")
+    except NoNewest:
+        if not board_may_retry():
+            raise
+        uuid, url = go(None, replace=False)
+    try:
+        board_version_keep(str(uuid).strip(), got)
+    except OSError:  # cq: silent-handler the deploy went; no record means the next deploy replaces, never a failed pass
+        pass
+    return uuid, url
+
+
+def board_version_keep(space, got):
+    """Record the version a deploy of the board's space made (GOT's "version"), or forget the last one when the
+    server named none: a stale base would merge again, while none leaves the CLI its own."""
+    f = cache_root() / "overview-version.txt"
+    if space and got.get("version"):
+        _write(f, "%s %s\n" % (space, got["version"]))
+    else:
+        try:
+            f.unlink()
+        except OSError:  # cq: silent-handler no record to forget
+            pass
 
 
 def backlog_empty(why):
@@ -5072,18 +5353,10 @@ def overview(deploy=False, as_json=False):
                              and time.time() - shell_mark.stat().st_mtime < BOARD_SHELL_AGE)
         except (OSError, ValueError):
             data_only = False
-        if data_only:
-            try:
-                deploy_dir(d, BOARD_DATA, space=space, title="Helm · board",
-                           message=time.strftime("%Y-%m-%d %H:%M"), by="helm-board")
-                _write(last, f"{space} {sig}")
-                out.append("sheep: the board's data alone (%s)" % space)
-                return out
-            except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-                out.append("sheep: the data alone did not go (%s) — the whole board goes" % str(e)[:160])
+        if data_only and board_data_alone(d, space, last, f"{space} {sig}", out):
+            return out
         try:
-            uuid, url = deploy_dir(d, BOARD_DEPLOYED, space=space, title="Helm · board",
-                                   message=time.strftime("%Y-%m-%d %H:%M"), by="helm-board")
+            uuid, url = board_deploy(d, BOARD_DEPLOYED, space, out)
             uuid = str(uuid).strip()
             _write(pin, uuid)
             clean_url = clean_board_url(url)

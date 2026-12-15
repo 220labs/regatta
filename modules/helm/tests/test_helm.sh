@@ -81,7 +81,7 @@ export PLANS_DIR="$T/plans" PLAN_HOST=testhost PLAN_PROJECTS_DIR="$T/projects" P
        STALLS_PEERS= STALLS_REPOS= STALLS_ORCA=0 STALLS_CANARY=0 PLAN_NO_WHARF=1 PLAN_NO_HOSTS=1   # no `hosts --json` (test_engine.sh's); no wharf pass in a tick outside B7's own block, whose stub it reaches; the stall cards: no ssh to buildbox, no real repo's autofinished, no Orca app (B8's block turns its stub on)
 unset DISPATCH_PLAN DISPATCH_MANAGER DISPATCH_PLAN_SPACE CLAUDE_UNATTENDED REGATTA_UNATTENDED DISPATCH_REPO DISPATCH_MANAGER_HOST DISPATCH_DEPTH \
       DISPATCH_SHIP DISPATCH_SKIPPER DISPATCH_SKIPPER_HOST DISPATCH_SKIPPER_ACCOUNT DISPATCH_MANAGER_ACCOUNT DISPATCH_TASK DISPATCH_MODE DISPATCH_BRIEF \
-      SKIPPER_GEN SKIPPER_SCOPE SKIPPER_ACCOUNT HELM_HOLD_EVERY HELM_HOLD_PARENT \
+      SKIPPER_GEN SKIPPER_SCOPE SKIPPER_ACCOUNT HELM_HOLD_EVERY HELM_HOLD_PARENT STALLS_DEADLINE \
       PLAN_HARNESS PLAN_ID PLAN_TASK \
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS AUTOFINISH_CALLER_UNATTENDED HELM_LISTEN_PARENT HELM_SEND_DIR HELM_SEND_POLL HELM_SEND_WAIT \
       HELM_SEND_LAY_TIMEOUT HELM_PICKUP HARNESS_SSH HARNESS_HOST SRT_SSH_PROXY_COMMAND GIT_SSH_COMMAND \
@@ -93,7 +93,9 @@ unset $(env | sed -n 's/^\(DISPATCH_[A-Za-z0-9_]*\)=.*/\1/p')
 export CLAUDE_CODE_SESSION_ID=mgr-1
 # the account's plan and this Mac's deploy log (the core's sheep_*): Pro, an empty log of the suite's own —
 # never the Mac's cache, nor a probe of its CLI (spacesheep-tiers)
-export REGATTA_SHEEP_PLAN=pro REGATTA_SHEEP_DIR="$T/sheep-state"
+# MEMO_SHEEP_BIN empty: no case reaches the Mac's own spacesheep CLI (the board's version check), as on a runner with
+# none; a case that needs a CLI names its stand-in
+export REGATTA_SHEEP_PLAN=pro REGATTA_SHEEP_DIR="$T/sheep-state" MEMO_SHEEP_BIN=
 export HELM_DEADMAN="$T/no-deadman"   # an absent peer: no case reaches lighthouse's real deadman (S11's block stubs it)
 mkdir -p "$T/home" "$T/sess"
 # The scratch commits' identity, in a file of the suite's own that every later HOME move keeps (S8's,
@@ -266,7 +268,7 @@ import sys, time
 sys.path.insert(0, sys.argv[1])
 import helm_render as h
 calls, cards = [], ["a"]
-h.deploy_dir = lambda d, files, space=None, title=None, message=None, by=None: (calls.append(space), ("u1", "https://x"))[1]
+h.deploy_dir = lambda d, files, space=None, title=None, message=None, by=None, **_: (calls.append(space), ("u1", "https://x"))[1]
 age = ["3 min"]
 h.overview_state = lambda: {"kind": "overview", "as_of": time.time(),
                             "header": {"needs_owner": 0, "owner": "Sam", "week": "Week: 53%%, sampled %s ago" % age[0]},
@@ -299,7 +301,7 @@ h.overview(deploy=False)
 s0 = json.loads((h.cache_root() / "overview" / "state.json").read_text())
 assert s0["header"]["board_url"] is None, s0["header"]
 calls = []
-def dd(d, files, space=None, title=None, message=None, by=None):
+def dd(d, files, space=None, title=None, message=None, by=None, **_):
     sp = space or "u1"
     calls.append(space)
     return sp, f"https://spacesheep.dev/@example/{sp}-board"
@@ -340,7 +342,7 @@ out3 = h.overview(deploy=True)
 assert len(calls) == 3 and "unchanged" in out3[-1], (calls, out3)
 # A deploy returning no clean URL overwrites overview-url.txt with url=None, clears any prior
 # header.board_url in state.json, and skips subsequent unchanged passes within the hour.
-h.deploy_dir = lambda d, files, space=None, title=None, message=None, by=None: (calls.append(space), (space or "u3", None))[1]
+h.deploy_dir = lambda d, files, space=None, title=None, message=None, by=None, **_: (calls.append(space), (space or "u3", None))[1]
 (h.cache_root() / "overview-deployed.sha").unlink()
 (h.cache_root() / "overview-shell.sha").unlink()   # a whole deploy: the page's shell is not the one deployed last
 out4 = h.overview(deploy=True)
@@ -381,8 +383,12 @@ cards = ["a"]
 h.overview_state = lambda: {"kind": "overview", "as_of": time.time(), "header": {"needs_owner": 1, "owner": "Sam"},
                             "timeline": {}, "columns": [{"name": "Needs Sam", "cards": [{"title": c} for c in cards]}]}
 h.budget_hold = lambda _=None: None
+import asklib   # the data road asks for a CLI with --base and --replace: a stand-in, as no runner has spacesheep
+asklib.sheep_cli, asklib.sheep_env, h.sheep_pins = (lambda: "/stand-in/spacesheep"), (lambda c: {}), (lambda *a: True)
 calls, fail = [], []
-def dd(d, files, space=None, title=None, message=None, by=None):
+def dd(d, files, space=None, title=None, message=None, by=None, base=None, got=None, replace=False):
+    if got is not None:
+        got["version"] = "v%d" % (len(calls) + 1)
     calls.append(("index.html" in files, space))
     if fail and "index.html" not in files:
         raise RuntimeError(fail[0])
@@ -428,6 +434,267 @@ check "$(printf '%s\n' "$out" | grep '^a day-old')" "a day-old whole deploy goes
 check "$(printf '%s\n' "$out" | grep '^deploy_data')" "deploy_data: s1 create_version s1 True True ['state.json', 'engine.json', 'backlog.json'] overview" \
   "deploy_data sends the data files as one background version that keeps index.html"
 check "$(printf '%s\n' "$out" | grep '^no key')" "no key: no spacesheep key or keel on t" "deploy_data with no key raises, so the caller deploys whole"
+echo "the board's versions: each publish builds on the one before, so the data road never meets no_base"
+cat > "$T/bver-cli" <<'SH'
+#!/bin/sh
+# the real CLI's refusals (deploy.js): --base or --replace only with --space, never both
+[ "$1" = "--version" ] && { [ -f "$BVER_UNREAD" ] && exit 1; [ -f "$BVER_PRE" ] && { echo 1.36.0-beta.1; exit 0; }
+  [ -f "$BVER_WORD" ] && { echo "spacesheep 1.38.0"; exit 0; }
+  [ -f "$BVER_BYTE" ] && { printf '1.38.0 \377\n'; exit 0; }
+  if [ -f "$BVER_OLD" ]; then echo 1.35.0; else echo 1.38.0; fi; exit 0; }
+case " $* " in
+  *" --base "*" --replace "*|*" --replace "*" --base "*) printf '\n  x %s\n' "--replace and --base both" >&2; exit 1;;
+esac
+case " $* " in
+  *" --space "*) ;;
+  *" --base "*|*" --replace "*) printf '\n  x %s\n' "--base or --replace on a new space" >&2; exit 1;;
+esac
+printf '%s\n' "$*" >> "$BVER_LOG"
+n=$(wc -l < "$BVER_LOG" | tr -d ' ')
+mode=$(cat "$BVER_FAIL" 2>/dev/null)
+# a no_base refusal as deploy.js's clashWords prints it (1.38): the cause and the way that keeps both on the ✗ line,
+# the way over second, then the server's words and the clash lines, more than 200 characters after it, so only all
+# of stderr holds it
+clash() { printf '\n  ✗ %s\n  %s\n  %s\n  %s\n  %s\n  %s\n\n' "this folder has no version of s1 to build on, and its live version was published from elsewhere, so nothing was deployed. To keep both: spacesheep read s1 -o <folder>, put your changes in, then spacesheep deploy <folder> --space s1" \
+    "To publish yours over the live version, erasing the changes made there: spacesheep deploy deploy --space s1 --replace" \
+    "The live version (x) was published by another spacesheep-cli" "state.json: changed on both sides (lines 1)" \
+    "engine.json: changed on both sides (lines 1)" "live version: 0123456789ab (yours was built on 0123456789aa)" >&2; exit 1; }
+case "$mode $*" in
+  "all "*|"base "*" --base "*) clash;;
+  "away "*) printf '\n  ✗ %s\n\n' "the service is away" >&2; exit 1;;
+  "dict "*) printf '%s\n' '{"error":{"code":"x"}}'; exit 1;;
+  "badbyte "*) printf '\n  \342\234\227 the server said \377\n\n' >&2; exit 1;;
+  "pre "*) printf '\n  ✗ %s\n  %s\n\n' "this deploy would be refused — nothing was uploaded:" \
+    "• text_budget: this space's text is over its budget (12.0 MB of 10 MB) (state.json)" >&2; exit 1;;
+  "nonewest "*" --replace"*) printf '%s\n' "  x --replace reads the space's newest version first, and none came back. Nothing was deployed." >&2; exit 1;;
+esac
+if [ "$(cat "$BVER_MERGED" 2>/dev/null)" = replayed ]; then
+  printf '{"uuid":"s1","url":"https://spacesheep.dev/@example/s1-board","sha":"w%s","outcome":"replayed"}\n' "$n"
+elif [ "$(cat "$BVER_MERGED" 2>/dev/null)" = empty ]; then
+  printf '{"uuid":"s1","url":"https://spacesheep.dev/@example/s1-board","sha":"w%s","merged":{}}\n' "$n"
+elif [ -f "$BVER_MERGED" ]; then
+  printf '{"uuid":"s1","url":"https://spacesheep.dev/@example/s1-board","sha":"w%s","merged":{"base_sha":"x"}}\n' "$n"
+else
+  printf '{"uuid":"s1","url":"https://spacesheep.dev/@example/s1-board","sha":"w%s"}\n' "$n"
+fi
+SH
+chmod +x "$T/bver-cli"
+cat > "$T/bver.py" <<'PY'
+import json, os, shutil, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+cfg = Path(sys.argv[2])
+shutil.copytree(os.environ["REGATTA_CONFIG"], cfg, symlinks=True)
+os.environ["REGATTA_CONFIG"] = str(cfg)
+import helm_render as h
+cards = ["a"]
+h.overview_state = lambda: {"kind": "overview", "as_of": time.time(), "header": {"needs_owner": 1, "owner": "Sam"},
+                            "timeline": {}, "columns": [{"name": "Needs Sam", "cards": [{"title": c} for c in cards]}]}
+h.budget_hold = lambda _=None: None
+sent, refuse, merge = [], [], []
+class M:
+    def call(self, name, args):
+        sent.append((name, args.get("parent")))
+        if refuse:   # keel's Mcp raises an isError answer as Stop, which the live log quotes
+            raise Exception('spacesheep create_version refused: { "code": "conflict", "message": "The live version (x) was published by another spacesheep-cli" }')
+        return {"version": {"id": "d%d" % len(sent)}, "outcome": merge[-1] if merge else "saved",
+                "space": {"url": "https://spacesheep.dev/@example/s1-board"}}
+h._mcp = lambda *_: M()
+log, fail = Path(os.environ["BVER_LOG"]), Path(os.environ["BVER_FAIL"])
+def flags(line):
+    a, got = line.split(), []
+    for i, x in enumerate(a):
+        got += [x] if x == "--replace" else [x, a[i + 1]] if x == "--base" else []
+    return "[%s]" % " ".join(got)
+def lines():
+    return log.read_text().splitlines()
+def argv(k=1):
+    return " ".join(flags(x) for x in lines()[-k:])
+def rec():
+    f = h.cache_root() / "overview-version.txt"
+    return f.read_text().strip() if f.exists() else None
+def shell_moves():
+    (h.cache_root() / "overview-shell.sha").write_text("s1 another-shell\n")
+def whole(mode=None):
+    fail.write_text(mode) if mode else fail.unlink() if fail.exists() else None
+    n = len(lines()); shell_moves(); cards.append("x%d" % len(cards)); o = h.overview(deploy=True)
+    fail.unlink() if fail.exists() else None
+    return len(lines()) - n, o
+h.overview(deploy=True)
+print("first whole: %s %s" % (argv(), rec()))
+cards.append("b"); o = h.overview(deploy=True)
+print("data on the whole:", sent[-1], rec(), o[-1])
+cards.append("c"); h.overview(deploy=True)
+print("data on the data:", sent[-1], rec())
+shell_moves(); cards.append("d"); h.overview(deploy=True)
+print("whole on the data: %s %s" % (argv(), rec()))
+refuse.append(1); cards.append("e"); o = h.overview(deploy=True); refuse.clear()
+print("data refused, the whole replaces: %s %s %s" % (argv(), rec(), o[-2]))
+n, o = whole("base")
+print("a refused base replaces at once: %s %s %d %s" % (argv(n), rec(), n, o[-2]))
+n, o = whole("all")
+print("refused again, it forgets: %s %s %s" % (argv(n), rec(), o[-1]))
+n, o = whole()
+print("the next pass replaces: %s %s" % (argv(n), rec()))
+os.environ["STALLS_DEADLINE"] = str(int(time.time() + 60))
+n, o = whole("base")
+del os.environ["STALLS_DEADLINE"]
+print("near the kill time, no retry: %s %s %d" % (argv(n), rec(), n))
+n, o = whole()
+n, o = whole("away")
+print("any other failure goes once: %s %s %d %s" % (argv(n), rec(), n, o[-1]))
+(h.cache_root() / "overview-version.txt").write_text("s1 w9\n")
+Path(os.environ["BVER_MERGED"]).write_text("1")
+n, o = whole()
+os.unlink(os.environ["BVER_MERGED"])
+print("a merged deploy records nothing: %s %s" % (argv(n), rec()))
+n = len(sent)
+cards.append("h"); o = h.overview(deploy=True)
+print("no record, no data: %s %s %d %s" % (argv(), rec(), len(sent) - n, o[-2]))
+h._SHEEP_VERSION.clear(); Path(os.environ["BVER_OLD"]).write_text("1")
+m = len(sent); n, o = whole()
+cards.append("i"); h.overview(deploy=True)
+print("an older CLI deploys as before, no data: %s %s %s %d" % (argv(n), argv(), rec(), len(sent) - m))
+h._SHEEP_VERSION.clear(); os.unlink(os.environ["BVER_OLD"])
+n, o = whole()
+merge.append("merged"); cards.append("j"); h.overview(deploy=True)
+print("a merged data version records nothing: %s %s %s" % (argv(n), sent[-1], rec()))
+print("the data road's link:", h.deploy_data(h.cache_root() / "overview", ("state.json",), "s1")[1])
+n, o = whole("nonewest")
+print("a --replace with no newest version goes plain: %s %s %d" % (argv(n), rec(), n))
+Path(os.environ["BVER_MERGED"]).write_text("replayed")
+n, o = whole()
+os.unlink(os.environ["BVER_MERGED"])
+print("a replayed deploy records nothing: %s %s" % (argv(n), rec()))
+n, o = whole(); merge[:] = ["replayed"]; cards.append("k"); h.overview(deploy=True); merge.clear()
+print("a replayed data version records nothing: %s %s %s" % (argv(n), sent[-1], rec()))
+n, o = whole(); m = len(sent)
+h._SHEEP_VERSION.clear(); Path(os.environ["BVER_OLD"]).write_text("1")
+cards.append("l"); o = h.overview(deploy=True)
+print("with a record, an older CLI sends no data: %s %s %d %s" % (argv(), rec(), len(sent) - m, o[-2]))
+h._SHEEP_VERSION.clear(); os.unlink(os.environ["BVER_OLD"])
+n, o = whole()
+h._SHEEP_VERSION.clear(); Path(os.environ["BVER_UNREAD"]).write_text("1")
+cards.append("m"); h.overview(deploy=True); dp = sent[-1]
+n, o = whole()
+print("an unread version keeps the record: %s %s %s" % (dp, argv(n), rec()))
+h._SHEEP_VERSION.clear(); n, o = whole("base")
+print("unread, a refused base still replaces: %s %s %d" % (argv(n), rec(), n))
+h._SHEEP_VERSION.clear(); refuse.append(1); cards.append("m2"); o = h.overview(deploy=True); refuse.clear()
+print("unread, a refused data version still replaces: %s %s" % (argv(), rec()))
+h._SHEEP_VERSION.clear(); n, o = whole("away"); h._SHEEP_VERSION.clear(); n, o = whole()
+print("unread with no record, the kept read replaces: %s %s" % (argv(n), rec()))
+n, o = whole("away"); h._SHEEP_VERSION.clear(); (h.cache_root() / "overview-cli.txt").unlink(); n, o = whole()
+print("unread with no record and no kept read goes plain: %s %s" % (argv(n), rec()))
+(h.cache_root() / "overview-version.txt").write_text("s1 w31\n"); h._SHEEP_VERSION.clear()
+refuse.append(1); cards.append("m3"); o = h.overview(deploy=True); refuse.clear()
+kf = h.cache_root() / "overview-cli.txt"
+print("unread, the record's stand-in is never kept: %s %s" % (argv(), kf.read_text().split()[-1] if kf.exists() else None))
+h._SHEEP_VERSION.clear(); os.unlink(os.environ["BVER_UNREAD"])
+Path(os.environ["BVER_MERGED"]).write_text("empty")
+n, o = whole()
+os.unlink(os.environ["BVER_MERGED"])
+print("an empty merged records nothing: %s %s" % (argv(n), rec()))
+n, o = whole("pre")
+print("a preflight refusal names its cause: %s" % o[-1])
+n, o = whole(); n, o = whole("badbyte")
+print("a refusal with a byte that is no UTF-8 is read: %s %s" % (rec(), o[-1]))
+n, o = whole(); m = len(lines())
+os.environ["STALLS_DEADLINE"] = str(int(time.time() + 60))
+refuse.append(1); cards.append("w"); o = h.overview(deploy=True); refuse.clear()
+del os.environ["STALLS_DEADLINE"]
+print("late, a refused data version leaves the whole for the next pass: %d %s %s" % (
+    len(lines()) - m, rec(), o[-1].split(" — ")[-1]))
+m = len(lines()); os.environ["STALLS_DEADLINE"] = str(int(time.time() + 60))
+cards.append("w2"); o = h.overview(deploy=True)
+del os.environ["STALLS_DEADLINE"]
+print("late again, no record, the whole goes at once: %s %s %s" % (argv(len(lines()) - m), rec(), o[-2].split(" — ")[-1]))
+n, o = whole("away"); n, o = whole("dict")
+print("a structured error is text: %s %s %s" % (argv(n), rec(), o[-1]))
+n, o = whole(); m = len(sent)
+h._SHEEP_VERSION.clear(); Path(os.environ["BVER_PRE"]).write_text("1")
+cards.append("n"); o = h.overview(deploy=True)
+print("a pre-release reads as older: %s %s %d %s" % (argv(), rec(), len(sent) - m, o[-2]))
+h._SHEEP_VERSION.clear(); os.unlink(os.environ["BVER_PRE"])
+Path(os.environ["BVER_WORD"]).write_text("1"); n, o = whole()
+print("a version after a word reads: %s %s" % (h.sheep_pins(str(Path(os.environ["MEMO_SHEEP_BIN"]))), rec()))
+h._SHEEP_VERSION.clear(); os.unlink(os.environ["BVER_WORD"])
+Path(os.environ["BVER_BYTE"]).write_text("1")
+print("a byte that is no UTF-8 reads as unread: %s" % h.sheep_pins(str(Path(os.environ["MEMO_SHEEP_BIN"]))))
+h._SHEEP_VERSION.clear(); os.unlink(os.environ["BVER_BYTE"])
+print("merged as JavaScript reads it: %s" % [h._js_true(v) for v in (None, False, 0, 0.0, "", {}, [], "x", 1, True)])
+PY
+out="$(env -u PLAN_NO_DEPLOY PLAN_CACHE_DIR="$T/bver-cache" MEMO_SHEEP_BIN="$T/bver-cli" BVER_LOG="$T/bver.log" BVER_FAIL="$T/bver.fail" \
+  BVER_MERGED="$T/bver.merged" BVER_OLD="$T/bver.old" BVER_UNREAD="$T/bver.unread" BVER_PRE="$T/bver.pre" BVER_WORD="$T/bver.word" BVER_BYTE="$T/bver.byte" python3 "$T/bver.py" "$B" "$T/bver-cfg" 2>&1)"
+check "$(printf '%s\n' "$out" | grep '^first whole')" "first whole: [] s1 w1" \
+  "the first whole deploy makes the space with neither --base nor --replace and records the version the CLI names"
+check "$(printf '%s\n' "$out" | grep '^data on the whole')" "data on the whole: ('create_version', 'w1') s1 d1 sheep: the board's data alone (s1)" \
+  "the data alone builds on the whole page's version (create_version's parent) and records its own"
+check "$(printf '%s\n' "$out" | grep '^data on the data')" "data on the data: ('create_version', 'd1') s1 d2" "the next data version builds on the last"
+check "$(printf '%s\n' "$out" | grep '^whole on the data')" "whole on the data: [--base d2] s1 w2" \
+  "a whole deploy after data versions builds on the last one (--base), never on the CLI's own older deploy"
+check "$(printf '%s\n' "$out" | grep '^data refused')" "data refused, the whole replaces: [--replace] s1 w3 sheep: the data alone did not go (the data alone: spacesheep create_version refused: { \"code\": \"conflict\", \"message\": \"The live version (x) was published by another spacesheep-cli\" }) — the whole board goes" \
+  "a refused data version forgets the record, and the whole page in the same pass replaces the live version"
+check "$(printf '%s\n' "$out" | grep '^a refused base')" "a refused base replaces at once: [--base w3] [--replace] s1 w5 2 sheep: its recorded base was refused, so the whole board replaced the live version" \
+  "a whole deploy refused on its base goes again at once with --replace, and the record names the replacing version; the log says a version was replaced"
+check "$(printf '%s\n' "$out" | grep '^refused again')" "refused again, it forgets: [--base w5] [--replace] None sheep: deploy failed — this folder has no version of s1 to build on, and its live version was published from elsewhere, so nothing was deployed. To keep both: spacesheep read s1 -o <folder>, put your changes in, then spaces" \
+  "refused again, the pass leaves no version and logs the CLI's ✗ line, its cause, never stderr's tail cut mid-word; the way over sits beyond that line, so the retry read all of stderr"
+check "$(printf '%s\n' "$out" | grep '^the next pass')" "the next pass replaces: [--replace] s1 w8" \
+  "after a failed whole deploy the next pass replaces the live version and records again"
+check "$(printf '%s\n' "$out" | grep '^near the kill')" "near the kill time, no retry: [--base w8] None 1" \
+  "a base refused with too little time before the pass's kill time (STALLS_DEADLINE) is not retried: the next pass replaces"
+check "$(printf '%s\n' "$out" | grep '^any other failure')" "any other failure goes once: [--base w10] None 1 sheep: deploy failed — the service is away" \
+  "a failure that is no refused base (the service, a cap, the network) is one deploy, never a --replace on top, and forgets the record"
+check "$(printf '%s\n' "$out" | grep '^a merged deploy')" "a merged deploy records nothing: [--base w9] None" \
+  "a deploy the server merged records no version: the next one replaces on purpose, never building on another writer's part unsaid"
+check "$(printf '%s\n' "$out" | grep '^no record')" "no record, no data: [--replace] s1 w13 0 sheep: the data alone did not go (no version of the space recorded on this Mac) — the whole board goes" \
+  "with no version recorded the data road sends nothing and the whole page replaces the live version"
+check "$(printf '%s\n' "$out" | grep '^an older CLI')" "an older CLI deploys as before, no data: [] [] None 0" \
+  "a CLI older than --base and --replace deploys with neither, records nothing, and the data road stays off"
+check "$(printf '%s\n' "$out" | grep '^a merged data')" "a merged data version records nothing: [--replace] ('create_version', 'w16') None" \
+  "a data version the server merged with another writer's part records nothing, as a merged whole deploy"
+check "$(printf '%s\n' "$out" | grep '^the data road')" "the data road's link: https://spacesheep.dev/@example/s1-board" \
+  "the data road returns the page's link, which create_version names under its space"
+check "$(printf '%s\n' "$out" | grep '^a --replace with no')" "a --replace with no newest version goes plain: [--replace] [] s1 w18 2" \
+  "a --replace that cannot read the space's newest version deploys once with neither flag and records that version"
+check "$(printf '%s\n' "$out" | grep '^a replayed deploy')" "a replayed deploy records nothing: [--base w18] None" \
+  "a deploy the server replayed on a save that landed meanwhile records no version, as a merged one"
+check "$(printf '%s\n' "$out" | grep '^a replayed data')" "a replayed data version records nothing: [--replace] ('create_version', 'w20') None" \
+  "a data version the server replayed on a save that landed meanwhile records no version"
+check "$(printf '%s\n' "$out" | grep '^with a record, an older')" "with a record, an older CLI sends no data: [] None 0 sheep: the data alone did not go (the data alone needs spacesheep 1.36.0 or newer (1.35.0)) — the whole board goes" \
+  "a CLI older than --base and --replace keeps the data road off even with a version recorded, and the whole page goes plain"
+check "$(printf '%s\n' "$out" | grep '^an unread version')" "an unread version keeps the record: ('create_version', 'w23') [--base d7] s1 w24" \
+  "a CLI whose --version does not read (a loaded Mac) is no older one: with a record the data goes on its parent and the whole page on --base"
+check "$(printf '%s\n' "$out" | grep '^unread, a refused base')" "unread, a refused base still replaces: [--base w24] [--replace] s1 w26 2" \
+  "with an unread version a refused base goes again with --replace, never plain onto the CLI folder's own older base: the record vouches for the CLI"
+check "$(printf '%s\n' "$out" | grep '^unread, a refused data')" "unread, a refused data version still replaces: [--replace] s1 w27" \
+  "with an unread version a refused data version is followed by a whole page that replaces, never a plain deploy onto the CLI folder's own older base"
+check "$(printf '%s\n' "$out" | grep '^a preflight')" "a preflight refusal names its cause: sheep: deploy failed — this deploy would be refused — nothing was uploaded: • text_budget: this space's text is over its budget (12.0 MB of 10 MB) (state.json)" \
+  "a refusal whose ✗ line is a header logs the lines under it too, its cause"
+check "$(printf '%s\n' "$out" | grep '^a version after a word')" "a version after a word reads: True s1 w43" \
+  "a --version answer with a word before the number (spacesheep 1.38.0) still reads, so the record is kept"
+check "$(printf '%s\n' "$out" | grep '^a byte that is no')" "a byte that is no UTF-8 reads as unread: None" \
+  "a --version answer that does not decode reads as unread, never a traceback that stops the board pass"
+check "$(printf '%s\n' "$out" | grep '^merged as JavaScript')" "merged as JavaScript reads it: [False, False, False, False, False, True, True, True, True, True]" \
+  "a merged value counts as JavaScript's if reads it: null, false, 0 and the empty string are not merged, {} and [] are"
+check "$(printf '%s\n' "$out" | grep '^unread with no record, the kept')" "unread with no record, the kept read replaces: [--replace] s1 w29" \
+  "an unread version with no record takes the version this Mac last read for the CLI (overview-cli.txt), so the whole page replaces rather than goes plain"
+check "$(printf '%s\n' "$out" | grep '^unread with no record and no kept')" "unread with no record and no kept read goes plain: [] None" \
+  "with neither a record nor a kept read an unread version deploys with no flag, as before this change, and records nothing"
+check "$(printf '%s\n' "$out" | grep '^a refusal with a byte')" "a refusal with a byte that is no UTF-8 is read: None sheep: deploy failed — the server said �" \
+  "a deploy whose words hold a byte that is no UTF-8 fails the pass with them read, never a traceback"
+check "$(printf '%s\n' "$out" | grep '^late, a refused data')" "late, a refused data version leaves the whole for the next pass: 0 None the whole board next pass (too late)" \
+  "a data version refused near the pass's kill time starts no whole deploy that the kill would cut: the next pass, with no record, replaces"
+check "$(printf '%s\n' "$out" | grep '^late again')" "late again, no record, the whole goes at once: [--replace] s1 w38 the whole board goes" \
+  "a late pass whose data road is refused before any create_version (no record) goes whole at once, never waiting pass after pass while the shell mark stays fresh"
+check "$(printf '%s\n' "$out" | grep '^unread, the record')" "unread, the record's stand-in is never kept: [--replace] None" \
+  "the version kept for the CLI (overview-cli.txt) is one --version printed, never the stand-in an unread pass takes from the record"
+check "$(printf '%s\n' "$out" | grep '^an empty merged')" "an empty merged records nothing: [--base w32] None" \
+  "a merged answer that is an empty object counts as merged, as the CLI reads it, and records no version"
+check "$(printf '%s\n' "$out" | grep '^a structured error')" "a structured error is text: [--replace] None sheep: deploy failed — {'code': 'x'}" \
+  "a failed --replace whose JSON error is an object fails the pass with its words, never a TypeError past the caller"
+check "$(printf '%s\n' "$out" | grep '^a pre-release')" "a pre-release reads as older: [] None 0 sheep: the data alone did not go (the data alone needs spacesheep 1.36.0 or newer (1.36.0 pre-release)) — the whole board goes" \
+  "a pre-release of the first CLI with --base and --replace reads as older: no flag it may lack, and no data road"
 echo "the board's ops row (lighthouse-ops S2): lighthouse's ops status, hashed by its sig alone"
 cat > "$T/ops-stub" <<'PY'
 import json, os, sys
@@ -549,7 +816,7 @@ def fill(n):
         for _ in range(n):
             f.write(json.dumps({"ts": time.time(), "by": "keel", "ok": True}) + "\n")
 calls, cards = [], ["a"]
-def dd(d, files, space=None, title=None, message=None, by=None):
+def dd(d, files, space=None, title=None, message=None, by=None, **_):
     calls.append(json.load(open(os.path.join(d, "state.json")))["header"].get("sheep"))
     return "u1", "https://x"
 h.deploy_dir = dd
@@ -4316,7 +4583,8 @@ rm -f "$S5/mgr/testhost-dock.moved.json"*
 kill $SLEEPS 2>/dev/null
 unset PLANS_DIR ASK_MANAGER_DIR STALLS_STATE_DIR STALLS_LOG ASK_QUEUE_DIR ASK_NO_KEY_FILES HELM_LAUNCH_DIR HELM_LAUNCHCTL \
       HELM_SCREEN HELM_CLAUDE HELM_ACCOUNT HELM_DISPATCH_RC HELM_TRUST MEMO_SHEEP_BIN CLAUDE_REPOS_JSON HELM_SCREENDIR HELM_RC_HOSTS
-export PLANS_DIR="$T/plans" PLAN_PROJECTS_ROOT="$T/projects-root"
+# MEMO_SHEEP_BIN back to the suite's empty value (the header's): the unset above drops S5's stand-in, never the guard
+export PLANS_DIR="$T/plans" PLAN_PROJECTS_ROOT="$T/projects-root" MEMO_SHEEP_BIN=
 fi   # the full narrative before send; send has its own origin, store and peers below
 
 echo "helm send (skipper-resilience S7): three ways in, the lay over ssh, the pickup, the listener, --line"
