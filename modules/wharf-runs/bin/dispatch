@@ -6137,7 +6137,7 @@ runner_text() {   # PROMPT DIR SESSION-NAME PIDFILE — with $sid set; claude-ho
   # The live limit wharf-runs/deny-prompting `off` drops the key fleet-wide with no landing (`regatta limit set`),
   # should the refusal streak end dispatched turns early (TODO.md [deny-prompting-check] counts them).
   local rsettings='{"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}'
-  [ "$(deny_prompting 2>/dev/null)" = off ] && rsettings='{"remoteControlAtStartup":false}'
+  [ "$(deny_prompting)" = off ] && rsettings='{"remoteControlAtStartup":false}'
   printf ' %q' "${renv[@]}" "${chain[@]}" ${hw[@]+"${hw[@]}"} "${CL[@]}" "$1" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} --model "$model" --effort "$effort" \
     --permission-mode auto -n "$3" --settings "$rsettings" --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}"
   echo
