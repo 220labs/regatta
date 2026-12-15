@@ -2078,6 +2078,29 @@ def done_build_consent(t, d):
         _path, st = run_record(d["session"], strict=True)
     except (OSError, ValueError, TypeError, AttributeError) as ex:
         return Refusal("the build's run record did not read (%s): the done road waits" % type(ex).__name__)
+    # a resumed run (`dispatch --start --resume`: keel's lookout wake, harness V2) keeps the session and writes a newer
+    # record with no `handed`, which run_record picks: the build's own consent is the record of the session that says
+    # handed (logbook #1815, 2026-12-15)
+    if isinstance(st, dict) and st.get("handed") != 1 and st.get("resumed_from"):
+        try:
+            said = [r for _p, r in run_records(d["session"], strict=True) if isinstance(r, dict) and r.get("handed") == 1]
+        except (OSError, ValueError, TypeError, AttributeError) as ex:
+            return Refusal("the build's run records did not read (%s): the done road waits" % type(ex).__name__)
+        if said:
+            st = said[0]
+    # a vendor build's record is written before dispatch reckons `handed` (run_vendor), and vendorhandover hands a
+    # default vendor build over whatever the switch said: judge it by the landing switch now, as the queue's claim
+    # does (logbook #1816, 2026-12-15)
+    # The mode it is judged by is the one the build started in (run-vendor's `dispatch_mode`, read as vendorhandover
+    # reads it): a build started in ask, yolo or dnd and lowered to default since is never the done road's
+    if isinstance(st, dict) and st.get("mode") == "vendor" and st.get("handed") != 1:
+        m0 = "unreadable" if st.get("mode_unread") else (st.get("dispatch_mode") or st.get("task_mode") or "default")
+        if m0 != "default":
+            return Refusal("the vendor build started in mode %s: its landing is the owner's /finish" % m0, DEAD_ROAD_RC)
+        if common.autofinish_landings():
+            return None
+        return Refusal("the landing switch is off on this Mac (bin/autofinish arm --landings): the vendor build's landing "
+                       "is the owner's /finish", DEAD_ROAD_RC)
     # dispatch reads the switch once, at the build's start, and records `handed` (a fix round's too): a build started
     # with it off was told its landing is the owner's /finish, whatever the switch says by now (the build review's round 2)
     if not isinstance(st, dict) or st.get("handed") != 1:

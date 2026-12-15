@@ -3222,6 +3222,24 @@ def done_build_cases():
                               (None, "no dispatch record")):
                 with patch.object(m, "run_record", return_value=("p", rec) if rec is not None else (None, None)):
                     check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "%s, the switch on now: the owner's /finish" % what)
+            # logbook #1816: a vendor build's record never carries handed; the switch on now consents
+            with patch.object(m, "run_record", return_value=("p", {"mode": "vendor"})):
+                check(judge("lander", "done")[0], 0, "a vendor build's record (no handed), the switch on now: starts")
+                with patch.object(m.common, "autofinish_landings", return_value=None):
+                    check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "  the switch off: the owner's /finish")
+            # the landing review (2026-12-15): judged by the mode the vendor build started in, not today's default
+            for rec, what in (({"mode": "vendor", "dispatch_mode": "ask"}, "started in mode ask"),
+                              ({"mode": "vendor", "dispatch_mode": "yolo"}, "started in mode yolo"),
+                              ({"mode": "vendor", "mode_unread": True}, "its start mode unread")):
+                with patch.object(m, "run_record", return_value=("p", rec)):
+                    check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "  a vendor build %s, default now: the owner's /finish" % what)
+            # logbook #1815: a resumed run's newer record lost handed; the build's own record of the session says it
+            older, resumed = {"session": "build-done", "handed": 1}, {"session": "build-done", "resumed_from": "build-done"}
+            with patch.object(m, "run_record", return_value=("p", resumed)):
+                with patch.object(m, "run_records", return_value=iter([("a", older), ("b", resumed)])):
+                    check(judge("lander", "done")[0], 0, "a resumed run's newer record beside the build's handed one: starts")
+                with patch.object(m, "run_records", return_value=iter([("b", resumed)])):
+                    check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "  a resumed record alone, none handed: the owner's /finish")
             check(holds_args[-1:], [(m.QUEUE,)], "the absence check reads the queue the put goes to (QUEUE)")
             # consent (the build review, round 1): a first landing needs the landing switch or a fix round, in a
             # default branch; a yolo or dnd branch lands by its mode's launch (held_slice), never this road
