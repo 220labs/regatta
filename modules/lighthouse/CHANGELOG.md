@@ -9,14 +9,10 @@
   skip` or gate errors hold without spending the 3-try fingerprint cap `round-gave-up`); the pass refuses when the
   registry lacks `machine_account` or `gh` is signed in outside our logins (logins stripped of whitespace and a
   leading `@`), and logs unarmed `would-round` rows once per fingerprint until a live pass clears them. Armed, the desk
-  posts the reply (once per fingerprint on ordinary passes, always on `--round URL`) and starts a wanted fix through
-  `pickup seed` (brief-hashed topic requiring `; pushed`, `Task:` header, `"    | "`-indented and 60-line/4,000-char
-  clipped round prose, and pinned reviewed head SHA on incoming pull requests; or `pickup brief` on our own `claude/*`
-  head) and `dispatch` when the author and every thread entry shown to the round are trusted, or on a fresh owner
-  `desk:go` label; unlisted or disallowed repos write no `desk:wants-go` label, rounds no longer wanting a fix drop any
-  kept brief and label, held trusted and `desk:go` starts retry next pass without a new round, stale `desk:go` labels
-  superseded by newer outside comments or pushes are removed, and a `desk:go` given while a seeded fix is in flight is
-  taken off while keeping the brief for a fresh go once that fix lands. `tests/ops_prs.sh`.
+  posts the reply as the machine account (once per fingerprint on ordinary passes, always on `--round URL`); an
+  untrusted author's APPROVE or REQUEST_CHANGES posts as COMMENT. It labels nothing, starts no fix and merges nothing:
+  the fix road is the doc's S11, split out after the first build's review loop kept growing (the owner's D4: A).
+  `tests/ops_prs.sh`.
 
 - test-env S1: `account-tokens` skips ephemeral trial nodes (`wharf-runs/nodes/<name>/ephemeral`) during a fleet-wide pass and reaches one only when `--host` names it; a `regatta/fleet-ssh` builder on such a node (by its name or alias, as its fence is matched) is left out alike.
 - agy-fence-domain (2026-12-14): `account`'s Antigravity home log (`cli.log`, `log/cli-*.log`, `logs/agy.log`)
