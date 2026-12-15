@@ -68,6 +68,10 @@ def api(method, path, body=None, tok=None, timeout=15):
             print("RERUN-REFUSED", m.group(1))
             return 403, {"message": "Resource not accessible by integration"}
         print("RERUN", m.group(1))
+        if not os.path.exists(os.path.join(T, "rerun-stays")):   # GitHub reopens the run: its next attempt
+            att = load("attempts.json", {})
+            att[m.group(1)] = att.get(m.group(1), 1) + 1
+            json.dump(att, open(os.path.join(T, "attempts.json"), "w"))
         return 201, {}
     m = re.match(r"/repos/o/r/actions/runs/(\d+)$", path)
     if method == "GET" and m:   # the run's creation, from checks.json's "created" of the run with that id
@@ -76,7 +80,8 @@ def api(method, path, body=None, tok=None, timeout=15):
         if not runs or not runs[0].get("created"):
             return 404, None
         return 200, {"id": int(m.group(1)), "created_at": runs[0]["created"], "status": runs[0].get("run_status", "completed"),
-                     "conclusion": runs[0].get("run_conclusion", "failure")}
+                     "conclusion": runs[0].get("run_conclusion", "failure"),
+                     "run_attempt": load("attempts.json", {}).get(m.group(1), 1)}
     m = re.match(r"/repos/o/r/pulls/(\d+)$", path)
     if method == "GET" and m:
         return (200, pulls[m.group(1)]) if m.group(1) in pulls else (404, None)
@@ -136,7 +141,8 @@ fresh() {
   git -C "$R" add -A; git -C "$R" commit -qm base; git -C "$R" push -q origin main
   "$LM" install "$R" --here > /dev/null   # this copy, the one pr's carry runs
   git clone -q "$O" "$W" 2>/dev/null
-  rm -f "$T/pulls.json" "$T/comments.json" "$T/checks.json" "$T/contexts.json" "$T/statuses.json" "$T/status-runs.json" "$T/rerun-refused"
+  rm -f "$T/pulls.json" "$T/comments.json" "$T/checks.json" "$T/contexts.json" "$T/statuses.json" "$T/status-runs.json" "$T/rerun-refused" \
+    "$T/attempts.json" "$T/rerun-stays"
 }
 # branch <ref>: start the PR's branch in R from main (pushed after its commits by `ship`)
 branch() { git -C "$R" checkout -q -b "$1" origin/main; }
@@ -728,6 +734,69 @@ prrun "$T/hs4.out" restack 31
 lacks "$T/hs4.out" "RERUN" "a check-linux failure whose run was cancelled: never rerun (the landing review)"
 check "$(tip claude/t/hs)" "$NEW" "  nor restacked"
 rm -f "$T/contexts.json" "$T/statuses.json" "$T/status-runs.json"
+
+echo "== rerun-red: a landing's held draft, red on its own tip: its failed jobs rerun once, shared with restack's marks"
+# landing-ci-reds (2026-12-15): 69 unattended landings stopped at G1/G11 on a CI red the branch did not cause, and
+# restack's rerun road never takes a draft or a `hold`-labelled PR, which a landing's is until its check passes
+export PR_RERUN_POLL=0
+fresh rd
+branch claude/t/rd; printf 'x = 2\n' > "$R/code.py"; git -C "$R" commit -qam "x"; ship claude/t/rd
+TIP=$(tip claude/t/rd); pull 40 claude/t/rd "$TIP" true blocked me hold
+printf '["check", "ci/circleci: check-linux"]' > "$T/contexts.json"
+printf '{"%s": [{"context": "ci/circleci: check-linux", "state": "failure", "target_url": "https://github.com/o/r/actions/runs/101"}]}' "$TIP" > "$T/statuses.json"
+printf '{"x": {"run": 101, "created": "2999-01-01T00:00:00Z"}}' > "$T/status-runs.json"
+prrun "$T/rd1.out" rerun-red 40 --head "$TIP"
+has "$T/rd1.out" "RERUN 101" "a held draft's check-linux red on its own tip: its failed jobs rerun"
+has "$T/rd1.out" "rerun — the failed jobs of run 101 (ci/circleci: check-linux): its head is on main's tip" "  says what and why"
+has "$T/rd1.out" "reopened: a check of ${TIP:0:12} reads the rerun's verdict" "  waited until GitHub shows the run reopened"
+has "$T/rd1.out" "EXIT 0" "  exit 0: check again"
+has "$T/comments.json" "<!-- pr-restack rerun=101 -->" "  restack's own mark on the PR"
+check "$(tip claude/t/rd)" "$TIP" "  nothing pushed"
+prrun "$T/rd2.out" rerun-red 40 --head "$TIP"
+lacks "$T/rd2.out" "RERUN" "red again after the rerun: never a second"
+has "$T/rd2.out" "after its rerun was asked: its own fix comes first" "  the red stands"
+has "$T/rd2.out" "EXIT 1" "  exit 1"
+pull 40 claude/t/rd "$TIP" false blocked
+prrun "$T/rd3.out" restack 40
+lacks "$T/rd3.out" "RERUN" "the PR readied later: restack never reruns the run the landing reran"
+prrun "$T/rd4.out" rerun-red 40 --head 0123456789abcdef0123456789abcdef01234567
+lacks "$T/rd4.out" "RERUN" "a PR whose head is not the landing's tip: nothing rerun"
+has "$T/rd4.out" "its head is ${TIP:0:12}, not 0123456789ab" "  says which"
+has "$T/rd4.out" "EXIT 1" "  exit 1"
+printf '{"%s": [{"context": "ci/circleci: check-linux", "state": "failure", "target_url": "https://github.com/o/r/actions/runs/102"}]}' "$TIP" > "$T/statuses.json"
+printf '{"x": {"run": 102, "created": "2999-01-01T00:00:00Z"}}' > "$T/status-runs.json"
+touch "$T/rerun-stays"
+PR_RERUN_REOPEN=0 prrun "$T/rd5.out" rerun-red 40 --head "$TIP"
+has "$T/rd5.out" "RERUN 102" "a rerun GitHub has not reopened yet: asked"
+has "$T/rd5.out" "run 102 has not reopened after 0 s" "  but not read as reopened"
+has "$T/rd5.out" "EXIT 2" "  exit 2: not now"
+rm -f "$T/rerun-stays"
+printf '{"x": {"run": 102, "created": "2999-01-01T00:00:00Z", "run_status": "in_progress"}}' > "$T/status-runs.json"
+prrun "$T/rd6.out" rerun-red 40 --head "$TIP"
+has "$T/rd6.out" "nothing to rerun — no required check reads red on ${TIP:0:12}, or one still runs" "its rerun running: nothing to rerun"
+has "$T/rd6.out" "EXIT 0" "  exit 0: the check reads its verdict"
+printf '{"%s": [{"context": "ci/circleci: check-linux", "state": "failure", "target_url": "https://app.circleci.com/x"}]}' "$TIP" > "$T/statuses.json"
+prrun "$T/rd7.out" rerun-red 40 --head "$TIP"
+lacks "$T/rd7.out" "RERUN" "a red with no Actions run behind it (CircleCI's: credits): never rerun"
+has "$T/rd7.out" "no Actions run to rerun" "  says so"
+has "$T/rd7.out" "EXIT 1" "  exit 1"
+# main moves past the head after its red run was made: rerunning would replay the old base
+git -C "$W" pull -q; printf 'y = 1\n' > "$W/other.py"; main_commit "other"
+printf '["check"]' > "$T/contexts.json"; rm -f "$T/statuses.json" "$T/status-runs.json"
+printf '{"%s": {"conclusion": "failure", "started": "2000-01-01T00:00:00Z", "created": "2000-01-01T00:00:00Z", "run": 103}}' "$TIP" > "$T/checks.json"
+prrun "$T/rd8.out" rerun-red 40 --head "$TIP"
+lacks "$T/rd8.out" "RERUN" "a red run that saw a base main moved past: never rerun"
+has "$T/rd8.out" "rebase, push and check the new tip" "  the landing rebases instead"
+check "$(tip claude/t/rd)" "$TIP" "  and nothing is restacked here"
+has "$T/rd8.out" "EXIT 1" "  exit 1"
+rm -f "$T/checks.json"
+prrun "$T/rd9.out" rerun-red 40 --head "$TIP"
+has "$T/rd9.out" "nothing to rerun" "every required check green: nothing to rerun"
+has "$T/rd9.out" "EXIT 0" "  exit 0"
+prrun "$T/rd10.out" rerun-red 40 --head abc
+has "$T/rd10.out" "--head takes the tip's full sha" "a short --head: refused"
+rm -f "$T/contexts.json"
+unset PR_RERUN_POLL
 
 echo "== the carry refuses a hand-resolved conflict and a moved line whose lines are the same"
 fresh x

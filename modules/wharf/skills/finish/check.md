@@ -1,10 +1,27 @@
 # The check, when it is not a plain pass
 
-Part of the finish skill (`SKILL.md` beside this file). Read at step 1 (and again for 11.2's check, the Without-GitHub road's and a fix's) when the check's summary is anything but plain passes: a red (exit 1), an `ABSENT` or `UNRUN` line, a `not run on this host` line, a killed script, a publish gate refusing `no private word list`, or a failure the local road reruns.
+Part of the finish skill (`SKILL.md` beside this file). Read at step 1 (and again for 11.2's check, the Without-GitHub road's and a fix's) when the check's summary is anything but plain passes: a red (exit 1), a red CI line, no verdict (`INTERRUPTED … by no room`, `PENDING`), an `ABSENT` or `UNRUN` line, a `not run on this host` line, a killed script, a publish gate refusing `no private word list`, or a failure the local road reruns.
 
 Local suites use the scoped line and pass memory
 under `CHECK_SLOTS`; `--only <script>…` reruns named failures locally, and `--full --fresh`
 reruns the whole line for changes outside what scope or memory can see. A killed script (`rc=137`, `rc=143`, `INTERRUPTED`) is rerun with `--only`.
+
+**A red CI line** (`rc=… CI <name>` red, or `FAILED` naming a CI context; landing-ci-reds, 2026-12-15: 69 landings
+in two weeks stopped on a CI red the branch did not cause, a person's one rerun each time): before you call the check
+failed or start a fix for a case this branch's change does not reach (a suite it never touches, a killed or timed-out
+case), ask its one rerun: `pr rerun-red <this branch's PR number> --head <the full sha this check judged>`. Exit 0:
+start the same check command again, with a new `--out` folder (unattended, as unattended.md's step 1 says), and take
+its verdict in place of the red. Exit 2: wait five minutes, then ask once more; a second 2 is exit 1. Exit 1 (each red
+run rerun once already, no Actions run behind it, a base main moved past, the head not this tip): the red stands,
+quote the verb's line. A red after the rerun is the branch's own when its change can reach the case: fix it, as
+before. One it cannot reach is a stop that names the rerun and its run; never `ci-circleci … rerun` (credits) and
+never `gh run rerun`: the verb is the one road, once a run, shared with `pr restack`.
+
+**No verdict** (landing-ci-reds: a summary ending `INTERRUPTED 0/0 by no room — …`, exit 75, CI could not answer and
+this host had no room for the local line; or `PENDING …`, exit 4 or 75): a wait, never a red and never a stop at once.
+Wait ten minutes (polls under the Bash cap, unattended), then start the same check command again with a new `--out`
+folder; up to six times, an hour in all. Only a run still without a verdict after that is a stop, and its ⚠ line says
+`no check verdict after an hour of waiting`, with each try's last summary line.
 
 An `ABSENT` line is a script main added after this branch forked; step 11.1's rebase brings it, and
 it is not a failure. An `UNRUN <command>` line (exit 3) is one only this branch's line has: run each
@@ -31,7 +48,7 @@ the red ones on main's tree at the branch's base on this host, and compares by c
 check counts as passed; put
 `<that folder>/main-red.md` verbatim at the top of the step 10 report (step 11.3 makes it the PR body), so a reviewer
 sees why it landed. Exit 1 (`MAIN-RED STOP`): the check failed, as before, the reasons in that file quoted in the ⚠
-block. A red CI line, a command CI's line covers, a branch that touches a failing suite, a new failing case, and a
+block. A red CI line still red after its one rerun (above: the PR's required check binds the merge), a command CI's line covers, a branch that touches a failing suite, a new failing case, and a
 command with no verdict all stop: never argue past one. A fix this run makes is a new tip: run the check again,
 then `--main-red` on that run.
 **A red main shares that cannot land** (red-main-card, the 11-30 sitting's D3-A): when `--main-red` stops, and no

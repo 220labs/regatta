@@ -49,8 +49,9 @@ launch whose ship was lowered is held (docs/yolo-veto-2026-10-07.md D1, kept the
 `run_in_background` is not there and a foreground check is killed. Start it in one call as
 `mkdir -p <dir> && nohup <check's path> <this worktree> --ci --ci-full --ci-no-merge --out <dir> > <dir>.out 2>&1 &`
 (`<dir>` under the scratchpad), then poll `<dir>/summary` in later calls, each under the cap, until
-its last line starts `DONE`, `FAILED`, `INTERRUPTED` or `REFUSED`; `<dir>.out` holds what it printed. Keep
-polling in this turn: a turn that ends to wait is a stop. Unattended, bin/check runs the check line
+its last line starts `DONE`, `FAILED`, `INTERRUPTED`, `PENDING` or `REFUSED`; `<dir>.out` holds what it printed. Keep
+polling in this turn: a turn that ends to wait is a stop. A red CI line or no verdict (`INTERRUPTED … by no room`,
+`PENDING`) is check.md's first: one rerun of the red, a bounded wait for the verdict, never a stop at once. Unattended, bin/check runs the check line
 from `origin/main` on the local road, never the branch's (its first line says so; check-slots items 3–4, 2026-10-19).
 Substitute `--local` for `--ci --ci-full --ci-no-merge` on that road.
 

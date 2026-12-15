@@ -80,6 +80,12 @@ without berths permits any fleet host, explicit berth lists narrow that default,
 matching confidential scope still applies to an inherited list. An explicit `hosts` list clones
 as written (main's rule), and `hosts: []` keeps a repo GitHub-only.
 
+`regatta pr rerun-red <N> --head <sha>` is a landing's one rerun of a CI red on its own tip: the failed jobs of each
+Actions run behind a red required check rerun once a run, sharing `pr restack`'s marks, on a draft or held PR too
+(nothing is pushed, labelled or merged), then waited on until GitHub shows the run reopened. A run that saw a base
+main has since moved past is never rerun, nor a CircleCI one. `/finish` asks it before calling a CI red failed
+(its `check.md`); a red that comes back after the rerun stands.
+
 `regatta pr stuck [--json] [--dry-run]` reads ready `claude/*` PRs on one host per repo: its scope's yard,
 else the configured laptop. It reports required reds by source, holds and live runs, and requests re-finish
 for a DIRTY PR restack refuses only at this host's worktree head under S1's stop predicate. List conflicts stay

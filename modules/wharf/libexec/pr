@@ -102,6 +102,17 @@
                                   touches main. Exit 0 restacked, rerun or nothing to do, 1 refused, 2 not now
                                   (checks running, GitHub or git unanswerable, a lost lease);
                                   --all exits 0 or 2, each refusal on its PR.
+  pr rerun-red <N> [--head <sha>] [--dry-run]
+                                  /finish's one rerun of a CI red (landing-ci-reds, 2026-12-15): the
+                                  failed jobs of each Actions run behind a red required check on PR N's
+                                  head rerun, once a run, with restack's marks (whichever asks first,
+                                  the other never again), then waited on until GitHub shows the run
+                                  reopened. A draft or a `hold`-labelled PR too: nothing is pushed,
+                                  labelled or merged. Never a run that saw a base main has since moved
+                                  past (rebase and check the new tip), never CircleCI's (credits).
+                                  --head: the tip the landing checked; a PR whose head is another is
+                                  refused. Exit 0 reopened, or nothing red (one still running):
+                                  check again; 1 no rerun, the red stands; 2 not now.
   pr carry-paths <before> <after> [--base <ref>]
                                   check-linux.yml's round road (ci-churn S1): the paths whose patch differs
                                   between <before> on its fork and <after> on its own, one a line, list files
@@ -1740,57 +1751,41 @@ def run_made(slug, run_id, tok):
     return iso_epoch(body.get("created_at")), body.get("status"), body.get("conclusion")
 
 
-def red_road(slug, tok, n, ref, sha, base, primary, red, dry):
-    """(code, line) for a PR whose required check is red. Stale (red_checks says how each context is judged):
-    restacked onto main to a new tip, never a rerun, which would replay what main has moved past; on a tip a red
-    restack made or tried, nothing more. Otherwise its failed jobs rerun once a run (a flake). Main's tip landed at its committer time: GitHub's rebase-merge writes the
-    merge time there (read on origin/main: `github-actions[bot]`), and a commit pushed by hand later than it was
-    made reads as older, which sends it to the rerun road, the cheap side."""
-    names = ", ".join(c for c, _, _, _ in red)
+def red_since(slug: str, n: int, ref: str, sha: str, base: str, primary: str, red: list) -> tuple:
+    """(stale, since) for the red contexts RED (red_checks says how each is judged): stale when the red run saw a
+    base main has since moved past; `since` says when the run was made, for the line. (None, line) when it cannot be
+    read here now. Main's tip landed at its committer time: GitHub's rebase-merge writes the merge time there (read on
+    origin/main: `github-actions[bot]`), and a commit pushed by hand later than it was made reads as older, which sends
+    it to the rerun road, the cheap side. red_road's and rerun_red's one reading (landing-ci-reds, 2026-12-15)."""
     # the head too: one pushed from another host is not here yet, and its fork would read as behind (the landing
     # review: a PR on main's tip sent to the restack road)
     f = run(primary, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}",
             f"+refs/heads/{ref}:refs/remotes/origin/{ref}", timeout=180)
     if f.returncode:
-        return 2, f"#{n} {ref}: not now — fetch failed: {f.stderr.strip()[:200]}"
+        return None, f"#{n} {ref}: not now — fetch failed: {f.stderr.strip()[:200]}"
     try:
         landed = int(run(primary, "log", "-1", "--format=%ct", f"origin/{base}").stdout.strip())
     except ValueError:
-        return 2, f"#{n} {ref}: not now — origin/{base} has no commit time here"
+        return None, f"#{n} {ref}: not now — origin/{base} has no commit time here"
     made = [t for _, t, _, head in red if t is not None and not head]
     tip = run(primary, "rev-parse", f"origin/{base}").stdout.strip()
     fork = run(primary, "merge-base", f"origin/{base}", sha).stdout.strip()
     if tip and not fork:
-        return 2, f"#{n} {ref}: not now — its head {sha[:12]} has no fork with origin/{base} here"
+        return None, f"#{n} {ref}: not now — its head {sha[:12]} has no fork with origin/{base} here"
     behind = tip and fork != tip
     # a merge-ref run made before main's tip landed, or a head-tested one on a head behind main, saw an old main
-    stale = (made and landed > min(made)) or (behind and any(head for _, _, _, head in red))
-    why = f"its required check ({names}) failed on a base {base} has since moved past"
-    if stale:
-        if said_on(slug, n, RESTACK_RED % sha, tok):
-            return 1, (f"#{n} {ref}: red — {why}, on a tip a red restack made already: its own fix comes first "
-                       f"(a push of the PR's own is restacked again)")
-        if said_on(slug, n, RESTACK_RED_FROM % sha, tok):
-            # its push failed after the mark (a guard, a credential): one try a tip, never a comment a tick
-            return 1, f"#{n} {ref}: red — {why}; a red restack of this tip was tried already: its own push comes next"
-
-        def mark(new):   # the bound's marks before the push, both tips: a lost one would repeat the act
-            st, _ = common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
-                f"{RESTACK_DONE % new} {RESTACK_RED % new} {RESTACK_RED_FROM % sha}\n**pr restack:** {why}, so it "
-                f"is rebased onto `{base}` and pushing as {new[:12]}. The check runs on the new head; a red there is "
-                f"the PR's own (no second red restack of that tip).")}, tok=tok)
-            return st == 201
-        try:
-            code, text, new = restack_tree(primary, ref, sha, base, dry, red=True, before_push=mark)
-        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-            return 2, f"#{n} {ref}: not judged ({type(e).__name__}: {str(e)[:200]})"
-        if code == 1:
-            leave(slug, n, sha, tok, f"**pr restack: not restacked.** {why[0].upper() + why[1:]}, and {text}.\n\n"
-                  f"Head {sha[:12]}; the next push to the branch is judged again.", dry)
-            return 1, f"#{n} {ref}: refused — {why}, and {text}"
-        return code, f"#{n} {ref}: " + ("restacked — " if code == 0 else "not now — ") + f"{why}: {text}"
+    stale = bool((made and landed > min(made)) or (behind and any(head for _, _, _, head in red)))
     since = (f"its run was made after {base} last moved" if made
              else f"its head is on {base}'s tip" if not behind else "when its run was made cannot be read")
+    return stale, since
+
+
+def rerun_failed(slug: str, tok: str, n: int, ref: str, sha: str, red: list, since: str, dry: bool) -> tuple:
+    """(code, line): the failed jobs of each Actions run behind RED rerun, once a run — the PR records each as a
+    RESTACK_RERUN mark, written before the rerun is asked, so `pr restack` and `pr rerun-red` never rerun one run
+    twice between them. 0 asked (or would be, dry), 1 no rerun (none to ask, each asked already, GitHub refused),
+    2 not now (the mark did not write)."""
+    names = ", ".join(c for c, _, _, _ in red)
     ids = sorted({r for _, _, r, _ in red if r})
     if not ids:
         return 1, f"#{n} {ref}: red ({names}): {since}, and no Actions run to rerun: its own fix comes first"
@@ -1816,6 +1811,41 @@ def red_road(slug, tok, n, ref, sha, base, primary, red, dry):
             return 1, f"#{n} {ref}: the rerun of run {i} was refused (HTTP {st}); said on the PR, not asked again"
         done.append(i)
     return 0, f"#{n} {ref}: rerun — the failed jobs of run {', '.join(done)} ({names}): {since}"
+
+
+def red_road(slug, tok, n, ref, sha, base, primary, red, dry):
+    """(code, line) for a PR whose required check is red. Stale (red_since): restacked onto main to a new tip, never
+    a rerun, which would replay what main has moved past; on a tip a red restack made or tried, nothing more.
+    Otherwise its failed jobs rerun once a run (a flake: rerun_failed)."""
+    names = ", ".join(c for c, _, _, _ in red)
+    stale, since = red_since(slug, n, ref, sha, base, primary, red)
+    if stale is None:
+        return 2, since
+    why = f"its required check ({names}) failed on a base {base} has since moved past"
+    if stale:
+        if said_on(slug, n, RESTACK_RED % sha, tok):
+            return 1, (f"#{n} {ref}: red — {why}, on a tip a red restack made already: its own fix comes first "
+                       f"(a push of the PR's own is restacked again)")
+        if said_on(slug, n, RESTACK_RED_FROM % sha, tok):
+            # its push failed after the mark (a guard, a credential): one try a tip, never a comment a tick
+            return 1, f"#{n} {ref}: red — {why}; a red restack of this tip was tried already: its own push comes next"
+
+        def mark(new):   # the bound's marks before the push, both tips: a lost one would repeat the act
+            st, _ = common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
+                f"{RESTACK_DONE % new} {RESTACK_RED % new} {RESTACK_RED_FROM % sha}\n**pr restack:** {why}, so it "
+                f"is rebased onto `{base}` and pushing as {new[:12]}. The check runs on the new head; a red there is "
+                f"the PR's own (no second red restack of that tip).")}, tok=tok)
+            return st == 201
+        try:
+            code, text, new = restack_tree(primary, ref, sha, base, dry, red=True, before_push=mark)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            return 2, f"#{n} {ref}: not judged ({type(e).__name__}: {str(e)[:200]})"
+        if code == 1:
+            leave(slug, n, sha, tok, f"**pr restack: not restacked.** {why[0].upper() + why[1:]}, and {text}.\n\n"
+                  f"Head {sha[:12]}; the next push to the branch is judged again.", dry)
+            return 1, f"#{n} {ref}: refused — {why}, and {text}"
+        return code, f"#{n} {ref}: " + ("restacked — " if code == 0 else "not now — ") + f"{why}: {text}"
+    return rerun_failed(slug, tok, n, ref, sha, red, since, dry)
 
 
 def held_label(p):
@@ -1924,6 +1954,117 @@ def restack(args, slug, tok, base):
         sys.exit("pr restack: <N> or --all, then --dry-run if wanted")
     code, line = restack_one(slug, tok, int(rest[0].lstrip("#")), base, primary, dry)
     print(f"pr restack {line}")
+    return code
+
+
+# ---- rerun-red: the landing's own one rerun of a red CI (landing-ci-reds, 2026-12-15) ----------------------
+#
+# 69 unattended landings in 2026-12-01..15 stopped at G1 or G11 on a CI red their branch did not cause (a Linux case in
+# a suite the branch never reaches, a killed case), each leaving a built, reviewed branch for a person whose move was
+# nearly always one rerun of the failed jobs. `pr restack`'s rerun road never reached them: it takes a ready PR with
+# no `hold` label, and a landing's PR is a held draft until the check passes. This verb is that same rerun for the
+# landing's own PR at its own tip: the same RESTACK_RERUN marks (once an Actions run, whichever of the two asks), the
+# same stale rule (a run that saw a base main moved past is never rerun: the landing rebases instead), never a push,
+# a label or a merge, never CircleCI (its rerun spends credits: docs/contract/check.md).
+# GitHub's own words for a required check not finished yet, when its merge PUT is refused (no `contexts` to wait on:
+# a rule only the branch API shows): "Required status check "check" is in progress." / "… is expected." Such a
+# refusal is the wait `still running` is, never `merge refused`, which /finish reads as a failed check (issue
+# [merge-pending-check], regatta#391 on 2026-11-02).
+PENDING_REFUSAL_RE = re.compile(r"\bis (?:in progress|expected|pending)\b|\bare (?:in progress|expected|pending)\b", re.I)
+RERUN_REOPEN = float(os.environ.get("PR_RERUN_REOPEN", "120"))   # s: how long a rerun asked may take to reopen its run
+RERUN_POLL = float(os.environ.get("PR_RERUN_POLL", "5"))
+
+
+def run_attempt(slug: str, run_id: str, tok: str) -> tuple:
+    """(run_attempt, status) of an Actions run, or (None, None) when GitHub does not say."""
+    st, body = common.api("GET", f"/repos/{slug}/actions/runs/{run_id}", tok=tok)
+    if st != 200 or not isinstance(body, dict):
+        return None, None
+    return body.get("run_attempt"), body.get("status")
+
+
+def rerun_red_one(slug: str, tok: str, n: int, base: str, primary: str, head: "str | None" = None,
+                  dry: bool = False) -> tuple:
+    """(code, line) for the landing's PR n: 0 its red runs' failed jobs rerun and reopened, or nothing red to rerun
+    (none red, or one still running: a check reads its verdict); 1 no rerun, the red stands (each run rerun once
+    already, no Actions run behind it, a run that saw a base main moved past, GitHub refused, the head is not HEAD,
+    not this token's PR); 2 not now (a read failed, or the rerun asked did not reopen its run in RERUN_REOPEN s)."""
+    p = gh_pull(slug, n, tok)
+    if p is None:
+        return 2, f"#{n}: GitHub could not be asked"
+    h = p.get("head") or {}
+    ref, sha = h.get("ref") or "", h.get("sha") or ""
+    if p.get("state") != "open":
+        return 1, f"#{n}: not open"
+    if not ref.startswith("claude/"):
+        return 1, f"#{n}: {ref or 'its head'} is not a claude/* branch: left alone"
+    if (h.get("repo") or {}).get("full_name") != slug:
+        return 1, f"#{n}: its head is a fork's: left alone"
+    if ((p.get("base") or {}).get("ref")) != base:
+        return 1, f"#{n}: it is not into {base}: left alone"
+    if head and sha != head:
+        # the verdict asked about is the landing's tip: a newer head is someone's push, an older one not yet pushed
+        return 1, f"#{n} {ref}: its head is {sha[:12]}, not {head[:12]}: nothing rerun, a check of that head judges it"
+    logins = own_logins(tok)
+    if logins is None:
+        return 2, f"#{n} {ref}: not now — GitHub could not say whose token this is"
+    author = (p.get("user") or {}).get("login") or ""
+    if author not in logins:
+        return 1, f"#{n} {ref}: opened by {author or 'an unknown login'}, not this token's login or the machine account: left alone"
+    contexts = common.required_contexts(slug, base, tok) or ["check"]
+    red = red_checks(slug, sha, contexts, tok)
+    if red is None:
+        return 2, f"#{n} {ref}: not now — a red run's making could not be read from GitHub"
+    if not red:
+        return 0, (f"#{n} {ref}: nothing to rerun — no required check reads red on {sha[:12]}, or one still runs "
+                   f"(a rerun asked earlier among them): the check reads its verdict")
+    names = ", ".join(c for c, _, _, _ in red)
+    try:
+        stale, since = red_since(slug, n, ref, sha, base, primary, red)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        return 2, f"#{n} {ref}: not judged ({type(e).__name__}: {str(e)[:200]})"
+    if stale is None:
+        return 2, since
+    if stale:
+        return 1, (f"#{n} {ref}: red ({names}) on a base {base} has since moved past: never rerun (it would replay "
+                   f"that base); rebase, push and check the new tip")
+    ids = sorted({r for _, _, r, _ in red if r})
+    before = {i: run_attempt(slug, i, tok)[0] for i in ids}
+    code, line = rerun_failed(slug, tok, n, ref, sha, red, since, dry)
+    if code or dry:
+        return code, line
+    # a check started at once could still read the finished red attempt and stop on it: wait until GitHub shows each
+    # run reopened (a newer attempt, or a status other than completed), bounded
+    start, left = time.monotonic(), set(ids)
+    while left:   # bounded by the clock, never by a count of polls (a zero poll would spin past any count)
+        for i in sorted(left):
+            att, status = run_attempt(slug, i, tok)
+            if (att is not None and before.get(i) is not None and att > before[i]) or (status and status != "completed"):
+                left.discard(i)
+        if not left or time.monotonic() - start >= RERUN_REOPEN:
+            break
+        time.sleep(RERUN_POLL)
+    if left:
+        return 2, (f"{line}; but run {', '.join(sorted(left))} has not reopened after {int(time.monotonic() - start)} s: "
+                   f"ask again in a few minutes (a rerun still going reads as nothing to rerun)")
+    return 0, f"{line}; reopened: a check of {sha[:12]} reads the rerun's verdict"
+
+
+def rerun_red(args: list, slug: str, tok: str, base: str) -> int:
+    dry = "--dry-run" in args
+    rest = [a for a in args[1:] if a != "--dry-run"]
+    head = None
+    if "--head" in rest:
+        i = rest.index("--head")
+        head = rest[i + 1] if i + 1 < len(rest) else None
+        if not head or not re.fullmatch(r"[0-9a-f]{40}", head):
+            sys.exit("pr rerun-red: --head takes the tip's full sha")
+        del rest[i:i + 2]
+    if len(rest) != 1 or not rest[0].lstrip("#").isdigit():
+        sys.exit("pr rerun-red: <N> [--head <sha>] [--dry-run]")
+    primary = str(Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent)
+    code, line = rerun_red_one(slug, tok, int(rest[0].lstrip("#")), base, primary, head, dry)
+    print(f"pr rerun-red {line}")
     return code
 
 
@@ -3065,7 +3206,7 @@ def record_local_pass(slug, pr, head, unstarted, verdict, tok):
 def without_github(cmd, args, branch, base, fg):
     """`pr` on a forge that is not GitHub (`none`: no remote; `git`: a plain git remote): no pull
     request, and `merge` lands the branch on main here (the module docstring; the owner's A2, A3)."""
-    if cmd in ("hold", "ask-ci", "restack", "stuck"):
+    if cmd in ("hold", "ask-ci", "restack", "stuck", "rerun-red"):
         # "origin is not on GitHub" is the words helm's lander tick reads as a quiet skip (lander_tick.pr_rows)
         sys.exit(f"pr {cmd}: origin is not on GitHub (forge {fg}) — nothing done")
     if not branch.startswith("claude/"):
@@ -3402,12 +3543,12 @@ def main():
             sys.exit(f"pr: NOT merged — a board land needs GitHub (forge {fg})")
         return without_github(cmd, args, branch, main_branch(), fg)
     slug = common.repo_slug(git("remote", "get-url", "origin"))
-    if cmd in ("restack", "stuck"):
+    if cmd in ("restack", "stuck", "rerun-red"):
         # any checkout of the repo, on any branch: the PR names the branch (the sweep runs it from the main checkout)
         tok = common.token() if slug else None
         if not slug or not tok:
             sys.exit(f"pr {cmd}: {'no GitHub token' if slug else 'origin is not on GitHub'} — nothing done")
-        sys.exit((stuck if cmd == "stuck" else restack)(args, slug, tok, main_branch()))
+        sys.exit({"stuck": stuck, "rerun-red": rerun_red}.get(cmd, restack)(args, slug, tok, main_branch()))
     if not branch.startswith("claude/") or not slug:
         sys.exit(f"pr: on {branch or 'a detached HEAD'} with origin {slug or 'not on GitHub'} — nothing to do")
     tok = common.token()
@@ -3610,9 +3751,9 @@ def main():
                 # R11: GitHub merged nothing, as the PUT named the head the check judged; the newer head is someone's
                 # push after it (a host back after losing its claim, an owner's fix), never this landing's to merge
                 sys.exit(f"pr: NOT merged — {msg}. Fetch and read the PR's new head before any landing.")
-            if "still running" in msg:
+            if "still running" in msg or PENDING_REFUSAL_RE.search(msg):
                 sys.exit(f"pr: NOT merged — {msg}" + ("" if has_am else "; no automerge.yml on the base: run `pr merge` again once it passes"))
-            sys.exit(f"pr: merge refused — {msg}")
+            sys.exit(f"pr: merge refused — {msg or 'GitHub gave no reason'}")
         print(f"merged {pr_link(slug, pr)}: {msg}" + (f" — on a local pass, said at {local}" if local else ""))
         git("fetch", "-q", "origin", base)
         after = git("rev-parse", "-q", "--verify", f"origin/{base}")

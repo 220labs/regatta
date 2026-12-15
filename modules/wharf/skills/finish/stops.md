@@ -40,7 +40,9 @@ A ⚠ stop's closing line: choose its line by who owns the next move (stuck-ship
 - **A skipper:** an item actually relayed to a standing skipper ends on the line `ask relay` prints,
   `⏳ RELAYED TO <skipper> — <what was relayed>`. The relay must have succeeded; naming a skipper
   alone does not hand it over.
-- **The owner:** a check red that neither `check --main-red` cleared nor `main_red.py compare` put on a card, G11, a held launch, an unstandable item, a spent cap or a
+- **The owner:** a check red that neither `check --main-red` cleared nor `main_red.py compare` put on a card (a CI red
+  only once check.md's one `pr rerun-red` came back red, its line quoted; a check with no verdict only after check.md's
+  hour of waiting), G11, a held launch, an unstandable item, a spent cap or a
   refused road ends `🛑 <OWNER>, THIS SESSION IS WAITING FOR YOU — <the owner's next move>` with
   the **Do this now** block. An unknown class stays the owner's too.
 

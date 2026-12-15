@@ -42,7 +42,7 @@ still asks coverage again and, when it says no, runs the review on that tip.
    reuses CI, while still running the commands with local inputs.
    **`--unattended`**: no `run_in_background` there; read `<this skill's base directory>/unattended.md` now, in full,
    and follow its step 1 part to start and poll the check.
-   **Anything but plain passes** — a red (exit 1), an `ABSENT` or `UNRUN` line, a `not run on this host`
+   **Anything but plain passes** — a red (exit 1), a red CI line, no verdict (`INTERRUPTED … by no room`, `PENDING`), an `ABSENT` or `UNRUN` line, a `not run on this host`
    line, a killed script (`rc=137`, `rc=143`, `INTERRUPTED`), a publish gate refusing `no private word list`:
    read `<this skill's base directory>/check.md` now, in full, and follow it before calling the check failed — never your own
    reading of main's red; a red main shares is its `--main-red` road (the finish-stops study's D2-B).

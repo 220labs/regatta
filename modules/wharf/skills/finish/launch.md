@@ -60,7 +60,8 @@ vault.md says how — read `<this skill's base directory>/vault.md` now, in full
        if main moved and a merge would be needed: rebase again, push, and check the new tip.
        An exact-tree green says `PASSED <when> CI`; the explicit local-input list still runs
        here without slots. CI or review red: fix in this run, commit, rebase and repeat this
-       step until both pass. Do not push another tip between this green and `pr ready`.
+       step until both pass. A CI red in a case this branch does not reach, or no verdict, is check.md's first (its
+       one `pr rerun-red`, its bounded wait) — never a stop at once, never a fix for a red the branch did not cause. Do not push another tip between this green and `pr ready`.
        Step 1's local cases use `check <this worktree> --local` instead. Carry their results
        and this final summary into the report; include the measured Mac slots held before
        and after this landing (CI uses zero; do not invent an unobserved baseline).

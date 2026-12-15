@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- landing-ci-reds (2026-12-15): `pr rerun-red <N> --head <sha>`, a landing's one rerun of a CI red on its own tip.
+  69 unattended landings of 2026-12-01..15 stopped at G1 or G11 on a CI red the branch did not cause, each left for a
+  person whose move was one rerun; `pr restack`'s rerun road never took them (a landing's PR is a held draft). The
+  verb shares restack's once-a-run marks and its stale rule, waits until GitHub shows the run reopened, and never
+  pushes, labels, merges or reruns CircleCI. The finish skill's `check.md` asks it on a CI red before calling the check
+  failed, and waits on a check with no verdict (`INTERRUPTED … by no room`, `PENDING`) instead of stopping at once.
+  `pr merge` reads GitHub's own pending words ("is in progress", "is expected") as the `still running` wait, never
+  `merge refused`, and an empty refusal says GitHub gave no reason (issue [merge-pending-check]).
+
 - linux-rest-x64: `.github/ci/linux-fast.json`'s `rest_labels` is `["X64"]` again (the owner, 2026-12-13), so the
   light suites run on the burst VMs and the standing X64 runners, and the ARM64 runners serve the seven heavy suites
   alone instead of queueing them behind light jobs any runner could take. The note says to empty it before the burst

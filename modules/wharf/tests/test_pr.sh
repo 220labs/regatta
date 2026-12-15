@@ -74,6 +74,9 @@ if not (os.environ.get("PR_CI_HOLD") or os.environ.get("PR_OWNER_HOLD")):
     pr.common.ready_pr = lambda p, tok=None: print("READIED") or True
 if os.environ.get("PR_MERGE_HTTP0"):   # the merge PUT got no answer in time (common.api's status 0)
     pr.common.merge_pr_waiting = lambda slug, n, tok=None, automerge=False, **kw: (print("MERGE TRIED") or (False, "HTTP 0"))
+elif "PR_MERGE_REFUSED" in os.environ:   # GitHub refused the merge PUT in its own words (issue [merge-pending-check])
+    pr.common.merge_pr_waiting = lambda slug, n, tok=None, automerge=False, **kw: (
+        print("MERGE TRIED") or (False, os.environ["PR_MERGE_REFUSED"]))
 elif not os.environ.get("PR_MOVED"):
     pr.common.merge_pr_waiting = lambda slug, n, tok=None, automerge=False, **kw: (print("MERGE CALLED") or (True, "ok"))
 pr.common.required_contexts = lambda slug, base, tok=None: []
@@ -298,6 +301,17 @@ fi
 PR_HEAD=$(g rev-parse HEAD) run "$T/good-merge.out" merge
 has "$T/good-merge.out" "MERGE CALLED" "  and pr merge merges it"
 has "$T/good-merge.out" "merged [r#7 (WIP: x)](u7): ok" "  and says so in the link form keel's Stop hook asks of a PR (2026-11-12)"
+# a pending required check in GitHub's own words (no contexts to wait on: a rule only the branch API shows) is the wait
+# "still running" is, never "merge refused", which /finish reads as a failed check (issue [merge-pending-check])
+for w in 'Required status check "check" is in progress.' 'Required status check "check" is expected.'; do
+  PR_HEAD=$(g rev-parse HEAD) PR_MERGE_REFUSED="$w" run "$T/pending-merge.out" merge
+  has "$T/pending-merge.out" "pr: NOT merged — $w" "GitHub's pending words ($w): NOT merged, a wait"
+  lacks "$T/pending-merge.out" "merge refused" "  never a refusal"
+done
+PR_HEAD=$(g rev-parse HEAD) PR_MERGE_REFUSED='At least 1 approving review is required.' run "$T/review-merge.out" merge
+has "$T/review-merge.out" "pr: merge refused — At least 1 approving review is required." "any other refusal: still merge refused"
+PR_HEAD=$(g rev-parse HEAD) PR_MERGE_REFUSED='' run "$T/empty-merge.out" merge
+has "$T/empty-merge.out" "pr: merge refused — GitHub gave no reason" "an empty refusal says so, never an empty reason"
 PR_HEAD=0123456789abcdef run "$T/stale-head.out" merge
 has "$T/stale-head.out" "pr: NOT merged — the PR's head 01234567 is not this HEAD" "pr merge refuses when GitHub's head is not the HEAD it judged"
 lacks "$T/stale-head.out" "MERGE CALLED" "  before asking GitHub to merge"
