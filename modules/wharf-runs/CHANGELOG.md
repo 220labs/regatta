@@ -468,7 +468,7 @@
   that may stand, never a traceback, so shakedown drops it (D1-A).
 - test-env S1 (`yard-node`, `node/profiles/shakedown/`): `yard-node launch --node NAME` launches a named render on
   the Incus hypervisor marked `user.regatta.ephemeral` (refused under R19's `guest size + 2 GiB` `MemAvailable` floor
-  read from the hypervisor, exit 3; exit 5 where the guest stands), attaches its persistent empty `<node>-signins`
+  read from the hypervisor, exit 3; exit 5 where the guest stands), attaches its persistent empty `<name>-signins` (the guest's hostname)
   volume at `/mnt/signins` and the R18 `shakedown-out` network ACL (denying RFC 1918, the tailnet's CGNAT range,
   link-local and every hypervisor address bar bridge DHCP/DNS), reads back the guest's IPv4 address from Incus,
   writes a `ProxyJump` `Host` block with a per-run `0600` known-hosts file into the folder `YARD_NODE_SSH_CONFIG`
@@ -479,6 +479,12 @@
   ephemeral (never dropping the shared `agent` guest; a guest already gone has its reach cleared, a create still pending is waited for), and removes the guest, its `Host` block and its known-hosts
   file while keeping the sign-in volume. Added `node/profiles/shakedown/` (no `registry` phase, no `spacesheep`, no
   `tailscale`, bare origin `regatta ./origin/regatta.git` cloned without `gh` auth).
+- test-env S1's landing review, round 2: `drop --node` refuses a shared guest name (the folder's or its `name`'s) once,
+  before any hypervisor read, as its dry run did; `words --all` skips a folder whose `ephemeral` is present at all (a
+  link whose target moved, a folder), as account-tokens and hail's peers do; `check` reports a `size` file that will
+  not read on the role's FAIL line and runs on; a pending create is one whose Incus operation has not ended; and the
+  reach file's hypervisor block sets `BatchMode yes` and `ConnectTimeout 30` before its `Include`, since no `-o` on
+  the command line reaches a `ProxyJump` hop. The sign-in volume is `<name>-signins`, after the guest's hostname.
 - ci-solid S3: updated `tests/test_check.sh` workflow matrix cases for `.github/ci/linux-routing.py` emitting bare-lane rows
   for every requested id (light-only, disabled and `CI_LINUX_ROUTING=off`), while keeping the empty-include fallback check.
 - The owner's claim keeps a slot for a slot-share peer (`<host>-antigravity`, `<host>-codex`) whose entry ranks ahead:
