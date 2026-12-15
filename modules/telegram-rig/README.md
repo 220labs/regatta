@@ -5,15 +5,15 @@ and lets a session message you back on Telegram. On a Mac you sit at it also rea
 sends as you, through Telegram's user API. It is the second messenger rig, after whatsapp-rig, with the
 same verbs, flags and exit codes. Two roads: the bot (`check`, `send --self`, `ideas`), with no dependency
 and nothing of your account; and the user road (`chats`, `read`, `send --to`), through Telethon, on a
-session of your account that one host holds.
+session of your account that one host holds. That session can also take ideas from Saved Messages.
 
 | Piece | What it does |
 | --- | --- |
-| `bin/telegram-rig check [--as-job]` | both roads: the credentials' files and modes, the bot's answer, no webhook, the pairing, the ideas intake on its host, the venv and this host's session; `--as-job` judges the bot road alone, as the scheduled job runs it, and proves the inbox writable with a dot-file; exits 0 when ready (what the user road lacks is owed, never a failure) |
+| `bin/telegram-rig check [--as-job]` | both roads and the selected ideas intake; `--as-job` requires only that intake's credentials and proves its inbox writable with a dot-file; exits 0 when ready (missing user credentials fail only when ideas needs them) |
 | `bin/telegram-rig bot set` | reads the bot's token on a terminal without echo, has Telegram vouch for it, and keeps it in a 0600 file |
 | `bin/telegram-rig bot pair` | prints a `t.me` link; the account that taps Start with it becomes the bot's owner; `--wait S`, `--replace`, `--skip-backlog` |
 | `bin/telegram-rig send --self TEXT` | a message from the bot to you; exits 0 only on Telegram's own copy of it, 3 if that never comes; `--dry-run` |
-| `bin/telegram-rig ideas` | files your messages to the bot into a Sparks inbox, one note each, with a reaction as your receipt; `--dry-run`, `--report [--days N]` |
+| `bin/telegram-rig ideas` | files text from the bot or Saved Messages into a Sparks inbox; the bot reacts as your receipt; `--dry-run`, `--report [--days N]` |
 | `bin/telegram-rig setup` | the user road's venv: Telethon and its dependencies, each by its pinned sha256; `--check` (the pins, the venv, how old PyPI's newest Telethon is), `--dry-run` |
 | `bin/telegram-rig api set` | reads your app's `api_id` and `api_hash` on a terminal without echo into a 0600 file |
 | `bin/telegram-rig login` | signs this host in to your account: the number, the code and the two-step password typed without echo; the session a 0600 file of this host's own |
@@ -103,6 +103,34 @@ to remove it. The job runs the main checkout's tool, so `--schedule` refuses whi
 checks ran (land the branch first). On Linux the timer needs linger to run with nobody logged in: `--schedule` turns
 it on, or names the `sudo loginctl enable-linger` line. `--check` also reads the job's last run and owes a failed one.
 
+**Saved Messages instead.** On a host with its own user session (set up below), add `"chats": ["self"]`
+inside `ideas` in the same config, keeping its inbox and host:
+
+```json
+{"ideas": {"inbox": "/path/to/a/sparks/inbox", "host": "<that host's short name>", "chats": ["self"]}}
+```
+
+Run `telegram-rig check --as-job` and `telegram-rig ideas --dry-run` before the next scheduled intake.
+The existing 15-minute job uses this config on its next run. This is the one account read permitted
+unattended; `chats`, `read` and `send --to` still refuse. It holds the shared session lock and requires
+the same credential modes, local session custody and venv. `ideas` and `check --as-job` need no bot token in
+this mode; plain `check` still judges the bot, which `send --self` and the fallback use. On the intake's host
+`check` fails on a missing app, venv or session; on any other host it owes them.
+Remove `ideas.chats` to use the bot fallback; `check` names the selected road. Other `chats` values refuse.
+
+The first run sets the cursor at the newest message and files nothing, as whatsapp-rig's does: years of Saved
+Messages are no backlog of ideas. `telegram-rig ideas --backfill N`, in your own terminal on a first run (no
+cursor yet), files the last N (up to 200) instead; it refuses under an unattended marker. Each later run reads
+the oldest 200 pending messages and reports any backlog for the next run. Text becomes
+`telegram-self-<message id>.md`, dated by its message, with no reaction or read receipt. A forward, a message
+sent through an inline bot, media (including captions) and blank messages are counted and left, as on the bot
+road. A message a session sends with `send --to self` is your text in Saved Messages and is filed like any other.
+The note is whole before `$REGATTA_STATE/telegram-rig/ideas-self.json` records its id: `last_id` is the newest
+filed message, `scanned_id` also passes skipped media and service messages so they cannot block later text.
+The cursor survives Sparks moving a note away; a cut before recording recovers the existing note.
+The same timing log and `ideas --report` cover both roads. A dry run leaves notes, cursor and log alone
+(opening the session and taking its lock can still write local session files).
+
 **Sparks' `notify`.** Sparks can message you through this bot: point its config's `"notify"` `"command"` at
 the full path to `bin/telegram-rig`, `["<path-to-regatta>/modules/telegram-rig/bin/telegram-rig", "send", "--self"]`
 (or a link in `.local/bin` under your home folder: `telegram-rig` is only on Bash `PATH` inside a Claude
@@ -150,8 +178,8 @@ sent to test it.
   Their messages stay unread on their side. There is no flag to mark a chat read: that would be a sixth call.
 - **Your own terminal, never a run.** `api set` and `login` read on a terminal only, without echo, and
   `chats`, `read`, `send --to` and `login` refuse under an unattended marker (`REGATTA_UNATTENDED`,
-  `CLAUDE_UNATTENDED`, `AUTOFINISH_CALLER_UNATTENDED`): a scheduled job or a dispatched run can never read
-  or speak as you. `setup` builds the venv only under your eye too (its `--check` and `--dry-run` run
+  `CLAUDE_UNATTENDED`, `AUTOFINISH_CALLER_UNATTENDED`). The sole exception is `ideas` reading Saved Messages
+  with `ideas.chats` set to `["self"]`. `setup` builds the venv only under your eye too (its `--check` and `--dry-run` run
   anywhere). The bot road still runs there.
 - **One host, one session.** The session lives in `$REGATTA_STATE/telegram-rig/user.session` (by default
   under `.local/state/regatta` in the home folder), mode 0600. Telegram invalidates a key used from two

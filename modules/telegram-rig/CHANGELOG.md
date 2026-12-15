@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Saved Messages intake (S8): set `ideas.chats` to `["self"]` on a host with its own session, then run
+  `check --as-job` and `ideas --dry-run`. The first run starts the cursor at the newest message and files
+  nothing (`ideas --backfill N`, attended, files the last N); later runs of the existing schedule read text
+  into `telegram-self-<id>.md`, oldest pending first in batches of 200, leaving forwards and messages sent
+  through a bot, with a durable local cursor, the shared session lock and the existing timing log/report. Only this account read runs unattended; other user verbs still refuse.
+  `check` names the selected road and the bot fallback (remove `ideas.chats`); on the intake's host it fails,
+  naming each, when the user road's app, venv or session is missing. No new Telegram call type, reaction or read acknowledgement.
+
 - Robot signature (owner, 2026-12-08): `send --to` appends a blank line and the robot's signature (`comms/signature`, by default `🤖 sent by an agent`, with any `@` before a handle dropped so Telegram never links `@acct-robot` as a mention of `@acct`) to a message to another chat (comms' `sign`, loaded through the core when it is there; with no comms the caller is non-household and the generic fallback line signs). Idempotent; `--to self` (Saved Messages), the bot road's `send --self`, a text ending in a marker from `comms/signoffs` stay unsigned (no per-message opt-out), and a household caller (`comms/signature-unsigned`, or when absent any registry scope holding `household`, which keeps its own sign-off) is never signed. Saved Messages named by its `#N` is signed: name it `self`. `lib/find_core.py` is the family's copy.
 
 - The user road (S5 of the telegram-rig design, 2026-12-07): `setup [--check|--dry-run]`, `api set`, `login`, `chats`,

@@ -1726,10 +1726,149 @@ def user_cases(T: Path, run, typed):
            "Devices" in ad.unreadable(sqlite3.DatabaseError("file is not a database"))), (True, True))
     contains("U15 a server error Telethon retried reaches the rig as itself", src, "raise_last_call_error=True")
 
+    write_api()
+    write_session()
+    saved_cases(T, run, fake, F)
+
     # U14 — nothing of the account reached any output: the api_hash, the number, the code
     check("U14 the api_hash printed nowhere", any(API_HASH in t for t in seen_text), False)
     check("U14 the number printed nowhere", any(PHONE in t for t in seen_text), False)
     check("U14 the code printed nowhere", any(CODE in t for t in seen_text), False)
+
+
+def saved_cases(T, run, fake, F):
+    """S8: the unattended Saved Messages job, its durable cursor, custody and oldest-first batches."""
+    import fcntl
+    st = T / "state" / "telegram-rig"
+    inbox = T / "saved-inbox"
+    inbox.mkdir()
+    cursor = st / "ideas-self.json"
+    cfg = {"ideas": {"inbox": str(inbox), "host": "alpha", "chats": ["self"]}}
+    write_config(T, cfg)
+    doc = fake_doc()
+    msgs = doc["dialogs"][0]["messages"]
+    msgs += [dict(msgs[0], id=2, text="", media="photo"), dict(msgs[0], id=3, text="second note")]
+    fake.write_text(json.dumps(doc))
+    for marker in ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED"):
+        rc, out, _ = run("ideas", "--dry-run", **dict(F, **{marker: "1"}))
+        check("S8 first dry run under %s says it would start at now, writes nothing" % marker,
+              (rc, "would start at now (message 3)" in out, list(inbox.iterdir()), cursor.exists()),
+              (0, True, [], False))
+        rc, _, err = run("ideas", "--backfill", "3", **dict(F, **{marker: "1"}))
+        check("S8 --backfill refused under %s" % marker, (rc, "--backfill" in err, cursor.exists()), (2, True, False))
+    rc, out, _ = run("ideas", **dict(F, CLAUDE_UNATTENDED="1"))
+    check("S8 first run starts the cursor at now and files nothing", (rc, "nothing filed" in out,
+          list(inbox.iterdir()), {k: json.loads(cursor.read_text())[k] for k in ("last_id", "scanned_id")}),
+          (0, True, [], {"last_id": 3, "scanned_id": 3}))
+    cursor.unlink()
+    for bad in ("0", "201"):
+        rc, _, err = run("ideas", "--backfill", bad, **F)
+        check("S8 --backfill %s refused" % bad, (rc, "1 to 200" in err), (2, True))
+    rc, out, _ = run("ideas", "--backfill", "3", **F)
+    check("S8 attended backfill files text, leaves media", (rc, sorted(p.name for p in inbox.iterdir())),
+          (0, ["telegram-self-1.md", "telegram-self-3.md"]))
+    check("S8 note content and message time", ((inbox / "telegram-self-1.md").read_text(),
+          int((inbox / "telegram-self-1.md").stat().st_mtime)), ("note to self\n", int(msgs[0]["at"])))
+    check("S8 cursor records newest filed message", json.loads(cursor.read_text())["last_id"], 3)
+    entry = json.loads((st / "ideas-log.jsonl").read_text().splitlines()[-1])
+    check("S8 timing log keeps counts and times only", (entry["filed"], entry["skipped"], len(entry["items"]),
+          "note to self" in json.dumps(entry)), (2, {"not text": 1}, 2, False))
+    rc, out, _ = run("ideas", "--backfill", "3", **F)
+    check("S8 --backfill past the first run is ignored", (rc, "first run only" in out, "0 ideas filed" in out),
+          (0, True, True))
+    msgs += [dict(msgs[0], id=4, text="fresh idea"), dict(msgs[0], id=5, text="their words", forward=True),
+             dict(msgs[0], id=6, text="@gif cats", via_bot=True)]
+    fake.write_text(json.dumps(doc))
+    rc, out, _ = run("ideas", **dict(F, CLAUDE_UNATTENDED="1"))
+    check("S8 unattended intake files the owner's text, leaves a forward and a bot's message",
+          (rc, sorted(p.name for p in inbox.iterdir()), json.loads(cursor.read_text())["scanned_id"]),
+          (0, ["telegram-self-1.md", "telegram-self-3.md", "telegram-self-4.md"], 6))
+    entry = json.loads((st / "ideas-log.jsonl").read_text().splitlines()[-1])
+    check("S8 forward and via-bot counted", entry["skipped"], {"forward": 1, "via a bot": 1})
+    for p in inbox.iterdir():
+        p.unlink()  # Sparks already moved them: the next run must trust its durable cursor
+    rc, out, _ = run("ideas", **F)
+    check("S8 second run files nothing twice", (rc, "0 ideas filed" in out, list(inbox.iterdir())), (0, True, []))
+    rc, _, err = run("read", "--chat", "self", **dict(F, CLAUDE_UNATTENDED="1"))
+    check("S8 read still refuses unattended", (rc, "refused under CLAUDE_UNATTENDED" in err), (2, True))
+    rc, out, _ = run("ideas", "--report", **F)
+    check("S8 report includes Saved Messages timing", (rc, "p90" in out), (0, True))
+    bot = T / "config" / "telegram-rig" / "bot.json"
+    bot.rename(bot.with_suffix(".held"))
+    rc, out, _ = run("check", "--as-job", **F)
+    check("S8 job check needs no bot and proves the inbox", (rc, "Saved Messages" in out, "bot fallback" in out,
+          "dot-file written and removed" in out), (0, True, True, True))
+    bot.with_suffix(".held").rename(bot)
+    sess = st / "user.session"
+    sess.rename(sess.with_suffix(".held"))
+    rc, out, _ = run("check", "--as-job", **F)
+    check("S8 job check without the session fails and names it", (rc, "FAIL  the user session" in out,
+          "Saved Messages intake needs it" in out), (1, True, True))
+    write_config(T, {"ideas": dict(cfg["ideas"], host="beta")})
+    rc, out, _ = run("check", **F)
+    check("S8 check on a host the intake does not run on owes the session, never fails on it",
+          (rc, "owed  the user session" in out, "FAIL  the user session" in out), (rc, True, False))
+    check("S8 check elsewhere: the session no failure", "Saved Messages intake needs it" in out, False)
+    write_config(T, cfg)
+    sess.with_suffix(".held").rename(sess)
+    held = os.open(str(st / "user.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        rc, _, err = run("ideas", **F)
+        check("S8 job holds the shared session lock", (rc, "another telegram-rig run" in err), (2, True))
+    finally:
+        os.close(held)
+    sess = st / "user.session"
+    sess.chmod(0o644)
+    rc, _, err = run("ideas", **F)
+    check("S8 loose session refused before the read", (rc, "looser than 600" in err), (2, True))
+    sess.chmod(0o600)
+    before = cursor.read_bytes()
+    bad = fake_doc(fail={"get_messages": "flood"}, flood=17)
+    fake.write_text(json.dumps(bad))
+    rc, _, err = run("ideas", **F)
+    check("S8 a wait leaves the cursor alone", (rc, "17s" in err, cursor.read_bytes()), (2, True, before))
+    doc["dialogs"][0]["messages"] = [dict(msgs[0], id=i, text="idea %d" % i) for i in range(4, 209)]
+    fake.write_text(json.dumps(doc))
+    rc, out, _ = run("ideas", **F)
+    check("S8 oldest pending batch, with more reported", (rc, len(list(inbox.iterdir())),
+          json.loads(cursor.read_text())["last_id"], "more waiting" in out), (0, 200, 206, True))
+    rc, _, _ = run("ideas", **F)
+    check("S8 next batch loses no older idea", (rc, len(list(inbox.iterdir())),
+          json.loads(cursor.read_text())["last_id"]), (0, 202, 208))
+    # Simulate a cut between publishing the note and recording it: the note is recovered, never suffixed.
+    cursor.write_text(json.dumps({"last_id": 207, "scanned_id": 207}))
+    rc, out, _ = run("ideas", **F)
+    check("S8 cut run recovers existing note", (rc, "1 filed before" in out,
+          (inbox / "telegram-self-208-2.md").exists()), (0, True, False))
+    cursor.write_text("broken")
+    rc, _, err = run("ideas", **F)
+    check("S8 unreadable cursor refuses", (rc, "cursor" in err, "does not read" in err), (2, True, True))
+    for chats in ([], None, ["Crew chat"], ["self", "Crew chat"]):
+        write_config(T, {"ideas": dict(cfg["ideas"], chats=chats)})
+        rc, _, err = run("ideas", **F)
+        check("S8 config cannot widen the unattended read: %r" % chats, (rc, "ideas.chats" in err), (2, True))
+    write_config(T, cfg)
+    # Exercise the real adapter's new history mode, including service-message progress, with no Telethon import.
+    from types import SimpleNamespace
+    mod = load_tool()
+    ad = object.__new__(mod.TelethonAdapter)
+    seen = []
+    class Service:
+        id = 9
+    ad.client = SimpleNamespace(get_messages=lambda *args, **kw: seen.append((args, kw)) or [Service()])
+    ad.run = lambda x: x
+    ad.types = SimpleNamespace(MessageService=Service)
+    page = ad.history("self", None, None, after=8)
+    check("S8 real history uses oldest-first exclusive cursor and advances over service messages",
+          (seen, page), ([(('me',), {"limit": 201, "min_id": 8, "reverse": True})],
+                         {"rows": [], "more": False, "next_id": 9}))
+    fwd = SimpleNamespace(id=10, media=None, out=True, sender=None, date=None, message="theirs", fwd_from=object(),
+                          via_bot_id=None)
+    ad.client = SimpleNamespace(get_messages=lambda *args, **kw: [fwd])
+    check("S8 real history marks a forward and a bot's message for the intake",
+          [(r["forward"], r["via_bot"], r["text"]) for r in ad.history("self", None, None, after=9)["rows"]],
+          [(True, False, "theirs")])
 
 
 if __name__ == "__main__":

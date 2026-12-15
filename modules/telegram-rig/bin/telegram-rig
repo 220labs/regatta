@@ -2,11 +2,11 @@
 """telegram-rig — the owner's Telegram from a session: the bot road and the user road.
 
   telegram-rig check [--as-job]             both roads' credentials, the bot's answer, the pairing, the ideas intake; exit 0 ready
-                                            (--as-job: the bot road alone, as the scheduled job runs it, its inbox proved writable)
+                                            (--as-job: the selected intake road, its inbox proved writable)
   telegram-rig bot set                      the bot's token, typed on a terminal without echo, into bot.json (0600)
   telegram-rig bot pair [--wait S] [--replace] [--skip-backlog]   a t.me link: whoever starts the bot with it owns it
   telegram-rig send --self TEXT [--dry-run] a message from the bot to the paired owner, proved by Telegram's copy
-  telegram-rig ideas [--dry-run | --report [--days N]]  the owner's messages to the bot → Sparks, or the lag report
+  telegram-rig ideas [--dry-run | --backfill N | --report [--days N]]  the bot or Saved Messages → Sparks, or the lag report
   telegram-rig setup [--check|--dry-run]    the user road's venv: Telethon and its three dependencies, pinned by hash
   telegram-rig api set                      the app's api_id and api_hash, typed without echo, into api.json (0600)
   telegram-rig login                        this host's own session of the owner's account, on a terminal
@@ -27,7 +27,8 @@ no `api_id`, no account session, no venv. Its token opens the bot's own chats an
 that `setup` builds; those verbs re-exec under it, and the bot road never imports it.
 
 The user road is a key to the whole account, so it is the owner's and this host's alone. `api set` and `login`
-run on a terminal only, and they and the user verbs refuse under an unattended marker. The session is this host's
+run on a terminal only, and they and the user verbs refuse under an unattended marker, except `ideas` reading
+Saved Messages when ideas.chats is ["self"]. The session is this host's
 own file: a link, or a folder a sync service carries, is refused (one key used from two places is invalidated),
 and `login` never overwrites one; one user verb runs at a time on a host. The rig makes five calls and no others:
 who am I, the dialog list, a chat's history, send a text, one message by id (Telethon's own connect adds its
@@ -50,6 +51,15 @@ cannot write refuses before any note. Telegram keeps an unfetched update 24 hour
 intake's host when its last run is over 12 hours old. Only one host may poll a bot (two would split the ideas
 between them), so `ideas.host` names it and `ideas` refuses anywhere else; on that host one run at a time.
 
+With `ideas.chats` set to ["self"] (no other value is taken), `ideas` reads Saved Messages instead, through this
+host's own account session: the one account read that runs under an unattended marker, with the user verbs'
+custody checks and their session lock. Its first run sets a cursor at the newest message and files nothing
+(`--backfill N`, attended only, files the last N instead); each later run reads the next 200 after the cursor,
+oldest first, through the same history call (R13's five calls, no sixth, so no reaction and no read receipt).
+Text the owner typed becomes `telegram-self-<id>.md`; a forward, a message sent through a bot, media and blank
+text are counted and left, as on the bot road. `ideas-self.json` beside the bot's state records `last_id` (the
+newest filed) and `scanned_id` (past skipped and service messages too), each moved only once the note is whole.
+
 Credentials, each a file of mode 0600 that no verb prints (a looser mode, or a link, is refused): the bot's token
 in `$REGATTA_CONFIG/telegram-rig/bot.json` and the app's `api_id` and `api_hash` in `api.json` beside it (by
 default `.config/regatta` in the home folder); the user session in `$REGATTA_STATE/telegram-rig/user.session`.
@@ -58,7 +68,7 @@ three that read a credential read it on a terminal only, without echo, so it rea
 Telegram's own words are scrubbed of the token before any refusal quotes them.
 
 Config: `$REGATTA_CONFIG/telegram-rig/config.json`:
-  {"ideas": {"inbox": "<a Sparks inbox>", "host": "<the one host that polls>"}}
+  {"ideas": {"inbox": "<a Sparks inbox>", "host": "<the one host that polls>", "chats": ["self"] (optional)}}
 State (the messages filed lately and the last run, the chats' local numbers, the user road's venv):
 `$REGATTA_STATE/telegram-rig/` (by default `.local/state/regatta` in the home folder).
 
@@ -67,7 +77,7 @@ TELEGRAM_RIG_HOST (this host's name), TELEGRAM_RIG_POLL (seconds between `bot pa
 TELEGRAM_RIG_TIMEOUT (seconds for one call; on the user road for its connection, and six times it for
 any one request), TELEGRAM_RIG_PYPI (PyPI's base URL for `setup --check`: PyPI's
 own or a loopback address), TELEGRAM_RIG_USER_FAKE (a JSON file the suite's fake adapter plays the user API
-from, in place of Telethon; read only where no unattended marker is set).
+from, in place of Telethon; user verbs still meet their unattended refusal).
 """
 import argparse
 import base64
@@ -202,6 +212,14 @@ def ideas_config() -> dict:
     if not isinstance(cfg, dict):
         raise Refused("ideas in the config is not an object: {\"inbox\": …, \"host\": …}")
     return cfg
+
+
+def ideas_self(cfg: dict) -> bool:
+    if "chats" not in cfg:
+        return False
+    if cfg["chats"] != ["self"]:
+        raise Refused('ideas.chats takes only ["self"] (Saved Messages); omit chats for the bot')
+    return True
 
 
 def host_name() -> str:
@@ -462,7 +480,8 @@ def check_intake(cfg: dict, as_job: bool, ok: bool) -> int:
     if not host:
         print("owed  ideas.host: not set — two hosts polling one bot would split the ideas between them")
     try:
-        last = read_state().get("last_run")
+        saved = ideas_self(cfg)
+        last = (read_self_state() if saved else read_state()).get("last_run")
     except Refused as e:
         print("FAIL  the intake's state: %s" % e)
         return 1
@@ -476,22 +495,40 @@ def check_intake(cfg: dict, as_job: bool, ok: bool) -> int:
                   % (stamp(last), span(age)))
         else:
             print(("ok    " if fresh else "FAIL  ") + "the intake's last run: %s, %s ago%s"
-                  % (stamp(last), span(age), "" if fresh else " — over 12 h: Telegram drops an idea unfetched for 24 h"))
+                  % (stamp(last), span(age), "" if fresh else " — over 12 h: check the intake's schedule" if saved else
+                                        " — over 12 h: Telegram drops an idea unfetched for 24 h"))
             ok = ok and fresh
     return 0 if ok else 1
 
 
 def cmd_check(a: argparse.Namespace) -> int:
     as_job = bool(getattr(a, "as_job", False))
-    bot = check_bot(as_job)
-    if as_job:  # the scheduled job is the bot road's `ideas`: the user road is no part of its readiness
+    try:
+        cfg = ideas_config()
+        saved = ideas_self(cfg)
+    except Refused as e:
+        print("FAIL  the ideas road: %s" % e)
+        return 1
+    print("ok    the ideas road: %s" % ('Saved Messages; omit ideas.chats to use the bot fallback' if saved else
+                                          'the bot; ideas.chats = ["self"] selects Saved Messages'))
+    try:
+        host = ideas_host(cfg)
+    except Refused:
+        host = ""  # check_intake names it
+    need = saved and (not host or host == host_name())  # the session is needed only where the intake runs
+    if as_job and saved:
+        return check_intake(cfg, True, check_user(required=need))
+    bot = check_bot(as_job, intake=not saved)
+    if as_job:
         return bot
     print()
-    user = check_user()
+    user = check_user(required=need)
+    if saved:
+        return check_intake(cfg, False, bot == 0 and user)
     return 0 if bot == 0 and user else 1
 
 
-def check_bot(as_job: bool = False) -> int:
+def check_bot(as_job: bool = False, intake: bool = True) -> int:
     ok = True
     p = bot_file()
     why = cred_problem(p)
@@ -538,7 +575,7 @@ def check_bot(as_job: bool = False) -> int:
     except Refused as e:
         print("FAIL  the ideas intake: %s" % e)
         return 1
-    return check_intake(cfg, as_job, ok)
+    return check_intake(cfg, as_job, ok) if intake else (0 if ok else 1)
 
 
 def cmd_bot_set(a: argparse.Namespace) -> int:
@@ -838,7 +875,7 @@ def report_ideas(days: int) -> int:
     now = time.time()
     cutoff = now - days * 86400
     recent = [r for r in entries if r["at"] >= cutoff]
-    last_run = read_state().get("last_run")
+    last_run = (read_self_state() if ideas_self(ideas_config()) else read_state()).get("last_run")
     if last_run is None and entries:
         last_run = entries[-1]["at"]
     runs = len(recent)
@@ -932,11 +969,11 @@ def intake_lock() -> int:
     return fd
 
 
-def note_name(inbox: Path, message_id: int, text: str) -> tuple:
+def note_name(inbox: Path, message_id: int, text: str, road: str = "bot") -> tuple:
     """(name, already): telegram-bot-<message id>.md, or with -2, -3… where another message's note holds the name (a
     new bot, or a new pairing, numbers its messages from 1 again); already when a note of that name holds exactly
     this text, which a run cut between the note and its record left: it is this message's own, never a second one."""
-    name, n = "telegram-bot-%d.md" % message_id, 1
+    name, n = "telegram-%s-%d.md" % (road, message_id), 1
     while (inbox / name).exists():
         try:
             if (inbox / name).read_bytes() == (text + "\n").encode("utf-8"):  # bytes: a \r reads back as it was
@@ -946,7 +983,7 @@ def note_name(inbox: Path, message_id: int, text: str) -> tuple:
             raise Refused("the note %s does not read (%s): nothing more filed, the updates stay unconfirmed for "
                           "the next run" % (inbox / name, getattr(e, "strerror", None) or e))
         n += 1
-        name = "telegram-bot-%d-%d.md" % (message_id, n)
+        name = "telegram-%s-%d-%d.md" % (road, message_id, n)
     return name, False
 
 
@@ -974,6 +1011,15 @@ def cmd_ideas(a: argparse.Namespace) -> int:
     if a.report:
         return report_ideas(a.days)
     cfg = ideas_config()
+    if a.backfill is not None:
+        if not ideas_self(cfg):
+            raise Refused("--backfill is for the Saved Messages road (ideas.chats = [\"self\"]): the bot reads what "
+                          "Telegram still holds")
+        if not 1 <= a.backfill <= HISTORY_CAP:
+            raise Refused("--backfill takes 1 to %d" % HISTORY_CAP)
+        marker = unattended()
+        if marker:
+            raise Refused("--backfill files old Saved Messages: the owner's, refused under %s" % marker)
     if not cfg.get("inbox"):
         raise Refused("no ideas.inbox in the config: where Sparks reads written notes")
     host, here = ideas_host(cfg), host_name()
@@ -982,6 +1028,16 @@ def cmd_ideas(a: argparse.Namespace) -> int:
     inbox = ideas_inbox(cfg)
     if not inbox.is_dir():
         raise Refused("the ideas inbox %s is not a folder" % inbox)
+    if ideas_self(cfg):
+        ad = saved_road()
+        lock = None
+        try:
+            lock = None if a.dry_run else intake_lock()
+            return intake_self(a, inbox, ad)
+        finally:
+            ad.close()
+            if lock is not None:
+                os.close(lock)
     bot = load_bot()
     owner = bot.get("owner")
     if not owner:
@@ -994,6 +1050,94 @@ def cmd_ideas(a: argparse.Namespace) -> int:
     finally:
         if lock is not None:
             os.close(lock)
+
+
+def self_state_file() -> Path:
+    return state_dir() / "ideas-self.json"
+
+
+def read_self_state() -> dict:
+    p = self_state_file()
+    if not p.exists():
+        return {"last_id": 0, "scanned_id": 0}
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or not all(is_int(doc.get(k)) and doc[k] >= 0 for k in ("last_id", "scanned_id")):
+            raise ValueError("not a cursor of message ids")
+        if doc["last_id"] > doc["scanned_id"]:
+            raise ValueError("filed cursor exceeds scanned cursor")
+        if "last_run" in doc and (not is_num(doc["last_run"]) or not 0 <= doc["last_run"] <= time.time() + 86400):
+            raise ValueError("last_run is not a time")
+        return doc
+    except (OSError, ValueError) as e:
+        raise Refused("the Saved Messages cursor %s does not read (%s): fix it before filing" % (p, e))
+
+
+def intake_self(a: argparse.Namespace, inbox: Path, ad: object) -> int:
+    first = not self_state_file().exists()
+    st = read_self_state()
+    if not first and a.backfill is not None:
+        print("--backfill is for a first run only: the cursor %s holds, so it is ignored" % self_state_file())
+    if first:  # start at now, as whatsapp-rig does: years of Saved Messages are no backlog of ideas
+        newest = talk("Saved Messages history", ad.history, "self", a.backfill or 1, None)["rows"]
+        top = newest[-1]["id"] if newest else 0
+        start = newest[0]["id"] - 1 if a.backfill and newest else top
+        if a.backfill is None:
+            if not a.dry_run:
+                write_atomic(self_state_file(), json.dumps({"last_id": top, "scanned_id": top,
+                                                            "last_run": time.time()}) + "\n")
+            print("first run: the cursor %s at now (message %d); nothing filed — --backfill N, in a terminal, files "
+                  "the last N%s" % ("would start" if a.dry_run else "starts", top,
+                                    "; run `telegram-rig ideas` now to start it: a message typed before is not filed"
+                                    if a.dry_run else ""))
+            return 0
+        st = {"last_id": start, "scanned_id": start}
+    if not a.dry_run:
+        write_atomic(self_state_file(), json.dumps(st) + "\n")  # prove writable before any note
+        set_aside_bad_log()
+    page = talk("Saved Messages history", ad.history, "self", None, None, after=st["scanned_id"])
+    filed = again = 0
+    skipped, items = {}, []
+    for m in page["rows"]:
+        text = m.get("text")
+        kind = ("forward" if m.get("forward") else  # another's words, though the owner saved them
+                "via a bot" if m.get("via_bot") else
+                "not text" if m.get("media") or not isinstance(text, str) or not encodes(text) else
+                "blank" if not text.strip() else "idea")
+        if kind != "idea":
+            skipped[kind] = skipped.get(kind, 0) + 1
+            continue
+        text = text.strip()
+        date = m["at"] if is_num(m.get("at")) else time.time()
+        name, there = note_name(inbox, m["id"], text, "self")
+        if a.dry_run:
+            print("would %s %s (%s)" % ("record" if there else "file", name, stamp(date)))
+        elif not there:
+            tmp = inbox / (".%s.%d.part" % (name, os.getpid()))
+            try:
+                tmp.write_text(text + "\n", encoding="utf-8")
+                os.utime(tmp, (date, date))
+                os.replace(tmp, inbox / name)
+            finally:
+                if tmp.exists():
+                    tmp.unlink()
+            items.append({"msg_at": date, "filed_at": round(time.time(), 3)})
+            print("filed %s (%s)" % (name, stamp(date)))
+        again += int(there)
+        filed += int(not there)
+        if not a.dry_run:
+            st.update(last_id=m["id"], scanned_id=m["id"])
+            write_atomic(self_state_file(), json.dumps(st) + "\n")  # note whole before its durable record/cursor
+    if not a.dry_run:
+        now = time.time()
+        st.update(scanned_id=page["next_id"], last_run=now)  # media and service messages cannot block the next batch
+        write_atomic(self_state_file(), json.dumps(st) + "\n")
+        append_log({"at": round(now, 3), "filed": filed, "again": again, "skipped": skipped, "items": items}, now)
+    print("%d %s%s; %d filed before; %d left%s" % (filed, "would file" if a.dry_run else
+          ("idea filed" if filed == 1 else "ideas filed"),
+          "; nothing written, no cursor moved" if a.dry_run else "", again, sum(skipped.values()),
+          "; more waiting for the next run" if page["more"] else ""))
+    return 0
 
 
 def confirm_updates(api: "Api", updates: list, now: float) -> str:
@@ -1229,8 +1373,13 @@ def user_road(verb: str) -> object:
     """The checks every user verb meets before Telegram, then the adapter: the owner's account, on this host."""
     marker = unattended()
     if marker:
-        raise Refused("%s reads or speaks as the owner's own account: refused under %s (only the bot road runs "
-                      "unattended)" % (verb, marker))
+        raise Refused("%s reads or speaks as the owner's own account: refused under %s (only the bot road "
+                      "and ideas on Saved Messages run unattended)" % (verb, marker))
+    return saved_road()
+
+
+def saved_road() -> object:
+    """Custody for user verbs and the sole unattended account read: ideas from Saved Messages."""
     api = load_api()
     if not os.environ.get("TELEGRAM_RIG_USER_FAKE"):
         reexec()
@@ -1272,7 +1421,7 @@ def session_lock() -> None:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
-        raise Refused("another telegram-rig run is using this host's session (chats, read, send --to or login): try "
+        raise Refused("another telegram-rig run is using this host's session (chats, read, send --to, ideas or login): try "
                       "again when it ends")
     LOCK.append(fd)
 
@@ -1500,10 +1649,18 @@ class TelethonAdapter:
                          "last": d.date.timestamp() if d.date else None, "unread": d.unread_count or 0})
         return rows
 
-    def history(self, key: object, last: "int | None", since: "float | None") -> dict:
+    def history(self, key: object, last: "int | None", since: "float | None", *, after: "int | None" = None) -> dict:
         """{"rows": the newest `last` (or HISTORY_CAP) messages, oldest first, those after `since` where it is given;
         "more": whether older ones after `since` may be left out}. Service messages are fetched and dropped."""
         want = last or HISTORY_CAP
+        if after is not None:  # intake: oldest pending first, no gap when the backlog exceeds one batch
+            raw = [m for m in self.run(self.client.get_messages(self.peer(key), limit=want + 1,
+                                                               min_id=after, reverse=True)) if m is not None]
+            batch = raw[:want]
+            return {"rows": [dict(self.row(m), forward=getattr(m, "fwd_from", None) is not None,
+                                  via_bot=bool(getattr(m, "via_bot_id", None)))
+                             for m in batch if not isinstance(m, self.types.MessageService)],
+                    "more": len(raw) > want, "next_id": batch[-1].id if batch else after}
         raw = [m for m in self.run(self.client.get_messages(self.peer(key), limit=want + SLACK)) if m is not None]
         rows = [self.row(m) for m in reversed(raw) if not isinstance(m, self.types.MessageService)]
         if since is not None:
@@ -1592,11 +1749,15 @@ class FakeAdapter:
         rows.sort(key=lambda r: -(r["last"] or 0))
         return rows[:limit]
 
-    def history(self, key: object, last: "int | None", since: "float | None") -> list:
+    def history(self, key: object, last: "int | None", since: "float | None", *, after: "int | None" = None) -> dict:
         d = self.dialog(key)
         self.call("get_messages")
         want = last or HISTORY_CAP
         msgs = sorted(d.get("messages", []), key=lambda m: m["id"])
+        if after is not None:
+            msgs = [m for m in msgs if m["id"] > after]
+            batch = msgs[:want]
+            return {"rows": batch, "more": len(msgs) > want, "next_id": batch[-1]["id"] if batch else after}
         if since is not None:
             msgs = [m for m in msgs if m["at"] > since]
         return {"rows": msgs[-want:], "more": len(msgs) > want}
@@ -1639,10 +1800,10 @@ class FakeAdapter:
             raise Unreached("fake: lost after the sign-in")
 
 
-def talk(what: str, fn: "callable", *args: object) -> object:
+def talk(what: str, fn: "callable", *args: object, **kwargs: object) -> object:
     """A user-API call whose failure is a refusal, a wait never retried."""
     try:
-        return fn(*args)
+        return fn(*args, **kwargs)
     except Flood as e:
         raise Refused("Telegram asks to %s before %s (FLOOD_WAIT): not retried" % (e.wait, what))
     except NotSignedIn:
@@ -2072,12 +2233,16 @@ def cmd_setup(a: argparse.Namespace) -> int:
     return 0
 
 
-def check_user() -> bool:
-    """The user road's lines in `check`: what is absent is owed, never a failure; what is wrong fails."""
+def check_user(required: bool = False) -> bool:
+    """The user road's lines in `check`: what is absent is owed, never a failure, unless `required` (the Saved
+    Messages intake runs here and needs it); what is wrong fails."""
     ok = True
+    absent, needs = ("FAIL  ", " — the Saved Messages intake needs it here") if required else ("owed  ", "")
     why = cred_problem(api_file())
     if why == "absent":
-        print("owed  the user road's app: no api_id here — `telegram-rig api set` (chats, read and send --to wait for it)")
+        ok = not required
+        print(absent + "the user road's app: no api_id here — `telegram-rig api set` (chats, read and send --to wait "
+              "for it)" + needs)
     else:
         try:
             load_api()
@@ -2090,9 +2255,10 @@ def check_user() -> bool:
     except Refused as e:
         print("FAIL  the user road's pins: %s" % e)
         return False
-    why = venv_problem(p)
+    why = "" if required and os.environ.get("TELEGRAM_RIG_USER_FAKE") else venv_problem(p)
     if why == "absent":
-        print("owed  the user road's venv: not set up — `telegram-rig setup`")
+        ok = ok and not required
+        print(absent + "the user road's venv: not set up — `telegram-rig setup`" + needs)
     elif why:
         print("FAIL  the user road's venv %s: %s — remove it and `telegram-rig setup` again" % (venv_dir(), why))
         ok = False
@@ -2106,10 +2272,13 @@ def check_user() -> bool:
         print("ok    the user session: present (mode %03o), this host's own — a machine that holds the account's key"
               % stat.S_IMODE(os.stat(str(session_file())).st_mode))
     elif why:
-        print("note  the user session: none, and `login` would refuse here: %s" % why)
+        print(("FAIL  " if required else "note  ") + "the user session: none, and `login` would refuse here: %s%s"
+              % (why, needs))
+        ok = ok and not required
     else:
-        print("owed  the user session: none on this host — `telegram-rig login` in a terminal, only where the account's "
-              "key may live")
+        print(absent + "the user session: none on this host — `telegram-rig login` in a terminal, only where the "
+              "account's key may live" + needs)
+        ok = ok and not required
     return ok
 
 
@@ -2156,6 +2325,8 @@ def main(argv: "list | None" = None) -> int:
     i = vs.add_parser("ideas")
     i.add_argument("--dry-run", action="store_true")
     i.add_argument("--report", action="store_true", help="summarize runs, counts and filing lag from the state log")
+    i.add_argument("--backfill", type=int, metavar="N",
+                   help="Saved Messages' first run only, attended: file the last N (1 to 200) instead of starting at now")
     i.add_argument("--days", type=int, default=REPORT_DAYS, help="days to include in --report (default 7)")
     i.set_defaults(fn=cmd_ideas)
     su = vs.add_parser("setup")
