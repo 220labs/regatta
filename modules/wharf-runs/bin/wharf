@@ -721,7 +721,7 @@ def remote_refusal(s):
     h = s["host"]
     doc = "docs/wharf-on-orca-2026-10-17.md S3"
     if s.get("provider") == "claude-code":
-        return "host: %s — a claude-code step there starts by `dispatch --pin %s --why ...`, not from apply yet (%s)" % (h, h, doc)
+        return "host: %s — a claude-code step there starts by `dispatch --pin %s --why \"blueprint: ...\"` (held where %s declares `blueprint`), not from apply yet (%s)" % (h, h, h, doc)
     ok = paired(h)
     if ok is None:
         return "host: %s — Orca could not list its environments (orca environment list)" % h

@@ -5,6 +5,10 @@ the ref's component, docs/dispatch-queue-ref-2026-10-25.md). bin/dispatch calls 
 holds the one home of (this host, the cap, the job's script, the label prefix); nobody else needs to.
 
     dispatch-queue home                    the queue's home (a URL or a path), exit 1 when there is none
+    dispatch-queue pin-check --pin HOST --why TEXT [--branch B]
+                                           dispatch's typed root pin check: 0 and the id for a declared
+                                           reason (the overlay's for HOST, or a module's whose pattern takes
+                                           B), else 3 with the demotion line; no queue read or write
     dispatch-queue enqueue --repo R --branch B [--priority P [--inherit-priority]] [--pin HOST [--why TEXT] | --prefer HOST | --prefer-berth] [--needs a,b] [--by SID] [--cwd DIR]
                    [--arg=FLAG]... [--env K=V]... [--refused WHY] [--after B2]... [--claim] CTX
                                            one entry per branch (a later one replaces a queued one); with
@@ -5923,11 +5927,15 @@ def ledger_put(entries, k, cur, new, op):
             # the holder's own --next: the job's next step, its arguments and brief kept, taken at its built settle;
             # its put's id rides with it, so a replay is no new put and the step it becomes carries that id
             cur["next"] = {f: v for f, v in new.items() if f not in LEDGER_FIELDS + ("state", "key")}
+            if op.get("pin_demoted"):
+                cur["next"]["pin_demoted"] = True
             return True, "next recorded"
         if op.get("replace"):
             # a person's --replace (enqueue refuses it to an unattended caller): the job is replaced once its run settles;
             # a replay of the one already held moved nothing above
             cur["replace"] = {f: v for f, v in new.items() if f not in ("state",)}
+            if op.get("pin_demoted"):
+                cur["replace"]["pin_demoted"] = True
             return True, "replace recorded"
         if on and _low(new.get("from")) == on and cur.get("state") == "waiting" \
                 and not (op.get("dead") and _match(cur, op["dead"])):
@@ -6052,6 +6060,7 @@ def ledger_replace(entries, k, cur, live=None, keep_on=None, t=None, ran_on=None
     holds the branch and the put names no host, as today's road prefers the host it ran on. T stamps freed_at where no
     run holds the branch any more, so the preference's grace starts at the run's end (free_fields)."""
     rep = dict(_as_dict(cur.get("replace")))
+    pin_demoted = rep.pop("pin_demoted", False)   # the deferred put's word, consumed before it becomes an entry
     rep.update(state="queued", lease_n=_whole(cur.get("lease_n")), session="")
     for f in CLAIM_FIELDS + ("next", "replace", "park", "proof", "not_before", "continue"):
         rep.pop(f, None)
@@ -6069,7 +6078,7 @@ def ledger_replace(entries, k, cur, live=None, keep_on=None, t=None, ran_on=None
     on = (live or {}).get("running_on") or keep_on
     src = live or cur
     pin = _low(rep.get("host"))
-    if (not pin or held_same(rep, src)) and src.get("pin_kind") == "typed" and src.get("host") \
+    if not pin_demoted and (not pin or held_same(rep, src)) and src.get("pin_kind") == "typed" and src.get("host") \
             and _low(rep.get("prefer") or src["host"]) == _low(src["host"]):
         # a --pin step taken over with no word on where: still pinned (today's --replace road), at a settle too
         rep.update(host=src["host"], pin_kind="typed")
@@ -6513,6 +6522,8 @@ def ledger_settle(entries, k, cur, op):
 def ledger_take_next(cur, nxt, ran_on, t):
     """CUR becomes the next step of the same job, NXT its recorded --next put: a budget of its own, in the same write;
     its arguments are its put's. RAN_ON is the host the step ran on ("-" for none: a proof by any host)."""
+    nxt = dict(nxt)
+    pin_demoted = nxt.pop("pin_demoted", False)   # retained through the wait, never on the active step
     cur.pop("not_before", None)
     # a typed pin the put does not move stays, as today's --next road keeps it (a host only it reaches)
     pin = {f: cur.get(f) for f in ("host", "pin_kind", "pin_why") if cur.get(f)} if cur.get("pin_kind") == "typed" else {}
@@ -6522,7 +6533,7 @@ def ledger_take_next(cur, nxt, ran_on, t):
     cur.update(nxt)
     ledger_free(cur)   # the run settled: a running_on its put kept holds nothing now
     # a typed pin only: a held one (pinned_why) was that worktree's work, which the built proof put on origin
-    if (not cur.get("host") or held_same(cur, pin)) and pin.get("host") \
+    if not pin_demoted and (not cur.get("host") or held_same(cur, pin)) and pin.get("host") \
             and _low(cur.get("prefer") or pin["host"]) == _low(pin["host"]):
         for f in ("host", "pin_kind", "pin_why"):
             cur.pop(f, None)
@@ -7186,7 +7197,7 @@ def apply_op(entries, op):
                     for f in ("vendor_pending_retries", "vendor_pending_at") + (() if ledger(cur) else ("not_before",)):
                         if cur.get(f) and not new.get(f):
                             new[f] = cur[f]
-            if (not new.get("host") or held_same(new, cur)) and not (fin != cur_fin) \
+            if not op.get("pin_demoted") and (not new.get("host") or held_same(new, cur)) and not (fin != cur_fin) \
                     and cur.get("pin_kind") == "typed" and cur.get("host") and new.get("by") and new.get("by") == cur.get("by") \
                     and (new.get("prefer") or cur["host"]).lower() == cur["host"].lower():   # an --on elsewhere is a newer word
                 # S12: the same session's step again (a re-issued --next) keeps the typed pin its first --next took
@@ -7290,7 +7301,7 @@ def apply_op(entries, op):
             # claim takes it until the run in hand ends (branch_word's free, the sweep's)
             new["running_on"] = cur.get("running_on")
             keep_host_activity(new, cur)
-            if (not pin or held_same(new, cur)) and cur.get("pin_kind") == "typed" \
+            if not op.get("pin_demoted") and (not pin or held_same(new, cur)) and cur.get("pin_kind") == "typed" \
                     and cur.get("host") and (new.get("prefer") or cur["host"]).lower() == cur["host"].lower():
                 # S12: a --pin step taken over with no word on where: still pinned (a live system only there)
                 pin = cur["host"].lower()
@@ -7323,7 +7334,7 @@ def apply_op(entries, op):
             # of another kind — held_here's one step, a pre-S12 --next's, a login's (its --next names the login) —
             # or one transient end would pin the whole chain for good (the second landing review)
             # (a held pin of the put's own, pinned_why with no kind, is no word against it: the typed pin wins)
-            if (not pin or held_same(new, cur)) and cur.get("pin_kind") == "typed" \
+            if not op.get("pin_demoted") and (not pin or held_same(new, cur)) and cur.get("pin_kind") == "typed" \
                     and cur.get("host") and (new.get("prefer") or cur["host"]).lower() == cur["host"].lower():
                 pin = cur["host"].lower()
                 new["pin_kind"] = "typed"
@@ -14660,6 +14671,10 @@ def cmd_enqueue(a, ctx):
         # one-shot's): unguarded, it replaced a live session's queued step of the branch (S3's in-round review 2;
         # S4); dispatch's queue_refused reads the busy answer as the step queued already
         put["guard"] = a.by or ""
+    if getattr(a, "pin_demoted", False):
+        # A root pin explicitly demoted to a preference must not recover an older typed pin.
+        # Keep this on the operation (including outbox replay), never on the next step's entry.
+        put["pin_demoted"] = True
     if shared_store is not None and isinstance(store, Local):
         try:
             r = local_fallback_put(store, shared_store, put, drop_unread=True)
@@ -18174,6 +18189,7 @@ def _list_json_row(s, k, e, floor, notes, t_now, health=None):
                finish_hold=floor_refusal(e) if e.get("state") == "queued" else None,
                # the repo's open-PR hold (wip-limit), the stored one where the count does not read
                wip_hold=listed_wip_hold(e, floor, open_fleet(s), scope_of_store(s)) if e.get("state") == "queued" else None,
+               pin_reason_undeclared=undeclared_pin(e),
                uncertain=unc)
     if unc:
         row["unseen_s"] = uage
@@ -18195,6 +18211,104 @@ def _store_health_map(rs: list[Any], now_t: Optional[int] = None) -> dict[str, d
         if s.name not in healths:
             healths[s.name] = store_blame(s, entries={kk: ee for ss, kk, ee in rs if ss.name == s.name}, now_t=now_t)
     return healths
+
+
+PIN_ID = r"[a-z][a-z0-9-]{0,39}"
+
+
+@lru_cache(maxsize=None)
+def _overlay_pin_reasons() -> dict[str, frozenset]:
+    """{host: ids} of `wharf-runs/pin-reasons`, read once a process (a listing asks for every entry: review-1's
+    finding 10). `host:id description`, the overlay's split words included; a bare `host:id` declares too, and so does
+    one whose description the core's reader cuts as a note (`(…`, `# …`) or splits at a word ending in `:` (finding 4).
+    An unreadable key declares nothing."""
+    lines, why = common.config_read("wharf-runs/pin-reasons")
+    if why:
+        return {}
+    out: dict[str, set] = {}
+    for name, value in common.config_entries(lines):
+        words = value.split(maxsplit=1)
+        if name and words and re.fullmatch(PIN_ID, words[0]):
+            out.setdefault(name, set()).add(words[0])
+    return {h: frozenset(ids) for h, ids in out.items()}
+
+
+@lru_cache(maxsize=None)
+def module_pin_reasons() -> tuple:
+    """((id, branch pattern), …) the modules declare in their own `settings/pin-reasons.json` (review-1's pick a): a
+    standing reason a module's own runs carry, such as shakedown's canary rows. Public code names no host, so a module's
+    reason holds on any host, and only for the branches its `branch` pattern matches whole; an entry with no pattern,
+    or a file that does not read, declares nothing. The overlay's map stays the owner's word for every other pin."""
+    bases = []
+    root = common.regatta_root()
+    for b in ([root / "modules"] if root else []) + [HERE.parent.parent]:
+        if b not in bases:
+            bases.append(b)
+    out, seen = [], set()
+    for b in bases:
+        for f in sorted(b.glob("*/settings/pin-reasons.json")):
+            try:
+                rows = json.loads(f.read_text(encoding="utf-8")).get("reasons") or []
+            except (OSError, ValueError, AttributeError, RecursionError):
+                continue
+            for r in rows if isinstance(rows, list) else []:
+                rid, pat = (r.get("id"), r.get("branch")) if isinstance(r, dict) else (None, None)
+                if not (isinstance(rid, str) and re.fullmatch(PIN_ID, rid) and isinstance(pat, str) and pat):
+                    continue
+                try:
+                    re.compile(pat)
+                except re.error:
+                    continue
+                if (rid, pat) not in seen:
+                    seen.add((rid, pat))
+                    out.append((rid, pat))
+    return tuple(out)
+
+
+def pin_reasons(host: str, branch: str = "") -> set[str]:
+    """Reason ids declared for HOST: the overlay's for that host, and a module's whose pattern takes BRANCH."""
+    ids = set(_overlay_pin_reasons().get(str(host).lower(), ()))
+    ids.update(rid for rid, pat in module_pin_reasons() if branch and re.fullmatch(pat, str(branch)))
+    return ids
+
+
+def declared_pin_reason(host: str, why: str, branch: str = "") -> Optional[str]:
+    """The declared id WHY begins with (followed by a colon, whitespace or the end), else None."""
+    reason = re.match(r"^(%s)(?=:|\s|$)" % PIN_ID, str(why or "").strip())
+    return reason[1] if reason and reason[1] in pin_reasons(host, branch) else None
+
+
+# typed pins no root --pin made: a remote-less repo's (dispatch's forge none), the lander's fix round (its internal
+# marker), and the owner's own acts from the board and repin (REPIN_WHYS, which repin refuses an unattended caller)
+INTERNAL_PIN_WHYS = ("forge none:", "the lander's fix round:")
+
+
+def undeclared_pin(e: dict) -> bool:
+    why = str(e.get("pin_why") or "")
+    return bool(e.get("host") and e.get("pin_kind") == "typed" and e.get("kind") != FINISH
+                and not why.startswith(INTERNAL_PIN_WHYS) and why not in REPIN_WHYS
+                and not declared_pin_reason(e["host"], why, e.get("branch") or ""))
+
+
+def pin_labels(e: dict) -> list[str]:
+    why = e.get("pinned_why") or (e.get("pin_why") if e.get("pin_kind") == "typed" else "")
+    labels = ["pinned " + e["host"] + (" (%s)" % str(why)[:60] if why else "")]
+    if undeclared_pin(e):
+        labels.append("pin reason undeclared (wharf-runs/pin-reasons)")
+    return labels
+
+
+def cmd_pin_check(a: argparse.Namespace) -> int:
+    """0 and the declared id on stdout (dispatch carries it into a confidential scope's fixed reason), else 3 and the
+    demotion line; the accepted ids are this host's and the modules' that take this branch."""
+    rid = declared_pin_reason(a.pin, a.why, a.branch)
+    if rid:
+        print(rid)
+        return 0
+    print("dispatch: --pin %s demoted to --on %s — accepted reason ids: %s; "
+          "owner: declare %s:ID DESCRIPTION in wharf-runs/pin-reasons before retrying" % (
+              a.pin, a.pin, ", ".join(sorted(pin_reasons(a.pin, a.branch))) or "none", a.pin))
+    return 3
 
 
 def cmd_list(a, ctx):
@@ -18271,8 +18385,7 @@ def cmd_list(a, ctx):
             if unc:
                 bits.append("uncertain (unseen %d min)" % (uage // 60))
             if e.get("host"):
-                why_p = e.get("pinned_why") or (e.get("pin_why") if e.get("pin_kind") == "typed" else "")
-                bits.append("pinned " + e["host"] + (" (%s)" % str(why_p)[:60] if why_p else ""))
+                bits.extend(pin_labels(e))
             elif e.get("prefer") and e.get("state") != RELAYED:   # a relayed entry is claimed by no host, preferred or not
                 # S12: a preference, no pin — and once its host found no room, any host's
                 bits.append("prefers %s%s" % (e["prefer"], " (released: %s)" % str(e.get("prefer_why") or "any host")[:60] if e.get("prefer_off") else ""))
@@ -23136,6 +23249,10 @@ def main(argv=None):
         sp.add_argument("--launchctl", default=LAUNCHCTL)
         sp.add_argument("--rch", default="")
     sub.add_parser("home")
+    pc = sub.add_parser("pin-check")   # dispatch's typed root pin only; enqueue's internal pins stay untouched
+    pc.add_argument("--pin", required=True)
+    pc.add_argument("--why", required=True)
+    pc.add_argument("--branch", default="")   # a module's declared reason holds only for the branches it names
     e = sub.add_parser("enqueue")
     ctxargs(e)
     e.add_argument("--repo", required=True)
@@ -23146,6 +23263,7 @@ def main(argv=None):
     e.add_argument("--pin")
     e.add_argument("--why", default="")
     e.add_argument("--prefer")
+    e.add_argument("--pin-demoted", action="store_true")   # internal: this put supersedes an older typed pin
     e.add_argument("--prefer-berth", action="store_true")   # dispatch's default put: the scope's first berth up with room
     e.add_argument("--needs", default="")
     e.add_argument("--arm-need", default="")   # the need the coin's arm added (dispatch), the one the re-draw drops
@@ -23475,6 +23593,8 @@ def main(argv=None):
             print(h)
         return 0 if h else 1
     try:
+        if a.verb == "pin-check":
+            return cmd_pin_check(a)
         if a.verb == "enqueue":
             return cmd_enqueue(a, a)
         if a.verb == "answers":

@@ -832,10 +832,15 @@ def run(ctx, req):
     the id at fire time — the record is then `submitted` with no id; status finds it by its topic."""
     disp = _dispatch(ctx)
     if req.get("branch") and not req.get("prompt"):
-        # the harness's --on names the machine the record says the run is on, so it is dispatch's --pin: dispatch's
-        # own --on is a preference another host may take (dispatch-queue S12), and the record would name the wrong one
+        # The harness's --on names the machine the record says the run is on, so it is dispatch's typed --pin, with the
+        # reason id `harness`: a session's pin like any other (pin-needs-reason's review-1, pick b), held where HOST
+        # declares `harness` in wharf-runs/pin-reasons, else demoted to a preference, which the record then says.
+        # `auto` is berth's pick, no host to pin: refused, as dispatch's --pin refuses it
+        if req.get("on") and str(req["on"]).lower() == "auto":
+            ctx.fail("--on auto names no machine for the record: give a host or here, or omit --on for the fleet", 2)
         argv = ([disp, req["branch"], "--repo", req["repo"]]
-                + (["--pin", req["on"], "--why", "harness --on names this host"] if req.get("on") else []) + _tier(req))
+                + (["--pin", req["on"], "--why", "harness: the run record names this host"] if req.get("on") else [])
+                + _tier(req))
         try:
             r = subprocess.run(argv, capture_output=True, text=True, timeout=300)
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -854,6 +859,11 @@ def run(ctx, req):
         elif not on:
             on = default if default and default in " ".join(said) else rec["machine"]
         rec["machine"] = on
+        if req.get("on") and any(" demoted to --on " in ln for ln in said):
+            # a preference, not a pin: the machine named is where it goes first, and another may take it after the grace
+            rec["native"]["pin_demoted"] = True
+            ctx.warn("%s does not declare `harness` (wharf-runs/pin-reasons): the run prefers it, and another "
+                     "host may take it after the grace" % on)
         return rec
     if req.get("on"):
         ctx.fail("--on goes with --branch (a seeded run); a --prompt run starts on this Mac", 2)

@@ -38,7 +38,8 @@ Real unanswered decisions and unfinished work still hold. `/pickup` opens the br
   regatta config dir, else the first host `wharf-runs/ssh` names) — dispatch adds `--on <it>
   --fallback here` when no host is named, and this Mac takes it only when that host does not
   answer; `--pin HOST --why '…'` names a host only when the run can only happen there, `--pin here
-  --why '…'` when only this Mac can run it — every typed `--pin` carries `--why`; `--on` is a
+  --why '…'` when only this Mac can run it — every typed `--pin` carries `--why`, starting with a reason id that
+  host declares in `wharf-runs/pin-reasons` (`--why 'physical: …'`), or dispatch demotes it to `--on`; `--on` is a
   preference another host may take once that host is full or silent a sweep (dispatch-queue S12),
   and omitting both sends it to the fleet. A named clock time stays here (ambiguous across hosts): give `@EPOCH` for a peer. Say which
   you chose.

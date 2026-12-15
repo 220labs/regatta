@@ -694,7 +694,7 @@ has "$out" "ok       probe   task_p completed" "  a completed step is ok"
 check "$(echo "$out" | grep '^  resolve\|^  ok       pick')" "  ok       pick    gate gate_1 waits on docs/d.md#D1, D2" "  a decision with its gate pending waits while D2 is unanswered"
 has "$out" "stalled  build   dispatch ctx_b1 exited with no worker_done (S1: the tick's)" "  a dispatch Orca calls exited, no worker_done: stalled"
 has "$out" "changed  remote  spec differ from task_r (ready) — re-spec: fail it cancelled, create it again" "  Orca's spec is not the brief: changed"
-has "$out" 'start    remote  dispatch claude/buildbox/2026-10-16-remote --pin buildbox --why "blueprint host: buildbox" --account auto' "  a ready claude-code step starts through dispatch --pin buildbox --why (a named host: S12's pin)"
+has "$out" 'start    remote  dispatch claude/buildbox/2026-10-16-remote --pin buildbox --why "blueprint: the step names buildbox" --account auto' "  a ready claude-code step starts through dispatch --pin buildbox --why blueprint: (a named host: S12's pin, held where the host declares blueprint)"
 # a step naming its login: the start row dispatch would run carries the reason dispatch requires (model-pin-why)
 cat > "$T/start_text.py" <<'PY'
 import sys
@@ -1292,7 +1292,7 @@ has "$out" "its first compile is an attended \`wharf apply\`" "  says whose it i
 GB="$WR/docs/blueprints/2026-10-17-gated.md"
 out=$(W env CLAUDE_UNATTENDED=dispatch "$WH" apply "$GB" --plan wp); check "$?" "0" "a ship whose blocks may not start: exit 0"
 has "$out" "orca  refuse   o1   refused: a session start is attended only (CLAUDE_UNATTENDED=dispatch)" "  unattended: an Orca start refused"
-has "$out" "orca  refuse   rem  refused: host: buildbox — a claude-code step there starts by \`dispatch --pin buildbox --why ...\`" "  a claude-code step on another host: dispatch's, not apply's"
+has "$out" "orca  refuse   rem  refused: host: buildbox — a claude-code step there starts by \`dispatch --pin buildbox --why \"blueprint: ...\"\` (held where buildbox declares \`blueprint\`)" "  a claude-code step on another host: dispatch's, not apply's, its pin reason named"
 has "$out" "orca  refuse   ro   refused: host: buildbox — no Orca environment paired as buildbox" "  an Orca step on an unpaired host: refused, naming the pairing"
 out=$(W env CLAUDE_UNATTENDED=dispatch STUB_ENVS=buildbox "$WH" apply "$GB" --plan wp --once)
 has "$out" "ro   refused: a session start is attended only" "  paired: past the host's gate, to the next one (attended only)"

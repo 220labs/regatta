@@ -650,7 +650,7 @@ STUB_DISPATCH_FAIL="3 other runs are busy" H run --prompt x --cwd "$T/projects/s
 check "$?" 1 "dispatch says FAILED: exit 1"
 has "$T/err" "3 other runs are busy" "  with dispatch's own line"
 H run --branch claude/laptop/2026-10-14-seeded --repo "$REPO" --on buildbox --json > "$T/seed.json" 2>"$T/err"; check "$?" 0 "--branch: a seeded run"
-has "$STUB_DISPATCH_CALLS" "claude/laptop/2026-10-14-seeded --repo $(cd "$REPO" && pwd -P) --pin buildbox --why harness --on names this host" "  is dispatch BRANCH --repo --pin --why: the record names that machine, so a pin with its reason (dispatch-queue S12: --on is a preference)"
+has "$STUB_DISPATCH_CALLS" "claude/laptop/2026-10-14-seeded --repo $(cd "$REPO" && pwd -P) --pin buildbox --why harness: the run record names this host" "  is dispatch BRANCH --repo --pin --why: the record names that machine, so a pin with its reason id harness (dispatch-queue S12: --on is a preference; pin-needs-reason: held where the host declares harness)"
 check "$(jget "$T/seed.json" '(d["state"], d["session_id"], d["title"], d["machine"])')" "('submitted', None, 'seeded', 'buildbox')" \
       "  submitted, no id until it fires (status finds it by topic), on the host named"
 H run --branch claude/laptop/2026-10-14-seeded --repo "$REPO" --on here --json > "$T/seedh.json" 2>/dev/null

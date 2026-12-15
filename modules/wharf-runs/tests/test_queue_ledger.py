@@ -196,6 +196,39 @@ settle(E, k, host="buildbox", outcome="built", proof={"tip": SHA, "tip_on_origin
 ok(E[k]["step"] == 2 and E[k].get("host") == "buildbox" and E[k].get("pin_kind") == "typed" and "keep" in E[k]["needs"],
    "  its next step keeps the run's typed pin, and the keep need a non-ledger --next lacked (%s)"
    % {f: E[k].get(f) for f in ("host", "pin_kind", "needs")})
+
+print("  pin demotion survives a ledger job's deferred put and settlement")
+for deferred, state in (("next", "running"), ("replace", "claimed"), ("replace", "waiting"), ("replace", "running")):
+    for demoted in (False, True):
+        topic = "pin-%s-%s-%s" % (deferred, state, demoted)
+        E, k = claimed(topic, pin_kind="typed", pin_why="legacy need")
+        E[k].update(state=state, host="laptop")
+        new = job(topic, id=topic + "-new", by="sess-run" if deferred == "next" else "owner",
+                  job_id=E[k]["job_id"] if deferred == "next" else "replacement-" + topic,
+                  host="", prefer="laptop", pin_kind="")
+        put = {"op": "put", "key": k, "entry": new, "replace": deferred == "replace", "pin_demoted": demoted}
+        r = apply(E, put)
+        pending = E[k].get(deferred, {})
+        ok(r == (True, deferred + " recorded") and E[k].get("host") == "laptop"
+           and bool(pending.get("pin_demoted")) == demoted and "pin_demoted" not in E[k],
+           "  %s %s, demoted=%s: recorded without changing the live pin (%s)" % (deferred, state, demoted, r))
+        before = copy.deepcopy(E)
+        ok(apply(E, put) == (False, deferred + " recorded") and E == before,
+           "    its replay leaves the pending intent unchanged")
+        E = json.loads(json.dumps(E))   # the deferred word must survive a queue write and read before settling
+        if deferred == "next":
+            r = settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+        else:
+            r = settle(E, k, outcome="failed", cls="host")
+        got = E[k]
+        ok(r == (True, "queued" if deferred == "next" else "replaced") and got["state"] == "queued"
+           and got.get("host") == ("" if demoted else "laptop")
+           and got.get("pin_kind") == ("" if demoted else "typed")
+           and got.get("pin_why") == (None if demoted else "legacy need")
+           and (not demoted or got.get("prefer") == "laptop")
+           and "pin_demoted" not in got and deferred not in got,
+           "    settlement consumes demotion; unmarked puts keep the legacy pin (%s %s)" % (r, got.get("host")))
+
 E, k = claimed("l6")
 r = settle(E, k, outcome="launched", proof={"head": SHA, "pr": 7})
 ok(r == (True, "landing") and E[k]["state"] == "landing" and E[k]["head"] == SHA and E[k]["pr"] == 7,

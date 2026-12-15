@@ -126,7 +126,7 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 1 under `--
   under 100 inserted lines, otherwise the configured cap; the
   build's own; never a second loop). Past it (and its narrow round, where one ran) with findings left that the cap's end
   (7) did not land, the stop's fix round below is the one the tick dispatches
-  (`autofinish-run lander round`, S3's road: one round, `--priority high --pin here --why …`, the build's skipper
+  (`autofinish-run lander round`, S3's road: one round, `--priority high --on here` with the lander's host-pin hop, the build's skipper
   carried, a ready PR held `lander-hold` until that round's own `pr ready`).
   Clean — a round found nothing real at the bar, the check green — `build-review end <this worktree> --phase
   finish --outcome clean`, and go on to step 2: this run lands, its picks named in the report. A choice it

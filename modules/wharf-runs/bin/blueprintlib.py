@@ -1193,8 +1193,10 @@ def _start_text(blueprint, st, here):
             st["id"], on, s.get("agent", "claude"), mm, br)
     if s["provider"] == "claude-code":
         on = remote_host(s, here) or ("auto" if s.get("host") == "auto" else None)
-        # a named host is where the step must run (dispatch-queue S12: --on would only prefer it); auto is berth's pick
-        return "dispatch %s%s%s%s" % (br, (" --on auto" if on == "auto" else ' --pin %s --why "blueprint host: %s"' % (on, on)) if on else "",
+        # a named host is where the step must run (dispatch-queue S12: --on would only prefer it); auto is berth's pick.
+        # The reason id `blueprint` holds the pin where the host declares it in wharf-runs/pin-reasons; elsewhere dispatch
+        # demotes it to --on and says so (pin-needs-reason's review-1, finding 7)
+        return "dispatch %s%s%s%s" % (br, (" --on auto" if on == "auto" else ' --pin %s --why "blueprint: the step names %s"' % (on, on)) if on else "",
                                       _account_text(s.get("account")), " --yolo" if s.get("yolo") else "")
     return "sh -c %s, then task-update completed|failed" % json.dumps(s["command"])
 

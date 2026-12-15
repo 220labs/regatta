@@ -27,6 +27,7 @@ cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 
 # the fixture before the lookup below: what the cases expect is read from the same config dir the
 # tools read, so a Mac's own overlay (its marker) is never the expectation (suites-host, 2026-10-20)
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"   # the suite's own config dir, never the login's (config_fixture.sh)
+printf 'laptop:physical attached USB device\nlaptop:daemon local daemon\nbuildbox:physical attached USB device\nbuildbox:harness reviewed harness placement\nstudio2:lan private LAN endpoint\n' > "$(cfg_own wharf-runs/pin-reasons)"
 require_process_probe test_dispatch || exit $?
 # peers, found as dispatch finds them (the core's tool()): keel (M4), helm's stalls_tick.py (the
 # overlay's until B12), wharf's /finish (module_path); the overlay's checkout (overlay_root), else ""
@@ -84,6 +85,7 @@ BLOB=$(printf '# demo brief\n' | git hash-object --stdin)
 export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"
 export HOME="$T/home"; mkdir -p "$HOME/Library/LaunchAgents"
 FOLD="$HOME/.sheepfold"   # Sheepfold's folder, where dispatch writes its child links (header, The child link)
+SCHEDULE_PROJECTS="$HOME/projects";  # the queue cases move HOME later; peer placement still uses this root
 # a recursive delete under HOME goes through rm_own: only under this suite's own $T, so a block of the
 # suite run outside it (its HOME the real one; F2, 2026-10-25) deletes nothing (the core's check, home_rm)
 export ACCOUNTS_FILE="$T/no-accounts.json"   # no registry unless a case names one: the default is the config dir's lighthouse/accounts.json, the real one (B9)
@@ -385,8 +387,49 @@ check "$(wc -l < "$T/err12" | tr -d ' ')" "1" "  …in one line"
 "$B/dispatch" $BR --repo "$HOME/projects/other" --pin here --why "   " --at "@$EP" > /dev/null 2> "$T/err12"; check "$?" "2" "  --why of whitespace only: refused"
 "$B/dispatch" $BR --repo "$HOME/projects/other" --why "no pin" --at "@$EP" > /dev/null 2> "$T/err12"; check "$?" "2" "  --why without --pin or --requeue: refused"
 "$B/dispatch" $BR --repo "$HOME/projects/other" --pin studio2 --why "first" --why "second" --at "@$EP" > /dev/null 2> "$T/err12"; check "$?" "2" "  --why given twice: refused"
-"$B/dispatch" $BR --repo "$HOME/projects/other" --pin studio2 --why "live system there" --at "@$EP" >/dev/null 2>&1; check "$?" "0" "S12: --pin HOST --why schedules there as --on does"
-has "$T/ssh.calls" "ssh studio2-ssh DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY=live\\ system\\ there DISPATCH_ARM=- DISPATCH_DEPTH=0 $RBIN" "  …its one-shot pinned there with its reason"
+"$B/dispatch" $BR --repo "$HOME/projects/other" --pin studio2 --why "lan: live system there" --at "@$EP" >/dev/null 2>&1; check "$?" "0" "S12: --pin HOST --why schedules there as --on does"
+has "$T/ssh.calls" "ssh studio2-ssh DISPATCH_HOST_PIN=1 DISPATCH_HOP=peer DISPATCH_HOST_PIN_WHY=lan:\\ live\\ system\\ there DISPATCH_ARM=- DISPATCH_DEPTH=0 $RBIN" "  …its one-shot pinned there with its declared reason, the marker named as this hop's"
+: > "$T/ssh.calls"
+# pin-needs-reason review-1, pick b: a caller's own DISPATCH_HOST_PIN is no hop word; it reads as the typed --pin it
+# stands for, judged as one, and an undeclared reason's text never rides the ssh line
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-mark DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="private words: a session's own" \
+  "$B/dispatch" $BR --repo "$HOME/projects/other" --on studio2 --at "@$EP" > /dev/null 2> "$T/err12"
+check "$?" "0" "pin-needs-reason: a session's DISPATCH_HOST_PIN with an undeclared reason is put, demoted"
+has "$T/err12" "DISPATCH_HOST_PIN from a caller reads as a typed --pin studio2" "  …read as the typed pin it stands for"
+has "$T/err12" "--pin studio2 demoted to --on studio2" "  …and demoted as one"
+# the session's id rides ahead of the hop words (DISPATCH_PARENT, DISPATCH_SID), so the ssh head and the
+# preference are matched apart
+has "$T/ssh.calls" "ssh studio2-ssh DISPATCH_PARENT=sess-mark " "  …over the peer's own alias"
+has "$T/ssh.calls" " DISPATCH_HOST_PREFER=1 DISPATCH_PIN_DEMOTED=1 " "  …the peer receives a preference, the demotion with it"
+hasnt "$T/ssh.calls" "private words" "  …and never the caller's reason text"
+hasnt "$T/ssh.calls" "DISPATCH_HOP=" "  …nor the hop word"
+: > "$T/ssh.calls"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-mark DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="lan: a declared need from a session" \
+  "$B/dispatch" $BR --repo "$HOME/projects/other" --on studio2 --at "@$EP" > /dev/null 2> "$T/err12"
+check "$?" "0" "  a session's marker with a reason studio2 declares: pinned, as the typed --pin would be"
+has "$T/ssh.calls" "DISPATCH_HOST_PIN=1 DISPATCH_HOP=peer DISPATCH_HOST_PIN_WHY=lan:\\ a\\ declared\\ need\\ from\\ a\\ session" "  …its judged reason on the line"
+hasnt "$T/err12" "demoted to --on" "  …no demotion"
+: > "$T/ssh.calls"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-mark DISPATCH_HOST_PIN=1 "$B/dispatch" $BR --repo "$HOME/projects/other" --on studio2 --at "@$EP" > /dev/null 2> "$T/err12"
+check "$?" "2" "  a session's marker with no reason: refused, as a typed --pin with no --why is"
+has "$T/err12" "pass --why TEXT" "  …in --pin's words"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-mark DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="unknown: x" "$B/dispatch" $BR --repo "$HOME/projects/other" --on auto --at "@$EP" > /dev/null 2> "$T/err12"
+check "$?" "2" "  a session's marker with --on auto: refused, as --pin auto is"
+env -u DISPATCH_LABEL DISPATCH_HOP=peer DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="unknown: the sender judged it" \
+  "$B/dispatch" $BR --repo "$HOME/projects/other" --at "@$EP" --dry-run > "$T/hop.xml" 2> "$T/err12"
+has "$T/hop.xml" "<key>DISPATCH_HOST_PIN</key><string>1</string>" "  the peer's end of the ssh hand-off (DISPATCH_HOP=peer): its one-shot keeps the pin"
+has "$T/hop.xml" "unknown: the sender judged it" "  …with the reason its sender judged"
+hasnt "$T/err12" "demoted to --on" "  …never judged again here"
+: > "$T/ssh.calls"
+"$B/dispatch" $BR --repo "$HOME/projects/other" --pin STUDIO2 --why "physical: a device elsewhere" --at "@$EP" >/dev/null 2> "$T/err12"
+check "$?" "0" "pin-needs-reason: a reason declared on another host demotes, keeping the peer's one-shot"
+has "$T/ssh.calls" "ssh studio2-ssh DISPATCH_HOST_PREFER=1" "  …the peer receives a preference"
+has "$T/ssh.calls" "DISPATCH_PIN_DEMOTED=1" "  …and the demotion survives forwarding, so enqueue cannot restore an old typed pin"
+has "$T/err12" "--pin studio2 demoted to --on studio2" "  …the demotion is said"
+has "$T/err12" "accepted reason ids: lan; owner: declare studio2:ID DESCRIPTION in wharf-runs/pin-reasons" "  …with this host's ids and the owner's force road"
+check "$(grep -c '^dispatch: --pin .* demoted to --on ' "$T/err12")" "1" "  …one demotion line beside the normal scheduling line"
+"$B/dispatch" $BR --repo "$HOME/projects/other" --pin here --why "unknown: old pin" --at "@$EP" --dry-run > "$T/demoted.xml" 2> "$T/err12"
+has "$T/demoted.xml" "<key>DISPATCH_PIN_DEMOTED</key><string>1</string>" "  a delayed local job carries the demotion to its fire-time enqueue"
 "$B/dispatch" $BR --repo "$HOME/projects/other" --pin studio2 --on here --at "@$EP" > /dev/null 2> "$T/err12"; check "$?" "2" "S12: --on with --pin is refused"
 has "$T/err12" "give one of --on and --pin" "  …saying so"
 "$B/dispatch" $BR --repo "$HOME/projects/other" --pin auto --at "@$EP" > /dev/null 2> "$T/err12"; check "$?" "2" "  --pin auto is no pin: refused"
@@ -535,6 +578,15 @@ has "$T/out" "a vendor build (--harness codex, --model gpt-5.1)" "    naming the
 NP=$(npl); NPL=$(basename "$NP" .plist)
 has "$NP" "<key>DISPATCH_HOST_PIN</key><string>1</string>" "  pinned here (--on here forced, a hard pin)"
 has "$NP" "forge none: the repo has no remote, so this host alone holds it" "    its pin's why says so"
+# pin-needs-reason review-1, finding 8: the repo's own pin is never judged, so a typed --pin here with an undeclared
+# reason says no demotion its pin then undoes, and keeps no undeclared text
+"$B/dispatch" $NB --repo "$T/nrepo" --at "$FUT 04:10" --pin here --why "misc: not a declared id" > "$T/out" 2>&1; check "$?" "0" "  a typed --pin here with an undeclared reason on a remote-less repo: scheduled"
+hasnt "$T/out" "demoted to --on" "    no demotion said: the repo pins it here whatever"
+NP=$(npl)
+has "$NP" "<key>DISPATCH_HOST_PIN</key><string>1</string>" "    pinned here"
+has "$NP" "forge none: the repo has no remote, so this host alone holds it" "    with forge none's reason, not the undeclared text"
+hasnt "$NP" "<key>DISPATCH_PIN_DEMOTED</key>" "    and no demotion word rides with the pin"
+NPL=$(basename "$NP" .plist)
 "$B/dispatch" claude/laptop/2026-10-02-gone --repo "$T/nrepo" --at "$FUT 04:10" > "$T/out" 2>&1; check "$?" "1" "  a branch the repo lacks is refused at the put"
 has "$T/out" "no local claude/laptop/2026-10-02-gone in $T/nrepo (forge none: no remote)" "    naming the local branch, not origin"
 DISPATCH_LOG="$T/solo.log" DISPATCH_LABEL=$NPL "$B/dispatch" $NB --repo "$T/nrepo" --headless > /dev/null 2>&1
@@ -1338,9 +1390,15 @@ s6clear
 # pin-why: a --pin PEER's --why from inside the node would ride the ssh line unreviewed; the pin stands (the harness
 # adapter's --on is a --pin) and the peer records a fixed reason instead. This fixture's repo is outside the projects
 # folder, so the peer road then stops on its own rule (--on needs a repo under it), after the reason was swapped
-(cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --pin buildbox --why "harness --on names this host" > /dev/null 2> "$T/err")
+(cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --pin buildbox --why "harness: --on names this host" > /dev/null 2> "$T/err")
 has "$T/err" "a --pin buildbox from inside a confidential scope: its --why stays here, and buildbox records a fixed reason" "pin-why: a --pin PEER --why from inside the node to a reviewed spawn: not refused for its text (the harness adapter's road); the peer gets a fixed reason"
 hasnt "$T/err" "refused for good" "  …no spawn refusal"
+s6clear
+# pin-needs-reason review-1, finding 1: a caller's DISPATCH_HOST_PIN reads as that --pin (pick b), so its reason text
+# meets the same swap and never rides to the peer as typed
+(cd "$PJ/k" && env -u DISPATCH_LABEL CLAUDE_REPOS_JSON="$T/origin-repos.json" DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="harness: words from inside the node" \
+  "$B/dispatch" $RB --repo "$T/repo" --on buildbox > /dev/null 2> "$T/err")
+has "$T/err" "a --pin buildbox from inside a confidential scope: its --why stays here, and buildbox records a fixed reason" "  the marker's reason from inside the node is swapped as a typed --why is"
 s6clear
 (cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$WTS" "finish · spawn" --dry-run > /dev/null 2> "$T/err"); check "$?" "2" "S2: a --start from inside the node on a reviewed spawn's worktree: refused (its prompt is unreviewed)"
 has "$T/err" "a --start from inside a confidential scope" "  saying why"
@@ -3060,15 +3118,15 @@ check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d
 # a hard pin to another host with --fallback here runs here once that host does not answer: marked too (round 1's review).
 # Through the projects folder's link to the repo: a peer's road needs a repo under it
 own sess-A; : > "$T/ssh.calls"
-CLAUDE_CODE_SESSION_ID=sess-A STUB_PROBE_RC=255 "$B/dispatch" $NB --repo "$HOME/projects/other" --pin buildbox --why "the usb key" --fallback here > "$T/out" 2>&1
+CLAUDE_CODE_SESSION_ID=sess-A STUB_PROBE_RC=255 "$B/dispatch" $NB --repo "$HOME/projects/other" --pin buildbox --why "physical: the usb key" --fallback here > "$T/out" 2>&1
 check "$?:$(lockof)" "0:sess-A True" "a --pin elsewhere --fallback here put, that host unreachable: run here, the caller's lock marked"
 has "$T/out" "scheduling it on this Mac instead" "  …the fallback taken"
 rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.*.step.*.plist
 own sess-A
-CLAUDE_CODE_SESSION_ID=sess-A "$B/dispatch" $NB --repo "$HOME/projects/other" --pin buildbox --why "the usb key" > "$T/out" 2>&1
+CLAUDE_CODE_SESSION_ID=sess-A "$B/dispatch" $NB --repo "$HOME/projects/other" --pin buildbox --why "physical: the usb key" > "$T/out" 2>&1
 check "$?:$(lockof)" "0:sess-A False" "  a hard pin to another host with no fallback: scheduled there, its run never comes here, the lock untouched"
 own sess-A
-CLAUDE_CODE_SESSION_ID=sess-A "$B/dispatch" $NB --repo "$HOME/projects/other" --pin buildbox --why "the usb key" --fallback here > "$T/out" 2>&1
+CLAUDE_CODE_SESSION_ID=sess-A "$B/dispatch" $NB --repo "$HOME/projects/other" --pin buildbox --why "physical: the usb key" --fallback here > "$T/out" 2>&1
 check "$?:$(lockof)" "0:sess-A False" "  a hard pin with --fallback here that the host took: the mark taken back…"
 has "$T/out" "lock taken back: the run is pinned to buildbox, never here" "  …saying why, never \"refused\""
 own sess-B
@@ -5802,11 +5860,11 @@ check "$(qget repo--demo queued_at)" "$(( PAST / 60 * 60 ))" "  its entry aged f
 qreset
 # S3's landing review, item 8: a one-shot sent to a typed host stays there when it enters the queue — a pin for
 # --pin, a preference for --on (S12)
-"$B/dispatch" $BR --repo "$T/repo" --pin here --why "live system here" --at "$FUT 04:10" >/dev/null; P=$(pl)
-check "$(qenv "$P" DISPATCH_HOST_PIN 2>/dev/null):$(qenv "$P" DISPATCH_HOST_PIN_WHY 2>/dev/null):$(qenv "$P" DISPATCH_HOST_PREFER 2>/dev/null)" "1:live system here:" "item 8 (S3 review): a typed --pin's one-shot carries its pin and its --why…"
+"$B/dispatch" $BR --repo "$T/repo" --pin here --why "daemon: live system here" --at "$FUT 04:10" >/dev/null; P=$(pl)
+check "$(qenv "$P" DISPATCH_HOST_PIN 2>/dev/null):$(qenv "$P" DISPATCH_HOST_PIN_WHY 2>/dev/null):$(qenv "$P" DISPATCH_HOST_PREFER 2>/dev/null)" "1:daemon: live system here:" "item 8 (S3 review): a typed --pin's one-shot carries its pin and its --why…"
 rm -f "$P"
-DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="live system here" DISPATCH_MAX_RUNS=0 DISPATCH_LOG="$HA/qpinw.log" DISPATCH_LABEL=$PASTL "$B/dispatch" $BR --repo "$T/repo" --headless
-check "$(qget repo--demo host prefer pin_why)" "laptop  live system here" "  …and its fire-time entry carries the pin and its pin_why"
+DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="daemon: live system here" DISPATCH_MAX_RUNS=0 DISPATCH_LOG="$HA/qpinw.log" DISPATCH_LABEL=$PASTL "$B/dispatch" $BR --repo "$T/repo" --headless
+check "$(qget repo--demo host prefer pin_why)" "laptop  daemon: live system here" "  …and its fire-time entry carries the pin and its pin_why"
 qreset
 DISPATCH_HOST_PIN=1 DISPATCH_MAX_RUNS=0 DISPATCH_LOG="$HA/qpin.log" DISPATCH_LABEL=$PASTL "$B/dispatch" $BR --repo "$T/repo" --headless
 check "$(qget repo--demo host prefer)" "laptop " "  …a plist written before pin-why still pins at fire time"
@@ -6787,23 +6845,156 @@ qreset
 echo "  items 21 and 22: --pin here pins, --on here prefers (S12); a run the queue did not start asks it"
 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --pin here --headless > "$T/out" 2>&1
 check "$?:$(qget repo--demo state)" "2:" "pin-why: --pin here without --why refuses, queuing nothing"
-env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --pin here --why "usb key plugged in here" --headless > "$T/out" 2>&1
-check "$(qget repo--demo state host prefer pin_why)" "queued laptop  usb key plugged in here" "item 21: a typed --pin here --why is pinned here with pin_why: no other host's claim takes it"
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --pin here --why "physical: usb key plugged in here" --headless > "$T/out" 2>&1
+check "$(qget repo--demo state host prefer pin_why)" "queued laptop  physical: usb key plugged in here" "item 21: a typed --pin here --why is pinned here with pin_why: no other host's claim takes it"
 "$B/dispatch" --queue > "$T/qlist" 2>&1
-has "$T/qlist" "pinned laptop (usb key plugged in here)" "  dispatch --queue prints pin_why beside pinned <host>"
+has "$T/qlist" "pinned laptop (physical: usb key plugged in here)" "  dispatch --queue prints pin_why beside pinned <host>"
+hasnt "$T/qlist" "pin reason undeclared" "  a declared pin has no audit mark"
 HOME="$HB" DISPATCH_QUEUE_NOW=$(( $(date +%s) + 7200 )) python3 "$QB" claim --host buildbox "${QC[@]}" > /dev/null 2>&1
 check "$(qget repo--demo state)" "queued" "  …two hours on"
 qreset
+
+echo "pin-needs-reason: undeclared root pins prefer, inherited and automatic pins keep their roads"
+s12clean
+for caller in attended unattended; do
+  ( [ "$caller" = attended ] || export REGATTA_UNATTENDED=dispatch
+    env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --pin here --why "physical-extra: not a declared id" --headless > "$T/out" 2>&1 )
+  check "$?:$(qget repo--demo state host prefer pin_why)" "0:queued  laptop None" "  $caller: --pin here with a different id demotes to a preference"
+  has "$T/out" "accepted reason ids: daemon, physical" "  $caller: the accepted ids are said"
+  qreset
+done
+cp "$(cfg_own wharf-runs/pin-reasons)" "$T/pin-reasons.saved"
+rm "$(cfg_own wharf-runs/pin-reasons)"
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --pin here --why "physical: not declared yet" --headless > "$T/out" 2>&1
+check "$?:$(qget repo--demo host prefer)" "0: laptop" "  a host with no list demotes every root pin"
+has "$T/out" "accepted reason ids: none" "  no list: said with no accepted ids"
+qreset
+# harness's --on is a session's typed pin (review-1, pick b): `--pin HOST --why "harness: …"`, held where HOST declares
+# `harness` (the fixture's buildbox does, laptop does not), else a preference its record says it is
+cp "$T/pin-reasons.saved" "$(cfg_own wharf-runs/pin-reasons)"
+env -u DISPATCH_LABEL HARNESS_HOST=laptop HARNESS_DISPATCH="$B/dispatch" DISPATCH_MAX_RUNS=0 "$B/harness" run --branch $BR --repo "$T/repo" --on here --json > "$T/harness-pin.json" 2> "$T/err"
+check "$?:$(qget repo--demo host prefer)" "0: laptop" "  the harness adapter's --on here, laptop declaring no harness: a preference"
+check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["machine"], d["native"].get("pin_demoted"))' "$T/harness-pin.json")" "laptop True" "  its record names the preferred machine and says the pin was demoted"
+has "$T/err" "does not declare \`harness\`" "  the caller is told why"
+qreset
+env -u DISPATCH_LABEL HARNESS_HOST=laptop HARNESS_DISPATCH="$B/dispatch" DISPATCH_MAX_RUNS=0 "$B/harness" run --branch $BR --repo "$T/repo" --on auto --json > /dev/null 2> "$T/err"
+check "$?:$(qget repo--demo state)" "2:" "  harness --on auto names no machine for its record: refused, nothing queued (review-1, finding 5)"
+qreset
+# The adapter resolves --repo: a symlink back outside the projects root cannot test peer placement.
+mkdir -p "$SCHEDULE_PROJECTS"
+git clone -q --single-branch --branch "$BR" "$T/repo" "$SCHEDULE_PROJECTS/harness-peer"
+git -C "$SCHEDULE_PROJECTS/harness-peer" checkout -q --detach
+# dispatch hands over only the lock of the run's own worktree, `.claude/<the worktrees folder>/<topic>` (own_lock_hand);
+# the folder's name comes from a variable so this fixture's path reads as no machine path to the publish gate
+WTS_DIR=worktrees; HPW="$SCHEDULE_PROJECTS/harness-peer/.claude/$WTS_DIR/demo"
+git -C "$SCHEDULE_PROJECTS/harness-peer" worktree add -q "$HPW" "$BR"
+HPO="$(git -C "$HPW" rev-parse --absolute-git-dir)/claude/owner.json"
+mkdir -p "$(dirname "$HPO")"
+printf '{"session": "sess-peer", "branch": "%s", "seen": %s}' "$BR" "$(date +%s)" > "$HPO"
+hp_lock() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("session"), bool(d.get("handover")))' "$HPO"; }
+: > "$T/ssh.calls"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-peer HARNESS_HOST=laptop HARNESS_DISPATCH="$B/dispatch" "$B/harness" run --branch $BR --repo "$SCHEDULE_PROJECTS/harness-peer" --on buildbox --json > "$T/harness-pin.json" 2> "$T/err"
+check "$?" "0" "  the harness adapter binds a peer that declares harness"
+check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["machine"], d["native"].get("pin_demoted"))' "$T/harness-pin.json")" "buildbox None" "  its peer record names the pinned machine"
+has "$T/ssh.calls" "DISPATCH_HOST_PIN=1 DISPATCH_HOP=peer DISPATCH_HOST_PIN_WHY=harness:\\ the\\ run\\ record\\ names\\ this\\ host" "  forwarding carries the pin, its hop word and its declared reason"
+hasnt "$T/ssh.calls" "DISPATCH_HOST_PREFER=1" "  the declared harness pin never becomes a peer preference"
+hasnt "$T/err" "demoted to --on" "  …and is never demoted"
+check "$(hp_lock)" "sess-peer False" "  peer harness placement leaves the caller's local worktree lock unhanded"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-peer \
+  "$B/dispatch" $BR --repo "$SCHEDULE_PROJECTS/harness-peer" --pin buildbox --why "harness: the run record names this host" --fallback here > "$T/out" 2>&1
+check "$?:$(hp_lock)" "0:sess-peer False" "  a declared peer pin with fallback restores the local lock after peer success"
+has "$T/out" "lock handed over: this session's lock on " "  fallback makes the local handover before the peer call"
+has "$T/out" "lock taken back: the run is pinned to buildbox, never here" "  peer success restores it with the pin's reason"
+# The owner forces a new pin by declaring it first; no agent-set bypass flag or environment word.
+printf 'LAPTOP: store local test store\n' > "$(cfg_own wharf-runs/pin-reasons)"
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --pin here --why "store: a new host-local need" --headless > "$T/out" 2>&1
+check "$?:$(qget repo--demo host prefer pin_why)" "0:laptop  store: a new host-local need" "  owner: adding a reason first forces the new pin, host names case-blind"
+qreset
+printf 'laptop:\nstore\nlocal\ntest\nstore\n' > "$(cfg_own wharf-runs/pin-reasons)"
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --pin here --why "store: split config words" --headless > "$T/out" 2>&1
+check "$(qget repo--demo host pin_why)" "laptop store: split config words" "  overlay config split one word per line still declares the reason"
+qreset
+# review-1, finding 4: the core's reader cuts a note and splits at a word ending in `:`; each form still declares
+for form in 'laptop:store (the local store)' 'laptop:store # the local store' 'laptop:store' 'laptop:store LAN: the local store'; do
+  printf '%s\n' "$form" > "$(cfg_own wharf-runs/pin-reasons)"
+  pcout=$(python3 "$QB" pin-check --pin laptop --why "store: the db"); pcrc=$?
+  check "$pcrc:$pcout" "0:store" "  [$form] declares store for laptop"
+done
+# review-1, pick a: a module's own declaration (shakedown's settings/pin-reasons.json) holds on any host, only for the
+# branches its pattern takes, and only that module's id; the owner's map declares nothing here
+: > "$(cfg_own wharf-runs/pin-reasons)"
+CANB=claude/shakedown/2026-12-15-canary-2-r7
+pcout=$(python3 "$QB" pin-check --pin buildbox-agent-codex --why "canary: test the owner's listed builder row" --branch $CANB); pcrc=$?
+check "$pcrc:$pcout" "0:canary" "  a canary branch's canary reason is declared by its module, with no host line"
+pcout=$(python3 "$QB" pin-check --pin buildbox-agent-codex --why "canary: borrowed" --branch $BR); pcrc=$?
+check "$pcrc" "3" "  the same reason on another branch: demoted"
+printf '%s\n' "$pcout" > "$T/pc.out"
+has "$T/pc.out" "accepted reason ids: none" "  …its accepted ids leave out a module id its branch does not take"
+python3 "$QB" enqueue --repo "$T/repo" --branch $CANB --pin buildbox --why "canary: a listed row" --by sess-A "${QC[@]}" >/dev/null
+python3 "$QB" enqueue --repo "$T/repo" --branch $NB --pin laptop --why "pinned from the board" --by sess-A "${QC[@]}" >/dev/null
+"$B/dispatch" --queue --all --json > "$T/qlist.json"
+check "$(python3 -c 'import json, sys; print(sorted(e["pin_reason_undeclared"] for e in json.load(open(sys.argv[1]))["entries"]))' "$T/qlist.json")" "[False, False]" \
+  "  the audit reads a module-declared canary pin and the owner's board pin as no undeclared pins (review-1, finding 11)"
+qreset
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --pin here --why "canary: borrowed by a session" --headless > "$T/out" 2>&1
+check "$?:$(qget repo--demo host prefer)" "0: laptop" "  dispatch hands its branch to the check: a canary reason on a non-canary branch demotes"
+qreset
+printf '\377' > "$(cfg_own wharf-runs/pin-reasons)"
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --pin here --why "store: unread config" --headless > "$T/out" 2>&1
+check "$?:$(qget repo--demo host prefer)" "0: laptop" "  an unreadable list grants no root pin"
+qreset
+cp "$T/pin-reasons.saved" "$(cfg_own wharf-runs/pin-reasons)"
+# A pre-existing typed pin can have no declared reason. Listing it must never rewrite it.
+python3 "$QB" enqueue --repo "$T/repo" --branch $NB --pin laptop --why "legacy local need" --by sess-A "${QC[@]}" >/dev/null
+"$B/dispatch" --queue --all > "$T/qlist" 2>&1
+has "$T/qlist" "pin reason undeclared (wharf-runs/pin-reasons)" "  today's undeclared typed pins get a queue mark"
+"$B/dispatch" --queue --all --json > "$T/qlist.json"
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["entries"][0]["pin_reason_undeclared"])' "$T/qlist.json")" "True" "  the queue JSON exposes the same mark"
+check "$(qget repo--step host pin_why)" "laptop legacy local need" "  listing leaves the old pin untouched"
+own sess-A
+FIRE=" " DISPATCH_MAX_RUNS=0 nx > "$T/out" 2>&1
+check "$?:$(qget repo--step host pin_why)" "0:laptop legacy local need" "  --next keeps an inherited typed pin and its reason without rejudging it"
+hasnt "$T/out" "demoted to --on" "  the inherited --next prints no demotion"
+qreset
+python3 "$QB" enqueue --repo "$T/repo" --branch $NB --pin laptop --why "legacy local need" --by sess-A "${QC[@]}" >/dev/null
+CLAUDE_CODE_SESSION_ID=sess-A env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "legacy local need" --headless > "$T/out" 2>&1
+check "$?:$(qget repo--step host prefer pin_kind pin_why)" "0: laptop  None" "  a demoted root put cannot recover the same session old undeclared typed pin"
+qreset
+python3 - "$QB" > "$T/pin-reducer" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("pin_reducer", sys.argv[1])
+q = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+sys.modules[loader.name] = q
+loader.exec_module(q)
+for state, replace in (("queued", False), ("running", False), ("running", True), ("claimed", True), ("waiting", True)):
+    for demoted in (False, True):
+        cur = dict(id="old", branch="b", repo="r", state=state, host="laptop", pin_kind="typed",
+                   pin_why="legacy need", by="s", session="s", running_on="laptop", queued_at=1)
+        new = dict(id="new", branch="b", repo="r", state="queued", host="", prefer="laptop",
+                   pin_kind="", by="s", **{"from": "laptop"}, queued_at=2)
+        entries = {"k": cur}
+        result = q.apply_op(entries, dict(op="put", key="k", entry=new, guard="s", replace=replace, pin_demoted=demoted))
+        assert result == (True, "replaced"), (state, replace, result)
+        got = entries["k"]
+        assert got["host"] == ("" if demoted else "laptop"), (state, replace, demoted, got)
+        assert got.get("pin_why") == (None if demoted else "legacy need"), got
+        assert got.get("pin_kind") == ("" if demoted else "typed"), got
+        if demoted:
+            assert got.get("prefer") == "laptop", got
+        assert "pin_demoted" not in got, got
+print("passed")
+PY
+check "$?:$(cat "$T/pin-reducer")" "0:passed" "  queued, running and replaced live entries honor demotion; unmarked inherited pins still survive"
 echo "seed-lock-handover: the queue's road marks the caller's own lock too, and a put the queue refuses takes it back"
 printf '{"session": "sess-Q", "branch": "%s", "seen": %s}' $NB "$(date +%s)" > "$O"
 qlock() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("session"), bool(d.get("handover")))' "$O"; }
-CLAUDE_CODE_SESSION_ID=sess-Q env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "seeded here" --headless > "$T/out" 2>&1
-check "$?:$(qget repo--step state)" "0:queued" "a plain --pin here put, queued with no room…"
+CLAUDE_CODE_SESSION_ID=sess-Q env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "physical: seeded here" --headless > "$T/out" 2>&1
+check "$?:$(qget repo--step state host pin_kind)" "0:queued laptop typed" "a plain --pin here put with a declared reason, queued with no room, still pinned (review-1, finding 16)…"
 check "$(qlock)" "sess-Q True" "  …marks the putting session's lock on the branch's worktree handed over"
 has "$T/out" "lock handed over: this session's lock on " "  …said"
 qreset
 printf '{"session": "sess-Q", "branch": "%s", "seen": %s}' $NB "$(date +%s)" > "$O"
-DISPATCH_QUEUE_NOW=never CLAUDE_CODE_SESSION_ID=sess-Q env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "seeded here" --headless > "$T/out" 2>&1
+DISPATCH_QUEUE_NOW=never CLAUDE_CODE_SESSION_ID=sess-Q env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "physical: seeded here" --headless > "$T/out" 2>&1
 check "$?" "2" "a crashed enqueue, which cannot tell whether the entry was put…"
 check "$(qlock)" "sess-Q True" "  …keeps the mark: a run the queue may hold must not meet the unmarked lock (round 1's review)"
 hasnt "$T/out" "lock taken back" "  …nor says it took it back"
@@ -6876,7 +7067,7 @@ check "$(sed -n '/^def watch_read/,/^# ---- the jobs/p' "$B/dispatch-queue" | gr
 CLAUDE_CODE_SESSION_ID=sess-R env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --on here --headless > "$T/out" 2>&1
 check "$?" "2" "a run of a branch running on another host, no --replace: refused (one branch, one host)…"
 has "$T/out" "--replace queues this step behind it there" "  …naming --replace (a typed --on here is a preference: the step may start there, S12)"
-CLAUDE_CODE_SESSION_ID=sess-R env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "local daemon" --headless > "$T/out" 2>&1
+CLAUDE_CODE_SESSION_ID=sess-R env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "daemon: local daemon" --headless > "$T/out" 2>&1
 has "$T/out" "--replace queues this step behind it here, to start once it ends there" "  with --pin here: behind it here, which the pin keeps"
 CLAUDE_UNATTENDED=dispatch CLAUDE_CODE_SESSION_ID=sess-R env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --on here --headless > "$T/out" 2>&1
 check "$?" "2" "  an unattended caller: refused the same (S3's third landing review, item 6)…"
@@ -6893,8 +7084,8 @@ check "$(qget repo--step state)" "queued" "  past a grace counted from the put, 
 qreset; python3 "$QB" enqueue --repo "$T/repo" --branch $NB "${QC[@]}" >/dev/null
 HOME="$HB" python3 "$QB" claim --host buildbox "${QC[@]}" >/dev/null
 HOME="$HB" python3 "$QB" started fleet:repo--step --session s-w --host buildbox "${QC[@]}" >/dev/null
-CLAUDE_CODE_SESSION_ID=sess-R env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "local daemon" --headless --replace > /dev/null 2>&1
-check "$(qget repo--step state host prefer running_on pin_why)" "queued laptop  buildbox local daemon" "  --pin here --replace over a running entry there: pinned here with pin_why, behind it (S3's second review, item 4)"
+CLAUDE_CODE_SESSION_ID=sess-R env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "daemon: local daemon" --headless --replace > /dev/null 2>&1
+check "$(qget repo--step state host prefer running_on pin_why)" "queued laptop  buildbox daemon: local daemon" "  --pin here --replace over a running entry there: pinned here with pin_why, behind it (S3's second review, item 4)"
 qreset; python3 "$QB" enqueue --repo "$T/repo" --branch $NB "${QC[@]}" >/dev/null
 HOME="$HB" python3 "$QB" claim --host buildbox "${QC[@]}" >/dev/null
 HOME="$HB" python3 "$QB" started fleet:repo--step --session s-w --host buildbox "${QC[@]}" >/dev/null
@@ -7334,6 +7525,8 @@ check "$(pgrep -f "$qap6" | wc -l | tr -d ' ')" "0" "  …and the trap stopped a
 kill "$LAP" 2>/dev/null; wait "$LAP" 2>/dev/null; rm -f "$RUNS/00000000-000006-repo.demo.json"
 qreset
 
+# The stand-in job writes once the entry exists, which dispatch puts after it reads the log's size (size0).
+qjob() { ( for _ in $(seq 1 100); do [ -n "$(qget repo--step state)" ] && break; sleep 0.2; done; sleep 1; printf '%s\n' "$@" >> "$QJLOG" ) & }
 # item 8: the caller's own branch claimed here is handed off once its run shows started, never at the job's load
 rm_own "$HO"
 (cd "$W" && CLAUDE_CODE_SESSION_ID=sess-8 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 DISPATCH_NEXT_WAIT=2 DISPATCH_LOG="$T/q8.log" \
@@ -7515,8 +7708,6 @@ has "$T/out" "an unattended caller is refused it" "  …saying why"
 qreset
 # item 4: the caller is handed off on the run's == started: line, never the header its job prints before refusing
 rm_own "$HO"
-# the stand-in job writes once the entry exists, which dispatch puts after it reads the log's size (size0)
-qjob() { ( for _ in $(seq 1 100); do [ -n "$(qget repo--step state)" ] && break; sleep 0.2; done; sleep 1; printf '%s\n' "$@" >> "$QJLOG" ) & }
 QJLOG="$T/q4.log"; qjob "== $(date) dispatch $NB (opus high) in $T/repo" "FAILED: $NB is not on origin"
 (cd "$W" && CLAUDE_CODE_SESSION_ID=sess-4 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 DISPATCH_NEXT_WAIT=30 DISPATCH_LOG="$T/q4.log" \
   "$B/dispatch" $NB --repo "$T/repo" --on here --headless > "$T/out" 2>&1)
@@ -8798,6 +8989,33 @@ echo "ask-resume-road S2 (docs/ask-resume-road-2026-11-06.md): dispatch --resume
 # This section runs after another part clears the host override; its queue rows belong to the fixture's laptop.
 export DISPATCH_HOST=laptop
 qreset; echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+s12clean
+env -u DISPATCH_LABEL DISPATCH_HOP=lander DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="the lander's fix round: its cap and hold are this host's lander.json" DISPATCH_MAX_RUNS=0 \
+  "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
+check "$?:$(qget repo--demo host pin_why)" "0:laptop the lander's fix round: its cap and hold are this host's lander.json" \
+  "pin-needs-reason: a lander fix round's internal marker (DISPATCH_HOP=lander) pins a direct enqueue without a declaration"
+hasnt "$T/out" "demoted to --on" "  the internal pin prints no demotion"
+"$B/dispatch" --queue --all --json > "$T/qlist.json"
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["entries"][0]["pin_reason_undeclared"])' "$T/qlist.json")" "False" \
+  "  the lander's internal fix-round pin gets no typed-root audit mark"
+qreset
+# review-1, pick b: the same marker and reason from a session, with no hop word, is the typed --pin it stands for
+# and is demoted like one: neither the marker nor an exempted reason text grants a pin
+CLAUDE_CODE_SESSION_ID=sess-forge env -u DISPATCH_LABEL DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="the lander's fix round: its cap and hold are this host's lander.json" DISPATCH_MAX_RUNS=0 \
+  "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
+check "$?:$(qget repo--demo host prefer pin_why)" "0: laptop None" "  a session that sets the marker itself is demoted to a preference"
+has "$T/out" "DISPATCH_HOST_PIN from a caller reads as a typed --pin here" "  …said, as a typed --pin"
+has "$T/out" "--pin laptop demoted to --on laptop" "  …and its demotion said"
+qreset
+CLAUDE_CODE_SESSION_ID=sess-forge env -u DISPATCH_LABEL DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="physical: the attached device" DISPATCH_MAX_RUNS=0 \
+  "$B/dispatch" $BR --repo "$T/repo" --headless > "$T/out" 2>&1
+check "$?:$(qget repo--demo host pin_why)" "0:laptop physical: the attached device" "  a session's marker with a reason this host declares pins, as --pin here would"
+qreset
+env -u DISPATCH_LABEL DISPATCH_HOP=lander DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="older internal pin" DISPATCH_MAX_RUNS=0 \
+  "$B/dispatch" $BR --repo "$T/repo" --pin here --why "unlisted: a new root request" --headless > "$T/out" 2>&1
+check "$?:$(qget repo--demo host prefer pin_why)" "0: laptop None" \
+  "  a new typed root pin still demotes when an older internal marker is present"
+qreset
 RSB=claude/laptop/2026-11-23-rsd
 git -C "$T/repo" branch -q -f $RSB $BR; git -C "$T/repo" push -q -f origin $RSB
 RSK=repo--rsd

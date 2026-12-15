@@ -217,6 +217,47 @@ step handed back after its first claim and run on another host, may show outside
 group on a machine that lacks that run's link. A run started through the confidential door carries no
 parent: the door drops the caller's session.
 
+## Declaring a host's pin reasons
+
+A typed root `dispatch BRANCH --pin HOST --why "physical: needs the attached device"` keeps
+its hard pin only when HOST declares `physical` in the enqueuing host's config map,
+`wharf-runs/pin-reasons`. The key uses the
+other host maps' form: `host:id description`, one short lower-case id (letters, digits and
+hyphens, starting with a letter, at most 40 characters) and a description per line; repeat
+the host for each reason. For example, `laptop:physical attached USB device` and
+`buildbox:store host-local store`. The overlay may split those words over lines, and a bare
+`host:id` with no description declares too (a trailing `# note` or `(note)` is the core's note
+form). Host names compare case-blind; ids compare exactly. The reason id begins `--why`,
+followed by a colon, whitespace or the end of the text. `--pin here` reads this host's
+declarations. A module may also ship a reason in its own `settings/pin-reasons.json`
+(`{"reasons":[{"id", "branch", "description"}]}`), valid on every host for the branches its
+pattern matches: shakedown's `canary` keeps a canary build on the builder row it tests.
+`dispatch-queue pin-check --pin HOST --why TEXT [--branch B]` prints the accepted id (exit 0)
+or the demotion line (exit 3).
+
+An unknown reason, a missing host list or an unreadable key demotes the pin to `--on HOST`.
+Dispatch says so on one line with the accepted ids and declaration key. That preference
+keeps HOST first, then any eligible host after PREFER_GRACE or once HOST finds no room.
+Missing `--why` still refuses the call. The owner's force road is to declare the new reason
+in config first, then retry the pin; sessions never write this live key themselves.
+A demoted root request supersedes an older typed pin on the same queued or live step.
+
+`dispatch --queue --all` marks existing typed build pins with no declared reason as
+`pin reason undeclared`; `--json` exposes `pin_reason_undeclared`. Listing changes no entry.
+An inherited `--next` keeps its pin and `pin_why` even if its old reason has no declaration;
+so do the board's and `dispatch-queue repin`'s fixed reasons. The queue's `held_here`, helm's
+stall retry, remote-less repos (a typed pin there takes the forge-none reason and is never
+judged) and internal finish pins (including the lander's chain relaunch onto a ready PR) keep
+their existing rules.
+
+The internal marker `DISPATCH_HOST_PIN=1` is a hop word, honoured only on dispatch's own roads:
+a fired one-shot's plist, the ssh hand-off (which adds `DISPATCH_HOP=peer`) and the lander's
+fix-round build (`DISPATCH_HOP=lander`, so its host-local cap and hold still pin it). A caller
+that sets the marker itself reads as a typed `--pin` and must declare its reason like one.
+Harness `--on HOST` sends a typed `--pin HOST --why "harness: …"`: HOST keeps the run when it
+declares `harness`; otherwise the record says `pin_demoted` and the run only prefers HOST.
+Harness refuses `--on auto`. A blueprint step's `on:` prints `--why "blueprint: …"` alike.
+
 ## Switching a host's lanes off and on
 
 `dispatch host off [HOST] [--lane builds|finishes] [--why TEXT]` holds HOST's new claims from every
@@ -521,6 +562,7 @@ the tools here will find.
   | `wharf-runs/landing-audit` | optional, a project-shaped limit (overhead-roi S8). The audit share: the percent (0-100) of covered clean build loops whose landing still takes /finish's whole review on either road, chosen by a hash of the loop record's session id and start (not the branch's name, files or commit messages; the draw is the same on every host, while the share is the covering host's), so what a skipped review would find stays measured. A value that does not read audits every loop | 0: none (the lean and standard presets set 20) |
   | `wharf-runs/queue-repo` | the home of `dispatch`'s fleet queue (`dispatch-queue`'s header): `owner/name` on GitHub, or a path or URL; `off` turns the queue off. Every host that claims needs write on it; set the URL that host's git reaches | none: no queue, and `dispatch` runs as before it (`helm/logbook-repo` stands in once S2 lands) |
   | `wharf-runs/queue-repos` | the repos this host claims from the fleet queue, one repo key per line; `<key> pinned` takes that repo's entries only when pinned here (`--pin`; a login constraint or a preference is no host pin: dispatch-queue's `fleet_fence`) | every repo cloned here |
+  | `wharf-runs/pin-reasons` | optional host map: `host:id description`, one reason per line, repeating the host for each id. A typed root `--pin HOST --why "id: detail"` pins only for an id declared for HOST; otherwise it becomes `--on HOST`. The owner declares a new reason first to force a new pin. Inherited and automatic pins keep their rules | none: every typed root pin demotes to a preference |
   | `wharf-runs/queue-mode` | optional (dispatch-queue S10(g)). `writes`, or `<host>:writes` for one host: that host's queue home is for its own writes alone — `dispatch --requeue`'s ops, replayed from the outbox by its sweep at wake. It enqueues none of its own runs and claims nothing; `claim`, the default, as before. No host claims in a DarkWake (`pmset -g systemstate` without Graphics) | `claim` |
   | `wharf-runs/hosts-sample` | optional (the Engine room's S2). `off`: the sweep and the claims never start lighthouse's `hosts sample --put`, so this host puts no row on `refs/regatta/hosts` (`dispatch-queue hosts`); the suites' fixtures write it | on wherever a queue home and lighthouse are |
   | `wharf-runs/kick-roads` | optional (dispatch-queue S8, `bin/kicklib.py`): the kick's switch and its roads, `<host>:<road>[,<road>…]` (`sheep`, `orca`, `ssh`, tried in the order the line names them) or `<host>:none`; a value split one word per line, and a note after `#` or `(`, read as one line, a host's first line winning. The file's presence turns the kick on: a host that enqueued what it does not take kicks every eligible peer over the first road that takes it. A host with no line gets what exists: `orca` where `orca-pairs` names the pair this way, `ssh` where `wharf-runs/ssh` or `wharf-runs/kick-ssh` has its alias. A node's builder rows (`<name>-agent-antigravity`, `<name>-agent-codex`, for the node `<name>-agent`) inherit its ssh road when they have no direct alias; `none` still disables inheritance. The node's receiver relays through its existing sudo to each configured builder's receiver, which starts its own suffixed sweep in its user manager; no builder ssh key or node kick config is needed. Each relay is logged as `builder-kick` in the node's `kicks.jsonl`, and the builder's `heard` row records `sweep_started`. `sheep` only where a line names it (a kicker cannot see a peer's listener; `dispatch --roads` prints what exists here, this host's listener included) | absent: no kick sent; receiving a kick still starts the local sweeps |

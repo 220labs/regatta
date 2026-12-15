@@ -65,6 +65,19 @@
   wake; the run record's note names the same question. An item already answered with a hold, and a ⚠ stop, still
   park unproved, now named. 19 unproved ends since 2026-12-06 (9 still parked on 2026-12-15) read as one park; most
   were a finished build handing over D-items, a ⚠ stop or a brief's open step.
+- pin-needs-reason (2026-12-15): a typed root `dispatch --pin HOST --why TEXT` pins only when TEXT starts with a reason id
+  HOST declares in `wharf-runs/pin-reasons` (`host:id description`). Otherwise it becomes `--on HOST`, with one line naming
+  the accepted ids and declaration key; the owner declares a new reason before retrying. `--queue` marks existing typed
+  build pins with undeclared reasons (`pin_reason_undeclared` in JSON) without changing them; inherited `--next` pins,
+  held worktrees, stall retries and internal finish pins keep their rules. Review round 1: a module declares a reason in
+  its `settings/pin-reasons.json` for branches its pattern matches (shakedown's `canary`), a bare `host:id` declares, and
+  `DISPATCH_HOST_PIN=1` is honoured only on dispatch's own hops (a fired plist, `DISPATCH_HOP=peer` on the ssh hand-off,
+  `DISPATCH_HOP=lander` on the fix-round build); a caller's marker reads as a typed `--pin`. Harness `--on` sends
+  `--pin … --why "harness: …"` and records `pin_demoted`; blueprints print `blueprint:`; the gate runs after the
+  remote-less block, the builder draw and the confidential swap see the judged pin. A demoted root pin carries its intent through scheduling, enqueue and a live ledger job's deferred `next`
+  or `replace`, so replacing an older step cannot restore its typed pin; internal peer pins leave the caller's local
+  worktree lock untouched, or restore it after a successful peer call with fallback. `test_autofinish_run.sh` keeps its
+  lock fixture's holder alive through slow groups and reaps it after the group and on early exit.
 - clock: helm's scope-console job (`dev.regatta.helm.scope-console`, every 5 min) is a script job by default, so
   `clock check` no longer fails it as an agent-run calendar job (scope-console S3). An overlay that sets its own
   `wharf-runs/clock-scripts` adds the label there before the job is installed.

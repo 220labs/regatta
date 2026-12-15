@@ -2846,10 +2846,11 @@ try:
     d = dispatched()
     check(d["argv"][:2], [tree().branch, "--repo"], "  the branch, in its repo")
     check(d.get("brief"), True, "  the brief the fire will read is on the branch")
-    check(" ".join(d["argv"]).count("--priority high --pin here"), 1, "  at high, pinned to the Mac that holds its store")
-    check(d["argv"][d["argv"].index("--why") + 1:d["argv"].index("--why") + 2] if "--why" in d["argv"] else None,
-          ["the lander's fix round: its cap and hold are this host's lander.json"],
-          "  with its fixed --why (pin-why: dispatch refuses a reasonless --pin)")
+    check(" ".join(d["argv"]).count("--priority high --on here"), 1, "  at high, on the Mac that holds its store")
+    check((d["env"].get("DISPATCH_HOST_PIN"), d["env"].get("DISPATCH_HOP"), d["env"].get("DISPATCH_HOST_PIN_WHY")),
+          ("1", "lander", "the lander's fix round: its cap and hold are this host's lander.json"),
+          "  with its internal pin, the hop word dispatch honours it by, and its fixed reason (no typed pin to declare)")
+    check("--pin" in d["argv"] or "--why" in d["argv"], False, "  no typed root pin to judge")
     check("--model" in d["argv"] or "--effort" in d["argv"], False, "  no tier: dispatch's builder coin picks it (a build)")
     check((d["env"].get("DISPATCH_SKIPPER"), d["env"].get("DISPATCH_SKIPPER_HOST"), d["env"].get("DISPATCH_SHIP"),
            d["env"].get("DISPATCH_PLAN_SPACE")), ("sk-1", "skhost", "ship-1", "space-1"),

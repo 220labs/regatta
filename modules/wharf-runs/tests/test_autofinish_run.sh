@@ -596,7 +596,9 @@ check "$(cat "$T/end.reason")" "ended with its autofinish waiter" "  this sessio
 
 echo "a lock held by a session at work is never taken (review, 2026-10-05)"
 next_tip "locks"
-sleep 300 & HOLDER=$!; trap 'kill $HOLDER 2>/dev/null; rm -rf "$T"' EXIT
+# Slow runs can spend more than five minutes on these dry starts. Keep the holder
+# alive for the group, with an hour bound and cleanup both here and on early exit.
+sleep 3600 & HOLDER=$!; trap 'kill $HOLDER 2>/dev/null; rm -rf "$T"' EXIT
 H=4f1e0000-0000-4000-8000-000000000000
 mkdir -p "$HOME/.claude/sessions"
 holder() { # holder <status> <seen-ago-s> [handover]: session H live in the registry with that status, and owning the lock
@@ -797,6 +799,9 @@ af --dry --by typed --session caller-0000-4000-8000-000000000000 > /dev/null 2>&
 holder idle 7300; rm "$HOME/.claude/sessions/holder.json"
 af --dry --by typed --session caller-0000-4000-8000-000000000000 > /dev/null 2>&1; check "$?" "0" "  an expired one does not"
 rm -f "$LOCK"
+kill "$HOLDER" 2>/dev/null
+wait "$HOLDER" 2>/dev/null
+trap 'rm -rf "$T"' EXIT
 
 echo "one start at a time: autofinish.json.lock (O_EXCL), around the refusals and the writes"
 SL="$GD/claude/autofinish.json.lock"

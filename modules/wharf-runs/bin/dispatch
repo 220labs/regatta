@@ -467,8 +467,24 @@
 #            --fallback): the peer's checkout pulls main only at a session start (review 2026-10-10).
 #   --pin    HOST|here --why TEXT: --on's road, but a pin (S12 of docs/dispatch-queue-2026-10-25.md; the owner, 2026-10-31:
 #            "making dispatches drop host pin, unless it's required"; 2026-11-08: every typed --pin gives --why TEXT, or
-#            exits 2 — stored on the entry as `pin_why` and shown by `dispatch --queue` and the board's pin tooltip). With
-#            a queue home, `--on HOST|here` is a preference: the entry records `prefer`, that host claims it first, and any eligible host with room
+#            exits 2 — stored on the entry as `pin_why` and shown by `dispatch --queue` and the board's pin tooltip).
+#            A typed root pin's --why starts with an id HOST declares in wharf-runs/pin-reasons
+#            (`host:id description`, one reason per line; a bare `host:id` declares too), or one a module
+#            declares for this branch in its own settings/pin-reasons.json (shakedown's `canary`, its canary
+#            branches alone). An unknown id, or no readable list for HOST, demotes it to --on HOST with one
+#            line naming the accepted ids and the config key. The owner forces a new pin by declaring its
+#            reason there first; no session writes that live key. --queue marks existing typed build pins
+#            with no declared reason (JSON: pin_reason_undeclared); it changes none of them.
+#            Inherited --next pins, fired one-shots, held_here, helm's stall retry and the lander's internal
+#            --queue-finish pins, including a chain relaunch onto a ready PR, keep their existing rules, and a
+#            remote-less repo's pin here (forge none) is the repo's, never judged.
+#            DISPATCH_HOST_PIN (+ DISPATCH_HOST_PIN_WHY) is dispatch's own hop word: honoured from a fired
+#            one-shot's plist, the ssh hand-off's line (DISPATCH_HOP=peer) and the lander's fix round
+#            (DISPATCH_HOP=lander, its host-local cap and hold). A caller that sets it otherwise gets the typed
+#            `--pin ${on:-here} --why "$DISPATCH_HOST_PIN_WHY"` it stands for, judged as above. harness's
+#            --on HOST is a typed --pin with the reason `harness: …`, so it holds where HOST declares `harness`.
+#            A demoted root put supersedes an older typed pin; an inherited --next still keeps it.
+#            With a queue home, `--on HOST|here` is a preference: the entry records `prefer`, that host claims it first, and any eligible host with room
 #            claims it once PREFER_GRACE (one sweep, 10 min) has passed since its put, or at once when the
 #            preferred host's claim found no room (cap or memory) or refused it at fire time
 #            (dispatch-queue's prefer_wait). --pin keeps the entry to that host whatever its load: for a run
@@ -884,7 +900,7 @@ Q="${DISPATCH_QUEUE_BIN:-$here/bin/dispatch-queue}"   # the tests stand one in: 
 # queue for its branch's rank, so a raised or lowered build's re-put, retry or unpark keeps it (dispatch-queue's
 # inherit_rank); a typed --priority, normal included, is the caller's word and goes as it is
 inherit_flag() { [ "${prio_given:-0}" = 1 ] || [ "${prio:-normal}" != normal ] || echo --inherit-priority; }
-QG="$here/bin/dispatch-queue"   # the rank gates (force-ok, caller-prio) never take the stand-in: a variable is no gate
+QG="$here/bin/dispatch-queue"   # rank and pin-reason gates never take the stand-in: a variable is no gate
 qctx=(--host "$self_host" --cap "$max_runs" --jobbin "$jobbin" --prefix "$lprefix" --launchctl "$LC" --rch "$RCH")
 [ -z "$lprev" ] || qctx+=(--prefix-previous "$lprev")   # the queue's jobs under it are dropped once the new sweep loads
 queue_on() {
@@ -1078,10 +1094,14 @@ resumed=0   # ask-resume-road S7: a resumed entry's claim (the queue's flag --re
 # exit (cleanup). Read once and unset, so no child carries it: not the run, nor a claim it makes at its end
 qchain="${DISPATCH_EXIT_CLAIMED:-}"; unset DISPATCH_EXIT_CLAIMED
 host_pin_why="${DISPATCH_HOST_PIN_WHY:-}"; unset DISPATCH_HOST_PIN_WHY
+# which of dispatch's own hops set DISPATCH_HOST_PIN (below, after the arguments): `peer`, the ssh hand-off's line; `lander`,
+# autofinish-run's fix round. Read once and unset, so no child carries it
+pin_hop="${DISPATCH_HOP:-}"; unset DISPATCH_HOP
 # the queue claim's word that the put which forced this build's login was attended (dispatch-queue's force_attended,
 # start_job): read once and unset, so no child carries it; forced_pin trusts it only under a queue job's claim
 force_attended_in="${DISPATCH_FORCE_ATTENDED:-}"; unset DISPATCH_FORCE_ATTENDED
 wip_attended_in="${DISPATCH_WIP_ATTENDED:-}"; wip_unattended_in="${DISPATCH_WIP_UNATTENDED:-}"; wip_next_in="${DISPATCH_WIP_NEXT:-}"; wip_at_def_in="${DISPATCH_WIP_AT_DEFAULT:-}"; wip_attended=0; wip_unattended=0; wip_caller_given=0; wip_judged=0; unset DISPATCH_WIP_ATTENDED DISPATCH_WIP_UNATTENDED DISPATCH_WIP_NEXT DISPATCH_WIP_AT_DEFAULT
+pin_demoted="${DISPATCH_PIN_DEMOTED:-0}"; unset DISPATCH_PIN_DEMOTED
 # the builder rotation's arm as the enqueuing call drew it (buildercoin.py's header), carried by the road this
 # call came by: read once and unset, so neither the run's session nor any dispatch it starts inherits it (a
 # --next draws its own). A word that does not read is no arm
@@ -1262,6 +1282,22 @@ while [ $# -gt 0 ]; do
     *) branch="$1"; shift;;
   esac
 done
+# DISPATCH_HOST_PIN is dispatch's own hop word (review-1 of pin-needs-reason, pick b), honoured only where dispatch set
+# it: a fired one-shot's plist (DISPATCH_LABEL), the peer's end of the ssh hand-off (DISPATCH_HOP=peer on that line) and
+# the lander's fix round (DISPATCH_HOP=lander: autofinish-run's round_cmd, which drops the session's words first). Set
+# anywhere else, a session set it: it reads as the typed `--pin ${on:-here} --why "$DISPATCH_HOST_PIN_WHY"` it stands
+# for, and is judged as one below (no reason refused, an undeclared one demoted); a call that puts nothing drops it.
+# Typing DISPATCH_HOP too is intent, not accident, as a typed DISPATCH_LABEL is (checkpoint's guard, unattended runs)
+if [ "${DISPATCH_HOST_PIN:-}" = 1 ] && [ -z "${DISPATCH_LABEL:-}" ] && [ "$pin_hop" != peer ] && [ "$pin_hop" != lander ]; then
+  unset DISPATCH_HOST_PIN
+  if [ -n "$branch" ] && [ "$cancel$start$requeue$hardpin" = 0000 ] && [ -z "$ship$fromq" ]; then
+    [ "$on_auto" = 0 ] || { echo "dispatch: DISPATCH_HOST_PIN from a caller reads as --pin, which takes a host or here, never --on auto" >&2; exit 2; }
+    echo "dispatch: DISPATCH_HOST_PIN from a caller reads as a typed --pin ${on:-here}, its reason judged as one" >&2
+    hardpin=1; on_seen=0; [ -n "$on" ] || { on_here=1; on_typed=1; }
+    [ -n "$rqwhy" ] || { rqwhy="$host_pin_why"; [ -z "$rqwhy" ] || why_seen=1; }
+  fi
+  host_pin_why=""
+fi
 [ -z "$whyby" ] || [ "$start" = 1 ] || { echo "dispatch: --why-by goes with --start" >&2; exit 2; }
 [ -z "$life" ] || [ "$start" = 1 ] || { echo "dispatch: --life goes with --start" >&2; exit 2; }
 [ -z "$model_why" ] || [ "$model_given$effort_given" != 00 ] || { echo "dispatch: --model-why goes with --model or --effort" >&2; exit 2; }
@@ -2303,7 +2339,31 @@ if [ "$dforge" = none ] && [ -z "$fromq" ] && [ "$fired" = 0 ]; then
   [ -z "$dvh" ] || { echo "dispatch: a vendor build (--harness $dvh${dvm:+, --model $dvm}) fetches and pushes origin, and $repo has no remote (forge none): dispatch it without --harness and with a Claude model" >&2; exit 2; }
   arm_none=1; arm_word=""
   on=""; on_here=1; on_typed=1; on_auto=0
-  [ "$hardpin" = 1 ] || { hardpin=1; rqwhy="${rqwhy:-forge none: the repo has no remote, so this host alone holds it}"; }
+  # the repo's own pin: a typed --pin here with a reason this host never declared keeps no undeclared text (the audit
+  # would mark it), and says no demotion (review-1's finding 8); a declared one keeps its reason
+  if [ "$hardpin" = 1 ] && ! python3 "$QG" pin-check --pin "$(lc "$self_host")" "--why=$rqwhy" --branch "$branch" > /dev/null 2>&1; then
+    rqwhy=""
+  fi
+  hardpin=1; rqwhy="${rqwhy:-forge none: the repo has no remote, so this host alone holds it}"
+  forge_pin=1
+fi
+# Judge only a --pin this call parsed (or a caller's DISPATCH_HOST_PIN, read as one above). Inherited pins, fired
+# one-shots, held_here, --queue-finish and the lander's hop never pass here with hardpin=1; forge none's pin, above, is
+# the repo's and never judged. A missing or unreadable list grants no pin. After forge none, so a remote-less repo
+# never says a demotion its pin then undoes (review-1's finding 8). The id a declared pin names is kept (pin_id): a
+# confidential scope's fixed reason carries it, so the audit reads that pin as declared (finding 13)
+pin_id=""
+if [ "$hardpin" = 1 ] && [ "${forge_pin:-0}" = 0 ]; then
+  # An explicit root pin replaces any inherited internal marker, including when this pin demotes.
+  unset DISPATCH_HOST_PIN; host_pin_why=""; pin_demoted=0
+  pin_host=$(lc "${on:-$self_host}")
+  if pin_word=$(python3 "$QG" pin-check --pin "$pin_host" "--why=$rqwhy" --branch "$branch" 2>/dev/null); then
+    pin_id="$pin_word"
+  else
+    [ -n "$pin_word" ] || pin_word="dispatch: --pin $pin_host demoted to --on $pin_host — accepted reason ids: none (could not read); owner: declare $pin_host:ID DESCRIPTION in wharf-runs/pin-reasons before retrying"
+    printf '%s\n' "$pin_word" >&2
+    hardpin=0; rqwhy=""; pin_demoted=1
+  fi
 fi
 # Where a run goes when nobody names a host (the owner, 2026-10-13: "dispatch to [the build Mac] by
 # default, not the laptop"): berth's pick (`--on auto`, skipper-modes S6b), and this Mac only when the
@@ -2509,8 +2569,11 @@ if [ -n "$on" ]; then peer_of "$on" || unknown_host "$on"; on="$pname"; fi
 # a --pin PEER's --why would ride the ssh line to that host: text no review read, as a --note is. The pin stands (the
 # harness adapter's --on is a --pin, and worked from a node before pin-why) and the text stays here: the peer gets a
 # fixed reason. A --pin here's stays in the scope's own local queue (dispatch-queue's route), so it keeps its own
+# A caller's DISPATCH_HOST_PIN reads as a --pin by here (pick b), so its text meets this swap too, and the ssh line
+# forwards a reason only for a pin this call judged (review-1's finding 1). The declared id rides ahead of the fixed
+# text: config's word, never the caller's, and the peer's audit then reads the pin as declared (finding 13)
 if [ "$cancel" = 0 ] && [ "${spawn_inside:-0}" = 1 ] && [ "$hardpin" = 1 ] && [ -n "$on" ]; then
-  rqwhy="pinned from inside a confidential scope"
+  rqwhy="${pin_id:+$pin_id: }pinned from inside a confidential scope"; host_pin_why=""
   echo "== a --pin $on from inside a confidential scope: its --why stays here, and $on records a fixed reason (confidential-reach S6)" >&2
 fi
 if [ "${spawn_inside:-0}" = 1 ]; then
@@ -3560,11 +3623,14 @@ queue_dispatch() {
   # host finds no room); --pin here keeps it here whatever (the third review's item 21: before S12, --on here's
   # promise). berth's pick of this host stays unmarked: a load pick, which any host with room serves
   [ "$on_typed" = 1 ] && pref="$self_host"
-  [ "$on_typed$hardpin" = 11 ] && { pin="$self_host"; pref=""; }
+  # A hop's marker (a peer's line, a fired one-shot, the lander's fix round: DISPATCH_HOP) pins here too; a
+  # caller's own marker was read as a typed --pin after the arguments, so none reaches here unjudged.
+  if [ "$on_typed$hardpin" = 11 ] || [ "${DISPATCH_HOST_PIN:-}" = 1 ]; then pin="$self_host"; pref=""; fi
   queue_args
   local pflags=()
-  [ -n "$pin" ] && pflags+=(--pin "$pin" "--why=$rqwhy")   # joined: a reason that starts with - is no flag to argparse
+  [ -n "$pin" ] && pflags+=(--pin "$pin" "--why=${rqwhy:-$host_pin_why}")   # joined: a reason that starts with - is no flag to argparse
   [ -n "$pref" ] && pflags+=(--prefer "$pref")
+  [ "$pin_demoted" = 1 ] && pflags+=(--pin-demoted)
   # the default put (berth's `--on auto`, retired for the queue's claim: qauto) prefers the scope's first berth up with
   # room, when that is a peer: it claims first, this Mac after the grace or once that berth finds no room
   # (berth-first-claims, 2026-11-16: the berths' order put the fleet's primary runner first, and each Mac claimed its own put at once)
@@ -3637,7 +3703,7 @@ queue_dispatch() {
     # would end the run a waiting step waits for (the third review's item 2). A pin of the caller's own stays
     # with --replace (S3's second review, item 4): the step then waits here for the run there to end
     local behind="there" rp=""
-    [ "$on_typed" = 1 ] && behind="there, preferring this Mac once it ends (--pin here --why TEXT keeps it here)"
+    [ "$on_typed" = 1 ] && behind="there, preferring this Mac once it ends (--pin here --why \"ID: …\", ID a reason this host declares, keeps it here)"
     [ "$on_typed$hardpin" = 11 ] && behind="here, to start once it ends there"
     # --replace is named to an attended caller only: an unattended one is refused it (S3's third landing review, item 6)
     [ -n "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}${AUTOFINISH_CALLER_UNATTENDED:-}" ] || rp="; --replace queues this step behind it $behind"
@@ -3807,7 +3873,7 @@ queue_refused() {   # WHY [skip|hostfail]
   # the caller's cwd as its one-shot recorded it (DISPATCH_ORIGIN): launchd starts the job in /, and a run
   # sent from a confidential scope's checkout must queue in that scope, never the fleet ref (item 4)
   local qrc out q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_why="" q_err="" q_hold="" q_wip=""
-  out=$(python3 "$Q" enqueue --repo "$repo" --branch "$branch" --priority "$prio" $(inherit_flag) --cwd "${DISPATCH_ORIGIN:-$repo}" $([ "$wip_attended" = 1 ] && echo --attended) $([ "$wip_unattended" = 1 ] && echo --unattended) $({ [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ]; } && echo --next-start) ${needs:+--needs "$needs"} ${arm_need:+--arm-need "$arm_need"} ${harness_need:+$([ -z "${arm_need:-}" ] && echo "--arm-need $harness_need")} "${qa[@]}" --refused "$1" ${sk[@]+"${sk[@]}"} "${qctx[@]}"); qrc=$?
+  out=$(python3 "$Q" enqueue --repo "$repo" --branch "$branch" --priority "$prio" $(inherit_flag) --cwd "${DISPATCH_ORIGIN:-$repo}" $([ "$wip_attended" = 1 ] && echo --attended) $([ "$wip_unattended" = 1 ] && echo --unattended) $({ [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ]; } && echo --next-start) ${needs:+--needs "$needs"} ${arm_need:+--arm-need "$arm_need"} ${harness_need:+$([ -z "${arm_need:-}" ] && echo "--arm-need $harness_need")} "${qa[@]}" $([ "$pin_demoted" = 1 ] && echo --pin-demoted) --refused "$1" ${sk[@]+"${sk[@]}"} "${qctx[@]}"); qrc=$?
   if [ "$qrc" = 0 ]; then
     echo "queued again: $1 — this Mac skips it $skip_time; a host with room claims it (dispatch --queue)"
     return 0
@@ -3917,6 +3983,7 @@ queue_fire() {
   elif [ "${DISPATCH_HOST_PREFER:-}" = 1 ]; then
     qpin+=(--prefer "$self_host")
   fi
+  [ "$pin_demoted" = 1 ] && qpin+=(--pin-demoted)
   out=$(python3 "$Q" enqueue --repo "$repo" --branch "$branch" --priority "$prio" $(inherit_flag) ${when:+--queued-at "$when"} \
         ${qpin[@]+"${qpin[@]}"} ${qwip[@]+"${qwip[@]}"} ${needs:+--needs "$needs"} ${arm_need:+--arm-need "$arm_need"} ${harness_need:+$([ -z "${arm_need:-}" ] && echo "--arm-need $harness_need")} \
         --cwd "${DISPATCH_ORIGIN:-$repo}" --log "$log" "${qa[@]}" --claim "${qctx[@]}"); rc=$?
@@ -4808,7 +4875,9 @@ queue_claim() {   # [exit EPOCH] — exit: cleanup's, once the `failed` word fre
 if [ -z "$arm_word" ] && [ "$arm_none" = 0 ] && [ "$on_coin" = 1 ] && [ "$model_given$effort_given" = 00 ] && [ "$start$probe$cancel$fired" = 0000 ] && [ -z "$fromq" ] && [ -z "$harness" ]; then
   # the run's own needs and pin go with it: a vendor arm's builder host must meet the whole run, or the draw falls back
   dpin=""
-  if [ "$hardpin" = 1 ]; then
+  # a hop's DISPATCH_HOST_PIN pins too (the lander's fix round, `--on here`): the draw must know it, or it picks an arm
+  # whose builder host is not this one and the pinned put falls back to Opus (review-1's finding 9)
+  if [ "$hardpin" = 1 ] || [ "${DISPATCH_HOST_PIN:-}" = 1 ]; then
     # `--pin here` leaves $on empty (on_here); a peer's name stays in $on
     dpin="$on"; { [ -z "$on" ] || [ "$(lc "$on")" = "$(lc "$self_host")" ]; } && dpin="$self_host"
   fi
@@ -4944,8 +5013,11 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     # a host the caller typed (not the dispatch host's default, nor berth's load pick): the one-shot there carries
     # it, and its fire-time enqueue keeps it there (S3's landing review, item 8) — pinned for --pin, preferred for
     # --on (S12). A peer whose dispatch predates S12 reads no DISPATCH_HOST_PREFER: its entry is unmarked, as a
-    # default's is; DISPATCH_HOST_PIN it has read since S3
-    pinv=""; [ "$on_default$on_auto" = 00 ] && { if [ "$hardpin" = 1 ]; then pinv="DISPATCH_HOST_PIN=1 ${rqwhy:+DISPATCH_HOST_PIN_WHY=$(printf '%q' "$rqwhy") }"; else pinv="DISPATCH_HOST_PREFER=1 "; fi; }
+    # default's is; DISPATCH_HOST_PIN it has read since S3. Only a pin this call judged rides here, with the reason it
+    # judged (the confidential swap's, inside a scope), and DISPATCH_HOP=peer says the marker is this hop's, never a
+    # session's (review-1, pick b); a peer from before reads no DISPATCH_HOP and keeps the pin as ever
+    pinv=""; [ "$on_default$on_auto" = 00 ] && { if [ "$hardpin" = 1 ]; then pinv="DISPATCH_HOST_PIN=1 DISPATCH_HOP=peer ${rqwhy:+DISPATCH_HOST_PIN_WHY=$(printf '%q' "$rqwhy") }"; else pinv="DISPATCH_HOST_PREFER=1 "; fi; }
+    [ "$pin_demoted" = 1 ] && pinv="${pinv}DISPATCH_PIN_DEMOTED=1 "
     atd=""; [ "$at_default" = 1 ] && [ "$next" = 0 ] && atd="DISPATCH_AT_DEFAULT=1 "   # the raise block's: no --at given
     # the child link (header): the parent and the id linked here once the peer takes it; a peer's older checkout reads neither
     lenv=""; [ -n "$parent" ] && lenv="DISPATCH_PARENT=$parent ${csid:+DISPATCH_SID=$csid }"
@@ -5173,6 +5245,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
   watt_xml=""; [ "$wip_attended" = 1 ] && watt_xml="<key>DISPATCH_WIP_ATTENDED</key><string>1</string>"
   [ "$wip_attended" = 0 ] && [ "$wip_unattended" = 1 ] && watt_xml="${watt_xml}<key>DISPATCH_WIP_UNATTENDED</key><string>1</string>"
   { [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ]; } && watt_xml="${watt_xml}<key>DISPATCH_WIP_NEXT</key><string>1</string>"
+  demoted_xml=""; [ "$pin_demoted" = 1 ] && demoted_xml="<key>DISPATCH_PIN_DEMOTED</key><string>1</string>"
   skipper_plist() {   # the skipper's five, under both names, only when there is a skipper (R1)
     local k v
     for k in $SKIPPER_ENV; do
@@ -5185,7 +5258,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
   $sessionkeys
   <key>Label</key><string>$label</string>
   <key>ProgramArguments</key><array>$args</array>
-  <key>EnvironmentVariables</key><dict><key>DISPATCH_LABEL</key><string>$label</string><key>DISPATCH_LOG</key><string>$log</string><key>DISPATCH_YEAR</key><string>$yr</string><key>DISPATCH_PUT_AT</key><string>$putat</string><key>DISPATCH_DEPTH</key><string>$depth</string><key>DISPATCH_ORIGIN</key><string>$(printf '%s' "$ocwd" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')</string>${opin:+<key>DISPATCH_HOST_PIN</key><string>1</string>}${opinwhy_xml}${opref:+<key>DISPATCH_HOST_PREFER</key><string>1</string>}${watt_xml}${mode:+<key>DISPATCH_MODE</key><string>$mode</string>}${arm_word:+<key>DISPATCH_ARM</key><string>$arm_word</string>}${arm_step:+<key>DISPATCH_ARM_STEP</key><string>$arm_step</string>}$(skipper_plist)${parent:+<key>DISPATCH_PARENT</key><string>$parent</string>}${csid:+<key>DISPATCH_SID</key><string>$csid</string>}</dict>
+  <key>EnvironmentVariables</key><dict><key>DISPATCH_LABEL</key><string>$label</string><key>DISPATCH_LOG</key><string>$log</string><key>DISPATCH_YEAR</key><string>$yr</string><key>DISPATCH_PUT_AT</key><string>$putat</string><key>DISPATCH_DEPTH</key><string>$depth</string><key>DISPATCH_ORIGIN</key><string>$(printf '%s' "$ocwd" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')</string>${opin:+<key>DISPATCH_HOST_PIN</key><string>1</string>}${opinwhy_xml}${opref:+<key>DISPATCH_HOST_PREFER</key><string>1</string>}${watt_xml}${demoted_xml}${mode:+<key>DISPATCH_MODE</key><string>$mode</string>}${arm_word:+<key>DISPATCH_ARM</key><string>$arm_word</string>}${arm_step:+<key>DISPATCH_ARM_STEP</key><string>$arm_step</string>}$(skipper_plist)${parent:+<key>DISPATCH_PARENT</key><string>$parent</string>}${csid:+<key>DISPATCH_SID</key><string>$csid</string>}</dict>
   <key>StartCalendarInterval</key><dict><key>Month</key><integer>$((10#$mo))</integer><key>Day</key><integer>$((10#$dy))</integer><key>Hour</key><integer>$((10#$hr))</integer><key>Minute</key><integer>$((10#$mi))</integer></dict>
   <key>StandardOutPath</key><string>$log</string>
   <key>StandardErrorPath</key><string>$log</string>

@@ -16,6 +16,7 @@ B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"
+printf 'laptop:local host-local fixture key\n' > "$(cfg_own wharf-runs/pin-reasons)"
 fails=0
 has()   { broke has "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
 hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; if [ ! -f "$1" ]; then echo "  FAIL $3: no file $1 to read"; fails=$((fails+1)); elif grep -qF -- "$2" "$1"; then echo "  FAIL $3: unexpected [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); else echo "  ok   $3"; fi; }
@@ -741,7 +742,7 @@ check "$(sched worker DISPATCH_COIN=2)" "opus-high:2:$UNTIL:1" "an Argon coin wi
 has "$T/out" "coin 2: argon-high (forced) — fallback to opus-high: no queue home here" "  said"
 check "$(sched worker DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity)" "opus-high:2:$UNTIL:1" "  a road, and no queue home (no hosts ref): Opus too"
 has "$T/out" "fallback to opus-high: no queue home here" "  said"
-check "$(grep -c 'needs' "$(pl worker)")" "0" "  the fallback's one-shot needs nothing"
+check "$(grep -cF '<string>--needs</string>' "$(pl worker)")" "0" "  the fallback's one-shot needs nothing"
 
 # a queue home, its hosts ref, and buildbox declared a builder host (agy) by this host's features line
 git init -q --bare "$T/q3.git"
@@ -804,6 +805,12 @@ qreset
 DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --pin here --why "local key" > "$T/out" 2>&1
 check "$(qentry | cut -d' ' -f1-2)" "opus-high:2:$UNTIL:1 []" "  a run pinned to a host with no agy: Opus"
 has "$T/out" "fallback to opus-high: buildbox: pinned to laptop" "  said"
+qreset
+# pin-needs-reason review-1, finding 9: the lander's fix round pins through its hop word, not --pin; the draw knows it
+DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity DISPATCH_HOP=lander DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="the lander's fix round: its cap" \
+  env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --on here > "$T/out" 2>&1
+check "$(qentry | cut -d' ' -f1-2)" "opus-high:2:$UNTIL:1 []" "  a lander round pinned here by its hop, a host with no agy: Opus"
+has "$T/out" "fallback to opus-high: buildbox: pinned to laptop" "  said: the draw saw the pin"
 qreset
 echo "buildbox:agy" > "$(cfg_own wharf-runs/features)"
 DISPATCH_ARM="argon-high:2:$UNTIL:0" env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model-why "test: deliberate builder pin" --model claude-opus-5-5 > "$T/out" 2>&1

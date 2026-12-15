@@ -292,7 +292,8 @@ does, as any start); and the verbs:
                                     label `pr ready` took off (any session may run it; it lifts no label)
     autofinish-run lander round --worktree W [--dry]   the tick's fix round for a review stop with findings left:
                                     `rounds` spent (1, then STUCK_RC), the ready PR held (`round`), then `dispatch
-                                    <branch> --priority high --pin here --why …`, the build's skipper carried; DEAD_ROAD_RC
+                                    <branch> --priority high --on here` with the lander's host-pin hop, the build's
+                                    skipper carried; DEAD_ROAD_RC
                                     where automerge.yml does not read `lander-hold`, or the branch holds no
                                     docs/handoff/<date>-<topic>.md brief for the round
 
@@ -7010,11 +7011,15 @@ def round_cmd(t, record):
     picks it. The build's skipper carried from its last run record as the tick's re-dispatch carries it (helm's
     stalls_tick.DISPATCH_KEYS: the skipper, its host and account, the ship, the plan space; AGENTS.md's plain
     re-dispatch trap). A record naming a skipper that the mapping cannot carry is a Refusal, never a plain dispatch."""
-    argv = [os.path.join(HERE, "dispatch"), t.branch, "--repo", t.primary, "--priority", "high", "--pin", "here",
-            "--why", "the lander's fix round: its cap and hold are this host's lander.json",
+    argv = [os.path.join(HERE, "dispatch"), t.branch, "--repo", t.primary, "--priority", "high", "--on", "here",
             "--note", "the lander's fix round (stuck-ships S5): the `## Fix round` brief the review stop committed"]
     env = {k: v for k, v in os.environ.items()
            if k not in ROUND_STRIP and not k.startswith(("DISPATCH_", "RUN_SEED_"))}
+    # This is an internal pin, as a fired one-shot's: never a typed root pin needing a host declaration. DISPATCH_HOP
+    # names this hop to dispatch, which reads a marker without one as a session's typed --pin (pin-needs-reason's
+    # review-1, pick b); ROUND_STRIP above already dropped the session's own words
+    env.update(DISPATCH_HOST_PIN="1", DISPATCH_HOP="lander",
+               DISPATCH_HOST_PIN_WHY="the lander's fix round: its cap and hold are this host's lander.json")
     # typed-send's marks too (manager_typed, manager_scope): a typed fallback build's round keeps the deaf rule, a
     # sent ship's keeps its scope skipper's file-road skip
     road = {k: record.get(k) for k in ("manager", "manager_host", "manager_account", "plan", "plan_space",
