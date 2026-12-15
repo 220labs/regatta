@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- pr-desk S11 (`ops prs`, `lib/ops_prs.py`): the fix road. The round also answers `fix_wanted` and `fix_brief`; a wanted
+  fix is seeded on a branch from main (`pickup seed --no-start`, the round's words quoted under the desk's own `Task:`,
+  within pickup's caps; someone else's head fetched pinned to the SHA the round read) and dispatched unattended and
+  unpinned, when the author and everyone on the thread is trusted, or on the owner's go: an assignment of the machine
+  account by one of ours other than the machine, read from the issue's events. A go not yet spent rounds at once past
+  the cooldown and is spent by that round; it stands only with no untrusted word after it and, for an untrusted
+  author, the head the desk last read. One fix in flight per pull request (its branch still on GitHub, a failed read
+  counting as in flight); nothing is kept between rounds or retried. The reply carries a line saying what became of
+  the fix (started, seeded and waiting, in flight, or which assignment starts it). Labels none: the first build's
+  `desk:go` and `desk:wants-go` are gone with its kept briefs and retries (D4: A). `tests/ops_prs.sh`.
+
 - pr-desk S1 (`ops prs`, `lib/ops_prs.py`, `docs/pr-desk-2026-12-14.md`): the desk's pull-request round, run after
   `ops land` in the 10-minute ingest job while `lighthouse/prs.json` exists (lock-free `--dry-run` and the owner's
   attended `--round URL` in a session). Each open pull request a query finds gets one read-only `claude -p` round on
@@ -10,8 +21,8 @@
   registry lacks `machine_account` or `gh` is signed in outside our logins (logins stripped of whitespace and a
   leading `@`), and logs unarmed `would-round` rows once per fingerprint until a live pass clears them. Armed, the desk
   posts the reply as the machine account (once per fingerprint on ordinary passes, always on `--round URL`); an
-  untrusted author's APPROVE or REQUEST_CHANGES posts as COMMENT. It labels nothing, starts no fix and merges nothing:
-  the fix road is the doc's S11, split out after the first build's review loop kept growing (the owner's D4: A).
+  untrusted author's APPROVE or REQUEST_CHANGES posts as COMMENT. It labels nothing and merges nothing; the fix road
+  is S11, above, split out after the first build's review loop kept growing (the owner's D4: A).
   `tests/ops_prs.sh`.
 
 - test-env S1: `account-tokens` skips ephemeral trial nodes (`wharf-runs/nodes/<name>/ephemeral`) during a fleet-wide pass and reaches one only when `--host` names it; a `regatta/fleet-ssh` builder on such a node (by its name or alias, as its fence is matched) is left out alike.
