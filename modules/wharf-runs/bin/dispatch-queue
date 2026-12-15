@@ -1770,6 +1770,7 @@ class Fleet:
         self.write_refused = None
         self.write_refused_text = ""
         self.contended = False
+        self.minted = {}
         _FRESH.pop(self.url, None)
         for i in range(TRIES):
             try:
@@ -1813,6 +1814,7 @@ class Fleet:
                 break
             st, text = self.push(commit, base, **({"guard": guard} if guard else {}))
             if st == "ok":
+                self.minted = round_minted(ops, entries)
                 _FRESH[self.url] = (time.monotonic(), json.dumps(entries), json.dumps(self.retirements))
                 _MOVES_CACHE.pop((str(self.clone), base), None)
                 audit_departures(self.name, departures, why, commit=commit)
@@ -1847,6 +1849,19 @@ class Fleet:
             out.append(r)
         event("outbox", ops=[o.get("op") for o in ops], why=why, error=push_text(last), **({"push": whole} if whole and whole != push_text(last) else {}))
         return out
+
+
+def round_minted(ops, entries):
+    """{key: lease_n} for each claim op of a round that took, read from the round's own entries: the lease number the
+    claim minted (ledger_lease's max of the entry's, the high-water and the seed, plus one), which no later read
+    can lose (queue-claim-lease-guess: _claim guessed lease_n + 1 when its post-claim read failed)."""
+    out = {}
+    for op in ops:
+        e = entries.get(op.get("key")) if op.get("op") == "claim" else None
+        if isinstance(e, dict) and e.get("state") == "claimed" and _low(e.get("claimed_by")) == _low(op.get("host")) \
+                and e.get("claimed_at") == op.get("at") and e.get("lease_n") is not None:
+            out[op["key"]] = _whole(e.get("lease_n"))
+    return out
 
 
 def scope_hex(scope):
@@ -2134,6 +2149,7 @@ class Local:
             # objects and every claim, set and refuse would compare equal and never be written
             before = {k: json.dumps(v, sort_keys=True) for k, v in entries.items()}
             res, departures = apply_changes(entries, ops)
+            self.minted = round_minted(ops, entries)
             audit_departures(self.name, departures, why, prepared=True)
             for k in set(before) | set(entries):
                 p = self.dir / ("%s.json" % k)
@@ -13389,12 +13405,17 @@ def _claim(ctx, out=None):
             unreserve(qid, tag)
             drop_landing(qid)
             continue
-        claimed_n = _whole(e.get("lease_n")) + 1
+        # the lease number this claim minted, from its own round (round_minted), never a guess: a claim mints above the
+        # key's high-water and seed numbers, so `lease_n + 1` could name a lease the job's start then fails to match
+        # (queue-claim-lease-guess). A store with no record of it (an older stand-in) falls back to the old read
+        minted = (getattr(s, "minted", None) or {}).get(k)
+        claimed_n = minted if minted is not None else _whole(e.get("lease_n")) + 1
         if s_health is not None and ledger(e):
-            try:
-                claimed_n = _whole((s.view()[0].get(k) or {}).get("lease_n")) or claimed_n
-            except (Unreachable, Torn):
-                claimed_n = _whole(e.get("lease_n")) + 1
+            if minted is None:
+                try:
+                    claimed_n = _whole((s.view()[0].get(k) or {}).get("lease_n")) or claimed_n
+                except (Unreachable, Torn):
+                    pass
             ekind = "finish" if is_fin else "build"
             earm = "claude" if is_fin else entry_provider(e)
             queue_blame().mark_trial(s_health, k, claimed_n, h, ekind, earm, t)
@@ -13445,15 +13466,19 @@ def _claim(ctx, out=None):
                 raise Refused("confidential-reach S6: %s" % why, 2)
             job_e = dict(e, event_at=ev, **(strip_inherited_login(e) or {}))
             if ledger(e):
-                # S5 (R7): e was read before the claim op minted the new lease_n; pass the post-claim lease_n
-                try:
-                    cur_e = s.view()[0].get(k) or {}
-                    if cur_e.get("job_id") == e.get("job_id") and _whole(cur_e.get("lease_n")) > _whole(e.get("lease_n")):
-                        job_e["lease_n"] = _whole(cur_e.get("lease_n"))
-                    else:
+                # S5 (R7): e was read before the claim op minted the new lease_n; pass the lease the claim's own round
+                # minted (round_minted). Without that record, the post-claim read, and only then the old guess
+                if minted is not None:
+                    job_e["lease_n"] = minted
+                else:
+                    try:
+                        cur_e = s.view()[0].get(k) or {}
+                        if cur_e.get("job_id") == e.get("job_id") and _whole(cur_e.get("lease_n")) > _whole(e.get("lease_n")):
+                            job_e["lease_n"] = _whole(cur_e.get("lease_n"))
+                        else:
+                            job_e["lease_n"] = _whole(e.get("lease_n")) + 1
+                    except (Unreachable, Torn):
                         job_e["lease_n"] = _whole(e.get("lease_n")) + 1
-                except (Unreachable, Torn):
-                    job_e["lease_n"] = _whole(e.get("lease_n")) + 1
             label, log = start_job(ctx, s, k, job_e, label)
         except (Refused, OSError, subprocess.SubprocessError) as x:
             unreserve(qid, tag)

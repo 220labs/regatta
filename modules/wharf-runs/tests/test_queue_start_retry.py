@@ -16,6 +16,7 @@ import importlib.machinery
 import io
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -326,6 +327,41 @@ label2 = e2.get("job") or ""
 ok(rc1 == 0 and rc2 == 0 and rc3 == 0 and e2.get("state") == "claimed" and label1 and label2
    and label2 != label1 and label2.rsplit(".q", 1)[-1].isdigit(),
    "new claim within the same second holds a distinct digit-only label (%s vs %s)" % (label2, label1))
+
+print("  queue-claim-lease-guess: a claim's job carries the lease its own round minted, though the read after it is torn")
+reset()
+rc, out, err = cli("enqueue", "--repo", REPO, "--branch", "claude/laptop/2026-11-25-g", *CTX)
+e0 = entry("g") or {}
+ok(rc == 0 and e0.get("state") == "queued" and q.ledger(e0), "  a ledger entry put, queued (%s %s)" % (rc, e0.get("state")))
+real_do, real_view, landed = q.Fleet.do, q.Fleet.view, []
+def do(self, ops, why, defer=True):
+    r = real_do(self, ops, why, defer)
+    if any(op.get("op") == "claim" for op in ops) and r and r[0] == "claimed":
+        landed.append(True)
+    return r
+def view(self, *a, **kw):
+    if landed:
+        raise q.Torn("the tree of x does not list (test)")   # the post-claim read the old guess fell back on
+    return real_view(self, *a, **kw)
+# the key's high-water number above the entry's own (another claim of the key seen in the moves log): the claim mints
+# max(lease_n, hw, seed_n) + 1, which `lease_n + 1` misses
+with patch.object(q.Fleet, "do", do), patch.object(q.Fleet, "view", view), \
+        patch.object(q, "ledger_lease", lambda cur, op: 41):
+    rc, said = run(["claim"] + CTX)
+e = entry("g") or {}
+plists = [p for d in (q.run_jobs(), q.agents()) if d.is_dir() for p in d.glob("*.plist")]
+env = {}
+for pl in plists:
+    try:
+        env = plistlib.loads(pl.read_bytes()).get("EnvironmentVariables") or {}
+    except Exception:   # noqa: BLE001 — a plist that does not read fails the case below
+        continue
+    if env.get("DISPATCH_QUEUE_LEASE"):
+        break
+ok(landed and e.get("state") == "claimed" and e.get("lease_n") == 42
+   and env.get("DISPATCH_QUEUE_LEASE") == "fleet:repo--g 42",
+   "  the claim minted 42 and its job names 42, never the guessed %d (lease_n=%s env=%s; %s)"
+   % (int(e0.get("lease_n") or 0) + 1, e.get("lease_n"), env.get("DISPATCH_QUEUE_LEASE"), said.strip()[-160:]))
 
 reset()
 print("%d failed" % len(fails) if fails else "all passed")
