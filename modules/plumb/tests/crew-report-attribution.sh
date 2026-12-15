@@ -184,4 +184,19 @@ out=$(run)
 has "verb: the report reads the row regatta attribution add wrote" "$out" "attributed: 1 session, 0 path rules — 5 min, \$2.00"
 rm -f "$AF"
 
+# Attribution onto a repo of a confidential scope lands on the scope's one row, time and cost together
+# (crew-report-scope-rows): proj-b and proj-c are one scope's, named nowhere, and the attributed line is as before.
+printf '{"repos": {"proj-a": {}, "proj-b": {}, "proj-c": {}}, "scopes": {"s-hid": {"repos": ["proj-b", "proj-c"], "confidential": true}}}\n' > "$T/repos.json"
+rows '{"ts": "2026-03-03T09:00:00Z", "project": "proj-c", "session": "sess-1"}'
+out=$(CLAUDE_REPOS_JSON="$T/repos.json" run)
+has "scope row: sess-1 (5 min, \$2.00) joins proj-b's sess-3 (3 min, \$0.25) on one row" "$out" "| (confidential #1) | 4 · 8 min | — | — | 8 min | 8 min / 8 min | — | \$2.25"
+has "scope row: proj-a keeps the rest" "$out" "| proj-a | 4 · 12 min |"
+has "scope row: the attributed line as without the scope" "$out" "attributed: 1 session, 0 path rules — 5 min, \$2.00"
+lacks "scope row: a single row for the scope" "$out" "(confidential #2)"
+case "$out" in *proj-b*|*proj-c*|*s-hid*) bad "scope row: neither repo nor the scope named" "$out" ;; *) ok "scope row: neither repo nor the scope named" ;; esac
+rows '{"ts": "2026-03-03T09:00:00Z", "project": "proj-c", "path": "proj-a/.claude/worktrees/topic-1"}'
+out=$(CLAUDE_REPOS_JSON="$T/repos.json" run)
+has "scope row: a path row's session (12 min, \$2.00) lands on it too" "$out" "| (confidential #1) | 5 · 15 min | — | — | 15 min | 15 min / 15 min | — | \$2.25"
+rm -f "$AF"
+
 exit $rc

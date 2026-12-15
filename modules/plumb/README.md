@@ -333,7 +333,7 @@ it the defaults apply: prompts, and measured reading when `reads` holds rows; ga
  "machine_prompts": [], "unattended_prompts": [],
  "notes": "", "audio_roots": {}, "chrome": "", "words_per_minute": 200,
  "reads": ["~/.local/state/memo/reads.jsonl"], "viewer": "", "read_gap_minutes": 5,
- "publish": "", "cache": "~/.cache/regatta/plumb",
+ "publish": "", "cache": "~/.cache/regatta/plumb", "confidential_rows": "scope",
  "exclude": ["TODO.md", "AGENTS.md", "CLAUDE.md", "README.md", "CHANGELOG.md", "**/sources/**", "docs/handoff/**",
              ".claude/rules/**"],
  "projects": {"<name>": {"terms": [], "repos": [], "reading": {"include": [], "exclude": []}}}}
@@ -349,10 +349,54 @@ characters>)`, so a launcher's repeated preamble shows as one count without its 
 
 **The fence** (confidential-reach S3, 2026-10-26). A project whose checkout, or a repo its entry lists,
 is a confidential scope's (the core's `gather_fence`), and one in a folder holding a confidential
-checkout, is counted in every total and named nowhere: its row, its recordings and its reading lines
-read `(confidential #n)`, numbered so each keeps its own row, and a session that opened in it counts as
-`(confidential)` among the first prompts. A registry that cannot be read fences every project; `?`
-names nothing and stays. usage-report keeps the same rule for its daily report, adds a count per scope
+checkout, is counted in every total and named nowhere. Its row, its recordings, its reading lines and
+its sessions among the first prompts read `(confidential #n)`, numbered per scope: every project of
+one confidential scope adds up to one row (scope-rows, 2026-11-07), each figure the sum of its
+projects' as they were counted alone, so every total is what per-project rows gave. An attribution row
+that moves a session or a path onto such a project lands on that one row, time and cost together. A
+project of two confidential scopes is a row of its own, and so is a fenced one whose scope cannot be told
+(a registry that cannot be read fences every project, each its own row). `"confidential_rows": "repo"`
+keeps the earlier shape: a numbered row per project, and the sessions opening in any of them as one
+`(confidential)`; another value stops the run. A project in no scope, or in a scope that is not
+confidential, is named as before. `?` names nothing and stays.
+
+**A scope's own report** (usage-report's reports rule). `week --write` also writes each confidential
+scope's own report into its node: its projects by name, its rows alone, their total the figure of its
+one row in the shared report, and the openings of its sessions by name, to `reports/crew/<week>.md`
+(and `latest.md` for the last complete week) under its anchor, the scope's first repo as checked out on
+this Mac, which its checkout ignores (`info/exclude`). A week with no row of the scope writes nothing, bar a
+node that keeps its reports already: it gets the week's file with no rows, so its `latest.md` never stays an
+older week's. A scope's entries are read as the core's `entry_takes` reads them: an absolute path counts as its key
+(linked spellings included), a glob as the registry's keys it takes (an absolute glob writes no node
+report until `TODO.md` `[fence-abs-glob]`). The rows and the node are judged by the week's one registry
+read. Never published; the week's other lines (the
+attributed line, what was not counted, measured reading) stay in the shared report. Written only
+where the fence calls the folder the scope's, never through a link that leads out; an anchor not on
+this Mac, a registry that cannot be read, or ignore protection Git cannot verify writes none and says
+so without a name. Literal path characters are escaped in the exclude pattern; an anchor without a
+checkout never writes a report into an enclosing open repository (the checkout git finds above the
+anchor must be the anchor, a checkout the scope lists, or one the registry does not list). A relative scope entry names keys under
+the projects folder alone, never an absolute path. A project of two
+scopes is in neither node's report. Group membership includes the core's discovered Git worktrees
+for every expanded scope key and unregistered literal root, including relative aliases and
+absolute-glob matches, even outside their checkout and the projects folder, and the folders a scope glob
+takes on disk, and compares literal roots with group paths in both directions, including equality after
+resolving links. Destination ownership also resolves other scopes' literal entries and glob prefixes,
+including unregistered aliases of the anchor or reports folder, and checks the same expanded roots
+and discovered worktrees used for group membership. Glob-owned checkouts are found through a
+bounded directory census that reads metadata alone, including unregistered checkouts and aliases
+and a matched subfolder's containing checkout. It stops at a matched checkout (a nested checkout's
+own outside worktrees are not looked for, as for a literal entry) and counts folders only; its
+worktree discovery never climbs to a repo at or above the projects folder or HOME (membership also
+asks the core's `scope_match`, which may climb, and so fences more, never less). A glob with a
+wildcard before a later path part (`*-x`, `*/name`) walks the checkouts it does not take in full.
+Unreadable directories, cycles or an exhausted bound keep each confidential project its own
+unattributed row (an open project stays named) and withhold every node's named report: a node is
+judged by the week's one census. Each destination filename, including
+`latest.md` when written, is checked in both lexical and resolved form before ignore-file changes or
+report writes. Full paths and uncollapsed relative forms are checked alongside repository keys,
+so filename claims beneath a checkout's own worktrees folder retain their meaning. usage-report keeps the same rule for
+its daily report, adds a count per scope
 (a confidential one by its place, `(confidential scope N)`), and writes each confidential scope's own,
 named report into its node, `<anchor>/reports/usage/` (usage-report's docstring). A host's push sends its
 day CSVs and its loop, gate and dial records (`build-review.jsonl`, `review-gate.jsonl` and the core's dial log

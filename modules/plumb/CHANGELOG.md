@@ -46,9 +46,52 @@
   starts the new document's own history, preserving its recommendation and answer dates.
 - `asks` skips undated interruptions before collecting overrule weeks or replaying answer acceptance,
   including all-history (`--days 0`) reads, while retaining dated answers.
+- `crew-report` takes a scope's roots from its checkouts and worktrees alone, so an open project
+  holding the transcripts archive stays named; a checkout git cannot list fails the census.
+- `crew-report`'s glob census stops at a matched checkout and counts folders only; a census that
+  still cannot be read keeps each confidential project its own unattributed row and open projects
+  named, writing no node report. It keeps a match inside each nested checkout, runs
+  worktree discovery under ceilings at the projects folder and HOME, and the week's census (failed
+  or not) judges the node reports.
+- `crew-report` matches a relative scope entry against relative keys under the projects folder alone,
+  never an absolute path, and no entry against a relpath that climbs out of that folder (a linked temp
+  or projects folder spells one): a glob ending in the folder's own name (`*cts`) no longer takes the
+  projects folder, and with it every open project, into a confidential row.
+- `crew-report` writes a scope's node report only where the checkout git finds above the anchor is the
+  anchor itself, a checkout the scope lists, or one the registry does not list: an anchor with no
+  `.git` inside a registered open checkout no longer puts its exclude line and named report in that open repository. The census-failure line goes
+  to stderr, so a report read from stdout never starts with it.
+- `crew-report` takes a glob-matched folder with no `.git` of its own (`b-work/sub*`, `b-*/src`)
+  as a scope root, so its containing checkout's worktrees are discovered: a mixed project stays
+  out of the named reports and a destination in such a worktree is refused.
+- `crew-report` retains full destination paths beneath a checkout's own worktrees folder when checking
+  filename claims. Glob-owned checkouts are discovered from directory metadata before their
+  worktrees; an incomplete directory census keeps confidential projects apart, unattributed, and
+  withholds named reports.
+- `crew-report` discovers worktrees from unregistered relative scope roots and aliases. Named
+  report destinations use the same expanded roots and worktrees, including absolute-glob matches,
+  refusing shared destinations before ignore-file changes or report writes.
+- `crew-report` expands absolute scope globs before discovering Git worktrees, keeping mixed
+  projects and their session openings out of another scope's named report.
+- `crew-report` includes discovered Git worktrees in group containment, keeping mixed projects
+  out of both scopes' named reports. Destination ownership covers each report filename, including
+  `latest.md`, before ignore-file changes or writes, using both lexical and resolved paths.
+- `crew-report` resolves other confidential scopes' unregistered linked entries and glob prefixes
+  before authorizing a named node report, refusing anchors and report folders shared through an alias.
+- `crew-report` checks unregistered glob descendants and resolved literal aliases when judging a
+  mixed group's scope membership, keeping its name and session openings out of either scope's named report.
+- `crew-report` includes unregistered literal descendants when judging a mixed group's confidential
+  scope membership. Named node reports require verified Git ignore protection before writing;
+  nested anchors' literal ignore metacharacters are escaped, and unprotected non-repo anchors are refused.
 - usage-report's Traps count also reads `docs/traps/traps-*.md`, each trap's full text, which stands for the terse
   `.claude/rules` bullet of the same lead (context-diet, 2026-12-09): the terse move is no new trap and no re-date, and
   a recurrence's date recorded in the archive still counts.
+- `crew-report` refuses named node reports when another confidential scope claims an unregistered
+  parent of the anchor or reports folder. Linked group folders are checked by both lexical and
+  resolved paths, keeping projects shared across scopes out of either scope's named report.
+- `crew-report` judges confidential node reports from the week's registry snapshot, keeps an
+  enclosing open repository's exclude untouched when an anchor has no checkout, and resolves linked
+  absolute registry entries. Regression cases cover torn reads, shared anchors and external symlinks.
 - crew-report's default exclude holds `.claude/rules/**` beside AGENTS.md, so the traps' files are no docs added
   (traps-scoped); the README's default block says so.
 - code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py`, migrated identical test helpers to `modules/regatta/tests/lib/suite.sh`, and documented `asks.sh` and `tier-check.sh`'s `check()` variants.
@@ -528,6 +571,12 @@
 
 - Trim preserves GPT model ids and efforts as distinct builder arms and excludes pre-flight fallback rows from arm verdict streams.
 
+- `crew-report`: a confidential scope's projects are one row, `(confidential #n)` numbered per scope, not
+  one per repo; each figure is the sum of its projects', so every total is unchanged. Its recordings,
+  reading lines and first-prompt count follow the row, and an attribution row onto one of its repos lands
+  there. `week --write` writes each such scope's own named per-repo report into its node,
+  `<anchor>/reports/crew/`, never published. `"confidential_rows": "repo"` keeps a row per project
+  (scope-rows, 2026-11-07).
 - trim collects a confidential scope that rotates (scope-rotation, 2026-11-04; `trimlib.collect_fence`): each row is
   redacted to an allowlist (arm, pass, cost, wall and their kin) under an id no one outside the repo can guess (a digest of
   its merge commit or session), and counts in the Scorecard's arm tallies and the verdict alone — never the Size table, the

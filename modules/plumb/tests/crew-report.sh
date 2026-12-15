@@ -16,6 +16,9 @@ D="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap 'rm -rf "$T"' EXIT
+# a recursive delete under HOME goes through the suite library's rm_own: only under this suite's own $T
+# (the core's check, home_rm); its has/check give way to this suite's own, defined below
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 export HOME="$T/home" REGATTA_CONFIG="$T/config" TZ=UTC ACCOUNTS_FILE="$T/accounts.json"
 unset CLAUDE_CONFIG_DIR CREW_REPORT_CONFIG REGATTA_LEGACY REGATTA_HOME
 # `week` asks keel to drain first: never in a test unless the case is about the drain. Peer tools
@@ -78,6 +81,7 @@ rc=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; echo "$2" | sed 's/^/     /'; rc=1; }
 has() { broke --first has "$@" && { rc=1; return; }; case "$2" in *"$3"*) ok "$1" ;; *) bad "$1" "$2" ;; esac; }
+lacks() { broke --first lacks "$@" && { rc=1; return; }; case "$2" in *"$3"*) bad "$1" "$2" ;; *) ok "$1" ;; esac; }
 run() { python3 "$D/bin/crew-report" week "$@" 2>&1; }
 
 out=$(run --week 2026-W10)
@@ -668,6 +672,8 @@ case "$out" in *"hello"*|*"late on"*) bad "first prompts: no prompt text" "$out"
 mkdir -p "$HOME/projects/zeta-vault/.git" "$HOME/projects/grp/inner/.git" "$HOME/.claude/projects/-zeta" "$T/znotes"
 printf '{"repos": {"zeta-vault": {}, "grp/inner": {}, "alpha": {}}, "scopes": {"s-secret": {"repos": ["zeta-vault", "grp/inner"], "confidential": true}}}\n' > "$T/zrepos.json"
 printf '{"repos": {"zeta-vault": {}}, "scopes": <<<<<<< HEAD\n' > "$T/ztorn.json"
+# the anchor is a real checkout, so keep_untracked writes its own exclude, never one of a repo above $T
+git init -q "$HOME/projects/zeta-vault"
 python3 - "$HOME" <<'PYZ'
 import json, sys
 home = sys.argv[1]
@@ -693,20 +699,841 @@ case "$out0" in *"| zeta-vault |"*"/zeta-deploy"*) ok "fence: no registry — th
 out=$(CLAUDE_REPOS_JSON="$T/zrepos.json" runc "$T/zc.json" --week 2026-W10)
 if printf '%s\n' "$out" | grep -qE "$ZNAMES"; then bad "fence: the scope's repo, its group folder, its skill and its recording's project in no line" "$out"
 else ok "fence: the scope's repo, its group folder, its skill and its recording's project in no line"; fi
-has "fence: its row reads (confidential #n), its time its own" "$out" "| (confidential #1) | 2 · 6 min | 1 · 1 min |"
-has "fence: the group folder's row too, numbered apart" "$out" "| (confidential #2) | 2 · 4 min |"
+# The scope's repo and its group folder are one row (crew-report-scope-rows): each figure their sum.
+has "fence: the scope's repo and its group folder read as one row, (confidential #1)" "$out" "| (confidential #1) | 4 · 10 min | 1 · 1 min | — | 10 min | 10 min / 10 min |"
+lacks "fence: one row for the scope, no second number" "$out" "(confidential #2)"
 has "fence: an open project is named as before" "$out" "| alpha |"
-has "fence: its recording counted under the same label" "$out" "Recordings counted: (confidential #1) 1 file"
-has "fence: a session opening in it reads (confidential) among the first prompts" "$out" "(confidential) 2"
+has "fence: its recording counted under the scope's row" "$out" "Recordings counted: (confidential #1) 1 file"
+has "fence: sessions opening in it count under the scope's row among the first prompts" "$out" "(confidential #1) 2"
 all0=$(printf '%s\n' "$out0" | grep '^| \*\*all\*\*'); all1=$(printf '%s\n' "$out" | grep '^| \*\*all\*\*')
 [ -n "$all0" ] && [ "$all0" = "$all1" ] && ok "fence: every total is the unfenced one" || bad "fence: totals unchanged" "$all0
 $all1"
+# confidential_rows "repo": today's rows, one numbered row per project, the openings as one (confidential)
+python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["confidential_rows"]="repo"; json.dump(c, open(sys.argv[2],"w"))' "$T/zc.json" "$T/zcr.json"
+outr=$(CLAUDE_REPOS_JSON="$T/zrepos.json" runc "$T/zcr.json" --week 2026-W10)
+has "fence, repo rows: the repo's row its own" "$outr" "| (confidential #1) | 2 · 6 min | 1 · 1 min |"
+has "fence, repo rows: the group folder's row too, numbered apart" "$outr" "| (confidential #2) | 2 · 4 min |"
+has "fence, repo rows: a session opening in it reads (confidential)" "$outr" "(confidential) 2"
+python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["confidential_rows"]="repo"; c["reports"]=sys.argv[3]; json.dump(c, open(sys.argv[2],"w"))' "$T/zc.json" "$T/zcrw.json" "$T/zreports-r"
+CLAUDE_REPOS_JSON="$T/zrepos.json" runc "$T/zcrw.json" --week 2026-W10 --write > /dev/null
+has "fence, repo rows: the node report says a numbered row each, not one row" "$(cat "$HOME/projects/zeta-vault/reports/crew/2026-W10.md" 2>&1)" "counts them in every total, a numbered row each"
+rm_own "$HOME/projects/zeta-vault/reports"
+allr=$(printf '%s\n' "$outr" | grep '^| \*\*all\*\*')
+[ "$all0" = "$allr" ] && ok "fence, repo rows: the same totals" || bad "fence, repo rows: totals" "$all0
+$allr"
+if printf '%s\n' "$outr" | grep -qE "$ZNAMES"; then bad "fence, repo rows: no name" "$outr"; else ok "fence, repo rows: no name"; fi
+python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["confidential_rows"]="per-repo"; json.dump(c, open(sys.argv[2],"w"))' "$T/zc.json" "$T/zcx.json"
+outx=$(CLAUDE_REPOS_JSON="$T/zrepos.json" runc "$T/zcx.json" --week 2026-W10); rx=$?
+[ "$rx" != 0 ] && has "fence: a confidential_rows that is neither value stops the run, saying so" "$outx" "confidential_rows is 'per-repo', not one of scope, repo" \
+  || bad "fence: an unknown confidential_rows exits non-zero" "$outx"
+# two confidential scopes: a row each; a scope that is not confidential: its repos named, a row each
+printf '{"repos": {"zeta-vault": {}, "grp/inner": {}, "alpha": {}, "beta": {}}, "scopes": {"s-one": {"repos": ["zeta-vault"], "confidential": true}, "s-two": {"repos": ["grp/inner"], "confidential": true}, "s-open": {"repos": ["alpha", "beta"]}}}\n' > "$T/z2repos.json"
+out2=$(CLAUDE_REPOS_JSON="$T/z2repos.json" runc "$T/zc.json" --week 2026-W10)
+has "fence: two confidential scopes, two rows (the first)" "$out2" "| (confidential #1) | 2 · 6 min | 1 · 1 min |"
+has "fence: two confidential scopes, two rows (the second)" "$out2" "| (confidential #2) | 2 · 4 min |"
+has "fence: an open scope's repos stay named, alpha" "$out2" "| alpha | 4 · 8 min |"
+has "fence: an open scope's repos stay named, beta" "$out2" "| beta | 1 · 10 min |"
+all3=$(printf '%s\n' "$out2" | grep '^| \*\*all\*\*')
+[ "$all0" = "$all3" ] && ok "fence: two scopes, the same totals" || bad "fence: two scopes' totals" "$all0
+$all3"
+# the scope's own report in its node: --write puts the named breakdown under its anchor, the shared file names nothing
+python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["reports"]=sys.argv[3]; json.dump(c, open(sys.argv[2],"w"))' "$T/zc.json" "$T/zcw.json" "$T/zreports"
+outw=$(CLAUDE_REPOS_JSON="$T/zrepos.json" runc "$T/zcw.json" --week 2026-W10 --write)
+NODE="$HOME/projects/zeta-vault/reports/crew/2026-W10.md"
+has "node: --write says a scope's report went to its node, naming nothing" "$outw" "confidential scope 1: its report written in its node"
+if printf '%s\n' "$outw" | grep -qE "$ZNAMES|s-secret"; then bad "node: the job's lines name no scope, path or repo" "$outw"; else ok "node: the job's lines name no scope, path or repo"; fi
+if [ -f "$NODE" ]; then
+  nr=$(cat "$NODE")
+  has "node: the scope's repo by name" "$nr" "| zeta-vault | 2 · 6 min | 1 · 1 min |"
+  has "node: it says the shared report counts them as one row" "$nr" "counts them in every total, as one row"
+  has "node: its group folder by name" "$nr" "| grp | 2 · 4 min |"
+  has "node: its own total, the shared row's figure" "$nr" "| **all** | 4 | 1 · 1 min | — | **10 min** |"
+  has "node: its openings by name" "$nr" "/zeta-deploy 1"
+  lacks "node: no open project in it" "$nr" "alpha"
+  lacks "node: none of the week's other lines" "$nr" "Not counted:"
+else bad "node: the report is in the anchor's reports/crew" "$(find "$HOME/projects/zeta-vault" 2>&1)"; fi
+[ -f "$HOME/projects/zeta-vault/reports/crew/latest.md" ] && bad "node: a past week writes no latest.md" "" || ok "node: a past week writes no latest.md"
+if grep -qE "$ZNAMES" "$T/zreports/2026-W10.md"; then bad "node: the shared file names nothing" "$(cat "$T/zreports/2026-W10.md")"; else ok "node: the shared file names nothing"; fi
+CLAUDE_REPOS_JSON="$T/zrepos.json" runc "$T/zcw.json" --week 2026-W10 --write > /dev/null
+nx=$(grep -cxF '/reports/crew/' "$HOME/projects/zeta-vault/.git/info/exclude" 2>/dev/null)
+[ "$nx" = 1 ] && ok "node: the anchor's checkout ignores its reports, one exclude line over two writes" || bad "node: one exclude line" "$(cat "$HOME/projects/zeta-vault/.git/info/exclude" 2>&1)"
+[ -z "$(git -C "$HOME/projects/zeta-vault" status --porcelain 2>&1)" ] && ok "node: the anchor's checkout reads clean beside its reports" || bad "node: the checkout reads clean" "$(git -C "$HOME/projects/zeta-vault" status --porcelain 2>&1)"
+git init -q "$T/other-repo"
+CLAUDE_REPOS_JSON="$T/zrepos.json" GIT_DIR="$T/other-repo/.git" runc "$T/zcw.json" --week 2026-W10 --write > /dev/null
+grep -q 'reports/crew' "$T/other-repo/.git/info/exclude" 2>/dev/null && bad "node: a hook's GIT_DIR gets no exclude line of the node" "$(cat "$T/other-repo/.git/info/exclude")" || ok "node: a hook's GIT_DIR gets no exclude line of the node"
+rm_own "$HOME/projects/zeta-vault/reports"
+CLAUDE_REPOS_JSON="$T/zrepos.json" runc "$T/zcw.json" --week 2026-W10 > /dev/null
+[ -e "$NODE" ] && bad "node: a run without --write writes no node report" "" || ok "node: a run without --write writes no node report"
+outt=$(CLAUDE_REPOS_JSON="$T/ztorn.json" runc "$T/zcw.json" --week 2026-W10 --write)
+has "node: a torn registry writes no node report and says so" "$outt" "the registry cannot be read — no confidential scope's report written"
+[ -d "$HOME/projects/zeta-vault/reports" ] && bad "node: torn, nothing under the anchor" "" || ok "node: torn, nothing under the anchor"
+mkdir -p "$T/elsewhere"; mkdir -p "$HOME/projects/zeta-vault/reports"; ln -s "$T/elsewhere" "$HOME/projects/zeta-vault/reports/crew"
+outl=$(CLAUDE_REPOS_JSON="$T/zrepos.json" runc "$T/zcw.json" --week 2026-W10 --write)
+has "node: a reports folder that resolves outside the node is refused" "$outl" "its reports folder resolves outside its node — refused"
+[ -z "$(ls "$T/elsewhere")" ] && ok "node: and nothing written through the link" || bad "node: written through the link" "$(ls "$T/elsewhere")"
+rm_own "$HOME/projects/zeta-vault/reports"
+printf '{"repos": {"zeta-vault": {}, "grp/inner": {}, "alpha": {}}, "scopes": {"s-one": {"repos": ["zeta-vault", "grp/inner"], "confidential": true}, "s-two": {"repos": ["zeta-vault"], "confidential": true}}}\n' > "$T/zsrepos.json"
+outs=$(CLAUDE_REPOS_JSON="$T/zsrepos.json" runc "$T/zcw.json" --week 2026-W10 --write)
+has "node: a first repo two confidential scopes share is refused as either's node" "$outs" "confidential scope 1: its reports folder resolves outside its node — refused"
+[ -e "$NODE" ] && bad "node: shared anchor, nothing written into it" "$(cat "$NODE")" || ok "node: shared anchor, nothing written into it"
+rm_own "$HOME/projects/zeta-vault/reports"
+# a scope entry written as an absolute path counts as its key (scope_keys): the group folder holding a
+# checkout of each of two scopes is its own row and in neither node; a scope listing its one repo so has a node
+mkdir -p "$HOME/projects/grp/other/.git"
+printf '{"repos": {"zeta-vault": {}, "grp/inner": {}, "grp/other": {}, "alpha": {}}, "scopes": {"s-one": {"repos": ["zeta-vault", "grp/inner"], "confidential": true}, "s-two": {"repos": ["%s/projects/grp/other"], "confidential": true}}}\n' "$HOME" > "$T/zarepos.json"
+CLAUDE_REPOS_JSON="$T/zarepos.json" runc "$T/zcw.json" --week 2026-W10 --write > /dev/null
+outa=$(cat "$T/zreports/2026-W10.md")
+has "node, absolute entry: the scope's repo its row" "$outa" "| (confidential #1) | 2 · 6 min | 1 · 1 min |"
+has "node, absolute entry: a group folder of two scopes its own row" "$outa" "| (confidential #2) | 2 · 4 min |"
+lacks "node, absolute entry: the group folder in neither node" "$(cat "$NODE" 2>&1)" "| grp |"
+rm_own "$HOME/projects/zeta-vault/reports"
+printf '{"repos": {"zeta-vault": {}, "alpha": {}}, "scopes": {"s-abs": {"repos": ["%s/projects/zeta-vault"], "confidential": true}}}\n' "$HOME" > "$T/zabs.json"
+outb=$(CLAUDE_REPOS_JSON="$T/zabs.json" runc "$T/zcw.json" --week 2026-W10 --write)
+has "node, absolute entry: a scope listing its one repo by path writes its node" "$outb" "confidential scope 1: its report written in its node"
+has "node, absolute entry: its repo by name there" "$(cat "$NODE" 2>&1)" "| zeta-vault | 2 · 6 min |"
+rm_own "$HOME/projects/zeta-vault/reports"
+# an absolute glob takes the registry's keys as entry_takes does: the scope's anchor is found, and the node
+# guard (the core's gather_fence(scope=…), which reads no absolute glob yet: TODO.md [fence-abs-glob]) refuses
+# it, saying so: closed, never silent
+printf '{"repos": {"zeta-vault": {}, "alpha": {}}, "scopes": {"s-ag": {"repos": ["%s/projects/zeta-*"], "confidential": true}}}\n' "$HOME" > "$T/zag.json"
+outg=$(CLAUDE_REPOS_JSON="$T/zag.json" runc "$T/zcw.json" --week 2026-W10 --write)
+has "node, absolute glob: the scope's node is judged, and refused while the core's guard reads no such glob" "$outg" "confidential scope 1: its reports folder resolves outside its node — refused"
+[ -e "$NODE" ] && bad "node, absolute glob: nothing written" "$(cat "$NODE")" || ok "node, absolute glob: nothing written"
+rm_own "$HOME/projects/zeta-vault/reports"
+# a scope with rows and no repo the registry lists here says so, naming nothing
+printf '{"repos": {"alpha": {}}, "scopes": {"s-un": {"repos": ["zeta-vault"], "confidential": true}}}\n' > "$T/zgone.json"
+outn=$(CLAUDE_REPOS_JSON="$T/zgone.json" runc "$T/zcw.json" --week 2026-W10 --write)
+has "node: a scope with rows and no listed repo says its report is not written" "$outn" "confidential scope 1: no repo of it in the registry here — its report not written"
+rm_own "$HOME/projects/zeta-vault/reports"
+# one registry read: the rows' scopes are the nodes' scopes, so a torn first read writes no node, even
+# where a later read would be whole (an idle-week write over a week with rows)
+CLAUDE_REPOS_JSON="$T/zabs.json" runc "$T/zcw.json" --week 2026-W10 --write > /dev/null
+cat > "$T/onepass.py" <<'PYO'
+import importlib.machinery, importlib.util, os
+ld = importlib.machinery.SourceFileLoader("crew_report", os.environ["CR_TOOL"])
+spec = importlib.util.spec_from_loader("crew_report", ld); cr = importlib.util.module_from_spec(spec); ld.exec_module(cr)
+real = cr.week_data
+def torn_first(*a, **k):   # the week's one read found the registry torn: every fenced project, no scope
+    d = real(*a, **k)
+    d["registry"] = (None, True)
+    d["scopes"] = {p: (None if s is None else frozenset()) for p, s in d["scopes"].items()}
+    return d
+cr.week_data = torn_first
+cr.main(["week", "--week", "2026-W10", "--write"])
+PYO
+outo=$(CR_TOOL="$D/bin/crew-report" CLAUDE_REPOS_JSON="$T/zabs.json" CREW_REPORT_CONFIG="$T/zcw.json" CREW_REPORT_AFINFO="$T/afinfo" python3 "$T/onepass.py" 2>&1)
+has "node, one read: a torn first read writes no node report and says so" "$outo" "the registry cannot be read — no confidential scope's report written"
+has "node, one read: the week's file with rows stands" "$(cat "$NODE" 2>&1)" "| zeta-vault | 2 · 6 min |"
+rm_own "$HOME/projects/zeta-vault/reports"
+# one registry read in the node guard too: a shared anchor stays refused even if a later scope_registry
+# or read_registry call would see a tear (fix round 2026-11-24, finding 1 / D1)
+cat > "$T/oneguard.py" <<'PYG'
+import importlib.machinery, importlib.util, os
+ld = importlib.machinery.SourceFileLoader("crew_report", os.environ["CR_TOOL"])
+spec = importlib.util.spec_from_loader("crew_report", ld); cr = importlib.util.module_from_spec(spec); ld.exec_module(cr)
+reads, sr = [0], [0]
+orig_read = cr.common.read_registry
+def one_read(*a, **k):
+    reads[0] += 1
+    return orig_read(*a, **k) if reads[0] == 1 else (None, True)
+def torn_sr(*a, **k):
+    sr[0] += 1
+    return {}, {}
+cr.common.read_registry = one_read
+cr.common.scope_registry = torn_sr
+cr.main(["week", "--week", "2026-W10", "--write"])
+print(f"reads={reads[0]} sr={sr[0]}")
+PYG
+outg1=$(CR_TOOL="$D/bin/crew-report" CLAUDE_REPOS_JSON="$T/zsrepos.json" CREW_REPORT_CONFIG="$T/zcw.json" CREW_REPORT_AFINFO="$T/afinfo" python3 "$T/oneguard.py" 2>&1)
+has "node, one read: shared anchor refused without re-reading the registry" "$outg1" "confidential scope 1: its reports folder resolves outside its node — refused"
+has "node, one read: registry read once total, scope_registry never called" "$outg1" "reads=1 sr=0"
+[ -e "$NODE" ] && bad "node, one read: nothing written into shared anchor" "$(cat "$NODE")" || ok "node, one read: nothing written into shared anchor"
+rm_own "$HOME/projects/zeta-vault/reports"
+# an anchor without .git inside an enclosing open repo above PROJECTS leaves the enclosing exclude untouched
+# (fix round 2026-11-24, finding 2)
+mkdir -p "$T/encl/projects/zeta-vault" "$T/encl/.claude/projects/-zeta"
+git init -q "$T/encl"
+python3 - "$T/encl" <<'PYE'
+import json, sys
+box = sys.argv[1]
+def ev(n, ts):
+    return {"type": "user", "uuid": "e%02d" % n, "sessionId": "ez1", "timestamp": ts,
+            "cwd": box + "/projects/zeta-vault", "entrypoint": "claude-vscode",
+            "origin": {"kind": "human"}, "message": {"role": "user", "content": "note"}}
+with open(box + "/.claude/projects/-zeta/z.jsonl", "w") as f:
+    for n, ts in ((1, "2026-03-03T09:00:00Z"), (2, "2026-03-03T09:06:00Z")):
+        f.write(json.dumps(ev(n, ts)) + "\n")
+PYE
+printf '{"repos": {"zeta-vault": {}}, "scopes": {"s-secret": {"repos": ["zeta-vault"], "confidential": true}}}\n' > "$T/encl-r.json"
+printf '{"projects_root": "%s/projects", "reports": "%s/encl-reports", "chrome": "%s/no-such-chrome"}\n' "$T/encl" "$T" "$T" > "$T/encl-c.json"
+oute=$(HOME="$T/encl" CLAUDE_REPOS_JSON="$T/encl-r.json" runc "$T/encl-c.json" --week 2026-W10 --write)
+has "node, no .git: unprotected report refused" "$oute" "confidential scope 1: ignore protection could not be verified — its report not written"
+[ -e "$T/encl/projects/zeta-vault/reports" ] && bad "node, no .git: no named report folder created" "$oute" || ok "node, no .git: no named report folder created"
+grep -qE 'zeta-vault|reports/crew' "$T/encl/.git/info/exclude" 2>/dev/null \
+  && bad "node, no .git: enclosing open repo exclude stayed untouched" "$(cat "$T/encl/.git/info/exclude")" \
+  || ok "node, no .git: enclosing open repo exclude stayed untouched"
+# a linked absolute spelling of a registry key matches via entry_takes and writes its node report
+# (fix round 2026-11-24, finding 3)
+mkdir -p "$T/srv/vault-link" "$T/lnk-box/projects" "$T/lnk-box/.claude/projects/-srv"
+git init -q "$T/srv/vault-link"
+ln -s "$T/srv" "$T/lnk"
+python3 - "$T/lnk-box" "$T/srv/vault-link" <<'PYL'
+import json, sys
+box, repo = sys.argv[1], sys.argv[2]
+def ev(n, ts):
+    return {"type": "user", "uuid": "l%02d" % n, "sessionId": "lz1", "timestamp": ts,
+            "cwd": repo, "entrypoint": "claude-vscode",
+            "origin": {"kind": "human"}, "message": {"role": "user", "content": "note"}}
+with open(box + "/.claude/projects/-srv/s.jsonl", "w") as f:
+    for n, ts in ((1, "2026-03-03T09:00:00Z"), (2, "2026-03-03T09:05:00Z")):
+        f.write(json.dumps(ev(n, ts)) + "\n")
+PYL
+printf '{"repos": {"%s/srv/vault-link": {}}, "scopes": {"s-lnk": {"repos": ["%s/lnk/vault-link"], "confidential": true}}}\n' "$T" "$T" > "$T/zlnk-r.json"
+printf '{"projects_root": "%s/srv", "reports": "%s/zlnk-reports", "chrome": "%s/no-such-chrome"}\n' "$T" "$T" "$T" > "$T/zlnk-c.json"
+outlk=$(HOME="$T/lnk-box" CLAUDE_REPOS_JSON="$T/zlnk-r.json" runc "$T/zlnk-c.json" --week 2026-W10 --write)
+has "node, linked abs key: scope_keys finds the repo and writes its node" "$outlk" "confidential scope 1: its report written in its node"
+lacks "node, linked abs key: does not say no repo in registry" "$outlk" "no repo of it in the registry here"
+has "node, linked abs key: repo named in its node report" "$(cat "$T/srv/vault-link/reports/crew/2026-W10.md" 2>&1)" "| vault-link | 2 · 5 min |"
+grep -qxF '/reports/crew/' "$T/srv/vault-link/.git/info/exclude" 2>/dev/null \
+  && ok "node, linked abs key: anchor checkout excludes reports/crew" \
+  || bad "node, linked abs key: anchor exclude" "$(cat "$T/srv/vault-link/.git/info/exclude" 2>&1)"
+# a shared anchor claimed by another confidential scope via an absolute glob is refused too
+printf '{"repos": {"zeta-vault": {}, "grp/inner": {}, "alpha": {}}, "scopes": {"s-one": {"repos": ["zeta-vault", "grp/inner"], "confidential": true}, "s-two": {"repos": ["%s/projects/zeta-*"], "confidential": true}}}\n' "$HOME" > "$T/zsag.json"
+outsag=$(CLAUDE_REPOS_JSON="$T/zsag.json" runc "$T/zcw.json" --week 2026-W10 --write)
+has "node, shared via abs glob: anchor refused when another scope claims it via absolute glob" "$outsag" "confidential scope 1: its reports folder resolves outside its node — refused"
+[ -e "$NODE" ] && bad "node, shared via abs glob: nothing written into shared anchor" "$(cat "$NODE")" || ok "node, shared via abs glob: nothing written into shared anchor"
+rm_own "$HOME/projects/zeta-vault/reports"
+# a symlinked non-repo anchor pointing outside PROJECTS into an enclosing open repo leaves that repo's exclude untouched
+mkdir -p "$T/encl-out/real-vault" "$T/encl-sym/projects" "$T/encl-sym/.claude/projects/-zeta"
+git init -q "$T/encl-out"
+ln -s "$T/encl-out/real-vault" "$T/encl-sym/projects/zeta-vault"
+python3 - "$T/encl-sym" <<'PYS'
+import json, sys
+box = sys.argv[1]
+def ev(n, ts):
+    return {"type": "user", "uuid": "s%02d" % n, "sessionId": "sz1", "timestamp": ts,
+            "cwd": box + "/projects/zeta-vault", "entrypoint": "claude-vscode",
+            "origin": {"kind": "human"}, "message": {"role": "user", "content": "note"}}
+with open(box + "/.claude/projects/-zeta/z.jsonl", "w") as f:
+    for n, ts in ((1, "2026-03-03T09:00:00Z"), (2, "2026-03-03T09:06:00Z")):
+        f.write(json.dumps(ev(n, ts)) + "\n")
+PYS
+printf '{"repos": {"zeta-vault": {}}, "scopes": {"s-secret": {"repos": ["zeta-vault"], "confidential": true}}}\n' > "$T/encl-sym-r.json"
+printf '{"projects_root": "%s/projects", "reports": "%s/encl-sym-reports", "chrome": "%s/no-such-chrome"}\n' "$T/encl-sym" "$T" "$T" > "$T/encl-sym-c.json"
+outes=$(HOME="$T/encl-sym" CLAUDE_REPOS_JSON="$T/encl-sym-r.json" runc "$T/encl-sym-c.json" --week 2026-W10 --write)
+has "node, symlinked no .git: unprotected report refused" "$outes" "confidential scope 1: ignore protection could not be verified — its report not written"
+[ -e "$T/encl-out/real-vault/reports" ] && bad "node, symlinked no .git: no named report folder created" "$outes" || ok "node, symlinked no .git: no named report folder created"
+grep -qE 'real-vault|reports/crew' "$T/encl-out/.git/info/exclude" 2>/dev/null \
+  && bad "node, symlinked no .git: enclosing open repo exclude stayed untouched" "$(cat "$T/encl-out/.git/info/exclude")" \
+  || ok "node, symlinked no .git: enclosing open repo exclude stayed untouched"
+git init -q "$T/encl-out/real-vault"
+HOME="$T/encl-sym" CLAUDE_REPOS_JSON="$T/encl-sym-r.json" runc "$T/encl-sym-c.json" --week 2026-W10 --write > /dev/null
+grep -qxF '/reports/crew/' "$T/encl-out/real-vault/.git/info/exclude" 2>/dev/null \
+  && ok "node, symlinked real .git: target repo still gets its own exclude" \
+  || bad "node, symlinked real .git: target repo exclude" "$(cat "$T/encl-out/real-vault/.git/info/exclude" 2>&1)"
+# Unregistered parent entries still own a node's anchor or destination; linked group folders
+# must reveal every scope they contain before a named node report is rendered.
+python3 - "$T" <<'PYCROSS'
+import json, subprocess, sys
+from pathlib import Path
+tmp = Path(sys.argv[1])
+def setup(name, repos, sessions, projects):
+    box = tmp / name
+    root = box / "projects"
+    for repo in repos:
+        folder = root / repo
+        folder.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    trans = box / ".claude" / "projects" / "-fixture"
+    trans.mkdir(parents=True)
+    for sid, repo, minutes in sessions:
+        with (trans / (sid + ".jsonl")).open("w") as f:
+            for n, minute in enumerate((0, minutes)):
+                row = {"type": "user", "uuid": sid + str(n), "sessionId": sid,
+                       "timestamp": f"2026-03-03T09:{minute:02d}:00Z", "cwd": str(root / repo),
+                       "entrypoint": "claude-vscode", "origin": {"kind": "human"},
+                       "message": {"role": "user", "content": "<command-name>/group-open</command-name>" if sid == "mixed" else "fixture note"}}
+                f.write(json.dumps(row) + "\n")
+    cfg = {"projects_root": str(root), "reports": str(box / "reports"), "projects": projects,
+           "chrome": str(tmp / "no-such-chrome"), "cache": "", "reads": []}
+    (box / "config.json").write_text(json.dumps(cfg))
+    return box, root
+box, root = setup("parent-box", ["team/anchor", "private-work"], [("parent", "private-work", 5)], {})
+(root / "alias").symlink_to(root / "team", target_is_directory=True)
+for variant, parent, registered in (("unregistered", "team", False), ("registered", "team", True),
+                                    ("absolute", str(root / "team"), False),
+                                    ("destination", "team/anchor/reports", False),
+                                    ("linked", "alias/anchor", False), ("linked-parent", "alias", False),
+                                    ("linked-absolute", str(root / "alias/anchor"), False),
+                                    ("linked-glob", "alias/*", False),
+                                    ("linked-absolute-glob", str(root / "alias/*"), False),
+                                    ("linked-destination", "alias/anchor/reports", False),
+                                    ("linked-destination-glob", "alias/*/reports", False),
+                                    ("linked-unrelated", "alias/neighbor", False),
+                                    ("linked-unrelated-glob", "alias/neighbor-*", False)):
+    repos = {"team/anchor": {}, "private-work": {}}
+    if registered:
+        repos["team"] = {}
+    reg = {"repos": repos, "scopes": {
+        "s-owner": {"repos": ["team/anchor", "private-work"], "confidential": True},
+        "s-other": {"repos": [parent], "confidential": True}}}
+    (box / (variant + ".json")).write_text(json.dumps(reg))
+box, root = setup("group-box", ["anchor-a", "a-work", "team/b-work", "mixed"],
+                  [("own", "a-work", 2), ("mixed", "mixed", 5)],
+                  {"mixed": {"repos": ["a-work", "linked-group"]}})
+(root / "linked-group").symlink_to(root / "team", target_is_directory=True)
+reg = {"repos": {"anchor-a": {}, "a-work": {}, "team/b-work": {}}, "scopes": {
+    "s-owner": {"repos": ["anchor-a", "a-work"], "confidential": True},
+    "s-other": {"repos": ["team/b-work"], "confidential": True}}}
+(box / "registry.json").write_text(json.dumps(reg))
+for variant, entry in (("unregistered", "team/b-work"), ("linked", "linked-group/b-work"),
+                       ("absolute", str(root / "team/b-work")), ("glob", "team/b-*"),
+                       ("glob-linked", "linked-group/b-*"), ("glob-absolute", str(root / "team/b-*")),
+                       ("glob-class", "team/[bc]-work"), ("glob-question", "team?b-work")):
+    other = json.loads(json.dumps(reg))
+    del other["repos"]["team/b-work"]
+    other["scopes"]["s-other"]["repos"] = [entry]
+    (box / (variant + ".json")).write_text(json.dumps(other))
+cfg = json.loads((box / "config.json").read_text())
+cfg["projects"]["mixed"]["repos"] = ["a-work", "team"]
+(box / "resolved.json").write_text(json.dumps(cfg))
+for variant, entry in (("glob-unrelated", "elsewhere/b-*"), ("glob-neighbor", "team?"),
+                       ("glob-leading", "*-nothing")):
+    other = json.loads(json.dumps(reg))
+    other["scopes"]["s-other"]["repos"] = [entry]
+    (box / (variant + ".json")).write_text(json.dumps(other))
+del reg["scopes"]["s-other"]
+reg["scopes"]["s-owner"]["repos"].append("team/b-work")
+(box / "single.json").write_text(json.dumps(reg))
+# An unregistered literal entry can resolve to the configured repo, or an ancestor of it,
+# without either spelling being a registered root.
+box, root = setup("alias-box", ["anchor-a", "a-work", "b-work", "mixed"],
+                  [("own", "a-work", 2), ("mixed", "mixed", 5)],
+                  {"mixed": {"repos": ["a-work", "b-work"]}})
+(root / "alias-b").symlink_to(root / "b-work", target_is_directory=True)
+(root / "b-work/nested").mkdir()
+reg = {"repos": {"anchor-a": {}, "a-work": {}}, "scopes": {
+    "s-owner": {"repos": ["anchor-a", "a-work"], "confidential": True},
+    "s-other": {"repos": ["alias-b"], "confidential": True}}}
+(box / "registry.json").write_text(json.dumps(reg))
+cfg = json.loads((box / "config.json").read_text())
+for variant, path in (("lexical", "alias-b"), ("resolved", "b-work"), ("nested", "b-work/nested")):
+    cfg["projects"]["mixed"]["repos"] = ["a-work", path]
+    (box / (variant + ".json")).write_text(json.dumps(cfg))
+# A nested anchor is owned by a real checkout below PROJECTS. Its bracket path must be literal
+# in info/exclude, and a higher-precedence .gitignore must be allowed to make protection fail.
+box, root = setup("bracket-box", ["outer"], [("bracket", "outer/team[1]/anchor", 5)], {})
+(root / "outer/team[1]/anchor").mkdir(parents=True)
+reg = {"repos": {"outer/team[1]/anchor": {}}, "scopes": {
+    "s-owner": {"repos": ["outer/team*/anchor"], "confidential": True}}}
+(box / "registry.json").write_text(json.dumps(reg))
+# A worktree outside its checkout and PROJECTS is still a root of its owning scope. A mixed
+# project naming only the containing group must stay out of both scopes' named reports.
+box, root = setup("worktree-box", ["anchor-a", "a-work", "anchor-b", "b-work", "mixed"],
+                  [("own-a", "a-work", 2), ("own-b", "b-work", 3), ("mixed", "mixed", 5)],
+                  {"mixed": {"repos": ["a-work", str(tmp / "worktree-box/holding")]}})
+subprocess.run(["git", "-C", str(root / "b-work"), "-c", "user.name=Fixture",
+                "-c", "user.email=fixture", "commit", "-q", "--allow-empty", "-m", "seed"], check=True)
+subprocess.run(["git", "-C", str(root / "b-work"), "worktree", "add", "-q", "-b", "topic-b",
+                str(box / "holding/b-topic")], check=True)
+(root / "linked-holding").symlink_to(box / "holding", target_is_directory=True)
+(root / "alias-b").symlink_to(root / "b-work", target_is_directory=True)
+(root / "alias-[b]").symlink_to(root / "b-work", target_is_directory=True)
+# subfolders with no .git of their own, which a glob may take instead of the checkout
+(root / "b-work/sub1").mkdir()
+(root / "b-work/src").mkdir()
+# a checkout nested below that subfolder, its worktree outside, and a folder in it the glob takes too
+lib = root / "b-work/src/lib"
+lib.mkdir()
+subprocess.run(["git", "init", "-q", str(lib)], check=True)
+subprocess.run(["git", "-C", str(lib), "-c", "user.name=Fixture", "-c", "user.email=fixture",
+                "commit", "-q", "--allow-empty", "-m", "seed"], check=True)
+subprocess.run(["git", "-C", str(lib), "worktree", "add", "-q", "-b", "topic-lib",
+                str(box / "holding/lib-topic")], check=True)
+(lib / "src").mkdir()
+reg = {"repos": {r: {} for r in ("anchor-a", "a-work", "anchor-b", "b-work")}, "scopes": {
+    "s-owner": {"repos": ["anchor-a", "a-work"], "confidential": True},
+    "s-other": {"repos": ["anchor-b", "b-work"], "confidential": True}}}
+(box / "registry.json").write_text(json.dumps(reg))
+for variant, entry in (("relative-glob", "b-*"), ("absolute-glob", str(root / "b-*"))):
+    other = json.loads(json.dumps(reg))
+    other["scopes"]["s-other"]["repos"] = ["anchor-b", entry]
+    (box / (variant + ".json")).write_text(json.dumps(other))
+for variant, entry in (("unregistered", "b-work"), ("unregistered-alias", "alias-b"),
+                       ("unregistered-relative-glob", "b-*"),
+                       ("unregistered-absolute-glob", str(root / "b-*")),
+                       ("unregistered-alias-glob", "alias-*"),
+                       ("unregistered-bracket-glob", "alias-?b?"),
+                       ("unregistered-sub-glob", "b-work/sub*"),
+                       ("unregistered-sub-absolute-glob", str(root / "b-work/sub*")),
+                       ("unregistered-src-glob", "b-*/src"),
+                       ("unregistered-src-absolute-glob", str(root / "b-*/src")),
+                       ("absolute-literal", str(root / "b-work"))):
+    other = json.loads(json.dumps(reg))
+    del other["repos"]["b-work"]
+    other["scopes"]["s-other"]["repos"] = ["anchor-b", entry]
+    (box / (variant + ".json")).write_text(json.dumps(other))
+cfg = json.loads((box / "config.json").read_text())
+for variant, group in (("linked", "linked-holding"), ("explicit", str(box / "holding/b-topic")),
+                       ("nested", str(box / "holding/lib-topic"))):
+    cfg["projects"]["mixed"]["repos"] = ["a-work", group]
+    (box / (variant + ".json")).write_text(json.dumps(cfg))
+# A's anchor is also B's worktree: every spelling of B's checkout must refuse before
+# touching the shared Git exclude file, including an expanded absolute glob.
+box, root = setup("destination-worktree-box", ["a-work", "b-work"], [("own-a", "a-work", 2)], {})
+subprocess.run(["git", "-C", str(root / "b-work"), "-c", "user.name=Fixture",
+                "-c", "user.email=fixture", "commit", "-q", "--allow-empty", "-m", "seed"], check=True)
+subprocess.run(["git", "-C", str(root / "b-work"), "worktree", "add", "-q", "-b", "topic-a",
+                str(root / "anchor-a")], check=True)
+(root / "alias-b").symlink_to(root / "b-work", target_is_directory=True)
+(root / "alias-[b]").symlink_to(root / "b-work", target_is_directory=True)
+(root / "b-work/sub1").mkdir()
+(root / "b-work/src").mkdir()
+for variant, entry in (("literal", "b-work"), ("relative-glob", "b-*"),
+                       ("absolute-glob", str(root / "b-*")), ("unregistered", "b-work"),
+                       ("unregistered-alias", "alias-b"),
+                       ("unregistered-relative-glob", "b-*"),
+                       ("unregistered-absolute-glob", str(root / "b-*")),
+                       ("unregistered-alias-glob", "alias-*"),
+                       ("unregistered-bracket-glob", "alias-?b?"),
+                       ("unregistered-sub-glob", "b-work/sub*"),
+                       ("unregistered-sub-absolute-glob", str(root / "b-work/sub*")),
+                       ("unregistered-src-glob", "b-*/src"),
+                       ("unregistered-src-absolute-glob", str(root / "b-*/src"))):
+    reg = {"repos": {r: {} for r in ("anchor-a", "a-work", "b-work")}, "scopes": {
+        "s-owner": {"repos": ["anchor-a", "a-work"], "confidential": True},
+        "s-other": {"repos": [entry], "confidential": True}}}
+    if variant.startswith("unregistered"):
+        del reg["repos"]["b-work"]
+    (box / (variant + ".json")).write_text(json.dumps(reg))
+# Filename claims must retain the full path below a checkout's worktrees folder, rather than its
+# primary checkout's repo_key. Test a real worktree as the report anchor.
+box, root = setup("worktree-filename-box", ["base", "a-work"], [("mixed", "a-work", 2)], {})
+subprocess.run(["git", "-C", str(root / "base"), "-c", "user.name=Fixture",
+                "-c", "user.email=fixture", "commit", "-q", "--allow-empty", "-m", "seed"], check=True)
+anchor = "base/.claude/worktrees/topic"
+subprocess.run(["git", "-C", str(root / "base"), "worktree", "add", "-q", "-b", "topic",
+                str(root / anchor)], check=True)
+for variant, entry in (("relative", anchor + "/reports/crew/*.md"),
+                       ("absolute", str(root / anchor / "reports/crew/*.md")),
+                       ("unrelated", anchor + "/reports/crew/*.txt")):
+    reg = {"repos": {anchor: {}, "a-work": {}}, "scopes": {
+        "s-owner": {"repos": [anchor, "a-work"], "confidential": True},
+        "s-other": {"repos": [entry], "confidential": True}}}
+    (box / (variant + ".json")).write_text(json.dumps(reg))
+# Another scope can claim only the eventual filenames, including latest.md or a resolved link.
+box, root = setup("filenames-box", ["anchor-a", "a-work", "b-work"], [("mixed", "a-work", 5)], {})
+(root / "alias").symlink_to(root / "anchor-a", target_is_directory=True)
+for variant, entry in (("glob", "anchor-a/reports/crew/*"),
+                        ("latest", "anchor-a/reports/crew/latest.*"),
+                        ("linked-glob", "alias/reports/crew/*.md"), ("resolved-file", "b-work"),
+                        ("unrelated", "anchor-a/reports/crew/other-*.md")):
+    reg = {"repos": {"anchor-a": {}, "a-work": {}, "b-work": {}}, "scopes": {
+        "s-owner": {"repos": ["anchor-a", "a-work"], "confidential": True},
+        "s-other": {"repos": [entry], "confidential": True}}}
+    (box / (variant + ".json")).write_text(json.dumps(reg))
+# A folder the glob takes with no .git of its own, under a HOME that is itself a repo (dotfiles):
+# worktree discovery must not climb to HOME and hand every open project to the scope.
+box, root = setup("ceiling-box", ["anchor-a", "a-work", "team/t-app", "alpha"],
+                  [("own", "a-work", 2), ("open", "alpha", 3)], {})
+(root / "team/notes").mkdir()
+subprocess.run(["git", "init", "-q", str(box)], check=True)
+reg = {"repos": {"anchor-a": {}, "a-work": {}, "alpha": {}}, "scopes": {
+    "s-owner": {"repos": ["anchor-a", "a-work"], "confidential": True},
+    "s-other": {"repos": ["team/*"], "confidential": True}}}
+(box / "registry.json").write_text(json.dumps(reg))
+reg["scopes"]["s-other"]["repos"] = ["*-nothing"]
+(box / "leading.json").write_text(json.dumps(reg))
+# A relative glob names keys under the projects folder: `*cts` matches the projects folder's own
+# absolute path, which must not hand it, and every open project in it, to the scope (landing review, 2026-12-13).
+reg["scopes"]["s-other"]["repos"] = ["*cts"]
+(box / "projects-glob.json").write_text(json.dumps(reg))
+# An anchor with no .git of its own inside an open checkout: git finds the open repo above it, whose
+# exclude file and working tree must never get the scope's named report (landing review, 2026-12-13).
+box, root = setup("mono-box", ["mono", "secret-x"],
+                  [("in-acme", "mono/acme", 6), ("sec", "secret-x", 4), ("open", "mono", 3)], {})
+(root / "mono/acme").mkdir()
+reg = {"repos": {"mono": {}, "mono/acme": {}, "secret-x": {}}, "scopes": {
+    "s-acme": {"repos": ["mono/acme", "secret-x"], "confidential": True}}}
+(box / "registry.json").write_text(json.dumps(reg))
+# The core lists a scope's transcripts archive folder among its paths; an open project holding the
+# archive is no scope's root for that.
+box, root = setup("transcripts-box", ["anchor-a", "a-work", "transcripts"],
+                  [("own", "a-work", 2), ("arch", "transcripts", 4)], {})
+reg = {"repos": {"anchor-a": {}, "a-work": {}, "transcripts": {}}, "scopes": {
+    "s-owner": {"repos": ["anchor-a", "a-work"], "confidential": True}}}
+(box / "registry.json").write_text(json.dumps(reg))
+PYCROSS
+outc=$(HOME="$T/ceiling-box" CLAUDE_REPOS_JSON="$T/ceiling-box/registry.json" runc "$T/ceiling-box/config.json" --week 2026-W10 --write)
+has "fence, enclosing HOME repo: an open project stays named" "$(cat "$T/ceiling-box/reports/2026-W10.md" 2>&1)" "| alpha |"
+nr=$(cat "$T/ceiling-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)
+has "node, enclosing HOME repo: own work remains named" "$nr" "| a-work |"
+lacks "node, enclosing HOME repo: an open project is no scope's" "$nr" "| alpha |"
+rm_own "$T/ceiling-box/projects/anchor-a/reports"
+# A glob led by a wildcard walks an open checkout it does not take in full; past the bound the
+# scopes cannot be told, which withholds the node reports and never an open project's name.
+python3 -c 'import os, sys
+for n in range(10001): os.makedirs(os.path.join(sys.argv[1], "d%05d" % n))' "$T/ceiling-box/projects/alpha/deps-tree"
+outc=$(HOME="$T/ceiling-box" CLAUDE_REPOS_JSON="$T/ceiling-box/leading.json" runc "$T/ceiling-box/config.json" --week 2026-W10 --write)
+has "fence, failed census: says the scopes cannot be told" "$outc" "confidential projects kept apart, unattributed"
+shared=$(cat "$T/ceiling-box/reports/2026-W10.md" 2>&1)
+has "fence, failed census: an open project stays named" "$shared" "| alpha |"
+lacks "fence, failed census: a confidential project is never named" "$shared" "| a-work |"
+has "node, failed census: no node report, and it says so" "$outc" "no confidential scope's report written"
+[ ! -e "$T/ceiling-box/projects/anchor-a/reports" ] \
+  && ok "node, failed census: nothing written into the node" || bad "node, failed census: node written" "$outc"
+rm_own "$T/ceiling-box/projects/alpha/deps-tree"
+outg=$(HOME="$T/ceiling-box" CLAUDE_REPOS_JSON="$T/ceiling-box/projects-glob.json" runc "$T/ceiling-box/config.json" --week 2026-W10 --write)
+has "fence, relative glob matching the projects folder: an open project stays named" "$(cat "$T/ceiling-box/reports/2026-W10.md" 2>&1)" "| alpha |"
+has "node, relative glob matching the projects folder: the owner's node report written" "$outg" "confidential scope 1: its report written in its node"
+nr=$(cat "$T/ceiling-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)
+has "node, relative glob matching the projects folder: own work remains named" "$nr" "| a-work |"
+lacks "node, relative glob matching the projects folder: an open project is no scope's" "$nr" "| alpha |"
+rm_own "$T/ceiling-box/projects/anchor-a/reports"
+outm=$(HOME="$T/mono-box" CLAUDE_REPOS_JSON="$T/mono-box/registry.json" runc "$T/mono-box/config.json" --week 2026-W10 --write)
+has "node, no .git inside an open checkout: report refused" "$outm" "confidential scope 1: ignore protection could not be verified — its report not written"
+[ -e "$T/mono-box/projects/mono/acme/reports" ] \
+  && bad "node, no .git inside an open checkout: nothing written in the open repo's tree" "$outm" \
+  || ok "node, no .git inside an open checkout: nothing written in the open repo's tree"
+grep -q 'reports/crew' "$T/mono-box/projects/mono/.git/info/exclude" 2>/dev/null \
+  && bad "node, no .git inside an open checkout: the open repo's exclude untouched" "$(cat "$T/mono-box/projects/mono/.git/info/exclude")" \
+  || ok "node, no .git inside an open checkout: the open repo's exclude untouched"
+outt=$(HOME="$T/transcripts-box" CLAUDE_REPOS_JSON="$T/transcripts-box/registry.json" runc "$T/transcripts-box/config.json" --week 2026-W10 --write)
+has "fence, transcripts archive: the open project stays named" "$(cat "$T/transcripts-box/reports/2026-W10.md" 2>&1)" "| transcripts |"
+nr=$(cat "$T/transcripts-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)
+has "node, transcripts archive: own work remains named" "$nr" "| a-work |"
+lacks "node, transcripts archive: the open project is no scope's" "$nr" "| transcripts |"
+for variant in unregistered registered absolute destination linked linked-parent linked-absolute linked-glob linked-absolute-glob linked-destination linked-destination-glob; do
+  outp=$(HOME="$T/parent-box" CLAUDE_REPOS_JSON="$T/parent-box/$variant.json" runc "$T/parent-box/config.json" --week 2026-W10 --write)
+  has "node, $variant parent: shared destination refused" "$outp" "confidential scope 1: its reports folder resolves outside its node — refused"
+  [ -e "$T/parent-box/projects/team/anchor/reports/crew/2026-W10.md" ] \
+    && bad "node, $variant parent: no named report written" "$outp" || ok "node, $variant parent: no named report written"
+  rm_own "$T/parent-box/projects/team/anchor/reports"
+done
+for variant in linked-unrelated linked-unrelated-glob; do
+  outp=$(HOME="$T/parent-box" CLAUDE_REPOS_JSON="$T/parent-box/$variant.json" runc "$T/parent-box/config.json" --week 2026-W10 --write)
+  has "node, $variant: an unrelated entry permits the node report" "$outp" "confidential scope 1: its report written in its node"
+  has "node, $variant: own work remains named" "$(cat "$T/parent-box/projects/team/anchor/reports/crew/2026-W10.md" 2>&1)" "| private-work |"
+  rm_own "$T/parent-box/projects/team/anchor/reports"
+done
+for registry in registry relative-glob absolute-glob unregistered unregistered-alias absolute-literal unregistered-relative-glob unregistered-absolute-glob unregistered-alias-glob unregistered-bracket-glob unregistered-sub-glob unregistered-sub-absolute-glob unregistered-src-glob unregistered-src-absolute-glob; do
+  for variant in config linked explicit; do
+    outwt=$(HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/$registry.json" runc "$T/worktree-box/$variant.json" --week 2026-W10 --write)
+    for side in a b; do
+      nr=$(cat "$T/worktree-box/projects/anchor-$side/reports/crew/2026-W10.md" 2>&1)
+      has "node, $registry $variant worktree group: $side's own work remains named" "$nr" "| $side-work |"
+      lacks "node, $registry $variant worktree group: mixed project excluded from $side" "$nr" "| mixed |"
+      lacks "node, $registry $variant worktree group: mixed opening excluded from $side" "$nr" "/group-open"
+      rm_own "$T/worktree-box/projects/anchor-$side/reports"
+    done
+  done
+done
+# a folder the glob takes inside a checkout nested below an earlier match keeps that checkout's worktrees
+for registry in unregistered-src-glob unregistered-src-absolute-glob; do
+  outwt=$(HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/$registry.json" runc "$T/worktree-box/nested.json" --week 2026-W10 --write)
+  nr=$(cat "$T/worktree-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)
+  has "node, $registry nested checkout: A's own work remains named" "$nr" "| a-work |"
+  lacks "node, $registry nested checkout: mixed project excluded from a" "$nr" "| mixed |"
+  lacks "node, $registry nested checkout: mixed opening excluded from a" "$nr" "/group-open"
+  rm_own "$T/worktree-box/projects/anchor-a/reports" "$T/worktree-box/projects/anchor-b/reports"
+done
+dest_box="$T/destination-worktree-box"
+cp "$dest_box/projects/b-work/.git/info/exclude" "$dest_box/exclude-before"
+for registry in literal relative-glob absolute-glob unregistered unregistered-alias unregistered-relative-glob unregistered-absolute-glob unregistered-alias-glob unregistered-bracket-glob unregistered-sub-glob unregistered-sub-absolute-glob unregistered-src-glob unregistered-src-absolute-glob; do
+  outwt=$(HOME="$dest_box" CLAUDE_REPOS_JSON="$dest_box/$registry.json" runc "$dest_box/config.json" --week 2026-W10 --write)
+  has "node, $registry destination worktree: shared anchor refused" "$outwt" "confidential scope 1: its reports folder resolves outside its node — refused"
+  cmp -s "$dest_box/exclude-before" "$dest_box/projects/b-work/.git/info/exclude" \
+    && ok "node, $registry destination worktree: ignore file untouched" || bad "node, $registry destination worktree: ignore file changed" "$outwt"
+  [ ! -e "$dest_box/projects/anchor-a/reports" ] \
+    && ok "node, $registry destination worktree: no named report folder" || bad "node, $registry destination worktree: report folder written" "$outwt"
+  rm_own "$dest_box/projects/anchor-a/reports"
+  cp "$dest_box/exclude-before" "$dest_box/projects/b-work/.git/info/exclude"
+done
+# An incomplete glob census must anonymize instead of trusting its partial roots (`b-*/src` walks
+# b-work, which it does not take, and meets the link back to it).
+ln -s "$T/worktree-box/projects/b-work" "$T/worktree-box/projects/b-work/cycle"
+outwt=$(HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/unregistered-src-glob.json" runc "$T/worktree-box/config.json" --week 2026-W10 --write)
+has "fence, glob cycle: incomplete ownership says so" "$outwt" "scope ownership cannot be read — confidential projects kept apart, unattributed"
+shared=$(cat "$T/worktree-box/reports/2026-W10.md" 2>&1)
+lacks "fence, glob cycle: no mixed row name" "$shared" "| mixed |"
+lacks "fence, glob cycle: no mixed opening name" "$shared" "/group-open"
+for side in a b; do
+  [ ! -e "$T/worktree-box/projects/anchor-$side/reports" ] \
+    && ok "node, glob cycle: no named report for $side" || bad "node, glob cycle: report written for $side" "$outwt"
+done
+rm_own "$T/worktree-box/projects/b-work/cycle"
+# A link that loops on itself holds no folder; a matched checkout's own tree is never walked, so
+# its size never exhausts the bound (a JS checkout's node_modules) and a loop in it is never met.
+ln -s self "$T/worktree-box/projects/b-work/self"
+python3 -c 'import os, sys
+for n in range(10001): os.makedirs(os.path.join(sys.argv[1], "d%05d" % n))' "$T/worktree-box/projects/b-work/deps-tree"
+for registry in unregistered-src-glob unregistered-relative-glob; do
+  [ "$registry" = unregistered-relative-glob ] && ln -s "$T/worktree-box/projects/b-work" "$T/worktree-box/projects/b-work/cycle"
+  [ "$registry" = unregistered-src-glob ] && mv "$T/worktree-box/projects/b-work/deps-tree" "$T/worktree-box/deps-aside"
+  outwt=$(HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/$registry.json" runc "$T/worktree-box/config.json" --week 2026-W10 --write)
+  [ "$registry" = unregistered-src-glob ] && mv "$T/worktree-box/deps-aside" "$T/worktree-box/projects/b-work/deps-tree"
+  lacks "fence, $registry census: a self-loop or a matched checkout's tree anonymizes nothing" "$outwt" "scope ownership cannot be read"
+  nr=$(cat "$T/worktree-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)
+  has "node, $registry census: own work remains named" "$nr" "| a-work |"
+  lacks "node, $registry census: mixed project excluded" "$nr" "| mixed |"
+  rm_own "$T/worktree-box/projects/anchor-a/reports" "$T/worktree-box/projects/anchor-b/reports"
+done
+rm_own "$T/worktree-box/projects/b-work/cycle" "$T/worktree-box/projects/b-work/self" "$T/worktree-box/projects/b-work/deps-tree"
+# A checkout git cannot list fails the census: its outside worktree unread, a project holding it
+# would read as the other scope's alone and enter that scope's node report.
+mkdir -p "$T/gitfail-bin"
+printf '%s\n' '#!/bin/sh' 'case "$1 $3 $4" in "-C worktree list") case "$2" in */b-work) exit 128;; esac;; esac' \
+  "exec \"$(command -v git)\" \"\$@\"" > "$T/gitfail-bin/git"
+chmod +x "$T/gitfail-bin/git"
+outgf=$(PATH="$T/gitfail-bin:$PATH" HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/registry.json" runc "$T/worktree-box/explicit.json" --week 2026-W10 --write)
+has "fence, git cannot list a checkout: the census says so" "$outgf" "scope ownership cannot be read"
+for side in a b; do
+  [ ! -e "$T/worktree-box/projects/anchor-$side/reports" ] \
+    && ok "node, git cannot list a checkout: no named report for $side" || bad "node, git cannot list a checkout: report written for $side" "$outgf"
+  rm_own "$T/worktree-box/projects/anchor-$side/reports"
+done
+# So does a matched folder with no .git of its own that git refuses (dubious ownership), not only a
+# checkout: b-work's outside worktree unread, mixed would read as s-owner's alone (landing review 3).
+printf '%s\n' '#!/bin/sh' 'case "$1 $3 $4" in "-C worktree list") case "$2" in */b-work/sub1) echo "fatal: detected dubious ownership in repository" >&2; exit 128;; esac;; esac' \
+  "exec \"$(command -v git)\" \"\$@\"" > "$T/gitfail-bin/git"
+outgf=$(PATH="$T/gitfail-bin:$PATH" HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/unregistered-sub-glob.json" runc "$T/worktree-box/explicit.json" --week 2026-W10 --write)
+has "fence, git refuses a matched plain folder: the census says so" "$outgf" "scope ownership cannot be read"
+for side in a b; do
+  [ ! -e "$T/worktree-box/projects/anchor-$side/reports" ] \
+    && ok "node, git refuses a matched plain folder: no named report for $side" || bad "node, git refuses a matched plain folder: report written for $side" "$outgf"
+  rm_own "$T/worktree-box/projects/anchor-$side/reports"
+done
+# Membership edges (landing review 3): a glob taking the projects folder itself (`*.*` matches its
+# relpath "."), an empty or "." entry, and a registered plain folder under a HOME that is a repo
+# (the core's unbounded discovery hands HOME to the scope) must not make an open project the scope's.
+cat > "$T/edge-scopes.py" <<'PYE'
+import importlib.machinery, importlib.util, json, os, sys
+ld = importlib.machinery.SourceFileLoader("crew_report", os.environ["CR_TOOL"])
+spec = importlib.util.spec_from_loader("crew_report", ld); cr = importlib.util.module_from_spec(spec); ld.exec_module(cr)
+reg = json.load(open(os.environ["CLAUDE_REPOS_JSON"]))
+root = os.path.join(os.environ["HOME"], "projects")
+c = {"projects_root": root, "projects": {}}
+census = {}
+got = cr.fence_scopes(c, ["open-a", "beta", "acme.io"], snap=(reg, False), census=census)
+print("census failed" if census.get("failed") else "census whole")
+for p, s in sorted(got.items()):
+    print("%s -> %s" % (p, "quoted" if s is None else ",".join(sorted(s))))
+PYE
+edge() {  # box registry-json — fence_scopes over open-a, beta and acme.io
+  box="$T/edge-$1"
+  [ -d "$box/projects" ] || { mkdir -p "$box/projects" && for r in open-a anchor-b beta acme acme.io; do git init -q "$box/projects/$r"; done; mkdir -p "$box/projects/notes"; }
+  printf '%s\n' "$2" > "$box/registry.json"
+  HOME="$box" CLAUDE_REPOS_JSON="$box/registry.json" CR_TOOL="$D/bin/crew-report" python3 "$T/edge-scopes.py" 2>&1
+}
+two='"s-two": {"repos": ["anchor-b", "beta"], "confidential": true}'
+regs='"repos": {"open-a": {}, "anchor-b": {}, "beta": {}, "acme": {}, "acme.io": {}, "notes": {}}'
+oute=$(edge dot "{$regs, \"scopes\": {\"s-dot\": {\"repos\": [\"*.*\"], \"confidential\": true}, $two}}")
+has "fence, a glob taking the projects folder: the open project stays quoted" "$oute" "open-a -> quoted"
+has "fence, a glob taking the projects folder: another scope keeps its own" "$oute" "beta -> s-two"
+has "fence, a glob taking the projects folder: its own match is its" "$oute" "acme.io -> s-dot"
+for e in '""' '"."'; do
+  oute=$(edge "entry${#e}" "{$regs, \"scopes\": {\"s-one\": {\"repos\": [\"acme\", $e], \"confidential\": true}, $two}}")
+  has "fence, entry $e: names no folder, the open project stays quoted" "$oute" "open-a -> quoted"
+  has "fence, entry $e: another scope keeps its own" "$oute" "beta -> s-two"
+done
+git init -q "$T/edge-homerepo"
+oute=$(edge homerepo "{$regs, \"scopes\": {\"s-one\": {\"repos\": [\"acme\", \"notes\"], \"confidential\": true}, $two}}")
+has "fence, plain folder under a HOME repo: the census reads whole" "$oute" "census whole"
+lacks "fence, plain folder under a HOME repo: the open project is not the scope's" "$oute" "open-a -> s-one"
+has "fence, plain folder under a HOME repo: another scope keeps its own" "$oute" "beta -> s-two"
+# A census that fails in the week's read fails the nodes too: a second census reading whole would
+# write a week with rows into a node as an idle one.
+cat > "$T/census-once.py" <<'PYC'
+import importlib.machinery, importlib.util, os
+ld = importlib.machinery.SourceFileLoader("crew_report", os.environ["CR_TOOL"])
+spec = importlib.util.spec_from_loader("crew_report", ld); cr = importlib.util.module_from_spec(spec); ld.exec_module(cr)
+calls, orig = [0], cr.scope_glob_checkouts
+def once(sc):
+    calls[0] += 1
+    if calls[0] == 1:
+        raise FileNotFoundError("removed mid-walk")
+    return orig(sc)
+cr.scope_glob_checkouts = once
+cr.main(["week", "--week", "2026-W10", "--write"])
+PYC
+mkdir -p "$T/worktree-box/projects/anchor-a/reports/crew"
+outce=$(HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/unregistered-relative-glob.json" CREW_REPORT_CONFIG="$T/worktree-box/config.json" CREW_REPORT_AFINFO="$T/afinfo" CR_TOOL="$D/bin/crew-report" python3 "$T/census-once.py" 2>&1)
+has "node, census failed once: no node report and says so" "$outce" "scope ownership cannot be read — no confidential scope's report written"
+[ ! -e "$T/worktree-box/projects/anchor-a/reports/crew/2026-W10.md" ] \
+  && ok "node, census failed once: a node keeping its reports gets no idle week" || bad "node, census failed once: idle week written" "$outce"
+rm_own "$T/worktree-box/projects/anchor-a/reports"
+wt_box="$T/worktree-filename-box"
+wt_anchor="$wt_box/projects/base/.claude/worktrees/topic"
+cp "$wt_box/projects/base/.git/info/exclude" "$wt_box/exclude-before"
+for registry in relative absolute; do
+  outwt=$(HOME="$wt_box" CLAUDE_REPOS_JSON="$wt_box/$registry.json" runc "$wt_box/config.json" --week 2026-W10 --write)
+  has "node, $registry worktree filename: destination refused" "$outwt" "confidential scope 1: its reports folder resolves outside its node — refused"
+  cmp -s "$wt_box/exclude-before" "$wt_box/projects/base/.git/info/exclude" \
+    && ok "node, $registry worktree filename: ignore file untouched" || bad "node, $registry worktree filename: ignore file changed" "$outwt"
+  [ ! -e "$wt_anchor/reports" ] \
+    && ok "node, $registry worktree filename: no named report folder" || bad "node, $registry worktree filename: report folder written" "$outwt"
+  rm_own "$wt_anchor/reports"
+  cp "$wt_box/exclude-before" "$wt_box/projects/base/.git/info/exclude"
+done
+outwt=$(HOME="$wt_box" CLAUDE_REPOS_JSON="$wt_box/unrelated.json" runc "$wt_box/config.json" --week 2026-W10 --write)
+has "node, unrelated worktree filename: report written" "$outwt" "confidential scope 1: its report written in its node"
+nr=$(cat "$wt_anchor/reports/crew/2026-W10.md" 2>&1)
+has "node, unrelated worktree filename: own rows stay named" "$nr" "| a-work |"
+has "node, unrelated worktree filename: own opening stays named" "$nr" "/group-open"
+cat > "$T/node-files.py" <<'PYFILES'
+import importlib.machinery, importlib.util, os
+ld = importlib.machinery.SourceFileLoader("crew_report", os.environ["CR_TOOL"])
+cr = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(cr)
+cr.last_complete_week = lambda tz: "2026-W10"
+cr.main(["week", "--week", "2026-W10", "--write"])
+PYFILES
+file_node="$T/filenames-box/projects/anchor-a"
+cp "$file_node/.git/info/exclude" "$T/file-exclude-before"
+for variant in glob latest linked-glob resolved-file; do
+  if [ "$variant" = resolved-file ]; then
+    mkdir -p "$file_node/reports/crew"
+    ln -s "$T/filenames-box/projects/b-work/private.md" "$file_node/reports/crew/2026-W10.md"
+  fi
+  outf=$(HOME="$T/filenames-box" CLAUDE_REPOS_JSON="$T/filenames-box/$variant.json" CREW_REPORT_CONFIG="$T/filenames-box/config.json" CR_TOOL="$D/bin/crew-report" python3 "$T/node-files.py" 2>&1)
+  has "node, $variant filenames: shared destination refused" "$outf" "confidential scope 1: its reports folder resolves outside its node — refused"
+  cmp -s "$file_node/.git/info/exclude" "$T/file-exclude-before" \
+    && ok "node, $variant filenames: ignore file untouched" || bad "node, $variant filenames: ignore file changed" "$outf"
+  [ ! -f "$file_node/reports/crew/2026-W10.md" ] && [ ! -e "$file_node/reports/crew/latest.md" ] \
+    && ok "node, $variant filenames: no named report written" || bad "node, $variant filenames: named report written" "$outf"
+  if [ "$variant" = resolved-file ]; then
+    [ -L "$file_node/reports/crew/2026-W10.md" ] && ok "node, resolved filename: link untouched" || bad "node, resolved filename: link replaced" "$outf"
+  fi
+  rm_own "$file_node/reports"
+  cp "$T/file-exclude-before" "$file_node/.git/info/exclude"
+done
+outf=$(HOME="$T/filenames-box" CLAUDE_REPOS_JSON="$T/filenames-box/unrelated.json" CREW_REPORT_CONFIG="$T/filenames-box/config.json" CR_TOOL="$D/bin/crew-report" python3 "$T/node-files.py" 2>&1)
+has "node, unrelated filename glob: the report is written" "$outf" "confidential scope 1: its report written in its node"
+has "node, unrelated filename glob: own rows stay named" "$(cat "$file_node/reports/crew/2026-W10.md" 2>&1)" "| a-work |"
+[ -f "$file_node/reports/crew/latest.md" ] && ok "node, unrelated filename glob: latest written too" || bad "node, unrelated filename glob: latest missing" "$outf"
+rm_own "$file_node/reports"
+for registry in registry unregistered linked absolute glob glob-linked glob-absolute glob-class glob-question; do
+  for variant in config resolved; do
+    outm=$(HOME="$T/group-box" CLAUDE_REPOS_JSON="$T/group-box/$registry.json" runc "$T/group-box/$variant.json" --week 2026-W10 --write)
+    nr=$(cat "$T/group-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)
+    shared=$(cat "$T/group-box/reports/2026-W10.md" 2>&1)
+    has "node, $registry $variant group: own work remains named" "$nr" "| a-work | 2 · 2 min |"
+    lacks "node, $registry $variant group: mixed project excluded" "$nr" "| mixed |"
+    lacks "node, $registry $variant group: mixed opening excluded" "$nr" "/group-open"
+    has "fence, $registry $variant group: mixed project keeps its own confidential row" "$shared" "| (confidential #1) | 2 · 5 min |"
+    lacks "fence, $registry $variant group: shared report never names the mixed project" "$shared" "| mixed |"
+    rm_own "$T/group-box/projects/anchor-a/reports"
+  done
+done
+HOME="$T/group-box" CLAUDE_REPOS_JSON="$T/group-box/single.json" runc "$T/group-box/config.json" --week 2026-W10 --write > /dev/null
+has "node, linked group in one scope: mixed project remains named" "$(cat "$T/group-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)" "| mixed | 2 · 5 min |"
+has "node, linked group in one scope: its opening remains named" "$(cat "$T/group-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)" "/group-open 1"
+for registry in glob-unrelated glob-neighbor glob-leading; do
+  HOME="$T/group-box" CLAUDE_REPOS_JSON="$T/group-box/$registry.json" runc "$T/group-box/config.json" --week 2026-W10 --write > /dev/null
+  nr=$(cat "$T/group-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)
+  has "node, $registry: the mixed project remains named" "$nr" "| mixed | 2 · 5 min |"
+  has "node, $registry: its opening remains named" "$nr" "/group-open 1"
+done
+for variant in lexical resolved nested; do
+  outa=$(HOME="$T/alias-box" CLAUDE_REPOS_JSON="$T/alias-box/registry.json" runc "$T/alias-box/$variant.json" --week 2026-W10 --write)
+  nr=$(cat "$T/alias-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)
+  shared=$(cat "$T/alias-box/reports/2026-W10.md" 2>&1)
+  has "node, $variant alias: own work remains named" "$nr" "| a-work | 2 · 2 min |"
+  lacks "node, $variant alias: mixed project excluded" "$nr" "| mixed |"
+  lacks "node, $variant alias: mixed opening excluded" "$nr" "/group-open"
+  has "fence, $variant alias: mixed project keeps its own confidential row" "$shared" "| (confidential #1) | 2 · 5 min |"
+  rm_own "$T/alias-box/projects/anchor-a/reports"
+done
+outbr=$(HOME="$T/bracket-box" CLAUDE_REPOS_JSON="$T/bracket-box/registry.json" runc "$T/bracket-box/config.json" --week 2026-W10 --write)
+brnode="$T/bracket-box/projects/outer/team[1]/anchor/reports/crew/2026-W10.md"
+has "node, bracket anchor: report written with verified ignore" "$outbr" "confidential scope 1: its report written in its node"
+[ -f "$brnode" ] && ok "node, bracket anchor: named report exists" || bad "node, bracket anchor: named report missing" "$outbr"
+git -C "$T/bracket-box/projects/outer" check-ignore -q -- "$brnode" \
+  && ok "node, bracket anchor: Git ignores the literal report path" || bad "node, bracket anchor: report is not ignored" "$outbr"
+rm_own "$T/bracket-box/projects/outer/team[1]/anchor/reports"
+printf '!team*/anchor/reports/\n!team*/anchor/reports/crew/\n!team*/anchor/reports/crew/*.md\n' > "$T/bracket-box/projects/outer/.gitignore"
+outbr=$(HOME="$T/bracket-box" CLAUDE_REPOS_JSON="$T/bracket-box/registry.json" runc "$T/bracket-box/config.json" --week 2026-W10 --write)
+has "node, exclude overridden: unprotected report refused" "$outbr" "confidential scope 1: ignore protection could not be verified — its report not written"
+[ -e "$brnode" ] && bad "node, exclude overridden: no named report written" "$outbr" || ok "node, exclude overridden: no named report written"
+
+# an idle configured confidential repo (0 docs, no row) does not fold onto a sibling row's docs
+mkdir -p "$T/idle-box/projects/zeta-vault" "$T/idle-box/projects/grp/inner/.git" "$T/idle-box/.claude/projects/-grp"
+git init -q "$T/idle-box/projects/zeta-vault"
+python3 - "$T/idle-box" <<'PYI'
+import json, sys
+box = sys.argv[1]
+def ev(n, ts):
+    return {"type": "user", "uuid": "i%02d" % n, "sessionId": "iz1", "timestamp": ts,
+            "cwd": box + "/projects/grp", "entrypoint": "claude-vscode",
+            "origin": {"kind": "human"}, "message": {"role": "user", "content": "note"}}
+with open(box + "/.claude/projects/-grp/g.jsonl", "w") as f:
+    for n, ts in ((1, "2026-03-03T15:00:00Z"), (2, "2026-03-03T15:04:00Z")):
+        f.write(json.dumps(ev(n, ts)) + "\n")
+PYI
+printf '{"repos": {"zeta-vault": {}, "grp/inner": {}}, "scopes": {"s-idle": {"repos": ["zeta-vault", "grp/inner"], "confidential": true}}}\n' > "$T/idle-r.json"
+printf '{"projects_root": "%s/projects", "reports": "%s/idle-reports", "chrome": "%s/no-such-chrome", "projects": {"zeta-vault": {"terms": ["quartz"]}}}\n' "$T/idle-box" "$T" "$T" > "$T/idle-c.json"
+HOME="$T/idle-box" CLAUDE_REPOS_JSON="$T/idle-r.json" runc "$T/idle-c.json" --week 2026-W10 --write > /dev/null
+idles=$(cat "$T/idle-reports/2026-W10.md" 2>&1)
+idlen=$(cat "$T/idle-box/projects/zeta-vault/reports/crew/2026-W10.md" 2>&1)
+has "docs, idle sibling: shared row keeps est. reading dash" "$idles" "| (confidential #1) | 2 · 4 min | — | — | 4 min | 4 min / 4 min | — |"
+has "docs, idle sibling: shared all row matches unfenced 0 min" "$idles" "| **all** | 2 | — | — | **4 min** | 4 min / 4 min | 0 min |"
+lacks "docs, idle sibling: shared report omits Estimated reading for rowless idle repo" "$idles" "Estimated reading"
+lacks "docs, idle sibling: node report omits Estimated reading too" "$idlen" "Estimated reading"
+has "docs, idle sibling: node all row keeps est. reading dash like the shared scope row" "$idlen" "| **all** | 2 | — | — | **4 min** | 4 min / 4 min | — |"
+# a week with no row here: no node file, bar a node that keeps its reports already (its latest.md moves on)
+CLAUDE_REPOS_JSON="$T/zabs.json" runc "$T/zcw.json" --week 2026-W10 --write > /dev/null
+outi=$(CLAUDE_REPOS_JSON="$T/zabs.json" runc "$T/zcw.json" --week 2026-W11 --write)
+has "node, idle week: a node with reports gets the week's file all the same" "$(cat "$HOME/projects/zeta-vault/reports/crew/2026-W11.md" 2>&1)" "| **all** | 0 | — | — | **0 min** | 0 min / 0 min | — |"
+lacks "node, idle week: no row of its repo" "$(cat "$HOME/projects/zeta-vault/reports/crew/2026-W11.md" 2>&1)" "| zeta-vault |"
+rm_own "$HOME/projects/zeta-vault/reports"
+CLAUDE_REPOS_JSON="$T/zabs.json" runc "$T/zcw.json" --week 2026-W11 --write > /dev/null
+[ -e "$HOME/projects/zeta-vault/reports" ] && bad "node, idle week: no reports folder, nothing written" "$(find "$HOME/projects/zeta-vault/reports")" || ok "node, idle week: no reports folder, nothing written"
 out=$(CLAUDE_REPOS_JSON="$T/ztorn.json" runc "$T/zc.json" --week 2026-W10)
 if printf '%s\n' "$out" | grep -qE "$ZNAMES|\| alpha \|"; then bad "fence: a torn registry fences every project, the open one too" "$out"
 else ok "fence: a torn registry fences every project, the open one too"; fi
 all2=$(printf '%s\n' "$out" | grep '^| \*\*all\*\*')
 [ "$all0" = "$all2" ] && ok "fence: and still counts it all" || bad "fence: torn totals" "$all0
 $all2"
+
+# render over a made-up week (build review, round 2): a fenced project named only by a first prompt keeps its
+# cost off its scope's row (in **all** alone, as each project's was), and a scope's row is merged in one order,
+# so it prints what its node's **all** prints whatever order the rows came in (88 s + 1 s + 1 s: 1 min either way).
+cat > "$T/render.py" <<'PYR'
+import datetime as dt, importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("cr", sys.argv[1]); sp = importlib.util.spec_from_loader("cr", l)
+m = importlib.util.module_from_spec(sp); l.exec_module(m)
+utc = dt.timezone.utc
+start = dt.datetime(2026, 3, 2, tzinfo=utc)
+def row(p, sec):
+    return (p, 2, sec / 60, 0, {20: sec / 60, 10: sec / 60, 30: sec / 60}, None, None, sec / 60)
+S = frozenset(["s-x"])
+def d(order):
+    rows = [row(p, sec) for p, sec in order]
+    return {"tz": utc, "start": start, "end": start + dt.timedelta(days=7), "stop": start + dt.timedelta(days=7),
+            "stats": {"session": set(), "path": set(), "cost": 0}, "roots": [], "files": [], "skipped": {},
+            "firsts": {("/go", "kx"): 1, ("/go", "ky"): 1}, "moved": 0,
+            "cost": {"kx": 1.0, "ky": 2.0, "kz": 4.0, "op": 0.5}, "rec": {}, "rec_note": "", "docs": {},
+            "mr": {"iv": {}, "min": {}, "raw": 0, "docs": {}, "others": None, "viewers": 0, "newest": None,
+                   "files": [], "bad": 0, "opens": 0, "unread": {}},
+            "gaps": [20, 10, 30], "rows": rows, "this_host": False,
+            "scopes": {"kx": S, "ka": S, "kb": S, "ky": S, "op": None}}
+c = {"gap_minutes": 20, "sensitivity": [10, 30], "read_gap_minutes": 5, "confidential_rows": "scope", "_file": "x"}
+cell = lambda t, head, i: [ln.split(" | ")[i] for ln in t.splitlines() if ln.startswith(head)]
+for n, order in enumerate(([("kx", 60), ("op", 30)], [("ka", 1), ("kb", 1), ("kx", 88)], [("kx", 88), ("ka", 1), ("kb", 1)])):
+    t, node = m.render(c, "2026-W10", d(order)), m.render(c, "2026-W10", d(order), scope="s-x")
+    print([ln for ln in t.splitlines() if ln.startswith("| (confidential") or ln.startswith("| **all**")])
+    print([ln for ln in node.splitlines() if ln.startswith("| **all**")])
+    # the totals alone, as one line per order: the scope's row, the shared **all**, the node's **all**
+    print("order %d: row %s, all %s, node %s" % (n, cell(t, "| (confidential", 4), cell(t, "| **all**", 4), cell(node, "| **all**", 4)))
+    # one figure, whichever Python: 3.12+'s sum() of floats is compensated, so the value is the Python's, the agreement is ours
+    print("order %d agrees: %s" % (n, cell(t, "| (confidential", 4) == [x.strip("*") for x in cell(node, "| **all**", 4)]
+                                    == [x.strip("*") for x in cell(t, "| **all**", 4)]))
+PYR
+rr=$(python3 "$T/render.py" "$D/bin/crew-report" 2>&1)
+has "render: a project with a row brings its cost; one named only by a first prompt does not (\$1.00, not \$3.00)" "$rr" "| (confidential #1) | 2 · 1 min | — | — | 1 min | 1 min / 1 min | — | \$1.00 "
+has "render: its cost stays in **all**, and so does a cost-only one's (\$7.50)" "$rr" "| **all** | 4 | — | — | **2 min** | 2 min / 2 min | — | \$7.50 "
+has "render: the node's **all** cost is its row's" "$rr" "| **all** | 2 | — | — | **1 min** | 1 min / 1 min | — | \$1.00 "
+has "render: a scope's row reads what its node's **all** and the shared **all** read (88 s after 1 s + 1 s)" "$rr" "order 1 agrees: True"
+has "render: the same with 88 s first" "$rr" "order 2 agrees: True"
 
 # an unregistered checkout a confidential scope's glob matches is fenced too (cr-s3 review)
 mkdir -p "$HOME/projects/gl/vault2/.git" "$HOME/.claude/projects/-glv"
