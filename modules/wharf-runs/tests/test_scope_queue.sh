@@ -661,6 +661,13 @@ reset; reg "$VK" '["buildbox"]'; branch "$VR" h5
 git -C "$VR" worktree add -q "$T/wt-h5" claude/laptop/2026-11-16-h5 && (cd "$T/wt-h5" && echo h > hf && git add hf && git commit -qm h5)
 enq laptop "$VR" h5
 check "$(outget store)$(sget vault--h5 state)$(lget vault vault--h5 host)" "local=vaulttransferringlaptop" "a plain put with held work stays pinned locally with shared ownership reserved"
+# the work no longer held here, a pin to a berth meets that reservation: put in this host's folder, then moved to the
+# store at once, since the berth reads only the store and this host may sleep before its next sweep (the landing
+# review, round 1)
+git -C "$T/wt-h5" reset -q --hard HEAD~1
+enq laptop "$VR" h5 --pin buildbox --why "the vault disk"
+check "$?:$(outget store)" "0:scope=$VH" "a pin to a berth meeting this host's own reservation: moved into the store by the put itself"
+check "$(sget vault--h5 state host)" "queued buildbox" "  queued there, pinned to the berth"
 reset; reg "$VK" '["buildbox", "laptop"]'; branch "$VR" h6
 git -C "$VR" worktree add -q "$T/wt-h6" claude/laptop/2026-11-16-h6 && (cd "$T/wt-h6" && echo h > hf && git add hf && git commit -qm h6)
 enq laptop "$VR" h6
@@ -1901,6 +1908,32 @@ srq lim4 limit
 reg "$VK"
 has "$T/srq.out" "confidential — a scope's queue is never requeued from here (its scope has no shared store: queue_repo)" "a scope with no shared store (this host's queue-local folder): its run is left, saying why"
 has "$T/srq.out" "ENDED False" "  never ended with no outbox a sweep could replay its op from"
+
+echo "a --pin of another berth (handback-host-queue): the scope's shared store, pinned there, never its ssh road"
+reset; reg "$VK" '["laptop", "buildbox"]'; branch "$VR" pq1
+enq laptop "$VR" pq1 --pin buildbox --why "the vault disk"
+check "$?:$(sget vault--pq1 state host pin_kind)" "0:queued buildbox typed" "a pin to another berth: put in the scope's store, pinned there"
+branch "$OR" pq2
+enq laptop "$OR" pq2 --cwd "$VR" --pin buildbox --why "the vault disk"
+check "$?" "0" "an open repo asked from inside the node (confined), pinned to another berth: never refused by the scope's fence"
+has "$T/out" '"confined": true' "  put confined"
+enq laptop "$VR" pq1 --pin spare --why "a test"
+check "$?" "3" "a pin to a host off the scope's berths: refused"
+has "$T/err" "the repo's berths and clone hosts leave out spare" "  saying why"
+check "$(python3 "$QB" pin-road --repo "$VR" --branch claude/laptop/2026-11-16-pq1 "${QC[@]}")" "queue" "pin-road: a scope with a shared store is the queue's road"
+# a spawn: the open repo's branch, its source the marker the put carries (queue_args' --arg=--origin), never a bare flag
+check "$(python3 "$QB" pin-road --repo "$OR" --branch claude/laptop/2026-11-16-pq2 --origin "confidential:$VH" "${QC[@]}")" "queue" "  a spawn whose source scope has a shared store: the queue's road, read from its marker"
+# a confined put pinned off the scope's berths lands in this host's folder (enqueue's fallback): pin-road says so, so
+# dispatch keeps the one-shot road for it (the landing review, round 1)
+check "$(python3 "$QB" pin-road --repo "$OR" --branch claude/laptop/2026-11-16-pq2 --cwd "$VR" --pin spare "${QC[@]}")" "local" "  a confined put pinned to a host off the berths: this host's own folder, the one-shot road"
+check "$(python3 "$QB" pin-road --repo "$OR" --branch claude/laptop/2026-11-16-pq2 --cwd "$VR" --pin buildbox "${QC[@]}")" "queue" "  the same pinned to a berth: the queue's road"
+enq laptop "$VR" pq1 --resume --dry-run
+check "$?" "2" "enqueue --resume --dry-run: refused as a usage error, never a resume written"
+has "$T/err" "never a --resume" "  saying why"
+check "$(sget vault--pq1 state)" "queued" "  the entry as it was"
+reg "" '["laptop", "buildbox"]'
+check "$(python3 "$QB" pin-road --repo "$VR" --branch claude/laptop/2026-11-16-pq1 "${QC[@]}")" "local" "  one with none is this host's own folder, which no berth reads: dispatch keeps the one-shot road there"
+reg "$VK"
 
 echo
 [ "$fails" = 0 ] && echo "scope-queue: all passed" || echo "scope-queue: $fails failed"

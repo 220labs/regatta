@@ -502,6 +502,16 @@
 #            What only some hosts may take is eligibility, never a pin: --needs, the clone hosts, a scope's
 #            berths, a confidential scope's node-local queue. With --on, refused. Without a queue home --pin
 #            here is --on here, and --pin HOST --on HOST's one-shot there.
+#            With a queue home, a --pin of another host run now (no --at, no --fallback here) is put on the queue
+#            pinned to it, with no ssh road (handback-host-queue, D1-A of docs/handback-host-queue-2026-12-08.md): a
+#            host asleep keeps it queued and claims it once awake (its sweep or poll, past its claim floor as every
+#            pin is), and a host with no `wharf-runs/ssh` line here is reached too. The put refuses, exit 2 in the
+#            cap's waiting words, a host no config here names for the repo or one may not take it, one this config
+#            marks `queue-mode: writes`, and a branch whose copy here holds what its run needs (held_here: push it
+#            first); a refused put has no one-shot here in its place. Its --dry-run judges the same and writes nothing
+#            (enqueue --dry-run). --at, --fallback here, no queue home, a branch the queue never takes (no claude/*
+#            one) and a put that lands in this host's own folder (a scope with no shared store: dispatch-queue
+#            pin-road) keep the one-shot road there. --wait, --replace and --person ride such a put as a run here.
 #   --note   extra instructions appended to the brief — a build-now/measure-later split goes here,
 #            because the brief says what "done" is and a run before its inputs exist cannot meet it.
 #            A queued build's note outlives a re-put that brings none (a plain re-dispatch, a --priority raise,
@@ -2512,8 +2522,30 @@ fi
 if [ "$qonly" = 1 ] && [ -z "$at" ] && [ "$cancel$dry$probe" = 000 ] && ! queue_on; then
   echo "dispatch: $branch is refused, not queued — this host has no queue home (wharf-runs/queue-repo), and --queue-only schedules no one-shot in its place" >&2; exit 2
 fi
+# handback-host-queue (D1-A of docs/handback-host-queue-2026-12-08.md): a typed --pin of another host, run now (no --at),
+# with no --fallback here and a queue home here, is put on the queue pinned to that host — no ssh road, so a host
+# asleep keeps it queued and claims it once awake (its queue-sweep or poll), and a host this one has no ssh alias for
+# is reached too: the queue judges the name (dispatch-queue's remote_pin_refusal). --at, --fallback here, a probe, a
+# cancel, a fired job, a host with no queue home, a branch the queue never takes (no claude/* one: its one-shot) and a
+# put that lands in this host's own folder (a scope with no shared store, a spawn with no known source: no other host
+# reads it; dispatch-queue pin-road, asked once) keep the one-shot road there, as before
+qpin_road=""
+pin_queued() {
+  [ "$hardpin" = 1 ] && [ -n "$on" ] && [ "$(lc "$on")" != "$(lc "$self_host")" ] && [ -z "$at$fallback$fromq${DISPATCH_LABEL:-}" ] \
+    && [ "$cancel$next$probe$start" = 0000 ] && queue_on || return 1
+  case "$branch" in claude/*) ;; *) return 1;; esac
+  if [ -z "$qpin_road" ]; then
+    local qo=()   # the marker queue_args hands the put, so the road read is the put's own (a spawn's source scope)
+    if [ -n "${origin_held:-}" ] && [ "${origin#confidential:}" != "$origin" ]; then qo=(--origin "$origin")
+    elif [ -n "$origin_marker" ]; then qo=(--origin "$origin_marker"); fi
+    qpin_road=$(python3 "$Q" pin-road --repo "$repo" --branch "$branch" --cwd "${DISPATCH_ORIGIN:-$PWD}" --pin "$(lc "$on")" ${qo[@]+"${qo[@]}"} "${qctx[@]}" 2>/dev/null) || qpin_road=queue
+    [ -n "$qpin_road" ] || qpin_road=queue   # unread: the put judges it, and says why it refuses
+  fi
+  [ "$qpin_road" != local ]
+}
+qpin_peer=""
 # …nor a typed peer, whose road is an ssh one-shot (the default peer road is skipped for it below)
-if [ "$qonly" = 1 ] && [ -n "$on" ]; then
+if [ "$qonly" = 1 ] && [ -n "$on" ] && ! pin_queued; then
   echo "dispatch: $branch is refused, not queued — --queue-only takes no --on or --pin of a peer: that road schedules a one-shot there" >&2; exit 2
 fi
 default_on="${DISPATCH_DEFAULT_ON-auto}"; dpeer=""; cancel_peer_unread=0
@@ -2564,8 +2596,10 @@ if [ "$on_auto" = 1 ] && [ -z "$on" ] && [ "$cancel" = 0 ] && { [ -n "$waitwhy" 
   on_auto=0; on_default=0
 fi
 [ "$on_auto" = 1 ] && [ "$cancel" = 0 ] && berth_pick
-# a named host: one the ssh key names (its spelling from here on), else refused, naming those it holds
-if [ -n "$on" ]; then peer_of "$on" || unknown_host "$on"; on="$pname"; fi
+# a named host: one the ssh key names (its spelling from here on), else refused, naming those it holds. A pin the
+# queue takes (pin_queued, above) needs no ssh alias: the queue's put judges the name against the config
+if [ -n "$on" ] && pin_queued; then qpin_peer=$(lc "$on")
+elif [ -n "$on" ]; then peer_of "$on" || unknown_host "$on"; on="$pname"; fi
 # a --pin PEER's --why would ride the ssh line to that host: text no review read, as a --note is. The pin stands (the
 # harness adapter's --on is a --pin, and worked from a node before pin-why) and the text stays here: the peer gets a
 # fixed reason. A --pin here's stays in the scope's own local queue (dispatch-queue's route), so it keeps its own
@@ -2576,6 +2610,9 @@ if [ "$cancel" = 0 ] && [ "${spawn_inside:-0}" = 1 ] && [ "$hardpin" = 1 ] && [ 
   rqwhy="${pin_id:+$pin_id: }pinned from inside a confidential scope"; host_pin_why=""
   echo "== a --pin $on from inside a confidential scope: its --why stays here, and $on records a fixed reason (confidential-reach S6)" >&2
 fi
+# the queue's pin: from here on a run now through this Mac's queue (queue_dispatch puts it pinned to $qpin_peer), never
+# the peer's ssh road, which every `[ -n "$on" ]` below names
+[ -z "$qpin_peer" ] || on=""
 if [ "${spawn_inside:-0}" = 1 ]; then
   [ -z "$model_why" ] || model_why="model pin from inside a confidential scope"
   [ -z "$account_why" ] || account_why="login pin from inside a confidential scope"
@@ -2586,7 +2623,8 @@ fi
 # --wait and --replace speak to the queue's entry of a run now on this Mac (queue_dispatch). A one-shot (--at:
 # it enters the queue at its time, without them), a peer's run (--on HOST: a one-shot there) and a Mac with
 # no queue home have none, and dropped them silently (S3's second landing review, item 11): refused where
-# the caller named such a road, said and ignored where nothing here queues at all
+# the caller named such a road, said and ignored where nothing here queues at all. A --pin of another host the queue
+# takes (pin_queued: $on is empty by here) is a put through this Mac's queue, and carries them as a run here does
 if [ -n "$waitwhy" ] || [ "$replace" = 1 ] || [ "$person" = 1 ]; then
   qf="$(printf '%s\n' ${waitwhy:+--wait} $([ "$replace" = 1 ] && echo --replace) $([ "$person" = 1 ] && echo --person) | paste -sd, - | sed 's/,/ and /g')"
   # the cap's waiting words in each refusal (AGENTS.md: a new dispatch refusal reuses them; the in-round review)
@@ -3601,7 +3639,8 @@ except ValueError:
 q = d.get("qid") or ""
 v = dict(q_res=d.get("result") or "", q_qid=q, q_ours="1" if q and q in (d.get("claimed") or []) else "0", q_berth=d.get("berth_prefer") or "",
          q_rank=str(d.get("rank") or "?"), q_off=d.get("offline") or "", q_why=d.get("no_room") or "", q_err=d.get("error") or "",
-         q_hold=d.get("start_hold") or "", q_elig=d.get("elig_hold") or "", q_proved=d.get("proved") or "", q_wip=d.get("wip_hold") or "")
+         q_hold=d.get("start_hold") or "", q_elig=d.get("elig_hold") or "", q_proved=d.get("proved") or "", q_wip=d.get("wip_hold") or "",
+         q_pinlocal=d.get("pin_local") or "")
 print(" ".join("%s=%s" % (k, shlex.quote(x)) for k, x in v.items()))'
 }
 # A run now on this Mac, through the queue: enqueued and, with room here, claimed and started at once.
@@ -3615,7 +3654,7 @@ print(" ".join("%s=%s" % (k, shlex.quote(x)) for k, x in v.items()))'
 # --next as a direct run (S3, queue_close); one branch live on another host stays a refusal, exit 2 with the cap's
 # waiting words (CAP_RE and ASK_EXEMPT_RE key on them), --replace naming the way past it.
 queue_dispatch() {
-  local out rc pin="" pref="" by="${CLAUDE_CODE_SESSION_ID:-}" qerr q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_err="" q_why="" qhow="" q_hold="" q_elig="" q_berth="" q_proved="" q_wip=""
+  local out rc pin="" pref="" by="${CLAUDE_CODE_SESSION_ID:-}" qerr q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_err="" q_why="" qhow="" q_hold="" q_elig="" q_berth="" q_proved="" q_wip="" q_pinlocal=""
   # a direct run's start is read from the bytes its job writes after this (run_shown); a --next set it already
   [ "$next" = 1 ] || { size0=0; [ -f "$log" ] && size0=$(wc -c < "$log"); }
   [ "$next" = 1 ] && [ -n "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}" ] && pref="$self_host"
@@ -3626,6 +3665,7 @@ queue_dispatch() {
   # A hop's marker (a peer's line, a fired one-shot, the lander's fix round: DISPATCH_HOP) pins here too; a
   # caller's own marker was read as a typed --pin after the arguments, so none reaches here unjudged.
   if [ "$on_typed$hardpin" = 11 ] || [ "${DISPATCH_HOST_PIN:-}" = 1 ]; then pin="$self_host"; pref=""; fi
+  [ -n "$qpin_peer" ] && { pin="$qpin_peer"; pref=""; }   # a typed --pin of another host (pin_queued)
   queue_args
   local pflags=()
   [ -n "$pin" ] && pflags+=(--pin "$pin" "--why=${rqwhy:-$host_pin_why}")   # joined: a reason that starts with - is no flag to argparse
@@ -3636,9 +3676,17 @@ queue_dispatch() {
   # (berth-first-claims, 2026-11-16: the berths' order put the fleet's primary runner first, and each Mac claimed its own put at once)
   [ "$qauto" = 1 ] && [ -z "$pin$pref" ] && pflags+=(--prefer-berth)
   qerr=$(mktemp)
+  # a dry run of a pin to another host (qdry): the put judged, never written nor claimed
+  local qclaim=--claim; [ "${qdry:-0}" = 1 ] && qclaim=--dry-run
   out=$(python3 "$Q" enqueue --repo "$repo" --branch "$branch" --priority "$prio" $(inherit_flag) ${pflags[@]+"${pflags[@]}"} ${by:+--by "$by"} \
         ${waitwhy:+--wait "$waitwhy"} $([ "$replace" = 1 ] && echo --replace) $([ "$person" = 1 ] && echo --person) $([ "$wip_attended" = 1 ] && echo --attended) $([ "$wip_unattended" = 1 ] && echo --unattended) $([ "$next" = 1 ] && echo --next-start) ${needs:+--needs "$needs"} ${arm_need:+--arm-need "$arm_need"} ${harness_need:+$([ -z "${arm_need:-}" ] && echo "--arm-need $harness_need")} \
-        --cwd "${DISPATCH_ORIGIN:-$PWD}" --log "$log" "${qa[@]}" --claim "${qctx[@]}" 2>"$qerr"); rc=$?
+        --cwd "${DISPATCH_ORIGIN:-$PWD}" --log "$log" "${qa[@]}" "$qclaim" "${qctx[@]}" 2>"$qerr"); rc=$?
+  if [ "${qdry:-0}" = 1 ]; then
+    cat "$qerr" >&2; rm -f "$qerr"
+    [ -z "$out" ] || printf '%s\n' "$out"
+    [ "$rc" = 0 ] && return 0
+    echo "dispatch: --dry-run: a --pin of $qpin_peer would be refused (above), and no one-shot here takes its place" >&2; return 2
+  fi
   eval "$(qparse "$out")"
   # an exit that still printed its entry's id put the entry: it is queued, whatever failed after (the
   # one-shot beside it would run the step twice; the review's items 9 and 13)
@@ -3749,7 +3797,8 @@ queue_dispatch() {
   # one pending run per branch, as the one-shot's --next kept it: the queued step replaces a pending one
   [ "$next" = 1 ] && clear_jobs "" "replaced the pending" >&2
   branch_entry_yield >&2
-  mark_dispatched "$self_host"
+  # a pin to another host runs in that host's own worktree: this session keeps its lock here (mark_dispatched's peer)
+  if [ -n "$qpin_peer" ]; then mark_dispatched "$qpin_peer" peer; else mark_dispatched "$self_host"; fi
   queue_jobs >&2
   if [ "$q_ours" = 1 ]; then
     # a --next that waits is told the way to wait once confirm has its answer (S3's second review, item 11)
@@ -3779,6 +3828,10 @@ queue_dispatch() {
     echo "queued as $q_qid ($prio), rank $q_rank: left to $q_berth, the repo's first berth up with room — it claims first; any eligible host with room, this Mac too, once it finds no room or after its grace, one sweep (dispatch --queue; dispatch $branch --cancel takes it off)"
   elif [ -n "$q_hold" ]; then
     echo "queued as $q_qid ($prio), rank $q_rank: $q_hold here — a claim can take it when the floor drops, or on another eligible host (dispatch --queue)"
+  elif [ -n "$qpin_peer" ] && [ -n "$q_pinlocal" ]; then
+    echo "queued as $q_qid ($prio), pinned to $qpin_peer: $q_pinlocal — only $qpin_peer claims it, once it is there, at its next sweep or poll once awake (dispatch --queue; dispatch $branch --cancel takes it off)"
+  elif [ -n "$qpin_peer" ]; then
+    echo "queued as $q_qid ($prio), pinned to $qpin_peer: only $qpin_peer claims it, at its next sweep or poll once awake (dispatch --queue; dispatch $branch --cancel takes it off)"
   elif [ -n "$q_elig" ]; then
     case "$q_elig" in
       *"landing switch is off"*)
@@ -3874,7 +3927,7 @@ queue_refused() {   # WHY [skip|hostfail]
   skipper_env; queue_args
   # the caller's cwd as its one-shot recorded it (DISPATCH_ORIGIN): launchd starts the job in /, and a run
   # sent from a confidential scope's checkout must queue in that scope, never the fleet ref (item 4)
-  local qrc out q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_why="" q_err="" q_hold="" q_wip=""
+  local qrc out q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_why="" q_err="" q_hold="" q_wip="" q_pinlocal=""
   out=$(python3 "$Q" enqueue --repo "$repo" --branch "$branch" --priority "$prio" $(inherit_flag) --cwd "${DISPATCH_ORIGIN:-$repo}" $([ "$wip_attended" = 1 ] && echo --attended) $([ "$wip_unattended" = 1 ] && echo --unattended) $({ [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ]; } && echo --next-start) ${needs:+--needs "$needs"} ${arm_need:+--arm-need "$arm_need"} ${harness_need:+$([ -z "${arm_need:-}" ] && echo "--arm-need $harness_need")} "${qa[@]}" $([ "$pin_demoted" = 1 ] && echo --pin-demoted) --refused "$1" ${sk[@]+"${sk[@]}"} "${qctx[@]}"); qrc=$?
   if [ "$qrc" = 0 ]; then
     echo "queued again: $1 — this Mac skips it $skip_time; a host with room claims it (dispatch --queue)"
@@ -3965,7 +4018,7 @@ spawn_back() {
 # is FAILED. Called after the fire path's quiet refusals (fire_refusals), so a refusal the run would meet
 # here anyway — the depth, --if-room — files no queue card (S3's second landing review, item 5).
 queue_fire() {
-  local when out rc q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_why="" q_proved="" q_hold="" q_wip=""
+  local when out rc q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_why="" q_proved="" q_hold="" q_wip="" q_pinlocal=""
   # the seconds spelled out: BSD date fills a field the format leaves out from the clock
   # GNU date reads no packed stamp: a one-shot's twelve digits spelled out for epochof (a claimed job's `q` stamp
   # reads on neither, as before)
@@ -4918,6 +4971,7 @@ if [ -z "$arm_word" ] && [ "$arm_none" = 0 ] && [ "$on_coin" = 1 ] && [ "$model_
   if [ "$hardpin" = 1 ] || [ "${DISPATCH_HOST_PIN:-}" = 1 ]; then
     # `--pin here` leaves $on empty (on_here); a peer's name stays in $on
     dpin="$on"; { [ -z "$on" ] || [ "$(lc "$on")" = "$(lc "$self_host")" ]; } && dpin="$self_host"
+    [ -z "$qpin_peer" ] || dpin="$qpin_peer"   # the queue's pin of another host (pin_queued) cleared $on
   fi
   # the branch: a step that already started on an arm keeps it (buildercoin.py's "One arm per step"); a --next opens
   # a new step, its own coin. Two lines back: the word, then the step's word (none for a plain fresh draw)
@@ -4967,6 +5021,9 @@ if vendor_pending; then codex_if_room; fi
 # A vendor build hands no landing, and a disarmed builder host never claims a yolo or dnd entry: an inherited mode
 # is dropped (a typed one stays, and a re-draw to Opus lands it on an armed host)
 case "$arm_word" in argon-high:*|gpt-big:*|gpt-mid:*|carbon-high:*|neon-high:*|hydrogen-high:*|hydrogen-xhigh:*|neon-xhigh:*) [ "$mode_given" = 0 ] && case "$mode" in yolo|dnd) mode=default;; esac;; esac
+# the queue's pin on a dry run (pin_queued): the put's own judgements up to the pin's (enqueue --dry-run), written
+# nowhere — the run itself would start on $qpin_peer, so this Mac's own dry run below would say nothing true of it
+if [ "$dry" = 1 ] && [ -n "$qpin_peer" ]; then qdry=1; queue_dispatch; exit $?; fi
 if [ -n "$at" ]; then
   link_make   # a session's own call names its child now: every road below carries the id (header, The child link)
   [ "$probe" = 1 ] || skipper_env
@@ -4982,7 +5039,7 @@ if [ -n "$at" ]; then
   # every put but --next's (it frees its own above), a probe's and a hard pin to another host with no --fallback here (its run
 # never comes here; with one, an unreachable peer runs it here: round 1's review):
   # the caller's own lock on the branch's worktree is handed to the run, before any road puts it (own_lock_hand)
-  if [ "$next$probe$start" = 000 ] && [ -z "$fromq" ] && ! { [ "$hardpin" = 1 ] && [ -n "$on" ] && [ "$(lc "$on")" != "$(lc "$self_host")" ] && [ -z "$fallback" ]; }; then
+  if [ "$next$probe$start" = 000 ] && [ -z "$fromq" ] && [ -z "$qpin_peer" ] && ! { [ "$hardpin" = 1 ] && [ -n "$on" ] && [ "$(lc "$on")" != "$(lc "$self_host")" ] && [ -z "$fallback" ]; }; then
     own_lock_hand
   fi
   # bound: the pick is made at fire time, but a primary already out of room this week is said now,
@@ -5187,10 +5244,12 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     # refusals follow it (peer-manager-relay S1, on main's queue road)
     skipper_page
     if ! queue_dispatch; then
-      # --queue-only (a ship's put): the queue's refusal stands, so a second host's seed of a step another branch's
-      # entry holds is never built beside it as a one-shot (ship-queue's fix round, logbook #1323)
       # (the queue's own line, its program name and its "a one-shot" promise dropped: no one-shot follows here)
       q_refused="${q_refused#dispatch-queue: }"; q_refused="${q_refused% — a one-shot, as before the queue}"
+      # a pin to another host has no one-shot here to fall back on: the run belongs on that host alone (pin_queued)
+      [ -z "$qpin_peer" ] || { echo "dispatch: $branch is refused, not queued — ${q_refused:-the queue could not take it (above)} — a --pin of $qpin_peer goes through the queue alone, and no one-shot here takes its place: end with the WAITING line — the next step waits for a run to end and for the queue to take it (dispatch again once it can)" >&2; exit 2; }
+      # --queue-only (a ship's put): the queue's refusal stands, so a second host's seed of a step another branch's
+      # entry holds is never built beside it as a one-shot (ship-queue's fix round, logbook #1323)
       [ "$qonly" = 0 ] || { echo "dispatch: $branch is refused, not queued — ${q_refused:-the queue could not take it (above)} — and --queue-only schedules no one-shot in its place: dispatch --queue names the entry that holds its topic" >&2; exit 2; }
       # a --next skipped the up-front cap for the claim's; with no claim it meets the cap here, or a full
       # host would schedule a one-shot the fire time refuses and loses (the fourth landing review)

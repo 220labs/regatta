@@ -208,6 +208,25 @@
 
 - Recognize shakedown's isolated trial-config writer in orca-host's node-folder inventory, retaining the fence against dispatch, berth, pickup and landing readers.
 
+- handback-host-queue (2026-12-15, D1-A of docs/handback-host-queue-2026-12-08.md): `dispatch BRANCH --pin HOST --why`
+  of another host, run now (no `--at`, no `--fallback here`) with a queue home here, is put on the queue pinned to HOST,
+  with no ssh road. Before, it scheduled a one-shot over ssh: a sleeping HOST queued nothing (exit 255), and one with
+  no `wharf-runs/ssh` line was refused. Now HOST claims it from the queue once awake (past its claim floor, as every
+  pin), and a host known only by its feature line is reached too. The put (dispatch-queue's `remote_pin_refusal`)
+  refuses, never queued, a host this copy's config does not name for the repo or one eligibility refuses, one marked
+  `queue-mode: writes` here, and a branch whose copy here holds what its run needs (held_here); a refused put gets no
+  one-shot here in its place. `--dry-run` runs the put's own judgements up to the pin's (the new `enqueue --dry-run`),
+  writing nothing. `--at`, `--fallback here`, no queue home, a branch the queue never takes (no `claude/*` one) and a
+  put that would land in this host's own folder (a scope with no shared store: the new `dispatch-queue pin-road`) keep
+  the one-shot road; `--wait`, `--replace` and `--person` ride such a put as a run here. Cases: tests/test_pin_queue.sh
+  (run by test_queue.sh), and test_scope_queue.sh's pin to another berth (a confined put included). As every typed pin,
+  a `--why` that starts with no id HOST declares in `wharf-runs/pin-reasons` is demoted to `--on HOST` and never put
+  pinned. harness's `--on HOST` and a blueprint step's `dispatch --pin HOST` take the queue road too, and a
+  direct `dispatch-queue enqueue --pin HOST` of a build is judged as the put is. `pin-road --origin` takes the spawn's
+  marker, so a spawn whose source scope has a shared store is put on it. `pin-road --pin HOST` answers `local` for a confined or spawn put
+  that no berth of its scope may take pinned to HOST (enqueue moves it to this host's folder), so it keeps the one-shot
+  road; a pin put into this host's own transferring folder of the branch moves into the shared store at once, and
+  dispatch's queued line says where it waits when that move did not land. `enqueue --resume --dry-run` is refused.
 - `dispatch`: an interactive dispatched run now merges `"permissions":{"denyInsteadOfPrompting":true}` into its
   single `--settings` JSON (`{"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}`) in
   `runner_text` (covering both the live screen launch and `--start --dry-run`), so a tool call that would raise a

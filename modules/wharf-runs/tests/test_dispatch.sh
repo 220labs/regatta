@@ -6989,8 +6989,9 @@ hp_lock() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); prin
 env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-peer HARNESS_HOST=laptop HARNESS_DISPATCH="$B/dispatch" "$B/harness" run --branch $BR --repo "$SCHEDULE_PROJECTS/harness-peer" --on buildbox --json > "$T/harness-pin.json" 2> "$T/err"
 check "$?" "0" "  the harness adapter binds a peer that declares harness"
 check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["machine"], d["native"].get("pin_demoted"))' "$T/harness-pin.json")" "buildbox None" "  its peer record names the pinned machine"
-has "$T/ssh.calls" "DISPATCH_HOST_PIN=1 DISPATCH_HOP=peer DISPATCH_HOST_PIN_WHY=harness:\\ the\\ run\\ record\\ names\\ this\\ host" "  forwarding carries the pin, its hop word and its declared reason"
-hasnt "$T/ssh.calls" "DISPATCH_HOST_PREFER=1" "  the declared harness pin never becomes a peer preference"
+# a run now with a queue home here: the pin goes on the queue for buildbox (handback-host-queue), no ssh road
+check "$(qget harness-peer--demo state host pin_kind pin_why)" "queued buildbox typed harness: the run record names this host" "  put on the queue pinned to buildbox, with its declared reason"
+check "$(wc -l < "$T/ssh.calls" | tr -d ' ')" "0" "  no ssh call: buildbox claims it from the queue, asleep or awake"
 hasnt "$T/err" "demoted to --on" "  …and is never demoted"
 check "$(hp_lock)" "sess-peer False" "  peer harness placement leaves the caller's local worktree lock unhanded"
 env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-peer \
@@ -7328,12 +7329,17 @@ check "$(grep '"card": "queue-dropped"' "$HA/Library/Logs/claude-weekly/queue.js
   "  …and a queue-dropped card names the put's session: its caller ended on \"queued\" (S3's third landing review, item 6)"
 qreset
 
-# item 6: a waiter put from another host is live by that host's word (by_seen) or a bounded age, never for good
+# item 6: a waiter put from another host is live by that host's word (by_seen) or a bounded age, never for good.
+# buildbox's put pins laptop, which its config must name (a pin to another host is judged at the put: handback-host-
+# queue); a feature line names it, as a host that claims from the ref with no ssh alias there
+printf 'laptop:feat-a\n' > "$(cfg_own wharf-runs/features)"
 DISPATCH_QUEUE_NOW=$(( $(date +%s) - 7200 )) HOME="$HB" python3 "$QB" enqueue --repo "$T/repo" --branch $NB --by sess-F --host buildbox --pin laptop "${QC[@]}" > /dev/null
+check "$?:$(qget repo--step by)" "0:sess-F" "item 6: buildbox's put pinned to laptop is taken"
 CLAUDE_CODE_SESSION_ID=sess-O env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --on here --headless > /dev/null 2>&1
 check "$?:$(qget repo--step by)" "0:sess-O" "item 6: another host's waiter silent two hours: its queued step is taken over without --replace"
 qreset
 DISPATCH_QUEUE_NOW=$(( $(date +%s) - 1500 )) HOME="$HB" python3 "$QB" enqueue --repo "$T/repo" --branch $NB --by sess-F --host buildbox --pin laptop "${QC[@]}" > /dev/null
+check "$?:$(qget repo--step by)" "0:sess-F" "  a second one, 25 min ago, taken too"
 CLAUDE_CODE_SESSION_ID=sess-O env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --on here --headless > /dev/null 2>&1
 check "$?:$(qget repo--step by)" "2:sess-F" "  one put there 25 min ago: live, refused without --replace"
 mkdir -p "$HB/.claude/sessions"; p=s3far; printf '{"pid": %s, "sessionId": "sess-F"}' "$$" > "$HB/.claude/sessions/$p.json"
@@ -7341,7 +7347,7 @@ HOME="$HB" python3 "$QB" sweep --host buildbox "${QC[@]}" > /dev/null 2>&1
 check "$(qget repo--step by_seen | grep -c '^[0-9][0-9]*$')" "1" "  its host's sweep writes by_seen while the session is in a registry there…"
 DISPATCH_QUEUE_NOW=$(( $(date +%s) + 600 )) CLAUDE_CODE_SESSION_ID=sess-O env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --on here --headless > /dev/null 2>&1
 check "$?:$(qget repo--step by)" "2:sess-F" "  …which keeps it live past the put's own 30 minutes"
-rm -f "$HB/.claude/sessions/$p.json"
+rm -f "$HB/.claude/sessions/$p.json" "$(cfg_own wharf-runs/features)"
 qreset
 
 # item 5: the fire path's quiet refusals come before a one-shot enters the queue: no entry, no queue card

@@ -26,6 +26,10 @@
                                       can watch, or names a command without its Do-this-now block,
                                       a session handed to the owner to start (/pickup … --fresh, a
                                       prompt to paste) where dispatch could start it,
+                                      a WAITING FOR YOU line handing the owner a step on another
+                                      fleet host (the config's names, "the laptop", "the only Mac
+                                      with …") with no `dispatch … --pin <host>` in the turn and no
+                                      reason no run can take it (host_handback_findings),
                                       a later-work list ("Notes for later:", "Follow-ups") whose
                                       own block names no home (TODO.md, issue [<id>], outbox <op>, a hand-off, …)
                                       a first paste block that reads as a sentence (its first word
@@ -3990,6 +3994,84 @@ def handoff_findings(reply: str, command=None, bash=(), cwd: str = "", root: str
             f"something, say so in a line naming dispatch and what it waits on"]
 
 
+# A 🛑 hand-back that sends the owner to another host (handback-host-queue; the 12-07 sitting's D2-A, "To start, not
+# asked" c): six in one week — three days of "the t-runner shutdown needs a laptop session; the command above starts
+# it", three of a corpus run on "the only Mac with `raw/`". `dispatch BRANCH --pin HOST --why TEXT` now puts such a step
+# on the queue pinned to HOST, with no ssh road (D1-A of docs/handback-host-queue-2026-12-08.md): HOST claims it once
+# awake. So a WAITING FOR YOU line naming another fleet host, the laptop, or "the only Mac with …" is blocked once,
+# unless the turn's Bash ran dispatch with --pin (a refused or denied try counts: what it said goes in the line, never
+# a loop) or the line says why no run can take it: a physical step, the owner's identity or hands, dispatch refused.
+# The fleet's names come from the config (the core's configured_hosts and laptops), never a list here: this file is
+# public. This host's own name, a name in quotes, backticks or a path (a branch's `claude/<host>/…`), and ✅ or ⏳ lines
+# pass; so do lines whose ask is no step a run could take: /move's own waiting line, dispatch's waiting words (the core's
+# ASK_EXEMPT_RE: a run there is what it waits for), a D-item to answer and an approval.
+OTHER_MAC = re.compile(r"\bthe only (?:mac|host|machine|node)\b|\bthe other mac\b", re.I)
+THE_LAPTOP = re.compile(r"\b(?:the|a|your|on) laptop\b|\blaptop session\b", re.I)
+# what a run cannot do: hands on a machine, the owner's identity, a refusal of dispatch said in the line
+NO_RUN = re.compile(r"\bphysical(?:ly)?\b|\b(?:you|yourself)\b[^.;]{0,60}\bby hand\b|\bin person\b|\blid\b|\byour (?:hands?|finger|identity|login|password|"
+                    r"passkey|approval|signature)\b|\btouch ?id\b|\bpasskey\b|\b2fa\b|\btwo-factor\b|\bsign(?:s|ed)? in\b|"
+                    r"\blog(?:s|ged)? in\b|\bplug(?:s|ged)?\b|\bunplug|\bpower (?:button|cycle|it)\b|\bsudo password\b|"
+                    r"\bkeychain\b|\bno run can\b|\bdispatch (?:refused|refuses|cannot|can't|could not|was refused|was denied)\b|"
+                    r"\b(?:refused|denied) (?:by )?(?:the )?(?:auto-mode )?classifier\b|\bclassifier (?:refused|denied)\b", re.I)
+# a single quote only where no letter touches it outside: an apostrophe (can't, buildbox's) is no quote
+_QUOTED = re.compile(r"`[^`]*`|\"[^\"]*\"|“[^”]*”|(?<!\w)'[^'\s][^']*[^'\s]'(?!\w)")
+# a turn's dispatch that put nothing on a queue: a dry run, and --next (its road is the one-shot's, never the queue's pin)
+PIN_IDLE = re.compile(r"--dry-run\b|--next\b")
+MOVE_WAIT = re.compile(r"THIS SESSION WAITS TO MOVE TO ")
+PIN_RAN = re.compile(r"--pin[= ]+['\"]?([\w.-]+)")
+
+
+def other_hosts() -> set:
+    """The fleet's host names this host's config gives, lower-cased, this host's own left out (the core's
+    configured_hosts and its laptops). Never raises: a config that will not read names none."""
+    common = _common()
+    try:
+        names = set(common.configured_hosts()) | {str(h).lower() for h in (getattr(common, "LAPTOPS", None) or [])}
+        me = common.host_name()
+    except Exception:  # cq: broad-except a config that will not read names no host: the Stop lint never blocks on it
+        return set()
+    return {h for h in names if h and h != me and h != "here"}
+
+
+def host_handback_findings(last: str, bash=(), cwd: str = "", root: str = "") -> list[str]:
+    common = _common()
+    kind, line, _ = common.ending(last or "")
+    if kind != "waiting" or not line or MOVE_WAIT.search(line) or common.ASK_EXEMPT_RE.search(line):
+        return []
+    plain = _QUOTED.sub(" ", line)
+    if common.ASK_DITEM_RE.search(re.sub(r"\([^()]*\)|\bD\d+['’]s\b", "", plain)) or re.search(r"\bapprov\w*", plain, re.I):
+        return []   # the owner's answer or yes: no run takes it, wherever the work then goes
+    named = sorted(h for h in other_hosts()
+                   if re.search(r"(?<![\w/.-])" + re.escape(h) + r"(?![\w/-])", plain, re.I))
+    try:
+        laptop_here = common.is_laptop(common.host_name())
+    except Exception:  # cq: broad-except an unread host name reads as no laptop: the phrase still judges
+        laptop_here = False
+    phrase = OTHER_MAC.search(plain) or (None if laptop_here else THE_LAPTOP.search(plain))
+    if not named and not phrase:
+        return []
+    pinned = {m.group(1).lower() for b in bash if DISPATCH_RAN.search(b) and not PIN_IDLE.search(b)
+              for m in PIN_RAN.finditer(b)} - {"here"}
+    # the reason judged after the line's address ("… WAITING FOR YOU — "), whose "you" is no one's hands
+    if (named and pinned & set(named)) or (not named and pinned) or NO_RUN.search(plain.split(" — ", 1)[-1]):
+        return []
+    where = named[0] if named else "<that host>"
+    # dispatch's default repo is the overlay's checkout, never the cwd: name the session's own (handoff_findings' rule)
+    try:
+        primary = primary_of(*handoff_repo(last, line, cwd, root)) if cwd or root else ""
+    except Exception:  # cq: broad-except git trouble: the hint goes without --repo rather than blocking wrongly
+        primary = ""
+    flag = f" --repo {primary}" if primary else ""
+    # a --why that starts with no id the host declares (wharf-runs/pin-reasons) is demoted to --on HOST: no queue pin
+    return [f"this hands the owner a step on {where if named else (phrase.group(0) if phrase else where)} — a run "
+            f"there starts it from the queue, waiting while that host sleeps: commit its brief as "
+            f"docs/handoff/<date>-<topic>.md on its branch, then `bash {_cmd('dispatch')} '<branch>' --pin {where} "
+            f"--why '<ID>: <what only it has>'{flag}` (Bash timeout 300000; ID a reason that host declares in "
+            f"wharf-runs/pin-reasons, which dispatch's demotion line names), and end on the line it prints. If no run can take it "
+            f"(a physical step, the owner's identity or hands), or dispatch refused it (an unattended run's dispatch "
+            f"denied by the classifier included), say so in the WAITING line: this is asked once, never again"]
+
+
 def primary_of(cwd: str, root: str = "") -> str:
     """The primary checkout of the repo seedable() judged: what dispatch's --repo wants (its default
     is the overlay's, so a hint without it would send another repo's branch there)."""
@@ -4935,6 +5017,16 @@ def turn_reply(entries: list, tail: str) -> str:
     return reply
 
 
+def quiet_findings(label: str, check, *args) -> list[str]:
+    """`check(*args)`'s findings, or none where it raises: a Stop hook's check says nothing rather than block wrongly,
+    and a raise in one costs only that check (stop_hook's own try per check, kept short)."""
+    try:
+        return check(*args)
+    except Exception as err:  # cq: broad-except a hook check says nothing rather than block wrongly
+        print(f"paste-paths: {label}: {err}", file=sys.stderr)
+        return []
+
+
 def stop_hook(data: dict | None = None, *, checking: bool = False) -> int:
     if data is None:
         try:
@@ -4989,10 +5081,7 @@ def stop_hook(data: dict | None = None, *, checking: bool = False) -> int:
         print(f"paste-paths: move ask: {err}", file=sys.stderr)
     # The owner reads, and copies from, the last message alone (me/about.md): an earlier message's block in
     # the same turn is no paste. Its own try, so a raise here costs only this check.
-    try:
-        found += first_block_findings(facts[2] or reply)
-    except Exception as err:
-        print(f"paste-paths: first block: {err}", file=sys.stderr)
+    found += quiet_findings("first block", first_block_findings, facts[2] or reply)
     try:
         handoff = handoff_findings(reply, facts[0], facts[1], cwd, root)
         if handoff:  # dispatch replaces the Do-this-now block a WAITING line's /pickup would owe
@@ -5001,6 +5090,8 @@ def stop_hook(data: dict | None = None, *, checking: bool = False) -> int:
                                                     MOVE_ASK_HEAD))]
     except Exception as err:  # git trouble: say nothing rather than block wrongly
         print(f"paste-paths: handoff: {err}", file=sys.stderr)
+    # a step handed to the owner on another host goes on that host's queue (host_handback_findings)
+    found += quiet_findings("host hand-back", host_handback_findings, facts[2] or reply, facts[1], cwd, root)
     try:  # first: the found[:6] cut below must never drop a D-list's line (one block only)
         handover = handover_findings(reply, cwd, root)
         # the hand-over line it asks for is the page answer, which clears the move ask's chat word, never a run

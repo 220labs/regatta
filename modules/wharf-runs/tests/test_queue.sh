@@ -15,6 +15,8 @@ echo "the claim floor (wharf-runs/claim-floor): tests/test_claim_floor.py"
 python3 "$(dirname "$0")/test_claim_floor.py" || exit 1
 echo "a confidential scope's shared queue (scope-queue): tests/test_scope_queue.sh"
 bash "$(dirname "$0")/test_scope_queue.sh" || exit 1
+echo "a --pin of another host on the queue, no ssh road (handback-host-queue): tests/test_pin_queue.sh"
+bash "$(dirname "$0")/test_pin_queue.sh" || exit 1
 echo "the answer store and the resume put (ask-resume-road S2): tests/test_resume_queue.sh"
 bash "$(dirname "$0")/test_resume_queue.sh" || exit 1
 echo "what this host could claim now (dispatch-queue claimable, reef's run demand): tests/test_claimable_here.py"

@@ -19,7 +19,10 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            `<host>-store` is built in: that host alone meets it, with no line
                                            --after: the claim skips it until B2 is proved on origin/<main> (S9)
                                            --pin: only HOST claims it (S12: kept for what needs that host: a
-                                           live system only it reaches); --prefer: HOST claims it first, any
+                                           live system only it reaches); a build pinned to another host than
+                                           this one is judged at the put (remote_pin_refusal: a host the config
+                                           names, eligible, not writes-only, nothing held here) and waits while
+                                           that host sleeps (handback-host-queue); --prefer: HOST claims it first, any
                                            eligible host after PREFER_GRACE or once HOST finds no room — and a
                                            put preferring this host whose worktree holds what origin lacks is
                                            pinned here for that step (held_here); --prefer-berth (dispatch's
@@ -31,6 +34,17 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            holds what origin lacks; the JSON line's berth_prefer names it
     dispatch-queue enqueue --kind finish --tip SHA --finish JSON ... (the rest as a build's, bar --after and --arg)
                                            a finish: /finish of B at SHA, one entry like a build's (below, Finishes)
+    dispatch-queue enqueue ... --pin HOST --why TEXT --dry-run
+                                           a pin to another host judged as the put judges it, up to the pin's
+                                           own judgement (remote_pin_refusal), written nowhere: dispatch's
+                                           --dry-run of --pin HOST. Its busy and clash answers come in the put's
+                                           own round, which a dry run never reaches
+    dispatch-queue pin-road --repo R --branch B [--cwd DIR] [--origin MARKER] [--pin HOST] CTX
+                                           where a put of B would go: `queue` (the fleet, or a scope's shared
+                                           store), `local` (this host's own folder), `refused` (route refuses;
+                                           the put says why): dispatch's pin_queued asks it, so a pin to
+                                           another host whose put lands in a node-local queue keeps the
+                                           one-shot road there
     dispatch-queue raise --repo R --branch B --priority high|force [--dry-run] CTX
                                            raise B's queued finish in place (never a second entry, never
                                            lowered): exit 0 raised or kept, 3 no finish of B queued. The caller
@@ -14286,13 +14300,84 @@ def _put_steps(repo, branch, cwd=None):
     return landing_brief_steps(cwd, branch)
 
 
+def remote_pin_refusal(repo, branch, pin, probe, feats, store, confined=False):
+    """Why a typed pin to PIN, another host, put from here may not stand, or None (handback-host-queue D1-A:
+    `dispatch BRANCH --pin HOST --why` puts the entry on the queue pinned there, no ssh road, so it waits for a
+    sleeping host and is claimed when that host wakes). Judged at the put, as no claim could judge it later: HOST
+    must be a host this copy's config names for the repo (the berths, the clone hosts, a feature line; fleet_hosts
+    with the pin left out, which would name itself), one eligibility and the scope's fence let take it, one not
+    marked `queue-mode: writes` here (repin's rule: it claims nothing), and this host's copy of BRANCH must hold
+    nothing the run needs (held_here, quiet): a run there starts from origin without it. Store, Local or Scope or
+    Fleet: a node-local queue names this host alone, so a pin elsewhere never stands there. CONFINED: route's word
+    (an open repo asked from inside a node), which the scope's fence reads as enqueue's own verdicts do."""
+    named = fleet_hosts(dict(probe, host=""), local=not isinstance(store, Fleet), scope=scope_of_store(store))
+    if pin not in named:
+        return "%s is no host this copy's config names for it (%s)" % (pin, ", ".join(named) or "none")
+    pinned = dict(probe, host=pin)
+    why = eligibility(pinned, pin, feats)
+    if not why and isinstance(store, Scope):
+        why = scope_fence(dict(pinned, confined=confined), pin, store.scope)
+    if why:
+        return "%s may not take it: %s" % (pin, why)
+    if named_mode(pin) == "writes":
+        return "%s's queue-mode is writes: it claims nothing" % pin
+    try:
+        need = held_here(repo, branch, quiet=True)
+    except Exception as x:  # cq: broad-except an unread copy holds the pin back, as held_here's own callers keep a held pin
+        need = "this host's copy could not be judged (%s)" % type(x).__name__
+    if need:
+        return "this host's copy of %s holds what its run needs (%s), and a run on %s starts from origin without it " \
+               "— push it, or run it here" % (branch, need, pin)
+    return None
+
+
+def cmd_pin_road(a, ctx):
+    """`pin-road --repo R --branch B [--cwd DIR] [--origin MARKER] [--pin HOST]`: where a put of B would go, said for
+    dispatch's pin_queued: `queue` for the fleet or a scope's shared store, which another host claims from; `local` for
+    this host's own folder (a scope with no shared store, a spawn with no known source, or a confined or spawn put pinned
+    to HOST that no berth of its scope may take, which the put moves here as cmd_enqueue does), which no other host
+    reads, so a pin elsewhere keeps the one-shot road there as before the queue road; `refused` where route refuses (the
+    put says why). Exit 0."""
+    # the marker the put itself carries (queue_args' --arg=--origin): route reads the spawn's source scope from it
+    args = ["--origin", a.origin] if a.origin else []
+    try:
+        store, confined = route(a.repo, a.branch, a.cwd or os.getcwd(), args, sid=os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    except Refused:
+        print("refused")
+        return 0
+    pin = (getattr(a, "pin", "") or "").strip().lower()
+    spawn = getattr(store, "spawn", False)
+    if pin and isinstance(store, Scope) and (confined or spawn):
+        # cmd_enqueue's fallback, judged the same: a put no berth of its scope may take lands in this host's folder
+        probe = {"repo": repo_word(str(Path(a.repo).resolve())), "host": pin, "needs": [], "arm_need": ""}
+        if spawn:
+            probe["spawn"] = True
+        feats = features()
+        verdicts = {x: eligibility(probe, x, feats) or scope_fence(dict(probe, confined=confined), x, store.scope)
+                    for x in fleet_hosts(probe, local=False, scope=scope_of_store(store))}
+        if not verdicts or all(verdicts.values()):
+            print("local")
+            return 0
+    print("queue" if isinstance(store, Fleet) else "local")
+    return 0
+
+
 def cmd_enqueue(a, ctx):
     if getattr(a, "resume", False):
+        if getattr(a, "dry_run", False):
+            # the resume road writes as it judges: a dry run of it would write (the landing review, round 1)
+            raise Refused("dispatch-queue: enqueue --dry-run judges a build's --pin of another host, never a --resume", 2)
         return cmd_resume(a, ctx)
     if getattr(a, "on_here", False):
         raise Refused("dispatch-queue: --on-here goes with --resume (the guarded resume put)", 2)
     h = host_name()
     repo = str(Path(a.repo).resolve())
+    dry = bool(getattr(a, "dry_run", False))
+    if dry and (not (a.pin or "").strip() or (a.pin or "").strip().lower() == h or getattr(a, "kind", None) == FINISH
+                or getattr(a, "claim", False)):
+        # dispatch's --dry-run of a pin to another host alone: every other put's dry run is dispatch's own
+        raise Refused("dispatch-queue: enqueue --dry-run judges a build's --pin of another host than this one (%s), "
+                      "with no --claim" % h, 2)
     # what the queue alone refuses exits 1, so dispatch schedules the one-shot as before the queue (item 10)
     if not BRANCH_OK.fullmatch(a.branch):
         raise Refused("dispatch-queue: the queue takes a claude/* branch, not %s — a one-shot, as before the queue" % a.branch, 1)
@@ -14354,7 +14439,7 @@ def cmd_enqueue(a, ctx):
         raise Refused("dispatch-queue: %s — refused, never queued" % why, 3)
     store, confined = route(a.repo, a.branch, a.cwd or os.getcwd(), args, sid=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     shared_store = store if isinstance(store, Scope) else None
-    if isinstance(store, Fleet):
+    if isinstance(store, Fleet) and not dry:
         flush(store)
     k = key_of(repo, a.branch)
     # the mode the claim's yolo/dnd rule reads: --mode's, else the plist's hint, else --yolo's
@@ -14409,6 +14494,19 @@ def cmd_enqueue(a, ctx):
     if not verdicts:
         raise Refused("dispatch-queue: no host may take %s (berths %s, clone hosts %s) — refused, never queued"
                       % (why_c.get("repo"), why_c.get("berths"), why_c.get("hosts")), 3)
+    if pin and pin != h and fin is None:
+        # handback-host-queue D1-A: a build pinned to another host from here (dispatch --pin HOST --why), the road that
+        # waits for a sleeping host; a finish's put pins only to its own host (autofinish-run) and is left as it was
+        why_pin = remote_pin_refusal(repo, a.branch, pin, enqueue_probe, feats, store, confined)
+        if why_pin:
+            raise Refused("dispatch-queue: a pin to %s — %s — refused, never queued" % (pin, why_pin), 3)
+        if dry:
+            # what a dry run can judge stops here: the rest reads the store's entries (a busy branch, a clash, the WIP
+            # hold), which the put's own round judges, and writes
+            print("would put %s on %s pinned to %s: only %s claims it, at its next sweep or poll once awake "
+                  "(--dry-run: nothing written)" % (a.branch, "the fleet queue" if not isinstance(store, Scope)
+                                                    else "the scope's shared queue", pin, pin))
+            return 0
     if needs and "--needs" not in args:
         args = args + ["--needs", ",".join(needs)]
     t = now()
@@ -14803,6 +14901,16 @@ def cmd_enqueue(a, ctx):
            "offline": store.offline, "claimed": None, "no_room": None,
            # a put the outbox holds says no berth: its grace counts from the put, and may lapse before the flush
            "berth_prefer": None if store.offline else berth_pick}
+    if pin and pin != h and fin is None and shared_store is not None and isinstance(store, Local) \
+            and r in ("queued", "replaced"):
+        # a pin to another host put in this host's own folder (its TRANSFERRING reservation of the branch): the pinned
+        # host reads only the shared store, so the move runs now, not at this host's next sweep, which may come only
+        # once this host wakes (the landing review, round 1); unmoved, dispatch's queued line says where it waits
+        moved = dict(migrate_local(h)).get(out["qid"])
+        if moved:
+            out.update(qid="%s:%s" % (shared_store.name, k), store=shared_store.name)
+        else:
+            out["pin_local"] = "kept in this host's folder %s until its next sweep moves it to %s" % (store.name, shared_store.name)
     if r.startswith(("busy", "ran ")):
         # busy: a live entry of the branch; ran: a finish's tombstone holds this tip (one run per tip)
         print(json.dumps(out))
@@ -23427,6 +23535,7 @@ def main(argv=None):
     e.add_argument("--refused")
     e.add_argument("--refused-at", type=int, default=0)
     e.add_argument("--claim", action="store_true")
+    e.add_argument("--dry-run", action="store_true")
     e.add_argument("--log")
     e.add_argument("--wait", default="")
     e.add_argument("--replace", action="store_true")
@@ -23730,6 +23839,13 @@ def main(argv=None):
         rt.add_argument("name")
         rt.add_argument("--why", required=True)
         rt.add_argument("--dry-run", action="store_true")
+    pc = sub.add_parser("pin-road")
+    ctxargs(pc)
+    pc.add_argument("--repo", required=True)
+    pc.add_argument("--branch", required=True)
+    pc.add_argument("--cwd")
+    pc.add_argument("--origin", default="")
+    pc.add_argument("--pin", default="")
     fr = sub.add_parser("fresh")
     ctxargs(fr)
     fr.add_argument("--repo", required=True)
@@ -23752,6 +23868,8 @@ def main(argv=None):
             return cmd_pin_check(a)
         if a.verb == "enqueue":
             return cmd_enqueue(a, a)
+        if a.verb == "pin-road":
+            return cmd_pin_road(a, a)
         if a.verb == "answers":
             return cmd_answers(a, a)
         if a.verb == "resume-record":

@@ -35,6 +35,15 @@
   (`has --each`), never once a doc: 12 branches of one repo, read on a Linux node, took 26 to 32 s as 12 single
   calls and 2.1 to 5.5 s as one read (one call took 17.8 s idle on the owner's Mac). A read that times out keeps the
   answers it gave before the stall. `LOOKOUT_QUEUE_TIMEOUT` sets the read's bound (90 s).
+- paste-paths blocks once a WAITING FOR YOU line that hands the owner a step on another fleet host (the config's
+  names: the core's `configured_hosts` and laptops; "the laptop", "a laptop session", "the only Mac with …") with no
+  `dispatch … --pin <that host>` in the turn's Bash (a refused or denied try counts) and no reason in the line that no
+  run can take it (a physical step, the owner's identity or hands, dispatch refused) — handback-host-queue: six such
+  hand-offs in the week of 2026-12-07, now that a `--pin` of another host waits on the queue while it sleeps. This
+  host's own name, a name in quotes, backticks or a branch's path, ✅ or ⏳ lines, /move's waiting line, dispatch's
+  waiting words, a D-item to answer and an approval pass; a dry run's or `--next`'s `--pin` counts as no put
+  (`host_handback_findings`). The command it hands over carries a declared reason id (`--why '<ID>: …'`: an undeclared
+  one is demoted to `--on`) and the session's own `--repo`.
 - The lookout reads a Team page's open items from its doc (`team_asks`, issue [watch-team-saves]): helm's ask poll
   scanned no guarded repo's branches (it does now, on a host that clones the repo), so the pass drained a confidential scope's Team page, took its Saves in and read
   its threads only while its doc's own session listened. Now the pass merges those docs into its asks (open by
