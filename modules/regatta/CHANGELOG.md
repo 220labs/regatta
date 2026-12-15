@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- pr-desk S1: `settings/models.json` adds the `lighthouse.pr-triage` generate row (Opus 5.5 `high`, `when_off: skip`)
+  for lighthouse's `ops prs` read-only pull-request round.
+
 - ci-solid S7: suite worker counts respect CPU affinity as well as cgroup quotas, including Incus CPU pinning.
 
 - queue-no-eat S11: `vendorbox` learns the tree kind `clone` and the wall `writes`, always together: the turn and its

@@ -33,6 +33,7 @@ issue loop's S7, docs/issue-loop-2026-11-21.md, the desk judges and closes: take
                                      found by its topic, labelled ops:auto and linked; its run's cost written back; the
                                      issue closed on R9's three facts, reopened on a red over its merge, ops:failed on a
                                      failed attempt — written only once armed. The desk's job on the ops host, as ingest
+    ops prs [--dry-run] [--round URL]  the pull-request round, after land in the ingest job (lib/ops_prs.py's header)
     ops arm [--off|--check]          arm the desk's writes (S7): the owner's word, on the ops host, refused to an
                                      unattended caller and to the desk's own job; --off takes it back, from anyone
                                      there; --check exit 0 armed, 3 not; on another host each refuses (exit 2)
@@ -183,6 +184,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import find_core  # noqa: E402
 import issue_classes  # noqa: E402
 import ops_land  # noqa: E402  (S7's land pass, lib/ops_land.py)
+import ops_prs  # noqa: E402  (the desk's pull-request round, lib/ops_prs.py; docs/pr-desk-2026-12-14.md)
 import ops_s13  # noqa: E402  (S13's closers, outcomes and recurrence)
 from ops_slots import read_check  # noqa: E402  (the check slots' read, lib/ops_slots.py)
 
@@ -1920,12 +1922,13 @@ def cmd_ingest(a):
     # lighthouse/ops.json; the land pass needs no gate, so it runs whatever classify said
     crc = run_classify()
     lrc = run_land()
+    prc = ops_prs.run_prs(OPS)   # the pull-request round (lib/ops_prs.py): off and silent without lighthouse/prs.json
     for ln in ops_s13.run_recur(OPS):   # the openings ingest() kept in ops-recur-pending.jsonl
         print(ln)
     if not read:
         print("ops ingest: no repo read at all — the fleet has none with a `github` key, or every read failed", file=sys.stderr)
         return NO_READ
-    return crc or lrc
+    return crc or lrc or prc
 
 
 def cmd_intake(a):
@@ -2974,13 +2977,14 @@ def main(argv):
     u.add_argument("--json", action="store_true")
     o = sub.add_parser("overflow")
     o.add_argument("--dry-run", action="store_true")
+    ops_prs.add_parser(sub)
     k = sub.add_parser("pick")
     k.add_argument("--apply", action="store_true")
     k.add_argument("repo", nargs="*")
     a = ap.parse_args(argv)
     return {"usage": cmd_usage, "pick": cmd_pick, "sample": cmd_sample, "status": cmd_status,
             "is-host": cmd_is_host, "ingest": cmd_ingest, "intake": cmd_intake, "classify": cmd_classify,
-            "digest": cmd_digest, "overflow": cmd_overflow, "land": cmd_land, "arm": cmd_arm}[a.verb](a)
+            "digest": cmd_digest, "overflow": cmd_overflow, "land": cmd_land, "arm": cmd_arm, "prs": lambda a: ops_prs.cmd_prs(OPS, a)}[a.verb](a)
 
 
 if __name__ == "__main__":

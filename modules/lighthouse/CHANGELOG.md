@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- pr-desk S1 (`ops prs`, `lib/ops_prs.py`, `docs/pr-desk-2026-12-14.md`): the desk's pull-request round, run after
+  `ops land` in the 10-minute ingest job while `lighthouse/prs.json` exists (lock-free `--dry-run` and the owner's
+  attended `--round URL` in a session). Each open pull request a query finds gets one read-only `claude -p` round on
+  the gate row `lighthouse.pr-triage` (`--tools ""`) when outside activity moved after the baseline pass (`when_off:
+  skip` or gate errors hold without spending the 3-try fingerprint cap `round-gave-up`); the pass refuses when the
+  registry lacks `machine_account` or `gh` is signed in outside our logins (logins stripped of whitespace and a
+  leading `@`), and logs unarmed `would-round` rows once per fingerprint until a live pass clears them. Armed, the desk
+  posts the reply (once per fingerprint on ordinary passes, always on `--round URL`) and starts a wanted fix through
+  `pickup seed` (brief-hashed topic requiring `; pushed`, `Task:` header, `"    | "`-indented and 60-line/4,000-char
+  clipped round prose, and pinned reviewed head SHA on incoming pull requests; or `pickup brief` on our own `claude/*`
+  head) and `dispatch` when the author and every thread entry shown to the round are trusted, or on a fresh owner
+  `desk:go` label; unlisted or disallowed repos write no `desk:wants-go` label, rounds no longer wanting a fix drop any
+  kept brief and label, held trusted and `desk:go` starts retry next pass without a new round, stale `desk:go` labels
+  superseded by newer outside comments or pushes are removed, and a `desk:go` given while a seeded fix is in flight is
+  taken off while keeping the brief for a fresh go once that fix lands. `tests/ops_prs.sh`.
+
 - test-env S1: `account-tokens` skips ephemeral trial nodes (`wharf-runs/nodes/<name>/ephemeral`) during a fleet-wide pass and reaches one only when `--host` names it; a `regatta/fleet-ssh` builder on such a node (by its name or alias, as its fence is matched) is left out alike.
 - agy-fence-domain (2026-12-14): `account`'s Antigravity home log (`cli.log`, `log/cli-*.log`, `logs/agy.log`)
   refuses a row only while it is the newest evidence of the home's login. A node's agy home kept a week-old `cli.log`
