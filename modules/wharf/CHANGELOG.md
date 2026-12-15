@@ -17,6 +17,19 @@
   answers from a ref whose own workflow.json names it the trunk (never HEAD's tip), else HEAD's policy, instead
   of refusing every write; git's mount-point "not a git repository" counts as a non-repository, a dangling
   gitlink's does not.
+- Overflow ticks honor lighthouse's burst roster: sleeping VMs get no ssh, draining hosts start no units and
+  stop every unit up but one GitHub reads busy (offline, unlisted, in systemd's restart loop, unregistered, or
+  another repo's, read in that repo's list), after a busy reread. Unreachable burst hosts no longer freeze other overflow hosts,
+  and their runners remain excluded from primaries even with an absent or stale roster.
+  Every repo's tick skips a sleeping burst host its overflow list names; only burst's own repo adds the
+  unlisted ones.
+  burst.json's own repo's live tick publishes `ci-overflow-reading.json` in `--overflow reading`'s shape, for
+  burst's tick, with the unit states of each burst host it read (`burst_units`) and its folder key (`repo`): burst
+  stops a drained VM once they read none running. It reads, drains and publishes the burst hosts on every road,
+  the switch off, a hosted share and no overflow host named included; another repo's tick never replaces the file.
+  With the switch off it says "no overflow judged; the burst hosts below" rather than "nothing moved", and starts
+  this repo's units a drain stopped on a burst host the roster reads awake again (a drain a queue called off).
+
 - ci-churn (2026-12-13): `pr carry-paths <before> <after> [--base REF]` lists the paths whose patch differs between
   two heads, each against its own fork (carry_verdict's per-file test, list files counted, main's commits aside), for
   check-linux.yml's round road; its round planner, `.github/ci/round.py`, gets its cases in `tests/test_round.py`

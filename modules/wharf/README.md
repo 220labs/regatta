@@ -237,6 +237,20 @@ environment: workflow, then job, then step overrides. Bindings on unrelated step
 
 ## Overflow runners
 
+Lighthouse's configured burst VMs also count as overflow hosts of burst.json's own repo; another repo's tick reads
+only the burst aliases its overflow list names. Its local `burst-roster.json` marks sleeping
+hosts (no ssh) and draining hosts (no unit starts, every unit up stopped but one GitHub reads busy, with the usual
+busy reread; another repo's unit is read in that repo's list, and kept where it does not read). A failed
+burst ssh read skips that host; runner prefixes from the private burst config keep it out of the primary pool
+even before the first roster. A VM the roster says nothing of reads asleep; past 150 seconds an awake entry is a
+plain host, and a drain holds until that VM's drain_max_min plus ten minutes. Without a burst config, the original
+overflow behavior holds. burst.json's own repo's live tick publishes `ci-overflow-reading.json` beside its state
+after the GitHub reads, `--overflow reading`'s own line stamped with the repo's folder key (`repo`), which
+lighthouse's burst tick takes in place of its own GitHub read while it is fresh; another repo's tick never writes it.
+It adds `burst_units`, the unit states of each burst host read that minute: burst stops a drained VM once its units
+read none running, or past drain_max_min on GitHub's word that every runner is offline and none busy. The burst hosts are read, drained and
+published on every road of that repo's tick: its switch off, a share on a hosted image, no overflow host named.
+
 GitHub Actions has no runner preference: any idle runner whose labels hold every label a queued job asks for
 may take it, and a job must match every label, so no label set says "this host only when the others are busy".
 An overflow host (`wharf/ci-runner-overflow`) is one whose runners stay stopped, offline to GitHub, so no job

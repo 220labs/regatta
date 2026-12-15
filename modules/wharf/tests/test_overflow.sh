@@ -610,4 +610,5 @@ check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import overflo
   "['r', 'r-1', 'r-2', 'r-10', 'r-12']" "instances walk by number, 12 after 2"
 
 echo
+python3 "$M/tests/test_burst_roster.py" "$M" "$T" || fails=$((fails+1))
 if [ "$fails" -eq 0 ]; then echo "test_overflow: all passed"; else echo "test_overflow: $fails failed"; exit 1; fi

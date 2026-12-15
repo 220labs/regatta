@@ -6960,6 +6960,7 @@ def ci_limit(repo, verb, key, value=None, dry=False, receipt=None, expected=CI_L
 # and the log. The tick runs once a minute in the ops desk's job (lighthouse's `ops overflow`): the one host that
 # brokers CI routing (the pick) and holds the desk token, whose Administration: read lists the runners.
 import overflow  # noqa: E402
+import burst_roster  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 OVERFLOW_KEY = "ci-runner-overflow"
@@ -7133,23 +7134,40 @@ def overflow_move(host, verb, name):
     return rc == 0, (out or "").strip() or ("exit %s" % rc)
 
 
-def overflow_read(repo, s):
+def overflow_read(repo, s, persist=False, burst_only=False):
     """Everything a tick judges by, or a Refusal-free (None, why): the switch, the hosts' units and slots, the
-    runners and the queued jobs. Any read that fails returns why, and the tick moves nothing."""
-    hosts = overflow_hosts()
+    runners and the queued jobs. Any read that fails returns why, and the tick moves nothing, bar a burst host's
+    units read, whose failure leaves that host out of this tick. burst.json's own repo takes the burst hosts as
+    hosts whatever `wharf/ci-runner-overflow` names. `hold` (a share on a hosted image, or BURST_ONLY, the switch
+    off): nothing overflows, and for burst.json's repo the burst hosts alone are still read, published and drained,
+    for lighthouse stops a drained VM only on its units' word (the landing review, 2026-12-15: on those roads no unit
+    reached it, and no drain ended)."""
+    try:
+        burst = burst_roster.read(common, repo)
+    except (OSError, ValueError) as e:
+        return None, "burst roster unread: %s" % e
+    mine = [h for h, r in burst.items() if r.get("mine")]
+    hosts = list(dict.fromkeys(([] if burst_only else overflow_hosts()) + mine))
     if not hosts:
         return None, "no overflow host: %s names none" % (common.CONFIG / "wharf" / OVERFLOW_KEY)
     share, why = overflow_share(s)
     if why:
         return None, why
-    if share is None:
+    hold = burst_only or share is None
+    if hold and not mine:
         return {"hold": True}, None
-    units, slots, owned, where = {}, {}, {}, {}
+    if hold:
+        hosts = mine
+    units, slots, owned, owners, where = {}, {}, {}, {}, {}
     for h in hosts:
+        if burst.get(h, {}).get("state") == "asleep":
+            continue
         u, own, why = overflow_units(h)
         if why:
+            if h in burst:
+                continue
             return None, why
-        units[h], slots[h] = u, linux_slots(h)
+        units[h], slots[h], owners[h] = u, linux_slots(h), own
         # this repo's units alone: a runner is named by its capabilities, so another repo's unit may share a name
         owned[h] = {n for n, o in own.items() if o == s.lower()}
         for n in owned[h]:
@@ -7162,7 +7180,14 @@ def overflow_read(repo, s):
     jobs, why = overflow_jobs(s)
     if why:
         return None, why
-    return {"runners": runners, "jobs": jobs, "units": units, "slots": slots, "share": share, "owned": owned}, None
+    if persist and mine:
+        # the line `--overflow reading` prints, for the burst tick that runs next in the same desk job
+        # (docs/burst-power-tick-2026-12-11.md): one GitHub read a minute, not two. The burst hosts' units read
+        # this minute go with it: a drain stops its VM only once they read none running (the VM's own word). Only
+        # burst.json's own repo publishes: another repo's tick, later in pick_repos, would replace the file
+        burst_roster.publish(repo, reading_line(s, share, runners, jobs, {h: units[h] for h in burst if h in units}))
+    return {"runners": runners, "jobs": jobs, "units": units, "slots": slots, "share": share, "owned": owned,
+            "owners": owners, "burst": burst, "hold": hold}, None
 
 
 def overflow_runners(s):
@@ -7243,7 +7268,9 @@ def overflow_tick(repo, dry):
     if not dry and lock is None:
         print("overflow %s: another tick holds the lock, nothing done" % s)
         return 0
-    if not overflow_hosts():
+    # burst.json's own repo reads, drains and publishes the burst hosts on every road below (overflow_burst)
+    burst_here = burst_roster.mine(common, repo)
+    if not overflow_hosts() and not burst_here:
         # config, not a failed read: no GitHub call, exit 0
         print("overflow %s: no overflow host (%s names none), nothing to do" % (s, common.CONFIG / "wharf" / OVERFLOW_KEY))
         return 0
@@ -7260,9 +7287,14 @@ def overflow_tick(repo, dry):
         if word is None:
             print("overflow %s: switch unread (%s), nothing moved" % (s, where), file=sys.stderr)
             return 3
-        print("overflow %s: off (%s), nothing moved" % (s, where))
-        return 0
-    got, why = overflow_read(repo, s)
+        if not burst_here:
+            print("overflow %s: off (%s), nothing moved" % (s, where))
+            return 0
+        # the burst hosts' moves follow on this road (overflow_burst), so the line says none is judged, never that
+        # nothing moved (the landing review, 2026-12-15)
+        print("overflow %s: off (%s): no overflow judged; the burst hosts below" % (s, where))
+        return overflow_burst(repo, s, dry, t0)
+    got, why = overflow_read(repo, s, persist=not dry)
     now = time.time()
     if why:
         reset()
@@ -7270,10 +7302,14 @@ def overflow_tick(repo, dry):
         return 3
     if got.get("hold"):
         reset()
-        print("overflow %s: the Linux share runs on a hosted image or %s is unset: nothing to overflow" % (s, LINUX_RUNS_VAR))
-        return 0
+        print("overflow %s: the Linux share runs on a hosted image or %s is unset: nothing to overflow%s" % (
+            s, LINUX_RUNS_VAR, "; the burst hosts below" if got.get("burst") else ""))
+        return overflow_drain(s, got, t0, dry) if got.get("burst") else 0
     t = overflow.judge(got["runners"], got["jobs"], got["units"], got["slots"], overflow_state(s), now, got["share"],
-                       got["owned"])
+                       got["owned"], excluded=burst_roster.excluded(got["burst"], got["runners"]),
+                       draining=burst_roster.drains(got["burst"]),
+                       away=[b["prefix"] for h, b in got["burst"].items() if h not in got["units"]])
+    burst_roster.draining(t, got["burst"], got["runners"], got["units"], got["owned"])
     print("overflow %s: %s" % (s, t.why))
     end = 0
     if t.dropped:
@@ -7296,9 +7332,78 @@ def overflow_tick(repo, dry):
             print("  would stop %s on %s" % (n, h))
         return end
     overflow_state(s, t.state)
-    by_name = {r.get("name"): r for r in got["runners"]}
+    rc = overflow_moves(s, t, got, t0)
+    return end or rc   # a dropped registration (4) outranks a failed move (1): ops files its alarm on 4 alone
+
+
+def overflow_burst(repo, s, dry, t0):
+    """The switch off: nothing overflows, but burst.json's own repo still reads its burst hosts' units, publishes
+    them and drains a draining host (overflow_drain). Exit as a tick's: 3 a read that failed."""
+    got, why = overflow_read(repo, s, persist=not dry, burst_only=True)
+    if why:
+        print("overflow %s: burst hosts: %s; nothing moved" % (s, why), file=sys.stderr)
+        return 3
+    return overflow_drain(s, got, t0, dry, wake=True)
+
+
+def overflow_drain(s, got, t0, dry, wake=False):
+    """A road that judges no overflow (the switch off, a hosted share): a draining burst host's units still stop,
+    bar a busy one (burst_roster.draining), so its VM's drain ends. WAKE (the switch off): this repo's units a drain
+    stopped on a burst host the roster reads awake again start (burst_roster.woken): lighthouse calls a drain off on
+    a queue, and on this road no judge starts them, so the VM would bill serving nothing (the landing review,
+    2026-12-15). A hosted share has no queue for the burst hosts, so none is called off there."""
+    t = overflow.Tick()
+    t.why = "burst drain only: no overflow judged (the switch off, or a hosted share)"
+    if wake:
+        t.starts = burst_roster.woken(got["burst"], got["units"], got["owned"])
+    burst_roster.draining(t, got["burst"], got["runners"], got["units"], got["owned"])
+    if not t.stops and not t.starts:
+        return 0
+    if dry:
+        for h, n in t.starts:
+            print("  would start %s on %s" % (n, h))
+        for h, n in t.stops:
+            print("  would stop %s on %s" % (n, h))
+        return 0
+    return overflow_moves(s, t, got, t0)
+
+
+def overflow_idle(s, h, n, got, lists):
+    """(True, None) when GitHub reads runner N on host H idle right before its stop, else (False, what it read).
+    A host the roster drains (burst_roster.draining) stops any unit but a busy one: this repo's runner read by id,
+    any status; one this repo's GitHub does not list, or a unit with no registration, has no job; another repo's
+    read in that repo's list (LISTS caches each), unread or busy kept. Anywhere else, online and not busy, as the
+    rule chose it."""
+    drained = h in burst_roster.drains(got.get("burst") or {})
+    own = (got.get("owners") or {}).get(h) or {}
+    if n in got["owned"].get(h, ()) or not drained:
+        r = next((x for x in got["runners"] if x.get("name") == n), None)
+        if r is None:
+            return (True, None) if drained else (False, "unlisted")
+        ok, r = gh_read("repos/%s/actions/runners/%s" % (s, r.get("id")), timeout=OVERFLOW_GH_TIMEOUT)
+        if ok and not r.get("busy") and (drained or r.get("status") == "online"):
+            return True, None
+        return False, "unread" if not ok else "%s%s" % (r.get("status"), ", busy" if r.get("busy") else "")
+    o = own.get(n)
+    if not o:
+        return True, None   # no .runner names it: no registration, no job
+    if o not in lists:
+        ok, out = gh_read("repos/%s/actions/runners?per_page=100" % o, timeout=OVERFLOW_GH_TIMEOUT)
+        lists[o] = out.get("runners") if ok and isinstance(out.get("runners"), list) and not (
+            isinstance(out.get("total_count"), int) and out["total_count"] > len(out["runners"])) else None
+    if lists[o] is None:
+        return False, "unread in %s" % o
+    r = next((x for x in lists[o] if isinstance(x, dict) and x.get("name") == n), None)
+    if r is not None and r.get("busy"):
+        return False, "busy in %s" % o
+    return True, None
+
+
+def overflow_moves(s, t, got, t0):
+    """Send T's starts and stops, each logged; a stop asks GitHub again first (overflow_idle). Exit 0, or 1 when a
+    move failed."""
     up = {h: sum(1 for st in us.values() if st in overflow.UP) for h, us in got["units"].items()}
-    rc = 0
+    rc, lists = 0, {}
     for verb, moves in (("start", t.starts), ("stop", t.stops)):
         for h, n in moves:
             if time.time() - t0 > OVERFLOW_DEADLINE:
@@ -7309,10 +7414,9 @@ def overflow_tick(repo, dry):
                 # GitHub asked again, this runner alone, right before the stop: a job it took since the tick's read
                 # keeps it running (never stop a busy runner); what is left is the second between this read and
                 # systemd's stop, which a rerun of that one job covers
-                ok, r = gh_read("repos/%s/actions/runners/%s" % (s, by_name[n].get("id")), timeout=OVERFLOW_GH_TIMEOUT)
-                if not ok or r.get("status") != "online" or r.get("busy"):
-                    print("  kept %s on %s: GitHub reads it %s" % (
-                        n, h, "unread" if not ok else "%s%s" % (r.get("status"), ", busy" if r.get("busy") else "")))
+                idle, said = overflow_idle(s, h, n, got, lists)
+                if not idle:
+                    print("  kept %s on %s: GitHub reads it %s" % (n, h, said))
                     continue
                 if time.time() - t0 > OVERFLOW_DEADLINE:
                     # the re-read can take two GitHub reads of OVERFLOW_GH_TIMEOUT: the deadline asked again after it
@@ -7335,7 +7439,7 @@ def overflow_tick(repo, dry):
                   else "  %s %s on %s failed: %s" % (verb, n, h, said))
             if not ok:
                 rc = 1
-    return end or rc   # a dropped registration (4) outranks a failed move (1): ops files its alarm on 4 alone
+    return rc
 
 
 def dt_now():
@@ -7359,13 +7463,22 @@ def overflow_reading(repo):
     if why:
         print("overflow %s: %s; no reading" % (s, why), file=sys.stderr)
         return 3
+    print(json.dumps(reading_line(s, share, runners, jobs), sort_keys=True))
+    return 0
+
+
+def reading_line(s, share, runners, jobs, burst_units=None):
+    """--overflow reading's answer, stamped now: what overflow_reading prints and a live tick publishes, the latter
+    with BURST_UNITS ({alias: {unit: ActiveState}} of the burst hosts it read) and the repo's folder key (`repo`,
+    burst_roster.publish)."""
     out = {"at": time.time(), "repository": s, "share": share,
            "runners": [{"name": r.get("name"), "status": r.get("status"), "busy": bool(r.get("busy")),
                         "labels": sorted(overflow.runner_labels(r))} for r in runners if isinstance(r, dict)],
            "jobs": [{"id": j.get("id"), "created_at": j.get("created_at"), "labels": list(j.get("labels") or [])}
                     for j in jobs]}
-    print(json.dumps(out, sort_keys=True))
-    return 0
+    if burst_units is not None:
+        out["burst_units"] = burst_units
+    return out
 
 
 def overflow_set(repo, word, check, dry):

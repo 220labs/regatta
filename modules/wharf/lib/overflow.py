@@ -120,7 +120,7 @@ def kept(state):
     return {k: state[k] for k in KEPT if isinstance(state, dict) and k in state}
 
 
-def judge(runners, jobs, units, slots, state, now, share, owned=None):
+def judge(runners, jobs, units, slots, state, now, share, owned=None, excluded=(), draining=(), away=()):
     """The tick's verdict.
 
     runners  GitHub's runner list for the repo (`actions/runners`'s `runners`), each with name, status, busy,
@@ -133,6 +133,10 @@ def judge(runners, jobs, units, slots, state, now, share, owned=None):
     now      epoch seconds
     share    the labels the Linux share's runs-on asks for (CI_LINUX_RUNS_ON), non-empty
     owned    {host: names of its units this repo's runners run} (their `.runner`); None: every unit
+    excluded runner names that are never primaries, though no host in `units` runs them (a burst VM's)
+    draining hosts on their way to sleep: no start is spent on their units, no job counted as theirs to take
+    away     runner prefixes of hosts not read this tick (asleep, or their ssh unread): what is known of their
+             runners is kept, so a registration GitHub drops meanwhile still reads as dropped once the host is back
     """
     t = Tick()
     share = lowered(share)
@@ -146,12 +150,15 @@ def judge(runners, jobs, units, slots, state, now, share, owned=None):
     known = set(state.get("known") or []) if isinstance(state.get("known"), list) else set()
     known |= set(ours)
     t.dropped = sorted(n for n in known if n in host_of and n not in by_name)
-    t.state["known"] = sorted(n for n in known if n in host_of)
+
+    def elsewhere(n):
+        return any(n == p or n.startswith(p + "-") for p in away)
+    t.state["known"] = sorted(n for n in known if n in host_of or elsewhere(n))
     last_up = names_at(state, "last_up")
     for n in ours:
         if by_name[n].get("status") == "online" or n not in last_up:
             last_up[n] = now   # first seen counts as connected: no keep-alive storm at the first tick
-    t.state["last_up"] = {n: x for n, x in last_up.items() if n in ours}
+    t.state["last_up"] = {n: x for n, x in last_up.items() if n in ours or elsewhere(n)}
     last_start = {n: x for n, x in names_at(state, "last_start").items() if n in ours and now - x < SKIP_FOR}
     start_fail = {n: x for n, x in names_at(state, "start_fail").items() if n in ours and now - x < SKIP_FOR}
     for n in ours:
@@ -162,17 +169,18 @@ def judge(runners, jobs, units, slots, state, now, share, owned=None):
     if not ours:
         t.why = "no overflow runner: no overflow host's unit is a runner GitHub lists for this repo with the share's labels"
         return t
-    primaries = [r for n, r in by_name.items() if n not in host_of and share <= runner_labels(r)]
+    primaries = [r for n, r in by_name.items() if n not in host_of and n not in excluded and share <= runner_labels(r)]
     online = [r for r in primaries if r.get("status") == "online"]
     idle = [r for r in online if not r.get("busy")]
     up = {n: h for n, h in ours.items() if units[h].get(n) in UP}
     failed = sorted(n for n in ours if units[ours[n]].get(n) == FAILED)
-    down = sorted((n for n in ours if n not in up and n not in failed and n not in start_fail), key=instance_key)
+    down = sorted((n for n in ours if n not in up and n not in failed and n not in start_fail
+                   and ours[n] not in draining), key=instance_key)
     skipped = sorted(n for n in ours if n in start_fail and n not in up and n not in failed)
 
     def ours_only(labels):
         # no runner off the overflow hosts carries it, and an overflow runner that has not failed does
-        return (not any(labels <= runner_labels(r) for n, r in by_name.items() if n not in host_of)
+        return (not any(labels <= runner_labels(r) for n, r in by_name.items() if n not in host_of and n not in excluded)
                 and any(labels <= runner_labels(by_name[n]) for n in ours if n not in failed))
     def in_share(labels):
         # GitHub's architecture labels aside: linux-fast.json narrows every share job to one (x64-light, 2026-12-03),
@@ -193,13 +201,14 @@ def judge(runners, jobs, units, slots, state, now, share, owned=None):
     # a job waits for the overflow once it has waited START_WAIT and nothing free can take it: a job of the share's
     # labels while no primary is idle (D1-A: an idle primary that carries it holds the start), and no overflow runner up and idle
     # carries it (GitHub will hand it the job); one only an overflow runner can carry, whatever the primaries do
-    free = [by_name[n] for n in up if by_name[n].get("status") == "online" and not by_name[n].get("busy")]
+    free = [by_name[n] for n in up if by_name[n].get("status") == "online" and not by_name[n].get("busy")
+            and up[n] not in draining]
     # up but offline on GitHub (booting, or between one-job containers): a carrier on its way for one reading; on
     # the second reading in a row it counts no more (a runner that never connects holds no job off for good)
     pending_was = set(state.get("pending") or []) if isinstance(state.get("pending"), list) else set()
     up_off = sorted(n for n in up if by_name[n].get("status") != "online" and not by_name[n].get("busy"))
     t.state["pending"] = up_off
-    free += [by_name[n] for n in up_off if n not in pending_was]
+    free += [by_name[n] for n in up_off if n not in pending_was and up[n] not in draining]
     # one job a free runner: two jobs and one free overflow runner leave one waiting. The job fewest free runners can
     # carry is matched first, then the one fewest overflow runners that have not failed can (a tie: the older), so a
     # free runner that alone carries a job's label is never given to a plain share job ahead of it
