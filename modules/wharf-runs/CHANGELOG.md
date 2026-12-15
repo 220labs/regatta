@@ -120,6 +120,13 @@
   branch`, the seconds its dispatch shell takes to write the end), the put is made again, up to `WARM_PUT_TRIES` (4),
   `WARM_PUT_PAUSE` (10 s) apart and inside the start's budget; it used to say "not confirmed … (exit 3)" or held, and
   nothing put the finish. The same answer for a build this start did not end is held at once, as before.
+- handover-gaps (2026-12-15): a hand-over's landing, and a mode `default` launch's, is no longer pinned to the host that
+  put it (logbook #1153 [landing-pin-waits]) when the ladder holds nothing: its verdict rides in the entry whole, so
+  any host with room claims it, this one first for its grace (`ladder_travels`). 14 high landings had sat pinned to
+  one Mac running 2 at a time, the oldest 17 h. A ladder hold (a binary, an unreadable mode) keeps its pin: carried as
+  `--hold` it would become the keel's sticky no on the claiming worktree, outliving its cause. A merge by mode (yolo,
+  dnd, rule M), mode ask, a ship, a brief, the lander, a chain onto a ready PR, prepared evidence and a typed `--on
+  here` keep their pin too.
 
 - lookout-unknown-sub (2026-12-13): `dispatch-queue has --repo R --each` answers the branches on stdin, a JSON line
   each (`branch`, `rc`, `line`, as `has --branch` answers it), from one read of each store, for keel's lookout, which

@@ -804,7 +804,11 @@ echo "  a ladder pin on a host that cannot claim a finish goes to the fleet (pri
 # Native Darwin here; test_finish_capable exercises Linux readiness with scheduler stand-ins.
 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   "$B/autofinish-run" "$T/wt-u" --by handed --dry > "$T/out" 2>&1; check "$?" "0" "  a handed landing on a Mac: --dry exit 0"
-has "$T/out" "pinned here: a --by handed launch is judged by this host's plans" "  pinned to the Mac that judges it, as before"
+# landing-pin-waits (logbook #1153, 2026-12-15): a hand-over's verdict rides in its entry, so it goes to the fleet,
+# this host first, even where this host claims finishes (14 landings waited pinned to one Mac, the oldest 17 h)
+has "$T/out" "not pinned here (a --by handed launch is judged by this host's plans (mode ask holds it)): its verdict rides in the entry" "  not pinned to the Mac that put it"
+has "$T/out" "any host with room claims it, this one first" "  put for any host, this one preferred"
+hasnt "$T/out" "--pin laptop" "  no --pin in the put"
 FRB=0123456789abcdef0123456789abcdef01234567
 HANDOVER_FIX_ROUND=$FRB DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   "$B/autofinish-run" "$T/wt-u" --by handed --dry > "$T/out" 2>&1
@@ -824,7 +828,8 @@ hasnt "$T/out" "--pin laptop" "  no --pin in the put"
 echo "laptop: finish-queue" > "$(cfg_own wharf-runs/features)"
 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   "$B/autofinish-run" "$T/wt-u" --by handed --dry > "$T/out" 2>&1
-has "$T/out" "pinned here: a --by handed launch" "  with a finish-queue feature line: pinned here"
+has "$T/out" "not pinned here (a --by handed launch" "  with a finish-queue feature line: to the fleet all the same"
+hasnt "$T/out" "--pin laptop" "  …no --pin in the put"
 echo "laptop:finish-queue,-finish-queue" > "$(cfg_own wharf-runs/features)"
 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   "$B/autofinish-run" "$T/wt-u" --by handed --on here --dry > "$T/out" 2>&1

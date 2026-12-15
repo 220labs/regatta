@@ -2233,10 +2233,19 @@ from importlib.machinery import SourceFileLoader
 m = SourceFileLoader("autofinish_run_hc", sys.argv[1]).load_module()
 print(m.HANDED in m.CHAIN_KEEPS, m.HANDED in m.PERSON_BY, m.HANDED in m.MERGE_BY)
 print(m.ladder_stay(type("T", (), {})(), type("A", (), {"rule": "C"})(), "handed"))
+T = lambda mode, hold=None, chain=False: type("T", (), {"ladder": (hold, mode, False, None), "chain_holds": chain})()
+C, M = type("A", (), {"rule": "C"})(), type("A", (), {"rule": "M"})()
+print(" ".join(str(m.ladder_travels(*a)) for a in (
+    (T(None), C, "handed"), (T("default"), C, "handed"), (T("default", "a binary"), C, "typed"),
+    (T("ask", "mode ask"), C, "handed"), (T("yolo"), C, "yolo"), (T("dnd"), C, "dnd"), (T(None), M, "handed"),
+    (T(None), C, "ship"), (T(None), C, "brief"), (T(None), C, "lander"), (T(None, chain=True), C, "handed"),
+    (T(None, "the mode is unreadable now (helm absent)"), C, "handed"))))
 PYHC
 check "$(sed -n 1p "$T/out")" "True False False" "  handed in CHAIN_KEEPS, never in PERSON_BY or MERGE_BY"
 check "$(sed -n 2p "$T/out")" "a --by handed launch is judged by this host's plans (mode ask holds it)" \
   "  ladder_stay pins its finish to this host"
+check "$(sed -n 3p "$T/out")" "True True False False False False False False False False False False" \
+  "  ladder_travels (#1153): a holdless hand-over or mode default goes to the fleet; a ladder hold (a binary, an unreadable mode), a merge by mode, ship, brief, lander, chain or mode ask stays"
 next_tip "handed: the dry runs"
 modefix default
 af --dry --by handed > "$T/out" 2>&1; check "$?" "0" "mode default, --by handed --dry"

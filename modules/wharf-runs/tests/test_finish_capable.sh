@@ -245,7 +245,11 @@ features.unlink()
 output = io.StringIO()
 with contextlib.redirect_stdout(output):
     result = af.enqueue(tree, args, "handed", "")
-check(result == 0 and "--pin laptop '--why=" in output.getvalue(), "capable Linux handed finish stays pinned with its --why without a feature line")
+# logbook #1153 (handover-gaps, 2026-12-15): a handed finish's verdict rides in its entry (ladder_travels), so even a
+# capable host only prefers it, never pins it
+check(result == 0 and "--prefer laptop" in output.getvalue() and "--pin laptop" not in output.getvalue()
+      and "its verdict rides in the entry" in output.getvalue(),
+      "capable Linux handed finish goes to the fleet, this host first, without a feature line")
 os.environ.update(WHARF_RUNS_LABEL="org.example.custom", EXPECT_LABEL="org.example.custom")
 m.finish_readiness.cache_clear()
 check(m.builtin_met("finish-queue", "laptop"), "schedule label override uses the real print argument shape")

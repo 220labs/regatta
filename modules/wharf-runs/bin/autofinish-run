@@ -31,7 +31,8 @@ grace it gives up the moment its claim finds no room (the queue's --prefer). Pin
 can judge or run it: `--on here`; the landing ladder (a hold, a mode, a mode or ship launch, `--by brief|handed`,
 rule M — landing() reads this host's plans; ladder_stay; off a host that cannot claim a finish only `--on here`, a
 ship, a brief, a lander (whose caps are this host's lander.json), a prepared brief's local evidence and a chain resolved to another --by keep that pin,
-and a ladder hold rides as `hold`); a tip origin lacks after a push that failed, or a worktree
+and a ladder hold rides as `hold`; on any host a hand-over or a mode `default` launch whose verdict rides whole goes to
+the fleet too, this host first: ladder_travels, landing-pin-waits); a tip origin lacks after a push that failed, or a worktree
 holding what origin lacks (the queue's held_here at the put). Nothing of the run is written here: no state, no lock,
 no waiter. It prints `queued: QID (a finish of <tip>), …` with the window's name and exits 0 (every caller reads 0
 as the finish in hand, a live finish of the branch (`busy … (a finish)`) and its launched landing (`busy landing (`)
@@ -77,8 +78,8 @@ it (bin/autofinish's handed_held, an empty HANDED_SLICE), bar a diff or config t
 a `.gitattributes` change and a mode that will not read, and for a fix branch (topic
 `bl-bug-`, the issue loop's S6) held_slice under its scope's ops_mode and the size cap — yet it is no person's yes: mode
 ask holds it, `--merge` is refused, rule M makes it a
-mode launch, and its finish is pinned to the host that put it (ladder_stay; off a host that cannot claim a finish it
-goes to the fleet, its hold riding in the rights); a chain relaunch keeps it. A hold adds `--hold` to the prompt, denies
+mode launch, and its finish goes to the fleet, this host first, its hold riding in the rights (ladder_travels; under
+mode ask, or rule M, it stays pinned to the host that put it: ladder_stay); a chain relaunch keeps it. A hold adds `--hold` to the prompt, denies
 `bin/pr merge` to the run, writes `"hold": "<why>"` into the state, and a stop at step 11 is recorded
 with gate `held` and the class (`stopped <branch> held held (<why>): …`), which helm's board cards.
 `--by` itself grants nothing: the yes to merge is the mode, which only the owner raises
@@ -4887,8 +4888,8 @@ def ladder_stay(t, args, by):
     """Why the landing ladder pins this finish to this host, or None. landing() reads this host's helm plans
     (bin/autofinish's landing_mode), the yes at a brief and the keel's no from this host's state; another host has
     none of them, so its claim would judge the run afresh and could merge what this host holds. A plain landing —
-    no hold, no mode, no mode or ship launch — goes to any host; carrying the ladder's verdict in the entry is open
-    (TODO.md [finish-ladder])."""
+    no hold, no mode, no mode or ship launch — goes to any host, and so does a holdless hand-over or mode default whose
+    verdict rides in the entry (ladder_travels); carrying a ladder hold in the entry is open (TODO.md [finish-ladder])."""
     hold, mode, keel_hold = getattr(t, "ladder", (None, None, False, None))[:3]
     if hold or keel_hold:
         return "the landing ladder holds it (%s), judged by this host's plans" % hold
@@ -4908,6 +4909,27 @@ def ladder_stay(t, args, by):
         # relaunch that will push onto a ready PR stays here, where start_here holds it (the build review, round 1)
         return "a chain relaunch onto a ready PR is held here (lander-hold, this host's lander.json)"
     return None
+
+
+def ladder_travels(t, args, by):
+    """Whether the ladder's verdict on this finish rides in its entry whole, so its pin (ladder_stay) may go and any
+    host with room claim it, this one first (TODO.md [finish-ladder], logbook #1153 [landing-pin-waits]). The ladder
+    reads this host's plans for a hold, a mode and the keel's sticky no. A hold and the sticky no ride as the rights'
+    `hold` (a ready PR wherever it is claimed, never a merge beside it: enqueue's merge0), and a mode `default`, or none,
+    lands as the claimer's handed_held or typed rules land it, the road a host that claims no finish already sends to
+    the fleet. What only this host can judge keeps the pin: a merge by mode (yolo, dnd, rule M), a ship, a brief's yes,
+    the lander's caps, a chain onto a ready PR, a mode ask or an unreadable one.
+    Why (2026-12-15): 14 high landings sat pinned to the laptop, which runs 2 at a time, the oldest 17 h ("a mode
+    default launch is judged by this host's plans", "a --by handed launch …"), while finish-capable hosts were idle."""
+    ladder = getattr(t, "ladder", (None, None, False, None))
+    if by in LAND_BY + ("ship", "brief", "lander") or args.rule == "M" or getattr(t, "chain_holds", False):
+        return False
+    # a ladder hold (a binary, an unreadable mode, …) keeps the pin: carried as the rights' `hold` it reaches the claim
+    # as --hold, which records the keel's sticky no on the worktree, so a hold this host judged once would outlive its
+    # cause (the landing review, 2026-12-15); a holdless verdict travels
+    if ladder[0]:
+        return False
+    return ladder[1] in (None, "", "default")
 
 
 def finish_runs_here():
@@ -4933,7 +4955,7 @@ def finish_runs_here():
 def enqueue(t, args, by, via):
     """The finish put in the queue (dispatch --queue-finish): one entry of kind finish at this tip, with its rights
     (by, rule, merge, hold, from, digest), claimed here at once with room, else by any host with room — pinned here
-    when only this host can judge or run it (`--on here`, the ladder where this host claims finishes, a tip origin lacks). The warm run of the branch
+    when only this host can judge or run it (`--on here`, the ladder's pin where this host claims finishes and the verdict cannot travel, ladder_travels; a tip origin lacks). The warm run of the branch
     here is ended first and the tip pushed when origin lacks it, so the host that claims it lands this tip. Nothing
     of the run is written here: no state, no lock, no waiter (the claiming host's start writes its own)."""
     warm_stopped = head_moved = False
@@ -4971,7 +4993,8 @@ def enqueue(t, args, by, via):
     # the ladder's pin goes where this host cannot run a finish: the entry goes to the fleet, and a hold the ladder
     # judged here rides in its rights (a ready PR wherever it is claimed), so no other host merges what this one holds
     # at the put; a mode changed here later is not seen there. The hold rides as `--hold`, which the claimer records as
-    # the keel's sticky no for that worktree until a hold of its own can travel (TODO.md [finish-ladder]).
+    # the keel's sticky no for that worktree until a hold of its own can travel (TODO.md [finish-ladder]). Where this
+    # host claims finishes, only a holdless hand-over or mode default leaves (ladder_travels): a ladder hold stays.
     # Kept pinned, as before (each waits unclaimed there, TODO.md [finish-ladder]): a typed --on here, the caller's own
     # word; a ship (the claimer's ship_refusal reads the keel's yes from its own plans, and its exit 2 tombstones the
     # tip `failed`); a brief (its yes file lives in this host's git dir, used up only where the run ends); and a chain
@@ -5005,6 +5028,10 @@ def enqueue(t, args, by, via):
             unpinned, pin = pin, None
             print("autofinish-run: not pinned here (%s): a usage-limit relaunch goes to any host with a login with room%s"
                   % (unpinned, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""), file=say_out)
+        elif (asked_by == by or (asked_by == "chain" and by == HANDED)) and ladder_travels(t, args, by):
+            unpinned, pin = pin, None
+            print("autofinish-run: not pinned here (%s): its verdict rides in the entry, so any host with room takes it, "
+                  "this one first%s" % (unpinned, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""), file=say_out)
     pushed_fail = None
     cached_origin = t.__dict__.pop("origin_tip", _UNSET)
     remote = read_origin(t) if cached_origin is _UNSET or warm_stopped or head_moved else cached_origin
