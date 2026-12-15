@@ -207,6 +207,13 @@
   brackets so the doc's items, options and line count hold; `team_same` and `team_unwire` put a Team page's Save back
   into the doc's form, a retarget, an unlink (its brackets dropped) or a changed word staying an edit. S6 calls them
   at the drain, S7 renders from `team_text`.
+- The seam (sheep-pages-carry S6): a Team page's Save carrying `team_text`'s mark (S7 renders it) is put back into the
+  doc's form where it comes in, `drain_saves` (pull, plumbed pull, `sheep drain`, a `team_miss` page, `keel held`'s
+  handed Saves) and the room's two readers (`routed_check`, `settle`), against the doc at the Save's commit; no reader
+  changed. The room's data stays as `room_data`, which `save_event_id` hashes, so hosts name the Save alike; a commit not
+  here puts it back from its branch's working text, else holds it raw, then again once it reads (helm's mirror too); the
+  lookout re-seams before it raises a Save and before it seeds; another repo's file of the same name is an edit; a link
+  into a worktree comes back whatever branch its address names, as one gone, renamed or switched since the render may.
 - `lib/scope_publish.py` holds the Team page audit's judge (`audit_pages`, its report `audit_lines`, `read_pins`), with
   no CLI and no keel loaded; `sheep audit --pages` runs it from S2 of docs/sheep-pages-carry-split-2026-12-04.md. It asks
   a pin's scope with no checkout too, so a Routed: page whose pin holds the page alone is judged as routed; it compares

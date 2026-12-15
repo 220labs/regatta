@@ -1429,6 +1429,142 @@ kind False True
 kind False True
 kind False True" "team_text takes every local link target out of the text but an image's, a code span's and a fenced line's, and keeps the doc's items, options, feedback marker and line count with a link or an autolink leading a list line, a paragraph, a heading, an option or an answer, after a no-break space or before a keyword; team_unwire of a Save the Team page sent equals the open page's Save (a copy), an autolink and a reference definition in a box among them, by text or by GitHub address on the branch or main; a whitespace touch same_answer reads as none is none; a retarget (another file, a folder, a same-named file elsewhere, a deeper path, another repo, off GitHub), an unlink, an https target, a word or an indent changed, a reflowed D10 answer stay edits; a slashed branch counts only where the refs are known, another repo's same file only where no owner is (R15's residual); a note keeps its own line, a plain twin keeps its note, a quote not a string is left alone; an answer whose marker line opens with a fence comes back; an angled reference definition keeps a spaced path whole; an old answer whose code span runs over two lines comes back, as do an item-line answer under a title holding a backtick or a marker, a D10 answer whose spans cross a line's edge around a live link (stripped) and an own repo's path with two spaces"
 
+echo "sheep-pages-carry S6: the seam — a Team page's Saves come back in the doc's form, on every road that reads them"
+# a doc linking its own repo's file and another repo's; the page's Saves are built from team_text as S7's page will send
+# them (the own link as its GitHub address, the other as its text), carrying the mark S7 renders beside `sha`
+L6="$P/crew/docs/seam.md"; ST6="$CX/st6"; mkdir -p "$ST6"
+cat > "$CX/s6doc.py" <<'PY'
+import sys
+open(sys.argv[1], "w").write("""# Seam
+
+Context: [our plan](P/crew/docs/d.md#L3) and [their notes](P/hush/docs/d.md).
+
+- **D1 — Ship it?** Body.
+  A — now
+  B — later
+  ➤ Recommended: A
+  ➤ Answer: A, per [our plan](P/crew/docs/d.md) and [their notes](P/hush/docs/d.md)
+
+- **D2 — Which way?** Two ways.
+  A — one
+  B — two
+  ➤ Recommended: B
+  ➤ Answer:
+
+---
+
+## Open feedback
+""".replace("P/", sys.argv[2] + "/").replace("Answer:\n\n---", ("Answer: " + sys.argv[3]).rstrip() + "\n\n---"))
+PY
+python3 "$CX/s6doc.py" "$L6" "$P" ""
+git -C "$P/crew" add docs/seam.md; git -C "$P/crew" commit -qm seam -- docs/seam.md; git -C "$P/crew" push -q origin claude/x 2>/dev/null
+cat > "$CX/s6mk.py" <<'PY'
+import json, sys, importlib.util as u, importlib.machinery as mc
+l = mc.SourceFileLoader("m", sys.argv[1]); m = u.module_from_spec(u.spec_from_loader("m", l)); l.exec_module(m)
+doc, sha, out = sys.argv[2:5]
+G = "https://github.com/owner/crew/blob/claude/x/"
+shown = m.team_text(open(doc).read(), lambda p: G + p.split("/crew/", 1)[1] if "/crew/" in p else None)
+evs = []
+for spec in sys.argv[5:]:   # seq:D2's answer:mark[:0, no note]
+    seq, d2, mark, *note = spec.split(":")
+    data = {"items": {"D1": m.answers_of(shown)[0]["D1"], "D2": d2}, "feedback": "", "sha": sha,
+            "comments": [{"text": "a note on the context", "quote": shown.split("\n")[2], "at": 2}][:1 if note != ["0"] else 0]}
+    data.update({"team_text": True} if mark == "1" else {})
+    evs.append({"seq": int(seq), "at": "2026-12-06T10:0%s:00Z" % seq, "name": "memo-save", "from": {"name": "Sam"}, "data": data})
+json.dump(evs, open(out, "w"))
+PY
+mk6() { senv python3 "$CX/s6mk.py" "$B/keel" "$L6" "$(git -C "$P/crew" rev-parse HEAD)" "$S/events.json" "$@"; }
+answer() { grep -A7 "$1" "$L6" | grep -A1 '➤ Answer:' | tail -1; }   # answer <item head>: its answer's last line
+s6() { senv env MEMO_SHEEP_STATE="$ST6" "$B/keel" "$@"; }
+s6 sheep "$L6" > "$CX/s6a.out" 2>&1
+mk6 "1:A — one:1"
+s6 sheep pull "$L6" --write > "$CX/s6p.out" 2>&1; rc=$?
+check "$rc|$(grep -A6 'D1 — Ship' "$L6" | grep '➤ Answer:')|$(answer 'D2 — Which')|$(sed -n 4,5p "$L6" | grep -c 'a note on the context')" \
+  "0|  ➤ Answer: A, per [our plan]($P/crew/docs/d.md) and [their notes]($P/hush/docs/d.md)|  A — one|1" \
+  "sheep pull --write takes a Team page's Save in the doc's form: the box the owner left keeps its local links, the other answer lands, a note on a linked line lands under it"
+mk6 "1:A — one:1" "2:B — two:1"
+s6 sheep pull "crew@claude/x:docs/seam.md" --write --plumb > "$CX/s6q.out" 2>&1; rc=$?
+git -C "$P/crew" show refs/remotes/origin/claude/x:docs/seam.md > "$CX/s6q.md"
+check "$rc|$(grep -c "per \[our plan\]($P/crew/docs/d.md)" "$CX/s6q.md")|$(grep -A7 'D2 — Which' "$CX/s6q.md" | grep -A1 '➤ Answer:' | tail -1)" \
+  "0|1|  B — two" "sheep pull --write --plumb commits a later Save of the page in the doc's form: the left box keeps its links"
+git -C "$P/crew" merge -q --ff-only origin/claude/x 2>/dev/null || git -C "$P/crew" reset -q --hard origin/claude/x
+# the rest in one process, on the stand-in room: a pin holding the page alone (a Routed: page another host made), a
+# team_miss page, `keel held`'s fold of handed Saves, routed_check, settle, a commit not here, an open page's Save
+# the doc as the page showed it, whatever the pulls above wrote (each road below stands alone)
+python3 "$CX/s6doc.py" "$L6" "$P" "B — two"; git -C "$P/crew" commit -qam "seam, as shown"
+mk6 "3:B — two:1:0"
+cat > "$CX/s6.py" <<'PY'
+import collections, json, sys, importlib.util as u, importlib.machinery as mc
+l = mc.SourceFileLoader("m", sys.argv[1]); m = u.module_from_spec(u.spec_from_loader("m", l)); l.exec_module(m)
+doc, ev, P = sys.argv[2:5]
+K, top, text, mcp = "crew@claude/x:docs/seam.md", m.Path(P) / "crew", open(doc).read(), m.Mcp(m.sheep_key())
+raw = json.load(open(ev))[0]
+a1 = lambda sv: sv["data"]["items"]["D1"] == m.answers_of(text)[0]["D1"]
+setpin = lambda v: m.update_pin(K, lambda old: v)
+setpin({"space": "sp-R", "deployed": m.dt.datetime.now(m.dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+m.sheep_drain()
+sv = m.pins()[K]["saves"][0]
+print("drain", a1(sv), sv.get("unwired"), sv.get("room_data") == raw["data"],
+      m.save_event_id("sp-R", sv) == m.save_event_id("sp-R", {"seq": raw["seq"], "at": raw["at"], "from": "Sam", "data": raw["data"]}))
+two = dict(sv, data=dict(sv["data"], items=dict(sv["data"]["items"], D2="A — one")))   # a later answer the doc lacks
+print("held", m.fold_page_saves(top, "docs/seam.md", text, [two])[1].get("changed"))
+setpin({"space": "sp-R"}); m.drain_saves(mcp, K, "sp-R", path=doc)   # sheep pull's drain of a page-only pin
+print("pull", a1(m.pins()[K]["saves"][0]))
+setpin({"space": "sp-N", "team_miss": {"space": "sp-M"}})
+m.drain_saves(mcp, K, "sp-M", path=doc, miss=True)
+print("miss", a1(m.pins()[K]["saves"][0]))
+print("gate", m.routed_check(K, text, "sp-R", {"space": "sp-R"}, top=top, log=False)[0])
+setpin({"space": "sp-R", "url": "https://x.example/sp-R", "repo_path": str(top), "team": "t-crew"})
+try:
+    m.settle_save(doc, "3", "why"); print("settle wrote")
+except m.Stop as e:
+    print("settle", str(e).split(" — ")[0])
+far = m.Path(P).parent / "s6-far"   # a commit this checkout has not fetched yet
+m.git(top, "clone", "-q", str(top), str(far)); m.git(far, "commit", "-q", "--allow-empty", "-m", "far")
+lost = json.loads(json.dumps(raw).replace(raw["data"]["sha"], m.git(far, "rev-parse", "HEAD").stdout.strip()))
+json.dump([lost], open(ev, "w"))
+ks = (K, "crew@claude/z:docs/seam.md")   # the branch out here, then one that is not: no working text of its own
+for k in ks:
+    m.update_pin(k, lambda old: {"space": "sp-R", "repo_path": str(top), "team": "t-crew"})
+    m.drain_saves(mcp, k, "sp-R", path=doc if k == K else None)
+was = [m.pins()[k]["saves"][0] for k in ks]
+m.git(top, "fetch", "-q", str(far), "HEAD")
+for k in ks:
+    m.drain_saves(mcp, k, "sp-R", path=doc if k == K else None)
+print("lost", a1(was[0]), [w.get("unwired") for w in was], [m.pins()[k]["saves"][0].get("unwired") for k in ks], a1(m.pins()[ks[1]]["saves"][0]))
+plain = dict(raw, data={k: v for k, v in raw["data"].items() if k != "team_text"})
+setpin({"space": "sp-R", "repo_path": str(top), "team": "t-crew"})
+json.dump([plain], open(ev, "w")); m.drain_saves(mcp, K, "sp-R", path=doc)
+print("plain", "room_data" in m.pins()[K]["saves"][0], m.pins()[K]["saves"][0]["data"] == plain["data"])
+far = json.loads(json.dumps(raw).replace("owner/crew", "else/where"))   # retargeted to another repo's same-named file
+print("retarget", m.team_seam(K, {"repo_path": str(top)}, top)(far)["data"]["items"]["D1"] == far["data"]["items"]["D1"])
+held = json.loads(json.dumps(raw)); held["data"]["sha"] = "0" * 40; held["data"]["items"]["D2"] = "A — one"   # held raw
+ky = "crew@claude/y:docs/seam.md"; m.git(top, "branch", "claude/y"); json.dump([held], open(ev, "w"))   # no checkout on it
+pin = {ky: {"space": "sp-R", "repo_path": str(top), "team": "t-crew"}}; m.update_pin(ky, lambda old: pin[ky])
+evs = m.lookout_events({ky: ["D2"]}, collections.defaultdict(dict, pending=[]), pin, {}, [mcp, 0], True, [], only={ky})[0]
+print("lookout", "room_data" in m.pins()[ky]["saves"][0], [e["items"] for e in evs if e["kind"] == "save"])
+# a link into a worktree gone, its branch deleted everywhere too, then one there again on another branch
+w9 = "%s/crew/.claude/worktrees/w9" % P; box = "A, per [w](%s/docs/d.md)" % w9
+seam = m.team_seam(K, {"repo_path": str(top)}, top, text=text.replace(m.answers_of(text)[0]["D1"], box))
+back = lambda to: seam({"data": {"items": {"D1": "A, per [w](https://github.com/owner/crew/blob/%s)" % to}, "team_text": True}})["data"]["items"]["D1"] == box
+print("gone", *map(back, ("feat/w9-gone/docs/d.md", "main/docs/d.md", "feat/w9-gone/docs/x.md", "main/old/docs/d.md")))
+m.git(top, "worktree", "add", "-q", "-b", "claude/w9-new", w9); print("moved", *map(back, ("claude/w9-old/docs/d.md", "main/old/docs/d.md")))
+PY
+check "$(senv env MEMO_SHEEP_STATE="$CX/st7" python3 "$CX/s6.py" "$B/keel" "$L6" "$S/events.json" "$P" 2>"$CX/s6.err" | grep -v "^keel sheep drain:")" \
+  "drain True commit True True
+held ['D2']
+pull True
+miss True
+gate None
+settle Save 3 owes docs/seam.md nothing
+lost True ['working', None] ['commit', 'commit'] True
+plain False True
+retarget True
+lookout False [['D2']]
+gone True True False False
+moved True False" "sheep drain puts a page-only pin's Save back from the registry's clone, kept as the room sent it under the same event id; keel held's fold of a handed Save changes only the answer the owner gave; a team_miss drain, the gate and settle read the doc's form; a commit not here puts it back from the branch's working text, or holds it raw on a branch not out here, and again from the commit once it reads; a Save with no mark (an older tab's) is left as it came (a control: main passes it); a box retargeted to another repo's file of the same name stays the owner's edit (R15); the lookout's event names only the answer the owner gave on a Save held raw; a link into a gone worktree whose branch is gone too, or into one on another branch now, comes back, another file or a deeper path on a known ref an edit"
+rm -f "$S/events.json"
+
 echo "sheep-pages-carry S1: the audit's judge, by the lib alone (no CLI, no keel)"
 mkdir -p "$T/au"
 cat > "$T/au/judge.py" <<'PY'

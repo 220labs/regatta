@@ -6629,8 +6629,8 @@ def _team_norm(s):
 def _team_url(path, where):
     """A pattern for PATH's GitHub address as team_href may have given it on any day: WHERE(path) gives (owner/repo or
     None for any, the repo-relative path, the refs the page may have named: the checkout's branch and its main); the
-    ref is one of those, else one segment; the whole path and the link's own anchor follow. None where WHERE places
-    nothing: no address counts."""
+    ref is one of those, else one segment, or with a fourth value true (a worktree's link: its branch may have moved)
+    any ref not below a known one; the whole path and the link's own anchor follow. None: WHERE places nothing."""
     w = where(path.partition("#")[0]) if where else None
     if not w or not w[1]:
         return None
@@ -6639,8 +6639,10 @@ def _team_url(path, where):
 
     def alt(xs):
         return "|".join(sorted({re.escape(x) for x in xs}))
+    ref = alt(quote(r, safe="/") for r in refs) if refs else r"[^/\s)#]+"
+    ref += r"|(?!(?:%s)/)[^\s)>#]+" % ref if len(w) > 3 and w[3] else ""
     return r"https://github\.com/%s/blob/(?:%s)/(?:%s)/?%s" % (
-        re.escape(slug) if slug else r"[^/\s)]+/[^/\s)]+", alt(quote(r, safe="/") for r in refs) if refs else r"[^/\s)#]+",
+        re.escape(slug) if slug else r"[^/\s)]+/[^/\s)]+", ref,
         alt((rel, quote(rel, safe="/"))), re.escape("#" + frag) if frag else "")
 
 
@@ -6736,6 +6738,97 @@ def team_unwire(data, text, where=None):
         if len(hits) == 1:
             c["quote"] = hits.pop()
     return data
+
+
+TEAM_TEXT_MARK = "team_text"   # in a team_text page's data beside `sha`, echoed in each of its Saves (S7 renders it)
+
+
+def _team_needs(sv):   # a Save the seam has yet to put back: marked and never put back, or put back from the working text
+    d = sv.get("data") if isinstance(sv, dict) else None
+    return isinstance(d, dict) and bool(d.get(TEAM_TEXT_MARK) and "room_data" not in sv
+                                        or sv.get("unwired") == "working" and d.get("sha"))
+
+
+def team_seam(key, pin, top=None, path=None, text=None):
+    """The seam (sheep-pages-carry S6): for doc KEY's page, a function giving a Save back in the doc's own form, or None
+    where the page is no Team's (team_read, with TOP the pin's repo_path, else the registry's clone; with none,
+    never_mirrored; a fence that will not read is a Team's). Only a Save carrying TEAM_TEXT_MARK is touched: a Save of
+    an older tab came in the doc's form. Its data is team_unwire'd against the doc at its `sha`, read in the pin's
+    checkout, its repo_path or TOP; the room's data stays as `room_data`, which save_event_id hashes, so every host
+    names the Save alike. A commit that will not read here: the key's branch's text (PATH, TEXT the caller read, else a
+    checkout on the branch), marked `unwired: working`, put back again from `room_data` once the commit reads."""
+    try:
+        repo, branch, rel = key_parts(key)
+    except Stop:
+        return None
+    pin = pin or {}
+    top = top or repo_tops({key: pin}).get(repo)
+    try:
+        if not (team_read(pin, top, key) if top is not None else never_mirrored(repo, rel)):
+            return None
+    except Exception:   # cq: broad-except a fence that will not read: a Team page's (fail closed)
+        pass
+    tops = [Path(x) for x in (pin.get("checkout"), pin.get("repo_path"), top) if x]
+    home = next((s for s in map(_repo_slug_of, [x for x in (pin.get("repo_path"), top) if x]) if s), None)
+    seen = {}   # each commit read once
+
+    def where(p):   # team_href's reading of a link: the doc's own repo, else no address counts (R15)
+        for c in local_candidates(p):
+            try:
+                d = c
+                while not d.exists() and d != d.parent:
+                    d = d.parent
+                r = _local_repo(d if d.is_dir() else d.parent) if d != d.parent else None
+                if r and home and r[1] == home:   # a worktree gone since the render reads as its file in the repo
+                    rel_p = (c.resolve() if c.exists() else c).relative_to(r[0]).as_posix()
+                    at = re.sub(r"^\.claude/worktrees/[^/]+/", "", rel_p)
+                    # gone, renamed or switched since the render: a worktree's address may name any branch
+                    wt = at != rel_p or "/.claude/worktrees/" in str(r[0])
+                    return home, at, tuple(x for x in (r[2], r[3], branch) if x), wt
+            except Exception:   # cq: broad-except a candidate that will not place: the next one, as _local_base
+                continue
+        return None
+
+    def text_of(sha):   # the doc at the Save's commit (helm's poll mirror too), else the branch's working text
+        if sha not in seen:
+            seen[sha] = read(sha)
+        return seen[sha]
+
+    def read(sha):
+        try:
+            view = origin_view(Path(top), branch, fetch_first=False) if sha and top is not None else None
+        except Exception:   # cq: broad-except no mirror read: the checkouts alone
+            view = None
+        for t in (tops + [Path(view[0])] if view else tops) if sha else ():
+            r = git(t, "show", "%s:%s" % (sha, rel), check=False)   # -C: a folder not there is a refusal, never a raise
+            if r.returncode == 0:
+                return r.stdout, "commit"
+        if text is not None:
+            return text, "working"
+        on = [t for t in tops if git(t, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip() == branch]
+        for f in ([Path(path)] if path else []) + [t / rel for t in on]:   # never another branch's copy
+            try:
+                return f.read_text(), "working"
+            except (OSError, ValueError):
+                continue
+        return None, None
+
+    def seam(sv):
+        if not _team_needs(sv):
+            return sv
+        raw = sv.get("room_data", sv["data"])
+        sha = raw.get("sha") if re.fullmatch(r"[0-9a-f]{7,64}", str(raw.get("sha") or "")) else None
+        doc, how = text_of(sha)
+        if doc is None or how == "working" and "room_data" in sv:
+            return sv
+        return dict(sv, data=team_unwire(raw, doc, where), room_data=raw, unwired=how)
+    return seam
+
+
+def team_seamed(saves, key, pin, top=None, path=None, text=None):
+    """SAVES with each the seam has yet to put back put back (team_seam), built only where one needs it."""
+    seam = team_seam(key, pin, top, path, text) if any(map(_team_needs, saves)) else None
+    return [seam(sv) for sv in saves] if seam else list(saves)
 
 
 def cell_text(c):
@@ -15038,6 +15131,10 @@ def drain_saves(mcp, key, space, wait=0, path=None, row=None, counts=None, miss=
         if not evs or top <= after:
             break
         after, wait = top, 0
+    # the seam (S6): a Team page's Saves in the doc's form, and those put back from the working text again
+    held_now = (pins().get(key) or {}).get("saves") or []
+    seamed = team_seamed(got + held_now, key, pins().get(key), path=path)
+    got, redo = seamed[:len(got)], {(s.get("seq"), s.get("at")): s for s in seamed[len(got):]}
     added = []
     if row is None and path:
         try:
@@ -15047,7 +15144,10 @@ def drain_saves(mcp, key, space, wait=0, path=None, row=None, counts=None, miss=
 
     def take(whole):
         pin = cur(whole)
-        held = whole.get("saves") or []
+        def better(sv):   # this drain's put-back, only over a Save stored raw or put back from the working text alone
+            r = redo.get((sv.get("seq"), sv.get("at"))) if _team_needs(sv) else None
+            return r if r and "room_data" in r and ("room_data" not in sv or r.get("unwired") == "commit") else sv
+        held = [better(sv) for sv in whole.get("saves") or []]
         have = {(sv.get("seq"), sv.get("at")) for sv in held}
         floor = 0 if restarted else int(pin.get("events_after") or 0)
         new = [sv for sv in got if (sv["seq"], sv["at"]) not in have
@@ -15404,8 +15504,11 @@ def fold_page_saves(top, rel, text, saves, applied=None, kept_out=None):
 
 
 def save_event_id(space, sv):
-    """Stable across a retry, including room restarts and two viewers' identical answers."""
+    """Stable across a retry, including room restarts and two viewers' identical answers. A Save the seam put back is
+    named by the data the room sent (`room_data`, team_seam), so a host that drained it raw names it alike (S6)."""
     import hashlib
+    if isinstance(sv, dict) and "room_data" in sv:
+        sv = dict({k: v for k, v in sv.items() if k not in ("room_data", "unwired")}, data=sv["room_data"])
     return hashlib.sha256(json.dumps([space, sv], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -15662,8 +15765,8 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         pin = dict(pin, **{k: away[k] for k in ("space", "url") + MISS_KEEPS[4:] if k in away})
     if separate_saves:
         pin = recover_save_progress(key, loc, pin)
-    saves = pin.get("saves") or []
     text = p.read_text() if p else loc["text"]
+    saves = team_seamed(pin.get("saves") or [], key, pin, top, p, text)   # one held raw (a let-go page's too): S6
     answers, taken, skipped = sheep_answers(threads, pin, doc=text, take=take)
     try:
         now, _ = answers_of(text)
@@ -17198,7 +17301,7 @@ def routed_check(key, text, space, pin=None, top=None, routing=(), log=True, new
         mcp = Mcp(k)
         threads = comment_threads(sheep_comments(mcp, k, space), sent=(pin or {}).get("sent"),
                                   team=team_read(pin, top, key))
-        saves = room_saves(mcp, space)
+        saves = team_seamed(room_saves(mcp, space), key, pin, top, text=text)
     except Stop as e:
         return "could not read %s's page (%s) — run it again" % (rel, str(e)[:120]), []
     held = [c for t in threads for c in [t] + t["replies"] if c.get("held") and c["text"].strip()]
@@ -17452,7 +17555,8 @@ def settle_save(memo, which, why):
         raise Stop("no SPACESHEEP_KEY here (environment, the config dir's regatta/.env, or the CLI's login)")
     if git(p.parent, "status", "--porcelain", "--", p.name).stdout.strip():
         raise Stop("%s has uncommitted changes — commit them first; nothing written" % p.name)
-    sv = next((sv for sv in room_saves(Mcp(k), pin["space"]) if which in (str(sv.get("seq")), save_stamp(sv))), None)
+    sv = next((sv for sv in team_seamed(room_saves(Mcp(k), pin["space"]), key, pin, top, p)
+               if which in (str(sv.get("seq")), save_stamp(sv))), None)
     if not sv:
         raise Stop("no Save %s in %s's room" % (which, rel))
     if not save_owed(sv, text, top, rel):
@@ -22520,7 +22624,7 @@ def lookout_gone(ev, kind, row, dry):
             # rabbit-holes S5 (D4-B): classify the Save's pick before seeding; card a `none` as a reopen and
             # seed nothing, and hand a picked Save to `keel held` through `pickup seed --save`
             pin_sv = event_pin(ev) or {}
-            saves = list(pin_sv.get("saves") or [])
+            saves = team_seamed(pin_sv.get("saves") or [], ev["doc"], pin_sv, text=doc_text)   # one held raw: here (S6)
             kept = []
             try:
                 merged, rep, viewers, refused = fold_page_saves(ref[0], ev["rel"], doc_text, saves, applied=pin_sv.get("applied"),
@@ -23288,7 +23392,8 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
             # Save taken in here and not pushed yet leaves it ahead
             gd, tip = newer_tip(top, branch) if top else (None, None)
             text = git(gd, "show", "%s:%s" % (tip, rel), check=False).stdout if top else ""
-            lacking = [sv for sv in pin.get("saves") or [] if text and save_lacks(sv, text)]
+            lacking = [sv for sv in team_seamed(pin.get("saves") or [], key, pin, top, text=text or None)   # one held raw (S6)
+                       if text and save_lacks(sv, text)]
             if lacking:
                 # every Save is taken in, whoever saved it; who did is recorded with it (the owner on S3's
                 # D1, 2026-10-21: "Every save taken in, just record who made it")
