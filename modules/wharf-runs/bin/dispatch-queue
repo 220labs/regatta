@@ -251,9 +251,11 @@ later call and the sweep, each op conditional on what it changes still being as 
 claim never rests on a stale view: even an entry only this host's outbox holds waits until the home
 answers, because the host may have been retired since its last fetch. The fired job's check (`mine`)
 also requires a current retirement read before starting. Its start permission, and the `started` word, are never
-deferred: a write of either that loses the lease, or that the home does not answer, is asked once more from a fresh
-read (start_retry; after a failed fetch the home reads down for DOWN_S, so that second ask fails at once, and the
-start fence's `mine --no-retry-down` asks again only on a lost lease), and a second loss exits 4, on which dispatch
+deferred: a write of either that loses the lease is asked again from a fresh read with a growing pause, within
+START_CONTEND_S and START_LOST_MAX, then exits 4 saying `contended:`, which dispatch hands back held as a wait with
+the claim's attempt refunded (`refused --contended`, queue-fire-race, 2026-12-15); one the home does not answer is
+asked once more (start_retry; after a failed fetch the home reads down for DOWN_S, so that second ask fails at once,
+and the start fence's `mine --no-retry-down` asks again only on a lost lease), and then exits 4, on which dispatch
 hands the claim back (`refused --start-held`, its claim_back) rather than leave it claimed with no run
 (queue-claim-dead, 2026-11-25). Every fetch into
 the cache clone, and the ref it moves after a push, holds the clone's lock: two fetches at once raced
@@ -489,7 +491,7 @@ MARK_AGE = 30 * 60       # a force mark older than this is not this turn's words
 TRIES = 3
 PUT_TRIES = 3            # S14: a put the home refuses, tried this many times before it is said not queued (exit 6)
 PUT_PAUSE = 5            # seconds before the first retry, twice that before the second; DISPATCH_QUEUE_PUT_PAUSE in the suites
-START_RETRY_PAUSE = 2    # queue-claim-dead: seconds, jittered, before a start's lost swap is tried once more; DISPATCH_QUEUE_START_PAUSE in the suites
+START_RETRY_PAUSE = 2    # queue-claim-dead: seconds, jittered: the first pause before a start's lost swap is asked again, doubling per lost ask up to START_PAUSE_MAX; DISPATCH_QUEUE_START_PAUSE in the suites
 # queue-fire-race (2026-12-15): a start word whose write keeps losing the lease to other hosts' writes is asked again,
 # with a growing jittered pause, for up to START_CONTEND_S in all (DISPATCH_QUEUE_START_CONTEND_S in the suites), and
 # at most START_LOST_MAX asks. One ask is one do() round of TRIES pushes; this host's queue.jsonl of 2026-12-01..15 put
@@ -2490,7 +2492,12 @@ class Hosts(Fleet):
             st, last = self.push(commit, base, guard=(qc, qb))
             if st == "ok":
                 return "pushed", ""
-            if st in ("down", "refused"):
+            if st == "refused":
+                # the home's own no, as Fleet.do records it: start_retry never reads it as a lost lease, though a
+                # ref-lock refusal's line (`cannot lock ref …: Permission denied`) matches PUSH_LOST
+                self.write_refused = last
+                break
+            if st == "down":
                 break
             time.sleep(random.uniform(0.2, 0.8) * (i + 1))
         raise Unreachable("start permission was not published: %s" % last)
@@ -15256,13 +15263,21 @@ def start_retry(s, x, what, qid, down=True):
     start lock) retries a confirmed lost lease only (the store's `contended`, or the home's lost-lease line), never a
     push that timed out, a busy clone lock or a 502: a second slow round would hold the lock past its waiters' 150 s
     (the landing reviews, 2026-11-26)."""
-    if getattr(s, "write_refused", None):
-        return False
     tl = _START_TALLY
+    if getattr(s, "write_refused", None):
+        # the home's own no is never contention: tallied as unanswered, so a lost ask before it never makes the
+        # word say `contended:` (the landing review, 2026-12-15)
+        tl["down"] += 1
+        return False
     t = time.monotonic()
     t0 = tl["t0"] if tl["t0"] is not None else t
     cost = t - (tl["ask_at"] if tl["ask_at"] is not None else t)
-    lost = bool(getattr(s, "contended", False) or PUSH_LOST.search(str(x).lower()))
+    # judged from this ask's own write: the store's `contended` is the last do()'s, and the next ask may fail at its
+    # view with no do() at all, so it is read once and cleared (a down home after one lost round is no lost lease)
+    contended = bool(getattr(s, "contended", False))
+    if contended:
+        s.contended = False
+    lost = bool(contended or PUSH_LOST.search(str(x).lower()))
     if lost:
         tl["lost"] += 1
     else:

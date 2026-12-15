@@ -364,6 +364,57 @@ ok(landed and e.get("state") == "claimed" and e.get("lease_n") == 42
    "  the claim minted 42 and its job names 42, never the guessed %d (lease_n=%s env=%s; %s)"
    % (int(e0.get("lease_n") or 0) + 1, e.get("lease_n"), env.get("DISPATCH_QUEUE_LEASE"), said.strip()[-160:]))
 
+# the landing review (2026-12-15): each ask is judged by its own write. A store's `contended` is the last do()'s, and an
+# ask that fails at its view runs no do(): a home gone down after one lost round is no lost lease, never `contended:`,
+# and never retried under --no-retry-down. The home's own no (write_refused, which Hosts.start_permission now records
+# as Fleet.do does) is never contention either, even after a lost ask or on a ref-lock line PUSH_LOST would match.
+class Store:
+    contended = False
+    write_refused = None
+
+
+lost_x = q.Unreachable(SHAPES["a stale-info reject"][2])
+down_x = q.Unreachable("fatal: unable to access '%s': Could not resolve host: github.com" % HOME_URL)
+lock_refused = q.Unreachable("start permission was not published: ! refs/regatta/queue [remote rejected] (cannot lock ref "
+                             "'refs/regatta/queue': Unable to create '/srv/queue.git/refs/regatta/queue.lock': Permission denied)")
+with patch.object(q.time, "sleep", lambda _s: None), patch.dict(os.environ, {"DISPATCH_QUEUE_START_PAUSE": "0"}):
+    s = Store()
+    q.start_ask(first=True)
+    s.contended = True
+    first = q.start_retry(s, lost_x, "started", "fleet:repo--sr", down=False)
+    q.start_ask()
+    again = q.start_retry(s, down_x, "started", "fleet:repo--sr", down=False)
+    line = q.start_unanswered(down_x, "queue fleet:repo--sr: unconfirmed — ")
+    ok(first and not again and q._START_TALLY["asks"] == 2 and q._START_TALLY["down"] == 1,
+       "a lost round, then a home that stops answering under --no-retry-down: retried once, never again (tally %s)"
+       % q._START_TALLY)
+    ok(not line.startswith(q.CONTENDED) and line.startswith("queue fleet:repo--sr: unconfirmed"),
+       "  said unconfirmed, never `contended:` (%s)" % line[:120])
+
+    s = Store()
+    q.start_ask(first=True)
+    first = q.start_retry(s, lost_x, "mine", "fleet:repo--sr")
+    q.start_ask()
+    s.write_refused = "pre-receive hook declined"
+    again = q.start_retry(s, q.Unreachable("! x [remote rejected] (pre-receive hook declined)"), "mine", "fleet:repo--sr")
+    line = q.start_unanswered(q.Unreachable("! x [remote rejected] (pre-receive hook declined)"))
+    ok(first and not again and not line.startswith(q.CONTENDED) and line.startswith("unreadable: "),
+       "a lost ask, then the home refuses this host's write: not retried, said unreadable, never `contended:` (%s)"
+       % line[:120])
+
+    s = Store()
+    s.write_refused = "cannot lock ref"
+    q.start_ask(first=True)
+    again = q.start_retry(s, lock_refused, "mine", "fleet:repo--sr")
+    line = q.start_unanswered(lock_refused)
+    ok(not again and q._START_TALLY["lost"] == 0 and not line.startswith(q.CONTENDED),
+       "a start permission the home refused (a ref lock it may not take): never asked again as a lost lease (%s)"
+       % line[:120])
+src = Path(QB).read_text()
+perm = src[src.index("    def start_permission(self, host):"):src.index("    def put(self, host, row, refresh=False):")]
+ok('if st == "refused":\n' in perm and "self.write_refused = last" in perm,
+   "  Hosts.start_permission records the home's no as write_refused, as Fleet.do does")
+
 reset()
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

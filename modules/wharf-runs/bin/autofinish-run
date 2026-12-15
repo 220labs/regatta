@@ -5407,8 +5407,12 @@ def queued_main(argv):
         # goes back queued by its own conditional word, held for this Mac's next claim and any host's (dispatch's
         # claim_back), never read as stale and left `claimed` with no run until the sweep's stall. A word that lost the
         # lease at every ask is contention: `--contended` gives the claim's attempt back
-        said = (out or err or "exit %d" % rc)[-200:]
+        # the head kept and the whole short: helm's stalls key on the contended head in last_refusal, and the cap
+        # readers on the waiting words that end `why`, which `--why` cuts at 300 (the landing review, 2026-12-15: the
+        # `cannot lock ref … but expected` line runs ~300 characters, and its tail alone lost the head)
+        said = (out or err or "exit %d" % rc).strip()
         contended = CONTENDED_HEAD in (out or "")
+        said = (CONTENDED_HEAD + " … " + said[-(160 - len(CONTENDED_HEAD) - 3):]) if contended else said[-160:]
         why = "the queue did not authorize %s (%s); the next step waits for a run to end" % (a.qid, said)
         brc, bout, berr = queue_word("refused", a.qid, "--label", label, "--why", why[:300], "--start-held",
                                      "--cls", "wait", "--code", "queue-contended" if contended else "queue-unread",

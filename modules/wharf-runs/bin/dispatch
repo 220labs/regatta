@@ -4076,7 +4076,7 @@ queue_unreserve() {
 # (--no-retry-down: a second slow round would hold the lock past them). An unanswered one (exit 4: its write lost the
 # swap at every ask, said `contended:`, or the home did not read) hands the claim back queued
 # (claim_back), never ends the entry; a moved/stale one (exit 3) is not this job's to move and starts nothing.
-qstarted=0; qstarted_word=""
+qstarted=0; qstarted_word=""; qspawned=0
 queue_start_fence() {
   local fq="${fromq:-}" fl="${DISPATCH_LABEL:-}" fw frc=0
   [ -z "${landq:-}" ] || { fq="$landq"; fl="$qlabel"; }
@@ -5365,8 +5365,10 @@ cleanup() {
   # s5-finish-fence-signal (2026-12-05): a signal after a queued finish's start fence (`started`: the entry running)
   # and before its CLI spawned (no cpid). `failed` would tombstone the finish at its tip though nothing ran (end_claim
   # keeps a running finish's tombstone); it goes back queued, held, as a screen that never started does
-  # (rc_screen_fail's lock_back), a wait: a shutdown is no fault of the finish nor of this host
-  if [ -n "$qsig" ] && [ -n "$landq" ] && [ -z "$fromq" ] && [ "${qstarted:-0}" = 1 ] && [ -z "${cpid:-}" ] \
+  # (rc_screen_fail's lock_back), a wait: a shutdown is no fault of the finish nor of this host. Judged by the spawn
+  # (qspawned), never an empty cpid: the rc road reads cpid only after a pid poll of up to 10 s while its detached
+  # screen may already run the /finish, which a hand-back would let a second claim start again (the landing review)
+  if [ -n "$qsig" ] && [ -n "$landq" ] && [ -z "$fromq" ] && [ "${qstarted:-0}" = 1 ] && [ "${qspawned:-0}" = 0 ] \
       && [ "$qdone" = 0 ] && [ "$dry" = 0 ]; then
     set_fail_class wait signal
     lock_why="a signal ended the start of $landq on $self_host after its start fence, before its CLI started"
@@ -5937,6 +5939,7 @@ run_headless() {   # $prompt in $wt — with the start lock held; drops it once 
   # CLAUDE_UNATTENDED reaches its hooks: checkpoint.py keeps the run read-only on live systems.
   local hpf="$state.claude-pid" hw; rm -f "$hpf" "$state.cut"; hw=($(hpf_env "$hpf"))
   base_took   # a session starts on the base merge: from here only a road that ends it before a turn takes it back
+  qspawned=1   # from here a CLI may run though cpid is not read yet (cleanup's s5-finish-fence-signal hand-back)
   (cd "$wt" && exec env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS "${SKIPPER_UNSET[@]}" -u DISPATCH_REPO "${renv[@]}" "${chain[@]}" ${hw[@]+"${hw[@]}"} "${CL[@]}" -p "$prompt" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} --model "$model" --effort "$effort" --permission-mode auto --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}" --output-format text) 3>&- 4>&- &
   kpid=$!; cpid=$(pid_of_claude "$kpid" "$hpf"); chain_record
   record mode=headless background="$bgeff" branch="$branch" repo="$repo" topic="$topic" session="$sid" ${lresume:+resumed_from="$lresume"} pid="$cpid" proc_start="$(pstart "$cpid")" started="$(date +%s)" log="$log" wt="$wt" \
@@ -6335,6 +6338,7 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   runner="$cache/$scr.sh"; pidf="$cache/$scr.$sid.pid"
   rm -f "$pidf.claude"   # claude-host's answer of an earlier run must not be read as this one's
   runner_text "$1" "$2" "$sname" "$pidf" > "$runner"
+  qspawned=1   # the screen's run may start claude during the pid poll below, before cpid is read
   TERM=xterm-256color LANG="${LANG:-en_US.UTF-8}" "$S" -U -dmS "$scr" /bin/bash "$runner" || { rc_screen_fail "screen did not start"; return 1; }
   base_took
   for _ in $(seq 1 20); do [ -s "$pidf" ] && break; sleep 0.5; done

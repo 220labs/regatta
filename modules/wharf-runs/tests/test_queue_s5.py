@@ -414,7 +414,9 @@ def test_stale_info_start_retry_and_reserve_ttl():
     qid = "fleet:" + e["key"]
     fake_git2, seen2 = _stale_info_git(99)
     buf2 = io.StringIO()
+    # do()'s own pauses between lost pushes skipped too: 18 of them, and the bound under test is clocked, not slept
     with patch.object(q.Fleet, "git", fake_git2), patch.object(q, "now", return_value=10020), \
+            patch.object(q.time, "sleep", lambda _s: None), \
             patch.dict(os.environ, {"DISPATCH_HOST": "laptop", "DISPATCH_QUEUE_START_PAUSE": "0"}), \
             contextlib.redirect_stdout(buf2):
         rc2 = q.main(["started", qid, "--label", e["job"], "--session", "s-s2b",
