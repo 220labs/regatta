@@ -3,14 +3,18 @@
 
     autofinish-run WORKTREE --by board --signed FILE [--dry]   a land the owner signed on the board (A board land, below)
     autofinish-run WORKTREE [--rule A|B|C|D|E|L|M] [--by sweep|override|brief|typed|yolo|dnd|chain|ship|handed|lander|tidy|yard]
-                   [--road refinish|login|limit|stand|main-red|done] [--merge | --hold]
+                   [--road refinish|login|limit|stand|main-red|done|red] [--merge | --hold]
                    [--digest D] [--session ID] [--on here] [--priority high|force] [--dry]
     autofinish-run notify [WORKTREE]      the run's own session: whom to message, and the text (below)
-    autofinish-run lander VERB …          the lander's store: show|hold|lift|stuck|reset|spend|armed|stand|handover (below)
+    autofinish-run lander VERB …          the lander's store: show|hold|lift|stuck|reset|spend|armed|stand|handover|verdict (below)
     autofinish-run lander handover --worktree W --summary CHECK_OUT --body-file REPORT [--dry]
                                          this worktree's unattended finish: record a pending verdict, then pr ready
+    autofinish-run lander verdict (--worktree W | --repo R --branch B) [--dry]
+                                         judge one pending verdict record and take at most one move (exits 0/3/8/9);
+                                         by branch, a record whose worktree sync.py removed settles from the primary
     autofinish-run lander armed --road verdict [--worktree W]
                                          reads helm's VERDICT_ROAD switch (off until finish-two-phase S4)
+    autofinish-run verdict-wait           reads `wharf-runs/verdict-wait` (hours, default 6; `limits` trial reader)
     autofinish-run queued QID --repo R --branch B   a claimed finish's start: its launchd job's verb (Where, below)
     autofinish-run landing-road [--host H] [--band B|any]   this host's `wharf-runs/landing-road`, by band (The yard, below)
     autofinish-run waiter                 detach()'s exec'd grandchild, its spec in AUTOFINISH_WAITER_SPEC; never typed
@@ -260,9 +264,10 @@ per-model limit, a lander run (its road has its own caps) or an unread origin; `
 chain cap (CHAIN_RELAUNCHES per stop lineage, per host: a relaunch on a stop's curated or pushed tip carries the count
 of the tip it stopped from, chain_runs) bounds it, and the tick's relaunch stays the fallback.
 The store, `lander.json` in autofinish's state dir beside `armed` (this Mac's; AUTOFINISH_STATE_DIR), keyed
-`<repo key>/<branch>`: {first_stop, starts, relaunches: {login, limit, stand}, reruns, refinishes, rounds, round_at
+`<repo key>/<branch>`: {first_stop, starts, relaunches: {login, limit, stand, red}, reruns, refinishes, rounds, round_at
 (the round's spend time, cleared by its refund), refusals: {tip, n, first, last, by, logged}, hold: {label, head,
-reason, started, session}, state}, every write under flock on
+reason, started, session}, verdict: {head, tree, pr, at, session} (a hand-over's, which `lander verdict` moves;
+plus green_at, unarmed_at, merge_tried, from_heads), state}, every write under flock on
 `lander.json.lock`, through a rename; a file that does not parse, or an entry with a key in a shape no writer makes,
 refuses every start that is not a person's, makes `lander armed` say no, and is never written over: a malformed entry
 bar a `reset` of its own key, a file that does not parse bar `reset --aside`, which sets it aside and clears every
@@ -657,7 +662,7 @@ WAITER = "autofinish-waiter.json"   # {"pid", "start"}: the detached waiter, for
 NOTIFY = "autofinish-notify.json"   # {"session", "targets", "ts"}: who `notify` tells (the header)
 KEYS = ("started", "session", "tip", "by", "rule", "window", "account", "ended", "outcome", "pr", "gate")
 OPTIONAL_KEYS = ("merge", "hold", "keel_hold", "host", "from", "eff_mode", "land_mode", "arm",
-                 "pushed", "end_tip", "base", "base_tip", "queue", "land_by", "automerge", "road", "priority", "hold_from", "handover", "owed", "prev_stop", "attended", "ready_head", "ready_heads", "ready_pr", "ready_branch", "queue_job_id", "queue_lease_n", "dials")   # written only when set: a launch without --merge or a hold keeps the file it always had
+                 "pushed", "end_tip", "base", "base_tip", "queue", "land_by", "automerge", "road", "priority", "hold_from", "handover", "owed", "prev_stop", "attended", "ready_head", "ready_heads", "ready_pr", "ready_branch", "queue_job_id", "queue_lease_n", "dials", "merged_at")   # written only when set: a launch without --merge or a hold keeps the file it always had
 # hold_from: the session whose hold this run carries rather than judged (a chain or lander relaunch, a retry of a died
 # or refused run), so a later retry carries only a hold no rule of its own would recompute (the S1 landing's review:
 # a sweep's own mode-ask hold, refused by dispatch, outlived the owner's raise of the mode)
@@ -687,14 +692,25 @@ CHAIN_KEEPS = LAND_BY + ("brief", "ship", HANDED, "lander")   # the launches a c
 # The lander (stuck-ships S1, docs/stuck-ships-2026-10-31.md; the header's "The lander"): its roads, their caps, the
 # one store, and the exits a road's refusal takes beside today's 3
 LANDER = "lander.json"   # this Mac's, in autofinish's state dir beside `armed`, keyed <repo key>/<branch>
-ROADS = ("refinish", "login", "limit", "stand", "main-red", "done")
-ROAD_CAPS = {"refinish": 2, "login": 1, "limit": 1, "stand": 1, "main-red": 1, "done": 1}   # done is per tip; the others per branch
+ROADS = ("refinish", "login", "limit", "stand", "main-red", "done", "red")
+ROAD_CAPS = {"refinish": 2, "login": 1, "limit": 1, "stand": 1, "main-red": 1, "done": 1, "red": 1}   # done is per tip; the others per branch
 SPEND_CAPS = {"reruns": 2, "rounds": 1}   # reruns spent through `lander spend` by pr stuck (S4); rounds by `lander round` (S5)
 HOLD_REASONS = ("refinish", "relaunch", "round")
 LANDER_HOLD = "lander-hold"
 STUCK_RC = 9       # state `stuck`, or the road's cap spent: the owner's (never 1, a crash; never 7; never 6, the
                    # origin gate's ORIGIN_RC, which cold_prompt blocks on)
 DEAD_ROAD_RC = 8   # the road's predicate can never hold (a hold label, no D-list doc): raised once (S3)
+VERDICT_WAIT_KEY = "wharf-runs/verdict-wait"   # limits: plain whole hours (1-168, default 6; R10)
+VERDICT_WAIT_DEFAULT, VERDICT_WAIT_MAX = 6, 168
+UNARMED_WAIT_S = 10 * 60   # green PR left unarmed this long before `pr merge --verdict` (R13)
+GREEN_RAISE_S = 30 * 60    # green PR unmerged this long raised once, still watched
+VERDICT_RED_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
+VERDICT_RUN_ID_RE = re.compile(r"/actions/runs/(\d+)")
+RESTACK_MARK = "<!-- pr-restack tip=%s -->"
+RESTACK_DONE = "<!-- pr-restack pushed=%s -->"
+RESTACK_RED = "<!-- pr-restack red=%s -->"
+RESTACK_RED_FROM = "<!-- pr-restack red-from=%s -->"
+RESTACK_RERUN = "<!-- pr-restack rerun=%s -->"
 REFUSAL_LOG_S = 3600   # a same-tip refusal is logged once an hour per branch; every one is counted in lander.json
 # the usage-limit end, as `autofinished` keeps it: `You've hit your 5-hour limit · resets 9pm` (and weekly/session:
 # S4_RE's windows, which `account pick` judges; an Opus/Sonnet/Fable or bare limit stays out, revision 10).
@@ -879,6 +895,8 @@ class Tree:
 
 
 def read_state(t):
+    if not getattr(t, "state_dir", None):
+        return None   # a GoneTree (lander verdict --repo/--branch): its autofinish.json went with its worktree
     try:
         with open(os.path.join(t.state_dir, STATE)) as f:
             st = json.load(f)
@@ -1173,7 +1191,7 @@ def lander_key(primary, branch):
 
 
 def fresh_entry():
-    return {"first_stop": None, "starts": 0, "relaunches": {"login": 0, "limit": 0, "stand": 0}, "reruns": 0,
+    return {"first_stop": None, "starts": 0, "relaunches": {"login": 0, "limit": 0, "stand": 0, "red": 0}, "reruns": 0,
             "refinishes": 0, "rounds": 0, "refusals": None, "hold": None, "state": None}
 
 
@@ -1890,6 +1908,71 @@ def keel_unread(af, t, doc):
     return "keel status failed for %s (exit %d): the stand road waits" % (doc, r.returncode), 3
 
 
+def road_red(t, prev):
+    """(e): finish-two-phase S3 (R8): the verdict record's head has a required check that ran and failed,
+    not a job GitHub never started (R9), and `pr restack` has no move left; the hold comes first."""
+    e = lander_entry(t)
+    v = e.get("verdict")
+    if not isinstance(v, dict):
+        return Refusal("no verdict record on %s: the red road takes a handed-over head" % t.branch)
+    s = slug(t)
+    if not s:
+        return Refusal("origin is not on GitHub: the red road cannot read PR #%s" % v["pr"], DEAD_ROAD_RC)
+    st_code, pr = common.api("GET", "/repos/%s/pulls/%d" % (s, v["pr"]))
+    if st_code != 200 or not isinstance(pr, dict):
+        return Refusal("PR #%s did not read (HTTP %s): the red road waits" % (v["pr"], st_code or "none"))
+    if pr.get("state") != "open" or pr.get("merged") is True or pr.get("merged_at") is not None:
+        return Refusal("PR #%s is no longer open and unmerged: the red road waits" % v["pr"])
+    labels = pr_labels(pr)
+    if labels is None:
+        return Refusal("PR #%s's labels could not be read: the red road waits" % v["pr"])
+    if common.HOLD["name"] in labels:
+        return Refusal("PR #%s is labelled `hold`: it lands by the owner's tap, never by the red road" % v["pr"],
+                       DEAD_ROAD_RC)
+    if pr.get("draft") is True:
+        return Refusal("PR #%s is a draft: the red road takes a ready PR" % v["pr"], DEAD_ROAD_RC)
+    if pr.get("draft") is not False:
+        return Refusal("PR #%s's draft flag did not read: the red road waits" % v["pr"])
+    if str(pr.get("mergeable_state") or "").lower() == "dirty":
+        return Refusal("PR #%s reads DIRTY: the refinish road takes it, not the red road" % v["pr"])
+    base = main_of(t)
+    pr_head_obj = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+    pr_base_obj = pr.get("base") if isinstance(pr.get("base"), dict) else {}
+    head, pr_ref, pr_base = pr_head_obj.get("sha"), pr_head_obj.get("ref"), pr_base_obj.get("ref")
+    if not isinstance(pr_ref, str) or not pr_ref or not isinstance(pr_base, str) or not pr_base:
+        return Refusal("PR #%s's head/base refs did not read: the red road waits" % v["pr"])
+    if pr_base != base or pr_ref != t.branch:
+        return Refusal("PR #%s no longer targets %s from %s: the red road stops" % (v["pr"], base, t.branch),
+                       DEAD_ROAD_RC)
+    if head != v["head"] or t.tip != v["head"]:
+        return Refusal("PR #%s's head %s or worktree %s is not the recorded verdict head %s: the red road waits" % (
+            v["pr"], str(head)[:7], t.tip[:7], v["head"][:7]))
+    contexts, why = _verdict_required(t, s, base)
+    if why:
+        return Refusal(why + ": the red road waits")
+    results = [_verdict_check_context(s, v["head"], c) for c in contexts]
+    unread = [r["why"] for r in results if r["state"] == "unread"]
+    if unread:
+        return Refusal("; ".join(unread) + ": the red road waits")
+    if any(r["state"] == "pending" for r in results):
+        return Refusal("required check(s) still pending on %s: the red road waits" % v["head"][:7])
+    failed = [r for r in results if r["state"] == "failed"]
+    if not failed:
+        return Refusal("no required check ran and failed on %s: the red road waits" % v["head"][:7])
+    ns_state, ns_info = _verdict_never_started(s, v["head"], failed)
+    if ns_state == "unread":
+        return Refusal("required check(s) on %s could not be judged for never-started (%s): the red road waits" % (
+            v["head"][:7], ns_info))
+    if ns_state == "never":
+        return Refusal("required check(s) on %s never started on GitHub: the local road, not the red road" % v["head"][:7])
+    has_move, move_why = _verdict_restack_move(t, s, v["pr"], v["head"], base, failed, dry=getattr(t, "dry_pred", False))
+    if has_move is None:
+        return Refusal("pr restack state unread (%s): the red road waits" % move_why)
+    if has_move:
+        return Refusal("pr restack still has a move (%s): the red road waits" % move_why)
+    return None
+
+
 def road_main_red(t, prev):
     if prev.get("gate") != "main-red":
         return Refusal("the last stop is no main-red wait")
@@ -2139,7 +2222,7 @@ def done_let_go(t):
 
 
 ROAD_PREDICATES = {"refinish": road_refinish, "login": road_login, "limit": road_limit, "stand": road_stand,
-                   "main-red": road_main_red, "done": road_done}
+                   "main-red": road_main_red, "done": road_done, "red": road_red}
 STOP_KEYS = ("session", "started", "tip", "by", "rule", "host", "land_by", "eff_mode", "hold", "account", "ended", "outcome", "pr", "gate",
              "base", "base_tip", "pushed", "end_tip", "keel_hold", "hold_from", "handover", "owed", "priority")   # pushed: the refinish road's HEAD test on a kept stop (moved_since_stop)
 
@@ -2267,7 +2350,18 @@ def moved_since_stop(t, prev, road):
     Markdown only (including a set's entry, whose Status stamp need not hold D-items). Anything else is new work, the sweep's to judge;
     `refinish` the tip its run pushed, where it recorded one (the PR's head then: pr_detail's test reads it now)."""
     tip = prev.get("tip")
+    if road == "red":
+        v = lander_entry(t).get("verdict")
+        if not isinstance(v, dict):
+            return Refusal("no verdict record on %s: the red road takes a handed-over head" % t.branch)
+        if t.tip != v["head"]:
+            return Refusal("HEAD %s is not the recorded verdict head %s: the red road takes the verdict's head only"
+                           % (t.tip[:7], v["head"][:7]))
+        return None
     if road == "refinish":
+        v = lander_entry(t).get("verdict")
+        if isinstance(v, dict) and v.get("head") == t.tip:
+            return None
         pushed = prev.get("pushed")
         if pushed and pushed != t.tip:
             return Refusal("HEAD %s is not the tip %s its last run pushed: the work since is the sweep's to judge, not "
@@ -6357,6 +6451,8 @@ def main(argv):
         return lander_cmd(argv[1:])
     if argv[:1] == ["landing-road"]:
         return landing_road_cmd(argv[1:])
+    if argv[:1] == ["verdict-wait"]:
+        return verdict_wait_cmd(argv[1:])
     if argv[:1] == ["waiter"] and WAITER_SPEC in os.environ:   # a worktree named `waiter` stays a finish
         return waiter_main()
     ap = argparse.ArgumentParser(prog="autofinish-run", description=__doc__.split("\n\n")[0])
@@ -7503,6 +7599,1191 @@ def lander_handover(t, summary, body_file, dry=False, here=False, local=False):
         return 3, "refused: hand-over facts or store did not read (%s)" % e
 
 
+def verdict_wait_hours():
+    """(hours, why) for `wharf-runs/verdict-wait` (R10): whole hours 1..168, default 6."""
+    try:
+        lines, bad = common.config_read(VERDICT_WAIT_KEY)
+    except (OSError, ValueError) as e:
+        return VERDICT_WAIT_DEFAULT, "%s does not read (%s)" % (VERDICT_WAIT_KEY, type(e).__name__)
+    if bad and not lines:
+        return VERDICT_WAIT_DEFAULT, "%s does not read (%s)" % (VERDICT_WAIT_KEY, bad)
+    if not lines:
+        return VERDICT_WAIT_DEFAULT, None
+    toks, noted, in_paren = [], False, False
+    for line in lines:
+        if noted:
+            break
+        for tok in line.split():
+            if in_paren:
+                if tok.endswith(")"):
+                    in_paren = False
+                continue
+            if tok.startswith("#"):
+                if toks or line == "#":
+                    noted = True
+                break
+            if tok.startswith("("):
+                if not tok.endswith(")"):
+                    in_paren = True
+                continue
+            toks.append(tok)
+    if not toks:
+        return VERDICT_WAIT_DEFAULT, None
+    raw = toks[0]
+    if len(toks) > 1 or not re.fullmatch(r"[1-9][0-9]*", raw) or int(raw) > VERDICT_WAIT_MAX:
+        return VERDICT_WAIT_DEFAULT, "%s must be whole hours from 1 to %d (got %r)" % (
+            VERDICT_WAIT_KEY, VERDICT_WAIT_MAX, " ".join(toks))
+    return int(raw), None
+
+
+def verdict_wait_cmd(argv):
+    """`autofinish-run verdict-wait`: trial reader for `wharf-runs/verdict-wait` (limits)."""
+    ap = argparse.ArgumentParser(prog="autofinish-run verdict-wait")
+    ap.parse_args(argv)
+    hours, why = verdict_wait_hours()
+    if why:
+        print("autofinish-run: %s" % why, file=sys.stderr)
+        return 2
+    print(hours)
+    return 0
+
+
+def _api_pages(path, field=None, limit=20):
+    """All REST pages for PATH (list, or dict[FIELD]), or None on error/truncation."""
+    out = []
+    sep = "&" if "?" in path else "?"
+    for page in range(1, limit + 1):
+        st, body = common.api("GET", "%s%sper_page=100&page=%d" % (path, sep, page))
+        rows = body.get(field) if field and isinstance(body, dict) else body if not field else None
+        if st != 200 or not isinstance(rows, list) or any(not isinstance(x, dict) for x in rows):
+            return None
+        out.extend(rows)
+        if len(rows) < 100:
+            return out
+    return None
+
+
+def _verdict_required(t, s, base):
+    """(sorted required contexts, why) for BASE: live protection required and matching main-protection.json."""
+    live = common.required_contexts(s, base)
+    if not live:
+        return None, "required status checks on %s did not read or are empty" % base
+    rc, text, _ = quiet_git(t.path, "show", "refs/remotes/origin/%s:.github/main-protection.json" % base)
+    if rc or not text.strip():
+        return None, "main's required protection contexts do not read"
+    try:
+        rule = json.loads(text)["required_status_checks"]
+        expected = set(rule.get("contexts") or []) | {r["context"] for r in rule.get("checks") or []}
+        if any(not isinstance(c, str) or not c for c in expected):
+            raise ValueError("invalid contexts")
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None, "main's required protection contexts do not read"
+    if not expected:
+        return None, "main's required protection contexts are empty"
+    if not expected <= set(live):
+        return None, "live protection on %s is missing main's required contexts" % base
+    return sorted(set(live)), None
+
+
+def _verdict_run_made(s, run_id):
+    """(created_epoch, status, conclusion) for Actions run RUN_ID, or (None, None, None)."""
+    st, body = common.api("GET", "/repos/%s/actions/runs/%s" % (s, run_id))
+    if st != 200 or not isinstance(body, dict):
+        return None, None, None
+    at = _when(body.get("created_at"))
+    return (at.timestamp() if at else None), body.get("status"), body.get("conclusion")
+
+
+def _verdict_check_status(s, sha, ctx):
+    """Read required context CTX from commit status when no non-skipped check run exists."""
+    st, body = common.api("GET", "/repos/%s/commits/%s/status?per_page=100" % (s, sha))
+    if st != 200 or not isinstance(body, dict):
+        return {"ctx": ctx, "state": "unread", "why": "commit status for %s did not read" % ctx}
+    x = next((r for r in body.get("statuses") or [] if isinstance(r, dict) and r.get("context") == ctx), None)
+    if x is None:
+        return {"ctx": ctx, "state": "pending", "why": "%s has not reported yet" % ctx}
+    state = str(x.get("state") or "").lower()
+    if state == "pending":
+        return {"ctx": ctx, "state": "pending", "why": "%s is pending" % ctx}
+    if state == "success":
+        done = _when(x.get("updated_at") or x.get("created_at"))
+        return {"ctx": ctx, "state": "green", "completed_at": done.timestamp() if done else None}
+    if state not in ("failure", "error"):
+        return {"ctx": ctx, "state": "unread", "why": "%s has unknown state %r" % (ctx, state)}
+    m = VERDICT_RUN_ID_RE.search(str(x.get("target_url") or ""))
+    run_id = m.group(1) if m else None
+    if run_id:
+        _, rstatus, rconcl = _verdict_run_made(s, run_id)
+        if rstatus is None:
+            return {"ctx": ctx, "state": "unread", "why": "Actions run %s for %s did not read" % (run_id, ctx)}
+        if rstatus != "completed":
+            return {"ctx": ctx, "state": "pending", "why": "Actions run %s for %s is still running" % (run_id, ctx)}
+        if rconcl == "cancelled":
+            return {"ctx": ctx, "state": "cancelled", "why": "%s was cancelled" % ctx}
+    return {"ctx": ctx, "state": "failed", "made": None, "run_id": run_id, "tests_head": True,
+            "status_row": x, "why": "%s ended %s" % (ctx, state)}
+
+
+def _verdict_check_context(s, sha, ctx):
+    """Judge one required context on SHA from check-runs, falling back to commit status."""
+    q = urllib.parse.quote(ctx, safe="")
+    runs = _api_pages("/repos/%s/commits/%s/check-runs?check_name=%s&filter=all" % (s, sha, q), "check_runs", limit=100)
+    if runs is None:
+        return {"ctx": ctx, "state": "unread", "why": "check runs for %s did not read" % ctx}
+    runs = sorted((r for r in runs if r.get("conclusion") != "skipped"),
+                  key=lambda r: int(r.get("id") or 0), reverse=True)
+    if not runs:
+        return _verdict_check_status(s, sha, ctx)
+    if any(str(r.get("status") or "").lower() != "completed" for r in runs):
+        return {"ctx": ctx, "state": "pending", "why": "%s is still running" % ctx}
+    r = runs[0]
+    concl = str(r.get("conclusion") or "").lower()
+    if concl in ("success", "neutral"):
+        done = _when(r.get("completed_at"))
+        return {"ctx": ctx, "state": "green", "completed_at": done.timestamp() if done else None}
+    if concl == "cancelled":
+        return {"ctx": ctx, "state": "cancelled", "why": "%s was cancelled" % ctx}
+    if concl not in VERDICT_RED_CONCLUSIONS:
+        return {"ctx": ctx, "state": "unread", "why": "%s has unknown conclusion %r" % (ctx, concl)}
+    m = VERDICT_RUN_ID_RE.search(str(r.get("details_url") or ""))
+    run_id = m.group(1) if m else None
+    started = _when(r.get("started_at"))
+    made = started.timestamp() if started else None
+    if run_id:
+        rmade, rstatus, _ = _verdict_run_made(s, run_id)
+        if rstatus is None:
+            return {"ctx": ctx, "state": "unread", "why": "Actions run %s for %s did not read" % (run_id, ctx)}
+        if rstatus != "completed":
+            return {"ctx": ctx, "state": "pending", "why": "Actions run %s for %s is still running" % (run_id, ctx)}
+        if rmade is not None:
+            made = rmade
+    return {"ctx": ctx, "state": "failed", "made": made, "run_id": run_id, "tests_head": False,
+            "runs": runs, "why": "%s ended %s" % (ctx, concl)}
+
+
+def _verdict_earlier_attempt_ran(s, job):
+    """'ran' when an earlier completed non-green attempt ran, 'none' when none did, 'unread' on bad/unread data."""
+    raw = job.get("run_attempt")
+    if raw is None:
+        attempt = 1
+    elif isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        return "unread"
+    else:
+        attempt = raw
+    if attempt <= 1:
+        return "none"
+    run_id, name = job.get("run_id"), job.get("name")
+    if not run_id or not isinstance(name, str) or not name:
+        return "unread"
+    for a in range(1, attempt):
+        jobs = _api_pages("/repos/%s/actions/runs/%s/attempts/%d/jobs" % (s, run_id, a), "jobs")
+        if jobs is None:
+            return "unread"
+        prev = next((j for j in jobs if j.get("name") == name), None)
+        if (prev and prev.get("status") == "completed"
+                and prev.get("conclusion") not in ("success", "skipped", "neutral")
+                and (prev.get("steps") or prev.get("runner_name") or prev.get("runner_id"))):
+            return "ran"
+    return "none"
+
+
+def _verdict_job_why(s, job_id, startup=False):
+    """('never', why) on D1-A proof (completed, no steps, no runner, NOT_STARTED_RE annotation, no failed earlier attempt), ('ran', ''), or ('unread', why)."""
+    said_re = getattr(common, "NOT_STARTED_RE", None)
+    if not job_id or said_re is None or not hasattr(common, "job_not_started"):
+        return "unread", "job_not_started unavailable"
+    st, job = common.api("GET", "/repos/%s/actions/jobs/%s" % (s, job_id))
+    if st == 404:
+        if not startup:
+            return "ran", ""
+        st_a, anns = common.api("GET", "/repos/%s/check-runs/%s/annotations?per_page=100" % (s, job_id))
+        if st_a == 404:
+            return "ran", ""
+        if st_a != 200 or not isinstance(anns, list):
+            return "unread", "annotations for check run %s did not read (HTTP %s)" % (job_id, st_a or "none")
+        for a in anns:
+            msg = str(a.get("message") or "") if isinstance(a, dict) else ""
+            if said_re.search(msg):
+                return "never", msg.splitlines()[0][:160]
+        return "ran", ""
+    if st != 200 or not isinstance(job, dict):
+        return "unread", "Actions job %s did not read (HTTP %s)" % (job_id, st or "none")
+    if job.get("status") != "completed" or job.get("steps") or job.get("runner_name") or job.get("runner_id"):
+        return "ran", ""
+    st_a, anns = common.api("GET", "/repos/%s/check-runs/%s/annotations?per_page=100" % (s, job_id))
+    if st_a != 200 or not isinstance(anns, list):
+        return "unread", "annotations for job %s did not read (HTTP %s)" % (job_id, st_a or "none")
+    if not any(isinstance(a, dict) and said_re.search(str(a.get("message") or "")) for a in anns):
+        return "ran", ""
+    earlier = _verdict_earlier_attempt_ran(s, job)
+    if earlier == "unread":
+        return "unread", "earlier attempts for job %s did not read" % job_id
+    if earlier == "ran":
+        return "ran", ""
+    why = common.job_not_started(job, anns)
+    return ("never", why) if why else ("ran", "")
+
+
+def _verdict_job_never_ran(s, job_id):
+    """'never' when JOB_ID completed with no steps, no runner and no earlier failed attempt; 'ran' or 'unread'."""
+    if not job_id:
+        return "unread"
+    st, job = common.api("GET", "/repos/%s/actions/jobs/%s" % (s, job_id))
+    if st == 404:
+        return "ran"
+    if st != 200 or not isinstance(job, dict):
+        return "unread"
+    if job.get("status") != "completed" or job.get("steps") or job.get("runner_name") or job.get("runner_id"):
+        return "ran"
+    earlier = _verdict_earlier_attempt_ran(s, job)
+    return "never" if earlier == "none" else earlier
+
+
+def _verdict_run_unstarted(s, run_id, allow_cancel=False):
+    """('never', why) when every non-green completed job of RUN_ID never started, ('ran', ''), or ('unread', why)."""
+    _, rstatus, _ = _verdict_run_made(s, run_id)
+    if rstatus is None:
+        return "unread", "Actions run %s did not read" % run_id
+    if rstatus != "completed":
+        return "ran", ""
+    jobs = _api_pages("/repos/%s/actions/runs/%s/jobs" % (s, run_id), "jobs")
+    if jobs is None:
+        return "unread", "jobs for Actions run %s did not read" % run_id
+    bad = [j for j in jobs if j.get("status") == "completed"
+           and j.get("conclusion") not in ("success", "skipped", "neutral")]
+    if not bad:
+        return "ran", ""
+    whys = []
+    for j in bad:
+        st, w = _verdict_job_why(s, j.get("id"))
+        if st == "unread":
+            return "unread", w
+        if st == "ran" and allow_cancel:
+            nr = _verdict_job_never_ran(s, j.get("id"))
+            if nr == "unread":
+                return "unread", "job %s of run %s did not read" % (j.get("id"), run_id)
+            if nr == "never":
+                st, w = "never", "cancelled before starting"
+        if st != "never":
+            return "ran", ""
+        whys.append(w)
+    return "never", whys[0]
+
+
+def _verdict_never_started(s, sha, failed_rows):
+    """('never', {ctx: why}) when EVERY failed required context never started (R9), ('ran', None), or ('unread', why)."""
+    if not failed_rows:
+        return "ran", None
+    if not hasattr(common, "job_not_started"):
+        # a core older than regatta#1108 cannot tell a billing stop from a red: wait, never spend the red road on it
+        return "unread", "job_not_started unavailable"
+    out = {}
+    for row in failed_rows:
+        ctx = row["ctx"]
+        if "runs" in row:
+            runs = row["runs"]
+            head_run = runs[0]
+            concl = head_run.get("conclusion")
+            if concl not in ("failure", "startup_failure"):
+                return "ran", None
+            if not row.get("run_id") and concl != "startup_failure":
+                return "ran", None
+            st, why = _verdict_job_why(s, head_run.get("id"), startup=(concl == "startup_failure"))
+            if st != "never":
+                return st, (why if st == "unread" else None)
+            for older in runs[1:]:
+                if older.get("conclusion") in ("success", "neutral"):
+                    break
+                ost, ow = _verdict_job_why(s, older.get("id"), startup=(older.get("conclusion") == "startup_failure"))
+                if ost == "never":
+                    continue
+                if ost == "unread":
+                    return "unread", ow
+                nr = _verdict_job_never_ran(s, older.get("id"))
+                if nr == "unread":
+                    return "unread", "older job %s did not read" % older.get("id")
+                if nr != "never":
+                    return "ran", None
+            out[ctx] = why
+        else:
+            rid = row.get("run_id")
+            if not rid:
+                return "ran", None
+            st, why = _verdict_run_unstarted(s, rid)
+            if st != "never":
+                return st, (why if st == "unread" else None)
+            every = _api_pages("/repos/%s/commits/%s/statuses" % (s, sha))
+            if every is None:
+                return "unread", "commit statuses for %s did not read" % ctx
+            seen = {rid}
+            for y in every:
+                if y.get("context") != ctx or y.get("state") == "pending":
+                    continue
+                if y.get("state") == "success":
+                    break
+                m = VERDICT_RUN_ID_RE.search(str(y.get("target_url") or ""))
+                if not m:
+                    return "ran", None
+                if m.group(1) in seen:
+                    continue
+                seen.add(m.group(1))
+                ost, ow = _verdict_run_unstarted(s, m.group(1), allow_cancel=True)
+                if ost != "never":
+                    return ost, (ow if ost == "unread" else None)
+            out[ctx] = why
+    return ("never", out) if out else ("ran", None)
+
+
+def _verdict_restack_move(t, s, pr_num, sha, base, failed_rows, dry=False):
+    """(has_move, why): True while `pr restack` still has a rebase or rerun move, False when none, None if unread."""
+    ref = "refs/remotes/origin/%s" % base
+    if not dry:
+        heads = remote_heads(t, base)
+        if heads is None or not heads.get(base):
+            return None, "origin's %s did not read" % base
+        if git(t.primary, "rev-parse", "--verify", "--quiet", ref) != heads[base]:
+            if not fetch_main(t):
+                return None, "could not fetch origin/%s" % base
+    base_tip = git(t.primary, "rev-parse", "--verify", "--quiet", ref)
+    fork = git(t.primary, "merge-base", ref, sha) if base_tip else ""
+    ct = git(t.primary, "log", "-1", "--format=%ct", ref) if base_tip else ""
+    if not (base_tip and fork and ct.isdigit()):
+        return None, "origin/%s or its fork with %s does not read" % (base, sha[:8])
+    landed, behind = int(ct), fork != base_tip
+    made = [r["made"] for r in failed_rows if r.get("made") is not None and not r.get("tests_head")]
+    stale = bool((made and landed > min(made)) or (behind and any(r.get("tests_head") for r in failed_rows)))
+    comments = _api_pages("/repos/%s/issues/%d/comments" % (s, pr_num))
+    if comments is None:
+        return None, "PR #%d comments did not read" % pr_num
+    said = lambda mark: any(mark in str(c.get("body") or "") for c in comments)
+    if stale:
+        if said(RESTACK_RED % sha) or said(RESTACK_RED_FROM % sha) or said(RESTACK_MARK % sha):
+            return False, None
+        return True, "red on stale base %s: pr restack can rebase" % base
+    ids = sorted({r["run_id"] for r in failed_rows if r.get("run_id")})
+    fresh = [i for i in ids if not said(RESTACK_RERUN % i)]
+    if fresh:
+        return True, "pr restack can rerun failed jobs of run %s" % ", ".join(fresh)
+    return False, None
+
+
+def _verdict_own_logins():
+    """Lowercased logins `pr restack` pushes as (token's own + repos.json machine_account + helm/mention owner), or None if unread."""
+    st, me = common.api("GET", "/user")
+    if st != 200 or not isinstance(me, dict) or not me.get("login"):
+        return None
+    out = {str(me["login"]).lower()}
+    reg = common.repos_json()
+    if reg is not None:
+        try:
+            if reg.exists() or reg.is_symlink():
+                data = json.loads(reg.read_text())
+                if not isinstance(data, dict):
+                    return None
+                machine = data.get("machine_account")
+                if isinstance(machine, str) and machine:
+                    out.add(machine.lower())
+        except (OSError, ValueError):
+            return None
+    try:
+        lines, bad = common.config_read("helm/mention")
+    except (OSError, ValueError):
+        return None
+    if bad and not lines:
+        return None
+    mention = (lines[0] if lines else "").strip()
+    if mention:
+        m = (re.search(r"@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\b", mention)
+             or re.fullmatch(r"([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))", mention))
+        if m:
+            out.add(m.group(1).lower())
+    return out
+
+
+def _verdict_carry_base(t, ref, pr_head, pr=None):
+    """Base commit for `pr carry`: REF normally, or the pre-merge base when PR_HEAD is already an ancestor of REF."""
+    if quiet_git(t.primary, "merge-base", "--is-ancestor", pr_head, ref)[0] != 0:
+        return ref
+    mc = (pr or {}).get("merge_commit_sha") if isinstance(pr, dict) else None
+    if isinstance(mc, str) and mc:
+        rc, out, _ = quiet_git(t.primary, "rev-list", "--parents", "-n", "1", mc)
+        parts = out.split() if rc == 0 else []
+        if len(parts) >= 3 and pr_head in parts[2:]:
+            return parts[1]
+    rc, out, _ = quiet_git(t.primary, "rev-list", "--first-parent", "--parents", "-n", "200", ref)
+    if rc == 0:
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 3 and pr_head in parts[2:]:
+                return parts[1]
+    bsha = ((pr or {}).get("base") or {}).get("sha") if isinstance(pr, dict) and isinstance(pr.get("base"), dict) else None
+    if (isinstance(bsha, str) and bsha
+            and quiet_git(t.primary, "cat-file", "-e", bsha + "^{commit}")[0] == 0
+            and quiet_git(t.primary, "merge-base", "--is-ancestor", pr_head, bsha)[0] != 0):
+        return bsha
+    return None
+
+
+def _verdict_restack_follow(t, s, v, pr_head, base, dry=False, pr=None):
+    """(ok, why): True when PR_HEAD is a verified `pr restack` push from v['head'], False when foreign, None if unread."""
+    logins = _verdict_own_logins()
+    if logins is None:
+        return None, "GitHub could not say whose token this is"
+    comments = _api_pages("/repos/%s/issues/%d/comments" % (s, v["pr"]))
+    if comments is None:
+        return None, "PR #%d comments did not read" % v["pr"]
+    mark = RESTACK_DONE % pr_head
+    marked = any(mark in str(c.get("body") or "")
+                 and isinstance(c.get("user"), dict)
+                 and str(c["user"].get("login") or "").lower() in logins for c in comments)
+    if not marked:
+        return False, "no pr-restack pushed=%s mark from an own login" % pr_head[:12]
+    ref = "refs/remotes/origin/%s" % base
+    heads = remote_heads(t, base)
+    if heads is None or not heads.get(base):
+        return None, "origin's %s did not read" % base
+    want_base = heads[base]
+    base_stale = git(t.primary, "rev-parse", "--verify", "--quiet", ref) != want_base
+    have_new = quiet_git(t.primary, "cat-file", "-e", pr_head + "^{commit}")[0] == 0
+    have_old = quiet_git(t.primary, "cat-file", "-e", v["head"] + "^{commit}")[0] == 0
+    if base_stale or not (have_new and have_old):
+        if dry:
+            return None, "origin/%s or head %s is not fetched here yet" % (base, pr_head[:12])
+        if base_stale:
+            rc_b, _, _ = quiet_git(t.primary, "fetch", "-q", "--no-tags", "origin",
+                                   "+refs/heads/%s:%s" % (base, ref), timeout=120)
+            if rc_b or git(t.primary, "rev-parse", "--verify", "--quiet", ref) != want_base:
+                return None, "origin/%s could not be fetched to verify pr carry" % base
+        if not have_new:
+            quiet_git(t.primary, "fetch", "-q", "--no-tags", "origin",
+                      "+refs/heads/%s:refs/remotes/origin/%s" % (t.branch, t.branch), timeout=120)
+            if quiet_git(t.primary, "cat-file", "-e", pr_head + "^{commit}")[0]:
+                quiet_git(t.primary, "fetch", "-q", "--no-tags", "--refmap=", "origin",
+                          "refs/pull/%d/head" % v["pr"], timeout=120)
+        if not have_old:
+            quiet_git(t.primary, "fetch", "-q", "--no-tags", "--refmap=", "origin", v["head"], timeout=120)
+        if (quiet_git(t.primary, "cat-file", "-e", pr_head + "^{commit}")[0]
+                or quiet_git(t.primary, "cat-file", "-e", v["head"] + "^{commit}")[0]):
+            return None, "head %s or %s could not be fetched to verify pr carry" % (pr_head[:12], v["head"][:12])
+    carry_base = _verdict_carry_base(t, ref, pr_head, pr=pr)
+    if not carry_base:
+        return None, "pre-merge base for %s could not be determined" % pr_head[:12]
+    tool = pr_bin()
+    if not tool:
+        return None, "wharf's pr is not installed"
+    try:
+        # --restack: restack's own proof of the patch, not CI's carry, which runs a same-module main change again
+        # (regatta#1319) and so would read restack's own push as foreign (the build review, round 1)
+        r = subprocess.run([sys.executable, str(tool), "carry", v["head"], pr_head, "--base", carry_base, "--restack"],
+                           cwd=t.path, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, "pr carry did not run (%s)" % type(e).__name__
+    out = (r.stdout or r.stderr).strip().splitlines()
+    line = out[-1] if out else "pr carry exit %d" % r.returncode
+    if r.returncode == 0 and line.startswith("CARRY "):
+        return True, line
+    if r.returncode == 1 and line.startswith("RUN "):
+        return False, line
+    return None, line   # unread (exit 2), or a pr without --restack: wait, never clear
+
+
+def _verdict_clear(t, v):
+    key = lander_key(t.primary, t.branch)
+    lander_update(key, lambda e: e.pop("verdict", None) if e.get("verdict") == v else None)
+
+
+def _verdict_update(t, v, new_v):
+    key = lander_key(t.primary, t.branch)
+    moved = [False]
+
+    def _apply(e):
+        if e.get("verdict") == v:
+            e["verdict"] = new_v
+            moved[0] = True
+
+    lander_update(key, _apply)
+    return moved[0]
+
+
+VERDICT_ROW_GRACE_S = 600   # record() writes the ended state before it appends the run's rotation row
+
+
+def _verdict_row_of(t, v, r):
+    return (r.get("session") == v["session"] and r.get("branch") == t.branch
+            and r.get("pr") in (None, v["pr"]) and same_checkout(r, {"primary": t.primary, "repo": t.repo}))
+
+
+def _verdict_row_owed(t, v, st):
+    """True while the handover run ended moments ago and its rotation row is not written yet: record() writes the
+    ended state, then (an account read and the transcript's cost later) the row, so a settle read in between would
+    find no row to mark and leave it `landing` null for good (the build review, round 1). Waits VERDICT_ROW_GRACE_S
+    past the state's `ended`; after that a missing row is named on the settle's line, never waited on."""
+    if not (isinstance(st, dict) and st.get("session") == v["session"]):
+        return False
+    ended = _when(st.get("ended"))
+    if ended is None or (datetime.datetime.now(datetime.timezone.utc) - ended).total_seconds() > VERDICT_ROW_GRACE_S:
+        return False
+    try:
+        with rotation_lock() as path:
+            return not any(_verdict_row_of(t, v, r) for r in read_rows(path))
+    except OSError:
+        return False
+
+
+def _verdict_settle_rotation(t, v, merged_at):
+    """Mark the handover run's rotation row settled with merged_at; False when no row of the run was found."""
+    with rotation_lock() as path:
+        rows = read_rows(path)
+        changed = found = False
+        for r in rows:
+            if _verdict_row_of(t, v, r):
+                found = True
+                if r.get("landing") is None:
+                    r["landing"] = "settled"
+                    r["landing_why"] = None
+                    r["merged_at"] = merged_at
+                    if r.get("pr") is None:
+                        r["pr"] = v["pr"]
+                    if not r.get("pushed"):
+                        r["pushed"] = v["head"]
+                    changed = True
+        if changed:
+            tmp = "%s.%d" % (path, os.getpid())
+            with open(tmp, "w") as f:
+                f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+            os.replace(tmp, path)
+    return found
+
+
+def _verdict_launched_line(t, v):
+    """True when the branch's last `autofinished` line is already a launch of this PR: an earlier settle whose clear
+    failed (the verdict's next call settles again), or sync.py's settle_landed, which appends the same line for a stop
+    whose PR merged later (the fix round of the S3 finish review, findings 3 and 4)."""
+    entries = [e for e in common.autofinished(t.common) if e["branch"] == t.branch]
+    if not entries or entries[-1]["outcome"] not in common.LAUNCHED_OUTCOMES:
+        return False
+    return (entries[-1]["detail"].split() or [""])[0] == "#%d" % v["pr"]
+
+
+def _verdict_logged(t, v):
+    """True when today's log already holds this settle's launched line: RUN_LAUNCHED counts toward the launch door, so a
+    settle run again after its clear failed must not count the one PR twice (the S3 finish review, finding 3)."""
+    try:
+        with open(os.path.join(LOGS, "autofinish-%s.log" % log_day())) as f:
+            text = f.read()
+    except OSError:
+        return False
+    said = "via=verdict settled on PR #%d merge" % v["pr"]
+    head = " run %s %s launched" % (t.repo, t.branch)
+    return any(head in line and said in line and "session=%s " % str(v["session"])[:8] in line
+               for line in text.splitlines())
+
+
+def _verdict_settle(t, v, pr, dry=False):
+    """R7: PR merged at the recorded head — settle state, autofinished, rotation, day log, carried, clear verdict.
+    Each write is idempotent, as the clear comes last and may fail (a store that does not read, its compare-and-set
+    missing): the state and the rotation row are set only where not settled yet, and the autofinished and day lines are
+    skipped where they stand already, so the next call's settle writes nothing twice (the S3 finish review)."""
+    dt = _when(pr.get("merged_at"))
+    merged_at = dt.astimezone().isoformat(timespec="seconds") if dt else now_iso()
+    if dry:
+        return 0, "would settle PR #%d at %s as launched (merged %s)" % (v["pr"], v["head"][:12], merged_at)
+    notes = []
+    st = read_state(t)
+    if _verdict_row_owed(t, v, st):
+        return 3, "PR #%d merged at %s; the run's rotation row is not written yet: settle waits" % (
+            v["pr"], v["head"][:12])
+    if isinstance(st, dict) and st.get("session") == v["session"]:
+        st.update(outcome="launched", gate=None, pr=v["pr"], merged_at=merged_at,
+                  pushed=v["head"], ended=st.get("ended") or merged_at)
+        try:
+            write_state(t, st)
+        except OSError as e:
+            notes.append("state not written (%s)" % type(e).__name__)
+    elif getattr(t, "gone", False):
+        notes.append("no state: its worktree is gone")
+    if not _verdict_launched_line(t, v):
+        try:
+            os.makedirs(os.path.join(t.common, "claude"), exist_ok=True)
+            with open(os.path.join(t.common, "claude", RECORD), "a") as f:
+                f.write(record_line(merged_at, "launched", t.branch, None, v["pr"], "", v["head"]) + "\n")
+        except OSError as e:
+            notes.append("autofinished not written (%s)" % type(e).__name__)
+    try:
+        if not _verdict_settle_rotation(t, v, merged_at):
+            notes.append("rotation row not found")
+    except OSError as e:
+        notes.append("rotation not settled (%s)" % type(e).__name__)
+    tool = None if getattr(t, "gone", False) else pr_bin()
+    if getattr(t, "gone", False):
+        # `pr carried` reads the carries record in the branch's own git dir, which went with its worktree
+        notes.append("carries not read: its worktree is gone")
+    if tool:
+        try:
+            r = subprocess.run([sys.executable, str(tool), "carried", "--launched-via", str(v["pr"])],
+                               cwd=t.path, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+            if r.returncode:
+                notes.append("pr carried exit %d" % r.returncode)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            notes.append("pr carried failed (%s)" % type(e).__name__)
+    st_info = st if isinstance(st, dict) and st.get("session") == v["session"] else {}
+    if not _verdict_logged(t, v):
+        log(common.RUN_END % (
+            now_iso(), t.repo, t.branch, "launched", "", " pr=#%d" % v["pr"],
+            str(v["session"])[:8], v["head"][:7], st_info.get("rule") or "-",
+            st_info.get("by") or "lander", st_info.get("account") or "-",
+            "via=verdict settled on PR #%d merge at %s" % (v["pr"], merged_at),
+            "; " + "; ".join(notes) if notes else ""))
+    _verdict_clear(t, v)
+    kick_backlog()
+    return 0, "settled PR #%d at %s as launched (merged %s)" % (v["pr"], v["head"][:12], merged_at)
+
+
+# A refusal the next call may meet no more: GitHub's 405 "Base branch was modified. Review and try the merge again."
+# (two merges into main seconds apart), a 5xx or 429 named as a status (common.merge_pr says `HTTP <st>` where GitHub
+# sends no message), a lost connection. A bare number is never one: `#502` in a PR's text is no status (the S3 finish
+# review, finding 5).
+_TRANSIENT_MERGE_RE = re.compile(
+    r"base branch was modified|try the merge again"
+    r"|\b(?:HTTP|GitHub|status|code)\s*:?\s*(?:None|0|429|5\d\d)\b"
+    r"|\btimed?\s*out\b|\bconnection\s+(?:reset|refused|aborted|error)\b|\btemporar(?:y|ily)\b"
+    r"|\b(?:bad gateway|service unavailable|server error)\b",
+    re.I,
+)
+
+
+def _verdict_run_merge(t, v, tool, green_age):
+    """Claim merge_tried via CAS and run `pr merge --verdict --head <sha>` once; clear only on transient errors."""
+    marked = dict(v, merge_tried=v["head"])
+    if not _verdict_update(t, v, marked):
+        return 3, "PR #%d verdict changed concurrently: verdict waits" % v["pr"]
+    v = marked
+    env = dict(os.environ, CLAUDE_CODE_SESSION_ID=v["session"], REGATTA_UNATTENDED="1")
+    try:
+        r = subprocess.run([sys.executable, str(tool), "merge", "--verdict", "--head", v["head"]],
+                           cwd=t.path, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+        rc, out = r.returncode, (r.stdout + "\n" + r.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        pref = "overdue: " if green_age >= GREEN_RAISE_S else ""
+        return 3, "%spr merge did not answer on PR #%d (%s): verdict waits" % (pref, v["pr"], type(e).__name__)
+    lines = [l for l in out.splitlines() if l.strip()]
+    first = lines[0] if lines else "pr merge exited %d" % rc
+    if rc == 0:
+        return 0, "merged PR #%d at %s — %s" % (v["pr"], v["head"][:12], first[:200])
+    head_line = next((l for l in lines if l.startswith(("pr: NOT", "pr: merge refused"))), first)
+    pref = "overdue: " if green_age >= GREEN_RAISE_S else ""
+    if "still running" in out:
+        _verdict_update(t, v, {k: val for k, val in v.items() if k != "merge_tried"})
+        return 3, "%sPR #%d checks still running (%s): verdict waits" % (pref, v["pr"], head_line[:200])
+    if head_line.startswith("pr: NOT"):
+        # a head that moved during the merge wait (a restack's push) is no re-judge refusal: the next call reads the
+        # new head and follows or clears it (R11), so a false owner's card is never raised (the S3 landing's review)
+        sl = slug(t)
+        st_code, now = common.api("GET", "/repos/%s/pulls/%d" % (sl, v["pr"])) if sl else (None, None)
+        moved = (((now or {}).get("head") or {}).get("sha") if st_code == 200 and isinstance(now, dict) else None)
+        if moved and moved != v["head"]:
+            return 3, "PR #%d head moved to %s during the merge (%s): verdict re-reads" % (
+                v["pr"], moved[:12], head_line[:200])
+        return DEAD_ROAD_RC, "PR #%d merge refused by pr re-judge: %s" % (v["pr"], head_line[:200])
+    if head_line.startswith("pr: merge refused"):
+        if _TRANSIENT_MERGE_RE.search(out):
+            _verdict_update(t, v, {k: val for k, val in v.items() if k != "merge_tried"})
+            return 3, "%sPR #%d merge temporarily refused (%s): verdict waits" % (pref, v["pr"], head_line[:200])
+        return 3, "%sPR #%d merge refused (%s): verdict waits" % (pref, v["pr"], head_line[:200])
+    return 3, "%spr merge outcome uncertain on PR #%d: %s — verdict waits" % (pref, v["pr"], head_line[:200])
+
+
+def _verdict_green(t, v, pr, green_done, dry=False):
+    """Row 5: required checks green, still open — wait if armed; merge once via `pr merge --verdict` after 10 min unarmed; overdue after 30 min."""
+    if "auto_merge" not in pr:
+        return 3, "PR #%d auto_merge did not read: verdict waits" % v["pr"]
+    now = time.time()
+    v_at = _when(v.get("at"))
+    v_at_ts = v_at.timestamp() if v_at else None
+    g_at = _when(v.get("green_at"))
+    if g_at:
+        green_since = g_at.timestamp()
+    elif green_done is not None:
+        green_since = max(v_at_ts, green_done) if v_at_ts is not None else green_done
+    else:
+        green_since = now
+    if not g_at and not dry:
+        updated = dict(v, green_at=datetime.datetime.fromtimestamp(green_since, datetime.timezone.utc).isoformat())
+        if not _verdict_update(t, v, updated):
+            return 3, "PR #%d verdict changed concurrently: verdict waits" % v["pr"]
+        v = updated
+    green_age = max(0.0, now - green_since)
+    if pr["auto_merge"] is not None:
+        if v.get("unarmed_at") and not dry:
+            cleared_u = {k: val for k, val in v.items() if k != "unarmed_at"}
+            if not _verdict_update(t, v, cleared_u):
+                return 3, "PR #%d verdict changed concurrently: verdict waits" % v["pr"]
+            v = cleared_u
+        if green_age >= GREEN_RAISE_S:
+            return 3, "overdue: PR #%d head %s is green with auto-merge armed for %d min — still watched" % (
+                v["pr"], v["head"][:12], int(green_age // 60))
+        return 3, "PR #%d head %s is green and auto-merge is armed: verdict waits" % (v["pr"], v["head"][:12])
+    u_at = _when(v.get("unarmed_at"))
+    if u_at is None:
+        if not dry:
+            marked_u = dict(v, unarmed_at=now_iso())
+            if not _verdict_update(t, v, marked_u):
+                return 3, "PR #%d verdict changed concurrently: verdict waits" % v["pr"]
+            v = marked_u
+        unarmed_age = 0.0
+    else:
+        unarmed_age = max(0.0, now - u_at.timestamp())
+    if unarmed_age < UNARMED_WAIT_S:
+        if green_age >= GREEN_RAISE_S:
+            return 3, "overdue: PR #%d head %s is green and unmerged for %d min (unarmed %d min) — still watched" % (
+                v["pr"], v["head"][:12], int(green_age // 60), int(unarmed_age // 60))
+        return 3, "PR #%d head %s is green and unarmed (%d min < 10 min): verdict waits" % (
+            v["pr"], v["head"][:12], int(unarmed_age // 60))
+    if v.get("merge_tried") == v["head"]:
+        if green_age >= GREEN_RAISE_S:
+            return 3, "overdue: PR #%d head %s is green and unmerged for %d min (merge already tried) — still watched" % (
+                v["pr"], v["head"][:12], int(green_age // 60))
+        return 3, "PR #%d head %s is green and unarmed (merge already tried): verdict waits" % (v["pr"], v["head"][:12])
+    if t.tip != v["head"] and not dry:
+        _verdict_ensure_tree(t, v)
+    if t.tip != v["head"]:
+        if green_age >= GREEN_RAISE_S:
+            return 3, "overdue: PR #%d head %s is green and unmerged for %d min (worktree HEAD %s != %s) — still watched" % (
+                v["pr"], v["head"][:12], int(green_age // 60), t.tip[:12], v["head"][:12])
+        return 3, "worktree HEAD %s is not recorded head %s: verdict waits" % (t.tip[:12], v["head"][:12])
+    st = read_state(t)
+    if not isinstance(st, dict) or st.get("session") != v["session"]:
+        return DEAD_ROAD_RC, "PR #%d has no matching autofinish record for session %s: cannot merge under its rights" % (
+            v["pr"], str(v["session"])[:8])
+    tool = pr_bin()
+    if not tool:
+        return 3, "wharf's pr is not installed: verdict waits"
+    try:
+        if "--verdict" not in pathlib.Path(tool).read_text(errors="replace"):
+            return 3, "wharf's pr predates --verdict: cannot re-judge ended run record"
+    except OSError:
+        return 3, "wharf's pr could not be read: verdict waits"
+    if dry:
+        return 0, "would merge PR #%d at %s via pr merge --verdict (green, unarmed %d min)" % (
+            v["pr"], v["head"][:12], int(unarmed_age // 60))
+    return _verdict_run_merge(t, v, tool, green_age)
+
+
+def _verdict_start_red(t, e, v, failed_names, dry=False):
+    """Row 7: required check ran and failed, no `pr restack` move left — start `--by lander --road red` (cap 1)."""
+    if e.get("state") == "stuck":
+        return STUCK_RC, "%s is stuck past the lander's caps: no red road until reset" % t.branch
+    prev = read_state(t)
+    e, why = settle_refused_spend(t, prev, e, "red", dry)
+    if why:
+        return 3, str(why)
+    if road_spent(e, "red") >= ROAD_CAPS["red"]:
+        return STUCK_RC, "the red road is spent on %s (%d of %d): stuck, the owner's" % (
+            t.branch, road_spent(e, "red"), ROAD_CAPS["red"])
+    why = automerge_refusal(t)
+    if why:
+        return why.rc, str(why)
+    if t.tip != v["head"] and not dry:
+        _verdict_ensure_tree(t, v)
+    if t.tip != v["head"]:
+        return 3, "worktree HEAD %s is not recorded head %s: red road waits" % (t.tip[:12], v["head"][:12])
+    if dry:
+        return 0, "would start --by lander --road red on %s (PR #%d, %s)" % (t.branch, v["pr"], failed_names)
+    stop = road_stop(prev, e) or {}
+    cmd = [t.path, "--by", "lander", "--road", "red"]
+    if stop.get("rule") in tuple("ABCDELM"):
+        cmd += ["--rule", stop["rule"]]
+    # In-process, as the lander cases stand in for the start's account pick and detach. Hardened by the S3 finish
+    # review (finding 6): the environment main() sets (the login's token and config dir) is put back, a SystemExit or
+    # any fault of the start is a wait with its words, never a usage refusal of the verb (lander_cmd's ValueError is
+    # exit 2), and every line the start said but its last goes to stderr, so the caller keeps its detail.
+    buf = io.StringIO()
+    env = dict(os.environ)
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc = main(cmd)
+    except SystemExit as e:
+        rc = e.code if isinstance(e.code, int) else 2
+        if e.code is not None and not isinstance(e.code, int):
+            buf.write("%s\n" % e.code)
+    except Exception as e:  # noqa: BLE001  # cq: broad-except the start's own fault is a wait the tick reads, never the verb's usage
+        rc = 3
+        buf.write("the red road's start failed (%s: %s)\n" % (type(e).__name__, str(e)[:200]))
+    finally:
+        os.environ.clear()
+        os.environ.update(env)
+    lines = [l.strip() for l in buf.getvalue().splitlines() if l.strip()]
+    said = lines[-1] if lines else "exit %d" % rc
+    for line in lines[:-1]:
+        print(line, file=sys.stderr)
+    if rc in (0, DEAD_ROAD_RC, STUCK_RC):
+        return rc, said
+    return 3, said
+
+
+def verdict_local_road(t, v, pr, unstarted, dry=False):
+    """Row 9 (R9): GitHub never started a required job — S6 replaces this with check --verify and detached check --local."""
+    names = ", ".join(sorted(unstarted))
+    why = next(iter(unstarted.values()))
+    # until S6 runs the local line, a head whose required job never started has no verdict: raised past verdict-wait
+    # like any other such wait (R10; the S3 finish review, finding 7)
+    return _verdict_no_verdict(v, "never started: " + names,
+                               "local road: PR #%d head %s required check(s) %s never started on GitHub (%s) — verdict "
+                               "waits" % (v["pr"], v["head"][:12], names, why))
+
+
+def _added_in_the_way(where, old_head, new_head):
+    """Paths NEW_HEAD adds over OLD_HEAD that stand untracked or ignored in WHERE (a file, a link, or a file where it
+    adds a folder): git's own moves overwrite an ignored one without a word (traps-overlay; dispatch's base merge reads
+    the same list). None when nothing stands in the way, a reason string otherwise, a git that cannot answer included."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
+    try:
+        r = subprocess.run(["git", "-C", where, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=A",
+                            old_head, new_head], capture_output=True, timeout=60, env=env, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "the paths %s adds did not read (%s)" % (new_head[:12], type(e).__name__)
+    if r.returncode:
+        return "the paths %s adds did not read" % new_head[:12]
+    tracked = {}
+
+    def at_head(rel):
+        if rel not in tracked:
+            try:
+                tracked[rel] = subprocess.run(["git", "-C", where, "cat-file", "-e", "HEAD:" + rel], capture_output=True,
+                                              env=env, stdin=subprocess.DEVNULL, timeout=30).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                tracked[rel] = False   # not known to be HEAD's: a path standing there blocks, the safe side
+        return tracked[rel]
+    inway = []
+    for raw in r.stdout.split(b"\0"):
+        if not raw:
+            continue
+        rel = os.fsdecode(raw)
+        parts = rel.split("/")
+        # a folder the new head adds where a file or link stands blocks as surely as the path itself
+        for i in range(1, len(parts) + 1):
+            sub = "/".join(parts[:i])
+            full = os.path.join(where, sub)
+            if i < len(parts) and os.path.isdir(full) and not os.path.islink(full):
+                continue
+            if os.path.lexists(full) and not at_head(sub):
+                inway.append(sub)
+            break
+        if len(inway) >= 3:
+            break
+    if inway:
+        return "%s adds a path that stands untracked or ignored here (%s): the tree stays" % (
+            new_head[:12], " ".join(sorted(set(inway))))
+    return None
+
+
+def _verdict_follow_tree(t, old_head, new_head):
+    """Move a clean, unlocked worktree at OLD_HEAD onto restacked NEW_HEAD under the start lock; error string on failure."""
+    if t.tip != old_head:
+        return "moved"
+    held = take_start_lock(t)
+    if not held:
+        return "start lock busy"
+    try:
+        if git(t.path, "rev-parse", "--verify", "--quiet", "HEAD") != old_head or lock_refusal(t, None, False):
+            return "locked or moved"
+        dirty, err = porcelain_dirty(t.path, timeout=30)
+        if err or dirty:
+            return err or "dirty"
+        blocked = _added_in_the_way(t.path, old_head, new_head)
+        if blocked:
+            return blocked
+        rel = tip_relation(t.path, old_head, new_head)
+        try:
+            if rel == "behind":
+                return fast_forward(t.path, new_head, timeout=TREE_MOVE_MAX_S)
+            if rel == "apart":
+                # stale_move prints its moved line to stdout: inside `lander verdict` that would sit before the
+                # verb's own line, which the tick reads as the stream's last (the S3 finish review, finding 8)
+                with contextlib.redirect_stdout(sys.stderr):
+                    return stale_move(t, new_head, t.branch)
+            if rel == "equal":
+                return None
+            return "cannot move worktree (%s)" % (rel or "unknown")
+        except (OutOfTime, OSError) as exc:
+            return str(exc) or type(exc).__name__
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(held)
+
+
+def _verdict_ensure_tree(t, v):
+    """Retry moving a clean, unlocked worktree onto v['head'] ONLY when t.tip is a verified prior verdict head."""
+    want_head = v["head"]
+    if t.tip == want_head:
+        return True
+    allowed = [h for h in (v.get("from_heads") or ()) if isinstance(h, str) and h]
+    if t.tip not in allowed:
+        return False
+    if quiet_git(t.primary, "cat-file", "-e", want_head + "^{commit}")[0]:
+        quiet_git(t.primary, "fetch", "-q", "--no-tags", "origin",
+                  "+refs/heads/%s:refs/remotes/origin/%s" % (t.branch, t.branch), timeout=120)
+        if v.get("pr") and quiet_git(t.primary, "cat-file", "-e", want_head + "^{commit}")[0]:
+            quiet_git(t.primary, "fetch", "-q", "--no-tags", "--refmap=", "origin",
+                      "refs/pull/%d/head" % v["pr"], timeout=120)
+        if quiet_git(t.primary, "cat-file", "-e", want_head + "^{commit}")[0]:
+            return False
+    err = _verdict_follow_tree(t, t.tip, want_head)
+    if err:
+        return False
+    tip = git(t.path, "rev-parse", "--verify", "--quiet", "HEAD")
+    if tip:
+        t.tip = tip
+    return t.tip == want_head
+
+
+def _verdict_next_record(v, pr_head, new_tree):
+    """Build the next verdict record after a verified restack, preserving prior heads for safe tree follow."""
+    prior = [h for h in (v.get("from_heads") or ()) if isinstance(h, str) and h]
+    if v["head"] not in prior:
+        prior.append(v["head"])
+    # first_at: the hand-over's time, carried through every follow, so R10's clock is the PR's and never restarts at
+    # each restack while main keeps moving under a head CI never judges (the S3 finish review, finding 9)
+    first = v.get("first_at") if _when(v.get("first_at")) else v["at"]
+    return {"head": pr_head, "tree": new_tree, "pr": v["pr"], "at": now_iso(), "first_at": first,
+            "session": v["session"], "from_heads": prior[-8:]}
+
+
+def _verdict_merged(t, v, s, pr, pr_head, base, same_target, dry=False):
+    """Handle a merged PR: clear if already launched, settle at recorded head, follow restacked merged head, or clear unverified."""
+    st = read_state(t)
+    if (same_target and isinstance(st, dict) and st.get("outcome") in common.LAUNCHED_OUTCOMES
+            and st.get("pr") == v["pr"]
+            and (pr_head in (st.get("pushed"), st.get("end_tip"), st.get("tip"))
+                 or st.get("session") == v["session"])):
+        if not dry:
+            _verdict_clear(t, v)
+        return 0, "%sPR #%d already settled as launched at %s" % ("would clear verdict: " if dry else "", v["pr"], pr_head[:12])
+    if same_target and pr_head == v["head"]:
+        return _verdict_settle(t, v, pr, dry=dry)
+    if same_target:
+        ok, detail = _verdict_restack_follow(t, s, v, pr_head, base, dry=dry, pr=pr)
+        if ok is None:
+            return 3, "PR #%d merged at %s (%s): verdict waits" % (v["pr"], pr_head[:12], detail)
+        if ok:
+            new_tree = git(t.primary, "rev-parse", pr_head + "^{tree}")
+            if not new_tree:
+                return 3, "restacked head %s's tree does not read: verdict waits" % pr_head[:12]
+            if dry:
+                return 0, "would follow restacked head %s (from %s); merged PR settles next" % (pr_head[:12], v["head"][:12])
+            if not _verdict_update(t, v, _verdict_next_record(v, pr_head, new_tree)):
+                return 3, "PR #%d verdict changed concurrently: verdict waits" % v["pr"]
+            return 0, "followed restacked head %s (from %s); merged PR settles next" % (pr_head[:12], v["head"][:12])
+    if not dry:
+        _verdict_clear(t, v)
+    return DEAD_ROAD_RC, "%sPR #%d merged at unverified head %s (recorded %s): verdict cleared" % (
+        "would clear verdict: " if dry else "", v["pr"], pr_head[:12], v["head"][:12])
+
+
+def _verdict_moved(t, v, s, pr_head, base, dry=False):
+    """Row 2 & Row 3 (R11): follow verified `pr restack` push; any other new head clears the record."""
+    ok, detail = _verdict_restack_follow(t, s, v, pr_head, base, dry=dry)
+    if ok is None:
+        return 3, "PR #%d head %s could not be judged (%s): verdict waits" % (v["pr"], pr_head[:12], detail)
+    if ok:
+        new_tree = git(t.primary, "rev-parse", pr_head + "^{tree}")
+        if not new_tree:
+            return 3, "restacked head %s's tree does not read: verdict waits" % pr_head[:12]
+        if dry:
+            return 0, "would follow restacked head %s (from %s)" % (pr_head[:12], v["head"][:12])
+        if not _verdict_update(t, v, _verdict_next_record(v, pr_head, new_tree)):
+            return 3, "PR #%d verdict changed concurrently: verdict waits" % v["pr"]
+        _verdict_follow_tree(t, v["head"], pr_head)
+        return 0, "followed restacked head %s (from %s)" % (pr_head[:12], v["head"][:12])
+    if not dry:
+        _verdict_clear(t, v)
+    return DEAD_ROAD_RC, "%sPR #%d moved to %s (%s): verdict cleared" % (
+        "would clear verdict: " if dry else "", v["pr"], pr_head[:12], detail)
+
+
+def _verdict_no_verdict(v, names, line, overdue=None):
+    """R10: a head with no verdict past `verdict-wait` hours is raised once, still watched: every wait of
+    `_verdict_checks_move` goes through here, so a pending check, a protection rule or a check that does not read, an
+    unknown conclusion (the build review, round 2: only the pending wait was), the local road's placeholder until S6,
+    and a red waiting on a `pr restack` that may never act (an author outside its logins, a repo with no armed sweep;
+    OVERDUE names that wait) are all raised alike (the S3 finish review, findings 2 and 7). The clock runs from the
+    hand-over (`first_at`, carried through restack follows; else the record's `at`): a follow is no new verdict."""
+    wait_h, _ = verdict_wait_hours()
+    at = _when(v.get("first_at")) or _when(v.get("at"))
+    age = max(0.0, time.time() - at.timestamp()) if at else 0.0
+    if age >= wait_h * 3600:
+        if overdue:
+            return 3, "overdue: %s for %.1fh (past verdict-wait %dh) — still watched" % (overdue, age / 3600.0, wait_h)
+        return 3, "overdue: PR #%d head %s has had no verdict for %.1fh (%s; past verdict-wait %dh) — still watched" % (
+            v["pr"], v["head"][:12], age / 3600.0, names, wait_h)
+    return 3, line
+
+
+def _verdict_checks_move(t, e, v, s, pr, base, dry=False):
+    """Judge required checks on an open, unheld, non-dirty PR at v['head'] (Rows 5, 6, 7, 9)."""
+    contexts, why = _verdict_required(t, s, base)
+    if why:
+        return _verdict_no_verdict(v, why, why + ": verdict waits")
+    results = [_verdict_check_context(s, v["head"], c) for c in contexts]
+    unread = [r["why"] for r in results if r["state"] == "unread"]
+    if unread:
+        return _verdict_no_verdict(v, "; ".join(unread), "; ".join(unread) + ": verdict waits")
+    pending = [r for r in results if r["state"] == "pending"]
+    failed = [r for r in results if r["state"] == "failed"]
+    cancelled = [r for r in results if r["state"] == "cancelled"]
+    if pending or (not failed and cancelled):
+        names = ", ".join(r["ctx"] for r in (pending or cancelled))
+        return _verdict_no_verdict(v, names, "PR #%d head %s pending (%s): verdict waits" % (v["pr"], v["head"][:12], names))
+    if failed:
+        ns_state, ns_info = _verdict_never_started(s, v["head"], failed)
+        if ns_state == "unread":
+            return _verdict_no_verdict(v, "never-started check unread",
+                                       "PR #%d never-started check unread (%s): verdict waits" % (v["pr"], ns_info))
+        if ns_state == "never":
+            if cancelled:
+                names = ", ".join(r["ctx"] for r in cancelled)
+                return _verdict_no_verdict(v, names, "PR #%d head %s has cancelled required check(s) (%s) beside "
+                                           "never-started failure: verdict waits" % (v["pr"], v["head"][:12], names))
+            return verdict_local_road(t, v, pr, ns_info, dry=dry)
+        has_move, move_why = _verdict_restack_move(t, s, v["pr"], v["head"], base, failed, dry=dry)
+        if has_move is None:
+            return _verdict_no_verdict(v, "red restack check unread",
+                                       "PR #%d red restack check unread (%s): verdict waits" % (v["pr"], move_why))
+        if has_move:
+            line = "PR #%d head %s red, waiting on pr restack (%s): verdict waits" % (v["pr"], v["head"][:12], move_why)
+            return _verdict_no_verdict(v, "red", line, overdue="PR #%d head %s is red and still waiting on pr restack "
+                                       "(%s)" % (v["pr"], v["head"][:12], move_why))
+        return _verdict_start_red(t, e, v, ", ".join(r["ctx"] for r in failed), dry=dry)
+    done = [r["completed_at"] for r in results if r.get("completed_at") is not None]
+    return _verdict_green(t, v, pr, max(done) if done else None, dry=dry)
+
+
+def _verdict_read_pr(t, v, dry=False):
+    """The record's PR read and its ends judged, shared by a worktree's verdict and a gone one's: (None, rc, text) for
+    a wait, a merge (settled or followed, `_verdict_merged`) or a close (cleared, DEAD_ROAD_RC); else
+    (slug, pr, head sha, head ref, base ref, main, same_target) for a PR that is neither merged nor closed."""
+    s = slug(t)
+    if not s:
+        return None, DEAD_ROAD_RC, "origin is not on GitHub: no PR to read"
+    st_code, pr = common.api("GET", "/repos/%s/pulls/%d" % (s, v["pr"]))
+    if st_code != 200 or not isinstance(pr, dict):
+        return None, 3, "PR #%d did not read (HTTP %s): verdict waits" % (v["pr"], st_code or "none")
+    pr_head = (pr.get("head") or {}).get("sha") if isinstance(pr.get("head"), dict) else None
+    pr_ref = (pr.get("head") or {}).get("ref") if isinstance(pr.get("head"), dict) else None
+    pr_base = (pr.get("base") or {}).get("ref") if isinstance(pr.get("base"), dict) else None
+    base = main_of(t)
+    if not isinstance(pr_head, str) or not pr_head:
+        return None, 3, "PR #%d's head did not read: verdict waits" % v["pr"]
+    if not isinstance(pr_ref, str) or not pr_ref or not isinstance(pr_base, str) or not pr_base:
+        return None, 3, "PR #%d's head/base refs did not read: verdict waits" % v["pr"]
+    same_target = (pr_base == base) and (pr_ref == t.branch)
+    if pr.get("merged") is True and not pr.get("merged_at"):
+        return None, 3, "PR #%d reports merged without merged_at: verdict waits" % v["pr"]
+    if bool(pr.get("merged_at")) and pr.get("merged") is not False:
+        return (None,) + tuple(_verdict_merged(t, v, s, pr, pr_head, base, same_target, dry=dry))
+    if pr.get("state") == "closed":
+        if pr.get("merged") is not False:
+            return None, 3, "PR #%d closed with unread merged flag: verdict waits" % v["pr"]
+        if not dry:
+            _verdict_clear(t, v)
+        return None, DEAD_ROAD_RC, "%sPR #%d closed unmerged: verdict cleared" % (
+            "would clear verdict: " if dry else "", v["pr"])
+    return s, pr, pr_head, pr_ref, pr_base, base, same_target
+
+
+class GoneTree:
+    """A verdict record's branch whose worktree is gone: sync.py's session-start pass removes a clean worktree once
+    GitHub merged its PR and deleted its branch, and the tick's next `lander verdict` may come after (the S3 finish
+    review, finding 1, the skipper's pick (a)). It carries what the settle reads from the primary checkout alone: the
+    common git dir (autofinished), the repo (rotation, the day's log) and origin; no state dir (autofinish.json went
+    with the worktree; read_state answers None) and no tip. `path` is the primary, the cwd of `pr carry` only, which
+    reads git objects and refs the worktrees share; nothing that moves a tree or reads the branch's own git dir runs
+    on it (lander_verdict_gone)."""
+    gone = True
+
+    def __init__(self, primary, branch):
+        self.primary = primary
+        self.path = primary
+        self.branch = branch
+        common_dir = git(primary, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        self.common = common_dir
+        self.gitdir = ""
+        self.state_dir = None
+        self.tip = ""
+        self.repo = os.path.basename(primary)
+        m = NAME_RE.match(branch)
+        self.topic = m.group("topic") if m else branch.rsplit("/", 1)[-1]
+
+
+def lander_verdict_gone(t, dry=False):
+    """`lander verdict --repo R --branch B` where B has no worktree here (GoneTree): a merge settles (or a verified
+    restack is followed, the next call settling it) from the primary's common dir by the record's session, a close
+    clears the record, and an open PR is the owner's (DEAD_ROAD_RC, the record kept: no road moves a branch with no
+    tree; a worktree made again for it resumes the plain verb). Exits as lander_verdict's."""
+    e = lander_entry(t)
+    v = e.get("verdict")
+    if not isinstance(v, dict):
+        return 0, "no verdict record"
+    got = _verdict_read_pr(t, v, dry=dry)
+    if got[0] is None:
+        return got[1], got[2]
+    pr = got[1]
+    if pr.get("state") != "open":
+        return 3, "PR #%d state %r did not read as open: verdict waits" % (v["pr"], pr.get("state"))
+    return DEAD_ROAD_RC, "PR #%d is open and %s has no worktree here: no road moves it, the owner's (record kept)" % (
+        v["pr"], t.branch)
+
+
+def lander_verdict(t, dry=False):
+    """`autofinish-run lander verdict --worktree W [--dry]` (finish-two-phase S3): one move per call, exits (0, 3, 8, 9).
+    The verb prints its one line on stdout (exit 0) or stderr (any other); a start's or a tree move's own words go to
+    stderr before it, so the stream's last line is the verdict's."""
+    bad = t.problem()
+    if bad:
+        return 3, bad
+    e = lander_entry(t)
+    v = e.get("verdict")
+    if not isinstance(v, dict):
+        return 0, "no verdict record"
+    st = read_state(t)
+    if isinstance(st, dict) and st.get("session") and not st.get("ended"):
+        return 3, "a run is going on %s (session %s): verdict waits" % (t.branch, str(st["session"])[:8])
+    got = _verdict_read_pr(t, v, dry=dry)
+    if got[0] is None:
+        return got[1], got[2]
+    s, pr, pr_head, pr_ref, pr_base, base, same_target = got
+    if pr.get("state") != "open":
+        return 3, "PR #%d state %r did not read as open: verdict waits" % (v["pr"], pr.get("state"))
+    if pr.get("draft") is True:
+        if not dry:
+            _verdict_clear(t, v)
+        return DEAD_ROAD_RC, "%sPR #%d is a draft: verdict cleared" % ("would clear verdict: " if dry else "", v["pr"])
+    if pr.get("draft") is not False:
+        return 3, "PR #%d's draft flag did not read: verdict waits" % v["pr"]
+    if not same_target:
+        if not dry:
+            _verdict_clear(t, v)
+        return DEAD_ROAD_RC, "%sPR #%d no longer targets %s from %s: verdict cleared" % (
+            "would clear verdict: " if dry else "", v["pr"], base, t.branch)
+    labels = pr_labels(pr)
+    if labels is None:
+        return 3, "PR #%d's labels did not read: verdict waits" % v["pr"]
+    if common.HOLD["name"] in labels:
+        return 3, "PR #%d carries `%s`: the tap is the owner's, verdict waits" % (v["pr"], common.HOLD["name"])
+    if LANDER_HOLD in labels:
+        return 3, "PR #%d carries `%s`: verdict waits" % (v["pr"], LANDER_HOLD)
+    if pr_head != v["head"]:
+        return _verdict_moved(t, v, s, pr_head, base, dry=dry)
+    if str(pr.get("mergeable_state") or "").lower() == "dirty":
+        # refinish judges this worktree's HEAD against the PR's: a follow a lock or dirt refused when the record moved
+        # is tried again here, or `pr stuck`'s request would meet "another Mac's to re-finish" on every pass (the S3
+        # landing's review, round 2)
+        if not dry and t.tip != v["head"]:
+            _verdict_ensure_tree(t, v)
+        return 3, "PR #%d reads DIRTY: today's refinish road takes it" % v["pr"]
+    return _verdict_checks_move(t, e, v, s, pr, base, dry=dry)
+
+
 def roads_dead(path):
     """Why the lander's roads cannot move a stop in the worktree's repo (S5's automerge rule: every `--road` is refused
     DEAD_ROAD_RC where automerge.yml on origin's main does not read `lander-hold`; an origin/main not here cannot be
@@ -7535,7 +8816,7 @@ def lander_cmd(argv):
     """`autofinish-run lander VERB` — the store's verbs (the header's "The lander")."""
     ap = argparse.ArgumentParser(prog="autofinish-run lander")
     ap.add_argument("verb", choices=("show", "hold", "lift", "stuck", "reset", "spend", "armed", "settle", "readied",
-                                     "round", "stand", "handover"))
+                                     "round", "stand", "handover", "verdict"))
     ap.add_argument("what", nargs="?", choices=tuple(SPEND_CAPS), help="spend's counter")
     ap.add_argument("--worktree")
     ap.add_argument("--repo")
@@ -7577,8 +8858,8 @@ def lander_cmd(argv):
         rc, text = lander_handover(t, a.summary, a.body_file, a.dry, a.here, a.keep_local)
         print(text, file=sys.stderr if rc else sys.stdout)
         return rc
-    if a.dry and a.verb not in ("stand", "round"):
-        print("autofinish-run lander: --dry goes with stand, round or handover only", file=sys.stderr)
+    if a.dry and a.verb not in ("stand", "round", "verdict"):
+        print("autofinish-run lander: --dry goes with stand, round, handover or verdict only", file=sys.stderr)
         return 2
     if a.verb == "stand":
         if not a.worktree or a.repo or a.branch:
@@ -7607,13 +8888,42 @@ def lander_cmd(argv):
     if a.aside and a.verb != "reset":
         print("autofinish-run lander: --aside goes with reset only", file=sys.stderr)
         return 2
-    if a.verb in ("reset", "lift", "settle", "round", "hold") and (unattended_caller() or any(os.environ.get(n) for n in PRIO_UNATTENDED)):
+    if a.verb in ("reset", "lift", "settle", "round", "hold", "verdict") and (unattended_caller() or any(os.environ.get(n) for n in PRIO_UNATTENDED)):
         # a reset clears a stuck ship's caps and a lift its hold: the tick's (launchd, S8's label road) or a person's,
         # never a run's own way past its cap or its hold (AGENTS.md's unattended-caller trap; the landing review); a
         # settle lifts a hold and a round dispatches at high, the tick's too (S5). `readied` is `pr ready`'s, any
         # session's: it clears a record only once the label is already off
         print("autofinish-run lander: %s is the tick's or a person's, never an unattended run's" % a.verb, file=sys.stderr)
         return 2
+    if a.verb == "verdict":
+        if bool(a.worktree) == bool(a.repo or a.branch) or (not a.worktree and not (a.repo and a.branch)):
+            print("autofinish-run lander: verdict takes --worktree W, or --repo R --branch B", file=sys.stderr)
+            return 2
+        try:
+            if a.worktree:
+                t = Tree(os.path.abspath(os.path.expanduser(a.worktree)))
+                if not t.primary or not t.branch:
+                    raise ValueError("%s is not a branch's worktree (a branch whose worktree is gone: "
+                                     "--repo R --branch B)" % a.worktree)
+            else:
+                # by the branch: its worktree here when it has one, else the record is settled from the primary
+                # (GoneTree: sync.py removed a merged PR's worktree before the tick came; the S3 finish review)
+                primary, branch = lander_target(a)
+                if not os.path.isdir(primary) or not git(primary, "rev-parse", "--path-format=absolute",
+                                                         "--git-common-dir"):
+                    raise ValueError("%s is not a checkout here" % a.repo)
+                wt = worktree_of(primary, branch)
+                t = Tree(wt) if wt and os.path.isdir(wt) else GoneTree(primary, branch)
+                if not getattr(t, "gone", False) and (not t.primary or t.branch != branch):
+                    raise ValueError("%s is not %s's worktree" % (wt, branch))
+            rc, text = lander_verdict_gone(t, dry=a.dry) if getattr(t, "gone", False) else lander_verdict(t, dry=a.dry)
+        except ValueError as e:
+            print("autofinish-run lander: %s" % e, file=sys.stderr)
+            return 2
+        except (OSError, StoreUnreadable) as e:
+            rc, text = 3, "%s does not read — %s; nothing written" % (lander_path(), e)
+        print("autofinish-run lander verdict: %s" % text, file=sys.stdout if rc == 0 else sys.stderr)
+        return rc
     t = None
     if a.verb in ("settle", "readied", "round", "lift"):
         # the PR's verbs read the branch's worktree (its origin, its records); a `lift` of a branch with no worktree

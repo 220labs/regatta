@@ -537,7 +537,7 @@ RELAYED_TTL = 7 * 24 * 3600
 OLD_LAND = "_land"       # the Mac-local landing store this replaced: drained at every sweep (drain_land)
 # a finish entry's rights (`finish`): the words autofinish-run's own flags take, nothing else
 FINISH_BY = ("sweep", "override", "brief", "typed", "yolo", "dnd", "chain", "ship", "handed", "lander", "tidy")   # autofinish-run's BY_WORDS (a case compares)
-FINISH_ROADS = ("refinish", "login", "limit", "stand", "main-red", "done")   # autofinish-run's ROADS: a --by lander finish names one (stuck-ships S1)
+FINISH_ROADS = ("refinish", "login", "limit", "stand", "main-red", "done", "red")   # autofinish-run's ROADS: a --by lander finish names one (stuck-ships S1, finish-two-phase S3)
 FINISH_PERSON = ("override", "typed")   # autofinish-run's PERSON_BY: a person's launch may follow a cancel
 HOST_WORD = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")   # common.host_name()'s shape (autofinish-run's HOST_RE)
 SHA_RE = re.compile(r"[0-9a-f]{40}")

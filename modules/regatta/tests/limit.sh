@@ -93,6 +93,15 @@ for v in 045 241 soon -1; do
 done
 "$L" limit unset --why t finish-linger host-a > /dev/null 2>&1
 check "$("$W/bin/check" --linger)" 30 "unset finish-linger: check --linger reads the default 30"
+# verdict-wait (finish-two-phase S3): autofinish-run verdict-wait is its trial reader, plain whole hours 1..168, default 6
+"$L" limit set --why t wharf-runs/verdict-wait host-a:12 > /dev/null 2>&1
+check "$?:$("$W/bin/autofinish-run" verdict-wait)" "0:12" "set verdict-wait 12, including its trial read: autofinish-run verdict-wait reads it"
+for v in 0 06 169 soon -1; do
+  "$L" limit set --why t verdict-wait "host-a:$v" > /dev/null 2>&1
+  check "$?" 2 "verdict-wait refuses $v"
+done
+"$L" limit unset --why t verdict-wait host-a > /dev/null 2>&1
+check "$("$W/bin/autofinish-run" verdict-wait)" 6 "unset verdict-wait: autofinish-run verdict-wait reads the default 6"
 # reserve-ttl (queue-no-eat S5): dispatch-queue reserve-ttl is its trial reader, whole minutes 1..240, default 30
 "$L" limit set --why t wharf-runs/reserve-ttl host-a:45 > /dev/null 2>&1
 check "$?:$(python3 "$W/bin/dispatch-queue" reserve-ttl)" "0:45" "set reserve-ttl 45, including its trial read: dispatch-queue reserve-ttl reads it"

@@ -17,10 +17,15 @@ import subprocess
 import sys
 import time
 import types
+import urllib.parse
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "regatta/tests"))
+import own_config
+own_config.own(sys.argv[4] if len(sys.argv) > 4 else sys.argv[1], "test_lander.sh")
 B, W, R, T = sys.argv[1:5]
 # a case run outside test_lander.sh would delete this Mac's lander.json and write its day log (AGENTS.md's trap)
 for _v in ("HOME", "AUTOFINISH_STATE_DIR"):
@@ -3886,8 +3891,1061 @@ sys.exit(int(os.environ.get("HANDOVER_READY_RC", "0")))
         check(hm.tick_roads("verdict"), None, "handover: S4's tick switch arms the verdict road")
 
 
+def verdict_cases():
+    """finish-two-phase S3: every row of the verdict table and --road red against a selected-fields REST stub."""
+    vm = m.common.load_source("afr_verdict", os.path.join(B, "autofinish-run"))
+    root = os.path.join(T, "verdict")
+    repo, wt, remote = [os.path.join(root, n) for n in ("repo", "worktree", "origin.git")]
+    os.makedirs(root)
+    git(T, "init", "-q", "--bare", remote)
+    git(T, "init", "-q", "-b", "main", repo)
+    os.makedirs(os.path.join(repo, ".github", "workflows"))
+    with open(os.path.join(repo, ".github", "main-protection.json"), "w") as f:
+        json.dump({"required_status_checks": {"checks": [{"context": "check"}, {"context": "linux"}]}}, f)
+    with open(os.path.join(repo, ".github", "workflows", "automerge.yml"), "w") as f:
+        f.write("HOLD: ${{ contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.labels.*.name, 'lander-hold') }}\n"
+                "            | grep -qxE 'hold|lander-hold'; then\n")
+    with open(os.path.join(repo, "AGENTS.md"), "w") as f:
+        f.write("- check: `true`\n")
+    with open(os.path.join(repo, "CHANGELOG.md"), "w") as f:
+        f.write("# Changelog\n\n## Unreleased\n\n- base\n")
+    with open(os.path.join(repo, "code.py"), "w") as f:
+        f.write("value = 1\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "remote", "add", "origin", "https://github.com/test/verdict.git")
+    git(repo, "config", "url." + remote + ".insteadOf", "https://github.com/test/verdict.git")
+    branch = "claude/laptop/2026-12-06-verdict"
+    git(repo, "worktree", "add", "-qb", branch, wt)
+    with open(os.path.join(wt, "code.py"), "a") as f:
+        f.write("added = 2\n")
+    with open(os.path.join(wt, "CHANGELOG.md"), "a") as f:
+        f.write("- branch change\n")
+    git(wt, "commit", "-qam", "work")
+    h1 = git(wt, "rev-parse", "HEAD")
+    t1 = git(wt, "rev-parse", "HEAD^{tree}")
+    git(repo, "send-pack", remote, branch + ":refs/heads/" + branch, "main:refs/heads/main")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "update-ref", "refs/remotes/origin/" + branch, h1)
+
+    # the follow's guard: a path the new head adds that stands untracked or ignored here stays put (traps-overlay)
+    aw = os.path.join(root, "added")
+    git(T, "init", "-q", "-b", "main", aw)
+    with open(os.path.join(aw, ".gitignore"), "w") as f:
+        f.write("gen.txt\n")
+    git(aw, "add", ".")
+    git(aw, "commit", "-qm", "a")
+    a_old = git(aw, "rev-parse", "HEAD")
+    with open(os.path.join(aw, "gen.txt"), "w") as f:
+        f.write("tracked\n")
+    os.makedirs(os.path.join(aw, "dir"))
+    with open(os.path.join(aw, "dir", "x"), "w") as f:
+        f.write("x\n")
+    git(aw, "add", "-f", "gen.txt", "dir/x")
+    git(aw, "commit", "-qm", "b")
+    a_new = git(aw, "rev-parse", "HEAD")
+    git(aw, "checkout", "-q", a_old)
+    check(vm._added_in_the_way(aw, a_old, a_new), None, "follow guard: nothing standing in the way passes")
+    with open(os.path.join(aw, "gen.txt"), "w") as f:
+        f.write("LOCAL\n")
+    got = vm._added_in_the_way(aw, a_old, a_new) or ""
+    check(("gen.txt" in got, "the tree stays" in got), (True, True), "follow guard: an ignored file the new head adds blocks")
+    os.remove(os.path.join(aw, "gen.txt"))
+    with open(os.path.join(aw, "dir"), "w") as f:
+        f.write("a file where a folder comes\n")
+    got = vm._added_in_the_way(aw, a_old, a_new) or ""
+    check("(dir)" in got, True, "follow guard: a file where the new head adds a folder blocks")
+    os.remove(os.path.join(aw, "dir"))
+    check(bool(vm._added_in_the_way(aw, a_old, "0" * 40)), True, "follow guard: a git that cannot answer blocks")
+
+    t = vm.Tree(wt)
+    key = vm.lander_key(t.primary, branch)
+    sid = "verdict-session-1"
+    real_pr = os.path.abspath(os.path.join(B, "..", "..", "wharf", "libexec", "pr"))
+
+    def set_verdict(head=h1, tree_sha=t1, pr_num=17, at=None, session=sid, extra=None):
+        rec = {"head": head, "tree": tree_sha, "pr": pr_num, "at": at or iso(120), "session": session}
+        if extra:
+            rec.update(extra)
+        vm.lander_update(key, lambda e: e.update(verdict=rec, state=None,
+                                                 relaunches={"login": 0, "limit": 0, "stand": 0, "red": 0},
+                                                 hold=None), replace=True)
+        return rec
+
+    def set_run(outcome="stopped", gate="no-landing", hold=None, keel_hold=False, by="handed", ended=None,
+                pushed=h1, session=sid, extra=None):
+        row = {"started": iso(300), "session": session, "tip": h1, "by": by, "rule": "C",
+               "window": t.session, "account": "acct-a", "ended": ended if ended is not None else iso(120),
+               "outcome": outcome, "pr": 17, "gate": gate, "hold": hold, "keel_hold": keel_hold,
+               "pushed": pushed, "base": "main", "base_tip": git(repo, "rev-parse", "main")}
+        if extra:
+            row.update(extra)
+        vm.write_state(t, row)
+
+    # Strict selected-fields REST stub: returns only documented fields for each route, raises on unexpected routes.
+    state = {
+        "pr": {"number": 17, "state": "open", "merged": False, "merged_at": None,
+               "head": {"sha": h1, "ref": branch}, "base": {"ref": "main"}, "draft": False,
+               "labels": [], "auto_merge": {"merge_method": "rebase"}, "mergeable_state": "clean",
+               "node_id": "PR_v17", "html_url": "https://github.com/test/verdict/pull/17", "title": "work"},
+        "contexts": ["check", "linux"],
+        "check_runs": {},
+        "status": {},
+        "statuses": [],
+        "runs": {},
+        "run_jobs": {},
+        "jobs": {},
+        "annotations": {},
+        "comments": [],
+        "user": "acct-owner",
+        "labels_posted": [],
+        "disarmed": 0,
+    }
+
+    def api(method, path, body=None, **kwargs):
+        if method == "GET" and path == "/user":
+            return (200, {"login": state["user"]}) if state["user"] else (503, None)
+        if method == "GET" and "/pulls?state=open" in path:
+            if state["pr"]["state"] == "open":
+                return 200, [{"number": state["pr"]["number"], "head": dict(state["pr"]["head"]),
+                              "base": dict(state["pr"]["base"]), "draft": state["pr"]["draft"],
+                              "labels": list(state["pr"]["labels"]), "auto_merge": state["pr"].get("auto_merge")}]
+            return 200, []
+        if method == "GET" and path == "/repos/test/verdict/pulls/17":
+            return 200, dict(state["pr"])
+        if method == "GET" and path == "/repos/test/verdict/branches/main/protection/required_status_checks":
+            return (200, {"contexts": list(state["contexts"])}) if state["contexts"] is not None else (503, None)
+        if method == "GET" and "/check-runs?check_name=" in path:
+            sha = path.split("/commits/")[1].split("/check-runs")[0]
+            q = path.split("check_name=")[1].split("&")[0]
+            ctx = urllib.parse.unquote(q)
+            rows = state["check_runs"].get((sha, ctx), [])
+            return (200, {"check_runs": list(rows)}) if rows is not None else (503, None)
+        if method == "GET" and "/commits/" in path and "/status?" in path:
+            sha = path.split("/commits/")[1].split("/status?")[0]
+            rows = state["status"].get(sha, [])
+            return (200, {"statuses": list(rows)}) if rows is not None else (503, None)
+        if method == "GET" and "/commits/" in path and "/statuses?" in path:
+            return 200, list(state["statuses"])
+        if method == "GET" and "/actions/runs/" in path and "/jobs?" in path:
+            rid = path.split("/actions/runs/")[1].split("/jobs?")[0]
+            return 200, {"jobs": list(state["run_jobs"].get(rid, []))}
+        if method == "GET" and "/actions/runs/" in path and "/attempts/" in path:
+            return 200, {"jobs": list(state.get("attempt_jobs", []))}
+        if method == "GET" and "/actions/runs/" in path:
+            rid = path.split("/actions/runs/")[1].split("?")[0]
+            r = state["runs"].get(rid)
+            return (200, dict(r)) if r else (404, None)
+        if method == "GET" and "/actions/jobs/" in path:
+            jid = path.split("/actions/jobs/")[1].split("?")[0]
+            if jid in state["jobs"] and state["jobs"][jid] is None:
+                return 503, None
+            j = state["jobs"].get(jid)
+            return (200, dict(j)) if j else (404, None)
+        if method == "GET" and "/check-runs/" in path and "/annotations?" in path:
+            jid = path.split("/check-runs/")[1].split("/annotations?")[0]
+            if jid in state["annotations"] and state["annotations"][jid] is None:
+                return 503, None
+            return 200, list(state["annotations"].get(jid, []))
+        if method == "GET" and "/issues/17/comments?" in path:
+            return (200, list(state["comments"])) if state["comments"] is not None else (503, None)
+        if method == "POST" and path == "/repos/test/verdict/labels":
+            return 201, {}
+        if method == "POST" and path == "/repos/test/verdict/issues/17/labels":
+            for lbl in (body or {}).get("labels") or []:
+                state["labels_posted"].append(lbl)
+                if not any(x.get("name") == lbl for x in state["pr"]["labels"]):
+                    state["pr"]["labels"].append({"name": lbl})
+            return 200, state["pr"]["labels"]
+        if method == "POST" and path == "/graphql":
+            if "disablePullRequestAutoMerge" in (body or {}).get("query", ""):
+                state["disarmed"] += 1
+                state["pr"]["auto_merge"] = None
+                return 200, {"data": {"disablePullRequestAutoMerge": {"clientMutationId": None}}}
+            raise AssertionError("unexpected GraphQL " + str(body))
+        raise AssertionError("unexpected GitHub call %s %s" % (method, path))
+
+    pr_stub = os.path.join(root, "pr-stub")
+    merge_calls_file = os.path.join(root, "merge-calls.jsonl")
+    with open(pr_stub, "w") as f:
+        f.write("#!" + sys.executable + "\n" + '''import json, os, subprocess, sys
+# supports --verdict
+if sys.argv[1] == "carry":
+    if os.environ.get("CARRY_LOG"):
+        open(os.environ["CARRY_LOG"], "a").write(json.dumps(sys.argv[1:]) + "\\n")
+    if os.environ.get("STUB_CARRY_OUT"):
+        print(os.environ["STUB_CARRY_OUT"])
+        sys.exit(int(os.environ.get("STUB_CARRY_RC", "0")))
+    sys.exit(subprocess.call([sys.executable, os.environ["REAL_PR"]] + sys.argv[1:]))
+if sys.argv[1] == "carried":
+    open(os.environ["CARRIED_LOG"], "a").write(json.dumps(sys.argv[1:]) + "\\n")
+    print("Carries: nothing")
+    sys.exit(0)
+if sys.argv[1] == "merge":
+    assert "--verdict" in sys.argv and "--head" in sys.argv
+    open(os.environ["MERGE_LOG"], "a").write(json.dumps({"argv": sys.argv[1:], "sid": os.environ.get("CLAUDE_CODE_SESSION_ID")}) + "\\n")
+    rc = int(os.environ.get("STUB_MERGE_RC", "0"))
+    print(os.environ.get("STUB_MERGE_OUT", "merged [verdict#17 (work)](u17): ok"))
+    sys.exit(rc)
+sys.exit(2)
+''')
+    os.chmod(pr_stub, 0o755)
+    carried_log = os.path.join(root, "carried.jsonl")
+
+    env = {"REAL_PR": real_pr, "CARRIED_LOG": carried_log, "MERGE_LOG": merge_calls_file}
+
+    with patch.dict(os.environ, env), patch.object(vm.common, "api", side_effect=api), \
+            patch.object(vm, "pr_bin", return_value=pr_stub), \
+            patch.object(vm, "kick_backlog", lambda: None), \
+            patch.object(vm, "queue_home", return_value=None), \
+            patch.object(vm, "account_pick", lambda *a, **k: ("acct-a", None, "stub pick")), \
+            patch.object(vm, "detach", lambda *a, **k: None), \
+            patch.object(vm, "await_verdict", lambda *a, **k: ("started", "stub")):
+
+        # 0. No verdict record
+        vm.lander_update(key, lambda e: e.pop("verdict", None), replace=True)
+        check(vm.lander_verdict(t)[0], 0, "verdict: absent record is a quiet no-op (exit 0)")
+
+        # 1. Row 6: pending check, within verdict-wait and past verdict-wait (R10)
+        set_run()
+        set_verdict(at=iso(600))
+        state["check_runs"] = {(h1, "check"): [{"id": 10, "name": "check", "status": "in_progress", "conclusion": None}],
+                               (h1, "linux"): []}
+        state["status"] = {h1: [{"context": "linux", "state": "pending"}]}
+        rc, text = vm.lander_verdict(t)
+        check((rc, "pending" in text, "overdue" in text, bool(vm.lander_entry(t).get("verdict"))),
+              (3, True, False, True), "verdict Row 6: pending within verdict-wait waits quietly")
+        set_verdict(at=iso(7 * 3600))
+        rc, text = vm.lander_verdict(t)
+        check((rc, text.startswith("overdue:"), bool(vm.lander_entry(t).get("verdict"))),
+              (3, True, True), "verdict Row 6: pending past default 6h verdict-wait raises overdue, still watched")
+        cfg_vw = os.path.join(os.environ["REGATTA_CONFIG"], "wharf-runs", "verdict-wait")
+        os.makedirs(os.path.dirname(cfg_vw), exist_ok=True)
+        with open(cfg_vw, "w") as f:
+            f.write("2\n")
+        set_verdict(at=iso(3 * 3600))
+        rc, text = vm.lander_verdict(t)
+        check((rc, text.startswith("overdue:"), "2h" in text), (3, True, True),
+              "verdict Row 6: custom wharf-runs/verdict-wait=2 raises at 3h")
+        os.remove(cfg_vw)
+
+        # 2. Row 4: owner's hold and lander-hold wait
+        set_verdict(at=iso(600))
+        state["pr"]["labels"] = [{"name": "hold"}]
+        rc, text = vm.lander_verdict(t)
+        check((rc, "owner's" in text, bool(vm.lander_entry(t).get("verdict"))), (3, True, True),
+              "verdict Row 4: PR labelled hold waits for the owner's tap")
+        state["pr"]["labels"] = [{"name": vm.LANDER_HOLD}]
+        rc, text = vm.lander_verdict(t)
+        check((rc, vm.LANDER_HOLD in text), (3, True), "verdict Row 4: lander-hold waits")
+        state["pr"]["labels"] = []
+
+        # 3. Row 8: DIRTY PR defers to today's refinish road
+        state["pr"]["mergeable_state"] = "dirty"
+        rc, text = vm.lander_verdict(t)
+        check((rc, "refinish" in text, bool(vm.lander_entry(t).get("verdict"))), (3, True, True),
+              "verdict Row 8: DIRTY PR defers to today's refinish road")
+        # a record that followed a restack while the tree stayed behind (a lock, dirt) tries the follow again here,
+        # so refinish finds HEAD on the PR's head (the S3 landing's review, round 2)
+        followed = "f" * 40
+        state["pr"]["head"]["sha"] = followed
+        set_verdict(head=followed, extra={"from_heads": [h1]})
+        tried = []
+        with patch.object(vm, "_verdict_ensure_tree", side_effect=lambda tt, vv: tried.append(vv["head"]) or False):
+            rc, text = vm.lander_verdict(t, dry=True)
+            check((rc, tried), (3, []), "verdict Row 8: --dry moves no tree on a followed DIRTY head")
+            rc, text = vm.lander_verdict(t)
+        check((rc, "refinish" in text, tried), (3, True, [followed]),
+              "verdict Row 8: a DIRTY followed head whose tree stayed behind tries the follow again")
+        state["pr"]["head"]["sha"] = h1
+        set_verdict()
+        state["pr"]["mergeable_state"] = "clean"
+
+        # 4. Row 5: green armed (< 30m waits, >= 30m overdue) & green unarmed (< 10m waits, >= 10m merges once)
+        state["check_runs"] = {(h1, "check"): [{"id": 11, "name": "check", "status": "completed",
+                                                "conclusion": "success", "completed_at": iso(120)}],
+                               (h1, "linux"): []}
+        state["status"] = {h1: [{"context": "linux", "state": "success", "updated_at": iso(120)}]}
+        set_verdict(at=iso(900))
+        state["pr"]["auto_merge"] = {"merge_method": "rebase"}
+        rc, text = vm.lander_verdict(t)
+        check((rc, "auto-merge is armed" in text, "overdue" in text), (3, True, False),
+              "verdict Row 5: green with auto-merge armed < 30 min waits")
+        set_verdict(at=iso(3000), extra={"green_at": iso(2000)})
+        rc, text = vm.lander_verdict(t)
+        check((rc, text.startswith("overdue:"), bool(vm.lander_entry(t).get("verdict"))), (3, True, True),
+              "verdict Row 5: green with auto-merge armed >= 30 min raises overdue, still watched")
+
+        # Green completed long before handover: green_since clamped to >= v['at'], not immediately overdue
+        state["check_runs"] = {(h1, "check"): [{"id": 11, "name": "check", "status": "completed",
+                                                "conclusion": "success", "completed_at": iso(3600)}],
+                               (h1, "linux"): []}
+        state["status"] = {h1: [{"context": "linux", "state": "success", "updated_at": iso(3600)}]}
+        set_verdict(at=iso(120))
+        state["pr"]["auto_merge"] = {"merge_method": "rebase"}
+        rc, text = vm.lander_verdict(t)
+        check((rc, "auto-merge is armed" in text, "overdue" in text), (3, True, False),
+              "verdict Row 5: green_done before handover clamps to v['at'] (not immediately overdue)")
+        # First unarmed observation records unarmed_at and waits 10 min even when v['at'] > 10 min ago
+        state["pr"]["auto_merge"] = None
+        set_verdict(at=iso(900))
+        rc, text = vm.lander_verdict(t)
+        check((rc, "< 10 min" in text, bool(vm.lander_entry(t)["verdict"].get("unarmed_at")), os.path.exists(merge_calls_file)),
+              (3, True, True, False),
+              "verdict Row 5: first unarmed green records unarmed_at and waits 10 min despite old v['at']")
+        # Armed clears unarmed_at
+        state["pr"]["auto_merge"] = {"merge_method": "rebase"}
+        rc, text = vm.lander_verdict(t)
+        check((rc, vm.lander_entry(t)["verdict"].get("unarmed_at")), (3, None),
+              "verdict Row 5: armed auto-merge clears unarmed_at")
+        # Unarmed green >= 10 min: dry says would merge, writes nothing; transient pr: merge refused clears merge_tried & returns 3; live merges ONCE
+        state["pr"]["auto_merge"] = None
+        set_verdict(at=iso(900), extra={"unarmed_at": iso(700)})
+        rc, text = vm.lander_verdict(t, dry=True)
+        check((rc, "would merge" in text, os.path.exists(merge_calls_file)), (0, True, False),
+              "verdict Row 5: unarmed green >= 10 min --dry says would merge, runs nothing")
+        with patch.dict(os.environ, STUB_MERGE_RC="1", STUB_MERGE_OUT="pr: merge refused — GitHub 502"):
+            rc, text = vm.lander_verdict(t)
+        check((rc, "temporarily refused" in text, vm.lander_entry(t)["verdict"].get("merge_tried")),
+              (3, True, None), "verdict Row 5: transient pr: merge refused clears merge_tried and returns 3")
+        # Persistent pr: merge refused keeps merge_tried set and emits overdue past 30 min (no infinite retry loop)
+        os.remove(merge_calls_file)
+        set_verdict(at=iso(3000), extra={"green_at": iso(2400), "unarmed_at": iso(700)})
+        with patch.dict(os.environ, STUB_MERGE_RC="1", STUB_MERGE_OUT="pr: merge refused — HTTP 405 Pull Request is not mergeable"):
+            rc, text = vm.lander_verdict(t)
+        check((rc, text.startswith("overdue:"), vm.lander_entry(t)["verdict"].get("merge_tried")),
+              (3, True, h1), "verdict Row 5: persistent pr: merge refused retains merge_tried and raises overdue past 30 min")
+        rc, text = vm.lander_verdict(t)
+        calls_list = [json.loads(l) for l in open(merge_calls_file).read().splitlines()] if os.path.exists(merge_calls_file) else []
+        check((rc, text.startswith("overdue:"), len(calls_list)), (3, True, 1),
+              "verdict Row 5: persistent merge refusal is not retried on the next tick")
+        # CAS mismatch on _verdict_update prevents concurrent pr merge --verdict
+        os.remove(merge_calls_file)
+        v_stale = set_verdict(at=iso(900), extra={"unarmed_at": iso(700)})
+        vm.lander_update(key, lambda e: e.update(verdict=dict(v_stale, at=iso(10))))
+        rc_cas, txt_cas = vm._verdict_run_merge(t, v_stale, pr_stub, 600.0)
+        check((rc_cas, "changed concurrently" in txt_cas, os.path.exists(merge_calls_file)), (3, True, False),
+              "verdict Row 5: CAS mismatch on merge_tried aborts before calling pr merge")
+        # A head that moved during the merge wait (a restack's push) is a re-read, never a dead road's card
+        v_mv = set_verdict(at=iso(900), extra={"unarmed_at": iso(700)})
+        state["pr"]["head"]["sha"] = "e" * 40
+        with patch.dict(os.environ, STUB_MERGE_RC="1", STUB_MERGE_OUT="pr: NOT merged — the PR's head moved after the check"):
+            rc_mv, txt_mv = vm._verdict_run_merge(t, v_mv, pr_stub, 600.0)
+        check((rc_mv, "verdict re-reads" in txt_mv), (3, True),
+              "verdict Row 5: pr: NOT with a moved head waits (3), no DEAD_ROAD_RC")
+        state["pr"]["head"]["sha"] = h1
+        v_nm = set_verdict(at=iso(900), extra={"unarmed_at": iso(700)})
+        with patch.dict(os.environ, STUB_MERGE_RC="1", STUB_MERGE_OUT="pr: NOT merged — a hold label is on the PR"):
+            rc_nm, txt_nm = vm._verdict_run_merge(t, v_nm, pr_stub, 600.0)
+        check((rc_nm, "re-judge" in txt_nm), (vm.DEAD_ROAD_RC, True),
+              "verdict Row 5: pr: NOT at the recorded head stays a dead road")
+        if os.path.exists(merge_calls_file):
+            os.remove(merge_calls_file)
+        set_verdict(at=iso(900), extra={"unarmed_at": iso(700)})
+        rc, text = vm.lander_verdict(t)
+        calls_list = [json.loads(l) for l in open(merge_calls_file).read().splitlines()] if os.path.exists(merge_calls_file) else []
+        check((rc, len(calls_list), calls_list[0]["sid"] if calls_list else None,
+               "--verdict" in calls_list[0]["argv"], h1 in calls_list[0]["argv"]),
+              (0, 1, sid, True, True), "verdict Row 5: unarmed green >= 10 min merges via pr merge --verdict --head")
+        # Repeat while PR still shows open & unarmed: never merges a second time
+        rc, text = vm.lander_verdict(t)
+        calls_list = [json.loads(l) for l in open(merge_calls_file).read().splitlines()]
+        check((rc, len(calls_list), "already tried" in text), (3, 1, True),
+              "verdict Row 5: unarmed green is merged once (no second pr merge on same head)")
+
+        # Held launch refused by REAL modules/wharf/libexec/pr re-judge!
+        set_run(hold="mode ask — nothing lands by itself")
+        set_verdict(at=iso(900), extra={"unarmed_at": iso(700)})
+        pr_real_wrap = os.path.join(root, "pr-real-wrap")
+        with open(pr_real_wrap, "w") as f:
+            f.write("#!" + sys.executable + "\n" + '''import importlib.machinery, importlib.util, os, sys
+# supports --verdict
+loader = importlib.machinery.SourceFileLoader("pr_real_verdict", os.environ["REAL_PR"])
+spec = importlib.util.spec_from_loader(loader.name, loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+pr_row = {"number": 17, "state": "open", "draft": False, "labels": [], "auto_merge": None,
+          "head": {"sha": os.environ["PR_WANT_HEAD"], "ref": os.environ["PR_WANT_BRANCH"]},
+          "base": {"ref": "main"}, "html_url": "https://github.com/test/verdict/pull/17", "title": "work"}
+mod.common.token = lambda: "t"
+mod.common.forge = lambda *a, **k: "github"
+mod.common.repo_slug = lambda url: "test/verdict"
+mod.common.find_pr = lambda s, b, tok=None: pr_row
+mod.common.api = lambda m, p, body=None, tok=None, timeout=15: (200, [])
+mod.common.merge_pr_waiting = lambda *a, **k: (print("REAL MERGE CALLED") or (True, "ok"))
+mod.main()
+''')
+        os.chmod(pr_real_wrap, 0o755)
+        with patch.object(vm, "pr_bin", return_value=pr_real_wrap), \
+                patch.dict(os.environ, PR_WANT_HEAD=h1, PR_WANT_BRANCH=branch):
+            rc, text = vm.lander_verdict(t)
+        check((rc, "refused by pr re-judge" in text, "held at a ready PR" in text), (vm.DEAD_ROAD_RC, True, True),
+              "verdict Row 5: real pr re-judge refuses a held launch on unarmed green (DEAD_ROAD_RC)")
+        set_run()
+
+        # 5. Row 9: GitHub never started a required job (regatta#1108 / R9) -> local road, never --road red!
+        set_verdict(at=iso(600))
+        state["check_runs"] = {(h1, "check"): [{"id": 20, "name": "check", "status": "completed",
+                                                "conclusion": "failure", "started_at": iso(300),
+                                                "details_url": "https://github.com/test/verdict/actions/runs/500/job/20"}],
+                               (h1, "linux"): []}
+        state["status"] = {h1: [{"context": "linux", "state": "success"}]}
+        state["runs"] = {"500": {"id": 500, "status": "completed", "conclusion": "failure", "created_at": iso(300)}}
+        state["jobs"] = {"20": {"id": 20, "status": "completed", "conclusion": "failure",
+                                "steps": [], "runner_name": None, "runner_id": None}}
+        state["annotations"] = {"20": [{"message": "The job was not started because recent account payments have failed"}]}
+        rc, text = vm.lander_verdict(t)
+        check((rc, "local road" in text, vm.lander_entry(t)["relaunches"]["red"]), (3, True, 0),
+              "verdict Row 9: never-started check run takes local road, never starts --road red")
+        # Direct --road red also refuses never-started
+        check(isinstance(vm.road_red(t, vm.read_state(t)), vm.Refusal), True,
+              "verdict Row 9: --road red refuses a never-started check directly")
+
+        # Status context whose Actions run failed with never-started jobs -> local road too
+        state["check_runs"] = {(h1, "check"): [{"id": 21, "name": "check", "status": "completed", "conclusion": "success"}],
+                               (h1, "linux"): []}
+        state["status"] = {h1: [{"context": "linux", "state": "failure",
+                                 "target_url": "https://github.com/test/verdict/actions/runs/501"}]}
+        state["statuses"] = [{"id": 1, "context": "linux", "state": "failure",
+                              "target_url": "https://github.com/test/verdict/actions/runs/501"}]
+        state["runs"]["501"] = {"id": 501, "status": "completed", "conclusion": "failure", "created_at": iso(300)}
+        state["run_jobs"]["501"] = [{"id": 22, "status": "completed", "conclusion": "failure"}]
+        state["jobs"]["22"] = {"id": 22, "status": "completed", "conclusion": "failure",
+                               "steps": [], "runner_name": None, "runner_id": None}
+        state["annotations"]["22"] = [{"message": "The job was not started because recent account payments have failed"}]
+        rc, text = vm.lander_verdict(t)
+        check((rc, "local road" in text, vm.lander_entry(t)["relaunches"]["red"]), (3, True, 0),
+              "verdict Row 9: never-started status run takes local road, never starts --road red")
+        # D1-A: no-steps/no-runner WITHOUT NOT_STARTED_RE annotation is NOT never-started -> goes to --road red
+        state["annotations"]["22"] = []
+        state["comments"] = [{"body": "<!-- pr-restack rerun=501 -->", "user": {"login": "acct-owner"}}]
+        rc, text = vm.lander_verdict(t, dry=True)
+        check((rc, "--road red" in text), (0, True),
+              "verdict Row 9/D1-A: no-steps/no-runner without NOT_STARTED_RE annotation goes to --road red")
+        # Unread job/annotations API error waits (exit 3), never launches --road red!
+        state["annotations"]["22"] = None
+        rc, text = vm.lander_verdict(t)
+        check((rc, "unread" in text, vm.lander_entry(t)["relaunches"]["red"]), (3, True, 0),
+              "verdict Row 9: unread annotations error waits instead of launching --road red")
+        state["annotations"]["22"] = [{"message": "The job was not started because recent account payments have failed"}]
+        # Green earlier attempt + never-started rerun -> still local road, not --road red
+        state["jobs"]["22"]["run_attempt"] = 2
+        state["jobs"]["22"]["run_id"] = 501
+        state["jobs"]["22"]["name"] = "linux"
+        state["attempt_jobs"] = [{"name": "linux", "status": "completed", "conclusion": "success",
+                                  "steps": [{"name": "t"}], "runner_name": "box-1", "runner_id": 1}]
+        rc, text = vm.lander_verdict(t)
+        check((rc, "local road" in text), (3, True),
+              "verdict Row 9: green attempt 1 + never-started rerun still takes local road")
+        # Cancelled required context beside never-started failure -> waits, never enters local road
+        state["check_runs"] = {(h1, "check"): [{"id": 21, "name": "check", "status": "completed", "conclusion": "cancelled"}],
+                               (h1, "linux"): []}
+        rc, text = vm.lander_verdict(t)
+        check((rc, "cancelled" in text, "local road" in text), (3, True, False),
+              "verdict Row 9: cancelled required check beside never-started failure waits, never enters local road")
+        # action_required is not in VERDICT_RED_CONCLUSIONS (matches pr restack) -> waits, never deadlocks restack
+        state["check_runs"] = {(h1, "check"): [{"id": 21, "name": "check", "status": "completed", "conclusion": "action_required"}],
+                               (h1, "linux"): []}
+        state["status"] = {h1: [{"context": "linux", "state": "success"}]}
+        rc, text = vm.lander_verdict(t)
+        check((rc, "unknown conclusion" in text), (3, True),
+              "verdict: action_required conclusion waits cleanly instead of deadlocking pr restack")
+        # R10 (the build review, round 2): an unknown conclusion past verdict-wait is raised like a pending one
+        rec_at = vm.lander_entry(t)["verdict"]["at"]
+        vm.lander_update(key, lambda e: e["verdict"].update(at=iso(7 * 3600)))
+        rc, text = vm.lander_verdict(t)
+        check((rc, text.startswith("overdue:"), "past verdict-wait 6h" in text, bool(vm.lander_entry(t).get("verdict"))),
+              (3, True, True, True), "verdict Row 6: an action_required check at 7h raises overdue, still watched")
+        vm.lander_update(key, lambda e: e["verdict"].update(at=rec_at))
+        # Non-Actions check run (no run_id, /actions/jobs -> 404) & workflow startup_failure (404): never deadlocks as unread
+        state["check_runs"] = {(h1, "check"): [{"id": 77, "name": "check", "status": "completed",
+                                                "conclusion": "failure", "started_at": iso(-60)}],
+                               (h1, "linux"): []}
+        state["comments"] = []
+        rc, text = vm.lander_verdict(t, dry=True)
+        check((rc, "--road red" in text), (0, True),
+              "verdict: non-Actions check run failure (no run_id / 404 job) routes to --road red, not unread deadlock")
+        state["check_runs"] = {(h1, "check"): [{"id": 78, "name": "check", "status": "completed",
+                                                "conclusion": "startup_failure", "started_at": iso(-60)}],
+                               (h1, "linux"): []}
+        state["annotations"]["78"] = [{"message": "Invalid workflow file"}]
+        rc, text = vm.lander_verdict(t, dry=True)
+        check((rc, "--road red" in text), (0, True),
+              "verdict: workflow startup_failure (404 job, YAML error annotation) routes to --road red")
+        state["annotations"]["78"] = [{"message": "The job was not started because recent account payments have failed"}]
+        rc, text = vm.lander_verdict(t)
+        check((rc, "local road" in text), (3, True),
+              "verdict: workflow startup_failure (404 job, NOT_STARTED_RE annotation) routes to local road")
+        # _verdict_required fails closed when main-protection.json is missing/unreadable or empty
+        with patch.object(vm.common, "required_contexts", return_value=["check", "linux"]):
+            check(vm._verdict_required(t, "test/verdict", "no-such-base")[0], None,
+                  "verdict: _verdict_required fails closed when main-protection.json cannot be read")
+        state["attempt_jobs"] = []
+
+        # 6. Row 7: real red (ran and failed) -> wait while pr restack has a move, then --road red (cap 1 -> STUCK_RC)
+        before_main = iso(300)
+        after_main = iso(-60)
+        state["check_runs"] = {(h1, "check"): [{"id": 29, "name": "check", "status": "completed",
+                                                "conclusion": "failure", "started_at": before_main,
+                                                "details_url": "https://github.com/test/verdict/actions/runs/599/job/29"}],
+                               (h1, "linux"): []}
+        state["status"] = {h1: [{"context": "linux", "state": "success"}]}
+        state["runs"]["599"] = {"id": 599, "status": "completed", "conclusion": "failure", "created_at": before_main}
+        state["jobs"]["29"] = {"id": 29, "status": "completed", "conclusion": "failure",
+                               "steps": [{"name": "test"}], "runner_name": "box-1", "runner_id": 1}
+        state["comments"] = []
+        state["pr"]["auto_merge"] = {"merge_method": "rebase"}
+        rc, text = vm.lander_verdict(t)
+        check((rc, "waiting on pr restack" in text, "stale base" in text), (3, True, True),
+              "verdict Row 7: stale red waits for pr restack rebase")
+        state["comments"] = [{"body": "<!-- pr-restack red-from=%s -->" % h1, "user": {"login": "acct-owner"}}]
+        rc, text = vm.lander_verdict(t, dry=True)
+        check((rc, "--road red" in text), (0, True),
+              "verdict Row 7: stale red after red-from mark leaves no restack move -> --road red")
+        state["check_runs"] = {(h1, "check"): [{"id": 30, "name": "check", "status": "completed",
+                                                "conclusion": "failure", "started_at": after_main,
+                                                "details_url": "https://github.com/test/verdict/actions/runs/600/job/30"}],
+                               (h1, "linux"): []}
+        state["runs"]["600"] = {"id": 600, "status": "completed", "conclusion": "failure", "created_at": after_main}
+        state["jobs"]["30"] = {"id": 30, "status": "completed", "conclusion": "failure",
+                               "steps": [{"name": "test"}], "runner_name": "box-1", "runner_id": 1}
+        state["comments"] = []
+        state["pr"]["auto_merge"] = {"merge_method": "rebase"}
+        rc, text = vm.lander_verdict(t)
+        check((rc, "waiting on pr restack" in text, vm.lander_entry(t)["relaunches"]["red"]), (3, True, 0),
+              "verdict Row 7: real red with rerun unasked waits for pr restack")
+        # Once pr restack already asked its rerun (no move left): dry says would start --road red
+        state["comments"] = [{"body": "<!-- pr-restack rerun=600 -->\nrerun asked", "user": {"login": "acct-owner"}}]
+        rc, text = vm.lander_verdict(t, dry=True)
+        check((rc, "--road red" in text, vm.lander_entry(t)["relaunches"]["red"]), (0, True, 0),
+              "verdict Row 7: no restack move left --dry would start --road red, spends nothing")
+        # Live: starts --road red, puts lander-hold on PR and disarms auto-merge BEFORE start, spends red cap (1)
+        state["labels_posted"].clear()
+        state["disarmed"] = 0
+        rc, text = vm.lander_verdict(t)
+        check((rc, vm.LANDER_HOLD in state["labels_posted"], state["disarmed"] >= 1,
+               vm.lander_entry(t)["relaunches"]["red"]),
+              (0, True, True, 1), "verdict Row 7: starts --road red with lander-hold + disarm and spends cap 1")
+        # While the red fix finish is running, verdict waits on the live session first
+        rc, text = vm.lander_verdict(t)
+        check((rc, "run is going" in text), (3, True), "verdict Row 7: waits while red session is running")
+        # After red finish ends while lander-hold is still on the PR, verdict waits on lander-hold
+        st_red = vm.read_state(t)
+        st_red.update(ended=iso(10), outcome="stopped", gate="no-landing")
+        vm.write_state(t, st_red)
+        rc, text = vm.lander_verdict(t)
+        check((rc, vm.LANDER_HOLD in text), (3, True), "verdict Row 7: waits while lander-hold is active")
+        # After lander-hold is lifted: second red start is STUCK_RC!
+        state["pr"]["labels"] = []
+        rc, text = vm.lander_verdict(t)
+        check((rc, "red road is spent" in text), (vm.STUCK_RC, True),
+              "verdict Row 7: second red start via verdict is STUCK_RC")
+        # Also verify direct --by lander --road red is STUCK_RC
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc_direct = vm.main([wt, "--by", "lander", "--road", "red", "--dry"])
+        check(rc_direct, vm.STUCK_RC, "verdict Row 7: direct --by lander --road red past cap is STUCK_RC")
+
+        # An older run that ran and failed beneath a newer never-started rerun stays a real red (not local road!)
+        set_run()
+        set_verdict(at=iso(600))
+        state["check_runs"] = {(h1, "check"): [
+            {"id": 35, "name": "check", "status": "completed", "conclusion": "failure", "started_at": after_main,
+             "details_url": "https://github.com/test/verdict/actions/runs/605/job/35"},
+            {"id": 30, "name": "check", "status": "completed", "conclusion": "failure", "started_at": after_main,
+             "details_url": "https://github.com/test/verdict/actions/runs/600/job/30"},
+        ], (h1, "linux"): []}
+        state["runs"]["605"] = {"id": 605, "status": "completed", "conclusion": "failure", "created_at": after_main}
+        state["jobs"]["35"] = {"id": 35, "status": "completed", "conclusion": "failure",
+                               "steps": [], "runner_name": None, "runner_id": None}
+        state["annotations"]["35"] = []
+        state["comments"] = [{"body": "<!-- pr-restack rerun=605 -->", "user": {"login": "acct-owner"}}]
+        rc, text = vm.lander_verdict(t, dry=True)
+        check((rc, "--road red" in text), (0, True),
+              "verdict Row 9/7: never-started rerun cannot hide an earlier red that ran")
+
+        # 7. Row 2 & Row 3: restacked head vs foreign push vs closed PR vs draft PR
+        # Advance main with a new list-only commit and rebase branch -> h2 (pr carry says CARRY!)
+        with open(os.path.join(repo, "CHANGELOG.md"), "a") as f:
+            f.write("- main change\n")
+        git(repo, "commit", "-qam", "main changelog")
+        m2 = git(repo, "rev-parse", "main")
+        git(repo, "send-pack", remote, "main:refs/heads/main")
+        git(repo, "update-ref", "refs/remotes/origin/main", m2)
+        # Create restacked commit h2 off m2 with same code.py + merged CHANGELOG.md in a temp branch
+        git(repo, "checkout", "-q", "-b", "restack-tmp", m2)
+        with open(os.path.join(repo, "code.py"), "a") as f:
+            f.write("added = 2\n")
+        with open(os.path.join(repo, "CHANGELOG.md"), "a") as f:
+            f.write("- branch change\n")
+        git(repo, "commit", "-qam", "work (restacked)")
+        h2 = git(repo, "rev-parse", "HEAD")
+        t2 = git(repo, "rev-parse", "HEAD^{tree}")
+        # Also create a code-changed commit h3 (pr carry says RUN!)
+        with open(os.path.join(repo, "code.py"), "a") as f:
+            f.write("sneaky = 3\n")
+        git(repo, "commit", "-qam", "work (edited)")
+        h3 = git(repo, "rev-parse", "HEAD")
+        git(repo, "checkout", "-q", "main")
+        git(repo, "branch", "-qD", "restack-tmp")
+        git(repo, "send-pack", remote, "+" + h2 + ":refs/heads/" + branch)
+        git(repo, "update-ref", "refs/remotes/origin/" + branch, h2)
+
+        # Foreign push (no comment): clears verdict, DEAD_ROAD_RC
+        set_run()
+        set_verdict(head=h1, tree_sha=t1)
+        state["pr"]["head"]["sha"] = h2
+        state["comments"] = []
+        rc, text = vm.lander_verdict(t, dry=True)
+        check((rc, bool(vm.lander_entry(t).get("verdict"))), (vm.DEAD_ROAD_RC, True),
+              "verdict Row 3: foreign push --dry returns DEAD_ROAD_RC without clearing")
+        rc, text = vm.lander_verdict(t)
+        check((rc, vm.lander_entry(t).get("verdict")), (vm.DEAD_ROAD_RC, None),
+              "verdict Row 3: foreign push clears verdict with DEAD_ROAD_RC")
+
+        # Spoofed comment from another user: still rejected!
+        set_verdict(head=h1, tree_sha=t1)
+        state["comments"] = [{"body": "<!-- pr-restack pushed=%s -->" % h2, "user": {"login": "stranger"}}]
+        rc, text = vm.lander_verdict(t)
+        check((rc, vm.lander_entry(t).get("verdict")), (vm.DEAD_ROAD_RC, None),
+              "verdict Row 2/3: pushed= comment from a foreign login cannot move the record")
+
+        # Own login comment, but code changed (pr carry says RUN): rejected!
+        set_verdict(head=h1, tree_sha=t1)
+        state["pr"]["head"]["sha"] = h3
+        state["comments"] = [{"body": "<!-- pr-restack pushed=%s -->" % h3, "user": {"login": "acct-owner"}}]
+        rc, text = vm.lander_verdict(t)
+        check((rc, vm.lander_entry(t).get("verdict")), (vm.DEAD_ROAD_RC, None),
+              "verdict Row 2/3: pr carry RUN refuses new head even with own pushed= comment")
+
+        # Own login comment + real pr carry CARRY on h2: moves record AND worktree to h2!
+        set_verdict(head=h1, tree_sha=t1)
+        state["pr"]["head"]["sha"] = h2
+        state["comments"] = [{"body": "<!-- pr-restack pushed=%s -->" % h2, "user": {"login": "acct-owner"}}]
+        rc, text = vm.lander_verdict(t, dry=True)
+        check((rc, "would follow restacked head" in text, vm.lander_entry(t)["verdict"]["head"], git(wt, "rev-parse", "HEAD")),
+              (0, True, h1, h1), "verdict Row 2: restacked head --dry says would follow without mutating")
+        rc, text = vm.lander_verdict(t)
+        check((rc, "followed restacked head" in text, vm.lander_entry(t)["verdict"]["head"],
+               vm.lander_entry(t)["verdict"]["tree"], git(wt, "rev-parse", "HEAD")),
+              (0, True, h2, t2, h2), "verdict Row 2: verified restack moves verdict record and clean worktree to new head")
+
+        # 8. Row 1: PR merges at the restacked head h2 -> settles as launched!
+        rot_row = {"ts": iso(300), "host": "laptop", "repo": t.repo, "primary": t.primary, "slug": "test/verdict",
+                   "main": "main", "branch": branch, "tip": h1, "session": sid, "started": iso(300),
+                   "by": "handed", "outcome": "stopped", "gate": "no-landing", "pr": None, "pushed": h1,
+                   "landing": None, "merged_at": None}
+        with vm.rotation_lock() as rpath:
+            with open(rpath, "a") as f:
+                f.write(json.dumps(rot_row) + "\n")
+        merged_z = "2026-12-06T12:00:00Z"
+        state["pr"].update(state="closed", merged=True, merged_at=merged_z)
+        rc, text = vm.lander_verdict(t, dry=True)
+        check((rc, "would settle" in text, bool(vm.lander_entry(t).get("verdict"))), (0, True, True),
+              "verdict Row 1: merged at restacked head --dry says would settle, keeps record")
+        rc, text = vm.lander_verdict(t)
+        st_after = vm.read_state(t)
+        rot_after = [r for r in vm.read_rows(os.path.join(vm.LOGS, vm.ROTATION_LOG))
+                     if r.get("session") == sid][-1]
+        af_lines = open(os.path.join(t.common, "claude", vm.RECORD)).read().splitlines()
+        day_log = open(os.path.join(vm.LOGS, "autofinish-%s.log" % vm.log_day())).read()
+        carried_rows = [json.loads(l) for l in open(carried_log).read().splitlines()] if os.path.exists(carried_log) else []
+        merged_norm = st_after["merged_at"]
+        parsed_ok = (isinstance(merged_norm, str) and not merged_norm.endswith("Z")
+                     and bool(datetime.datetime.fromisoformat(merged_norm))
+                     and bool(datetime.datetime.fromisoformat(af_lines[-1].split()[0])))
+        check((rc, vm.lander_entry(t).get("verdict"), st_after["outcome"], st_after["gate"],
+               st_after["pr"], parsed_ok, rot_after["landing"], rot_after["merged_at"],
+               rot_after["pr"], "launched %s #17" % branch in af_lines[-1], "via=verdict" in day_log,
+               any(vm.common.RUN_LAUNCHED.match(l) for l in day_log.splitlines()),
+               carried_rows[-1] if carried_rows else None),
+              (0, None, "launched", None, 17, True, "settled", merged_norm, 17, True, True, True,
+               ["carried", "--launched-via", "17"]),
+              "verdict Row 1: Z merged_at normalized for Py3.9 fromisoformat; settles state, autofinished, rotation, day log via=verdict matching RUN_LAUNCHED, pr carried and clears verdict")
+        merged_iso = merged_z
+
+        # Already-settled fallback launch at v['head'] clears verdict without double-appending to autofinished
+        af_count = len(open(os.path.join(t.common, "claude", vm.RECORD)).read().splitlines())
+        set_verdict(head=h2, tree_sha=t2)
+        rc, text = vm.lander_verdict(t)
+        check((rc, "already settled" in text, vm.lander_entry(t).get("verdict"),
+               len(open(os.path.join(t.common, "claude", vm.RECORD)).read().splitlines())),
+              (0, True, None, af_count),
+              "verdict Row 1: already-settled fallback launch at v['head'] clears verdict without double-settling")
+
+        # --road red launch where branch auto-delete left pushed=None (end_tip=h2) clears cleanly (not DEAD_ROAD_RC)
+        set_run(extra={"session": "red-sess-1", "outcome": "launched", "pr": 17, "pushed": None, "end_tip": h2})
+        set_verdict(head=h1, tree_sha=t1)
+        rc, text = vm.lander_verdict(t)
+        check((rc, "already settled" in text, vm.lander_entry(t).get("verdict")), (0, True, None),
+              "verdict Row 1: --road red launch with pushed=None and end_tip=pr_head clears verdict cleanly")
+
+        # Unended session (including v['session']) waits BEFORE settling merge, draft clear, or pr_head != v['head']
+        set_run(extra={"ended": None, "outcome": None})
+        set_verdict(head=h1, tree_sha=t1)
+        state["pr"].update(state="closed", merged=True, merged_at=merged_iso)
+        state["pr"]["head"]["sha"] = h1
+        rc, text = vm.lander_verdict(t)
+        check((rc, "run is going" in text, bool(vm.lander_entry(t).get("verdict"))), (3, True, True),
+              "verdict: unended handover session waits before settling a fast merge")
+        state["pr"].update(state="open", merged=False, merged_at=None, draft=True)
+        rc, text = vm.lander_verdict(t)
+        check((rc, "run is going" in text, bool(vm.lander_entry(t).get("verdict"))), (3, True, True),
+              "verdict: unended handover session waits before clearing draft PR")
+        set_run()
+
+        # lander-hold checked BEFORE pr_head != v['head'] so --road red push under lander-hold is not cleared
+        set_verdict(head=h1, tree_sha=t1)
+        state["pr"].update(state="open", draft=False, labels=[{"name": vm.LANDER_HOLD}])
+        state["pr"]["head"]["sha"] = h3
+        state["comments"] = []
+        rc, text = vm.lander_verdict(t)
+        check((rc, vm.LANDER_HOLD in text, bool(vm.lander_entry(t).get("verdict"))), (3, True, True),
+              "verdict: lander-hold waits before pr_head != v['head'] (protects --road red / refinish pushes)")
+        state["pr"]["labels"] = []
+
+        # moved_since_stop('refinish') accepts restacked verdict head t.tip == v['head']
+        set_verdict(head=h2, tree_sha=t2)
+        t.tip = git(wt, "rev-parse", "HEAD")
+        check(vm.moved_since_stop(t, {"tip": h1, "pushed": h1}, "refinish"), None,
+              "verdict: moved_since_stop('refinish') accepts restacked verdict head")
+
+        # merged=True without merged_at waits (exit 3), never clears as closed unmerged; missing head/base refs wait
+        state["pr"].update(state="closed", merged=True, merged_at=None)
+        rc, text = vm.lander_verdict(t)
+        check((rc, "without merged_at" in text, bool(vm.lander_entry(t).get("verdict"))), (3, True, True),
+              "verdict: merged=True without merged_at waits instead of clearing as closed unmerged")
+        state["pr"].update(state="open", merged=False, merged_at=None)
+        state["pr"]["base"]["ref"] = ""
+        rc, text = vm.lander_verdict(t)
+        check((rc, "refs did not read" in text, bool(vm.lander_entry(t).get("verdict"))), (3, True, True),
+              "verdict: empty base.ref waits instead of failing open")
+        state["pr"]["base"]["ref"] = "main"
+
+        # Unrefunded refused --road red spend is refunded by settle_refused_spend rather than returning STUCK_RC
+        set_run(extra={"session": "refused-red", "gate": vm.REFUSED, "outcome": "refused"})
+        vm.lander_update(key, lambda e: e.update(
+            relaunches=dict(e["relaunches"], red=1),
+            spent={"road": "red", "session": "refused-red"},
+            verdict={"head": h2, "tree": t2, "pr": 17, "at": iso(600), "session": sid},
+        ))
+        rc_r, txt_r = vm._verdict_start_red(t, vm.lander_entry(t), vm.lander_entry(t)["verdict"], "check", dry=True)
+        check((rc_r, "would start --by lander --road red" in txt_r), (0, True),
+              "verdict: _verdict_start_red refunds refused red spend before checking cap")
+        # _verdict_start_red forwards stopped run's --rule M (preserving held_slice rights)
+        set_run(extra={"rule": "M"})
+        set_verdict(head=h2, tree_sha=t2)
+        seen_argv = []
+        with patch.object(vm, "main", side_effect=lambda a: seen_argv.append(list(a)) or 0):
+            rc_m, _ = vm._verdict_start_red(t, vm.lander_entry(t), vm.lander_entry(t)["verdict"], "check", dry=False)
+        check((rc_m, "--rule" in (seen_argv[0] if seen_argv else []), "M" in (seen_argv[0] if seen_argv else [])),
+              (0, True, True), "verdict: _verdict_start_red forwards --rule M from stopped run")
+        set_run()
+
+        # Fast-automerge race with stale origin/main AND deleted branch ref on remote -> refreshes origin/main separately!
+        m1_old = git(repo, "rev-parse", m2 + "~1")
+        git(repo, "update-ref", "refs/remotes/origin/main", m1_old)
+        git(repo, "send-pack", remote, ":refs/heads/" + branch)   # delete remote branch ref as automerge does
+        set_run()
+        set_verdict(head=h1, tree_sha=t1)
+        state["pr"].update(state="closed", merged=True, merged_at=merged_iso)
+        state["pr"]["head"]["sha"] = h2
+        state["comments"] = [{"body": "<!-- pr-restack pushed=%s -->" % h2, "user": {"login": "acct-owner"}}]
+        rc, text = vm.lander_verdict(t)
+        check((rc, "followed restacked head" in text, vm.lander_entry(t)["verdict"]["head"],
+               git(repo, "rev-parse", "refs/remotes/origin/main")),
+              (0, True, h2, m2),
+              "verdict Row 2/1: stale origin/main + deleted branch ref still refreshes origin/main and follows h2")
+        rc, text = vm.lander_verdict(t)
+        check((rc, "settled PR #17" in text, vm.lander_entry(t).get("verdict")), (0, True, None),
+              "verdict Row 2/1: next call settles the restacked merge and clears verdict")
+
+        # Owner login from helm/mention is accepted in _verdict_own_logins, and unreadable repos.json/helm/mention return None (wait)
+        hm_file = os.path.join(os.environ["REGATTA_CONFIG"], "helm", "mention")
+        os.makedirs(os.path.dirname(hm_file), exist_ok=True)
+        with open(hm_file, "w") as f:
+            f.write("@YardOwner\n")
+        check("yardowner" in (vm._verdict_own_logins() or set()), True,
+              "verdict: _verdict_own_logins includes helm/mention owner login case-insensitively")
+        with open(hm_file, "wb") as f:
+            f.write(b"\xff\xfe")
+        check(vm._verdict_own_logins(), None,
+              "verdict: unreadable helm/mention returns None instead of risking false foreign clear")
+        os.remove(hm_file)
+        bad_reg = os.path.join(root, "bad-repos.json")
+        with open(bad_reg, "w") as f:
+            f.write("{torn")
+        with patch.dict(os.environ, CLAUDE_REPOS_JSON=bad_reg):
+            check(vm._verdict_own_logins(), None,
+                  "verdict: unreadable repos.json returns None instead of silently ignoring machine_account")
+
+        # Merge-commit fast-automerge: h2 merged into main via --no-ff BEFORE verdict runs -> uses pre-merge base m2 and follows!
+        git(repo, "checkout", "-q", "main")
+        git(repo, "merge", "-q", "--no-ff", h2, "-m", "Merge PR #17")
+        m3 = git(repo, "rev-parse", "main")
+        git(repo, "send-pack", remote, "main:refs/heads/main")
+        git(repo, "update-ref", "refs/remotes/origin/main", m3)
+        set_run()
+        set_verdict(head=h1, tree_sha=t1)
+        state["pr"].update(state="closed", merged=True, merged_at=merged_iso, merge_commit_sha=m3)
+        state["pr"]["head"]["sha"] = h2
+        state["comments"] = [{"body": "<!-- pr-restack pushed=%s -->" % h2, "user": {"login": "acct-owner"}}]
+        rc, text = vm.lander_verdict(t)
+        check((rc, "followed restacked head" in text, vm.lander_entry(t)["verdict"]["head"]), (0, True, h2),
+              "verdict Row 2/1: merge-commit merge uses pre-merge base for pr carry instead of clearing DEAD_ROAD_RC")
+        rc, text = vm.lander_verdict(t)
+        check((rc, "settled PR #17" in text, vm.lander_entry(t).get("verdict")), (0, True, None),
+              "verdict Row 2/1: merge-commit restacked head settles as launched on next call")
+        # Restore main back to m2 for subsequent cases
+        git(repo, "reset", "--hard", "-q", m2)
+        git(repo, "send-pack", remote, "+" + m2 + ":refs/heads/main")
+        git(repo, "update-ref", "refs/remotes/origin/main", m2)
+        state["pr"].pop("merge_commit_sha", None)
+
+        # _verdict_green retries moving worktree ONLY when t.tip is a verified prior verdict head (never resets unpushed local commits!)
+        git(wt, "reset", "--hard", "-q", h1)
+        with open(os.path.join(wt, "local_only.txt"), "w") as f:
+            f.write("unpushed work\n")
+        git(wt, "add", "local_only.txt")
+        git(wt, "commit", "-qm", "local unpushed commit")
+        h_local = git(wt, "rev-parse", "HEAD")
+        t.tip = h_local
+        set_verdict(head=h2, tree_sha=t2, at=iso(3000),
+                    extra={"green_at": iso(2400), "unarmed_at": iso(700), "from_heads": [h1]})
+        state["pr"].update(state="open", merged=False, merged_at=None, draft=False, auto_merge=None)
+        state["pr"]["head"]["sha"] = h2
+        state["check_runs"] = {(h2, "check"): [{"id": 91, "name": "check", "status": "completed", "conclusion": "success", "completed_at": iso(2400)}],
+                               (h2, "linux"): []}
+        state["status"] = {h2: [{"context": "linux", "state": "success", "updated_at": iso(2400)}]}
+        rc, text = vm.lander_verdict(t)
+        check((rc, text.startswith("overdue:"), git(wt, "rev-parse", "HEAD")), (3, True, h_local),
+              "verdict Row 5: _verdict_ensure_tree refuses to reset away unpushed local commits not in from_heads")
+        git(wt, "reset", "--hard", "-q", h1)
+        t.tip = h1
+        with open(os.path.join(wt, "code.py"), "a") as f:
+            f.write("# dirty\n")
+        rc, text = vm.lander_verdict(t)
+        check((rc, text.startswith("overdue:"), git(wt, "rev-parse", "HEAD")), (3, True, h1),
+              "verdict Row 5: dirty worktree blocking head follow past 30 min raises overdue")
+        git(wt, "checkout", "-q", "--", "code.py")
+        os.remove(merge_calls_file)
+        rc, text = vm.lander_verdict(t)
+        check((rc, git(wt, "rev-parse", "HEAD"), os.path.exists(merge_calls_file)), (0, h2, True),
+              "verdict Row 5: clean worktree at verified prior head retries moving to v['head'] before merging")
+        t.tip = git(wt, "rev-parse", "HEAD")
+
+        # 9. Closed unmerged PR and draft PR clear verdict with DEAD_ROAD_RC
+        set_verdict(head=h2, tree_sha=t2)
+        state["pr"].update(state="closed", merged=False, merged_at=None)
+        rc, text = vm.lander_verdict(t)
+        check((rc, "closed unmerged" in text, vm.lander_entry(t).get("verdict")), (vm.DEAD_ROAD_RC, True, None),
+              "verdict Row 3: closed unmerged PR clears verdict with DEAD_ROAD_RC")
+        set_verdict(head=h2, tree_sha=t2)
+        state["pr"].update(state="open", draft=True)
+        rc, text = vm.lander_verdict(t)
+        check((rc, "draft" in text, vm.lander_entry(t).get("verdict")), (vm.DEAD_ROAD_RC, True, None),
+              "verdict Row 3: draft PR (uncertain ready) clears verdict with DEAD_ROAD_RC")
+
+        # Round 1 of the build review: the restack proof is restack's own (`pr carry --restack`), and only a
+        # different patch clears; a carry git could not answer, or a pr without --restack, waits
+        state["pr"].update(state="open", draft=False, merged=False, merged_at=None, auto_merge={"merge_method": "rebase"})
+        state["pr"]["head"]["sha"] = h2
+        state["comments"] = [{"body": "<!-- pr-restack pushed=%s -->" % h2, "user": {"login": "acct-owner"}}]
+        carry_log = os.path.join(root, "carry-calls.jsonl")
+        for out, code, why in (("UNREAD git diff 1234abcd: fatal: bad object", "2", "a carry git could not answer"),
+                               ("pr carry: unknown option --restack", "1", "a pr without --restack")):
+            set_run()
+            set_verdict(head=h1, tree_sha=t1)
+            with patch.dict(os.environ, {"STUB_CARRY_OUT": out, "STUB_CARRY_RC": code, "CARRY_LOG": carry_log}):
+                rc, text = vm.lander_verdict(t)
+            check((rc, vm.lander_entry(t).get("verdict", {}).get("head")), (3, h1),
+                  "verdict Row 2: %s waits, the record kept (never cleared as foreign)" % why)
+        check("--restack" in json.loads(open(carry_log).read().splitlines()[-1]), True,
+              "verdict Row 2: the restack proof asks pr carry --restack, restack's own, never CI's")
+        set_run()
+        set_verdict(head=h1, tree_sha=t1)
+        with patch.dict(os.environ, {"STUB_CARRY_OUT": "RUN code.py differs between the two patches (its added or removed lines)",
+                                     "STUB_CARRY_RC": "1"}):
+            rc, text = vm.lander_verdict(t)
+        check((rc, vm.lander_entry(t).get("verdict")), (vm.DEAD_ROAD_RC, None),
+              "verdict Row 3: a different patch under an own mark still clears")
+
+        # a core older than regatta#1108 cannot tell a never-started job: the verdict waits, never the red road
+        saved = vm.common.__dict__.pop("job_not_started", None)
+        try:
+            ns = vm._verdict_never_started(None, h2, [{"ctx": "check"}])
+        finally:
+            if saved is not None:
+                vm.common.job_not_started = saved
+        check(ns, ("unread", "job_not_started unavailable"),
+              "verdict Row 9: no job_not_started in the core reads unread, never ran")
+
+        # a merge read between record()'s ended state and its rotation row: the settle waits for the row
+        owed = "owed-sess"
+        set_run(session=owed, ended=iso(60))
+        set_verdict(head=h2, tree_sha=t2, session=owed)
+        state["pr"].update(state="closed", merged=True, merged_at=merged_iso)
+        state["comments"] = []
+        rc, text = vm.lander_verdict(t)
+        check((rc, "rotation row is not written yet" in text, bool(vm.lander_entry(t).get("verdict")),
+               vm.read_state(t)["outcome"]), (3, True, True, "stopped"),
+              "verdict Row 1: a run ended moments ago with no rotation row yet: the settle waits, nothing written")
+        set_run(session=owed, ended=iso(vm.VERDICT_ROW_GRACE_S + 60))
+        rc, text = vm.lander_verdict(t)
+        day_log = open(os.path.join(vm.LOGS, "autofinish-%s.log" % vm.log_day())).read()
+        check((rc, vm.lander_entry(t).get("verdict"), "rotation row not found" in day_log), (0, None, True),
+              "verdict Row 1: past the grace a missing row is named on the settle's line, and the record settles")
+
+        # --- the S3 finish review's fix round ---
+        # finding 12: the restack marks and red rule the verdict copies from wharf's pr stay pr's
+        prm = vm.common.load_source("pr_verdict_consts", real_pr)
+        check([getattr(vm, k) == getattr(prm, k) for k in ("RESTACK_MARK", "RESTACK_DONE", "RESTACK_RED",
+                                                             "RESTACK_RED_FROM", "RESTACK_RERUN")]
+              + [vm.VERDICT_RED_CONCLUSIONS == prm.RED_CONCLUSIONS, vm.VERDICT_RUN_ID_RE.pattern == prm.RUN_ID_RE.pattern],
+              [True] * 7, "verdict: the restack marks, red conclusions and run-id pattern match wharf's pr")
+        # finding 5: GitHub's concurrent-merge 405 is transient; a bare number in the text is no status
+        rx = vm._TRANSIENT_MERGE_RE.search
+        check((bool(rx("pr: merge refused — Base branch was modified. Review and try the merge again.")),
+               bool(rx("pr: merge refused — HTTP 502")), bool(rx("pr: merge refused — GitHub 502")),
+               bool(rx("pr: merge refused — Pull Request #502 is not mergeable")),
+               bool(rx("pr: merge refused — HTTP 405 Pull Request is not mergeable"))),
+              (True, True, True, False, False),
+              "verdict Row 5: base-branch-modified and HTTP 5xx are transient; #502 and a plain 405 are not")
+
+        # findings 2 and 9: a red waiting on a pr restack that never acts is raised past verdict-wait, the clock from
+        # the hand-over (first_at), never restarted by a follow
+        set_run()
+        state["pr"].update(state="open", merged=False, merged_at=None, draft=False, mergeable_state="clean",
+                           labels=[], auto_merge={"merge_method": "rebase"})
+        state["pr"]["head"]["sha"] = h1
+        state["check_runs"] = {(h1, "check"): [{"id": 30, "name": "check", "status": "completed",
+                                                "conclusion": "failure", "started_at": after_main,
+                                                "details_url": "https://github.com/test/verdict/actions/runs/600/job/30"}],
+                               (h1, "linux"): []}
+        state["status"] = {h1: [{"context": "linux", "state": "success"}]}
+        state["comments"] = []
+        set_verdict(head=h1, tree_sha=t1, at=iso(600))
+        rc, text = vm.lander_verdict(t)
+        check((rc, "waiting on pr restack" in text, text.startswith("overdue:")), (3, True, False),
+              "verdict Row 7: a red waiting on pr restack within verdict-wait waits quietly")
+        set_verdict(head=h1, tree_sha=t1, at=iso(600), extra={"first_at": iso(7 * 3600)})
+        rc, text = vm.lander_verdict(t)
+        check((rc, text.startswith("overdue:"), "waiting on pr restack" in text, bool(vm.lander_entry(t).get("verdict"))),
+              (3, True, True, True), "verdict Row 7: still waiting on pr restack 7h after the hand-over raises overdue")
+        nxt = vm._verdict_next_record({"head": h1, "tree": t1, "pr": 17, "at": iso(3600), "session": sid}, h2, t2)
+        again = vm._verdict_next_record(dict(nxt, at=iso(60)), h3, t2)
+        check((nxt["first_at"] == iso(3600) or abs(vm._when(nxt["first_at"]).timestamp() - (time.time() - 3600)) < 5,
+               again["first_at"] == nxt["first_at"]), (True, True),
+              "verdict Row 2: a follow carries the hand-over's first_at, so R10's clock never restarts")
+
+        # finding 7: the local road's placeholder is raised past verdict-wait like any wait with no verdict
+        v7 = {"head": h1, "tree": t1, "pr": 17, "at": iso(7 * 3600), "session": sid}
+        rc, text = vm.verdict_local_road(t, v7, state["pr"], {"check": "never started"})
+        check((rc, text.startswith("overdue:"), "never started" in text), (3, True, True),
+              "verdict Row 9: the local road's wait past verdict-wait raises overdue")
+
+        # finding 8: a follow that moves the tree by stale_move says its line on stderr, never the verb's stdout
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(vm, "tip_relation", return_value="apart"), \
+                patch.object(vm, "stale_move", side_effect=lambda tt, tip, br: print("autofinish-run: moved line") or None), \
+                redirect_stdout(out), redirect_stderr(err):
+            got = vm._verdict_follow_tree(t, t.tip, t.tip)
+        check((got, out.getvalue(), "moved line" in err.getvalue()), (None, "", True),
+              "verdict Row 2: stale_move's moved line goes to stderr inside lander verdict")
+
+        # finding 6: the red start's own fault or exit is a wait with its words; main()'s environment is put back
+        set_run()
+        set_verdict(head=t.tip, tree_sha=git(wt, "rev-parse", "HEAD^{tree}"))
+
+        def bad_start(argv):
+            os.environ["CLAUDE_CONFIG_DIR"] = "/nowhere"
+            print("a detail line")
+            raise ValueError("boom")
+        before_env = dict(os.environ)
+        err = io.StringIO()
+        with patch.object(vm, "main", side_effect=bad_start), redirect_stderr(err):
+            rc_b, txt_b = vm._verdict_start_red(t, vm.lander_entry(t), vm.lander_entry(t)["verdict"], "check")
+        check((rc_b, "ValueError: boom" in txt_b, "a detail line" in err.getvalue(), dict(os.environ) == before_env),
+              (3, True, True, True), "verdict Row 7: a start that raises is a wait with its words, its env put back")
+        set_verdict(head=t.tip, tree_sha=git(wt, "rev-parse", "HEAD^{tree}"))
+        with patch.object(vm, "main", side_effect=SystemExit("autofinish-run: refused here")):
+            rc_b, txt_b = vm._verdict_start_red(t, vm.lander_entry(t), vm.lander_entry(t)["verdict"], "check")
+        check((rc_b, "refused here" in txt_b), (3, True), "verdict Row 7: a start's SystemExit is a wait, never escaping")
+
+        # finding 1 (the skipper's pick a): a merged PR whose worktree sync.py removed settles by --repo --branch;
+        # findings 3 and 4: a settle run again (its clear failed, or sync wrote the launch) writes nothing twice
+        def vverb(*argv):
+            # the verb in-process on this fixture's module (its pr, backlog and GitHub stand-ins), as verb() is on m's
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = vm.lander_cmd(list(argv))
+            return rc, out.getvalue() + err.getvalue()
+
+        gone_b = "claude/laptop/2026-12-06-gone"
+        gone_wt = os.path.join(root, "gone-wt")
+        git(repo, "worktree", "add", "-qb", gone_b, gone_wt, "main")
+        with open(os.path.join(gone_wt, "gone.txt"), "w") as f:
+            f.write("gone\n")
+        git(gone_wt, "add", "gone.txt")
+        git(gone_wt, "commit", "-qm", "gone work")
+        hg = git(gone_wt, "rev-parse", "HEAD")
+        tg = git(gone_wt, "rev-parse", "HEAD^{tree}")
+        git(repo, "worktree", "remove", "--force", gone_wt)
+        git(repo, "branch", "-qD", gone_b)
+        gkey = vm.lander_key(t.primary, gone_b)
+        gsid = "gone-session-1"
+        vg = {"head": hg, "tree": tg, "pr": 17, "at": iso(600), "session": gsid}
+        vm.lander_update(gkey, lambda e: e.update(verdict=dict(vg)), replace=True)
+        with vm.rotation_lock() as rpath:
+            with open(rpath, "a") as f:
+                f.write(json.dumps(dict(rot_row, branch=gone_b, session=gsid, tip=hg, pushed=hg)) + "\n")
+        state["pr"].update(state="closed", merged=True, merged_at=merged_iso, draft=False)
+        state["pr"]["head"] = {"sha": hg, "ref": gone_b}
+        state["comments"] = []
+        rc, said = vverb("verdict", "--worktree", gone_wt)
+        check((rc, "--repo R --branch B" in said), (2, True),
+              "verdict by a gone worktree's path: exit 2, naming --repo R --branch B")
+        check((vverb("verdict")[0], vverb("verdict", "--worktree", wt, "--branch", gone_b)[0],
+               vverb("verdict", "--repo", repo)[0]), (2, 2, 2),
+              "verdict takes --worktree W, or --repo R --branch B, never both or half")
+        rc, said = vverb("verdict", "--repo", repo, "--branch", gone_b, "--dry")
+        check((rc, "would settle" in said, bool(vm.lander_read()[gkey].get("verdict"))), (0, True, True),
+              "verdict by branch, worktree gone: --dry says would settle, writes nothing")
+        af_path = os.path.join(t.common, "claude", vm.RECORD)
+        launched_line = "launched %s #17" % gone_b
+        with patch.object(vm, "_verdict_clear", side_effect=vm.StoreUnreadable("its entry is torn")):
+            rc, said = vverb("verdict", "--repo", repo, "--branch", gone_b)
+        check((rc, open(af_path).read().count(launched_line)), (3, 1),
+              "verdict by branch: a settle whose clear fails exits 3 and has written its launch once")
+        rc, said = vverb("verdict", "--repo", repo, "--branch", gone_b)
+        day_log = open(os.path.join(vm.LOGS, "autofinish-%s.log" % vm.log_day())).read()
+        gone_lines = [l for l in day_log.splitlines() if " %s launched" % gone_b in l and "via=verdict" in l]
+        rot_gone = [r for r in vm.read_rows(os.path.join(vm.LOGS, vm.ROTATION_LOG)) if r.get("session") == gsid][-1]
+        check((rc, "settled PR #17" in said, vm.lander_read().get(gkey, {}).get("verdict"),
+               open(af_path).read().count(launched_line), len(gone_lines),
+               "carries not read" in (gone_lines[0] if gone_lines else ""), rot_gone["landing"]),
+              (0, True, None, 1, 1, True, "settled"),
+              "verdict by branch, worktree gone: the next call settles once (autofinished, day log, rotation) and clears")
+        vm.lander_update(gkey, lambda e: e.update(verdict=dict(vg)), replace=True)
+        rc, said = vverb("verdict", "--repo", repo, "--branch", gone_b)
+        check((rc, open(af_path).read().count(launched_line)), (0, 1),
+              "verdict by branch: a launch already the branch's last line (sync's settle_landed) is not written again")
+        state["pr"].update(state="open", merged=False, merged_at=None)
+        vm.lander_update(gkey, lambda e: e.update(verdict=dict(vg)), replace=True)
+        rc, said = vverb("verdict", "--repo", repo, "--branch", gone_b)
+        check((rc, "no worktree here" in said, bool(vm.lander_read()[gkey].get("verdict"))), (vm.DEAD_ROAD_RC, True, True),
+              "verdict by branch: an open PR with no worktree is the owner's (DEAD_ROAD_RC), the record kept")
+        state["pr"]["head"] = {"sha": h2, "ref": branch}
+        rc, said = vverb("verdict", "--repo", repo, "--branch", branch, "--dry")
+        check((rc != 2, "no worktree here" in said), (True, False),
+              "verdict by branch with its worktree here judges that worktree")
+
+
 print("finish-two-phase S2: the hand-over facts, record and ready rollback")
 handover_cases()
+
+print("finish-two-phase S3: the verdict verb and the red road")
+verdict_cases()
 
 print("every writer under the lock")
 

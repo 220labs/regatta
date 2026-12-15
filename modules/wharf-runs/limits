@@ -21,6 +21,10 @@ wharf-runs/check-slots  host*  2                 CHECK_HOST={host} bin/check --s
 # back from D1-A. A fleet value, whole minutes; read at each finish's check on the host that runs it.
 # bounds: 0-240
 wharf-runs/finish-linger  plain  30              bin/check --linger
+# verdict-wait: the hours a handed-over PR head waits for its verdict before the tick raises it once, still watched
+# (docs/finish-two-phase-2026-12-01.md R10, S3). Whole hours from 1 to 168; default 6. A fleet value, one line.
+# bounds: 1-168
+wharf-runs/verdict-wait   plain  6               bin/autofinish-run verdict-wait
 wharf-runs/headroom     host*  avail=10,rate=50  HEADROOM_HOST={host} bin/headroom limits
 # load-max and load-margin are the placing host's rule: berth on that host judges every candidate's load by it, so a
 # host's value changes how it places runs, not how others place onto it.

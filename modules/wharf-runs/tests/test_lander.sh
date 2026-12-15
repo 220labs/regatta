@@ -177,5 +177,37 @@ rm -f "$AUTOFINISH_STATE_DIR/armed"; printf '{"by": "Sam", "ts": 1}\n' > "$AUTOF
 PYTHONPATH="$T/roads" SURFACES_HOST=laptop L armed > "$T/out" 2>&1; check "$?" "0" "the landings switch alone opens the gate (task-shape S3's)"
 rm -f "$AUTOFINISH_STATE_DIR/landings"
 
+echo "== lander verdict and verdict-wait (finish-two-phase S3)"
+CLAUDE_UNATTENDED=1 "$AFR" lander verdict --worktree "$W" > "$T/out" 2>&1; check "$?" "2" "lander verdict from an unattended caller: refused (exit 2)"
+# The review's finding 1 (option a): --repo R --branch B is the second target form, for a record whose
+# worktree sync.py removed; no target, or both forms at once, is the usage refusal.
+L verdict > "$T/out" 2>&1; check "$?" "2" "lander verdict with no target: refused (exit 2)"
+L verdict --worktree "$W" --repo "$R" --branch "$BR" > "$T/out" 2>&1; check "$?" "2" "lander verdict with both target forms: refused (exit 2)"
+L verdict --repo "$R" --branch "$BR" --dry > "$T/out" 2>&1; check "$?" "0" "lander verdict by --repo/--branch with no verdict record: exit 0"
+has "$T/out" "no verdict record" "  saying so"
+L verdict --worktree "$W" --dry > "$T/out" 2>&1; check "$?" "0" "lander verdict --dry with no verdict record: exit 0"
+has "$T/out" "no verdict record" "  saying so"
+check "$("$AFR" verdict-wait)" "6" "verdict-wait default: 6 hours"
+mkdir -p "$(dirname "$(cfg_own wharf-runs/verdict-wait)")"
+printf '12 # a slow week\n' > "$(cfg_own wharf-runs/verdict-wait)"
+check "$("$AFR" verdict-wait)" "12" "verdict-wait reads plain config value past comment"
+printf '12\n#\nslow\nweek\n' > "$(cfg_own wharf-runs/verdict-wait)"
+check "$("$AFR" verdict-wait)" "12" "verdict-wait reads overlay one-word-per-line # note"
+printf '12\n(was\n6)\n' > "$(cfg_own wharf-runs/verdict-wait)"
+check "$("$AFR" verdict-wait)" "12" "verdict-wait reads overlay one-word-per-line (...) note"
+mkdir -p "$(dirname "$(cfg_own live/wharf-runs/verdict-wait)")"
+printf '4\n' > "$(cfg_own live/wharf-runs/verdict-wait)"
+check "$("$AFR" verdict-wait)" "4" "verdict-wait prefers live layer over config"
+printf '\377\376' > "$(cfg_own wharf-runs/verdict-wait)"
+check "$("$AFR" verdict-wait)" "4" "verdict-wait keeps valid live layer over an unreadable base file"
+rm -f "$(cfg_own live/wharf-runs/verdict-wait)"
+"$AFR" verdict-wait > "$T/out" 2>&1; check "$?" "2" "verdict-wait refuses unreadable base with no live layer"
+for bad in 0 06 169 -1 soon; do
+  printf '%s\n' "$bad" > "$(cfg_own live/wharf-runs/verdict-wait)"
+  "$AFR" verdict-wait > "$T/out" 2>&1; check "$?" "2" "verdict-wait refuses $bad (exit 2)"
+done
+rm -f "$(cfg_own live/wharf-runs/verdict-wait)" "$(cfg_own wharf-runs/verdict-wait)"
+check "$("$AFR" verdict-wait)" "6" "verdict-wait restored to default 6"
+
 [ "$fails" -eq 0 ] && echo "all passed" || echo "$fails failed"
 exit $((fails > 0))

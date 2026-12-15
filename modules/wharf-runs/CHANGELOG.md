@@ -295,6 +295,30 @@
   of tips, oldest-asked first, starting proofs until they have spent 120 s of a sweep. It is still carded at once. The remedy
   run, which would resolve such a conflict, is not built: the conflict parks.
 
+- finish-two-phase S3: `autofinish-run lander verdict (--worktree W | --repo R --branch B) [--dry]` moves a handed-over verdict record one step
+  per call (exits 0, 3, 8 `DEAD_ROAD_RC`, 9 `STUCK_RC`): settles a merge at the recorded head (`launched` in
+  `autofinish.json` with `merged_at`, `autofinished`, day's log `via=verdict`, `landing: settled` + `merged_at` in
+  `finisher-rotation.jsonl`, `pr carried --launched-via`, and clears the record), follows a verified `pr restack` push
+  (`<!-- pr-restack pushed=... -->` from an own login plus `pr carry`, moving a clean worktree with it), clears foreign
+  pushes, closed PRs and drafts with `DEAD_ROAD_RC`, waits on `hold`/`lander-hold` and DIRTY PRs, merges an unarmed
+  green once after 10 min via `pr merge --verdict --head` (refusing held launches through `pr`'s re-judge, re-reading a
+  head that moved during the merge rather than raising a dead road; a followed restack leaves the tree where a path
+  the new head adds stands untracked or ignored, and a DIRTY followed head tries the tree's follow again, raising `overdue:` after 30 min), raises `overdue:` on pending heads past `wharf-runs/verdict-wait` (new plain limit, default
+  6 h, bounds 1–168, reader `autofinish-run verdict-wait`), routes never-started required jobs (`common.job_not_started`)
+  to `verdict_local_road` rather than red, and starts `--by lander --road red` (cap 1 in `ROADS`/`FINISH_ROADS`, then
+  `STUCK_RC`, taking `lander-hold` and disarming auto-merge before any push) once a real red has no `pr restack` move left.
+  The restack proof is `pr carry --restack` (restack's own, not CI's, which runs a same-module main change again), and a
+  carry git cannot answer waits rather than clearing; a core without `job_not_started` waits rather than taking the red
+  road; a settle read before the run's rotation row exists waits up to 10 min, then names the missing row. Every wait
+  for a head with no verdict (a protection rule or check that does not read, an unknown conclusion) raises `overdue:`
+  past `verdict-wait`, as a pending one does, the local road's placeholder and a red still waiting on `pr restack`
+  included, the clock from the hand-over (`first_at`, carried through restack follows); a PR or restack proof that does
+  not read waits without a raise (the S4 carry note lists them). By `--repo R --branch B`, a merged PR whose worktree
+  sync.py removed settles from the primary's common dir and its record clears; an open one there is `DEAD_ROAD_RC`, the
+  record kept. A settle is idempotent (a failed clear, or sync's own launched line, writes no second `autofinished` or
+  day-log line); GitHub's "Base branch was modified" 405 is a transient merge refusal and a bare number is not; the red
+  start's fault or exit is a wait with its words on stderr and main()'s environment put back; a follow's `stale_move`
+  line goes to stderr, so the verb's line is its stream's last (the S3 finish review).
 - Parked-job cards read the committed park after settlement and verify its job and lease before offering
   retry, cancel and changed-brief commands. A moved park supplies no card; a park whose home does not answer keeps
   its card, without those commands; a road that cards that park again (a finish pending, a built park or a wake past
