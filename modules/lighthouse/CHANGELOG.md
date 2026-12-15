@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `account` labels reset, cooldown, login-end and Fable probe times with the host's time zone, including the zone
+  at a reset across a daylight-saving change, so fleet refusal lines can be compared between hosts.
+
 - `claude-settings` allows `syncClaudeAiSkills` (JSON boolean only) and `extraKnownMarketplaces`
   (entries must hold a `source` object, refusing `headers`, `headersHelper` and a URL with
   credentials in it at any depth so credentials never reach git, an http(s), ws(s) or ftp URL read

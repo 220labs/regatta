@@ -3429,11 +3429,11 @@ def fable_room(a, lim, cached=False, t=None):
 
 
 def fable_src(lim):
-    """`probed 14:58, allowed` for a Fable room fable_room read by its call, else None."""
+    """`probed 14:58 UTC, allowed` for a Fable room fable_room read by its call, else None."""
     fp = (lim or {}).get("fable_probe")
     if not isinstance(fp, dict) or not _finite(fp.get("at")):
         return None
-    return f"probed {dt.datetime.fromtimestamp(fp['at']).strftime('%H:%M')}, {fp.get('why') or fp.get('status')}"
+    return f"probed {dt.datetime.fromtimestamp(fp['at']).astimezone().strftime('%H:%M %Z')}, {fp.get('why') or fp.get('status')}"
 
 
 def probe(a, tries=2, fallback=True):
@@ -5122,15 +5122,16 @@ def margin(a, t):
 def ended_when(t):
     """when() for an end already past: a weekday reads as this week's, so one more than a day back gets its date (the
     landing's review)."""
-    return dt.datetime.fromtimestamp(t).strftime("%b %-d %H:%M") if t and t < now() - 86400 else when(t)
+    return dt.datetime.fromtimestamp(t).astimezone().strftime("%b %-d %H:%M %Z") if t and t < now() - 86400 else when(t)
 
 
 def when(t):
     # a weekday names any reset within a week, a week's own included (tier_check prints it so); a
-    # month's (Cursor's, via Orca) gets its date
+    # month's (Cursor's, via Orca) gets its date. Refusals travel between hosts, so name the
+    # zone at the reset itself (including a reset across a daylight-saving change).
     if not t:
         return "?"
-    return dt.datetime.fromtimestamp(t).strftime("%a %H:%M" if t - now() < 7 * 86400 else "%b %-d %H:%M")
+    return dt.datetime.fromtimestamp(t).astimezone().strftime("%a %H:%M %Z" if t - now() < 7 * 86400 else "%b %-d %H:%M %Z")
 
 
 WEEK_SOFT_MAX_KEY = "lighthouse/week-soft-max"

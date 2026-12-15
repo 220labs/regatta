@@ -162,6 +162,36 @@ resets() { python3 -c "import datetime as d;print('\"%s\"' % d.datetime.fromtime
 use() { echo "$2" > "$1/stub-usage"; }
 field() { python3 -c "import json,sys;d=json.load(open('$T/out'));print(d$1)"; }
 
+echo "times sent between hosts name their zone (accounts-todo)"
+python3 - "$B/account" <<'PY' || fails=$((fails+1))
+import datetime as dt
+import importlib.machinery
+import importlib.util
+import os
+import sys
+import time
+
+loader = importlib.machinery.SourceFileLoader("account_times", sys.argv[1])
+a = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(a)
+for zone, expected in (
+    ("UTC", ("Sun 08:30 UTC", "Sun 09:30 UTC", "Nov 9 09:30 UTC", "Oct 30 08:30 UTC")),
+    ("America/Los_Angeles", ("Sun 01:30 PDT", "Sun 01:30 PST", "Nov 9 01:30 PST", "Oct 30 01:30 PDT")),
+):
+    os.environ["TZ"] = zone
+    time.tzset()
+    # The repeated hour at the autumn transition: the same clock face names different instants.
+    before = dt.datetime(2026, 11, 1, 8, 30, tzinfo=dt.timezone.utc).timestamp()
+    after = before + 3600
+    a.now = lambda: before - 3600
+    got = (a.when(before), a.when(after), a.when(after + 8 * 86400), a.ended_when(before - 2 * 86400))
+    assert got == expected, (zone, got, expected)
+    assert a.fable_src({"fable_probe": {"at": after, "status": "allowed"}}) == (
+        "probed " + expected[1][4:] + ", allowed")
+    assert a.when(None) == a.ended_when(None) == "?"
+print("  ok   UTC and Pacific, repeated daylight-saving hour, distant resets, past ends and probe times")
+PY
+
 echo "pick — the walk (design section 2c, D2)"
 reset; use "$S1" "10 40"; use "$P1" "10 10"
 check "$(ACCOUNT_NOW=$WED A pick --json)" 0 "a secondary with room"
@@ -980,14 +1010,14 @@ has "$T/out" "account reread: no row here is cooling down" "  with no lock: says
 check "$(cl_probes)" 0 "  and probes nothing"
 cl_lock 86400
 check "$(ACCOUNT_NOW=$WED A reread)" 0 "reread with a stale week lock"
-has "$T/out" "spare: cooling down until Sat 13:00 — free now" "  the row read again, its newer open week frees it"
+has "$T/out" "spare: cooling down until Sat 13:00 PDT — free now" "  the row read again, its newer open week frees it"
 check "$(cl_probes) $(cl_probes "$P1")" "1 0" "  only the cooled row probed"
 check "$(ACCOUNT_NOW=$WED A pick --cached --json) $(field "['account']")" "0 spare" "  and a --cached pick after it takes the row"
 reset; use "$P1" "10 10"; use "$S1" "10 100"; cl_lock 86400
 check "$(ACCOUNT_NOW=$WED A reread)" 0 "reread while the week is still spent"
-has "$T/out" "spare: cooling down until Sat 13:00 — still cooling down until Sat 13:00" "  says it still cools down"
+has "$T/out" "spare: cooling down until Sat 13:00 PDT — still cooling down until Sat 13:00 PDT" "  says it still cools down"
 ACCOUNT_NOW=$(python3 -c "print($WED + 30)") A reread > /dev/null
-has "$T/out" "spare: cooling down until Sat 13:00 — not re-read" "  read again within CACHE_S: not re-read"
+has "$T/out" "spare: cooling down until Sat 13:00 PDT — not re-read" "  read again within CACHE_S: not re-read"
 check "$(cl_probes)" 1 "  one probe in all"
 reset
 
@@ -2510,8 +2540,8 @@ check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.c" ACCOUNT_ORCA="$T/orca-r" python3 "$B/a
   "['main']" "without --orca: no such row (the walk, the tier check, usage-report)"
 check "$(AR limits --all --orca; grep -c '(Orca)' "$T/out")" "0
 3" "the text form: a line per agent"
-has "$T/out" "agy (Orca): week 40% (resets Mon 12:00); Fast Models 12% (resets Mon 12:00); Big models 40%" "…its week and buckets"
-has "$T/out" "mon (Orca): week 7% (resets Sat 12:00); month 5% (resets Oct 27 12:00)" "…a reset more than a week ahead by its date"
+has "$T/out" "agy (Orca): week 40% (resets Mon 12:00 PDT); Fast Models 12% (resets Mon 12:00 PDT); Big models 40%" "…its week and buckets"
+has "$T/out" "mon (Orca): week 7% (resets Sat 12:00 PDT); month 5% (resets Oct 27 12:00 PDT)" "…a reset more than a week ahead by its date"
 has "$T/out" "flaky (Orca): no reading; Orca: token expired" "…and no figure as 'no reading'"
 check "$(wc -l < "$T/orca-r-calls" | tr -d ' '; AR limits --all --orca --cached --json; wc -l < "$T/orca-r-calls" | tr -d ' '; rows "(r['label'], r['why'][:19])" "r.get('via')")" \
   "2
@@ -5793,7 +5823,7 @@ check "$(LE pick --ship pr/le --json) $(field "['account']")" "0 spare" "a ship 
 le_at "$S1" $H3; rm -f "$S1/login-ends.json"
 check "$(LE pick --ship pr/le --json) $(field "['account']")" "0 main" "…its login ending in 3 h: the ship moves, never waits there"
 has "$T/out" "spare is near its login's end (login ends in 3 h (" "…saying why"
-has "$T/out" ":00))" "…its time whole"
+has "$T/out" "Wed 15:00 PDT))" "…its time and zone whole"
 
 # a renewal moves the date, never the seat: a record that refuses is read again once 10 min old
 le_at "$S1" $(plus $WED 2419200); rm -f "$T/auth-probes"
