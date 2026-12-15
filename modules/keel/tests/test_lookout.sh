@@ -3294,6 +3294,60 @@ EOF
 4 104.0 held [] committed
 3 300.0 held [] refused:" \
   "the pass's word per Save: taken when its commit is on origin whatever failed after, with the items the doc kept; held when not; refused as the pull set it aside; each by its Save's own time (the review loop)"
+cat > "$T/m19-outcome.py" <<'PY'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+os.environ["MEMO_STATE_DIR"] = sys.argv[2]
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+m.pins = lambda: dict()
+ev = dict(doc="demo@claude/t:docs/o.md", id="save:sp-n0000:3", space="sp-n0000-new")
+# the pull's rows name each Save's own space: one carried from the lost space, one drained from the new; an older row
+# with no space takes the pin's
+m.page_saves_outcome(ev, "committed abc1234", dict(space="sp-n0000-new", on_origin=True,
+    refused=[dict(seq=2, at=100.0, space="sp-o0000-old", why="D1 is closed")],
+    taken=[dict(seq=1, at=101.0, space="sp-n0000-new", kept=list()), dict(seq=5, at=102.0, kept=list())]))
+# the pull never ran: the event's [seq, at, space] triples, and the [seq, at] pairs an older pass wrote
+m.page_saves_outcome(dict(ev, save_ats=[[2, 100.0, "sp-o0000-old"], [3, 103.0, "sp-n0000-new"]]), "refused: elsewhere", dict())
+m.page_saves_outcome(dict(ev, save_ats=[[4, 104.0]]), "refused: elsewhere", dict())
+for r in map(json.loads, open(os.path.join(sys.argv[2], "page-saves.jsonl"))):
+    print(r["seq"], r["space"], r["outcome"])
+PY
+m19_out=$(python3 "$T/m19-outcome.py" "$B/keel" "$T/page-saves-m19" 2>&1)
+check "$m19_out" "2 sp-o0000-old refused
+1 sp-n0000-new taken
+5 sp-n0000-new taken
+2 sp-o0000-old held
+3 sp-n0000-new held
+4 sp-n0000-new held" \
+  "each outcome line names the space its Save was drained from, so a Save carried from a lost space (M19) meets the watch's note there; an older row or pair takes the pin's (issue [page-outcome-m19-space])"
+mkdir -p "$T/m19-drain"
+cat > "$T/m19-drain.py" <<'PY'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+os.environ["MEMO_SHEEP_STATE"] = sys.argv[2]
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+key = "demo@claude/t:docs/o.md"
+# a pin moved to a new space (M19), holding a Save it carried from the lost one
+held = dict(seq=2, at="2026-12-14T10:00:00Z", data=dict(items=dict(D1="A")), space="sp-o0000-old")
+json.dump(dict([(key, dict(space="sp-n0000-new", old_space="sp-o0000-old", saves=[held]))]),
+          open(os.path.join(sys.argv[2], "sheep.json"), "w"))
+class Room:
+    def call(self, name, args):
+        assert name == "live_events" and args["uuid"] == "sp-n0000-new", (name, args)
+        if args["after"]:
+            return dict(events=list(), next_after=args["after"])
+        ev = dict(seq=1, at="2026-12-14T11:00:00Z", name=m.SAVE_EVENT, data=dict(items=dict(D2="B")))
+        ev["from"] = dict(name="Sam")
+        return dict(events=[ev], next_after=1)
+m.drain_saves(Room(), key, "sp-n0000-new")
+for sv in m.pins()[key]["saves"]:
+    print(sv["seq"], sv.get("space"))
+PY
+check "$(python3 "$T/m19-drain.py" "$B/keel" "$T/m19-drain" 2>&1)" "2 sp-o0000-old
+1 sp-n0000-new" \
+  "a drained Save records the space its room was read from, and one carried from a lost space keeps its own (issue [page-outcome-m19-space])"
 
 BW1=claude/laptop/2026-11-22-watch1; BW2=claude/laptop/2026-11-22-watch2; BW3=claude/laptop/2026-11-22-watch3
 for b in "$BW1" "$BW2"; do doc "$b" "Claude-Session: sessidle"; done

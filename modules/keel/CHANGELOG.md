@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A page Save's outcome line names the space its Save was drained from, not the pin's current one (issue
+  [page-outcome-m19-space]): a Save carried from a lost space (M19) was noted by the watch under that space, so its
+  outcome, stamped with the new space, never met its note, and a refused carried Save read answered on the board
+  for 6 h. Each Save in a pin now records its room's space (`space`), sheep pull's outcome rows carry it, and the
+  lookout's event lists each Save as `[seq, at, space]`; a Save drained before this, and a `[seq, at]` pair, take
+  the pin's space as before.
+
 - The lookout tells a subscriber live on this host of a Save or an answer when the fleet queue could not be read
   (`dispatch-queue has` timed out or failed: the host rule's `unknown`), read only and TOLD, so the event stays
   unsettled and the pass that reads the queue still acts; a `sheep wait` holding the doc's lock still gets no second

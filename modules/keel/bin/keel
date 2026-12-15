@@ -15024,7 +15024,10 @@ def drain_saves(mcp, key, space, wait=0, path=None, row=None, counts=None, miss=
                 ats.append(str(e["at"]))
             if e.get("name") == SAVE_EVENT and isinstance(e.get("data"), dict):
                 who = e.get("from") if isinstance(e.get("from"), dict) else {}
-                sv = {"seq": e.get("seq"), "at": e.get("at"), "from": who.get("name"), "data": e["data"]}
+                # `space`: the room it was drained from, which a Save carried from a lost space (M19) keeps while the
+                # pin moves on: the watch noted it under that space, and its outcome line must name the same one
+                # (issue [page-outcome-m19-space])
+                sv = {"seq": e.get("seq"), "at": e.get("at"), "from": who.get("name"), "data": e["data"], "space": space}
                 if (sv["seq"], sv["at"]) not in {(g["seq"], g["at"]) for g in got}:
                     got.append(sv)
             elif e.get("name") == OPEN_EVENT:
@@ -15833,8 +15836,8 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     def save_at(sv):
         return epoch(str(sv.get("at") or ""))
     out.update(space=pin.get("space"),
-               refused=[{"seq": sv.get("seq"), "at": save_at(sv), "why": why} for sv, why in refused],
-               taken=[{"seq": sv.get("seq"), "at": save_at(sv), "kept": kept_by.get(id(sv)) or []}
+               refused=[{"seq": sv.get("seq"), "at": save_at(sv), "space": sv.get("space"), "why": why} for sv, why in refused],
+               taken=[{"seq": sv.get("seq"), "at": save_at(sv), "space": sv.get("space"), "kept": kept_by.get(id(sv)) or []}
                       for sv in saves if all(sv is not r for r, _ in refused)],
                on_origin=not committed or str(committed[1]) in ("pushed", "no origin"))
     # every thread this write took or superseded is marked taken at once, with the doc: a reply or
@@ -18499,11 +18502,15 @@ def page_saves_outcome(ev: dict, plumb: str, res: dict) -> None:
             took, refused = plumb == "nothing new" or (plumb.startswith("committed ") and "not pushed" not in plumb), []
             pairs = ev.get("save_ats") or [[s, None] for s in ev.get("seqs") or []] or [
                 [int(x), None] for x in [str(ev.get("id") or "").rpartition(":")[2]] if x.isdigit()]
-            saves = [{"seq": s, "at": a} for s, a in pairs if isinstance(s, int)]
-        rows = [{"at": now, "space": space, "seq": r["seq"], "save_at": r.get("at"), "outcome": "refused",
+            # [seq, at] before issue [page-outcome-m19-space], [seq, at, space] since
+            saves = [{"seq": p_[0], "at": p_[1] if len(p_) > 1 else None, "space": p_[2] if len(p_) > 2 else None}
+                     for p_ in pairs if isinstance(p_, (list, tuple)) and p_ and isinstance(p_[0], int)]
+        # each Save by the space the watch noted it under: its own (a Save carried from a lost space, M19), else the pin's
+        rows = [{"at": now, "space": str(r.get("space") or space), "seq": r["seq"], "save_at": r.get("at"), "outcome": "refused",
                  "why": str(r.get("why") or "")[:200]} for r in refused]
         for r in saves:
-            row = {"at": now, "space": space, "seq": r["seq"], "save_at": r.get("at"), "outcome": "taken" if took else "held"}
+            row = {"at": now, "space": str(r.get("space") or space), "seq": r["seq"], "save_at": r.get("at"),
+                   "outcome": "taken" if took else "held"}
             if not took:
                 row["why"] = plumb[:200]
             kept = {}
@@ -23285,7 +23292,9 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
                                # every Save it stands for, for the pass's outcome lines (page_saves_outcome)
                                "space": pin["space"], "seqs": sorted({int(sv.get("seq") or 0) for sv in lacking}),
                                # keyed: two Saves of one seq (M19), one with no time, never compare None with a time (round 2)
-                               "save_ats": sorted(([int(sv.get("seq") or 0), epoch(str(sv.get("at") or ""))] for sv in lacking),
+                               # and the space each was drained from (M19 carries one from a lost space)
+                               "save_ats": sorted(([int(sv.get("seq") or 0), epoch(str(sv.get("at") or "")),
+                                                    sv.get("space") or pin["space"]] for sv in lacking),
                                                   key=lambda p_: (p_[0], p_[1] or 0)),
                                # the newest of them: a save that survived an older space (M19) may share the seq,
                                # and the pin's order is held-then-new (the build review, 2026-11-22)

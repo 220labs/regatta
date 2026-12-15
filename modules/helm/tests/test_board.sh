@@ -2860,6 +2860,15 @@ assert pr7s["page:demo@claude/o:docs/t.md#D1"]["state"] == "taken", pr7s["page:d
 t2 = pr7s["page:demo@claude/o:docs/t.md#D2"]
 assert t2["state"] == "refused" and "git changed it after the page's commit" in t2["why"], t2
 assert pr7s["page:demo@claude/o:docs/u.md#D1"]["state"] == "refused", pr7s["page:demo@claude/o:docs/u.md#D1"]
+# issue [page-outcome-m19-space]: a Save carried from a lost space (M19) was noted under that space; keel's outcome names
+# the space it was drained from, not the pin's new one, so its rung reads refused, never answered for 6 h
+(ms7 / "page-saves.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"at": now7 - 9, "space": "sp-01d01d01-full", "seq": 2, "keys": ["demo@claude/o:docs/m.md"], "items": {"D1": "A"}, "owner": True},
+    {"at": now7 - 4, "space": "sp-01d01d01-full", "seq": 2, "outcome": "refused", "save_at": now7 - 9, "why": "D1 is closed"},
+    {"at": now7 - 4, "space": "sp-1e01e01e-full", "seq": 2, "outcome": "taken", "save_at": now7 - 2},
+]) + "\n")
+m19 = h.page_rungs(now7)["page:demo@claude/o:docs/m.md#D1"]
+assert (m19["state"], m19["why"]) == ("refused", "D1 is closed"), m19
 os.replace(ms7 / "page-saves.jsonl.before", ms7 / "page-saves.jsonl")
 # a page deployed on a peer is watched there: the listener reads the peer's note over ssh into the cache, a change says so,
 # the same lines again say nothing, and a peer that does not answer keeps its last lines
