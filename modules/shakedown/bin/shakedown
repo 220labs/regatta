@@ -496,6 +496,10 @@ def cmd_provision(args: argparse.Namespace) -> int:
         return EXIT_BLOCKED
     except RuntimeError as e:
         sys.stderr.write("shakedown provision failed: %s\n" % e)
+        if not launched and node.guest_launched:
+            # a red launch that could not remove its own guest (yard-node's exit 6): dropped here, as above
+            ok, why = drop_live_guest(node, node_name, ssh_dir, trial_cfg)
+            sys.stderr.write("shakedown provision: %s\n" % ("dropped the half-made guest" if ok else "drop failed: " + why))
         return EXIT_RED
     if any(R.UP_FAIL_RE.match(ln) for ln in node.last_up_stdout.splitlines()):
         sys.stderr.write("shakedown provision failed: up verdict reported FAIL lines\n")

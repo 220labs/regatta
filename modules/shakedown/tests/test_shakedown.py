@@ -1290,6 +1290,22 @@ class ShakedownTests(unittest.TestCase):
         self.assertFalse((self.state / "shakedown" / "nodes" / "shakedown-2").exists())
         self.assertTrue((kept / "ssh" / "ssh_config").is_file())
         self.assertTrue((kept / "config").is_dir())
+        # a red launch that could not remove its own guest (exit 6 after cloud-init's error end): red, and dropped
+        log_file.write_text("", encoding="utf-8")
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            'printf "%s\\n" "$*" >> ' + json.dumps(str(log_file)) + "\n"
+            'case "$1" in launch) echo "shakedown-3 on hv: cloud-init ended in error (error - done) — shakedown-3 may stand on hv (exit 255)" >&2; exit 6;; esac\n'
+            'printf "verdict: ok\\n"\n',
+            encoding="utf-8",
+        )
+        r6 = self.run_cli("provision", "--node", "shakedown-3", env_extra=env)
+        self.assertEqual(r6.returncode, 1, (r6.stdout, r6.stderr))
+        self.assertEqual(
+            log_file.read_text(encoding="utf-8").splitlines(), ["launch --node shakedown-3", "drop --node shakedown-3"]
+        )
+        self.assertIn("shakedown provision failed", r6.stderr)
+        self.assertIn("dropped the half-made guest", r6.stderr)
 
     def test_fixture_run_id_traversal_refused(self) -> None:
         for bad_id in ("../../escaped", "../escape", "a/b", "a\\b", ".", "..", "", "   "):
@@ -2011,6 +2027,35 @@ class ShakedownTests(unittest.TestCase):
         with self.assertRaises(R.Transport):
             ln6.sh("yard-node launch --node shakedown-1")
         self.assertTrue(ln6.guest_launched)
+        # exit 6 after the guest's own cloud-init ended badly: still Regatta's red, and still this run's to drop
+        for ci6_tag, ci6_msg in (
+            ("error", "yard-node: shakedown-1 on hv: cloud-init ended in error (error - done) — shakedown-1 may stand on hv (ssh hv incus delete: exit 255): `yard-node drop --node shakedown-1` removes it"),
+            ("degraded", "yard-node: shakedown-1 on hv: cloud-init ended degraded (degraded done) — shakedown-1 may stand on hv (ssh hv incus operation: exit 255): `yard-node drop --node shakedown-1` removes it"),
+        ):
+            left_ci = self.case_dir / ("yard-launch-left-ci-" + ci6_tag)
+            left_ci.write_text("#!/bin/sh\nprintf '%s\\n' " + R.shlex.quote(ci6_msg) + " >&2\nexit 6\n", encoding="utf-8")
+            left_ci.chmod(0o755)
+            ln_ci6 = R.LiveNode("shakedown-1", str(left_ci), cfg_dir, ssh_dir)
+            dropped6: list[str] = []
+            run_ci6: dict[str, Any] = {"id": "sd-ci6-" + ci6_tag, "tree": "main", "sha": "abc", "node": "shakedown-1", "file_max": 2}
+            res_ci6 = R.run_scenarios(
+                [("provision", prov)], ln_ci6, R.FixtureTruth({}), run_ci6,
+                drop_guest=lambda reason, d=dropped6: (d.append(reason) or (True, "")), keep_node=False,
+            )
+            self.assertEqual(res_ci6[0]["verdict"], "red", ci6_tag)
+            self.assertTrue(ln_ci6.guest_launched, ci6_tag)
+            self.assertEqual(len(dropped6), 1, ci6_tag)
+        # exit 6 after a guest wait ran out stays transport: the undo's lost ssh says the hop may be what failed
+        left_wait = self.case_dir / "yard-launch-left-wait"
+        left_wait.write_text(
+            "#!/bin/sh\necho 'shakedown-1 on hv: ssh shakedown-1 did not answer within 300 s — shakedown-1 may stand on hv (exit 255)' >&2\nexit 6\n",
+            encoding="utf-8",
+        )
+        left_wait.chmod(0o755)
+        ln_w6 = R.LiveNode("shakedown-1", str(left_wait), cfg_dir, ssh_dir)
+        with self.assertRaises(R.Transport):
+            ln_w6.sh("yard-node launch --node shakedown-1")
+        self.assertTrue(ln_w6.guest_launched)
         # any other launch failure is still Regatta's red, and made no guest of its own
         other = self.case_dir / "yard-launch-image"
         other.write_text("#!/bin/sh\necho 'image not found' >&2\nexit 1\n", encoding="utf-8")

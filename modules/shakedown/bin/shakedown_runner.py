@@ -917,6 +917,11 @@ class LiveNode:
                 return r.stdout
             if is_launch and r.returncode == YARD_NODE_GUEST_UNKNOWN_RC:
                 self.guest_launched = True
+                if CLOUD_INIT_END_RE.search(detail):
+                    # the guest's own cloud-init ended badly before the undo lost its ssh: Regatta's red, and the
+                    # guest is still this run's to drop (the landing review, round 2). A wait that ran out stays
+                    # transport here: the undo's lost ssh says the hop itself may be what failed.
+                    raise RuntimeError("yard-node launch failed (exit 6, its guest may stand): %s" % detail)
                 raise Transport("yard-node launch failed and its guest may stand: %s" % (detail or "exit 6"))
             ci_end = is_launch and bool(CLOUD_INIT_END_RE.search(detail) or GUEST_WAIT_END_RE.search(detail))
             if not ci_end and (r.returncode == 255 or (
