@@ -1309,8 +1309,9 @@ echo download >> "$DOWNLOADS"
         return tpl, env
 
     def run_lima(self, script, env):
+        # This checks integrity and fallback, not speed: several shasum/tar processes share a busy CI host.
         return subprocess.run(["bash", "-euo", "pipefail", "-c", script + '\n"$limactl" --version\n'],
-                              env=env, capture_output=True, text=True, timeout=10, check=True).stdout
+                              env=env, capture_output=True, text=True, timeout=60, check=True).stdout
 
     def test_unknown_lima_and_modified_managed_binary_use_verified_fallback(self):
         tpl, env = self.lima_fixture()
