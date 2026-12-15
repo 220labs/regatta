@@ -3311,6 +3311,43 @@ has "$out" "ask poll: 2 open, 2 new" "counted"
 out=$("$B/ask" poll --repos "$R")
 has "$out" "ask poll: 2 open, 0 new" "a second poll raises nothing new"
 check "$(python3 -c "import json; print(len(json.load(open('$T/cache/asks.json'))['asks']))")" "2" "the cache the statusline and board read"
+echo "poll: a guarded repo's branches are scanned too, its copies kept in its own .git (confidential cards)"
+GP="$T/gpoll/transcripts"; GO="$T/gpoll/origin.git"; GC="$T/gpoll-cache"
+mkdir -p "$GP/docs"; git init -q --bare "$GO"; git -C "$GP" init -q -b main
+git -C "$GP" config user.email t@t; git -C "$GP" config user.name t
+git -C "$GP" commit -q --allow-empty -m init; git -C "$GP" remote add origin "$GO"; git -C "$GP" push -q origin main 2>/dev/null
+git -C "$GP" checkout -q -b claude/laptop/2026-12-15-gask
+printf -- '# G\n\n- **D1 — Which colour the sail takes**\n\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n\n' > "$GP/docs/g.md"
+git -C "$GP" add -A; git -C "$GP" commit -qm ask; git -C "$GP" push -q origin claude/laptop/2026-12-15-gask 2>/dev/null
+ASK_CACHE_DIR="$GC" "$B/ask" poll --repos "$GP" > /dev/null 2>&1
+check "$(python3 -c "import json; print([a['item'] for a in json.load(open('$GC/asks.json'))['asks']])")" "['D1']" \
+  "  a guarded repo's open item reaches asks.json (the owner's board shows it whole unless helm/board-guarded strips)"
+check "$(ls -A "$GC/mirrors" 2>/dev/null | wc -l | tr -d ' ')" "0" "  no copy of the guarded repo in the shared cache"
+check "$([ -d "$GP/.git/helm-ask-mirror.git" ] && echo in-git)" "in-git" "  its mirror lives in its own .git, behind the scope's fence"
+check "$(python3 -c "import json; a = json.load(open('$GC/asks.json'))['asks'][0]; print(a.get('fenced'), 'title' in a, 'Which colour' in open('$GC/asks.json').read())")" \
+  "True False False" "  the shared asks.json keeps the row's keys alone, marked fenced: no title, no doc words (round 2's review)"
+check "$(python3 -c "import json; print([a['title'] for a in json.load(open('$GP/.git/helm-asks.json'))['asks']])")" \
+  "['Which colour the sail takes']" "  the whole row sits in the repo's own .git"
+check "$(ASK_CACHE_DIR="$GC" python3 -c "import sys; sys.path.insert(0, '$B'); import helm_render as r, helmlib
+c = r.poll_cards({})[0]; print(c['title'], c.get('fenced'), helmlib.pr_cache_path('$GP') == helmlib.Path('$GP/.git/helm-prs.json'))" 2>&1 | tail -1)" \
+  "Which colour the sail takes True True" "  the board reads it back from there, marked fenced; the repo's PR cache sits in its .git too"
+printf -- '- **D2 — Which crew sails it**\n\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n\n' >> "$GP/docs/g.md"
+git -C "$GP" commit -qam d2; git -C "$GP" push -q origin claude/laptop/2026-12-15-gask 2>/dev/null
+out=$(ASK_CACHE_DIR="$GC" "$B/ask" poll --repos "$GP" 2>&1)
+has "$out" "banner: an ask in a guarded repo" "  under strip its banner names neither the repo nor the title"
+hasnt "$out" "Which crew" "  …the title stays home"
+mv "$(cfg_own helm/board-guarded)" "$T/board-guarded.aside"
+printf -- '- **D3 — Which harbour it leaves**\n\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n\n' >> "$GP/docs/g.md"
+git -C "$GP" commit -qam d3; git -C "$GP" push -q origin claude/laptop/2026-12-15-gask 2>/dev/null
+printf '#!/bin/sh\necho "$*" >> "$0.log"\n' > "$T/osa-rec"; chmod +x "$T/osa-rec"   # the banner's osascript, recorded
+out=$(ASK_OSASCRIPT="$T/osa-rec" ASK_CACHE_DIR="$GC" "$B/ask" poll --repos "$GP" 2>&1)
+has "$(cat "$T/osa-rec.log" 2>/dev/null)" "transcripts D3 — Which harbour it leaves" "  on the owner's own board (no helm/board-guarded) the banner on the screen is whole"
+has "$out" "banner: an ask in a guarded repo" "  …while stdout, which the job keeps in its shared log, masks it (round 3's review)"
+hasnt "$out" "Which harbour" "  …the title stays out of the log"
+out=$(ASK_CACHE_DIR="$GC-dry" "$B/ask" poll --dry-run --repos "$GP" 2>&1)   # a cache that has seen nothing: every item is new
+mv "$T/board-guarded.aside" "$(cfg_own helm/board-guarded)"
+has "$out" "would raise: an ask in a guarded repo (guarded)" "  a dry run names neither the title nor the branch, on the owner's own board too"
+hasnt "$out" "2026-12-15-gask" "  …the branch stays home"
 echo "board-reply-answered: keel's replies close empty Answer boxes in the poll, board and strict answer road"
 RR="$T/reply-repo"; mkdir -p "$RR/docs"; git -C "$RR" init -q -b main
 cat > "$RR/docs/trailer.md" <<'MD'
@@ -4628,7 +4665,7 @@ hasnt "$out" "backend: git" "  mode ask: no git road — the trailers carry no m
 GX="$T/gx/transcripts"; mkdir -p "$GX/docs"; git init -q --bare "$T/gx/t.git"; git init -q -b "$XB" "$GX"
 cp "$X/docs/exit-2026-10-31.md" "$GX/docs/"; git -C "$GX" add -A; git -C "$GX" commit -qm d; git -C "$GX" remote add origin "$T/gx/t.git"
 out=$(cd "$GX" && env CLAUDE_UNATTENDED=dispatch DISPATCH_DEPTH=1 "$E_SKIP"=sk-far "$E_SKIP_HOST"=farmac-x "$B/ask" relay docs/exit-2026-10-31.md D1 --dry-run)
-hasnt "$out" "backend: git" "  a guarded repo: no git road — the poll never scans its branches, so nobody would be hailed"
+hasnt "$out" "backend: git" "  a guarded repo: no git road — its ask stays with the doc's own roads"
 mv "$T/config/regatta/guarded" "$T/guarded.aside"
 out=$(cd "$X" && env CLAUDE_UNATTENDED=dispatch DISPATCH_DEPTH=1 "$E_SKIP"=sk-far "$E_SKIP_HOST"=farmac-x "$B/ask" relay docs/exit-2026-10-31.md D1 --dry-run)
 mv "$T/guarded.aside" "$T/config/regatta/guarded"

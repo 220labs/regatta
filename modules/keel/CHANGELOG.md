@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `origin_view` reads a guarded repo's branch tips from helm's poll mirror in the checkout's own `.git`
+  (`helm-ask-mirror.git`, helm's confidential cards), taken only when it is a whole bare repo: in a folder git does not
+  take for one, `git -C` walks up to the checkout, whose local branch would read as GitHub's tip. The lookout now meets
+  a confidential scope's docs through `asks.json` too, as rows that hold their keys alone (`fenced`).
 - `status --stamp` limits atlas's skip-set query to the stamped record, avoiding history scans for
   unrelated files on other branches while retaining the same competing-edit refusal; an older atlas
   without the limit gets the full query.
@@ -20,8 +24,8 @@
   (`has --each`), never once a doc: 12 branches of one repo, read on a Linux node, took 26 to 32 s as 12 single
   calls and 2.1 to 5.5 s as one read (one call took 17.8 s idle on the owner's Mac). A read that times out keeps the
   answers it gave before the stall. `LOOKOUT_QUEUE_TIMEOUT` sets the read's bound (90 s).
-- The lookout reads a Team page's open items from its doc (`team_asks`, issue [watch-team-saves]): helm's ask poll never
-  scans a guarded repo's branches, so the pass drained a confidential scope's Team page, took its Saves in and read
+- The lookout reads a Team page's open items from its doc (`team_asks`, issue [watch-team-saves]): helm's ask poll
+  scanned no guarded repo's branches (it does now, on a host that clones the repo), so the pass drained a confidential scope's Team page, took its Saves in and read
   its threads only while its doc's own session listened. Now the pass merges those docs into its asks (open by
   `helmlib.doc_item_open` at the branch tip, a branch origin still has, a Team pin of this checkout seen within
   LOOKOUT_DAYS; a failed read keeps the last items), and the watch reads their pages, so a Save there is taken in

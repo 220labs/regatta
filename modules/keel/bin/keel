@@ -20624,6 +20624,11 @@ def origin_view(top, branch, fetch_first=True, fresh=False):
     fetch since), so a later pass never reads a branch back to an older tip."""
     import hashlib
     mirror = ask_cache() / "mirrors" / ("%s-%s.git" % (top.name, hashlib.sha1(str(top).encode()).hexdigest()[:8]))
+    fenced = Path(top) / ".git" / "helm-ask-mirror.git"   # a guarded repo's, behind its fence (helm's helmlib.fenced_dir)
+    # only a whole bare repo: `git -C` in a folder git does not take for one walks up to the checkout itself, whose
+    # local branch would read as GitHub's tip (round 2's review)
+    if all(x() for x in ((fenced / "HEAD").is_file, (fenced / "objects").is_dir, (fenced / "refs").is_dir)):
+        mirror = fenced
     ref = "refs/remotes/origin/" + branch
     if not (fresh and fetch_first) and mirror.is_dir():
         m = git(mirror, "rev-parse", "-q", "--verify", "refs/heads/" + branch, check=False)
@@ -23025,8 +23030,8 @@ def talks_on(k, p):
 
 
 def team_asks(asks, pinned, only=None, prev_open=None):
-    """{doc key: [open D-ids]} of this host's Team pages that helm's asks.json does not list: helm's poll never scans a
-    guarded repo's branches, so the pass would read such a doc's GitHub answers alone (`paged`) and never drain its page,
+    """{doc key: [open D-ids]} of this host's Team pages that helm's asks.json does not list: helm's poll scans a
+    guarded repo's branches only on a host that clones it (since 2026-12-15; never before), so the pass would read such a doc's GitHub answers alone (`paged`) and never drain its page,
     take its Saves or read its threads, and the watch would never hold it (issue [watch-team-saves]: the owner's Save on
     a confidential scope's Team page reached its doc only because the doc's own session was listening). Read as helm's
     poll reads a doc it scans: a Team pin on a session branch, seen within LOOKOUT_DAYS, made in this checkout
@@ -24783,7 +24788,7 @@ def lookout_pass(t0, now, stamp, dry, here, asks, blind, collected, carried, onl
         asks = {k: v for k, v in asks.items() if k in only}
     prev, pinned, runs, notes = lookout_state(), pins(), run_records(), []
     box = [None, 0]
-    # this host's Team pages helm's poll never lists, their open items read here (issue [watch-team-saves]); the redeploy
+    # this host's Team pages helm's poll does not list (a guarded repo it has no clone of), their open items read here (issue [watch-team-saves]); the redeploy
     # below keeps helm's asks and the docs the pass acted on (lookout_redeploy), a Team page through sheep()'s Team block
     teamed = {} if blind else team_asks(asks, pinned, only=only, prev_open=prev["open"])
     seen = dict(asks, **teamed)
@@ -25536,8 +25541,8 @@ class Watch:
             return
         self.routed_last = routed
         talked = {k for k, p in pinned.items() if talks_on(k, p)}
-        # the Team pages the pass reads its own open items for (team_asks): helm's asks.json never lists a guarded repo's
-        # docs, so the watch takes the keys the last pass drained with open items (its state's `team` list; issue
+        # the Team pages the pass reads its own open items for (team_asks): helm's asks.json lists a guarded repo's
+        # docs only where its poll clones the repo, so the watch takes the keys the last pass drained with open items (its state's `team` list; issue
         # [watch-team-saves]), never a record the state carries for a landed branch, whose page no pass drains
         opened = {k for k, r in (st.get("open") or {}).items() if isinstance(r, dict) and r.get("items")}
         teamed = (set(st.get("team") or []) & opened) - set(asks)

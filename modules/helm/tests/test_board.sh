@@ -1383,7 +1383,7 @@ sys.path.insert(0, sys.argv[1])
 import helm_render as h, helmlib
 root = h.cache_root()
 q = "k=" + urllib.parse.quote("demo@claude/x:docs/d.md")
-real_unread, real_guarded = helmlib.guard_unread, helmlib.guarded
+real_unread, real_guarded, real_strips = helmlib.guard_unread, helmlib.guarded, helmlib.board_strips
 helmlib.guard_unread = lambda *a, **k: True
 unread = h.doc_fragment(root, q)
 helmlib.guard_unread = lambda *a, **k: False
@@ -1402,6 +1402,9 @@ helmlib.repo_tops = lambda: {}
 sep_none = h.doc_fragment(root, sq)[0]   # no checkout claims it: fails closed
 helmlib.repo_tops = lambda: {"demo": [sep_top]}
 sep_guarded = h.doc_fragment(root, sq)[0]
+helmlib.board_strips = lambda: False   # the owner's own board (no `strip` word): this server still frames neither guarded doc
+own_g, own_o = h.doc_fragment(root, gq), h.doc_fragment(root, oq)
+helmlib.board_strips = real_strips
 helmlib.guarded = lambda r, **k: False
 open_ = h.doc_fragment(root, gq)   # the same doc with nothing guarded: the worktree road serves it, so the 404 above is the guard's
 open_o = h.doc_fragment(root, oq)
@@ -1440,7 +1443,8 @@ order = [h.decide_queue(cs)[0]["docs"][0].get("ship_id") for cs in ([d1, d2], [d
 twin += " %s %s %s" % (alone, both, order)
 print(unread[0], "A doc on disk" not in unread[1], named[0], h.doc_ship("claude/s", "identity"),
       h.doc_ship("claude/n", "identity"), h.doc_mode("claude/n", "identity"), above[0], "A guarded doc" not in above[1],
-      open_[0], "A guarded doc" in open_[1], outside[0], "An outside doc" not in outside[1], open_o[0], "An outside doc" in open_o[1], twin, sep_none, sep_guarded, sep_open[0])
+      open_[0], "A guarded doc" in open_[1], outside[0], "An outside doc" not in outside[1], open_o[0], "An outside doc" in open_o[1], twin, sep_none, sep_guarded, sep_open[0],
+      own_g[0], "A guarded doc" in own_g[1], own_o[0], "An outside doc" in own_o[1])
 PY
 mkdir -p "$H0/guardedtop/demo-g/docs"
 git -c init.defaultBranch=main init -q "$H0/guardedtop/demo-g"
@@ -1465,8 +1469,8 @@ st["queue"]["docs"].append({"key": "demo@claude/o:docs/o.md", "repo": "demo", "b
                             "worktree": "elsewhere/demo-o-x"})
 json.dump(st, open(sys.argv[1], "w"))
 PY
-check "$(python3 "$T/round2.py" "$B" 2>&1 | tail -1)" "404 True 404 (None, None) ('ship one', 'p1') yolo 404 True 200 True 404 True 200 True p1 yolo ask ['p3'] [None, None] ['p2', 'p2'] 404 404 200" \
-  "/doc refuses under guard_unread, for a guarded repo, for a worktree under a guarded folder whose repo name is open and for a worktree outside its guarded checkout (a separate git dir's through the poll's checkouts, failing closed); a standing-asks record is no ship; a nested repo's doc finds its ship and mode; twin checkouts give a doc its ship's own mode; a repo-less task claims a branch's doc in one repo only; a later card naming the ship fills its doc"
+check "$(python3 "$T/round2.py" "$B" 2>&1 | tail -1)" "404 True 404 (None, None) ('ship one', 'p1') yolo 404 True 200 True 404 True 200 True p1 yolo ask ['p3'] [None, None] ['p2', 'p2'] 404 404 200 404 False 404 False" \
+  "/doc refuses under guard_unread, for a guarded repo, for a worktree under a guarded folder whose repo name is open and for a worktree outside its guarded checkout (a separate git dir's through the poll's checkouts, failing closed), where the board strips guarded cards, and on the owner's own board too: the local server answers any process on the host (the confidential-cards review, round 2); a standing-asks record is no ship; a nested repo's doc finds its ship and mode; twin checkouts give a doc its ship's own mode; a repo-less task claims a branch's doc in one repo only; a later card naming the ship fills its doc"
 
 # the landing's review: a framed doc's relative links resolve from its file; another checkout's live server is reused, never
 # killed; a tier that moves without the hash redeploys; a doc's ship comes from its branch when no card of it carries one

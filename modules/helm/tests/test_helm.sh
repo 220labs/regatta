@@ -8096,6 +8096,88 @@ True True True True True
 True True True" \
   "an ask card carries the poll's fields and its key; a guarded card keeps its column and repo, a digest key, and none of its doc's words; two lookout cards of one doc keep two keys; the queue's docs in order (an S-step waits, one way, then oldest) with their reason, the doc's items by line under its title and Summary, the other cards by what they need; Later holds a snooze while its hash stands and a done, never a changed item or a woken one; the deploy check moves with the hash, the pick, the lock and Later, never an age; a done stall that changed comes back; a ship's ask and the poll's card of its item are one card with the poll's key and repo (a worktree's folder, no repo at all), and every key in the column is its own"
 
+echo "the owner's own board: a guarded repo's doc is a whole card unless helm/board-guarded says strip (the owner, 2026-12-15)"
+OB="$T/ownboard"; mkdir -p "$OB/ask" "$OB/plan"
+cp -R "$REGATTA_CONFIG" "$OB/own"; rm -f "$OB/own/helm/board-guarded"   # plain -R: links stay links
+cp -R "$REGATTA_CONFIG" "$OB/torn"; rm -f "$OB/torn/helm/board-guarded"; mkdir -p "$OB/torn/helm/board-guarded"
+cp -R "$REGATTA_CONFIG" "$OB/word"; echo whole > "$OB/word/helm/board-guarded"
+cp -R "$REGATTA_CONFIG" "$OB/caps"; echo Strip > "$OB/caps/helm/board-guarded"
+cp -R "$REGATTA_CONFIG" "$OB/dang"; rm -f "$OB/dang/helm/board-guarded"; ln -s "$OB/gone/board-guarded" "$OB/dang/helm/board-guarded"
+cat > "$OB/ob.py" <<'PY'
+import sys, os, json
+sys.path.insert(0, sys.argv[1])
+import helm_render as r, helmlib
+r._KEEL[:] = [None]
+own = helmlib.columns()[0]
+rows = [{"repo": "transcripts", "branch": "claude/t", "rel": "docs/t.md", "item": "D1", "title": "private pick", "t": 300,
+         "hash": "h-t1", "summary": "the private doc", "doc_title": "Doc T", "recommended": "A", "reversible": "yes",
+         "options": [["A", "keep"]], "line": 4}]
+open(os.path.join(os.environ["ASK_CACHE_DIR"], "asks.json"), "w").write(json.dumps({"asks": rows}))
+# a guarded repo's run card: its producer marks it guarded, and it strips on every board, as on main (round 3's review)
+cards = r.poll_cards({}) + [r._card("run", "secret-topic: asks about the merger", own, repo="transcripts", session="s-1", guarded=True)]
+r.key_cards([c for c in cards if c["column"] == own])
+r.strip_guarded(cards)
+c = cards[0]
+q, _ = r.decide_queue(cards, [])
+rc = {"e1": {"id": "e1", "key": "transcripts@claude/t:docs/t.md#D1", "doc": "transcripts@claude/t:docs/t.md", "state": "taken"}}
+print(helmlib.board_strips(), helmlib.board_guarded("transcripts"), c.get("guarded"), c["title"], c["repo"], c.get("summary"),
+      c.get("recommended"), [d["key"] for d in q["docs"]], sorted(r.public_receipts(rc)))
+# this host's copy (overview/state.json, index.html, helm board --json): the deployed page alone keeps the card whole
+pr = r.public_receipts(rc)   # as overview_state carries them: none where the board strips
+st = dict({"columns": [{"name": own, "cards": cards}], "queue": q, "later": [{"key": c["key"], "title": c["title"], "repo": c["repo"]}]},
+          **({"receipts": pr} if pr else {}))
+lv = r.local_view(st)
+lc = lv["columns"][0]["cards"][0]
+words = json.dumps(lv)
+print(lc["title"], lc["repo"], lc.get("guarded"), lc["key"].startswith("guarded:"), [d["key"] for d in lv["queue"]["docs"]],
+      [g for g, ks in lv["queue"].get("groups") or () if lc["key"] in ks], lv["later"][0]["key"] == lc["key"],
+      "receipts" in lv, any(w in words for w in ("private", "Doc T", "docs/t.md", "transcripts", "merger", "s-1")), c["title"],
+      cards[1]["title"])
+PY
+ob() { REGATTA_CONFIG="$1" ASK_CACHE_DIR="$OB/ask" PLAN_CACHE_DIR="$OB/plan" python3 "$OB/ob.py" "$B" 2>&1 | tail -2; }
+OBW="guarded — open it guarded True True [] ['other'] True False False private pick guarded — open it"
+OBS="guarded — open it guarded True True [] ['other'] True False False guarded — open it guarded — open it"
+check "$(ob "$OB/own")" "False False None private pick transcripts the private doc A ['transcripts@claude/t:docs/t.md'] ['e1']
+$OBW" \
+  "no helm/board-guarded: a guarded repo's ask is a whole card — its title, repo, Summary and pick — in the Decide feed, its receipt shown; this host's copy holds the placeholder alone, its key a digest among the other cards, no doc group, Later row or receipt naming it (the confidential-cards review, round 2)"
+check "$(ob "$OB/word")" "False False None private pick transcripts the private doc A ['transcripts@claude/t:docs/t.md'] ['e1']
+$OBW" \
+  "  \`whole\` shows it whole too, and keeps it whole on the deployed page alone"
+check "$(ob "$REGATTA_CONFIG")" "True True True guarded — open it guarded None None [] []
+$OBS" \
+  "  strip (a board another person reads): the placeholder, its flags gone, out of the feed, its receipt kept home; this host's copy is the same"
+check "$(ob "$OB/torn")" "True True True guarded — open it guarded None None [] []
+$OBS" \
+  "  a key that exists and does not read strips, failing closed"
+check "$(ob "$OB/caps")" "True True True guarded — open it guarded None None [] []
+$OBS" \
+  "  any other word (Strip, case-folded or not) strips: the key only narrows"
+check "$(ob "$OB/dang")" "True True True guarded — open it guarded None None [] []
+$OBS" \
+  "  a key that is a link to nothing (a Drive not mounted) strips: only a truly absent key widens"
+
+cat > "$OB/pair.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import helm_render as r
+own = r.helmlib.columns()[0]
+ship = [{"kind": "ask", "title": "an ask in a guarded session", "column": "Parked / Relayed", "plan_id": "p1", "task": "tok",
+         "updated": 50, "ref": "guarded", "guarded": True},
+        {"kind": "task", "title": "a task in a guarded repo", "column": "Running", "plan_id": "p1", "task": "tok", "guarded": True},
+        {"kind": "ask", "title": "an ask in a guarded session", "column": own, "plan_id": "p1", "task": "tok", "updated": 60,
+         "ref": "guarded", "guarded": True}]
+polled = [{"kind": "ask", "title": "Which colour", "column": own, "repo": "transcripts", "rel": "docs/g.md", "item": "D1", "fenced": True},
+          {"kind": "ask", "title": "Elsewhere", "column": own, "repo": "alpha", "rel": "docs/a.md", "item": "D1"}]
+held = {("transcripts", "docs/g.md", "D1"): {("p1", "tok", 50)}}
+cards, pol = r.guarded_pairs([dict(c) for c in ship], [dict(c) for c in polled], held)
+print(r.helmlib.board_strips(), [(c["kind"], c.get("updated")) for c in cards], [c["title"] for c in pol])
+PY
+pair() { REGATTA_CONFIG="$1" python3 "$OB/pair.py" "$B" 2>&1 | tail -1; }
+check "$(pair "$OB/own")" "False [('task', None), ('ask', 60)] ['Which colour', 'Elsewhere']" \
+  "the owner's whole board: a guarded ship's relayed ask the poll also read is the poll's whole card alone, its masked ship card gone; another ask of the ship and its task card stay (round 2's review)"
+check "$(pair "$REGATTA_CONFIG")" "True [('ask', 50), ('task', None), ('ask', 60)] ['Elsewhere']" \
+  "  a board that strips keeps the ship's placeholder and drops the poll's card for the same item"
+
 echo "helm-board S2: the ship ladder's data — due, the projected ETA and its slip, the hill, where the money comes from"
 LAD="$T/s2ladder"; mkdir -p "$LAD"
 # the doc a ship compiled from: two D-items, one answered (the hill's uphill)

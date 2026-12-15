@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A guarded or confidential repo's Course docs are cards on the deployed board, whole: the ask poll scans their
+  branches, and the board shows their title, Summary and pick, drains their Saves and shows their receipts, as any
+  other repo's. `helm/board-guarded` brings the placeholders back for a board whose space someone besides the owner
+  reads (K6): absent or `whole` shows them whole; `strip`, any other word, a key that does not read, a link to nothing
+  and a core that does not load all strip. Every copy on the host stays stripped whatever the key says: the shared
+  `asks.json` keeps a guarded repo's row as its keys alone (`fenced`), the whole row sitting in the checkout's own
+  `.git` (`helm-asks.json`) beside the poll's mirror and PR cache (`helmlib.fenced_dir`); `overview/state.json`,
+  its page and `helm board --json` hold placeholders (`local_view`); the deploy's whole files live in
+  `overview-whole/` only while it runs; the local server frames no guarded doc; the poll's log line masks a guarded
+  repo's ask, while the banner on the owner's screen stays whole. A guarded repo's run, wait, stall and lookout cards
+  strip on every board, as before. Under strip the poll's banner and
+  dry-run line name neither the repo, the title nor the branch. A guarded ship's relayed ask the poll also read is
+  one card: the poll's whole one on the owner's board, the ship's placeholder under strip. Land and hold stay refused
+  on a guarded repo, a relay's title stays masked, and its git road stays off.
 - issue-loop S23: a bug's start carries up to `helm/bug-group-max` (a new limit, default 4) open bugs of its target
   repo whose `Where:` names the lead's file (a file-like word: an extension or a repo root), the unattended class
   first, then by rank, each passing the desk's gate as if it sailed alone (`ops:takeable` in the class; outside it only

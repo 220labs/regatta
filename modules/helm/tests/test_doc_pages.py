@@ -259,7 +259,11 @@ class Cards(Base):
         rows = subprocess.CompletedProcess([], 0, stdout=json.dumps([{"path": str(T / "grp/inner/docs/x.md"), "repo": "grp/inner", "open": 1, "title": "X"}]), stderr="")
         with patch.object(h.helmlib, "peer", lambda _: "keel"), patch.object(h.helmlib, "guarded", lambda r: r == "grp/inner"), \
                 patch.object(h.helmlib, "repo_tops", dict), patch.object(h.subprocess, "run", return_value=rows):
-            self.assertTrue(h.memo_cards(set())[0]["guarded"])
+            whole = h.memo_cards(set())[0]   # the owner's whole board: shown whole, marked to stay off this host's copy
+            with patch.object(h.helmlib, "board_strips", lambda: True):
+                stripped = h.memo_cards(set())[0]
+        self.assertEqual((bool(whole.get("guarded")), whole.get("fenced"), stripped.get("guarded"), stripped.get("fenced")),
+                         (False, True, True, True))
 
     def test_the_clone_that_can_land_a_pr_names_its_card(self):
         pr = {"number": 1, "state": "OPEN", "title": "T", "headRefName": "claude/b", "url": "https://github.com/example/app/pull/1"}

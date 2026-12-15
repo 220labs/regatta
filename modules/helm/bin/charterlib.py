@@ -666,7 +666,7 @@ def _cached_pr(repo, branch):
     for top in tops:
         try:
             top = Path(top)
-            cpath = helmlib.pr_cache_dir() / ("%s-%s.json" % (top.name, hashlib.sha1(str(top).encode()).hexdigest()[:8]))
+            cpath = helmlib.pr_cache_path(top)   # the one rule: a guarded checkout's cache sits in its own .git
             d = json.loads(cpath.read_text(encoding="utf-8"))
             ct = float(d["t"])
             if now - ct >= helmlib.PR_STALE:

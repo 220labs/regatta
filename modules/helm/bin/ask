@@ -631,7 +631,8 @@ def cmd_relay(a):
     else:
         name, verdict, detail, tried = asklib.relay(ctx, text, order, dry=a.dry_run, resolved=resolved)
     # the git road only for a run whose answer resumes its branch, and never where the skipper may not take
-    # it (the round-1 review): a guarded repo, whose branches the poll never scans; mode ask, whose answer is
+    # it (the round-1 review): a guarded repo, whose ask stays with the doc's own roads (the poll scans its branches
+    # since 2026-12-15 for the owner's board, yet a skipper's hail on another host is no road it takes); mode ask, whose answer is
     # the owner's (the trailers carry no mode, so the skipper's host could not refuse it); a leased ship,
     # whose answer must name it (--plan) to be fenced by its lease. Each parks for the owner, as before.
     # Never on guard_unread's missing key (round 5): a host with no `regatta/guarded` (the node, a stranger's
@@ -5184,6 +5185,8 @@ def reap_children(max_age=3600):
     if r.returncode or not r.stdout.strip():
         return []
     marker = str(cache_dir() / "mirrors") + os.sep
+    fenced = helmlib.FENCED_MIRROR   # a guarded repo's mirror in its own .git (helmlib.fenced_dir), and its clone's stage
+    # (`.helm-ask-mirror.git.<pid>.tmp` beside it: a dot, not a separator, stands before the name; round 2's review)
     marked = set()   # the groups with a live member that names the mirrors folder
     led = {}         # {pgid: when its live leader started}
     now = time.time()
@@ -5196,7 +5199,7 @@ def reap_children(max_age=3600):
                 led[parts[1]] = now - _etime_seconds(parts[2])
             except ValueError:
                 pass
-        if marker in parts[3]:
+        if marker in parts[3] or fenced in parts[3]:
             marked.add(parts[1])
     reaped = []
     for pgid, start in rows:
@@ -5488,8 +5491,9 @@ def scan_repo(repo, m, dry=False, ended=None, deadline=None):
     never the primary checkout live sessions share. A branch skipped for its merged or closed PR, or
     with reply-resolved asks, goes into `ended` ({repo, src, branch}) when a list is given."""
     name = repo.name
-    if helmlib.guarded(name):
-        return []  # nothing of a guarded repo leaves in a banner (K6); its asks show on the local board
+    # a guarded repo is scanned too (the owner, 2026-12-15: confidential docs are cards on the shared board, which is
+    # the owner's alone): asks.json stays on this Mac, and each reader that sends a row on judges guarded() itself —
+    # the board's strip (helmlib.board_strips), Talk's relay title, the banner below
     url = git(repo, "config", "--get", "remote.origin.url", check=False)
     if not url:
         return []
@@ -5549,6 +5553,8 @@ def _scan_mirror(repo, name, mirror, m, ended=None):
     # A branch whose pull request is merged or closed asks nothing more (board-cleanup S1: /finish rewrites
     # a branch before it lands, so a landed one still reads as unmerged against main). Matched in this
     # repo's own PRs: branch names repeat across repos. GitHub unread: every branch is scanned, as before.
+    # A guarded repo's PRs are read here too, by design (prefetch_prs skips it for the board's cards): its landed
+    # branches would otherwise read open for ASK_POLL_DAYS. helmlib.pr_cache_path keeps their titles in its .git.
     prs = helmlib.repo_prs(repo)
     trees = helmlib.branch_worktrees(repo)   # the VS Code link's worktree on this host (S2), read from the checkout
     unread = helmlib.guard_unread()          # S2 carries a doc's words: none of them while the guard list may be short
@@ -5623,7 +5629,8 @@ def _scan_mirror(repo, name, mirror, m, ended=None):
                     out.append(dict(decision_fields(m, text, where, unread, {did}).get(did) or {}, **{
                         "repo": name, "src": str(repo), "branch": ref, "rel": rel, "item": did, "title": it["title"][:100],
                         "reversible": it.get("reversible"), "recommended": (it.get("recommended") or "")[:80],
-                        "key": key, "via": "Ask: trailer on %s" % line.partition(" ")[0][:7], "t": t, "sha": sha, "worktree": wt}))
+                        "key": key, "via": "Ask: trailer on %s" % line.partition(" ")[0][:7], "t": t, "sha": sha,
+                        "worktree": None if unread else wt}))   # as the D-item road: home while the guard list may be short
         if reply_resolved and ended is not None:
             # The visible ask is gone; keep its branch as asked for stalls.poll_asks, as for a closed PR.
             ended.append({"repo": name, "src": str(repo), "branch": ref})
@@ -6289,13 +6296,18 @@ def poll_locked(a):
     hailed_keys, rung, defer_seen = poll_hails(found, new, seen, first_run, repos, failed,
                                                dry=a.dry_run, deadline=sdl)
     for f in new:
-        line = "%s %s — %s" % (f["repo"], f["item"], f["title"])
+        # where the board strips a guarded repo's cards (another person reads it), its banner says no more (K6); on the
+        # owner's own board the banner on the screen is whole, while stdout, which the job keeps in its shared log
+        # (ask-poll.log), masks a guarded repo's whatever the key says (round 3's review)
+        masked = "an ask in a guarded repo"
+        line = masked if helmlib.board_guarded(f["repo"]) else "%s %s — %s" % (f["repo"], f["item"], f["title"])
+        said = masked if helmlib.guarded(f["repo"]) else line
         if f["key"] in rung:
             continue
-        if a.dry_run:
-            print("would raise: %s (%s)" % (line, f["branch"]))
+        if a.dry_run:   # a branch is named for its topic: masked as the line is
+            print("would raise: %s (%s)" % (said, "guarded" if helmlib.guarded(f["repo"]) else f["branch"]))
         else:
-            print("%s: %s" % (notify("Ask waiting · %s" % f["repo"], line), line))
+            print("%s: %s" % (notify("Ask waiting · %s" % ("guarded" if helmlib.board_guarded(f["repo"]) else f["repo"]), line), said))
     if not a.dry_run:
         cache_dir().mkdir(parents=True, exist_ok=True)
         defer_items = {(f["repo"], "%s#%s" % (f["rel"], f["item"])) for f in found if f["key"] in defer_seen}
@@ -6321,7 +6333,7 @@ def poll_locked(a):
                 seen_at[k] = min(seen_at.get(k, r["asked"]), r["asked"])
         for f in found:
             f["asked"] = seen_at.get((f.get("repo"), f.get("rel"), f.get("item"))) or f.get("t") or int(time.time())
-        d = {"t": int(time.time()), "asks": found, "ended": ended + carry_forward(failed, "ended")}
+        d = {"t": int(time.time()), "asks": fence_asks(found, repos, failed), "ended": ended + carry_forward(failed, "ended")}
         if failed:
             d["partial"] = sorted({r.name for r in failed})
         # whole or not at all: the statusline and keel's lookout read it at any time
@@ -6854,6 +6866,36 @@ def poll_hails(found, new, seen, first_run, repos, failed, dry=False, deadline=N
         if changed:
             _write_hail_retries(hail_retries)
     return hailed_keys, rung, defer_seen
+
+
+def fence_asks(found, repos, failed):
+    """FOUND as the shared asks.json keeps it: a guarded repo's rows (helmlib.guarded on the row's checkout, or its name)
+    reduced to helmlib.fence_row, their whole rows written into that checkout's own .git (helmlib.FENCED_ASKS), where
+    the scope's fence covers them; the board reads them back there (helm_render.poll_cards). A guarded repo whose scan
+    failed keeps its last fenced file, as its carried rows keep their keys; one with no .git folder keeps no words at all.
+    asks.json sits in the shared cache, which any session can read (the confidential-cards review, round 2)."""
+    out, whole = [], {}
+    for f in found:
+        src = f.get("src") or ""
+        if helmlib.guarded(src) if src else helmlib.guarded(f.get("repo") or ""):
+            out.append(helmlib.fence_row(f))
+            if src and not f.get("carried"):
+                whole.setdefault(src, []).append(f)
+        else:
+            out.append(f)
+    bad = {str(r) for r in failed if not isinstance(r, str)}
+    for repo in repos:
+        src = str(repo)
+        home = helmlib.fenced_dir(src)
+        if home is None or src in bad:
+            continue
+        tmp = home / ("%s.%d.tmp" % (helmlib.FENCED_ASKS, os.getpid()))
+        try:
+            tmp.write_text(json.dumps({"t": int(time.time()), "asks": whole.get(src, [])}, indent=1, ensure_ascii=False))
+            os.replace(str(tmp), str(home / helmlib.FENCED_ASKS))
+        except OSError as e:
+            print("ask poll: %s's fenced asks not written (%s)" % (Path(src).name, e.strerror or type(e).__name__), file=sys.stderr)
+    return out
 
 
 def carry_forward(failed, field="asks"):

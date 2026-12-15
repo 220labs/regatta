@@ -37,6 +37,7 @@ own_config.own(T, "test_doc_watch.py")
 (T / "config/regatta").mkdir(parents=True)
 (T / "config/regatta/guarded").write_text("")
 (T / "config/helm").mkdir()
+(T / "config/helm/board-guarded").write_text("strip\n")   # Alex reads the board too: guarded cards strip (helmlib.board_strips)
 (T / "repos.json").write_text('{"scopes": {}}')
 (T / "user").mkdir()
 # the stub keel: prints rows.json as `sheep watch --json` does, and logs every argv it was given

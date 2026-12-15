@@ -888,6 +888,9 @@ def doc_fragment(root, query):
     # K6 fails closed here too: under guard_unread the poll kept the doc's words home, yet the doc stays listed, so its
     # whole text must not be framed from the mirror or a checkout; the repo is judged against this server's read of the
     # guard list, not the poll's (the landing's review, round 2)
+    # this server answers any process or user on the host, with no credential on a GET (the page's token is in the page
+    # it serves): a guarded repo's doc is never framed here, whatever helm/board-guarded says; the owner's whole board
+    # opens it on the doc's own page (the confidential-cards review, round 2)
     if helmlib.guard_unread() or helmlib.guarded(doc["repo"]):
         return 404, "<p>helm: the guard list did not read here, or the doc's repo is guarded: open the doc's own page</p>"
     rel, text, src = doc["rel"], None, None
@@ -1178,10 +1181,11 @@ def local_main_red_cards(rows=None):
     merged.update({r["key"]: r for r in rows or () if isinstance(r, dict) and r.get("key")})   # peers' rows stand anyway
     for key, row in merged.items():
         try:
-            if row.get("cleared") or helmlib.guarded(row["repo"]) or helmlib.guard_unread():
+            fenced = helmlib.guarded(row["repo"]) or helmlib.guard_unread()
+            if row.get("cleared") or (helmlib.board_strips() and fenced):
                 continue
             cards.append(_card("main-red", "main is red on %s: %s" % (row["host"], row["suite"]),
-                               helmlib.columns()[0], key="main-red:" + key, repo=repo_name(row["repo"]),
+                               helmlib.columns()[0], key="main-red:" + key, repo=repo_name(row["repo"]), fenced=fenced or None,
                                rule="Fix brief: " + row["brief"], by=row["host"],
                                # a red reopened under the same key is a new incident: its opening joins the hash, so a
                                # Done the owner gave an earlier one never files it under Later (the build review's round 3)
@@ -1440,10 +1444,21 @@ def poll_cards(states=None):
         return []
     rows = [a for a in d.get("asks") or [] if isinstance(a, dict) and not helmlib.not_an_ask(a.get("rel"))
             and not helmlib.branch_ended(states or {}, a.get("repo"), a.get("branch"), a.get("sha"), a.get("t"))]
+    # a guarded repo's row holds its keys alone in the shared cache: its words come back from the checkout's own .git
+    # (ask's fence_asks), the first-seen time staying the shared row's; a row the fenced file lacks stays bare
+    whole = {}
+    for i, a in enumerate(rows):
+        if a.get("fenced"):
+            src = str(a.get("src") or "")
+            if src not in whole:
+                whole[src] = helmlib.fenced_rows(src)
+            w = whole[src].get(a.get("key"))
+            if w:
+                rows[i] = dict(w, asked=a.get("asked", w.get("asked")), fenced=True)
     out = []
     # a guard list that may be short (helmlib.guard_unread: no `regatta/guarded`, a torn registry) keeps every
     # row's doc words home, as ask poll's scan does; the card stays as main showed it, its title and links
-    unread = helmlib.guard_unread()
+    unread = helmlib.board_strips() and helmlib.guard_unread()   # a board that strips nothing has no words to keep home
     for a in helmlib.newest_per_item(rows):
         course, github = ask_links(a.get("repo"), a.get("branch"), a.get("rel"))
         frame, course_from = ask_frame(a.get("repo"), a.get("branch"), a.get("rel")), ask_page_from(a.get("repo"), a.get("branch"), a.get("rel"))
@@ -1459,8 +1474,11 @@ def poll_cards(states=None):
                          key=ask_key(a.get("repo"), a.get("branch"), a.get("rel"), a.get("item")), rel=a.get("rel"), item=a.get("item"),
                          # an epoch, as the page's ago() reads: when the poll first saw the item, else its branch tip's time
                          updated=next((x for x in (a.get("asked"), a.get("t")) if isinstance(x, (int, float))), None),
-                         # K6 at render too: a row written while the registry read may name a repo it now guards
-                         guarded=helmlib.guarded(a.get("repo")) or None,
+                         # K6 at render too: a row written while the registry read may name a repo it now guards;
+                         # only a board that strips guarded cards marks one (helmlib.board_strips)
+                         guarded=helmlib.board_guarded(a.get("repo")) or None,
+                         # a guarded repo's card on the owner's whole board: kept off every copy on this host (local_view)
+                         fenced=bool(a.get("fenced") or helmlib.guarded(a.get("repo"))) or None,
                          **{f: a.get(f) for f in ASK_FIELDS if not (unread and f in helmlib.DOC_TEXT)}))
     return out
 
@@ -1508,7 +1526,8 @@ def memo_cards(skip_docs):
                          course=r.get("course") or course, github=github, course_from=None if r.get("course") else page_from,
                          _hash_ids={"course": r.get("course") or here, "github": github if named else None},
                          # the whole label too: a guarded repo a folder down (`group/repo`) is not named by its first part
-                         guarded=any(helmlib.guarded(x) for x in {label, label.split("/")[0]})))
+                         guarded=any(helmlib.board_guarded(x) for x in {label, label.split("/")[0]}),
+                         fenced=any(helmlib.guarded(x) for x in {label, label.split("/")[0]}) or None))
     return out
 
 
@@ -2856,7 +2875,9 @@ QUEUE_GROUPS = {"pr": "land", "held": "land", "stall": "unstick", "waiting": "un
                 "road": "unstick", "lookout": "unstick", "run": "unstick", "memo": "memo", "trim": "memo",
                 "main-red": "unstick", "drafts": "other"}
 GUARDED_DROP = ("title", "recommended", "blockers", "by", "owner", "doc", "ref", "url", "evidence", "rule", "session", "run",
-                "next_action", "orca_dispatch", "host", "course", "course_from", "github", "branch", "frame", "rel", "item") + ASK_FIELDS
+                "next_action", "orca_dispatch", "host", "course", "course_from", "github", "branch", "frame", "rel", "item",
+                # what is pending says nothing of what: its Reversible and Redesign? flags go too (round 2's review)
+                "reversible", "label", "fenced") + ASK_FIELDS
 
 
 def card_key(c):
@@ -2939,7 +2960,9 @@ def strip_guarded(cards):
     """K6: another person reads the board; a guarded card keeps its column and nothing else — S2's section,
     Summary, worktree and frame included, its repo read as "guarded" (as public() names a ship's), and its key
     and hash only as salted digests, enough to reconcile by (the hash taken before the strip, so a snooze still
-    sees the item change)."""
+    sees the item change). Every card a producer marks `guarded` (a run, a wait, a stall, a lookout, a ship's), as on
+    main: the owner's own board shows a guarded repo's Course-doc cards whole by leaving them unmarked (poll_cards'
+    and memo_cards' `guarded` is helmlib.board_guarded), never by skipping this (round 3's review)."""
     salt = None
     for c in cards:
         if c.get("guarded"):
@@ -3193,6 +3216,21 @@ def decide_queue(cards, later_rows=()):
     return {"docs": out, "groups": [[g, rest[g]] for g in order if rest.get(g)]}, later
 
 
+def guarded_pairs(cards, polled, held):
+    """(CARDS, POLLED) with one card per guarded ship's open ask that the poll also read. HELD: {(repo name, or "*" for
+    a task naming none, rel, item): {(plan id, public() task id, opened)}} of each guarded ship's open asks. A board
+    that strips drops the poll's card and keeps the ship's placeholder; the owner's whole board drops the ship's masked
+    card ("an ask in a guarded session", no verbs, out of every doc group) and keeps the poll's whole one (the
+    confidential-cards review, round 2)."""
+    def held_by(c):
+        return held.get((c.get("repo"), c.get("rel"), c.get("item"))) or held.get(("*", c.get("rel"), c.get("item")))
+    if helmlib.board_strips():
+        return cards, [c for c in polled if not held_by(c)]
+    masked = set().union(*[held_by(c) or set() for c in polled])
+    return [c for c in cards if not (c.get("kind") == "ask" and c.get("guarded") and
+                                     (c.get("plan_id"), c.get("task"), c.get("updated")) in masked)], polled
+
+
 def absorb_polled(cards, polled):
     """`cards` (a ship's) then `polled`, one card per decision: a ship's ask card that names the item the
     poll read takes the poll card's key, repo, branch, links and S2 fields, and that poll card is dropped.
@@ -3226,6 +3264,8 @@ def absorb_polled(cards, polled):
         if c.get("updated") is None:   # a ship's ask keeps when it was opened; the poll's is the branch tip's time
             c["updated"] = row.get("updated")
         c["guarded"] = c.get("guarded") or row.get("guarded")
+        if row.get("fenced"):   # its words came from a guarded repo: off this host's copy (local_view)
+            c["fenced"] = True
         c["_took"] = True
 
     for c in asks:   # first every ask on the poll's own branch, so an older branch never takes its card
@@ -3404,6 +3444,7 @@ def overview_state(scope_take=None):
     OPS_READ.update(ops=ops_doc, intake=intake_doc)
     states, standing, documents, standing_ids, skippers, skipper_ids = [], [], {}, set(), [], set()
     ship_docs = set()   # every listed plan's docs, a rolled-off one's too: none of them becomes a doc ship (doc-ships)
+    guarded_held = {}   # (repo name or "*", rel, item) of each open ask a guarded ship holds → its ship cards' (plan, task, opened)
     ship_cards, private, report_tasks = [], {}, []
     at = time.time()   # one clock for every ship's ladder and the timeline's bars
     fired = fired_rungs()   # S6: the stall road's log read once for every ship's question cards
@@ -3444,6 +3485,19 @@ def overview_state(scope_take=None):
             names = []
         raw = st
         st = plan_view(st, at)
+        # a guarded ship's ask leaves public() as "an ask in a guarded session" (its ref read `guarded`), which
+        # absorb_polled cannot match to the poll's card for the same item, scanned since 2026-12-15: one card stays. A
+        # board that strips keeps the ship's placeholder; the owner's whole board keeps the poll's whole card, with its
+        # verbs and its doc group (the confidential-cards review, round 2). Read from public()'s copy, whose `open`
+        # ask_answered has judged, paired with the private one by position (public() keeps every task and ask in order)
+        for rt, pt in zip(raw.get("tasks") or (), st.get("tasks") or ()):
+            if not rt.get("guarded"):
+                continue
+            name = Path(str(rt.get("repo") or raw.get("repo") or "")).name or "*"
+            for ra, pa in zip(rt.get("asks") or (), pt.get("asks") or ()):
+                rel, _, item = str(ra.get("ref") or "").rpartition("#")
+                if pa.get("open") and rel and item:
+                    guarded_held.setdefault((name, rel, item), set()).add((st.get("id"), pt.get("id"), pa.get("opened")))
         if names:
             st["charter_names"] = names
         # S6's rung names ride on every ship's question cards (plan_cards' FIRED); _ship_private's private copy, read
@@ -3469,7 +3523,7 @@ def overview_state(scope_take=None):
     cards, runs_old, runs_oldest = old_runs(cards, skipper_ids, at)
     # one read of every cloned repo's pull requests serves the stall, ask, PR and Done today cards
     prs = {} if os.environ.get("PLAN_NO_GH") else helmlib.prefetch_prs([t for ts in helmlib.repo_tops().values() for t in ts])
-    polled = poll_cards(prs)
+    cards, polled = guarded_pairs(cards, poll_cards(prs), guarded_held)
     cards = absorb_polled(cards, polled)   # it dedupes by plan_id, so a standing record's id stays until here
     link_compiled_asks(cards, documents)
     unship_standing(cards, standing_ids | skipper_ids, keep_hash=skipper_ids)
@@ -5281,12 +5335,91 @@ def backlog_supervise(out, deadline, pidf, cmd):
         _backlog_unlink_own(pidf)
 
 
+def local_view(st):
+    """ST, the owner's whole board (helm/board-guarded absent or `whole`), as this host keeps it: overview/state.json and
+    index.html, which the VS Code extension and the local server read and any session on the host can, and `helm board
+    --json`. Every `fenced` card (a guarded repo's poll, doc or main-red card) is stripped as strip_guarded strips one;
+    a doc group naming one leaves `queue` (its keys go to the other cards'), a Later row naming one keeps its digest
+    alone, a Skippers ask of a guarded repo goes, and the receipts are a stripped board's. The deployed page alone
+    holds the whole cards (the confidential-cards review, round 2: the shared caches sit outside every scope's fence).
+    A board that strips already returns ST unchanged."""
+    if helmlib.board_strips():
+        return st
+    st = copy.deepcopy(st)
+    salt, remap = None, {}
+    for col in st.get("columns") or ():
+        for c in col.get("cards") or ():
+            if not c.get("fenced"):
+                continue
+            salt = salt or guard_salt()
+            old = c.get("key")
+            key, h = guarded_digests(c, salt)
+            for k in GUARDED_DROP:
+                c.pop(k, None)
+            c["title"], c["guarded"], c["hash"] = "guarded — open it", True, h
+            if c.get("repo"):
+                c["repo"] = "guarded"
+            if key:
+                c["key"] = key
+                if old:
+                    remap[old] = key
+    q = st.get("queue")
+    if isinstance(q, dict) and remap:
+        moved, docs = [], []
+        for g in q.get("docs") or ():
+            items = g.get("items") or []
+            if any(k in remap for k in items):
+                moved += [remap.get(k, k) for k in items]
+            else:
+                docs.append(g)
+        q["docs"] = docs
+        groups = [[n, [remap.get(k, k) for k in ks]] for n, ks in q.get("groups") or ()]
+        if moved:
+            other = next((g for g in groups if g[0] == "other"), None)
+            if other is None:
+                groups.append(["other", moved])
+            else:
+                other[1] += moved
+        q["groups"] = groups
+    for r in st.get("later") or ():
+        if isinstance(r, dict) and r.get("key") in remap:
+            r["key"], r["title"] = remap[r["key"]], "guarded — open it"
+            if r.get("repo"):
+                r["repo"] = "guarded"
+    for k in st.get("skippers") or ():
+        if isinstance(k, dict) and isinstance(k.get("asks"), list):
+            k["asks"] = [a for a in k["asks"] if not (isinstance(a, dict) and (a.get("key") in remap or a.get("doc") in remap
+                                                                               or helmlib.guarded(a.get("repo") or "")))]
+    if st.get("receipts"):
+        rc = public_receipts(st["receipts"], strip=True)
+        if rc:
+            st["receipts"] = rc
+        else:
+            st.pop("receipts", None)
+    return st
+
+
+# The deployed page's own folder while helm/board-guarded leaves the owner's board whole: its files hold every guarded
+# card whole, so they exist only for the deploy and are removed after it (overview's `finally`); the shared overview/
+# folder holds local_view's copy. deploy_dir copies them into its `deploy/` beside them, removed alike.
+BOARD_WHOLE_DIR = "overview-whole"
+
+
+def board_whole_clear(w):
+    for f in BOARD_DEPLOYED:
+        for p in (w / f, w / "deploy" / f):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
 def overview(deploy=False, as_json=False):
     OPS_READ.clear()
     hp = None if as_json else hosts_start()   # hosts' reads run beside overview_state's, inside the poll's board budget
     st = overview_state()
-    if as_json:
-        return json.dumps(st, ensure_ascii=False, sort_keys=True)
+    if as_json:   # printed to whoever asked, a session among them: this host's copy (local_view)
+        return json.dumps(local_view(st), ensure_ascii=False, sort_keys=True)
     try:   # a stubbed overview_state leaves OPS_READ empty: engine_state reads ops itself
         eng = engine_state(dict(OPS_READ), hosts=hp)
     except Exception as e:  # noqa: BLE001 — the unattended board never ends in a traceback: the room reads unread
@@ -5294,84 +5427,115 @@ def overview(deploy=False, as_json=False):
         hosts_collect(hp)
         eng = {"at": time.time(), "sources": {k: {"state": "unread", "at": None} for k in ENGINE_SOURCES}}
     d = cache_root() / "overview"
+    # a pass killed mid-deploy (the poll's board limit kills, running no `finally`) left the last whole files: gone first,
+    # whatever the key says now (round 3's review)
+    board_whole_clear(cache_root() / BOARD_WHOLE_DIR)
+    deploy = deploy and not os.environ.get("PLAN_NO_DEPLOY")
+    # the deploy's source: overview/ itself where the board strips, else BOARD_WHOLE_DIR, whose whole files go after it
+    whole = not helmlib.board_strips()
+    w = cache_root() / BOARD_WHOLE_DIR if whole else d
+
+    def put_state():
+        _write(d / "state.json", json.dumps(local_view(st), ensure_ascii=False, sort_keys=True))
+        if whole and deploy:
+            _write(w / "state.json", json.dumps(st, ensure_ascii=False, sort_keys=True))
+
+    def put_page():
+        _write(d / "index.html", board_page(local_view(st), "Helm · board", eng, bl))
+        if whole and deploy:
+            _write(w / "index.html", board_page(st, "Helm · board", eng, bl))
+
+    def put_json(name, doc):
+        for f in {d, w} if deploy else {d}:
+            _write(f / name, json.dumps(doc, ensure_ascii=False, sort_keys=True))
     # The board's own files go first, with the last backlog: the backlog's reads (gh, ci-provider,
     # every claude/* ref) may outlast the ask poll's budget, which must never cost the asks and
     # stalls their page (backlog S1's landing review).
     bl = backlog_last(d)
-    _write(d / "state.json", json.dumps(st, ensure_ascii=False, sort_keys=True))
-    _write(d / "engine.json", json.dumps(eng, ensure_ascii=False, sort_keys=True))
-    _write(d / "backlog.json", json.dumps(bl, ensure_ascii=False, sort_keys=True))   # the deploy reads every BOARD_DEPLOYED file
-    _write(d / "index.html", board_page(st, "Helm · board", eng, bl))
+    put_state()
+    put_json("engine.json", eng)
+    put_json("backlog.json", bl)   # the deploy reads every BOARD_DEPLOYED file
+    put_page()
     fresh = backlog_fresh(bl)
     if fresh is not None:
         bl = fresh
-        _write(d / "backlog.json", json.dumps(bl, ensure_ascii=False, sort_keys=True))
-        _write(d / "index.html", board_page(st, "Helm · board", eng, bl))
+        put_json("backlog.json", bl)
+        put_page()
     out = ["overview: %s — %d need %s" % (d / "index.html", st["header"]["needs_owner"], st["header"]["owner"])]
-    if deploy and not os.environ.get("PLAN_NO_DEPLOY"):
-        pin = cache_root() / "overview-space.txt"
-        # ask poll deploys every 5 min: a board whose cards are what the pinned page shows already is
-        # not deployed again (landing review 10: ~288 versions a day otherwise), but at least hourly, so
-        # the ages and the week line the check leaves out never go stale for long
-        sig = hashlib.sha256((board_sig(st, eng) + json.dumps({k: v for k, v in bl.items() if k != "as_of"}, sort_keys=True)).encode()).hexdigest()
-        last = cache_root() / "overview-deployed.sha"
-        try:
-            space = pin.read_text(encoding="utf-8").strip() or None
-        except (OSError, ValueError):
-            space = None
-        try:
-            same = bool(
-                space
-                and board_url_recorded(space)
-                and last.read_text(encoding="utf-8").strip() == f"{space} {sig}"
-                and time.time() - last.stat().st_mtime < 3600
-            )
-        except (OSError, ValueError):
-            same = False
-        # the hold before the unchanged check: a resume must redeploy the page that still says
-        # "paused" though no card moved (landing review: up to an hour of a stale note otherwise)
-        before = st.get("header", {}).get("sheep")
-        held = budget_hold(st) if space else None   # a board never deployed has no pin yet: it goes once
-        now = st.get("header", {}).get("sheep")
-        if now != before:   # the crossing (the deployed page says it, the log once) or the resume
-            _write(d / "state.json", json.dumps(st, ensure_ascii=False, sort_keys=True))
-            _write(d / "index.html", board_page(st, "Helm · board", eng, bl))
-        if held:
-            # the poll's log says the pause once, at the crossing; a hand-run says why nothing deployed
-            if now != before or not os.environ.get("HELM_BOARD_POLL"):
-                out.append("sheep: " + held)
-            return out
-        if same and now == before:
-            out.append("sheep: unchanged since the last deploy (%s)" % space)
-            return out
-        if now and now != before:
-            out.append("sheep: " + now + " (after this deploy)")
-        shell = hashlib.sha256(board_page(st, "Helm · board", eng, bl, True).encode()).hexdigest()
-        shell_mark = cache_root() / "overview-shell.sha"
-        try:
-            data_only = bool(space and board_url_recorded(space) and now == before
-                             and shell_mark.read_text(encoding="utf-8").strip() == f"{space} {shell}"
-                             and time.time() - shell_mark.stat().st_mtime < BOARD_SHELL_AGE)
-        except (OSError, ValueError):
-            data_only = False
-        if data_only and board_data_alone(d, space, last, f"{space} {sig}", out):
-            return out
-        try:
-            uuid, url = board_deploy(d, BOARD_DEPLOYED, space, out)
-            uuid = str(uuid).strip()
-            _write(pin, uuid)
-            clean_url = clean_board_url(url)
-            _write(cache_root() / "overview-url.txt", json.dumps({"space": uuid, "url": clean_url}) + "\n")
-            now_url = deployed_board_url()
-            if st.get("header", {}).get("board_url") != now_url:
-                st.setdefault("header", {})["board_url"] = now_url
-                _write(d / "state.json", json.dumps(st, ensure_ascii=False, sort_keys=True))
-                _write(d / "index.html", board_page(st, "Helm · board", eng, bl))
-            _write(last, f"{uuid} {sig}")
-            _write(shell_mark, f"{uuid} {shell}")
-            out.append("sheep: %s" % (url or uuid))
-        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-            out.append("sheep: deploy failed — %s" % e)
+    if not deploy:
+        return out
+    try:
+        return board_pass(st, eng, bl, w, out, put_state, put_page)
+    finally:
+        if whole:
+            board_whole_clear(w)
+
+
+def board_pass(st, eng, bl, w, out, put_state, put_page):
+    """overview's deploy: ST, ENG and BL as written, W the deploy's source (BOARD_WHOLE_DIR, or overview/ itself)."""
+    pin = cache_root() / "overview-space.txt"
+    # ask poll deploys every 5 min: a board whose cards are what the pinned page shows already is
+    # not deployed again (landing review 10: ~288 versions a day otherwise), but at least hourly, so
+    # the ages and the week line the check leaves out never go stale for long
+    sig = hashlib.sha256((board_sig(st, eng) + json.dumps({k: v for k, v in bl.items() if k != "as_of"}, sort_keys=True)).encode()).hexdigest()
+    last = cache_root() / "overview-deployed.sha"
+    try:
+        space = pin.read_text(encoding="utf-8").strip() or None
+    except (OSError, ValueError):
+        space = None
+    try:
+        same = bool(
+            space
+            and board_url_recorded(space)
+            and last.read_text(encoding="utf-8").strip() == f"{space} {sig}"
+            and time.time() - last.stat().st_mtime < 3600
+        )
+    except (OSError, ValueError):
+        same = False
+    # the hold before the unchanged check: a resume must redeploy the page that still says
+    # "paused" though no card moved (landing review: up to an hour of a stale note otherwise)
+    before = st.get("header", {}).get("sheep")
+    held = budget_hold(st) if space else None   # a board never deployed has no pin yet: it goes once
+    now = st.get("header", {}).get("sheep")
+    if now != before:   # the crossing (the deployed page says it, the log once) or the resume
+        put_state()
+        put_page()
+    if held:
+        # the poll's log says the pause once, at the crossing; a hand-run says why nothing deployed
+        if now != before or not os.environ.get("HELM_BOARD_POLL"):
+            out.append("sheep: " + held)
+        return out
+    if same and now == before:
+        out.append("sheep: unchanged since the last deploy (%s)" % space)
+        return out
+    if now and now != before:
+        out.append("sheep: " + now + " (after this deploy)")
+    shell = hashlib.sha256(board_page(st, "Helm · board", eng, bl, True).encode()).hexdigest()
+    shell_mark = cache_root() / "overview-shell.sha"
+    try:
+        data_only = bool(space and board_url_recorded(space) and now == before
+                         and shell_mark.read_text(encoding="utf-8").strip() == f"{space} {shell}"
+                         and time.time() - shell_mark.stat().st_mtime < BOARD_SHELL_AGE)
+    except (OSError, ValueError):
+        data_only = False
+    if data_only and board_data_alone(w, space, last, f"{space} {sig}", out):
+        return out
+    try:
+        uuid, url = board_deploy(w, BOARD_DEPLOYED, space, out)
+        uuid = str(uuid).strip()
+        _write(pin, uuid)
+        clean_url = clean_board_url(url)
+        _write(cache_root() / "overview-url.txt", json.dumps({"space": uuid, "url": clean_url}) + "\n")
+        now_url = deployed_board_url()
+        if st.get("header", {}).get("board_url") != now_url:
+            st.setdefault("header", {})["board_url"] = now_url
+            put_state()
+            put_page()
+        _write(last, f"{uuid} {sig}")
+        _write(shell_mark, f"{uuid} {shell}")
+        out.append("sheep: %s" % (url or uuid))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        out.append("sheep: deploy failed — %s" % e)
     return out
 
 
@@ -6341,11 +6505,14 @@ def _word_runs(w, most=6):
     return {"".join(bits[2 * i:2 * j + 1]) for i in range(len(parts)) for j in range(i, min(len(parts), i + most))} - {""}
 
 
-def public_receipts(rcpts):
+def public_receipts(rcpts, strip=None):
     """The receipts that may leave this host: none of a guarded repo's (its cards are salted, so its receipts would name
-    what they hide; round 2's review), and none at all while the guard list will not read."""
+    what they hide; round 2's review), and none at all while the guard list will not read. STRIP None: as
+    helmlib.board_strips() says; True: as a stripped board (local_view's copy for this host)."""
     if not rcpts:
         return {}
+    if not (helmlib.board_strips() if strip is None else strip):   # the owner's own board: its guarded cards are whole, so are their receipts
+        return dict(rcpts)
     blind, common, reg, conf = _fence_state()
     if blind:
         return {}
@@ -6921,8 +7088,9 @@ def _drain_doc_saves(doc_key, items, bstate, now):
         return   # a host with no clone of the repo drains nothing and leaves the event for one that has it
     if helmlib.guard_unread():   # a guard list that will not read now (a torn registry) may read next pass: left undrained,
         return                   # never refused for good (round 2's review, item 3), as a failed fetch is
-    # a guarded card shows nothing, so nothing is answered from it: every checkout of the name, as public_receipts judges
-    if any(helmlib.guarded(str(Path(t).resolve())) for t in tops):
+    # a stripped guarded card shows nothing, so nothing is answered from it: every checkout of the name, as public_receipts
+    # judges; the owner's own board shows it whole, and its Save is drained as any other (helmlib.board_strips)
+    if helmlib.board_strips() and any(helmlib.guarded(str(Path(t).resolve())) for t in tops):
         for env in (r[0] for r in items):
             eid = str(env["id"])
             bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,

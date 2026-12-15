@@ -1137,6 +1137,39 @@ def guarded(repo, *, include_scopes=True):
 
 _guarded_repo = guarded  # the older name, kept for its callers
 
+BOARD_GUARDED_KEY = "helm/board-guarded"
+
+
+BOARD_WHOLE_WORDS = ("whole",)
+
+
+def board_strips():
+    """True when the shared board strips a guarded repo's cards to placeholders (K6): where its space has readers
+    besides the owner, said in `helm/board-guarded` (`strip`). Absent, or `whole`, the board shows them whole: its
+    space is the owner's alone, and the owner reads every repo (the owner, 2026-12-15: "helm is mine, and I do have
+    access to all repos … for now the shared helm is the destination"). The key only narrows, so anything else that is
+    present strips: another word (`Strip`, `strip: yes`, `on`), a key that does not read, and a core that does not load
+    (traps-guards: a narrowing key present but unreadable narrows everything). Never raises."""
+    try:
+        words, why = _common().config_read(BOARD_GUARDED_KEY)
+    except Exception:   # noqa: BLE001  # cq: broad-except no core: the key cannot be read, so the board strips
+        return True
+    if why:
+        return True
+    if words is None:
+        # truly absent widens; a link whose target is gone (a Drive not mounted) is present and unread: it strips
+        try:
+            return os.path.lexists(str(Path(_common().CONFIG) / BOARD_GUARDED_KEY))
+        except Exception:   # noqa: BLE001  # cq: broad-except no config dir: the key cannot be read, so the board strips
+            return True
+    said = " ".join(words).casefold().split()
+    return not (said and all(w in BOARD_WHOLE_WORDS for w in said))
+
+
+def board_guarded(repo):
+    """guarded(REPO) as the board judges it: a guarded repo's card is hidden only while board_strips() says so."""
+    return board_strips() and guarded(repo)
+
 
 # What an ask row may carry when guarded() cannot be trusted (a torn registry, no `regatta/guarded`): a doc's
 # own words, which ask poll's scan and the board's poll cards both keep home then (helm-board-ux S2), and the
@@ -1625,6 +1658,17 @@ def pr_cache_dir():
     return Path(os.environ.get("PLAN_CACHE_DIR") or Path(os.environ.get("HOME") or Path.home()) / "Library/Caches/plan") / "prs"
 
 
+def pr_cache_path(top):
+    """One repo's PR cache, keyed on the checkout's path; a guarded repo's, PR titles and all, behind its fence in its
+    own .git (fenced_dir), as its poll mirror is."""
+    import hashlib
+    top = Path(top)
+    home = fenced_dir(top)
+    if home is not None:
+        return home / "helm-prs.json"
+    return pr_cache_dir() / ("%s-%s.json" % (top.name, hashlib.sha1(str(top).encode()).hexdigest()[:8]))
+
+
 def _gh_prs(top, state, limit):
     import subprocess
     r = subprocess.run([os.environ.get("HELM_GH") or "gh", "pr", "list", "--state", state, "--limit", str(limit),
@@ -1646,9 +1690,8 @@ def repo_prs(top, cached_only=False):
     top = Path(top)
     if os.environ.get("PLAN_NO_GH"):
         return None
-    import hashlib
     import subprocess
-    cache = pr_cache_dir() / ("%s-%s.json" % (top.name, hashlib.sha1(str(top).encode()).hexdigest()[:8]))
+    cache = pr_cache_path(top)
     try:
         ttl = float(os.environ.get("HELM_PR_TTL") or PR_TTL)
     except ValueError:
@@ -1725,11 +1768,57 @@ def ask_cache_dir():
     return Path(os.environ.get("ASK_CACHE_DIR") or Path(os.environ.get("HOME") or Path.home()) / "Library/Caches/ask")
 
 
+FENCED_MIRROR = "helm-ask-mirror.git"
+
+
+def fenced_dir(repo):
+    """Where a guarded repo's poll copies live: the checkout's own .git folder, inside the scope's fence
+    (secrets_guard walls the scope's paths, the checkout among them), never the shared caches a session outside the
+    scope can read. None for a repo that is not guarded, or whose .git is no folder (a worktree's file)."""
+    repo = Path(repo)
+    if not guarded(str(repo)):
+        return None
+    g = repo / ".git"
+    return g if g.is_dir() else None
+
+
 def ask_mirror(repo):
-    """The poll's bare mirror, keyed on the checkout's path: two checkouts can have the same folder name."""
+    """The poll's bare mirror, keyed on the checkout's path: two checkouts can have the same folder name. A guarded
+    repo's lives in its own .git (fenced_dir), so a copy of a confidential repo never sits in the shared cache."""
     import hashlib
     repo = Path(repo)
+    home = fenced_dir(repo)
+    if home is not None:
+        return home / FENCED_MIRROR
     return ask_cache_dir() / "mirrors" / ("%s-%s.git" % (repo.name, hashlib.sha1(str(repo).encode()).hexdigest()[:8]))
+
+
+# A guarded repo's open asks (the poll's whole rows, its doc's words with them) live in its own .git; the shared
+# asks.json holds only the keys its readers match by (keel's lookout and team asks, stalls' "asked already", the
+# statusline's count, the poll's own first-seen time), marked `fenced` (the confidential-cards review, round 2)
+FENCED_ASKS = "helm-asks.json"
+FENCED_ROW_KEEP = ("repo", "src", "branch", "rel", "item", "key", "t", "sha", "asked", "skipper", "carried", "hash",
+                   "line", "stop_doc")
+
+
+def fence_row(row):
+    """ROW as the shared asks.json keeps it when its repo is guarded: FENCED_ROW_KEEP's keys and `fenced`, no words."""
+    out = {k: row[k] for k in FENCED_ROW_KEEP if k in row}
+    out["fenced"] = True
+    return out
+
+
+def fenced_rows(src):
+    """{key: whole row} the poll last wrote into guarded checkout SRC's .git (FENCED_ASKS); {} when it is not guarded
+    now or holds none that reads."""
+    home = fenced_dir(src) if src else None
+    if home is None:
+        return {}
+    try:
+        rows = json.loads((home / FENCED_ASKS).read_text(encoding="utf-8")).get("asks") or []
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {r["key"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("key"), str)}
 
 
 def mirror_partial(mirror):
@@ -2010,8 +2099,7 @@ def _road1_holds_tips(top: Path, branch: str, p_head: str, tips: list, lm: objec
 def _repo_prs_cached(top: Path) -> tuple:
     if os.environ.get("PLAN_NO_GH"):
         return None, False
-    import hashlib
-    cache = pr_cache_dir() / ("%s-%s.json" % (top.name, hashlib.sha1(str(top).encode()).hexdigest()[:8]))
+    cache = pr_cache_path(top)
     try:
         ttl = float(os.environ.get("HELM_PR_TTL") or PR_TTL)
     except ValueError:

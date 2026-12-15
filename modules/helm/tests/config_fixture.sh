@@ -24,6 +24,9 @@ fixture_config() {
   echo Sam > "$1/regatta/owner"
   echo transcripts > "$1/regatta/guarded"
   printf 'Sam\nAlex\n' > "$1/helm/people"
+  # Alex reads the shared board too, so it strips a guarded repo's cards (K6); a case for the owner's own board,
+  # which shows them whole (helmlib.board_strips), removes the key
+  echo strip > "$1/helm/board-guarded"
   echo buildbox:buildbox-ssh > "$1/wharf-runs/ssh"
   # no detached `hosts sample` from a case's claim or sweep (dispatch-queue's sample_soon): it would push a
   # hosts row to the case's queue home and outlive the suite; lighthouse's tests/hosts.sh runs the sampler

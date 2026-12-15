@@ -1,6 +1,7 @@
 """scope_doc — a confidential scope's own document: `helm board --scope NAME` (docs/scope-console-2026-11-14.md S1).
 
-The shared board (helm_render.overview) strips every guarded card to a placeholder, since its files are deployed. A
+The shared board (helm_render.overview) strips every guarded card to a placeholder where its space has another reader
+(helm/board-guarded), and every copy it keeps on this host whatever the key says (helm_render.local_view). A
 scope's document keeps that scope's cards whole, so a tab inside the scope (S4, S5) and the scope's Team page (S7)
 can show them; it is written inside the scope and never deployed by the shared pass, which never opens it.
 
@@ -300,7 +301,8 @@ def _build(name, c, reg, sc, hr, scope_reports, hosts_f, early):
                 if k in shown:
                     card[k] = shown[k]
             # its ask names its doc and item as absorb_polled names an open ship's (the shown copy's ref reads
-            # `guarded`, and the ask poll never scans a guarded repo), so decide_queue groups it under its doc
+            # `guarded`; under strip the poll's own card for the item was dropped in the shared pass, guarded_pairs),
+            # so decide_queue groups it under its doc
             ref = card.get("ref")
             if card.get("kind") == "ask" and isinstance(ref, str) and "#" in ref:
                 rel, _, item = ref.rpartition("#")
@@ -313,7 +315,7 @@ def _build(name, c, reg, sc, hr, scope_reports, hosts_f, early):
             split += 1
         if v != "mine":
             continue
-        if shown.get("guarded"):
+        if shown.get("guarded"):   # stripped on every board; a Course-doc card the owner's board shows whole is unmarked
             salt = salt or hr.guard_salt()
             key, h = hr.guarded_digests(shown, salt)   # the placeholder's own input: the card the shared pass strips
             card["shared_key"] = key or h

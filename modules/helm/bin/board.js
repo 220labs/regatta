@@ -1156,8 +1156,9 @@
     // Later changes attention only: a snoozed ask still counts toward what yolo takes or stops on.
     // One card per item, within this ship: by doc and item, and by repo where both cards name one (a relayed task card
     // may lack the poll card's repo or branch); of two, the one carrying keel's tier stays, wherever it came in the list.
-    // A guarded ask reaches the board stripped (strip_guarded: no pick, no tier, no doc), so it is judged neither way:
-    // counted apart, as yolo may still take its pick (build review, round 1)
+    // A guarded ask reaches a board that strips (strip_guarded, under helm/board-guarded `strip`) with no pick, no tier
+    // and no doc, so it is judged neither way and counted apart, as yolo may still take its pick (build review, round 1);
+    // on the owner's own board it arrives whole and is judged as any other
     var asks = [], guarded = [];
     // and the questions of the ship's Decide docs: a doc's ship may come from its branch (doc_ship) while its poll cards
     // carry no plan_id, and this confirm is the only warning before yolo takes their held picks (round 2's review)

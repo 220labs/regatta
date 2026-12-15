@@ -60,6 +60,8 @@ class DraftCards(unittest.TestCase):
         self.enter.enter_context(patch.object(self.common, "PROJECTS", projects))
         self.enter.enter_context(patch.object(self.common, "host_name", return_value="testhost"))
         self.enter.enter_context(patch.object(self.h.helmlib, "guard_unread", return_value=False))
+        # a board another person reads strips guarded cards (helmlib.board_strips; the core read its config at import)
+        self.enter.enter_context(patch.object(self.h.helmlib, "board_strips", return_value=True))
         self.kw = dict(config_dir=cfg, state_dir=state, projects_dir=projects, home=self.root)
         self.book = self.comms.load_book(**self.kw, include_state=False)
         self.accounts = {a["id"]: a for a in self.book["accounts"]}
