@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -96,6 +97,14 @@ class LiveTests(unittest.TestCase):
             self.assertIn("low", args)
             self.assertIn("--on" if road == "claude" else "--pin", args)
             self.assertEqual("--harness" in args, road != "claude")
+            if road != "claude":
+                # the pin holds only for a reason a host or a module declares: this module's `canary`, whose
+                # pattern must take the branch the build seeded (else dispatch demotes it to --on ROW)
+                self.assertTrue(args[args.index("--why") + 1].startswith("canary: "), args)
+                declared = json.loads((Path(L.__file__).resolve().parents[1] / "settings" / "pin-reasons.json")
+                                      .read_text(encoding="utf-8"))["reasons"]
+                branch = r["builds"][-1]["branch"]
+                self.assertTrue(any(x["id"] == "canary" and re.fullmatch(x["branch"], branch) for x in declared), branch)
             if road == "claude":
                 self.assertEqual(args[args.index("--model") + 1], "sonnet")
                 self.assertIn("--model-why", args)

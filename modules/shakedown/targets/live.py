@@ -204,7 +204,9 @@ class Driver:
             if road == "claude":
                 args += ["--on", b["row"], "--model", "sonnet", "--model-why", "exercise the Claude canary road"]
             else:
-                args += ["--harness", road, "--pin", b["row"], "--why", "test the owner's listed canary row"]
+                # `canary` is this module's declared reason (settings/pin-reasons.json, for canary branches alone):
+                # the build tests its listed row, so a demoted pin would test whichever builder claimed it
+                args += ["--harness", road, "--pin", b["row"], "--why", "canary: test the owner's listed builder row"]
             b["dispatched"] = True
             b["scheduled_on"] = [b["row"]]  # before the call: a timeout can hide an accepted peer job
             self.call(args)
