@@ -698,7 +698,7 @@ def dispatch_cmd(s, what, attempt, t):
         # stuck-ships S2 (revision 10): a build step stopped on a usage limit re-dispatches unpinned with
         # `--account auto`, never on the login (or host pin) that stopped it
         argv += ["--account", "auto"]
-    elif d.get("pin") == "bound":
+    elif what == "redispatch" and d.get("pin") == "bound":
         argv += ["--account", "bound"]
     if not s.get("limit"):
         if s.get("host") == helmlib.host():

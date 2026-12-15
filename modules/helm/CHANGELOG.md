@@ -29,6 +29,10 @@
   and a session's placement `in <repo>/` counts only at its segment's start. A second repo written only as a path in
   parentheses reads as this repo's: write it as a name.
 
+- chain-login-draw (2026-12-14): `stalls_tick.dispatch_cmd` keeps `--account bound` only when retrying the same bound
+  step (`redispatch`), never when starting the next step after S2; `stalls.py` keeps reading `--login-prefer` on old
+  entries.
+
 - The backlog's fence spares an open repo's whole key from the scrub (issue [backlog-s4-reads]): a confidential word
   inside an open key (`acme` in an open `clients/acme-tools`) no longer renames it `<scope>-tools`, which made the next
   pass's refence drop that repo's items; a word that runs past the key is still masked.

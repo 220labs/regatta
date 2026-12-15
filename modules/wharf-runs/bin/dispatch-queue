@@ -142,9 +142,11 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
   hour (2026-11-11), with --refused-at EPOCH carrying the account result's observation time; without it
   the text's end is unknown. A carried --account LABEL is also stored as `account`: a login constraint independent
   of --pin's host or --prefer's host preference; each host skips it unless the login is set up and signed in there.
-  Dispatch marks a preference with --login-prefer: every eligible host may claim it and its fire-time walk tries
-  that login first. A limit requeue drops it. Explicit and older binds carry --login-pin instead. Both markers make
-  older claim readers reject the entry before starting a run with different routing rules.
+  Dispatch marks a typed preference with --login-prefer: every eligible host may claim it and its fire-time walk tries
+  that login first; a usage-limit requeue drops it. A resume, requeue, dead-entry re-put, sweep or claim strips an
+  inherited or legacy login reason (and the verdicts and cooldowns recorded under it), never a typed one. Explicit
+  and older binds carry --login-pin instead. Both markers make older claim readers reject the entry before starting
+  a run with different routing rules.
   S2 of docs/queue-no-eat-2026-11-16.md: --person is a person's word (refused to an unattended caller, in the cap's
   waiting words): it clears a parked ledger job and starts its step's budget again; --wake WORD clears a park whose
   named wake is WORD (answer, landed, a remedy's code). A put over a parked or landing ledger job that neither clears
@@ -6726,6 +6728,11 @@ def resume_shape(new, op, capped):
     if capped and RANKS.get(new.get("priority") or "normal", 2) < RANKS[cap]:
         new["priority"] = cap
         new["args"] = _rank_args(new.get("args"), cap)
+    if inherited_account(new):   # a typed preference is the step's own word, kept
+        new["args"] = strip_login_args(new.get("args"))
+        new["account"] = ""
+        new["account_why"] = ""
+        clear_login_stale(new)
     if not any(f == RESUMED for f, _ in arg_items(new.get("args"))):   # a note reading `--resumed` is no flag
         new["args"] = list(new.get("args") or []) + [RESUMED]
     return None
@@ -7218,6 +7225,10 @@ def apply_op(entries, op):
             return False, "busy on %s" % on
         cur.update(state="claimed", claimed_by=h, claimed_at=op["at"], running_on=h, seen_at=op["at"],
                    attempts=int(cur.get("attempts") or 0) + 1, session="")
+        strip = strip_inherited_login(cur)
+        if strip:
+            cur.update(strip)
+            clear_login_stale(cur)
         cur.pop("nohost_since", None)   # S7: a claim ends the unclaimable spell; a later one counts its six hours anew
         if ledger(cur):
             # S2 (R6, R7): the claim is the key's next lease number, above every number it carried (hw: the round's)
@@ -7372,6 +7383,12 @@ def apply_op(entries, op):
                 cur[field] = (pair_values(cur["args"], "--" + field.replace("_", "-")) or [""])[-1]
         if op.get("drop_account"):
             cur["account"] = cur["account_why"] = ""
+            if op.get("drop_stale"):   # cmd_requeue stripped an inherited login from the args it sent
+                clear_login_stale(cur)
+        elif inherited_account(cur):   # an op with no args (the sweep's D8-B tip requeue); a typed preference stays
+            cur["args"] = strip_login_args(cur.get("args"))
+            cur["account"] = cur["account_why"] = ""
+            clear_login_stale(cur)
         if op.get("arm_step") and ARM_STEP.fullmatch(str(op["arm_step"])) and (cur.get("env") or {}).get("DISPATCH_ARM"):
             cur["env"] = dict(cur["env"], DISPATCH_ARM_STEP=op["arm_step"])
         if op.get("force"):
@@ -10704,7 +10721,7 @@ def eligibility(e, h, feats=None):
         account = entry_account(e)
         if not isinstance(account, str) or (account and not re.fullmatch(FLAGS["--account"], account)):
             return "account is not a login label"
-        why_login = login_here(account) if account and not login_preferred(e) else None
+        why_login = login_here(account) if account and not login_preferred(e) and not inherited_account(e) else None
         if why_login:
             return why_login
     needs = e.get("needs") or []
@@ -11036,6 +11053,49 @@ def entry_account(e):
     return e.get("account") or (flag_values(args, "--account") or [""])[-1]
 
 
+INHERITED_ACCOUNT_WHYS = (
+    "chain: preserve the inherited login",
+    "legacy typed login: queued before model-pin-why",
+)
+
+
+def inherited_account(e):
+    """True when E carries an inherited or legacy login reason that must be stripped so the fire-time walk picks freely.
+    A forced pin (--force) is never stripped."""
+    if not isinstance(e, dict) or e.get("kind") == FINISH:
+        return False
+    args = e.get("args") if isinstance(e.get("args"), list) else []
+    items = arg_items(args)
+    if any(f == "--force" for f, _ in items):
+        return False
+    whys = [v for f, v in items if f == "--account-why"]
+    why = (whys or [e.get("account_why") or ""])[-1]
+    return why in INHERITED_ACCOUNT_WHYS
+
+
+def strip_login_args(args):
+    """Drop --account, --login-prefer, --login-pin and --account-why from ARGS (flag positions only)."""
+    return arg_list([(f, v) for f, v in arg_items(args)
+                     if f not in ("--account", "--login-prefer", "--login-pin", "--account-why")])
+
+
+def strip_inherited_login(e):
+    """Return {args, account, account_why} clearing E's inherited or legacy login, or None when E carries none."""
+    if not inherited_account(e):
+        return None
+    return {"args": strip_login_args(e.get("args")), "account": "", "account_why": ""}
+
+
+def clear_login_stale(e):
+    """Drop from E, in place, what was recorded under a login just stripped from it: the hosts' `inelig_*` verdicts and
+    the refusal cooldowns. Every strip road calls it, since a stripped entry is no longer one a later sweep strips."""
+    for f in [f for f in e if f.startswith("inelig_")]:
+        e.pop(f)
+    for f in ("refused_by", "refused_until"):
+        if f in e:
+            e[f] = {}
+
+
 def login_preferred(e):
     """Only a flag in argument position counts: a note saying --login-prefer is no routing word."""
     args, i, preferred = e.get("args") or [], 0, False
@@ -11065,8 +11125,7 @@ def unprefer_login(args):
 
 def vendor_login_refusal(args, env, arm_need=""):
     """A Claude login constraint cannot accompany a vendor build. The dispatcher alone authorizes fallback.
-    `bound` is no constraint: it is the primary row on every host, and a bound chain's --next carries it before
-    the coin draws (the landing review, 2026-11-15)."""
+    `bound` is no constraint: it is the primary row on every host."""
     if entry_account({"args": args}) in ("", "auto", "bound"):
         return None
     model = (flag_values(args, "--model") or [""])[-1]
@@ -12373,7 +12432,9 @@ def start_job(ctx, store, key, e, label):
              for x in ("--after", after_label(a))]
     # a finish: dispatch's --finish execs autofinish-run's queued half, which reads its rights from the entry (mine
     # --json) under this same claim; dispatch is the job's program for a finish as for a build (its launcher, its log)
-    args = program(ctx, [e["branch"], "--repo", repo] + (["--finish"] if fin else list(e.get("args") or []) + after)
+    strip = strip_inherited_login(e)
+    entry_args = strip["args"] if strip else list(e.get("args") or [])
+    args = program(ctx, [e["branch"], "--repo", repo] + (["--finish"] if fin else entry_args + after)
                    + ["--from-queue", qid])
     # no DISPATCH_YEAR: a RunAtLoad job runs at once, and the year guard failed a claim made in the last
     # seconds of a year (the first review's item 6); a stale plist is `mine`'s to judge
@@ -13207,7 +13268,7 @@ def _claim(ctx, out=None):
         try:
             if why:
                 raise Refused("confidential-reach S6: %s" % why, 2)
-            job_e = dict(e, event_at=ev)
+            job_e = dict(e, event_at=ev, **(strip_inherited_login(e) or {}))
             if ledger(e):
                 # S5 (R7): e was read before the claim op minted the new lease_n; pass the post-claim lease_n
                 try:
@@ -15489,6 +15550,11 @@ def reput_dead(store, entries):
         if not lost:
             new = dict(e, id=uuid.uuid4().hex, state="queued", queued_at=t, event_at=t, put_at=t, by="", waiter="",
                        attempts=0, session="", **{"from": h}, reputs=1, reput_of=row.get("id"))
+            if inherited_account(new):   # a typed preference is the step's own word, kept
+                new["args"] = strip_login_args(new.get("args"))
+                new["account"] = ""
+                new["account_why"] = ""
+                clear_login_stale(new)
             wh = wip_limit_hold(new)
             if wh:
                 new["wip_hold"] = wh
@@ -16882,6 +16948,15 @@ def _sweep(a, ctx, vendor_rescued=()):
                         ops.append({"op": "set", "key": k, "fields": fields, "cond": cond})
                     if turn:
                         e, turned = dict(e, **turn), True   # the rest of this pass judges the turned entry (no stale inelig_ word)
+            strip = strip_inherited_login(e) if st == "queued" else None
+            if strip:
+                stale = {f: None for f in e if f.startswith("inelig_")}
+                sfields = dict(stale, **strip, refused_by={}, refused_until={})
+                scond = {"id": e.get("id"), "state": "queued", "args": e.get("args"),
+                         "refused_by": e.get("refused_by"), "refused_until": e.get("refused_until")}
+                ops.append({"op": "set", "key": k, "fields": sfields, "cond": scond})
+                e = {fk: fv for fk, fv in dict(e, **sfields).items() if fv is not None}
+                event("inherited-login-stripped", key=qid, host=h)
             rd = redraw_op(qid, k, e, t) if st == "queued" else None
             if rd:
                 ops.append(dict(rd, qid=qid))
@@ -18625,8 +18700,8 @@ def redraw_shape(qid, e, env0, new, name, agent, needs, need, out):
         if any(f == "--if-room" for f, _ in items):
             raise Refused("dispatch-queue redraw %s: it runs only with room (--if-room), which a vendor arm refuses at "
                           "fire — cancel it and dispatch again" % qid)
-        if login_preferred({"args": out}):
-            out, moved["account"], moved["account_why"] = unprefer_login(out), "", ""
+        if login_preferred({"args": out}) or inherited_account({"args": out, "account_why": e.get("account_why")}):
+            out, moved["account"], moved["account_why"] = strip_login_args(out), "", ""
         lw = vendor_login_refusal(out, env1, need or "")
         if lw:
             raise Refused("dispatch-queue redraw %s: %s — cancel it and dispatch again without the login" % (qid, lw))
@@ -19137,8 +19212,9 @@ def cmd_requeue(a, ctx):
                 k = key_of(str(Path(st["repo"]).resolve()), br)
                 es = [{"key": k, "running_on": h, "session": st.get("session"), "state": "running", "synth": True}]
         e = es[0] if es else None
-        login_pinned = bool((e and not login_preferred(e) and (e.get("pin_kind") == "login"
-                                    or (flag_values(e.get("args") or [], "--account") or [""])[-1] not in ("", "auto", "bound")))
+        login_pinned = bool((e and not login_preferred(e) and not inherited_account(e)
+                             and (e.get("pin_kind") == "login"
+                                  or (flag_values(e.get("args") or [], "--account") or [""])[-1] not in ("", "auto", "bound")))
                             or st.get("pin"))
         if (e and (e.get("host") or "").lower() == h and (not limit or login_pinned)) or (limit and login_pinned):
             left.append("left %s: pinned here: stays" % name)
@@ -19220,7 +19296,10 @@ def cmd_requeue(a, ctx):
                   **({"keep_priority": True} if limit else {"force": True}), **({"login": True} if login else {})}
             if not e.get("synth"):
                 op["args"] = run_flags(e.get("args"), st, (e.get("env") or {}).get("DISPATCH_ARM"))
-                if limit and login_preferred(e):
+                if inherited_account(e):
+                    op["args"] = strip_login_args(op["args"])
+                    op["drop_account"] = op["drop_stale"] = True
+                elif limit and login_preferred(e):   # a usage-limit stop drops a typed preference: its login ran out
                     op["args"] = unprefer_login(op["args"])
                     op["drop_account"] = True
                 # the cut run's step goes on kept from its first started session: a --next's `new` left in the entry

@@ -100,18 +100,20 @@
 #               as before. A crashed pick or invalid answer refuses the start (SHORT: the queue keeps
 #               it for another host); it never borrows the default login. The pick's CLAUDE_CONFIG_DIR
 #               is exported to the run (the runner keeps it), and
-#               trust is read from that dir. --next inherits the running session's account when it is an
-#               enabled secondary (`account which`; a default-dir session's step stays auto); --start and --probe keep the caller's login unless --account is given.
-#               With a queue home LABEL is a preference on every eligible host; a usage-limit stop drops it.
-#               --account-pin LABEL keeps a login constraint independently of the host; older queued binds keep
-#               their constraint. --next carries its inherited login as a preference, without adding a host pin.
+#               trust is read from that dir. --next inherits no login (every step draws its own at fire time
+#               by the normal walk unless the caller types --account or --account-pin); --start and --probe keep
+#               the caller's login unless --account is given.
+#               With a queue home a typed LABEL is a preference on every eligible host; a usage-limit
+#               requeue drops it, and a resume, requeue or dead-entry re-put strips only an inherited login.
+#               --account-pin LABEL keeps a login constraint independently of the host; older queued binds
+#               keep their constraint.
 #               A refusal naming a known cooldown end skips the entry here only until that end.
 #               `--at reset` with a LABEL is that row's weekly reset, else this Mac's default login's.
 #               `bound` (the owner, 2026-10-10: "design sessions should be pinned to [the primary]") is `account pick --bound`
 #               at fire time: the registry's primary row, for work the account owns — a Claude Design
 #               artifact belongs to the login that published it (hooks/design_route.py sends design work
-#               here). Exit 3 is FAILED as for auto. The run carries DISPATCH_PIN=bound, so its --next
-#               stays bound; --force does not apply (pick --bound has no rules to cross).
+#               here). Exit 3 is FAILED as for auto. `bound` stays only where a caller types it (never
+#               inherited by --next); --force does not apply (pick --bound has no rules to cross).
 #               A principal tier that runs Fable (principal-architect) asks auto's and bound's pick with
 #               `--room fable` (a login whose plan carries Fable, its Fable week not full; a full one queues
 #               as a full week does), and its `== tier` line names the login it ran on and that login's Fable
@@ -476,8 +478,8 @@
 #            step alone (dispatch-queue's held_here; helm's stall retry relies on it). Not a pin: an unattended run's --next (it prefers its run's host;
 #            `running_on` holds it there while the run lives), berth's load pick, the dispatch host's default,
 #            the default put's preference for the scope's first berth (--on auto, above).
-#            A named login (--account LABEL) adds no host pin: the login and host constraints both hold when
-#            combined, and --next inherits its login independently (2026-11-11). Any step whose host holds what it needs —
+#            A named login (--account LABEL or --account-pin LABEL) adds no host pin: the login and host constraints
+#            both hold when combined, and --next inherits no login (2026-12-14). Any step whose host holds what it needs —
 #            commits origin lacks, uncommitted work, answers waiting in the worktree — is pinned there at its put
 #            or at the run's end (dispatch-queue's held_here), that step only. `--pin HOST --fallback here` still
 #            runs it here when HOST does not answer, as the caller asked; the run here is then unpinned.
@@ -1050,7 +1052,7 @@ own_full() {
 origin_re='^([A-Za-z0-9][A-Za-z0-9._-]*|confidential:[0-9a-f]{8})$'
 needs_re='^[a-z0-9][a-z0-9._-]{0,39}(,[a-z0-9][a-z0-9._-]{0,39})*$'   # dispatch-queue's NEED_RE, comma-joined
 branch=""; repo="$primary"; repo_given=""; at=""; on=""; cancel=0; next=0; note=""; origin=""; model="opus"; effort="high"; model_given=0; effort_given=0; probe=0; dry=0; headless=0; end=""; bg=""; yolo=0; mode=""; mode_given=0; handed=0; fix_round=0; fix_blob=""
-account=""; account_typed=0; account_hard=0; model_why=""; account_why=""; force=0; fallback=""; on_here=0; on_typed=0; on_default=0; at_default=0; on_auto=0; ifroom=0; hardpin=0; on_seen=0
+account=""; account_hard=0; model_why=""; account_why=""; force=0; fallback=""; on_here=0; on_typed=0; on_default=0; at_default=0; on_auto=0; ifroom=0; hardpin=0; on_seen=0
 xml_text() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 start=0; lprompt=""; ldir=""; lname=""; lsid=""; lresume=""; lfork=0; extra_allow=(); undeny=()
 whyby=""; why_probe=""   # the run record's `why` (the issue loop's S6): a --start's caller's --why-by; run_rc's probe
@@ -1150,8 +1152,8 @@ while [ $# -gt 0 ]; do
     # the login loader's job (jobguard.py's header): every run job's plist launchd does not hold, loaded as
     # LaunchAgents' were at login; nothing to parse, so it goes before the rest of the flags are read
     --load-jobs) exec python3 "$here/bin/jobguard.py" load "$LC" "$DOM";;
-    --account) account="${2:-}"; account_typed=1; account_hard=0; [ -n "$account" ] || { echo "dispatch: --account takes auto or a label" >&2; exit 2; }; shift 2;;
-    --account-pin) account="${2:-}"; account_typed=1; account_hard=1; case "$account" in ''|auto|bound) echo "dispatch: --account-pin takes a label" >&2; exit 2;; esac; shift 2;;
+    --account) account="${2:-}"; account_hard=0; [ -n "$account" ] || { echo "dispatch: --account takes auto or a label" >&2; exit 2; }; shift 2;;
+    --account-pin) account="${2:-}"; account_hard=1; case "$account" in ''|auto|bound) echo "dispatch: --account-pin takes a label" >&2; exit 2;; esac; shift 2;;
     --login-pin) account_hard=1; shift;;   # an explicit bind, including older queue entries
     --login-prefer) account_hard=0; shift;;   # queue compatibility: older claim readers reject preferences
     --force) force=1; shift;;
@@ -1261,6 +1263,14 @@ if [ -z "$fromq${DISPATCH_LABEL:-}" ]; then
     echo "dispatch: --model or --effort pins the builder; pass --model-why TEXT, or name worker/sr-worker/principal-worker in the brief's Tier: line" >&2; exit 2
   fi
   case "$account" in ''|auto|bound) ;; *) [ -n "$account_why" ] || acct_reason_owed=1;; esac
+fi
+# Entries or one-shots queued before chain-login-draw may still fire with an inherited or legacy login reason:
+# drop it so the fire-time walk picks freely and any re-put queues with no login.
+if [ -n "$fromq${DISPATCH_LABEL:-}" ] && [ "$force" = 0 ]; then
+  case "$account_why" in
+    "chain: preserve the inherited login"|"legacy typed login: queued before model-pin-why")
+      account=""; account_hard=0; account_why="";;
+  esac
 fi
 # ship-queue (2026-11-24): every open step of the doc's Action plan seeded and queued at once, each waiting on the
 # branches of the steps its after: names (header, --ship); nothing else rides with it
@@ -1549,13 +1559,6 @@ if [ "$acct_reason_owed" = 1 ]; then
   fi
 fi
 [ -n "$branch" ] || { echo "dispatch: BRANCH required" >&2; exit 2; }
-# the reason a carried login rides with: its own, else a typed one's legacy words (a one-shot or entry from before
-# model-pin-why), else the chain's inherited login
-acct_why() {
-  if [ -n "$account_why" ]; then printf '%s' "$account_why"
-  elif [ "$account_typed" = 1 ]; then printf '%s' "legacy typed login: queued before model-pin-why"
-  else printf '%s' "chain: preserve the inherited login"; fi
-}
 # The owner's forced pin: --account LABEL with --force (a queue entry's `--account L --login-pin … --force`), put by an
 # attended caller (force_attended). Its build ran on L past L's ceiling on that word, so its landing does too
 # (built-park-landing, 2026-12-10): the hand-over passes it to autofinish-run as AUTOFINISH_FORCED_LOGIN, and the launch
@@ -1600,16 +1603,6 @@ print(t or "-", *(b.TIER_RUN[t] if b.principal(t) else ("-", "-")), coin.rotates
   [ "$m" = - ] && return 0
   [ "$model_given" = 1 ] || model="$m"
   [ "$effort_given" = 1 ] || effort="$e"
-}
-lends_out() {
-  # true when `account limits LABEL --repo` says the login lends (`lends`): a bar for this repo, not its own; or that
-  # its login ends within login_min_left (`login_end_off`): a step inherits neither, its fire-time pick walks on
-  "$ACCT" limits "$1" --repo "$repo" --json --cached 2>/dev/null | python3 -c 'import json, sys
-try:
-    d = json.loads(sys.stdin.read())
-except ValueError:
-    sys.exit(1)
-sys.exit(0 if isinstance(d, list) and d and isinstance(d[0], dict) and (d[0].get("lends") is True or d[0].get("login_end_off")) else 1)'
 }
 # fable_run: this run's tier is a principal one and its model Fable (the heads' TIER_RUN; a given --model wins)
 fable_run() {
@@ -3205,16 +3198,6 @@ elif time.time() - o.get("seen", 0) < 2 * 3600:   # checkpoint.py OWNER_TTL
   [ -n "$wt" ] && case "$(pwd -P)/" in "$(cd "$wt" && pwd -P)/"*)
     echo "⚠ this shell is inside $wt: leave it now (ExitWorktree, keep) and write nothing more there — the next step owns it";; esac
   at="@$(( $(date +%s) + ${DISPATCH_NEXT_DELAY:-90} ))"
-  # the next step stays on this session's account unless told otherwise (E5); a bound run's stays bound.
-  # A queued step carries that login independently of its host (queue_args).
-  # An agy step inherits none either: its login is agy's own, and a label would refuse it at its fire (round 3's item 2)
-  [ -n "$account" ] || { [ "$harness" = agy ] || vendor_pending; } || [ "${DISPATCH_PIN:-}" != bound ] || account=bound
-  # a Fable tier (the early read's) inherits no login: the fire-time room pick chooses one (S6's landing review)
-  [ -n "$account" ] || [ -n "$on" ] || { [ "$harness" = agy ] || vendor_pending; } || fable_run || account=$("$ACCT" which 2>/dev/null) || account=""
-  # a login that lends to this repo (a lend bar, not its own repo) is never inherited: the step walks (auto), so
-  # past the bar it moves on rather than wait there for the reset (lighthouse's lend bar, 2026-11-05). A typed
-  # label rides as typed
-  [ "$account_typed" = 1 ] || case "$account" in ''|auto|bound) ;; *) lends_out "$account" && account="";; esac
   size0=0; [ -f "$log" ] && size0=$(wc -c < "$log")   # `wc -c < missing` errs before 2>/dev/null applies
 fi
 
@@ -3458,24 +3441,10 @@ queue_unstarted() {   # WAITED
 # entry may hand the fired dispatch. --model and --effort only when given, as the plist and the ssh line carry
 # them: written always, the claimed job read the default as typed flags, and the brief's Tier: line could no
 # longer decide them (tier_run), or principal_flags refused a principal brief (S3's second landing review, item 1)
-# A vendor arm can drop an inherited Claude label only if the primary may run this repo: preserve
-# the vendor fallback's tenancy rule. Claude queue entries always keep their inherited label.
-login_free() {
-  local out rc
-  out=$("$ACCT" limits --all --repo "$repo" --json --cached 2>/dev/null); rc=$?
-  [ "$rc" = 0 ] || return 1
-  printf '%s' "$out" | python3 -c 'import json, sys
-try:
-    d = json.loads(sys.stdin.read())
-except ValueError:
-    sys.exit(1)
-p = [r for r in d if isinstance(r, dict) and r.get("primary")] if isinstance(d, list) else []
-sys.exit(0 if len(p) == 1 and "denied" in p[0] and p[0]["denied"] is None else 1)'
-}
 queue_args() {
   local v val acct="$account"
   qa=()
-  # A typed or inherited login rides independently of the entry's host pin/preference (2026-11-11).
+  # A typed login rides independently of the entry's host pin/preference (2026-11-11).
   [ "$model_given" = 1 ] && qa+=(--arg=--model "--arg=$model")
   [ "$effort_given" = 1 ] && qa+=(--arg=--effort "--arg=$effort")
   [ -n "$model_why" ] && qa+=(--arg=--model-why "--arg=$model_why")
@@ -3491,7 +3460,7 @@ queue_args() {
   if [ -n "$acct" ] && [ "$acct" != auto ] && [ "$acct" != bound ]; then
     if [ "$account_hard$force$probe" = 000 ]; then qa+=(--arg=--login-prefer); else qa+=(--arg=--login-pin); fi
   fi
-  case "$acct" in ''|auto|bound) ;; *) qa+=(--arg=--account-why "--arg=$(acct_why)");; esac
+  case "$acct" in ''|auto|bound) ;; *) [ -n "$account_why" ] && qa+=(--arg=--account-why "--arg=$account_why");; esac
   [ "$force" = 1 ] && qa+=(--arg=--force)
   [ -n "$needs" ] && qa+=(--arg=--needs "--arg=$needs")   # beside --needs itself: a host that predates S5 skips the flag it does not know
   [ -n "$harness" ] && qa+=(--arg=--harness "--arg=$harness")   # likewise: a host that predates agy-road skips it
@@ -3631,11 +3600,7 @@ queue_dispatch() {
   if [ "$rc" = 3 ] && [ -z "$q_qid" ] && [ -n "$q_vlogin" ]; then
     # a vendor build with a Claude login and no fallback (a typed --needs): no wait fixes a flag conflict, so
     # never the cap's waiting words, which stalls read as queued (AGENTS.md; finish review, 2026-11-12)
-    if [ "$account_typed" = 1 ]; then
-      echo "dispatch: $branch is refused for good — a vendor build cannot carry --account $account; drop --account, or the vendor --needs, and dispatch again" >&2
-    else   # an inherited login (a --next's): the caller typed no --account to drop (the landing review, 2026-11-15)
-      echo "dispatch: $branch is refused for good — this session's login $account rides on the step, and a vendor build cannot carry it; dispatch again with --account auto, or without the vendor --needs" >&2
-    fi
+    echo "dispatch: $branch is refused for good — a vendor build cannot carry --account $account; drop --account, or the vendor --needs, and dispatch again" >&2
     exit 2
   fi
   if [ "$rc" = 3 ] && [ -z "$q_qid" ]; then
@@ -3916,8 +3881,7 @@ queue_fire() {
   when=$(date -j -f %Y%m%d%H%M%S "${DISPATCH_LABEL##*.}00" +%s 2>/dev/null) \
     || { m="${DISPATCH_LABEL##*.}"; case "$m" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9])
          when=$(epochof "${m:0:4}-${m:4:2}-${m:6:2} ${m:8:2}:${m:10:2}");; *) false;; esac; } || when=""
-  # the host as the enqueue below pins or prefers it: queue_args judges a label against it (a fired label is typed today)
-  skipper_env; queue_args "$({ [ "${DISPATCH_HOST_PIN:-}" = 1 ] || [ "${DISPATCH_HOST_PREFER:-}" = 1 ]; } && echo "$self_host")"
+  skipper_env; queue_args
   # a one-shot sent to a typed host: --pin's stays there (DISPATCH_HOST_PIN, its plist's, with DISPATCH_HOST_PIN_WHY),
   # --on's prefers it (DISPATCH_HOST_PREFER, S12). A plist written before S12 carries DISPATCH_HOST_PIN for a typed --on: still a pin
   local qpin=() qwip=()
@@ -4769,11 +4733,6 @@ if [ -n "$arm_word" ] && [ "$start$probe$cancel" = 000 ] && [ -z "$fromq" ]; the
 fi
 # Drawn vendor arms have no harness: reject --if-room after the draw and any dropped arm, before enqueue or schedule.
 if vendor_pending; then codex_if_room; fi
-# a drawn vendor arm inherits no login label: --next took this session's before the draw, and a label pins the entry to this
-# host (enqueue), which has no builder feature, so the claim would always fall back to Opus (the finish review, 2026-11-06). The
-# entry walks (auto); a typed --account rides as typed, and so does a label where the primary may not run the repo
-# (queue_args' login_free: another host's auto pick could refuse its Opus fallback for good)
-if vendor_pending && [ "$account_typed" = 0 ]; then case "$account" in ''|auto|bound) ;; *) login_free && account="";; esac; fi
 # A vendor build hands no landing, and a disarmed builder host never claims a yolo or dnd entry: an inherited mode
 # is dropped (a typed one stays, and a re-draw to Opus lands it on an armed host)
 case "$arm_word" in argon-high:*|gpt-big:*|gpt-mid:*|carbon-high:*|neon-high:*|hydrogen-high:*|hydrogen-xhigh:*|neon-xhigh:*) [ "$mode_given" = 0 ] && case "$mode" in yolo|dnd) mode=default;; esac;; esac
@@ -4884,7 +4843,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     [ -n "$bg" ] && cmd="$cmd --background $bg"
     [ -n "$account" ] && cmd="$cmd --account $(printf '%q' "$account")"
     [ "$account_hard" = 0 ] || cmd="$cmd --login-pin"
-    case "$account" in ''|auto|bound) ;; *) cmd="$cmd --account-why $(printf '%q' "$(acct_why)")";; esac
+    case "$account" in ''|auto|bound) ;; *) [ -n "$account_why" ] && cmd="$cmd --account-why $(printf '%q' "$account_why")";; esac
     [ "$force" = 1 ] && cmd="$cmd --force"
     { [ "$prio" = normal ] && [ "${prio_given:-0}" = 0 ]; } || cmd="$cmd --priority $prio"   # a typed normal too (priority-carry review)
     [ -n "$typed_needs" ] && cmd="$cmd --needs $typed_needs"   # the arm's need is the peer's to add (its own need block)
@@ -4970,8 +4929,6 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
         why=$(roomy) || { echo "dispatch: $why here, and the peer is unreachable — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line" >&2; exit 2; }
         wip_limit_refuse "and the peer is unreachable"
       fi
-      [ -n "$account" ] || { [ "$harness" = agy ] || vendor_pending; } || fable_run || account=$("$ACCT" which 2>/dev/null) || account=""   # as above: a Fable tier, or agy, inherits none
-      [ "$account_typed" = 1 ] || case "$account" in ''|auto|bound) ;; *) lends_out "$account" && account="";; esac   # as above: a lending login is not inherited
       size0=0; [ -f "$log" ] && size0=$(wc -c < "$log")
     fi
     soon=$(( $(date +%s) + 90 )); [ "${at#@}" -ge "$soon" ] || at="@$soon"
@@ -5058,7 +5015,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
   [ -n "$bg" ] && args="$args<string>--background</string><string>$bg</string>"
   [ -n "$account" ] && args="$args<string>--account</string><string>$account</string>"
   [ "$account_hard" = 0 ] || args="$args<string>--login-pin</string>"
-  case "$account" in ''|auto|bound) ;; *) args="$args<string>--account-why</string><string>$(xml_text "$(acct_why)")</string>";; esac
+  case "$account" in ''|auto|bound) ;; *) [ -n "$account_why" ] && args="$args<string>--account-why</string><string>$(xml_text "$account_why")</string>";; esac
   [ "$force" = 1 ] && args="$args<string>--force</string>"
   [ -n "$typed_needs" ] && args="$args<string>--needs</string><string>$typed_needs</string>"   # the fire adds the arm's again
   [ -n "$harness" ] && args="$args<string>--harness</string><string>$harness</string>"
@@ -5080,8 +5037,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
   # put at its fire there, about 105 s after the request (its `--at @now+105`); trim reads the earliest put any road gives
   putat=$(date +%s); [ "$direct" = 1 ] || [ "$next" = 1 ] || putat=$when
   # pinned to this Mac: a typed `--pin here`, or a peer's typed `--pin <this host>` (DISPATCH_HOST_PIN from its ssh
-  # line; its own name: DISPATCH_PIN is a bound run's account pin, `bound`, which its --next reads — S3's second
-  # review). Preferring it (S12): a typed `--on here`, a peer's typed `--on <this host>` (DISPATCH_HOST_PREFER), and
+  # line; distinct from legacy DISPATCH_PIN). Preferring it (S12): a typed `--on here`, a peer's typed `--on <this host>` (DISPATCH_HOST_PREFER), and
   # an unattended --next, which prefers its run's host on the queue road (queue_dispatch): the one-shot it falls back
   # to, should the queue not take it, keeps that mark at its fire-time enqueue (S3's finish review; S4)
   opin=""; opinwhy=""; opinwhy_xml=""
@@ -5629,6 +5585,7 @@ chain_record() {
   crec=(depth="$depth" model="$model" effort="$effort" yolo="$yolo")
   [ -n "$model_why" ] && crec+=(model_why="$model_why")
   [ -n "$account_why" ] && crec+=(account_why="$account_why")
+  [ "$account" = bound ] && [ -n "$acct_label" ] && crec+=(pin=bound)
   # the builder rotation's draw (arm_apply): a forced coin is no read of an arm, as the finisher's rows say
   # (no `$(case …)` inside double quotes: bash 3.2 ends the substitution at the pattern's `)`)
   local asrc=coin; [ "${arm_word##*:}" = 1 ] && asrc=pinned
@@ -5691,7 +5648,7 @@ chain_record() {
       DISPATCH_SKIPPER=*) crec+=(manager="${a#*=}");; DISPATCH_SHIP=*) crec+=(plan="${a#*=}");;
       DISPATCH_PLAN_SPACE=*) crec+=(plan_space="${a#*=}");; DISPATCH_SKIPPER_HOST=*) crec+=(manager_host="${a#*=}");;
       DISPATCH_SKIPPER_ACCOUNT=*) crec+=(manager_account="${a#*=}");; DISPATCH_BRIEF=*) crec+=(brief_blob="${a#*=}");;
-      DISPATCH_PIN=*) crec+=(pin="${a#*=}");; DISPATCH_SKIPPER_TYPED=*) crec+=(manager_typed="${a#*=}");;
+      DISPATCH_SKIPPER_TYPED=*) crec+=(manager_typed="${a#*=}");;
       DISPATCH_SKIPPER_SCOPE=*) crec+=(manager_scope="${a#*=}");;
       DISPATCH_SCOPE=*) crec+=(ship_scope="${a#*=}");;   # ships-default S3: helm's scoped road reads it
       DISPATCH_NEEDS=*) crec+=(needs="${a#*=}");;   # typed-send: the moved relay's reply resumes with them
@@ -6311,8 +6268,6 @@ print("%s\x1f%s\x1f%s" % (want, env_a.get("CLAUDE_CONFIG_DIR", ""), "as asked" +
   if [ -n "$ptok" ]; then export CLAUDE_CODE_OAUTH_TOKEN="$ptok"; token_login=1; else unset CLAUDE_CODE_OAUTH_TOKEN; token_login=0; fi
   acct_label="$label"
   if [ -n "$room" ] && { [ "$want" = auto ] || [ "$want" = bound ]; }; then acct_room="$room"; fi
-  # its --next stays bound (header, --account); once, though S6's room pick runs this a second time
-  [ "$want" = bound ] && case " ${chain[*]-} " in *" DISPATCH_PIN=bound "*) ;; *) chain+=(DISPATCH_PIN=bound);; esac
   echo "== account $label${dir:+ ($dir)}: $why"
 }
 acct_label=""; acct_short=""; acct_fail=""; acct_room=""; acct_why=""; acct_sampled=""; token_login=0

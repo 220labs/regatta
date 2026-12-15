@@ -34,6 +34,17 @@
   header-only conflict to a merge run. RenderRelayTests' broker gets a 120 s render budget instead of 20 s, which a
   stand-in's plain `--dump-dom` overran on a loaded runner (rc 124).
 
+- chain-login-draw (2026-12-14): login inheritance between steps is deleted. `dispatch --next` inherits no Claude login
+  or `bound` pin (typed `--account bound` stays only where a caller types it, including same-step resumes, requeues and
+  dead-entry re-puts); `--resumed` puts and re-puts (`requeue`, dead-entry `reput_dead`, fired jobs) drop an inherited
+  login while a typed preference stays (a usage-limit requeue still drops it), so every step draws its own
+  login at fire time by the normal walk. Dead inheritance code (`acct_why`'s chain branch, `lends_out`, `login_free`,
+  the inherited-label vendor refusal, `DISPATCH_PIN=bound` on child sessions) is removed, while typed `--account` /
+  `--account-pin` and confidential-scope / tenant walk rules stay. `dispatch-queue`'s sweep, claim, resume, requeue
+  and re-put strip `--account`, `--login-prefer`/`--login-pin` and `--account-why`, with the `inelig_*`, `refused_by`
+  and `refused_until` recorded under that login, from entries carrying `chain: preserve the inherited login` or
+  `legacy typed login: queued before model-pin-why`, so they walk freely.
+
 - ci-churn (2026-12-13): `check --ci` asks for a round unless `/finish`'s marker or `--ci-full` says full. A round
   labels the PR `ci-round`, and check-linux runs only the suites the change since an earlier judged head reaches,
   posting `check-linux: round`, which no rule requires, so a round green never lands a PR; a round's wait reads that

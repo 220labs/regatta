@@ -2699,6 +2699,8 @@ s = {"host": "buildbox", "branch": "claude/x", "repo": "demo", "depth": 3, "clas
      "dispatch": {"repo": "/elsewhere", "yolo": 1, "pin": "bound", "model": "sonnet", "effort": "high", "model_why": "a measured miss"}}
 argv, env = k.dispatch_cmd(s, "redispatch", 1, 1000)
 print(argv[3] == sys.argv[2] + "/projects/demo", argv[6:], env["DISPATCH_DEPTH"])
+argv_next, _ = k.dispatch_cmd(s, "next", 1, 1000)
+assert "--account" not in argv_next, argv_next
 PY
 )" \
     "True ['--model', 'sonnet', '--effort', 'high', '--model-why', 'a measured miss', '--yolo', '--account', 'bound', '--on', 'buildbox', '--at', '@1120', '--fallback', 'here'] 2" \

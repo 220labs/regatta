@@ -998,11 +998,9 @@ check "$?" "2" "a carried GPT word refuses --if-room before the fire path's Clau
 has "$T/fire.out" "takes no --if-room: it judges the Claude week" "  the fire uses the same argument refusal"
 check "$(qentry)" "" "  the refused fire enqueues nothing"
 qreset
-# an unattended --next takes its session's login label before the draw (account which); a drawn GPT arm drops it after the
-# draw, or enqueue pins the entry to this codex-less host and it always falls back (the finish review, 2026-11-06). The
-# --next road needs a live run to reach, so its order is read from the source, as test_priority reads caller-prio's
-check "$(awk '/arm_out=\$\(DISPATCH_COIN=/ {d=NR} /if vendor_pending && \[ "\$account_typed" = 0 \]; then case "\$account" in .*login_free && account=""/ {l=NR} END {print (d && l > d) ? "after" : "missing"}' "$B/dispatch")" "after" \
-  "a drawn GPT arm drops an inherited login label after the draw where the primary may run the repo (login_free), never a typed one"
+# chain-login-draw (2026-12-14): --next inherits no login, so login_free, lends_out and the inherited-label vendor refusal are gone
+check "$(grep -cE 'login_free|lends_out|this session'\''s login .* rides on the step' "$B/dispatch")" "0" \
+  "login inheritance and its dead vendor-arm drop code are removed from dispatch"
 DISPATCH_COIN=3 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account-why "test: deliberate login pin" --account acct-x > "$T/out" 2>&1
 check "$(git --git-dir="$T/q3.git" show "refs/regatta/queue:$(git --git-dir="$T/q3.git" ls-tree -r --name-only refs/regatta/queue | grep '^queue/' | head -1)" 2>/dev/null | python3 -c 'import json, sys; e = json.load(sys.stdin); a = e.get("args") or []; print(e.get("env", {}).get("DISPATCH_ARM", "").split(":")[0], "--account" in a and a[a.index("--account") + 1])')" "opus-high acct-x" \
   "  a typed --account on a GPT coin without a host pin takes its authorized Opus fallback"

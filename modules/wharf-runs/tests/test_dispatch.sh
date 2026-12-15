@@ -232,7 +232,7 @@ case "\$1" in
           empty) exit 0;;
           invalid) echo '{}'; exit 0;;
         esac;;
-  # limits --all (dispatch's login_free): STUB_ALL says whether the primary row may run the repo
+  # limits --all: STUB_ALL says whether the primary row may run the repo
   limits) [ "\$2" = --all ] && case "\${STUB_ALL:-none}" in
           free) echo '[{"label": "acct-a", "primary": true, "denied": null}, {"label": "acct-c", "primary": false, "denied": null}]'; exit 0;;
           denied) echo '[{"label": "acct-a", "primary": true, "denied": "repo"}, {"label": "acct-c", "primary": false, "denied": null}]'; exit 0;;
@@ -3072,25 +3072,19 @@ own sess-A
 DISPATCH_SSH="$T/ssh-quiet" nx --repo "$HOME/projects/other" --on buildbox > "$T/out" 2>&1; check "$?" "1" "  no header in the peer's log: a failure, not a claim"
 has "$T/out" "NOT STARTED on buildbox" "  saying where"
 own sess-A
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
+: > "$T/acct.calls"
 FIRE=" " STUB_WHICH=acct-c DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; check "$?" "0" "--next from a session on acct-c…"
-grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "0" "  …schedules the next step on acct-c (work-account E5)"
+grep -l "<string>--account</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "1" "  …inherits no login: the fire-time walk picks"
+check "$(grep -c 'account which' "$T/acct.calls")" "0" "  …never asks account which"
 own sess-A
 rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
-FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=lends DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; next_lends_rc=$?
-[ "$next_lends_rc" = 0 ] || cat "$T/out"
-check "$next_lends_rc" "0" "--next from a session on a login that lends (a lend bar, not its repo)…"
-grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "1" "  …does not inherit it: the fire-time pick walks (lighthouse's lend bar)"
-own sess-A
-rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
-FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=ending DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; check "$?" "0" "--next from a session on a login that ends within login_min_left…"
-grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "1" "  …does not inherit it: the fire-time pick walks (lighthouse's login end)"
-own sess-A
-rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
-FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=lends DISPATCH_ACCOUNT="$T/acct" nx --account-why "test: exercise the named login" --account acct-c > "$T/out" 2>&1; check "$?" "0" "--next --account-why '…' --account acct-c typed, on a login that lends…"
+FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=lends DISPATCH_ACCOUNT="$T/acct" nx --account-why "test: exercise the named login" --account acct-c > "$T/out" 2>&1; check "$?" "0" "--next --account-why '…' --account acct-c typed…"
 grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "0" "  …rides as typed"
 own sess-A
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
 FIRE=" " STUB_WHICH=acct-c DISPATCH_PIN=bound DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; check "$?" "0" "--next from a bound run (DISPATCH_PIN)…"
-grep -l "<string>--account</string><string>bound</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "0" "  …stays bound, whatever account which says (design_route)"
+grep -l "<string>--account</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "1" "  …does not inherit bound: bound stays only where typed"
 own sess-A
 # a next step whose brief names a Fable tier inherits no login: the fire-time room pick chooses one (S6's landing review)
 printf '# step 2 brief\nTier: principal-architect\n' > "$W/docs/handoff/2026-10-04-step.md"; git -C "$W" commit -qam "step 2 is principal"
@@ -3509,7 +3503,12 @@ echo "--account bound: the primary, for work the account owns (hooks/design_rout
 STUB_ACCT=acct-a DISPATCH_LOG="$HOME/acct9.log" AR --account bound
 has "$HOME/acct9.log" "== account acct-a: week 20% < 95%" "bound: the pick's row is logged"
 has "$T/acct.calls" "account pick --bound --repo $T/repo --json" "  asked as pick --bound, with the repo"
-grep -q "^DISPATCH_PIN=bound$" "$T/env.calls"; check "$?" "0" "  and the run carries DISPATCH_PIN=bound, for its --next"
+grep -q "^DISPATCH_PIN=" "$T/env.calls"; check "$?" "1" "  and the run exports no DISPATCH_PIN (bound is never inherited by --next)"
+bpin=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("pin", "none"))' "$(ls -t "$HOME/Library/Logs/claude-weekly/run-seed-runs"/*.json | head -1)")
+check "$bpin" "bound" "  its run record keeps pin=bound when pick_account bound a Claude login"
+STUB_ACCT=none DISPATCH_LOG="$T/acct9b.log" AR --account bound
+bpin=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("pin", "none"))' "$(ls -t "$HOME/Library/Logs/claude-weekly/run-seed-runs"/*.json | head -1)")
+check "$bpin" "none" "  and records no pin=bound when no account registry bound a login"
 : > "$T/env.calls"
 STUB_ACCT=f DISPATCH_LOG="$HOME/acct10.log" AR
 grep -q "^DISPATCH_PIN=" "$T/env.calls"; check "$?" "1" "an auto run carries no pin"
@@ -3588,7 +3587,7 @@ STUB_ACCT=junk DISPATCH_LOG="$T/room6d.log" PR $PA
 has "$T/room6d.log" "FAILED: account pick failed" "a first pick that crashed: the head refuses before the room pick"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  no head starts after a failed first pick"
 : > "$T/env.calls"; STUB_ACCT=acct-a DISPATCH_LOG="$T/room6c.log" PR $PA --account bound > /dev/null 2>&1
-check "$(grep -c '^DISPATCH_PIN=bound$' "$T/env.calls")" "1" "bound picked twice: the pin carried once"
+check "$(grep -c '^DISPATCH_PIN=' "$T/env.calls")" "0" "bound picked twice: no DISPATCH_PIN exported to child"
 # the early read missed the Fable tier (a fleet claim on a host that never fetched the branch: no ref here,
 # origin's brief says principal-architect): the fire-time read picks the login again with --room fable
 PL6=claude/laptop/2026-10-02-prin-late
@@ -5633,45 +5632,54 @@ rm -f "$(cfg_own wharf-runs/kick-roads)"
 qreset
 
 fi
-# ---- part 4:   an inherited login pins nothing (attended-dispatch-unpinned, the own
+# ---- part 4:   --next inherits no login (chain-login-draw, the owner 2026-12-14)
 if part_on 4; then
-echo "  an inherited login pins nothing (attended-dispatch-unpinned, the owner 2026-10-31)"
+echo "  --next inherits no login (chain-login-draw, the owner 2026-12-14)"
 # a session on a secondary login (account which: acct-c), the queue on, a full host so the entry stays to be read
 own sess-A; : > "$T/acct.calls"
 FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c STUB_ALL=free DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1
-check "$?:$(qget repo--step state host)" "0:queued " "an attended --next on a secondary login, a repo the primary may run: queued for the fleet, no pin…"
-check "$(qget repo--step account)" "acct-c" "  …and its inherited login, independently of the host"
-check "$(grep -c 'limits --all' "$T/acct.calls")" "0" "  no primary-row check drops the inherited label"
-for sa in none empty denied noprimary; do
-  qreset; own sess-A
-  FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c STUB_ALL=$sa DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1
-  check "$?:$(qget repo--step state host):$(qget repo--step args | grep -c -- "'--account', 'acct-c'")" "0:queued :1" \
-    "  the inherited label remains independent of host and primary-row state ($sa)"
-done
+check "$?:$(qget repo--step state host)" "0:queued " "an attended --next on a secondary login: queued for the fleet, no pin…"
+check "$(qget repo--step account):$(qget repo--step account_why):$(qget repo--step args | grep -cE -- '--account|--login-prefer|--account-why')" "::0" \
+  "  …and no inherited login, preference or reason in the queued entry"
+check "$(grep -c 'account which\|limits --all' "$T/acct.calls")" "0" "  never queries account which or limits --all"
 qreset; own sess-A
 : > "$T/acct.calls"
 FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c DISPATCH_ACCOUNT="$T/acct" nx --account-why "test: exercise the named login" --account acct-a > "$T/out" 2>&1
-check "$?:$(qget repo--step state host)" "0:queued " "a typed --account LABEL pins the login alone"
+check "$?:$(qget repo--step state host)" "0:queued " "a typed --account LABEL keeps its preference with no host pin"
 check "$(qget repo--step account_why)" 'test: exercise the named login' 'the named login reason is stored on the entry'
-check "$(qget repo--step args | grep -c -- "'--account', 'acct-a'"):$(qget repo--step args | grep -c -- 'acct-c')" "1:0" \
-  "  the typed label rides, never the session's own"
+check "$(qget repo--step args | grep -c -- "'--account', 'acct-a'"):$(qget repo--step args | grep -c -- "'--login-prefer'"):$(qget repo--step args | grep -c -- 'acct-c')" "1:1:0" \
+  "  the typed label rides as a preference, never the session's own"
 check "$(grep -c 'limits --all' "$T/acct.calls")" "0" "  …no primary-row check changes the named login"
 qreset; own sess-A
 : > "$T/acct.calls"
 FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c STUB_ALL=free DISPATCH_ACCOUNT="$T/acct" nx --on here > "$T/out" 2>&1
-check "$?:$(qget repo--step state host prefer):$(qget repo--step args | grep -c -- "'--account', 'acct-c'")" "0:queued  laptop:1" \
-  "an attended --next with --on here: a host preference and an independent inherited login"
-check "$(grep -c 'limits --all' "$T/acct.calls")" "0" "  …the host preference does not change the inherited login"
+check "$?:$(qget repo--step state host prefer):$(qget repo--step args | grep -c -- '--account')" "0:queued  laptop:0" \
+  "an attended --next with --on here: a host preference and no inherited login"
 qreset; own sess-A
 FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c DISPATCH_PIN=bound DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1
-check "$?:$(qget repo--step state host):$(qget repo--step args | grep -c -- "'--account', 'bound'")" "0:queued :1" \
-  "a bound run's --next rides bound and pins no host (bound is the primary on every host)"
+check "$?:$(qget repo--step state host):$(qget repo--step args | grep -c -- '--account')" "0:queued :0" \
+  "a bound run's --next inherits no bound and pins no host"
 qreset; own sess-A
 : > "$T/acct.calls"
 FIRE=" " CLAUDE_UNATTENDED=dispatch DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c STUB_ALL=free DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1
 check "$?:$(qget repo--step state host prefer)" "0:queued  laptop" "an unattended run's --next prefers its host without pinning it…"
-check "$(qget repo--step args | grep -c -- "'--account', 'acct-c'"):$(grep -c 'limits --all' "$T/acct.calls")" "1:0" \
-  "  …its inherited label with it, without a primary-row check"
+check "$(qget repo--step args | grep -cE -- '--account|--login-prefer|--account-why'):$(grep -c 'account which\|limits --all' "$T/acct.calls")" "0:0" \
+  "  …and carries no inherited login"
+qreset; own sess-A
+# a legacy fired job carrying chain/legacy --account-why strips it on fire: re-puts with no login and walks freely
+leg_lbl="org.example.claude.dispatch.repo.demo.$(dateat "$(( $(date +%s) - 3600 ))" +%Y%m%d%H%M)"
+for lwhy in "chain: preserve the inherited login" "legacy typed login: queued before model-pin-why"; do
+  qreset
+  DISPATCH_MAX_RUNS=0 DISPATCH_LABEL="$leg_lbl" STUB_ACCT=f DISPATCH_ACCOUNT="$T/acct" DISPATCH_LOG="$T/legfire.log" \
+    "$B/dispatch" $BR --repo "$T/repo" --headless --account acct-c --login-prefer --account-why "$lwhy" > /dev/null 2>&1
+  check "$(qget repo--demo account):$(qget repo--demo account_why):$(qget repo--demo args | grep -cE -- '--account|--login-prefer|--account-why')" "::0" \
+    "a fired legacy job ($lwhy) strips its inherited login and re-puts with no login"
+  : > "$T/acct.calls"
+  DISPATCH_LABEL="$leg_lbl" STUB_ACCT=f DISPATCH_ACCOUNT="$T/acct" \
+    "$B/dispatch" $BR --repo "$T/repo" --dry-run --account acct-c --login-prefer --account-why "$lwhy" > /dev/null 2>&1
+  check "$(grep -c -- '--prefer' "$T/acct.calls"):$(grep -c 'account pick ' "$T/acct.calls")" "0:1" \
+    "  …and its fire-time pick walks with no --prefer"
+done
 qreset; own sess-A
 # a plain dispatch never inherits the login (header, --account: only --next's two `account which` lines do; read on
 # main, 2026-10-31: it was unpinned there already, so this case guards it, it fixes nothing)
