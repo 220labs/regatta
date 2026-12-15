@@ -187,6 +187,29 @@ check "$(qget repo--hi state) $(qget repo--r state) $(qget repo--build state)" "
 python3 "$QB" claim --host buildbox --cap 2 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null
 check "$(qget repo--r state) $(qget repo--build state)" "claimed queued" "  the next slot: the finish, ahead of the build of its priority"
 
+# cap-split (docs/cap-split-2026-11-02.md): a waiting landing once kept the cap its start read and recounted every
+# claim against it after the host's cap was raised. A waiting finish holds no cap: each claim judges it by the cap
+# that claim was handed (dispatch's, read fresh each pass), raised or lowered since the put.
+echo "cap-split: a waiting finish meets each claim's cap, never the cap at its put"
+qreset
+for n in c1 c2 c3; do python3 "$QB" enqueue --repo "$T/repo" --branch "$BR-$n" "${QL2[@]}" > /dev/null; done
+python3 "$QB" claim --host laptop --cap 3 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null
+check "$(qget repo--c1 state) $(qget repo--c2 state) $(qget repo--c3 state)" "claimed claimed claimed" "three runs fill a cap of 3"
+python3 "$QB" enqueue --repo "$T/repo" --branch "$BR-wb" "${QL2[@]}" > /dev/null
+sleep 1
+TW=$(mkbranch w)
+fin w "$TW" "$RIGHTS" --prefer laptop --claim --cap 3 --host laptop --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null
+check "$(qget repo--w state) $(qget repo--wb state)" "queued queued" "  a finish put at cap 3 with 3 busy waits, beside a build"
+# each step below is one a claim judging by the put's cap would answer the other way
+python3 "$QB" claim --host laptop --cap 4 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null
+check "$(claimed_by w) $(qget repo--wb state)" "claimed laptop queued" "  the cap raised to 4: the next claim starts the finish (at the put's 3 it would wait); the build keeps waiting (the landing slot)"
+TW2=$(mkbranch w2)
+fin w2 "$TW2" "$RIGHTS" --prefer laptop --claim --cap 4 --host laptop --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null
+check "$(qget repo--w2 state)" "queued" "  a second finish put at cap 4 with 4 busy waits"
+python3 "$QB" cancel --repo "$T/repo" --branch "$BR-c1" "${QL2[@]}" > /dev/null; check "$?" "0" "  one run ends: 3 busy"
+python3 "$QB" claim --host laptop --cap 3 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null
+check "$(qget repo--w2 state) $(qget repo--wb state)" "queued queued" "  the cap lowered to 3 while it waits: not started over the new cap (at the put's 4 it would start)"
+
 echo "landing-floor: no host claims a finish below normal (the owner, 2026-11-06)"
 qreset
 TL=$(mkbranch lo); TN=$(mkbranch nm)

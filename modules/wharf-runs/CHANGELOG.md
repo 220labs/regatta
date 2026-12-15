@@ -22,6 +22,11 @@
   `STUCK_BACKOFF_S` (an hour) before any claim (stuck-key-requeue); a signal between a queued finish's start fence
   and its CLI hands it back held, never tombstoned (s5-finish-fence-signal).
 
+- cap-split (2026-12-15): `test_finish_queue.sh` proves a waiting finish meets each claim's cap, never the cap at its
+  put: put at cap 3 with 3 busy it waits and a claim at a raised 4 starts it; put at cap 4 with 4 busy, one run ended,
+  a claim at a lowered 3 leaves it. Each step is one a claim judging by the put's cap would answer the other way (the
+  case docs/cap-split-2026-11-02.md asked of finish-as-task; logbook issue [live-cap-case]'s config-driven half stays open).
+
 - agy-trust-config (2026-12-15): an Antigravity turn's after-turn git trust reads the clone's common config row by
   row and leaves out what a sibling run's `push -u` writes there (`branch.<name>.remote` = origin, `.merge` =
   refs/heads/<name>, at those values only) and editors' branch notes git never reads (VS Code's merge base, the
