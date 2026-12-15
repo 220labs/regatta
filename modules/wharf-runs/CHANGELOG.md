@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- yard-host-agent-agent (2026-12-15): `yard-node up` and `add` refuse a named node whose `name` key holds its guest's
+  own row, `<folder>-agent` (`add` before it writes anything), instead of passing `--host <folder>-agent-agent` to
+  node-up, which failed against the row the node held and left its walk unwritten. The row stays `<name>-agent`, the
+  rule every fleet reader uses; the refusal says to remove the key and names what an earlier run left (the fleet-ssh
+  line, the node's own row). An ephemeral node and the shared node are exempt; `guest_host` stays a formatter, so
+  render and cloud read the name as it stands. `add` also refuses a kept `name` that is no hostname before it writes
+  anything: a standing node's add refused it only after writing its keys and alias, and an ephemeral node's took it
+  until `launch --node` refused it.
+
 - unproved-reason (2026-12-15): a build whose completion proof fails no longer parks on the bare words "its build
   completion could not be proved". `_head_origin_tip` leaves its refusal in `<state>.proof-why` (dirty, origin,
   unread, judge, error; worded in `handover.next_action`'s phrases, a hung git included), and both settle roads, the
