@@ -949,6 +949,18 @@ class WritesWall(unittest.TestCase):
                 self.assertEqual([p.name for p in self.out.iterdir()], ["kept"])
                 self.assertEqual((self.out / "kept").read_text(), "kept\n")
 
+    def test_the_standard_streams_and_devices_write(self):
+        # S14's second review: a check's `>/dev/stderr` was refused behind the macOS wall, so a correct merge held
+        for what, script in (("stderr", "echo x >/dev/stderr"), ("stdout", "echo x >/dev/stdout"),
+                             ("an fd", "echo x >/dev/fd/1"), ("tee", "echo x | tee /dev/stderr"),
+                             ("the null device", "echo x >/dev/null"),
+                             # S14's round 2: a pty, which a check's terminal cases open (refused behind Linux's wall)
+                             ("a pty", "python3 -c 'import os; os.openpty()'")):
+            with self.subTest(what):
+                rc, _ = self.turn("set -e; " + script)
+                self.assertEqual(rc, 0)
+        self.assertEqual([p.name for p in self.out.iterdir()], ["kept"])
+
     def test_a_clone_sharing_a_file_is_refused(self):
         (self.clone / "objects").mkdir()
         os.link(self.out / "kept", self.clone / "objects" / "pack")   # as a plain local `git clone` links its objects
@@ -957,6 +969,24 @@ class WritesWall(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["clone", "out"])   # no temp folder left
         (self.clone / "objects" / "pack").unlink()
         self.assertEqual(self.turn("true"), (0, ""))
+
+    def test_links_inside_the_clone_are_counted_by_inode(self):
+        # queue-no-eat S14: a resolver's own `ln` makes two names of one file in the clone, no way out; the check's and
+        # the judge's boxes after it must enter. A third link outside still refuses
+        (self.clone / "a").write_text("a\n")
+        self.assertEqual(self.turn('ln a b && ln a sub 2>/dev/null; mkdir d && ln a d/c'), (0, ""))
+        self.assertEqual(self.turn("true"), (0, ""))
+        os.link(self.clone / "a", self.out / "a")
+        with self.assertRaisesRegex(vb.Refused, "second link"):
+            vb.Box(self.spec()).__enter__()
+
+    @unittest.skipIf(os.geteuid() == 0, "root lists every folder")
+    def test_a_folder_that_does_not_list_is_refused(self):
+        (self.clone / "shut").mkdir()
+        os.chmod(self.clone / "shut", 0)
+        self.addCleanup(os.chmod, self.clone / "shut", 0o755)
+        with self.assertRaisesRegex(vb.Refused, "does not list whole"):
+            vb.Box(self.spec()).__enter__()
 
     def test_the_table(self):
         self.assertIsNone(vb.refusal(self.spec()))

@@ -36,6 +36,7 @@ LIMIT_SPECS: dict[str, tuple[str, int | str, int, int | tuple[str, ...]]] = {
     "wharf-runs/step-attempts": ("attempts", 5, 1, 50),
     "wharf-runs/step-unfinished": ("unfinished", 2, 0, 20),
     "wharf-runs/step-hard": ("attempts_hard", 10, 1, 100),
+    "wharf-runs/step-remedies": ("remedy", 1, 0, 3),   # S14 (D3-B): remedy runs a step's base conflict gets; 0 parks
     "wharf-runs/step-expiries": ("expiries", 3, 1, 20),
     "wharf-runs/step-backoff": ("backoff", 600, 0, 86400),
     "wharf-runs/step-backoff-max": ("backoff_max", 7200, 0, 604800),
@@ -67,7 +68,7 @@ LIMITS: dict[str, Any] = {
 LIMITS.update(
     reserve_ttl=1800,
     takeover="evidence", ttl=45 * 60, self_stop=35 * 60, silent=30 * 60,
-    poison_clean=False, remedy=1, guard=False, elsewhere=False,
+    poison_clean=False, guard=False, elsewhere=False,
 )
 
 

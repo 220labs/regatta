@@ -1927,6 +1927,106 @@ with patch.object(q, "free_fields", return_value={}), patch.object(q, "now", ret
 ok(op is not None and apply(E, op)[1] == "parked" and not E[k].get("continue"),
    "a finish's lifetime cut parks: a landing is no build to go on with")
 
+print("  S14: a base conflict's one remedy run, then its park")
+E, k = claimed("s14-remedy")
+r = settle(E, k, outcome="failed", cls="job", code="merge-conflict")
+ok(r == (True, "queued") and E[k].get("remedy") is True and E[k].get("remedies") == 1 and not q.step_counted(E[k])
+   and "park" not in E[k], "a base conflict's first end goes back to the queue for its remedy run, counting no attempt")
+apply(E, {"op": "claim", "key": k, "host": "buildbox", "at": 400, "job": "lab.s14"})
+E[k].update(state="running", session="sess-2", started=410)
+r = settle(E, k, host="buildbox", outcome="failed", cls="job", code="merge-conflict")
+ok(r == (True, "parked") and E[k]["park"]["wake"] == "merge-conflict" and "remedy" not in E[k]
+   and E[k].get("remedies") == 1, "a remedy that held parks the step with its dry-merge wake: one remedy a step")
+apply(E, {"op": "unpark", "key": k, "wake": "merge-conflict", "at": 500, "why": "merges now", "tips": "t m"})
+apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 600, "job": "lab.s14b"})
+E[k].update(state="running", session="sess-3", started=610)
+ok(settle(E, k, outcome="failed", cls="job", code="merge-conflict") == (True, "parked"),
+   "a step its wake queued that conflicts again gets no second remedy: it parks")
+apply(E, {"op": "unpark", "key": k, "person": True, "at": 700})
+ok("remedies" not in E[k], "a person's word gives the step its remedy again")
+E, k = claimed("s14-mark")
+settle(E, k, outcome="failed", cls="job", code="merge-conflict")
+# each claim well past the last refusal's retry time (a wait's not_before): a claim at the same time is refused, and a
+# settle of an unclaimed entry is stale, which kept the mark vacuously (S14's second review)
+t = 400
+for cls in ("wait", "arm", "host"):
+    c = apply(E, {"op": "claim", "key": k, "host": "laptop", "at": t, "job": "lab.s14m"})
+    r = settle(E, k, outcome="failed", cls=cls, code="refused", at=t + 10)
+    ok(c == (True, "claimed") and r[0] and E[k]["state"] == "queued" and E[k].get("remedy") is True
+       and E[k].get("remedies") == 1,
+       "a %s refusal before the start keeps the granted remedy for the next claim (round 1: it was lost)" % cls)
+    t += 2000
+c = apply(E, {"op": "claim", "key": k, "host": "laptop", "at": t, "job": "lab.s14m"})
+r = apply(E, {"op": "start", "key": k, "host": "laptop", "n": E[k]["lease_n"], "session": "sess-2", "at": t + 10, "job_id": E[k]["job_id"]})
+ok(c == (True, "claimed") and r == (True, "running") and "remedy" not in E[k],
+   "the start spends the grant: its remedy ran before it")
+ok(settle(E, k, outcome="failed", cls="unfinished", code="cut", at=t + 20) == (True, "queued") and "remedy" not in E[k],
+   "so the remedied run's own later end carries no mark")
+E, k = claimed("s14-spent")
+settle(E, k, outcome="failed", cls="job", code="merge-conflict")
+t = 400
+for cls in ("wait", "arm"):
+    c = apply(E, {"op": "claim", "key": k, "host": "laptop", "at": t, "job": "lab.s14s"})
+    r = settle(E, k, outcome="failed", cls=cls, code="refused", remedy_spent=True, at=t + 10)
+    ok(c == (True, "claimed") and r == (True, "queued") and "remedy" not in E[k] and E[k].get("remedies") == 1,
+       "a %s refusal after the remedy ran spends the grant: no second remedy on another host (S14's second review)" % cls)
+    t += 2000
+c = apply(E, {"op": "claim", "key": k, "host": "laptop", "at": t, "job": "lab.s14s"})
+E[k].update(state="running", session="sess-s", started=t + 10)
+ok(c == (True, "claimed") and settle(E, k, outcome="failed", cls="job", code="merge-conflict", at=t + 20) == (True, "parked"),
+   "so the next claim's conflict parks, the grant spent")
+E, k = claimed("s14-started")
+settle(E, k, outcome="failed", cls="job", code="merge-conflict")
+c = apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 400, "job": "lab.s14w"})
+# the `waiting` word dispatch sends as its remedy starts (dispatch-queue's waiting verb with --remedy-spent)
+w = apply(E, {"op": "set", "key": k, "fields": {"state": "waiting", "seen_at": 410, "remedy": None},
+              "cond": {"job": "lab.s14w", "lease_n": E[k]["lease_n"]}})
+ok(c == (True, "claimed") and w == (True, "set") and E[k]["state"] == "waiting" and "remedy" not in E[k]
+   and not q.stalled_claim(E[k], 400 + 10 * q.SWEEP),
+   "the remedy's waiting word spends the grant by the claim's lease, and a waiting claim is never stalled")
+r = apply(E, {"op": "refuse", "key": k, "host": "laptop", "at": 2000, "why": "a hand-back"})
+ok(r[0] and E[k]["state"] == "queued" and "remedy" not in E[k] and E[k].get("remedies") == 1,
+   "so a hand-back after the remedy started carries no second remedy (S14's second review)")
+# S14's round 2: a remedy that could not run on its host (remedy.py exit 5): that host's refusal gives the grant back,
+# with no new count
+E, k = claimed("s14-back")
+settle(E, k, outcome="failed", cls="job", code="merge-conflict")
+c = apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 400, "job": "lab.s14b"})
+apply(E, {"op": "set", "key": k, "fields": {"state": "waiting", "seen_at": 410, "remedy": None, "remedy_at": 410},
+          "cond": {"job": "lab.s14b", "lease_n": E[k]["lease_n"]}})
+r = settle(E, k, outcome="failed", cls="host", code="remedy-word", remedy_back=True, at=420)
+ok(c == (True, "claimed") and r == (True, "queued") and E[k].get("remedy") is True and E[k].get("remedies") == 1
+   and "remedy_at" not in E[k], "a host's refusal with --remedy-back gives the grant back, uncounted (%s %s)" % (r, E[k].get("remedy")))
+_nb = type("A", (), {"remedy_spent": False, "remedy_back": True, "job_id": "", "lease_n": None, "qid": None})()
+ok(q.apply_lease_identity(_nb, {}, {"op": "settle", "key": "x"}).get("remedy_back") is True,
+   "dispatch's --remedy-back reaches the settle op")
+_ns = type("A", (), {"remedy_spent": True, "job_id": "", "lease_n": None, "qid": None})()
+_op = q.apply_lease_identity(_ns, {}, {"op": "settle", "key": "x"})
+ok(_op.get("remedy_spent") is True, "dispatch's --remedy-spent reaches the settle op, ledger or not")
+E, k = claimed("s14-requeue")
+settle(E, k, outcome="failed", cls="job", code="merge-conflict")
+apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 400, "job": "lab.s14r"})
+apply(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "sess-r", "started": 410}})
+apply(E, {"op": "requeue", "key": k, "host": "laptop", "at": 420})
+ok(E[k]["state"] == "queued" and "remedy" not in E[k] and E[k].get("remedies") == 1,
+   "a lid requeue of the remedied run carries no second remedy")
+E, k = claimed("s14-vendor", harness="codex")
+ok(q.entry_provider(E[k]) == "codex" and settle(E, k, outcome="failed", cls="job", code="merge-conflict")
+   == (True, "parked") and "remedies" not in E[k], "a vendor build's conflict parks: its start picks no Claude login")
+E, k = claimed("s14-finish")
+E[k]["kind"] = q.FINISH
+ok(settle(E, k, outcome="failed", cls="job", code="merge-conflict") == (True, "parked") and "remedies" not in E[k],
+   "a landing's conflict is no build's: it parks, with no remedy")
+E, k = claimed("s14-off")
+with patch.object(q, "queue_limit", side_effect=lambda key, read=q.queue_limit: 0 if key == "wharf-runs/step-remedies" else read(key)):
+    ok(settle(E, k, outcome="failed", cls="job", code="merge-conflict") == (True, "parked"),
+       "wharf-runs/step-remedies 0 parks at once, as S11 did")
+E, k = claimed("s14-other")
+ok(settle(E, k, outcome="failed", cls="job", code="no-brief") == (True, "parked") and "remedies" not in E[k],
+   "no other job fault gets a remedy")
+
+_no_remedy = patch.object(q, "queue_limit", side_effect=lambda key, read=q.queue_limit: 0 if key == "wharf-runs/step-remedies" else read(key))
+_no_remedy.start()   # the S11 cases meet the park itself
 print("  S11: a base conflict parks with its dry-merge wake")
 E, k = claimed("s11-base")
 r = settle(E, k, outcome="failed", cls="job", code="merge-conflict")
@@ -1962,6 +2062,7 @@ ok(E[k]["state"] == "queued" and E[k].get("continue") is True and not q.entry_wi
 E, k = claimed("s11-other-job")
 settle(E, k, outcome="failed", cls="job", code="no-brief")
 ok(E[k]["park"]["wake"] is None, "no other job fault has the wake")
+_no_remedy.stop()
 
 print("  S11: base wakes go oldest-asked first, timed by their own proofs")
 bw_parks = {"p%d" % i: {"state": q.PARKED, "job_id": "job-bw-%d" % i, "park": {"wake": q.BASE_WAKE}} for i in range(4)}

@@ -195,7 +195,7 @@ if abi < 3:
 on_file = 1 << 1 | 1 << 14
 every = on_file | sum(1 << i for i in range(4, 14))
 rules = call(444, ctypes.create_string_buffer(struct.pack("=Q", every)), ctypes.c_size_t(8), ctypes.c_uint32(0))
-for r in roots + ["/dev/null", "/dev/zero", "/dev/tty"]:
+for r in roots + ["/dev/null", "/dev/zero", "/dev/tty", "/dev/random", "/dev/urandom", "/dev/shm", "/dev/ptmx", "/dev/pts"]:
     try:
         fd = os.open(r, os.O_PATH | os.O_CLOEXEC)
     except OSError as e:
@@ -215,38 +215,47 @@ os.execvp(argv[0], argv)
 
 def write_wall(argv: Sequence[str], roots: Sequence[str], platform: Optional[str] = None) -> List[str]:
     """ARGV behind the writes wall: it and every process it starts may make, change, move or remove files under ROOTS
-    (real folders) and nowhere else by path: a file there with a second hard link outside is written outside too (Box
-    refuses such a clone). Reads and the network are not bounded, nor on Linux a file's mode, owner, times and xattrs
-    (Landlock handles none of them; macOS's file-write* bounds them, probed on 27.2.1), so a process outside the wall
+    (real folders) and nowhere else by path, save the device nodes a shell writes to (`/dev/null`, a tty, `/dev/fd`, a
+    pty: `/dev/ptmx` and the pty folder) and, on Linux, `/dev/shm`, the login's shared tmpfs, opened whole for POSIX
+    semaphores: a file there with a second hard link outside is written outside too (Box refuses such a clone). Reads
+    and the network are not bounded, nor on Linux a file's mode, owner, times and xattrs (Landlock handles none of
+    them; macOS's file-write* bounds them, probed on 27.2.1), so a process outside the wall
     that answers on a socket may still write for it. Fails closed: where the wall cannot be raised the command exits non-zero and ARGV never starts (write_wall_why says so ahead)."""
     p = sys.platform if platform is None else platform
     real = [os.path.realpath(str(r)) for r in roots]
     if not real or any(r == "/" or not os.path.isdir(r) for r in real):
         raise Refused("vendorbox: the writes wall needs real folders, never the whole disk: %r" % (list(roots),))
     if p == "darwin":
+        # of /dev the nodes fence.py's DEV_RULES opens (S14's second review: `>/dev/stderr`, `/dev/fd/N` and a pty
+        # were refused, so a check writing that way held a correct merge); Linux adds /dev/shm (a semaphore's)
         under = " ".join("(subpath %s)" % json.dumps(r, ensure_ascii=False) for r in real)
         # /dev/fd/N (and /dev/stdout, /dev/stderr, which resolve to it) reopens a descriptor the process already
         # holds (fd(4)), so it grants no new file; without it `> /dev/stderr` and bash's >(…) fail inside the wall
         # (probed on macOS 27.2.1; a file opened read-only outside still cannot be reopened for write through it).
         return ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny file-write*)(allow file-write* %s "
                 '(literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") '
-                '(regex #"^/dev/fd/[0-9]+$"))' % under,
-                *argv]
+                '(literal "/dev/random") (literal "/dev/urandom") (literal "/dev/ptmx") (subpath "/dev/fd"))'
+                '(allow file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))'
+                % under, *argv]
     if p.startswith("linux"):
         return [sys.executable, "-I", "-c", _LANDLOCK, json.dumps(real), *argv]
     raise Refused("vendorbox: no writes wall on %s" % p)
 
 
 def _second_link(tree: str) -> Optional[str]:
-    """The first file under TREE with more than one hard link, or None. A folder that does not list raises OSError."""
+    """The first file under TREE with a hard link outside it, or None: its link count past the names the walk found
+    for its inode (S14: two names of one file inside the clone, as a resolver's own `ln` makes, are no way out, and a
+    judge or check box entered after that turn must not refuse them). A folder that does not list raises OSError."""
     def stop(e: OSError) -> None:
         raise e
+    seen: dict = {}   # (dev, inode) -> [its first path, its link count, the names found]
     for folder, _, names in os.walk(tree, onerror=stop):
         for n in names:
             p = os.path.join(folder, n)
-            if os.lstat(p).st_nlink > 1:
-                return p
-    return None
+            st = os.lstat(p)
+            if st.st_nlink > 1:
+                seen.setdefault((st.st_dev, st.st_ino), [p, st.st_nlink, 0])[2] += 1
+    return next((p for p, links, found in seen.values() if links > found), None)
 
 
 def write_wall_why() -> str:
@@ -368,7 +377,10 @@ class Box:
 
     def __enter__(self):
         try:
-            linked = _second_link(str(self.spec.tree)) if self.spec.tree_kind == "clone" else None
+            try:
+                linked = _second_link(str(self.spec.tree)) if self.spec.tree_kind == "clone" else None
+            except OSError as e:   # a folder the walk cannot list hides what it holds: no box over it
+                raise Refused("vendorbox: the clone does not list whole (%s)" % (e.strerror or e)) from e
             if linked:
                 raise Refused("vendorbox: a file of the clone has a second link, which the writes wall cannot keep in "
                               "(clone with --no-hardlinks): %s" % linked)

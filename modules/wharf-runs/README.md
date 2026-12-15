@@ -803,6 +803,15 @@ launcher; both stay in `macos`.
 a file guard, `{ [ ! -f F ] || bash <module>/tests/check.sh; }` (keel's and helm's), the guard on each shard. Both Actions matrices
 read `share.sh linux-ids`; CircleCI's static matrix must match `.github/ci/linux-ids`.
 
+## The remedy run
+
+A queue build whose `--after` start meets a merge conflict with main gets one remedy run (`bin/remedy.py`, queue-no-eat S14,
+D3-B and D4-A of `docs/queue-no-eat-2026-11-16.md`; `wharf-runs/step-remedies`, default 1): a resolver turn in a
+throwaway clone behind vendorbox's writes wall, the launcher's own commit and main's check line judged from the clone,
+then a judge on another model reading the three diffs in a fresh bare repo. Only a merge the judge passed reaches the
+branch, by fast-forward to that commit; a hold parks the step with S11's dry-merge wake. A vendor build and a landing
+get none.
+
 ## Vendor builds
 
 `dispatch BRANCH --harness agy|codex`, typed Gemini/GPT models and the vendor

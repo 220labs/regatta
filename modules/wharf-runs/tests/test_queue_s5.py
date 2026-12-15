@@ -836,6 +836,94 @@ def test_fenced_start_with_no_record():
        "a finish's late `ended` after its own folded outcome is not judged a moved lease")
 
 
+def test_s14_remedy_waiting():
+    print("S14's fix round: the remedy's waiting word through the real verb, and its bound")
+    reset()
+    seed_hosts(10000)
+    ttl_path = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs" / "reserve-ttl"
+    ttl_path.parent.mkdir(parents=True, exist_ok=True)
+    ttl_path.write_text("10\n")
+    e = claim_one("s14-w", host="laptop", at=10000)
+    qid, jid, ln, lab = "fleet:" + e["key"], e["job_id"], e["lease_n"], e["job"]
+    fleet().do([{"op": "set", "key": e["key"], "fields": {"remedy": True}}], "grant", defer=False)
+    q._FRESH.clear()
+    word = ["waiting", qid, "--label", lab, "--job-id", jid, "--remedy-spent", *CTX]
+    rc, out, _ = cli(*word, "--lease-n", str(ln + 5), at=10010)
+    cur = entry("s14-w")
+    ok(rc == 3 and "moved" in out and cur["state"] == "claimed" and cur.get("remedy") is True,
+       "a remedy word on a moved lease exits 3, the grant kept (%d %s)" % (rc, out.strip()))
+    fleet().do([{"op": "set", "key": e["key"], "fields": {"recovery_cancel": "buildbox"}}], "recovery", defer=False)
+    q._FRESH.clear()
+    rc, out, _ = cli(*word, "--lease-n", str(ln), at=10020)
+    cur = entry("s14-w")
+    ok(rc == 3 and cur["state"] == "claimed" and cur.get("remedy") is True,
+       "  and on a claim a stall is booting out (recovery_cancel) too (%d %s)" % (rc, out.strip()))
+    fleet().do([{"op": "set", "key": e["key"], "fields": {"recovery_cancel": None}}], "recovered", defer=False)
+    q._FRESH.clear()
+    rc, out, _ = cli("waiting", qid, "--label", lab, "--job-id", jid, "--lease-n", str(ln + 5), *CTX, at=10025)
+    ok(rc == 0 and "moved" in out, "  a plain waiting word keeps exit 0 (after() ignores it) (%d %s)" % (rc, out.strip()))
+    rc, out, _ = cli(*word, "--lease-n", str(ln), at=10030)
+    cur = entry("s14-w")
+    ok(rc == 0 and cur["state"] == "waiting" and "remedy" not in cur and cur.get("remedy_at") == 10030,
+       "the word taken: exit 0, waiting, the grant spent, its bound stamped (%d %s %s)"
+       % (rc, out.strip(), {f: cur.get(f) for f in ("state", "remedy", "remedy_at")}))
+    peer_ctx = ["--cap", "0", "--launchctl", str(T / "launchctl"), "--prefix", "org.example.claude", "--jobbin", str(B / "dispatch")]
+    cli("sweep", *peer_ctx, host="buildbox", at=10030 + 5 * 60)
+    ok(entry("s14-w")["state"] == "waiting", "a peer leaves a remedy's waiting claim inside reserve-ttl")
+    cli("sweep", *peer_ctx, host="buildbox", at=10030 + 11 * 60)
+    cur = entry("s14-w")
+    ok(cur["state"] == "queued" and "remedy" not in cur and "remedy_at" not in cur and cur.get("expiries") == 1
+       and cur["history"][-1]["code"] == "reservation expired",
+       "past it, a peer expires the hung remedy's claim, with no second remedy (%s)"
+       % {f: cur.get(f) for f in ("state", "remedy", "remedy_at", "expiries")})
+    e2 = claim_one("s14-plain", host="laptop", at=20000)
+    cli("waiting", "fleet:" + e2["key"], "--label", e2["job"], "--job-id", e2["job_id"], "--lease-n", str(e2["lease_n"]),
+        *CTX, at=20010)
+    cli("sweep", *peer_ctx, host="buildbox", at=20010 + 60 * 60)
+    ok(entry("s14-plain")["state"] == "waiting", "an after() wait (no remedy) is never expired by a peer, as before")
+    # round 1 after the fix round: a remedy's stamp is its own claim's. A stalled remedy (its claimer's refuse) leaves
+    # none, and the step's next claim, waiting in after(), is never expired by it
+    e3 = claim_one("s14-stall", host="laptop", at=30000)
+    q3 = "fleet:" + e3["key"]
+    cli("waiting", q3, "--label", e3["job"], "--job-id", e3["job_id"], "--lease-n", str(e3["lease_n"]), "--remedy-spent",
+        *CTX, at=30010)
+    fleet().do([{"op": "refuse", "key": e3["key"], "host": "laptop", "at": 30020, "why": "stalled"}], "stall", defer=False)
+    q._FRESH.clear()
+    cur = entry("s14-stall")
+    ok(cur["state"] == "queued" and "remedy_at" not in cur and "remedy_ttl" not in cur,
+       "a stall's hand-back drops the remedy's stamp (%s)" % {f: cur.get(f) for f in ("state", "remedy_at", "remedy_ttl")})
+    fleet().do([{"op": "set", "key": e3["key"], "fields": {"remedy_at": 30010}}], "an older writer's stamp", defer=False)
+    q._FRESH.clear()
+    fleet().do([{"op": "claim", "key": e3["key"], "host": "buildbox", "at": 40000, "job": "lab.s14s2",
+                 "cond": {"id": cur["id"]}}], "claim again", defer=False)
+    q._FRESH.clear()
+    cur = entry("s14-stall")
+    ok(cur["state"] == "claimed" and "remedy_at" not in cur, "  and a claim drops any stamp left over (%s)" % cur.get("remedy_at"))
+    fleet().do([{"op": "set", "key": e3["key"], "fields": {"remedy_at": 30010}}], "an older writer's stamp", defer=False)
+    q._FRESH.clear()
+    cli("waiting", q3, "--label", "lab.s14s2", "--job-id", cur["job_id"], "--lease-n", str(cur["lease_n"]), *CTX,
+        host="buildbox", at=40010)
+    cli("sweep", *peer_ctx, host="worker2", at=40010 + 2 * 60)
+    cur = entry("s14-stall")
+    ok(cur["state"] == "waiting" and "remedy_at" not in cur,
+       "  and the next claim's plain after() wait drops it too, so no peer expires it (%s)"
+       % {f: cur.get(f) for f in ("state", "remedy_at")})
+    # the claimer's own ttl bounds its remedy: a peer whose ttl is shorter waits it out
+    ttl_path.write_text("30\n")
+    e4 = claim_one("s14-ttl", host="laptop", at=50000)
+    cli("waiting", "fleet:" + e4["key"], "--label", e4["job"], "--job-id", e4["job_id"], "--lease-n", str(e4["lease_n"]),
+        "--remedy-spent", *CTX, at=50010)
+    cur = entry("s14-ttl")
+    ok(cur.get("remedy_ttl") == 1800, "the remedy's word stamps its claimer's reserve-ttl (%s)" % cur.get("remedy_ttl"))
+    ttl_path.write_text("10\n")
+    cli("sweep", *peer_ctx, host="buildbox", at=50010 + 20 * 60)
+    ok(entry("s14-ttl")["state"] == "waiting",
+       "a peer with a 10-minute ttl leaves a 30-minute claimer's remedy running at 20 minutes")
+    cli("sweep", *peer_ctx, host="buildbox", at=50010 + 31 * 60)
+    ok(entry("s14-ttl")["state"] == "queued", "  and expires it past the claimer's own 30")
+    own(ttl_path).unlink()
+
+
 test_r7_and_takeover()
 test_fixture_races()
 test_stale_info_start_retry_and_reserve_ttl()
@@ -843,6 +931,7 @@ test_uncertain_silent_card_and_shadow()
 test_returning_host_stop_and_salvage()
 test_stop_lost_keeps_reason_and_host_silent_closer()
 test_fenced_start_with_no_record()
+test_s14_remedy_waiting()
 reset()
 if fails:
     print("%d FAILED:\n  - %s" % (len(fails), "\n  - ".join(fails)))

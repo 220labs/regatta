@@ -10249,6 +10249,14 @@ class PublishLockTests(unittest.TestCase):
 RELAY_BUDGET = 120
 
 
+# The setUp broker's render budget. It is a wait that ends as soon as the stand-in exits or its output is complete, so
+# a pass never spends it; 20 s failed a stand-in's plain --dump-dom (rc 124, "did not finish in 20 s") on a shared
+# Linux runner at load 20+ on 14 cores, where one short Python process start can stall that long. Every case whose
+# render must succeed takes it, as do the waits that end at an event (a Chrome start, a refusal); the one that proves
+# the timeout (test_a_timeout_keeps_what_chrome_wrote) has a 2 s broker of its own.
+RELAY_BUDGET = 120
+
+
 class RenderRelayTests(unittest.TestCase):
     """renderrelay's broker and chrome-relay, with a stand-in Chrome: what runs, what is refused, where files land."""
 

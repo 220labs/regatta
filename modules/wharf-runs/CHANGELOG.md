@@ -344,6 +344,30 @@
   and `refused_until` recorded under that login, from entries carrying `chain: preserve the inherited login` or
   `legacy typed login: queued before model-pin-why`, so they walk freely.
 
+- queue-no-eat S14 (2026-12-14): a base conflict at a queue start gets one remedy run before it parks (D3-B). The
+  settle requeues a step's first `merge-conflict` end marked `remedy` (no attempt counted; `wharf-runs/step-remedies`,
+  default 1, 0 parks at once as S11 did), the claim passes `DISPATCH_REMEDY` to the start, and `dispatch`'s `--after`
+  merge hands the conflict to the new `bin/remedy.py`: a resolver (`claude -p`) in a throwaway clone behind the writes
+  wall, the launcher's own commit and the repo's check line judged from the clone's state, never the run's closing
+  line, then a judge on another model, told nothing of the resolver, that reads the three diffs against the merge
+  base (D4-A). Only a merge it passed reaches the branch, by fast-forward to the judged commit; any hold ends the
+  start as before and the spent remedy parks with S11's dry-merge wake. The claim goes `waiting` as the run
+  starts, spending the grant, and the run has reserve-ttl less five minutes; past the ttl a peer expires a hung
+  remedy's claim (never before the claimer's own ttl), and a host that cannot run one (no writes wall, `remedy.py
+  wall`; too short a ttl) or a waiting word the queue refuses runs no remedy and hands the start back as this host's,
+  an unconfirmed word as a wait, the grant kept; a remedy that could not run once started (exit 5: a turn with no
+  result, a clone or launcher failure) hands it back too, and its refusal gives the grant back (`--remedy-back`). The CLI's Bash folder (`CLAUDE_CODE_TMPDIR`) and Python's bytecode cache go inside the wall. The
+  launcher's own git after the turn runs behind the wall too, and a link under the clone's `.git` or a staged gitlink
+  holds; a TERM stops the live turn; a refusal after the remedy ran spends the grant (`--remedy-spent`). Seed
+  evidence: S13's ten seeds merged and passed, their ten `-s ours` controls refused
+  (docs/queue-no-eat-2026-11-16/s14-build.md).
+
+- planmerge's git and keel calls take up to 180 s each, not 30 s: on a loaded Linux runner a recount cut at 30 s
+  held a clean merge of main for a person ("merged plan headers could not be recounted", main's nightly of
+  2026-12-13 and two pull requests' reruns, a different test_vendor case each time), and a settle cut there sent a
+  header-only conflict to a merge run. RenderRelayTests' broker gets a 120 s render budget instead of 20 s, which a
+  stand-in's plain `--dump-dom` overran on a loaded runner (rc 124).
+
 - ci-churn (2026-12-13): `check --ci` asks for a round unless `/finish`'s marker or `--ci-full` says full. A round
   labels the PR `ci-round`, and check-linux runs only the suites the change since an earlier judged head reaches,
   posting `check-linux: round`, which no rule requires, so a round green never lands a PR; a round's wait reads that
@@ -452,6 +476,17 @@
 - The vendor pending-answer regression explicitly tests both protocols: a seeded protocol-3 host
   retains the refused job as parked, while the disabled ledger removes it with its failure card.
   Both preserve the stored answer; readiness no longer depends on an asynchronous host sample.
+- The vendor pending-answer regression explicitly tests both protocols: a seeded protocol-3 host
+  retains the refused job as parked, while the disabled ledger removes it with its failure card.
+  Both preserve the stored answer; readiness no longer depends on an asynchronous host sample.
+- queue-no-eat S11, two of its three parts: a vendor build cut at its lifetime goes on as the same job on its
+  arm, twice, once its snapshot is published and its retirement acknowledged; the third cut parks, where every
+  unfinished end parked at once. A build parked because main conflicts with
+  its branch carries a wake: any host's sweep queues it again once git's dry merge of origin's two tips is clean
+  (`merge-tree --write-tree`, git 2.38 or newer, with wharf's merge drivers), at most twice a step and once a pair
+  of tips, within 120 s of each sweep. It is still carded at once. S14's remedy
+  run resolves such a conflict once before it parks (below).
+
 - The watcher's idle-end reason rechecks the next-run marker after its idle checks, so a successor arriving during those checks is named. A deterministic regression reproduces the dispatch-2 missing-reason failure without processes or sockets.
 - `dispatch --ship` keeps owner picks (ship-steps S3): `--step SN=BRANCH`, `--skip`, `--only` and
   `--clear-picks`, stored on origin's `refs/ship-picks/<doc path>-<sha256>` as an orphan commit under the store's

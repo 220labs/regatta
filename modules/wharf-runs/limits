@@ -182,6 +182,9 @@ wharf-runs/queue-ledger       plain  on      bin/dispatch-queue limit wharf-runs
 wharf-runs/step-attempts      plain  5       bin/dispatch-queue limit wharf-runs/step-attempts
 # bounds: 0-20
 wharf-runs/step-unfinished    plain  2       bin/dispatch-queue limit wharf-runs/step-unfinished
+# queue-no-eat S14 (D3-B): the remedy runs a step's base conflict gets before it parks; 0 parks at once
+# bounds: 0-3
+wharf-runs/step-remedies      plain  1       bin/dispatch-queue limit wharf-runs/step-remedies
 # bounds: 1-100
 wharf-runs/step-hard          plain  10      bin/dispatch-queue limit wharf-runs/step-hard
 # bounds: 1-20
