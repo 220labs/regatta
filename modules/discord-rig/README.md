@@ -18,8 +18,8 @@
 | Piece | What it does |
 | --- | --- |
 | `bin/discord-rig check` | eight checks from `bot.json` custody to Discord vouching, flags, pairing, DM, `comms` book and intake, then one line a listed channel; exits 0 only with no `owed` and no `FAIL` |
-| `bin/discord-rig bot set` | reads the bot credential on an attended terminal without echo, verifies it is a bot via `GET /users/@me`, and stores `bot.json` mode 0600 |
-| `bin/discord-rig bot pair` | opens the DM with the application's owner (`--id` for a team app or explicit owner id; `--replace` to re-pair) on an attended terminal |
+| `bin/discord-rig bot set` | reads the bot credential on an attended terminal without echo, or with `--from-vault` the vault file's `DISCORD_BOT_TOKEN` in its own process (an attended session may run that; an unattended run never), verifies it is a bot via `GET /users/@me`, and stores `bot.json` mode 0600 |
+| `bin/discord-rig bot pair` | opens the DM with the application's owner (`--id` for a team app or explicit owner id; `--replace` to re-pair), from a terminal or an attended session; `--id` with a value or the hidden prompt needs a terminal (`--id team-owner` does not) |
 | `bin/discord-rig send --self TEXT` | asks `comms` (`API == 1`) with `self` and today's send count, sends once with `nonce` and `enforce_nonce`, exits 0 only on exact Message proof (3 if unproved); `--dry-run` |
 | `bin/discord-rig send --to LABEL TEXT` | asks `comms` (`API == 1`) with the listed `group` contact and today's send count, signs the text through `comms`' `sign` (unless household), checks live via Discord's `owner_id` that the channel's server is the paired owner's, sends once with empty `allowed_mentions`, exits 0 only on exact Message proof (3 if unproved); `--dry-run` |
 | `bin/discord-rig ideas` | on the book account's `watch` host only (`comms` `decide`'s `ideas` and `watch`), files what the paired owner typed in the bot's DM after the cursor into the account's `ideas.inbox` as `discord-<message id>.md`, dated by the message, and reacts to each with a thumbs up; `--dry-run` reads and prints what would file, writing nothing; `--report` prints 7-day / retained filing lag and last-run counts from local state |
@@ -101,8 +101,10 @@ account as `owed`.
 
 1. In the Discord Developer Portal, create an application, generate a bot credential, turn Public Bot off, and
    add the bot to a server that holds only you.
-2. In your own terminal: `discord-rig bot set` and paste the credential (echo is off).
-3. In your own terminal: `discord-rig bot pair`. For a team application, pass `--id` (hidden prompt) or
+2. In your own terminal: `discord-rig bot set` and paste the credential (echo is off). Or store it once as
+   `DISCORD_BOT_TOKEN=` in the vault file (`regatta/secrets/discord-rig.env` in the config dir) and let a session
+   run `discord-rig bot set --from-vault`: the rig reads the file itself and prints nothing of it.
+3. `discord-rig bot pair`, in a terminal or a session. For a team application, pass `--id` (hidden prompt, terminal only) or
    `--id team-owner` to confirm the team's `owner_user_id`.
 4. Add a `discord` account to the `comms` book (`comms/book.json`), then run `discord-rig send --self "paired"`
    and `discord-rig check`.

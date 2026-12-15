@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `bot set --from-vault`: the rig reads `DISCORD_BOT_TOKEN` from the vault file in its own process, so an attended session sets the credential with nothing typed or printed; `bot pair` runs from an attended session too (a typed `--id` still needs a terminal). An unattended caller is refused both: a marker, a `claude -p` (`CLAUDE_CODE_SESSION_ATTENDED=0`), or no session and no tty; `DISCORD_RIG_VAULT_FILE`, the tests' seam, holds only on a loopback API (the owner, 2026-12-13: "stop asking me to do busywork").
+
 - S1, a real bot's answer: with the Message Content toggle off, a forward's snapshot in the DM reads empty, so `read --forwarded` refuses before reading the DM while the toggle is off, as `read` does, and the stand-in's DM blanks snapshots then. The probe's output and the four confirmed claims: `docs/discord-rig-2026-12-04/spec.md`, "What the real bot said".
 
 - S11, `send --to <label> TEXT [--dry-run]`: send one message to a listed `group` channel in a server Discord reports as owned by the paired owner at send time (`owner_id`), refusing another's server regardless of bot permissions. Gates through `comms`' `decide(..., "send", ...)` before any call, signs through `comms`' `sign`, reuses S8's channel resolution and `send --self`'s exact-copy proof (`nonce`, `enforce_nonce`, empty `allowed_mentions`, 2,000 UTF-16 unit limit), and shares the account's daily cap in `sends.jsonl` while keeping `check`'s DM proof line scoped to `self` sends.

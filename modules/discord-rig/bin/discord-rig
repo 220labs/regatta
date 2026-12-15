@@ -3,8 +3,10 @@
 
   discord-rig check                               eight readiness checks, then one line a listed channel;
                                                   exit 0 only with no owed and no FAIL
-  discord-rig bot set                             store the bot credential from an attended terminal without echo
-  discord-rig bot pair [--id [ID]] [--replace]    pair with the application's owner and open the DM
+  discord-rig bot set [--from-vault]              store the bot credential, typed in a terminal without echo, or
+                                                  read from the vault file (an attended session may run that)
+  discord-rig bot pair [--id [ID]] [--replace]    pair with the application's owner and open the DM (a session
+                                                  may run it; `--id` with a value or the prompt needs a terminal)
   discord-rig send --self TEXT [--dry-run]        send one message to yourself, proved by Discord's copy
   discord-rig send --to LABEL TEXT [--dry-run]  send one message to a listed channel in a server you run
   discord-rig ideas [--dry-run | --report]        file DM ideas into Sparks, preview, or report filing lag
@@ -194,6 +196,70 @@ def terminal_only(verb: str) -> None:
         tty = False
     if not tty:
         raise Refused("%s requires an attended terminal" % verb)
+
+
+def attended_only(verb: str, need_tty: bool) -> None:
+    """The roads an attended session may take for the owner (the owner, 2026-12-13, after S1: "you already have
+    the token. stop asking me to do busywork"): `bot set --from-vault` and `bot pair` without a typed id. An
+    unattended run is refused as `terminal_only` refuses it; a typed value still needs the owner's terminal."""
+    if need_tty:
+        terminal_only(verb)
+        return
+    # Attendance as comms' `is_attended` reads it, copied here so `bot` works without comms (R11): the core's
+    # markers and the rig's own, then a session that says it is attended, or no session and a tty. A `claude -p`
+    # (CLAUDE_CODE_SESSION_ATTENDED=0), a launchd or cron job, CI, and an attended shell of another vendor that
+    # sets neither are refused: the safe side (the landing review, 2026-12-14).
+    marker = common.unattended_caller() or next((m for m in UNATTENDED_MARKS if os.environ.get(m)), "")
+    if marker:
+        raise Refused("%s is the owner's or an attended session's: refused under %s" % (verb, marker))
+    flag = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED")
+    if flag == "1":
+        return
+    try:
+        tty = bool(sys.stdin and sys.stdin.isatty())
+    except (OSError, ValueError):
+        tty = False
+    if flag is None and tty:
+        return
+    raise Refused("%s needs an attended session or the owner's terminal" % verb)
+
+
+VAULT_KEY = "DISCORD_BOT_TOKEN"
+
+
+def vault_file() -> Path:
+    """The owner's vault file for this rig, read by the rig's own process alone: the config dir's
+    `regatta/secrets` link (the core's secrets folder) and `discord-rig.env` in it. DISCORD_RIG_VAULT_FILE, the tests',
+    holds only on a loopback API base, so the seam never feeds the live bot.json a credential from another file."""
+    raw = os.environ.get("DISCORD_RIG_VAULT_FILE") if api_base()[1] else None
+    return Path(raw).expanduser() if raw else config_root() / "regatta" / "secrets" / "discord-rig.env"
+
+
+def vault_credential() -> str:
+    """VAULT_KEY's value from vault_file(); never printed, and no refusal quotes a line of the file."""
+    p = vault_file()
+    try:
+        if not p.is_file():
+            raise Refused("no vault file for the rig (%s): the owner stores %s there" % (p, VAULT_KEY))
+        text = p.read_text(encoding="utf-8")
+    except Refused:
+        raise
+    except (OSError, UnicodeError) as e:
+        raise Refused("vault file unreadable (%s): nothing saved" % (getattr(e, "strerror", None) or type(e).__name__))
+    found: list[str] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("export "):
+            s = s[len("export "):].lstrip()
+        key, sep, val = s.partition("=")
+        if sep and key.strip() == VAULT_KEY:
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                val = val[1:-1]
+            found.append(val)
+    if len(found) != 1:
+        raise Refused("vault file holds %s %d times, not once: nothing saved" % (VAULT_KEY, len(found)))
+    return found[0]
 
 
 def secret_input(prompt: str) -> str:
@@ -926,11 +992,16 @@ def cmd_check(a: argparse.Namespace) -> int:
 
 
 def cmd_bot_set(a: argparse.Namespace) -> int:
-    terminal_only("bot set")
-    api_base()
-    cred = secret_input("Bot credential (not shown as you type): ")
+    if a.from_vault:
+        attended_only("bot set --from-vault", need_tty=False)
+        api_base()
+        cred = vault_credential()
+    else:
+        terminal_only("bot set")
+        api_base()
+        cred = secret_input("Bot credential (not shown as you type): ")
     if not valid_cred(cred):
-        raise Refused("no valid credential typed: nothing saved")
+        raise Refused("no valid credential %s: nothing saved" % ("in the vault file" if a.from_vault else "typed"))
     api = Api(cred)
     me = call_or_refuse(api, "GET", "/users/@me", "the credential (nothing saved)", latch_401=False)
     if not isinstance(me, dict) or me.get("bot") is not True or not valid_snowflake(me.get("id")):
@@ -1005,7 +1076,7 @@ def _choose_pair_owner(a: argparse.Namespace, app: dict[str, Any], bot_id: str) 
 
 
 def cmd_bot_pair(a: argparse.Namespace) -> int:
-    terminal_only("bot pair")
+    attended_only("bot pair", need_tty=(a.id is not None and a.id != "team-owner"))
     bot = load_bot()
     if bot.get("owner_id") and not a.replace:
         raise Refused("bot is already paired: pass --replace to pair again")
@@ -2380,7 +2451,10 @@ def build_parser() -> argparse.ArgumentParser:
     vs.add_parser("check").set_defaults(fn=cmd_check)
     b = vs.add_parser("bot")
     bs = b.add_subparsers(dest="bot_verb", required=True)
-    bs.add_parser("set").set_defaults(fn=cmd_bot_set)
+    bset = bs.add_parser("set")
+    bset.add_argument("--from-vault", action="store_true",
+                      help="read %s from the vault file in the rig's own process (an attended session may run it)" % VAULT_KEY)
+    bset.set_defaults(fn=cmd_bot_set)
     bp = bs.add_parser("pair")
     bp.add_argument("--id", nargs="?", const="__PROMPT__", default=None,
                     help="explicit owner user id (no value: hidden prompt; team-owner: use team.owner_user_id)")

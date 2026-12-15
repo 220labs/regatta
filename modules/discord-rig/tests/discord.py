@@ -330,16 +330,37 @@ def test_bot_set_and_custody(T: Path, srv: stub.StubServer) -> None:
     check("nan DISCORD_RIG_TIMEOUT refused", rc_to_nan, 2)
 
 
+# Callers that are not attended (comms' is_attended): a `claude -p`, a job with no session and no tty, the rig's own
+# scheduled run and a run with background tasks off, the last two inside a session that says it is attended.
+UNATTENDED_SHAPES = (
+    ("a claude -p (CLAUDE_CODE_SESSION_ATTENDED=0)", {"CLAUDE_CODE_SESSION_ATTENDED": "0"}),
+    ("no session and no tty", {}),
+    ("DISCORD_RIG_SCHEDULED", {"CLAUDE_CODE_SESSION_ATTENDED": "1", "DISCORD_RIG_SCHEDULED": "1"}),
+    ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", {"CLAUDE_CODE_SESSION_ATTENDED": "1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}),
+)
+
+
 def test_bot_pair(T: Path, srv: stub.StubServer) -> None:
     c = T / "c_pair"
     env = base_env(c, srv.base)
     cred = stub.BOT_CRED
     write_bot(c, {"token": cred, "bot_id": stub.BOT_ID})
 
-    rc_nt, _, _ = run_cli(["bot", "pair"], env)
-    check("bot pair refuses non-tty", rc_nt, 2)
+    rc_nt, _, _ = run_cli(["bot", "pair", "--id"], env)
+    check("bot pair --id (the hidden prompt) refuses non-tty", rc_nt, 2)
+    rc_ns, _, _ = run_cli(["bot", "pair", "--id"], base_env(c, srv.base, {"CLAUDE_CODE_SESSION_ATTENDED": "1"}))
+    check("bot pair --id (the hidden prompt) refuses inside a session", rc_ns, 2)
     rc_un, _ = run_pty(["bot", "pair"], base_env(c, srv.base, {"REGATTA_UNATTENDED": "1"}))
     check("bot pair refuses unattended", rc_un, 2)
+    # The landing review, 2026-12-14: only an attended session or the owner's terminal pairs; a typed id needs the terminal
+    for label, extra in UNATTENDED_SHAPES:
+        rc_x, _, _ = run_cli(["bot", "pair"], base_env(c, srv.base, extra))
+        check("bot pair refuses %s" % label, rc_x, 2)
+    rc_tid, _, _ = run_cli(["bot", "pair", "--replace", "--id", stub.OWNER_ID],
+                           base_env(c, srv.base, {"CLAUDE_CODE_SESSION_ATTENDED": "1"}))
+    check("bot pair --id <value> refuses inside a session", rc_tid, 2)
+    check("refused pairings leave bot.json unpaired",
+          "owner_id" in json.loads((c / "config/discord-rig/bot.json").read_text(encoding="utf-8")), False)
 
     # 403/50007 at Create DM
     srv.state.reset()
@@ -359,8 +380,9 @@ def test_bot_pair(T: Path, srv: stub.StubServer) -> None:
 
     # Solo app pairing succeeds
     srv.state.reset()
-    rc_ok, _ = run_pty(["bot", "pair"], env)
-    check("bot pair succeeds on solo app", rc_ok, 0)
+    rc_ok, out_ok, err_ok = run_cli(["bot", "pair"], base_env(c, srv.base, {"CLAUDE_CODE_SESSION_ATTENDED": "1"}))
+    check("bot pair succeeds on solo app from an attended session, no tty", rc_ok, 0)
+    has("bot pair from a session prints no owner id", out_ok + err_ok, stub.OWNER_ID, False)
     saved = json.loads((c / "config/discord-rig/bot.json").read_text(encoding="utf-8"))
     check("bot pair saves owner_id and dm_id", (saved.get("owner_id"), saved.get("dm_id")), (stub.OWNER_ID, stub.DM_ID))
 
@@ -416,6 +438,53 @@ def test_bot_pair(T: Path, srv: stub.StubServer) -> None:
     check("solo app omitting owner pairs with --id", rc_oo_ok, 0)
     _, out_oo_chk, _ = run_cli(["check"], env)
     has("check line 5 ok for solo app omitting owner with explicit pairing", out_oo_chk.splitlines()[4], "ok")
+
+
+def test_bot_set_from_vault(T: Path, srv: stub.StubServer) -> None:
+    """The owner, 2026-12-13: an attended session sets the credential from the vault file, read in the rig's own
+    process; an unattended run never does, and nothing the rig prints holds the credential."""
+    c = T / "c_vault"
+    vault = c / "vault.env"
+    sess = {"CLAUDE_CODE_SESSION_ATTENDED": "1", "DISCORD_RIG_VAULT_FILE": str(vault)}
+    env = base_env(c, srv.base, sess)
+    p_bot = c / "config/discord-rig/bot.json"
+    rc_nf, _, err_nf = run_cli(["bot", "set", "--from-vault"], env)
+    check("bot set --from-vault refuses with no vault file", (rc_nf, p_bot.exists()), (2, False))
+    vault.parent.mkdir(parents=True, exist_ok=True)
+    vault.write_text("DISCORD_BOT_TOKEN=%s\n" % stub.BOT_CRED, encoding="utf-8")
+    for label, extra in UNATTENDED_SHAPES:
+        rc_x, _, _ = run_cli(["bot", "set", "--from-vault"], base_env(c, srv.base, dict(extra, DISCORD_RIG_VAULT_FILE=str(vault))))
+        check("bot set --from-vault refuses %s" % label, (rc_x, p_bot.exists()), (2, False))
+    live = base_env(c, srv.base, sess)
+    live.pop("DISCORD_RIG_API")
+    rc_seam, out_seam, err_seam = run_cli(["bot", "set", "--from-vault"], live)
+    check("the vault seam is ignored on the live API: the config dir's file is read, none there",
+          (rc_seam, "regatta/secrets/discord-rig.env" in err_seam, str(vault) in out_seam + err_seam, p_bot.exists()),
+          (2, True, False, False))
+    for var in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED"):
+        vault.write_text("DISCORD_BOT_TOKEN=%s\n" % stub.BOT_CRED, encoding="utf-8")
+        rc_u, _, _ = run_cli(["bot", "set", "--from-vault"], base_env(c, srv.base, dict(sess, **{var: "1"})))
+        check("bot set --from-vault refuses under %s" % var, (rc_u, p_bot.exists()), (2, False))
+    vault.write_text("OTHER=1\nDISCORD_BOT_TOKEN=%s\nDISCORD_BOT_TOKEN=%s\n" % (stub.BOT_CRED, stub.BOT_CRED), encoding="utf-8")
+    rc_2, out_2, err_2 = run_cli(["bot", "set", "--from-vault"], env)
+    check("bot set --from-vault refuses a key held twice", (rc_2, p_bot.exists()), (2, False))
+    has("a refused vault read prints no credential", out_2 + err_2 + err_nf, stub.BOT_CRED, False)
+    vault.write_text("DISCORD_BOT_TOKEN=%s\n" % BAD_CRED, encoding="utf-8")
+    srv.state.echo_cred_on_401 = True
+    rc_401, out_401, err_401 = run_cli(["bot", "set", "--from-vault"], env)
+    srv.state.echo_cred_on_401 = False
+    check("bot set --from-vault refuses a 401 credential, nothing saved", (rc_401, p_bot.exists()), (2, False))
+    has("a 401 vault credential is not printed", out_401 + err_401, BAD_CRED, False)
+    vault.write_text("# the owner's\nexport DISCORD_BOT_TOKEN=\"%s\"\n" % stub.BOT_CRED, encoding="utf-8")
+    srv.state.reset()
+    rc_ok, out_ok, err_ok = run_cli(["bot", "set", "--from-vault"], env)
+    check("bot set --from-vault succeeds from an attended session, no tty", rc_ok, 0)
+    has("bot set --from-vault prints no credential", out_ok + err_ok, stub.BOT_CRED, False)
+    check("bot.json from the vault: mode 600, the bot's id",
+          (stat.S_IMODE(os.lstat(p_bot).st_mode), json.loads(p_bot.read_text(encoding="utf-8")).get("bot_id")),
+          (0o600, stub.BOT_ID))
+    rc_tty, _, _ = run_cli(["bot", "set"], env, stdin_text=stub.BOT_CRED + "\n")
+    check("bot set without --from-vault still refuses inside a session", rc_tty, 2)
 
 
 def test_check_eight_lines(T: Path, srv: stub.StubServer) -> None:
@@ -2128,6 +2197,7 @@ def main() -> int:
         test_stub_strictness(srv)
         test_bot_set_and_custody(T, srv)
         test_bot_pair(T, srv)
+        test_bot_set_from_vault(T, srv)
         test_check_eight_lines(T, srv)
         test_send_self(T, srv)
         test_send_cap_counts(T, srv)
