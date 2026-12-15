@@ -2214,6 +2214,39 @@ has "$T/out" "dispatch --end fop" "  directs to dispatch --end for a running bui
 hasnt "$T/out" "--cancel" "  never prints a no-op --cancel for a running build"
 hasnt "$T/out" "not confirmed" "  never says not confirmed"
 
+# logbook #1309 (#988, #3): this start ended the branch's warm run, and the queue still holds that run's build entry
+# live for the seconds its dispatch shell takes to write the end: the put is made again, never left unput
+cat > "$T/end-warm-ended" <<'SH'
+#!/bin/sh
+printf 'ending the warm run of %s (session s-warm, window %s) before its launch\n' "$1" "'w'"
+SH
+cat > "$T/dispatch-warm-race" <<SH
+#!/bin/sh
+n=\$(cat "$T/warm-race.n" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "$T/warm-race.n"
+if [ "\$n" -lt 3 ]; then
+  printf '%s\\n' '{"qid": "fleet:repo--fop", "result": "busy running on buildbox: a build step of the branch"}'
+  exit 3
+fi
+printf '%s\\n' '{"qid": "fleet:repo--fop", "result": "queued"}'
+SH
+chmod +x "$T/end-warm-ended" "$T/dispatch-warm-race"
+rm -f "$T/warm-race.n"
+AUTOFINISH_SEND_BUDGET=90 AUTOFINISH_WARM_PUT_PAUSE=1 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM="$T/end-warm-ended" \
+  CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-warm-race" \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "a put racing the warm run it ended: exit 0"
+check "$(cat "$T/warm-race.n")" "3" "  put again while the ended run's build entry is live, then queued"
+has "$T/out" "the queue still holds the ended warm run's build entry" "  saying why it puts again"
+has "$T/out" "queued: fleet:repo--fop" "  the finish is put"
+hasnt "$T/out" "held: busy running" "  never held over its own ended run"
+hasnt "$T/out" "not confirmed" "  never says not confirmed"
+# the same answer with no warm run ended here is a live build's: held at once, one put
+rm -f "$T/warm-race.n"
+AUTOFINISH_WARM_PUT_PAUSE=1 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed \
+  AUTOFINISH_DISPATCH="$T/dispatch-warm-race" \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "  a live build it did not end: held, exit 0"
+check "$(cat "$T/warm-race.n")" "1" "  one put, no retry"
+has "$T/out" "held: busy running on buildbox: a build step of the branch" "  held, word for word"
+
 printf '#!/bin/sh\ncat "%s"\nexit 3\n' "$T/ans.json" > "$T/dispatch-ans"; chmod +x "$T/dispatch-ans"
 ans_json() { python3 -c 'import json,sys; print(json.dumps({"qid": "fleet:repo--fop", "result": sys.argv[1]}))' "$1" > "$T/ans.json"; }
 for ans in "busy queued: a build step of the branch waits" "ran aaaaaaa on buildbox: its end not recorded yet" \

@@ -4844,6 +4844,11 @@ OWN_FRESH_S = int(os.environ.get("AUTOFINISH_OWN_FRESH_S") or 600)   # the varia
 # OWN_FRESH_S: a claim this soon after its put, on the putting host, is the put's own handover: its caller's lock and
                     # its tree as they are; later, the caller may be at work again, and the start judges both as any
 _PUT = [False]      # the put was sent: a crash after it exits not confirmed, never "nothing ran"
+# enqueue's put after this start ended the branch's warm run: the queue's answer while that run's build entry is still
+# live (dispatch-queue's apply_op), and how often and how far apart the put is made again while it is (#1309)
+WARM_BUSY_RE = re.compile(r"^busy (?:claimed|waiting|running) on \S+: a build step of the branch$")
+WARM_PUT_TRIES = 4
+WARM_PUT_PAUSE = int(os.environ.get("AUTOFINISH_WARM_PUT_PAUSE") or 10)   # the variable is the suites'
 
 
 def queue_home():
@@ -5147,6 +5152,23 @@ def enqueue(t, args, by, via):
         return r, d if isinstance(d, dict) else {}
 
     r, d = put_once()
+    tries = 1
+    while (r is not None and r.returncode == 3 and getattr(t, "warm_stopped", False) and tries < WARM_PUT_TRIES
+           and WARM_BUSY_RE.match(str(d.get("result") or ""))):
+        # This start ended the branch's warm run, and the queue still holds that run's build entry live: the ended
+        # run's dispatch shell writes its end (a built park, which a finish put takes) a few seconds after end_warm
+        # returns. Put again once that has had time, bounded, never a refusal or "not confirmed" over the race
+        # (logbook #1309, #988, #3: "ended the warm run … not confirmed … (exit 3)", the finish never put, twice
+        # on 2026-12-03..04; an identical call seconds later queued it).
+        try:
+            pause = left(t, WARM_PUT_PAUSE, floor=WARM_PUT_PAUSE + 15)
+        except OutOfTime:
+            break
+        print("autofinish-run: the queue still holds the ended warm run's build entry (%s): the put again in %d s"
+              % (d.get("result"), pause), file=say_out)
+        time.sleep(pause)
+        tries += 1
+        r, d = put_once()
     if r is None:
         return UNCONFIRMED_RC
     if r.returncode in (1, 6) and not d and not finish_runs_here():

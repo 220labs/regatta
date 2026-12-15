@@ -303,8 +303,12 @@ def prepare_handover(wt, run, check_origin=False):
         return None, None, "declined: the mode was %s at start; to land: run /finish on this branch" % (mode or "unreadable")
     text = run.get("last_answer") or ""
     end = v.common.ending(text)
-    if end[0] != "handed" and "\u26a0" not in text:
-        return None, None, "no launch — no hand-over: its last reply did not end on the hand-over line; to land: run /finish on this branch"
+    # The hand-over is judged from the run's state, not the words its last reply ended on (queue-robust, 2026-12-15):
+    # a clean vendor run (outcome clean: its check and review loop passed), its review record clean on this tip
+    # (collect), origin holding the tip, no D-item or open step the branch adds and no ask in the reply (ho.judge)
+    # lands as a hand-over does. Codex ends a turn on prose ("Next: ...") more often than on the hand-over line, and 5
+    # done, green builds of 2026-12-05..14 sat as "did not end on the hand-over line" until a person ran /finish.
+    # What the line still carries: only a handed line waives a built step's owed stamp (waivable below).
     try:
         if check_origin and v.git(wt, "status", "--porcelain"):
             return None, None, "no launch — %s has uncommitted changes; to land: run /finish on this branch" % wt
@@ -326,8 +330,6 @@ def prepare_handover(wt, run, check_origin=False):
         if hold:
             action = ho.next_action(hold) or "repair the named refusal, then retry the hand-over"
             return None, None, "no launch — %s; to land: %s" % (hold, action)
-        if end[0] != "handed":
-            return None, None, "no launch — no hand-over: its last reply did not end on the hand-over line; to land: run /finish on this branch"
         owed = ["%s %s" % r[:2] for r in waived_rows]
         data = collect(wt, run)
         # This is evidence for the queue, never a model message. Scan it whole

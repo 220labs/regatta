@@ -6149,7 +6149,8 @@ First step description.
         ad=SimpleNamespace(status=lambda *a,**kw:None,list=lambda:[],last_reply=lambda *a,**kw:None)
         for patch_run, want_sub in (
                 ({"dispatch_mode":"ask","last_answer":"Done."}, "mode is ask"),
-                ({"dispatch_mode":"default","last_answer":"Done."}, "did not end on the hand-over line"),
+                # no hand-over line: judged from state, so the open D1 holds it, never the reply's words
+                ({"dispatch_mode":"default","last_answer":"Done."}, "no launch — open for"),
                 ({"dispatch_mode":"default","last_answer":"Done.","ending":"requeued by dispatch --requeue",
                   "end_reason":"requeued by dispatch --requeue"}, "it was requeued (dispatch --requeue)")):
             st=self.state(); st.pop("launch",None); st.pop("ending",None)
@@ -6185,6 +6186,48 @@ First step description.
         self.assertIsNone(dq.finish_bad({"kind":"finish","repo":str(self.repo),"branch":self.state()["branch"],
                                          "tip":new_tip,"finish":{"by":"chain","rule":"M","merge":False,"hold":False,
                                                                  "from":"laptop","owed":["docs/design-2026-11-04.md S1"]}}))
+
+    def test_a_clean_vendor_build_hands_over_whatever_its_last_reply_says(self):
+        # queue-robust (2026-12-15): five clean Codex builds ended on prose ("Next: land the design, …") and sat as
+        # "did not end on the hand-over line" until a person ran /finish. A clean run with a clean review record and
+        # nothing open hands its landing over from its state; a reply that asks still holds.
+        import vendorhandover as hand
+        r=self.launch(CLEAN_REVIEWS="1",HANDOVER_LINE=v.common.HANDOVER_LINE)
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        real_run=subprocess.run
+        for answer in ("Next: land the design, then run the queueing handoff.",
+                       v.common.IDLE_PREFIX + "built and reviewed clean."):
+            with self.subTest(answer=answer):
+                st=self.state(); st.pop("launch",None); st["dispatch_mode"]="default"; st["last_answer"]=answer
+                v.save(self.record,st)
+                captured=[]
+                def run(argv,**kwargs):
+                    if str(B / "dispatch-queue") in list(map(str,argv)):
+                        captured.append(json.loads(argv[argv.index("--finish")+1]))
+                        return subprocess.CompletedProcess(argv,0,'{"result":"queued"}',"")
+                    return real_run(argv,**kwargs)
+                with patch.object(hand.subprocess,"run",side_effect=run):
+                    hand.handover(self.wt,self.record)
+                self.assertEqual(len(captured),1,self.state())
+                self.assertEqual((captured[0]["by"],captured[0]["rule"]),("handed","C"))
+                self.assertTrue(self.state()["launch"].startswith("queued"),self.state()["launch"])
+        for answer, want in ((v.common.WAITING_PREFIX + "pick a name for the module", "stops for"),
+                             ("Built it.\n\n\u26a0 the vault key is missing", "\u26a0 stop")):
+            with self.subTest(answer=answer):
+                st=self.state(); st.pop("launch",None); st["dispatch_mode"]="default"; st["last_answer"]=answer
+                v.save(self.record,st)
+                puts=[]
+                def held(argv,**kwargs):
+                    if str(B / "dispatch-queue") in list(map(str,argv)):
+                        puts.append(argv)
+                        return subprocess.CompletedProcess(argv,0,'{"result":"queued"}',"")
+                    return real_run(argv,**kwargs)
+                with patch.object(hand.subprocess,"run",side_effect=held):
+                    hand.handover(self.wt,self.record)
+                self.assertEqual(puts,[],"no put for a held reply")
+                launch=self.state()["launch"]
+                self.assertTrue(launch.startswith("no launch — ") and want in launch,launch)
+                self.assertIn("; to land: ",launch)
 
     def test_declared_cross_vendor_review_needs_a_ready_login(self):
         p=Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/features"

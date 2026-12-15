@@ -56,6 +56,12 @@
   verdict (#915); the DIRTY retake names a refused label write, never a push it did not try (#2136).
   `CHECK_CI_WAIT_S` stands in for `--ci-wait`'s minutes in the suites.
 
+- handover-gaps (2026-12-15): a clean vendor build hands its landing over from its state, whatever words its last reply
+  ended on (`vendorhandover.prepare_handover`): its outcome clean, its review record clean on the tip, no D-item or open
+  step the branch adds and no ask, ⚠ or Do-this-now in the reply (`handover.judge`, as dispatch's Claude road already
+  judged). Before, a Codex build that ended on prose ("Next: …") was declined "its last reply did not end on the
+  hand-over line" and sat until a person ran /finish (5 S6 stalls, 2026-12-05..14). Only a handed line still waives a
+  built step's owed stamp.
 - yard-host-agent-agent (2026-12-15): `yard-node up` and `add` refuse a named node whose `name` key holds its guest's
   own row, `<folder>-agent` (`add` before it writes anything), instead of passing `--host <folder>-agent-agent` to
   node-up, which failed against the row the node held and left its walk unwritten. The row stays `<name>-agent`, the
@@ -108,6 +114,12 @@
   `asklib.owner()` reads "owner", so a D-item "Relayed from <owner>" reads unsettled, keel reopens it and the
   hand-over judge refuses the build (a Codex builder's S15, 2026-12-14). Each builder takes it at its next
   `builder-host make`, which `check` shows as owed until then; it also addresses the builder's closing lines.
+
+- handover-gaps (2026-12-15): `autofinish-run`'s queue put no longer loses the finish to the warm run it just ended
+  (logbook #1309, #988, #3). While the ended run's build entry still reads live (`busy … on …: a build step of the
+  branch`, the seconds its dispatch shell takes to write the end), the put is made again, up to `WARM_PUT_TRIES` (4),
+  `WARM_PUT_PAUSE` (10 s) apart and inside the start's budget; it used to say "not confirmed … (exit 3)" or held, and
+  nothing put the finish. The same answer for a build this start did not end is held at once, as before.
 
 - lookout-unknown-sub (2026-12-13): `dispatch-queue has --repo R --each` answers the branches on stdin, a JSON line
   each (`branch`, `rc`, `line`, as `has --branch` answers it), from one read of each store, for keel's lookout, which
