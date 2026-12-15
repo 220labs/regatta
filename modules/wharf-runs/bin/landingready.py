@@ -681,6 +681,25 @@ def seed_commit(wt, raw, fork, topic, cfg=()):
     return git(wt, *cfg, "commit-tree", tree, "-p", fork, data=SEED_MESSAGE)
 
 
+def stop_marked(text):
+    """keel's stop_docs.marked, for a file that runs without keel: the `Stop-Doc: yes` line outside fenced code
+    (CommonMark: a fence closes on its own character, at least as long, indented at most 3 more), so a brief that
+    quotes the marker in an example is no stop doc that preparation then refuses for good (stop-docs review r2)."""
+    opener, indent = None, 0
+    for line in text.split("\n"):
+        if opener is None:
+            m = re.match(r"^(\s*)(`{3,}(?=[^`]*$)|~{3,})", line)
+            if m:
+                opener, indent = m.group(2), len(m.group(1))
+            elif line == "Stop-Doc: yes":
+                return True
+        else:
+            m = re.match(r"^(\s*)(`{3,}|~{3,})\s*$", line)
+            if m and m.group(2)[0] == opener[0] and len(m.group(2)) >= len(opener) and len(m.group(1)) <= indent + 3:
+                opener = None
+    return False
+
+
 def prepare(wt, base, message, brief=None, identity=(), scan=None, hold=None, ask=None, keep_brief=False, vault=None):
     """Curate one change, prove the tree, rebase, publish with an exact lease.
 
@@ -841,6 +860,11 @@ def prepare(wt, base, message, brief=None, identity=(), scan=None, hold=None, as
             older = [[n, git(wt, "show", "HEAD:" + n, strip=False)] for n in gone
                      if Path(n).with_suffix(".md").as_posix() != remove]
             older_tip = raw
+        # Saving intent preserves step obligations, but is not proof that owner answers were folded.
+        # Refuse before recording preparation or removing any current/older stop brief.
+        for n in gone:
+            if n.endswith(".md") and stop_marked(git(wt, "show", "HEAD:" + n, strip=False)):
+                raise Refused("stop doc: %s — fold owner answers into their sources before preparation" % n)
         if brief is not None and isinstance(prior, dict) and prior.get("branch") == branch and prior.get("brief_path"):
             # a new brief (the next step's, chained on): the last preparation's brief and the older ones it took leave
             # the receipt's intent, so their obligations ride on as `carried` (round 2's verifier, item 8)

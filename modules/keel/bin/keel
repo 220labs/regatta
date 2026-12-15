@@ -5094,7 +5094,7 @@ def landing_answers(where, base=None):
     return out
 
 
-def landing(where, base=None):
+def landing(where, base=None, startup=False):
     feedback = landing_feedback(where)
     for why in feedback:
         print("pending board feedback: %s" % why)
@@ -5108,7 +5108,11 @@ def landing(where, base=None):
     answers = landing_answers(where, base)
     for why in answers:
         print(why)
-    if found or cut or feedback or answers:
+    top, briefs = landing_briefs(where, base)
+    stops = load_lib("stop_docs").landing(keel_self(), top, briefs or [], startup=startup)
+    for why in stops:
+        print(why)
+    if found or cut or feedback or answers or stops:
         return 1
     print("landing: no brief on this branch names an open step")
     return 0
@@ -5289,13 +5293,13 @@ def links_through(path, top):
     return found
 
 
-def landing_mark(where, base=None, dry=False):
+def landing_mark(where, base=None, dry=False, startup=False):
     """`keel landing --mark` (the comment above): mark each open step its rule proves, commit, then judge again."""
     top = Path(git(Path(where), "rev-parse", "--show-toplevel").stdout.strip())
     base = base or main_ref(top)
     found = landing_open(top, base)
     if not found:
-        return landing(top, base)
+        return landing(top, base, startup=startup)
     gd = git(top, "rev-parse", "--absolute-git-dir", check=False).stdout.strip()
     busy = next((m for m in GIT_BUSY if gd and (Path(gd) / m).exists()), None)
     branch = git(top, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
@@ -5512,8 +5516,12 @@ def landing_mark(where, base=None, dry=False):
         answers = landing_answers(top, base)
         for why in answers:
             print(why)
-        return 0 if not left and not cut and not feedback and not answers else 1
-    return landing(top, base)
+        _, briefs = landing_briefs(top, base)
+        stops = load_lib("stop_docs").landing(keel_self(), top, briefs or [], startup=startup)
+        for why in stops:
+            print(why)
+        return 0 if not left and not cut and not feedback and not answers and not stops else 1
+    return landing(top, base, startup=startup)
 
 
 # rabbit-holes S3 (D3-A): a step whose `after:` names an item answered with no listed option picked waits
@@ -14022,19 +14030,37 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         title = title.rstrip() + "…"
     base_cmd = cmd
 
-    def deploy(space_id):
+    def deploy(space_id, parent=None):
         cmd = list(base_cmd)
         cmd[3:3] = (["--space", space_id] if space_id else []) + ["--title", title]
+        kwargs = {}
+        if parent:
+            # Older folder-deploy CLIs do not forward --parent. Their generic call road passes it
+            # through to the same server tool; the Course page is a single fully inlined file.
+            payload = {"uuid": space_id, "parent": parent, "title": title,
+                       "version_name": "%s@%s" % (branch, sha[:7]),
+                       "files": [{"path": "index.html", "content": page}]}
+            if block:
+                payload["team"] = block["team"]
+            cmd = [cli, "call", "deploy", "-", "--json"]
+            kwargs["input"] = json.dumps(payload)
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, env=sheep_env(cli), timeout=timeout)
+            r = subprocess.run(cmd, capture_output=True, text=True, env=sheep_env(cli), timeout=timeout, **kwargs)
         except subprocess.TimeoutExpired:
             raise Stop("spacesheep deploy timed out after %ds" % timeout)
         try:
             res = json.loads(r.stdout)
         except ValueError:
             res = {}
-        return r, (res if isinstance(res, dict) else {})
+        return r, load_lib("stop_docs").deploy_reply(keel_self(), res)
     r, res = deploy(pin.get("space"))
+    # A different host has no saved base. The server names the live version in this precise refusal;
+    # build on that version once, preserving the server's conflict check if it moves again.
+    stops = load_lib("stop_docs")
+    parent = stops.live_parent(r, res)
+    if pin.get("space") and parent and (deadline is None or deadline - time.time() >= 2 * DEPLOY_TIMEOUT) \
+            and stops.live_is_older(keel_self(), cli, sheep_env(cli), pin["space"], parent, top, sha, timeout):
+        r, res = deploy(pin["space"], parent)
     # A pinned space the server no longer has (deleted on the page, or an account moved): the page
     # is deployed as a new one, once — a loop of the same refusal otherwise on every Stop hook
     # (M19). Only the CLI's own `✗` error line counts (its wording is unverified: any "not found"),
@@ -22516,6 +22542,18 @@ def seen_answered(was, gd, rel):
     return [d for d, a in (answers_in(gd, was.get("tip"), rel) or {}).items() if a.strip()] if was.get("tip") else []
 
 
+def keel_self():
+    """This module for a lib/ helper. A peer that loads keel by path (helm's backlog `load_peer`) never
+    registers it in sys.modules, so a `sys.modules` lookup by `__name__` raises KeyError there (stop-docs review r1)."""
+    m = sys.modules.get(__name__)
+    if m is not None and getattr(m, "load_lib", None) is load_lib:
+        return m
+    import types
+    ns = types.SimpleNamespace()
+    ns.__dict__.update(globals())
+    return ns
+
+
 def load_lib(name):
     """One of this module's lib/ files, by path (keel's own, never a copy elsewhere on sys.path)."""
     import importlib.util
@@ -25628,6 +25666,7 @@ def main(argv=None):
     op = sub.add_parser("open", help="every open post-mortem, doc with unanswered decisions and `Status: open` doc")
     op.add_argument("--root", default=os.environ.get("MEMO_ROOT", str(Path.home() / "projects")))
     op.add_argument("--json", action="store_true")
+    load_lib("stop_docs").register(sub)
     for name, h in (("line", "the hand-over line: [course] | [github] | [space] — [file]; starts what it links"),
                     ("url", "line under its old name"),
                     ("link", "the title and decision count, then the hand-over line"),
@@ -25706,6 +25745,7 @@ def main(argv=None):
     ld = sub.add_parser("landing", help="refuse (exit 1) when a brief this branch added names a step its doc has open (entry D6, S7)")
     ld.add_argument("where", nargs="?", default=".")
     ld.add_argument("--base", help="the ref the branch is compared with (default origin/main, else main)")
+    ld.add_argument("--startup", action="store_true", help="finish eligibility: allow committed owner answers ready to fold")
     ld.add_argument("--mark", action="store_true",
                     help="the lander's: mark done each open step whose build changed code and whose loop ended clean (stuck-ships S6)")
     ld.add_argument("--dry-run", action="store_true", help="--mark: say what it would mark; write nothing")
@@ -25917,10 +25957,13 @@ def main(argv=None):
             if not a.why:
                 raise Stop("light --write: --why \"<what put it on the light path>\" (the Gate line's why, M2)")
             return light_write(a.memo, a.why, review=a.review, session=a.session)
+        if a.cmd == "stop":
+            return load_lib("stop_docs").run(keel_self(), a)
         if a.cmd == "landing":
             if a.dry_run and not a.mark:
                 raise Stop("landing: --dry-run goes with --mark")
-            return landing_mark(a.where, a.base, dry=a.dry_run) if a.mark else landing(a.where, a.base)
+            return (landing_mark(a.where, a.base, dry=a.dry_run, startup=a.startup) if a.mark
+                    else landing(a.where, a.base, startup=a.startup))
         if a.cmd == "held":
             if bool(a.brief) == bool(a.doc):
                 raise Stop("held: --brief FILE|- or a doc, one of the two")

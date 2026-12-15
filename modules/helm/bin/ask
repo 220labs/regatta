@@ -5041,6 +5041,12 @@ def open_items(m, text, where="", top=None, ref="HEAD", rel=None, strict=False, 
     return opened
 
 
+def stop_marked(m, text):
+    """keel's stop_docs.marked, with keel's fence mask: a doc quoting `Stop-Doc: yes` in an example is no stop doc."""
+    lines = text.split("\n")
+    return any(l == "Stop-Doc: yes" and not f for l, f in zip(lines, m.fenced(lines)))
+
+
 def decision_fields(m, text, where="", unread=False, open_ids=()):
     """{item id: the fields the board's Decide feed reads} for a doc's open items (helm-board-ux S2:
     helmlib.doc_decisions — the item's section, its options, line, the steps that wait on it, its hash —
@@ -5050,7 +5056,8 @@ def decision_fields(m, text, where="", unread=False, open_ids=()):
     except Exception as e:
         print("ask poll: %s sections skipped (%s: %s)" % (where or "a doc", type(e).__name__, str(e)[:120]), file=sys.stderr)
         return {}
-    out = {k: dict(v, doc_title=helmlib.clip(doc["title"], 160), summary=doc["summary"]) for k, v in items.items()}
+    out = {k: dict(v, doc_title=helmlib.clip(doc["title"], 160), summary=doc["summary"],
+                   stop_doc=stop_marked(m, text)) for k, v in items.items()}
     if unread:   # K6, failing closed: guarded() may have missed a confidential repo
         out = {k: {f: x for f, x in v.items() if f not in helmlib.DOC_TEXT} for k, v in out.items()}
     return out

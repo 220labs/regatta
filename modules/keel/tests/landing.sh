@@ -285,3 +285,4 @@ printf 'Task: build S3\nSteps: S3 of docs/course.md\n' > "$R/docs/handoff/2026-1
 rc=0; "$B/keel" landing "$R" > "$T/nm-dup.out" || rc=$?
 ok "$rc $(grep -c '^must not met: .* S3, done, which names R1' "$T/nm-dup.out")" "1 1" "landing: the done duplicate that cuts a must is refused"
 echo "not met: $n checks, all passed"
+python3 "$B/../tests/stop_docs.py" "$B/keel" "$T"

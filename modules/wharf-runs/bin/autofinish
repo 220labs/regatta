@@ -2690,7 +2690,7 @@ def open_steps(wt, base):
     """Entry D6-A (S7): None when no brief the branch added names a step its Course doc has open,
     else the first such line from `keel landing` — a skip, never a start, and nothing written."""
     try:
-        r = subprocess.run([MEMO, "landing", "--base", base], cwd=str(wt), capture_output=True, text=True,
+        r = subprocess.run([MEMO, "landing", "--startup", "--base", base], cwd=str(wt), capture_output=True, text=True,
                            timeout=MEMO_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"keel landing unavailable: {type(e).__name__}"

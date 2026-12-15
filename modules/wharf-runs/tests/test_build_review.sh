@@ -12,6 +12,7 @@ export HOME="$T/home"; mkdir -p "$HOME"
 # a moved HOME drops CI's global identity: the suite's own (AGENTS.md Traps)
 printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$T/gitconfig"; export GIT_CONFIG_GLOBAL="$T/gitconfig"
 export BUILD_REVIEW_LOG="$T/log/build-review.jsonl"
+export MEMO_SHEEP_BIN="$T/no-space" MEMO_SHEEP_STATE="$T/sheep" MEMO_STATE_DIR="$T/memo"
 export BUILDERCOIN_PUBLISH=off   # a coin row's detached put onto the hosts ref (buildercoin's publish): none in a suite
 # the round cap is a config key (TODO.md [second-review]'s D2-B): the cases below the cap section were written at 5, so they keep it
 export REGATTA_CONFIG="$T/cfg"; mkdir -p "$(cfg_own wharf-runs)"
@@ -4069,7 +4070,10 @@ check "$(grep -c '^## Build fix round' "$PBRIEF") $(grep -c '^## D-list' "$PBRIE
 has "$(git -C "$PW" log -1 --format=%B)" "Ask: docs/handoff/2026-11-20-capdemo.md#D1" "  its commit's Ask: trailer, which ask poll turns into the board's card"
 check "$(cat "$PK/ask.calls")" "$(cd "$PW" && pwd -P)|relay $(cd "$PW" && pwd -P)/docs/handoff/2026-11-20-capdemo.md D1" "  relayed through bin/ask relay, by the brief's real path (a runner's TMPDIR is a link)"
 last=$(printf '%s\n' "$out" | tail -1)
-check "$last" "🛑 THIS SESSION IS WAITING FOR YOU — D1 in the brief (Cap park)" "  the run ends on the line the relay gave it"
+has "$last" "🛑 THIS SESSION IS WAITING FOR YOU — D1 in the brief (Cap park) — " "  the relay's closing line carries the doc handover"
+has "$last" "stop doc: no course" "  a missing Course page is named, never silently GitHub alone"
+has "$(cat "$PBRIEF")" "Stop-Source: D1 docs/plan.md#S1" "  the temporary stop names its source step"
+check "$(grep -c '^Stop-Doc: yes$' "$PBRIEF")" "0" "  never marked a stop doc: the answer's fix round prepares this brief, which a mark would refuse"
 check "$(kind "$last")" "waiting" "  a closing kind dispatch-rc's said_its_end ends the run on, in a minute"
 check "$(js "$(git -C "$PW" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["parked"]["road"]')" "ask" "  the record keeps the ask road"
 # the relay refused: the park's own WAITING line, naming the item

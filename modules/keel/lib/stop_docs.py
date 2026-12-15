@@ -1,0 +1,430 @@
+"""Temporary questions at a finish stop; answers keep their existing provenance gates."""
+import contextlib
+import datetime as dt
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+
+MARK = "Stop-Doc: yes"
+SOURCE = re.compile(r"^Stop-Source: (D\d+) (.+)$", re.M)
+TRAILER = "Stood-By: keel stop"
+# The marker's dispatch-brief twin: a stop doc is always its own `-ask.md`, never the branch's brief (traps-keel).
+ASK_SUFFIX = "-ask.md"
+# The words after a feedback marker on its own line: every form keel's FEEDBACK_HEAD_RE or FEEDBACK_LEAD_RE takes
+# (`**Open feedback:** fix X`, `## Open feedback: fix X`, `Open feedback goes below this line: fix X` too, review r3),
+# bar the templates' own text (`**Open feedback.** Anything the decisions miss goes here.`, "goes below this line").
+FEEDBACK_TEMPLATE_RE = re.compile(r"(?:goes below this line|anything the decisions miss goes here)\.?", re.I)
+
+
+class Unready(Exception):
+    """A fold that cannot be judged now (no provenance peer, a Save mid-write, a race): a wait that retries,
+    never the owner's hold, which only a missing, non-letter or unproven answer is (review r2)."""
+
+
+def marked(k, text):
+    """Whether a doc carries the Stop-Doc marker outside fenced code: a brief that quotes the marker in an
+    example is no stop doc (review r2; traps-keel's fenced-example trap)."""
+    lines = text.split("\n")
+    mask = k.fenced(lines)
+    return any(l == MARK and not mask[i] for i, l in enumerate(lines))
+
+
+def live_parent(result, body):
+    """Only the server's no-base refusal permits a retry; an ordinary conflict stays refused."""
+    if not result.returncode:
+        return None
+    message = str(body.get("message") or body.get("error") or "") + "\n" + result.stderr
+    if not ("no_base" in message or "this save names no parent" in message
+            or re.search(r"\bthis folder has no version\b[^\n]*\bto build on\b", message)):
+        return None
+    match = re.search(r"\bThe live version \(([0-9a-f]{7,64})\) was published by another\b", message)
+    return match.group(1) if match else None
+
+
+def live_is_older(k, cli, env, space, parent, top, sha, timeout):
+    """Whether building on the live version keeps every commit it shows. Keel names a version `<branch>@<sha7>`;
+    the retry goes ahead only when that commit is this host's own or an ancestor of it, so a host on an older
+    checkout never replaces a newer page another host deployed (review r1). Anything unreadable refuses."""
+    try:
+        r = subprocess.run([cli, "call", "list_versions", "-", "--json"], input=json.dumps({"uuid": space}),
+                           capture_output=True, text=True, env=env, timeout=timeout)
+        body = deploy_reply(k, json.loads(r.stdout)) if not r.returncode else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired, k.Stop):
+        return False
+    rows = body.get("versions") if isinstance(body, dict) else None
+    rows = rows if isinstance(rows, list) else []
+    row = next((v for v in rows if isinstance(v, dict)
+                and str(v.get("sha") or v.get("id") or "").startswith(parent)), None)
+    name = str((row or {}).get("version_name") or (row or {}).get("name") or "")
+    m = re.search(r"@([0-9a-f]{7,40})$", name)
+    if not m:
+        return False
+    return k.git(top, "merge-base", "--is-ancestor", m.group(1), sha, check=False).returncode == 0
+
+
+def deploy_reply(k, body):
+    """Folder deploy returns a plain object; `call deploy --json` returns an MCP tool result."""
+    if not isinstance(body, dict):
+        return {}
+    content = body.get("content")
+    text = "\n".join(c["text"] for c in content if isinstance(c, dict) and c.get("type") == "text"
+                     and isinstance(c.get("text"), str)) if isinstance(content, list) else ""
+    if body.get("isError"):
+        raise k.Stop("spacesheep deploy refused: %s" % (text[:200] or "MCP tool returned isError"))
+    if "content" not in body:
+        return body
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def register(sub):
+    p = sub.add_parser("stop", help="temporary owner questions: add, line or fold before landing")
+    verbs = p.add_subparsers(dest="stop_verb", required=True)
+    a = verbs.add_parser("add", help="append and commit an irreversible question; routine picks stay with the builder")
+    a.add_argument("--repo", default=".")
+    a.add_argument("--doc", help="add to this stop's existing docs/handoff/<date>-<topic>-ask.md (never the dispatch brief)")
+    a.add_argument("--source", required=True, help="source doc#Dn or doc#Sn; TODO.md for a new TODO line")
+    a.add_argument("--question", required=True)
+    a.add_argument("--option", action="append", required=True, help="A=plain-language option (repeat)")
+    a.add_argument("--recommend", required=True)
+    a.add_argument("--why", required=True, help="why this decision requires the owner")
+    for verb in ("line", "fold"):
+        a = verbs.add_parser(verb)
+        a.add_argument("doc")
+
+
+def path_in(k, top, rel):
+    p = top / rel
+    if Path(rel).is_absolute() or ".." in Path(rel).parts or not rel:
+        raise k.Stop("stop doc: a repository-relative path is required")
+    if any(q.is_symlink() for q in (p, *p.parents) if q != top.parent):
+        raise k.Stop("stop doc: linked paths are refused")
+    if not p.resolve().is_relative_to(top.resolve()):
+        raise k.Stop("stop doc: the path leaves its repository")
+    return p
+
+
+def single(k, value):
+    if not value.strip() or any(c in value for c in "\n\r\x00"):
+        raise k.Stop("stop doc: each question, option and reason must be one nonempty line")
+    return value.strip()
+
+
+def metadata(k, text):
+    if not marked(k, text):
+        raise k.Stop("stop doc: no Stop-Doc marker")
+    rows = SOURCE.findall(text)
+    if len({d for d, _ in rows}) != len(rows):
+        raise k.Stop("stop doc: duplicate Stop-Source item")
+    return dict(rows)
+
+
+def source(k, top, value):
+    rel, _, anchor = value.partition("#")
+    p = path_in(k, top, rel)
+    if tuple(x.lower() for x in p.relative_to(top).parts[:2]) == ("docs", "handoff") or p.suffix.lower() not in (".md", ".markdown"):
+        raise k.Stop("stop doc: source must be a durable design doc or TODO.md")
+    try:
+        text = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if rel != "TODO.md" or anchor:
+            raise k.Stop("stop doc: source %s is missing" % rel)
+        text = "# TODO\n"
+    except (OSError, UnicodeError):
+        raise k.Stop("stop doc: source %s does not read" % rel)
+    if rel == "TODO.md" and not anchor:
+        return p, text, None
+    if not re.fullmatch(r"[DS]\d+", anchor):
+        raise k.Stop("stop doc: source must name a D-item or step, or TODO.md")
+    entries = k.parse(text)[1] if anchor.startswith("D") else k.keel_parse(text.split("\n"))["steps"]
+    hits = [x for x in entries if x["id"] == anchor]
+    if len(hits) != 1:
+        raise k.Stop("stop doc: source %s has no unique %s" % (rel, anchor))
+    return p, text, hits[0]
+
+
+def feedback_at(k, text):
+    """keel's own feedback section: the first unfenced marker after the last D-item. The first marker anywhere
+    took a reply-thread marker above the D-list, put new questions above it and held the fold for good (review r2).
+    A doc keel cannot parse (a D-id twice, as a brief build-review park writes into can hold) falls back to the
+    first unfenced marker, so the hold still reads instead of raising."""
+    try:
+        return k.parse(text)[2]
+    except k.Stop:
+        lines = text.split("\n")
+        return next(iter(k.feedback_markers(lines, k.fenced(lines))), None)
+
+
+def marker_words(k, line):
+    """The owner's words on a feedback marker's own line, after the marker keel matched; '' for none or a template."""
+    m = k.FEEDBACK_HEAD_RE.match(line) or k.FEEDBACK_LEAD_RE.match(line)
+    if not m:
+        return ""
+    rest = re.sub(r"[\s*_]+$", "", re.sub(r"^[\s*_.:#\u2014\u2013-]+", "", line[m.end():]))
+    return "" if not rest or FEEDBACK_TEMPLATE_RE.fullmatch(rest) else rest
+
+
+def feedback_words(k, lines, at):
+    """Whether the section at `at` holds owner words: any line below the marker, or words on the marker's own line."""
+    if at is None:
+        return False
+    return bool(marker_words(k, lines[at])) or any(l.strip() for l in lines[at + 1:])
+
+
+def insert(k, text, block):
+    """Generated questions precede the first unfenced feedback marker, preserving every owner word."""
+    lines, at = text.split("\n"), feedback_at(k, text)
+    before = "\n".join(lines[:at]) if at is not None else text
+    after = "\n".join(lines[at:]) if at is not None else ""
+    return before.rstrip() + "\n\n" + block.strip("\n") + "\n" + ("\n" + after if after else "")
+
+
+def commit(k, top, rel, subject, trailers):
+    # --only leaves unrelated staged work alone; literal paths cannot broaden the commit.
+    k.git(top, "--literal-pathspecs", "add", "--", rel)
+    k.git(top, "--literal-pathspecs", "commit", "--only", "-m",
+          subject + "\n\n" + "\n".join(trailers + [TRAILER]), "--", rel)
+
+
+def add(k, a):
+    top = Path(k.git(Path(a.repo), "rev-parse", "--show-toplevel").stdout.strip()).resolve()
+    branch = k.head_branch(top)
+    if not branch or not branch.startswith("claude/"):
+        raise k.Stop("stop doc: add requires an attached claude/* branch")
+    a.source = single(k, a.source)
+    source(k, top, a.source)
+    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
+    rel = a.doc or "docs/handoff/%s-%s%s" % (dt.date.today().isoformat(), topic, ASK_SUFFIX)
+    # Only an -ask.md: the branch's dispatch brief, marked, makes the answer's own fix round refuse to prepare
+    # (landingready removes the brief and refuses a marked one), so the owner's answer could never land (review r2).
+    # The brief is docs/handoff/<date>-<topic>.md (landingready's _brief_on), so a topic that itself ends in -ask
+    # (`…-paste-ask`) passes the suffix test: refuse that name too (review r3). An unmarked -ask.md under any other
+    # name is an ask doc written another way, and takes a question.
+    if (not rel.startswith("docs/handoff/") or not rel.endswith(ASK_SUFFIX)
+            or re.fullmatch(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md" % re.escape(topic), rel)):
+        raise k.Stop("stop doc: use docs/handoff/<date>-<topic>%s, never the branch's dispatch brief" % ASK_SUFFIX)
+    p = path_in(k, top, rel)
+    if k.git(top, "status", "--porcelain", "--", rel).stdout.strip():
+        raise k.Stop("stop doc: commit the existing brief before adding a question")
+    old = p.read_text(encoding="utf-8") if p.exists() else "# %s — stop questions\n" % topic
+    options = []
+    for raw in a.option:
+        letter, sep, words = raw.partition("=")
+        if not sep or not re.fullmatch("[A-Z]", letter) or letter in [x[0] for x in options]:
+            raise k.Stop("stop doc: options use unique A=words letters")
+        options.append((letter, single(k, words)))
+    if len(options) < 2 or a.recommend not in [x[0] for x in options]:
+        raise k.Stop("stop doc: supply two options and a listed recommendation")
+    items = k.parse(old)[1]
+    iid = "D%d" % (max([it["n"] for it in items] + [0]) + 1)
+    header = "\n\n" + MARK + "\n" if not marked(k, old) else "\n\n"
+    body = insert(k, old, header + "Stop-Source: %s %s\n\n## Stop question %s\n\n" % (iid, a.source, iid)
+            + "Source: [%s](<%s>).\n\n" % (a.source, os.path.relpath(top / a.source.partition("#")[0], p.parent)
+                                                      + ("#" + a.source.partition("#")[2] if "#" in a.source else ""))
+            + "- **%s — %s**\n" % (iid, single(k, a.question))
+            + "".join("  - %s — %s\n" % opt for opt in options)
+            + "\n  Reversible: no\n\n  Why the owner: %s\n\n  ➤ Recommended: %s\n\n  ➤ Answer:\n" % (
+                single(k, a.why), a.recommend))
+    errors, _ = k.lint(body)
+    if errors:
+        raise k.Stop("stop doc: lint refused the question: %s" % errors)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(body, encoding="utf-8")
+    commit(k, top, rel, "keel: record a stop question", ["Ask: %s#%s" % (rel, iid)])
+    print("stop doc: committed %s#%s" % (rel, iid))
+    return 0
+
+
+def handover(k, doc):
+    """Line plus named failure, including when line's own plan owes no Course part."""
+    out, err = io.StringIO(), io.StringIO()
+    old = os.environ.get(k.UNATTENDED_ENV)
+    os.environ[k.UNATTENDED_ENV] = old or "stop-doc"
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = k.line(doc)
+    except Exception as e:  # cq: broad-except a broken page still leaves a named handover failure
+        rc = 1
+        err.write(str(e) if isinstance(e, k.Stop) else type(e).__name__)
+    finally:
+        if old is None:
+            os.environ.pop(k.UNATTENDED_ENV, None)
+        else:
+            os.environ[k.UNATTENDED_ENV] = old
+    line = out.getvalue().strip()
+    if "[course](" not in line:
+        # Keep the diagnostic local: a gate's words may name a confidential scope. The shared
+        # comment and card get a named failure, alongside only the links line itself handed over.
+        line = (line + " | " if line else "") + "stop doc: no course — Course page unavailable; read keel line's diagnostics"
+        rc = 1
+    return rc, line, err.getvalue().strip()
+
+
+def landing(k, top, briefs, startup=False):
+    """A foldable question may start finish; no temporary question belongs on main."""
+    out = []
+    for rel, text in briefs:
+        if not marked(k, text):
+            continue
+        why = "fold owner answers into their sources and remove it before landing"
+        if startup:
+            try:
+                fold(k, str(top / rel), check_only=True, startup=True)
+            except k.Stop as e:
+                # the owner's hold, with its reason: an unanswered, free-text, agent-written or changed question
+                why = re.sub(r"^stop doc: ", "", str(e))
+            except FileNotFoundError:
+                # removed (a preparation's saved intent still names it) before its answers were folded: held
+                why = "removed before its owner answers were folded into their sources"
+            except (Unready, OSError, ValueError) as e:
+                # nothing the owner can answer: keel failing, which the lander and the sweep read as a wait (review r2)
+                raise k.Stop("stop doc %s not judged now: %s" % (rel, re.sub(r"^stop doc: ", "", str(e))))
+            else:
+                continue
+        out.append("stop doc: %s — %s" % (rel, why))
+    return out
+
+
+def owner_pick(k, br, top, rel, branch, it):
+    cls, pick = k.item_pick_of(it)
+    if cls == "recommended":
+        pick = k.rec_letter(it)
+    if cls not in ("letter", "recommended") or not pick:
+        raise k.Stop("stop doc: %s needs the owner's listed pick" % it["id"])
+    hit = lambda xs: next((x for x in xs if x["id"] == it["id"]), None)
+    why = br.answer_source(top, rel, branch, hit, it)
+    if why:
+        raise k.Stop("stop doc: %s has no owner answer provenance — %s" % (it["id"], why))
+    sha, _, _, iid, path = br.answer_writer(top, rel, branch, hit, br.fold(it.get("answer")))
+    if sha is None:
+        raise Unready("stop doc: question changed while folding")
+    (_, blob), = k._blobs_at(top, ["%s:%s" % (sha, path)])
+    original = next((x for x in k.parse(blob or "")[1] if x["id"] == iid), None)
+    options = lambda x: [(o[0], o[1]) for o in x["options"]]
+    if not original or options(original) != options(it) or (cls == "recommended" and k.rec_letter(original) != pick):
+        raise k.Stop("stop doc: %s's options changed since the owner answered" % it["id"])
+    return pick
+
+
+def check_steps(k, top, rel, text):
+    # The ordinary finish checks a brief before removing it; folding cannot erase that obligation.
+    opened = [pair for pair in k.brief_step_pairs(text) if k.pair_open(top, *pair)]
+    if opened or any(row[0] == rel for row in k.landing_open(top)):
+        raise k.Stop("stop doc: the reused brief still names an open step")
+    if any(row[0] == rel for row in k.landing_unmet(top)):
+        raise k.Stop("stop doc: the reused brief names a must not met")
+
+
+def fold(k, doc, *, check_only=False, startup=False):
+    """Fold a stop doc's owner answers into their sources and remove it. `startup` judges whether finish
+    may start: the owner's provenance still counts, but the Applied records and the open-step check are the
+    started finish's own work (curate.md writes them), so requiring them here would hold it forever (review r1)."""
+    p = Path(doc).absolute()
+    top = Path(k.git(p.parent, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
+    rel = p.relative_to(top).as_posix()
+    p = path_in(k, top, rel)
+    if not rel.startswith("docs/handoff/") or p.suffix != ".md":
+        raise k.Stop("stop doc: fold requires a temporary docs/handoff/ markdown doc")
+    branch = k.head_branch(top)
+    if not branch or not branch.startswith("claude/"):
+        raise k.Stop("stop doc: fold requires an attached claude/* branch")
+    head = k.git(top, "rev-parse", "HEAD").stdout.strip()
+    if k.git(top, "status", "--porcelain", "--", rel).stdout.strip():
+        raise Unready("stop doc: commit the answers and Applied records before folding")
+    text = p.read_text(encoding="utf-8")
+    sources = metadata(k, text)
+    lines, items, _ = k.parse(text)
+    # Settling Open feedback is the started finish's work (curate.md), so it holds the prune, never the start (review r2)
+    if not startup and feedback_words(k, lines, feedback_at(k, text)):
+        raise k.Stop("stop doc: fold open feedback into its source before pruning")
+    if not items or set(sources) != {it["id"] for it in items}:
+        raise k.Stop("stop doc: every item must name its Stop-Source before the brief can be removed")
+    br_path = k._common().tool("build-review")
+    if not br_path:
+        raise Unready("stop doc: build-review is required to verify owner answer provenance")
+    br = k._common().load_source("stop_answer_provenance", br_path)
+    if not startup:
+        check_steps(k, top, rel, text)
+    changes, originals = {}, {}
+    for it in items:
+        pick = owner_pick(k, br, top, rel, branch, it)
+        replies = [l for l in k.replies_under(it, lines) if not (k.NOPICK_RE.match(l) or k.PICKED_RE.match(l))]
+        record = k.BUILD_RECORD_RE.fullmatch(replies[-1]) if replies else None
+        if startup:
+            continue
+        if not record or record.group(1) != pick:
+            raise k.Stop("stop doc: %s needs > **Applied.** Built on %s. after acting on the answer" % (it["id"], pick))
+        target, original, entry = source(k, top, sources[it["id"]])
+        if target == p:
+            raise k.Stop("stop doc: an answer must outlive this temporary document")
+        originals.setdefault(target, original if target.exists() else None)
+        current = changes.get(target, original)
+        # Put the durable answer beside the source item/step, keeping its own Answer box intact.
+        words = next(o[1] for o in it["options"] if o[0] == pick)
+        # one quoted line: an answer box keeps every line typed, and a note on its own line fell out of the quote (review r2)
+        note = "> **Stop answer (%s).** %s — %s. Applied: %s.\n" % (
+            dt.date.today().isoformat(), it["title"], " ".join(it["answer"].split()), words)
+        if entry is None:
+            current = current.rstrip() + "\n\n" + note
+        else:
+            anchor = sources[it["id"]].partition("#")[2]
+            # Reparse after each earlier insertion: displayed ids inside examples are not anchors.
+            ls, decisions, _ = k.parse(current)
+            steps = k.keel_parse(ls)["steps"]
+            entries, pos = (decisions, "start") if anchor.startswith("D") else (steps, "line")
+            at = next(x[pos] for x in entries if x["id"] == anchor)
+            mask = k.fenced(ls)
+            boundaries = {x["start"] for x in decisions} | {x["line"] for x in steps}
+            # a heading, a feedback marker (a lead form too) or a thematic break ends the item: the note never lands
+            # inside the owner's feedback section (review r2)
+            boundaries.update(i for i, l in enumerate(ls) if not mask[i] and re.match(r"^#{1,6} |^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$", l))
+            boundaries.update(k.feedback_markers(ls, mask))
+            end = min((i for i in boundaries if i > at), default=len(ls))
+            records = [i for i in range(at + 1, end) if not mask[i]
+                       and (k.BUILD_RECORD_RE.fullmatch(ls[i]) or k.STAND_RECORD_RE.fullmatch(ls[i]))]
+            if records:
+                end = records[-1]   # preserve a source D-item's final stand/build record
+            ls[end:end] = [note.rstrip(), ""]
+            current = "\n".join(ls).rstrip() + "\n"
+        changes[target] = current
+    sidecars = [path_in(k, top, p.with_suffix(ext).relative_to(top).as_posix()) for ext in (".review", ".save")]
+    if any(q.is_dir() for q in sidecars):
+        raise k.Stop("stop doc: a sidecar is a directory, not a review or Save")
+    # A Save arriving during the provenance walk must not be pruned with the older answers.
+    if p.read_text(encoding="utf-8") != text or k.git(top, "rev-parse", "HEAD").stdout.strip() != head:
+        raise Unready("stop doc: question changed while folding; read the new words first")
+    if any((q.read_text(encoding="utf-8") if q.exists() else None) != old for q, old in originals.items()):
+        raise Unready("stop doc: source changed while folding; read the new words first")
+    if check_only:
+        return 0
+    # Validate every item before changing a source or deleting the ask.
+    for target, body in changes.items():
+        target.write_text(body, encoding="utf-8")
+    p.unlink()
+    for q in sidecars:
+        if q.exists():
+            q.unlink()
+    print("stop doc: folded %s; removed %s — commit the sources and deletion together" % (", ".join(sources), rel))
+    return 0
+
+
+def run(k, a):
+    if a.stop_verb == "add":
+        return add(k, a)
+    if a.stop_verb == "fold":
+        try:
+            return fold(k, a.doc)
+        except Unready as e:
+            raise k.Stop(str(e))
+    rc, line, why = handover(k, a.doc)
+    print(line)
+    if why:
+        print(why, file=k.sys.stderr)
+    return rc

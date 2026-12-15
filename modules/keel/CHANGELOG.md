@@ -52,6 +52,19 @@
   it as after any deploy, their drafts kept. Any other change, a page format, a doc with figures, a pin whose renames
   hold a repeated line, a diagram owed, a Team page or a refused version takes the whole deploy, in the same call.
   PAGE_FMT 24.
+- `keel stop add|line|fold` commits temporary stop questions, requires an answerable Course link,
+  and folds acted-on owner answers into their sources before removing the ask. Landing refuses
+  surviving stop docs; builder-written answers keep the existing provenance refusal. A page
+  update from another host builds on the live parent named by a missing-base refusal, once, and
+  only when that version's commit is this host's own or an ancestor of it (an older checkout never
+  replaces a newer page). Startup eligibility admits an owner-answered question before its Applied
+  record, which the started finish writes; final landing also checks saved intent. Keel resolves
+  itself for its lib helpers without `sys.modules`, so a peer that loads it by path (helm's backlog) works.
+  Folding uses parsed decision and step positions, preserving fenced examples and final source records.
+  Cross-host deploys recognize Spacesheep 1.44.0's folder-without-a-version refusal and unwrap
+  `call deploy --json`'s MCP text payload. Tool errors and unreadable payloads leave the pin unchanged;
+  ordinary parent conflicts still receive no retry.
+
 - `plumb_where` no longer refuses a branch that diverged from origin: the take-in (a page Save, a board answer) is
   committed onto origin's tip and pushed there, this host's branch and any worktree with it out left as they are for a
   session to settle (the owner, 2026-12-13: answers refused "diverged" never reached the doc). A push that fails keeps

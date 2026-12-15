@@ -69,6 +69,17 @@
   `.claude/workflow.json` in the core's suites alone (`ROOT_READERS`; the core's `classes.sh` reads it), instead of
   the whole line (docs/ci-churn-2026-12-13.md).
 
+- Owner stops preserve their stop doc's Course handover outside the clipped PR quote and in
+  the ended-run detail, relayed stops too; a stop that asks no D-item (a PR's tap, a Do-this-now step)
+  carries no stop-doc line, and an older, fully answered stop doc is not handed over again. Cap parks
+  name the source step and include the Course line or a named page failure in their closing line,
+  without marking their brief a stop doc (the answer's fix round prepares that brief).
+  Autofinish starts finish for owner-answered questions; an unanswered stop doc is the owner's hold
+  (`DEAD_ROAD_RC`), never a retrying wait. Preparation refuses to remove
+  a marked stop brief, including an older brief of the same topic, before its answers are folded.
+  An ordinary fix-round park still dispatches when optional Keel is absent. The owner-question road
+  reports the unavailable Course page and retains the findings without guessing a D-item number.
+
 - codex-sandbox-tmp (2026-12-12): a Codex build's, harness run's or Orca worker's scratch (its TMPDIR) is made, on a
   Mac, under the home folder's `.rcx/<checkout digest>` (`codex.scratch_parent`), on HOME's walk, instead of in
   `/private/var/folders` or `/private/tmp`, which the fence denies whole. A denied root refuses its own `stat`, and

@@ -839,6 +839,12 @@ def keel_stub(status=STATUS_OK, landing=None):
                 "case \"$1 $2\" in\n"
                 "  'stand --list') { [ $# -eq 4 ] && [ \"$3\" = --base ]; } || bad \"$@\"; exec %(keel)s \"$@\" ;;\n"
                 "  'landing --base') [ $# -eq 3 ] || bad \"$@\"; %(landing)s ;;\n"
+                # autofinish-run asks keel's startup view (stop docs an owner answered may start the finish)
+                "  'landing --startup') case \"$3\" in\n"
+                "    --base) [ $# -eq 4 ] || bad \"$@\"; %(landing)s ;;\n"
+                "    --mark) { [ $# -eq 5 ] && [ \"$4\" = --base ]; } || { [ $# -eq 6 ] && [ \"$4 $5\" = '--dry-run --base' ]; } "
+                "|| bad \"$@\"; exec %(keel)s \"$@\" ;;\n"
+                "    *) bad \"$@\" ;;\n  esac ;;\n"
                 "  'landing --mark') { [ $# -eq 4 ] && [ \"$3\" = --base ]; } || { [ $# -eq 5 ] && [ \"$3 $4\" = '--dry-run --base' ]; } "
                 "|| bad \"$@\"; exec %(keel)s \"$@\" ;;\n"
                 "  'stand --apply') { [ $# -eq 3 ] && [ -f \"$3\" ]; } || bad \"$@\"\n"

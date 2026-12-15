@@ -1290,7 +1290,7 @@ def ask_frame(repo, branch, rel):
 # its first line and the worktree on this host (the VS Code link), the steps that wait on it, its content hash,
 # the branch's tip and time, and the doc's title and Summary (moved onto the doc's group in `queue`).
 ASK_FIELDS = ("section", "options", "line", "step_waits", "hash", "worktree", "sha", "summary", "doc_title", "reopened",
-              "tier", "rec", "tradeoffs", "pick_mode")   # keel's tier and recommended letter or set, as the poll read them
+              "tier", "rec", "tradeoffs", "pick_mode", "stop_doc")   # keel's tier and recommended letter or set, as the poll read them
 
 
 def ask_key(repo, branch, rel, item):
@@ -1316,11 +1316,15 @@ def poll_cards(states=None):
     unread = helmlib.guard_unread()
     for a in helmlib.newest_per_item(rows):
         course, github = ask_links(a.get("repo"), a.get("branch"), a.get("rel"))
+        frame, course_from = ask_frame(a.get("repo"), a.get("branch"), a.get("rel")), ask_page_from(a.get("repo"), a.get("branch"), a.get("rel"))
+        if a.get("stop_doc") and course_from:
+            # a temporary question needs its own answer form, never a sibling branch's page; its name and frame go
+            # with the link, as absorb_polled drops them, or board.js's fallback labels GitHub as that page (review r2)
+            course = frame = course_from = None
         out.append(_card("ask", a.get("title") or a.get("item"), helmlib.columns()[0], repo=a.get("repo"), ref="%s#%s" % (a.get("rel"), a.get("item")),
                          label=None if unread else ask_label(a.get("title")),
                          branch=a.get("branch"), reversible=a.get("reversible"), recommended=a.get("recommended"),
-                         course=course, github=github, frame=ask_frame(a.get("repo"), a.get("branch"), a.get("rel")),
-                         course_from=ask_page_from(a.get("repo"), a.get("branch"), a.get("rel")),
+                         course=course, github=github, frame=frame, course_from=course_from,
                          _hash_ids={"course": ask_here(a.get("repo"), a.get("branch"), a.get("rel"))},
                          key=ask_key(a.get("repo"), a.get("branch"), a.get("rel"), a.get("item")), rel=a.get("rel"), item=a.get("item"),
                          # an epoch, as the page's ago() reads: when the poll first saw the item, else its branch tip's time
@@ -3009,7 +3013,7 @@ def decide_queue(cards, later_rows=()):
                             "title": c.get("doc_title") or c.get("rel"), "summary": c.get("summary"),
                             "ship": ship, "ship_id": sid, "mode": doc_mode(c.get("branch"), c.get("repo"), first=top),
                             "course": c.get("course"), "course_from": c.get("course_from"),
-                            "github": c.get("github"), "frame": c.get("frame"),
+                            "github": c.get("github"), "frame": c.get("frame"), "stop_doc": c.get("stop_doc"),
                             "worktree": c.get("worktree"), "items": [], "open": 0, "waits": [], "oneway": 0, "oldest": None}
             elif c.get("plan_id") and not docs[dk].get("ship_id"):
                 ship, sid, top = _doc_ship(c, True)
@@ -3017,7 +3021,7 @@ def decide_queue(cards, later_rows=()):
             g = docs[dk]
             if c.get("course") and not g.get("course"):
                 g["course_from"] = c.get("course_from")
-            for mf in ("summary", "course", "github", "frame", "worktree"):
+            for mf in ("summary", "course", "github", "frame", "worktree", "stop_doc"):
                 if c.get(mf) and not g.get(mf):
                     g[mf] = c[mf]
             if c.get("doc_title") and g.get("title") == g.get("rel"):
@@ -3084,6 +3088,9 @@ def absorb_polled(cards, polled):
         took.add(id(row))
         c.update({f: row[f] for f in ASK_FIELDS + ("frame", "repo", "branch", "course", "github", "key")
                   if row.get(f) not in (None, "", [])})
+        if row.get("stop_doc") and not row.get("course"):
+            for field in ("course", "course_from", "frame"):
+                c.pop(field, None)
         if row.get("course"):   # with its link, whose page it is: the poll's row may have its own where the task's had none
             c["course_from"] = row.get("course_from")
         if c.get("updated") is None:   # a ship's ask keeps when it was opened; the poll's is the branch tip's time
@@ -4696,11 +4703,11 @@ def reports_view(prs, at, empty=False, covered=()):
 AGE_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:s|m|min|h|d|w)\b")   # `m`: stalls' _ago ("gone 37m")
 BOARD_SIG_KEYS = ("column", "kind", "repo", "ref", "url", "doc", "session", "run", "course", "course_from", "github", "guarded",
                   "hash", "recommended", "reversible", "reopened", "plan_id", "plan_ids",   # S2: a new version; a ship gains or loses a polled decision
-                  "tier", "rec", "pick_mode")   # keel's tier and answer shape can move without the hash
+                  "tier", "rec", "pick_mode", "stop_doc")   # keel's tier and answer shape can move without the hash
 # card_hash's own keys: BOARD_SIG_KEYS before S11 widened it. A missing key still hashes as null, so S11's tier and rec in
 # card_hash would move the digest of every card without its own hash (a stall, a PR, a memo) and bring every Later row
 # stored before back at once (S11's fix round, the landing review)
-CARD_HASH_KEYS = tuple(k for k in BOARD_SIG_KEYS if k not in ("tier", "rec", "course_from", "pick_mode"))
+CARD_HASH_KEYS = tuple(k for k in BOARD_SIG_KEYS if k not in ("tier", "rec", "course_from", "pick_mode", "stop_doc"))
 
 
 def board_sig(st, eng=None):

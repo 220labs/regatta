@@ -55,6 +55,9 @@
   `backlog.json` alone, one background version that keeps `index.html` (`deploy_data`). A new page, a new space, an
   unrecorded address or a whole deploy older than a day still sends the whole page; the page reads its data at load
   as well as every 30 s.
+- Temporary stop questions carry their own Course page and GitHub links on the board. A missing
+  Course page is named on the card; a sibling branch's page cannot stand for the stop's answer form.
+
 - An answer is never left refused because this host's copy of its branch diverged from origin: keel now writes it onto
   origin's tip, and every answer an older drain refused "diverged" is taken again once. Each receipt carries the words
   given, and a card shows the answer last given for it, wherever it waits ("You answered here at 10:32: C · refused —

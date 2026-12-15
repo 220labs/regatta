@@ -697,7 +697,7 @@
     var safe = docCards(d).filter(function (c) { var t = tierOf(c); return stateOf(d, c) === 'owed' && t.tier === 'safe' && t.rec; }).length;
     return (dirty(d) ? '<button type="button" class="btn sm primary" data-act="savedoc" data-doc="' + esc(d.key) + '">Save this doc</button>' : '') +
       (safe ? '<button type="button" class="btn sm" data-take="' + esc(d.key) + '" title="Take the recommended pick on every safe decision in this doc, once">Take ' + safe + ' safe</button>' : '') +
-      vscodeBtn(d, null) + docLink(d);
+      vscodeBtn(d, null) + docLink(d) + (d.stop_doc && !d.course ? '<span class="dim">stop doc: no course — page unavailable</span>' : '');
   }
   function docBlock(d) {
     var sub = (String(d.summary || '').replace(/\s+/g, ' ').match(/^.*?[.!?](?=\s|$)/) || [String(d.summary || '')])[0];
@@ -841,7 +841,7 @@
         var dk = a.doc || String(a.key).split('#')[0];
         if (!map[dk]) {
           map[dk] = { key: dk, repo: a.repo || k.scope, branch: a.branch || '', rel: a.rel || '', title: a.doc_title || a.title || dk,
-                      ship: a.ship || null, ship_id: a.ship_id || null, mode: 'ask', course: a.course, course_from: a.course_from, github: a.github, worktree: a.worktree, items: [] };
+                      ship: a.ship || null, ship_id: a.ship_id || null, mode: 'ask', course: a.course, course_from: a.course_from, github: a.github, worktree: a.worktree, stop_doc: a.stop_doc, items: [] };
           out.push(map[dk]);
         }
         if (map[dk].items.indexOf(a.key) < 0) map[dk].items.push(a.key);

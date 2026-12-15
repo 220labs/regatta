@@ -120,9 +120,9 @@ Steps 2–5 in full: `wrap-up.md`; read it as step 2 starts.
    (rule: engineering): the project's homes, `/promote`, `/share`, a check or hook for a correction given twice.
 
 4. **⚠ Gate — no open items left.** Unattended, a done build handed to its landing: `unattended.md`'s step 4 part
-   first. Then `keel landing`: any exit but 0 — `open-steps.md`; a step still
-   open is an open item. Then one list from four sources: this session's asks (every prompt and the
-   conversation), the repo's open sections (`open-items:`), auto-memory notes saying "still open", and every line
+   first. Then `keel landing`: nonzero (a `stop doc:` line too) — `open-steps.md`.
+   An open step is an open item. List: this session's asks, the repo's open sections (`open-items:`),
+   auto-memory notes saying "still open", and every line
    `paste-paths` prints for the dated docs the branch changed. A finding a land-split carried (`build-review
    carried <this worktree>` exits 0) is no open item unless it is an S1. Empty: say "No open items". Not empty:
    **stop here, before Phase 2**: read `open-items.md` now, in full, and follow it.

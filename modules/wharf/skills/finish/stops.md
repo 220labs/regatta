@@ -2,6 +2,30 @@
 
 Part of the finish skill (`SKILL.md` beside this file). Read when a gate stops this run (a `⚠` block, attended or not): which closing line ends it and what its **Do this now** block holds. The reply is drafted and preflighted as step 10 says, sent before step 10 too.
 
+**Before an unattended stop asks the owner anything, commit its question in a light Course doc.** Decide routine,
+reversible details yourself and record the choice; only `Reversible: no` needs a new owner D-item. Let
+`keel stop add` create `docs/handoff/<date>-<topic>-ask.md`; never mark the branch's dispatch brief
+(`docs/handoff/<date>-<topic>.md`): the next build's preparation removes that brief, and refuses a marked one.
+A cap park keeps its own question in its brief, unmarked (build-review's park verb writes it, never a finish). One plain-language question per item, listed options,
+`➤ Recommended:`, an empty `➤ Answer:`, and its source design doc and step. Never quote a confidential scope name
+or an unsanitised gate diagnostic into a doc or card. For each decision:
+
+```bash
+keel stop add --repo . --source docs/design.md#S1 --question 'Which consequence should we accept?' --option 'A=the first consequence' --option 'B=the second consequence' --recommend A --why 'The irreversible tradeoff needs the owner'
+```
+
+Use `--doc <existing ask doc>` to add to this stop's `-ask.md`. The helper lints and commits the item with an `Ask:` trailer, so helm's
+ask poll puts its Course and GitHub links on a board card. Where there is no design
+doc, name `TODO.md` as the source and fold the answer into its settled record there. An existing cap park is already
+an owner decision; never create a second permission to spend past the cap.
+
+Run `keel stop line <doc>` after the commit. Copy its handover line unchanged into the ⚠ block and at the end of
+the owner's WAITING line (after the concrete next move and the doc's D-item). A missing Course part is a failure:
+keep the doc and report the helper's `stop doc: no course — <why>` beside the available links; never silently hand
+over GitHub alone or claim the owner can answer on a page that did not deploy. The launcher keeps the same line
+in its stop comment and ended-run detail. These temporary docs must be folded and removed before landing
+(`open-steps.md`, "Stop docs"); an owner answer still passes the existing provenance gate, never the session's own pick.
+
 A ⚠ stop's closing line: choose its line by who owns the next move (stuck-ships S7):
 
 - **The lander:** a machine-class stop (G1r's fix round, a login or API/limit relaunch, a conflicting

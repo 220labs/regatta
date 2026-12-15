@@ -64,6 +64,56 @@ check "$(load autofinish 'print(m._read_landing_mode("claude/x/2026-11-01-a", mo
       "('yolo', \"the run's mode hint\", False) ('default', 'the default', False)" \
       "  …and no helm: _read_landing_mode keeps mode_hint or default, never unreadable"
 
+check "$(load build-review 'import contextlib, io, os, subprocess
+from pathlib import Path
+from unittest.mock import patch
+root = Path(os.environ["HOME"]).parent
+repo = root / "park-repo"
+repo.mkdir()
+ident = root / "park-gitconfig"
+ident.write_text("[user]\nname = test\nemail = test" + chr(64) + "example.invalid\n")
+os.environ["GIT_CONFIG_GLOBAL"] = str(ident)
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+def g(*args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+g("init", "-q", "-b", "main")
+branch = "claude/laptop/2026-12-14-park"
+g("checkout", "-q", "-b", branch)
+brief = repo / "docs/handoff/2026-12-14-park.md"
+brief.parent.mkdir(parents=True)
+brief.write_text("# Build park\n\nTask: repair the change.\n")
+g("add", ".")
+g("commit", "-qm", "brief")
+calls = root / "park-dispatch.calls"
+dispatch = root / "park-dispatch"
+dispatch.write_text("#!/bin/sh\nprintf started >> " + str(calls) + "\n")
+dispatch.chmod(0o755)
+def record(session):
+    return dict(branch=branch, session=session, ended="today", outcome="cap", rounds=[])
+out, err = io.StringIO(), io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+        patch.object(m, "parks_since", return_value=(0, None)), \
+        patch.object(m, "session_parked", return_value=False), \
+        patch.object(m, "append", return_value=("park-sha", None)), \
+        patch.object(m, "park_tool", return_value=str(dispatch)):
+    d = record("first")
+    assert m.park(str(repo), d, branch, "demo", "first") == 0
+assert d["parked"]["road"] == "fix-round", out.getvalue() + err.getvalue()
+assert calls.read_text() == "started"
+assert "## Build fix round" in brief.read_text()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+        patch.object(m, "parks_since", return_value=(m.PARK_ROUNDS, None)):
+    d = record("second")
+    assert m.park(str(repo), d, branch, "demo", "second") == 0
+assert d["parked"]["road"] == "ask"
+assert "stop doc: no course" in err.getvalue(), err.getvalue()
+assert "no D-item written" in err.getvalue(), err.getvalue()
+assert calls.read_text() == "started"
+assert "➤ Answer:" not in brief.read_text()
+print("fix round dispatched once; absent Keel explicitly holds owner question")')" \
+      "fix round dispatched once; absent Keel explicitly holds owner question" \
+      "build-review park without keel dispatches an ordinary round and reports the missing owner-question peer"
+
 echo "G22: dispatch with no helm — its lookup (the prompt case is test_dispatch.sh's)"
 mkdir -p "$T/stub"; printf '#!/bin/sh\necho "$*" >> "%s/claude.calls"\n' "$T" > "$T/stub/claude"; chmod +x "$T/stub/claude"
 check "$(E bash -c 'here="$(cd "$(dirname "$1")/.." && pwd)"; eval "$(sed -n "/^core=\"\"; overlay=/,/^)\"$/p" "$1")"; echo "core=${core:+found} ask=[$p_ask] helm=[$p_helm] keel=[$p_keel] account=[$p_account]"' sh "$R/bin/dispatch" 2>&1 | sed "s|$T|T|g")" \

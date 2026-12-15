@@ -13,6 +13,9 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 6, every ru
 
 ## Steps 6–9
 
+A temporary stop doc (`Stop-Doc: yes`) is settled before step 6's check: `open-steps.md`, "Stop docs", which
+step 4's and step 6's `keel landing` send it to.
+
 6. `touch "$(git rev-parse --git-dir)/claude/finishing"` — the checkpoint hook stands down.
 
    **If this `/finish` is abandoned from here on — interrupted, or the session ends —

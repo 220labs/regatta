@@ -161,6 +161,44 @@ class Find(unittest.TestCase):
 
 
 class Cards(Base):
+    def test_ask_poll_carries_the_stop_marker_from_the_parsed_doc(self):
+        common = h.helmlib._common()
+        keel = common.load_source("board_stop_keel", str(MODULE.parent / "keel/bin/keel"))
+        ask = common.load_source("board_stop_ask", str(MODULE / "bin/ask"))
+        text = ("# Stop\n\nStop-Doc: yes\n\n- **D1 — Which data may go?**\n"
+                "  - A — keep it\n  - B — remove it\n\n  Reversible: no\n\n"
+                "  ➤ Recommended: A\n\n  ➤ Answer:\n")
+        fields = ask.decision_fields(keel, text)
+        self.assertTrue(fields["D1"]["stop_doc"])
+        self.assertTrue(fields["D1"]["options"])
+
+    def test_stop_card_needs_its_own_course_page(self):
+        cache = T / "cache/asks.json"
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_text(json.dumps({"asks": [{"repo": "demo", "branch": "claude/a/1-x", "rel": "docs/x.md",
+                                              "item": "D1", "title": "A stop question", "stop_doc": True}]}))
+        self.pins = {"demo@claude/a/0-old:docs/x.md": pin("old")}
+        before = h.poll_cards()[0]
+        self.assertIsNone(before.get("course"), "another branch's page cannot answer this stop")
+        self.assertNotIn("course_from", before, "a GitHub link is never labelled as the sibling's page (review r2)")
+        self.assertNotIn("frame", before)
+        self.assertTrue(before["stop_doc"], "the board names a missing Course page for a stop")
+        self.assertIn("/claude/a/1-x/", before["github"])
+        ship_card = dict(before, plan_id="ship", course=url("old"), frame="old-frame")
+        h.absorb_polled([ship_card], [before])
+        self.assertIsNone(ship_card.get("course"), "a ship's earlier link cannot mask the stop's missing page")
+        self.assertIsNone(ship_card.get("frame"))
+        plain = dict(before, stop_doc=False)
+        self.assertEqual(h.card_hash(before), h.card_hash(plain))
+        def snapshot(card):
+            return {"columns": [{"name": "owner", "cards": [card]}]}
+        self.assertNotEqual(h.board_sig(snapshot(before)), h.board_sig(snapshot(plain)))
+        self.pins[DOC] = pin("stop")
+        h._PINS[:] = []
+        after = h.poll_cards()[0]
+        self.assertEqual(after["course"], url("stop"))
+        self.assertEqual(after["github"], before["github"])
+
     def test_links(self):
         self.far({DOC: pin("far")})
         dp.poll()

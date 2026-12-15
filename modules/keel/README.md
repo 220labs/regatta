@@ -16,6 +16,23 @@ from an unchanged echo. Progress is recorded per commit; branch receipts recover
 before its pin update. A `save_prepare` callback may restore a retained item and return either its
 text or `(text, filtered_save)` before merging. Ordinary CLI pulls retain their combined commit.
 
+Owner questions at a finish stop use `keel stop add --source docs/design.md#S1 --question '…'
+--option 'A=…' --option 'B=…' --recommend A --why '…'` (one shell line). This commits a linted
+temporary handoff doc; `--doc <ask doc>` adds to one (never the branch's dispatch brief, which preparation removes). `keel stop line <doc>` hands it over and names
+a missing Course page explicitly. After an owner answer is acted on and its matching
+`> **Applied.** Built on A.` record committed, `keel stop fold <doc>` verifies provenance,
+folds each answer beside its source and removes the ask. Commit those changes together.
+Nonempty Open feedback, open steps and unmet musts in a reused brief must be settled first. Folding preserves
+the source item's own final record and removes the ask's `.review` and `.save` sidecars; a concurrent Save refuses
+the fold. An option changed since the owner's answer requires the owner to pick again.
+`Stop-Doc: yes` and each item's `Stop-Source: D1 docs/design.md#S1` identify these docs;
+all items in a reused brief need a source. `TODO.md` is the source when no design exists.
+`keel landing` refuses a surviving temporary doc, including marked saved intent whose file was removed.
+Startup callers use `keel landing --startup`: a committed owner answer with its provenance may start the
+finish, whose curation writes the Applied record and folds; nothing is written, and the final landing gate is unchanged.
+Folding requires wharf-runs' build-review
+for its existing owner provenance check; with that peer absent it refuses without writing.
+
 | Piece | What it does |
 | --- | --- |
 | `bin/keel` | the D-list: `choice` (a one-item scaffold), `lint`, `line` (the one hand-over line), `pull`, `status`, `step`, `list`, `open`, `build` and `serve` (the form), `sheep` (the page) |

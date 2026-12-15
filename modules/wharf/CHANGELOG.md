@@ -23,6 +23,13 @@
   (the tools shard). Linux PR CI spent 2,754 suite-hours in two days, a build's every round running the whole patch's
   scope (docs/ci-churn-2026-12-13.md).
 
+- Finish stops commit irreversible owner questions in temporary Course docs with source links;
+  the stop and WAITING line carry the page handover or a named Course failure. Curation folds
+  acted-on owner answers into their durable sources and removes each temporary ask before landing.
+  The finish spine keeps that curation instruction within its 16 KiB reattachment limit.
+  Lima fallback fixtures allow 60 seconds for their local digest and archive processes on a busy runner,
+  retaining the existing pin, replacement and download assertions.
+
 - finish-read-late: `/finish`'s spine opens a step's file when the run reaches that step, never ahead, one Read per
   file. It said "read it now" of each, and the first run on the spine opened eight of them by its sixth turn (four
   twice, a `cat` of two being cut at the Bash output cap), so it loaded nearly as much text as before the split.

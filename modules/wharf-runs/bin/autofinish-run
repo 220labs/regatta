@@ -1741,7 +1741,7 @@ def open_steps(af, t, mark=False, dry=False, would=None, here=None):
     (exit 1 lists them), after `landing --mark` when `mark` (stuck-ships S6: the lander's mark, which writes `done` only
     where the build changed code and its loop ended clean; `--dry-run` with `dry`, its `would mark:` lines appended to
     `would`). keel failing is a wait."""
-    args = ["landing"] + (["--mark"] + (["--dry-run"] if dry else []) if mark else []) + ["--base", base_of(t)]
+    args = ["landing", "--startup"] + (["--mark"] + (["--dry-run"] if dry else []) if mark else []) + ["--base", base_of(t)]
     # the mark waits up to 60 s on build-review and then writes and commits: never killed between the two (round 1)
     rc, out, err = keel_run(af, t, *args, timeout=150 if mark else None)
     if rc == 0:
@@ -1749,7 +1749,8 @@ def open_steps(af, t, mark=False, dry=False, would=None, here=None):
             would.extend(l for l in out.splitlines() if l.startswith("would mark:"))
         return [], None
     # a done step naming a must `not met:` is a refusal of keel's too (keel-requirements S6), never keel failing
-    left = [l for l in out.splitlines() if l.startswith(("open step:", "left:", "must not met:", "overruled:", "unread answer:"))]
+    left = [l for l in out.splitlines() if l.startswith(("open step:", "left:", "must not met:", "overruled:", "unread answer:",
+                                                          "stop doc:"))]
     fb = [l for l in out.splitlines() if l.startswith("pending board feedback:")]
     if rc == 1 and fb and not left and "Traceback" not in err and "\nmemo: " not in "\n" + err:
         # keel holds for board feedback a worktree's intake has not committed (the board-doc-feedback fix round's
@@ -1770,10 +1771,11 @@ def open_steps(af, t, mark=False, dry=False, would=None, here=None):
     # only a refusal that names its steps, with no traceback and no `memo:` error, is the owner's (round 1)
     if rc != 1 or not left or "Traceback" in err or "\nmemo: " in "\n" + err:
         return [], Refusal("keel %s did not answer (%s): the stand road waits" % (
-            " ".join(args[:2] if mark else args[:1]), (err.strip().splitlines() or ["exit %s" % rc])[-1][:160]))
+            "landing --mark" if mark else "landing", (err.strip().splitlines() or ["exit %s" % rc])[-1][:160]))
     if would is not None:
         would.extend(l for l in out.splitlines() if l.startswith("would mark:"))
-    answers = [l for l in left if l.startswith(("overruled:", "unread answer:"))]
+    # a stop doc still waiting for the owner's answer is the owner's, never a retrying wait (stop-docs review r1)
+    answers = [l for l in left if l.startswith(("overruled:", "unread answer:", "stop doc:"))]
     if answers:
         return [], Refusal(answers[0], DEAD_ROAD_RC)
     return left, None
@@ -4083,6 +4085,57 @@ def fix_round_line(t, st):
                 prio, shlex.quote(os.path.join(HERE, "dispatch")), shlex.quote(t.branch), shlex.quote(t.primary), prio))
 
 
+def stop_doc_line(t, st, outcome):
+    """The stopped session creates its question, before releasing the checkout. The waiter only hands it over.
+    This exact line goes to the PR and the ended-run detail the board reads; no question is invented here."""
+    if outcome != "stopped":
+        return ""
+    try:
+        reply = last_reply(st["session"]) or ""
+        kind, end, _ = common.ending(reply)
+        # Only a stop that asks D-items owes a doc: a held PR's tap or a Do-this-now step asks none. A skippered
+        # stop relays its ask, and its comment still carries the doc (stop-docs review r1).
+        if not (common.asks_answers(reply) or (kind == "relayed" and re.search(r"\bD\d+\b", end or ""))):
+            return ""
+        kpath = common.tool("keel")
+        if not kpath:
+            return "stop doc: no course — keel is not installed here"
+        k = common.load_source("autofinish_stop_keel", kpath)
+        sd = k.load_lib("stop_docs")
+        top, briefs = k.landing_briefs(t.path)
+        # an older stop doc whose items are all answered asks nothing now: its page is no course to hand over
+        docs = [top / rel for rel, text in briefs or [] if sd.marked(k, text) and (top / rel).is_file()
+                and any(not (it.get("answer") or "").strip() for it in k.parse(text)[1])]
+        if not docs:
+            return "stop doc: no course — the owner stop left no committed Stop-Doc in docs/handoff/"
+        return " | ".join(stop_handover(kpath, t, st, p) for p in docs)
+    except Exception as e:  # cq: broad-except a failed handover must never lose the stop record
+        return "stop doc: no course — handover failed (%s)" % type(e).__name__
+
+
+STOP_LINE_TIMEOUT = 60   # one doc's `keel stop line`: a fetch and up to three page calls, inside record()
+
+
+def stop_handover(kpath, t, st, p):
+    """`keel stop line` in its own process (review r2): under a deadline, as record() runs it before `ended` is written,
+    in the waiter's finally and in bury() under the start lock, where an untimed fetch or page call could hold both;
+    and as the stopped session, never the launcher's (the waiter inherits its CLAUDE_CODE_SESSION_ID), so `keel line`'s
+    subscribe names the doc's author and the owner's Save is never routed to a session that only launched the landing."""
+    env = dict(os.environ)
+    env.pop("CLAUDE_CODE_SESSION_ID", None)
+    if st.get("session"):
+        env["CLAUDE_CODE_SESSION_ID"] = st["session"]
+    try:
+        r = subprocess.run([kpath, "stop", "line", str(p)], cwd=t.path, env=env, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=STOP_LINE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "stop doc: no course — keel stop line timed out after %ds" % STOP_LINE_TIMEOUT
+    except OSError as e:
+        return "stop doc: no course — keel stop line did not run (%s)" % type(e).__name__
+    # stop line prints the handover's line (a named failure included); a crash before printing still names the course
+    return r.stdout.strip() or "stop doc: no course — keel stop line exit %d" % r.returncode
+
+
 def comment(t, st, outcome, gate, lines):
     """The stop, on the branch's PR. Returns (pr number or None, what happened)."""
     # a vendor end refused before it recorded its origin (an exit 2 start refusal) reads the record's repo, as a landing does
@@ -4125,6 +4178,8 @@ def comment(t, st, outcome, gate, lines):
                 else "The lander retries after the shared main-red helm card clears." if gate == "main-red"
                 else "Nothing retries on this tip. A new commit can be started again.",
                 st["session"], common.host_name()))
+    if st.get("stop_line"):
+        body += "\n\n" + st["stop_line"]
     return post_comment(s, pr, body)
 
 
@@ -4441,6 +4496,10 @@ def record(t, st, log_from, rc, why, notes, *, end_tip=None):
         # the held landing (S3b): the gate says so, and the line names the class whatever the model
         # wrote, so the board's held card (helm_render) reads it from `autofinished`, not from prose
         gate, lines = "held", ["held (%s): %s" % (st["hold"], lines[0] if lines else "a ready PR waits for the owner's tap")] + lines[1:]
+    st.pop("stop_line", None)
+    stop_line_ = stop_doc_line(t, st, outcome)
+    if stop_line_:
+        st["stop_line"] = stop_line_
     said = ""
     if outcome not in common.LAUNCHED_OUTCOMES and gate not in REFUSED_GATES:
         pr, said = comment(t, st, outcome, gate, lines)
@@ -4508,7 +4567,8 @@ def record(t, st, log_from, rc, why, notes, *, end_tip=None):
                 notes = list(notes) + ["logged-out not set (exit %d%s)" % (r.returncode, ": " + why if why else "")]
         except Exception as e:  # noqa: BLE001 — a lost logged-out mark is said, never a lost record
             notes = list(notes) + ["logged-out not set (%s)" % type(e).__name__]
-    line = record_line(st["ended"], outcome, t.branch, gate, pr, first, t.tip)
+    detail = first + (" — " + st["stop_line"] if st.get("stop_line") else "")
+    line = record_line(st["ended"], outcome, t.branch, gate, pr, detail, t.tip)
     if gate not in REFUSED_GATES:   # nothing ran: no record for the session start to report
         os.makedirs(os.path.join(t.common, "claude"), exist_ok=True)
         with open(os.path.join(t.common, "claude", RECORD), "a") as f:

@@ -129,6 +129,30 @@ class LandingReadyTests(unittest.TestCase):
         self.assertTrue(self.brief.exists())
         self.assertFalse((self.gd / "finishing").exists())
 
+    def test_preparation_refuses_to_remove_a_stop_doc_even_when_answered(self):
+        self.brief.write_text("# Stop\n\nStop-Doc: yes\n\n➤ Answer: A\n\n> **Applied.** Built on A.\n")
+        self.commit("answered stop")
+        tip, text = self.git("rev-parse", "HEAD"), self.brief.read_text()
+        with self.assertRaisesRegex(ready.Refused, "fold owner answers.*before preparation"):
+            self.prepare()
+        self.assertEqual(self.git("rev-parse", "HEAD"), tip)
+        self.assertEqual(self.brief.read_text(), text)
+        self.assertFalse((self.gd / "landing-ready.json").exists())
+        self.assertFalse((self.gd / "finishing").exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_preparation_keeps_an_older_stop_brief_of_the_same_topic(self):
+        older = self.brief.with_name("2026-11-13-ready.md")
+        older.write_text("# Earlier stop\n\nStop-Doc: yes\n")
+        self.commit("older stop still needs folding")
+        tip = self.git("rev-parse", "HEAD")
+        with self.assertRaisesRegex(ready.Refused, "stop doc: .*2026-11-13-ready.md"):
+            self.prepare()
+        self.assertEqual(self.git("rev-parse", "HEAD"), tip)
+        self.assertTrue(older.exists())
+        self.assertTrue(self.brief.exists())
+        self.assertFalse((self.gd / "landing-ready.json").exists())
+
     def test_fetched_main_in_place_restriction_stops_before_rewriting(self):
         workflow = self.repo / ".claude/workflow.json"
         workflow.parent.mkdir()

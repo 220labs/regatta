@@ -6862,6 +6862,37 @@ def checked_verb(wt: str, path: Path, branch: str, repo: str, d: dict, phase: st
     return 0
 
 
+def park_insert(text, section):
+    """Keel preserves Open feedback when installed; an ordinary fix round needs no optional peer."""
+    try:
+        k = keel()
+    except (OSError, ImportError):
+        return text.rstrip("\n") + "\n\n" + section
+    return k.load_lib("stop_docs").insert(k, text, section)
+
+
+def park_stop_text(top, p, text, section, dlist, iid, item):
+    """A cap question's source link and metadata, above any earlier owner feedback."""
+    k = keel()
+    pairs = k.brief_step_pairs(text)
+    source = "%s#%s" % pairs[0] if pairs else "TODO.md"
+    rel, _, anchor = source.partition("#")
+    link = os.path.relpath(top / rel, p.parent) + ("#" + anchor if anchor else "")
+    # Never `Stop-Doc: yes` here: this is the build's own dispatch brief, which the answer's fix round prepares with
+    # `--brief` and preparation removes (its answer is about the build, never a design to fold). A marked brief would
+    # make that prepare refuse and the landing hold for good (stop-docs review r1, items 5 and 10).
+    meta = "Stop-Source: %s %s\n\nSource: [%s](<%s>).\n\n" % (iid, source, source, link)
+    return k.load_lib("stop_docs").insert(k, text, section + meta + dlist + item)
+
+
+def park_handover(p):
+    try:
+        k = keel()
+        return k.load_lib("stop_docs").handover(k, str(p))
+    except Exception as e:  # cq: broad-except a page failure must preserve the committed park receipt
+        return 1, "stop doc: no course — handover failed (%s)" % type(e).__name__, ""
+
+
 def park(wt, d, branch, repo, session, dry=False):
     """`park`: a build loop that ended at its cap gets a next move with no person in the loop (build-cap-park,
     2026-11-20). While the branch's fix rounds are not spent (PARK_ROUNDS, counted as `park` trailers on the round
@@ -6916,7 +6947,7 @@ def park(wt, d, branch, repo, session, dry=False):
     vouch_tried, vouched = False, None
     if not why_ask:
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text.rstrip("\n") + "\n\n" + park_section(d, last, n, None, session, park_mark(text)),
+        p.write_text(park_insert(text, park_section(d, last, n, None, session, park_mark(text))),
                      encoding="utf-8")
         # a spawn's brief: its `.review` vouches for the new text too, or no round is dispatched that the gate would
         # refuse for good (park_vouch); the ask road below then writes the section and the item, unvouched
@@ -6980,6 +7011,7 @@ def park(wt, d, branch, repo, session, dry=False):
     # the ask: the D-item under the section, in the brief (helm's poll reads a brief's item by its Ask: trailer)
     rel_items = doc_items(wt, p) if p.is_file() else text_items(rel, text)
     if rel_items[1] is None:
+        print("stop doc: no course — Keel could not read the brief; no owner question was created", file=sys.stderr)
         # never numbered blind (redesign's rule): an id keel already reads would make the whole brief unreadable. The
         # findings are written (a fresh section) and the park ends on a WAITING line naming why no item was
         return park_unnumbered(d, wt, p, rel, text, existed, section, stood, topic, why_ask, rel_items[2])
@@ -6989,7 +7021,8 @@ def park(wt, d, branch, repo, session, dry=False):
     heads = re.findall(r"^#{1,2} .*$", text, re.M)
     dlist = "" if (not section.startswith("#") and heads and heads[-1].startswith("## D-list")) else "## D-list\n\n"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text.rstrip("\n") + "\n\n" + section + dlist + park_item(k, topic, (last or {}).get("left"), why_ask),
+    p.write_text(park_stop_text(top, p, text, section, dlist, "D%d" % k,
+                              park_item(k, topic, (last or {}).get("left"), why_ask)),
                  encoding="utf-8")
     # the item's text vouched for too where it can be (park_vouch), never twice where it just failed; a why here leaves
     # the item as written. The owner's answer is a later commit to this brief, which no review read: the run it starts
@@ -7010,8 +7043,13 @@ def park(wt, d, branch, repo, session, dry=False):
     out = ((r.stdout or "") + (r.stderr or "")).strip() if r else ""
     if out:
         print(out)
+    _, page_line, page_why = park_handover(p)
+    if page_why:
+        print(page_why, file=sys.stderr)
+    print(page_line)
     line = (closing_of(out) if r is not None and r.returncode == 0 else None) or park_line(
         "waiting", "D%d in %s: the build review's cap park (%s)" % (k, rel, why_ask[:80]))
+    line += " — " + page_line
     return park_end(d, wt, "ask", line)
 
 
