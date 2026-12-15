@@ -22,7 +22,7 @@ cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 
 export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"
 export HOME="$T/home"; mkdir -p "$HOME"
 fails=0
-has()   { if printf '%s' "$1" | grep -qF -- "$2"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1)); fi; }
+has()   { broke has "$@" && { fails=$((fails+1)); return; }; if printf '%s' "$1" | grep -qF -- "$2"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1)); fi; }
 
 # k.py: kicklib loaded; each case a function named on the command line, printing its answer
 cat > "$T/k.py" <<'PY'

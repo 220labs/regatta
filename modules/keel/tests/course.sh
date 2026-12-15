@@ -14,7 +14,7 @@ B="$(cd "$(dirname "$0")/../bin" && pwd)"
 export MEMO_STATE_DIR="$T/state" KEEL_CACHE_DIR="$T/keel-cache" KEEL_MERMAID_FETCH=0 MEMO_SHEEP_BIN="" MEMO_SHEEP_STATE="$T/sheep"
 unset KEEL_UI_DIR
 fails=0
-lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+lacks() { broke lacks "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 D="$T/repo/docs"; mkdir -p "$D/notes"; git -C "$T/repo" init -q -b main; printf -- '- physical: none\n' > "$T/repo/AGENTS.md"
 mkdir -p "$D/doc"; D="$(cd "$D" && pwd -P)"   # the real path: a page names files by it (/private/var on a Mac's temp folder)

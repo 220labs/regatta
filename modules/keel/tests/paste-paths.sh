@@ -28,7 +28,7 @@ unset BASH_ENV   # a CI job's PATH, re-read by every bash stub (keel.sh says why
 form() {  # form <doc>: its spacesheep page — the form since 2026-10-14; unpinned, any page passes
   echo "https://spacesheep.dev/@sam/$(basename "$1" .md)"; }
 SPACE=https://spacesheep.dev/@sam/orch
-has() { case "$1" in *"$2"*) echo "  ok   $3" ;; *) echo "  FAIL $3: [$2] not in [$1]"; fails=$((fails+1)) ;; esac; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3" ;; *) echo "  FAIL $3: [$2] not in [$1]"; fails=$((fails+1)) ;; esac; }
 
 python3 "$B/paste-paths" --self-test > "$T/self" 2>&1; rc=$?
 check "$rc" 0 "self-test exits 0"

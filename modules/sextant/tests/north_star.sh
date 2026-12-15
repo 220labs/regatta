@@ -7,8 +7,8 @@ _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_S
 D="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1));; esac; }
-hasnt() { case "$1" in *"$2"*) echo "  FAIL $3: found [$2] in [$1]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1));; esac; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  FAIL $3: found [$2] in [$1]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
 # the run's own inputs, none of the Mac's: the config dir, the ratios and the file's path
 unset NORTH_STAR
 export REGATTA_CONFIG="$T/cfg" COST_RATIO="$T/ratio.json"

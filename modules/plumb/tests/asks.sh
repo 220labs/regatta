@@ -4,6 +4,7 @@
 # fence through the real week-digest, a gate that is off or failing, the baseline replay over a made-up
 # corpus, `numbers`. Scratch HOME and state; no network, no real transcript or prompt read.
 #   bash modules/plumb/tests/asks.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 A="$D/bin/asks"
@@ -17,6 +18,7 @@ mkdir -p "$HOME" "$(cfg_own)"
 fails=0
 # local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
+  broke check "$@" && { fails=$((fails+1)); return; }
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
 j() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }

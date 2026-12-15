@@ -17,8 +17,8 @@ mkdir -p "$HOME" "$(cfg_own lighthouse)" "$T/bin"
 echo "$R" > "$(cfg_own home)"
 export REEF_HOST=host-a
 fails=0
-has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
-hasnt() { case "$1" in *"$2"*) echo "  FAIL $3: [$2] in [${1:0:400}]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  FAIL $3: [$2] in [${1:0:400}]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
 line() { printf '%s\n' "$@" > "$(cfg_own lighthouse/reef)"; }
 
 echo "-- the bounds"

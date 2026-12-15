@@ -11,6 +11,7 @@
 #   sess-4  proj-a/.claude/worktrees/topic-10        13:00         (one prompt: 0 min)
 # usage-report is a stub: sess-1 $2.00, sess-2 $1.50 + a subagent's $0.50 (same sessionId), sess-3 $0.25.
 #   bash modules/plumb/tests/crew-report-attribution.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
@@ -61,8 +62,8 @@ export CREW_EXTRA="$T/extra"
 rc=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; echo "$2" | sed 's/^/     /'; rc=1; }
-has() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1" "$2" ;; esac; }
-lacks() { case "$2" in *"$3"*) bad "$1" "$2" ;; *) ok "$1" ;; esac; }
+has() { broke --first has "$@" && { rc=1; return; }; case "$2" in *"$3"*) ok "$1" ;; *) bad "$1" "$2" ;; esac; }
+lacks() { broke --first lacks "$@" && { rc=1; return; }; case "$2" in *"$3"*) bad "$1" "$2" ;; *) ok "$1" ;; esac; }
 run() { CREW_REPORT_CONFIG="$T/cfg.json" python3 "$D/bin/crew-report" week --week 2026-W10 2>&1; }
 rows() { mkdir -p "$(dirname "$AF")"; printf '%s\n' "$@" > "$AF"; }
 

@@ -17,7 +17,7 @@ printf 'data:project_data\n' > "$T/config/lighthouse/shares"   # bin/publish's d
 # the core's log dir, where the trim line reads the night's verdicts: a scratch one, never this Mac's
 mkdir -p "$T/config/regatta" && echo "$T/logdir" > "$T/config/regatta/log-dir"
 fails=0
-lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+lacks() { broke lacks "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 export TZ=America/Los_Angeles
 export USAGE_HOST=testmac USAGE_DATA="$T/data" USAGE_RENDER=1

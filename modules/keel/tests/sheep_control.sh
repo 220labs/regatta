@@ -16,7 +16,7 @@ T=$(cd "$T" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 . "$(dirname "$0")/config.sh"; keel_config "$T/config"   # before HOME moves: the core through its `home` file
 fails=0
-lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+lacks() { broke lacks "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 H="$T/home"   # the scratch home
 export HOME="$H" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$H/.local/state"

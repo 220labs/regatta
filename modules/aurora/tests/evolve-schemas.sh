@@ -5,6 +5,7 @@
 # a planted log area nothing reads. Scratch HOME, config dir, projects folder and log dir: nothing live is read
 # or written. No network, no `claude`.
 #   bash modules/aurora/tests/evolve-schemas.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 E="$D/bin/evolve"
@@ -23,6 +24,7 @@ export EVOLVE_STATE="$L/aurora/evolve" CLAUDE_REPOS_JSON="$C/repos.json"
 fails=0
 # local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
+  broke check "$@" && { fails=$((fails+1)); return; }
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
 # j EXPR: evaluate EXPR on the JSON on stdin as `d` (a file, so no quoted heredoc sits inside "$(…)": bash 3.2)

@@ -32,7 +32,7 @@ KC="$T/home"/Library/Keychains/login.keychain-db
 UT=""   # the user-road block's run root, under /private/tmp (fence.open_way): the trap removes it too
 trap '[ -f "$KC" ] && /usr/bin/security delete-keychain "$KC" 2>/dev/null; [ -n "$UT" ] && rm -r -f "${UT:?}"; chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 fails=0
-hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: has [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: has [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 jget()  { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print($2)" "$1"; }
 mode_of() { python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
 stub()  { python3 -c 'import json,sys

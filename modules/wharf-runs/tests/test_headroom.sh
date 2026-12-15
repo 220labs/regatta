@@ -11,7 +11,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 unset HEADROOM_SAMPLE   # the fixture's calm reading is for the other suites; these cases set their own
 export HOME="$T/home"; mkdir -p "$HOME"
 fails=0
-has()   { if printf '%s' "$1" | grep -qF -- "$2"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1)); fi; }
+has()   { broke has "$@" && { fails=$((fails+1)); return; }; if printf '%s' "$1" | grep -qF -- "$2"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1)); fi; }
 hr() { "$B/headroom" "$@" 2>&1; }
 
 echo "== limits: none set is the neutral default"

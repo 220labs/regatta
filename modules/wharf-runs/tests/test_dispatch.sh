@@ -54,9 +54,9 @@ FUT=$(days_from_now 30); FY=${FUT%%-*}; FM=$((10#${FUT:5:2})); FD=$((10#${FUT:8:
 E2=$(days_from_now 60); EM=$((10#${E2:5:2})); ED=$((10#${E2:8:2}))
 fail() { [ -z "${QUIET:-}" ] || return 0; echo "  FAIL $1"; failed+=("$1"); fails=$((fails+1)); }
 # local check(): honours $QUIET and routes failures through fail() (kept as variant of suite.sh)
-check() { [ -z "${QUIET:-}" ] || return 0; if [ "$1" = "$2" ]; then echo "  ok   $3"; else fail "$3: expected [$2] got [$1]"; fi; }
-has()   { [ -z "${QUIET:-}" ] || return 0; if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else fail "$3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fi; }
-hasnt() { [ -z "${QUIET:-}" ] || return 0; if [ ! -f "$1" ]; then fail "$3: no file $1 to read"; elif grep -qF -- "$2" "$1"; then fail "$3: unexpected [$2]"; sed 's/^/         | /' "$1" | head -20; else echo "  ok   $3"; fi; }
+check() { [ -z "${QUIET:-}" ] || return 0; broke check "$@" && { failed+=("broken call: $*"); fails=$((fails+1)); return; }; if [ "$1" = "$2" ]; then echo "  ok   $3"; else fail "$3: expected [$2] got [$1]"; fi; }
+has()   { [ -z "${QUIET:-}" ] || return 0; broke has "$@" && { failed+=("broken call: $*"); fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else fail "$3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fi; }
+hasnt() { [ -z "${QUIET:-}" ] || return 0; broke hasnt "$@" && { failed+=("broken call: $*"); fails=$((fails+1)); return; }; if [ ! -f "$1" ]; then fail "$3: no file $1 to read"; elif grep -qF -- "$2" "$1"; then fail "$3: unexpected [$2]"; sed 's/^/         | /' "$1" | head -20; else echo "  ok   $3"; fi; }
 # Parts (ci-parallel, dispatch-split, 2026-11-22): this suite is one sequential narrative of about 2,000 assertions, and
 # it ran 1,098 s of the PR check's Linux share on one runner. TEST_DISPATCH_PART=k/n (n from 1 to 4; unset: the whole
 # suite, exactly as before) runs part k of n, and check.sh's shards dispatch-1 to dispatch-4 run the four parts as jobs

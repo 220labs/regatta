@@ -5,6 +5,7 @@
 # publish's positive cases run under a pseudo-terminal (answer.py below; never tty.py, which
 # shadows the stdlib module pty imports) with CLAUDECODE unset: the tool refuses an agent's shell
 # and a stdin that is not a terminal, and these cases prove the path behind both refusals works.
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
@@ -17,9 +18,9 @@ export REGATTA_CONFIG="$T/config" CLAUDE_CONFIG_DIR="$T/cc"
 mkdir -p "$T/config" "$T/cc"
 fails=0
 # local check(): dumps up to 20 lines of $T/out on failure (kept as variant of suite.sh)
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; sed 's/^/         | /' "$T/out" | head -20; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
-lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+check() { broke check "$@" && { fails=$((fails+1)); return; }; if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; sed 's/^/         | /' "$T/out" | head -20; fails=$((fails+1)); fi; }
+has()   { broke has "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
+lacks() { broke lacks "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 export HELLOWORLD_WORDLIST="$T/words.txt"
 # The planted credentials, each assembled at run time: written whole in this file, a real-looking

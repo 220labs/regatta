@@ -19,7 +19,7 @@ H="$M/hooks"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
 . "$M/tests/config_fixture.sh"; fixture_gitconfig "$T/gitconfig"
-has()   { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
+has()   { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
 
 echo "cold_prompt: a typed /finish goes to the launcher"
 CP="$T/cold"; mkdir -p "$CP/state"

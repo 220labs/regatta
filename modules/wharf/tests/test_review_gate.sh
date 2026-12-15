@@ -51,7 +51,7 @@ EOF
 export GATE_TABLE="$T/table.json"   # bin/gate reads this, except where a case names a scratch copy
 fails=0
 # BSD and GNU sed disagree on `-i ''` (GNU takes '' as the script and the real script as a file name); `-i.bak` and a rm work on both.
-lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+lacks() { broke lacks "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 # ---------- plan ----------
 python3 "$M/tests/test_review_lane.py" || fails=$((fails+1))

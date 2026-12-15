@@ -16,8 +16,8 @@ T=$(cd "$T" && pwd -P) && [ -n "$T" ] && [ "$T" != / ] || { echo "cannot resolve
 trap 'rm -rf "$T"' EXIT
 fails=0
 _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
-has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [$1]"; fails=$((fails+1));; esac; }   # cq: pasted-helper this suite's has judges a captured text, the shared one a file
-hasnt() { case "$1" in *"$2"*) echo "  FAIL $3: [$2] in [$1]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [$1]"; fails=$((fails+1));; esac; }   # cq: pasted-helper this suite's has judges a captured text, the shared one a file
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  FAIL $3: [$2] in [$1]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
 . "$TD/config_fixture.sh"; fixture_config "$T/cfg"
 mkdir -p "$T/ycfg"; cp -R "$T/cfg/." "$T/ycfg/"   # the yard's own config dir: the same synthetic owner, this checkout
 unset CLAUDE_CODE_SESSION_ID CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS AUTOFINISH_CALLER_UNATTENDED \

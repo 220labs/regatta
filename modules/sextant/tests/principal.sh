@@ -16,7 +16,7 @@ REAL="$D/../wharf/bin/council"
 T=$(mktemp -d "${TMPDIR:-/tmp}/principal-test-XXXXXX"); T=$(cd "$T" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 fails=0
-hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: has [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: has [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 jget()  { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print($2)" "$1"; }
 unset PRINCIPAL_COUNCIL STUB_MODE
 # the cases are an attended caller's: $PRINCIPAL_COUNCIL is refused to an unattended one (council_path), and a

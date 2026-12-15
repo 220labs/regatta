@@ -9,7 +9,7 @@ C="$(cd "$(dirname "$0")/.." && pwd)"; Q="$C/bin/quiet-account"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 fails=0
-has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
 # id: `id -u` is the caller's uid (STUB_ROOT 0, else 501); `id -u NAME` is acct-svc's 503, acct-sys's 200, acct-me (or 501) 501, else none
 cat > "$T/bin/id" <<'SH'
 #!/bin/sh

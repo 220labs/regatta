@@ -10,6 +10,7 @@
 # minute), 10 (another viewer: never charged), 11 (a repo outside projects_root: a "?" row), 12
 # (reading inside a prompt run: 25 min, not 30), and the drain's lines.
 #   bash modules/plumb/tests/crew-report.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
@@ -76,7 +77,7 @@ PY
 rc=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; echo "$2" | sed 's/^/     /'; rc=1; }
-has() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1" "$2" ;; esac; }
+has() { broke --first has "$@" && { rc=1; return; }; case "$2" in *"$3"*) ok "$1" ;; *) bad "$1" "$2" ;; esac; }
 run() { python3 "$D/bin/crew-report" week "$@" 2>&1; }
 
 out=$(run --week 2026-W10)

@@ -17,7 +17,7 @@ mkdir -p "$HOME" "$(cfg_own regatta)" "$(cfg_own lighthouse)" "$T/logs" "$T/tool
 printf '%s\n' "$T/logs" > "$(cfg_own regatta/log-dir)"
 fails=0
 # local has(): matches output text and clips its failure diagnostic (shared has reads a file).
-has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
 HOSTNAME_=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; sys.path.insert(0, find_core.hooks()); import common; print(common.host_name())' "$C/lib")
 
 cat > "$T/drive.py" <<'PY'

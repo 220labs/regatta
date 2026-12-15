@@ -13,8 +13,8 @@ B="$(cd "$(dirname "$0")/../bin" && pwd)"
 QB="$B/quality"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-has() { case "$1" in *"$2"*) echo "  ok   $3" ;; *) echo "  FAIL $3: [$2] not in output:"; printf '%s\n' "$1" | sed 's/^/      /'; fails=$((fails+1)) ;; esac; }
-hasnt() { case "$1" in *"$2"*) echo "  FAIL $3: [$2] in output"; fails=$((fails+1)) ;; *) echo "  ok   $3" ;; esac; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3" ;; *) echo "  FAIL $3: [$2] not in output:"; printf '%s\n' "$1" | sed 's/^/      /'; fails=$((fails+1)) ;; esac; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  FAIL $3: [$2] in output"; fails=$((fails+1)) ;; *) echo "  ok   $3" ;; esac; }
 # git's identity in a file of the suite's own (a moved or bare runner has none; AGENTS.md's Traps)
 printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$T/gitconfig"
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
@@ -701,15 +701,16 @@ out=$(PATH="$T/ruff-only:$T/min" LINUX_TOOLS=1 q "$R" --whole --shellcheck-all);
 # Both slice boundaries are required, and even this small block runs under a scratch HOME (AGENTS.md's Traps).
 core_quality_report() {
   python3 - "$B/../../regatta/tests/check.sh" "$1" "$2" "$T" <<'PY'
-import os, subprocess, sys, tempfile
+import os, shlex, subprocess, sys, tempfile
 from pathlib import Path
 lines = Path(sys.argv[1]).read_text().splitlines()
 start = next(i for i, line in enumerate(lines) if line.startswith('  check "$r" 0 "quality --whole --base auto:'))
 end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith('  # the call proved:'))
-# check() is the core's own, or the shared suite library's it sources (code-quality S6)
+# check() is the core's own, or the shared suite library's it sources (code-quality S6); the library is sourced
+# whole, since its check calls its broke (issue [suite-local-helpers])
 suite_lib = Path(sys.argv[1]).parent / "lib" / "suite.sh"
-check_src = lines + (suite_lib.read_text().splitlines() if suite_lib.is_file() else [])
-check_fn = next(line for line in check_src if line.startswith('check() { '))
+own = [line for line in lines if line.startswith('check() { ')]
+check_fn = own[0] if own else ". %s" % shlex.quote(str(suite_lib))
 script = 'set -u\nfails=0\nout=$QUALITY_REPORT_OUTPUT\nr=$QUALITY_REPORT_STATUS\n' + check_fn + '\n'
 script += '\n'.join(lines[start:end]) + '\nexit "$fails"\n'
 with tempfile.TemporaryDirectory(prefix="quality-report-", dir=sys.argv[4]) as scratch:

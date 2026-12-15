@@ -16,7 +16,7 @@ unset REGATTA_HOME REGATTA_LEGACY SEXTANT_LABEL SEXTANT_LOG SEXTANT_WEEKLY SEXTA
       SEXTANT_LAUNCH_DIR SEXTANT_LAUNCHCTL SEXTANT_CLAUDE SEXTANT_CAP SEXTANT_LOG_DIR SOUNDINGS_BY_HAND WEEKLY_RUN \
       ATLAS_LAYER ATLAS_VAULT SPARKS_CONFIG CLAUDE_BULLETIN
 fails=0
-has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1));; esac; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1));; esac; }
 mkdir -p "$HOME" "$(cfg_own atlas)" "$CLAUDE_CONFIG_DIR" "$T/layer" "$T/vault"
 printf 'lay\n%s\n' "$T/layer" > "$(cfg_own atlas/layer)"; printf 'vlt\n%s\n' "$T/vault" > "$(cfg_own atlas/vault)"
 pl() { python3 -c 'import plistlib, sys; p = plistlib.load(open(sys.argv[1], "rb")); print(eval(sys.argv[2]))' "$1" "$2"; }

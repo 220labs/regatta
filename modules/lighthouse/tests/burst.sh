@@ -18,8 +18,8 @@ echo "$R" > "$(cfg_own home)"
 ST="$T/hm/.local/state/regatta"   # the state files, under the moved HOME
 fails=0
 # local has(): matches output text and clips its failure diagnostic (shared has reads a file).
-has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
-hasnt() { case "$1" in *"$2"*) echo "  FAIL $3: [$2] in [${1:0:400}]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  FAIL $3: [$2] in [${1:0:400}]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
 
 echo "-- the rule"
 python3 "$C/tests/burst_rule.py" > "$T/rule.out" 2>&1; rc=$?

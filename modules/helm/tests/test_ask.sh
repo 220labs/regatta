@@ -44,8 +44,8 @@ else
   E_SKIP_HOST=DISPATCH_SKIPPER_HOST E_SKIP_ACCOUNT=DISPATCH_SKIPPER_ACCOUNT
 fi
 fails=0
-has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [$1]"; fails=$((fails+1));; esac; }
-hasnt() { case "$1" in *"$2"*) echo "  FAIL $3: [$2] found in [$1]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [$1]"; fails=$((fails+1));; esac; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  FAIL $3: [$2] found in [$1]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
 
 . "$TD/config_fixture.sh"; fixture_config "$T/config"   # before HOME moves: the suite's own config dir, never the caller's
 export ASK_SESSIONS_DIR="$T/sess" ASK_QUEUE_DIR="$T/q" ASK_NO_KEY_FILES=1 PLANS_DIR="$T/plans" PLAN_NO_RENDER=1 \

@@ -3,12 +3,12 @@
 # block is the owner's (empty = unanswered), and an answer in the doc's own commit is still the owner's (F12).
 # A fixture repo under a temporary root stands in for ~/projects. No network, no model.
 #                                              bash modules/plumb/bench/decisions/test_corpus.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 H="$(cd "$(dirname "$0")" && pwd)"
 # left unresolved on purpose: /var is /private/var to git, and corpus.py must cope
 T=$(mktemp -d) || exit 1; trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 R="$T/root/overlay"; mkdir -p "$R/docs"
 g() { git -C "$R" -c user.name=t -c user.email=t@t "$@"; }

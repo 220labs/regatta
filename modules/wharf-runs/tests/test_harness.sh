@@ -44,7 +44,7 @@ PIDS=(); LT=; PT=; LB=   # the live blocks' folders, named in the trap: never a 
 trap 'kill ${PIDS[@]+"${PIDS[@]}"} $(cat "$T/stub.pids" 2>/dev/null) 2>/dev/null; rm -rf "${T:?}" ${LT:+"$LT"} ${PT:+"$PT"} ${LB:+"$LB"}' EXIT
 fails=0
 # a recursive delete under HOME goes through here: only under the suite's own $T (the core's home_rm lint)
-hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: has [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: has [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 REAL_HOME=$HOME
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"   # the suite's own config dir, never the login's (config_fixture.sh)

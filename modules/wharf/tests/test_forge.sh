@@ -10,7 +10,7 @@ PP="$M/templates/code/git-hooks/pre-push"; HOOK="$M/hooks/checkpoint.py"; PR="$M
 CHECK="$ROOT/modules/wharf-runs/bin/check"
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
 fails=0
-has() { if grep -q -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: no [$2] in"; sed 's/^/      /' "$1"; fails=$((fails+1)); fi; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; if grep -q -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: no [$2] in"; sed 's/^/      /' "$1"; fails=$((fails+1)); fi; }
 # what a dispatched or finishing run carries must not decide a case here (AGENTS.md's suite trap)
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID GIT_PUSH_OK VSCODE_GIT_COMMAND REGATTA_HOME GIT_SSH_COMMAND GIT_SSH
 for v in $(env | sed -n 's/^\(DISPATCH_[A-Za-z_]*\)=.*/\1/p'); do unset "$v"; done

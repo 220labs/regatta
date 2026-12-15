@@ -5,6 +5,7 @@
 # --promote-tags never reads its folder; --scope reads that scope alone; a torn registry quotes
 # nothing. No network, no real repo touched.
 #   bash modules/aurora/tests/week-digest.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 W="$D/bin/week-digest"
@@ -16,6 +17,7 @@ export HOME="$T/u" REGATTA_CONFIG="$T/config" ACCOUNTS_FILE="$T/no-accounts.json
 fails=0
 # local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
+  broke check "$@" && { fails=$((fails+1)); return; }
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
 P="$T/u/projects"; L="$T/u/.claude/projects"

@@ -8,7 +8,7 @@ _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_S
 M="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-has()   { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:300}]"; fails=$((fails+1));; esac; }
+has()   { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:300}]"; fails=$((fails+1));; esac; }
 mkdir -p "$T/tree/.claude-plugin" "$T/tree/modules" "$T/cfg" "$T/claude" "$T/home"; : > "$T/tree/.claude-plugin/marketplace.json"
 cp -R "$M/../regatta" "$T/tree/modules/regatta"; cp -R "$M/../wharf" "$T/tree/modules/wharf"; cp -R "$M" "$T/tree/modules/wharf-runs"
 R="$T/tree/modules/wharf-runs"

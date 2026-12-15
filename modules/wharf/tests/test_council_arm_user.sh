@@ -10,8 +10,8 @@ B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 T="$(cd "$T" && pwd -P)"
 fails=0
-has()   { if printf '%s\n' "$1" | grep -qF -- "$2"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; printf '%s\n' "$1" | sed 's/^/         | /' | head -40; fails=$((fails+1)); fi; }
-hasnt() { if printf '%s\n' "$1" | grep -qF -- "$2"; then echo "  FAIL $3: unexpected [$2]"; printf '%s\n' "$1" | sed 's/^/         | /' | head -40; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+has()   { broke has "$@" && { fails=$((fails+1)); return; }; if printf '%s\n' "$1" | grep -qF -- "$2"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; printf '%s\n' "$1" | sed 's/^/         | /' | head -40; fails=$((fails+1)); fi; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; if printf '%s\n' "$1" | grep -qF -- "$2"; then echo "  FAIL $3: unexpected [$2]"; printf '%s\n' "$1" | sed 's/^/         | /' | head -40; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 CHMOD="$(command -v chmod)"; LS="$(command -v ls)"
 
 U="$T/Users"; S="$T/stubs"; DS="$T/ds"; SD="$T/sudoers.d"; mkdir -p "$U/sam" "$U/Shared" "$S" "$DS/acl" "$SD"

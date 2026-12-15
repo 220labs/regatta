@@ -11,7 +11,7 @@ cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 
 export REGATTA_CONFIG="$T/config"; mkdir -p "$(cfg_own)"   # the projects folder: the default, under HOME
 fails=0
 run() { HOME="$T" TRUST_PROJECTS_SETTLE=0 python3 "$B/trust-projects" "$@"; }
-has() { python3 -c "import json,sys; p=json.load(open(sys.argv[1])).get('projects',{}); print((p.get(sys.argv[2]) or {}).get('hasTrustDialogAccepted') is True)" "$T/.claude.json" "$1"; }
+has() { python3 -c "import json,sys; p=json.load(open(sys.argv[1])).get('projects',{}); print((p.get(sys.argv[2]) or {}).get('hasTrustDialogAccepted') is True)" "$T/.claude.json" "$1"; }   # broke: a predicate on one project, no case
 
 P="$T/projects"
 mkdir -p "$P/app/.git" "$P/studio/books/.git" "$P/studio/productions/kids/start/.git" \

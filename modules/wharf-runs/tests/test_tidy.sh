@@ -20,6 +20,7 @@ fails=0
 
 
 has() {
+  broke has "$@" && { fails=$((fails+1)); return; }
   case "$1" in
     *"$2"*) echo "  ok   $3" ;;
     *) echo "  FAIL $3: [$2] not in [${1:0:260}]"; fails=$((fails + 1)) ;;
@@ -27,6 +28,7 @@ has() {
 }
 
 hasnt() {
+  broke hasnt "$@" && { fails=$((fails + 1)); return; }
   case "$1" in
     *"$2"*) echo "  FAIL $3: unexpected [$2] found"; fails=$((fails + 1)) ;;
     *) echo "  ok   $3" ;;

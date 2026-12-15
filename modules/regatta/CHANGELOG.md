@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The suites' shared `check` fails a call with no description, and `has` one with no description or an empty
+  needle (issue [keel-check-empty-ok]): a case whose arguments broke (bash 3.2 brace-expanding a `{a, b}` inside
+  `"$(…)"`, the Python behind it then failing) printed a bare `ok`, so a suite passed with a case that never ran,
+  and an empty needle matches any file. Also a call with other than three arguments, since a two-word expansion
+  shifts them. The rule is one function, `broke`, whose FAIL line names the rule that broke. Every suite's own
+  `check`, `has`, `hasnt` and `lacks` (148 copies kept for their own output, atlas's `assert_has` among them)
+  starts with it and counts the failure its own way. 15 suites that never loaded the library now do, at their
+  top; the core's check lints every copy, and a suite calling `broke` unloaded, where it would be a "command not
+  found" that fails nothing (`tests/suite_helpers.py`, issue [suite-local-helpers]).
+
 - pr-desk S1: `settings/models.json` adds the `lighthouse.pr-triage` generate row (Opus 5.5 `high`, `when_off: skip`)
   for lighthouse's `ops prs` read-only pull-request round.
 

@@ -38,8 +38,8 @@ sys.exit(m.main(sys.argv[2:]))
 PYTEST
 BR_FULL="$T/full-lane"
 fails=0
-has()   { if printf '%s' "$1" | grep -qF -- "$2"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1)); fi; }
-lacks() { if printf '%s' "$1" | grep -qF -- "$2"; then echo "  FAIL $3: found [$2] in [$1]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+has()   { broke has "$@" && { fails=$((fails+1)); return; }; if printf '%s' "$1" | grep -qF -- "$2"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1)); fi; }
+lacks() { broke lacks "$@" && { fails=$((fails+1)); return; }; if printf '%s' "$1" | grep -qF -- "$2"; then echo "  FAIL $3: found [$2] in [$1]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 br() { python3 "$BR_FULL" "$B/build-review" "$@" 2>&1; }
 js() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$@"; }
 # a verifier's report with N confirmed blocks (verified-rounds): the only road to a count above 0

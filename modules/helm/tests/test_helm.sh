@@ -60,9 +60,9 @@ fails=0
 failed_checks=()
 fail_check() { echo "  FAIL $1"; fails=$((fails+1)); failed_checks+=("$1"); }
 # local check(): routes failures through fail_check() to record failed_checks[] (kept as variant of suite.sh)
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else fail_check "$3: expected [$2] got [$1]"; fi; }
-has() { case "$1" in *"$2"*) echo "  ok   $3";; *) fail_check "$3: [$2] not in [${1:0:300}]";; esac; }
-hasnt() { case "$1" in *"$2"*) fail_check "$3: [$2] found";; *) echo "  ok   $3";; esac; }
+check() { broke check "$@" && { fails=$((fails+1)); failed_checks+=("broken call: $*"); return; }; if [ "$1" = "$2" ]; then echo "  ok   $3"; else fail_check "$3: expected [$2] got [$1]"; fi; }
+has() { broke has "$@" && { fails=$((fails+1)); failed_checks+=("broken call: $*"); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) fail_check "$3: [$2] not in [${1:0:300}]";; esac; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); failed_checks+=("broken call: $*"); return; }; case "$1" in *"$2"*) fail_check "$3: [$2] found";; *) echo "  ok   $3";; esac; }
 # the first N characters of stdin's first line: `cut -c` counted bytes on CircleCI's ubuntu-2604
 # image (uutils 0.8.0), as GNU's does, so a `·` cost a character there (AGENTS.md's Traps)
 chars() { python3 -c 'import sys; print(sys.stdin.readline().rstrip("\n")[:int(sys.argv[1])])' "$1"; }

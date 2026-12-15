@@ -15,7 +15,7 @@ export HOME="$T/h" REGATTA_CONFIG="$T/config"; mkdir -p "$HOME" "$(cfg_own)"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_CONFIG_GLOBAL=/dev/null
 N=$(date +%s); export HOOKWATCH_NOW=$N HOOKWATCH_HOST=test HOOKWATCH_GH="python3 $T/gh.py"
 fails=0
-has() { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: no [$2] in $(head -c 600 "$1")"; fails=$((fails+1)); fi; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: no [$2] in $(head -c 600 "$1")"; fails=$((fails+1)); fi; }
 # BSD date -r <epoch>; GNU date -d @<epoch> (its -r takes a file). Each fails cleanly on the other.
 cat > "$T/gh.py" <<'EOF'
 import json, os, sys

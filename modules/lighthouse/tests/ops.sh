@@ -17,7 +17,7 @@ export HOME="$T/home" REGATTA_CONFIG="$T/config"
 mkdir -p "$HOME" "$(cfg_own regatta)" "$(cfg_own lighthouse)" "$T/logs"
 printf '%s\n' "$T/logs" > "$(cfg_own regatta/log-dir)"
 fails=0
-has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:300}]"; fails=$((fails+1));; esac; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:300}]"; fails=$((fails+1));; esac; }
 TOK="fake-desk-token-0123456789"; CTOK="cci_FAKECIRCLETOKEN987"
 SD="$(cfg_own lighthouse/secrets)"; TF="$SD/ops.env"
 cat > "$(cfg_own lighthouse/ci-budgets.json)" <<'EOF'

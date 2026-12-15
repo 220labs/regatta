@@ -36,7 +36,7 @@ unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SE
 unset BASH_ENV   # a CI job's PATH, re-read by every bash stub (keel.sh says why)
 mkdir -p "$T/bin" "$T/state" "$T/sheep" "$T/ask" "$T/runs" "$T/srv"
 fails=0
-lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+lacks() { broke lacks "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 gitc() { git -C "$1" -c user.name=t -c user.email=t@t "${@:2}"; }
 
 # --- the stubs -------------------------------------------------------------------------------------

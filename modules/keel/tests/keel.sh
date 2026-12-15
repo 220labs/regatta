@@ -44,7 +44,7 @@ unset BASH_ENV
 trap 'reap; rm -rf "$T"' EXIT
 fails=0
 # BSD and GNU sed disagree on `-i ''` (GNU takes '' as the script and the real script as a file name); `-i.bak` and a rm work on both.
-lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+lacks() { broke lacks "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 mkdir -p "$T/choice-home"
 HOME="$T/choice-home" python3 "$B/../tests/choice.py" "$B" "$T"; rc=$?
 check "$rc" 0 "choice scaffold, blanks, lint, line, status and page"

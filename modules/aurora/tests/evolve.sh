@@ -4,6 +4,7 @@
 # checkout's keel (every stage holds) and a copy of it from before local_href (the link and render
 # stages fail, naming the symptom). No network, no `claude`, nothing live written.
 #   bash modules/aurora/tests/evolve.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 E="$D/bin/evolve"; K="$D/../keel"
@@ -17,6 +18,7 @@ mkdir -p "$(cfg_own)"
 fails=0
 # local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
+  broke check "$@" && { fails=$((fails+1)); return; }
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
 st() { python3 -c 'import json, sys; d = json.load(sys.stdin); print(" ".join("%s:%s" % (s["stage"], "ok" if s["ok"] else "FAIL") for s in d["journey"]))'; }

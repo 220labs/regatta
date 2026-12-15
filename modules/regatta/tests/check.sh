@@ -2877,6 +2877,56 @@ EOF
   out=$(REGATTA_HOME="$ROOT" REGATTA_CONFIG="$T/iso-empty-cfg" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" bash "$ISO/tests/s.sh" 2>&1); rc=$?
   check "$rc" 0 "  isolated synthetic module finds suite.sh via REGATTA_HOME"
 fi
+echo "shared suite library: a call whose arguments broke fails, never a bare ok (issue [keel-check-empty-ok])"
+# Run in a child bash so the probe's own FAIL lines count there, not here.
+printf 'x\n' > "$T/se-file"
+out=$(bash -c 'fails=0; . "$1"; check a a "same"; check "" "" ""; check "" "" "empty both, described"; has "$2" "" "empty needle"; has "$2" x ""; has "$2" x "found"; check "" "" "x" "shifted"; has "$2" "" x "shifted"; echo "fails=$fails"' _ "$M/tests/lib/suite.sh" "$T/se-file" 2>&1)
+check "$(printf '%s\n' "$out" | grep -c '^  ok ') $(printf '%s\n' "$out" | grep -c '^  FAIL') $(printf '%s\n' "$out" | tail -1)" "3 5 fails=5" "  check with no description, has with no needle or description, either with four words (a two-word expansion shifted them): FAIL; a described empty match still ok"
+# a suite's own copy keeps the guard by starting with broke (issue [suite-local-helpers]); --first: (label, got, want)
+out=$(bash -c 'fails=0; . "$1"; mine() { broke --first check "$@" && { fails=$((fails+1)); return; }; [ "$2" = "$3" ] && echo "  ok   $1"; }; mine "label" a a; mine "" a a; mine label a; check --first x "--first is data"; echo "fails=$fails"' _ "$M/tests/lib/suite.sh" 2>&1)
+check "$(printf '%s\n' "$out" | grep -c '^  ok ') $(printf '%s\n' "$out" | grep -c '^  FAIL') $(printf '%s\n' "$out" | tail -1)" "1 3 fails=3" "  a suite's own copy through broke --first: an empty label and two words FAIL, counted its own way; a got of --first is data"
+check "$(printf '%s\n' "$out" | grep -c 'FAIL (check: no description)') $(printf '%s\n' "$out" | grep -c 'FAIL (check: got 2 arguments, wants 3)') $(printf '%s\n' "$out" | grep -c 'FAIL --first is data: expected')" "1 1 1" "  each broken call's line names its rule"
+echo "every suite's own check, has, hasnt or lacks starts with the shared guard, broke (issue [suite-local-helpers])"
+# (the lint's own fixtures below start each line with `|`, so this file's scan never reads them as copies)
+out=$(find "$ROOT/modules" \( -path '*/tests/*' -o -path '*/bench/*' \) -name '*.sh' -print0 | xargs -0 python3 "$M/tests/suite_helpers.py" 2>&1 | sed "s#$ROOT/##")   # 2>&1: a crash is no pass
+check "$out" "" "  no suite's own check, has, hasnt, lacks or assert_has skips broke, nor calls it unloaded (else: <file>:<line>: <name>, to start its body with broke)"
+sed 's/^|//' > "$T/sh1.sh" <<'EOF'
+|has() { case "$1" in *"$2"*) echo ok;; esac; }
+|check() {
+|  broke check "$@" && { fails=$((fails+1)); return; }
+|}
+|has() { broke check "$@" && { fails=$((fails+1)); return; }; }
+|has() { x; }   # broke: a predicate
+|has() { [ -z "${QUIET:-}" ] || return 0; broke has "$@" && { rc=1; return; }; }
+|lacks() { broke has "$@" && { rc=1; return; }; }
+|hasnt() { broke hasnt "$@" && return; }
+|function check { x; }
+|check()
+|{ broke --first check "$@" && { failed+=("b"); return; }; }
+|has()
+|{
+|  y
+|}
+EOF
+sed 's/^|//' > "$T/sh2.sh" <<'EOF'
+|. "$_SL"
+|hasnt() {   # a comment after the brace
+|  broke hasnt "$@" && { fails=$((fails+1)); return; }
+|}
+|check()
+|x "it broke R1's window"
+|hasnt() { broke hasnt "$@" && { local x=1; return; }; }
+|lacks() { broke lacks "$@" && { echo "a=b"; return; }; }
+|check() ( broke check "$@" && { fails=1; exit; } )
+|has() {
+|  # the guard
+|
+|  broke has "$@" && { fails=$((fails+1)); return; }
+|}
+EOF
+check "$(python3 "$M/tests/suite_helpers.py" "$T/sh1.sh" "$T/sh2.sh" "$T/no-such.sh" | sed "s#$T/##" | tr '\n' ';')" \
+  "sh1.sh:1: has;sh1.sh:5: has;sh1.sh:8: lacks;sh1.sh:9: hasnt;sh1.sh:10: check;sh1.sh:13: has;sh1.sh: calls broke, loads no suite.sh;sh2.sh:7: hasnt;sh2.sh:8: lacks;sh2.sh:9: check;no-such.sh: unreadable (No such file or directory);" \
+  "  the lint: no broke, another name's broke, one that counts nothing (no brace, a local, an echo), a function, next-line or subshell form without it, a file calling broke unloaded, an unreadable file flagged; the next line, a marker, a quiet return, --first, a comment before broke or after the brace, a bare call and the word in text pass"
 
 echo "the vendor box: tests/vendorbox_cases.py (the launcher every vendor turn composes through)"
 PYTHONPYCACHEPREFIX="$T/pycache" python3 "$M/tests/vendorbox_cases.py" || fails=$((fails+1))

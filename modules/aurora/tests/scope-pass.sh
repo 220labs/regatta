@@ -12,6 +12,7 @@
 # says which; weekly-run --scope runs it with a stand-in session. No network, no `claude`, no real
 # repo touched (knowledge-commit and account are stand-ins).
 #   bash modules/aurora/tests/scope-pass.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 S="$D/bin/scope-pass"; W="$D/bin/weekly-run"
@@ -26,6 +27,7 @@ unset AURORA_SECTIONS AURORA_TODAY AURORA_HOUR
 fails=0
 # local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
+  broke check "$@" && { fails=$((fails+1)); return; }
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
 P="$T/u/projects"; V="$T/vault"; day=$(date +%F)

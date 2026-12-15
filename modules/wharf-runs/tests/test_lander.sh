@@ -16,7 +16,7 @@ D="$(cd "$(dirname "$0")" && pwd)"
 B="$(cd "$D/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-has()   { if grep -qF -- "$2" "$1" 2>/dev/null; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" 2>/dev/null | tail -8; fails=$((fails+1)); fi; }
+has()   { broke has "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1" 2>/dev/null; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" 2>/dev/null | tail -8; fails=$((fails+1)); fi; }
 . "$D/config_fixture.sh"; fixture_config "$T/config"
 export HOME="$T/home"; mkdir -p "$HOME/projects"
 export AUTOFINISH_STATE_DIR="$T/state" AUTOFINISH_DAY="$(date +%Y-%m-%d)" ACCOUNTS_FILE="$T/no-accounts.json"

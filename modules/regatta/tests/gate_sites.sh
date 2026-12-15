@@ -6,6 +6,7 @@
 # empty config dir with every GATE_* variable cleared, so only the table beside the gate answers. An `off` row is a
 # row. Reads the tree; writes only a scratch folder. check.sh runs it, as it runs classes.sh.
 #   bash modules/regatta/tests/gate_sites.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
 set -u
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
@@ -14,7 +15,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 fails=0
 # local check(): prints multi-line got/want on failure (kept as variant of suite.sh)
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails+1)); fi; }
+check() { broke check "$@" && { fails=$((fails+1)); return; }; if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails+1)); fi; }
 walk() { python3 -I "$W" "$@" 2>&1; }
 
 echo "the walk, on a made-up tree"

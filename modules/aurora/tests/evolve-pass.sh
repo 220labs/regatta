@@ -5,6 +5,7 @@
 # plumb's asks), templates/meeting.md + evolve meetings (repo-committed notes only), hidden-future replay with
 # canary leak detection, and shadow passes on regatta, atlas and film. Scratch paths only; no network, no live claude.
 #   bash modules/aurora/tests/evolve-pass.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 E="$D/bin/evolve"
@@ -29,6 +30,7 @@ export EVOLVE_STATE="$L/aurora/evolve" ASKS_FINDINGS="$L/evolve/findings" CLAUDE
 fails=0
 # local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
+  broke check "$@" && { fails=$((fails+1)); return; }
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
 cat > "$T/j.py" <<'PY'

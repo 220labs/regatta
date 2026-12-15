@@ -22,7 +22,7 @@ export MEMO_STATE_DIR="$T/state" KEEL_WATCH_LAUNCH_DIR="$T/no-agents" KEEL_CACHE
 export SPACESHEEP_CONFIG_DIR="$T/ss-config" ASK_CACHE_DIR="$T/askc"
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost" no_proxy="${no_proxy:+$no_proxy,}127.0.0.1,localhost"
 fails=0
-lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+lacks() { broke lacks "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 # The projects root (common.PROJECTS, read at load) and the registry: `crew` in a confidential scope whose block grants
 # pages into team t-crew; `hush` confidential with no block; `quiet` with a session-only block; `archive` (a guarded
