@@ -72,6 +72,15 @@ fix round; a yolo or dnd branch lands by its mode's launch. The road rechecks th
 start per tip; mode `ask`, owner holds and the existing landing gates still hold it. Dry and disarmed ticks start
 nothing.
 
+A live waiting or idle build whose current main-chain turn ended on a synthetic/API-error usage-limit
+stop is a limit card, before the prompt and warm-idle rules. For 5-hour, weekly and session limits,
+its tick waits for dispatch to end the process and requeue it while its watcher lives, and raises a stop
+dispatch has not ended 30 minutes after the stop row's own time. Other limits, including per-model and bare limits, are raised
+to the owner, live or ended: Helm starts no replacement for them, before or after dispatch ends the process.
+A stop is judged by its first line, as the adapter and dispatch read it. The adapter's bounded
+transcript read clears this terminal-stop fact on a new prompt or assistant activity. The last reply's
+words and API-error flag alone cannot prove that a live waiting session is still stopped on that turn.
+
 ## spacesheep plans
 
 Helm works with no spacesheep at all and uses what a paid plan adds (facts from spacesheep.dev/plans

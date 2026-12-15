@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A current terminal usage-limit stop in a live waiting or idle session reaches limit handling before the
+  prompt and warm-idle rules. For 5-hour, weekly and session limits the tick waits for dispatch to end its
+  process while its watcher lives, and raises the card once dispatch has not ended it 30 minutes after the stop
+  row's own time (a stop of unknown age at once); the board shows it in Blocked as a wait until then and in the
+  owner's column after. With the watcher gone the old rules apply ("live: waiting" for a waiting session). Per-model and bare limits are
+  raised to the owner, live or ended, under one rule, so dispatch's end raises nothing twice; helm never retries
+  them with `--account auto`, whose pick judges no such window. A stop is judged, and shown in the card's evidence,
+  by its first line, as the adapter and dispatch read it; a scoped run's open ask is still relayed while the stop waits, and a retry after dispatch ended
+  the stop without a requeue, or a run carded earlier while it lived, waits out its backoff from the end. Ordinary
+  prompts, model quotations and sidechains keep their existing behavior; a stop superseded by a new turn is no
+  limit stop, live or ended.
+
 - A Save on a Course page reads answered on the board only while the lookout's pass has not refused or held it, and
   only when it was the owner's (issue [page-rung-outcome]): keel's pass now notes what became of each Save, and its rung
   turns refused (set aside, with the why) or held (a worktree a session holds, a host rule overridden, a commit not

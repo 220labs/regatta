@@ -306,27 +306,42 @@ LIMIT_RE = re.compile(r"^You(?:'|\u2019)ve hit your (?:[A-Za-z0-9_-]+ )?limit\b"
 
 
 def last_reply(session_id, records=None):
-    """{"text", "at", "api_error", "last_at"} of a session's transcript, or None when no transcript
+    """{"text", "at", "api_error", "last_at", "terminal_limit"} of a session's transcript, or None when no transcript
     is on this Mac. `text` is the last assistant entry's text (a streamed reply's last block with
     text), Claude Code's own `<synthetic>` entry for an API error or a limit included — helm's evidence line
     and B3's classifier read its words — and an unflagged "No response requested." read past, as dispatch-rc's
     last_answer does since task-shape S3 (the run's own reply before it is the one helm judges); `api_error` is true when the last assistant
-    record is Claude Code's stand-in for a failed call; `last_at` is the last entry of any kind."""
+    record is Claude Code's stand-in for a failed call; `last_at` is the last entry of any kind.
+    `terminal_limit` proves a main-chain limit stop still belongs to the current turn: a new
+    prompt or assistant activity clears it, while meta/tool results and sidechains do not;
+    `terminal_limit_at` is that stop row's own time (None without one), which helm's live-limit bound counts from."""
     if records is None:
         path = transcript(session_id)
         if not path:
             return None
         records = _tail(path)
     text, at, api_error, last_at = "", None, False, None
+    terminal_limit, limit_at = False, None
     for e in records:
         if e.get("isSidechain") or e.get("type") not in ("assistant", "user"):
             continue
         last_at = _epoch(e.get("timestamp")) or last_at
+        # a row whose `message` is no object (a legacy or torn row) is never raised on: one bad row must not turn a
+        # live run's whole status() into an error. A user row reads as one with no content (a prompt: it ends the stop,
+        # as dispatch-rc's user rule does); an assistant row is skipped, as dispatch-rc's _last_limit_turn skips it
+        msg = e.get("message") if isinstance(e.get("message"), dict) else {}
+        if e.get("type") == "assistant" and not isinstance(e.get("message"), dict):
+            continue
         if e.get("type") != "assistant":
+            content = msg.get("content")
+            tool_result = isinstance(content, builtins.list) and any(
+                isinstance(c, dict) and c.get("type") == "tool_result" for c in content)
+            if not (e.get("isMeta") or e.get("toolUseResult") or tool_result):
+                terminal_limit = False
             continue
         flagged = bool(e.get("isApiErrorMessage"))
-        synthetic = (e.get("message") or {}).get("model") == "<synthetic>"
-        content = (e.get("message") or {}).get("content")
+        synthetic = msg.get("model") == "<synthetic>"
+        content = msg.get("content")
         if isinstance(content, builtins.list):   # `list` here is V4, the contract's verb
             said = "\n".join(c.get("text") or "" for c in content if isinstance(c, dict) and c.get("type") == "text").strip()
             if synthetic and not flagged and said == "No response requested.":
@@ -334,10 +349,13 @@ def last_reply(session_id, records=None):
             if synthetic and said and LIMIT_RE.match(said):
                 flagged = True
         api_error = flagged
+        terminal_limit = bool(flagged and isinstance(content, builtins.list) and LIMIT_RE.match(said))
+        limit_at = _epoch(e.get("timestamp")) if terminal_limit else None
         if isinstance(content, builtins.list):
             if said:
                 text, at = said, _epoch(e.get("timestamp"))
-    return {"text": text[-TEXT_CAP:], "at": at, "api_error": api_error, "last_at": last_at}
+    return {"text": text[-TEXT_CAP:], "at": at, "api_error": api_error, "last_at": last_at,
+            "terminal_limit": terminal_limit, "terminal_limit_at": limit_at if terminal_limit else None}
 
 
 def _subagent_transcripts(session_id, path=None):
@@ -695,6 +713,8 @@ def status(session_id, read_reply=True):
     out["last_message"] = (reply or {}).get("text")
     out["last_message_at"] = (reply or {}).get("at")
     out["api_error"] = bool((reply or {}).get("api_error"))
+    out["terminal_limit"] = bool((reply or {}).get("terminal_limit"))
+    out["terminal_limit_at"] = (reply or {}).get("terminal_limit_at")
     out["last_at"] = (reply or {}).get("last_at")
     out["transcript"] = reply is not None
     out["pending_tool"] = _pending_tool(session_id, path, records) if read_reply else None

@@ -2377,6 +2377,7 @@ import importlib.machinery as m, importlib.util as u, sys
 sys.path.insert(0, sys.argv[1])
 import stalls
 stalls.helmlib.guarded = lambda repo: False
+stalls.helmlib.guard_unread_safe = lambda: False
 assert stalls.ADAPTER is not None
 loader = m.SourceFileLoader("limit_adapter", str(stalls.ADAPTER))
 ad = u.module_from_spec(u.spec_from_loader(loader.name, loader)); loader.exec_module(ad)
@@ -2384,6 +2385,7 @@ ad._registry = lambda *a: {}
 ad._live_runs = lambda *a: {}
 ad._all_runs = lambda *a: []
 ad.transcript = lambda *a: "fixture"
+real_tail = ad._tail
 ad._tail = lambda path: rows
 ad._machine = lambda ctx: "laptop"
 text = "You've hit your 5-hour limit"
@@ -2422,9 +2424,212 @@ for name, model, flagged, reason, want_error, want_retry in (
     else:
         assert not found and len(unsure) == 1 and unsure[0]["action"] == "classify", (name, found, unsure)
 print("6 limit provenance cases passed")
+import stalls_tick
+import json, time
+from pathlib import Path
+transcript = Path(__file__).with_suffix(".jsonl")
+ad.transcript = lambda *a: str(transcript)
+ad._tail = real_tail
+stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+stop = {"type": "assistant", "isApiErrorMessage": True, "timestamp": stamp(now - 600), "message": {
+    "model": "<synthetic>", "content": [{"type": "text", "text": text}]}}
+prompt = {"type": "user", "message": {"content": "Continue building"}}
+quote = {"type": "assistant", "message": {"model": "claude", "content": [
+    {"type": "text", "text": text}]}}
+working = {"type": "assistant", "message": {"model": "claude", "content": [
+    {"type": "tool_use", "id": "tool-1", "name": "Read", "input": {}}]}}
+no_reply = {"type": "assistant", "message": {"model": "<synthetic>", "content": [
+    {"type": "text", "text": "No response requested."}]}}
+cases = [
+    ("terminal", [stop], True),
+    ("synthetic", [dict(stop, isApiErrorMessage=False)], True),
+    ("flagged", [dict(stop, message=dict(stop["message"], model="claude"))], True),
+    ("ordinary", [dict(quote, message=dict(quote["message"], content=[
+        {"type": "text", "text": "Choose an option"}]))], False),
+    ("quoted", [quote], False),
+    ("sidechain", [quote, dict(stop, isSidechain=True)], False),
+    ("sidechain-after-stop", [stop, dict(quote, isSidechain=True)], True),
+    ("new-prompt", [stop, prompt], False),
+    ("new-assistant", [stop, working], False),
+    ("no-response", [stop, no_reply], True),
+    ("meta", [stop, dict(prompt, isMeta=True)], True),
+    ("tool-result", [stop, dict(prompt, message={"content": [
+        {"type": "tool_result", "tool_use_id": "tool-1", "content": "ok"}]})], True),
+]
+for state in ("waiting", "idle"):
+    ad._registry = lambda *a: {"sid-limit": {"sessionId": "sid-limit", "status": state,
+                                              "cwd": "/x/shop", "updatedAt": (now - 7200) * 1000}}
+    for name, rows, terminal in cases:
+        transcript.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        status = ad.status("sid-limit")
+        assert status["state"] == ("input-required" if state == "waiting" else "idle"), status
+        assert status["process"] and status["terminal_limit"] is terminal, (name, status)
+        st = {"mode": "rc", "repo": "/x/shop", "topic": "limit", "branch": "claude/test-limit",
+              "session": "sid-limit", "started": now - 7200}
+        view = {"raw": {"limit.json": st}, "records": {"limit.json": {
+            "branch": True, "alive": True, "status": status, "watcher": True}}}
+        found, unsure = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)
+        if terminal:
+            assert len(found) == 1 and not unsure, (name, found, unsure)
+            card = found[0]
+            assert (card["class"], card["action"], card["limit"], card["live"]) == ("S1", "wait", True, True), card
+            assert "process still live" in stalls.title(card, now), card
+            assert card["suggested"] == stalls.LIVE_LIMIT_SUGGESTED, card   # it waits, never "re-dispatch once"
+            # An armed pass with no memory or tools cannot retry: it waits on dispatch, and raises a stop dispatch
+            # has not ended LIVE_LIMIT_WAIT after it (a dead or looping watcher), never waits for ever; counted from
+            # the stop row's own time, which a meta or tool-result row after it never moves
+            assert card["stop_at"] == now - 600 and card["since"] >= card["stop_at"], card
+            assert stalls_tick.decide(card, None, card["stop_at"] + 60, "armed")["action"] == "wait", card
+            late = stalls_tick.decide(card, None, card["stop_at"] + stalls.LIVE_LIMIT_WAIT, "armed")
+            assert late == {"action": "raise", "why": "dispatch did not end the live limit stop within 30 min"}, late
+            # the board: the machine's (Blocked, `→ wait`) while dispatch has it, the owner's once it is raised
+            assert stalls.column(card, card["stop_at"] + 60) == "Blocked", card
+            assert stalls.column(card, card["stop_at"] + stalls.LIVE_LIMIT_WAIT) != "Blocked", card
+            # judge() rewrites a card past the bound as the raise it is: the owner's card says what is owed
+            past = stalls.live_limit_raised(dict(card), card["stop_at"] + stalls.LIVE_LIMIT_WAIT)
+            assert (past["action"], past["raise_to"], past["suggested"], past["rule"]) == ("raise", "owner", stalls.SUGGESTED["raise"],
+                "live: usage limit, dispatch did not end the live limit stop within 30 min"), past
+            assert stalls.live_limit_raised(dict(card), card["stop_at"] + 60) == card, card
+            # Its watcher gone, nothing ends a waiting session: the ordinary "live: waiting" raise, as before the
+            # live-limit rule; an idle one keeps the idle rules (dispatch-rc's orphan reaper ends it).
+            view["records"]["limit.json"]["watcher"] = False
+            found, unsure = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)
+            if state == "waiting":
+                assert len(found) == 1 and not unsure and found[0]["rule"] == "live: waiting", (name, found, unsure)
+            else:
+                assert not any(c.get("limit") for c in found), (name, found, unsure)
+        elif state == "waiting":
+            assert len(found) == 1 and not unsure and found[0]["rule"] == "live: waiting", (name, found, unsure)
+        else:
+            assert not any(c.get("limit") for c in found), (name, found, unsure)
+# a meta row 20 minutes after the stop moves the card's since, never its bound; a stop row with no time is raised
+ad._registry = lambda *a: {"sid-limit": {"sessionId": "sid-limit", "status": "waiting",
+                                          "cwd": "/x/shop", "updatedAt": (now - 7200) * 1000}}
+view["records"]["limit.json"]["watcher"] = True
+for rows, due in (([stop, dict(prompt, isMeta=True, timestamp=stamp(now + 600))], "raise"),
+                  ([{k: v for k, v in stop.items() if k != "timestamp"}], "unknown")):
+    transcript.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    view["records"]["limit.json"]["status"] = ad.status("sid-limit")
+    card = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)[0][0]
+    verdict = stalls_tick.decide(card, None, now - 600 + stalls.LIVE_LIMIT_WAIT, "armed")
+    if due == "raise":
+        assert card["since"] == now + 600 and card["stop_at"] == now - 600 and verdict["action"] == "raise", (card, verdict)
+    else:
+        assert card["stop_at"] is None and verdict == {"action": "raise", "why": "a live limit stop of unknown age: raised, never held"}, verdict
+        assert stalls.column(card, now) != "Blocked", card
+rows = [stop]
+transcript.write_text(json.dumps(stop) + "\n")
+status = ad.status("sid-limit", read_reply=False)
+assert not status["transcript"] and not status["terminal_limit"] and status["last_message"] is None, status
+view["records"]["limit.json"]["status"] = ad.status("sid-limit")
+stalls.helmlib.guard_unread_safe = lambda: True
+found, _ = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)
+assert not any(c.get("limit") for c in found), found
+stalls.helmlib.guard_unread_safe = lambda: False
+# Once dispatch ends it, the ordinary S1 recovery applies, with no live-process marker.
+st.update(ended=now, end_reason="idle 0 min, " + stalls.LIMIT_END)
+ad._registry = lambda *a: {}
+view["records"]["limit.json"].update(alive=False, status=ad.status("sid-limit"))
+found, unsure = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)
+assert len(found) == 1 and not unsure and found[0]["limit"] and not found[0].get("live"), (found, unsure)
+print("24 live limit provenance cases passed")
+import ast, re
+source = ast.parse((Path(stalls.ADAPTER).parent.parent / "dispatch-rc").read_text())
+dispatch_pattern = next(n.value.args[0].value for n in source.body if isinstance(n, ast.Assign)
+                        and any(isinstance(t, ast.Name) and t.id == "LIMIT_RE" for t in n.targets))
+assert stalls.LOGIN_LIMIT_RE.pattern == dispatch_pattern
+for state in ("waiting", "idle"):
+    ad._registry = lambda *a: {"sid-limit": {"sessionId": "sid-limit", "status": state,
+                                              "cwd": "/x/shop", "updatedAt": now * 1000}}
+    for window in ("5-hour ", "weekly ", "session ", "Opus ", "Sonnet ", ""):
+        # a second line (Claude Code's /extra-usage hint) is judged by the stop's first, as the adapter and
+        # dispatch-rc read it, never by the reply's last line
+        for tail in ("", "\n/extra-usage to finish what you're working on."):
+            message = "You've hit your " + window + "limit" + tail
+            recoverable = bool(re.match(dispatch_pattern, message, re.I))
+            for model, flagged in (("<synthetic>", False), ("claude", True)):
+                row = dict(stop, isApiErrorMessage=flagged, message={"model": model, "content": [
+                    {"type": "text", "text": message}]})
+                transcript.write_text(json.dumps(row) + "\n")
+                st.pop("ended", None); st.pop("end_reason", None)
+                view["records"]["limit.json"].update(alive=True, watcher=True, status=ad.status("sid-limit"))
+                found, unsure = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)
+                assert len(found) == 1 and not unsure, (message, found, unsure)
+                card = found[0]
+                assert (card["class"], card["action"]) == (("S1", "wait") if recoverable else ("S6", "raise")), card
+                assert recoverable or "outside dispatch's recovery" in stalls.title(card, now), card
+                # the evidence shows the limit line the rule judged, never the /extra-usage hint after it
+                assert "last reply: You've hit your " + window + "limit" in card["evidence"], card
+                assert stalls_tick.decide(card, None, card["since"] + 60, "armed")["action"] == (
+                    "wait" if recoverable else "raise"), card
+                # One verdict live or ended: once dispatch ends it (idle past the hour, its watcher gone), a login
+                # window is the ordinary limit retry; a per-model or bare limit stays the owner's, never retried
+                # with --account auto (account pick judges no such window)
+                st.update(ended=now, end_reason="idle 60 min")
+                view["records"]["limit.json"].update(alive=False, watcher=False)
+                ended_found, unsure = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)
+                assert len(ended_found) == 1 and not unsure, (message, ended_found, unsure)
+                done = ended_found[0]
+                if recoverable:
+                    assert (done["class"], done["action"], done.get("limit")) == ("S1", "retry", True), done
+                else:
+                    assert (done["class"], done["action"], done["rule"]) == ("S6", "raise", stalls.OUTSIDE_RECOVERY), done
+                    assert "outside dispatch's recovery" in stalls.title(done, now), done
+                    # one rule text live and ended: the tick's `new` compares the why, so dispatch's end raises nothing twice
+                    assert card["rule"] == done["rule"] and "process still live" in stalls.title(card, now), (card, done)
+                assert "last reply: You've hit your " + window + "limit" in done["evidence"], done
+                # a stop a later prompt superseded is no limit stop once the run is gone: a plain api-error retry
+                transcript.write_text(json.dumps(row) + "\n" + json.dumps(prompt) + "\n")
+                view["records"]["limit.json"]["status"] = ad.status("sid-limit")
+                old = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)[0]
+                assert [(c["class"], c["action"], c.get("limit")) for c in old] == [("S1", "retry", None)], old
+print("48 login-window recovery cases passed")
+# a scoped run's open ask reaches its scope's yard while the limit stop waits (R13), as it did while idle before
+transcript.write_text(json.dumps(stop) + "\n")
+st.pop("ended", None); st.pop("end_reason", None)
+real_scoped = stalls.scoped_run, stalls.scoped_asks
+stalls.scoped_run = lambda record: True
+stalls.scoped_asks = lambda *a, **kw: [{"class": "S6", "rule": "live: WAITING, an ask for its scope's skipper",
+                                        "live_kw": kw.get("live")}]
+for state in ("waiting", "idle"):
+    ad._registry = lambda *a: {"sid-limit": {"sessionId": "sid-limit", "status": state,
+                                              "cwd": "/x/shop", "updatedAt": now * 1000}}
+    view["records"]["limit.json"].update(alive=True, watcher=True, status=ad.status("sid-limit"))
+    found, unsure = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)
+    assert [c.get("rule") for c in found] == ["live: WAITING, an ask for its scope's skipper",
+                                              "live: usage limit, awaiting dispatch end"], found
+    assert found[0]["live_kw"] is True, found
+stalls.scoped_run, stalls.scoped_asks = real_scoped
+# the backoff of a retry after a live wait dispatch ended with no requeue: every card judged while the run lived (an
+# earlier "live: waiting" raise, the live limit card's waits) shares the run's ident, and never stands for the ended
+# card's first sight (BACKOFF[0] is waited out from the run's end, not the stop or the earlier ask)
+view["records"]["limit.json"].update(alive=True, watcher=True, status=ad.status("sid-limit"))
+live_card = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)[0][-1]
+# the "live: waiting" card a question left earlier, judged by the same rules while the process lived
+transcript.write_text(json.dumps(quote) + "\n")
+ad._registry = lambda *a: {"sid-limit": {"sessionId": "sid-limit", "status": "waiting", "cwd": "/x/shop", "updatedAt": now * 1000}}
+view["records"]["limit.json"]["status"] = ad.status("sid-limit")
+asked = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)[0][-1]
+assert asked["rule"] == "live: waiting" and asked["lived"] and live_card["lived"], (asked, live_card)
+mem = stalls_tick.Memory([dict(stalls_tick.base_line(asked, now - 7200), action="raise", why="live: waiting"),
+                          dict(stalls_tick.base_line(live_card, now - 3600), action="wait", why="usage limit")])
+assert stalls_tick.ident(asked) == stalls_tick.ident(live_card) and all(ln["live"] for ln in mem.lines), mem.lines
+transcript.write_text(json.dumps(stop) + "\n")
+st.update(ended=now, end_reason="idle 0 min, " + stalls.LIMIT_END, depth=1)
+view["records"]["limit.json"].update(alive=False, watcher=False, status=ad.status("sid-limit"))
+ended_card = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)[0][0]
+assert stalls_tick.ident(ended_card) == stalls_tick.ident(live_card) and ended_card.get("limit"), ended_card
+assert not ended_card.get("lived") and mem.first_t(stalls_tick.ident(ended_card), settled=True) is None, ended_card
+verdict = stalls_tick.decide(ended_card, mem, now, "dry")
+assert verdict["action"] == "wait" and "redispatch 1 of 2 due" in verdict["why"], verdict
+assert mem.first_t(stalls_tick.ident(ended_card)) == now - 7200   # the escalation's first sight still counts them
+print("4 limit relay and backoff cases passed")
 PY
-  check "$(python3 "$T/limit_provenance.py" "$B")" "6 limit provenance cases passed" \
-    "  adapter status and the stall judge require main-chain error provenance or the watcher's end reason before retrying a limit"
+  check "$(python3 "$T/limit_provenance.py" "$B")" "6 limit provenance cases passed
+24 live limit provenance cases passed
+48 login-window recovery cases passed
+4 limit relay and backoff cases passed" \
+    "  adapter status: current terminal limits wait for dispatch's end; ordinary waiting, quotations and superseded stops keep their road"
   cat > "$T/net_re.py" <<'PY'
 import re, sys
 src = next(l for l in open(sys.argv[1]) if l.startswith("NET_RE = re.compile"))

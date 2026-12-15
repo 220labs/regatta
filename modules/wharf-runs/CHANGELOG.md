@@ -101,6 +101,12 @@
   the run's TMPDIR where /tmp is refused. Still refused inside a Codex run: binding a Unix socket and a
   second seatbelt, which a few suites' cases need. A live `codex sandbox` case with a temp-root control runs in the Mac shard where codex is installed.
 
+- The Claude adapter reports a current-turn `terminal_limit` independently of the last reply's words and
+  API-error flag, so Helm can recognize a waiting limit stop without treating a superseded stop as current, and
+  that stop row's own time (`terminal_limit_at`), which Helm's 30-minute bound counts from. A transcript row whose
+  `message` is not an object no longer fails the session's status: a user row reads as an empty prompt, an assistant
+  row is skipped, as dispatch-rc's limit reader reads them.
+
 - `landed.py`'s walk of main reads one `git log` a branch instead of a tree a commit (up to 300 processes a branch:
   280 s to 17 s over 40 branches, the same answers), and a hit is still proved on the commit's own tree. The Claude
   adapter's `keep(seconds)` lets one pass over many sessions share one read of the registry, the live runs and the

@@ -130,10 +130,17 @@ GUARDED = helmlib.GUARDED
 NET_RE = re.compile(r"^(?:API Error\b|Your computer went to sleep|.{0,60}\bECONNREFUSED\b|You(?:'|’)ve hit your (?:5-hour |weekly |session )limit\b|Cut at its lifetime cap while still at work\b)")
 CUT_RE = re.compile(r"^Cut at its lifetime cap while still at work\b")
 LOGIN_RE = re.compile(r"Not logged in|/login\b|OAuth token|authentication_error", re.I)
-# any Claude Code usage-limit end, anchored at its start (R4: a WAITING line quoting a limit is no limit stop):
-# S1 build stops carry `limit: True` so the tick re-dispatches with `--account auto` unpinned (revision 10), and
-# `judge_launches` rules S5 limit stops outside NET_RE's named windows (per-model, bare) `limit` (stuck-ships S2).
+# any Claude Code usage-limit end, anchored at its start (R4: a WAITING line quoting a limit is no limit stop): a build
+# stop it matches is the owner's S6, live or ended, unless LOGIN_LIMIT_RE names its window: then S1 with `limit: True`, a
+# bounded wait on dispatch while live (stalls_tick.decide's live-limit rule), once ended re-dispatched with `--account auto`
+# (revision 10). `judge_launches` rules S5 limit stops outside NET_RE's named windows (per-model, bare) `limit` (stuck-ships S2).
 LIMIT_RE = re.compile(r"^You(?:'|\u2019)ve hit your (?:[A-Za-z0-9_-]+ )?limit\b", re.I)
+# Only these login windows are recovered by dispatch-rc's LIMIT_RE; other limits need the owner.
+LOGIN_LIMIT_RE = re.compile(r"^You(?:'|’)ve hit your (?:5-hour |weekly |session )limit\b", re.I)
+# a per-model or bare limit, live or ended: raised, never retried with --account auto (account pick judges no such window)
+OUTSIDE_RECOVERY = "usage limit, outside dispatch recovery"
+# a live login-window stop's S1 card waits on dispatch, never re-dispatches (stalls_tick.decide's live-limit rule)
+LIVE_LIMIT_SUGGESTED = "wait: dispatch ends the live process and requeues it, while its watcher lives"
 # dispatch's own words (bin/dispatch): the run-cap refusal a `--next` ends on (S2), and deep()'s
 # depth line (S6, never retried)
 CAP_RE = re.compile(r"the next step waits for a run to end", re.I)
@@ -185,7 +192,43 @@ SUGGESTED = {
              "skipper (an ask a deaf typed skipper left, typed-send)",
     # stuck-ships S3: the tick's lander road (lander_tick.py), where the relaunch gate and the tick are on here
     "road": "the lander's road: autofinish-run, its cap in lander.json (stuck-ships S3)",
+    "wait": LIVE_LIMIT_SUGGESTED,   # a live login-window limit stop: dispatch's, never the tick's (live_limit)
 }
+
+
+# a live login-window limit stop waits on dispatch's watcher, which ends and requeues it within a poll or two; a stop
+# it has not ended this long after the stop (a watcher dead or looping on a refused requeue) is raised, never held
+LIVE_LIMIT_WAIT = 30 * 60
+
+
+def live_limit(s: dict, t: float) -> dict:
+    """stalls_tick.decide's verdict for a live limit card (`live` and `limit`): wait on dispatch, raised once
+    LIVE_LIMIT_WAIT has passed since the card's stop. Bounded from the card alone, so it needs no memory: a raise
+    withheld forever hides a dead build (decide's QUEUE_WAIT_MAX rule). Counted from `stop_at`, the stop row's own time
+    (the adapter's terminal_limit_at), never the card's `since` (the last row of any kind, which a meta row or a tool
+    result after the stop moves on); a stop of unknown age is raised. Fixed texts: the log writes a line per changed
+    verdict (R6)."""
+    stop = s.get("stop_at")
+    if not isinstance(stop, (int, float)):
+        return {"action": "raise", "why": "a live limit stop of unknown age: raised, never held"}
+    if t - stop >= LIVE_LIMIT_WAIT:
+        return {"action": "raise", "why": "dispatch did not end the live limit stop within %d min" % (LIVE_LIMIT_WAIT // 60)}
+    return {"action": "wait", "why": "usage limit: dispatch owns the live process and its end"}
+
+
+def live_limit_raised(x: dict, now: float) -> dict:
+    """judge()'s card past live_limit's bound: rewritten as the raise it is, so the owner's column shows what is owed
+    (decide raises it by its rule, the board prints `→ raise`), never a `wait` card dispatch missed (round 3)."""
+    v = live_limit(x, now)
+    if x.get("action") == "wait" and x.get("live") and x.get("limit") and v["action"] == "raise":
+        x.update(action="raise", raise_to="owner", suggested=SUGGESTED["raise"], rule="live: usage limit, " + v["why"])
+    return x
+
+
+def what_of(s: dict) -> "str | None":
+    """The tool action for a stall's recovery action, or None for a raise."""
+    return {"retry": "redispatch", "start": "start", "relaunch": "relaunch", "classify": "redispatch",
+            "relay": "relay"}.get(s["action"])
 
 
 def _load_bin(name):
@@ -978,6 +1021,7 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
     `queued` line in the pass's notes), never an S1 or S2 stall (dispatch-queue S3). Ended runs whose
     branch already landed, and S3 runs older than `max_s3_age_h` (`s3_max_age_h()`), go to `skipped_out`."""
     stalls, unsure = [], []
+    lived = set()   # the runs judged while their process lived (the cards' `lived`, below)
     raw = view.get("raw") or {}
     s3_cap_h = s3_max_age_h() if max_s3_age_h is None else float(max_s3_age_h)
     extra_tops = tuple(repos()) if os.environ.get("STALLS_REPOS") is not None else ()
@@ -1020,13 +1064,18 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
         text = s.get("last_message") or ""
         kind = reply_kind(text)
         last = _last_line(text)
+        # a usage-limit stop is judged by the start of its text, the line the adapter's terminal_limit and dispatch-rc's
+        # limit_turn read: a stop with a second line (a /extra-usage hint) ends on that line, not the limit's
+        head = text.strip()
         guarded = helmlib.guarded(repo)
         hide = guarded or hide_unread
         ev = ["record %s" % name]
         if reason:
             ev.append("ended %s: %s" % (_ago(st.get("ended"), now), reason))
-        if last and not guarded:
-            ev.append("last reply: %s" % last)
+        # a limit stop's card shows the limit line its rule judged, never a second line's /extra-usage hint
+        shown = head.splitlines()[0][:TEXT_LINE] if s.get("api_error") and LIMIT_RE.match(head) else last
+        if shown and not guarded:
+            ev.append("last reply: %s" % shown)
         since = s.get("last_at") or s.get("last_message_at") or started
         ended, alive = bool(st.get("ended")), bool(f.get("alive"))
         skipper = st.get("manager")
@@ -1149,7 +1198,32 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
                                  **({"limit": True} if cut.get("limit") else {})))
             continue
         if not ended and alive:
+            lived.add(name)
             state = s.get("state")
+            lim_live = bool(not hide and state in ("idle", "input-required") and s.get("terminal_limit")
+                            and s.get("api_error") and LIMIT_RE.match(head))
+            recoverable = bool(lim_live and LOGIN_LIMIT_RE.match(head))
+            if lim_live and (f.get("watcher") or not recoverable):
+                # Recognition is not an end: dispatch owns the live process and its requeue, but only while its
+                # watcher lives (dispatch-rc's orphan reaper ends an idle session alone, never a waiting one). With
+                # the watcher gone a login-window stop falls through to the rules below ("live: waiting" for a
+                # waiting one), and decide() raises a wait dispatch never ended (LIVE_LIMIT_WAIT). The adapter proves
+                # a current main-chain stop, unlike last_message alone. A per-model or bare limit is the owner's
+                # either way, live or ended (the ended rule below gives it the same card).
+                if scoped_run(st):
+                    # a scoped run's open ask still reaches its scope's yard while the process waits (R13, R16)
+                    stalls.extend(scoped_asks(host, st, name, s, ev, now, since, kind, live=True) or [])
+                if recoverable:
+                    # action `wait`: the board shows it the machine's (Blocked) until live_limit raises it, the owner's
+                    # after (column); bounded from the stop row's own time (stop_at), never the card's `since`
+                    stalls.append(_stall("S1", host, st, name, "live: usage limit, awaiting dispatch end", ev, now, since,
+                                         owner=f.get("owner"), limit=True, live=True, action="wait",
+                                         stop_at=s.get("terminal_limit_at")))
+                else:
+                    # the ended rule's own text: one stop, one raise (the tick's `new` compares the why); `live` is the title's
+                    stalls.append(_stall("S6", host, st, name, OUTSIDE_RECOVERY, ev, now, since,
+                                         owner=f.get("owner"), limit=True, live=True))
+                continue
             if state == "input-required":
                 att = s.get("attention") or {}
                 stalls.append(_stall("S6", host, st, name, "live: waiting", ev + ["waits: %s" % (att.get("message") or att.get("kind") or "input")], now, since))
@@ -1181,7 +1255,7 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
                 continue   # A4: working, or idle inside the warm hour
         if not ended and not alive and f.get("watcher"):
             continue   # its watcher is ending it now: not gone until `ended` is written
-        lim_end = LIMIT_END in reason or bool(s.get("api_error") and last and LIMIT_RE.match(last))
+        lim_end = LIMIT_END in reason or bool(s.get("api_error") and LIMIT_RE.match(head))
         gone = (not ended and not alive) or GONE_ENDS.match(reason) or re.match(r"^exit [1-9]", reason) \
             or ((s.get("api_error") or lim_end) and not alive)
         launch = str(st.get("launch") or "")
@@ -1321,7 +1395,17 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
                 else "gone, no closing line"
             if not s.get("transcript"):
                 ev.append("no transcript on %s" % host)
-            lim = bool(LIMIT_END in reason or (api_or_lim and last and LIMIT_RE.match(last)))
+            # dispatch writes LIMIT_END only for the login windows its own LIMIT_RE (LOGIN_LIMIT_RE here) names. The
+            # text alone outlives a later prompt: the adapter's terminal_limit says the stop was still current (absent
+            # from an older peer's adapter, read as before), so a superseded stop is a plain api-error retry
+            cur = api_or_lim and s.get("terminal_limit") is not False
+            lim = bool(LIMIT_END in reason or (cur and LOGIN_LIMIT_RE.match(head)))
+            if not lim and cur and LIMIT_RE.match(head):
+                # a per-model or bare limit: `account pick` judges no such window, so a retry with --account auto
+                # meets the same limit. The owner's, as it was while its process lived (one verdict, live or ended)
+                emit(stalls, _stall("S6", host, st, name, OUTSIDE_RECOVERY, ev, now, since, owner=f.get("owner"),
+                                    limit=True))
+                continue
             emit(stalls, _stall("S1", host, st, name, why, ev, now, since, owner=f.get("owner"),
                                 **({"limit": True} if lim else {})))
             continue
@@ -1329,6 +1413,11 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
         emit(unsure, _stall(None, host, st, name, "no closing line" if s.get("transcript") or s.get("record") else "no transcript on %s" % host,
                             ev, now, since, action="classify", reply=text[-REPLY_CHARS:] or None,
                             end_reason=reason or None, owner=f.get("owner")))
+    for c in stalls + unsure:
+        # judged while its process lived: its tick lines (`live`) share the run's ident with the card its end may bring,
+        # and never stand for that card's first sight (stalls_tick's backoff waits BACKOFF[0] from the end)
+        if c.get("run") in lived:
+            c["lived"] = True
     return stalls, unsure
 
 
@@ -2519,7 +2608,7 @@ def judge_orca(host, live_states, live_ids, asked, now, recs=None, read=None):
             if state == "input-required":
                 att = r.get("attention") or {}
                 stalls.append(_stall("S6", host, st, did, "live: waiting", ev + ["waits: %s" % (
-                    att.get("message") or att.get("kind") or "input")], now, since, raise_to=to, **kw))
+                    att.get("message") or att.get("kind") or "input")], now, since, raise_to=to, lived=True, **kw))
                 continue
             said = " ".join(str(x or "") for x in (native.get("end_reason"), native.get("stage"), when.get("reason"))).lower()
             exited = "process_exited" in said
@@ -2809,12 +2898,16 @@ def title(s, now):
         # an agy build that ended hands its edits over; it is not a dead run (round 3's item 3). Gone without an end keeps "gone"
         what = "ended %s ago, its edits wait" % _ago(s.get("since"), now)
     elif s["class"] == "S1":
-        what = what % _ago(s.get("since"), now)
+        what = "usage limit; its process still live" if s.get("live") and s.get("limit") else what % _ago(s.get("since"), now)
     elif s["class"] == "S5" and s.get("key_kind") == "step" and s.get("rule") == "login":
         # a build step's sign-out not put back (signout-midrun-edges d): no launch, no gate; the login named unless guarded
         what = "its login %swas signed out; sign it in" % ("%s " % s["login"] if s.get("login") and not s.get("guarded") else "")
     elif s["class"] == "S5":   # a done-road stall ran no launch (lander-done-builds), so it names no gate
         what = "completed build, its finish never started" if s.get("lander_road") == "done" else what + " at %s" % (s.get("gate") or "?")
+    elif s["class"] == "S6" and s.get("limit") and (s.get("rule") or "").endswith(OUTSIDE_RECOVERY):
+        # a per-model or bare limit: no login has room for it, so it is the owner's, never "waiting on the owner" bare
+        what = "usage limit outside dispatch's recovery (a per-model or bare limit)%s" % (
+            "; its process still live" if s.get("live") else "")
     elif s["class"] == "S6" and (s.get("rule") or "").startswith("live: tool_use"):
         # first: this rule carries the hung call's text, which may hold RELAYED or hand-over
         what = "unanswered tool_use: %s" % (
@@ -2841,9 +2934,12 @@ def title(s, now):
     return "%s · %s %s" % (s.get("topic") or s.get("branch") or "?", s["class"], what)
 
 
-def column(s):
+def column(s, now=None):
     """The board's column: Blocked for a class the tick acts on (A1/A2) or a raise to a live
-    skipper, the owner's column (helmlib.columns()) for every other raise (chain-manager E1)."""
+    skipper, the owner's column (helmlib.columns()) for every other raise (chain-manager E1). A live limit stop
+    (action `wait`) is the machine's while dispatch has it, the owner's once live_limit would raise it."""
+    if s["action"] == "wait" and s.get("live") and s.get("limit"):
+        return "Blocked" if live_limit(s, time.time() if now is None else now)["action"] == "wait" else helmlib.columns()[0]
     if s["action"] in ("retry", "start", "relaunch", "relay", "road") or s.get("raise_to") in RAISE_TO_SKIPPER:
         return "Blocked"
     if s.get("lander_road") and roads_here():
@@ -2968,8 +3064,9 @@ def judge(peer=True, live_call=True, orca_held=None):
     stalls += s
     unread["canary"] = not canary_read
     for x in stalls:
+        live_limit_raised(x, now)
         x["title"] = title(x, now)
-        x["column"] = column(x)
+        x["column"] = column(x, now)
     for x in unsure:
         x["title"] = "%s · unsure: %s" % (x.get("topic") or "?", x["rule"])
     order = {c: i for i, c in enumerate(("S1", "S2", "S4", "S3", "S5", "S6", "S7", WONT_START, CANARY_DEAD))}

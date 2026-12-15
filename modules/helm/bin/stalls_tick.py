@@ -7,7 +7,8 @@ docs/chain-manager-2026-10-11.md section 4 and E3; D4 = C, the owner 2026-10-14,
     helm tick --arm [--by WHO] | --disarm | --status
 
 What it may do (A1/A2), everything else raised (A3, a card and a line, nothing called):
-    S1   a build step gone without an end: re-dispatched fresh from its brief with a note
+    S1   a build step gone without an end: re-dispatched fresh from its brief with a note; a live login-window
+         limit stop is waited on, never retried (dispatch ends it): raised LIVE_LIMIT_WAIT after the stop
     S3   a run cut at its max lifetime: retried as S1 is (issue loop S13, docs/issue-loop-2026-11-21/settled.md
          "the tick's retry, as for a run gone"), while younger than helm/s3-max-age-h (48 h) and unlanded; raised
          when its last reply ended on a closing line or its D-items are open asks; skipped and logged otherwise
@@ -33,9 +34,9 @@ What it may do (A1/A2), everything else raised (A3, a card and a line, nothing c
          lists: the lander's road (stuck-ships S3, bin/lander_tick.py), where the relaunch gate (autofinish's `armed`
          or `landings`) is on here; there `--dry-run` also runs `pr stuck --dry-run`, which reads GitHub
 Two retries per step (D4 = C), keyed as stalls.py keys them: (host, repo, topic, brief blob) for a
-step — every checkpoint moves the tip — and (host, branch, tip) for a launch. Backoff BACKOFF:
-the first retry 10 min after the stall was first seen (0 min on the first try of a usage-limit S4),
-the second 40 min after the first. Why
+step — every checkpoint moves the tip — and (host, branch, tip) for a launch. Backoff BACKOFF: the first
+retry 10 min after the stall was first seen once its run ended (a card judged while it lived counts for escalation
+only; 0 min on the first try of a usage-limit S4), the second 40 min after the first. Why
 those: a stall is restarted fresh, never continued in place (the warm cache is the 5-minute kind
 and a cold continuation rewrites it for nothing, the subagent-cache record), so waiting costs no cache;
 10 min is two of `ask poll`'s 5-minute ticks, so one misread tick never spends a build step, and a
@@ -69,9 +70,8 @@ classifier added; the cheap and permanent ones first, the live reads last):
                    check above then holds without calling the tool
 A re-dispatch keeps the run's skipper (the five DISPATCH_MANAGER*/DISPATCH_PLAN* values from its
 record), its depth (an S1 or classified re-run passes depth - 1: the same step, dispatch adds
-one; S2 passes it as recorded), model, effort, yolo, a bound pin and its priority (prio_of: force as
-high); it runs where it ran — the
-laptop's worktree may hold commits its gone session never pushed — so `--on here` here and
+one; S2 passes it as recorded), model, effort, yolo, a bound pin and its priority (prio_of: force as high); it
+runs where it ran — the laptop's worktree may hold commits its gone session never pushed — so `--on here` here and
 `--on <peer> --at @<now+120> --fallback here` for a peer's (never a bare ssh). Since dispatch-queue
 S12 `--on` is a preference, and the queue pins the step to that host at the put only when its worktree
 there holds what origin lacks (dispatch-queue's held_here): a pin for that one step, never inherited by
@@ -347,8 +347,9 @@ class Memory:
         ls = self.by_ident.get(i)
         return ls[-1] if ls else None
 
-    def first_t(self, i):
-        return next((ln.get("t") for ln in self.by_ident.get(i) or () if ln.get("action") != "skip"), None)
+    def first_t(self, i, settled=False):   # SETTLED: past the lines of cards judged while the run lived (base_line)
+        return next((ln.get("t") for ln in self.by_ident.get(i) or () if ln.get("action") != "skip"
+                     and not (settled and ln.get("live"))), None)
 
     def retries(self, key):
         """The retries performed for this key that were not refused when they fired. One per tick
@@ -433,11 +434,7 @@ def local_repo(s):
     return p if s.get("repo") and p.is_dir() else None
 
 
-def what_of(s):
-    return {"retry": "redispatch", "start": "start", "relaunch": "relaunch", "classify": "redispatch",
-            "relay": "relay"}.get(s["action"])
-
-
+what_of = stalls.what_of
 _AF = None
 
 
@@ -493,6 +490,8 @@ def decide(s, mem, t, mode_now, label=None, queued=None):
     only when this key has an unsettled retry (a fresh one when None)."""
     if s["action"] == "raise":
         return {"action": "raise", "why": s["rule"]}
+    if s.get("live") and s.get("limit"):   # dispatch owns the live process: a bounded wait (stalls.live_limit)
+        return stalls.live_limit(s, t)
     if s["action"] == "classify" and label == "raise":
         return {"action": "raise", "why": "the classifier says no retry"}
     what = what_of(s)
@@ -583,7 +582,8 @@ def decide(s, mem, t, mode_now, label=None, queued=None):
     # a retry that waited in the queue longer than its backoff backs off from when its run was seen started, not from
     # its put: one started hours later and stalled at once would otherwise skip the settle the header gives the
     # backoff for (the landing review). A run that started promptly keeps the put as its base, as before
-    base = mem.first_t(ident(s)) if n == 0 else done[-1]["t"]
+    # settled: a card judged while its run lived (a live limit wait, live: waiting) shares this ident, never its end's sight
+    base = mem.first_t(ident(s), settled=not s.get("lived")) if n == 0 else done[-1]["t"]   # an end waits out BACKOFF[0]
     seen = mem.started_at(s["key"], done[-1]["t"]) if n else None
     if seen and seen - base > BACKOFF[n]:
         base = seen
@@ -1087,7 +1087,7 @@ def classify(items, t):
 def base_line(s, t):
     return {"t": t, "host": s.get("host"), "repo": s.get("repo"), "branch": s.get("branch"), "tip": s.get("tip"),
             "topic": s.get("topic"), "class": s.get("class"), "run": s.get("run"), "key": s.get("key"),
-            "key_kind": s.get("key_kind")}
+            "key_kind": s.get("key_kind"), **({"live": True} if s.get("lived") else {})}   # stalls.judge_runs' `lived`
 
 
 FOR_GOOD_RE = re.compile(r"\brefused for good\b")   # a fire-time refusal no retry fixes (dispatch's words)

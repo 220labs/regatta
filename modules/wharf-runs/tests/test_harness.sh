@@ -496,7 +496,7 @@ PY
 check "$(b1 s-busy 1)" "working True True True False float" "status(): live, its transcript read, times as numbers"
 check "$(b1 s-limit 0)" "idle True False False False float" "status(read_reply=False): the transcript never opened"
 
-echo "last_reply: Claude Code's unflagged No response requested. read past (task-shape S3)"
+echo "last_reply: Claude Code's unflagged No response requested. read past (task-shape S3); terminal_limit, helm's live-limit fact"
 lr() { python3 - "$B/harness_adapters/claude_code.py" "$1" <<'PY'
 import importlib.machinery, importlib.util, sys
 loader = importlib.machinery.SourceFileLoader("ad", sys.argv[1])
@@ -504,23 +504,49 @@ ad = importlib.util.module_from_spec(importlib.util.spec_from_loader("ad", loade
 say = lambda t, model="claude-opus-5-5", **kw: dict(type="assistant", message={"model": model, "content": [{"type": "text", "text": t}]}, **kw)
 nrr = say("No response requested.", model="<synthetic>")
 err = say("API Error: Connection dropped", model="<synthetic>", isApiErrorMessage=True)
+stop = say("You've hit your 5-hour limit", model="<synthetic>")
+user = lambda content, **kw: dict(type="user", message={"content": content}, **kw)
 rows = {"plain": [say("hand over"), nrr], "error": [say("hand over"), err, nrr],
         "quoted-limit": [say("You've hit your 5-hour limit")],
-        "synthetic-limit": [say("You've hit your 5-hour limit", model="<synthetic>")],
+        "synthetic-limit": [stop],
         "flagged-limit": [say("You've hit your 5-hour limit", isApiErrorMessage=True)],
         "sidechain-limit": [say("Working"), say("You've hit your 5-hour limit", model="<synthetic>", isSidechain=True)],
-        "nulltext": [say("hand over"), dict(type="assistant", message={"model": "x", "content": [{"type": "text", "text": None}]})]}[sys.argv[2]]
+        "nulltext": [say("hand over"), dict(type="assistant", message={"model": "x", "content": [{"type": "text", "text": None}]})],
+        "two-line-limit": [say("You've hit your 5-hour limit\n/extra-usage to finish", model="<synthetic>")],
+        "limit-new-prompt": [stop, user("Continue building")],
+        "limit-tool-result": [stop, user([{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}])],
+        "limit-meta": [stop, user("caveat", isMeta=True)],
+        "limit-no-response": [stop, nrr],
+        "limit-new-assistant": [stop, dict(type="assistant", message={"model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "id": "t2", "name": "Read", "input": {}}]})],
+        "string-message": [stop, dict(type="user", message="legacy text"), dict(type="assistant", message="torn")],
+        "torn-assistant": [stop, dict(type="assistant", message="torn"), dict(type="assistant")],
+        "timed-meta": [dict(stop, timestamp="2026-12-15T10:00:00Z"), user("caveat", isMeta=True, timestamp="2026-12-15T10:20:00Z")],
+        "timed-prompt": [dict(stop, timestamp="2026-12-15T10:00:00Z"), user("go on", timestamp="2026-12-15T10:20:00Z")],
+        "untimed": [stop]}[sys.argv[2]]
 r = ad.last_reply("s-x", records=rows)
-print("%s|%s" % (r["text"], r["api_error"]))
+print("%s|%s|%s" % (r["text"], r["api_error"], r["terminal_limit"]) + (
+    "|%s|%s" % (r["terminal_limit_at"], r["last_at"]) if sys.argv[2].startswith(("timed", "untimed")) else ""))
 PY
 }
-check "$(lr plain)" "hand over|False" "a reply then that entry: the reply, no API error"
-check "$(lr error)" "API Error: Connection dropped|True" "an API error then that entry: the error's words, still flagged (the S3 landing review)"
-check "$(lr quoted-limit)" "You've hit your 5-hour limit|False" "an ordinary reply quoting a limit has no error provenance"
-check "$(lr synthetic-limit)" "You've hit your 5-hour limit|True" "a synthetic limit stop counts as an error without the API error flag"
-check "$(lr flagged-limit)" "You've hit your 5-hour limit|True" "a flagged limit stop keeps its error provenance"
-check "$(lr sidechain-limit)" "Working|False" "a sidechain limit cannot replace the main reply or its error provenance"
-check "$(lr nulltext)" "hand over|False" "a text block whose text is null: read as empty, the reply before kept"
+check "$(lr plain)" "hand over|False|False" "a reply then that entry: the reply, no API error"
+check "$(lr error)" "API Error: Connection dropped|True|False" "an API error then that entry: the error's words, still flagged (the S3 landing review)"
+check "$(lr quoted-limit)" "You've hit your 5-hour limit|False|False" "an ordinary reply quoting a limit has no error provenance, and is no terminal limit"
+check "$(lr synthetic-limit)" "You've hit your 5-hour limit|True|True" "a synthetic limit stop counts as an error without the API error flag, and as the turn's terminal limit"
+check "$(lr flagged-limit)" "You've hit your 5-hour limit|True|True" "a flagged limit stop keeps its error provenance"
+check "$(lr sidechain-limit)" "Working|False|False" "a sidechain limit cannot replace the main reply, its error provenance or the terminal limit"
+check "$(lr nulltext)" "hand over|False|False" "a text block whose text is null: read as empty, the reply before kept"
+check "$(lr two-line-limit | tail -1)" "/extra-usage to finish|True|True" "a limit stop with a second line: judged by its start, as dispatch-rc reads it"
+check "$(lr limit-new-prompt)" "You've hit your 5-hour limit|True|False" "a new prompt after the stop: no longer the current turn's terminal limit (helm's live rule)"
+check "$(lr limit-tool-result)" "You've hit your 5-hour limit|True|True" "a tool result after the stop keeps it current"
+check "$(lr limit-meta)" "You've hit your 5-hour limit|True|True" "a meta message after the stop keeps it current"
+check "$(lr limit-no-response)" "You've hit your 5-hour limit|True|True" "an unflagged No response requested. after the stop keeps it current"
+check "$(lr limit-new-assistant)" "You've hit your 5-hour limit|False|False" "assistant activity after the stop clears both"
+check "$(lr string-message)" "You've hit your 5-hour limit|True|False" "a user row whose message is no object reads as a prompt (dispatch-rc's user rule), never raised on (status() would fail)"
+check "$(lr torn-assistant)" "You've hit your 5-hour limit|True|True" "an assistant row whose message is no object is skipped, as dispatch-rc's _last_limit_turn skips it: the stop stays current"
+check "$(lr timed-meta)" "You've hit your 5-hour limit|True|True|1797328800.0|1797330000.0" "terminal_limit_at is the stop row's own time; a meta row after it moves last_at, never the stop's"
+check "$(lr timed-prompt)" "You've hit your 5-hour limit|True|False|None|1797330000.0" "a prompt after the stop: no terminal limit, so no stop time"
+check "$(lr untimed)" "You've hit your 5-hour limit|True|True|None|None" "a stop row with no timestamp: current, its time unknown (helm raises it, never waits)"
 check "$(b1 s-e-idle 1)" "completed False False False False float" "status() of an ended run: its end, no process"
 check "$(b1 s-unknown 1)" "completed False False False False NoneType" "status() of an unknown id: completed, nothing read (B1's)"
 check "$(cd / && HARNESS_LAUNCHER=/nonexistent b1 stdin)" "14 working" "as source over stdin with no dispatch-rc: the registry alone answers (alive only, so the reused pid too)"
