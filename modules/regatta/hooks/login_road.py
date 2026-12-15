@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -28,6 +29,92 @@ VENDORS = {
 
 def facts(provider):
     return VENDORS["antigravity" if provider == "agy" else provider]
+
+
+def token_skip_hosts(row: dict) -> set:
+    """Validate a row's delivery exclusions, without reading any host or credential."""
+    raw = row.get("token_skip_hosts", [])
+    if not isinstance(raw, list) or any(not isinstance(h, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", h)
+                                      for h in raw):
+        raise ValueError("token_skip_hosts must be a list of non-empty host names (no globs)")
+    return {h.lower() for h in raw}
+
+
+def token_host_lines(config: Path, key: str) -> list:
+    """An optional identity file: absence is empty; unreadable, empty or dangling configuration refuses."""
+    path = Path(config) / key
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        for parent in (path, *path.parents):
+            if parent == Path(config).parent:
+                break
+            if os.path.lexists(parent) and not parent.exists():
+                raise ValueError(f"{key}: node identity link does not read") from None
+        return []
+    except (OSError, UnicodeError) as e:
+        raise ValueError(f"{key}: node identity does not read ({type(e).__name__})") from e
+    names = [line.strip().lower() for line in lines if line.strip()]
+    if not names or any(not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", name) for name in names):
+        raise ValueError(f"{key}: invalid node identity")
+    return names
+
+
+def token_node_names(config: Path, folder: str) -> set:
+    """A node's directory, configured name and guest's canonical host row."""
+    names = token_host_lines(config, f"wharf-runs/nodes/{folder}/name")
+    base = names[0] if names else folder.lower()
+    return {folder.lower(), base, base + "-agent"}
+
+
+def token_inventory_names(config: Path, host: str):
+    """The names of the node folder under `wharf-runs/nodes` that HOST is one of (its folder, configured name or
+    guest row), else None; an inventory that does not read refuses."""
+    root = Path(config) / "wharf-runs/nodes"
+    try:
+        with os.scandir(root) as entries:
+            folders = sorted(p.name for p in entries if not p.name.startswith(".") and p.is_dir())
+    except FileNotFoundError:
+        folders = []
+    except OSError as e:
+        raise ValueError("token_skip_hosts: node inventory does not read") from e
+    for folder in folders:
+        names = token_node_names(config, folder)
+        if host.lower() in names:
+            return names
+    return None
+
+
+def token_host_skipped(row: dict, config: Path, host: str, kind: str = "local") -> bool:
+    """The same exclusion on parent and guest; an unknown node identity never permits delivery."""
+    skip = token_skip_hosts(row)
+    if not skip or host.lower() in skip:
+        return bool(skip)
+    if kind == "node":
+        return bool(skip & token_node_names(config, host))
+    if kind.startswith("builder-"):
+        # a builder user (`<host>-<vendor>`) is on its host: a host's exclusion covers every login on it, and the
+        # vendor's sign-in on a node is the builder's, never the node target's (the build review). Its host is a
+        # node by any of the node's names, as account-tokens' fence lookup reads it, or a Mac by its own.
+        suffix = "-" + kind[len("builder-"):]
+        base = (host[:-len(suffix)] if host.lower().endswith(suffix.lower()) else host).lower()
+        names = token_inventory_names(config, base) or {base, base + "-agent"}
+        return bool(base) and bool(skip & names)
+    node = Path(config) / "wharf-runs/node"
+    if kind != "local" or not sys.platform.startswith("linux") or not any(os.path.lexists(node / k) for k in ("logins", "scope")):
+        return False
+    saved = token_host_lines(config, "wharf-runs/node/token-host-names")
+    if saved:
+        if host.lower() not in saved:
+            raise ValueError("token_skip_hosts: saved node identity names another host; run yard-node up")
+        return bool(skip & set(saved))
+    if host.lower().endswith("-agent") and host.lower()[:-6] in skip:
+        return True   # the configured name is recoverable from a canonical guest even before the next up
+    # Older nodes can recover their directory identity from a locally available node inventory.
+    names = token_inventory_names(config, host)
+    if names is not None:
+        return bool(skip & names)
+    raise ValueError("token_skip_hosts: local node directory identity is unknown; run yard-node up from its parent")
 
 
 def email_digest(email):

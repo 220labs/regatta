@@ -8,6 +8,9 @@
   handles none of them; macOS's seatbelt does); a clone holding a file with a
   second hard link is refused. On macOS it allows `/dev/fd/N`, so `> /dev/stderr` works inside it. No tool uses it yet.
 
+- The login table shares token-host exclusion validation and node identity matching between
+  delivery and diagnostics, distinguishing absent identity configuration from unreadable state.
+
 - agents-md-cap: the core's check caps AGENTS.md at 20,000 bytes (it loads into every session; skipped where
   there is none, the public twin), and `classes.sh` reads the gated `bin/` tools from `docs/contract/autofinish.md`'s
   "The gated tools" section, failing when the doc, the section or its `bin/` names are missing, instead of AGENTS.md's

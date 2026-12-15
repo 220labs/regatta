@@ -12,6 +12,9 @@ For a `"via": "orca"` row (no `home` in the shared registry), each Mac resolves 
 own `account` synced into `.claude/account-orca.json` (never guessed, never `mkdir`'d or passed to
 `account add`), and each fenced node resolves the label's `home` from its own walk.
 Never prints or logs a secret value. Refuses live writes in an unattended session.
+Optional `token_skip_hosts` lists host names where this row keeps its own OAuth sign-in: those
+targets are skipped in every mode, before reading their homes or resolving the vault copy.
+Names match without case; a node matches its folder name or its configured `name` too.
 
 `"token_secret"` formats inside `_secrets`:
   - `<file>:<KEY>`   KEY in `<_secrets>/<file>` (optional `<KEY>_MINTED` ISO date/timestamp)
@@ -75,6 +78,33 @@ def this_host():
     if h:
         return h[0]
     return os.uname().nodename.split(".")[0]
+
+
+def host_key(name):
+    """A host name as the core's host_name() normalises it: lower case, any other character a hyphen."""
+    return re.sub(r"[^a-z0-9-]", "-", (name or "").strip().lower()).strip("-")
+
+
+@functools.lru_cache(maxsize=1)
+def local_names():
+    """This host's names for `token_skip_hosts`: this_host() and, as `account` names it (the core's host_name()), the
+    normalised `wharf-runs/host`, else a Mac's LocalHostName. A Mac's kernel name is DHCP's and may differ from its
+    LocalHostName, so delivery and account's diagnostics match the one list by the same name (the build review)."""
+    names = [this_host()]
+    alt = ""
+    if not os.environ.get("ACCOUNT_HOST"):
+        h = config_lines("wharf-runs/host")
+        if h:
+            alt = host_key(h[0])
+        elif sys.platform == "darwin":
+            try:
+                alt = host_key(subprocess.run(["scutil", "--get", "LocalHostName"], stdin=subprocess.DEVNULL,
+                                              capture_output=True, text=True, timeout=5).stdout)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                alt = ""
+    if alt and alt not in {n.lower() for n in names}:
+        names.append(alt)
+    return tuple(names)
 
 
 def downloaded(path):
@@ -1186,17 +1216,42 @@ def expected_login(provider, tok, email):
     return email or vault_login or None
 
 
+def token_targets(row, targets):
+    """Partition delivery targets by a row's explicit host exclusions; malformed policy refuses the row."""
+    login_road.token_skip_hosts(row)
+    # another vendor's builder never takes this row (process_targets drops it): no line for it, nor a read of its node
+    want = "builder-" + row.get("provider", "claude")
+    targets = [t for t in targets if not t[1].startswith("builder-") or t[1] == want]
+    kept, skipped = [], []
+    for target in targets:
+        name, kind, _, _ = target
+        names = [name] + [n for n in local_names() if n.lower() != name.lower()] if kind == "local" else [name]
+        if any(login_road.token_host_skipped(row, CONFIG, n, kind) for n in names):
+            skipped.append({"label": row["label"], "host": name, "status": "skipped",
+                            "why": "token_skip_hosts: keep this host's own sign-in"})
+        else:
+            kept.append(target)
+    return kept, skipped
+
+
 def process_row(r, targets, args):
     """→ (results_list, had_failure) for one token_secret registry row."""
+    label = r["label"]
+    if r.get("enabled") is False:
+        return [{"label": label, "host": "-", "status": "skipped", "why": "login is parked"}], False
+    try:
+        targets, skipped = token_targets(r, targets)
+        local_targets, _ = token_targets(r, [(this_host(), "local", None, None)])
+    except ValueError as e:
+        return [{"label": label, "host": "-", "status": "fail", "why": str(e)}], True
+    if skipped and not targets:
+        return skipped, False
     try:
         email, email_why = row_email(r), None
     except LoginsUnreadable as e:
         email, email_why = None, str(e)
     r = dict(r, email=email or "")   # run_remote and the local road read it from the row
-    label = r["label"]
     provider = r.get("provider", "claude")
-    if r.get("enabled") is False:
-        return [{"label": label, "host": "-", "status": "skipped", "why": "login is parked"}], False
     if provider not in login_road.VENDORS:
         return [{"label": label, "host": "-", "status": "fail", "why": "unknown login provider"}], True
     if email_why and login_road.facts(provider).get("identity"):
@@ -1208,7 +1263,7 @@ def process_row(r, targets, args):
                  "why": "Codex ChatGPT sign-in stays per host: refresh rotation forbids vault fan-out; sign in on each host"}], True
     if r.get("via") != "orca" and (not isinstance(r.get("home"), str) or not r["home"].strip()):
         return [{"label": label, "host": "-", "status": "fail", "why": "row has no home"}], True
-    loc_home, loc_why, loc_hard, orca_prof = resolve_local_home(r)
+    loc_home, loc_why, loc_hard, orca_prof = resolve_local_home(r) if local_targets else (None, None, False, False)
     try:
         tok, secret_mint, src_desc = resolve_secret(label, r.get("token_secret"), provider)
         email = expected_login(provider, tok, email)
@@ -1218,7 +1273,15 @@ def process_row(r, targets, args):
     want_sha = token_digest(tok)
     loc_sha, loc_mint, _ = local_token_info(loc_home, provider) if loc_home else (None, None, loc_why)
     mint_ts = loc_mint if (loc_sha == want_sha and loc_mint and loc_mint < secret_mint) else secret_mint
-    out, bad = [], False
+    return process_targets(r, targets, args, tok, want_sha, mint_ts, src_desc,
+                           (loc_home, loc_why, loc_hard, orca_prof), skipped)
+
+
+def process_targets(r, targets, args, tok, want_sha, mint_ts, src_desc, local_state, skipped):
+    """Deliver one prepared row to its eligible targets, retaining deliberate exclusion results."""
+    label, provider = r["label"], r.get("provider", "claude")
+    loc_home, loc_why, loc_hard, orca_prof = local_state
+    out, bad = list(skipped), False
     rmode = "check" if args.check else ("dry-run" if args.dry_run else "deliver")
 
     for tname, tkind, talias, tfence in targets:
@@ -1282,9 +1345,9 @@ def process_row(r, targets, args):
         if ans.get("home"):
             item["home"] = ans["home"]
         out.append(item)
-    if args.label and out and not bad and all(it["status"] == "skipped" for it in out):
+    if args.label and len(out) > len(skipped) and not bad and all(it["status"] == "skipped" for it in out):
         bad = True
-        out[0]["status"] = "owed" if args.check else "fail"
+        out[len(skipped)]["status"] = "owed" if args.check else "fail"
     return out, bad
 
 

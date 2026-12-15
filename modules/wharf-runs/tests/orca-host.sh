@@ -364,11 +364,12 @@ readers = node_readers(M.parent)
 # never to reach it (argon-s6-port; trim_argon's fence cases hold it). Neither it nor yard-node is on the twin
 # plumb's usage-report also reads node aliases only to fence confidential nodes and their records out of a push
 # (overhead-roi S2); usage-report.sh covers confidential aliases and unreadable or unaliased node folders.
-# Token delivery reads each node's login fence and ssh alias to deliver credentials, never to place a run.
+# Token delivery reads each node's login fence and ssh alias to deliver credentials, never to place a run; the core's
+# login table reads a node's folder and `name` only to match a token row's `token_skip_hosts` (claude4-token-hosts).
 check(sorted(set(readers) - {"wharf-runs/bin/yard-node", "plumb/lib/trimlib.py"}) == [
-          "helm/bin/sendlib.py", "lighthouse/bin/account-tokens", "plumb/bin/usage-report", "regatta/hooks/common.py", "wharf-runs/bin/message_peers.py",
-          "wharf-runs/bin/orca-host"],
-      f"  only orca-host, yard-node, token delivery, helm send, plumb's fences, message aliases and the core's yard judge read a node folder: no dispatch, berth, pickup or landing (got {readers})")
+          "helm/bin/sendlib.py", "lighthouse/bin/account-tokens", "plumb/bin/usage-report", "regatta/hooks/common.py",
+          "regatta/hooks/login_road.py", "wharf-runs/bin/message_peers.py", "wharf-runs/bin/orca-host"],
+      f"  only orca-host, yard-node, token delivery and its login table, helm send, plumb's fences, message aliases and the core's yard judge read a node folder: no dispatch, berth, pickup or landing (got {readers})")
 stale = T / "readers" / "wharf-runs" / "bin"
 (stale / "__pycache__").mkdir(parents=True)
 (stale / "orca-host").write_text("NODES = 'wharf-runs/nodes'\n")

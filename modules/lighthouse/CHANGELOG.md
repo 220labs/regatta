@@ -11,6 +11,15 @@
   The home's sign-in file never outdates it: agy saves each refreshed token back into that file while runs log
   elsewhere, so its mtime is no evidence of a new login (the landing's review). With no such cache the log refuses.
 
+- `account-tokens`: optional per-row `token_skip_hosts` preserves a host's own OAuth sign-in,
+  skipping delivery, check and dry-run there before reading its home. Host names match without
+  case: a Mac by its own name or LocalHostName (the name `account` uses), a node by its folder,
+  configured name or guest identity, locally as well as remotely, and a builder user by its own
+  name or its host's. Malformed policies and unreadable node identities refuse the row.
+  `account` judges a row on its excluded host as an OAuth login: check, doctor and setup owe no
+  token there, and a lapsed sign-in's fix is `claude auth login`, never a delivery, while the
+  OAuth identity and health checks stay.
+
 - `hosts`' park word: a `merge-conflict` park whose wake is set reads "conflicts with main" (queue-no-eat
   S11); past its wakes it reads as any job park.
 - `ops`: the open `ops:auto` PR count skips a registry owner GitHub's search will not search for the

@@ -551,11 +551,30 @@ def confidential_of(doc):
 DEFAULT_DIR = HOME / ".claude"
 
 
+def token_row_email(row):
+    """The e-mail a token row's own OAuth sign-in must carry: the row's `email`, else its entry in the logins file's
+    local copy (`lighthouse/.logins.json.last`; ACCOUNT_LOGINS in tests), never the drive link it copies; None when
+    neither reads."""
+    e = row.get("email")
+    if isinstance(e, str) and e.strip():
+        return e.strip()
+    f = Path(os.environ.get("ACCOUNT_LOGINS") or common.CONFIG / "lighthouse" / ".logins.json.last")
+    try:
+        ent = (json.loads(f.read_text(encoding="utf-8")).get("logins") or {}).get(row.get("label"))
+    except (OSError, ValueError, AttributeError):
+        return None
+    e = ent.get("email") if isinstance(ent, dict) else None
+    return e.strip() if isinstance(e, str) and e.strip() else None
+
+
 def login_home(label):
     """(config dir, None) for the account LABEL when it has a home of its own on this Mac, else
     (None, why). lighthouse's registry (ACCOUNTS_FILE in tests), Orca's logins as rows too. A
     `via: orca` row is refused even where its dir is read back: whether a launchd host keeps Remote
-    Control's sign-in under Orca's profile dir is not known (confidential-reach, Not verified)."""
+    Control's sign-in under Orca's profile dir is not known (confidential-reach, Not verified).
+    A token-capable row serves Remote Control only with no setup-token reading in its home and its own
+    OAuth sign-in there (the stored account's e-mail the row's); delivery exclusions alone never override an
+    already active token."""
     f = Path(os.environ.get("ACCOUNTS_FILE") or common.CONFIG / "lighthouse" / "accounts.json")
     try:
         rows = json.loads(f.read_text(encoding="utf-8")).get("accounts") or []
@@ -568,12 +587,29 @@ def login_home(label):
     if row.get("via") == "orca":
         return None, (f"login {label} is Orca's, with no home of its own here: a launchd host is not known"
                       " to keep Remote Control's sign-in under Orca's dir")
-    if "token_secret" in row:
-        return None, (f"login {label} is a setup-token login (inference-only): Remote Control requires"
-                      " a full-scope OAuth login")
     d = common.account_home(row)
     if not d or not d.is_dir():
         return None, f"login {label} has no home on this Mac ({row.get('home') or 'none'})"
+    if "token_secret" in row:
+        sec = row.get("token_secret")
+        if not (isinstance(sec, str) and sec.strip()) or common.oauth_token_state(d)[0]:
+            return None, (f"login {label} is a setup-token login (inference-only): Remote Control requires"
+                          " a full-scope OAuth login")
+        # no token here (one its token_skip_hosts keeps off this host, or one not delivered yet): the home serves
+        # only on its own OAuth sign-in, else the launchd host would start unsigned (the build review)
+        # Its own: the stored account's e-mail is the row's, as account's token_oauth_fallback asks, since a home
+        # switched from another account's sign-in keeps that account's oauthAccount (the build review)
+        cj = HOME / ".claude.json" if d.resolve() == DEFAULT_DIR.resolve() else d / ".claude.json"
+        try:
+            o = json.loads(cj.read_text(encoding="utf-8")).get("oauthAccount")
+        except (OSError, ValueError, AttributeError):
+            o = None
+        seen = o.get("emailAddress") if isinstance(o, dict) else None
+        want = token_row_email(row)
+        if not (isinstance(seen, str) and want and seen.strip().casefold() == want.casefold()):
+            return None, (f"login {label} is a setup-token login with no token here and no OAuth sign-in of its own"
+                          f" in {cj} ({'none' if not isinstance(o, dict) else 'no e-mail on record to match' if not want else 'another account'}):"
+                          " Remote Control requires a full-scope OAuth login")
     return d, None
 
 

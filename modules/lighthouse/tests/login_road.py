@@ -1,6 +1,8 @@
 """Multiple vendor rows, shared delivery and empty-keyring rules, without a real login."""
 import importlib.machinery
 import importlib.util
+from contextlib import ExitStack, redirect_stdout
+from io import StringIO
 import json
 import os
 import pwd
@@ -62,6 +64,264 @@ class LoginRoad(unittest.TestCase):
     def signin(self, email=None):
         email = email or "a" + "@example.invalid"
         return json.dumps(dict(auth_method="oauth", id_token_email=email, token="fake"))
+
+    def token_host_row(self, skip):
+        self.rows = [dict(label="acct-token", provider="claude", home=str(self.base / ".claude"),
+                          token_secret="TOKEN", token_skip_hosts=skip)]
+        self.save_rows()
+        return self.rows[0]
+
+    def test_token_skip_local_in_every_mode_without_vault_or_home_reads(self):
+        self.token_host_row(["LAPTOP"])
+        for mode in ([], ["--dry-run"], ["--check"]):
+            for selector in (["--local"], ["--host", "laptop"]):
+                with self.subTest(mode=mode, selector=selector):
+                    r = self.cli("account-tokens", *mode, *selector, "--label", "acct-token", "--json")
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    result = json.loads(r.stdout)["results"]
+                    self.assertEqual([x["status"] for x in result], ["skipped"])
+                    self.assertIn("token_skip_hosts", result[0]["why"])
+        self.assertFalse((self.base / ".claude").exists())
+        self.assertFalse((self.base / ".claude.json").exists())
+
+    def test_token_skip_bad_policy_refuses_before_delivery(self):
+        for policy in (None, "laptop", {}, [""], ["laptop", None], ["*"], [" laptop"]):
+            with self.subTest(policy=policy):
+                self.token_host_row(policy)
+                r = self.cli("account-tokens", "--dry-run", "--local", "--label", "acct-token", "--json")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("token_skip_hosts", json.loads(r.stdout)["results"][0]["why"])
+                self.assertNotIn("secrets folder", r.stdout)
+
+    def test_token_skip_peer_node_names_and_fleet_delivery(self):
+        row = self.token_host_row(["LAPTOP", "buildbox", "node-name"])
+        nd = self.config / "wharf-runs/nodes/yard"
+        nd.mkdir(parents=True)
+        (nd / "name").write_text("node-name\n")
+        targets = [("laptop", "local", None, None), ("buildbox", "peer", "buildbox-ssh", None),
+                   ("yard", "node", "yard-ssh", {row["label"]}),
+                   ("runner", "node", "runner-ssh", {row["label"]}),
+                   ("other", "peer", "other-ssh", None), ("closed", "node", "closed-ssh", set())]
+        for mode in ("deliver", "dry-run", "check"):
+            args = SimpleNamespace(label=row["label"], host=None, local_only=False,
+                                   check=mode == "check", dry_run=mode == "dry-run")
+            with self.subTest(mode=mode), patch.object(self.tokens, "row_email", return_value=None), \
+                    patch.object(self.tokens, "resolve_local_home", side_effect=AssertionError("excluded local read")), \
+                    patch.object(self.tokens, "resolve_secret", return_value=("tok-a", 1789000000, "fixture")), \
+                    patch.object(self.tokens, "run_remote", return_value=dict(ok=True, status="ok")) as remote:
+                result, bad = self.tokens.process_row(row, targets, args)
+                self.assertFalse(bad, result)
+                self.assertEqual([c.args[0] for c in remote.call_args_list], ["runner-ssh", "other-ssh"])
+                self.assertEqual([c.args[2] for c in remote.call_args_list], [mode, mode])
+                self.assertEqual([c.args[5] for c in remote.call_args_list],
+                                 ["tok-a", "tok-a"] if mode == "deliver" else [None, None])
+                statuses = {x["host"]: x["status"] for x in result}
+                self.assertEqual(statuses, dict(laptop="skipped", buildbox="skipped", yard="skipped",
+                                                runner="ok", other="ok", closed="skipped"))
+        row["token_skip_hosts"] = ["yard"]
+        kept, _ = self.tokens.token_targets(row, targets)
+        self.assertNotIn("yard", [t[0] for t in kept])
+        row.pop("token_skip_hosts")
+        self.assertEqual(self.tokens.token_targets(row, targets), (targets, []))
+
+    def test_token_skip_builders_and_the_macs_own_name(self):
+        row = self.token_host_row(["yard", "studio"])
+        nd = self.config / "wharf-runs/nodes/yard"
+        nd.mkdir(parents=True)
+        (nd / "name").write_text("node-name\n")
+        # a builder user is on its host: the host's exclusion covers it, by the node's folder or name or a Mac's name
+        for host, kind, want in (("yard-antigravity", "builder-antigravity", True),
+                                 ("node-name-codex", "builder-codex", True),
+                                 ("studio-codex", "builder-codex", True),
+                                 ("other-codex", "builder-codex", False),
+                                 ("yard", "builder-codex", True)):
+            with self.subTest(host=host):
+                self.assertEqual(road.token_host_skipped(row, self.config, host, kind), want)
+        # another vendor's builder never takes a Claude row: no line for it, even on an excluded host
+        kept, skipped = self.tokens.token_targets(dict(row, provider="claude"),
+                                                  [("studio-codex", "builder-codex", "codex@studio", None)])
+        self.assertEqual((kept, skipped), ([], []))
+        kept, skipped = self.tokens.token_targets(dict(row, provider="codex"),
+                                                  [("studio-codex", "builder-codex", "codex@studio", None)])
+        self.assertEqual([x["host"] for x in skipped], ["studio-codex"])
+        # a Mac whose kernel name is DHCP's still matches by its LocalHostName, the name `account` uses
+        self.tokens.local_names.cache_clear()
+        self.addCleanup(self.tokens.local_names.cache_clear)
+        with patch.dict(os.environ, clear=False), patch.object(sys, "platform", "darwin"), \
+                patch.object(self.tokens.subprocess, "run", return_value=SimpleNamespace(stdout="Studio\n")):
+            os.environ.pop("ACCOUNT_HOST", None)
+            with patch.object(self.tokens.os, "uname", return_value=SimpleNamespace(nodename="dhcp-10-0-0-7")):
+                self.assertEqual(self.tokens.local_names(), ("dhcp-10-0-0-7", "studio"))
+                kept, skipped = self.tokens.token_targets(row, [("dhcp-10-0-0-7", "local", None, None)])
+        self.assertEqual((kept, [x["host"] for x in skipped]), ([], ["dhcp-10-0-0-7"]))
+
+    def test_excluded_default_dir_row_routes_as_oauth(self):
+        # on its excluded host a default-dir token row is the default VS Code profile's login, never Terminal-only
+        proj = self.base / "projects"
+        (proj / "ownrepo" / ".git").mkdir(parents=True)
+        (self.base / ".claude").mkdir()
+        for extra, default, term in (({}, "acct-four", []),
+                                     (dict(token_secret="K", token_skip_hosts=["laptop"]), "acct-four", []),
+                                     (dict(token_secret="K"), None, ["acct-four"])):
+            row = dict(label="acct-four", provider="claude", home=self.account.DEFAULT_DIR.absolute(), enabled=True,
+                       tenant="owner", **extra)
+            reg = {"accounts": [row], "tenants": {"owner": ["ownrepo"]}}
+            with self.subTest(extra=extra), patch.object(self.account, "vscode_state", return_value=({}, {})), \
+                    patch.object(self.account, "projects_dir", return_value=proj):
+                routes = self.account.routes_for(reg, dict(label="other", tenant=None))
+                self.assertEqual({(v["default"], tuple(v["term_only"])) for v in routes.values()}, {(default, tuple(term))})
+                ties = self.account.tenant_ties(reg)
+                self.assertEqual([t[1] for t in ties], ["ok" if default else "info"], ties)
+
+    def test_token_node_exclusions_match_parent_and_local_guest(self):
+        nd = self.config / "wharf-runs/nodes/yard"
+        nd.mkdir(parents=True)
+        (nd / "name").write_text("node-name\n")
+        node = self.config / "wharf-runs/node"
+        node.mkdir()
+        (node / "logins").write_text("acct-token\n")
+        # A guest is recognised as a node on Linux only (a Mac may hold its node's copy of the fence), so the
+        # guest's own local road runs in-process under a Linux platform, on any host the suite runs on.
+        guest = [("node-name-agent", "local", None, None)]
+        for name in ("yard", "NODE-NAME", "node-name-agent"):
+            row = self.token_host_row([name])
+            with self.subTest(name=name):
+                self.assertTrue(road.token_host_skipped(row, self.config, "yard", "node"))
+                for mode in ("deliver", "check", "dry-run"):
+                    args = SimpleNamespace(label=row["label"], host=None, local_only=True,
+                                           check=mode == "check", dry_run=mode == "dry-run")
+                    with patch.object(sys, "platform", "linux"), \
+                            patch.dict(os.environ, ACCOUNT_HOST="node-name-agent"), \
+                            patch.object(self.tokens, "resolve_local_home", side_effect=AssertionError("excluded home")), \
+                            patch.object(self.tokens, "resolve_secret", side_effect=AssertionError("excluded vault")):
+                        result, bad = self.tokens.process_row(row, guest, args)
+                    self.assertFalse(bad, result)
+                    self.assertEqual([x["status"] for x in result], ["skipped"], (mode, result))
+                # Off Linux the same host is no node: only its own name matches.
+                with patch.object(sys, "platform", "darwin"):
+                    self.assertEqual(road.token_host_skipped(row, self.config, "node-name-agent"),
+                                     name == "node-name-agent")
+        (nd / "name").unlink()
+        self.assertTrue(road.token_host_skipped(dict(row, token_skip_hosts=["yard-agent"]), self.config, "yard", "node"))
+
+    def test_token_node_identity_handover_survives_without_parent_inventory(self):
+        up = load("node_token_hosts", ROOT / "modules/wharf-runs/node/node-up.py")
+        names = ["yard", "node-name", "node-name-agent"]
+        with patch.object(up, "CFG", self.config), patch.object(up, "login_road", return_value=road), \
+                patch.object(up, "TOKEN_HOST_NAMES", names, create=True), redirect_stdout(StringIO()), \
+                patch.object(sys, "platform", "linux"):
+            self.assertTrue(up.step_token_host_names("node-name-agent"))
+            key = self.config / "wharf-runs/node/token-host-names"
+            self.assertEqual(set(key.read_text().splitlines()), set(names))
+            (key.parent / "logins").write_text("acct-token\n")
+            for name in names:
+                row = self.token_host_row([name.upper()])
+                self.assertTrue(road.token_host_skipped(row, self.config, "node-name-agent"))
+            before = key.read_bytes()
+            self.assertFalse(up.step_token_host_names("other-agent"))
+            self.assertEqual(key.read_bytes(), before)
+        key.unlink()
+        with patch.object(sys, "platform", "linux"):
+            self.assertTrue(road.token_host_skipped(dict(row, token_skip_hosts=["node-name"]), self.config, "node-name-agent"))
+            with self.assertRaisesRegex(ValueError, "identity is unknown"):
+                road.token_host_skipped(dict(row, token_skip_hosts=["yard"]), self.config, "node-name-agent")
+
+    def test_token_node_unreadable_identity_refuses_before_any_delivery(self):
+        row = self.token_host_row(["laptop", "node-name"])
+        nd = self.config / "wharf-runs/nodes/yard"
+        nd.mkdir(parents=True)
+        target = nd / "name"
+        targets = [("laptop", "local", None, None), ("yard", "node", "yard-ssh", {row["label"]})]
+        for shape in ("utf8", "empty", "dangling", "directory"):
+            if shape == "utf8":
+                target.write_bytes(b"\xff")
+            elif shape == "empty":
+                target.write_text("")
+            elif shape == "dangling":
+                target.symlink_to(nd / "absent")
+            else:
+                target.mkdir()
+            for mode in ("deliver", "check", "dry-run"):
+                args = SimpleNamespace(label=row["label"], host=None, check=mode == "check", dry_run=mode == "dry-run")
+                with self.subTest(shape=shape, mode=mode), patch.object(self.tokens, "run_remote") as remote, \
+                        patch.object(self.tokens, "resolve_secret") as secret:
+                    result, bad = self.tokens.process_row(row, targets, args)
+                    self.assertTrue(bad, result)
+                    self.assertEqual(result[0]["status"], "fail")
+                    self.assertIn("node identity", result[0]["why"])
+                    remote.assert_not_called()
+                    secret.assert_not_called()
+            target.rmdir() if shape == "directory" else target.unlink()
+        # Truly absent optional configuration still uses the directory's name and guest suffix.
+        self.assertFalse(road.token_host_skipped(row, self.config, "yard", "node"))
+
+    def test_excluded_oauth_diagnostics_keep_identity_and_health_checks(self):
+        raw = self.token_host_row(["LAPTOP"])
+        raw.update(email="a" + "@example.invalid", primary=True, enabled=True, rules={})
+        home = self.base / ".claude"
+        home.mkdir()
+        profile = self.base / ".claude.json"
+        profile.write_text(json.dumps(dict(oauthAccount=dict(accountUuid="seat-a", emailAddress=raw["email"]))))
+        (home / ".credentials.json").write_text(json.dumps(dict(claudeAiOauth=dict(accessToken="fake"))))
+        logins = {raw["label"]: dict(email=raw["email"], macs=["laptop"])}
+
+        def diagnose(skip, *, token=True, logged_in=True, live=True):
+            row = dict(raw, home=home, token_skip_hosts=skip)
+            if not token:
+                row.pop("token_secret")
+            reg = dict(accounts=[row], capabilities={})
+            healthy = dict(link_problems=[], first_start_missing=None, settings_line=None, guard_state=None,
+                           note_login_ends=None, login_end_note="active", login_ends=(None, None), login_end_refusal=None,
+                           probe_verdict=None, probe_state=None, cooldown=None, exhaustion_state=None,
+                           credential_expiry=None, worktree_allow_present=False, vscode_state=(None, None),
+                           logged_out=False, fable_room=dict(fable=True), guard_logins=logins,
+                           limits=(dict(plan="paid", seven_day=1, five_hour=1) if live else None, time.time()),
+                           auth_status=dict(loggedIn=logged_in, email=raw["email"]),
+                           seed_tenants=None, load_logins=(self.base / "logins.json", logins),
+                           first_start_line=None, claude_version="2.1.0")
+            with ExitStack() as stack:
+                for name, value in healthy.items():
+                    stack.enter_context(patch.object(self.account, name, return_value=value))
+                output = StringIO()
+                with redirect_stdout(output):
+                    status = self.account.cmd_check(reg)
+                    findings = self.account.doctor_local(reg, logins)
+                    self.setup_rc = self.account.cmd_setup(dict(reg, accounts=[dict(row)]), record=False)
+                return status, output.getvalue(), findings
+
+        for token in (False, True):
+            status, output, findings = diagnose(["LAPTOP"], token=token)
+            self.assertEqual(status, 0, output)
+            self.assertEqual(self.setup_rc, 0, output)   # setup owes no token there either
+            self.assertNotIn("owed", output)
+            self.assertFalse([f for f in findings if f["level"] == "fix"], findings)
+        for policy in ([], None):
+            status, output, findings = diagnose(policy)
+            self.assertEqual(status, 1, output)
+            self.assertEqual(self.setup_rc, 1, output)
+            self.assertIn(".oauth-token owed", output)
+            self.assertIn("OAuth fallback active, token owed", output)
+            self.assertTrue(any(".oauth-token owed" in f["text"] for f in findings), findings)
+        status, output, findings = diagnose(["laptop"], logged_in=False)
+        self.assertEqual(status, 1)
+        self.assertTrue(any("logged out" in f["text"] for f in findings), findings)
+        # an excluded host's lapsed sign-in is fixed by signing in: account-tokens skips the host
+        self.assertNotIn("account-tokens", output + json.dumps(findings))
+        row = dict(raw, home=home, token_skip_hosts=["laptop"])
+        with patch.object(self.account, "guard_logins", return_value=logins):
+            self.assertIsNone(self.account._login_refusal(dict(row)))
+            profile.unlink()
+            why = self.account._login_refusal(dict(row))
+            self.assertIn("claude auth login", why or "")
+            self.assertNotIn("account-tokens", why or "")
+            self.assertIn("account-tokens", self.account._login_refusal(dict(raw, home=home, token_skip_hosts=[])) or "")
+        profile.write_text(json.dumps(dict(oauthAccount=dict(accountUuid="seat-a", emailAddress=raw["email"]))))
+        _, _, findings = diagnose(["laptop"], live=False)
+        self.assertTrue(any("live call" in f["text"] for f in findings), findings)
+        profile.write_text(json.dumps(dict(oauthAccount=dict(accountUuid="seat-b", emailAddress="b" + "@example.invalid"))))
+        status, _, findings = diagnose(["laptop"])
+        self.assertEqual(status, 1)
+        self.assertTrue([f for f in findings if f["level"] == "fix"], findings)
 
     def test_two_rows_pick_apart(self):
         for i, row in enumerate(self.rows):

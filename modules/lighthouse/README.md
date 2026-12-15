@@ -144,6 +144,35 @@ the row's own (the OAuth fallback `account run` allows); otherwise the panel sto
 on a row that is no longer a token row takes the wrapper away; doctor counts a token login's profile as its own only
 with the wrapper (vscode-token-profiles, 2026-12-09).
 
+### Keeping OAuth on selected hosts
+
+A token-capable row may keep its own OAuth sign-in on selected hosts by adding
+`"token_skip_hosts": ["laptop"]`. Record the reason in the row's `note`, for example, keeping
+full OAuth on that host for Remote Control while delivering its setup-token elsewhere.
+Names match without case: this host's name (as `account-tokens` names it, or as `account` does,
+a Mac's LocalHostName), a peer's name in `wharf-runs/ssh`, or a node's folder name, configured
+`name` or `<name>-agent` guest identity; a builder user `<host>-<vendor>` matches by its own
+name or its host's, since a host's exclusion covers every login on it. The core's login table shares
+that rule between delivery and diagnostics. `yard-node up` saves all three identities in the
+node's `wharf-runs/node/token-host-names` key. An older guest can resolve them from a local
+node inventory; without either, local delivery with exclusions refuses and names `yard-node up`.
+An unreadable identity file also refuses delivery. The list takes exact names, never globs;
+a malformed list refuses that row before delivery. An absent or empty list keeps existing fan-out.
+
+`account-tokens` reports those targets as `skipped` in delivery, check and dry-run modes,
+including when explicitly selected by `--host` or `--local`. It resolves no vault copy when
+all selected targets are excluded, and never reads an excluded local home's token for mint
+metadata. Exclusion prevents delivery; it removes no existing token and changes no active
+sign-in. On an excluded host `account` judges the row as an OAuth login: check, doctor and
+setup owe no token, a default-dir row is the default VS Code profile's login, and a lapsed
+sign-in's fix is `claude auth login`, never a delivery.
+Remote Control judges the local token file: a token-capable home without a readable
+setup-token is eligible only while it holds its own OAuth sign-in (`.claude.json`'s
+`oauthAccount`, whose e-mail is the row's), while one with a valid delivered token remains inference-only even if
+subsequently added to the skip list.
+`account check` and `account doctor` omit token-delivery debt for an intentionally excluded
+OAuth home; its identity, login status and live-call health still receive their usual checks.
+
 ### How to deliver and probe (`via: orca` token logins)
 
 Unlike a fixed-`home` row, a `"via": "orca"` login has no `home` in the main registry: each Mac resolves its own

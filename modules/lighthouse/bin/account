@@ -58,7 +58,8 @@ above its static lend bar until the controller supplies held room. In drain mode
 Token-backed Claude rows (`"token_secret": "<spec>"` in the registry): long-lived 1-year
 `claude setup-token` logins, delivered from the vault's `_secrets` folder into `<home>/.oauth-token`
 (mode 0600, mtime at mint) by `bin/account-tokens`, never printed or logged. While `<home>/.oauth-token`
-does not read yet (between the registry edit and delivery), a row whose home still holds its own OAuth
+does not read (between the registry edit and delivery, or for good on a host its `token_skip_hosts` names, where
+no token is delivered: `token_host_excluded`), a row whose home still holds its own OAuth
 sign-in falls back to that sign-in so its sessions keep starting (`token_oauth_fallback`): its own means the
 stored e-mail matches the row's (its `email`, else its logins entry's), so a row with none on record is refused
 with the deliver line, and doctor never records a token row's e-mail. Once delivered,
@@ -2224,9 +2225,11 @@ def routes_for(reg, a):
         routing = {p: [r["label"] for r in reg.get("accounts") or [] if r.get("tenant") == name
                        and r.get("enabled", True) and r.get("provider") == p] for p in ROUTING_PROVIDERS}
         # the default dir has no VS Code profile of its own name: use_line names the default profile for it (S7)
-        default = next((r["label"] for r in rows if r.get("home") == DEFAULT_DIR.absolute() and not token_row(r)), None)
+        # (a token row on a host its token_skip_hosts names is an OAuth login there: token_delivered_here)
+        default = next((r["label"] for r in rows if r.get("home") == DEFAULT_DIR.absolute()
+                        and not token_delivered_here(r)), None)
         # a token row in the default dir has no profile `account vscode` will make (its refusal): a Terminal only
-        term_only = [r["label"] for r in rows if r.get("home") == DEFAULT_DIR.absolute() and token_row(r)]
+        term_only = [r["label"] for r in rows if r.get("home") == DEFAULT_DIR.absolute() and token_delivered_here(r)]
         for e in repos:
             out.setdefault(e, dict(routing, tenant=name, logins=logins, default=default, term_only=term_only))
     # Fail closed on the one wall a deny list may have been (deny-drift's landing review, 2026-11-05): a row whose
@@ -2240,9 +2243,10 @@ def routes_for(reg, a):
         keep = [r["label"] for r in keep_rows]
         out.setdefault(VAULT, dict({p: [] for p in ROUTING_PROVIDERS}, tenant=UNHELD, logins=keep,
                                    term_only=[r["label"] for r in keep_rows
-                                              if r.get("home") == DEFAULT_DIR.absolute() and token_row(r)],
+                                              if r.get("home") == DEFAULT_DIR.absolute() and token_delivered_here(r)],
                                    default=next((r["label"] for r in keep_rows
-                                                 if r.get("home") == DEFAULT_DIR.absolute() and not token_row(r)), None)))
+                                                 if r.get("home") == DEFAULT_DIR.absolute()
+                                                 and not token_delivered_here(r)), None)))
     return out
 
 
@@ -2496,7 +2500,8 @@ def oauth_signin_held(a):
 
 def token_oauth_fallback(a):
     """True when row a has a valid `token_secret`, its `.oauth-token` does not read yet, and its home's own OAuth
-    sign-in can still serve sessions (between the registry edit and delivery).
+    sign-in can still serve sessions (between the registry edit and delivery; on a host the row's `token_skip_hosts`
+    names, for good: token_oauth_debt owes nothing there).
 
     Read once per row and home in a process, as login_refusal keeps `_login_off`: the read may start the keychain's
     `security` (5 s bound), and a pick or a load asks it many times per row, so an answer that moved between two
@@ -2520,6 +2525,34 @@ def token_oauth_fallback(a):
     return v
 
 
+def token_host_excluded(a):
+    """True when token row a's `token_skip_hosts` names this host: account-tokens delivers no token here, so the home's
+    own OAuth sign-in is the login for good, and a lapsed one is fixed by signing in, never by delivery. An unreadable
+    policy or node identity is no exclusion: the row stays a token row and its diagnostics stay on."""
+    if not token_row(a) or "token_skip_hosts" not in a:
+        return False   # no policy: no host name asked (it may start scutil), every host takes the token
+    names = [this_mac()]
+    if sys.platform == "darwin" and not os.environ.get("ACCOUNT_HOST"):
+        # account-tokens names its local target by the kernel's name too (DHCP's on a Mac): both match either one
+        kernel = os.uname().nodename.split(".")[0]
+        names += [kernel] if kernel and kernel.lower() != names[0].lower() else []
+    try:
+        return any(login_road().token_host_skipped(a, CONFIG, n) for n in names)
+    except ValueError:
+        return False
+
+
+def token_delivered_here(a):
+    """True when token row a takes its token on this host: every token row, bar one this host is excluded from whose
+    `.oauth-token` does not read (a token delivered before the exclusion still serves, and still bars Remote Control)."""
+    return bool(token_row(a) and not (token_host_excluded(a) and not token_active(a)))
+
+
+def token_oauth_debt(a):
+    """An OAuth fallback owes a token only where delivery is intended; identity and health checks still apply."""
+    return bool(token_oauth_fallback(a) and token_delivered_here(a))
+
+
 def _fallback_email(a):
     """The e-mail a token row's OAuth fallback must match: the row's own `email`, else its logins entry's, read as the
     login guard reads the file (guard_logins); None when neither reads as a non-empty string."""
@@ -2530,8 +2563,9 @@ def _fallback_email(a):
 
 
 def uses_token_mode(a):
-    """True when row a runs as a token login (a token_secret row not currently falling back to its dir's OAuth sign-in)."""
-    return bool(token_row(a) and not token_oauth_fallback(a))
+    """True when row a runs as a token login: a token_secret row taking its token on this host (token_delivered_here)
+    and not currently falling back to its dir's OAuth sign-in."""
+    return bool(token_delivered_here(a) and not token_oauth_fallback(a))
 
 
 def login_of(a):
@@ -2795,7 +2829,7 @@ def login_line(a, peer=None):
     """The command that signs this dir in. For a peer it is the `ssh -t` form: a plain ssh has no
     TTY for the code paste, `claude` is not on a non-login ssh PATH, and the keychain is locked to
     ssh there, so the login lands in <dir>/.credentials.json (work-account P1)."""
-    if token_row(a):
+    if token_delivered_here(a):
         tok, _, prob = read_oauth_token_state(a["home"])
         return token_renew_line(a) if (tok and not prob) else token_deliver_line(a)
     if via_orca(a):
@@ -2809,7 +2843,7 @@ def login_line(a, peer=None):
 def relogin_line(a):
     # the browser authorizes whichever claude.ai account it is signed in to — likely how the
     # duplicate arose — so the line says which one to be in
-    if token_row(a):
+    if token_delivered_here(a):
         tok, _, prob = read_oauth_token_state(a["home"])
         return token_renew_line(a) if (tok and not prob) else token_deliver_line(a)
     if via_orca(a):
@@ -4436,7 +4470,7 @@ def _probe_logged_out(a):
             if st is None:
                 return False, f"logged out (its token's usage probe gave no answer) — {token_renew_line(a)}", None
             return False, f"logged out (its token does not read here) — deliver it: {token_deliver_line(a)}", st
-        fix = f"deliver its token: {token_deliver_line(a)}" if token_row(a) else "run claude auth login"
+        fix = f"deliver its token: {token_deliver_line(a)}" if token_delivered_here(a) else "run claude auth login"
         if st is None:
             return False, f"logged out (`claude auth status` gave no answer) — {fix}", None
         return False, f"logged out (claude auth status) — {fix}", st
@@ -7251,13 +7285,14 @@ def cmd_check(reg):
         if not st or not st.get("loggedIn"):
             bad += 1
             cmd = f"{BIN / 'account'} add {a['label']}"
-            notes.append("NOT logged in — " + (token_deliver_line(a) if token_row(a) else orca_login_line(a) if via_orca(a) else
+            notes.append("NOT logged in — " + (token_deliver_line(a) if token_delivered_here(a) else orca_login_line(a) if via_orca(a) else
                          f"run {cmd}" + ("" if is_default(a) else " (it opens the /login)")))
         else:
             who = st.get("email") or st.get("emailAddress") or ((row_email(a) or f"token ({token_secret_of(a) or '?'})") if uses_token_mode(a) else "?")
             sub = st.get("subscriptionType") or (st.get("authMethod") if uses_token_mode(a) else None) or "?"
             notes.append(f"{who} ({sub}{' / ' + seat_of(a) if seat_of(a) else ''})")
-        if token_oauth_fallback(a):
+        token_debt = token_oauth_debt(a)
+        if token_debt:
             bad += 1
             notes.append(f"OAuth fallback active (.oauth-token owed) — {token_deliver_line(a)}")
         lp = link_problems(a)
@@ -7301,7 +7336,7 @@ def cmd_check(reg):
             bad += ex[0] == "fix"
         if ps:
             notes.append(ps[1])
-        mark = "ok" if not lp and not fs and not pv and not token_oauth_fallback(a) and not a.get("same_as") and not login_refusal(a) and not login_end_refusal(a, t) and (st or {}).get("loggedIn") and not (ex and ex[0] == "fix") else "⚠ "
+        mark = "ok" if not lp and not fs and not pv and not token_debt and not a.get("same_as") and not login_refusal(a) and not login_end_refusal(a, t) and (st or {}).get("loggedIn") and not (ex and ex[0] == "fix") else "⚠ "
         print(f"  {mark}  {a['label']}{' (primary)' if a.get('primary') else ''}: " + "; ".join(notes))
     return 1 if bad else 0
 
@@ -7617,7 +7652,7 @@ def cmd_add(reg, label, login, say_login=True):
     if keys:
         print(keys)
         memory_bad = memory_bad or "⚠" in keys
-    if token_row(a):
+    if token_delivered_here(a):
         tok, _, prob = read_oauth_token_state(home)
         if tok and not prob:
             print(f"  ok      {home / OAUTH_FILE} (mode 0600)")
@@ -7703,7 +7738,7 @@ def cmd_setup(reg, record=True, peer=None):
             owed += "⚠" in keys
         uid, email = login_of(a)
         want = e.get("email")
-        if token_row(a):
+        if token_delivered_here(a):
             if not token_active(a):
                 owed += 1
                 state_s = "OAuth fallback active, token owed" if token_oauth_fallback(a) else "not signed in"
@@ -7717,6 +7752,10 @@ def cmd_setup(reg, record=True, peer=None):
         if not email:
             owed += 1
             print(f"  ⚠   {a['label']}: not signed in on {mac} — sign in as {want or 'its own account'}:\n      {login_line(a, peer)}")
+        elif not want and token_row(a):
+            # an excluded host's own OAuth sign-in: never recorded for a token row (doctor's rule; the fallback
+            # matches by this e-mail, so recording the home's sign-in would vouch for itself)
+            print(f"  ok  {a['label']}: {email} (a token login's e-mail is the owner's to record)")
         elif not want:
             if record:
                 st = auth_status(a) or {}
@@ -9145,7 +9184,7 @@ def tenant_ties(reg):
         # a profile is the login's only when its panel runs on the login: `code --profile X` makes a bare one when
         # X is missing, so the profile comes first (review 2026-10-20)
         ready = [l for l in logins if profiles.get(l) and profile_ready(rows[l], profiles[l])]
-        if any(is_default(rows[l]) and not token_row(rows[l]) for l in logins):
+        if any(is_default(rows[l]) and not token_delivered_here(rows[l]) for l in logins):
             # the default profile's panel runs on the default dir: the vault's tenant (S7); never a token row's, which
             # the default profile cannot carry the wrapper for (`account vscode` refuses the default dir)
             ready.append("default")
@@ -9163,7 +9202,7 @@ def tenant_ties(reg):
                 # profile it ties to first when that is one of the tenant's own, made but not yet the login's
                 # a default-dir token row is never one: `account vscode` refuses the default dir, and the Default
                 # profile cannot carry the wrapper, so it runs in a Terminal only (the fix round's review)
-                term = [l for l in logins if is_default(rows[l]) and token_row(rows[l])]
+                term = [l for l in logins if is_default(rows[l]) and token_delivered_here(rows[l])]
                 here = [l for l in logins if rows[l]["home"].is_dir() and l not in term]
                 if not here and term:
                     out.append((term[0], "info", f"{p} is {name}'s, whose login {term[0]} runs in a Terminal only "
@@ -9596,7 +9635,7 @@ def doctor_local(reg, logins, peer=None, record=True):
         # SSH_CONNECTION too: the fix line for a failed peer leg runs `doctor --local` over ssh, no --peer
         blind = bool((peer or os.environ.get("SSH_CONNECTION")) and has_login and not uses_token_mode(a)
                      and not ((DEFAULT_DIR if is_default(a) else a["home"]) / ".credentials.json").is_file())
-        if token_oauth_fallback(a):
+        if token_oauth_debt(a):
             problems += 1
             f(lab, "fix", "OAuth fallback active (.oauth-token owed) — deliver its token", token_deliver_line(a))
         h = str(a["home"].resolve())
@@ -9613,7 +9652,7 @@ def doctor_local(reg, logins, peer=None, record=True):
         want = e.get("email")
         if not has_login:
             problems += 1
-            f(lab, "fix", f"not signed in — {'deliver its token' if token_row(a) else ('sign in as ' + (want or 'its own account'))}",
+            f(lab, "fix", f"not signed in — {'deliver its token' if token_delivered_here(a) else ('sign in as ' + (want or 'its own account'))}",
               login_line(a, peer))
         elif not want:
             if email and uses_token_mode(a) and email != (_stored_oauth_account(a) or {}).get("emailAddress"):

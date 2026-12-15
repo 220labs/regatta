@@ -486,14 +486,50 @@ import importlib.machinery, importlib.util, json, os, sys
 af = os.path.join(sys.argv[2], "rc-tok-accounts.json")
 th = os.path.join(sys.argv[2], "rc-tok-home")
 os.makedirs(th, exist_ok=True)
-json.dump({"accounts": [{"label": "acct-tok", "provider": "claude", "home": th, "token_secret": "S"}]}, open(af, "w"))
+row = {"label": "acct-tok", "provider": "claude", "home": th, "token_secret": "S", "token_skip_hosts": ["laptop"]}
+json.dump({"accounts": [row]}, open(af, "w"))
 os.environ["ACCOUNTS_FILE"] = af
 l = importlib.machinery.SourceFileLoader("rch_tok", sys.argv[1])
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("rch_tok", l)); l.exec_module(m)
+# no token and no OAuth sign-in of its own: held, never installed to start unsigned
 d, why = m.login_home("acct-tok")
-print(d is None, "setup-token login (inference-only)" in (why or ""))
+assert d is None and "no OAuth sign-in of its own" in (why or ""), why
+own = "own" + "@example.invalid"
+with open(os.path.join(th, ".claude.json"), "w") as f:
+    json.dump({"oauthAccount": {"emailAddress": own.upper()}}, f)
+d, why = m.login_home("acct-tok")   # no e-mail on record for the row: its own cannot be told
+assert d is None and "no e-mail on record" in (why or ""), why
+row["email"] = own
+json.dump({"accounts": [row]}, open(af, "w"))
+with open(os.path.join(th, ".claude.json"), "w") as f:
+    json.dump({"oauthAccount": {"emailAddress": "other" + "@example.invalid"}}, f)
+d, why = m.login_home("acct-tok")   # a home switched from another account's sign-in
+assert d is None and "another account" in (why or ""), why
+with open(os.path.join(th, ".claude.json"), "w") as f:
+    json.dump({"oauthAccount": {"emailAddress": own.upper()}}, f)
+d, why = m.login_home("acct-tok")
+assert str(d) == th and why is None
+doc = {"repos": {"demo": {"hosts": ["laptop"], "rc": {}}},
+       "scopes": {"sealed": {"repos": ["demo"], "confidential": True, "login": "acct-tok"}}}
+m.registry_doc = lambda: doc
+wanted, held = m.hosts_here("laptop")
+assert len(wanted) == 1 and not held
+p = os.path.join(th, ".oauth-token")
+with open(p, "w") as f:
+    f.write("tok-a\n")
+os.chmod(p, 0o600)
+d, why = m.login_home("acct-tok")
+assert d is None and "setup-token login (inference-only)" in (why or "")
+wanted, held = m.hosts_here("laptop")
+assert not wanted and len(held) == 1
+# A skip policy never hides an already delivered token. A plain OAuth row ignores a stray file.
+row.pop("token_secret")
+json.dump({"accounts": [row]}, open(af, "w"))
+d, why = m.login_home("acct-tok")
+assert str(d) == th and why is None
+print("passed")
 PY
-)" "True True" "rc-hosts holds a confidential scope's Remote Control host when its login is a setup-token row"
+)" "passed" "rc-hosts serves a token-capable home skipped by delivery on its own OAuth sign-in (the row's e-mail), holds one with neither or another account's; an active token holds its host, even with a skip policy"
 
 echo "wharf-runs/launcher-bin (coding-scope S2): rc-hosts, dispatch-rc and blueprintlib follow launcher-bin past a flipped overlay"
 mkdir -p "$T/s2-layer/bin" "$T/s2-overlay/bin" "$T/s2-cfg/regatta" "$T/s2-cfg/wharf-runs"
