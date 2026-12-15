@@ -1169,6 +1169,11 @@ csdecl '{"shared":{"extraKnownMarketplaces":{"ssh":{"source":{"source":"git","ur
 csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"npm","package":"git+https://tok'"$AT"'example.com/o/p.git"}}}}}'; cs apply 2>/dev/null; check $? 1 "  a git+https URL with a token for a user name is refused"
 csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"url","url":"//tok'"$AT"'example.com/m.json"}}}}}'; cs apply 2>/dev/null; check $? 1 "  so is a scheme-relative one"
 csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"url","url":" https://tok'"$AT"'example.com/m.json"}}}}}'; cs apply 2>/dev/null; check $? 1 "  so is one led by a space, on every Python"
+# Node reads a special scheme's userinfo past any run of / and \ after the colon; urlsplit sees no netloc.
+csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"url","url":"https:tok'"$AT"'example.com/m.json"}}}}}'; cs apply 2>/dev/null; check $? 1 "  so is an https URL with no slashes before its token"
+csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"url","url":"https:/tok'"$AT"'example.com/m.json"}}}}}'; cs apply 2>/dev/null; check $? 1 "  or one slash"
+csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"url","url":"https:\\\\tok'"$AT"'example.com/m.json"}}}}}'; cs apply 2>/dev/null; check $? 1 "  or backslashes"
+csdecl '{"shared":{"extraKnownMarketplaces":{"ok":{"source":{"source":"url","url":"https:example.com/m'"$AT"'2.json"}}}}}'; cs apply 2>/dev/null; check $? 0 "  while a slashless URL with an @ past its host is accepted"
 csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"git","url":"https://tok:pw'"$AT"'[example.com/o/p.git"}}}}}'; cs apply 2>/dev/null; check $? 1 "  and a URL urlsplit cannot parse"
 out=$(cs declare --remove extraKnownMarketplaces '{"priv":{"source":{"source":"url","url":"https://example.com/m.json","headers":{"Authorization":"Bearer rm-s3cr3t"}}}}' 2>&1)
 check "$(echo "$out" | grep -c 'credentials never go in git')" 1 "  declare --remove refuses a value carrying headers before touching git"
@@ -1483,6 +1488,27 @@ cp -R "$R/modules/regatta" "$R/modules/lighthouse" "$T/rg/modules/"
 printf '%s\n' '{"shared":{}}' > "$CSD/user.json"
 check "$(CS="$T/rg/modules/lighthouse/bin/claude-settings" cs declare deniedMcpServers '{"serverName":"x"}' 2>&1 | grep -c "atlas's knowledge-commit is not installed")" 1 "  no knowledge-commit: a refusal, no traceback"
 rm "$CSD/user.json"
+
+echo "claude-settings declare --remove: what it prints and puts in the commit message"
+# The same scratch checkout, now with a stand-in knowledge-commit that answers `--open` with a
+# scratch worktree; the declaration sits in a scratch git repo (declare refuses one in none).
+mkdir -p "$T/rg/modules/atlas/bin" "$T/kcrepo" "$T/kcwt"; git init -q "$T/kcrepo"
+cat > "$T/rg/modules/atlas/bin/knowledge-commit" <<EOF
+#!/bin/sh
+[ "\$#" -eq 3 ] && [ "\$2" = "--open" ] || { printf '%s\n' "knowledge-commit stand-in: unexpected \$*" >&2; exit 2; }
+printf '%s\n' "$T/kcwt"
+EOF
+chmod +x "$T/rg/modules/atlas/bin/knowledge-commit"
+printf '%s\n' '{"shared":{"deniedMcpServers":[{"serverName":"Docs"},{"serverName":"Keep"}]},"hosts":{}}' > "$T/kcwt/user.json"
+csk() { CLAUDE_CONFIG_DIR="$CSD/cfg" CLAUDE_SETTINGS_DECLARED="$T/kcrepo/user.json" CLAUDE_SETTINGS_HOST=laptop python3 "$T/rg/modules/lighthouse/bin/claude-settings" "$@"; }
+out=$(csk declare --remove env '{"CLAUDE_CODE_SUBAGENT_MODEL":"v-s3cr"}' 2>&1); rc=$?
+check "$rc $(printf '%s\n' "$out" | grep -c 'v-s3cr') $(printf '%s\n' "$out" | grep -cF 'remove from shared env: ["CLAUDE_CODE_SUBAGENT_MODEL"]')" "0 0 3" \
+  "  a map's removal prints its names alone, in the line and both commit messages, never the value typed into it"
+out=$(csk declare --remove deniedMcpServers '{"serverName":"Docs"}' 2>&1); rc=$?
+check "$rc $(printf '%s\n' "$out" | grep -cF 'remove from shared deniedMcpServers: {"serverName": "Docs"}')" "0 3" \
+  "  a list's removal prints the entry it lifts, in the line and both commit messages"
+check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["shared"]["deniedMcpServers"])' "$T/kcwt/user.json")" "[{'serverName': 'Keep'}]" \
+  "  and the worktree's declaration lost that entry alone"
 
 echo "design_route with no core: a deny hook fails closed (C4)"
 NC="$T/nocore"; mkdir -p "$NC" "$T/lonely/hooks" "$T/lonely/lib"

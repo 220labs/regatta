@@ -235,6 +235,12 @@ class Refused(Exception):
 CREDENTIAL_KEYS = ("headers", "headersHelper")
 SSH_SCHEMES = ("ssh", "git+ssh", "ssh+git")
 C0_OR_SPACE = "".join(map(chr, range(0x21)))  # the WHATWG C0 controls and space
+TAB_OR_NEWLINE = {9: None, 10: None, 13: None}  # what WHATWG (and urlsplit since 3.9.5) drops anywhere
+# WHATWG's special schemes that read a userinfo: for these Node's URL skips any run of `/` and `\`
+# after the colon, so `https:tok@h/x`, `https:/tok@h/x` and `https:\\tok@h/x` all carry user `tok`,
+# where urlsplit sees no netloc at all. `file` is special too but has no userinfo; any other scheme
+# (`git+https:tok@…`) Node itself reads with an empty user name, so urlsplit's reading stands.
+WHATWG_SPECIAL = ("http", "https", "ws", "wss", "ftp")
 
 
 def _url_has_credentials(s: str) -> bool:
@@ -243,10 +249,17 @@ def _url_has_credentials(s: str) -> bool:
     ssh (`ssh://git@host/…`, and the scp form `git@host:…`, which has no netloc) names no secret and
     stays allowed. A URL urlsplit cannot parse counts as one: refused, never passed unread. Leading
     controls and spaces go first, as Python 3.12's urlsplit strips them and the Macs' 3.9.6 does not
-    (there `" https://tok@h/x"` read as no URL at all)."""
-    s = s.lstrip(C0_OR_SPACE)
+    (there `" https://tok@h/x"` read as no URL at all). A special scheme written without its two
+    slashes, or with backslashes, is read as WHATWG reads it (the landing review, 2026-12-15)."""
+    s = s.lstrip(C0_OR_SPACE).translate(TAB_OR_NEWLINE)
     try:
         u = urllib.parse.urlsplit(s)
+        n = len(u.scheme)
+        if not u.netloc and u.scheme in WHATWG_SPECIAL and s[n:n + 1] == ":":
+            rest = s[n + 1:].lstrip("/\\")
+            # The authority ends at the first `/`, `\`, `?` or `#`; a `\` before that end is a `/`.
+            end = min([i for i in (rest.find(c) for c in "/?#") if i >= 0] or [len(rest)])
+            u = urllib.parse.urlsplit(u.scheme + "://" + rest[:end].replace("\\", "/") + rest[end:])
     except ValueError:
         return True
     if not u.netloc or "@" not in u.netloc:
@@ -718,8 +731,9 @@ def declare(args):
     write_atomic(path, decl)
     where = f"hosts.{h}" if h else "shared"
     # A map's removal prints its names alone: the values given to it are never read, and a secret
-    # typed there (an env value) would otherwise reach the printed commit message.
-    shown = sorted(value) if remove and isinstance(value, dict) else value
+    # typed there (an env value) would otherwise reach the printed commit message. A list's entry is
+    # the thing removed (`{"serverName": "Docs"}`), so it prints whole.
+    shown = sorted(value) if remove and ALLOWED[key] == "map" and isinstance(value, dict) else value
     what = f"{'remove from' if remove else 'add to'} {where} {key}: {json.dumps(shown, ensure_ascii=False)}"
     print(f"declared in {path}: {what}")
     print("Every settings change is reviewed before it launches (D3). Next, in this session:")
