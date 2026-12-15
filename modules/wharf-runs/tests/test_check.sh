@@ -1019,7 +1019,7 @@ if [ -f "$ROOT/.github/ci/share.sh" ] && git -C "$ROOT" rev-parse -q --verify HE
   check "$(CHECK_CMDS="$(bash "$T/sc/.github/ci/share.sh" line "$T/sc")" python3 "$B/check_scope.py" "$T/sc" "$at" .github/ci/share.sh | head -1)" \
     "$(printf 'SCOPE\tthe whole line: .github/ci/share.sh changed, outside modules/')" "…and the session's check: the whole line, as under .circleci/"
   check "$(CHECK_CMDS="$(bash "$T/sc/.github/ci/share.sh" line "$T/sc")" python3 "$B/check_scope.py" "$T/sc" "$at" .github/ISSUE_TEMPLATE/bug.yml | grep -c '^RUN')" \
-    "3" "…another .github/ file still reaches no module suite (plugin and the line's own commands, todo-md and quality, run)"
+    "4" "…another .github/ file reaches plugin, shakedown fence, todo-md and quality, with no module suite"
   check "$(CHECK_CMDS="$(bash "$T/sc/.github/ci/share.sh" line "$T/sc")" python3 "$B/check_scope.py" "$T/sc" "$at" .github/workflows/check.yml | grep -c '^RUN.*modules/wharf changed')" \
     "1" "…check.yml reaches wharf's suite, which reads it (its roads and trigger cases)"
   check "$(CHECK_CMDS="$(bash "$T/sc/.github/ci/share.sh" line "$T/sc")" python3 "$B/check_scope.py" "$T/sc" "$at" .github/workflows/types.yml | grep -c '^RUN.*modules/wharf changed')" \

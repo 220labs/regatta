@@ -420,6 +420,9 @@ class FixtureNode:
     def seed_build(self, road: str, run: dict[str, Any]) -> None:
         self.sh("seed-build " + road)
 
+    def smoke(self, name: str, run: dict[str, Any]) -> None:
+        self.sh("smoke " + name)
+
     def start_build(self, road: str, run: dict[str, Any]) -> None:
         self.sh("start-build " + road)
 
@@ -450,6 +453,9 @@ class FixtureTruth:
             ("the build's pull request merged", self.read("build.%s.merged" % road), True),
             ("the build's file on origin", self.read("build.%s.file" % road), True),
         ]
+
+    def smoke(self, name: str, run: dict[str, Any]) -> list[tuple[str, Any, Any]]:
+        return [(name, self.read("smoke." + name), True)]
 
     def read(self, key: str) -> Any:
         got = self.table.get(key)
@@ -1713,6 +1719,11 @@ def report_md(run: dict[str, Any], results: list[dict[str, Any]]) -> str:
         raw_why = r.get("why") or "every row held (%d)" % len(r.get("rows", []))
         why = " ".join(str(raw_why).splitlines()).replace("|", "\\|")
         lines.append("| %s | %s | %d | %s | %s |" % (r["name"], r["verdict"], r["minutes"], spends, why))
+    if run.get("stand_in"):
+        lines += ["", "Stand-in run: offline fixture; does not prove a live build."]
+    if run.get("target") == "live":
+        lines += ["", "Live evidence:", "", "```json", json.dumps(
+            {k: run.get(k) for k in ("smokes", "builds")}, indent=2), "```"]
     file_max = int(run.get("file_max", DEFAULT_FILE_MAX))
     reds = [r for r in results if r["verdict"] == "red"]
     filed = ", ".join("`%s`" % bug_key(r["name"], run) for r in reds[:file_max]) or "nothing"

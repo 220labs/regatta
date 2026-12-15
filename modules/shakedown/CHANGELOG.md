@@ -2,7 +2,13 @@
 
 ## Unreleased
 
+- S15 review fixes: preserve configured live rows' line boundaries; retain failed setup output as red; specify exact slot source in seeds; cancel recorded peer jobs even before queue entry. Vendor canary finishes release their builder pin after proved completion, and the local fence command tolerates older branches while PR CI still requires it.
+
 - test-env S1: `LiveNode` reads `yard-node launch --node` exit 6 (`YARD_NODE_GUEST_UNKNOWN_RC`, a failed launch whose guest could not be removed) as a guest of this run's to drop on `Transport`, and keeps a `cloud-init` degraded or error launch failure `red` even when its guest error text quotes `ssh` or `exists on` words. An exit 6 after the guest's own cloud-init ended degraded or in error stays `red` and its guest is still dropped (`provision` too); one after a wait ran out stays `Transport`.
+- A live vendor fallback stays red immediately even if cancellation fails or exhausts the wall limit; subsequent GitHub reads cannot turn the proven fallback into a blocked verdict.
+
+- Live target (test-env S15): production canary builds use six fenced slots, low-priority vendor pins and Claude host preferences, with read-only setup/version smokes, merged-PR and queue-history verdicts, immediate fallback reds, and branch cancellation/PR cleanup on limits and interrupts. The required `shakedown fence` confines PR diffs; fixture reports are visibly marked as stand-ins.
+
 - Targets (test-env S31): `run`, `list` and `report` take `--target node|live|env`; node setup moves into `targets/node.py`, while live and env refuse until their implementation steps. Shared Claude, Codex and Antigravity build scenarios use target-owned seeding, starting and landing readers, proven on stand-ins. Scenario declarations explain omitted targets and reject live lane changes; reports, status contexts and bug names carry their target, with separate report histories. A bare node run leaves out the build roads node has not built yet, so three green smokes still exit 0.
 - First release (test-env S2): `shakedown` module with `provision`, `run`, `report`, `drop`, and `list`; scenario runner with three verdicts (`green`, `red`, `blocked`), per-minute host memory sampling (2 GiB floor), wall and cost limits, unattended caller refusal, three smoke scenarios (`provision`, `install`, `queue`), and an offline stand-in suite; exit 4 for shakedown's own failure, never 1.
 - A run stopped by Ctrl-C or SIGTERM drops the guest it launched and still writes its report; a scenario's `TIMEOUT_MIN` is wall-clock minutes whatever the poll interval; a guest of the node's name left by an earlier `--keep` run makes `provision` blocked, never red.

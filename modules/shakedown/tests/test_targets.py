@@ -37,7 +37,7 @@ class TargetTests(unittest.TestCase):
                 r = self.run_cli("list", "--target", target, "--json")
                 self.assertEqual(r.returncode, 0, r.stderr)
                 rows = json.loads(r.stdout)
-                expected = BUILDS if target == "live" else ["provision", "install", "queue", *BUILDS]
+                expected = ["builder-check", "cli-versions", *BUILDS] if target == "live" else ["provision", "install", "queue", *BUILDS]
                 self.assertEqual([s["name"] for s in rows], expected)
                 for row in rows:
                     self.assertEqual(set(row["why_not"]), set(R.TARGET_NAMES) - set(row["targets"]))
@@ -76,7 +76,7 @@ class TargetTests(unittest.TestCase):
         self.assertEqual(driver.ran, [])
 
     def test_unimplemented_targets_refuse_without_reading_node_config_or_writing(self):
-        for target, step in (("env", "S32"), ("live", "S15")):
+        for target, step in (("env", "S32"),):
             for flags in ((), ("--dry-run",)):
                 r = self.run_cli("run", "--target", target, *flags)
                 self.assertEqual(r.returncode, 2, r.stderr)

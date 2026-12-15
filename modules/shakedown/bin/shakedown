@@ -108,7 +108,7 @@ def _remove_node_state(ssh_dir: Path, trial_cfg: Path) -> None:
         parent.rmdir()
 
 
-def _read_config_path(p: Path, *, first_line: bool = False) -> str | None:
+def _read_config_path(p: Path, *, first_line: bool = False, keep_lines: bool = False) -> str | None:
     """Read a config file with lstat/parent-link/S_ISREG/UTF-8 checks; return None only when absent."""
     try:
         os.lstat(p)
@@ -135,12 +135,12 @@ def _read_config_path(p: Path, *, first_line: bool = False) -> str | None:
     non_empty = [ln for ln in lines if ln]
     if not non_empty:
         return None
-    return non_empty[0] if first_line else " ".join(non_empty).strip()
+    return non_empty[0] if first_line else ("\n" if keep_lines else " ").join(non_empty).strip()
 
 
 def read_config_key(key: str) -> str | None:
-    """Read `<config>/shakedown/<key>` as a single trimmed string, or None only when absent."""
-    return _read_config_path(config_dir() / "shakedown" / key)
+    """Read a validated shakedown key, preserving line boundaries for live-rows."""
+    return _read_config_path(config_dir() / "shakedown" / key, keep_lines=key == "live-rows")
 
 
 def read_positive_int(key: str, default: int, *, allow_zero: bool = False) -> int:
@@ -345,6 +345,11 @@ def cmd_list(args: argparse.Namespace) -> int:
             % (item["name"], needs, item["timeout_min"], spends, targets)
         )
     return EXIT_OK
+
+
+def cmd_fence(args: argparse.Namespace) -> int:
+    from shakedown_fence import main
+    return main(Path(args.repo))
 
 
 def cmd_report(args: argparse.Namespace) -> int:
@@ -572,6 +577,7 @@ def _run_fixture(
         raise Refused("fixture %s must be a JSON object with a 'run' dict" % fx_path)
     wall_min, night_max, mem_floor = _resolve_run_bounds(args, fx)
     run: dict[str, Any] = dict(fx["run"])
+    run["stand_in"] = True
     run["target"] = args.target
     run["status_context"] = R.status_context(args.target)
     run["red_destination"] = R.load_target(args.target).RED_DESTINATION
@@ -694,6 +700,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             % (wall_min, ("$%.2f" % night_max) if night_max is not None else "unset", mem_floor),
             "  state: %s" % sdir,
         ]
+        if args.target == "live":
+            lines[2] = "  production queue; main's canary slots; rows: %s" % (read_config_key("live-rows") or "unset")
         sys.stdout.write("\n".join(lines) + "\n")
         return EXIT_OK
     if args.fixture:
@@ -707,6 +715,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="shakedown", description="End-to-end verification runner for Regatta.")
     sub = p.add_subparsers(dest="verb", required=True)
+    p_fence = sub.add_parser("fence", help="check a PR's canary diff")
+    p_fence.add_argument("repo", nargs="?", default=".")
 
     p_list = sub.add_parser("list", help="list scenarios in execution order")
     p_list.add_argument("--json", action="store_true", help="emit JSON")
@@ -753,6 +763,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     dispatch = {
+        "fence": cmd_fence,
         "list": cmd_list,
         "report": cmd_report,
         "provision": cmd_provision,

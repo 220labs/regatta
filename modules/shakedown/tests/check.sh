@@ -17,4 +17,6 @@ echo "== shakedown"
 python3 "$D/test_shakedown.py" "$T"
 rc=$?
 python3 "$D/test_targets.py" "$T" || exit 1
+python3 "$D/test_live.py" "$T" || exit 1
+for slot in "$D"/test_slot-*.py; do [ ! -f "$slot" ] || python3 "$slot" || exit 1; done
 exit "$rc"

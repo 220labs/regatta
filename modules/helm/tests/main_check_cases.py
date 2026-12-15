@@ -788,7 +788,7 @@ sys.exit(int(os.environ.get("FAIL_NEW", "") == "yes" and sys.argv[1:] == ["test_
         self.assertEqual([p["part"] for p in parts], ["%d/%d" % (i + 1, len(parts)) for i in range(len(parts))])
         check_job = text[text.index("\n  check:\n"):text.index("\n  carry:\n")]
         names = re.findall(r"\n      - name: nightly ([^\n]+)\n", check_job)
-        self.assertEqual(len(names), 25)
+        self.assertEqual(len(names), 26)
         self.assertEqual(names[-1], "macos-share")
         for name in names[:-1]:
             self.assertEqual(sum(" %s " % name in p["suites"] for p in parts), 1, name)
@@ -868,11 +868,12 @@ sys.exit(int(os.environ.get("FAIL_NEW", "") == "yes" and sys.argv[1:] == ["test_
         chain = canonical[2].split(" && ")
         steps = re.findall(r"      - name: nightly ([^\n]+)\n        if: ([^\n]+)\n        run: \|\n          ([^\n]+)", text)
         self.assertEqual([s[2] for s in steps], chain)
-        self.assertEqual(len(steps), 24)
+        self.assertEqual(len(steps), 25)
         # each step's name is the suite it runs, so a card's "Failed: wharf" means wharf's suite
         named = {"marketplace": "claude plugin validate --strict .", "regatta": "bash modules/regatta/tests/check.sh",
                  "regatta-classes": "bash modules/regatta/tests/classes.sh", "todo-md": "python3 modules/wharf/bin/todo-md lint .",
                  "quality": "python3 modules/wharf/bin/quality . --base auto",
+                 "shakedown-fence": "python3 modules/%s/bin/%s fence ." % (("shakedown",) * 2),
                  "bro": "{ [ ! -f .github/ci/bro.sh ] || bash .github/ci/bro.sh; }"}
         for name, _, command in steps:
             self.assertIn(named.get(name, "bash modules/%s/tests/check.sh" % name), command, name)
@@ -915,6 +916,12 @@ sys.exit(int(os.environ.get("FAIL_NEW", "") == "yes" and sys.argv[1:] == ["test_
                     p = top / "modules/wharf/bin/quality"
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text("import os, sys\nassert sys.argv[1:] == ['.', '--base', 'auto']\nopen(os.environ['SUITE_LOG'], 'a').write('quality\\n')\n")
+                if name == "shakedown-fence":
+                    # A scratch CLI derived from the step name; this test reads no runtime peer source.
+                    module = name.removesuffix("-fence")
+                    p = top / "modules" / module / "bin" / module
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("import os, sys\nassert sys.argv[1:] == ['fence', '.']\nopen(os.environ['SUITE_LOG'], 'a').write('shakedown-fence\\n')\n")
                 if name == "bro":
                     # the sidecar's step runs only where its script is (the builder pilot's CI, 2026-12-07)
                     (top / "bro").mkdir(exist_ok=True)

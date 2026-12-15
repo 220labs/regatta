@@ -35,9 +35,9 @@ The three shared build scenarios, `build-claude`, `build-codex` and `build-agy`,
 
 ## Targets
 
-`--target` defaults to `node`. Each adapter lives in `targets/<name>.py`; its `run(args, selected, state, cli)` owns setup, repository selection, truth readers and the red's destination. `node.py` wraps the existing guest adapters and memory/cleanup behavior. Its real build methods stay blocked until S5 (Claude) and S9 (vendors). A bare node run leaves those roads out (`ROADS_BUILT` in `targets/node.py` names the built ones); a typed `--only` runs one, blocked. The `live` and `env` adapters refuse runs, including dry runs, until S15 and S32 respectively. `list` and `report` work for all three now.
+`--target` defaults to `node`. Each adapter lives in `targets/<name>.py`; its `run(args, selected, state, cli)` owns setup, repository selection, truth readers and the red's destination. `node.py` wraps the existing guest adapters and memory/cleanup behavior. Its real build methods stay blocked until S5 (Claude) and S9 (vendors). A bare node run leaves those roads out (`ROADS_BUILT` in `targets/node.py` names the built ones); a typed `--only` runs one, blocked. The `live` adapter runs production builds in the canary slots; `env` refuses runs, including dry runs, until S32. `list` and `report` work for all three now.
 
-`--fixture` explicitly selects offline stand-ins, so all three targets and build roads can be tested before those adapters ship. Its command table answers `seed-build <road>` and `start-build <road>`; its truth table holds `build.<road>.merged` and `build.<road>.file`. Successful command output never proves a landing.
+`--fixture` explicitly selects offline stand-ins, so all three targets and build roads can be tested before those adapters ship. Its command table answers `seed-build <road>` and `start-build <road>`; its truth table holds `build.<road>.merged` and `build.<road>.file`. Successful command output never proves a landing. Fixture reports carry `stand_in: true` and a visible stand-in label; latest reports retain that label. Automated readers must skip these records.
 
 Reports carry the target, `shakedown/<target>` status context and red destination. Bug IDs carry `sd-n-`, `sd-l-` or `sd-e-`; filing bugs and publishing statuses join in S7. Node history keeps its existing `<state>/runs/<ID>` path; live and env use `<state>/targets/<target>/runs/<ID>`. `report --target` selects that target's latest or named run; `report --file` verifies the target using the JSON report (beside a Markdown report); a Markdown report kept alone prints unverified unless `--target` is typed.
 
@@ -71,3 +71,21 @@ Config keys under `REGATTA_CONFIG/shakedown/`:
 - `wall-min`: run wall-clock limit in minutes (default `120`)
 - `night-max`: optional maximum run spend in USD (a live run reads no spend yet: S5's first spending scenario brings the read)
 - `mem-floor-mib`: host available memory floor in MiB (default `2048`)
+
+## Live builds and the fence
+
+`shakedown run --target live` tests main through production's queue. It never provisions a node or edits a host's config. The owner writes `shakedown/live-rows`: one `SSH_ROW ROAD` per line (`claude`, `codex`, `agy`), up to six distinct rows. Order selects `canary/slot-1.py` through `slot-6.py`; retain that order between runs. Slots and their three invariant cases stay off the publish allowlist.
+
+The two smokes read each row's start floor, which must be `low`, and CLI version. Vendor rows also run `builder-host check` and `probe` without a model; Claude rows use `regatta check` because builder-host has no Claude vendor. The report retains those outputs and the actual build claim from the queue's build history, separately from the landing host.
+
+A setup check's exit 1 is red and retains its stdout and stderr in the smoke report; SSH failures remain blocked. The validated config reader preserves each live row's line and slot order.
+
+A build seeds a brief with `Task: canary`, naming its one slot and forbidding CHANGELOG lines and learnings. It dispatches at low priority: vendor roads use `--harness` and `--pin ROW --why …`; Claude uses `--on ROW`, which allows another eligible host to claim it, plus `--model sonnet --model-why …` to keep the builder rotation on Claude for this test. An open canary PR for a slot or a start floor above low blocks the build before seeding. Each shared scenario gets a separate `rN-<scenario>` result for each matching row, so a blocked row does not suppress another row on its road; a missing road is blocked. Live accepts main alone, with no node, keep or reuse flags. `night-max` is refused until a live spending reader exists; the wall limit uses `wall-min`.
+
+Ground truth reads the merged PR, its confined diff, the slot's expected bytes on main, build claims and fallback evidence, and waits for the landing’s queue entry to settle before calling a build green. A vendor fallback is red at once and cancelled by branch. A merged diff outside the slot stops further builds. Cleanup runs on completion, wall limit and interruption: it cancels queued branches as the dispatcher and closes the run's open PRs. Claimed entries stay their host's to clear and are red in the report. Cleanup failures are visible reds. A real live run is the owner's S16 action; in an agent session use `--dry-run` only.
+
+The seed includes the exact source bytes required by the landing reader. Each build records its scheduled peer before dispatch, so cleanup also cancels that peer's pending branch job when the queue is still empty, requiring a cancellation receipt. A proved vendor build in the `claude/shakedown/` canary namespace releases its builder pin when the queue converts it to a finish; ordinary typed pins and any explicit landing pin retain their meaning.
+
+`shakedown fence .` is a required check-line command. With `GITHUB_HEAD_REF` and `GITHUB_BASE_REF`, it reads the detached PR merge's first parent as its base. A `canary-N-…` topic may change only slot N and `tests/test_slot-N.py`, at most 80 added plus deleted lines. Its dated seed brief, review and blueprint are exempt from the count. Other topics may change existing slots only with a fence edit or removal of the whole canary folder. Pushes and nightlies have no PR base and pass. This catches accidents; the live truth reader also checks the merged diff. Status publishing and the scheduled triggers belong to S7/S17.
+
+The local contract guards this command on the fence implementation's presence so unattended checks of older branches can pass. PR CI retains its module-presence guard alone: an installed module must provide and pass the fence.

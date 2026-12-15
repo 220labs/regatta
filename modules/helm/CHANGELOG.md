@@ -36,6 +36,8 @@
   reply resolved goes into the poll's `ended` list, from a changed doc or an `Ask:` trailer alike, so its
   stopped WAITING run does not come back as an S6 stall card.
 
+- Keep the nightly workflow contract tests aligned with the separate shakedown canary fence command (test-env S15).
+
 - The backlog reads a step's project as keel's lookout does (issue [backlog-s4-reads]): a backticked name in
   parentheses that holds a `/` is a path in prose, not another repo (`project `demo` (`bin/x` is born in …)` sails),
   and a session's placement `in <repo>/` counts only at its segment's start. A second repo written only as a path in
