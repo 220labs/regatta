@@ -41,6 +41,7 @@ hook (`templates/code/git-hooks/pre-push`, found through the core); without whar
 | Verb | Who | What reaches the public repo |
 | --- | --- | --- |
 | `check <repo> [--ref R]` | any session | nothing: build, scan, diff-stat against the public main, the dry replay, and how many commits wait for a publish |
+| `check <repo> --ref HEAD [--base B \| --whole]` | a branch's check line | nothing: scans only the published files added or changed since the merge base with B (the primary branch on origin by default, else the local one; a newly allowlisted file counts), with no dry replay; the public history only where `identities` or `remote` changed; `messages` read as the replay reads it, its reviewed subjects scanned where the branch changes it. A change to the repo's words, exemptions, `CREDITS.yaml`, the gate's own code or the shared word list (since the fork), a base it cannot read, or HEAD on main itself scans the whole tree (still no replay). `--whole` is the plain check. `publish` still scans everything |
 | `publish --pr <repo> [-m TITLE] [--topic T] [--note TEXT] [--squash]` | an agent (the usual route) | a `claude/publish/<date>-<topic>` branch and a PR, the replayed commits on it; **the owner's merge is the publish**; auto-merge off |
 | `check-message --subject S [--body-file F]`, `--message-file F` `[--repo R]` | any session, at the private commit's making | nothing: one message scanned as the replay would scan it (with `--repo`, that repo's `.helloworld/words` too); exit 1 when the replay would refuse its subject or drop its body |
 | `check-message --range A..B [--repo R]` | wharf's `/finish`, on the curated branch before its push | nothing: every commit of the range scanned so, checkpoints and commits changing no published file skipped (as the replay skips them), each finding under its commit; nothing to scan without `.helloworld/` |
@@ -80,7 +81,8 @@ rebase merge rewrites the public ones, the trees stay), each fold with the commi
 and why, every finding at `file:line`, each reviewed subject beside the one it replaced, the
 exemptions' exact strings. Inside an agent's shell it is written masked, as it prints. Every clean
 `check` ends on the backlog (the design's G3): `pending: N commit(s) not yet public (C would go up,
-F fold into them)`, "publish soon" above 5, never in the exit code.
+F fold into them)`, "publish soon" above 5, never in the exit code. A branch's check (`--ref HEAD` or `--base`, without `--whole`)
+prints no backlog: the nightly's dry run and a plain `check` show it.
 
 Publishing goes through a PR (the owner, 2026-10-09: "publishing through a PR is the right way, PRs
 from myself can eventually auto-merge after checks, but we can keep it off for now"). Everything a PR
@@ -204,7 +206,9 @@ the first commit), or that commit is a finding. Such a commit can only go by a h
 the owner's and owes a post-mortem (below).
 
 **Exit codes.** `check` exits 0 clean and 1 with findings. When the public repo cannot be reached it
-exits 2 (a history that was not read is not a clean one), or 1 if the tree also has findings.
+exits 2 (a history that was not read is not a clean one), or 1 if the tree also has findings. A branch's
+check (`--ref HEAD` without `--whole`) reads the history only when it scans the whole tree or the branch
+changes `identities` or `remote`; otherwise it never reaches the public repo.
 `publish` and `publish --pr` refuse (2) when the public repo cannot be reached.
 
 **Time zones are a warning only** (the owner's call, 2026-10-10). Any author, committer or tagger offset other

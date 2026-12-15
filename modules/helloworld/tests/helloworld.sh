@@ -1694,5 +1694,102 @@ except mod.Refused as e:
     print("refused" if "temporary file" in str(e) else e)' "$B/helloworld" "$R" "$T/no-such-tmp"; }
 check "$(stdinunit | head -1)" "True True True" "git's input goes as a file, never input=: a batch, a str, no call with input"
 check "$(stdinunit | tail -1)" "refused" "  a temp dir that is gone: Refused (exit 2), not a traceback"
+
+echo "check --base: a branch's check scans only the published files it adds or changes (2026-12-14)"
+# main holds a finding already (a word added to the list since it landed): only the whole tree meets it.
+D="$T/delta"; git init -q -b main "$D"
+git -C "$D" config user.name "Film Maker"; git -C "$D" config user.email maker@example.org; git -C "$D" config commit.gpgsign false
+mkdir -p "$D/.helloworld" "$D/docs"
+printf 'Harbourview, the old line\n' > "$D/old.md"; printf 'clean\n' > "$D/a.md"
+printf 'Harbourview, kept private\n' > "$D/docs/later.md"
+printf 'people:\n  - {name: "Zed Quill"}\n' > "$D/CREDITS.yaml"
+printf 'a.md\nold.md\nCREDITS.yaml\n' > "$D/.helloworld/allowlist.txt"; echo "$PUB" > "$D/.helloworld/remote"
+git -C "$D" add -A; git -C "$D" commit -qm base
+dchk() { env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref "$1" --base main > "$T/out" 2>&1; echo $?; }
+# dbranch <name> <file> <line>: main plus one line appended to <file>, nothing else
+dbranch() {
+  git -C "$D" checkout -q -B "$1" main; printf '%s\n' "$3" >> "$D/$2"
+  git -C "$D" add -A; git -C "$D" commit -qm "$1"; git -C "$D" checkout -q main
+}
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref main > "$T/out" 2>&1; echo $?)" 1 "the whole tree: main's own finding is met"
+dbranch docs docs/notes.md "Harbourview, in an unpublished file"
+check "$(dchk docs)" 0 "a change to unpublished files alone: clean, main's old finding not met"
+has "$T/out" "delta: 0 of 3 published files added or changed since main" "  says how many it scanned"
+lacks "$T/out" "old.md" "  old.md, unchanged, is not scanned"
+dbranch pubok a.md "a plain new line"
+check "$(dchk pubok)" 0 "a clean change to a published file passes"
+has "$T/out" "delta: 1 of 3" "  that one file scanned"
+dbranch pubbad a.md "on MyLaptop"
+check "$(dchk pubbad)" 1 "a private word in a changed published file: refused"
+has "$T/out" "a.md" "  named in its file"
+lacks "$T/out" "old.md" "  and main's old finding still not met"
+dbranch credited a.md "With Zed Quill."
+check "$(dchk credited)" 0 "CREDITS.yaml rides along: a credited name in a changed file passes"
+dbranch newly .helloworld/allowlist.txt "docs/later.md"
+check "$(dchk newly)" 1 "a file newly allowlisted goes public for the first time: scanned, refused"
+has "$T/out" "docs/later.md" "  named"
+dbranch words .helloworld/words "Quokka"
+check "$(dchk words)" 1 "the repo's words changed: the whole tree is scanned (main's finding met)"
+has "$T/out" "delta: .helloworld/words changed: the whole tree is scanned" "  and says why"
+dbranch exempt .helloworld/exemptions.txt "old.md:Harbourview"
+check "$(dchk exempt)" 0 "the exemptions changed: the whole tree, which the new exemption clears"
+has "$T/out" "delta: .helloworld/exemptions.txt changed" "  says why"
+dbranch credits CREDITS.yaml "  - {name: \"Ana Bell\"}"
+check "$(dchk credits)" 1 "CREDITS.yaml changed: the whole tree is scanned"
+has "$T/out" "delta: CREDITS.yaml changed" "  says why"
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref docs --base nosuch > "$T/out" 2>&1; echo $?)" 1 \
+  "a base that is not here: the whole tree, never a pass by default"
+has "$T/out" "delta: no commit nosuch here: the whole tree is scanned" "  says why"
+lacks "$T/out" "pending:" "  and no dry replay, even scanning the whole tree"
+git -C "$D" checkout -q -B uncredit main; grep -vxF CREDITS.yaml "$D/.helloworld/allowlist.txt" > "$T/al"
+cp "$T/al" "$D/.helloworld/allowlist.txt"; git -C "$D" commit -qam uncredit; git -C "$D" checkout -q main
+check "$(dchk uncredit)" 1 "CREDITS.yaml taken off the allowlist: consent withdrawn, the whole tree is scanned"
+has "$T/out" "delta: CREDITS.yaml changed" "  says why"
+git -C "$D" checkout -q -B nocredits main; cp "$T/al" "$D/.helloworld/allowlist.txt"; git -C "$D" rm -q CREDITS.yaml
+git -C "$D" commit -qam nocredits; git -C "$D" checkout -q main
+check "$(dchk nocredits)" 1 "CREDITS.yaml deleted: the whole tree too"
+git -C "$D" checkout -q -B orphan main; printf 'old.md:Harbourview\n' > "$D/.helloworld/exemptions.txt"
+git -C "$D" add -A; git -C "$D" commit -qm ex
+git -C "$D" checkout -q -B orphan2 orphan; grep -vxF old.md "$D/.helloworld/allowlist.txt" > "$T/al"
+cp "$T/al" "$D/.helloworld/allowlist.txt"; git -C "$D" commit -qam unpublish; git -C "$D" checkout -q main
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref orphan2 --base orphan > "$T/out" 2>&1; echo $?)" 1 \
+  "an exemption left for a file no longer published: judged, refused as the whole tree refuses it"
+has "$T/out" "old.md is not published" "  named"
+dbranch moved a.md "the branch's line"
+git -C "$D" checkout -q -B mainnext main; printf 'on MyLaptop\n' >> "$D/old.md"; git -C "$D" commit -qam next; git -C "$D" checkout -q main
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref moved --base mainnext > "$T/out" 2>&1; echo $?)" 0 \
+  "the base moved on after the fork: only the branch's own change counts, from the merge base"
+has "$T/out" "delta: 1 of 3" "  one file, not the base's newer old.md"
+# the contract's own line, `check . --ref HEAD`: a branch judged against origin/main, main itself whole
+git -C "$D" update-ref refs/remotes/origin/main main
+hchk() { (cd "$D" && git checkout -q "$1" && env -u CLAUDECODE python3 "$B/helloworld" check . --ref HEAD ${2:-} > "$T/out" 2>&1; echo $?; git checkout -q main); }
+check "$(hchk docs)" 0 "--ref HEAD on a branch: its change alone, against origin/main"
+has "$T/out" "delta: 0 of 3 published files added or changed since origin/main" "  says so"
+check "$(hchk main)" 1 "--ref HEAD on main itself: nothing to narrow by, the whole tree (main's finding met)"
+has "$T/out" "delta: HEAD adds nothing to origin/main: the whole tree is scanned, with no dry replay" "  says why"
+check "$(hchk docs --whole)" 1 "--whole: the whole tree, as before"
+lacks "$T/out" "delta:" "  no delta line"
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref docs > "$T/out" 2>&1; echo $?)" 1 \
+  "any other --ref with no --base: the whole tree, as before"
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref docs --base main --whole > "$T/out" 2>&1; echo $?)" 1 \
+  "--whole wins over --base"
+dbranch badmsg .helloworld/messages "notasha a subject"
+check "$(dchk badmsg)" 2 "a malformed messages line: refused as the replay refuses it"
+dbranch msgword .helloworld/messages "abcdef1 Fixed on MyLaptop"
+check "$(dchk msgword)" 1 "a reviewed subject the branch adds meets the scan: it goes public as a commit subject"
+has "$T/out" ".helloworld/messages abcdef1" "  named"
+mkdir -p "$D/modules/helloworld/bin"; printf 'gate\n' > "$D/modules/helloworld/bin/helloworld"
+git -C "$D" add -A; git -C "$D" commit -qm "the gate's own file"; git -C "$D" update-ref refs/remotes/origin/main main
+dbranch selfgate modules/helloworld/bin/helloworld "a wider pattern"
+check "$(dchk selfgate)" 1 "the gate's own code changed: the whole tree is scanned (main's finding met)"
+has "$T/out" "delta: the gate's own code (modules/helloworld/bin/helloworld) changed" "  says why"
+cp "$HELLOWORLD_WORDLIST" "$T/words-later.txt"
+python3 -c 'import os, sys, time; os.utime(sys.argv[1], (time.time() + 3600,) * 2)' "$T/words-later.txt"
+check "$(HELLOWORLD_WORDLIST="$T/words-later.txt" dchk docs)" 1 "the shared word list changed since the fork: the whole tree (main's finding met)"
+has "$T/out" "delta: the shared word list changed since the branch forked" "  says why"
+dbranch ident .helloworld/identities "someone-else@example.org"
+check "$(dchk ident)" 1 "identities changed: the public history is scanned against the new list"
+has "$T/out" "history" "  its findings"
+
 echo
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails FAILED"; exit 1; }

@@ -4,6 +4,10 @@ commits replayed one by one, the privacy scan as the gate.
 
     helloworld check   <repo> [--ref REF]   build the public tree, scan it, print what a replay
                                             would push (the dry run); never pushes
+    helloworld check   <repo> --ref HEAD [--base BASE | --whole]
+                                            a branch's check: only the published files added or
+                                            changed since its merge base with BASE (origin/main);
+                                            --whole for the whole tree and the dry replay
     helloworld check-message --subject S [--body-file F] | --message-file F [--repo R]
                                             one commit message as the replay would scan it, at
                                             the private commit's making; reads no repo but R's
@@ -175,7 +179,8 @@ each fold with what carries it and why, every finding at file:line (a fold's tre
 body), each reviewed subject with the one it replaced, the exemptions' exact strings; inside an
 agent's shell, written masked as it prints. Every clean `check` prints how many private commits
 that change a published file are not public yet (G3: those that go up and those that fold), and
-says "publish soon" above 5; never in its exit code.
+says "publish soon" above 5; never in its exit code. A branch's check (`--ref HEAD` or `--base`, without `--whole`) prints no
+backlog: the nightly's dry run and a plain `check` show it.
 
 The public repo's history is scanned too (the 220-film incident, 2026-10-10: GitHub authored a
 squash commit with the merging account's private address, and the gate saw only the tree and its own
@@ -191,7 +196,8 @@ address is a finding labelled `history <sha> <field>`, masked in an agent's shel
 With the file, publish and publish --pr refuse when git's own address is not in it, unless it is a
 person's GitHub noreply address (a bot's still needs its line). A time-zone offset other than +0000 is a printed warning only. Such a commit can only go by a hard push
 (the owner's; README.md). A public repo that cannot be reached leaves the history unread:
-check exits 2 (1 if the tree also has findings), as publish does. publish --pr also reads the
+check exits 2 (1 if the tree also has findings), as publish does; a branch's check (`--ref HEAD`)
+reads the history only on the whole tree or where identities or remote changed. publish --pr also reads the
 public repo's merge settings (gh api repos/<o>/<r>) and refuses unless squash and merge commits
 are off: a squash commit is authored by the merging account's own address.
 
@@ -1280,8 +1286,114 @@ def log_path(repo):
     return (old if old.is_dir() and not new.exists() else new) / "PUBLISHED.md"
 
 
+# The lists that widen what an unchanged published file may hit: a new repo word, a dropped exemption or a dropped
+# credit can turn a file that passed into a finding, so a change to any of them scans the whole tree (a branch's
+# check). The gate's own code and CREDITS.yaml are judged beside them in delta_paths.
+WIDENERS = ("words", "exemptions.txt")
+# The gate's own file, by its path inside a repo that publishes it (regatta's modules/helloworld/bin/helloworld): its
+# patterns widen what main's unchanged files may hit, whichever checkout runs it.
+_me = Path(__file__).resolve()
+SELF = _me.relative_to(_me.parents[3]).as_posix() if len(_me.parents) > 3 else _me.name
+
+
+def delta_paths(b, base):
+    """A branch's check: the published files the change adds or changes against its merge base with `base`, as
+    (paths, merge base), or (None, why) where only the whole tree will do. A file newly allowlisted counts as
+    changed, as its text goes public for the first time; one dropped from the allowlist publishes nothing."""
+    repo, head = b["repo"], b["head"]
+    if not git(repo, "rev-parse", "--verify", "-q", f"{base}^{{commit}}", check=False).stdout.strip():
+        return None, f"no commit {base} here"
+    mb = git(repo, "merge-base", base, head, check=False).stdout.strip()
+    if not mb:
+        return None, f"{base} shares no history with {b['ref']}"
+    if mb == head:  # main itself (a whole-line run), or a branch with nothing of its own: nothing to narrow by
+        return None, f"{b['ref']} adds nothing to {base}"
+    bfiles = entries(repo, mb)
+    bconf, conf = conf_dir(bfiles), conf_dir(b["files"])
+    if f"{bconf}/allowlist.txt" not in bfiles:
+        return None, f"the merge base {mb[:7]} has no {bconf}/allowlist.txt"
+    if bconf != conf:
+        return None, f"the lists moved from {bconf}/ to {conf}/"
+    for name in WIDENERS:
+        if (bfiles.get(f"{bconf}/{name}") or ())[2:] != (b["files"].get(f"{conf}/{name}") or ())[2:]:
+            return None, f"{conf}/{name} changed"
+    if (bfiles.get(SELF) or ())[2:] != (b["files"].get(SELF) or ())[2:]:
+        return None, f"the gate's own code ({SELF}) changed"
+    # The shared word list lives outside git and gains words most often: changed since the branch forked, it may hit
+    # main's unchanged files, so those branches scan the whole tree (later forks are judged against it from the start).
+    forked = int(git(repo, "log", "-1", "--format=%ct", mb).stdout.strip() or 0)
+    if int(b["wl"].stat().st_mtime) > forked:
+        return None, "the shared word list changed since the branch forked"
+    bpaths, _ = allowlist(blob(repo, bfiles[f"{bconf}/allowlist.txt"][2]).decode(errors="replace"), bfiles)
+    before = {p: bfiles[p][2] for p in bpaths}
+    # Both ways: a credit dropped from the allowlist, or deleted, withdraws consent for every unchanged file.
+    now = b["files"]["CREDITS.yaml"][2] if "CREDITS.yaml" in b["paths"] else None
+    if before.get("CREDITS.yaml") != now:
+        return None, "CREDITS.yaml changed"
+    return [p for p in b["paths"] if before.get(p) != b["files"][p][2]], mb
+
+
+def check_delta(b, base, changed, mb, why=None):
+    """A branch's check, the change alone: scan the published files it adds or changes, nothing else. `publish`
+    scans the whole tree and the public history again before anything goes public, so a branch's check need not (the owner, 2026-12-14: "It should only check the newly changed files that can be
+    published, not everything"; a check took 18 min on a change that published nothing, 818 s of it the dry replay).
+    CREDITS.yaml rides along when published, for the consent it gives the words, with its own exemptions. With `mb`
+    None (delta_paths could not narrow it, `why` says why) `changed` is the whole tree. Neither runs the dry replay,
+    which is print-only; the public history is scanned on the whole tree or where `identities` or `remote` changed.
+    `messages` is read as the replay would read it (a malformed line refuses, exit 2) and, where the change moves it,
+    each reviewed subject meets the scan: it goes public as a commit's subject."""
+    scope = changed + (["CREDITS.yaml"] if "CREDITS.yaml" in b["paths"] and "CREDITS.yaml" not in changed else [])
+    # An exemption naming a file no longer published is judged as the whole tree judges it ("is not published"); one
+    # for a published file out of scope is left alone, as its file is.
+    ex = [(f, s) for f, s in b["ex"] if f in scope or f not in b["paths"]]
+    hits, used, bad_ex = scan(b["repo"], scope, b["files"], ex, b["words"])
+    conf = conf_dir(b["files"])
+    bfiles = entries(b["repo"], mb) if mb else {}
+    moved = lambda name: mb is None or (bfiles.get(f"{conf}/{name}") or ())[2:] != (b["files"].get(f"{conf}/{name}") or ())[2:]
+    reviewed = overrides(b)
+    if moved("messages"):
+        rx = words_regex(b["words"])
+        hits += [(f"{conf}/messages {sha}", cat, txt) for sha, s in reviewed.items() for _, cat, txt in message_scan(s, rx)]
+    unreachable, read = None, moved("identities") or moved("remote")
+    if read:
+        try:
+            hits += history(b, public_state(b["repo"], b["remote"])[1])
+        except Refused as e:
+            unreachable = e
+    clean = report(b, hits, used, bad_ex)
+    if mb:
+        print(f"  delta: {len(changed)} of {len(b['paths'])} published files added or changed since {base} "
+              f"(merge base {mb[:7]}); only those scanned"
+              + (", and the public history (identities or remote changed)" if read else "")
+              + " — publish scans the whole tree and the public history")
+    else:
+        print(f"  delta: {why}: the whole tree is scanned, with no dry replay")
+    if unreachable:  # fails closed, as a plain check does
+        print(f"  history: not scanned — {unreachable}")
+        return 1 if not clean else 2
+    if clean:
+        print(f"  clean: {len(scope)} file(s) scanned. Nothing was pushed.")
+    return 0 if clean else 1
+
+
+def default_base(repo):
+    """A branch's base: the repo's primary branch (workflow.json's "main", else origin's HEAD, else main) on origin,
+    else the local one (a repo with no origin, forge `none`)."""
+    main = common.primary_branch(repo)
+    ok = lambda r: git(repo, "rev-parse", "--verify", "-q", f"{r}^{{commit}}", check=False).stdout.strip()
+    return f"origin/{main}" if ok(f"origin/{main}") else main
+
+
 def cmd_check(args):
     b = build(args.repo, args.ref, check_only=True)
+    # A branch's check (the contract's `check . --ref HEAD`) judges its change alone, against origin/main, unless
+    # --whole asks for everything; --base names another base. A plain `check` (origin/main) stays the whole of it.
+    base = None if args.whole else (args.base or (default_base(b["repo"]) if args.ref == "HEAD" else None))
+    if base:
+        changed, mb_or_why = delta_paths(b, base)
+        if changed is None:
+            return check_delta(b, base, list(b["paths"]), None, why=mb_or_why)
+        return check_delta(b, base, changed, mb_or_why)
     hits, used, bad_ex = scan(b["repo"], b["paths"], b["files"], b["ex"], b["words"])
     # The same fetch the diff base uses also brings every branch and tag of the public repo, whose
     # commit identities (GitHub's squash commits among them) are scanned beside the tree.
@@ -2211,7 +2323,7 @@ def nightly_one(repo, args, words_rx):
         "publish --pr; the owner's merge is the publish"
     print(f"  mode {mode}: {plan}")
     if args.dry_run:
-        rc = cmd_check(types.SimpleNamespace(repo=str(top), ref="origin/main"))
+        rc = cmd_check(types.SimpleNamespace(repo=str(top), ref="origin/main", base=None, whole=True))  # the whole tree
         if mode == "on-green":
             head = git(top, "rev-parse", "origin/main").stdout.strip()
             for c, s in (main_checks(own, head, checks).items() if own else ((c, "unread: origin is not on GitHub") for c in checks)):
@@ -2344,6 +2456,10 @@ def main(argv=None):
     c = sub.add_parser("check", help="build and scan; never pushes")
     c.add_argument("repo")
     c.add_argument("--ref", default="origin/main", help="the commit to build from (default: origin/main, fetched)")
+    c.add_argument("--base", help="judge only the published files added or changed since the merge base with BASE "
+                                  "(--ref HEAD alone takes origin/main); no dry replay. A change to the repo's words, "
+                                  "exemptions, CREDITS.yaml or the gate's own code scans the whole tree")
+    c.add_argument("--whole", action="store_true", help="the whole tree and the dry replay, as before; over --base")
     m = sub.add_parser("check-message", help="scan one commit message, or a range's, as the replay would; never pushes")
     m.add_argument("--subject", help="the subject line")
     m.add_argument("--body-file", help="the body, from a file (- for stdin)")

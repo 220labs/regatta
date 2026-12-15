@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `check --ref HEAD` (the contract's line, unchanged) judges a branch's change alone: only the published files added or changed since the merge base with origin/main (`--base` names another), with no dry replay (818 s of the 18 min a docs-only branch's check took). A change to the repo's words, exemptions, `CREDITS.yaml`, the gate's own code or the shared word list since the fork, a base it cannot read, or HEAD on main itself scans the whole tree, still without the replay; `--whole` is the plain check. `publish` and the nightly still scan everything.
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 
 - `helloworld nightly` (issue loop S13): closes open `helloworld nightly: <name> held` logbook issues once a subsequent `on-green` merge or up-to-date twin (`state: none`) proves recovery (idempotent, masked).
