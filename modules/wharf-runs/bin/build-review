@@ -352,7 +352,8 @@ A prints the fix round's order (the findings in the section above it, then the r
 design brief to `pickup seed`, no code, a WAITING line naming the seed), C the line to end on at once (no D-id and
 "nothing to do": no ask). Exit 0 with that, 2 the item open or a pick it cannot read (its letter and its option's
 opening words, as a Redesign? item's), 3 no Cap park item. A session's call records an answer it reads as the
-owner's as a `park-taken item=D<n> pick=<kind> doc=<brief>` trailer on the round ref, which a later call trusts over the
+owner's as a `park-taken item=D<n> pick=<kind> doc=<brief> session=<s> from=<asker>` trailer on the round ref (`from=`
+the session whose park asked, which park's progress test binds to), which a later call trusts over the
 brief's history: a prepare drops the answer's commit and a restore brings the text back in an agent's commit (the
 landing review). `--read` (run-vendor's pre-flight) records nothing and syncs no round ref: it reads origin's
 into a ref of its own, removed once read, beside this host's, so an answer a run on another host took reads taken.
@@ -6579,27 +6580,18 @@ def parks_since(wt, branch, session, source):
     before = next((t for t in reversed(caps[:at]) if (t.get("session"), t.get("source")) != loop), {})
     if any(not t.get("session") or t.get("source") not in PHASES for t in (last, before)):
         return n, "the capped loops' identities do not read, so their real finding counts cannot be compared"
-    # The baseline must be the loop that handed this one its round (the landing review). Hand-overs (`park`,
-    # `park-taken`) with no round or cap between them are one hand-over: a park that asked and the owner's A that took it.
-    # The baseline's fork anchor must sit between the previous hand-over and the one that started this loop, and
-    # where that hand-over holds a `park`, its `session=` names the loop that parked: the baseline must be that
-    # loop's cap, of this loop's source. A cap that never reached this ref (a failed write, a push another host never
-    # saw), one replayed late or at an older fork, or no hand-over at all would otherwise let an older loop's count
-    # stand in for it, so each asks. An interrupted session's rounds write no hand-over, so they move nothing here.
+    # The baseline must be the loop that handed this one its round (the landing review). A hand-over names that loop:
+    # a `park` its parking session, a `park-taken` the asking session (`from=`). A park-taken answering the park
+    # before it (the same loop: a park that asked) joins that park's hand-over; nearness alone never joins them, since
+    # a loop whose whole record missed this ref would look the same (the narrow round's verifier). The baseline must
+    # be the named loop's cap, of this loop's source, its fork anchor between the previous hand-over and the one that
+    # started this loop. A cap that never reached this ref, one replayed late or at an older fork, a hand-over naming
+    # no loop (a park-taken written before from=), or none at all would otherwise let another loop's count stand in,
+    # so each asks. An interrupted session's rounds write no hand-over, so they move nothing here.
     pos = {id(t): i for i, t in enumerate(full)}
     anchor = {id(t): k[0] for k, t in keyed}
-    groups = []
-    for i in range(start, pos[id(last)]):
-        if full[i]["kind"] not in ("park", "park-taken"):
-            continue
-        if groups and not any(full[j]["kind"] in ("round", "cap") for j in range(groups[-1][-1] + 1, i)):
-            groups[-1].append(i)
-        else:
-            groups.append([i])
-    lo = groups[-2][-1] if len(groups) > 1 else start - 1
-    hi = groups[-1][0] if groups else -1
-    parked = [full[i].get("session") for i in (groups[-1] if groups else []) if full[i]["kind"] == "park"]
-    if (not groups or not lo < anchor[id(before)] < hi or (parked and before.get("session") != parked[-1])
+    lo, hi, bound = handing_window(full, start, pos[id(last)])
+    if (not bound or not lo < anchor[id(before)] < hi or before.get("session") != bound
             or before.get("source") != source):
         return n, ("the preceding loop's capped count is not on the round ref (the newest cap before this loop's "
                    "hand-over is not the cap of the loop that handed it), so the counts cannot be compared")
@@ -6609,6 +6601,27 @@ def parks_since(wt, branch, session, source):
     if current >= previous:
         return n, "no progress: the capped loops' real findings did not fall (previous=%d, last=%d)" % (previous, current)
     return n, None
+
+
+def handing_window(full: list, start: int, end: int) -> "tuple[int, int, str | None]":
+    """(lo, hi, bound) for the loop whose cap sits at END: the hand-over that started it spans from hi, the one before
+    it ends at lo (start - 1 when none), and bound is the loop the starting hand-over names (a `park`'s session, a
+    `park-taken`'s from), None when there is none or it names no loop. A park-taken joins the hand-over before it
+    only when both name the same loop: a park that asked, and its answer."""
+    def named(i):
+        return full[i].get("session") if full[i]["kind"] == "park" else full[i].get("from")
+
+    groups: "list[list[int]]" = []
+    for i in range(start, end):
+        if full[i]["kind"] not in ("park", "park-taken"):
+            continue
+        if groups and full[i]["kind"] == "park-taken" and named(i) and named(i) == named(groups[-1][-1]):
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    if not groups:
+        return start - 1, -1, None
+    return (groups[-2][-1] if len(groups) > 1 else start - 1), groups[-1][0], named(groups[-1][0])
 
 
 def park_start(ts):
@@ -7224,6 +7237,18 @@ def origin_trailers(wt, branch):
         git(wt, "update-ref", "-d", mine)
 
 
+def park_asker(wt, rel, iid):
+    """The session whose park asked the Cap park item IID of REL: the Stood-By line of the commit that added it (its
+    `Ask: <rel>#<iid>` trailer, park's ask road), or "" when none reads (an unnumbered item, a history rewritten)."""
+    out = git(wt, "log", "-F", "--grep", "Ask: %s#%s" % (rel, iid), "--format=%B%x01", "HEAD", "--", rel) or ""
+    for body in out.split("\x01"):
+        if not re.search(r"^Ask: %s#%s\s*$" % (re.escape(rel), re.escape(iid)), body, re.M):
+            continue
+        m = re.search(r"^Stood-By: build-review park, \S+ session (\S+)\s*$", body, re.M)
+        return m.group(1) if m and m.group(1) != "?" else ""
+    return ""
+
+
 def parked(wt, branch, session="", repo=None):
     """`parked`: what the owner's answer to the branch's newest Cap park item tells the run it starts (the third run's
     verifier: nothing carried out B or C, and any answer resumes a run of the branch). Exit 0 with what to do and, for
@@ -7283,8 +7308,10 @@ def parked(wt, branch, session="", repo=None):
             return 2
         if session:
             # recorded once read as the owner's, so the run it starts, if it prepares and stops, finds it again
+            asker = park_asker(wt, rel, iid)   # from=: the loop park binds the next comparison to; unread, it asks
             _, why = append(wt, branch, "build-review: %s %s's answer taken (%s)" % (rel, iid, kind),
-                            "park-taken item=%s pick=%s doc=%s session=%s" % (iid, kind, rel, session))
+                            "park-taken item=%s pick=%s doc=%s session=%s%s" % (
+                                iid, kind, rel, session, " from=%s" % asker if asker else ""))
             if why:
                 print("build-review: the taken answer was not recorded (%s): a restore of the brief may ask it again"
                       % why, file=sys.stderr)

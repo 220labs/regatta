@@ -4289,7 +4289,7 @@ for case in ("missing", "stale-fork", "present"):
                               "Replayed-From: " + "d" * 40)
     else:
         head = h.cap(head, "l2", 4)
-    head = h.commit(head, "taken\n\nBuild-review: park-taken item=D1 pick=A doc=docs/x.md session=current")
+    head = h.commit(head, "taken\n\nBuild-review: park-taken item=D1 pick=A doc=docs/x.md session=current from=l2")
     head = h.cap(head, "current", 5)
     with patch.object(br.subprocess, "run", side_effect=h.run):
         n, why = h.judge(head)
@@ -4342,13 +4342,39 @@ for current, expected in ((4, None), (6, "previous=6, last=6")):
     head = h.commit(None, "round\n\nBuild-review: round 1 session=l0 source=build found=8")
     head = h.cap(head, "l0", 6)
     head = h.commit(head, "park\n\nBuild-review: park 1 session=l0")
-    head = h.commit(head, "taken\n\nBuild-review: park-taken item=D1 pick=A doc=docs/x.md session=current")
+    head = h.commit(head, "taken\n\nBuild-review: park-taken item=D1 pick=A doc=docs/x.md session=current from=l0")
     head = h.commit(head, "round\n\nBuild-review: round 1 session=current source=build found=%d" % current)
     head = h.cap(head, "current", current)
     with patch.object(br.subprocess, "run", side_effect=h.run):
         n, why = h.judge(head)
     assert n == 1 and (why == expected if expected is None else expected in (why or "")), (current, n, why)
 print("  ok   a park that asked, then its answer: one hand-over, the parking loop's count compares")
+
+# The answer names the loop that asked. Where that loop's whole record missed this ref (its host could not push), the
+# answer must not join the park before it, nor bind to the parking loop; an answer naming no loop asks too.
+for taken in (" from=l1", ""):
+    for current in (7, 5):
+        h = History()
+        head = h.cap(None, "l0", 9)
+        head = h.commit(head, "park\n\nBuild-review: park 1 session=l0")
+        head = h.commit(head, "taken\n\nBuild-review: park-taken item=D1 pick=A doc=docs/x.md session=current" + taken)
+        head = h.commit(head, "round\n\nBuild-review: round 1 session=current source=build found=%d" % current)
+        head = h.cap(head, "current", current)
+        with patch.object(br.subprocess, "run", side_effect=h.run):
+            n, why = h.judge(head)
+        assert n == 1 and NOT_ON in (why or ""), (taken, current, n, why)
+print("  ok   an answer from a loop whose record is missing, or naming none, asks")
+
+# park_asker reads the asking session from the commit that added the item: its Ask trailer and park's Stood-By line.
+log = ("Docs: build fix round findings\n\nAsk: docs/handoff/x.md#D2\nStood-By: build-review park, claude session l1\n\x01"
+       "Docs: an older item\n\nAsk: docs/handoff/x.md#D1\nStood-By: build-review park, claude session l0\n\x01")
+with patch.object(br, "git", return_value=log):
+    assert br.park_asker("memory", "docs/handoff/x.md", "D2") == "l1"
+    assert br.park_asker("memory", "docs/handoff/x.md", "D1") == "l0"
+    assert br.park_asker("memory", "docs/handoff/x.md", "D3") == ""
+with patch.object(br, "git", return_value="Docs: x\n\nAsk: docs/handoff/x.md#D2\nStood-By: build-review park, claude session ?\n"):
+    assert br.park_asker("memory", "docs/handoff/x.md", "D2") == ""
+print("  ok   park_asker reads the asking session from the item's Ask commit")
 
 # A cap replayed late, after the hand-over that started this loop, is judged by its fork, not its append position:
 # its loop is not the one that handed this loop its round, so the count does not stand in.
@@ -4357,9 +4383,9 @@ head = h.commit(None, "round\n\nBuild-review: round 1 session=l0 source=build fo
 head = h.cap(head, "l0", 9)
 p1 = h.commit(head, "park\n\nBuild-review: park 1 session=l0")
 away = h.cap(h.commit(p1, "round\n\nBuild-review: round 1 session=l1 source=build found=8"), "l1", 8)
-head = h.commit(p1, "taken\n\nBuild-review: park-taken item=D1 pick=A doc=docs/x.md session=l2")
+head = h.commit(p1, "taken\n\nBuild-review: park-taken item=D1 pick=A doc=docs/x.md session=l2 from=l1")
 head = h.commit(head, "round\n\nBuild-review: round 1 session=l2 source=build found=3")
-head = h.commit(head, "taken\n\nBuild-review: park-taken item=D2 pick=A doc=docs/x.md session=current")
+head = h.commit(head, "taken\n\nBuild-review: park-taken item=D2 pick=A doc=docs/x.md session=current from=l2")
 head = h.commit(head, "round\n\nBuild-review: round 1 session=current source=build found=4")
 head = h.cap(head, "current", 4)
 with patch.object(br.subprocess, "run", side_effect=h.run):

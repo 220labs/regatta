@@ -303,7 +303,9 @@
   cap missing from the ref or replayed at an older fork point asks rather than let an older loop's count stand in.
   A replayed cap keeps its original fork position, and each park selects its own session and source's cap and
   the preceding distinct loop from that order, so a cap another host replays late cannot grant a round when
-  findings rose; missing replay ordering evidence asks.
+  findings rose; missing replay ordering evidence asks. An answer's `park-taken` names the loop that asked
+  (`from=`, read from the Cap park item's Ask commit) and binds the next comparison to that loop's cap; a
+  `park-taken` naming no loop asks.
 
 - fire-merge-main (2026-12-09): every dispatched run starts on current main. A fired run with no `--after` merges
   `origin/<main>` into its branch before it starts (`base_merge`, after the landed proof and once the brief is found,
