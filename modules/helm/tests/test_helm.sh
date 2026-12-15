@@ -2688,6 +2688,14 @@ for name, model, flagged, reason, want_error, want_retry in (
     if want_retry:
         assert len(found) == 1 and not unsure, (name, found, unsure)
         assert (found[0]["class"], found[0]["action"], found[0].get("limit")) == ("S1", "retry", True), found
+        # handover-gaps (2026-12-15): the same end that the queue holds again (dispatch's failed settle, cls arm) is a
+        # wait, listed as queued, never an S1
+        held = lambda *a, **kw: True
+        held.last_bad = False
+        q_out = []
+        found, unsure = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now,
+                                          queued=held, queued_out=q_out)
+        assert not found and not unsure and [q["why"] for q in q_out] == ["limit: queued again"], (name, found, q_out)
     else:
         assert not found and len(unsure) == 1 and unsure[0]["action"] == "classify", (name, found, unsure)
 print("6 limit provenance cases passed")

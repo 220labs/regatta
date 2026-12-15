@@ -75,6 +75,10 @@
   every five minutes on each scope's yard, or the configured primary laptop when it has no yard; its log names only
   scope markers. `install.sh --plist-scope` previews it; attended `--schedule-scope` installs it on macOS or Linux.
 
+- handover-gaps (2026-12-15): a Claude build that ended on a usage limit and that the fleet queue holds again (a claim
+  picks a login with room) is listed as queued, `limit: queued again`, never an S1, as the vendor road's limit already
+  was (stalls' `judge_runs`).
+
 - A Save on a Course page reads answered on the board only while the lookout's pass has not refused or held it, and
   only when it was the owner's (issue [page-rung-outcome]): keel's pass now notes what became of each Save, and its rung
   turns refused (set aside, with the why) or held (a worktree a session holds, a host rule overridden, a commit not

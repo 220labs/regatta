@@ -128,6 +128,11 @@
   dnd, rule M), mode ask, a ship, a brief, the lander, a chain onto a ready PR, prepared evidence and a typed `--on
   here` keep their pin too.
 
+- handover-gaps (2026-12-15): a hand-over's build that ended on a usage limit or an API error records a wait ("no
+  launch — it ended idle on an API error, half done: …; to land: …"; a login's window "on a login with room", any other
+  API error, a per-model limit among them, "a limit no login's window covers is the owner's"), never its landing's refusal: dispatch's failed settle (cls arm) queues it again, and the declined note
+  had read to helm as "S6 handed over, its launch never started" (chat-picks-gate, 2026-12-14).
+
 - lookout-unknown-sub (2026-12-13): `dispatch-queue has --repo R --each` answers the branches on stdin, a JSON line
   each (`branch`, `rc`, `line`, as `has --branch` answers it), from one read of each store, for keel's lookout, which
   asked one branch at a time, each call fetching every store under the queue clone's lock. `has --branch` is

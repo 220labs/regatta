@@ -5560,6 +5560,43 @@ for why in "ended by dispatch --end" "ended for its landing"; do
   check "$(command python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("launch"))' "$T/stopped.json")" "$want" \
     "  stopped ($why): its record says why (the landing review)"
 done
+# queue-robust (2026-12-15): a hand-over's build that ended on a usage limit or an API error is a wait, never its
+# landing's refusal: no declined note (helm read it as S6 "its launch never started"), the failed settle queues it again
+sed -n '/^note_launch() {/,/^}$/p; /^queue_ended() {/,/^}$/p' "$B/dispatch" > "$T/limit-end.sh"
+cat >> "$T/limit-end.sh" <<'SH'
+state=$1; start=0; probe=0; sid=s-lim; fromq=fleet:repo--demo; repo=/r; branch=b; qctx=(); Q=/dev/null
+mode=default; yolo=0; handed=1
+requeued_end() { return 1; }
+lease_lost_end() { return 1; }
+_stale_salvage() { :; }
+_classify_build_end() { printf 'failed\x1farm\x1f%s\x1f0\x1f%s\n' "$END_CODE" "$END_WHY"; }
+declined() { echo "declined: $1"; ho_declined=1; }
+python3() { if [ "$1" = /dev/null ]; then echo "word: ${*:2}"; else command python3 "$@"; fi; }
+queue_ended 0
+echo "judged=$ho_judged"
+SH
+for code in usage-limit api-error; do
+  echo '{}' > "$T/limit-end.json"
+  END_CODE=$code END_WHY="idle 0 min, its last turn hit a usage limit" bash "$T/limit-end.sh" "$T/limit-end.json" > "$T/limit-end.out" 2>&1
+  hasnt "$T/limit-end.out" "declined:" "  a handed build's $code end: no hand-over decline"
+  has "$T/limit-end.out" "--outcome failed --cls arm --code $code" "  its failed settle goes to the queue, which queues it again"
+  has "$T/limit-end.out" "judged=1" "  no landing judged after it"
+  case "$(command python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("launch"))' "$T/limit-end.json")" in
+    "no launch — it ended idle on an API error, half done: idle 0 min, its last turn hit a usage limit; to land: nothing by hand"*)
+      echo "  ok   its record says a wait, in the words helm's stalls leave to the limit's rule";;
+    *) fail "limit end note: $(cat "$T/limit-end.json")";;
+  esac
+done
+# the landing review (2026-12-15): an API error that is no login's window (a per-model limit) never says a login fixes it
+echo '{}' > "$T/limit-end.json"
+END_CODE=api-error END_WHY="idle 0 min, its last turn ended on an API error" bash "$T/limit-end.sh" "$T/limit-end.json" > "$T/limit-end.out" 2>&1
+lim_note=$(command python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("launch"))' "$T/limit-end.json")
+case "$lim_note" in
+  *"login with room"*) fail "an API error's note promises a login with room: $lim_note";;
+  "no launch — it ended idle on an API error, half done: idle 0 min, its last turn ended on an API error; to land: the queue runs it again; a limit no login's window covers is the owner's"*)
+    echo "  ok   an API error's note says the queue runs it again and a limit no login covers is the owner's";;
+  *) fail "API error note: $lim_note";;
+esac
 # round 2's review (2026-12-05): a spec road answered only `settled: stale` (an earlier landing's tombstone, a done job:
 # another entry of the branch) defers to yolo_launch outside a queue job, as main did; inside one it is declined
 sed -n '/^note_launch() {/,/^}$/p; /^queue_ended() {/,/^}$/p' "$B/dispatch" > "$T/stale.sh"

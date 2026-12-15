@@ -1413,6 +1413,14 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
             # from an older peer's adapter, read as before), so a superseded stop is a plain api-error retry
             cur = api_or_lim and s.get("terminal_limit") is not False
             lim = bool(LIMIT_END in reason or (cur and LOGIN_LIMIT_RE.match(head)))
+            if lim and queued is not None and queued(repo, st.get("branch")):
+                # a usage limit's end that the queue holds again (dispatch's failed settle, cls arm: a claim picks a
+                # login with room) is a wait, as the vendor road's limit is above: never an S1 (handover-gaps, 2026-12-15)
+                if queued_out is not None:
+                    queued_out.append({"host": host, "repo": repo, "branch": st.get("branch"), "topic": st.get("topic"),
+                                       "run": name, "why": "unreadable queue" if getattr(queued, "last_bad", False)
+                                       else "limit: queued again"})
+                continue
             if not lim and cur and LIMIT_RE.match(head):
                 # a per-model or bare limit: `account pick` judges no such window, so a retry with --account auto
                 # meets the same limit. The owner's, as it was while its process lived (one verdict, live or ended)
