@@ -4207,7 +4207,9 @@ for fork in ("root", "round", "newer"):
         n, why = h.judge(head)
         assert n == 1, (n, why)
         if fork == "newer":
-            assert why is None, why   # this cap really followed the six-finding loop
+            # It followed the six-finding loop, but that loop's park handed the round on: a cap of a loop that
+            # never parked cannot stand in for the parking loop's count (the landing review), so it asks.
+            assert "preceding loop's capped count is not on the round ref" in (why or ""), why
         else:
             assert "previous=6, last=8" in (why or ""), why
 print("  ok   original roots, replayed parent chains and genuinely newer caps retain their order")
@@ -4310,6 +4312,79 @@ for current, expected in ((4, None), (6, "previous=6, last=6")):
         n, why = h.judge(head)
         assert n == 1 and (why == expected if expected is None else expected in (why or "")), (current, n, why)
 print("  ok   an older replay as a shared parent leaves the comparison readable")
+
+# One hand-over binds the baseline too: a park names the loop that parked, so a missing cap of that loop, or a cap of
+# another source between, asks rather than compare an older or foreign count.
+NOT_ON = "preceding loop's capped count is not on the round ref"
+h = History()
+head = h.commit(None, "round\n\nBuild-review: round 1 session=l0 source=build found=7")
+head = h.cap(head, "l0", 6)
+head = h.commit(head, "round\n\nBuild-review: round 1 session=l1 source=build found=5")
+head = h.commit(head, "park\n\nBuild-review: park 1 session=l1")
+head = h.cap(head, "current", 5)
+with patch.object(br.subprocess, "run", side_effect=h.run):
+    n, why = h.judge(head)
+assert n == 1 and NOT_ON in (why or ""), (n, why)
+h = History()
+head = h.cap(None, "l0", 6)
+head = h.commit(head, "park\n\nBuild-review: park 1 session=l0")
+head = h.cap(head, "f1", 7, "finish")
+head = h.commit(head, "round\n\nBuild-review: round 1 session=current source=build found=5")
+head = h.cap(head, "current", 5)
+with patch.object(br.subprocess, "run", side_effect=h.run):
+    n, why = h.judge(head)
+assert n == 1 and NOT_ON in (why or ""), (n, why)
+print("  ok   one hand-over: the parking loop's cap missing, or another source's between, asks")
+
+# A park that asked and the owner's A that took it are one hand-over: the parking loop's cap stays the baseline.
+for current, expected in ((4, None), (6, "previous=6, last=6")):
+    h = History()
+    head = h.commit(None, "round\n\nBuild-review: round 1 session=l0 source=build found=8")
+    head = h.cap(head, "l0", 6)
+    head = h.commit(head, "park\n\nBuild-review: park 1 session=l0")
+    head = h.commit(head, "taken\n\nBuild-review: park-taken item=D1 pick=A doc=docs/x.md session=current")
+    head = h.commit(head, "round\n\nBuild-review: round 1 session=current source=build found=%d" % current)
+    head = h.cap(head, "current", current)
+    with patch.object(br.subprocess, "run", side_effect=h.run):
+        n, why = h.judge(head)
+    assert n == 1 and (why == expected if expected is None else expected in (why or "")), (current, n, why)
+print("  ok   a park that asked, then its answer: one hand-over, the parking loop's count compares")
+
+# A cap replayed late, after the hand-over that started this loop, is judged by its fork, not its append position:
+# its loop is not the one that handed this loop its round, so the count does not stand in.
+h = History()
+head = h.commit(None, "round\n\nBuild-review: round 1 session=l0 source=build found=9")
+head = h.cap(head, "l0", 9)
+p1 = h.commit(head, "park\n\nBuild-review: park 1 session=l0")
+away = h.cap(h.commit(p1, "round\n\nBuild-review: round 1 session=l1 source=build found=8"), "l1", 8)
+head = h.commit(p1, "taken\n\nBuild-review: park-taken item=D1 pick=A doc=docs/x.md session=l2")
+head = h.commit(head, "round\n\nBuild-review: round 1 session=l2 source=build found=3")
+head = h.commit(head, "taken\n\nBuild-review: park-taken item=D2 pick=A doc=docs/x.md session=current")
+head = h.commit(head, "round\n\nBuild-review: round 1 session=current source=build found=4")
+head = h.cap(head, "current", 4)
+with patch.object(br.subprocess, "run", side_effect=h.run):
+    for tip in (head, br.replay("memory", head, away)):
+        n, why = h.judge(tip)
+        assert n == 1 and NOT_ON in (why or ""), (n, why)
+print("  ok   a cap replayed after this loop's hand-over asks, by its fork")
+
+# A replay whose parent is itself a replay copy anchors at that copy: its writer had seen what precedes the copy.
+h = History()
+head = h.commit(None, "round\n\nBuild-review: round 1 session=l0 source=build found=12")
+head = h.cap(head, "l0", 12)
+b2 = h.commit(head, "park\n\nBuild-review: park 1 session=l0")
+away = h.cap(b2, "lS", 10)
+origin = h.cap(b2, "lO", 6)
+with patch.object(br.subprocess, "run", side_effect=h.run):
+    copy = br.replay("memory", origin, away)
+    later = h.commit(copy, "round\n\nBuild-review: round 1 session=lZ source=build found=9")
+    head = br.replay("memory", later, h.cap(copy, "current", 8))
+    ts = br.trailers("memory", head)
+    order = [t["session"] for t in br.ordered_caps(ts, br.park_start(ts))]
+    assert order == ["l0", "lS", "lO", "current"], order
+    n, why = h.judge(head)
+assert n == 1 and why, (n, why)   # 8 against 6 is no progress; the older 10 never stands in
+print("  ok   a replay forked from a replay copy keeps its writer's order")
 PARKREPLAY
 python3 "$T/park-replay.py" "$B/build-review" || fails=$((fails+1))
 # An unreadable ref never grants a round, and an unreadable count never defaults to zero.
