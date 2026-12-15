@@ -13417,7 +13417,7 @@ def _claim(ctx, out=None):
                 try:
                     claimed_n = _whole((s.view()[0].get(k) or {}).get("lease_n")) or claimed_n
                 except (Unreachable, Torn):
-                    pass
+                    claimed_n = _whole(e.get("lease_n")) + 1   # the old guess, for a store that records no mint
             ekind = "finish" if is_fin else "build"
             earm = "claude" if is_fin else entry_provider(e)
             queue_blame().mark_trial(s_health, k, claimed_n, h, ekind, earm, t)
@@ -20675,8 +20675,24 @@ def _refused_settle_op(a, k, e, h, cond):
     op = settle_op(k, e, cond, "failed", cls, code, why_text, at=t, until=until, fields=fields)
     if keep_on:
         op["keep_on"] = keep_on
+    if getattr(a, "contended", False):
+        op["refund"] = True   # contended_word's: the claim's attempt given back (attempt_refund)
     apply_lease_identity(a, e, op)
     return op, why_text
+
+
+def contended_word(a):
+    """queue-fire-race: `refused --contended`, the start word that lost the queue ref's lease at every ask
+    (start_unanswered's CONTENDED), made a wait in A: held for this host's next claim as a start lock given up on is
+    (--start-held), never a host failure, class wait (queue-contended) unless one was named; its op gives the claim's
+    attempt back (`refund`), so neither the sweep's queue-stuck card nor helm's S6 counts a start other hosts' writes
+    crowded out as a refused one."""
+    if not getattr(a, "contended", False):
+        return
+    a.start_held = True
+    a.host_failure = False
+    if not getattr(a, "cls", None):
+        a.cls, a.code = "wait", getattr(a, "code", None) or "queue-contended"
 
 
 def _fire_started_cmd(a, s, k, cond, h, ctx):
@@ -20747,15 +20763,7 @@ def cmd_fire(a, ctx):
         r = s.do([vendor_fallback_op(k, e, lcond, a.why)], "vendor pre-flight fallback %s" % k)[0]
         event("vendor-fallback", key=a.qid, host=h, why=a.why)
     elif a.verb == "refused":
-        if getattr(a, "contended", False):
-            # queue-fire-race: the start word lost the queue ref's lease at every ask (start_unanswered's CONTENDED).
-            # A wait: held for this host's next claim as a start lock given up on is (--start-held), and the claim's
-            # attempt is given back (the op's `refund`), so neither the sweep's queue-stuck card nor helm's S6 counts
-            # a start other hosts' writes crowded out as a refused one
-            a.start_held = True
-            a.host_failure = False
-            if not getattr(a, "cls", None):
-                a.cls, a.code = "wait", getattr(a, "code", None) or "queue-contended"
+        contended_word(a)
         capped = host_fail_capped(s, a.qid, k, h) if a.host_failure else None
         if capped:
             # the cap (claim-host-failure): ended here, with its card, never handed back to fail on the next host
@@ -20788,8 +20796,6 @@ def cmd_fire(a, ctx):
                 e = {}
             if ledger(e):
                 op, why_text = _refused_settle_op(a, k, e, h, cond)
-                if getattr(a, "contended", False):
-                    op["refund"] = True
                 r = s.do([op], "refused %s on %s" % (k, h))[0]
                 if (r == PARKED or (r == "set" and _as_dict(op.get("fields")).get("state") == "ended")) and not s.offline:
                     park_card(s, k, e, h, why_text, op["at"], code=op.get("code"))
