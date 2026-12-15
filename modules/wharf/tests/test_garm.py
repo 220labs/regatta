@@ -161,6 +161,8 @@ class StubGarm:
                 if m and method == "GET" and m.group(1) in stub.pools:
                     return self.answer(200, stub.instances.get(m.group(1), []))
                 m = re.fullmatch(r"/api/v1/pools/([\w-]+)", path)
+                if m and method == "GET" and m.group(1) == getattr(stub, "unreadable", None):
+                    return self.answer(404, {"error": "not found"})
                 if m and method == "GET" and m.group(1) in stub.pools:
                     return self.answer(200, stub.shown(stub.pools[m.group(1)]))
                 if m and method == "PUT" and m.group(1) in stub.pools:
@@ -439,6 +441,16 @@ class Garm(unittest.TestCase):
         self.assertIn("nothing to write", out)
         rc, out, err = self.run_cp("apply")
         self.assertEqual((rc, len(self.stub.writes)), (0, n), out + err)
+
+    def test_a_pool_unreadable_by_id_writes_nothing(self):
+        self.assertEqual(self.run_cp("apply")[0], 0)
+        n = len(self.stub.writes)
+        self.stub.unreadable = next(p["id"] for p in self.stub.pools.values() if p.get("extra_specs"))
+        for verb in ("plan", "apply"):
+            rc, out, err = self.run_cp(verb)
+            self.assertEqual(rc, 3, verb + out + err)
+            self.assertIn(self.stub.unreadable, err)
+        self.assertEqual(len(self.stub.writes), n)
 
     def test_an_edit_is_one_update_and_an_extra_pool_disabled(self):
         self.assertEqual(self.run_cp("apply")[0], 0)
