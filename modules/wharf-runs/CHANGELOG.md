@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- telegram-rig S3 (2026-12-14): clock's `DEFAULT_SCRIPTS` holds `dev.regatta.telegram-rig.ideas`, the rig's 15-minute
+  ideas intake, so `clock check` reads it as a script job where no overlay's `wharf-runs/clock-scripts` replaces the list.
 - agy-walk-order (2026-12-14): an agy builder tries its homes in the order the owner publishes its logins (the
   registry's walk), each home placed by its sign-in's address (agy's log, unless a cached reading is newer, the
   rule the builder's gate judges by), instead of agy's own home first. On the Macs that home holds the second login,

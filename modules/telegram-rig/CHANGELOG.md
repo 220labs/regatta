@@ -15,6 +15,21 @@
   a terminal without echo; the user verbs and `login` refuse an unattended caller; the session is a 0600 file of this
   host's own, refused as a link or under a synced folder, and never overwritten. `check` reports both roads. The suite
   runs on a fake adapter and reads the real adapter's call list from its source; `tests/live.sh` is the opt-in proof.
+- Scheduled intake, lag report, and skill (S3 of the telegram-rig design): `install.sh` with `--check`,
+  `--schedule`, `--unschedule`, and `--dry-run` (every 15 minutes via launchd on macOS or a systemd user timer on
+  Linux), running `telegram-rig check --as-job` (which writes and removes a dot-file in the inbox) and
+  `ideas --dry-run` first; `ideas --report [--days N]` summarizing runs, counts, and message-to-filing lag from
+  `$REGATTA_STATE/telegram-rig/ideas-log.jsonl` (times and counts only, never text); `skills/telegram/SKILL.md`
+  with third-party send rules; and README documentation for Sparks' `notify`.
+- `install.sh --schedule` refuses (exit 2) while the main checkout's `telegram-rig` differs from the one its pre-checks
+  ran, and `--check` says so; on Linux `--check` owes linger when it is off and `--schedule` turns it on with
+  `loginctl enable-linger` or refuses with the sudo line; `--check` owes a failed last run (launchd's last exit code,
+  systemd's Result) with the log's folder; `check --as-job` judges the bot road alone, as the scheduled job runs it
+  (S3's fix round, after S5's user road landed first).
+- `install.sh --unschedule` keeps the plist when `launchctl bootout` fails (any exit but 0, 3 or 113) and keeps the
+  systemd units while the timer stays active after disable or the user manager cannot be asked, exiting 1, so `--check` still sees a job that may be
+  polling; clock's default script list holds `dev.regatta.telegram-rig.ideas` (an overlay's `wharf-runs/clock-scripts`
+  replaces that list and must name it too) (S3's landing review).
 - First release, the bot road (S1 of the telegram-rig design, 2026-11-26): `telegram-rig check|bot set|bot pair|send
   --self|ideas` over the Bot API, on the standard library alone. A bot the owner makes takes ideas typed to it into
   a Sparks inbox, one note per message with the message's time, a reaction as the receipt; only the paired owner's

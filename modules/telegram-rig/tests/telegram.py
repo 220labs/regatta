@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import plistlib
 import pty
 import re
 import select
@@ -29,6 +30,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / "bin" / "telegram-rig"
+INSTALL = HERE.parent / "install.sh"
+SKILL = HERE.parent / "skills" / "telegram" / "SKILL.md"
+README = HERE.parent / "README.md"
 FIXTURE = HERE / "fixtures" / "updates.json"
 TK = "5:Zq_x"        # the stub's bot credential: synthetic, and short of the publish gate's 8 characters
 OTHER_TK = "6:Wv_y"  # a credential the stub does not know
@@ -261,7 +265,7 @@ def write_config(T: Path, doc: dict):
 
 
 def main():
-    T = Path(tempfile.mkdtemp(prefix="telegram-rig-"))
+    T = Path(tempfile.mkdtemp(prefix="telegram-rig-")).resolve()
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -762,6 +766,400 @@ def run_cases(T: Path, base: str):
     got = STUB.answer("sendMessage", {"chat_id": OWNER, "text": "x", "parse_mod": None})
     check("T16 the stub refuses a misspelt parameter", got[0], 400)
     check("T16 the stub refuses an unknown method", STUB.answer("getChatHistory", {})[0], 404)
+
+    # T19 — check --as-job: checks host, absolute inbox, and writes+removes a dot-file in inbox
+    STUB.reset()
+    write_bot(T, {"token": TK, "bot_id": BOT_ID, "bot_username": "rig_bot", "owner": OWNER})
+    (cfg / "config.json").unlink(missing_ok=True)
+    rc, out, _ = run("check", "--as-job")
+    check("T19 --as-job fails with no ideas config", (rc, "no ideas in the config" in out), (1, True))
+    write_config(T, {"ideas": {"inbox": str(inbox), "host": "beta"}})
+    rc, out, _ = run("check", "--as-job")
+    check("T19 --as-job fails on another host", (rc, "runs on beta" in out), (1, True))
+    write_config(T, {"ideas": {"inbox": "rel-inbox", "host": "alpha"}})
+    rc, out, _ = run("check", "--as-job")
+    check("T19 --as-job fails on a relative inbox", (rc, "must be an absolute path" in out), (1, True))
+    write_config(T, {"ideas": {"inbox": str(inbox), "host": "alpha"}})
+    if os.geteuid() != 0:
+        os.chmod(inbox, 0o500)
+        rc, out, _ = run("check", "--as-job")
+        os.chmod(inbox, 0o700)
+        check("T19 --as-job fails on an unwritable inbox", (rc, "FAIL  the ideas inbox writable" in out), (1, True))
+    state.write_text(json.dumps({"filed": [], "last_run": time.time() - 13 * 3600}), encoding="utf-8")
+    rc, out, _ = run("check", "--as-job")
+    check("T19 --as-job probes writable inbox, keeps no dot-file, allows stale last_run as owed",
+          (rc, "ok    the ideas inbox writable" in out, "owed  the intake's last run" in out,
+           [n for n in os.listdir(inbox) if n.startswith(".telegram-rig-check")]),
+          (0, True, True, []))
+    check("T19 --as-job judges the bot road alone, as the scheduled job runs it", "the user road" in out, False)
+    state.unlink(missing_ok=True)
+
+    # T20 — ideas --report: lag from message time to filing from state log of times and counts, never text
+    log_path = state.parent / "ideas-log.jsonl"
+    log_path.unlink(missing_ok=True)
+    rc, out, _ = run("ideas", "--report")
+    check("T20 empty report exits 0 with zero counts",
+          (rc, "0 runs, 0 ideas filed" in out, "no ideas filed" in out), (0, True, True))
+    rc, _, err = run("ideas", "--report", "--days", "0")
+    check("T20 --days 0 refused", (rc, "--days takes 1 to 30" in err), (2, True))
+    rc, _, err = run("ideas", "--report", "--days", "31")
+    check("T20 --days past the log's 30 days refused", (rc, "the intake's log keeps 30 days" in err), (2, True))
+    STUB.reset()
+    now_t = int(time.time())
+    STUB.updates = [
+        {"update_id": 9101, "message": {"message_id": 81, "date": now_t - 600, "text": "secret idea text",
+                                        "from": {"id": OWNER, "is_bot": False},
+                                        "chat": {"id": OWNER, "type": "private"}}},
+        {"update_id": 9102, "message": {"message_id": 82, "date": now_t - 300, "text": "hello",
+                                        "from": {"id": STRANGER, "is_bot": False},
+                                        "chat": {"id": STRANGER, "type": "private"}}},
+    ]
+    before_log = log_path.exists()
+    rc, _, _ = run("ideas", "--dry-run")
+    check("T20 dry run writes no state log", (rc, before_log, log_path.exists()), (0, False, False))
+    rc, _, _ = run("ideas")
+    check("T20 real run writes state log", (rc, log_path.exists()), (0, True))
+    log_raw = log_path.read_text(encoding="utf-8")
+    check("T20 state log holds times and counts, never text",
+          ("secret idea text" in log_raw, "hello" in log_raw, TK in log_raw), (False, False, False))
+    row = json.loads(log_raw.splitlines()[-1])
+    check("T20 log row counts filed and skipped",
+          (row["filed"], row["skipped"], len(row["items"])), (1, {"not the owner": 1}, 1))
+    rc, out, _ = run("ideas", "--report")
+    check("T20 report summarizes run and lag",
+          (rc, "1 run, 1 idea filed; skipped: 1 not the owner" in out, "p90 " in out), (0, True, True))
+    # Synthetic 10-item distribution (1..10 min) + one old row 10 days ago
+    synth = [
+        {"at": now_t - 10 * 86400, "filed": 1, "again": 0, "skipped": {},
+         "items": [{"msg_at": now_t - 10 * 86400 - 1800, "filed_at": now_t - 10 * 86400}]},
+        {"at": now_t - 60, "filed": 10, "again": 2, "skipped": {"edit": 3},
+         "items": [{"msg_at": now_t - 60 * i, "filed_at": now_t} for i in range(1, 11)]},
+    ]
+    log_path.write_text("".join(json.dumps(r) + "\n" for r in synth), encoding="utf-8")
+    rc, out, _ = run("ideas", "--report")
+    check("T20 7-day report computes p50/p90/max in minutes and skips 10-day row",
+          (rc, "1 run, 10 ideas filed; 2 filed before; skipped: 3 edit" in out,
+           "p50 5.0 min, p90 9.0 min, max 10.0 min" in out), (0, True, True))
+    rc, out, _ = run("ideas", "--report", "--days", "14")
+    check("T20 14-day report includes older row", (rc, "2 runs, 11 ideas filed" in out), (0, True))
+    log_path.write_text("{broken\n", encoding="utf-8")
+    rc, _, err = run("ideas", "--report")
+    check("T20 broken log refuses cleanly", (rc, "does not read" in err, "Traceback" in err), (2, True, False))
+    STUB.reset()
+    STUB.updates = [{"update_id": 9103, "message": {"message_id": 83, "date": now_t - 60, "text": "unpolled",
+                                                    "from": {"id": OWNER, "is_bot": False},
+                                                    "chat": {"id": OWNER, "type": "private"}}}]
+    rc, _, err = run("ideas")
+    bad_log = log_path.parent / "ideas-log.jsonl.bad"
+    check("T20 a broken log never stops the intake: set aside, the note filed, a new log begun",
+          (rc, "set aside as ideas-log.jsonl.bad" in err, (inbox / "telegram-bot-83.md").exists(),
+           bad_log.read_text(encoding="utf-8"), len(log_path.read_text(encoding="utf-8").splitlines())),
+          (0, True, True, "{broken\n", 1))
+    bad_log.unlink(missing_ok=True)
+    log_path.write_text(json.dumps({"at": now_t, "filed": 0, "again": 0, "skipped": ["bad"], "items": []}) + "\n",
+                        encoding="utf-8")
+    rc, _, err = run("ideas", "--report")
+    check("T20 non-dict skipped refuses cleanly",
+          (rc, "does not read" in err, "Traceback" in err), (2, True, False))
+    log_path.unlink(missing_ok=True)
+    for f in list(inbox.iterdir()):
+        f.unlink()
+
+    # T21 — install.sh on a scratch home (macOS launchd and Linux systemd user timer)
+    sched_root = T / "sched"
+    sched_home = sched_root / "user"
+    sched_home.mkdir(parents=True)
+    launch_dir = sched_home / "LaunchAgents"
+    sd_dir = sched_home / ".config" / "systemd" / "user"
+    stubs = sched_root / "stubs"
+    stubs.mkdir()
+    lc_state = sched_root / "lc-state"
+    lc_calls = sched_root / "lc-calls.log"
+    lc_stub = stubs / "launchctl"
+    lc_stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import plistlib, sys\n"
+        "from pathlib import Path\n"
+        "state = Path(%r)\n"
+        "calls = Path(%r)\n"
+        "args = sys.argv[1:]\n"
+        "with calls.open('a') as f: f.write(' '.join(args) + '\\n')\n"
+        "verb = args[0] if args else ''\n"
+        "if verb == 'print':\n"
+        "    unit = state / args[1].replace('/', '_')\n"
+        "    if not unit.exists(): sys.exit(113)\n"
+        "    print('state = waiting')\n"
+        "    last = state / 'last-exit'\n"
+        "    if last.exists(): print('\\tlast exit code = ' + last.read_text().strip())\n"
+        "    sys.exit(0)\n"
+        "if verb == 'bootstrap':\n"
+        "    p = plistlib.loads(Path(args[2]).read_bytes())\n"
+        "    unit = state / (args[1].replace('/', '_') + '_' + p['Label'])\n"
+        "    unit.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    unit.write_text(args[2])\n"
+        "    sys.exit(0)\n"
+        "if verb == 'bootout':\n"
+        "    fail = state / 'bootout-rc'\n"
+        "    if fail.exists(): sys.exit(int(fail.read_text()))\n"
+        "    unit = state / args[1].replace('/', '_')\n"
+        "    unit.unlink(missing_ok=True)\n"
+        "    sys.exit(0)\n"
+        "sys.exit(2)\n" % (str(lc_state), str(lc_calls)),
+        encoding="utf-8",
+    )
+    lc_stub.chmod(0o755)
+
+    sd_state = sched_root / "sd-state"
+    sd_calls = sched_root / "sd-calls.log"
+    sd_stub = stubs / "systemctl"
+    sd_stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "state = Path(%r)\n"
+        "calls = Path(%r)\n"
+        "args = sys.argv[1:]\n"
+        "if args and args[0] == '--user': args = args[1:]\n"
+        "with calls.open('a') as f: f.write(' '.join(args) + '\\n')\n"
+        "verb = args[0] if args else ''\n"
+        "if verb == 'daemon-reload': sys.exit(0)\n"
+        "if verb == 'enable':\n"
+        "    u = args[-1]\n"
+        "    state.mkdir(parents=True, exist_ok=True)\n"
+        "    (state / (u + '.enabled')).write_text('1')\n"
+        "    if '--now' in args: (state / (u + '.active')).write_text('1')\n"
+        "    sys.exit(0)\n"
+        "if verb == 'disable':\n"
+        "    if (state / 'disable-fails').exists(): sys.exit(1)\n"
+        "    u = args[-1]\n"
+        "    (state / (u + '.enabled')).unlink(missing_ok=True)\n"
+        "    if '--now' in args: (state / (u + '.active')).unlink(missing_ok=True)\n"
+        "    sys.exit(0)\n"
+        "if verb == 'stop':\n"
+        "    (state / (args[-1] + '.active')).unlink(missing_ok=True)\n"
+        "    sys.exit(0)\n"
+        "if verb == 'is-enabled':\n"
+        "    sys.exit(0 if (state / (args[-1] + '.enabled')).exists() else 1)\n"
+        "if verb == 'is-active':\n"
+        "    sys.exit(0 if (state / (args[-1] + '.active')).exists() else 3)\n"
+        "if verb == 'show':\n"
+        "    prop = state / ('show-' + args[args.index('-p') + 1])\n"
+        "    if prop.exists(): print(prop.read_text().strip())\n"
+        "    sys.exit(0)\n"
+        "sys.exit(2)\n" % (str(sd_state), str(sd_calls)),
+        encoding="utf-8",
+    )
+    sd_stub.chmod(0o755)
+
+    # loginctl: Linger reads the `linger` file; enable-linger succeeds only where `allow` exists
+    lg_state = sched_root / "lg-state"
+    lg_state.mkdir()
+    lg_stub = stubs / "loginctl"
+    lg_stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "state = Path(%r)\n"
+        "args = sys.argv[1:]\n"
+        "verb = args[0] if args else ''\n"
+        "if verb == 'show-user' and args[2:] == ['-p', 'Linger', '--value']:\n"
+        "    print('yes' if (state / 'linger').exists() else 'no')\n"
+        "    sys.exit(0)\n"
+        "if verb == 'enable-linger' and len(args) == 2:\n"
+        "    if not (state / 'allow').exists():\n"
+        "        print('Could not enable linger: Access denied', file=sys.stderr)\n"
+        "        sys.exit(1)\n"
+        "    (state / 'linger').write_text('1')\n"
+        "    sys.exit(0)\n"
+        "sys.exit(2)\n" % str(lg_state),
+        encoding="utf-8",
+    )
+    lg_stub.chmod(0o755)
+
+    def run_inst(*args, script=None, drop=(), **extra):
+        e = dict(env)
+        e.update({
+            "HOME": str(sched_home),
+            "TELEGRAM_RIG_MAIN_TOOL": str(TOOL),
+            "TELEGRAM_RIG_LAUNCH_DIR": str(launch_dir),
+            "TELEGRAM_RIG_LAUNCHCTL": str(lc_stub),
+            "TELEGRAM_RIG_SYSTEMD_DIR": str(sd_dir),
+            "TELEGRAM_RIG_SYSTEMCTL": str(sd_stub),
+            "TELEGRAM_RIG_LOGINCTL": str(lg_stub),
+            "TELEGRAM_RIG_RETRY": "0.01",
+            "TELEGRAM_RIG_PYTHON": sys.executable,
+        })
+        e.update(extra)
+        for k in drop:
+            e.pop(k, None)
+        r = subprocess.run(["sh", str(script or INSTALL)] + list(args), capture_output=True, text=True, env=e,
+                           stdin=subprocess.DEVNULL, timeout=60)
+        seen_text.extend([r.stdout, r.stderr])
+        return r.returncode, r.stdout, r.stderr
+
+    rc, out, _ = run_inst()
+    check("T21 install.sh with no args prints usage hint", (rc, "--schedule" in out), (0, True))
+    rc, _, _ = run_inst("--unknown")
+    check("T21 install.sh rejects unknown flag", rc, 2)
+
+    # A $0 reached through a linked skills folder, as /telegram's SKILL.md runs it, still names the module
+    login_skills = sched_root / "login" / "skills"
+    login_skills.mkdir(parents=True)
+    (login_skills / "telegram").symlink_to(INSTALL.parent / "skills" / "telegram")
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Darwin",
+                          script="%s/telegram/../../install.sh" % login_skills)
+    check("T21 install.sh through a linked skill folder names the module's own folder",
+          "(sh %s --schedule)" % INSTALL.resolve() in out, True)
+
+    # The job's REGATTA_CONFIG and REGATTA_STATE are written whether or not the caller exports them
+    dflt = {"REGATTA_CONFIG": str((sched_home / ".config" / "regatta").resolve()),
+            "REGATTA_STATE": str((sched_home / ".local" / "state" / "regatta").resolve())}
+    _, unset_out, _ = run_inst("--schedule", "--dry-run", TELEGRAM_RIG_OS="Linux",
+                               drop=("REGATTA_CONFIG", "REGATTA_STATE"))
+    _, set_out, _ = run_inst("--schedule", "--dry-run", TELEGRAM_RIG_OS="Linux", **dflt)
+    check("T21 the job's definition is the same with the defaults exported or not",
+          (unset_out == set_out, 'Environment="REGATTA_CONFIG=%s"' % dflt["REGATTA_CONFIG"] in unset_out,
+           'Environment="REGATTA_STATE=%s"' % dflt["REGATTA_STATE"] in unset_out),
+          (True, True, True))
+
+    # Darwin (launchd)
+    STUB.reset()
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Darwin")
+    check("T21 Darwin --check off before schedule", (rc, "owed  schedule: off" in out), (1, True))
+    rc, out, _ = run_inst("--schedule", "--dry-run", TELEGRAM_RIG_OS="Darwin")
+    plist_file = launch_dir / "dev.regatta.telegram-rig.ideas.plist"
+    check("T21 Darwin --schedule --dry-run writes nothing and calls no launchctl",
+          (rc, "<integer>900</integer>" in out, "nothing written or loaded" in out,
+           plist_file.exists(), lc_calls.exists()),
+          (0, True, True, False, False))
+    if os.geteuid() != 0:
+        os.chmod(inbox, 0o500)
+        rc, out, _ = run_inst("--schedule", TELEGRAM_RIG_OS="Darwin")
+        os.chmod(inbox, 0o700)
+        check("T21 Darwin --schedule refuses unwritable inbox before writing plist",
+              (rc, "FAIL  the ideas inbox writable" in out, plist_file.exists(), lc_calls.exists()),
+              (1, True, False, False))
+    other_tool = sched_root / "main-bin" / "telegram-rig"
+    other_tool.parent.mkdir()
+    other_tool.write_bytes(TOOL.read_bytes() + b"\n# main moved\n")
+    STUB.reset()
+    rc, _, err = run_inst("--schedule", TELEGRAM_RIG_OS="Darwin", TELEGRAM_RIG_MAIN_TOOL=str(other_tool))
+    check("T21 --schedule refuses while the main checkout's tool differs, before any probe or write",
+          (rc, "differs from this one" in err, plist_file.exists(), lc_calls.exists(), STUB.calls),
+          (2, True, False, False, []))
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Darwin", TELEGRAM_RIG_MAIN_TOOL=str(other_tool))
+    check("T21 --check says owed while the main checkout's tool differs",
+          (rc, "owed  the main checkout's tool is this one" in out), (1, True))
+    other_tool.write_bytes(TOOL.read_bytes())
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Darwin", TELEGRAM_RIG_MAIN_TOOL=str(other_tool))
+    check("T21 --check reads a byte-equal main tool as this one",
+          "ok    the main checkout's tool is this one" in out, True)
+    STUB.overlaps = 1  # check --as-job passes (getWebhookInfo clean), then ideas --dry-run fails on getUpdates
+    rc, _, err = run_inst("--schedule", TELEGRAM_RIG_OS="Darwin")
+    STUB.overlaps = 0
+    check("T21 Darwin --schedule refuses when ideas --dry-run fails",
+          (rc, "409" in err, plist_file.exists(), lc_calls.exists()), (2, True, False, False))
+    STUB.reset()
+    rc, out, _ = run_inst("--schedule", TELEGRAM_RIG_OS="Darwin", REGATTA_STATE=os.path.relpath(T / "state"))
+    check("T21 Darwin --schedule installs plist and loads agent",
+          (rc, "made  launchd agent loaded" in out, plist_file.exists()), (0, True, True))
+    pdata = plistlib.loads(plist_file.read_bytes())
+    check("T21 plist has 900s interval, RunAtLoad, main tool, resolved state",
+          (pdata["StartInterval"], pdata["RunAtLoad"], pdata["ProgramArguments"],
+           pdata["EnvironmentVariables"]["REGATTA_STATE"], pdata["StandardOutPath"]),
+          (900, True, [sys.executable, str(TOOL), "ideas"], str((T / "state").resolve()),
+           str((T / "state" / "telegram-rig" / "ideas-launchd.log").resolve())))
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Darwin")
+    check("T21 Darwin --check passes once scheduled", (rc, "ok    schedule: loaded" in out), (0, True))
+    (lc_state / "last-exit").write_text("1")
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Darwin")
+    check("T21 Darwin --check owes a failed last run", (rc, "owed  last run: exited 1" in out), (1, True))
+    (lc_state / "last-exit").write_text("0")
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Darwin")
+    check("T21 Darwin --check passes after a clean last run", (rc, "owed  last run" in out), (0, False))
+    (lc_state / "last-exit").unlink()
+    boots_before = lc_calls.read_text().count("bootstrap")
+    rc, out, _ = run_inst("--schedule", TELEGRAM_RIG_OS="Darwin")
+    check("T21 Darwin --schedule is idempotent",
+          (rc, "ok    launchd agent loaded" in out, lc_calls.read_text().count("bootstrap")), (0, True, boots_before))
+    rc, out, _ = run_inst("--unschedule", "--dry-run", TELEGRAM_RIG_OS="Darwin")
+    check("T21 Darwin --unschedule --dry-run keeps plist", (rc, plist_file.exists()), (0, True))
+    (lc_state / "bootout-rc").write_text("5")
+    rc, _, err = run_inst("--unschedule", TELEGRAM_RIG_OS="Darwin")
+    check("T21 Darwin --unschedule keeps the plist when bootout fails",
+          (rc, "bootout" in err and "kept" in err, plist_file.exists()), (1, True, True))
+    (lc_state / "bootout-rc").unlink()
+    rc, out, _ = run_inst("--unschedule", TELEGRAM_RIG_OS="Darwin")
+    check("T21 Darwin --unschedule boots out and deletes plist",
+          (rc, "removed" in out, plist_file.exists()), (0, True, False))
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Darwin")
+    check("T21 Darwin --check off after unschedule", (rc, "owed  schedule: off" in out), (1, True))
+
+    # Linux (systemd user timer)
+    STUB.reset()
+    svc_file = sd_dir / "dev.regatta.telegram-rig.ideas.service"
+    tmr_file = sd_dir / "dev.regatta.telegram-rig.ideas.timer"
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Linux")
+    check("T21 Linux --check off before schedule", (rc, "owed  schedule: off" in out), (1, True))
+    check("T21 Linux --check owes linger while it is off", "owed  linger: off" in out, True)
+    rc, _, err = run_inst("--schedule", TELEGRAM_RIG_OS="Linux")
+    check("T21 Linux --schedule refuses when linger is off and cannot be turned on",
+          (rc, "sudo loginctl enable-linger" in err, svc_file.exists(), tmr_file.exists(), sd_calls.exists()),
+          (1, True, False, False, False))
+    (lg_state / "allow").write_text("1")
+    rc, out, _ = run_inst("--schedule", "--dry-run", TELEGRAM_RIG_OS="Linux")
+    check("T21 Linux --schedule --dry-run writes nothing and calls no systemctl",
+          (rc, "OnUnitActiveSec=900" in out, "nothing written or loaded" in out,
+           svc_file.exists(), tmr_file.exists(), sd_calls.exists()),
+          (0, True, True, False, False, False))
+    rc, out, _ = run_inst("--schedule", TELEGRAM_RIG_OS="Linux")
+    check("T21 Linux --schedule writes service/timer and activates timer",
+          (rc, "made  linger: on" in out, "made  systemd timer active" in out, svc_file.exists(), tmr_file.exists(),
+           str(TOOL) in svc_file.read_text(), "OnUnitActiveSec=900" in tmr_file.read_text()),
+          (0, True, True, True, True, True, True))
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Linux")
+    check("T21 Linux --check passes once scheduled",
+          (rc, "ok    schedule: active" in out, "ok    linger: on" in out), (0, True, True))
+    (sd_state / "show-Result").write_text("exit-code")
+    (sd_state / "show-ExecMainStatus").write_text("2")
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Linux")
+    check("T21 Linux --check owes a failed last run",
+          (rc, "owed  last run: exit-code, status 2" in out), (1, True))
+    (sd_state / "show-Result").write_text("success")
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Linux")
+    check("T21 Linux --check passes after a clean last run", (rc, "owed  last run" in out), (0, False))
+    enables_before = sd_calls.read_text().count("enable --now")
+    rc, out, _ = run_inst("--schedule", TELEGRAM_RIG_OS="Linux")
+    check("T21 Linux --schedule is idempotent",
+          (rc, "ok    systemd timer active" in out, sd_calls.read_text().count("enable --now")),
+          (0, True, enables_before))
+    rc, out, _ = run_inst("--unschedule", "--dry-run", TELEGRAM_RIG_OS="Linux")
+    check("T21 Linux --unschedule --dry-run keeps unit files", (rc, tmr_file.exists()), (0, True))
+    (sd_state / "disable-fails").write_text("1")
+    rc, _, err = run_inst("--unschedule", TELEGRAM_RIG_OS="Linux")
+    check("T21 Linux --unschedule keeps the units while the timer stays active",
+          (rc, "still active" in err, svc_file.exists(), tmr_file.exists()), (1, True, True, True))
+    (sd_state / "disable-fails").unlink()
+    rc, out, _ = run_inst("--unschedule", TELEGRAM_RIG_OS="Linux")
+    check("T21 Linux --unschedule removes service and timer",
+          (rc, "removed" in out, svc_file.exists(), tmr_file.exists()), (0, True, False, False))
+    rc, out, _ = run_inst("--check", TELEGRAM_RIG_OS="Linux")
+    check("T21 Linux --check off after unschedule", (rc, "owed  schedule: off" in out), (1, True))
+
+    # T22 — skill and README checks
+    skill_text = SKILL.read_text(encoding="utf-8")
+    skill_norm = " ".join(skill_text.lower().split())
+    readme_text = README.read_text(encoding="utf-8")
+    check("T22 skill has frontmatter and third-party send rules",
+          (skill_text.startswith("---\n"), "name: telegram" in skill_text,
+           "third" in skill_norm and "wait for a yes" in skill_norm,
+           "never message a person on your own initiative" in skill_norm,
+           "ideas --report" in skill_text),
+          (True, True, True, True, True))
+    check("T22 README documents Sparks notify and install.sh",
+          ("Sparks" in readme_text and "notify" in readme_text and "send" in readme_text,
+           "install.sh --schedule" in readme_text, "ideas --report" in readme_text),
+          (True, True, True))
 
     # T17 — no verb drives an app or a key (G3, R4): the tool runs no opener, script or keystroke
     src = TOOL.read_text()

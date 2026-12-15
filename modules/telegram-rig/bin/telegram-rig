@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """telegram-rig — the owner's Telegram from a session: the bot road and the user road.
 
-  telegram-rig check                        both roads' credentials, the bot's answer, the pairing, the ideas intake; exit 0 ready
+  telegram-rig check [--as-job]             both roads' credentials, the bot's answer, the pairing, the ideas intake; exit 0 ready
+                                            (--as-job: the bot road alone, as the scheduled job runs it, its inbox proved writable)
   telegram-rig bot set                      the bot's token, typed on a terminal without echo, into bot.json (0600)
   telegram-rig bot pair [--wait S] [--replace] [--skip-backlog]   a t.me link: whoever starts the bot with it owns it
   telegram-rig send --self TEXT [--dry-run] a message from the bot to the paired owner, proved by Telegram's copy
-  telegram-rig ideas [--dry-run]            the owner's messages to the bot → the Sparks inbox, one note each
+  telegram-rig ideas [--dry-run | --report [--days N]]  the owner's messages to the bot → Sparks, or the lag report
   telegram-rig setup [--check|--dry-run]    the user road's venv: Telethon and its three dependencies, pinned by hash
   telegram-rig api set                      the app's api_id and api_hash, typed without echo, into api.json (0600)
   telegram-rig login                        this host's own session of the owner's account, on a terminal
@@ -101,6 +102,8 @@ RECEIPT = [{"type": "emoji", "emoji": "\U0001F44D"}]
 STALE = 12 * 3600  # the intake's last run older than this fails `check`: Telegram keeps an update 24 h at most
 UNATTENDED = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED")
 FILED_HOURS = 48  # a filed message is remembered past Telegram's 24 h, so a replayed update is always known
+REPORT_DAYS = 7  # default window for `ideas --report` (G2: seven days after S3)
+LOG_KEEP_DAYS = 30  # days kept in the intake's timing/count log
 PAGE = 100  # getUpdates' default limit: a run reads one page
 PAIRING = 600  # seconds a `/start <nonce>` stays unconfirmed by `ideas`, so a `bot pair` polling meanwhile still sees it
 NONCE_RE = re.compile(r"/start [0-9a-f]{16}")
@@ -400,14 +403,95 @@ def bot_name(me: object) -> str:
 # ---------------------------------------------------------------- verbs
 
 
+def probe_inbox(inbox: Path) -> str:
+    """Write and remove a dot-file in inbox (Sparks skips dot-files), returning "" or an error string."""
+    probe = inbox / (".telegram-rig-check.%d" % os.getpid())
+    try:
+        fd = os.open(str(probe), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, b"")
+        finally:
+            os.close(fd)
+        probe.unlink()
+        return ""
+    except OSError as e:
+        try:
+            if probe.exists():
+                probe.unlink()
+        except OSError:
+            return e.strerror or str(e)
+        return e.strerror or str(e)
+
+
+def check_intake(cfg: dict, as_job: bool, ok: bool) -> int:
+    if not cfg:
+        if as_job:
+            print("FAIL  the ideas intake: no ideas in the config — a scheduled job needs ideas.inbox")
+            return 1
+        print("owed  the ideas intake: no ideas in the config")
+        return 0 if ok else 1
+    here = host_name()
+    try:
+        host = ideas_host(cfg)
+    except Refused as e:
+        print("FAIL  the ideas intake: %s" % e)
+        return 1
+    if host and host != here:
+        if as_job:
+            print("FAIL  the ideas intake: runs on %s, not on this host (%s)" % (host, here))
+            return 1
+        print("ok    the ideas intake: runs on %s, not on this host (%s)" % (host, here))
+        return 0 if ok else 1
+    try:  # the inbox is the intake host's own path: judged only there, as ideas judges it
+        inbox = ideas_inbox(cfg)
+    except Refused as e:
+        print("FAIL  the ideas intake: %s" % e)
+        return 1
+    if as_job and cfg.get("inbox") and not Path(str(cfg["inbox"])).expanduser().is_absolute():
+        print("FAIL  the ideas inbox: %s must be an absolute path for a scheduled job" % cfg["inbox"])
+        ok = False
+    else:
+        good = bool(cfg.get("inbox")) and inbox.is_dir()
+        print(("ok    " if good else "FAIL  ") + "the ideas inbox: %s" % (inbox if cfg.get("inbox") else "not set"))
+        ok = ok and good
+        if as_job and good:
+            why = probe_inbox(inbox)
+            print(("FAIL  the ideas inbox writable: %s (%s)" % (inbox, why)) if why
+                  else "ok    the ideas inbox writable: dot-file written and removed")
+            ok = ok and not why
+    if not host:
+        print("owed  ideas.host: not set — two hosts polling one bot would split the ideas between them")
+    try:
+        last = read_state().get("last_run")
+    except Refused as e:
+        print("FAIL  the intake's state: %s" % e)
+        return 1
+    if last is None:
+        print("owed  the intake's last run: never on this host")
+    else:
+        age = time.time() - float(last)
+        fresh = age <= STALE
+        if not fresh and as_job:
+            print("owed  the intake's last run: %s, %s ago — over 12 h (scheduling will refresh it)"
+                  % (stamp(last), span(age)))
+        else:
+            print(("ok    " if fresh else "FAIL  ") + "the intake's last run: %s, %s ago%s"
+                  % (stamp(last), span(age), "" if fresh else " — over 12 h: Telegram drops an idea unfetched for 24 h"))
+            ok = ok and fresh
+    return 0 if ok else 1
+
+
 def cmd_check(a: argparse.Namespace) -> int:
-    bot = check_bot()
+    as_job = bool(getattr(a, "as_job", False))
+    bot = check_bot(as_job)
+    if as_job:  # the scheduled job is the bot road's `ideas`: the user road is no part of its readiness
+        return bot
     print()
     user = check_user()
     return 0 if bot == 0 and user else 1
 
 
-def check_bot() -> int:
+def check_bot(as_job: bool = False) -> int:
     ok = True
     p = bot_file()
     why = cred_problem(p)
@@ -454,42 +538,7 @@ def check_bot() -> int:
     except Refused as e:
         print("FAIL  the ideas intake: %s" % e)
         return 1
-    if not cfg:
-        print("owed  the ideas intake: no ideas in the config")
-        return 0 if ok else 1
-    here = host_name()
-    try:
-        host = ideas_host(cfg)
-    except Refused as e:
-        print("FAIL  the ideas intake: %s" % e)
-        return 1
-    if host and host != here:
-        print("ok    the ideas intake: runs on %s, not on this host (%s)" % (host, here))
-        return 0 if ok else 1
-    try:  # the inbox is the intake host's own path: judged only there, as ideas judges it
-        inbox = ideas_inbox(cfg)
-    except Refused as e:
-        print("FAIL  the ideas intake: %s" % e)
-        return 1
-    good = bool(cfg.get("inbox")) and inbox.is_dir()
-    print(("ok    " if good else "FAIL  ") + "the ideas inbox: %s" % (inbox if cfg.get("inbox") else "not set"))
-    ok = ok and good
-    if not host:
-        print("owed  ideas.host: not set — two hosts polling one bot would split the ideas between them")
-    try:
-        last = read_state().get("last_run")
-    except Refused as e:
-        print("FAIL  the intake's state: %s" % e)
-        return 1
-    if last is None:
-        print("owed  the intake's last run: never on this host")
-    else:
-        age = time.time() - float(last)
-        fresh = age <= STALE
-        print(("ok    " if fresh else "FAIL  ") + "the intake's last run: %s, %s ago%s"
-              % (stamp(last), span(age), "" if fresh else " — over 12 h: Telegram drops an idea unfetched for 24 h"))
-        ok = ok and fresh
-    return 0 if ok else 1
+    return check_intake(cfg, as_job, ok)
 
 
 def cmd_bot_set(a: argparse.Namespace) -> int:
@@ -718,8 +767,110 @@ def state_file() -> Path:
     return state_dir() / "ideas.json"
 
 
+def log_file() -> Path:
+    return state_dir() / "ideas-log.jsonl"
+
+
 def is_int(v: object) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
+
+
+def is_num(v: object) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def read_log() -> list:
+    """[{at, filed, again, skipped, items: [{msg_at, filed_at}]}]: times and counts only, never text."""
+    p = log_file()
+    if not p.exists():
+        return []
+    out = []
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+        limit = time.time() + 86400
+        for line in lines:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict) or not is_num(row.get("at")) or not 0 <= row["at"] <= limit:
+                raise ValueError("at is not a time")
+            if not is_int(row.get("filed", 0)) or not is_int(row.get("again", 0)):
+                raise ValueError("counts are not integers")
+            skipped = row.get("skipped")
+            if skipped is not None and (not isinstance(skipped, dict)
+                                        or not all(isinstance(k, str) and is_int(v) for k, v in skipped.items())):
+                raise ValueError("skipped is not an object of integer counts")
+            items = row.get("items") or []
+            if not isinstance(items, list) or not all(
+                    isinstance(it, dict) and is_num(it.get("msg_at")) and is_num(it.get("filed_at")) for it in items):
+                raise ValueError("items is not a list of times")
+            out.append(row)
+    except (OSError, ValueError) as e:
+        raise Refused("the intake's log %s does not read (%s)" % (p, e))
+    return out
+
+
+def set_aside_bad_log() -> None:
+    """Rename a timing log that does not read to `<name>.bad` (one stderr line), so `ideas` goes on filing and
+    append_log starts a fresh log; `ideas --report` still refuses a log that does not read."""
+    try:
+        read_log()
+    except Refused as e:
+        p = log_file()
+        try:
+            os.replace(str(p), str(p) + ".bad")
+        except OSError as err:
+            raise Refused("%s, and it could not be set aside (%s)" % (e, err.strerror or err))
+        print("telegram-rig: %s; set aside as %s.bad, a new log starts" % (e, p.name), file=sys.stderr)
+
+
+def append_log(entry: dict, now: float) -> None:
+    try:
+        entries = [r for r in read_log() if r["at"] >= now - LOG_KEEP_DAYS * 86400]
+        entries.append(entry)
+        write_atomic(log_file(), "".join(json.dumps(r) + "\n" for r in entries))
+    except OSError as e:
+        raise Refused("the intake's log %s does not write (%s)" % (log_file(), e.strerror or e))
+
+
+def report_ideas(days: int) -> int:
+    entries = read_log()
+    now = time.time()
+    cutoff = now - days * 86400
+    recent = [r for r in entries if r["at"] >= cutoff]
+    last_run = read_state().get("last_run")
+    if last_run is None and entries:
+        last_run = entries[-1]["at"]
+    runs = len(recent)
+    filed = sum(r.get("filed", 0) for r in recent)
+    again = sum(r.get("again", 0) for r in recent)
+    skipped: dict = {}
+    lags = []
+    for r in recent:
+        for k, v in (r.get("skipped") or {}).items():
+            if is_int(v) and v > 0:
+                skipped[k] = skipped.get(k, 0) + v
+        for it in r.get("items") or []:
+            lags.append(max(0.0, float(it["filed_at"]) - float(it["msg_at"])))
+    lags.sort()
+    skip_str = ", ".join("%d %s" % (skipped[k], k) for k in SKIPS if skipped.get(k))
+    extra = ("; %d filed before" % again if again else "") + ("; skipped: " + skip_str if skip_str else "")
+    print("ideas report (last %d day%s): %d run%s, %d idea%s filed%s"
+          % (days, "" if days == 1 else "s", runs, "" if runs == 1 else "s",
+             filed, "" if filed == 1 else "s", extra))
+    if lags:
+        p50 = lags[max(0, math.ceil(0.5 * len(lags)) - 1)]
+        p90 = lags[max(0, math.ceil(0.9 * len(lags)) - 1)]
+        mx = lags[-1]
+        print("lag (message to filing, %d item%s): p50 %.1f min, p90 %.1f min, max %.1f min"
+              % (len(lags), "" if len(lags) == 1 else "s", p50 / 60, p90 / 60, mx / 60))
+    else:
+        print("lag (message to filing): no ideas filed in this window")
+    if last_run is not None:
+        print("last run: %s (%s ago)" % (stamp(last_run), span(now - float(last_run))))
+    else:
+        print("last run: never on this host")
+    return 0
 
 
 def read_state() -> dict:
@@ -818,6 +969,10 @@ def ideas_inbox(cfg: dict) -> Path:
 
 
 def cmd_ideas(a: argparse.Namespace) -> int:
+    if not 1 <= a.days <= LOG_KEEP_DAYS:
+        raise Refused("--days takes 1 to %d: the intake's log keeps %d days" % (LOG_KEEP_DAYS, LOG_KEEP_DAYS))
+    if a.report:
+        return report_ideas(a.days)
     cfg = ideas_config()
     if not cfg.get("inbox"):
         raise Refused("no ideas.inbox in the config: where Sparks reads written notes")
@@ -841,10 +996,31 @@ def cmd_ideas(a: argparse.Namespace) -> int:
             os.close(lock)
 
 
+def confirm_updates(api: "Api", updates: list, now: float) -> str:
+    """Confirm updates already read, keeping a fresh `/start <nonce>` and anything after it for `bot pair`."""
+    confirmed = ""
+    starts = [u["update_id"] for u in updates if isinstance(u.get("message"), dict)
+              and NONCE_RE.fullmatch(str(u["message"].get("text") or "").strip())
+              and is_int(u["message"].get("date")) and now - u["message"]["date"] <= PAIRING]
+    upto = starts[0] if starts else (updates[-1]["update_id"] + 1 if updates else None)
+    n = len([u for u in updates if upto is not None and u["update_id"] < upto])
+    if n:
+        try:
+            api.call("getUpdates", offset=upto, limit=1, timeout=0, allowed_updates=UPDATES)
+            confirmed = "; %d update%s confirmed" % (n, "" if n == 1 else "s")
+        except (Unreached, Said) as e:
+            print("telegram-rig: the updates were not confirmed (%s): the next run reads them again and files "
+                  "nothing twice" % e, file=sys.stderr)
+    if starts:
+        confirmed += "; %d left for a pairing's start" % (len(updates) - n)
+    return confirmed
+
+
 def intake(a: argparse.Namespace, inbox: Path, bot: dict, bot_id: int, owner: int) -> int:
     st = read_state()
     if not a.dry_run:
         write_state(st)  # proves the state writable before any note: an unrecorded note would file again
+        set_aside_bad_log()  # the timing log is a diagnostic: a broken one never stops the intake
     api = Api(bot["token"])
     try:
         # no offset: a run reads what Telegram holds (one page, up to 100), and confirms only what it read, below
@@ -870,6 +1046,7 @@ def intake(a: argparse.Namespace, inbox: Path, bot: dict, bot_id: int, owner: in
             picked.append(m)
     known = {(r["bot"], r["chat"], r["message"]) for r in st["filed"]}
     filed = again = 0
+    items = []
     for m in picked:
         key = (bot_id, owner, m["message_id"])
         date = m["date"] if is_int(m.get("date")) else int(time.time())
@@ -902,6 +1079,7 @@ def intake(a: argparse.Namespace, inbox: Path, bot: dict, bot_id: int, owner: in
                     tmp.unlink()
                 raise Refused("the note %s did not write (%s): the updates stay unconfirmed for the next run"
                               % (inbox / name, e.strerror or e))
+            items.append({"msg_at": date, "filed_at": round(time.time(), 3)})
             st["filed"].append({"bot": bot_id, "chat": owner, "message": m["message_id"], "date": date})
             known.add(key)
             write_state(st)  # recorded before the receipt and the confirmation
@@ -915,27 +1093,13 @@ def intake(a: argparse.Namespace, inbox: Path, bot: dict, bot_id: int, owner: in
     if a.dry_run:
         print("%d would file%s; nothing written, nothing confirmed" % (len(picked) - again, "; left: " + skipped if skipped else ""))
         return 0
-    confirmed = ""
-    # a fresh `/start <nonce>` is a pairing under way (here or on another host): the updates from it on stay for
-    # `bot pair` to read, and the next run reads them again, skipping what it filed
     now = time.time()
-    starts = [u["update_id"] for u in updates if isinstance(u.get("message"), dict)
-              and NONCE_RE.fullmatch(str(u["message"].get("text") or "").strip())
-              and is_int(u["message"].get("date")) and now - u["message"]["date"] <= PAIRING]
-    upto = starts[0] if starts else (updates[-1]["update_id"] + 1 if updates else None)
-    n = len([u for u in updates if upto is not None and u["update_id"] < upto])
-    if n:
-        try:
-            api.call("getUpdates", offset=upto, limit=1, timeout=0, allowed_updates=UPDATES)
-            confirmed = "; %d update%s confirmed" % (n, "" if n == 1 else "s")
-        except (Unreached, Said) as e:
-            print("telegram-rig: the updates were not confirmed (%s): the next run reads them again and files "
-                  "nothing twice" % e, file=sys.stderr)
-    if starts:
-        confirmed += "; %d left for a pairing's start" % (len(updates) - n)
+    confirmed = confirm_updates(api, updates, now)
     st["filed"] = [r for r in st["filed"] if r["date"] >= now - FILED_HOURS * 3600]
     st["last_run"] = now
     write_state(st)
+    append_log({"at": round(now, 3), "filed": filed, "again": again,
+                "skipped": {k: counts[k] for k in SKIPS if counts.get(k)}, "items": items}, now)
     print("%d idea%s filed%s%s" % (filed, "" if filed == 1 else "s", "; left: " + skipped if skipped else "", confirmed))
     return 0
 
@@ -1970,7 +2134,9 @@ def main(argv: "list | None" = None) -> int:
             pass
     p = argparse.ArgumentParser(prog="telegram-rig", description=__doc__.split("\n", 1)[0])
     vs = p.add_subparsers(dest="verb", required=True)
-    vs.add_parser("check").set_defaults(fn=cmd_check)
+    chk = vs.add_parser("check")
+    chk.add_argument("--as-job", action="store_true", help="also verify that ideas.inbox is absolute and writable")
+    chk.set_defaults(fn=cmd_check)
     b = vs.add_parser("bot")
     bs = b.add_subparsers(dest="bot_verb", required=True)
     bs.add_parser("set").set_defaults(fn=cmd_bot_set)
@@ -1989,6 +2155,8 @@ def main(argv: "list | None" = None) -> int:
     s.set_defaults(fn=cmd_send)
     i = vs.add_parser("ideas")
     i.add_argument("--dry-run", action="store_true")
+    i.add_argument("--report", action="store_true", help="summarize runs, counts and filing lag from the state log")
+    i.add_argument("--days", type=int, default=REPORT_DAYS, help="days to include in --report (default 7)")
     i.set_defaults(fn=cmd_ideas)
     su = vs.add_parser("setup")
     sg = su.add_mutually_exclusive_group()

@@ -9,19 +9,21 @@ session of your account that one host holds.
 
 | Piece | What it does |
 | --- | --- |
-| `bin/telegram-rig check` | both roads: the credentials' files and modes, the bot's answer, no webhook, the pairing, the ideas intake on its host, the venv and this host's session; exits 0 when ready (what the user road lacks is owed, never a failure) |
+| `bin/telegram-rig check [--as-job]` | both roads: the credentials' files and modes, the bot's answer, no webhook, the pairing, the ideas intake on its host, the venv and this host's session; `--as-job` judges the bot road alone, as the scheduled job runs it, and proves the inbox writable with a dot-file; exits 0 when ready (what the user road lacks is owed, never a failure) |
 | `bin/telegram-rig bot set` | reads the bot's token on a terminal without echo, has Telegram vouch for it, and keeps it in a 0600 file |
 | `bin/telegram-rig bot pair` | prints a `t.me` link; the account that taps Start with it becomes the bot's owner; `--wait S`, `--replace`, `--skip-backlog` |
 | `bin/telegram-rig send --self TEXT` | a message from the bot to you; exits 0 only on Telegram's own copy of it, 3 if that never comes; `--dry-run` |
-| `bin/telegram-rig ideas` | files your messages to the bot into a Sparks inbox, one note each, with a reaction as your receipt; `--dry-run` |
+| `bin/telegram-rig ideas` | files your messages to the bot into a Sparks inbox, one note each, with a reaction as your receipt; `--dry-run`, `--report [--days N]` |
 | `bin/telegram-rig setup` | the user road's venv: Telethon and its dependencies, each by its pinned sha256; `--check` (the pins, the venv, how old PyPI's newest Telethon is), `--dry-run` |
 | `bin/telegram-rig api set` | reads your app's `api_id` and `api_hash` on a terminal without echo into a 0600 file |
 | `bin/telegram-rig login` | signs this host in to your account: the number, the code and the two-step password typed without echo; the session a 0600 file of this host's own |
 | `bin/telegram-rig chats` | your chats in Telegram's order, pinned first, each with a local `#N`: unread count, kind, name; `--limit N`, `--match TEXT`, `--json` |
 | `bin/telegram-rig read --chat NAME\|#N\|self` | one chat's messages, oldest first; no read receipt; `--last N` (default 20), `--since 6h\|2026-12-01`, `--json` |
 | `bin/telegram-rig send --to NAME\|#N\|self TEXT` | a message as you; exits 0 only when it reads back from Telegram with the same text, 3 otherwise; `--dry-run` |
+| `install.sh` | schedules the 15-minute intake job (`--check`, `--schedule`, `--unschedule`, `--dry-run`) via launchd on macOS or a systemd user timer on Linux |
 | `requirements.txt` | the user road's pins: Telethon, rsa and pyasn1 by version and sha256 |
-| `tests/check.sh` | the suite: a stub Bot API on the loopback address, and a fake of the user API in place of Telethon; macOS and Linux |
+| `skills/telegram/SKILL.md` | `/telegram`: send to yourself, pull ideas, and keep third-party message rules |
+| `tests/check.sh` | the suite: a stub Bot API on the loopback address, a fake of the user API in place of Telethon, and `install.sh` on a scratch home; macOS and Linux |
 | `tests/live.sh` | opt-in, attended, never in the check: the real adapter on your account (five chats, Saved Messages read, one send there proved) |
 
 ## The bot road: how Telegram is reached, and its limits
@@ -88,7 +90,27 @@ updates Telegram numbers the next one at random, and a new bot numbers its own, 
 over them unread. Each filed message is recorded, without its text, in `$REGATTA_STATE/telegram-rig/ideas.json`
 (by default under `.local/state/regatta` in the home folder) before its receipt. Only then does the run
 confirm the updates it read, and Telegram drops them. A run cut before that reads them again and skips each
-message it recorded, even once Sparks has moved the note away, so nothing is filed twice. A state folder the
+message it recorded, even once Sparks has moved the note away, so nothing is filed twice. Each real run also appends
+a timing and count entry (never text) to `$REGATTA_STATE/telegram-rig/ideas-log.jsonl`; `telegram-rig ideas --report`
+(default 7 days, `--days N`) summarizes runs, counts and message-to-filing lag (`p50`, `p90`, `max` in minutes).
+
+**Scheduling the intake.** On the host named by `ideas.host`, `sh install.sh --schedule` validates readiness with
+`telegram-rig check --as-job` (which writes and removes a dot-file in the inbox) and `telegram-rig ideas --dry-run`,
+then installs one standing 15-minute job: a launchd agent (`dev.regatta.telegram-rig.ideas`) in the home folder's
+Library/LaunchAgents on macOS, or a systemd user timer under `.config/systemd/user` on Linux. Use `install.sh --check`
+to inspect readiness and job state, `install.sh --schedule --dry-run` to preview without writing, and `install.sh --unschedule`
+to remove it. The job runs the main checkout's tool, so `--schedule` refuses while it differs from the one its
+checks ran (land the branch first). On Linux the timer needs linger to run with nobody logged in: `--schedule` turns
+it on, or names the `sudo loginctl enable-linger` line. `--check` also reads the job's last run and owes a failed one.
+
+**Sparks' `notify`.** Sparks can message you through this bot: point its config's `"notify"` `"command"` at
+the full path to `bin/telegram-rig`, `["<path-to-regatta>/modules/telegram-rig/bin/telegram-rig", "send", "--self"]`
+(or a link in `.local/bin` under your home folder: `telegram-rig` is only on Bash `PATH` inside a Claude
+session while the plugin is enabled, not in launchd's `PATH`). Sparks appends the message text as the last
+argument, and its launcher runs with the default `REGATTA_CONFIG` (`bot.json` in `.config/regatta/telegram-rig`
+under your home folder).
+
+A state folder the
 run cannot write refuses before any note, and a state file that does not read is refused: fix it, or remove
 it once Telegram holds nothing it filed (it holds an update 24 hours). When another message's note already
 holds a name (a new bot numbers its messages from 1 again), the new note takes `-2`, `-3`, and so on; a note
