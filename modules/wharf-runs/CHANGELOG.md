@@ -294,6 +294,17 @@
   queue's claim and re-put reads), is 3000 s, not 600: once the sweep was held hourly, those readers asked each
   branch every 10 minutes on every host and still spent the machine account's 5,000 an hour (gh-quota-2). A merge
   a reader sees late holds a stall or a card up to 50 minutes longer; `bin/pr merge`'s record still proves at once.
+- `build-review park` dispatches further fix rounds while the final confirmed finding count falls between capped
+  loops, up to three rounds since the last clean, owner continue, land or split. The first round needs no comparison;
+  no progress, unreadable counts or the ceiling asks through the existing Cap park item, with the counts or bound
+  in its reason. The lander's own caps and the owner's A/B/C answer roads stay unchanged.
+  Every capped end records its final count and identity on the shared ref, including ask-only parks; interrupted
+  reviews never replace that comparison count. The baseline must be the loop that handed this one its round: a
+  cap missing from the ref or replayed at an older fork point asks rather than let an older loop's count stand in.
+  A replayed cap keeps its original fork position, and each park selects its own session and source's cap and
+  the preceding distinct loop from that order, so a cap another host replays late cannot grant a round when
+  findings rose; missing replay ordering evidence asks.
+
 - fire-merge-main (2026-12-09): every dispatched run starts on current main. A fired run with no `--after` merges
   `origin/<main>` into its branch before it starts (`base_merge`, after the landed proof and once the brief is found,
   restore-brief included, by `after_merge`'s road:

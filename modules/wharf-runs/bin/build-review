@@ -308,24 +308,28 @@ of them: end cap). A head path that is no file at HEAD holds at `cap-action`. A 
 a core that does not load, is `stop`; `compare` counts the end's items in `finish_fixed`. The record keeps `fixed_unreviewed` {from, to, round, items, paths} and `pr_block`, the "Fixed unreviewed at the cap" block `end` prints for the PR body, which /finish puts at the
 top of its report; the landing then lands, no second loop and no fix round. Any hold: end cap as before this step, and
 the stop hands on its fix round (autofinish-run's G1r and `lander round`, which a `fixed-at-cap` record never reaches:
-`findings_left` reads held and cap only). No round-ref commit: the end restarts no count, as a cap does not.
+`findings_left` reads held and cap only). No round-ref commit: the end restarts no count,
+as a cap's `cap` trailer does not.
 
 The cap's park (build-cap-park, 2026-11-20: tidy-pass S2's build ended its loop at the cap with 7 real findings, reported
 `parked` and sat idle until the 60-minute reaper ended it; nothing dispatched a fix round and nothing reached the owner, so
 a coordinating session stamped the step by hand and the landing review found 5 real defects; S1 and S5 of the same chain
 parked so too). `park <worktree>` is what a dispatched build runs after `end --outcome cap` (dispatch's build prompt),
-from the session that ended it, on a committed tree. While the branch's fix rounds are not spent — `PARK_ROUNDS`, 1, the
-lander's own round cap, counted as `park` trailers on the round ref since its last clean, land, split or an answer's
-continue (never D11-B's own `continue … by=rule`, which answers nobody: S8) (so every
-host reads one count; a clean end gives the next step its own) — it appends a `## Build fix round <date>` section to the
+from the session that ended it, on a committed tree. The first fix round (`PARK_ROUNDS`, 1) runs without a comparison;
+further rounds run only while the last capped loop's final `found` count fell from the previous loop's, up to
+`PARK_CEILING`, 3. Each `end --outcome cap` records that loop's final count and identity as a `cap` trailer on the
+round ref, including a cap whose park only asks; interrupted rounds supply no comparison count.
+The rounds are counted as `park` trailers on the round ref since its last clean, land, split or an
+answer's continue (never D11-B's own `continue … by=rule`, which answers nobody: S8), so every host reads one count;
+a clean end gives the next step its own. An eligible park appends a `## Build fix round <date>` section to the
 branch's newest brief (the last round's confirmed findings verbatim, fenced), commits it alone (the branch's last
 commit, as dispatch --next's brief-last rule wants; a spawn's brief with its `.review` re-judged beside it, below), writes
 the `park` trailer, and runs `dispatch <branch> --next --repo
 <main checkout>` from the worktree, so dispatch hands this run off and it ends a minute after its turn; it prints the line
 dispatch gave it. Not `## Fix round`: that heading is a stopped landing's (handover.fix_round), which hands its landing
 over whatever the landing switch says, and a build's cap asked no landing; under a brief that is such a fix round the
-section is a `###` one, so that round's hand-over stands. Once the round is spent, or when it cannot
-start (the trailer not written, dispatch refused, a ship's step whose --next seeds no round), it writes the park as a
+section is a `###` one, so that round's hand-over stands. At the ceiling, without progress, with unreadable counts,
+or when it cannot start (the trailer not written, dispatch refused, a ship's step whose --next seeds no round), it writes the park as a
 D-item under the findings in the brief (A one more fix round, B split and redo, C stop; `Reversible: no` and no
 `➤ Recommended:`, so no yolo or stand ever takes a round past the cap), commits it with an `Ask: <brief>#D<n>` trailer
 (ask poll's banner and board card; never numbered blind: a brief keel cannot read gets the findings and a WAITING
@@ -635,7 +639,8 @@ WORDS = {"mode": MODES, "road": ROADS, "second": SECONDS, "flat": FLATS}
 A_FROM, B_FROM = 3, 2   # the round a rule first judges at
 TRAILER = "Build-review:"
 # a land (the answer "land as is" to a Redesign? item) ends the step's count as a clean end does; a `replayed-<kind>`
-# commit (a replay's copy that restarts nothing) is read for its Replayed-From line only, never counted
+# commit (a replay's copy that restarts nothing) is read for its Replayed-From and Replayed-After lines only,
+# never counted
 # a park (build-cap-park) records a fix round the cap dispatched: counted since the last restart, never a round
 # a park-taken (the landing review) records that a session's `parked` read the owner's answer to a Cap park item as
 # theirs: counted nothing, restarting nothing, read by `parked` alone over the brief's history, which a prepare and a
@@ -646,15 +651,17 @@ TRAILER = "Build-review:"
 # counts nothing and restarts nothing, and a replay copies it live (it names its hit, so it binds to no other)
 # a dispatched (todo-routes-trips D2-A): written on the round ref by `dispatch` when a build fires, so later
 # landings on any host see that a dispatched build stood even when no build-phase review ran
-TRAILER_RE = re.compile(r"^Build-review:\s*(round|clean|continue|land|split|park-taken|park|road|dispatched|replayed-[a-z]+)(?=\s|$)(.*)$")
+# A cap records a loop's final count even when its park asks instead of dispatching; unfinished rounds never replace it.
+TRAILER_RE = re.compile(r"^Build-review:\s*(round|cap|clean|continue|land|split|park-taken|park|road|dispatched|replayed-[a-z]+)(?=\s|$)(.*)$")
 RESTARTS = ("clean", "continue", "land", "split")   # the kinds a count starts after
 STEP_ENDS = ("clean", "land", "split")              # the kinds a step's count ends at
 ANSWERS_HIT = ("continue", "land", "split")         # the kinds that answer an armed hit before them
 REPLAYED_RE = re.compile(r"^Replayed-From: ([0-9a-f]{40,64})\s*$", re.M)   # a commit sync_ref copied onto origin's tip
-# The cap's park (build-cap-park, 2026-11-20): the fix rounds a build loop that ended at its cap dispatches on its
-# branch before it asks, the lander's own round cap (autofinish-run's SPEND_CAPS["rounds"]) counted on the round ref
-# as `park` trailers since the last clean, continue or land, so every host reads one count and no new store is kept
+# The cap's park: one first fix round, then more only while confirmed findings fall, up to a hard ceiling.
+# Count `park` trailers since park_start on the round ref, so every host reads one budget and no new store is kept.
+# These bounds belong to the build's park, independently of the lander's own round caps.
 PARK_ROUNDS = 1
+PARK_CEILING = 3
 # not `## Fix round`: that heading is a stopped landing's, whose landing was asked already, so dispatch hands it over
 # whatever the landing switch says (handover.fix_round, framework-overhead S11); a build's own cap asked no landing
 PARK_HEAD = "## Build fix round"
@@ -1752,14 +1759,17 @@ def replay(wt, onto, local):
     stale = any(t["kind"] in STEP_ENDS and t["sha"] in new for t in ts)
     tip = onto
     for sha in r.stdout.split():
-        body = subprocess.run(["git", "-C", str(wt), "log", "-1", "--format=%B", sha], capture_output=True, text=True,
+        body = subprocess.run(["git", "-C", str(wt), "log", "-1", "--format=%P%x00%B", sha], capture_output=True, text=True,
                               encoding="utf-8", errors="replace")
         if body.returncode:
             return None
-        msg = body.stdout.rstrip("\n")
+        parents, sep, msg = body.stdout.partition("\0")
+        if not sep:
+            return None
+        msg = msg.rstrip("\n")
         # a park of the step origin ended is copied so too: counted in the next step it would spend its fix round. A
         # split (S8) is held back as a land is: copied live it would answer origin's newer hit and lift its stop
-        m = re.search(r"^Build-review:\s*(round|clean|continue|land|split|park)(?=\s|$)", msg, re.M)
+        m = re.search(r"^Build-review:\s*(round|cap|clean|continue|land|split|park)(?=\s|$)", msg, re.M)
         if m and (stale or (hold and m.group(1) in RESTARTS)):
             # copied as `replayed-<kind>`, which counts nothing and restarts nothing, and said
             msg = msg[:m.start()] + "Build-review: replayed-" + msg[m.start() + len("Build-review:"):].lstrip()
@@ -1767,6 +1777,8 @@ def replay(wt, onto, local):
                 m.group(1), "no round of the step origin ended" if stale else
                 "no restart: the count runs on from origin's, whose armed hit stands until its own answer"),
                 file=sys.stderr)
+        if not re.search(r"^Replayed-After: ", msg, re.M):
+            msg += "\nReplayed-After: %s\n" % (parents.split()[0] if parents.split() else "root")
         msg += "\nReplayed-From: %s\n" % sha
         c = subprocess.run(["git", "-C", str(wt), "commit-tree", tree, "-p", tip, "-F", "-"], input=msg,
                            capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -1850,6 +1862,9 @@ def trailers(wt, tip):
                 continue
             kind = "replayed" if m.group(1).startswith("replayed-") else m.group(1)
             t = {"kind": kind, "sha": sha.strip(), "was": REPLAYED_RE.findall(body)}
+            parents = re.findall(r"^Replayed-After: ([0-9a-f]{40,64}|root)\s*$", body, re.M)
+            if parents:
+                t["replay_parent"] = parents[0]
             rest = m.group(2).split()
             if t["kind"] == "round" and rest and rest[0].isdecimal():
                 t["n"] = int(rest[0])
@@ -6488,17 +6503,83 @@ def carried_verb(wt, branch):
     return 0
 
 
-def parks_since(wt, branch):
-    """(n, why): the `park` trailers on the branch's round ref since park_start, origin's read
-    first (sync_ref); n None and why when the ref does not read, which `park` reads as spent (an ask, never a round
-    it cannot count)."""
+def ordered_caps(ts: list, start: int) -> "list[dict] | None":
+    """Caps in their original fork order. A replay follows its original parent, ahead of origin's later
+    descendants, rather than acquiring its new append position. Original aliases survive further replays."""
+    aliases = {sha: i for i, t in enumerate(ts) for sha in [t["sha"]] + t.get("was", [])}
+    caps = []
+    for i, t in enumerate(ts):
+        if i < start or t["kind"] != "cap":
+            continue
+        key, seen, at = [], set(), i
+        while True:
+            if at in seen:
+                return None
+            seen.add(at)
+            key.append(at)
+            parent = ts[at].get("replay_parent")
+            if not parent:
+                if ts[at].get("was") and at == i:
+                    return None   # a cap an older replay copied kept no original ordering evidence
+                break   # a parent both hosts share anchors the order, whatever replay placed it there
+            if parent == "root":
+                key.append(-1)
+                break
+            at = aliases.get(parent)
+            if at is None:
+                return None
+        caps.append((tuple(reversed(key)), t))
+    return [t for _, t in sorted(caps, key=lambda pair: pair[0])]
+
+
+def parks_since(wt, branch, session, source):
+    """(n, why not dispatch): parks since park_start, from origin first; later rounds require fewer real findings
+    on each loop's explicit cap end (session, source). An ask writes no park, so its cap still supplies the next
+    comparison; interrupted rounds supply none. The caller's identity selects its cap and the preceding distinct
+    loop from original order, even when sync replays an older cap after this session ended. Unreadable evidence asks."""
     tip, why = sync_ref(wt, branch)
     if why:
-        return None, why
+        return None, "the round ref does not read (%s), so the fix rounds spent cannot be counted" % why
     ts = trailers(wt, tip)
     if ts is None:
-        return None, "git could not read %s" % round_ref(branch)
-    return sum(1 for t in ts[park_start(ts):] if t["kind"] == "park"), None
+        return None, "git could not read %s, so the fix rounds spent cannot be counted" % round_ref(branch)
+    full = ts
+    start = park_start(full)
+    caps = ordered_caps(full, start)
+    ts = full[start:]
+    parks = [i for i, t in enumerate(ts) if t["kind"] == "park"]
+    n = len(parks)
+    if n >= PARK_CEILING:
+        return n, "this branch's fix rounds since its last clean, continue, land or split reached the ceiling (%d of %d)" % (
+            n, PARK_CEILING)
+    if n < PARK_ROUNDS:
+        return n, None   # the first fix round compares nothing, so it needs no cap evidence
+    if caps is None:
+        return n, "the capped loops' original order does not read, so their real finding counts cannot be compared"
+    loop = (session, source)
+    at = next((i for i in reversed(range(len(caps))) if
+               (caps[i].get("session"), caps[i].get("source")) == loop), None)
+    if not session or source not in PHASES or at is None:
+        return n, "this session's capped loop identity does not read, so its real finding count cannot be selected"
+    last = caps[at]
+    before = next((t for t in reversed(caps[:at]) if (t.get("session"), t.get("source")) != loop), {})
+    if any(not t.get("session") or t.get("source") not in PHASES for t in (last, before)):
+        return n, "the capped loops' identities do not read, so their real finding counts cannot be compared"
+    # The baseline must be the loop that handed this one its round: its cap sits after the hand-over (`park` or
+    # `park-taken`) before the one that started this loop. A cap that never reached this ref (a failed write, a push
+    # another host never saw) or one replayed at an older fork point would otherwise let an older loop's count stand in
+    # for it (the landing review). An interrupted session's rounds write no hand-over, so they move nothing here.
+    pos = {id(t): i for i, t in enumerate(full)}
+    hands = [i for i in range(start, pos[id(last)]) if full[i]["kind"] in ("park", "park-taken")]
+    if len(hands) > 1 and pos[id(before)] < hands[-2]:
+        return n, ("the preceding loop's capped count is not on the round ref (the newest cap before this loop's "
+                   "hand-over is older than the loop that handed it), so the counts cannot be compared")
+    current, previous = last.get("found"), before.get("found")
+    if any(type(x) is not int or x < 0 for x in (current, previous)):
+        return n, "the capped loops' real finding counts do not read (previous=%s, last=%s)" % (previous, current)
+    if current >= previous:
+        return n, "no progress: the capped loops' real findings did not fall (previous=%d, last=%d)" % (previous, current)
+    return n, None
 
 
 def park_start(ts):
@@ -6568,7 +6649,8 @@ def park_section(d, last, n, why_ask, session, head_mark=PARK_HEAD):
     else:
         todo = ("This is the branch's fix round %d of %d: fix each finding below on this branch, commit, then run the "
                 "review loop as the prompt says, every step the brief names still owed. If the loop stops at its cap "
-                "again, `build-review park` asks rather than dispatching another round." % (n + 1, PARK_ROUNDS))
+                "again, `build-review park` dispatches another round only if its final real finding count fell from "
+                "this loop's; no progress, unreadable counts or the ceiling asks the owner." % (n + 1, PARK_CEILING))
     body = ("The last round's confirmed findings, verbatim from its verifier (%s fixed in that round, %s left: the "
             "round record keeps counts, not which; fix those the branch still has):\n\n" % (
                 "?" if (last or {}).get("fixed") is None else last["fixed"], "?" if left is None else left)
@@ -6597,12 +6679,13 @@ def park_mark(text):
 
 def park_item(n, topic, left, why_ask):
     """The park's D-item, in agents/architect.md's shape bar its `➤ Recommended:` line, as the Redesign? item is: a
-    skipper's yolo or a stand never takes it, so a fix round past the cap is always a person's word (a recommended
-    one more round, taken unattended, would loop for good)."""
+    skipper's yolo or a stand never takes it. Past the progress test or hard ceiling, another fix round remains
+    a person's word; recommending one here would bypass the bound."""
     return (
         "- **D%d — Cap park: %s's build review stopped at its cap with %s real finding(s) left** (%s; %s).\n"
         "  - A — one more fix round: the answer starts a fresh run of this branch, which fixes the findings in the "
-        "Build fix round section above and runs its review loop; a further cap asks again\n"
+        "Build fix round section above and runs its review loop; a further cap dispatches another round only while the count falls, within the ceiling, "
+        "else asks again\n"
         "  - B — split and redo: the run the answer starts changes no code; it writes a brief for a design pass that "
         "splits the step, hands it to `pickup seed`, and this branch stops\n"
         "  - C — stop here: the run the answer starts changes nothing and ends at once; nothing more runs on this "
@@ -6895,8 +6978,8 @@ def park_handover(p):
 
 def park(wt, d, branch, repo, session, dry=False):
     """`park`: a build loop that ended at its cap gets a next move with no person in the loop (build-cap-park,
-    2026-11-20). While the branch's fix rounds are not spent (PARK_ROUNDS, counted as `park` trailers on the round
-    ref since its last clean, continue or land), it appends a `## Build fix round` section holding the last round's
+    2026-11-20). The first PARK_ROUNDS fix rounds, then progressing loops up to PARK_CEILING (counted as `park` trailers
+    since park_start), append a `## Build fix round` section holding the last round's
     findings to the branch's brief, commits it, records the park and runs `dispatch <branch> --next`; else, or when
     that cannot start, it writes the park as a D-item under the section, commits it with an `Ask:` trailer (ask poll's
     board card) and relays it (helm's `bin/ask relay`). Either way it prints the line the run ends on, never an idle
@@ -6921,26 +7004,21 @@ def park(wt, d, branch, repo, session, dry=False):
         return 2
     last = (d.get("rounds") or [None])[-1]
     topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
-    n, why_ask = parks_since(wt, branch)
-    if why_ask:
-        why_ask = "the round ref does not read (%s), so the fix rounds spent cannot be counted" % why_ask
-    elif session and session_parked(wt, branch, session):
+    n, why_ask = parks_since(wt, branch, session, d.get("phase") or "build")
+    if n is not None and session and session_parked(wt, branch, session):
         # this session counted a park already, and its record never said so (a save that failed, a call cut during the
         # dispatch, a refusal after the count): whether that round was dispatched is not on record, as the trailer is
         # written before dispatch, so no second round and an ask, as a count it cannot trust always asks (round 2's
         # verifier: a second round; the narrow round's: a claimed round that never ran, and no ask)
         why_ask = ("an earlier park of this session counted fix round %d, and whether it was dispatched is not on record "
                    "(dispatch --queue says whether it is queued)" % n)
-    elif n >= PARK_ROUNDS:
-        why_ask = "this branch's fix round%s since its last clean, continue or land %s spent (%d of %d)" % (
-            "s" if PARK_ROUNDS > 1 else "", "are" if PARK_ROUNDS > 1 else "is", n, PARK_ROUNDS)
     p, text = park_brief(wt, branch)
     existed = p.is_file()
     top = Path(git(wt, "rev-parse", "--show-toplevel") or wt)
     rel = p.relative_to(top).as_posix()
     if dry:
         print("would %s: %s" % ("ask" if why_ask else "dispatch a fix round", why_ask or "fix round %d of %d, its "
-                                "section in %s" % ((n or 0) + 1, PARK_ROUNDS, rel)))
+                                "section in %s" % ((n or 0) + 1, PARK_CEILING, rel)))
         return 0
     stood = "Stood-By: build-review park, %s session %s" % (os.environ.get("REGATTA_BUILD_AGENT") or "claude",
                                                              session or "?")
@@ -7187,9 +7265,19 @@ def parked(wt, branch, session="", repo=None):
         print(wake_line(wt, branch, repo) if not taken else
               "build-review: %s %s's answer was taken already, so its run has started: nothing to wake" % (rel, iid))
     if kind == "fix":
-        print("build-review: one more fix round (%s %s, answered A): fix the findings in the Build fix round section "
-              "above it on this branch, then run the review loop as the prompt says (a new cap; the branch's divergence "
-              "count runs on); a further cap parks again" % (rel, it["id"]))
+        # a progress round park dispatched after this answer appends a newer section below the item: that one holds
+        # the findings left now, never the asked loop's above it
+        try:
+            raw = p.read_text(encoding="utf-8")
+        except OSError:
+            raw = ""
+        at = re.search(r"^\s*-\s+\*\*%s\s*[—–-]\s*%s" % (re.escape(iid), re.escape(want)), raw, re.M)
+        newer = at and re.search(r"^#{2,3} Build fix round\b", raw[at.end():], re.M)
+        print("build-review: one more fix round (%s %s, answered A): fix the findings in the %s on this branch, then "
+              "run the review loop as the prompt says (a new cap; the branch's divergence count runs on); a further "
+              "cap dispatches another round only while its count falls, within the ceiling, else parks again" % (
+                  rel, it["id"], "newest Build fix round section, below it" if newer else
+                  "Build fix round section above it"))
         return 0
     if kind == "split":
         print("build-review: split and redo (%s %s, answered B): change no code on this branch. Write a brief for a "
@@ -8572,6 +8660,15 @@ def main(argv):
             # a landing's own loop lands the trip round's fixes with no review after them: say so in the PR body, as
             # fixed-at-cap does (D4-B), never unmarked (the landing review)
             d["pr_block"] = split_block(split_info)
+    if a.outcome == "cap":
+        # Every capped loop, including an ask-only park, supplies its final confirmed count. A later unended
+        # session's round is no capped result. Retries may repeat this identity; parks_since compares distinct loops.
+        sha, why = append(a.worktree, branch, "Review loop ended cap after %d round(s)" % len(d["rounds"]),
+                          "cap session=%s source=%s found=%s" % (session, phase, (last or {}).get("found", "?")))
+        if sha is None:
+            # the end stands: without this loop's cap a later park asks rather than compare (parks_since)
+            print("build-review: the cap's commit was not written on the round ref (%s): a later park of this branch "
+                  "asks rather than compares this loop's count" % why, file=sys.stderr)
     d.update(ended=int(time.time()), outcome=a.outcome, why=a.why, tip=git(a.worktree, "rev-parse", "HEAD") or "")
     if cleanish and last.get("narrow"):
         d["reached_by"] = "narrow"   # the clean round was the narrow one past the cap (the header)
@@ -8611,8 +8708,9 @@ def main(argv):
         print(d["pr_block"])
     if a.outcome == "cap" and phase == "build":
         # a capped build hands on its next move itself (build-cap-park): never an idle end the reaper finds
-        print("next: commit what is left, then build-review park %s — it dispatches one fix round on this branch, or "
-              "relays the park as a D-item once that round is spent, and prints the line to end on" % a.worktree)
+        print("next: commit what is left, then build-review park %s — it dispatches a fix round on this branch (the first, then more "
+              "while the final confirmed count falls, up to %d), or relays the park as a D-item, and prints the line "
+              "to end on" % (a.worktree, PARK_CEILING))
     return 0
 
 

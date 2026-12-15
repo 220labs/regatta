@@ -1078,8 +1078,8 @@ git -C "$HB" commit -q --amend -m "curated: 2"; git -C "$HB" push -q -f origin "
 git -C "$U" fetch -q origin "+$LB:refs/remotes/origin/$LB"; git -C "$U" reset -q --hard "origin/$LB"
 out=$(rnd la3 "$U" 6 --phase finish); has "$(dvl "$U" finish)" "real found per round: 2, 2, 2, 6" "landing 3, back on host A after host B's rewrite: round 4 of one count, and A fires"
 has "$(dvl "$U" finish)" "sessions la1, la3, lb2" "  across the three landings' sessions"
-check "$(git -C "$O" rev-parse "refs/build-review/$LB") $(git -C "$O" rev-list --count "refs/build-review/$LB")" "$(git -C "$U" rev-parse "refs/build-review/$LB") 4" \
-  "  origin's round ref holds all four rounds, pushed by both hosts"
+check "$(git -C "$O" rev-parse "refs/build-review/$LB") $(git -C "$O" rev-list --count "refs/build-review/$LB")" "$(git -C "$U" rev-parse "refs/build-review/$LB") 6" \
+  "  origin's round ref holds all four rounds and both cap ends, pushed by both hosts"
 git -C "$U" checkout -q claude/laptop/2026-11-04-far
 echo "-- a continue on a host that was behind goes on origin's tip (the landing review)"
 printf 'arm\n' > "$DM"
@@ -4044,7 +4044,7 @@ check "$(git -C "$PW" rev-parse HEAD)$([ -f "$PK/dispatch.calls" ] && echo ' cal
 out=$(CLAUDE_CODE_SESSION_ID=pk2 br park "$PW"); check "$?" "0" "a capped loop's first park: exit 0"
 has "$(cat "$PBRIEF")" "## Build fix round " "  the brief gains a build fix round section"
 has "$(cat "$PBRIEF")" "a.py:0 — [S2] a defect" "  holding the last round's confirmed findings, verbatim"
-has "$(cat "$PBRIEF")" "fix round 1 of 1" "  and the round it is, of the cap"
+has "$(cat "$PBRIEF")" "fix round 1 of 3" "  and the round it is, of the ceiling"
 has "$(cat "$PBRIEF")" "(1 fixed in that round, 1 left" "  saying how many the round fixed, since the record keeps no list of which"
 check "$(git -C "$PW" diff --name-only HEAD~1 HEAD)" "docs/handoff/2026-11-20-capdemo.md" "  committed alone, the branch's last commit (dispatch --next's brief-last rule)"
 has "$(git -C "$PW" log -1 --format=%B)" "Stood-By: build-review park" "  under an agent trailer, never read as the owner's"
@@ -4058,13 +4058,13 @@ check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import handove
 out=$(CLAUDE_CODE_SESSION_ID=pk2 br park "$PW"); check "$?" "0" "a second park of the same loop: exit 0"
 check "$(wc -l < "$PK/dispatch.calls" | tr -d ' ')" "1" "  dispatching nothing again"
 has "$out" "queued $PB" "  and printing the same line to end on"
-# the fix round's run caps again: its fix round is spent, so the park asks
+# the fix round's run caps again with equal findings: no progress, so the park asks
 git -C "$PW" commit -q --allow-empty -m "the fix round's work"
 capped "$PW" pk3
 out=$(CLAUDE_CODE_SESSION_ID=pk3 br park "$PW"); check "$?" "0" "the fix round capped too: exit 0"
-check "$(wc -l < "$PK/dispatch.calls" | tr -d ' ')" "1" "  no second fix round dispatched (the cap of $(python3 -c 'from importlib.machinery import SourceFileLoader as L; print(L("b", "'"$B/build-review"'").load_module().PARK_ROUNDS)'))"
+check "$(wc -l < "$PK/dispatch.calls" | tr -d ' ')" "1" "  no second fix round dispatched without progress"
 has "$(cat "$PBRIEF")" "- **D1 — Cap park: capdemo's build review stopped at its cap" "  the park written as a D-item in the brief"
-has "$(cat "$PBRIEF")" "fix round since its last clean, continue or land is spent (1 of 1)" "  saying why no round was dispatched"
+has "$(cat "$PBRIEF")" "no progress: the capped loops' real findings did not fall (previous=2, last=2)" "  saying why no round was dispatched, with both counts"
 case "$(cat "$PBRIEF")" in *"➤ Recommended"*) echo "  FAIL the park's item carries a Recommended line a yolo would take"; fails=$((fails+1));; *) echo "  ok   no Recommended line: a fix round past the cap is a person's word";; esac
 check "$(grep -c '^## Build fix round' "$PBRIEF") $(grep -c '^## D-list' "$PBRIEF")" "2 1" "  beside this loop's own findings section, under one D-list"
 has "$(git -C "$PW" log -1 --format=%B)" "Ask: docs/handoff/2026-11-20-capdemo.md#D1" "  its commit's Ask: trailer, which ask poll turns into the board's card"
@@ -4083,6 +4083,267 @@ out=$(ASK_RC=1 CLAUDE_CODE_SESSION_ID=pk4 br park "$PW"); check "$?" "0" "a rela
 last=$(printf '%s\n' "$out" | tail -1)
 has "$last" "D2 in docs/handoff/2026-11-20-capdemo.md: the build review's cap park" "  its own WAITING line names the item and the doc"
 check "$(kind "$last")" "waiting" "  a closing line dispatch-rc ends the run on"
+# Progress is measured between final reviews of capped loops, not within one loop, from left, or as a sum.
+pkrepo capprogress; WP="$T/wt-capprogress"; BP=claude/laptop/2026-11-20-capprogress
+capped_count() {   # WORKTREE SESSION FOUND FIXED
+  CLAUDE_CODE_SESSION_ID="$2" br round "$1" --verdicts "$(vf "$3")" --fixed "$4" --check green >/dev/null
+  CLAUDE_CODE_SESSION_ID="$2" br end "$1" --outcome cap >/dev/null; }
+CLAUDE_CODE_SESSION_ID=pp1 br round "$WP" --verdicts "$(vf 8)" --fixed 0 --check green >/dev/null
+capped_count "$WP" pp1 6 5; CLAUDE_CODE_SESSION_ID=pp1 br park "$WP" >/dev/null
+n0=$(wc -l < "$PK/dispatch.calls" | tr -d ' '); a0=$(wc -l < "$PK/ask.calls" | tr -d ' ')
+CLAUDE_CODE_SESSION_ID=pp2 br round "$WP" --verdicts "$(vf 7)" --fixed 0 --check green >/dev/null
+capped_count "$WP" pp2 4 4
+out=$(CLAUDE_CODE_SESSION_ID=pp2 br park "$WP"); check "$?" "0" "a second capped loop with fewer real findings: exit 0"
+check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 )) $(( $(wc -l < "$PK/ask.calls" | tr -d ' ') - a0 ))" "1 0" \
+  "  6 to 4 confirmed findings dispatches, although the previous loop left only 1"
+has "$(cat "$WP/docs/handoff/2026-11-20-capprogress.md")" "fix round 2 of 3" "  the new brief names the round and ceiling"
+capped_count "$WP" pp3 2 2; CLAUDE_CODE_SESSION_ID=pp3 br park "$WP" >/dev/null
+check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 ))" "2" "  4 to 2 dispatches the third fix round"
+capped_count "$WP" pp4 1 1
+out=$(CLAUDE_CODE_SESSION_ID=pp4 br park "$WP"); check "$?" "0" "at the ceiling, even with progress: exit 0"
+check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 )) $(( $(wc -l < "$PK/ask.calls" | tr -d ' ') - a0 ))" "2 1" \
+  "  the fourth round asks instead of dispatching"
+has "$(cat "$WP/docs/handoff/2026-11-20-capprogress.md")" "reached the ceiling (3 of 3)" "  the Cap park item names the ceiling"
+check "$(git -C "$WP" log --format=%B "refs/build-review/$BP" | grep -c '^Build-review: park ')" "3" "  exactly three parks recorded on the ref"
+pkrepo capmore; WM="$T/wt-capmore"
+capped_count "$WM" pm1 2 0; CLAUDE_CODE_SESSION_ID=pm1 br park "$WM" >/dev/null
+n0=$(wc -l < "$PK/dispatch.calls" | tr -d ' '); a0=$(wc -l < "$PK/ask.calls" | tr -d ' ')
+capped_count "$WM" pm2 3 3; CLAUDE_CODE_SESSION_ID=pm2 br park "$WM" >/dev/null
+check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 )) $(( $(wc -l < "$PK/ask.calls" | tr -d ' ') - a0 ))" "0 1" \
+  "more confirmed findings asks, even when fewer are left"
+has "$(cat "$WM/docs/handoff/2026-11-20-capmore.md")" "no progress: the capped loops' real findings did not fall (previous=2, last=3)" "  the increased counts are in the item"
+# A delayed host's cap stays at its original fork position, including through another replay.
+cat > "$T/park-replay.py" <<'PARKREPLAY'
+import importlib.util
+import contextlib
+import io
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import sys
+
+loader = SourceFileLoader("park_replay_br", sys.argv[1])
+br = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(br)
+
+class History:
+    """Two hosts' round-ref histories; real replay, trailer parsing and park judgement, no network or disk writes."""
+    def __init__(self):
+        self.commits = {}
+
+    def commit(self, parent, message):
+        sha = "%040x" % (len(self.commits) + 1)
+        self.commits[sha] = (parent, message)
+        return sha
+
+    def walk(self, tip):
+        result = []
+        while tip:
+            result.append(tip)
+            tip = self.commits[tip][0]
+        return result
+
+    def run(self, args, **kwargs):
+        op = args[3:]
+        if op[0] == "rev-list":
+            excluded, tip = op[-1].split("..")
+            shas = [s for s in self.walk(tip) if s not in self.walk(excluded)]
+            out = "\n".join(reversed(shas) if "--reverse" in op else shas)
+        elif op[0] == "mktree":
+            out = "f" * 40
+        elif op[0] == "commit-tree":
+            out = self.commit(op[op.index("-p") + 1], kwargs["input"])
+        elif op[0] == "log" and "-1" in op:
+            parent, message = self.commits[op[-1]]
+            assert "--format=%P%x00%B" in op or "--format=%B" in op, op
+            out = (parent or "") + "\0" + message if "--format=%P%x00%B" in op else message
+        elif op[0] == "log":
+            out = "".join(s + "\0" + self.commits[s][1] + "\x01" for s in reversed(self.walk(op[-1])))
+        else:
+            raise AssertionError(args)
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    def cap(self, parent, session, found, source="build"):
+        return self.commit(parent, "cap\n\nBuild-review: cap session=%s source=%s found=%s" % (session, source, found))
+
+    def judge(self, tip, session="current", source="build"):
+        with patch.object(br, "sync_ref", return_value=(tip, None)):
+            return br.parks_since("memory", "claude/laptop/cap-replay", session, source)
+
+for old, current in ((10, 8), (10, 6), (10, 4), (2, 5)):
+    h = History()
+    common = h.commit(None, "common\n\nBuild-review: round 1 session=seed source=build found=10")
+    host_a = h.cap(common, "old", old)
+    host_b = h.cap(common, "previous", 6)
+    host_b = h.commit(host_b, "park\n\nBuild-review: park 1 session=previous")
+    with patch.object(br.subprocess, "run", side_effect=h.run):
+        # Repeat the replay as a third host can: original placement and aliases must survive both copies.
+        tip = br.replay("memory", host_b, host_a)
+        again = br.replay("memory", host_b, tip)
+        for replayed in (tip, again):
+            head = h.cap(replayed, "current", current)
+            n, why = h.judge(head)
+            assert n == 1, (n, why)
+            if current >= 6:
+                assert "previous=6, last=%d" % current in (why or ""), (old, current, why)
+            else:
+                assert why is None, (old, current, why)
+            ts = br.trailers("memory", head)
+            assert [t["found"] for t in br.ordered_caps(ts, 0)] == [old, 6, current]
+    print("  ok   two hosts: delayed cap %d, baseline 6, current %d, including a second replay" % (old, current))
+
+for fork in ("root", "round", "newer"):
+    h = History()
+    common = h.commit(None, "common\n\nBuild-review: round 1 session=seed source=build found=10")
+    previous = h.cap(common, "previous", 6)
+    host_b = h.commit(previous, "park\n\nBuild-review: park 1 session=previous")
+    parent = {"root": None, "round": common, "newer": previous}[fork]
+    if fork == "round":
+        parent = h.commit(parent, "round\n\nBuild-review: round 2 session=old source=build found=10")
+    host_a = h.cap(parent, "old", 10)
+    with patch.object(br.subprocess, "run", side_effect=h.run):
+        head = h.cap(br.replay("memory", host_b, host_a), "current", 8)
+        n, why = h.judge(head)
+        assert n == 1, (n, why)
+        if fork == "newer":
+            assert why is None, why   # this cap really followed the six-finding loop
+        else:
+            assert "previous=6, last=8" in (why or ""), why
+print("  ok   original roots, replayed parent chains and genuinely newer caps retain their order")
+
+for current in (8, 6, 4):
+    h = History()
+    common = h.commit(None, "common\n\nBuild-review: round 1 session=seed source=build found=10")
+    host_a = h.cap(common, "old", 2)
+    previous = h.cap(common, "previous", 6)
+    parked = h.commit(previous, "park\n\nBuild-review: park 1 session=previous")
+    ended = h.cap(parked, "current", current)
+    with patch.object(br.subprocess, "run", side_effect=h.run):
+        head = br.replay("memory", ended, host_a)   # sync between this session's end and park
+        ts = br.trailers("memory", head)
+        assert [t["found"] for t in ts if t["kind"] == "cap"] == [6, current, 2]
+        assert [t["found"] for t in br.ordered_caps(ts, 0)] == [2, 6, current]
+        n, why = h.judge(head)
+        if current >= 6:
+            assert n == 1 and "previous=6, last=%d" % current in (why or ""), (current, n, why)
+        else:
+            assert (n, why) == (1, None), (n, why)
+        top = Path(sys.argv[1]).resolve().parent
+        branch = "claude/laptop/cap-replay"
+        record = dict(branch=branch, session="current", ended=1, outcome="cap", rounds=[dict(found=current)])
+        output = io.StringIO()
+        with patch.object(br, "sync_ref", return_value=(head, None)), \
+             patch.object(br, "dirty_paths", return_value=[]), \
+             patch.object(br, "session_parked", return_value=False), \
+             patch.object(br, "park_brief", return_value=(top / "docs/handoff/memory.md", "")), \
+             patch.object(br, "git", return_value=str(top)), contextlib.redirect_stdout(output):
+            rc = br.park("memory", record, branch, str(top), "current", dry=True)
+        assert rc == 0, output.getvalue()
+        expected = "would ask:" if current >= 6 else "would dispatch a fix round:"
+        assert output.getvalue().startswith(expected), output.getvalue()
+        # Another source in this same session, or a later distinct loop, cannot replace this cap or its predecessor.
+        for extra in (h.cap(head, "current", 2, "finish"), h.cap(head, "later", 20)):
+            assert h.judge(extra) == (n, why), h.judge(extra)
+        for session, source in (("missing", "build"), ("current", "finish")):
+            _, missing = h.judge(head, session, source)
+            assert "identity does not read" in (missing or ""), missing
+    print("  ok   replay between end and park: current %d keeps baseline 6, including the park dry run" % current)
+
+for marker in ("", "Replayed-After: " + "e" * 40 + "\n"):
+    h = History()
+    base = h.cap(None, "previous", 6)
+    park = h.commit(base, "park\n\nBuild-review: park 1 session=previous")
+    old = h.commit(park, "old\n\nBuild-review: cap session=old source=build found=10\n" + marker +
+                   "Replayed-From: " + "d" * 40)
+    head = h.cap(old, "current", 8)
+    with patch.object(br.subprocess, "run", side_effect=h.run):
+        n, why = h.judge(head)
+        assert n == 1 and "original order does not read" in (why or ""), (n, why)
+print("  ok   missing replay ordering evidence asks instead of granting progress")
+
+# The first fix round compares nothing: no cap trailer, an unreadable count or unordered history never blocks it.
+for last in ("", "cap\n\nBuild-review: cap session=current source=build found=?",
+             "old\n\nBuild-review: cap session=old source=build found=1\nReplayed-From: " + "d" * 40):
+    h = History()
+    head = h.commit(None, "round\n\nBuild-review: round 1 session=current source=build found=3")
+    if last:
+        head = h.commit(head, last)
+    with patch.object(br.subprocess, "run", side_effect=h.run):
+        assert h.judge(head) == (0, None), (last, h.judge(head))
+print("  ok   a first park dispatches without cap evidence")
+
+# The baseline is the loop that handed this one its round. A predecessor whose cap never reached the ref (a failed
+# write, a push another host never saw), or whose cap replay placed at an older fork, asks rather than let an older
+# loop's count stand in; with the predecessor's cap present after an ask, the answer's loop compares with it.
+for case in ("missing", "stale-fork", "present"):
+    h = History()
+    head = h.cap(None, "l1", 6)
+    head = h.commit(head, "park\n\nBuild-review: park 1 session=l1")
+    if case == "missing":
+        head = h.commit(head, "round\n\nBuild-review: round 1 session=l2 source=build found=3")
+    elif case == "stale-fork":
+        head = h.commit(head, "cap\n\nBuild-review: cap session=l2 source=build found=4\nReplayed-After: root\n"
+                              "Replayed-From: " + "d" * 40)
+    else:
+        head = h.cap(head, "l2", 4)
+    head = h.commit(head, "taken\n\nBuild-review: park-taken item=D1 pick=A doc=docs/x.md session=current")
+    head = h.cap(head, "current", 5)
+    with patch.object(br.subprocess, "run", side_effect=h.run):
+        n, why = h.judge(head)
+    if case == "present":
+        assert n == 1 and "no progress" in (why or "") and "previous=4" in why, (case, n, why)
+    else:
+        assert n == 1 and "preceding loop's capped count is not on the round ref" in (why or ""), (case, n, why)
+print("  ok   a predecessor's cap missing or replayed at an older fork asks; present, it is the baseline")
+
+# An older replay that is only a shared parent anchors the order: a cap forked from it still compares.
+for current, expected in ((4, None), (6, "previous=6, last=6")):
+    h = History()
+    previous = h.cap(None, "previous", 6)
+    park = h.commit(previous, "park\n\nBuild-review: park 1 session=previous")
+    old = h.commit(park, "old\n\nBuild-review: round 1 session=seed source=build found=9\nReplayed-From: " + "d" * 40)
+    ended = h.cap(old, "current", current)
+    origin = h.commit(old, "origin\n\nBuild-review: round 1 session=other source=build found=2")
+    with patch.object(br.subprocess, "run", side_effect=h.run):
+        head = br.replay("memory", ended, origin)
+        n, why = h.judge(head)
+        assert n == 1 and (why == expected if expected is None else expected in (why or "")), (current, n, why)
+print("  ok   an older replay as a shared parent leaves the comparison readable")
+PARKREPLAY
+python3 "$T/park-replay.py" "$B/build-review" || fails=$((fails+1))
+# An unreadable ref never grants a round, and an unreadable count never defaults to zero.
+pkrepo capunread; WU="$T/wt-capunread"; BU=claude/laptop/2026-11-20-capunread
+capped "$WU" pu1
+git -C "$WU" update-ref "refs/build-review/$BU" "$(git -C "$WU" mktree < /dev/null)"
+n0=$(wc -l < "$PK/dispatch.calls" | tr -d ' '); a0=$(wc -l < "$PK/ask.calls" | tr -d ' ')
+out=$(CLAUDE_CODE_SESSION_ID=pu1 br park "$WU"); check "$?" "0" "a round ref holding no commit: park asks, exit 0"
+check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 )) $(( $(wc -l < "$PK/ask.calls" | tr -d ' ') - a0 ))" "0 1" "  no dispatch from an unreadable ref"
+has "$(cat "$WU/docs/handoff/2026-11-20-capunread.md")" "the round ref does not read" "  the item names the unreadable ref"
+pkrepo capcount; WU="$T/wt-capcount"; BU=claude/laptop/2026-11-20-capcount
+capped "$WU" pc1; CLAUDE_CODE_SESSION_ID=pc1 br park "$WU" >/dev/null
+capped "$WU" pc2
+bad=$(printf 'unreadable count\n\nBuild-review: cap found=? source=build session=pc2\n' | \
+  git -C "$WU" commit-tree "$(git -C "$WU" mktree < /dev/null)" -p "refs/build-review/$BU")
+git -C "$WU" update-ref "refs/build-review/$BU" "$bad"
+n0=$(wc -l < "$PK/dispatch.calls" | tr -d ' '); a0=$(wc -l < "$PK/ask.calls" | tr -d ' ')
+CLAUDE_CODE_SESSION_ID=pc2 br park "$WU" >/dev/null
+check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 )) $(( $(wc -l < "$PK/ask.calls" | tr -d ' ') - a0 ))" "0 1" "  a last count that does not read asks"
+has "$(cat "$WU/docs/handoff/2026-11-20-capcount.md")" "real finding counts do not read (previous=2, last=?)" "  the item names the unreadable count"
+# Only explicit capped ends supply progress counts: an interrupted session's rounds stay on the shared ref.
+for trial in up down; do
+  pkrepo "capinterrupt-$trial"; WX="$T/wt-capinterrupt-$trial"; BX="claude/laptop/2026-11-20-capinterrupt-$trial"
+  capped_count "$WX" "pi-$trial-1" 6 0; CLAUDE_CODE_SESSION_ID="pi-$trial-1" br park "$WX" >/dev/null
+  if [ "$trial" = up ]; then stray=10; final=8; expected="0 1"; else stray=1; final=4; expected="1 0"; fi
+  CLAUDE_CODE_SESSION_ID="pi-$trial-cut" br round "$WX" --verdicts "$(vf "$stray")" --fixed 0 --check green >/dev/null
+  n0=$(wc -l < "$PK/dispatch.calls" | tr -d ' '); a0=$(wc -l < "$PK/ask.calls" | tr -d ' ')
+  capped_count "$WX" "pi-$trial-2" "$final" 0
+  CLAUDE_CODE_SESSION_ID="pi-$trial-2" br park "$WX" >/dev/null
+  check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 )) $(( $(wc -l < "$PK/ask.calls" | tr -d ' ') - a0 ))" "$expected" \
+    "  capped 6, interrupted $stray, capped $final: compare the capped ends only"
+  check "$(git -C "$WX" log --format=%B "refs/build-review/$BX" | grep -c '^Build-review: cap ')" "2" \
+    "  both capped ends recorded, even an ask-only park; the interrupted loop supplies none"
+done
 # dispatch refused the fix round, or a ship's step dispatched none: the park asks at once
 pkrepo capdeny; out=$(capped "$T/wt-capdeny" pk5; PARK_RC=2 PARK_OUT="dispatch: 3 runs are busy already" CLAUDE_CODE_SESSION_ID=pk5 br park "$T/wt-capdeny")
 check "$?" "0" "dispatch refused the fix round: exit 0"
@@ -4090,7 +4351,7 @@ has "$(cat "$T/wt-capdeny/docs/handoff/2026-11-20-capdeny.md")" "dispatch refuse
 check "$(kind "$(printf '%s\n' "$out" | tail -1)")" "waiting" "  and the run ends on the relay's line"
 has "$(cat "$T/wt-capdeny/docs/handoff/2026-11-20-capdeny.md")" "No fix round was dispatched after all: dispatch refused" "  the committed section is corrected under it, above the item"
 check "$(git -C "$T/wt-capdeny" log -1 --format=%B "refs/build-review/claude/laptop/2026-11-20-capdeny" | grep -c '^Build-review: park 1')" "1" \
-  "  the park stays counted: a later cap asks too, never a second round"
+  "  the park stays counted: a failed dispatch still consumes one round"
 pkrepo capship; out=$(capped "$T/wt-capship" pk6; PARK_OUT="dispatch: x is step S2 of ship y (plan p): next is S3 — \`wharf apply\` (the tick or the skipper) starts it, nothing is seeded here" CLAUDE_CODE_SESSION_ID=pk6 br park "$T/wt-capship")
 has "$(cat "$T/wt-capship/docs/handoff/2026-11-20-capship.md")" "a ship's step, whose --next starts its successor, not a fix round" "a ship's step: --next seeds no fix round, so the park asks"
 # put but not confirmed (confirm's NOT STARTED): the round may still start, so no ask, a WAITING line that ends the run
@@ -4242,7 +4503,7 @@ check "$(kind "$last")" "waiting" "  a closing line dispatch-rc ends the run on"
 pkrepo capgonebr; W10="$T/wt-capgonebr"
 printf '\n- **D1 — one**\n\n  ➤ Answer:\n\n- **D1 — two**\n\n  ➤ Answer:\n' >> "$W10/docs/handoff/2026-11-20-capgonebr.md"
 git -C "$W10" commit -q -am "a brief with D1 twice"
-capped "$W10" pk18; CLAUDE_CODE_SESSION_ID=pk18 br park "$W10" >/dev/null   # the fix round, spent
+capped "$W10" pk18; CLAUDE_CODE_SESSION_ID=pk18 br park "$W10" >/dev/null   # the first fix round
 git -C "$W10" rm -q docs/handoff/2026-11-20-capgonebr.md; git -C "$W10" commit -q -m "curated: the brief dropped"
 capped "$W10" pk19; out=$(CLAUDE_CODE_SESSION_ID=pk19 br park "$W10"); check "$?" "0" "a gone brief keel cannot read: exit 0"
 check "$(cat "$W10"/docs/handoff/*-capgonebr.md | grep -c 'Cap park')" "0" "  no D-item numbered blind into the brief it writes again"
@@ -4271,6 +4532,16 @@ has "$out" "pickup seed capsplit-redo --file <brief> --beside claude/laptop/2026
 pkrepo capfix; W12="$T/wt-capfix"; capped "$W12" pk21; PARK_RC=2 PARK_OUT="dispatch: no" CLAUDE_CODE_SESSION_ID=pk21 br park "$W12" >/dev/null
 pans "$W12/docs/handoff/2026-11-20-capfix.md" D1 A; out=$(br parked "$W12"); check "$?" "0" "answered A: exit 0"
 has "$out" "one more fix round" "  the fix round's order"
+# An ask wrote no park trailer. After answer A, compare with that asked loop, not the older dispatched loop.
+pans "$T/wt-capmore/docs/handoff/2026-11-20-capmore.md" D1 A
+out=$(CLAUDE_CODE_SESSION_ID=pm3 br parked "$T/wt-capmore"); check "$?" "0" "answer A after increased findings still starts its fix round"
+n0=$(wc -l < "$PK/dispatch.calls" | tr -d ' '); a0=$(wc -l < "$PK/ask.calls" | tr -d ' ')
+capped_count "$T/wt-capmore" pm3 2 0; CLAUDE_CODE_SESSION_ID=pm3 br park "$T/wt-capmore" >/dev/null
+check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 )) $(( $(wc -l < "$PK/ask.calls" | tr -d ' ') - a0 ))" "1 0" \
+  "  3 to 2 progresses against the latest capped loop, although the first loop also found 2"
+has "$out" "Build fix round section above it" "  before that round, answer A points at the asked loop's section"
+out=$(br parked "$T/wt-capmore"); check "$?" "0" "  after the progress round, answer A still reads"
+has "$out" "newest Build fix round section, below it" "  and points the next run at the progress round's section"
 # who wrote the pick (round 2's verifier): an uncommitted pick, and a builder's own commit of one, are no answer
 pkrepo capself; W14="$T/wt-capself"; capped "$W14" pk23; PARK_RC=2 PARK_OUT="dispatch: no" CLAUDE_CODE_SESSION_ID=pk23 br park "$W14" >/dev/null
 python3 - "$W14/docs/handoff/2026-11-20-capself.md" <<'PYA'
