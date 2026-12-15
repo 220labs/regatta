@@ -331,6 +331,15 @@ ok(rc1 == 0 and rc2 == 0 and rc3 == 0 and e2.get("state") == "claimed" and label
 
 print("  queue-claim-lease-guess: a claim's job carries the lease its own round minted, though the read after it is torn")
 reset()
+# a ledger entry needs every live host's row at LEDGER_PROTOCOL (ledger_ready): the case puts its own, never leaning on
+# a row an earlier case's detached sampler may or may not have left (green on a Mac, red on the Linux runner)
+row = own(T / "lease-guess-host.json")
+row.write_text(json.dumps({"host": "laptop", "protocol": q.LEDGER_PROTOCOL, "at": int(time.time()), "load": {}, "mem": {},
+                           "limits": {}, "headroom": {"room": True}, "slots": {"busy": 0, "cap": 3}, "runs": []}),
+               encoding="utf-8")
+rc, out, err = cli("hosts", "put", "--file", str(row), "--refresh", *CTX)
+ok(rc == 0, "  this host's row put at the ledger's protocol (%s %s)" % (rc, (err or out).strip()[-160:]))
+q._LEDGER.clear()
 rc, out, err = cli("enqueue", "--repo", REPO, "--branch", "claude/laptop/2026-11-25-g", *CTX)
 e0 = entry("g") or {}
 ok(rc == 0 and e0.get("state") == "queued" and q.ledger(e0), "  a ledger entry put, queued (%s %s)" % (rc, e0.get("state")))
