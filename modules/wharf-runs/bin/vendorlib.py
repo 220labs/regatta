@@ -9,9 +9,11 @@ import contextlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -33,6 +35,18 @@ CLIS = {"codex": "codex", "antigravity": "agy"}
 
 def model_for(cli):
     return agybuild.MODEL if cli == "antigravity" else MODEL
+
+
+def prompt_cap(cli):
+    """CLI's input cap as remedy.chars_cap's pair (LIMIT, fits): fence's text limit on a prompt's UTF-8 bytes (every
+    vendor turn), and for agy its limit on the message the prompt is sent in (agybuild.message_of). An over-cap prompt
+    is a turn that fails with nothing sent, so a merge judge's prompt is held to it before it is asked (queue-no-eat
+    S14, fix round 2). LIMIT bounds a fitting prompt's characters: no character takes less than a byte."""
+    def fits(prompt):
+        if len(prompt.encode("utf-8")) > MESSAGE_CAP:
+            return False
+        return cli != "antigravity" or len(agybuild.message_of(prompt).encode("utf-8")) <= agybuild.MESSAGE_CAP
+    return MESSAGE_CAP, fits
 
 
 # A git conflict marker line: seven `<` or `>` then a space or the line's end. Never a bare `=======`, which a setext
@@ -470,3 +484,61 @@ def save(path, data):
     tmp = path.with_name(path.name + ".%d.tmp" % os.getpid())
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     os.replace(tmp, path)
+
+
+def merge_suites(wt, files):
+    """The suites of the modules the conflicted files belong to: `bash modules/<m>/tests/check.sh` for each that has
+    one (this repo's layout); [] where none does, and the prompt then names the project's own check."""
+    out = []
+    for f in files:
+        parts = Path(f).parts
+        if len(parts) > 2 and parts[0] == "modules":
+            cmd = "bash modules/%s/tests/check.sh" % parts[1]
+            if (Path(wt) / "modules" / parts[1] / "tests" / "check.sh").is_file() and cmd not in out:
+                out.append(cmd)
+    return out
+
+
+def merge_check(wt, files, seconds, out):
+    """The launcher's own check of WT's staged merge (S14: the launcher, never the resolver, proves it): the suites of
+    the conflicted files' modules (merge_suites), each through wharf-runs' check by --only, else the check's scoped
+    local line; OUT, a folder for its logs. (passed, why, host): HOST where the check could not finish here (its
+    time ran out, or none was left to start it), which is this host's and never the merge's word (fix round 2). A
+    pass the tree already has in check's memory (the resolver's own run of the same tree) answers at once; a suite
+    left unrun everywhere is no pass."""
+    exe = os.environ.get("VENDOR_CHECK") or str(HERE / "check")
+    suites = merge_suites(wt, files)
+    runs = [["--only", s] for s in suites] or [["--local"]]
+    end = time.time() + seconds
+    env = {k: val for k, val in os.environ.items() if k not in common.LOGIN_TOKEN_VARS}
+    for i, sel in enumerate(runs, 1):
+        d = Path(out) / ("check-%d" % i)
+        left = int(end - time.time())
+        if left < 60:
+            return False, "no time left for the launcher's check of %s" % (" ".join(sel[1:]) or "the line"), True
+        p = subprocess.Popen([exe, str(wt), *sel, "--out", str(d)], env=env, cwd=str(wt), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            rc = p.wait(timeout=left)
+        except BaseException as ex:  # cq: broad-except the time-out, or the launcher's stop: the check's group goes first
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGTERM)
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+            if isinstance(ex, subprocess.TimeoutExpired):
+                return False, "the launcher's check did not end within %d s" % left, True
+            raise
+        summary = []
+        with contextlib.suppress(OSError):
+            summary = (d / "summary").read_text(errors="replace").splitlines()
+        ran = [l for l in summary if re.match(r"(\S+ rc=0 |PASSED )", l)]
+        # 3: all passed, a command left UNRUN (check_once reads it so too), but only where something passed here
+        if rc == 0 or (rc == 3 and ran):
+            continue
+        last = (summary or ["exit %d, no summary" % rc])[-1]
+        return False, "the launcher's check did not pass (exit %d: %s)" % (rc, last[-200:]), False
+    return True, None, False

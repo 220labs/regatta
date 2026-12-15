@@ -1062,9 +1062,15 @@ def preflight(wt, model):
     return None
 
 
+def message_of(prompt):
+    """The line agy is sent for PROMPT (its stream's user event), whose UTF-8 bytes MESSAGE_CAP bounds: JSON-escaped,
+    so a prompt of many lines or quotes takes more than its own length (vendorlib.prompt_cap reads the same line)."""
+    return json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}, ensure_ascii=False) + "\n"
+
+
 def turn(wt, prompt, *, model, effort, conversation, home, on_pid, on_thread, on_usage, timeout, review=False,
          _identity=None):
-    message = json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}, ensure_ascii=False) + "\n"
+    message = message_of(prompt)
     if len(message.encode("utf-8")) > MESSAGE_CAP:
         raise Error("agy message exceeds 64 KB: nothing sent")
     cfg = guards()  # repeated: the builder's hooks may have changed since pre-flight

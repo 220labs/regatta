@@ -258,6 +258,15 @@
   fire). A person's merge state on the start road (a merge already open: run-vendor `--merge-run`'s new exit 5; a
   merge run left alive) parks in its own code `merge-left`, never `merge-conflict`'s wake. Seed evidence: S13's ten
   merges passed and ten `-s ours` controls refused by the Opus judge; the vendor judges have none yet.
+  Its review's fixes: the judge reads the whole diffs when they fit, else the three scoped to the paths the merge
+  decided (`remedy.decided`), so main moving many files outside the conflict no longer holds a merge; each judge has
+  its own input cap (the Claude judge's characters, a vendor CLI's 64 KiB message, agy's JSON line), asked before the
+  resolver is paid, and over cap holds, never retries. The Claude judge runs on the merge run's own login (its run
+  record's `config_dir`, else the default login, every inherited credential dropped), no writes wall here is the
+  host's before any spend, a vendor judge's CLI is pre-flighted before any spend, and a check or judge that could not
+  run or finish here (a time-out, no time left, a git or folder failure, a login that would not start) is the host's
+  (`unjudged`; three on one tip hold it), never a hold. The launcher's own check runs on the host's slots, outside the
+  turn's sandbox.
 
 - lookout-unknown-sub (2026-12-13): `dispatch-queue has --repo R --each` answers the branches on stdin, a JSON line
   each (`branch`, `rc`, `line`, as `has --branch` answers it), from one read of each store, for keel's lookout, which

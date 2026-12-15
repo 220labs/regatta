@@ -257,6 +257,17 @@ has "$T/out" "holds origin/main already" "  again: nothing to merge"
 has "$T/out" "FAILED: merging origin/main into $BR-next conflicts (--after); not running" "a conflicting merge: FAILED"
 check "$([ -e "$(git -C "$T/wt" rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean)" "clean" "  and aborted, the worktree as it was"
 has "$T/out" "== --after: unmerged f-next" "  naming the unmerged path"
+# queue-no-eat S14, fix round 2: a merge already open (a person's, or a killed run's) is a person's merge state, its own
+# class, never merge-conflict's wake; the open merge is left as it stands
+git -C "$T/wt" merge -q origin/main > /dev/null 2>&1
+( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; queue_refused() { return 1; }
+  after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "FAILED: a merge is already open in $T/wt; not running" "a merge already open: not running"
+has "$T/out" "FAIL_CLASS=job:merge-left" "  a person's merge state in its own class"
+hasnt "$T/out" "merge-conflict" "  never merge-conflict's wake"
+check "$([ -e "$(git -C "$T/wt" rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean)" "merging" "  the open merge left as it stands"
+git -C "$T/wt" merge --abort
 # node-git-identity: a merge git refuses with no conflict (no committer identity on this host, as a node's plain
 # hostname gave none) is a host failure, handed back through host_fail; never "conflicts", which dropped the entry.
 # under set -u bash 3.2 (the Macs' nightly) reads an empty array as unbound: qctx is never empty here, and the one-shot
@@ -1449,6 +1460,16 @@ has "$T/out" "FAIL_CLASS=job:merge-left" "run-vendor's exit 5: a person's merge 
 has "$T/out" "meets a person's merge state in $T/s2-cf" "  said so"
 has "$T/out" "held: a merge is already open in this worktree" "  with run-vendor's reason"
 hasnt "$T/out" "merge-conflict" "  never merge-conflict's wake"
+# 3s (fix round 2, finding 4): no writes wall here for the Claude judge's turn: the host's (exit 3), before the resolver
+# is paid; no merge run starts and the tip stays unspent for a host that can judge it
+s14tip s14d
+rm -f "$T/merge-seen.json" "$T/judge-seen"
+cf resolve 'export VENDOR_MERGE_JUDGE="" REMEDY_NO_WALL="fixture: no wall" STUB_JUDGE_SEEN="$T/judge-seen"'
+has "$T/out" "HOST_FAIL start merge run could not tell on laptop (exit 3: " "no writes wall for the judge: this host's failure"
+has "$T/out" "no writes wall here for its judge's turn (fixture: no wall)" "  saying why"
+hasnt "$T/out" "merge-conflict" "  never parked as a conflict"
+check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none):$([ -e "$T/judge-seen" ] && echo judged || echo none):$(git -C "$T/s2-cf" rev-parse HEAD):$(cfopen)" \
+  "none:none:$BEFORE_CF:none" "  no merge run, no judge, nothing on the branch"
 # 3n: a merge run's start skips the floor, and its count leaves its build's claim out, on merge_conflict's one-use
 # receipt (merge_pick) alone, never on a word a caller can type (DISPATCH_MERGE_FOR, DISPATCH_MERGE_QID; the fix
 # round's finding 6, and round 2 of its review)

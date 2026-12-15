@@ -703,7 +703,11 @@ assert a==['-'], a
 prompt=sys.stdin.read(); assert len(prompt.encode())<=65536
 fs=[x for x in conf if x.startswith('permissions.regatta-fence.filesystem=')][0]
 own=json.dumps(os.path.realpath(flags['-C']))
-if 'perform that review' in prompt or 'fresh verifier' in prompt or 'You reformat a review' in prompt:
+if prompt.startswith('You judge one git merge.'):   # queue-no-eat S14: a merge judge, a read-only turn
+    mode='judge'
+    assert own+'="read"' in fs and own+'="write"' not in fs, fs
+    assert 'permissions.regatta-fence.extends=":read-only"' in conf, conf
+elif 'perform that review' in prompt or 'fresh verifier' in prompt or 'You reformat a review' in prompt:
     mode='review'
     assert own+'="read"' in fs and own+'="write"' not in fs, fs
     assert 'permissions.regatta-fence.extends=":read-only"' in conf, conf
@@ -740,6 +744,14 @@ if os.environ.get('FAIL_BEFORE_COMMIT'):
     print(json.dumps({'type':'thread.started','thread_id':'builder-thread'}))
     print(json.dumps({'type':'turn.failed','error':{'message':'fixture failure before commit'}}))
     sys.exit(1)
+if mode=='judge':   # its verdict line last, as remedy.verdict_of reads it; MERGE_JUDGE pass (the default) or fail
+    what=os.environ.get('MERGE_JUDGE','pass')
+    verdict=json.dumps({'main':'kept','branch':'kept' if what=='pass' else 'lost',
+                        'verdict':'pass' if what=='pass' else 'fail','why':'the codex stand-in said '+what})
+    print(json.dumps({'type':'thread.started','thread_id':'judge-thread'}))
+    print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'Read the three diffs.\n'+verdict}}))
+    print(json.dumps({'type':'turn.completed','usage':{'input_tokens':9,'output_tokens':4}}))
+    sys.exit(0)
 if mode=='merge':   # merge-hold-heal D1-B: a fresh turn of the builder's own CLI on the launcher's open merge
     subprocess.run([sys.executable,os.environ['MERGE_TURN_HELPER'],str(wt)],input=prompt,text=True,check=True)
     if os.environ.get('MERGE_PLANT_HOOK'):
@@ -2063,8 +2075,10 @@ if not what:
     open(log, "a").write("FAILED: 3 other runs are busy; not starting another (DISPATCH_MAX_RUNS)\n"); sys.exit(1)
 runs = os.path.join(os.environ["HOME"], "Library/Logs/claude-weekly/run-seed-runs")
 os.makedirs(runs, exist_ok=True)
-json.dump({"session": opts["--session-id"], "repo": top, "merge_for": os.environ.get("DISPATCH_MERGE_FOR")},
-          open(os.path.join(runs, "merge-%s.json" % opts["--session-id"]), "w"))
+rec = {"session": opts["--session-id"], "repo": top, "merge_for": os.environ.get("DISPATCH_MERGE_FOR")}
+if os.environ.get("MERGE_RUN_CONFIG_DIR"):   # dispatch records the login it picked only when it is not the default
+    rec["config_dir"] = os.environ["MERGE_RUN_CONFIG_DIR"]
+json.dump(rec, open(os.path.join(runs, "merge-%s.json" % opts["--session-id"]), "w"))
 tip = re.search(r"git merge --no-edit ([0-9a-f]{40})", prompt).group(1)
 verdict = re.search(r"Write the file (\S+), one line", prompt).group(1)
 git = lambda *x: subprocess.run(["git", "-C", wt, *x], capture_output=True, text=True)
@@ -4959,6 +4973,107 @@ sys.exit(m.main())
         self.assertFalse(judged.exists(), "a merge whose check failed is never put to the judge")
         self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before)
 
+    # queue-no-eat S14, fix round 2 (the review of the judged road)
+    def ledger(self):
+        f = self.repo / ".git/claude/merge-runs.json"
+        return json.loads(f.read_text()) if f.exists() else []
+
+    def test_the_claude_judge_asks_on_the_merge_runs_own_login(self):
+        # finding 2: the judge asks on the login dispatch picked for the merge run (its run record's config_dir), never
+        # the one the launcher inherited, whose credential goes first; remedy_stub's login mode says which it met
+        self.conflict_on_main("g.py")
+        picked, inherited = self.root / "login-picked", self.root / "login-inherited"
+        picked.mkdir(); inherited.mkdir()
+        r = self.launch(CLEAN_REVIEWS="1", MERGE_STUB="resolve", VENDOR_MERGE_JUDGE="", STUB_JUDGE="login",
+                        REMEDY_CLAUDE=str(Path(__file__).resolve().parent / "remedy_stub.py"),
+                        MERGE_RUN_CONFIG_DIR=str(picked), CLAUDE_CONFIG_DIR=str(inherited),
+                        CLAUDE_CODE_OAUTH_TOKEN="old")
+        row = self.ledger()[-1]
+        self.assertEqual((row["outcome"], row["judge"]["cli"]), ("merged", "claude"), r.stdout + r.stderr)
+        self.assertEqual(row["judge"]["why"], "login %s token no" % picked, "the merge run's login, no inherited token")
+
+    def test_no_writes_wall_for_the_claude_judge_spends_nothing(self):
+        # finding 4: where no writes wall can be raised for the Claude judge's turn, no resolver is paid: the host's
+        # (a vendor build waits, exit 4; dispatch's start road reads run-vendor's exit 3), the tip unspent
+        self.conflict_on_main("g.py")
+        before = v.git(self.wt, "rev-parse", "HEAD")
+        r = self.launch(MERGE_STUB="resolve", MERGE_CALLS=str(self.root / "merge.calls"), VENDOR_MERGE_JUDGE="",
+                        REMEDY_NO_WALL="fixture: Landlock below ABI 3")
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("no writes wall here for its judge's turn (fixture: Landlock below ABI 3)", self.state()["end_reason"])
+        self.assertEqual(self.merge_calls(), [], "no resolver paid")
+        self.assertEqual(self.ledger(), [], "the tip's one merge run unspent")
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before)
+
+    def test_a_check_with_no_time_left_is_the_hosts_never_a_hold(self):
+        # finding 5: the launcher's check that cannot finish here (no time left, its own time-out) is no word on the
+        # merge: undone, `unjudged`, the judge never asked
+        self.conflict_on_main("g.py")
+        before = v.git(self.wt, "rev-parse", "HEAD")
+        judged = self.root / "judge.calls"
+        r = self.launch(MERGE_STUB="resolve", MERGE_CALLS=str(self.root / "merge.calls"), VENDOR_MERGE_CHECK_MAX="1",
+                        MERGE_JUDGE_CALLS=str(judged))
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("no time left for the launcher's check", self.state()["end_reason"])
+        self.assertEqual([x["outcome"] for x in self.ledger()], ["unjudged"])
+        self.assertFalse(judged.exists())
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before)
+
+    def test_a_tip_its_judge_never_answered_holds_before_another_run(self):
+        # a judge with no result runs again, never without end: after MERGE_JUDGE_LOSSES on one main tip it holds
+        tip = self.conflict_on_main("g.py")
+        gd = self.repo / ".git" / "claude"
+        gd.mkdir(parents=True, exist_ok=True)
+        (gd / "merge-runs.json").write_text(json.dumps([{"branch": "claude/laptop/build", "main": tip,
+                                                          "outcome": "unjudged", "why": "no result (fixture)"}] * 3))
+        r = self.launch(MERGE_STUB="resolve", MERGE_CALLS=str(self.root / "merge.calls"))
+        s = self.state()
+        self.assertEqual((s["outcome"], s.get("hold_code")), ("held", "merge"), r.stdout + r.stderr)
+        self.assertIn("were not judged 3 times", s["end_reason"])
+        self.assertEqual(self.merge_calls(), [], "no fourth resolver")
+
+    def test_the_vendor_judges_input_caps(self):
+        # finding 3: each vendor CLI's cap is its message limit; agy's counts the JSON line it is sent in
+        many = "\n" * 40000
+        self.assertEqual((v.prompt_cap("codex")[1](many), v.prompt_cap("antigravity")[1](many)), (True, False))
+        self.assertTrue(v.prompt_cap("antigravity")[1]("x" * 1000))
+        self.assertFalse(v.prompt_cap("codex")[1]("x" * (v.MESSAGE_CAP + 1)))
+
+    def test_a_builder_rows_merge_past_its_judges_cap_holds_before_its_turn(self):
+        # finding 3: main's and the branch's diffs on a path both changed are past the agy judge's 64 KiB: no judge is
+        # possible for any merge of them, so no merge turn is paid for (never a turn that fails, then another)
+        (self.wt / "big.py").write_text("branch side\n")
+        v.git(self.wt, "add", "big.py"); v.git(self.wt, "commit", "-qm", "branch edit")
+        (self.repo / "big.py").write_text("".join("main line %d of a long change\n" % i for i in range(2500)))
+        self.git("add", "big.py"); self.git("commit", "-qm", "main edit"); self.git("push", "-q", "origin", "main")
+        before = v.git(self.wt, "rev-parse", "HEAD")
+        judged = self.root / "judge.calls"
+        r = self.launch(CLEAN_REVIEWS="1", VENDOR_MERGE_RUN="", MERGE_TURN="resolve", MERGE_JUDGE_CALLS=str(judged))
+        s = json.loads(self.record.read_text())
+        self.assertEqual((s["outcome"], s.get("hold_code")), ("held", "merge"), r.stdout + r.stderr)
+        self.assertIn("no judge is possible (antigravity", s["end_reason"])
+        self.assertFalse(self.audit.exists() and [c for c in self.calls() if c["mode"] == "merge"], "no merge turn")
+        self.assertFalse(judged.exists())
+        self.assertEqual(self.ledger(), [])
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before)
+
+    def test_a_builder_rows_real_agy_judge_not_ready_holds_before_its_turn(self):
+        # findings 6 and 7: with no stand-in, this host declaring both CLIs, a codex builder's judge is a real agy
+        # turn, asked its pre-flight before the merge turn is paid; here agy is not installed, so the merge holds
+        p = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/features"
+        text = p.read_text()
+        self.addCleanup(p.write_text, text)
+        p.write_text("laptop:codex,agy\n")
+        VendorTests.module_conflict(self)
+        before = v.git(self.wt, "rev-parse", "HEAD")
+        r = self.launch(CLEAN_REVIEWS="1", VENDOR_MERGE_RUN="", VENDOR_CHECK=self.only_check, MERGE_TURN="resolve",
+                        VENDOR_MERGE_JUDGE="")
+        s = json.loads(self.record.read_text())
+        self.assertEqual((s["outcome"], s.get("hold_code")), ("held", "merge"), r.stdout + r.stderr)
+        self.assertIn("its judge (antigravity, %s) is not ready here" % v.model_for("antigravity"), s["end_reason"])
+        self.assertFalse(self.audit.exists() and [c for c in self.calls() if c["mode"] == "merge"], "no merge turn")
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before)
+
     def nontext_conflict(self, kind, suffix):
         """Real non-text and attributed text conflicts, with literal path names."""
         path = "conflict [%s-%s].dat" % (kind, suffix)
@@ -5278,18 +5393,30 @@ sys.exit(m.main())
         # Delegate `--only` (the merge turn's sandboxed call) to the real bin/check with HOME walled off (0o555) and ps
         # refused (as macOS Seatbelt refuses setuid /bin/ps), so real bin/check fails immediately if CHECK_SLOT_DIR,
         # --out, pass memory or pstart still depend on HOME or /bin/ps instead of the worktree's .merge-check-* folder.
+        # S14's launcher proves the staged merge with its own check (merge_check, `--out <scratch>/check/check-N`):
+        # the launcher is no vendor sandbox, so its run takes the host's shared slots and pass memory under the real
+        # HOME, and the wall is the turn's alone (fix round 2: walling it too made the launcher's check refuse). Every
+        # other `--only` call, the turn's, keeps the wall; the log proves each road ran.
         ro_home = self.root / "ro-home"
         ro_home.mkdir(); ro_home.chmod(0o555)
         nops = self.root / "no-ps-bin"
         nops.mkdir()
         (nops / "ps").write_text("#!/bin/sh\nexit 1\n")
         (nops / "ps").chmod(0o755)
+        roads = self.root / "check-roads.txt"
         wrap = self.root / "real-only-check"
         wrap.write_text('#!/bin/sh\n'
+                        'prev=""; only=""; launcher=""\n'
                         'for a in "$@"; do\n'
-                        '  if [ "$a" = --only ]; then PATH="%s:$PATH" HOME="%s" CHECK_LOGS="%s/logs" exec "%s" "$@"; fi\n'
+                        '  [ "$a" = --only ] && only=1\n'
+                        '  if [ "$prev" = --out ]; then case "$a" in */check/check-[0-9]*) launcher=1 ;; esac; fi\n'
+                        '  prev="$a"\n'
                         'done\n'
-                        'exit 0\n' % (nops, ro_home, ro_home, B / "check"))
+                        '[ -n "$only" ] || exit 0\n'
+                        'if [ -n "$launcher" ]; then echo launcher >> "%s"; exec "%s" "$@"; fi\n'
+                        'echo turn >> "%s"\n'
+                        'PATH="%s:$PATH" HOME="%s" CHECK_LOGS="%s/logs" exec "%s" "$@"\n'
+                        % (roads, B / "check", roads, nops, ro_home, ro_home, B / "check"))
         wrap.chmod(0o755)
         try:
             r = self.launch(VENDOR_MERGE_RUN="", VENDOR_CHECK=str(wrap), MERGE_TURN="addall", CLEAN_REVIEWS="1",
@@ -5302,6 +5429,11 @@ sys.exit(m.main())
         s = self.state()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(s["merge_runs"][-1]["outcome"], "merged", r.stdout + r.stderr)
+        # the turn's suite ran behind the wall, and the launcher's own proof ran after it on the host's road
+        took = roads.read_text().split()
+        self.assertIn("launcher", took, r.stdout + r.stderr)
+        self.assertIn("turn", took[:took.index("launcher")], r.stdout + r.stderr)
+        self.assertEqual(self.ledger()[-1]["check"], "passed", r.stdout + r.stderr)
         merged = s["merge_runs"][-1]["head"]
         self.assertEqual(cmd("git", "-C", self.wt, "merge-base", "--is-ancestor", tip, merged).returncode, 0)
         tree_files = v.git(self.wt, "ls-tree", "-r", "--name-only", merged)
@@ -7460,9 +7592,11 @@ assert len(line.encode())<=65536, 'serialized message exceeded the byte guard'
 event=json.loads(line)
 assert event['event']=='user' and event['message']['role']=='user'
 prompt=event['message']['content']; assert len(prompt.encode())<=65536
-review='name: reviewer' in prompt or 'name: code-reviewer' in prompt or 'You reformat a review' in prompt
+judging=prompt.startswith('You judge one git merge.')   # queue-no-eat S14: a merge judge, read-only as a reviewer
+review='name: reviewer' in prompt or 'name: code-reviewer' in prompt or 'You reformat a review' in prompt or judging
 mode='review' if review else ('resume' if '--conversation' in flags else 'build')
 if 'You are its merge turn' in prompt: mode='merge'
+if judging: mode='judge'
 if mode=='resume' and 'are not yet read' in prompt: mode='continue'   # vendor-foreground's one continuation
 # a reviewer gets no git dir to write; the builder's commits in a linked worktree need its git folders
 assert ('--add-dir' not in flags) if review else (flags.get('--add-dir') and all(pathlib.Path(d).is_dir() for d in flags['--add-dir'])), (mode, flags)
@@ -7519,7 +7653,12 @@ if mode=='merge':   # merge-hold-heal D1-B: a fresh turn of the builder's own CL
          'usage':{'input_tokens':7,'output_tokens':3},'num_turns':1}})
     sys.exit(0)
 if review:
-    if 'name: code-reviewer' in prompt: text='[]'
+    if judging:   # its verdict line last, as remedy.verdict_of reads it; MERGE_JUDGE pass (the default) or fail
+        what=os.environ.get('MERGE_JUDGE','pass')
+        text='Read the three diffs.\n'+json.dumps({'main':'kept','branch':'kept' if what=='pass' else 'lost',
+                                                   'verdict':'pass' if what=='pass' else 'fail',
+                                                   'why':'the agy stand-in said '+what})
+    elif 'name: code-reviewer' in prompt: text='[]'
     elif 'You reformat a review' in prompt: text='NO_FINDINGS'
     elif 'fresh verifier' in prompt:
         text='f.py:1 — [S2] bad result\nverdict: WRONG\nevidence: bad input produces bad output\nfix: write fixed'
@@ -7987,6 +8126,70 @@ class AntigravityTests(unittest.TestCase):
 
     def test_a_builder_rows_merge_no_other_model_may_judge_holds(self):
         VendorTests.builder_no_judge_holds(self)
+
+    def both_declared(self):
+        p = Path(os.environ['REGATTA_CONFIG']) / 'wharf-runs/features'
+        text = p.read_text()
+        self.addCleanup(p.write_text, text)
+        p.write_text('laptop:agy,codex\n')
+
+    def test_a_builder_rows_merge_is_judged_by_a_real_codex_turn(self):
+        # S14 fix round 2 (the review's test gap): no stand-in, this host declaring both CLIs, so an agy builder's merge
+        # is judged by a real read-only codex turn (merge_judge, v.turn(review=True)), the codex stand-in answering
+        self.both_declared()
+        VendorTests.module_conflict(self)
+        r = self.launch(CLEAN_REVIEWS='1', VENDOR_MERGE_RUN='', VENDOR_CHECK=self.only_check, MERGE_TURN='resolve',
+                        VENDOR_MERGE_JUDGE='')
+        s = json.loads(self.record.read_text())
+        self.assertEqual(s['outcome'], 'clean', r.stdout + r.stderr)
+        row = json.loads((self.repo / '.git/claude/merge-runs.json').read_text())[-1]
+        self.assertEqual((row['outcome'], row['judge']['cli'], row['judge']['verdict'], row['judge']['model']),
+                         ('merged', 'codex', 'pass', v.model_for('codex')))
+        self.assertEqual(len([c for c in VendorTests.calls(self) if c['mode'] == 'judge']), 1)
+
+    def test_a_builder_rows_merge_a_real_codex_judge_fails_holds(self):
+        self.both_declared()
+        VendorTests.module_conflict(self)
+        before = v.git(self.wt, 'rev-parse', 'HEAD')
+        r = self.launch(CLEAN_REVIEWS='1', VENDOR_MERGE_RUN='', VENDOR_CHECK=self.only_check, MERGE_TURN='resolve',
+                        VENDOR_MERGE_JUDGE='', MERGE_JUDGE='fail')
+        s = json.loads(self.record.read_text())
+        self.assertEqual((s['outcome'], s.get('hold_code')), ('held', 'merge'), r.stdout + r.stderr)
+        self.assertIn('the judge (codex, %s) did not pass the merge (fail)' % v.model_for('codex'), s['end_reason'])
+        self.assertEqual(v.git(self.wt, 'rev-parse', 'HEAD'), before)
+
+    def test_an_agy_merge_judge_turn_answers_its_verdict_line(self):
+        # the codex class has no agy fixture, so the agy judge's road is driven here as run-vendor's merge_judge drives
+        # it: one fresh read-only turn whose last line is the verdict
+        import remedy
+        prompt = remedy.JUDGE_PROMPT % ('+main line', '+branch line', '+main line\n+branch line')
+        for what, verdict in (('pass', 'pass'), ('fail', 'fail')):
+            with self.subTest(what), patch.dict(os.environ, MERGE_JUDGE=what):
+                answer = v.turn('antigravity', self.wt, prompt, model=v.model_for('antigravity'), effort='high',
+                                review=True, timeout=120)['last_answer']
+                self.assertEqual(remedy.verdict_of(answer)[0], verdict, answer)
+        self.assertEqual([c['mode'] for c in VendorTests.calls(self)], ['judge', 'judge'])
+
+    def test_a_judges_login_that_will_not_start_is_the_hosts(self):
+        # finding 6: a vendor judge whose login will not start after its pre-flight passed gives no result: the host's
+        # (the build waits, the tip's merge run `unjudged`), never a hold that spends the tip
+        self.both_declared()
+        VendorTests.module_conflict(self)
+        before = v.git(self.wt, 'rev-parse', 'HEAD')
+        real = v.turn
+
+        def turn(cli, wt, prompt, **kw):
+            if prompt.startswith('You judge one git merge.'):
+                raise v.LoginRefused('the codex login row moved (fixture)')
+            return real(cli, wt, prompt, **kw)
+        with patch.object(v, 'turn', turn):
+            r = self.launch(CLEAN_REVIEWS='1', VENDOR_MERGE_RUN='', VENDOR_CHECK=self.only_check, MERGE_TURN='resolve',
+                            VENDOR_MERGE_JUDGE='')
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        rows = json.loads((self.repo / '.git/claude/merge-runs.json').read_text())
+        self.assertEqual([x['outcome'] for x in rows], ['unjudged'])
+        self.assertIn('the codex login row moved (fixture)', rows[-1]['why'])
+        self.assertEqual(v.git(self.wt, 'rev-parse', 'HEAD'), before)
 
     def test_a_limit_before_the_merge_turn_spends_no_merge_run(self):
         # the round-1 review: agy's limits refuse before its CLI starts, so no model saw the merge: the build holds
