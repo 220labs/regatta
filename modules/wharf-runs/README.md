@@ -803,14 +803,19 @@ launcher; both stay in `macos`.
 a file guard, `{ [ ! -f F ] || bash <module>/tests/check.sh; }` (keel's and helm's), the guard on each shard. Both Actions matrices
 read `share.sh linux-ids`; CircleCI's static matrix must match `.github/ci/linux-ids`.
 
-## The remedy run
+## The judged merge run
 
-A queue build whose `--after` start meets a merge conflict with main gets one remedy run (`bin/remedy.py`, queue-no-eat S14,
-D3-B and D4-A of `docs/queue-no-eat-2026-11-16.md`; `wharf-runs/step-remedies`, default 1): a resolver turn in a
-throwaway clone behind vendorbox's writes wall, the launcher's own commit and main's check line judged from the clone,
-then a judge on another model reading the three diffs in a fresh bare repo. Only a merge the judge passed reaches the
-branch, by fast-forward to that commit; a hold parks the step with S11's dry-merge wake. A vendor build and a landing
-get none.
+A build whose start meets a merge conflict with main takes one merge run (ships-default S2: `dispatch`'s
+`merge_conflict` on the `--after` and base-merge roads, or a vendor build's own launcher), one per branch and main
+tip (`.git/claude/merge-runs.json`). Its resolver is a Claude merge run (`claude-sonnet-5-5`, started by `dispatch
+--start`) or, on a builder row, one turn of the build's own CLI. The launcher, never the resolver, proves the
+worktree's state, runs the conflicted modules' suites through `check --only`, then asks a judge of another model to
+read main's, the branch's and the merge's diffs against the merge base (`bin/remedy.py`, queue-no-eat S14, D4-A of
+`docs/queue-no-eat-2026-11-16.md`): Opus over the Claude merge run, the other vendor's CLI over a builder's, never a
+Claude on a builder row (run-vendor's `MERGE_JUDGES`). Only a `pass` with both sides kept is committed; a failed
+check, `fail` or `unsure` holds and the step parks in `merge-conflict` with S11's dry-merge wake. Where no other model
+may judge, the merge holds; a judge that gave no result is the host's failure, and the tip's run is not spent. A
+person's merge state (a merge already open, a merge run left alive) parks as `merge-left`.
 
 ## Vendor builds
 

@@ -25,6 +25,12 @@
 
 - The overlay-reference inventory includes shakedown's synthetic guest marker and its required config keys.
 
+- queue-no-eat S14: `vendorbox`'s clone box counts hard links by inode, so two names of one file inside the clone (a
+  resolver's own `ln`) no longer refuse the next box over it, while a link out still does; a clone folder the walk
+  cannot list is refused (`Refused`, not a raw PermissionError). The writes wall opens the devices fence.py's seatbelt
+  does (`/dev/fd`, the random devices, a pty; `/dev/shm` on Linux), so a turn or check writing `>/dev/stderr` behind
+  it no longer fails. Its first caller is wharf-runs' merge judge (`bin/remedy.py`).
+
 - queue-no-eat S11: `vendorbox` learns the tree kind `clone` and the wall `writes`, always together: the turn and its
   children write in the clone and the turn's temp folder only (Landlock on Linux, the seatbelt on macOS), and a host
   that cannot raise the wall starts nothing. It bounds writes, not reads or the network, and on Linux not a file's mode, owner, times or xattrs (Landlock
@@ -33,11 +39,6 @@
 
 - The login table shares token-host exclusion validation and node identity matching between
   delivery and diagnostics, distinguishing absent identity configuration from unreadable state.
-- queue-no-eat S14: `vendorbox`'s clone box counts hard links by inode, so two names of one file inside the clone
-  (a resolver's own `ln`) no longer refuse the next box over it, while a link out still does; a clone folder the walk
-  cannot list is refused (`Refused`, not a raw PermissionError). The writes wall's cases pass on macOS, where the
-  seatbelt refuses the hard link out itself. The wall opens the devices fence.py's seatbelt does (`/dev/fd`, the
-  random devices, a pty; `/dev/shm` on Linux), so a check writing `>/dev/stderr` behind it no longer fails.
 
 - agents-md-cap: the core's check caps AGENTS.md at 20,000 bytes (it loads into every session; skipped where
   there is none, the public twin), and `classes.sh` reads the gated `bin/` tools from `docs/contract/autofinish.md`'s
@@ -46,11 +47,6 @@
 
 - Core finder fixtures resolve their temporary root, keeping sibling checkout expectations consistent
   when the temp directory is reached through a symlink; a linked-root regression covers every platform.
-
-- queue-no-eat S11: `vendorbox` learns the tree kind `clone` and the wall `writes`, always together: the turn and its
-  children write in the clone and the turn's temp folder only (Landlock on Linux, the seatbelt on macOS), and a host
-  that cannot raise the wall starts nothing. It bounds writes, not reads or the network, and a clone holding a file with a
-  second hard link is refused. No tool uses it yet; its cases have run on Linux only.
 
 - agy-two-logins S2: `login_road.builder_home`, the home a vendor builder takes an owner's row in (native for the
   owner's native row, else `.regatta-logins/<label>/<dir>`), one rule for account-tokens' delivery and builder-host's
