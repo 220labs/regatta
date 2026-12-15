@@ -16,8 +16,10 @@
   not on the job's PATH, a usage limit or login error, the CLI not starting) holds the pass with one line, spending no
   pull request's tries; a reply is cut under GitHub's body limit, and says so. A kept reply posts with the trust the
   pass judges then, survives an unarmed pass, gives up after three refused posts (`post-gave-up`), and is dropped with
-  a line and a `kept-dropped` row when the thread moved, it landed after all, or the owner's `--round` answers it; only
-  the CLI's account-wide errors hold the pass, and a round held 36 passes on one fingerprint counts as a failed one.
+  a line and a `kept-dropped` row when the thread moved, it landed after all, one of ours answered by hand since its
+  round, or the owner's `--round` or go round has paid for the answer that replaces it (a held one leaves it owed);
+  only the CLI's account-wide errors hold the pass (any "You've hit your … limit": 5-hour, weekly, a model's, spend),
+  and a round held 36 passes on one fingerprint counts as a failed one. The suite brings its own stand-in `claude`.
   `tests/ops_prs.sh`.
 
 - Queue no-eat S10: `hosts` carries a running queue job's uncertainty flag and unseen age to the board.

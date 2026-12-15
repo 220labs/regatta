@@ -373,7 +373,7 @@ def gate_flags(o):
 
 # an error the CLI prints for every round alike (a usage limit, a login): no try spent on one pull request. Only the
 # CLI's account-wide phrases: a bare "limit" would hold the pass on one pull request's own error (a context limit)
-HOLD_ERROR = re.compile(r"usage limit|hit your (?:usage |session )?limit|rate.?limit|credit balance|usage credits|"
+HOLD_ERROR = re.compile(r"usage limit|hit your (?:[\w'’-]+ ){0,3}limit|rate.?limit|credit balance|usage credits|"
                         r"/login|not logged in|logged out|invalid api key|oauth token|authenticat|overloaded|\b529\b",
                         re.I)
 
@@ -759,11 +759,11 @@ def prs(o, now=None, dry=False, only=None, say=print):
         trust = trusted(cfg, us, pr, slug)   # judged now: a kept reply posts with today's trust, never its round's
         if left_alone(pr, rec, fp, sha, go, only):
             continue
-        if live and isinstance(rec.get("pending"), dict):
-            if only:   # the owner's round answers the same activity: the kept reply is dropped, never posted twice
-                drop_pending(o, url, fp, rec, "the owner's --round answers it", say)
-            else:
-                post_pending(o, url, slug, n, entries, fp, us, rec, trust, say)
+        # the owner's --round, or a go not yet spent, answers the same activity: its round drops the kept reply once
+        # it has paid for an answer (take_round), so a held or failed round leaves it owed, never posted twice
+        replaced = only or (not baseline and go and go[0] != rec.get("go_spent"))
+        if live and isinstance(rec.get("pending"), dict) and not replaced:
+            post_pending(o, url, slug, n, entries, fp, us, machine, rec, trust, say)
         if baseline:
             rec["fp"], rec["sha"] = fp, sha
             if go:
@@ -864,14 +864,18 @@ def drop_pending(o, url, fp, rec, why, say, act="kept-dropped"):
     log(o, url=url, act=act, fp=fp, why=why)
 
 
-def post_pending(o, url, slug, n, entries, fp, us, rec, trust, say):
+def post_pending(o, url, slug, n, entries, fp, us, machine, rec, trust, say):
     """Post the reply a refused post left (take_round kept it): once, unless the thread moved since the round (a new
-    round answers that) or the reply is on the thread already; with `trust` as the pass judges it now (a login
+    round answers that), one of ours other than the machine wrote since (our words move no fingerprint: the owner
+    answered by hand), or the reply is on the thread already; with `trust` as the pass judges it now (a login
     dropped from prs.json since the round gets no APPROVE); dropped after ROUND_TRIES refused posts (a locked
     thread, an archived repo refuse it for good)."""
     pend = rec["pending"]
     if pend.get("fp") != fp:
         return drop_pending(o, url, fp, rec, "the thread moved since its round (a new round answers it)", say)
+    if pend.get("at") and any(who in us and who != machine and ts > iso(pend["at"])
+                              for ts, who, _, _, _, _ in entries):
+        return drop_pending(o, url, fp, rec, "one of ours answered on the thread since its round", say)
     if posted(entries, pend.get("mark") or "", us):
         return drop_pending(o, url, fp, rec, "it is on the thread already", say)
     try:
@@ -968,6 +972,9 @@ def take_round(o, cfg, who, url, seen, trust, rec, now, say, save=lambda: None, 
             log(o, url=url, act="round-gave-up", fp=fp, tries=tries, why=why)
         return True
     rec.pop("fail", None)
+    if isinstance(rec.get("pending"), dict):   # paid for: this round's answer replaces the kept reply
+        drop_pending(o, url, fp, rec, "the owner's --round answers it" if only else "the owner's go round answers it",
+                     say)
     last_sha = rec.get("sha")
     rec["fp"], rec["summary"] = fp, ans["summary"][:300]
     if go:
@@ -992,7 +999,7 @@ def take_round(o, cfg, who, url, seen, trust, rec, now, say, save=lambda: None, 
             # retried), nor the owner's --round's reply (the owner saw the refusal)
             if not only:
                 rec["pending"] = {"fp": fp, "mark": mark, "reply": ans["reply"], "event": ans["event"], "sha": sha,
-                                  "ours_pr": ours_pr, "note": note, "n": 0}
+                                  "ours_pr": ours_pr, "note": note, "n": 0, "at": now}
                 rec["updated"] = None
             log(o, url=url, act="post-failed", fp=fp, why=str(e)[:200])
     rec["sha"] = sha

@@ -26,6 +26,11 @@ ops = importlib.util.module_from_spec(spec)
 loader.exec_module(ops)
 P = ops.ops_prs
 fails = 0
+# a stand-in CLI from the start: gate_flags refuses a CLAUDE_BIN not on PATH, so no case may lean on the host's claude
+with open(os.path.join(T, "claude"), "w") as f:
+    f.write("#!/bin/sh\ncat >/dev/null\nprintf '{}'\n")
+os.chmod(os.path.join(T, "claude"), 0o755)
+os.environ["CLAUDE_BIN"] = os.path.join(T, "claude")
 
 
 def check(got, want, what):
@@ -740,9 +745,44 @@ rc, out = run()
 check((len(ROUNDS), len(WRITES), "on the thread already" in out), (0, 0, True),
       "the kept reply landed despite the refusal: dropped with a line, nothing posted")
 
+# a --round that is held leaves the kept reply owed; the next pass posts it
+check(kept(107), True, "a kept reply")
+P.run_round = lambda o, text: (ROUNDS.append(text), (None, 0.0, P.HELD + "claude -p: You've hit your weekly limit"))[1]
+rc, out = run(only=U % 107)
+P.run_round = run_round
+check((len(WRITES), bool(rec(107).get("pending")), log_rows(107, "kept-dropped")), (0, True, []),
+      "a held --round drops nothing: the kept reply stays owed")
+run()
+check((len(ROUNDS), len(WRITES), rec(107).get("pending")), (0, 1, None), "…and the next pass posts it")
+
+# the owner's go round replaces a kept reply: its own reply posts, the kept one is dropped, never posted after it
+check(kept(108), True, "a kept reply")
+go_pr = dict(pr(108), assignees=[{"login": "acct-bot"}])   # the machine assigned by the owner: a go
+go_ev = {"id": 908, "event": "assigned", "actor": {"login": "acct-owner"}, "assignee": {"login": "acct-bot"},
+         "created_at": "2026-12-14T03:00:00Z"}
+go_thread = {108: [c("acct-stranger", "base"), c("acct-stranger", "ask", "2026-12-14T02:00:00Z")]}
+world([go_pr], comments=go_thread, events={108: [go_ev]}, updated="q4")
+rc, out = run()
+check((len(ROUNDS), len(WRITES), rec(108).get("pending"), len(log_rows(108, "kept-dropped"))), (1, 1, None, 1),
+      "a go round on a kept reply: one round, one post, the kept reply dropped with a row")
+world([go_pr], comments=go_thread, events={108: [go_ev]}, updated="q5")
+run()
+check(WRITES, [], "…and the stale kept reply never posts after it")
+
+# a kept reply is dropped when one of ours answered by hand since its round (our words move no fingerprint)
+check(kept(109), True, "a kept reply")
+world([pr(109)], comments={109: [c("acct-stranger", "base"), c("acct-stranger", "ask", "2026-12-14T02:00:00Z"),
+                                 c("acct-owner", "answered by hand", "2099-01-01T00:00:00Z")]}, updated="q3")
+rc, out = run()
+check((len(ROUNDS), len(WRITES), "one of ours answered" in out, len(log_rows(109, "kept-dropped"))), (0, 0, True, 1),
+      "the owner answered by hand: the kept reply is dropped with a line, nothing posted")
+
 # only the CLI's account-wide phrases hold; a hold one PR brings on is bounded
 for text, want in (("Claude AI usage limit reached|1797300000", True), ("Not logged in · Please run /login", True),
-                   ("Credit balance is too low", True), ("API Error: Repeated 529 Overloaded errors", True),
+                   ("Credit balance is too low", True), ("You've hit your 5-hour limit · resets 4:20am", True),
+                   ("You’ve hit your weekly limit · resets Mon 9am", True), ("You've hit your Opus limit · resets 3pm", True),
+                   ("You've hit your monthly spend limit", True), ("You've hit your session limit", True),
+("API Error: Repeated 529 Overloaded errors", True),
                    ("input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000", False),
                    ("API Error: 413 payload exceeds size limit", False)):
     check(bool(P.HOLD_ERROR.search(text)), want, "HOLD_ERROR on %r" % text[:40])
