@@ -407,12 +407,14 @@ says what every pool is, `wharf/ci-pools.json`, and `ci-provider --garm apply` a
 - GARM v0.2.2 and its Incus and GCP providers v0.1.6 are pinned by URL and sha256 in `settings/tools.json`'s
   `garm` section, apart from the quality gate's `tools`.
 
-`ci-provider REPO --garm image POOL --out DIR [--dry-run]` renders an image context locally, without fetching
+`ci-provider REPO --garm image POOL --out DIR [--install-dir DIR] [--dry-run]` renders an image context locally, without fetching
 or contacting a host. It uses the local `refs/remotes/origin/main`, the same lockfile archive, pinned runner,
 Containerfile and tool cache as `--runner seed`; an absent seed refuses the render. Dry-run writes nothing.
-The checkout must be the one the pools file serves, since the bake holds its whole history. Render into (or copy
-to) a folder root alone owns and writes, such as `/opt/garm-images/POOL`: the weekly unit runs it as root, and
-`image.sh` refuses any other. Review `DIR/image.sh`'s plan; its `--apply` bake is an owner/installed weekly timer action on a native Linux host.
+The checkout must be the one the pools file serves, since the bake holds its whole history. Copy the rendered
+folder to the one root alone owns and writes, `--install-dir` (default `/opt/garm-images/POOL`): the weekly unit
+runs `image.sh` as root from there, and `image.sh` refuses, before it reads `image.env`, a folder holding a link
+or a file another login owns or may write. Two enabled pools on one GCE family or one Incus alias are refused:
+each bake keeps one rollback, which the other's prune would delete. Review `DIR/image.sh`'s plan; its `--apply` bake is an owner/installed weekly timer action on a native Linux host.
 Incus imports a cloud-init container in the provider's project. GCE captures an existing clean, dedicated builder
 in `GCE_IMAGE_PROJECT`, named by `GCE_BUILDER` and `GCE_ZONE`; it creates no VM. The builder must already be
 on matching-architecture Ubuntu 26.04 with cloud-init and its boot disk named after the VM. The bake starts
@@ -436,7 +438,9 @@ the guest off (GARM still reaps it one bootstrap timeout later), while the callb
 are best-effort. A GCE pool's bake waits for its builder: one builder bakes one pool at a time. A moved runner version falls
 back to its GARM download. GCE's image enables a root timer with `OnBootSec=75min` (R22) and loses Ubuntu's LXD installer. Both images mask
 apt's daily timers and the tmpfs `/tmp`, which would count suites' files against R6's RAM. On the Incus profile,
-enable `security.nesting=true` for suites that create user namespaces; retain unprivileged containers.
+enable `security.nesting=true` for suites that create user namespaces, and `boot.autostart=false`: after a reboot
+Incus would restart GARM's guests without a listener, holding the slots the floor needs, so the floor refuses its
+tick while a GARM guest lacks it; retain unprivileged containers.
 
 The fixed host's root `garm-floor.timer` runs `lib/garm_floor.py`, installed with `garm.py` and `runner_add.py`
 under `/opt/garm-floor`. `/etc/garm-floor.json` holds `pools_file` (the deployed pools file), `pool`, `login`

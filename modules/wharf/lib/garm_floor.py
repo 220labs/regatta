@@ -201,7 +201,14 @@ def tick(config, state_path, apply=False):
     if not isinstance(instances, list) or any(not isinstance(i.get("name"), str) or
                                             "status" not in i or i.get("type") != "container" for i in instances):
         raise ValueError("unreadable Incus instances")
-    running = {i["name"] for i in instances if i["status"] == "Running"}
+    # After a reboot Incus restores each guest's last state unless its profile says boot.autostart=false:
+    # GARM's guests would come back Running with no listener (the install template starts it once, never
+    # enables it), holding the room the floor needs in the very outage it exists for, and never reaped.
+    loose = sorted(i["name"] for i in instances if i.get("config", {}).get("user.runner-pool-id")
+                   and (i.get("expanded_config") or {}).get("boot.autostart") != "false")
+    if loose:
+        raise ValueError("GARM's Incus profile must set boot.autostart=false: %s" % ", ".join(loose[:3]))
+    running ={i["name"] for i in instances if i["status"] == "Running"}
     online = {n for n, r in runners.items() if n in running and r.get("status") == "online" and
               n.startswith(pool["name"] + "-") and tags <= garm.lowered([x["name"] for x in r["labels"]])}
     healthy = len(online)

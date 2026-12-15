@@ -17,6 +17,16 @@ import time
 BUILD = r'''#!/bin/bash
 set -euo pipefail
 cd -- "$(dirname "$0")"
+# Root runs this weekly: a folder another login may write, or a link in it, would hand that login root.
+# Judged before image.env is sourced (it is shell); opt and site are the image's own trees, left by a
+# bake that died, and go before they are read. POSIX -perm forms: BSD find refuses GNU's /022, and a
+# find that fails refuses too, never an empty answer read as a clean folder.
+if [ "$(id -u)" = 0 ]; then
+  bad=$(find . \( -path ./opt -o -path ./site \) -prune -o \
+    \( -type l -o ! -uid 0 -o -perm -020 -o -perm -002 \) -print -quit) ||
+    { echo "refused: $PWD unreadable" >&2; exit 2; }
+  [ -z "$bad" ] || { echo "refused: $PWD must be root's alone (chown -R root:root, chmod -R go-w; no links)" >&2; exit 2; }
+fi
 . ./image.env
 if [ "${1:-}" != --apply ]; then
   echo "plan: verify runner; bake tools, locks and seed; export $kind $arch image $image"
@@ -28,12 +38,6 @@ if [ -n "${CLAUDE_UNATTENDED:-}${REGATTA_UNATTENDED:-}${AUTOFINISH_CALLER_UNATTE
 fi
 case $(uname -m) in aarch64|arm64) native=arm64 ;; x86_64) native=amd64 ;; *) exit 2 ;; esac
 [ "$native" = "$arch" ] || { echo "bake $arch on its native host" >&2; exit 2; }
-# Root runs this weekly: a folder another login may write would hand that login root. (opt and site are
-# the image's own trees, left by a bake that died, and go before they are read.)
-if [ "$(id -u)" = 0 ] && [ -n "$(find . \( -path ./opt -o -path ./site \) -prune -o \
-    \( ! -uid 0 -o -perm /022 \) ! -type l -print -quit)" ]; then
-  echo "refused: $PWD must be root's alone (chown -R root:root, chmod -R go-w)" >&2; exit 2
-fi
 exec 9>image.lock
 flock -n 9 || exit 0
 curl --retry 3 -fsSL "$runner_url" -o runner.tar.gz.new
@@ -139,12 +143,32 @@ cloud-init clean --logs --machine-id
 ''' % MASKED
 
 
-def render(ci, repo, doc, name, out, dry=False):
+def bake_place(ci, doc, pool, provider, install_dir):
+    """The folder root's weekly unit runs image.sh from, refused where the bake would undo another's."""
+    # Each bake keeps its image and the one before it (a rollback). Two pools baking into one GCE family
+    # or one Incus alias would each prune the other's: the week's second bake deletes the rollback. A disabled
+    # pool counts too: its installed weekly unit bakes on (image.sh never reads the pools file).
+    kind, project = provider["kind"], provider.get("project_name", "default")
+    for other in doc["pools"]:
+        theirs = doc["providers"][doc["hosts"][other["host"]]["provider"]]
+        if (other["name"] != pool["name"] and other.get("image") == pool["image"]
+                and theirs["kind"] == kind and theirs.get("project_name", "default") == project):
+            raise ci.Refusal("pools %s and %s bake into one image (%s): give each pool its own family or alias"
+                             % (pool["name"], other["name"], pool["image"]))
+    # The weekly unit runs image.sh as root from the folder the owner installs, never the render folder.
+    place = Path(install_dir or "/opt/garm-images/%s" % pool["name"])
+    if not place.is_absolute():
+        raise ci.Refusal("--install-dir must be absolute: %s" % place)
+    return place
+
+
+def render(ci, repo, doc, name, out, dry=False, install_dir=None):
     pool = next((p for p in doc["pools"] if p["name"] == name), None)
     if pool is None:
         raise ci.Refusal("unknown image pool: %s" % name)
     provider = doc["providers"][doc["hosts"][pool["host"]]["provider"]]
     arch, kind = pool["os_arch"], provider["kind"]
+    install_dir = bake_place(ci, doc, pool, provider, install_dir)
     if kind == "incus" and provider.get("instance_type", "container") != "container":
         # The bake imports a container rootfs and moves the pool's alias: a VM pool would fail every create.
         raise ci.Refusal("Incus image bake makes container images; %s's provider runs virtual machines" % name)
@@ -210,7 +234,7 @@ CMD ["/sbin/init"]
              "image-rebuild-%s.service" % name: (
                  # Only a GCE bake reads the builder's values: systemd fails a unit whose file is missing.
                  "[Service]\nType=oneshot\nTimeoutStartSec=3600\n%sExecStart=%s/image.sh --apply\n"
-                 % ("EnvironmentFile=/etc/garm-images.env\n" if kind == "gcp" else "", Path(out).absolute())),
+                 % ("EnvironmentFile=/etc/garm-images.env\n" if kind == "gcp" else "", install_dir)),
              "image-rebuild-%s.timer" % name: "[Timer]\nOnCalendar=weekly\nPersistent=true\n[Install]\nWantedBy=timers.target\n"}
     # Dry means no output directory, bundle, archive, fetch, build or remote call.
     if dry:

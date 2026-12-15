@@ -86,6 +86,9 @@ class Images(unittest.TestCase):
                 # Only a GCE bake reads the builder's values; systemd fails a unit whose file is missing.
                 unit = (out / ("image-rebuild-%s.service" % name)).read_text()
                 self.assertEqual("EnvironmentFile=/etc/garm-images.env" in unit, name == "rent-a")
+                # Root's unit runs the installed copy, never the render folder.
+                self.assertIn("ExecStart=/opt/garm-images/%s/image.sh --apply" % name, unit)
+                self.assertNotIn(str(out), unit)
                 self.bake_with_stubs(out, "aarch64" if arch == "aarch64" else "x86_64", root)
                 self.assertIn("COPY garm-fence.nft /opt/garm-fence.nft", (out / "Containerfile").read_text())
                 for text in (prepare, (out / "Containerfile").read_text()):
@@ -101,6 +104,31 @@ class Images(unittest.TestCase):
             self.assertIn("serves acct-o/repo-x", err.getvalue())
             self.assertFalse((root / "other").exists())
             git("remote", "set-url", "origin", "https://github.com/acct-o/repo-x.git")
+            # --install-dir names the folder the weekly unit runs; a relative one is refused.
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.cp.main([str(repo), "--garm", "image", "fixed", "--pools", str(pools),
+                                               "--out", str(root / "inst"), "--install-dir", "/srv/bake/fixed"]), 0)
+            self.assertIn("ExecStart=/srv/bake/fixed/image.sh --apply",
+                          (root / "inst" / "image-rebuild-fixed.service").read_text())
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.cp.main([str(repo), "--garm", "image", "fixed", "--pools", str(pools),
+                                               "--out", str(root / "rel"), "--install-dir", "bake/fixed"]), 2)
+            # Two enabled pools on one family each prune the other's rollback: refused.
+            shared = json.loads(json.dumps(doc))
+            shared["pools"].append(dict(shared["pools"][2], name="rent-b"))
+            pools.write_text(json.dumps(shared))
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                self.assertEqual(self.cp.main([str(repo), "--garm", "image", "rent-a", "--pools", str(pools),
+                                               "--out", str(root / "shared"), "--dry-run"]), 2)
+            self.assertIn("bake into one image", err.getvalue())
+            # A disabled pool's installed timer still bakes and prunes: it counts too.
+            shared["pools"][-1]["enabled"] = False
+            pools.write_text(json.dumps(shared))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.cp.main([str(repo), "--garm", "image", "rent-a", "--pools", str(pools),
+                                               "--out", str(root / "shared"), "--dry-run"]), 2)
+            pools.write_text(json.dumps(doc))
             # A pool whose Incus provider runs virtual machines gets no container bake.
             host = doc["pools"][0]["host"]
             doc["providers"][doc["hosts"][host]["provider"]]["instance_type"] = "virtual-machine"
@@ -166,6 +194,15 @@ esac
         if os.getuid():
             self.assertEqual((refused.returncode, log.read_text().count("podman build")), (2, 1), refused.stderr)
             self.assertIn("must be root's alone", refused.stderr)
+            # image.env is shell: a line planted there never runs before the refusal.
+            planted = root / (out.name + ".planted")
+            kept = envfile.read_text()
+            envfile.write_text(kept + "touch %s\n" % planted)
+            refused = subprocess.run(["bash", str(out / "image.sh"), "--apply"], capture_output=True, text=True,
+                                     env=dict(env, PATH=str(root / "asroot") + os.pathsep + env["PATH"]))
+            envfile.write_text(kept)
+            self.assertEqual(refused.returncode, 2, refused.stderr)
+            self.assertFalse(planted.exists())
         if out.name == "rent-a":
             self.assertIn("--architecture ARM64", calls)
             self.assertIn("--family ci-runner-arm64", calls)
@@ -357,7 +394,8 @@ class Floor(unittest.TestCase):
         tags = doc["pools"][0]["tags"] + ["ARM64"]
         def labelled(status, busy):
             return {"status": status, "busy": busy, "labels": [{"name": x} for x in tags]}
-        guest = {"type": "container", "config": {"user.runner-pool-id": "stub"}}
+        guest = {"type": "container", "config": {"user.runner-pool-id": "stub"},
+                 "expanded_config": {"boot.autostart": "false"}}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             pools = root / "pools.json"
@@ -385,6 +423,16 @@ class Floor(unittest.TestCase):
                     patch.object(floor.time, "time", return_value=10000), \
                     patch.object(floor.time, "monotonic", return_value=600), \
                     contextlib.redirect_stdout(io.StringIO()):
+                # A GARM guest Incus would restart after a reboot (no boot.autostart=false on its profile)
+                # holds the floor's room listener-less: the tick refuses, moves nothing, keeps its state.
+                kept = state.read_text()
+                instances.append(dict(guest, name="fixed-loose", status="Running", expanded_config={}))
+                with self.assertRaisesRegex(ValueError, "boot.autostart=false"):
+                    floor.tick(config, state, True)
+                instances.pop()
+                self.assertFalse(any(c[:1] != ["gh"] and c[:2] != ["incus", "list"] for c in calls))
+                self.assertEqual(state.read_text(), kept)
+                calls.clear()
                 # GARM's new listener shows recovery: no floor unit starts.
                 runners["fixed-n1"] = labelled("online", False)
                 instances.append(dict(guest, name="fixed-n1", status="Running"))
@@ -477,7 +525,8 @@ class Floor(unittest.TestCase):
                         floor.tick(config, state, True)
                 self.assertFalse(any("start" in c for c in calls))
                 self.assertEqual(list(floor.RUNTIME_DIR.iterdir()), [])
-                garm_guest = {"type": "container", "config": {"user.runner-pool-id": "stub"}, "status": "Stopped"}
+                garm_guest = {"type": "container", "config": {"user.runner-pool-id": "stub"}, "status": "Stopped",
+                              "expanded_config": {"boot.autostart": "false"}}
                 instances.append(dict(garm_guest, name="fixed-done", created_at="1970-01-01T00:00:00.5Z"))
                 # One GARM may have just created and not yet started, and one of unknown age: never reaped.
                 instances.append(dict(garm_guest, name="fixed-new", created_at="1970-01-01T00:15:00Z"))

@@ -73,8 +73,9 @@ self-hosted runner on a Mac of one's own (the runner Mac), or CircleCI, switched
                                               while the primaries cannot take the Linux share, stopped once
                                               quiet (live: systemctl over ssh; --dry-run the plan); wharf's
                                               README, "Overflow runners"
-    ci-provider REPO --garm image POOL --out DIR [--pools FILE] [--dry-run]
-        Render native Incus/GCE image bake contexts from the local main seed, no remote writes.
+    ci-provider REPO --garm image POOL --out DIR [--install-dir DIR] [--pools FILE] [--dry-run]
+        Render native Incus/GCE image bake contexts from the local main seed, no remote writes;
+        the weekly unit runs image.sh from --install-dir (default /opt/garm-images/POOL).
 
     ci-provider REPO --garm render --out DIR [--pools FILE] [--dry-run]
                                               GARM's config.toml and its providers' files from the pools
@@ -7727,7 +7728,7 @@ def garm_drain(repo, doc, s, path, name, dry):
         raise type(e)("%s; the file is lowered, GARM is not: `--garm apply` writes it" % e) from None
 
 
-def garm_cmd(repo, verb, pools_path, out, pool, dry):
+def garm_cmd(repo, verb, pools_path, out, pool, dry, install_dir=None):
     path = garm_pools_path(pools_path)
     doc = garm_doc(path)
     if verb == "image":
@@ -7737,7 +7738,7 @@ def garm_cmd(repo, verb, pools_path, out, pool, dry):
         if doc["repository"].lower() != s.lower():  # the bake holds this checkout's whole history
             raise Refusal("the pools file serves %s, this checkout is %s: nothing rendered" % (doc["repository"], s))
         try:
-            return garm_images.render(argparse.Namespace(**globals()), repo, doc, pool, out, dry)
+            return garm_images.render(argparse.Namespace(**globals()), repo, doc, pool, out, dry, install_dir)
         except (OSError, subprocess.SubprocessError) as e:
             raise Unreadable("image context unreadable: %s" % e) from None
     if verb == "render":
@@ -7793,6 +7794,8 @@ def main(argv):
     ap.add_argument("--pools", metavar="FILE", help="with --garm: the pools file (default: the config dir's %s)"
                     % garm.POOLS_KEY)
     ap.add_argument("--out", metavar="DIR", help="with --garm render|image: output directory")
+    ap.add_argument("--install-dir", metavar="DIR", help="with --garm image: the root-owned folder the weekly unit "
+                    "runs image.sh from (default /opt/garm-images/POOL)")
     g.add_argument("--pick", action="store_true",
                    help="the lane the repo's check takes, by lighthouse's lanes and budgets (--apply writes it)")
     ap.add_argument("--check", nargs="?", const=True,
@@ -7825,6 +7828,8 @@ def main(argv):
     drain_pool = None
     if (a.pools or a.out) and not a.garm:
         ap.error("--pools and --out go with --garm only")
+    if a.install_dir and a.garm != "image":
+        ap.error("--install-dir goes with --garm image only")
     if a.out and a.garm not in ("render", "image"):
         ap.error("--out goes with --garm render|image only")
     if a.garm in ("drain", "image"):
@@ -7975,7 +7980,7 @@ def main(argv):
             if a.garm in ("plan", "drift") and a.dry_run:
                 ap.error("--garm %s only reads: it takes no --dry-run" % a.garm)
             try:
-                return garm_cmd(repo, a.garm, a.pools, a.out, drain_pool, a.dry_run)
+                return garm_cmd(repo, a.garm, a.pools, a.out, drain_pool, a.dry_run, a.install_dir)
             except Unreadable as e:
                 print("ci-provider: %s" % e, file=sys.stderr)
                 return 3
