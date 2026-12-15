@@ -299,6 +299,21 @@ class ClaimFloor(unittest.TestCase):
         self.assertEqual((e["account"], e["args"]), ("", []))
         self.assertNotIn("inelig_peer", e)
         self.assertFalse(q.refusal_active(e, "buildbox", 400))
+        # 2b'. requeue-skip-wiped / requeue-skip-cleared (2026-12-14): a by-hand requeue's skip (its lid's hour) survives
+        #      the login clear in the same op, on the drop_stale arm and the no-args arm, while the peer's stale skip goes
+        for label, extra in (("skip-drop-stale", {"args": [], "drop_account": True, "drop_stale": True}),
+                             ("skip-no-args", {})):
+            e = dict(id="rq-" + label, state="running", session="s1", running_on=HOST, account="acct-x",
+                     account_why="chain: preserve the inherited login",
+                     args=["--account", "acct-x", "--login-pin", "--account-why", "chain: preserve the inherited login"],
+                     env={}, inelig_peer=250, refused_by={"buildbox": 250}, refused_until={"buildbox": 99999})
+            entries = {"rq": e}
+            changed, res = q.apply_op(entries, dict({"op": "requeue", "key": "rq", "host": HOST, "at": 300, "skip": True,
+                                                     "cond": {"id": e["id"], "session": "s1"}}, **extra))
+            self.assertEqual((changed, res), (True, "requeued"), label)
+            self.assertEqual(e["account"], "", label)
+            self.assertTrue(q.refusal_active(e, HOST, 400), label)
+            self.assertFalse(q.refusal_active(e, "buildbox", 400), label)
         # 2c. a claim's strip clears what was recorded under the stripped login: a refusal at fire puts the entry back
         #     walkable on the peer that had refused it under the old login
         cur = self.entry(id="cl-stale", account="acct-old", account_why="legacy typed login: queued before model-pin-why",

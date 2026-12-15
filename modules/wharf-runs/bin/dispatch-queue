@@ -7560,11 +7560,6 @@ def apply_op(entries, op):
             # S12: the host it prefers is the one handing it back (a lid, a hand): its preference kept, but released,
             # so no other host waits out the grace for a host about to sleep
             cur["prefer_off"] = op["at"]
-        if op.get("skip"):
-            # by hand, before a lid closes: the Mac that handed it back skips it the hour (`refuse`'s skip), or its own
-            # poll or sweep claims it back before the lid shuts. At a sleep none: a DarkWake claims nothing
-            cur["refused_by"] = dict(cur.get("refused_by") or {}, **{op["host"]: op["at"]})
-            cur["refused_until"] = {h: t for h, t in _as_dict(cur.get("refused_until")).items() if h != op["host"]}
         if op.get("args") is not None:
             cur["args"] = op["args"]
             for field in ("model_why", "account_why"):
@@ -7577,6 +7572,13 @@ def apply_op(entries, op):
             cur["args"] = strip_login_args(cur.get("args"))
             cur["account"] = cur["account_why"] = ""
             clear_login_stale(cur)
+        if op.get("skip"):
+            # by hand, before a lid closes: the Mac that handed it back skips it the hour (`refuse`'s skip), or its own
+            # poll or sweep claims it back before the lid shuts. At a sleep none: a DarkWake claims nothing. After the
+            # login block: its clear_login_stale empties refused_by, which wiped this skip in the same op
+            # (requeue-skip-wiped, requeue-skip-cleared, 2026-12-14); another host's stale refusal still goes there
+            cur["refused_by"] = dict(cur.get("refused_by") or {}, **{op["host"]: op["at"]})
+            cur["refused_until"] = {h: t for h, t in _as_dict(cur.get("refused_until")).items() if h != op["host"]}
         if op.get("arm_step") and ARM_STEP.fullmatch(str(op["arm_step"])) and (cur.get("env") or {}).get("DISPATCH_ARM"):
             cur["env"] = dict(cur["env"], DISPATCH_ARM_STEP=op["arm_step"])
         if op.get("force"):
