@@ -116,8 +116,11 @@ registry key, never a path. trim reads every host's rows by its own road (trimli
                                         # builder host must meet the run's own needs and pin; --branch keeps the
                                         # step's arm, --fresh (a --next) draws a new step's own
     buildercoin.py arm WORD [--repo R] [--brief-class C]  # stdout: "<model> <effort> <word> <record json>"; exit 1, why on stdout, for a
-                                        # word that does not read, or with R: the key's window closed today, R fenced, or
-                                        # the drawn arm's weight 0; with R, a vendor arm with no road here is its Opus word
+                                        # word that does not read, or with R: the key or registry unread; exit 3 with R:
+                                        # the key ended or absent, R fenced by its scope; exit 4 with R: the owner's
+                                        # weight of 0, or on a builder row (its keys copies) the key ended or absent, a
+                                        # weight of 0 or a firm fence; with R, a word whose window ended is re-dated, and
+                                        # a vendor arm with no road here is its Opus word
     buildercoin.py row WORD --repo R --branch B --topic T --session S [--account A] [--queue Q] [--brief CLASS]
                        [--started 1|0] [--step STEP]   # the watcher's: 1 busy, 0 never started; none: not known
     buildercoin.py step REPO BRANCH [--local]   # stdout: {step, why}: the step's arm the draw would keep
@@ -133,7 +136,8 @@ registry key, never a path. trim reads every host's rows by its own road (trimli
     buildercoin.py steer                # stdout: {mode, weights, why}: the vendor weights a draw here would read (S5)
 
 Exit 0, or 1 for a word or brief that does not read (or an arm the window or fence refuses at fire time); dispatch
-reads any non-zero, an uncaught error's 1 included, as no arm.
+reads any non-zero, an uncaught error's 1 included, as no arm. `arm --repo` alone also exits 3 (ARM_DEAD) and 4
+(ARM_OWED), which dispatch's arm_redraw reads; every other exit stays "could not tell".
 """
 import argparse
 import contextlib
@@ -239,6 +243,52 @@ def rotation_window(today=None):
     if (today or datetime.date.today()) > end:
         return None, "builder rotation off: it ended %s" % end
     return end, "builder rotation on until %s" % end
+
+
+ARM_DEAD = 3   # `arm --repo`: the word is dead by the owner's word read whole (dispatch's arm_redraw)
+ARM_OWED = 4   # `arm --repo`: the owner's odds weigh the word's arm 0 now; the sweep re-draws it (dispatch's arm_redraw)
+
+
+def builder_row():
+    """True on a builder row (a `wharf-runs/only` or `wharf-runs/builder-source` file, or one that does not read: the
+    narrowing claimable reads, and dispatch-rc's builder test), whose switch and odds may be copies made at make or
+    live layers older than the owner's newest word: never judged there alone (dispatch's arm_redraw hands such a
+    word to the owner's host, ARM_OWED)."""
+    for key in ("wharf-runs/only", "wharf-runs/builder-source"):
+        lines, bad = common.config_read(key)
+        if bad or lines is not None:
+            return True
+    return False
+
+
+def draw_firm(why, owner=False):
+    """True when a draw that gave no word (`_draw`'s why) read the owner's word whole: the switch ended, a firm fence,
+    the odds read and weighing nothing this brief may roll. An unreadable or malformed switch or odds key, a torn
+    registry and the like say nothing of the owner's mind, nor does an absent switch on any host but the owner's (a yard
+    node may lack the key): the sweep's re-draw then keeps the entry's word and its mark (dispatch-queue's
+    owed_redraw_op). OWNER: this host is the dispatch host, where an absent switch is the owner's off, as `arm` reads it
+    off a builder row."""
+    why = str(why or "")
+    if why.startswith("builder rotation off: it ended"):
+        return True
+    if owner and why == "builder rotation off: no %s" % ROTATION_KEY:
+        return True
+    if why.startswith("builder rotation fenced: "):
+        return why.endswith((" does not rotate (rotation: false) — today's builder, no row",
+                             " is in no scope — today's builder, no row"))
+    return why.startswith("builder rotation off: ") and why.endswith(
+        (" gives every arm 0", " weighs only arms with no road in dispatch yet")) or (
+        why.startswith("builder rotation off: a ") and " brief draws 0 on every arm " in why
+        and not why.endswith("SIZE_ODDS used)"))
+
+
+def fence_verdict(primary):
+    """(why, fields, firm): rotation_gate's verdict, FIRM True only for the two fences a registry that read and walked
+    gives as the owner's word, a scope's `rotation: false` and a repo in no scope; a tear, an older core, a registry
+    that does not walk, a `rotation` that is no bool and a missing registry say nothing of the owner's mind."""
+    why, fields = rotation_gate(primary)
+    firm = bool(why) and why.endswith((" does not rotate (rotation: false)", " is in no scope"))
+    return why, fields, firm
 
 
 def rotation_gate(primary):
@@ -1179,15 +1229,35 @@ def main(argv):  # cq: long-function one argparse table naming every verb
     if a.cmd == "arm":
         if a.repo:
             # at fire time: the switch and its end stop a word drawn before them, and a repo fenced since the draw
-            # runs today's builder with no arm, so its run, record, row and log agree
+            # runs today's builder with no arm, so its run, record, row and log agree. The exit says how sure the drop
+            # is (dispatch's arm_redraw, the logbook's disabled-arm-strikes): ARM_DEAD (3) for the owner's word read
+            # whole (the switch read and ended or absent, a fence a registry that read and walked gives: dispatch hands
+            # the claimed entry back with no arm, no strike), ARM_OWED (4) for a weight of 0 the owner wrote (the entry
+            # waits, its word kept, for the sweep's re-draw on the owner's odds), and 1 for "could not tell" (an
+            # unreadable key or registry, a crash: the word kept, the draw-stands road; traps-dispatch, a probe's
+            # refuse exit is never 1). A builder row's switch and odds may be copies made at make or live layers older
+            # than the owner's newest word, and every claimer of a vendor arm's entry is a builder row (only it has the
+            # vendor's feature): there a switch read ended or absent and a written 0 are ARM_OWED, the entry handed to
+            # the owner's host's sweep with no strike, which judges them on its own keys (owed_redraw_op, draw_firm).
+            builder = builder_row()
             end, why = rotation_window()
-            fenced, fields = rotation_gate(os.path.realpath(a.repo)) if end else (None, {})
-            if end is None or fenced:
-                print(why if end is None else "fenced: %s" % fenced)
+            if end is None:
+                print(why)
+                if why.startswith(("builder rotation off: it ended", "builder rotation off: no ")):
+                    return ARM_OWED if builder else ARM_DEAD
                 return 1
+            fenced, fields, firm = fence_verdict(os.path.realpath(a.repo))
+            if fenced:
+                print("fenced: %s" % fenced)
+                # a builder row's registry is a copy too (builder-host's rewritten one), which may lag the owner's: its
+                # firm fence is owed to the owner's host, judged there on its own registry (draw_firm)
+                return (ARM_OWED if builder else ARM_DEAD) if firm else 1
             if datetime.date.fromisoformat(arm["until"]) < datetime.date.today():
-                print("its window ended %s" % arm["until"])
-                return 1
+                # the word's `until` is the window's, never the arm's (kept_step): while the switch runs on, a word drawn
+                # under an earlier end fires re-dated to the window's, its arm and its forced mark kept, never dropped
+                print("buildercoin.py: %s drawn under a window that ended %s: re-dated to %s" % (
+                    word_of(arm), arm["until"], end.isoformat()), file=sys.stderr)
+                arm = dict(arm, until=end.isoformat())
             # the odds again: the owner's weight of 0 for the drawn arm stops a word drawn before it, as the switch does.
             # Only a value someone wrote speaks for the owner: a host with no value (a builder row holds none) reads the
             # built-in default, whose 0 for Argon (carbon-arm; again since google-models D1-B moved its weight to Hydrogen) would refuse
@@ -1199,12 +1269,12 @@ def main(argv):  # cq: long-function one argparse table naming every verb
                 return 1
             if not w[arm["coin"]] and not why.startswith("%s's default " % ODDS_KEY):
                 print("%s gives %s 0 now" % (why, ARMS[arm["coin"]][0]))
-                return 1
+                return ARM_OWED
             # the fire-time pre-flight: a vendor arm with no road in this dispatch runs as its Opus fallback, recorded so
             # (never the draw's DISPATCH_COIN_ROADS: dispatch would start `claude` on another vendor's model)
             # and a confidential scope's never leaves for another vendor (G3), whatever word it carries
             if arm["agent"] != "claude" and (not has_road(arm["agent"]) or fields.get("confidential")):
-                arm = arm_of(fallback_word(a.word))
+                arm = arm_of(fallback_word(word_of(arm)))
             # S5: the steer read where it fires too, into the record's arm: {mode, weight} of the drawn coin's vendor, in
             # force at fire, only where it could weigh this word's roll (the owner's odds give two weighed arms different
             # weights) and the word is no forced coin, a fallback or a confidential scope's; `off` records nothing. A kept

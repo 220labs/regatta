@@ -11815,6 +11815,8 @@ def claimable(e, h, t=None, fleet=False, floor=None, scope=None, health=None):
         return "it is %s" % e.get("state")
     if str(e.get("pinned_why") or "").startswith("diverged work:"):
         return e["pinned_why"]
+    if e.get("redraw_owed"):
+        return "its arm %s's re-draw is owed to the dispatch host's sweep (a weight of 0, or a builder's copies said so)" % e["redraw_owed"]
     if e.get("migrate_parked"):
         # a local copy whose branch's job is parked in its scope's store (migrate_local): no run of it beside that park
         return "its job is parked in %s: a person's put or its wake clears it there" % e["migrate_parked"]
@@ -15453,6 +15455,13 @@ def helm_ask():
 
 def _logbook_card_copy(kind, qid, e, why, h, shut):
     """Build (title, body, note) for a logbook card, redacting guarded or scoped entries when SHUT."""
+    if kind == OWED_CARD:
+        # a queued entry, not an ended one: owed_redraw_op's words name an arm and the fix verbs, never a scope
+        subject = "a queue entry" if shut else "%s (%s)" % (qid, e.get("branch") or "?")
+        title = "Queue: %s waits on an owed arm (%s)" % ("an entry" if shut else qid, kind)
+        body = ("%s is still queued on %s: its vendor arm's re-draw is owed and the dispatch host's sweep cannot settle "
+                "it: %s\n\nNothing was removed." % (subject[:1].upper() + subject[1:], h, why if not shut else kind))
+        return title, body, "Again on %s: %s" % (h, why if not shut else kind)
     if shut:
         if kind == "queue-diverged":
             title = "Queue: branch reconciliation needed on %s (%s)" % (h, kind)
@@ -17300,8 +17309,9 @@ def _sweep(a, ctx, vendor_rescued=()):
                 if o.get("held_released") and r == "set" and not getattr(s, "offline", None):   # S12: once it landed
                     event("held-released", key="%s:%s" % (s.name, o["key"]), host=h)
                 if o.get("redraw") and r == "set":   # the re-draw, said once its write landed (another host's may have won)
-                    to = o["fields"]["env"]["DISPATCH_ARM"]
-                    print("re-drew %s: %s unclaimed %d min — %s, for any host" % (o["qid"], o["redraw"], o["age"] // 60, to))
+                    to = o["fields"]["env"].get("DISPATCH_ARM") or "no arm, today's builder"
+                    print("re-drew %s: %s %s %d min — %s, for any host" % (
+                        o["qid"], o["redraw"], "owed a re-draw" if o.get("owed") else "unclaimed", o["age"] // 60, to))
                     event("vendor-redraw", key=o["qid"], host=h, word=o["redraw"], to=to)
         for mark, cargs in wake_cards:
             # park-prevention S2: an unproved wake's card, once its mark's own write landed; a home that does not
@@ -18923,6 +18933,8 @@ def redraw_op(qid, k, e, t):
     env0 = e.get("env")
     if not isinstance(env0, dict):
         return None   # an entry is data any host may put: one whose env is no mapping is never re-drawn, nor crashes the sweep
+    if e.get("redraw_owed"):
+        return None if e.get("running_on") else owed_redraw_op(qid, k, e, t)   # the owner's 0: re-drawn on the owner's odds
     w = str(env0.get("DISPATCH_ARM") or "")
     if not ARM_WORD.fullmatch(w) or e.get("running_on") or e.get("pinned_why"):
         return None
@@ -18981,7 +18993,7 @@ def redraw_op(qid, k, e, t):
 
 
 # a ledger attempt whose arm never ran (a vendor pre-flight's hand-back, a replaced or cancelled reservation): no step's arm
-ARM_NOT_RUN = ("vendor-preflight", "replaced", "cancelled")
+ARM_NOT_RUN = ("vendor-preflight", "replaced", "cancelled", "arm-redrawn")
 
 
 def redraw_shape(qid, e, env0, new, name, agent, needs, need, out):
@@ -19092,9 +19104,12 @@ def cmd_redraw(a, ctx):
     env0 = e.get("env") if isinstance(e.get("env"), dict) else {}
     old = str(env0.get("DISPATCH_ARM") or "")
     redraw_guard(qid, e, env0, old)
-    until = old.split(":")[2]
+    # the window's end as it reads now, never the old word's (buildercoin's kept_step: the `until` is the window's)
+    end = c.rotation_window()[0]
+    until = end.isoformat() if end else old.split(":")[2]
     new = "%s:%d:%s:1" % (name, coin, until)
-    if old.split(":")[0] == name:
+    if old.split(":")[0] == name and not e.get("redraw_owed"):
+        # an owed entry on that arm is no "already": the owner's pick settles the mark, re-dated and forced, below
         print("the queue entry %s is on %s already (%s)" % (qid, name, old))
         return 0
     vendor = set(c.AGENT_NEED.values())
@@ -19110,7 +19125,8 @@ def cmd_redraw(a, ctx):
     out, env1, moved = redraw_shape(qid, e, env0, new, name, arm[3], needs, need, out)
     t = int(time.time())
     fields = {f: None for f in e if f.startswith("inelig_")}
-    fields.update(env=env1, needs=needs, args=out, arm_need=need, redrawn_at=t, redrawn_from=old, redraw_why=why, **moved)
+    fields.update(env=env1, needs=needs, args=out, arm_need=need, redrawn_at=t, redrawn_from=old, redraw_why=why,
+                  redraw_owed=None, redraw_owed_at=None, redraw_brief=None, owed_rounds=None, **moved)   # the owner's pick settles an owed one
     said = "%s: %s → %s (needs %s%s)" % (qid, old.split(":")[0], name, ",".join(needs) or "none", "".join(
         "; %s %s → %s" % (f.replace("_", " "), e.get(f) or "none", v or "none") for f, v in sorted(moved.items()) if f != "account_why"))
     if a.dry_run:
@@ -19958,6 +19974,179 @@ def vendor_fallback_op(k, e, cond, why):
         "op": "set", "key": k, "cond": cond, "fields": fields}
 
 
+def arm_redraw_fields(e, road="dead", brief=""):
+    """A claimed entry whose drawn vendor arm was disabled before fire (dispatch's arm_redraw, `arm`'s exit 3 or 4),
+    handed back with no strike. The dead word can never fire, so keeping it as a draw that stands handed it back on
+    every claim, each a strike on its builder's arm breaker (the logbook's disabled-arm-strikes: one such entry held
+    every agy builder's breaker open). ROAD `dead` (the owner's switch ended or absent, a fence the registry gives: no
+    coin runs for it) goes back with no arm, today's builder: DISPATCH_ARM and its step go, and every vendor need with
+    them, typed ones too (vendor_fallback_fields' rule: only a vendor builder row has that feature, and it has no Claude
+    login). ROAD `owed` (the owner's weight of 0, or a builder row's copies saying the switch ended or absent, a 0 or a
+    firm fence) keeps its word and needs, marked `redraw_owed` (BRIEF, the class its draw was sized by, beside it), its
+    hand-backs counted (`owed_rounds`): no claim takes it (claimable) until the dispatch host's sweep judges it on the
+    owner's own keys (owed_redraw_op), never Claude by itself under draw-override `none`. Host, pin and history stay."""
+    env = dict(e.get("env") or {})
+    old = str(env.get("DISPATCH_ARM") or "")
+    common_fields = {"state": "queued", "running_on": "", "claimed_by": "", "job": "", "session": "", "started": None,
+                     "event_at": now(), "fallback_at": now()}
+    if road == "owed":
+        # owed_rounds counts the hand-backs, so a builder copy that weighs the arm 0 where the owner's odds do not
+        # (the sweep puts the same word back) is carded after OWED_ROUNDS, never a claim-and-hand-back for good
+        return dict(common_fields, redraw_owed=old or None, redraw_owed_at=now(), redraw_brief=brief or None,
+                    owed_rounds=int(_num(e.get("owed_rounds")) or 0) + 1)
+    env.pop("DISPATCH_ARM", None)
+    env.pop("DISPATCH_ARM_STEP", None)   # never a step without its word (bad_args)
+    needs, args = needs_without_vendor(e)
+    return dict(common_fields, env=env, args=args, needs=needs, arm_need=None, redrawn_at=now(), redrawn_from=old or None,
+                **VENDOR_RETRY_CLEAR)
+
+
+def needs_without_vendor(e, add=None):
+    """(needs, args) of E with every vendor need off it, typed ones too, and its arm's own (`arm_need`), and ADD (a new
+    arm's need) on: `--needs` rebuilt from what is left, the ledger's keep never a dispatch flag (bad_args)."""
+    # an entry is data any host may put: an arm_need that is no word (a list) is no need, never a crash of the sweep
+    drop = {a for a in [e.get("arm_need")] if isinstance(a, str)} | set(coin_mod().AGENT_NEED.values())
+    needs = [n for n in e.get("needs") or [] if n not in drop] + ([add] if add else [])
+    typed = [n for n in needs if n != KEEP_NEED]
+    args, old_args, i = [], list(e.get("args") or []), 0
+    while i < len(old_args):
+        flag = old_args[i]
+        n = 2 if FLAGS.get(flag) is not None else 1
+        if flag != "--needs":
+            args.extend(old_args[i:i + n])
+        i += n
+    return needs, (["--needs", ",".join(typed)] + args if typed else args)
+
+
+def arm_redraw_op(k, e, cond, why, road="dead", brief=""):
+    """No vendor ran and its arm is dead or owes a re-draw: release the lease as a wait (no arm strike, no budget spent;
+    ARM_NOT_RUN) with the entry as ROAD leaves it, as vendor_fallback_op releases a pre-flight's."""
+    fields = arm_redraw_fields(e, road, brief)
+    return settle_op(k, e, cond, "failed", "wait", "arm-redrawn", why, fields=fields) if ledger(e) else {
+        "op": "set", "key": k, "cond": cond, "fields": fields}
+
+
+OWED_ROUNDS = 3       # owed hand-backs of one word before the sweep stops putting it back (owed_redraw_op)
+OWED_STALE = 6 * SWEEP   # s: an owed mark no sweep could settle this long is carded (owed_redraw_op)
+VENDOR_RETRY_CLEAR = {"vendor_retry_why": None, "vendor_retry_built": None}   # no vendor failure rides to another arm
+OWED_CARD = "queue-arm-owed"   # owed_redraw_op's card: an owed entry the sweep cannot settle, still queued
+_OWED_PASS = {}   # the sweep's t → owed re-draws made in that pass (owed_redraw_op's cap)
+
+
+def owed_redraw_op(qid, k, e, t):
+    """The sweep's re-draw of an entry handed back owed (arm_redraw_fields' `owed`), or None. Judged on the owner's own
+    keys: on the dispatch host (`wharf-runs/dispatch-host`) alone where that line is set, else off any builder row (a
+    builder row's keys are copies, never the owner's: buildercoin's builder_row), and at most one a sweep, since a draw
+    may wait on the hosts ref and the fresh-builder probe (a sweep run long ages every bound that counts its interval).
+    The owner's odds here weighing the owed word's arm above 0, the window on and the repo not fenced: the builder's copy
+    was stale, and the same word goes back re-dated, its forced mark kept (the owner's pick never rolled away). Else a
+    draw as dispatch's put draws (its typed needs less every vendor need, its pin, the sized brief it was drawn for, its
+    branch's step; a --next step its own coin): a word back is its new arm, that arm's need in as `arm_need`; none on a
+    firm verdict (draw_firm: the switch ended or, here on the dispatch host, absent; a firm fence; odds of 0 on every
+    arm) is today's builder, as the `dead` road leaves it. A word handed back OWED_ROUNDS times, or a mark no sweep
+    settles in OWED_STALE, keeps its word and mark and gets one card for the owner (`builder-host make` refreshes a
+    builder's copies; `dispatch-queue redraw` settles the mark): never Claude by itself unless draw-override says
+    `claude`. The op's cond holds the entry as read."""
+    if only_here() != (None, None):
+        return None
+    c = coin_mod()
+    if c.builder_row():   # a builder-source with no `only` file: still a builder row, its keys copies
+        return None
+    dh = (common.config_line("wharf-runs/dispatch-host") or "").strip().lower()
+    if dh and dh != host_name():
+        return None
+    if _OWED_PASS.get(t, 0) >= 1:
+        return None
+    env0 = dict(e.get("env") or {})
+    owed = str(e.get("redraw_owed") or "")
+    step0 = str(env0.get("DISPATCH_ARM_STEP") or "")
+    typed = [n for n in needs_without_vendor(e)[0] if n != KEEP_NEED]
+    rounds = int(_num(e.get("owed_rounds")) or 0)
+    since = _num(e.get("redraw_owed_at")) or t
+    primary = os.path.realpath(str(repo_path(e.get("repo") or "")))
+
+    def stuck(why):
+        # one card per owed word and mark (card's dedup), and the logbook told once with it: the entry is still queued,
+        # so it is no LOGBOOK_CARDS kind (dead_note keeps an ended entry's re-put)
+        mark = "%s %s" % (owed, since)
+        fresh = cards_seen().get("%s#%s" % (qid, OWED_CARD)) != "%s %s" % (OWED_CARD, mark)
+        card(OWED_CARD, qid, e, why, mark=mark)
+        if fresh:
+            logbook_card(OWED_CARD, qid, e, why)
+        return None
+
+    if rounds >= OWED_ROUNDS and not c.claude_override():
+        return stuck("its arm %s was handed back owed %d times: a builder's copies weigh it 0 where the owner's odds do "
+                     "not (`builder-host make` refreshes them; `dispatch-queue redraw %s <arm> --why …` settles it)"
+                     % (owed.split(":")[0] or "?", rounds, qid))
+    if t not in _OWED_PASS:
+        _OWED_PASS.clear()
+    _OWED_PASS[t] = _OWED_PASS.get(t, 0) + 1
+    word = step = None
+    try:
+        if rounds >= OWED_ROUNDS:
+            why = "owed %d times; the owner's draw-override runs today's builder" % rounds
+        else:
+            arm = c.arm_of(owed)
+            end = c.rotation_window()[0]
+            w = c._read_odds()[0] if arm and end else None
+            if w and w[arm["coin"]] and not c.fence_verdict(primary)[0]:
+                # the owner's odds still weigh it: the builder's copy was stale; the same word, re-dated (kept_step's rule)
+                word, step, why = c.word_of(dict(arm, until=end.isoformat())), step0 or None, \
+                    "the owner's odds still weigh %s; put back re-dated" % arm["name"]
+            else:
+                # the entry's repo is a word relative to the projects folder (repo_word): the draw takes the real path,
+                # as dispatch's own draw does (buildercoin's CLI), so a fresh builder host and a kept step match by it
+                word, step, why = c.draw(primary, needs=typed, pin=str(e.get("host") or ""),
+                                         brief_class=str(e.get("redraw_brief") or ""),
+                                         branch=str(e.get("branch") or ""), fresh=step0 == "new")
+                word = word if word and ARM_WORD.fullmatch(word) else None
+                if not word and not c.draw_firm(why, owner=bool(dh)):
+                    # a could-not-tell (an unreadable key here, a torn registry) is no owner's word: the mark stays and
+                    # the next sweep tries again, carded once it has waited OWED_STALE; never a Claude build by default
+                    event("redraw-error", key=qid, why="no firm verdict here: %s" % why)
+                    return stuck("no firm verdict on its re-draw since it was owed: %s" % why) \
+                        if t - since >= OWED_STALE else None
+    except Exception as x:   # cq: broad-except a coin that will not load or draw re-draws nothing; the next sweep tries again
+        event("redraw-error", key=qid, why="%s: %s" % (type(x).__name__, x))
+        return None
+    step = step if word and step and ARM_STEP.fullmatch(step) else None
+    env = dict(env0)
+    env.pop("DISPATCH_ARM", None); env.pop("DISPATCH_ARM_STEP", None)
+    if word:
+        env["DISPATCH_ARM"] = word
+        if step:
+            env["DISPATCH_ARM_STEP"] = step
+    need = c.need_of(word) if word else None
+    needs, args = needs_without_vendor(e, add=need)
+    # the why rides to the fleet ref: a scope's name in it (a fence's words) is never pushed (settle_op's rule)
+    said = " ".join(("the owner's odds weigh %s 0: %s" % (owed.split(":")[0] or "?", why)).split())[:200]
+    if hold_mod().leaks(said):
+        said = "owed re-draw of %s" % (owed.split(":")[0] or "?")
+    fields = {"env": env, "needs": needs, "args": args, "arm_need": need, "redraw_owed": None, "redraw_owed_at": None,
+              "redraw_brief": None, "redrawn_at": t, "redrawn_from": owed or None, "redraw_why": said}
+    if (word or "").split(":")[0] != owed.split(":")[0]:
+        fields.update(VENDOR_RETRY_CLEAR)   # another arm (or none): the old arm's retry rides nowhere
+    return {"op": "set", "key": k, "fields": fields,
+            "cond": {"id": e.get("id"), "state": "queued", "env": e.get("env"), "args": e.get("args"),
+                     "redraw_owed": e.get("redraw_owed"), "running_on": None},
+            "redraw": e.get("redraw_owed"), "owed": True, "age": t - since}
+
+
+def fire_arm_redraw(a, s, k, lcond, h):
+    """cmd_fire's `vendor-fallback --arm-dead WORD` (dispatch's arm_redraw): the entry back to the fleet with no arm,
+    no strike, the op's result; Refused (exit 2) when WORD is no builder word or not the entry's own arm (the claim
+    moved meanwhile), the entry left as it was."""
+    e = s.view()[0].get(k) or {}
+    word = a.arm_dead
+    if not ARM_WORD.fullmatch(word) or str((e.get("env") or {}).get("DISPATCH_ARM") or "") != word:
+        raise Refused("queue %s: refused — %r is not the entry's drawn arm" % (a.qid, word))
+    road = "owed" if getattr(a, "arm_road", "") == "owed" else "dead"
+    r = s.do([arm_redraw_op(k, e, lcond, a.why, road, getattr(a, "brief_class", "") or "")], "arm re-draw %s" % k)[0]
+    event("arm-redraw", key=a.qid, host=h, word=word, road=road, why=a.why)
+    return r
+
+
 def host_fail_capped(s, qid, k, h):
     """(entries, entry, why) when this host's failure of QID's entry reaches the cap (HOST_FAIL_CAP failures in all,
     or every host the config makes eligible for it has failed it, this one included), else None. Judged on the view
@@ -20323,6 +20512,8 @@ def cmd_fire(a, ctx):
         event("unstarted", key=a.qid, host=h, session=a.session, result=r)
         print("queue %s: %s" % (a.qid, r))
         return 0 if r == "set" else 3
+    elif a.verb == "vendor-fallback" and getattr(a, "arm_dead", None):
+        r = fire_arm_redraw(a, s, k, lcond, h)   # an arm dead before fire: back to the fleet with no arm, no strike
     elif a.verb == "vendor-fallback":
         e = s.view()[0].get(k) or {}
         r = s.do([vendor_fallback_op(k, e, lcond, a.why)], "vendor pre-flight fallback %s" % k)[0]
@@ -23159,6 +23350,11 @@ def main(argv=None):
         sp.add_argument("--start-held", action="store_true")
         if v == "landed":
             sp.add_argument("--tip", default="")
+        if v == "vendor-fallback":
+            # dispatch's arm_redraw: the entry's dead arm (WORD, its DISPATCH_ARM) off it, settled as a wait
+            sp.add_argument("--arm-dead", default="")
+            sp.add_argument("--arm-road", choices=("dead", "owed"), default="dead")
+            sp.add_argument("--brief-class", default="")
     lc = sub.add_parser("lease-check")
     ctxargs(lc)
     lc.add_argument("qid")

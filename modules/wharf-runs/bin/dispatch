@@ -1648,11 +1648,13 @@ arm_keep_gpt() {
   [ "$on_coin" = 1 ] || { on_coin=1; rotates="$gpt_size"; }
 }
 arm_apply() {
-  local out why=""
+  local out why="" arm_rc=0 own=""
   [ -n "$arm_word" ] || return 0
   arm_keep_gpt
   if [ "$start$probe" != 00 ]; then why="no build run"
-  elif [ "$on_coin" = 0 ]; then why="the brief as it fires is not on the coin${tier:+ (tier $tier)}"
+  # own: a drop the entry's own brief or flags make, which every host reads alike and no wait changes (a brief now
+  # principal, a typed --model): a claimed vendor word goes back dead (arm_redraw), never a strike at every claim
+  elif [ "$on_coin" = 0 ]; then why="the brief as it fires is not on the coin${tier:+ (tier $tier)}"; own=1
   # a sized brief takes only the arms its size weighs (`keeps`): a Sonnet word drawn for a worker brief that became
   # sr-worker before it fired runs today's builder, never an arm its size now weighs 0.
   # Claude words only: a dropped vendor word cancels its arm, and under draw-override `none` that is a refuse-and-
@@ -1661,19 +1663,27 @@ arm_apply() {
   elif { [ "${arm_word%:*:*}" = opus-high:0 ] || [ "${arm_word%:*:*}" = sonnet-high:1 ] || [ "${arm_word%:*:*}" = opus-xhigh:9 ]; } \
       && [ -n "$gpt_size" ] && [ "$gpt_size" != - ] && ! python3 "$here/bin/buildercoin.py" keeps "$arm_word" "$gpt_size" 2>/dev/null; then
     why="the brief as it fires is $gpt_size, which ${arm_word%%:*} does not take"
-  elif [ "$model_given$effort_given" != 00 ]; then why="a --model or --effort was given"
+  elif [ "$model_given$effort_given" != 00 ]; then why="a --model or --effort was given"; own=1
   # the key's window and the fence again, on this host now: the owner's switch stops a word drawn before it
   # (an --at one-shot, a queued entry), and a repo fenced since runs today's builder, unrecorded (`arm --repo`)
-  elif ! out=$(python3 "$here/bin/buildercoin.py" arm "$arm_word" --repo "$repo" ${rotates:+--brief-class "$rotates"} 2>/dev/null); then why="${out:-the word does not read here}"
+  elif ! { out=$(python3 "$here/bin/buildercoin.py" arm "$arm_word" --repo "$repo" ${rotates:+--brief-class "$rotates"} 2>/dev/null); arm_rc=$?; [ "$arm_rc" = 0 ]; }; then
+    why="${out:-the word does not read here}"
   fi
   if [ -n "$why" ]; then
+    # arm_redraw's words: `arm`'s exit 3 (ARM_DEAD, the owner's switch or fence read whole) or 4 (ARM_OWED, the
+    # owner's weight of 0, or on a builder row the switch read ended or absent, handed to the owner's host); a "could
+    # not tell" (exit 1, an unreadable key or registry, a crash) and every other drop keep the draw-stands road
+    case "$arm_rc" in 3) arm_drop_why="$why"; arm_drop_kind=dead;; 4) arm_drop_why="$why"; arm_drop_kind=owed;; esac
+    [ -z "$own" ] || { arm_drop_why="$why"; arm_drop_kind=dead; }
     echo "== builder coin: $arm_word dropped — $why; $model $effort"; arm_word=""; arm_json=""; arm_step=""; return 0
   fi
   local was="$arm_word"
   # the word back may be another: a vendor arm with no road in this dispatch fires as its Opus fallback (opus-high
   # under the vendor's coin), and its record and row say so
   read -r model effort arm_word arm_json <<<"$out"
-  [ "$arm_word" = "$was" ] || echo "== builder coin: $was has no road here — its fallback, $arm_word"
+  if [ "${arm_word%%:*}" != "${was%%:*}" ]; then echo "== builder coin: $was has no road here — its fallback, $arm_word"
+  elif [ "$arm_word" != "$was" ]; then echo "== builder coin: $was drawn under a window that ended — re-dated, $arm_word"
+  fi
   echo "== builder coin: $arm_word — $model $effort${arm_step:+ (step: $arm_step)}"
 }
 # arm_row: the rotation's row of a headless run, once the record holds its session (buildercoin.py row asks the fence
@@ -5865,6 +5875,33 @@ record_dispatched() {
   return 0
 }
 
+# arm_redraw: a claimed entry whose drawn vendor arm arm_apply found dead at fire ($arm_dead) goes back to the fleet
+# settled as a wait: no strike on this builder's arm breaker, no budget spent (the logbook's disabled-arm-strikes,
+# 2026-12-14: one such entry was handed back 46 times as `arm`, holding every agy builder's breaker open). Which road
+# is `arm`'s exit, or arm_apply's own drop: `dead` (3: the owner's switch read ended or absent, a fence the registry
+# gives, off a builder row; or the entry's own brief or flags leave the coin) goes back with no arm, today's builder,
+# as no coin runs for it; `owed` (4: the owner's weight of 0, or on a builder row, whose keys are copies, the switch
+# ended or absent, a 0 or a firm fence) keeps its word, marked for the dispatch host's sweep to judge on the owner's
+# own keys (dispatch-queue's owed_redraw_op), never Claude by itself under draw-override `none` (buildercoin's
+# OVERRIDE_KEY). A word whose window ended is no death: `arm` re-dates it. An exit 1 ("could not tell") keeps the
+# draw-stands road. Nothing is drawn here. Exits: the entry handed back, or a wait the cap's words say.
+arm_redraw() {
+  if [ "$arm_drop_kind" = owed ]; then
+    echo "== builder coin: $arm_dead cannot fire here ($arm_drop_why) — back to the fleet, its re-draw owed to the dispatch host's sweep"
+  else
+    echo "== builder coin: $arm_dead is dead here ($arm_drop_why) — back to the fleet with no arm, today's builder"
+  fi
+  [ -z "${bm_tip:-}" ] || base_unmerge   # the entry goes back to the fleet: no run here took the merge
+  if python3 "$Q" vendor-fallback "$fromq" --label "${DISPATCH_LABEL:-}" --arm-dead "$arm_dead" --arm-road "$arm_drop_kind" \
+      ${rotates:+--brief-class "$rotates"} --why "its arm $arm_dead was disabled before fire ($arm_drop_why)" "${qctx[@]}"; then
+    q_done; queue_claim; exit 0
+  fi
+  set_fail_class wait arm-redrawn
+  queue_refused "vendor build waits: the queue did not take its re-draw on $self_host" \
+    || echo "FAILED: the arm re-draw was not put; the next step waits for a run to end"
+  exit 1
+}
+
 # The vendor-neutral build loop. Exit 3 is pre-flight only; no vendor has run.
 run_vendor() {
   local vrc why vflags=() menv=()
@@ -5889,6 +5926,8 @@ run_vendor() {
     0|2|3|4) ;;
     *) why="pre-flight could not tell (exit $vrc): $why"; vrc=4;;
   esac
+  # a claimed entry whose drawn arm is dead or owes a re-draw goes back before the draw-stands road (arm_redraw)
+  if [ "$vrc" = 3 ] && [ -z "${vendor_cancel_why:-}" ] && [ -n "${arm_dead:-}" ] && [ -n "$fromq" ]; then arm_redraw; fi
   if [ "$vrc" = 3 ] && [ -z "${vendor_cancel_why:-}" ] && [ "$(python3 "$here/bin/buildercoin.py" override 2>/dev/null)" != claude ]; then
     # a draw stands (buildercoin's OVERRIDE_KEY): a failed pre-flight waits for its vendor, never a Claude run in its place.
     # Not an arm call 1 cancelled for waiting answers (S7): only a Claude run applies them, so waiting would wait for ever.
@@ -7698,9 +7737,12 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   vendor_fire=0; vendor_kind=codex
   vendor_pending && vendor_fire=1
   case "$harness:$arm_word" in agy:*|:argon-high:*|:carbon-high:*|:neon-high:*|:hydrogen-high:*|:hydrogen-xhigh:*|:neon-xhigh:*) vendor_kind=agy;; esac
+  arm_was="$arm_word"; arm_drop_why=""; arm_drop_kind=""; arm_dead=""
   arm_apply   # the builder rotation's arm, on the brief as it fires (tier_run reset the pair to the given-or-default)
   if [ "$vendor_fire" = 1 ] && ! vendor_pending; then
     harness="$vendor_kind"; vendor_cancelled=1   # a disabled arm still returns to the fleet; no Claude in the builder home
+    # the dead word itself (arm_redraw: `arm`'s exit 3 or 4 alone): a claimed entry goes back without a strike
+    [ -n "$arm_drop_why" ] && arm_dead="$arm_was"
   fi
   [ "$dry" = 1 ] || stored_vendor   # S7's call 1: answers waiting here turn a vendor build to the Claude road
   if vendor_pending; then

@@ -6506,6 +6506,98 @@ First step description.
     def test_dispatch_retry_keeps_a_drawn_arm_through_its_second_fire(self):
         self.dispatch_failed_retry(drawn=True)
 
+    def test_claimed_entry_whose_arm_is_dead_at_fire_goes_back_with_no_arm_and_no_strike(self):
+        self.dead_at_fire()
+
+    def test_claimed_vendor_word_whose_brief_turned_principal_goes_back_with_no_strike(self):
+        # the brief as it fires leaves the coin (a principal tier): a fact every host reads alike, so the claimed vendor
+        # word goes back dead, never the draw-stands road's strike at every claim (the landing review of 2026-12-15)
+        self.dead_at_fire(principal=True)
+
+    def dead_at_fire(self, principal=False):
+        # the logbook's disabled-arm-strikes (2026-12-14): a claimed entry drawn to a vendor word that can no longer fire
+        # was handed back as `arm` / vendor-preflight with its word kept ("the draw stands"), 46 times, each a strike on
+        # its builder's arm breaker. Now: a fence since the draw, on this builder row, is owed to the dispatch host
+        # (a builder's registry is a copy); a brief that left the coin is dead: back to the fleet with no arm (today's
+        # builder, nothing drawn on the claimer). Either way settled as a wait, its step unspent, no arm strike.
+        import plistlib
+        qhome = self.root / "queue.git"
+        self.assertEqual(cmd("git", "init", "-q", "--bare", qhome).returncode, 0)
+        cfg = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs"
+        (cfg / "queue-repo").write_text(str(qhome) + "\n")
+        self.addCleanup((cfg / "queue-repo").unlink, missing_ok=True)
+        switch = cfg / "queue-ledger"
+        before = switch.read_bytes() if switch.exists() else None
+        self.addCleanup(switch.write_bytes, before) if before is not None else self.addCleanup(switch.unlink, missing_ok=True)
+        switch.write_text("on\n")
+        self.rotation_on("sr-worker")
+        dead = "gpt-big:3:2099-01-01:0"
+        at = int(time.time())
+        env = self.fire_env(DISPATCH_ARM=dead, DISPATCH_QUEUE_NOW=str(at))
+        row_file = self.root / "host-row.json"
+        row_file.write_text(json.dumps(dict(host="laptop", at=at, protocol=3, load={}, mem={}, limits={}, headroom={},
+                                            slots={}, runs=[])))
+        put = cmd(sys.executable, B / "dispatch-queue", "hosts", "put", "--file", row_file, "--refresh", env=env, timeout=120)
+        self.assertEqual(put.returncode, 0, put.stdout + put.stderr)
+        la = Path(os.environ["HOME"]) / ".local/state/wharf-runs/jobs"
+        try:
+            r = cmd(B / "dispatch", "claude/laptop/build", "--repo", self.repo, env=env, timeout=120)
+            queued = self.queued_entries(qhome)
+            self.assertEqual(len(queued), 1, r.stdout + r.stderr)
+            self.assertEqual(queued[0]["env"].get("DISPATCH_ARM"), dead, json.dumps(queued[0]))
+            jobs = [j for j in sorted(la.glob("*.plist")) if "--from-queue" in plistlib.loads(j.read_bytes())["ProgramArguments"]]
+            self.assertTrue(jobs, r.stdout + r.stderr)
+            job = plistlib.loads(jobs[-1].read_bytes())
+            jenv = dict(env); jenv.update(job.get("EnvironmentVariables") or {})
+            jenv.update(DISPATCH_LAUNCHCTL=env["DISPATCH_LAUNCHCTL"])
+            argv = [str(B / "dispatch") if x.endswith("/bin/dispatch") else x for x in job["ProgramArguments"]]
+            if principal:
+                # the brief turned principal after the put (a ship step raised): it leaves the coin at fire
+                fence = "the brief as it fires is not on the coin (tier principal-worker)"
+                self.brief.write_text("Tier: principal-worker\nBuild it.\n")
+                self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "principal").returncode, 0)
+            else:
+                fence = "fenced: scope open does not rotate (rotation: false)"
+                Path(os.environ["CLAUDE_REPOS_JSON"]).write_text(json.dumps(
+                    {"repos": {}, "scopes": {"open": {"repos": ["*"], "rotation": False}}}))
+            r = cmd(*argv, env=jenv, timeout=300)
+            jlog = Path(jenv.get("DISPATCH_LOG") or self.log)
+            text = r.stdout + r.stderr + (jlog.read_text() if jlog.exists() else "")
+            self.assertIn("dropped — " + fence, text)
+            if not principal:
+                # this fixture is a builder row, whose registry is a copy: its firm fence is owed to the dispatch
+                # host's sweep, judged there on the owner's own registry; the word kept, marked, no strike
+                self.assertIn("builder coin: %s cannot fire here (%s) — back to the fleet, its re-draw owed"
+                              % (dead, fence), text)
+                self.assertNotIn("the draw stands", text)
+                e = self.queued_entries(qhome)[0]
+                self.assertEqual((e["env"].get("DISPATCH_ARM"), e.get("redraw_owed")), (dead, dead), json.dumps(e))
+                self.assertEqual(e["history"][-1]["code"], "arm-redrawn", json.dumps(e))
+                self.assertFalse([x for x in e["history"] if x.get("cls") == "arm"], json.dumps(e))
+                return
+            self.assertIn("builder coin: %s is dead here (%s) — back to the fleet with no arm, today's builder"
+                          % (dead, fence), text)
+            # the draw-stands road's own words (run_vendor): never taken, and nothing drawn here to say it either
+            self.assertNotIn("vendor build waits: its pre-flight failed", text)
+            self.assertNotIn("the draw stands", text)
+            entries = self.queued_entries(qhome)
+            self.assertEqual(len(entries), 1, text)
+            e = entries[0]
+            self.assertIn(e["state"], ("queued", "claimed"), json.dumps(e))
+            self.assertNotIn("DISPATCH_ARM", e["env"], json.dumps(e))
+            self.assertNotIn("DISPATCH_ARM_STEP", e["env"], json.dumps(e))
+            self.assertNotIn("codex", e.get("needs") or [], json.dumps(e))
+            self.assertIsNone(e.get("arm_need"), json.dumps(e))
+            self.assertEqual(e.get("redrawn_from"), dead, json.dumps(e))
+            last = e["history"][-1]
+            self.assertEqual((last["outcome"], last["cls"], last["code"]), ("failed", "wait", "arm-redrawn"), json.dumps(e))
+            self.assertFalse([x for x in e["history"] if x.get("cls") == "arm"], json.dumps(e))
+            self.assertFalse(self.audit.exists(), "no vendor turn")
+        finally:
+            for d in ("Library/LaunchAgents", ".local/state/wharf-runs/jobs"):
+                for j in (Path(os.environ["HOME"]) / d).glob("*.plist"):
+                    j.unlink(missing_ok=True)
+
     def dispatch_failed_retry(self, drawn=False):
         # A failed vendor build keeps its arm, skipper and note. Its retry fails
         # again: the ended entry remains visible and no third run is queued.

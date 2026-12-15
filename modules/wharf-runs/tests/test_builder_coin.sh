@@ -423,10 +423,10 @@ check "$(recof xhigh | cut -d' ' -f1,2)" "null None" "  the record has no arm"
 check "$(rowsof)" "0" "  and no row"
 
 clean
-fire worker "sonnet-high:1:$PAST:0"
-has "$T/claude.calls" "--model opus --effort high" "a word whose window ended before it fired: today's builder"
-has "$H/fire-worker.log" "dropped — its window ended $PAST" "  said"
-check "$(rowsof)|$(recof worker | cut -d' ' -f1)" "0|null" "  no row, no arm on the record"
+fire worker "opus-high:0:$PAST:0"
+has "$T/claude.calls" "--model claude-opus-5-5 --effort high" "a word drawn under a window that ended, the switch still on: it fires, re-dated (the logbook's disabled-arm-strikes)"
+has "$H/fire-worker.log" "opus-high:0:$PAST:0 drawn under a window that ended — re-dated, opus-high:0:$UNTIL:0" "  said"
+check "$(rowsof | cut -d' ' -f1)" "1" "  its row, as any arm that fires"
 clean
 mv "$KEY" "$KEY.off"
 fire worker "sonnet-high:1:$UNTIL:0"
@@ -434,6 +434,67 @@ has "$T/claude.calls" "--model opus --effort high" "the key removed after the dr
 has "$H/fire-worker.log" "dropped — builder rotation off: no wharf-runs/builder-rotation" "  said"
 check "$(rowsof)" "0" "  no row"
 mv "$KEY.off" "$KEY"
+# `arm --repo`'s exit says how sure a drop is (dispatch's arm_redraw, the logbook's disabled-arm-strikes): 3 (ARM_DEAD)
+# for the owner's switch or a fence read whole, 4 (ARM_OWED) for the owner's written 0, 1 for "could not tell" (the word
+# kept), and on a builder row (a `wharf-runs/only` or `builder-source` file) the switch's end or absence and a written 0
+# may be copies: 4, handed to the owner's host's sweep, never a strike (the review of 2026-12-15: every claimer of a
+# vendor arm's entry is a builder row)
+armrc() { python3 "$B/buildercoin.py" arm "$1" --repo "$R" > /dev/null 2>&1; echo $?; }
+check "$(armrc "opus-high:0:$PAST:0")" "0" "arm --repo: a word whose window ended, the switch on: re-dated, not dead (exit 0)"
+check "$(python3 "$B/buildercoin.py" arm "opus-high:0:$PAST:1" --repo "$R" 2>/dev/null | cut -d' ' -f3)" "opus-high:0:$UNTIL:1" \
+  "  re-dated to the window's end, a forced word still forced"
+mv "$KEY" "$KEY.off"; rc=$(armrc "opus-high:0:$UNTIL:0"); mv "$KEY.off" "$KEY"
+check "$rc" "3" "  the key removed (the owner's switch): dead (exit 3)"
+cp "$KEY" "$T/key.keep"; echo "until $PAST" > "$KEY"; rc=$(armrc "opus-high:0:$UNTIL:0"); cp "$T/key.keep" "$KEY"
+check "$rc" "3" "  the switch ended: dead (exit 3)"
+chmod 000 "$KEY"; rc=$(armrc "opus-high:0:$UNTIL:0"); chmod 644 "$KEY"
+[ "$(id -u)" = 0 ] || check "$rc" "1" "  the key unreadable: could not tell (exit 1), never dead"
+cp "$T/repos.json" "$T/repos.keep"
+cp "$T/torn.json" "$T/repos.json"; rc=$(armrc "opus-high:0:$UNTIL:0")
+check "$rc" "1" "  a torn registry: could not tell (exit 1), never dead"
+echo '{"repos": {}, "scopes": {"open": {"repos": ["*"]}, "vault": {"repos": ["*"], "rotation": false}}}' > "$T/repos.json"
+check "$(armrc "opus-high:0:$UNTIL:0")" "3" "  a scope's rotation: false: dead (exit 3)"
+echo '{"repos": {}, "scopes": {"open": {"repos": "*"}}}' > "$T/repos.json"
+check "$(armrc "opus-high:0:$UNTIL:0")" "1" "  a registry that does not walk: could not tell (exit 1)"
+echo '{"repos": {}, "scopes": {"open": {"repos": ["*"], "rotation": "yes"}}}' > "$T/repos.json"
+check "$(armrc "opus-high:0:$UNTIL:0")" "1" "  a rotation that is no bool: could not tell (exit 1)"
+cp "$T/repos.keep" "$T/repos.json"
+ODDS_F="$(cfg_own wharf-runs/builder-odds)"; [ ! -e "$ODDS_F" ] || cp "$ODDS_F" "$T/armrc-odds.keep"
+echo "opus-high=0,sonnet-high=1,gpt-big=1" > "$ODDS_F"
+check "$(armrc "opus-high:0:$UNTIL:0")" "4" "  the owner's written 0: owed a re-draw (exit 4)"
+echo agy > "$(cfg_own wharf-runs/only)"
+check "$(armrc "opus-high:0:$UNTIL:0")" "4" "  on a builder row a written 0 is owed to the owner's host (exit 4)"
+cp "$KEY" "$T/key.keep"; echo "until $PAST" > "$KEY"; rc=$(armrc "sonnet-high:1:$UNTIL:0"); cp "$T/key.keep" "$KEY"
+check "$rc" "4" "  on a builder row the switch's end is owed too (exit 4), never dead on a copy"
+mv "$KEY" "$KEY.off"; rc=$(armrc "sonnet-high:1:$UNTIL:0"); mv "$KEY.off" "$KEY"
+check "$rc" "4" "  on a builder row the key removed: owed (exit 4)"
+cp "$T/repos.json" "$T/repos.keep"
+echo '{"repos": {}, "scopes": {"open": {"repos": ["*"]}, "vault": {"repos": ["*"], "rotation": false}}}' > "$T/repos.json"
+rc=$(armrc "sonnet-high:1:$UNTIL:0"); cp "$T/repos.keep" "$T/repos.json"
+check "$rc" "4" "  on a builder row a firm fence is owed too (its registry a copy), never dead (exit 4)"
+rm -f "$(cfg_own wharf-runs/only)"
+echo "/tmp/x" > "$(cfg_own wharf-runs/builder-source)"
+check "$(armrc "opus-high:0:$UNTIL:0")" "4" "  a builder-source with no only file is a builder row too (exit 4)"
+rm -f "$(cfg_own wharf-runs/builder-source)"
+if [ -e "$T/armrc-odds.keep" ]; then mv "$T/armrc-odds.keep" "$ODDS_F"; else rm -f "$ODDS_F"; fi
+check "$(armrc "opus-high:0:$UNTIL:0")" "0" "  the key, registry and odds back: the word fires"
+# draw_firm: which no-word draws the sweep's owed re-draw may strip on (the owner's word read whole); the rest keep the mark
+cat > "$T/firm.py" <<'PY'
+import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
+TB = " \u2014 today\u0027s builder, no row"
+for w in ("builder rotation off: it ended 2026-11-30",
+          "builder rotation fenced: regatta does not rotate (rotation: false)" + TB,
+          "builder rotation fenced: x is in no scope" + TB,
+          "builder rotation off: wharf-runs/builder-odds gives every arm 0",
+          "builder rotation off: no wharf-runs/builder-rotation",
+          "builder rotation off: wharf-runs/builder-odds unreadable",
+          "builder rotation fenced: the scope registry does not read" + TB):
+    print(int(c.draw_firm(w)), end="")
+print(" %d%d" % (c.draw_firm("builder rotation off: no wharf-runs/builder-rotation", owner=True),
+                 c.draw_firm("builder rotation off: wharf-runs/builder-odds unreadable", owner=True)), end="")
+PY
+firm=$(python3 "$T/firm.py" "$B")
+check "$firm" "1111000 10" "draw_firm: an ended switch, a firm fence, odds of all 0; never an unreadable key or a torn registry, an absent key only on the dispatch host"
 clean
 cp "$T/conf.json" "$T/repos.json"
 fire worker "sonnet-high:1:$UNTIL:0"

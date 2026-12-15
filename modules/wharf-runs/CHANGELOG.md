@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- disabled-arm-strikes (2026-12-15): a claimed entry whose drawn vendor arm cannot fire goes back to the queue as a
+  wait (code `arm-redrawn`), never a strike on the claiming builder's arm breaker. One such entry had been handed back
+  46 times, holding every Antigravity builder's breaker open. `buildercoin.py arm --repo` grades a drop: exit 3, dead
+  (the owner's switch ended or absent, a firm fence; or, in dispatch, the brief or flags leave the coin), back with no
+  arm; exit 4, owed (the owner's weight of 0, or on a builder row, whose keys are copies, the switch, a 0 or a firm
+  fence), the word kept and marked `redraw_owed`, which no claim takes; exit 1, could not tell, as before. A word
+  drawn under a window that ended fires re-dated while the switch runs on. The dispatch host's sweep (any host off a
+  builder row where `wharf-runs/dispatch-host` is unset) judges one owed entry a pass on the owner's own keys: the
+  same word put back re-dated where the owner's odds still weigh it, else a draw; an empty draw strips the arm only
+  on a firm verdict. A word handed back owed 3 times, or a mark no sweep settles in 6 sweeps, keeps its word and gets
+  one `queue-arm-owed` card (the logbook told): never a Claude build by itself unless draw-override says `claude`.
+  `dispatch-queue redraw` to the arm an owed entry holds settles its mark.
+
 - vendor-flakes (2026-12-15): a headless run's lifetime watchdog is a poll with no TERM trap. A TERM landing between
   its `sleep &` and `wait` ran only when the 8 h wait returned, and the `pkill -P … sleep` against that missed a
   sleep not yet exec'd, so a stub run sat at its case's 300 s bound on a loaded runner. The new watchdog ends at its

@@ -3087,6 +3087,11 @@ check "$(qget repo--r5a needs args arm_need redrawn_from redraw_why inelig_lapto
 check "$(qget repo--r5a env)" "DISPATCH_ARM,DISPATCH_SKIPPER" "  the rest of its env kept"
 RD fleet:repo--r5a gpt-big --why "again" > "$T/out" 2>&1; check "$?" "0" "redraw to the arm it is on: exit 0"
 has "$T/out" "is on gpt-big already" "  nothing written, said"
+s4put r5w 'env={"DISPATCH_ARM": "gpt-big:3:2026-12-31:0"}' 'needs=["codex", "keep"]' arm_need=codex \
+  redraw_owed=gpt-big:3:2026-12-31:0 redraw_owed_at=1000 owed_rounds=2 job_id=j-r5w
+RD fleet:repo--r5w gpt-big --why "the builder's copy is fixed" > "$T/out" 2>&1
+check "$?:$(qarm repo--r5w):$(qget repo--r5w redraw_owed owed_rounds)" "0:gpt-big:3:2026-12-31:1:None None" \
+  "an owed entry re-drawn to the arm it is on: the mark settled, the word forced (never \"already\")"
 RD fleet:repo--r5a opus-high --why "back" > /dev/null 2>&1; check "$?:$(qarm repo--r5a):$(qget repo--r5a needs arm_need)" "0:opus-high:0:2026-12-31:1:['keep'] None" "redraw to a Claude arm: every vendor need dropped, no arm need"
 RD fleet:repo--r5a argon-high --why "x" > "$T/out" 2>&1; check "$?:$(qarm repo--r5a)" "2:opus-high:0:2026-12-31:1" "an arm the live odds weigh 0: refused (its fire would drop it)"
 RD fleet:repo--r5a gpt-huge --why "x" > /dev/null 2>&1; check "$?" "2" "an arm the coin lacks: refused"

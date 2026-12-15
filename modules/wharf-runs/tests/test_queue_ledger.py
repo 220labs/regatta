@@ -2091,6 +2091,169 @@ ok(fallback["state"] == "queued" and fallback["job_id"] == E[k]["job_id"] and fa
    and fallback["history"][-1]["cls"] == "wait" and not q.step_counted(fallback) and fallback["host"] == "laptop"
    and "codex" not in fallback["needs"], "the fallback handler settles the same job, preserves its pin and spends no budget")
 
+# disabled-arm-strikes (2026-12-14): a claimed entry whose drawn arm is dead at fire goes back with no arm (today's
+# builder, as no coin runs for it), settled as a wait (no arm strike, no budget): its word and step
+# off, every vendor need off it, typed ones too (a Claude host takes it), another typed need kept
+DEAD = "neon-high:6:2000-01-01:0"
+for tp, needs, args, arm_need, want_needs, want_args in (
+        ("s8-redraw-arm", ["agy", "keep"], [], "agy", ["keep"], []),
+        ("s8-redraw-typed", ["agy", "keep"], ["--needs", "agy"], None, ["keep"], []),
+        ("s8-redraw-other", ["agy", "chrome", "keep"], ["--needs", "agy,chrome"], None, ["chrome", "keep"],
+         ["--needs", "chrome"])):
+    E, k = claimed(tp, needs=needs, args=args, arm_need=arm_need,
+                   env={"DISPATCH_ARM": DEAD, "DISPATCH_ARM_STEP": "new", "DISPATCH_DEPTH": "0"})
+    loc = q.Local(tp)
+    loc.do([dict(op="put", key=k, entry=E[k])], "redraw fixture")
+    with patch.object(q, "split_qid", return_value=(loc, k)), patch.object(q, "host_name", return_value="laptop"), \
+            patch.object(q, "unreserve"), patch.object(q, "event"):
+        rc = q.cmd_fire(SimpleNamespace(verb="vendor-fallback", qid=loc.name + ":" + k, label="lab." + tp,
+                                        why="its arm is dead", arm_dead=DEAD), {})
+    got = loc.entries()[k]
+    last = got["history"][-1]
+    ok(rc == 0 and got["state"] == "queued" and got["job_id"] == E[k]["job_id"]
+       and (last["outcome"], last["cls"], last["code"]) == ("failed", "wait", "arm-redrawn") and not q.step_counted(got)
+       and "DISPATCH_ARM" not in got["env"] and "DISPATCH_ARM_STEP" not in got["env"] and got["redrawn_from"] == DEAD
+       and got["needs"] == want_needs and got["args"] == want_args and got.get("arm_need") is None
+       and got["env"].get("DISPATCH_DEPTH") == "0",
+       "%s: back with no arm, a wait that spends no budget, needs %s (got rc %s, %s %s %s %s)"
+       % (tp, want_needs, rc, got["env"], got["needs"], got["args"], last))
+ok("arm-redrawn" in q.ARM_NOT_RUN, "  the attempt reads as no arm run (cmd_redraw's one-arm-per-step guard)")
+for tp, word in (("s8-redraw-bad", "not-a-word"), ("s8-redraw-other-word", "gpt-big:3:2000-01-01:0")):
+    E, k = claimed(tp, env={"DISPATCH_ARM": DEAD})
+    loc = q.Local(tp)
+    loc.do([dict(op="put", key=k, entry=E[k])], "redraw fixture")
+    with patch.object(q, "split_qid", return_value=(loc, k)), patch.object(q, "host_name", return_value="laptop"), \
+            patch.object(q, "unreserve"), patch.object(q, "event"):
+        try:
+            rc = q.cmd_fire(SimpleNamespace(verb="vendor-fallback", qid=loc.name + ":" + k, label="lab." + tp, why="x",
+                                            arm_dead=word), {})
+        except q.Refused as x:
+            rc = x.code
+    ok(rc == 2 and loc.entries()[k]["state"] == "running" and loc.entries()[k]["env"]["DISPATCH_ARM"] == DEAD,
+       "%s: a dead word that is not the entry's own arm (%s) is refused, the entry left as it was" % (tp, word))
+# the owner's written 0 (`arm`'s exit 4): the word kept, marked owed, no claim takes it, the dispatch host's sweep
+# judges it on the owner's own keys (never Claude by itself under draw-override `none`)
+E, k = claimed("s8-redraw-owed", needs=["agy", "keep"], args=[], arm_need="agy",
+               env={"DISPATCH_ARM": DEAD, "DISPATCH_ARM_STEP": "new", "DISPATCH_DEPTH": "0"})
+loc = q.Local("s8-redraw-owed")
+loc.do([dict(op="put", key=k, entry=E[k])], "redraw fixture")
+with patch.object(q, "split_qid", return_value=(loc, k)), patch.object(q, "host_name", return_value="laptop"), \
+        patch.object(q, "unreserve"), patch.object(q, "event"):
+    rc = q.cmd_fire(SimpleNamespace(verb="vendor-fallback", qid=loc.name + ":" + k, label="lab.s8-redraw-owed",
+                                    why="weighs 0", arm_dead=DEAD, arm_road="owed", brief_class="gpt-big"), {})
+got = loc.entries()[k]
+last = got["history"][-1]
+ok(rc == 0 and got["state"] == "queued" and (last["cls"], last["code"]) == ("wait", "arm-redrawn")
+   and got["env"].get("DISPATCH_ARM") == DEAD and got["needs"] == ["agy", "keep"] and got.get("arm_need") == "agy"
+   and got.get("redraw_owed") == DEAD and got.get("redraw_brief") == "gpt-big",
+   "owed: the word and its need kept, marked for the sweep's re-draw, a wait (got rc %s, %s)" % (rc, got))
+ok("re-draw is owed" in (q.claimable(got, "laptop") or ""), "  no claim takes an owed entry (%s)" % q.claimable(got, "laptop"))
+ok(got.get("owed_rounds") == 1, "  the hand-back counted, owed_rounds 1 (got %s)" % got.get("owed_rounds"))
+coin = q.coin_mod()
+from contextlib import ExitStack
+TICK = [q.now()]
+def owed_op(e, *more, dh="", rows=None, odds=None, override=False, draw=None, tick=True):
+    """redraw_op on E as the dispatch host's sweep sees it: a fresh sweep's t each call (owed_redraw_op re-draws one
+    owed entry a pass), no rotation window unless ROWS gives (end, why), the odds ODDS, the dispatch-host line DH."""
+    TICK[0] += 1 if tick else 0
+    with ExitStack() as st:
+        st.enter_context(patch.object(q, "only_here", return_value=(None, None)))
+        st.enter_context(patch.object(q.common, "config_line",
+                                      side_effect=lambda key, *a, **k: dh if key == "wharf-runs/dispatch-host" else None))
+        st.enter_context(patch.object(coin, "rotation_window", return_value=rows or (None, "builder rotation off: no key")))
+        st.enter_context(patch.object(coin, "_read_odds", return_value=(odds, None, "odds")))
+        st.enter_context(patch.object(coin, "claude_override", return_value=override))
+        if draw is not None:
+            st.enter_context(patch.object(coin, "draw", **draw))
+        for m in more:
+            st.enter_context(m)
+        return q.redraw_op("Q", k, e, TICK[0])
+with patch.object(q, "only_here", return_value=({"agy"}, None)):
+    ok(q.redraw_op("Q", k, got, q.now()) is None, "  a builder row's sweep never re-draws it (its odds are copies)")
+seen = {}
+def fake_draw(primary, needs=(), pin="", brief_class="", origin="", branch="", fresh=False):
+    seen.update(needs=list(needs), brief=brief_class, fresh=fresh, primary=primary)
+    return "gpt-big:3:2099-01-01:0", "new", "drawn"
+op = owed_op(got, draw={"side_effect": fake_draw})
+f = op["fields"] if op else {}
+ok(op and op["op"] == "set" and f["env"].get("DISPATCH_ARM") == "gpt-big:3:2099-01-01:0"
+   and f["env"].get("DISPATCH_ARM_STEP") == "new" and f["needs"] == ["keep", "codex"] and f["arm_need"] == "codex"
+   and f["args"] == ["--needs", "codex"] and f["redraw_owed"] is None and f["redrawn_from"] == DEAD
+   and op["cond"]["redraw_owed"] == DEAD and seen.pop("primary") == os.path.realpath(str(q.repo_path(got["repo"])))
+   and seen == {"needs": [], "brief": "gpt-big", "fresh": True},
+   "  off a builder row the sweep re-draws it on its sized brief, a --next its own coin (got %s, drew with %s)" % (op, seen))
+retried = dict(got, vendor_retry_why="codex failed", vendor_retry_built=True)
+op = owed_op(retried, draw={"side_effect": fake_draw})
+ok(op and op["fields"].get("vendor_retry_why", "kept") is None and op["fields"].get("vendor_retry_built", "kept") is None,
+   "  a re-draw to another arm carries no vendor retry of the old arm (got %s)" % (op and op["fields"]))
+# one owed re-draw a sweep: a draw may wait on the hosts ref and the fresh-builder probe
+first = owed_op(got, draw={"side_effect": fake_draw})
+second = owed_op(got, draw={"side_effect": fake_draw}, tick=False)
+ok(first and second is None, "  one owed re-draw a sweep pass, the next waits for the next pass (got %s, %s)" % (bool(first), second))
+# on the dispatch host alone where that line is set: another non-builder host (a yard node) judges nothing
+ok(owed_op(got, dh="some-other-host", draw={"side_effect": AssertionError("drawn off the dispatch host")}) is None,
+   "  a host the dispatch-host line does not name never re-draws it")
+# the owner's odds here still weigh the owed arm, the window on and no fence: the builder's copy was stale, so the same
+# word goes back re-dated, never rolled away (an owner's forced pick kept)
+end = __import__("datetime").date(2099, 1, 1)
+forced = dict(got, redraw_owed="neon-high:6:2000-01-01:1", env=dict(got["env"], DISPATCH_ARM="neon-high:6:2000-01-01:1"))
+w = [0] * len(coin.ARMS); w[6] = 1
+op = owed_op(forced, patch.object(coin, "fence_verdict", return_value=(None, {}, False)), rows=(end, "on"), odds=w,
+             draw={"side_effect": AssertionError("drawn though the owner's odds weigh it")})
+ok(op and op["fields"]["env"].get("DISPATCH_ARM") == "neon-high:6:2099-01-01:1" and op["fields"]["redraw_owed"] is None
+   and op["fields"]["needs"] == ["keep", "agy"] and op["fields"].get("vendor_retry_why", "untouched") == "untouched",
+   "  the owner's odds still weigh it: the same word put back re-dated, forced kept (got %s)" % (op and op["fields"]))
+op = owed_op(got, draw={"return_value": (None, None, "builder rotation off: it ended")})
+ok(op and "DISPATCH_ARM" not in op["fields"]["env"] and op["fields"]["needs"] == ["keep"] and op["fields"]["arm_need"] is None,
+   "  a draw of nothing (the switch off since) leaves today's builder, no vendor need (got %s)" % (op and op["fields"]))
+# a fence's words name a scope: never pushed to the fleet ref (settle_op's rule)
+with patch.object(q.hold_mod(), "leaks", return_value=True):
+    op = owed_op(got, draw={"return_value": (None, None, "builder rotation fenced: scope qz-sealed does not rotate "
+                                                        "(rotation: false) \u2014 today\u0027s builder, no row")})
+ok(op and "qz-sealed" not in op["fields"]["redraw_why"] and op["fields"]["redraw_why"] == "owed re-draw of neon-high",
+   "  a why that leaks a scope's name rides as its arm alone (got %s)" % (op and op["fields"]["redraw_why"]))
+# a could-not-tell draw (an unreadable key here, a torn registry, an absent switch off the dispatch host) is no owner's
+# word: the mark stays; carded once it has waited OWED_STALE
+for why in ("builder rotation off: no wharf-runs/builder-rotation", "builder rotation off: wharf-runs/builder-odds unreadable",
+            "builder rotation fenced: the scope registry does not read \u2014 today\u0027s builder, no row"):
+    with patch.object(q, "event") as ev, patch.object(q, "card") as cd:
+        op = owed_op(got, draw={"return_value": (None, None, why)})
+    ok(op is None and ev.call_args and ev.call_args[0][0] == "redraw-error" and not cd.called,
+       "  a draw of nothing that is no firm verdict (%s) re-draws nothing, the mark kept (got %s)" % (why, op))
+host = q.host_name()
+op = owed_op(got, dh=host, draw={"return_value": (None, None, "builder rotation off: no wharf-runs/builder-rotation")})
+ok(op and "DISPATCH_ARM" not in op["fields"]["env"],
+   "  on the dispatch host an absent switch is the owner's off, as `arm` reads it off a builder row (got %s)" % op)
+stale = dict(got, redraw_owed_at=q.now() - q.OWED_STALE - 60)
+with patch.object(q, "event"), patch.object(q, "card") as cd, patch.object(q, "logbook_card") as lb, \
+        patch.object(q, "cards_seen", return_value={}):
+    op = owed_op(stale, draw={"return_value": (None, None, "builder rotation off: wharf-runs/builder-odds unreadable")})
+ok(op is None and cd.call_args and cd.call_args[0][0] == q.OWED_CARD and lb.called,
+   "  a mark no sweep settled in OWED_STALE: one card, the logbook told, the mark kept (got %s)" % (op,))
+# a builder-source host with no `only` file is a builder row: it never re-draws
+with patch.object(coin, "builder_row", return_value=True):
+    ok(owed_op(got, draw={"side_effect": AssertionError("drawn on a builder row")}) is None,
+       "  a builder-source host never re-draws it")
+# owed OWED_ROUNDS times (a builder's copies and the owner's odds disagree for good): word and mark kept, one card,
+# never Claude by itself; the owner's draw-override `claude` alone runs today's builder
+spent = dict(got, owed_rounds=q.OWED_ROUNDS)
+with patch.object(q, "card") as cd, patch.object(q, "logbook_card"), patch.object(q, "cards_seen", return_value={}):
+    op = owed_op(spent, draw={"side_effect": AssertionError("drawn past the rounds")})
+ok(op is None and cd.call_args and cd.call_args[0][0] == q.OWED_CARD and "owed %d times" % q.OWED_ROUNDS in cd.call_args[0][3],
+   "  owed %d times: the word and mark kept, carded, no draw (got %s)" % (q.OWED_ROUNDS, op))
+op = owed_op(spent, override=True, draw={"side_effect": AssertionError("drawn past the rounds")})
+ok(op and "DISPATCH_ARM" not in op["fields"]["env"] and op["fields"]["needs"] == ["keep"],
+   "  under the owner's draw-override `claude`: today's builder (got %s)" % (op and op["fields"]))
+# an arm_need that is no word (a list a malformed put wrote) is no need, never a crash of the sweep
+ok(q.needs_without_vendor(dict(got, arm_need=["agy"]))[0] == ["keep"], "  an arm_need that is no word crashes nothing")
+# an entry off the ledger: one plain set of the same fields under the caller's cond
+plain = {"env": {"DISPATCH_ARM": DEAD}, "needs": ["agy"], "args": ["--needs", "agy"], "arm_need": "agy"}
+with patch.object(q, "ledger", return_value=False):
+    op = q.arm_redraw_op("kx", plain, {"id": "x"}, "dead")
+ok(op["op"] == "set" and op["cond"] == {"id": "x"} and op["fields"]["needs"] == [] and op["fields"]["args"] == []
+   and "DISPATCH_ARM" not in op["fields"]["env"] and op["fields"]["redrawn_from"] == DEAD,
+   "off the ledger: a plain set, no arm, no vendor need (got %s)" % op)
+
 E, k = claimed("s8-death", kind="finish", tip=SHA)
 finished(E, k, outcome="died")
 qh = importlib.machinery.SourceFileLoader("qh_s8", str(B / "queue_holds.py")).load_module()
