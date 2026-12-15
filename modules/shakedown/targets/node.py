@@ -63,6 +63,7 @@ def run(
     yard_bin = cli.find_yard_node()
     tree_root = cli.module_root().parents[1]
     tree_commit = cli._verify_tree_ref(tree_root, args.tree)
+    data = cli._node_settings(node_name, hv, tree_root)
     now_utc = dt.datetime.now(dt.timezone.utc)
     run_id = "sd-" + now_utc.strftime("%Y%m%d-%H%M%S")
     run: dict[str, Any] = {
@@ -89,6 +90,7 @@ def run(
     trial_cfg.mkdir(parents=True, exist_ok=True)
     ssh_dir.mkdir(parents=True, exist_ok=True)
     node = Driver(node_name, yard_bin, trial_cfg, ssh_dir, ssh_bin=ssh_bin)
+    setup = cli._prepare_node(node, tree_root, tree_commit, data)
     truth = Truth(
         hv,
         node_name,
@@ -102,6 +104,7 @@ def run(
         probe_branch=run["probe_branch"],
     )
     node.set_launch_precheck(lambda: truth.read("incus.state"))
+    truth.skiff_snapshot = setup.snapshot
     mem_sampler = R.LiveMemorySampler(hv, ssh_bin=ssh_bin)
 
     def _stop_guest(reason: str) -> tuple[bool, str]:

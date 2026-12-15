@@ -38,6 +38,7 @@ root modules/sextant/lib/portfoliolib.py 2 — one line, a hasattr beside the ca
 
 # marker: the config dir's regatta/overlay marker, spelt out (most only test that an overlay is installed)
 marker modules/regatta/hooks/common.py 4 — overlay_installed() and overlay_root(), with their docstrings
+marker modules/shakedown/overlay/render.py 1 — the synthetic guest overlay writes its own marker beside the four required keys (test-env S3)
 marker modules/regatta/bin/regatta 1 — `regatta check` names a config dir from before the marker
 marker modules/regatta/libexec/limit 1 — the module docstring says where the limit rows are read
 marker modules/atlas/lib/atlaslib.py 2 — installed or not decides whether a missing atlas key is an error (and its docstring)

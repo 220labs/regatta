@@ -23,6 +23,8 @@
 
 - ci-solid S7: suite worker counts respect CPU affinity as well as cgroup quotas, including Incus CPU pinning.
 
+- The overlay-reference inventory includes shakedown's synthetic guest marker and its required config keys.
+
 - queue-no-eat S11: `vendorbox` learns the tree kind `clone` and the wall `writes`, always together: the turn and its
   children write in the clone and the turn's temp folder only (Landlock on Linux, the seatbelt on macOS), and a host
   that cannot raise the wall starts nothing. It bounds writes, not reads or the network, and on Linux not a file's mode, owner, times or xattrs (Landlock

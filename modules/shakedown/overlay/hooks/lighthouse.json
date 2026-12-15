@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "SessionStart": [{"hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/tool_path.py\""}]}],
+    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/account_guard.py\""}]}],
+    "PreToolUse": [{"matcher":"Edit|Write|NotebookEdit|Bash","hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/secrets_guard.py\""}]},{"matcher":"Read|Grep|Glob|EnterWorktree","hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/secrets_guard.py\""}]},{"matcher":"Artifact","hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/design_route.py\""}]},{"matcher":"mcp__.*","hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/connector_guard.py\"","timeout":30,"onFailure":"block"}]}],
+    "PostToolUse": [{"matcher":"Artifact","hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/design_route.py\""}]}]
+  }
+}

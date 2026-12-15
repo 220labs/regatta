@@ -83,6 +83,8 @@
 - todo-md-stream: `todo-md lint --base` and `check-id` read TODO.md's history line by line instead of holding it whole.
   This repo's had grown to 2.5 GB in memory, so a CI runner with less killed the lint (exit 137, no output) and the
   core's suite went red on branches that never touched the list.
+- The finish rule names shakedown's two synthetic skiff seeds as carriers of the standing automatic-merge grant.
+
 - `scopes` refuses Git discovery errors when checking the config freeze, with or without atlas;
   a carry exemption cannot bypass an unreadable policy. Only a confirmed non-repository uses local policy.
 - finish-spine-5k: `/finish`'s SKILL.md is the spine, 15,991 bytes (from 41,844), under the 5,000 tokens Claude Code

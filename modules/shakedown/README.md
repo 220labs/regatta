@@ -10,6 +10,8 @@ shakedown report [--target node|live|env] [--run ID] [--json]
 shakedown provision [--node NAME] [--tree REF] [--dry-run]
 shakedown run [--target node|live|env] [--only a,b] [--keep] [--reuse] [--tree REF] [--node NAME] [--wall-min N] [--night-max USD] [--mem-floor-mib N] [--out DIR] [--fixture FILE] [--dry-run]
 shakedown drop [--node NAME] [--dry-run]
+shakedown seed [--state-dir DIR] [--dry-run]
+shakedown scratch-pr [--state-dir DIR] [--dry-run]
 ```
 
 ## Scenarios
@@ -59,15 +61,28 @@ Three verdicts and no fourth:
 
 ## Safety and config
 
-Write verbs (`provision`, `run`, `drop`) refuse any caller carrying `CLAUDE_UNATTENDED`, `REGATTA_UNATTENDED`, or `AUTOFINISH_CALLER_UNATTENDED` unless `--dry-run` is passed. All per-run SSH configuration and trial config keys live per node under the shakedown state folder (`<state>/nodes/<NAME>/`, where `<state>` is `--state-dir`, else `SHAKEDOWN_STATE`, else `$REGATTA_STATE/shakedown`, else the home folder's `.local/state/regatta/shakedown`), never the live config dir or SSH config; a drop removes its own node's folder alone.
+Write verbs (`provision`, `run`, `drop`, `seed`, `scratch-pr`) refuse any caller carrying `CLAUDE_UNATTENDED`, `REGATTA_UNATTENDED`, or `AUTOFINISH_CALLER_UNATTENDED` unless `--dry-run` is passed. All per-run SSH configuration and trial config keys live per node under the shakedown state folder (`<state>/nodes/<NAME>/`, where `<state>` is `--state-dir`, else `SHAKEDOWN_STATE`, else `$REGATTA_STATE/shakedown`, else the home folder's `.local/state/regatta/shakedown`), never the live config dir or SSH config; a drop removes its own node's folder alone.
+
+Provision sends the full tested commit to the guest's bare `origins/regatta.git`, installs a synthetic folder overlay,
+and delivers only the selected Claude token logins and the skiff's narrow GitHub token. The token reaches the guest's
+`regatta/.env` (0600) through SSH stdin; it is never saved on the controller. Seven hook lists wire every Claude home,
+preferring each tested module's own manifest. The overlay writes a skiff-only registry, queue home and logbook, and the
+standing landing switch granted for the two synthetic skiffs.
+
+`seed` pushes the bundled `skiff/` to an empty repository, refusing to reset an existing one. `scratch-pr` creates a draft,
+readies and rebase-merges it, and reads its merged state back. A run pushes its own probe branch and brief before the
+queue smoke; stale probes must be cancelled with confirmation before the builds lane reopens.
+Repository eligibility stays closed through node-up, so a sweep started by the queue-home key cannot claim a stale probe.
 
 Config keys under `REGATTA_CONFIG/shakedown/`:
 
 - `hypervisor`: SSH alias of the hypervisor host
 - `node`: guest name (default `shakedown-1`)
 - `repo`: skiff repository (`owner/name`)
-- `provider`: guest provider (`incus`; read by `provision --dry-run` only until S1's `launch --node` takes it)
-- `size`: guest size (default `4 4GiB 40GiB`; read by `provision --dry-run` only until S1's `launch --node` takes it)
+- `logins`: enabled Claude token login labels from the controller's account walk, one word per line
+- `token-secret`: account-tokens secret spec for the skiff token (default `shakedown.env:GH_TOKEN`)
+- `provider`: guest provider (default `incus`), written into the trial node folder for S1's launch
+- `size`: guest size (default `4 4GiB 40GiB`), written into the trial node folder for S1's launch
 - `wall-min`: run wall-clock limit in minutes (default `120`)
 - `night-max`: optional maximum run spend in USD (a live run reads no spend yet: S5's first spending scenario brings the read)
 - `mem-floor-mib`: host available memory floor in MiB (default `2048`)

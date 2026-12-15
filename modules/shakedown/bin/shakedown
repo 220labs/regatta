@@ -13,6 +13,8 @@
         run the selected scenarios, sampling host available memory each minute, and write the report
     shakedown drop [--node NAME] [--state-dir DIR] [--dry-run]
         drop the ephemeral guest and remove shakedown's trial config and per-run ssh folder
+    shakedown seed|scratch-pr [--state-dir DIR] [--dry-run]
+        seed the skiff's empty remote, or prove the skiff token's reach with a merged scratch PR
 
 Exit codes:
     0  all selected scenarios green (or read-only / --dry-run succeeded)
@@ -21,7 +23,7 @@ Exit codes:
     3  no scenario red, at least one blocked (unmet need, lost node, memory floor, wall or cost limit)
     4  could not tell: shakedown itself failed (an uncaught error; its traceback is on stderr)
 
-Write verbs (`provision`, `run`, `drop`) refuse any caller marked with CLAUDE_UNATTENDED,
+Write verbs (`provision`, `run`, `drop`, `seed`, `scratch-pr`) refuse any caller marked with CLAUDE_UNATTENDED,
 REGATTA_UNATTENDED, or AUTOFINISH_CALLER_UNATTENDED unless --dry-run is given.
 
 Stdlib only, Python 3.9+.
@@ -44,6 +46,7 @@ from typing import Any
 
 try:
     import shakedown_runner as R
+    import shakedown_node as N
 except Exception as _e:  # cq: broad-except a runner that will not import exits could-not-tell, never red
     sys.stderr.write("shakedown: could not tell (the runner did not import: %s: %s)\n" % (type(_e).__name__, _e))
     sys.exit(4)
@@ -484,9 +487,13 @@ def cmd_provision(args: argparse.Namespace) -> int:
     if not hv:
         raise Refused("shakedown/hypervisor is unset under %s" % (config_dir() / "shakedown"))
     yard_bin = find_yard_node()
+    root = module_root().parents[1]
+    commit = _verify_tree_ref(root, args.tree)
+    data = _node_settings(node_name, hv, root)
     trial_cfg.mkdir(parents=True, exist_ok=True)
     ssh_dir.mkdir(parents=True, exist_ok=True)
     node = R.LiveNode(node_name, yard_bin, trial_cfg, ssh_dir, ssh_bin=os.environ.get("SHAKEDOWN_SSH", "ssh"))
+    _prepare_node(node, root, commit, data)
     launched = False
     try:
         node.sh("yard-node launch --node %s" % node_name)
@@ -709,6 +716,47 @@ def cmd_run(args: argparse.Namespace) -> int:
     return _run_live(args, selected, sdir)
 
 
+def _node_settings(name: str, hv: str, root: Path) -> dict[str, Any]:
+    try:
+        reader = argparse.Namespace(read_config_key=read_config_key, config_dir=config_dir,
+                                    _read_config_path=_read_config_path, DEFAULT_SIZE=DEFAULT_SIZE)
+        return N.settings(reader, name, hv, root)
+    except (OSError, ValueError, KeyError) as e:
+        raise Refused("node config does not read: %s" % e) from None
+
+
+def _prepare_node(node: Any, root: Path, commit: str, data: dict[str, Any]) -> Any:
+    trial = node.trial_config.resolve()
+    live = config_dir().resolve()
+    if trial == live or trial in live.parents or live in trial.parents:
+        raise Refused("trial config overlaps the live config dir")
+    setup = N.Setup(node, root, commit, data)
+    try:
+        setup.preflight()  # a secret that does not resolve refuses here, before the trial or a guest is made
+    except R.Blocked as e:
+        raise Refused(str(e)) from None
+    N.write_trial(node.trial_config, config_dir(), data)
+    node.before_up = setup.install
+    node.prepare_queue = setup.probe
+    return setup
+
+
+def cmd_skiff(args: argparse.Namespace) -> int:
+    require_attended(args.verb, args.dry_run)
+    try:
+        repo = N.checked_repo(read_config_key("repo"))
+        if args.dry_run:
+            sys.stdout.write("dry-run: %s %s (narrow token; no controller credential file)\n" % (args.verb, repo))
+            return EXIT_OK
+        result = N.skiff_write(module_root().parents[1], state_dir(args.state_dir), repo,
+                               read_config_key("token-secret") or "shakedown.env:GH_TOKEN",
+                               scratch=args.verb == "scratch-pr")
+    except ValueError as e:
+        raise Refused(str(e)) from None
+    sys.stdout.write(result + "\n")
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------- CLI
 
 
@@ -738,6 +786,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_drop.add_argument("--node", help="guest name (default: shakedown/node or shakedown-1)")
     p_drop.add_argument("--state-dir", help="override shakedown state directory")
     p_drop.add_argument("--dry-run", action="store_true", help="print plan without writing live state")
+
+    for verb in ("seed", "scratch-pr"):
+        skiff = sub.add_parser(verb, help="seed the empty skiff or merge a scratch token probe")
+        skiff.add_argument("--state-dir", help="override shakedown state directory")
+        skiff.add_argument("--dry-run", action="store_true", help="print plan without writing live state")
 
     p_run = sub.add_parser("run", help="run scenarios and write the report")
     p_run.add_argument("--only", help="comma-separated scenario names to run")
@@ -769,6 +822,8 @@ def main(argv: list[str] | None = None) -> int:
         "provision": cmd_provision,
         "drop": cmd_drop,
         "run": cmd_run,
+        "seed": cmd_skiff,
+        "scratch-pr": cmd_skiff,
     }
     try:
         return dispatch[args.verb](args)

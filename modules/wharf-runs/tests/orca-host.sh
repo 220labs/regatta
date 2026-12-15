@@ -366,10 +366,12 @@ readers = node_readers(M.parent)
 # (overhead-roi S2); usage-report.sh covers confidential aliases and unreadable or unaliased node folders.
 # Token delivery reads each node's login fence and ssh alias to deliver credentials, never to place a run; the core's
 # login table reads a node's folder and `name` only to match a token row's `token_skip_hosts` (claude4-token-hosts).
+# Shakedown writes only its isolated controller trial's node folder; modules/shakedown/tests/test_node.py holds the live config unchanged.
 check(sorted(set(readers) - {"wharf-runs/bin/yard-node", "plumb/lib/trimlib.py"}) == [
           "helm/bin/sendlib.py", "lighthouse/bin/account-tokens", "plumb/bin/usage-report", "regatta/hooks/common.py",
-          "regatta/hooks/login_road.py", "wharf-runs/bin/message_peers.py", "wharf-runs/bin/orca-host"],
-      f"  only orca-host, yard-node, token delivery and its login table, helm send, plumb's fences, message aliases and the core's yard judge read a node folder: no dispatch, berth, pickup or landing (got {readers})")
+          "regatta/hooks/login_road.py", "shakedown/bin/shakedown_node.py", "wharf-runs/bin/message_peers.py",
+          "wharf-runs/bin/orca-host"],
+      f"  only orca-host, yard-node, token delivery and its login table, helm send, plumb's fences, message aliases, the core's yard judge and shakedown's trial setup read a node folder: no dispatch, berth, pickup or landing (got {readers})")
 stale = T / "readers" / "wharf-runs" / "bin"
 (stale / "__pycache__").mkdir(parents=True)
 (stale / "orca-host").write_text("NODES = 'wharf-runs/nodes'\n")

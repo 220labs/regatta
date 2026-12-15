@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ask_guard.py\" prompt"}]}],
+    "PreToolUse": [{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ask_guard.py\" pretool"}]}],
+    "SessionStart": [{"hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/talk_nudge.py\""}]}],
+    "Notification": [{"hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ask_guard.py\" notify"}]}]
+  }
+}

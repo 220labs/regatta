@@ -19,6 +19,7 @@ import types
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 MOD = HERE.parent
@@ -100,6 +101,9 @@ class ShakedownTests(unittest.TestCase):
         # These S2 cases exercise the three smokes; the full target matrix is in test_targets.py.
         if smokes_only and args[0] == "run" and "--only" not in args:
             args = (*args, "--only", "provision,install,queue")
+        # A CI checkout may be detached and have no local main; adapter cases test the checkout's own commit.
+        if args[0] == "provision" and "--tree" not in args and "--dry-run" not in args:
+            args = (*args, "--tree", "HEAD")
         env = dict(os.environ)
         for k in list(env):
             if k.startswith(("REGATTA", "CLAUDE", "DISPATCH_", "SHAKEDOWN_")) or k == "AUTOFINISH_CALLER_UNATTENDED":
@@ -109,14 +113,31 @@ class ShakedownTests(unittest.TestCase):
         env["REGATTA_STATE"] = str(self.state)
         if env_extra:
             env.update(env_extra)
+        # S2's adapter cases stub node contents; S3's test_node.py exercises the real preparation separately.
+        if args[0] == "provision" and (self.cfg / "shakedown/hypervisor").exists():
+            self.node_config()
+        script = ("import runpy,sys; sys.path.insert(0,sys.argv[1]); import shakedown_node; "
+                  "shakedown_node.Setup.install=lambda self: None; "
+                  "shakedown_node.Setup.preflight=lambda self: None; sys.argv=sys.argv[2:]; "
+                  "runpy.run_path(sys.argv[0],run_name='__main__')")
         return subprocess.run(
-            [sys.executable, str(BIN), *args],
+            [sys.executable, "-c", script, str(MOD / "bin"), str(BIN), *args],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             env=env,
             timeout=30,
         )
+
+    def node_config(self) -> None:
+        for key, text in {"home": str(ROOT), "shakedown/logins": "acct-a", "shakedown/repo": "sample/skiff",
+                          "wharf-runs/node/user": "deckhand", "wharf-runs/node/ssh-keys": "ssh-ed25519 fake",
+                          "lighthouse/accounts.json": json.dumps({"accounts": [
+                              {"label": "acct-a", "token_secret": "s.env:C"}]})}.items():
+            p = self.cfg / key
+            if not p.exists():
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text + "\n")
 
     def write_fixture(self, data: dict[str, Any], name: str = "fx.json") -> Path:
         p = self.case_dir / name
@@ -2421,6 +2442,7 @@ class ShakedownTests(unittest.TestCase):
         args = types.SimpleNamespace(tree="HEAD", node=None, reuse=False, keep=False, wall_min=None, night_max=None,
                                      mem_floor_mib=None, out=None)
         seen_term: list[Any] = []
+        self.node_config()
         real_write = R.write_report
 
         def write_report(dest: Path, run: dict[str, Any], results: list[dict[str, Any]]) -> str:
@@ -2434,7 +2456,9 @@ class ShakedownTests(unittest.TestCase):
         os.environ.update(env)
         R.write_report = write_report
         try:
-            with contextlib.redirect_stdout(io.StringIO()) as out:
+            # S2's adapter cases stub node contents: no vault resolves here (test_node.py covers the preflight).
+            with contextlib.redirect_stdout(io.StringIO()) as out, \
+                    patch.object(CLI.N.Setup, "preflight", lambda self: None):
                 rc = CLI._run_live(args, [(n, m) for n, _, m in rows], self.state / "sd")
         finally:
             R.write_report = real_write
@@ -2480,12 +2504,15 @@ class ShakedownTests(unittest.TestCase):
         rows = CLI.resolve_scenarios(MOD / "scenarios", "provision")
         args = types.SimpleNamespace(tree="HEAD", node=None, reuse=False, keep=True, wall_min=None, night_max=None,
                                      mem_floor_mib=None, out=None)
+        self.node_config()
         env = {"REGATTA_CONFIG": str(self.cfg), "REGATTA_STATE": str(self.state), "SHAKEDOWN_SSH": str(ssh),
                "SHAKEDOWN_YARD_NODE": str(yard), "SHAKEDOWN_POLL_SECONDS": "0.5"}
         saved = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:
-            with contextlib.redirect_stdout(io.StringIO()) as out:
+            # S2's adapter cases stub node contents: no vault resolves here (test_node.py covers the preflight).
+            with contextlib.redirect_stdout(io.StringIO()) as out, \
+                    patch.object(CLI.N.Setup, "preflight", lambda self: None):
                 rc = CLI._run_live(args, [(n, m) for n, _, m in rows], self.state / "sd")
         finally:
             for k, v in saved.items():

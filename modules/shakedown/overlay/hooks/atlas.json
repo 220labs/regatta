@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "SessionStart": [{"hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/bulletin.py\""}]}],
+    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/bulletin.py\""}]}],
+    "SessionEnd": [{"hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/archive_transcript.py\""}]},{"hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/vault_commit.py\""}]}]
+  }
+}

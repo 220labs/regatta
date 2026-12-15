@@ -1,0 +1,6 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/force_mark.py\""},{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/cold_prompt.py\""}]}],
+    "SessionEnd": [{"hooks":[{"type":"command","command":"python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/close_reason.py\""}]}]
+  }
+}

@@ -8,7 +8,7 @@ mode is the yes).
 **A repo whose `.claude/workflow.json` holds `"merge": "auto"`** is the standing yes:
 the laptop's path on every host, no question. Only the layer (the owner's D9, 2026-09-25: it
 merges once its check passes — docs/record/coding-on-workflow-2026-09-25.md) and the vault
-(the owner's D2, docs/record/personal-on-workflow-2026-09-29.md) carry it. Nothing else grants it, and
+(the owner's D2, docs/record/personal-on-workflow-2026-09-29.md), and shakedown's two synthetic skiff seeds (test-env-canary D3-A) carry it. Nothing else grants it, and
 no session adds the key to another repo.
 
 **On any other host (the other Mac)** — ask, then merge only on an explicit yes (the owner,

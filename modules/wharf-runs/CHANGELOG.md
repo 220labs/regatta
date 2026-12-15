@@ -177,6 +177,8 @@
   for itself (`rc` 5, a refusal's or a torn store's own code), and a store whose read raised answers so for every
   branch that reaches it, never "no entry" for the branches after the first.
 
+- Recognize shakedown's isolated trial-config writer in orca-host's node-folder inventory, retaining the fence against dispatch, berth, pickup and landing readers.
+
 - `dispatch`: an interactive dispatched run now merges `"permissions":{"denyInsteadOfPrompting":true}` into its
   single `--settings` JSON (`{"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}`) in
   `runner_text` (covering both the live screen launch and `--start --dry-run`), so a tool call that would raise a

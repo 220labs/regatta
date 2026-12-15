@@ -544,6 +544,9 @@ def _node_exec_tool(module: str, tool: str, argv: list[str]) -> str:
         "import os, pathlib, re, sys; "
         "c = pathlib.Path(os.environ.get('REGATTA_CONFIG') or (pathlib.Path.home() / '.config' / 'regatta')); "
         "ls = [re.sub(r'(?:^|\\s+)#.*$', '', ln).strip() for ln in (c / 'home').read_text(encoding='utf-8-sig').splitlines()]; "
+        "e = c / 'regatta/.env'; "
+        "kv = dict(ln.split('=', 1) for ln in (e.read_text().splitlines() if e.is_file() else []) if '=' in ln); "
+        "os.environ.update({k: v for k, v in kv.items() if k == 'GH_TOKEN'}); "
         "h = os.path.expanduser(next(x for x in ls if x)); "
         "p = os.path.join(h, 'modules', sys.argv[1], 'bin', sys.argv[2]); "
         "os.execv(p, [p] + sys.argv[3:])"
@@ -566,10 +569,13 @@ def _fetch_queue_snapshot(
     git_bin: str = "git",
     *,
     include_logs: bool = True,
+    credential_env: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Fetch refs/regatta/queue from repo (bare temp clone, --refmap=) and return (entries, log_moves)."""
     tmp = Path(tempfile.mkdtemp(prefix="sd-qread-"))
     env = _git_env()
+    if credential_env:
+        env.update(credential_env)
     try:
         init_r = subprocess.run(
             [git_bin, "init", "--bare", "-q", str(tmp)],
@@ -877,6 +883,9 @@ class LiveNode:
         if is_up:
             self.last_up_stdout = ""
             self.up_completed = False
+            before_up = getattr(self, "before_up", None)
+            if before_up is not None:
+                before_up()
         env = dict(os.environ)
         env["REGATTA_CONFIG"] = str(self.trial_config)
         env["YARD_NODE_SSH_CONFIG"] = str(self.ssh_dir / "ssh_config")
@@ -1102,13 +1111,15 @@ class LiveTruth:
     def _queue_moves(self) -> list[str] | None:
         if not self.skiff_repo:
             return None
-        entries, moves = _fetch_queue_snapshot(self.skiff_repo, self.git_bin)
+        reader = getattr(self, "skiff_snapshot", None)
+        entries, moves = reader() if reader else _fetch_queue_snapshot(self.skiff_repo, self.git_bin)
         return _extract_branch_moves(moves, self.probe_branch, entries=entries)
 
     def _queue_entries(self) -> int | None:
         if not self.skiff_repo:
             return None
-        entries, _ = _fetch_queue_snapshot(self.skiff_repo, self.git_bin, include_logs=False)
+        reader = getattr(self, "skiff_snapshot", None)
+        entries, _ = reader() if reader else _fetch_queue_snapshot(self.skiff_repo, self.git_bin, include_logs=False)
         return sum(
             1
             for e in entries

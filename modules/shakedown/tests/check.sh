@@ -14,9 +14,14 @@ export HOME="$T/hm" REGATTA_CONFIG="$T/config" REGATTA_STATE="$T/state" GIT_CONF
 mkdir -p "$HOME" "$(cfg_own)" "$REGATTA_STATE"
 printf '[user]\n\tname = CI\n\temail = ci%sexample.invalid\n[init]\n\tdefaultBranch = main\n' '@' > "$GIT_CONFIG_GLOBAL"
 echo "== shakedown"
-python3 "$D/test_shakedown.py" "$T"
-rc=$?
-python3 "$D/test_targets.py" "$T" || exit 1
-python3 "$D/test_live.py" "$T" || exit 1
-for slot in "$D"/test_slot-*.py; do [ ! -f "$slot" ] || python3 "$slot" || exit 1; done
-exit "$rc"
+python3 "$D/test_shakedown.py" "$T" || exit $?
+python3 "$D/test_targets.py" "$T" || exit $?
+python3 "$D/test_live.py" "$T" || exit $?
+for slot in "$D"/test_slot-*.py; do [ ! -f "$slot" ] || python3 "$slot" || exit $?; done
+python3 "$D/test_node.py" "$T" || exit $?
+# node-up.py stays off the public twin, and so does the case that runs it.
+if [ -f "$D/../../wharf-runs/node/node-up.py" ] && [ -f "$D/test_node_up.py" ]; then
+  python3 "$D/test_node_up.py" "$T" || exit $?
+else
+  echo "SKIP test_node_up.py: wharf-runs' node/node-up.py is not in this tree (the public twin)"
+fi

@@ -11,6 +11,9 @@ WHY_NOT = {"live": "A put, lane switch and cancel would move production's lanes.
 
 
 def drive(node: Any, run: dict[str, Any]) -> None:
+    prepare = getattr(node, "prepare_queue", None)
+    if prepare is not None:
+        prepare(run)
     repo_flag = (" --repo %s" % run["repo_arg"]) if run.get("repo_arg") else ""
     cancel = "dispatch %s%s --cancel" % (run["probe_branch"], repo_flag)
     lane_on = "dispatch host on --lane builds"
