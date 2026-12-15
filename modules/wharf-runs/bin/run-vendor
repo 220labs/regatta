@@ -26,6 +26,7 @@ import vendorlib as v
 import holdcode
 import vendorreview
 import planmerge
+import remedy   # queue-no-eat S14: the merge run's judge (D4-A)
 import common  # vendorlib's: already imported there, with the core's hooks on the path
 
 
@@ -488,6 +489,106 @@ MERGE_VERDICT = "MERGED: suites passed"
 # main and no push runs here, so nothing that session commits afterwards reaches origin (finish review, 2026-11-18)
 MERGE_LEFT = "merge-run-left"
 
+# queue-no-eat S14 on the owner's D2 (2026-12-15: "If we have a better way to merge, it should apply to all builders"):
+# every merge run is judged before its merge reaches the branch (D4-A, bin/remedy.py's judge), on every road and for
+# every builder, by another model than the resolver's, on a CLI the row may run. A Claude row's resolver is
+# MERGE_MODEL (Sonnet), judged by Opus; a builder row is walled off from the Claude logins (Argon D1-B, "vendor builders
+# run Claude-free"), so its resolver, the build's own CLI, is judged by the other vendor's, where this host declares
+# it (`wharf-runs/features`, as reviewer_cli's cross-vendor review). The resolver's CLI -> its judges, in order; a None
+# model is that CLI's own (vendorlib.model_for). Where none may judge, the merge holds: never an unjudged merge.
+MERGE_JUDGES = {
+    "claude": (("claude", remedy.JUDGE_MODEL),),
+    "codex": (("antigravity", None),),
+    "antigravity": (("codex", None),),
+}
+# the launcher's own check of the staged merge: its longest run, and the least worth starting it with
+MERGE_CHECK_MAX = int(os.environ.get("VENDOR_MERGE_CHECK_MAX", "2400"))
+MERGE_CHECK_MIN = 300
+
+
+def merge_judge_for(cli, model, vendor_road, features=None):
+    """(judge CLI, judge model, None) for a merge run of CLI's MODEL, or (None, None, why none may judge it). Off the
+    vendor road the resolver is a Claude merge run (MERGE_MODEL) whatever the build's CLI; on it, the build's own CLI
+    and MODEL, and a judge must be another vendor this host declares (FEATURES, else features_here())."""
+    resolver = cli if vendor_road else "claude"
+    rmodel = (model or v.model_for(cli)) if vendor_road else MERGE_MODEL
+    for jcli, jmodel in MERGE_JUDGES.get(resolver, ()):
+        jmodel = jmodel or v.model_for(jcli)
+        if jmodel == rmodel:
+            continue
+        if vendor_road:
+            if jcli == "claude":
+                continue   # a builder row runs no Claude, ever
+            if features is None:
+                features = v.features_here()
+            if v.CLIS[jcli] not in features:
+                continue
+        return jcli, jmodel, None
+    return None, None, ("no model but the resolver's (%s, %s) may judge a merge on this row: the merge holds"
+                        % (resolver, rmodel))
+
+
+class MergeJudgeLost(ForNow):
+    """The judge gave no result (a CLI that failed, a login that would not answer): the host's, never the merge's
+    word, so no hold. The merge is undone and its ledger row says `unjudged`, which a later fire runs again; dispatch
+    hands the start back (run-vendor --merge-run's exit 3), and a vendor build's merge waits (ForNow)."""
+
+
+def merge_login(msid, since):
+    """The config dir dispatch's --start picked for merge session MSID (its run record's `config_dir`), or None: the
+    Claude judge asks on the login the fleet picked for the merge it judges, never one of its own picking."""
+    runs = Path.home() / "Library/Logs/claude-weekly/run-seed-runs"
+    for f in runs.glob("*.json") if runs.is_dir() else []:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            if f.stat().st_mtime >= since - 5:
+                rec = json.loads(f.read_text())
+                if rec.get("session") == msid and isinstance(rec.get("config_dir"), str) and rec["config_dir"]:
+                    return rec["config_dir"]
+    return None
+
+
+def merge_check(wt, files, seconds, out):
+    """The launcher's own check of WT's staged merge (S14: the launcher, never the resolver, proves it): the suites of
+    the conflicted files' modules (merge_suites), each through wharf-runs' check by --only, else the check's scoped
+    local line; OUT, a folder for its logs. (passed, why). A pass the tree already has in check's memory (the
+    resolver's own run of the same tree) answers at once; a suite left unrun everywhere is no pass."""
+    exe = os.environ.get("VENDOR_CHECK") or str(v.HERE / "check")
+    suites = merge_suites(wt, files)
+    runs = [["--only", s] for s in suites] or [["--local"]]
+    end = time.time() + seconds
+    env = {k: val for k, val in os.environ.items() if k not in common.LOGIN_TOKEN_VARS}
+    for i, sel in enumerate(runs, 1):
+        d = Path(out) / ("check-%d" % i)
+        left = int(end - time.time())
+        if left < 60:
+            return False, "no time left for the launcher's check of %s" % (" ".join(sel[1:]) or "the line")
+        p = subprocess.Popen([exe, str(wt), *sel, "--out", str(d)], env=env, cwd=str(wt), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            rc = p.wait(timeout=left)
+        except BaseException as ex:  # cq: broad-except the time-out, or the launcher's stop: the check's group goes first
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGTERM)
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+            if isinstance(ex, subprocess.TimeoutExpired):
+                return False, "the launcher's check did not end within %d s" % left
+            raise
+        summary = []
+        with contextlib.suppress(OSError):
+            summary = (d / "summary").read_text(errors="replace").splitlines()
+        ran = [l for l in summary if re.match(r"(\S+ rc=0 |PASSED )", l)]
+        # 3: all passed, a command left UNRUN (check_once reads it so too), but only where something passed here
+        if rc == 0 or (rc == 3 and ran):
+            continue
+        last = (summary or ["exit %d, no summary" % rc])[-1]
+        return False, "the launcher's check did not pass (exit %d: %s)" % (rc, last[-200:])
+    return True, None
+
 
 def merge_left(wt):
     """The mark's text (the merge run's session and why) when a merge run was left alive in WT, else None."""
@@ -785,7 +886,8 @@ def _drop_merge_owner(gd, owner, branch, live=False):
         owner["pause"].clear()
 
 
-def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, owner, timeout, turn=None):
+def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, owner, timeout, turn=None, model=None,
+              judge=None):
     """Settle origin/MAIN's conflict (its sha TIP) with BRANCH through one merge run, or raise MergeHeld with its
     reason (MergeWait where dispatch refused to start a Claude run). On a builder row the run is TURN(prompt, seconds):
     one fresh turn of the builder's own CLI (D1-B), handed the launcher's open merge; elsewhere a Claude run through
@@ -795,7 +897,15 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     nothing outside the index — and commits the merge itself with MERGE_TRAILER. Anything else is aborted and reset to
     the old tip, on a stop too. OWNER (session, pause, lock) moves the worktree's lock in GD to a Claude run while it
     works: the launcher's lock refuses another session's writes. VENDOR_MERGE_RUN, the suites' stand-in of dispatch,
-    stands for a Claude row too."""
+    stands for a Claude row too.
+
+    queue-no-eat S14 (D4-A, on every builder by the owner's D2): before the proved merge is committed, the launcher
+    runs its own check of the staged tree (merge_check) and asks a judge on another model than the resolver's
+    (MERGE_JUDGES: MODEL is the build's own on the vendor road) whether both sides' intent survives, reading main's,
+    the branch's and the merge's diffs against their base from a commit no branch holds (remedy.judge). Only `pass`
+    commits it, the very tree judged; `fail` or `unsure` holds as any unproven merge does. A row where no other model
+    may judge holds before the resolver is paid. JUDGE(cli, model, prompt, seconds) is a vendor judge's turn on the
+    vendor road (run-vendor's own closure); VENDOR_MERGE_JUDGE, the suites' stand-in, answers for any judge."""
     held = "held: origin/%s does not merge cleanly into %s (%s)" % (main, branch, ", ".join(files)[:300])
     if mode not in MERGE_MODES:
         raise MergeHeld("%s; the branch's mode is %s, so no merge run starts: a person resolves it" % (held, mode))
@@ -805,11 +915,22 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     vendor_road = not exe and cli in v.CLIS and v.CLIS[cli] in builder_rows()
     if vendor_road and turn is None:
         raise MergeHeld("%s; no merge run: the launcher passed no turn of %s" % (held, cli))
+    # the judge before any spend: where no other model may judge here, no resolver is paid for a merge that would hold
+    # (VENDOR_MERGE_JUDGE, the suites' stand-in, answers for any judge on any row: the table still names which)
+    jcli, jmodel, nojudge = merge_judge_for(cli, model, vendor_road, features=set(v.CLIS.values())
+                                            if os.environ.get("VENDOR_MERGE_JUDGE") else None)
+    if nojudge:
+        raise MergeHeld("%s; no merge run: %s" % (held, nojudge))
+    if jcli != "claude" and judge is None and not os.environ.get("VENDOR_MERGE_JUDGE"):
+        raise MergeHeld("%s; no merge run: the launcher passed no judge's turn of %s" % (held, jcli))
     if v.git(wt, "status", "--porcelain"):
         raise MergeHeld("%s; no merge run: the worktree is not clean" % held)
     if timeout < MERGE_FLOOR:
         # a run cut by the build's own time cap would spend the tip's one merge run on nothing
         raise MergeHeld("%s; no merge run: %d s of the build's time left (under %d s)" % (held, timeout, MERGE_FLOOR))
+    # the resolver's time, the launcher's check and the judge's kept out of the build's: a resolver that used it all
+    # would leave a merge no one could check or judge
+    run_s = max(1, min(timeout - MERGE_CHECK_MIN - remedy.JUDGE_MIN, MERGE_TIMEOUT))
     home = merge_home(wt)
     before = v.git(wt, "rev-parse", "HEAD")
     import uuid
@@ -838,7 +959,9 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
             # its launcher may still run (a dispatch shell killed while this child lives on): it ends the row itself
             raise MergeWait("%s; a merge run's launcher on main %s may still run; the next step waits for a run to end"
                             % (held, tip[:9]))
-        done = [r for r in mine if r.get("outcome") != "waiting" and not (cli == "claude" and interrupted(r) is True)]
+        # `unjudged`: the judge gave no result (MergeJudgeLost), which is the host's, so the tip's merge run is not spent
+        done = [r for r in mine if r.get("outcome") not in ("waiting", "unjudged")
+                and not (cli == "claude" and interrupted(r) is True)]
         if done:
             raise MergeHeld("%s; a merge run already ran on main %s (%s%s): a person or a Claude build resolves it"
                             % (held, tip[:9], done[-1].get("outcome") or "?",
@@ -948,6 +1071,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
         return kept
 
     rc, said, started_at, ended, turn_why = None, "", time.time(), None, None
+    deadline = started_at + timeout
     marker_sizes = {}
     if vendor_road:
         # D1-B: the launcher's own merge, left open, conflicts and all, for one fresh turn of the builder's CLI; its
@@ -974,13 +1098,13 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
                 with contextlib.suppress(OSError):
                     check_dir.mkdir(exist_ok=True)
                     (check_dir / ".gitignore").write_text("*\n")
-                turn(prompt, max(1, min(timeout, MERGE_TIMEOUT)), lambda: began.append(1))
+                turn(prompt, max(1, run_s), lambda: began.append(1))
                 untouched = [f for f in nontext if conflict_state(wt, f) == initial[f]]
                 if untouched:
                     turn_why = "the merge turn left non-text conflicts unchanged: " + named(untouched, 10)[:200]
                 rc = 0
         except subprocess.TimeoutExpired:
-            turn_why = "the merge turn did not end within %d s" % min(timeout, MERGE_TIMEOUT)
+            turn_why = "the merge turn did not end within %d s" % run_s
         except v.Tainted:
             # no more git in this worktree (vendorlib.Tainted): the hold says so and the tree stays as the turn left it
             row.update(outcome="held", why="the merge turn was tainted", ended=int(time.time()))
@@ -1031,7 +1155,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
                     p = subprocess.Popen(argv, env=env, cwd=str(wt), stdout=out, stderr=subprocess.STDOUT,
                                          start_new_session=True)
                     try:
-                        rc = p.wait(timeout=max(1, min(timeout, MERGE_TIMEOUT)))
+                        rc = p.wait(timeout=max(1, run_s))
                     except subprocess.TimeoutExpired:
                         stop(p); ended = end_session()
                         rc = "timeout"
@@ -1095,7 +1219,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
         merge_note(home, row)
         ex = MergeHeld("%s; its merge run %s did not end within %d s and %s: the merge is left open, so it can "
                        "push nothing%s; a person ends that session and resets the worktree to %s"
-                       % (held, name, min(timeout, MERGE_TIMEOUT), ended, kept, before[:12]))
+                       % (held, name, run_s, ended, kept, before[:12]))
         ex.no_push = True
         raise ex
     def prove():
@@ -1103,7 +1227,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
         if turn_why:
             return turn_why
         if rc == "timeout":
-            return "the merge run did not end within %d s" % min(timeout, MERGE_TIMEOUT)
+            return "the merge run did not end within %d s" % run_s
         if head != before:
             return "the merge run committed itself (it leaves the merge for the launcher)"
         if open_merge.returncode or open_merge.stdout.strip() != tip:
@@ -1134,13 +1258,100 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
             return "the merge run left conflict markers in " + ", ".join(marked)[:200]
         return None
 
+    import tempfile
+    scratch = Path(tempfile.mkdtemp(prefix="merge-judge."))   # the check's logs and the judge's box, outside the tree
+    msg = "Merge origin/%s (%s) into %s, resolved by %s" % (main, tip[:12], branch, name)
+
+    def ask():
+        """The judge's ASK for remedy.judge: the suites' stand-in, the Claude judge on the merge run's own login, or
+        the vendor judge's turn through the launcher's JUDGE."""
+        stand = os.environ.get("VENDOR_MERGE_JUDGE")
+        if stand:
+            def stand_in(prompt, seconds, _scratch):
+                try:
+                    r = subprocess.run([stand, jcli, jmodel], input=prompt, capture_output=True, text=True,
+                                       timeout=seconds)
+                except subprocess.TimeoutExpired:
+                    return "", {"error": "timed out after %d s" % seconds}, False
+                return r.stdout, {"error": "" if not r.returncode else "exit %d" % r.returncode}, bool(r.returncode)
+            return stand_in
+        if jcli == "claude":
+            claude = remedy.claude_ask(None if exe else merge_login(msid, started_at))
+
+            def walled(prompt, seconds, sc):
+                try:
+                    return claude(prompt, seconds, sc)
+                except remedy.vendorbox.Refused as ex:   # no writes wall here for its turn: the host's, another may judge
+                    return "", {"error": "no writes wall for the judge here: %s" % ex}, True
+            return walled
+
+        def vendor(prompt, seconds, _scratch):
+            try:
+                return judge(jcli, jmodel, prompt, seconds), {"error": ""}, False
+            except (v.LimitStop, v.Tainted):
+                raise   # a spent plan or a tainted worktree is the build's own stop, as any turn's
+            except (v.LoginRefused, v.Held) as ex:
+                # the judge's CLI cannot start on this row, or its fence refused the diffs: no model may judge here
+                raise MergeHeld("%s; its merge run %s could not be judged: %s" % (held, name, ex)) from ex
+            except Exception as ex:  # cq: broad-except a vendor turn that failed is no word on the merge: the host's
+                return "", {"error": (str(ex) or type(ex).__name__)[:200]}, True
+        return vendor
+
+    def judged():
+        """Why the proved merge may not be committed (the launcher's own check, then the judge), or None. The staged
+        tree is what both read and what the commit must hold."""
+        tree = v.git(wt, "write-tree")
+        ok, cwhy = merge_check(wt, files, min(MERGE_CHECK_MAX, deadline - time.time() - remedy.JUDGE_MIN),
+                               scratch / "check")
+        row["check"] = "passed" if ok else (cwhy or "failed")[:200]
+        if not ok:
+            return cwhy
+        if v.git(wt, "write-tree") != tree or subprocess.run(["git", "-C", str(wt), "diff", "--quiet"],
+                                                             timeout=120).returncode:
+            return "the launcher's check changed the staged merge"
+        # what the check left untracked is its own (prove() found the tree with none): never the commit's
+        with contextlib.suppress(v.Refused):
+            v.git(wt, "clean", "-fdq")
+        left = int(min(remedy.JUDGE_MAX, deadline - time.time()))
+        if left < 60:
+            return "no time left for the judge (%d s of the build's time)" % max(left, 0)
+        # the merge as a commit no branch holds: the judge reads its diff, and the branch moves only on its pass
+        merge = git_id(wt, cli, "commit-tree", tree, "-p", before, "-p", tip, "-m", msg)
+        res = remedy.judge(str(wt), tip, before, merge, scratch, timeout=left, ask=ask(), model=jmodel)
+        row["judge"] = {k: res.get(k) for k in ("verdict", "why", "main", "branch", "model", "cost_usd", "seconds")}
+        row["judge"]["cli"] = jcli
+        print("== merge judge: %s (%s) says %s: %s" % (jcli, jmodel, res["verdict"], res["why"][:200]), file=sys.stderr)
+        if res.get("no_result"):
+            raise MergeJudgeLost("%s; its merge run %s was not judged: the judge (%s, %s) gave no result (%s)"
+                                 % (held, name, jcli, jmodel, res.get("error") or res["why"]))
+        if res["verdict"] != "pass":
+            return "the judge (%s, %s) did not pass the merge (%s): %s" % (jcli, jmodel, res["verdict"], res["why"])
+        row["tree"] = tree
+        return None
+
     try:
-        why = prove()
+        why = prove() or judged()
         if not why:
-            # proven: the launcher commits the merge, the trailer its last line, with commit_dirty's identity guard (a
-            # builder login may have no user.email); a commit refused anyway (a hook) is the hold below, the merge undone
-            git_id(wt, cli, "commit", "--cleanup=strip", "-m", "Merge origin/%s (%s) into %s, resolved by %s" % (
-                main, tip[:12], branch, name), "-m", MERGE_TRAILER)
+            # proved, checked and judged: the launcher commits the merge, the trailer its last line, with
+            # commit_dirty's identity guard (a builder login may have no user.email); a commit refused anyway (a hook)
+            # is the hold below, the merge undone. The commit must be the tree judged, on the two parents judged
+            git_id(wt, cli, "commit", "--cleanup=strip", "-m", msg, "-m", MERGE_TRAILER)
+            if (v.git(wt, "rev-parse", "HEAD^{tree}") != row["tree"]
+                    or v.git(wt, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:] != [before, tip]):
+                why = "the launcher's commit is not the merge the judge passed"
+    except (MergeJudgeLost, v.LimitStop) as ex:
+        # no word on the merge: undone, and the tip's merge run left unspent for a later fire (`unjudged`)
+        undo()
+        with contextlib.suppress(Exception):
+            row.update(outcome="unjudged", why=str(ex)[-300:], ended=int(time.time()))
+            merge_note(home, row)
+        raise
+    except (MergeHeld, v.Tainted) as ex:
+        if not isinstance(ex, v.Tainted):
+            undo()
+        row.update(outcome="held", why=str(ex)[-300:], ended=int(time.time()))
+        merge_note(home, row)
+        raise
     except Exception as ex:
         if str(ex).startswith("launcher stopped by signal"):
             undo()
@@ -1154,6 +1365,8 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     except BaseException:
         undo()
         raise
+    finally:
+        remedy.vendorbox._rmtree(str(scratch))
     if why:
         if failed and failed not in why:
             why += " (%s)" % failed
@@ -1751,6 +1964,12 @@ def run(a):
                 state["turn_pid"] = None
                 save_state()
 
+        def merge_judge(cli, model, prompt, seconds):
+            """merge_run's judge on a builder row (queue-no-eat S14, D4-A): one fresh read-only turn of another vendor's
+            CLI (merge_judge_for), its cost the build's, as a cross-vendor review turn is; its answer's text."""
+            return v.turn(cli, wt, prompt, model=model, effort="high", review=True, origin=a.origin, on_usage=usage,
+                          timeout=seconds)["last_answer"]
+
         def push():
             left = merge_left(wt)
             if left:
@@ -2037,7 +2256,7 @@ def run(a):
                                          topic=state.get("topic") or branch,
                                          mode=merge_mode(dispatch_mode, branch, state.get("repo")),
                                          files=conflicts, record=record, owner=merge_owner,
-                                         timeout=remaining(), turn=merge_turn)
+                                         timeout=remaining(), turn=merge_turn, model=a.model, judge=merge_judge)
                     except MergeHeld as ex:
                         state["merge_runs"][-1].update(outcome="held", why=str(ex)[-300:])
                         save_state()
@@ -2616,9 +2835,12 @@ def report_end(worktree, record, cli, origin=""):
 
 def claude_merge_run(args):
     """Widened merge-run road (ships-default R9, merge-hold-heal): settle a Claude start-merge conflict
-    through one Claude merge run, verify and commit it, then recount merged plan headers. Exit 0 merged,
-    4 wait (MergeWait), 2 held/refused (MergeHeld), 3 could not tell (an error outside those: never a refusal, as
-    Python's own crash exits 1; AGENTS.md's probe trap), 143 stopped by a signal."""
+    through one Claude merge run, verify, check, judge (queue-no-eat S14) and commit it, then recount merged plan
+    headers. Exit 0 merged, 4 wait (MergeWait), 2 held/refused (MergeHeld: the conflict's own, its judge's hold
+    included), 5 a person's state no merge run may touch (a merge run left alive, a merge already open: no conflict of
+    the branch's, so never the conflict's park and its wake; the review of S14's rebase, finding 2), 3 could not tell
+    (an error outside those, the judge that gave no result among them: never a refusal, as Python's own crash exits 1;
+    AGENTS.md's probe trap), 143 stopped by a signal."""
     try:
         return _claude_merge_run(args)
     except Exception as ex:  # cq: broad-except any other error reads could not tell
@@ -2639,7 +2861,7 @@ def _claude_merge_run(args):
     left = merge_left(wt)
     if left:
         print("held: a merge run was left alive in this worktree (%s)" % left, file=sys.stderr)
-        return 2
+        return 5
     live = merge_live(wt)
     if live:
         print("a merge run's launcher (pid %s) may still work in this worktree; the next step waits for a run to end"
@@ -2648,7 +2870,7 @@ def _claude_merge_run(args):
     if subprocess.run(["git", "-C", str(wt), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
                       capture_output=True, timeout=30).returncode == 0:
         print("held: a merge is already open in this worktree", file=sys.stderr)
-        return 2
+        return 5
     mark = gd / MERGE_LIVE
     tmp = gd / (".%s.%d" % (MERGE_LIVE, os.getpid()))
     # head: the tip before its merge, which a person resets to should this launcher die with its session at work

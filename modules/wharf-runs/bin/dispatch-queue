@@ -5156,7 +5156,6 @@ _LIMIT_ATTRS: dict[str, str] = {
     "wharf-runs/step-attempts": "STEP_ATTEMPTS",
     "wharf-runs/step-unfinished": "STEP_UNFINISHED",
     "wharf-runs/step-hard": "STEP_HARD",
-    "wharf-runs/step-remedies": "STEP_REMEDIES",
     "wharf-runs/step-expiries": "STEP_EXPIRIES",
     "wharf-runs/step-backoff": "STEP_BACKOFF",
     "wharf-runs/step-backoff-max": "STEP_BACKOFF_MAX",
@@ -5522,7 +5521,6 @@ PROOF_ROADS = ("landed", "cancelled", "superseded")
 STEP_ATTEMPTS = 5        # counted attempts of one step before it parks
 STEP_UNFINISHED = 2      # of them, cut unfinished: a third lifetime is a step that does not fit
 STEP_HARD = 10           # failed attempts of the step of any counted class, a breaker's struck ones included; no arm fault
-STEP_REMEDIES = 1        # S14 (D3-B): remedy runs a step's base conflict gets before it parks
 STEP_EXPIRIES = 3        # S5 (R8): reservations of one step that expired before a start before parking
 RESERVE_TTL_KEY = "wharf-runs/reserve-ttl"
 RESERVE_TTL_DEFAULT = 30   # S5 (R8, R16): minutes a claim with no start stays reserved (three sweeps)
@@ -5538,10 +5536,8 @@ DIRTY_WAIT = 2 * SWEEP   # two sweeps: a conflicted landing gives `pr restack` i
 LAND_PARK_BOUND = 3600    # R18: how long a `land` park waits without its landing's put before _sweep files a card
 HISTORY_KEEP = 30        # attempts kept on the entry (the moves log holds the rest); a step parks at STEP_HARD
 LEDGER_FIELDS = ("job_id", "lease_n", "step", "step_since", "history", "park", "proof", "next", "replace",
-                 "not_before", "nohost_since", "continue", "head", "heads", "pr", "launched_at", "done_at", "expiries",
-                 "remedy", "remedies")
-CLAIM_FIELDS = ("claimed_by", "claimed_at", "running_on", "job", "started", "recovery_request", "recovery_cancel",
-                "remedy_at", "remedy_ttl")
+                 "not_before", "nohost_since", "continue", "head", "heads", "pr", "launched_at", "done_at", "expiries")
+CLAIM_FIELDS = ("claimed_by", "claimed_at", "running_on", "job", "started", "recovery_request", "recovery_cancel")
 
 
 def ledger(e):
@@ -5677,8 +5673,7 @@ def ledger_park(cur, t, reason, cls, code, by, wake=None, why=None):
 
 def ledger_restart(cur, person):
     """A park cleared or a step begun: its waits go, and a person's word (or a new step) starts the budget again."""
-    for f in ("park", "not_before", "nohost_since", "continue", "remedy", "refused_by", "refused_until", "failed_on",
-              "host_fails",
+    for f in ("park", "not_before", "nohost_since", "continue", "refused_by", "refused_until", "failed_on", "host_fails",
               "outcome", "died_n", "gate", "ended_at", "end_why", "vendor_snapshot", "vendor_snapshot_completion",
               "head", "heads", "pr", "launched_at", "finish_session", "finish_result_session", "line", "ran_on",
               *VENDOR_WAIT_FIELDS):   # the next run owns its end
@@ -5686,7 +5681,6 @@ def ledger_restart(cur, person):
     if person:
         cur["step_since"] = next_i(cur)
         cur.pop("expiries", None)
-        cur.pop("remedies", None)   # S14: a person's word gives the step its remedy run again
         for f in ("vendor_pending_retries", "vendor_pending_at"):
             cur.pop(f, None)
 
@@ -5716,13 +5710,12 @@ def ledger_carry(new, cur, op, fresh=False):
     its waits too, unless it is a person's word (R6: no put clears a park, restarts a budget or lowers a lease number).
     FRESH, a put of another kind or another tip (apply_op's fresh_tip): the old step's waits say nothing of it, so its
     backoff, its cut run's continue and its host skips stay behind, as today's queued road drops refused_by for it."""
-    for f in ("job_id", "step", "step_since", "history", "not_before", "continue", "next", "replace", "expiries",
-              "remedy", "remedies"):
+    for f in ("job_id", "step", "step_since", "history", "not_before", "continue", "next", "replace", "expiries"):
         if f in ("replace", "next") and (op.get("replace") or op.get("person")):
             # a person's newer put is the newer word: an older waiting --replace, or an earlier holder's recorded --next,
             # never rides on into it (that --next would run as the person's step 2)
             continue
-        if fresh and f in ("not_before", "continue", "expiries", "remedy", "remedies"):
+        if fresh and f in ("not_before", "continue", "expiries"):
             continue
         if f in cur:
             new[f] = cur[f]   # a recorded next step or a person's waiting --replace rides on with the job (ledger.py)
@@ -6051,26 +6044,14 @@ def ledger_start_op(cur, op):
         return False, "moved"
     t = _whole(op.get("at")) or now()
     cur.update(state="running", session=op.get("session") or "", started=t, seen_at=t)
-    cur.pop("remedy", None)   # S14: the remedy runs before this compare-and-swap, so a started run has spent its grant
-    cur.pop("remedy_at", None)   # and its waiting claim's bound is over
-    cur.pop("remedy_ttl", None)
     return True, "running"
 
 
-def remedy_ttl(e, ttl):
-    """The bound of E's remedy wait: the peer's TTL, or the claimer's own (remedy_ttl, its budget's source) if longer, so
-    a peer with a shorter wharf-runs/reserve-ttl never expires a remedy still inside its budget."""
-    return max(_whole(ttl), _whole(e.get("remedy_ttl")))
-
-
 def ledger_expire_reservation(entries, k, cur, op):
-    """S5 (R8): any host hands back an unstarted ledger claim past reserve-ttl; races atomically with start. S14's fix
-    round: a remedy's waiting claim too, past reserve-ttl from its waiting word (remedy_at), which its own budget, the
-    ttl less five minutes, never reaches while the remedy lives."""
+    """S5 (R8): any host hands back an unstarted ledger claim past reserve-ttl; races atomically with start."""
     if not ledger(cur):
         return False, "not a ledger entry"
-    remedy_wait = cur.get("state") == "waiting" and bool(_whole(cur.get("remedy_at")))
-    if (cur.get("state") != "claimed" and not remedy_wait) or (op.get("cond") and not _match(cur, op["cond"])):
+    if cur.get("state") != "claimed" or (op.get("cond") and not _match(cur, op["cond"])):
         return False, "not expired"
     if op.get("job_id") and op.get("job_id") != cur.get("job_id"):
         return False, "stale"
@@ -6078,9 +6059,7 @@ def ledger_expire_reservation(entries, k, cur, op):
         return False, "stale"
     t = _whole(op.get("at")) or now()
     ttl = _whole(op.get("ttl") or op.get("ttl_s")) or reserve_ttl_s()
-    if remedy_wait:
-        ttl = remedy_ttl(cur, ttl)
-    claimed_at = _whole(cur.get("remedy_at") if remedy_wait else cur.get("claimed_at"))
+    claimed_at = _whole(cur.get("claimed_at"))
     if not claimed_at or t - claimed_at < ttl:
         return False, "not expired"
     a = _attempt(cur, dict(op, by=op.get("by") or "-"), "lost", "lost", "reservation expired", t)
@@ -6140,7 +6119,7 @@ def ledger_replace(entries, k, cur, live=None, keep_on=None, t=None, ran_on=None
     rep = dict(_as_dict(cur.get("replace")))
     pin_demoted = rep.pop("pin_demoted", False)   # the deferred put's word, consumed before it becomes an entry
     rep.update(state="queued", lease_n=_whole(cur.get("lease_n")), session="")
-    for f in CLAIM_FIELDS + ("next", "replace", "park", "proof", "not_before", "continue", "remedy", "remedies"):
+    for f in CLAIM_FIELDS + ("next", "replace", "park", "proof", "not_before", "continue"):
         rep.pop(f, None)
     if ledger(rep) and rep.get("job_id") == cur.get("job_id"):
         # the same job going on (a resume's answer held behind its run, S3): its attempts as they stand now, the settled
@@ -6462,47 +6441,10 @@ def _settle_finish_tombstone(
     return True, "set"
 
 
-def remedy_granted(cur, op, code):
-    """queue-no-eat S14 (D3-B): True when a base conflict's job end CUR goes back to the queue for its remedy run, as
-    set here. The step is marked `remedy`, and its next start (start_job: DISPATCH_REMEDY) meets the conflict through
-    bin/remedy.py: a resolver behind the writes wall, the launcher's own commit and check, a judge on another model
-    (D4-A). A remedy that holds ends merge-conflict again, and the spent count parks the step with S11's wake. A
-    job-class end counts no attempt; `remedies` is the step's, cleared by a person's word (ledger_restart) and a fresh
-    put (ledger_carry), kept across a base wake so a wake never buys a second remedy. A landing's conflict parks, and
-    so does a vendor build's: its start picks no Claude login for the remedy's two turns.
-
-    A refusal before the remedy started keeps the mark for the next claim. One after it (a cap, no login with room:
-    dispatch's --remedy-spent, op `remedy_spent`) spends it: that merge never left the host, and another host's start
-    would pay a second resolver, check and judge for the same grant (S14's second review); its conflict then parks."""
-    if (code != BASE_WAKE or cur.get("kind") == FINISH or entry_provider(cur) != "claude"
-            or int(_num(cur.get("remedies"))) >= queue_limit("wharf-runs/step-remedies")):
-        return False
-    cur["remedies"] = int(_num(cur.get("remedies"))) + 1
-    cur["remedy"] = True
-    cur["state"] = "queued"
-    settle_fields(cur, op, claim=False)
-    return True
-
-
-def remedy_mark(cur, op, cls):
-    """S14: the step's `remedy` mark as an end leaves it. A job end is the start the grant was for (its remedy held, or
-    no remedy could run); remedy_granted sets the mark again. A refusal before the remedy (wait, arm, host, lost) never
-    reached it, so the mark stays for the next claim, as it does across an expired reservation; one after it carries
-    remedy_spent and drops it; the start itself clears it (ledger_start_op), so a started run's later end, requeue or
-    cut carries none. One with remedy_back (round 2: the remedy this claim's word spent could not run on its host)
-    gives the grant back with no new count: the next claim's start runs it, and each such end counts toward the host
-    cap."""
-    if cls == "job" or op.get("remedy_spent"):
-        cur.pop("remedy", None)
-    elif op.get("remedy_back"):
-        cur["remedy"] = True
-
-
 def _ledger_settle_after(
     entries: dict[str, Any], k: str, cur: dict[str, Any], op: dict[str, Any], a: dict[str, Any],
     out: Any, cls: Optional[str], code: str, proof: dict[str, Any], t: int,
 ) -> tuple[bool, str]:
-    remedy_mark(cur, op, cls)
     if isinstance(cur.get("replace"), dict):
         return ledger_replace(entries, k, cur, keep_on=op.get("keep_on"), t=t, ran_on=a["host"])
     if out in ("landed", "cancelled"):
@@ -6554,8 +6496,6 @@ def _ledger_settle_after(
     if cls == "job":
         # park-prevention S2: the park keeps the refusal's sentence, scanned, where it kept only its code
         said = op.get("park_why")
-        if remedy_granted(cur, op, code):
-            return True, "queued"
         # S11: a base conflict ends by itself once the two tips merge (base_wake); a step its wakes (this one
         # or a CI one: holdcode's WAKE_MAX counts both) queued that many times is a person's at its next hold
         wake = BASE_WAKE if (code == BASE_WAKE and cur.get("kind") != FINISH
@@ -7522,9 +7462,7 @@ def apply_op(entries, op):
                 earm = "claude" if ekind == "finish" else entry_provider(cur)
                 queue_blame().mark_trial(_ROUND_BLAME[0]["state"], k, _whole(cur["lease_n"]), h, ekind, earm,
                                          _whole(op.get("at")) or now())
-        # S14: a remedy's bound (remedy_at, remedy_ttl) is its own claim's, never a later claim's (round 1 after its
-        # fix round: a stalled remedy's stamp let a peer expire the next claim's plain after() wait at once)
-        for f in ("recovery_request", "recovery_cancel", "wip_hold", "remedy_at", "remedy_ttl"):
+        for f in ("recovery_request", "recovery_cancel", "wip_hold"):
             cur.pop(f, None)
         env0 = cur.get("env")
         if isinstance(env0, dict) and "DISPATCH_SID" in env0:
@@ -7602,8 +7540,7 @@ def apply_op(entries, op):
                 ru[op["host"]] = op["skip_until"]
         # `started` too, as requeue drops it: a run refused before any turn ran nothing, so redraw_op may still re-draw
         # a vendor entry it handed back (the landing review, 2026-11-06)
-        for f in ("claimed_by", "claimed_at", "running_on", "job", "started", "recovery_request", "recovery_cancel",
-                  "remedy_at", "remedy_ttl"):
+        for f in ("claimed_by", "claimed_at", "running_on", "job", "started", "recovery_request", "recovery_cancel"):
             cur.pop(f, None)
         if op.get("recovery_ack"):
             cur["recovery_ack"] = op["recovery_ack"]
@@ -7641,8 +7578,7 @@ def apply_op(entries, op):
         # hour's skip, and a pinned entry's re-offer at once, were both wrong for a run cut by a lid
         if not _match(cur, op.get("cond")):
             return False, "moved"
-        for f in ("claimed_by", "claimed_at", "running_on", "job", "started", "wip_hold", "wip_unjudged", "remedy",
-                  "remedy_at", "remedy_ttl"):
+        for f in ("claimed_by", "claimed_at", "running_on", "job", "started", "wip_hold", "wip_unjudged"):
             cur.pop(f, None)
         _clear_round_trial(k, cur.get("lease_n"))
         if ledger(cur) and isinstance(cur.get("replace"), dict):
@@ -7948,7 +7884,7 @@ def retirement_ops(entries, h, record):
             # No turn ran: keep its rank and place; never reset force or the host-failure count.
             fields = {"state": "queued", "running_on": None, "claimed_by": None, "claimed_at": None,
                       "job": None, "started": None, "session": "", "seen_at": record["at"],
-                      "last_refusal": why, "prefer_off": record["at"], "remedy_at": None, "remedy_ttl": None}
+                      "last_refusal": why, "prefer_off": record["at"]}
             if st in LIVE:
                 # the claim it ends, for helm's stalls (_claimed_since): claimed_at goes, and no hand-back is stamped.
                 # Never on a queued entry only held (running_on): no claim ended, so its unclaimed card still holds.
@@ -12737,10 +12673,6 @@ def start_job(ctx, store, key, e, label):
     if _num(e.get("put_at")) > 0:   # an entry is data: a put that is no finite number is none
         env["DISPATCH_PUT_AT"] = str(int(e["put_at"]))   # the put, for the run's record (overhead-roi S1, R19)
     env.update(carried_env(e))
-    if e.get("remedy") and queue_limit("wharf-runs/step-remedies") > 0:
-        # S14: this start's base conflict goes to bin/remedy.py once before it ends; a limit lowered to 0 since the
-        # grant stops it here. Dispatch marks the claim waiting as the remedy starts (its budget is its own then)
-        env["DISPATCH_REMEDY"] = "1"
     if e.get("vendor_retry_why"):
         # Separate from --note, whose original value may already be at its limit.
         env["DISPATCH_VENDOR_RETRY_WHY"] = str(e["vendor_retry_why"])
@@ -17476,16 +17408,6 @@ def _sweep(a, ctx, vendor_rescued=()):
                                          "running_on": e.get("running_on"), "claimed_at": e.get("claimed_at"),
                                          "job": e.get("job"), "job_id": e.get("job_id"), "lease_n": e.get("lease_n")},
                                 "why": "reservation expired on %s after %d min" % (e.get("claimed_by") or "?", (t - _whole(e.get("claimed_at"))) // 60)})
-                elif (st == "waiting" and ledger(e) and _whole(e.get("remedy_at"))
-                      and _whole(e.get("remedy_at")) >= _whole(e.get("claimed_at"))
-                      and t - _whole(e.get("remedy_at")) >= remedy_ttl(e, rttl)):
-                    # S14's fix round: a remedy's waiting claim, past reserve-ttl from its waiting word (its budget is
-                    # the ttl less five minutes): its host or its job hung, and any peer hands it back, as a claim's
-                    ops.append({"op": "expire-reservation", "key": k, "by": h, "at": t, "ttl": rttl,
-                                "cond": {"id": e.get("id"), "state": "waiting", "claimed_by": e.get("claimed_by"),
-                                         "running_on": e.get("running_on"), "remedy_at": e.get("remedy_at"),
-                                         "job": e.get("job"), "job_id": e.get("job_id"), "lease_n": e.get("lease_n")},
-                                "why": "remedy run expired on %s after %d min" % (e.get("claimed_by") or "?", (t - _whole(e.get("remedy_at"))) // 60)})
                 elif st == "claimed" and stalled_claim(e, t, foreign=True):
                     # Legacy non-ledger claim: ask the owner by full claim identity.
                     request_recovery(s, k, qid, e, t)
@@ -20231,12 +20153,7 @@ def lease_mismatch(a, e, qid=None, require=True):
 
 
 def apply_lease_identity(a, e, op, qid=None):
-    """Stamp the caller's job_id and lease_n (R7) onto a settle op when named so the reducer rejects stale words, and
-    S14's remedy_spent where dispatch's remedy run already started."""
-    if isinstance(op, dict) and op.get("op") == "settle" and getattr(a, "remedy_spent", False):
-        op["remedy_spent"] = True
-    elif isinstance(op, dict) and op.get("op") == "settle" and getattr(a, "remedy_back", False):
-        op["remedy_back"] = True
+    """Stamp the caller's job_id and lease_n (R7) onto a settle op when named so the reducer rejects stale words."""
     if not ledger(e) or not isinstance(op, dict) or op.get("op") != "settle":
         return op
     jid = mine_job(a, qid)
@@ -20943,46 +20860,6 @@ def _fire_started_cmd(a, s, k, cond, h, ctx):
     return 3
 
 
-def _waiting_fields(a):
-    """The fields of a `waiting` word. With --remedy-spent it is dispatch's word as its remedy run starts (S14): the
-    grant is spent here, under the claim's lease, so a stall's or an expiry's hand-back after it carries none (the
-    second review), and a waiting claim is neither stalled by its host's sweep nor expired by a peer's, so the remedy
-    runs out its own budget."""
-    f = {"state": "waiting", "seen_at": now()}
-    if getattr(a, "remedy_spent", False):
-        # remedy_at bounds the wait: any peer expires it past reserve-ttl (ledger_expire_reservation), as a claim's,
-        # and never before the claimer's own ttl (remedy_ttl), from which dispatch drew the remedy's budget
-        f.update(remedy=None, remedy_at=f["seen_at"], remedy_ttl=reserve_ttl_s())
-    else:
-        f.update(remedy_at=None, remedy_ttl=None)   # an after() wait is never a remedy's, whatever an older word left
-    return f
-
-
-def _fire_waiting(a, s, k, lcond):
-    """cmd_fire's `waiting` word: the queue's answer, or, for the remedy's word (--remedy-spent), its exit code."""
-    # the reservation stays, marked waiting: held() counts it once the earlier run's own slot is free, so
-    # that run's end cannot claim the slot this step needs (the third review's item 4)
-    if not mark_waiting(a.qid, a.label):
-        try:
-            e = s.view()[0].get(k) or {}
-            _reswrite(a.qid, "w%d" % os.getpid(), {"qid": a.qid, "at": now(), "label": a.label, "pid": os.getpid(), "waiting": True,
-                                                   "repo": str(repo_path(e["repo"])), "topic": topic_of(e["branch"])})
-        except (KeyError, Torn, Unreachable, OSError):
-            pass
-    if getattr(a, "remedy_spent", False):
-        # S14's fix round: dispatch runs its remedy only on this word's own yes, so it is confirmed here, never
-        # deferred to the outbox, and anything but `set` (moved, gone, stale, unconfirmed) exits non-zero
-        try:
-            r = s.do([{"op": "set", "key": k, "fields": _waiting_fields(a), "cond": lcond}], "waiting %s" % k,
-                     defer=False)[0]
-        except (Unreachable, Torn):
-            print("queue %s: unconfirmed — the remedy's waiting word was not taken" % a.qid)
-            return 4
-        print("queue %s: %s" % (a.qid, r))
-        return 0 if r == "set" else 3
-    return s.do([{"op": "set", "key": k, "fields": _waiting_fields(a), "cond": lcond}], "waiting %s" % k)[0]
-
-
 def cmd_fire(a, ctx):
     """The fire path's word on its own claim (QID): waiting (after() holds it), started (the record exists),
     refused (cap, memory, no account: back to queued, this host skips it an hour), failed (any other end
@@ -21002,9 +20879,16 @@ def cmd_fire(a, ctx):
     if mine_lease(a) is not None:
         lcond["lease_n"] = mine_lease(a)
     if a.verb == "waiting":
-        r = _fire_waiting(a, s, k, lcond)
-        if isinstance(r, int):
-            return r
+        # the reservation stays, marked waiting: held() counts it once the earlier run's own slot is free, so
+        # that run's end cannot claim the slot this step needs (the third review's item 4)
+        if not mark_waiting(a.qid, a.label):
+            try:
+                e = s.view()[0].get(k) or {}
+                _reswrite(a.qid, "w%d" % os.getpid(), {"qid": a.qid, "at": now(), "label": a.label, "pid": os.getpid(), "waiting": True,
+                                                       "repo": str(repo_path(e["repo"])), "topic": topic_of(e["branch"])})
+            except (KeyError, Torn, Unreachable, OSError):
+                pass
+        r = s.do([{"op": "set", "key": k, "fields": {"state": "waiting", "seen_at": now()}, "cond": lcond}], "waiting %s" % k)[0]
     elif a.verb == "started":
         return _fire_started_cmd(a, s, k, cond, h, ctx)
     elif a.verb == "unstart":
@@ -23641,11 +23525,6 @@ def main(argv=None):
         sp.add_argument("--prefix-previous", default="")   # wharf-runs/label-prefix-previous: jobs still draining
         sp.add_argument("--launchctl", default=LAUNCHCTL)
         sp.add_argument("--rch", default="")
-        # S14: dispatch's word, once its remedy run started, that any later settle spends the grant (remedy_spent)
-        sp.add_argument("--remedy-spent", action="store_true")
-        # S14's round 2: the remedy could not run here (remedy.py's `host`: a turn with no result, a launcher that
-        # could not finish), so this host's refusal gives the step its grant back (remedy_back)
-        sp.add_argument("--remedy-back", action="store_true")
     sub.add_parser("home")
     pc = sub.add_parser("pin-check")   # dispatch's typed root pin only; enqueue's internal pins stay untouched
     pc.add_argument("--pin", required=True)

@@ -2998,43 +2998,6 @@ ok(w.get("state") in ("queued", "claimed") and "tip" not in w and (w.get("woke")
    and [ev for ev in events("parked-woke") if ev.get("verdict") == "red"],
    "  a red verdict proved by the sweep queues the step for its fix round, which a claim may take at once (%s)" % ({f: w.get(f) for f in ("state", "woke")},))
 
-# queue-no-eat S14: a base conflict's first end goes back to the queue for its remedy run, uncarded, and the claim
-# that starts it passes the queue's word to dispatch (start_job's DISPATCH_REMEDY)
-er, jr = s4_start("h2remedy", at=20000, sid="s-h2remedy")
-rc, out, err = cli("failed", "fleet:repo--h2remedy", "--label", jr, "--cls", "job", "--code", "merge-conflict",
-                   "--why", "main conflicts", *CTX, host="laptop", at=20050)
-w = entry("h2remedy") or {}
-ok(rc == 0 and w.get("state") == "queued" and w.get("remedy") is True and w.get("remedies") == 1
-   and not [ev for ev in events("card") if ev.get("branch") == er["branch"]],
-   "S14: a base conflict's first end is queued for its remedy run, with no card (%s, %s)"
-   % ({f: w.get(f) for f in ("state", "remedy", "remedies")}, err[-200:]))
-def start_envs(*ents):
-    """The plist environment start_job writes for each of ENTS, launchd stood in."""
-    seen = []
-    real_refusal, real_program = q.launch_refusal, q.program
-    q.launch_refusal = lambda lc, p, plist: seen.append(plist["EnvironmentVariables"]) or "a stand-in: no launchd"
-    q.program = lambda ctx, args: ["dispatch"] + list(args)
-    try:
-        for ent in ents:
-            try:
-                q.start_job(type("C", (), {"launchctl": "launchctl"})(), type("S", (), {"name": "fleet"})(),
-                            "repo--h2remedy", ent, "lab.h2r")
-            except q.Refused:
-                pass
-    finally:
-        q.launch_refusal, q.program = real_refusal, real_program
-    return seen
-
-
-seen = start_envs(w, dict(w, remedy=None))
-ok([x.get("DISPATCH_REMEDY") for x in seen] == ["1", None],
-   "  its fire hands the run DISPATCH_REMEDY, and only a granted one (%s)" % [x.get("DISPATCH_REMEDY") for x in seen])
-# the S11 cases below meet the park itself: no remedy granted
-rem_cfg = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs" / "step-remedies"
-rem_cfg.write_text("0\n")
-ok([x.get("DISPATCH_REMEDY") for x in start_envs(w)] == [None],
-   "  a limit lowered to 0 since the grant stops the remedy at the next start (round 1)")
-
 # queue-no-eat S11: a base conflict parks with its dry-merge wake, carded at once; any host's sweep may prove it
 eb, jb = s4_start("h2base", at=20000, sid="s-h2base")
 subprocess.run(["git", "-C", REPO, "branch", "-f", eb["branch"], "main"], check=True)
@@ -3053,7 +3016,6 @@ w = entry("h2base") or {}
 ok(w.get("state") in ("queued", "claimed") and (w.get("base_woke") or {}).get("tips") == "tip main" and "woke" not in w
    and [ev for ev in events("parked-woke") if ev.get("wake") == "merge-conflict" and ev.get("verdict") == "clean"],
    "  proved by another host's sweep, it is queued again and said so (%s)" % ({f: w.get(f) for f in ("state", "base_woke")},))
-rem_cfg.unlink()
 
 # a ci park whose own host stopped sweeping (not retired): no other host cards it inside twice the bound, one
 # does past it, once, and none wakes it

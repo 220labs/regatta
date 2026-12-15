@@ -28,10 +28,10 @@ if [ "$got" != "2|node-x-antigravity:agy agy |./wharf-runs/features ./wharf-runs
   echo "FAIL run by itself with a live config dir, test_vendor.py must refuse and write nothing: got [$got] $out"; exit 1
 fi
 echo "ok   run by itself with a live config dir outside its temp root: refused (exit 2), the dir as it was (builder-config-leak)"
-# queue-no-eat S14: the remedy run's launcher and judge, a stand-in CLI behind the real writes wall
+# queue-no-eat S14: the merge run's judge (bin/remedy.py), a stand-in CLI behind the real writes wall
 TMPDIR="$T" python3 "$(dirname "$0")/test_remedy.py" > "$T/remedy.out" 2>&1 \
-  || { cat "$T/remedy.out"; echo "FAIL the remedy run's cases (tests/test_remedy.py)"; exit 1; }
-echo "ok   the remedy run's cases (tests/test_remedy.py): $(grep -c ' \.\.\. ok$' "$T/remedy.out") passed"
+  || { cat "$T/remedy.out"; echo "FAIL the merge judge's cases (tests/test_remedy.py)"; exit 1; }
+echo "ok   the merge judge's cases (tests/test_remedy.py): $(grep -c ' \.\.\. ok$' "$T/remedy.out") passed"
 # Workers (ci-parallel, 2026-11-22): the cases are bound by process and git work (one Python startup and a git push
 # after another), so TEST_VENDOR_JOBS slices run at once, unset 6, or fewer where the cgroup's CPU quota is smaller (R16,
 # ci-solid S2: each slice still starts processes, which a 3-CPU runner shares), slice k of n each (test_vendor.py's

@@ -257,133 +257,6 @@ has "$T/out" "holds origin/main already" "  again: nothing to merge"
 has "$T/out" "FAILED: merging origin/main into $BR-next conflicts (--after); not running" "a conflicting merge: FAILED"
 check "$([ -e "$(git -C "$T/wt" rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean)" "clean" "  and aborted, the worktree as it was"
 has "$T/out" "== --after: unmerged f-next" "  naming the unmerged path"
-# queue-no-eat S14: a start the queue granted its remedy (DISPATCH_REMEDY) hands the conflict to bin/remedy.py and
-# takes the merge it passed by fast-forward; a remedy that holds, or no grant, ends the start as before
-eval "$(sed -n '/^remedy_merge() {/,/^}/p' "$B/dispatch")"
-mkdir -p "$T/rem/bin" "$T/rem/tmp"; ln -sf "$B/landed.py" "$T/rem/bin/landed.py"
-# the queue stand-in: logs each word (QLOG), refuses the remedy's `waiting` word as the real verb does (S14's fix
-# round: exit 3 on STUB_QWAIT=refuse, its `moved`; exit 4 on STUB_QWAIT=unconfirmed), and answers reserve-ttl with
-# STUB_TTL (30)
-printf '%s\n' '#!/usr/bin/env python3' 'import os, sys' \
-  'open(os.environ.get("QLOG") or os.devnull, "a").write(" ".join(sys.argv[1:]) + "\n")' \
-  'if sys.argv[1:2] == ["waiting"] and os.environ.get("STUB_QWAIT") == "refuse": print("queue fleet:x: moved"); sys.exit(3)' \
-  'if sys.argv[1:2] == ["waiting"] and os.environ.get("STUB_QWAIT") == "unconfirmed": print("queue fleet:x: unconfirmed"); sys.exit(4)' \
-  'print(os.environ.get("STUB_TTL", "30"))' > "$T/rem/q.py"
-cat > "$T/rem/bin/remedy.py" <<'PY'
-import json, os, subprocess, sys
-a = sys.argv[1:]
-if a[:1] == ["wall"]:
-    if os.environ.get("STUB_WALL") == "none":
-        print(json.dumps({"wall": False, "why": "no landlock here"})); sys.exit(2)
-    print(json.dumps({"wall": True, "why": ""})); sys.exit(0)
-src, br, main, sc = a[1], a[a.index("--branch") + 1], a[a.index("--main") + 1], a[a.index("--scratch") + 1]
-open(os.path.join(os.path.dirname(sc), "remedy-args"), "w").write(json.dumps(a))
-if os.environ.get("STUB_REMEDY") == "host":
-    print(json.dumps({"outcome": "host", "why": "the resolver's turn gave no result (exit 1)"})); sys.exit(5)
-if os.environ.get("STUB_REMEDY") == "hold":
-    print(json.dumps({"outcome": "held", "why": "the judge did not pass the merge"})); sys.exit(3)
-c = os.path.join(sc, "clone")
-g = lambda *x: subprocess.run(["git", "-C", c, *x], check=True, capture_output=True, text=True).stdout.strip()
-subprocess.run(["git", "clone", "-q", "-b", br, src, c], check=True, capture_output=True)
-g("fetch", "-q", src, "refs/remotes/origin/main:refs/remedy/main")
-subprocess.run(["git", "-C", c, "merge", "--no-commit", "refs/remedy/main"], capture_output=True)
-open(os.path.join(c, "f-next"), "w").write("branch-side\nmain-side\n")
-g("add", "f-next"); g("commit", "-q", "--no-edit")
-print(json.dumps({"outcome": "merged", "head": g("rev-parse", "HEAD")}))
-PY
-vendor_pending() { return 1; }
-# main's check line, never the branch's: the branch's own AGENTS.md names one that would fail
-printf -- '- check: `false`\n' > "$T/wt/AGENTS.md"; git -C "$T/wt" add AGENTS.md; git -C "$T/wt" commit -qm agents
-( cd "$T/rem/tmp" && ( here="$T/rem"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon")
-  fromq="fleet:x"; q_remedy=1; Q="$T/rem/q.py"; TMPDIR="$T/rem/tmp"; DISPATCH_LOADED_AT=$(date +%s); after_merge
-  echo "rc=$?" ) ) > "$T/out" 2>&1
-has "$T/out" "no remedy run: no \`- check:\` command line in origin/main's AGENTS.md" \
-  "S14: a main with no check line runs no remedy (the branch's own line is never read)"
-git -C "$T/wt" reset -q --hard HEAD~1   # the branch's line goes, or main's link below would conflict with it too
-"${OG[@]}" fetch -q origin; "${OG[@]}" checkout -q -B main origin/main; printf -- '- check: `true`\n' > "$T/other/CLAUDE.md"; ln -sf CLAUDE.md "$T/other/AGENTS.md"
-"${OG[@]}" add -A; "${OG[@]}" commit -qm agents; "${OG[@]}" push -q origin main
-tip=$(git -C "$T/wt" rev-parse HEAD)
-( here="$T/rem"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; q_remedy=""
-  Q="$T/rem/q.py"; after_merge; echo "rc=$?" ) > "$T/out" 2>&1
-has "$T/out" "conflicts (--after); not running" "S14: with no remedy granted, the conflict ends the start as before"
-hasnt "$T/out" "remedy run" "  and no remedy runs"
-( here="$T/rem"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; q_remedy=1
-  Q="$T/rem/q.py"; TMPDIR="$T/rem/tmp"; DISPATCH_LOADED_AT=$(date +%s); export STUB_REMEDY=hold; after_merge; echo "rc=$?" ) > "$T/out" 2>&1
-has "$T/out" "the remedy run held (exit 3)" "  a remedy that holds says so"
-has "$T/out" "conflicts (--after); not running" "  and the conflict ends the start, which the spent remedy parks"
-check "$(git -C "$T/wt" rev-parse HEAD)" "$tip" "  the branch as it was"
-( here="$T/rem"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; q_remedy=1
-  Q="$T/rem/q.py"; TMPDIR="$T/rem/tmp"; DISPATCH_LOADED_AT=$(date +%s); after_merge; echo "rc=$?" ) > "$T/out" 2>&1
-has "$T/out" "merged origin/main into $BR-next through its remedy run" "  a remedy that merged: the start goes on"
-has "$T/out" "rc=0" "  with rc 0"
-check "$(git -C "$T/wt" rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" "3" "  on the remedy's merge commit, by fast-forward"
-check "$(git -C "$T/wt" merge-base --is-ancestor origin/main HEAD && echo holds)" "holds" "  which holds origin/main"
-has "$T/rem/tmp/remedy-args" '"--check", "true"' "  main's check line, read through AGENTS.md's link to CLAUDE.md, is the one the remedy runs"
-git -C "$T/wt" reset -q --hard "$tip"
-( here="$T/rem"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; q_remedy=1
-  Q="$T/rem/q.py"; TMPDIR="$T/rem/tmp"; DISPATCH_LOADED_AT=$(date +%s); harness=agy; after_merge; echo "rc=$?" ) > "$T/out" 2>&1
-has "$T/out" "no remedy run: a vendor build picked no Claude login for it" "  a vendor build runs no remedy"
-has "$T/out" "conflicts (--after); not running" "  and ends as before"
-# S14's second review: the claim goes `waiting` with --remedy-spent before remedy.py starts (the grant spent by the
-# claim's lease; a waiting claim is neither stalled nor expired), a word the queue does not take runs no remedy, and
-# every queue word after it says the remedy is spent. S14's fix round: a word not confirmed (exit 3 or 4) ends the
-# start as this host's (host_fail, code remedy-word), never a job-class conflict that would park the step with its
-# grant spent, and every later word goes without --remedy-spent
-rm -f "$T/rem/tmp/remedy-args" "$T/rem/qlog"
-( here="$T/rem"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; q_remedy=1
-  Q="$T/rem/q.py"; TMPDIR="$T/rem/tmp"; export QLOG="$T/rem/qlog"; qctx=(--host h); after_merge; echo "rc=$?"
-  echo "qctx=${qctx[*]}" ) > "$T/out" 2>&1
-has "$T/out" "merged origin/main into $BR-next through its remedy run" "  the remedy merged"
-check "$(grep -c '^waiting fleet:x .*--host h --remedy-spent$' "$T/rem/qlog")" "1" "  after its waiting word, which spends the grant"
-has "$T/out" "qctx=--host h --remedy-spent" "  and every queue word after it says the remedy is spent"
-git -C "$T/wt" reset -q --hard "$tip"
-rm -f "$T/rem/tmp/remedy-args"
-# S14's fix round and its review: a host that cannot run a remedy, or a word the queue refuses (exit 3), ends the start
-# as this host's (host_fail, code remedy-word); an unconfirmed word (exit 4) is a wait, as queue_unsure's. Never a
-# job-class conflict, which would park the step with its grant spent; later words carry no --remedy-spent
-for w in refuse:host unconfirmed:wait wall:host short:host; do
-  rm -f "$T/rem/qlog"
-  ( here="$T/rem"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; q_remedy=1
-    self_host=h; qctx=(--host h); host_fail() { echo "HOSTFAIL code=${2:-}: $1"; return 1; }
-    set_fail_class() { echo "CLASS $1 ${2:-}"; }; queue_refused() { echo "REFUSED: $1"; return 0; }
-    export QLOG="$T/rem/qlog"
-    case "${w%%:*}" in wall) export STUB_WALL=none;; short) export STUB_TTL=10;; *) export STUB_QWAIT="${w%%:*}";; esac
-    Q="$T/rem/q.py"; TMPDIR="$T/rem/tmp"; after_merge; echo "rc=$?"; echo "qctx=${qctx[*]}" ) > "$T/out" 2>&1
-  case "$w" in
-    refuse:*) has "$T/out" "HOSTFAIL code=remedy-word: merging origin/main into $BR-next conflicts, and the queue did not confirm its remedy's waiting word (queue fleet:x: moved) on h (--after); not running" \
-                "  a waiting word the queue refuses (exit 3) runs no remedy and ends as this host's failure";;
-    unconfirmed:*) has "$T/out" "CLASS wait queue-unread" "  an unconfirmed word (exit 4) is a wait, no budget spent"
-                   has "$T/out" "REFUSED: merging origin/main into $BR-next conflicts, and the queue did not confirm its remedy's waiting word (queue fleet:x: unconfirmed) on h (--after)" "  handed back through queue_refused"
-                   hasnt "$T/out" "HOSTFAIL" "  never a host failure";;
-    wall:*) has "$T/out" "HOSTFAIL code=remedy-word: merging origin/main into $BR-next conflicts, and no writes wall for its remedy run (" \
-              "  a host with no writes wall runs no remedy and ends as this host's failure"
-            check "$(grep -c '^waiting' "$T/rem/qlog" 2>/dev/null)" "0" "  before any waiting word spends the grant";;
-    short:*) has "$T/out" "HOSTFAIL code=remedy-word: merging origin/main into $BR-next conflicts, and 300s is too short a remedy budget here (wharf-runs/reserve-ttl) on h" \
-               "  a reserve-ttl too short for a remedy here runs none and ends as this host's failure, the grant kept for another"
-             check "$(grep -c '^waiting' "$T/rem/qlog" 2>/dev/null)" "0" "  with no waiting word";;
-  esac
-  hasnt "$T/out" "CLASS job merge-conflict" "  never a job-class conflict, which would park the step with its grant spent"
-  has "$T/out" "qctx=--host h" "  and later words carry no --remedy-spent"
-  hasnt "$T/out" "qctx=--host h --remedy-spent" "  (dropped again)"
-  has "$T/out" "rc=1" "  and no start"
-  check "$([ -e "$T/rem/tmp/remedy-args" ] && echo ran || echo none)" "none" "  remedy.py never started"
-done
-rm -f "$T/rem/qlog"
-git -C "$T/wt" reset -q --hard "$tip"
-# S14's round 2: a remedy that could not run here once started (remedy.py exit 5) ends as this host's, and its refusal
-# gives the grant back (--remedy-back, never --remedy-spent); its JSON is logged whole on one line
-( here="$T/rem"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; q_remedy=1
-  self_host=h; qctx=(--host h); host_fail() { echo "HOSTFAIL code=${2:-}: $1"; return 1; }
-  set_fail_class() { echo "CLASS $1 ${2:-}"; }
-  Q="$T/rem/q.py"; TMPDIR="$T/rem/tmp"; export STUB_REMEDY=host; after_merge; echo "rc=$?"; echo "qctx=${qctx[*]}" ) > "$T/out" 2>&1
-has "$T/out" "HOSTFAIL code=remedy-word: merging origin/main into $BR-next conflicts, and its remedy run could not run here (remedy.py exit 5) on h" \
-  "a remedy that could not run here ends as this host's failure"
-has "$T/out" "qctx=--host h --remedy-back" "  its refusal gives the grant back"
-hasnt "$T/out" "--remedy-spent" "  and never says it spent"
-hasnt "$T/out" "CLASS job merge-conflict" "  never a job-class conflict"
-has "$T/out" '== remedy: {"outcome": "host", "why": "the resolver' "  the remedy's JSON, whole on one line"
-git -C "$T/wt" reset -q --hard "$tip"
-rm -f "$T/rem/tmp/remedy-args"
 # node-git-identity: a merge git refuses with no conflict (no committer identity on this host, as a node's plain
 # hostname gave none) is a host failure, handed back through host_fail; never "conflicts", which dropped the entry.
 # under set -u bash 3.2 (the Macs' nightly) reads an empty array as unbound: qctx is never empty here, and the one-shot
@@ -1179,6 +1052,27 @@ verdict.write_text("MERGED: suites passed\n")
 sys.exit(0)
 EOF
 chmod +x "$T/merge-stub.sh"
+# queue-no-eat S14: the launcher checks the staged merge (VENDOR_CHECK: `--only <suite>` or `--local`, STUB_CHECK_RC its
+# exit) and a judge of another model reads the three diffs before it commits (VENDOR_MERGE_JUDGE, argv `<cli>
+# <model>`, the prompt on stdin; STUB_JUDGE pass, fail or crash, each call a line in STUB_JUDGE_SEEN): every merge run
+# from here on meets both, so no case reaches the real check or a real model
+cat > "$T/merge-judge.sh" <<'EOF'
+#!/usr/bin/env python3
+import json, os, sys
+prompt = sys.stdin.read()
+assert prompt.startswith("You judge one git merge.") and "=== MERGE ===" in prompt, prompt[:200]
+if os.environ.get("STUB_JUDGE_SEEN"):
+    with open(os.environ["STUB_JUDGE_SEEN"], "a") as f:
+        f.write(json.dumps({"cli": sys.argv[1], "model": sys.argv[2]}) + "\n")
+act = os.environ.get("STUB_JUDGE", "pass")
+if act == "crash":
+    sys.exit(1)
+print(json.dumps({"main": "kept", "branch": "kept" if act == "pass" else "lost",
+                  "verdict": "pass" if act == "pass" else "fail", "why": "the stub said " + act}))
+EOF
+printf '#!/bin/sh\ncase "$2" in --only|--local) ;; *) exit 98;; esac\necho "$2 $3" >> "%s/merge-check.calls"\nexit "${STUB_CHECK_RC:-0}"\n' "$T" > "$T/merge-check.sh"
+chmod +x "$T/merge-judge.sh" "$T/merge-check.sh"
+export VENDOR_MERGE_JUDGE="$T/merge-judge.sh" VENDOR_CHECK="$T/merge-check.sh"
 # 3a. mode=ask refuses merge run immediately and parks in job merge-conflict
 rm -f "$T/merge-seen.json"
 ( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf; mode=ask
@@ -1218,6 +1112,9 @@ has "$T/out" "rc=0" "real conflict resolved by merge run: proceeds (rc=0)"
 has "$T/out" "== base merge: merged origin/main into $BR-s2cf (resolved by merge run)" "  logged as resolved by merge run"
 check "$(git -C "$T/s2-cf" log -1 --format=%B | grep -c '^Merge-run: suites passed$')" "1" "  committed with Merge-run: suites passed trailer"
 check "$(cat "$T/s2-cf/clash.txt")" "both intents kept" "  merged content kept"
+check "$(tail -n 1 "$T/merge-check.calls")" "--local --out" "  the launcher, not the run, checked the staged merge (no module suite: the scoped local line)"
+check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1]))[-1]; print(d["check"], d["judge"]["cli"], d["judge"]["model"], d["judge"]["verdict"])' "$(git -C "$T/s2-cf" rev-parse --path-format=absolute --git-common-dir)/claude/merge-runs.json")" \
+  "passed claude claude-opus-5-5 pass" "  and Opus judged the Sonnet run's merge before its commit (S14, D4-A)"
 check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["merge_for"], d["owner_session"]==d["msid"])' "$T/merge-seen.json")" \
   "start-merge:$BR-s2cf True" "  merge run carried non-empty DISPATCH_MERGE_FOR and held worktree owner lock"
 check "$([ -e "$(git -C "$T/s2-cf" rev-parse --git-dir)/claude/owner.json" ] && echo left || echo gone)" "gone" "  owner lock cleaned up after start merge run"
@@ -1412,6 +1309,7 @@ rm -f "$T/merge-seen.json"
 cf resolve
 has "$T/out" "FAILED: a merge run was left alive in $T/s2-cf (its launcher died and its session may still work" \
   "a killed launcher's mark beside an open merge: its session may still work, marked left alive"
+has "$T/out" "FAIL_CLASS=job:merge-left" "  a person's merge state in its own class, never merge-conflict's wake (S14 review, finding 2)"
 check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none):$([ -e "$CFGD/claude/merge-run-left" ] && echo marked || echo none)" \
   "none:marked" "  no run beside it, and the tree marked as a merge run's that could not be ended"
 has "$CFGD/claude/merge-run-left" "reset to $HEAD_CF" "  the mark names the tip to reset to"
@@ -1500,6 +1398,57 @@ check "$(sed -n '/^base_merge() {/,/^}/p' "$B/dispatch" | awk '/merge_run_left \
   "before" "  nor with the base-merge switch off"
 check "$(sed -n '/^after_merge() {/,/^}/p' "$B/dispatch" | awk '/merge_run_left \|\|/ && !l {l=NR} /landed.py" curated/ && !c {c=NR} END {print (l && c && l < c) ? "before" : "after"}')" \
   "before" "  nor on a curated branch"
+# 3o (queue-no-eat S14): one judged merge road. A judge's fail parks the step as a conflict, the tip's one run spent
+s14tip() {   # a new main tip clashing with the branch, so the ledger allows a fresh run
+  echo "main-$1" > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+  echo "main-$1" > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash $1"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+  git -C "$T/s2-repo" fetch -q origin
+}
+s14tip s14a
+BEFORE_CF=$(git -C "$T/s2-cf" rev-parse HEAD)
+rm -f "$T/merge-seen.json" "$T/judge-seen"
+cf resolve 'export STUB_JUDGE=fail STUB_JUDGE_SEEN="$T/judge-seen"'
+has "$T/out" "FAIL_CLASS=job:merge-conflict" "a merge its judge fails: parked as a conflict, with the S11 wake"
+has "$T/out" "the judge (claude, claude-opus-5-5) did not pass the merge (fail)" "  its reason the judge's"
+check "$(git -C "$T/s2-cf" rev-parse HEAD):$(cfopen):$(git -C "$T/s2-cf" status --porcelain | wc -l | tr -d ' ')" "$BEFORE_CF:none:0" \
+  "  nothing the judge held reached the branch, the tree clean"
+rm -f "$T/merge-seen.json"
+cf resolve 'export STUB_JUDGE_SEEN="$T/judge-seen"'
+has "$T/out" "a merge run already ran on main" "  the next fire on the same main tip earns no second run"
+has "$T/out" "FAIL_CLASS=job:merge-conflict" "  parked again, no wait"
+check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none):$(wc -l < "$T/judge-seen" | tr -d ' ')" "none:1" "  no merge run, no second judging"
+# 3p: a judge with no result is the host's (exit 3), never a hold: undone, its ledger row `unjudged`, the next fire runs
+s14tip s14b
+rm -f "$T/merge-seen.json"
+cf resolve 'export STUB_JUDGE=crash'
+has "$T/out" "HOST_FAIL start merge run could not tell on laptop (exit 3: " "a judge that gave no result: this host's failure"
+has "$T/out" "gave no result" "  saying the judge gave none"
+hasnt "$T/out" "merge-conflict" "  never parked as a conflict"
+check "$(git -C "$T/s2-cf" rev-parse HEAD):$(cfopen)" "$BEFORE_CF:none" "  the merge undone"
+rm -f "$T/merge-seen.json"
+cf resolve
+has "$T/out" "resolved by merge run" "  the next fire on the same main tip runs and judges again, and merges on its pass"
+BEFORE_CF=$(git -C "$T/s2-cf" rev-parse HEAD)
+# 3q: the launcher's own check fails: held as a conflict, and no judge is asked
+s14tip s14c
+rm -f "$T/merge-seen.json" "$T/judge-seen"
+cf resolve 'export STUB_CHECK_RC=1 STUB_JUDGE_SEEN="$T/judge-seen"'
+has "$T/out" "FAIL_CLASS=job:merge-conflict" "a merge whose launcher's check fails: parked as a conflict"
+has "$T/out" "the launcher's check did not pass (exit 1" "  its reason the check's"
+check "$([ -e "$T/judge-seen" ] && echo judged || echo none):$(git -C "$T/s2-cf" rev-parse HEAD)" "none:$BEFORE_CF" "  never put to the judge, nothing on the branch"
+# 3r: run-vendor's exit 5, a person's merge state (a merge already open, a merge run left alive): its own class, no
+# wake, no grant (S14 review, finding 2)
+mkdir -p "$T/here5/bin"
+printf '#!/usr/bin/env python3\nimport sys\nprint("held: a merge is already open in this worktree", file=sys.stderr)\nsys.exit(5)\n' > "$T/here5/bin/run-vendor"
+printf 'clash.txt\0' > "$T/fz5"
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf; here="$T/here5"
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; host_fail() { echo "HOST_FAIL $1 [$2]"; }; queue_refused() { return 1; }
+  start_floor_gate() { :; }; read_mode() { echo "0 default default"; }
+  merge_conflict "base merge" main "$(git -C "$T/s2-cf" rev-parse origin/main)" "clash.txt" "$T/fz5"; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "FAIL_CLASS=job:merge-left" "run-vendor's exit 5: a person's merge state, its own class"
+has "$T/out" "meets a person's merge state in $T/s2-cf" "  said so"
+has "$T/out" "held: a merge is already open in this worktree" "  with run-vendor's reason"
+hasnt "$T/out" "merge-conflict" "  never merge-conflict's wake"
 # 3n: a merge run's start skips the floor, and its count leaves its build's claim out, on merge_conflict's one-use
 # receipt (merge_pick) alone, never on a word a caller can type (DISPATCH_MERGE_FOR, DISPATCH_MERGE_QID; the fix
 # round's finding 6, and round 2 of its review)

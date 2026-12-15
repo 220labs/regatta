@@ -2141,6 +2141,27 @@ if what == "addall":
 os.environ["MERGE_TURN_HELPER"] = str(T / "merge-turn.py")
 (T / "merge-run").write_text(MERGE_STUB); (T / "merge-run").chmod(0o755)
 os.environ["VENDOR_MERGE_RUN"] = str(T / "merge-run")   # every arm's class: no case meets the real dispatch
+
+# queue-no-eat S14: the merge run's judge (run-vendor's VENDOR_MERGE_JUDGE), argv `<judge cli> <judge model>`, the
+# prompt (remedy.JUDGE_PROMPT and the three diffs) on stdin. MERGE_JUDGE says what it answers — pass (the default),
+# fail, crash (no result: exit 1) — and MERGE_JUDGE_CALLS records each call; set for every case, so no case meets a
+# real model, and unset by the cases that prove a row no judge may serve holds
+MERGE_JUDGE = r'''#!/usr/bin/env python3
+import json, os, sys
+prompt = sys.stdin.read()
+assert prompt.startswith("You judge one git merge.") and "=== BRANCH ===" in prompt, prompt[:200]
+if os.environ.get("MERGE_JUDGE_CALLS"):
+    with open(os.environ["MERGE_JUDGE_CALLS"], "a") as out:
+        out.write(json.dumps({"cli": sys.argv[1], "model": sys.argv[2]}) + "\n")
+what = os.environ.get("MERGE_JUDGE", "pass")
+if what == "crash":
+    sys.exit(1)
+print("Read the three diffs.")
+print(json.dumps({"main": "kept", "branch": "kept" if what == "pass" else "lost",
+                  "verdict": "pass" if what == "pass" else "fail", "why": "the stand-in said " + what}))
+'''
+(T / "merge-judge").write_text(MERGE_JUDGE); (T / "merge-judge").chmod(0o755)
+os.environ["VENDOR_MERGE_JUDGE"] = str(T / "merge-judge")
 os.environ["BUILDERCOIN_PUBLISH"] = "off"   # a vendor end row's detached put onto the hosts ref (buildercoin's publish): none in a suite
 
 
@@ -3133,7 +3154,11 @@ class VendorTests(unittest.TestCase):
         screen = T / "bin/screen"
         screen.write_text('#!/bin/sh\nexit 95\n'); screen.chmod(0o755)
         check = T / "bin/check"
-        check.write_text('#!/bin/sh\n[ "$2" = --builder ] || exit 98\n'
+        # the merge run's own check (S14: the launcher's, of the staged merge): `--only <suite>` or `--local`, never CI
+        check.write_text('#!/bin/sh\ncase "$2" in --only|--local)\n'
+                         '  if [ -n "$MERGE_CHECK_CALLS" ]; then echo "$2 $3" >> "$MERGE_CHECK_CALLS"; fi\n'
+                         '  if [ -n "$CHECK_RC" ]; then exit "$CHECK_RC"; fi; exit 0;; esac\n'
+                         '[ "$2" = --builder ] || exit 98\n'
                          '[ "$CLAUDE_UNATTENDED" = vendor-build ] || exit 97\n'
                          '[ "$REGATTA_UNATTENDED" = vendor-build ] || exit 97\n'
                          '[ "$3" = --out ] || exit 98\n'
@@ -4666,11 +4691,18 @@ sys.exit(m.main())
 
     def test_a_conflict_is_settled_by_a_merge_run_and_the_build_goes_on(self):
         tip = self.conflict_on_main("g.py")
-        r = self.launch(CLEAN_REVIEWS="1", MERGE_STUB="resolve", MERGE_CALLS=str(self.root / "merge.calls"))
+        judged = self.root / "judge.calls"
+        r = self.launch(CLEAN_REVIEWS="1", MERGE_STUB="resolve", MERGE_CALLS=str(self.root / "merge.calls"),
+                        MERGE_JUDGE_CALLS=str(judged))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         s = self.state()
         self.assertEqual(s["outcome"], "clean", r.stdout + r.stderr)
         self.assertEqual((self.wt / "g.py").read_text(), "branch side\nmain side\n", "both sides kept")
+        # S14: the Claude merge run (Sonnet) is judged by Opus before the launcher commits, after its own check
+        self.assertEqual([json.loads(l) for l in judged.read_text().splitlines()],
+                         [{"cli": "claude", "model": "claude-opus-5-5"}])
+        row = json.loads((self.repo / ".git/claude/merge-runs.json").read_text())[-1]
+        self.assertEqual((row["judge"]["verdict"], row["check"]), ("pass", "passed"))
         self.assertEqual(cmd("git", "-C", self.wt, "merge-base", "--is-ancestor", tip, "HEAD").returncode, 0)
         self.assertEqual(s["merge_runs"][-1]["outcome"], "merged")
         # the launcher, not the run, commits the merge it proved: both parents, the trailer its last line
@@ -4762,8 +4794,9 @@ sys.exit(m.main())
         # fresh turn of the builder's own CLI and model on the launcher's open merge; the launcher stages and proves
         # it, commits it, and the build goes on from the merged tip
         tip = VendorTests.module_conflict(self)
+        judged = self.root / "judge.calls"
         r = self.launch(CLEAN_REVIEWS="1", VENDOR_MERGE_RUN="", VENDOR_CHECK=self.only_check, MERGE_TURN="resolve",
-                        MERGE_CALLS=str(self.root / "merge.calls"))
+                        MERGE_CALLS=str(self.root / "merge.calls"), MERGE_JUDGE_CALLS=str(judged))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         s = json.loads(self.record.read_text())
         self.assertEqual(s["outcome"], "clean", r.stdout + r.stderr)
@@ -4780,8 +4813,14 @@ sys.exit(m.main())
                          "one merge turn, then the build from the merged tip in a conversation of its own")
         self.assertEqual(audit[0][effort_key], audit[1][effort_key], "the build's own model and effort")
         self.assertIn("--only 'bash modules/m/tests/check.sh'", audit[0]["prompt"])
-        self.assertEqual((self.root / "only.calls").read_text(), "bash modules/m/tests/check.sh\n",
-                         "the turn ran the conflicted module's suite through check --only")
+        self.assertEqual((self.root / "only.calls").read_text(), "bash modules/m/tests/check.sh\n" * 2,
+                         "the turn ran the conflicted module's suite through check --only, then the launcher did")
+        # S14: a builder row's merge is judged by the other vendor's CLI and model, never a Claude
+        other = "codex" if isinstance(self, AntigravityTests) else "antigravity"
+        self.assertEqual([json.loads(l) for l in judged.read_text().splitlines()],
+                         [{"cli": other, "model": v.model_for(other)}])
+        row = json.loads((self.repo / ".git/claude/merge-runs.json").read_text())[-1]
+        self.assertEqual((row["outcome"], row["judge"]["verdict"], row["check"]), ("merged", "pass", "passed"))
         self.assertEqual(s.get("merge_turns"), 1)
         self.assertEqual(VendorTests.merge_calls(self), [], "no dispatch, no Claude: the builder has no Claude login")
         self.assertFalse(Path(os.environ["CLAUDE_AUDIT"]).exists())
@@ -4808,6 +4847,117 @@ sys.exit(m.main())
         self.assertEqual([c["mode"] for c in self.calls()], ["merge"])
         remote = cmd("git", "ls-remote", self.root / "origin.git", "refs/heads/claude/laptop/build").stdout
         self.assertEqual(remote, before, "a tainted merge must publish nothing")
+
+    # queue-no-eat S14 (the owner's D2): one judged merge road for every builder. The pairing, per row kind
+    def test_the_merge_judge_is_another_model_on_every_row_kind(self):
+        launcher = importlib.machinery.SourceFileLoader("vendor_fixture_judges", str(B / "run-vendor")).load_module()
+        j = launcher.merge_judge_for
+        both = {"codex", "agy"}
+        # a Claude row: dispatch's Claude merge run (Sonnet), whatever the build's CLI, judged by Opus
+        for cli in ("claude", "codex", "antigravity"):
+            self.assertEqual(j(cli, None, False, features=set()), ("claude", "claude-opus-5-5", None), cli)
+        # a builder row: its own CLI resolves, the other vendor's judges, never a Claude (vendor builders are Claude-free)
+        self.assertEqual(j("codex", None, True, features=both), ("antigravity", v.model_for("antigravity"), None))
+        self.assertEqual(j("antigravity", None, True, features=both), ("codex", v.model_for("codex"), None))
+        # no other model this host declares, or the judge's model the resolver's own: no judge, so the merge holds
+        for cli, model, features in (("codex", None, {"codex"}), ("antigravity", None, {"agy"}),
+                                     ("codex", v.model_for("antigravity"), both)):
+            jcli, jmodel, why = j(cli, model, True, features=features)
+            self.assertEqual((jcli, jmodel), (None, None), (cli, features))
+            self.assertIn("the merge holds", why)
+        self.assertEqual(set(launcher.MERGE_JUDGES), {"claude", *v.CLIS}, "a row per resolver the launcher may meet")
+        self.assertTrue(all(jc != r for r, judges in launcher.MERGE_JUDGES.items() for jc, _ in judges if r != "claude"))
+        self.assertTrue(all(jc != "claude" for r in v.CLIS for jc, _ in launcher.MERGE_JUDGES[r]))
+
+    def builder_judge_holds(self):
+        # a judge that does not pass holds the merge: undone, parked as a merge hold, and the tip's one merge run spent
+        VendorTests.module_conflict(self)
+        before = v.git(self.wt, "rev-parse", "HEAD")
+        judged = self.root / "judge.calls"
+        r = self.launch(CLEAN_REVIEWS="1", VENDOR_MERGE_RUN="", VENDOR_CHECK=self.only_check, MERGE_TURN="resolve",
+                        MERGE_JUDGE="fail", MERGE_JUDGE_CALLS=str(judged))
+        s = json.loads(self.record.read_text())
+        self.assertEqual((r.returncode, s["outcome"], s.get("hold_code")), (1, "held", "merge"), r.stdout + r.stderr)
+        other = "codex" if isinstance(self, AntigravityTests) else "antigravity"
+        self.assertIn("the judge (%s, %s) did not pass the merge (fail)" % (other, v.model_for(other)), s["end_reason"])
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before, "nothing the judge held reached the branch")
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+        self.assertNotEqual(cmd("git", "-C", self.wt, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode, 0)
+        self.assertEqual([c["mode"] for c in VendorTests.calls(self)], ["merge"], "no build on a held merge")
+        [row] = json.loads((self.repo / ".git/claude/merge-runs.json").read_text())
+        self.assertEqual((row["outcome"], row["judge"]["verdict"], row["judge"]["cli"]), ("held", "fail", other))
+        remote = cmd("git", "ls-remote", self.root / "origin.git", "refs/heads/claude/laptop/build").stdout.split()
+        self.assertEqual(remote[:1], [before], "no held merge reached origin")
+        # the next fire on the same main tip earns no second try, judged or not
+        self.record.write_text(json.dumps({"session": "second", "repo": str(self.repo), "topic": "build"}))
+        self.launch(CLEAN_REVIEWS="1", VENDOR_MERGE_RUN="", VENDOR_CHECK=self.only_check, MERGE_TURN="resolve",
+                    MERGE_JUDGE_CALLS=str(judged))
+        self.assertIn("a merge run already ran on main", json.loads(self.record.read_text())["end_reason"])
+        self.assertEqual([c["mode"] for c in VendorTests.calls(self)], ["merge"])
+        self.assertEqual(len(judged.read_text().splitlines()), 1)
+
+    def builder_no_judge_holds(self):
+        # this host declares no other vendor (the fixture's features name the build's CLI alone) and no stand-in
+        # answers: no model may judge the builder's merge, so no merge turn is paid for and the build holds
+        VendorTests.module_conflict(self)
+        before = v.git(self.wt, "rev-parse", "HEAD")
+        r = self.launch(CLEAN_REVIEWS="1", VENDOR_MERGE_RUN="", VENDOR_CHECK=self.only_check, MERGE_TURN="resolve",
+                        VENDOR_MERGE_JUDGE="")
+        s = json.loads(self.record.read_text())
+        self.assertEqual((r.returncode, s["outcome"], s.get("hold_code")), (1, "held", "merge"), r.stdout + r.stderr)
+        self.assertIn("may judge a merge on this row: the merge holds", s["end_reason"])
+        self.assertFalse(self.audit.exists() and [c for c in VendorTests.calls(self) if c["mode"] == "merge"],
+                         "no merge turn")
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+
+    def test_a_builder_rows_merge_its_judge_fails_holds_with_no_second_run(self):
+        VendorTests.builder_judge_holds(self)
+
+    def test_a_builder_rows_merge_no_other_model_may_judge_holds(self):
+        VendorTests.builder_no_judge_holds(self)
+
+    def test_a_merge_run_its_judge_fails_is_held_and_spent(self):
+        self.conflict_on_main("g.py")
+        before = v.git(self.wt, "rev-parse", "HEAD")
+        r = self.launch(MERGE_STUB="resolve", MERGE_CALLS=str(self.root / "merge.calls"), MERGE_JUDGE="fail")
+        s = self.state()
+        self.assertEqual((r.returncode, s["outcome"], s.get("hold_code")), (1, "held", "merge"), r.stdout + r.stderr)
+        self.assertIn("the judge (claude, claude-opus-5-5) did not pass the merge (fail)", s["end_reason"])
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+        self.record.write_text(json.dumps({"session": "second", "repo": str(self.repo), "topic": "build"}))
+        self.launch(MERGE_STUB="resolve", MERGE_CALLS=str(self.root / "merge.calls"))
+        self.assertIn("a merge run already ran on main", self.state()["end_reason"])
+        self.assertEqual(len([c for c in self.merge_calls() if "argv" in c]), 1, "a held merge earns no second run")
+
+    def test_a_merge_run_whose_judge_gives_no_result_waits_unspent(self):
+        # the judge's CLI failed: the host's end, never a hold. The merge is undone, the ledger row `unjudged`, and the
+        # next fire on the same main tip runs and judges again
+        self.conflict_on_main("g.py")
+        before = v.git(self.wt, "rev-parse", "HEAD")
+        r = self.launch(MERGE_STUB="resolve", MERGE_CALLS=str(self.root / "merge.calls"), MERGE_JUDGE="crash")
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("gave no result", self.state()["end_reason"])
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+        rows = json.loads((self.repo / ".git/claude/merge-runs.json").read_text())
+        self.assertEqual([r["outcome"] for r in rows], ["unjudged"])
+        self.record.write_text(json.dumps({"session": "second", "repo": str(self.repo), "topic": "build"}))
+        r = self.launch(CLEAN_REVIEWS="1", MERGE_STUB="resolve", MERGE_CALLS=str(self.root / "merge.calls"))
+        self.assertEqual(self.state()["outcome"], "clean", r.stdout + r.stderr)
+        self.assertEqual(len([c for c in self.merge_calls() if "argv" in c]), 2)
+
+    def test_a_merge_the_launchers_check_fails_is_held_unjudged(self):
+        self.conflict_on_main("g.py")
+        before = v.git(self.wt, "rev-parse", "HEAD")
+        judged = self.root / "judge.calls"
+        r = self.launch(MERGE_STUB="resolve", CHECK_RC="1", MERGE_JUDGE_CALLS=str(judged))
+        s = self.state()
+        self.assertEqual((r.returncode, s["outcome"]), (1, "held"), r.stdout + r.stderr)
+        self.assertIn("the launcher's check did not pass (exit 1", s["end_reason"])
+        self.assertFalse(judged.exists(), "a merge whose check failed is never put to the judge")
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before)
 
     def nontext_conflict(self, kind, suffix):
         """Real non-text and attributed text conflicts, with literal path names."""
@@ -7832,6 +7982,12 @@ class AntigravityTests(unittest.TestCase):
         # D1-B on agy: the same road as codex's, the launcher's, its turn agy's own model
         VendorTests.builder_turn_resolves(self, effort_key="model")
 
+    def test_a_builder_rows_merge_its_judge_fails_holds_with_no_second_run(self):
+        VendorTests.builder_judge_holds(self)
+
+    def test_a_builder_rows_merge_no_other_model_may_judge_holds(self):
+        VendorTests.builder_no_judge_holds(self)
+
     def test_a_limit_before_the_merge_turn_spends_no_merge_run(self):
         # the round-1 review: agy's limits refuse before its CLI starts, so no model saw the merge: the build holds
         # with the limit's own words, the tree back, and the tip's one merge run is not spent
@@ -10239,14 +10395,6 @@ class PublishLockTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.rc._limits_repo('/nonexistent/account', 'agy-a', 'k1', {}, memo)
         self.assertEqual(run.call_count, 1)
-
-
-# The setUp broker's render budget. It is a wait that ends as soon as the stand-in exits or its output is complete, so
-# a pass never spends it; 20 s failed a stand-in's plain --dump-dom (rc 124, "did not finish in 20 s") on a shared
-# Linux runner at load 20+ on 14 cores, where one short Python process start can stall that long. Every case whose
-# render must succeed takes it, as do the waits that end at an event (a Chrome start, a refusal); the one that proves
-# the timeout (test_a_timeout_keeps_what_chrome_wrote) has a 2 s broker of its own.
-RELAY_BUDGET = 120
 
 
 # The setUp broker's render budget. It is a wait that ends as soon as the stand-in exits or its output is complete, so

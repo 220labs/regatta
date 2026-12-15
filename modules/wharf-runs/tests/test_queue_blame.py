@@ -14,7 +14,7 @@ Covers:
      - S8 carry: provisional `ended` + `finish-result` coalesced once per lease; non-GitHub `landed` counted as good
      - 6-hour unclaimed park (`wharf-runs/queue-unclaimed`) and `park_spent` 1-`ls-remote`-per-sweep pass
      - `dispatch-queue health` (`--json` & text, `--store`), scope-store card redaction, `audit --no-eat` clean over
-       all S7 move lines, every `dispatch-queue limit` key, and `wharf-runs/queue-ledger = off`.
+       all S7 move lines, all 24 `dispatch-queue limit` keys, and `wharf-runs/queue-ledger = off`.
 
 Run by test_queue.sh inside its scratch HOME and config dir:
     python3 test_queue_blame.py DISPATCH_QUEUE T
@@ -1567,7 +1567,7 @@ finally:
 ok(len(heads_reads) == 1, "  S3 leftover: `park_spent` runs `ls-remote --heads` once per repo per sweep pass (%d)" % len(heads_reads))
 
 
-# ---- Case F: `health` text/store, `audit --no-eat` clean, scope-store redaction, and every `limit` key ----
+# ---- Case F: `health` text/store, `audit --no-eat` clean, scope-store redaction, and all 24 `limit` keys ----
 rc_ht, out_ht, _ = cli("health", "--store", "fleet", *CTX)
 rc_hm, _, err_hm = cli("health", "--store", "no-such-store", *CTX)
 ok(rc_ht == 0 and "fleet: queued" in out_ht and "ledger: on" in out_ht and rc_hm == 4 and "no store" in err_hm,
@@ -1590,10 +1590,10 @@ ok(len(redacted) == 2 and all("secret-host" not in (r["title"] + r["body"]) and 
                               and "kept from the logbook" in r["title"] for r in redacted),
    "  R19: confidential scope store `blame_card` redacts host and failure-code details from logbook issues")
 
-# Every `dispatch-queue limit <key>` row: default, valid override, invalid exit 2, plus `queue-ledger = off`
+# All 24 `dispatch-queue limit <key>` rows: default, valid override, invalid exit 2, plus `queue-ledger = off`
 limit_ok = True
 for idx_l, (full_key, (field, default, lo, hi)) in enumerate(sorted(qb.LIMIT_SPECS.items())):
-    inproc = {} if idx_l == 0 else {"_INPROC": "1"}   # first key runs subprocess CLI end-to-end; the rest run cmd_limit
+    inproc = {} if idx_l == 0 else {"_INPROC": "1"}   # first key runs subprocess CLI end-to-end; all 24 run cmd_limit
     cfg_drop(full_key)
     rc_d, out_d, err_d = cli("limit", full_key, **inproc)
     if rc_d != 0 or out_d.strip() != str(default):

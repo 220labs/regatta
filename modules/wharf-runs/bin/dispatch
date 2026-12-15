@@ -906,9 +906,6 @@ max_runs="${DISPATCH_MAX_RUNS:-$(cap_here)}"; max_runs="${max_runs:-3}"
 # The queue (header, The queue): bin/dispatch-queue, handed the facts this file holds the one home of.
 # queue_on asks once whether a home is configured; without one, every path below is as before it.
 Q="${DISPATCH_QUEUE_BIN:-$here/bin/dispatch-queue}"   # the tests stand one in: a queue verb that crashes
-# queue-no-eat S14: the queue's word that this start's base conflict gets its remedy run (start_job), read once and
-# kept from every child (a session, its --next), whose starts the queue words afresh
-q_remedy="${DISPATCH_REMEDY:-}"; unset DISPATCH_REMEDY
 # priority-carry (the owner, 2026-12-08): a put with no --priority (none typed, none a --next inherited) asks the
 # queue for its branch's rank, so a raised or lowered build's re-put, retry or unpark keeps it (dispatch-queue's
 # inherit_rank); a typed --priority, normal included, is the caller's word and goes as it is
@@ -1096,7 +1093,7 @@ xml_text() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 start=0; lprompt=""; ldir=""; lname=""; lsid=""; lresume=""; lfork=0; extra_allow=(); undeny=()
 whyby=""; why_probe=""   # the run record's `why` (the issue loop's S6): a --start's caller's --why-by; run_rc's probe
 life=""   # --life finish: a landing's lifetime cap (Limits, the header)
-prio=normal; prio_given=0; fromq=""; qdone=0; qsig=""; qkid=""; rsc=""; qnoclaim=""; qback=""; sweep=0; qverb=""; evat=""; waitwhy=""; replace=0; person=0; needs=""; harness=""; harness_seen=0
+prio=normal; prio_given=0; fromq=""; qdone=0; qsig=""; qkid=""; qnoclaim=""; qback=""; sweep=0; qverb=""; evat=""; waitwhy=""; replace=0; person=0; needs=""; harness=""; harness_seen=0
 be_skipper=0   # typed-send: --skipper, a typed session that keeps today's road and becomes the run's skipper
 origin_typed=0   # typed-send: an --origin typed (spawn_judge fills $origin from a review marker too, which a send carries)
 kfull=""; kfrom=""; kstream=0; kick=""   # S8: the receiver's payload, the sheep button's, and --kick QID
@@ -5420,8 +5417,6 @@ cleanup() {
   local qfreed=0 qfreed_at="" cq="${fromq:-$landq}" clab="${DISPATCH_LABEL:-}" fargs=()
   [ -n "$landq" ] && [ -z "$fromq" ] && clab="$qlabel"
   drop_lock 2>/dev/null
-  # S14: a remedy a signal stopped leaves its clone (remedy_merge's scratch folder) behind otherwise
-  [ -z "${rsc:-}" ] || rm -rf "$rsc"
   # before the queue's word below: a merge no run took is no commit for held_here to pin the requeued step by.
   # base_unmerge is defined further down, where only a merge base_merge made sets bm_tip
   [ -z "${bm_tip:-}" ] || base_unmerge
@@ -7163,93 +7158,6 @@ fire_refusals() {
 # identity here, a dirty tree) is a host failure (host_fail): a claimed entry goes back to the queue for another host,
 # never dropped as a conflict. A curated branch merges nothing (ships-default R11), and one whose curated state does
 # not read waits, since a skip would start the step without its predecessors' code.
-# queue-no-eat S14 (D3-B, D4-A): a base conflict's remedy run, once the queue grants it (q_remedy). bin/remedy.py
-# merges origin/M into this branch's committed tip in a throwaway clone behind the writes wall: a resolver, the
-# launcher's own commit and the repo's check line (main's AGENTS.md alone), a judge on another model.
-# Only a merge it passed comes here, by fast-forward to the very commit it judged; any hold is the conflict's end as
-# before, which the spent remedy now parks. It runs before the start fence, so the claim goes `waiting` first, by its
-# lease, with --remedy-spent: the queue spends the grant there (a stall's or an expiry's hand-back after it carries
-# none), and a waiting claim is neither stalled by this host's sweep nor expired by a peer's, so the remedy has its
-# own budget, wharf-runs/reserve-ttl less five minutes (the second review: the sweep booted a remedy out one sweep
-# after its claim, and the next host paid again); past reserve-ttl from that word any peer expires the waiting claim,
-# as a claim's, and never before the claimer's own ttl. A host that cannot run one (no writes wall, a budget under ten
-# minutes, no scratch folder) and a word the queue does not take (exit 3: moved, gone, stale) run no remedy and end the
-# start as this host's (remedy_host); an unconfirmed word (exit 4, remedy_rc) is a wait, as queue_unsure's: never a
-# job-class conflict, so the grant stays for the next claim (S14's fix round and its review), unless that unconfirmed
-# word did land and only its answer was lost (then the grant is spent with no remedy: issue [s14-remedy-word-lost]).
-# The word drops --remedy-spent again. A remedy that could not run here once started (remedy.py's exit 5: a turn with
-# no result, a clone or launcher failure) ends as this host's too, and its refusal gives the grant back (--remedy-back). Every later word to the queue carries --remedy-spent, so a refusal after it (a cap, no login
-# with room) spends it as well. As
-# after() is, it runs as a child the shell waits on, so a trapped signal stops it at once (remedy.py stops its turn
-# on TERM) rather than waiting out its budget.
-remedy_merge() {
-  local m="$1" msha line chk ttl left out rc head got
-  local mdp
-  # a vendor build picked no Claude login (pick_account's skip below), and the remedy's two turns are Claude's
-  if [ "${harness:-}" = agy ] || vendor_pending; then
-    echo "== --after: no remedy run: a vendor build picked no Claude login for it"; return 1
-  fi
-  msha=$(git -C "$wt" rev-parse --verify -q "origin/$m^{commit}") || return 1
-  # main's check line alone, as wharf-runs' check reads it unattended (a branch's own line would run unwatched),
-  # through an AGENTS.md that links to CLAUDE.md one level, never out of the tree
-  mdp=AGENTS.md
-  if [ "$(git -C "$wt" ls-tree "origin/$m" -- AGENTS.md 2>/dev/null | cut -c1-6)" = 120000 ]; then
-    mdp=$(git -C "$wt" cat-file blob "origin/$m:AGENTS.md" 2>/dev/null)
-    case "$mdp" in ''|/*|..|../*|*/..|*/../*) mdp="";; esac
-  fi
-  line=""; [ -z "$mdp" ] || line=$(git -C "$wt" show "origin/$m:$mdp" 2>/dev/null | grep -m1 '^- check: `')
-  chk=$(printf '%s\n' "$line" | sed -n 's/^- check: *`\([^`]*\)`.*/\1/p')
-  [ -n "$chk" ] || { echo "== --after: no remedy run: no \`- check:\` command line in origin/$m's AGENTS.md, and a merge whose check never ran holds"; return 1; }
-  ttl=$(python3 "$Q" reserve-ttl 2>/dev/null) || ttl=30
-  case "$ttl" in ''|*[!0-9]*) ttl=30;; esac
-  left=$(( ttl * 60 - 300 ))
-  [ "$left" -ge 600 ] || { remedy_host="${left}s is too short a remedy budget here (wharf-runs/reserve-ttl)"; return 1; }
-  rsc=$(mktemp -d "${TMPDIR:-/tmp}/remedy.XXXXXX") && [ -n "$rsc" ] && [ -d "$rsc" ] || {
-    rsc=""; remedy_host="no scratch folder for its remedy run"; return 1; }
-  # the wall first: a host that cannot raise it would spend the grant on a remedy that holds at once
-  if ! python3 "$here/bin/remedy.py" wall < /dev/null > "$rsc/wall.out" 2>&1; then
-    remedy_host="no writes wall for its remedy run ($(tail -n 1 "$rsc/wall.out" | cut -c1-160))"
-    rm -rf "$rsc"; rsc=""; return 1
-  fi
-  local was=("${qctx[@]}") wrc=0
-  qctx+=(--remedy-spent)
-  python3 "$Q" waiting "$fromq" --label "${DISPATCH_LABEL:-}" "${qctx[@]}" > "$rsc/waiting.out" 2>&1 || wrc=$?
-  if [ "$wrc" != 0 ]; then
-    remedy_rc="$wrc"
-    remedy_host="the queue did not confirm its remedy's waiting word ($(tail -n 1 "$rsc/waiting.out"))"
-    qctx=("${was[@]}")
-    rm -rf "$rsc"; rsc=""; return 1
-  fi
-  echo "== --after: the remedy run starts (bin/remedy.py, ${left}s at most; check: ${chk:0:80})"
-  # its JSON alone on stdout, to a file: a warning on stderr would come first and no JSON would read
-  python3 "$here/bin/remedy.py" run "$wt" --branch "$branch" --main "$msha" --main-name "$m" --check "$chk" --scratch "$rsc" \
-    --keep --budget "$left" < /dev/null > "$rsc/remedy.out" 2> "$rsc/remedy.err" & qkid=$!
-  wait "$qkid"; rc=$?; qkid=""
-  out=$(cat "$rsc/remedy.out" 2>/dev/null)
-  # the JSON on one line, whole, whatever its length (S12 reads its outcome and cost here), after the stderr's tail
-  tail -n 5 "$rsc/remedy.err" | sed 's/^/== remedy: /'
-  printf '%s\n' "$out" | python3 -c 'import json, sys; print("== remedy: " + json.dumps(json.load(sys.stdin)))' 2>/dev/null \
-    || printf '%s\n' "$out" | sed 's/^/== remedy: /' | tail -n 60
-  head=""
-  [ "$rc" != 0 ] || head=$(printf '%s\n' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("head") or "")' 2>/dev/null)
-  got=""
-  # the judged commit by its sha alone: the fetch brings its objects (hash-checked), and the fast-forward takes exactly
-  # it, never the clone's HEAD or the checkout's shared fetch record, which another dispatch may overwrite
-  if [ -n "$head" ] && git -C "$wt" fetch -q --no-tags "$rsc/clone" HEAD 2>/dev/null \
-     && git -C "$wt" cat-file -e "$head^{commit}" 2>/dev/null && git -C "$wt" merge -q --ff-only "$head"; then
-    got="$head"
-  fi
-  rm -rf "$rsc"; rsc=""
-  if [ -z "$got" ] && [ "$rc" = 5 ]; then
-    # the remedy could not run here: this host's end, and its refusal gives the grant back
-    qctx=("${was[@]}" --remedy-back)
-    remedy_host="its remedy run could not run here (remedy.py exit 5)"
-    return 1
-  fi
-  [ -n "$got" ] || { remedy_held=1; echo "== --after: the remedy run held (exit $rc); the conflict ends the start as before"; return 1; }
-  return 0
-}
-
 after_merge() {
   local b v m judged=(${afters[@]+"${afters[@]}"})
   merge_run_left || return 1   # before every skip below
@@ -7268,7 +7176,7 @@ after_merge() {
       || { set_fail_class wait after-unlanded 600; echo "FAILED: --after $b has not landed (${v:-no answer}); not running"; return 1; }
   done
   if git -C "$wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
-    set_fail_class job merge-conflict
+    set_fail_class job merge-left   # a person's merge to end, no conflict of the branch's: merge_run_left's comment
     echo "FAILED: a merge is already open in $wt; not running"; return 1
   fi
   m=$(python3 "$here/bin/landed.py" main "$repo" 2>/dev/null) || m=main
@@ -7318,36 +7226,6 @@ after_merge() {
     fz=$(unmerged_z); un=$(unmerged_said)
     git -C "$wt" merge --abort 2>/dev/null
     if [ -n "$un" ]; then
-      remedy_host=""; remedy_rc=""; remedy_held=""
-      # queue-no-eat S14: a remedy the queue granted runs first, and its judge's hold parks the step (D4-A: no merge
-      # run past a judged hold); with no grant, or no remedy run here (a vendor build, no check line), the conflict
-      # takes merge_conflict's road (ships-default S2, landed after S14 was built)
-      if [ "${q_remedy:-}" = 1 ] && [ -n "$fromq" ] && [ "${1:-}" != vendor ]; then
-        if remedy_merge "$m"; then
-          [ -z "$fz" ] || rm -f "$fz"
-          echo "== --after: merged origin/$m into $branch through its remedy run (queue-no-eat S14)"; return 0
-        fi
-        if [ "$remedy_rc" = 4 ]; then
-          [ -z "$fz" ] || rm -f "$fz"
-          # an unanswered queue is no fault of the run's or the host's: a wait, as queue_unsure's, no budget spent
-          set_fail_class wait queue-unread
-          queue_refused "merging origin/$m into $branch conflicts, and $remedy_host on $self_host (--after)" \
-            || echo "FAILED: merging origin/$m into $branch conflicts, and $remedy_host on $self_host (--after); not running"
-          return 1
-        fi
-        if [ -n "$remedy_host" ]; then
-          [ -z "$fz" ] || rm -f "$fz"
-          host_fail "merging origin/$m into $branch conflicts, and $remedy_host on $self_host (--after); not running" remedy-word
-          return 1
-        fi
-        if [ -n "$remedy_held" ]; then
-          [ -z "$fz" ] || rm -f "$fz"
-          echo "== --after: unmerged ${un% }"
-          set_fail_class job merge-conflict
-          echo "FAILED: merging origin/$m into $branch conflicts (--after); not running — merge it by hand in $wt, then dispatch again"
-          return 1
-        fi
-      fi
       merge_conflict --after "$m" "$merging" "$un" "$fz" "${1:-}"; return $?
     fi
     [ -z "$fz" ] || rm -f "$fz"
@@ -7361,14 +7239,17 @@ after_merge() {
 
 # a merge run that could not be ended left its mark (run-vendor's MERGE_LEFT): its session may still be writing this
 # tree, so no run starts beside it, by either merge road. A merge run whose launcher still works marks the tree too
-# (MERGE_LIVE): its lock and open merge are no person's, so the fire waits for it, read before either road reads them
+# (MERGE_LIVE): its lock and open merge are no person's, so the fire waits for it, read before either road reads them.
+# Such a tree, and a merge already open in it, end the start in `job merge-left`, never `merge-conflict`: no conflict
+# of the branch's stands, so S11's dry-merge wake (merge-conflict's) cannot tell when it is over; a person ends that
+# session and its mark (queue-no-eat S14's rebase review, finding 2)
 merge_run_left() {
   local f gd left lrc llrc mk head
   gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)/claude"
   f="$gd/merge-run-left"
   if [ -f "$f" ]; then
     left=$(tr '\n' ' ' < "$f" 2>/dev/null)
-    set_fail_class job merge-conflict
+    set_fail_class job merge-left
     echo "FAILED: a merge run was left alive in $wt (${left:-set}); not running"; return 1
   fi
   [ -e "$gd/merge-run-live" ] || return 0
@@ -7389,7 +7270,7 @@ merge_run_left() {
           printf 'merge run left: %s; end its session, reset to %s, then remove this file\n' "$left" \
             "${head:-the tip before its merge}" > "$f" 2>/dev/null
           [ "$(cat "$gd/merge-run-live" 2>/dev/null)" != "$mk" ] || rm -f "$gd/merge-run-live"
-          set_fail_class job merge-conflict
+          set_fail_class job merge-left
           echo "FAILED: a merge run was left alive in $wt ($left); not running"; return 1;;
         3)
           [ "$(cat "$gd/merge-run-live" 2>/dev/null)" != "$mk" ] || rm -f "$gd/merge-run-live"
@@ -7449,7 +7330,15 @@ unmerged_said() { git -C "$wt" ls-files -u 2>/dev/null | awk -F '\t' '{print $2}
 # (removed here). A vendor build's is left to run-vendor's own merge (sm_left, and for --after sm_left_ref: the ship
 # reads judge main's doc, not the branch's older copy). A Claude build's goes to one merge run (run-vendor --merge-run):
 # 0 once it settled it. Only what that road refuses (exit 2) parks the step in merge-conflict, its unmerged paths named;
-# one that cannot start yet waits, and any other exit is this host's failure
+# one that cannot start yet waits, a person's state it met (exit 5: a merge run left alive, a merge already open) parks
+# in merge-left, and any other exit is this host's failure.
+# queue-no-eat S14 (D3-B's remedy and D4-A's judge, on every builder by the owner's D2 of 2026-12-15): this merge run
+# is the one remedy a base conflict gets, on both roads (--after and base_merge), and run-vendor's merge_run judges it
+# before it reaches the branch: its own check of the staged merge, then a judge on another model than the resolver's
+# (Opus over the merge run's Sonnet here; the other vendor's CLI on a builder row) reading main's, the branch's and the
+# merge's diffs against their base. Only a pass is committed; a fail or unsure is the refusal (exit 2) that parks the
+# step with S11's dry-merge wake, so a hold never earns a second try on that tip, and the queue grants nothing more. A
+# judge that gave no result is the host's (exit 3): the merge undone, the tip's merge run left for the next fire
 sm_left=0; sm_left_ref=""
 merge_conflict() {
   local tag="$1" m="$2" merging="$3" un="${4% }" fz="$5" mo qm qmrc torn md mown mrf mnonce mrl
@@ -7519,6 +7408,11 @@ merge_conflict() {
     set_fail_class wait merge-run-wait
     queue_refused "start merge run waits: ${mwhy:-could not start}" \
       || echo "FAILED: start merge run waits (${mwhy:-could not start}); the next step waits for a run to end"
+    return 1
+  fi
+  if [ "$mrc" = 5 ]; then
+    set_fail_class job merge-left
+    echo "FAILED: merging origin/$m into $branch ($tag) meets a person's merge state in $wt; not running — ${mwhy:+$mwhy; }end that session or merge, then dispatch again"
     return 1
   fi
   if [ "$mrc" -ge 128 ]; then
