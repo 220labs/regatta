@@ -20,6 +20,8 @@
   VMs stop. It changes nothing while `CI_LINUX_ROUTING` is `off`, when every suite, heavy ones included, takes any
   share runner.
 
+- `ci-provider --garm` reads each pool by id for its `extra_specs`: GARM v0.2.2's pool lists leave them out, so every
+  plan saw none and updated each rented pool at every apply. test_garm's stub lists pools as v0.2.2 does.
 - The knowledge pre-push template accepts creates and updates under `refs/build-review/claude/**`,
   `refs/build-intent/claude/**` and `refs/ship-picks/**`, matching the code template's side refs.
   Lookout refs remain creation-only, main remains fast-forward-only, and deletions stay refused.

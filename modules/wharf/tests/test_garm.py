@@ -145,7 +145,9 @@ class StubGarm:
                     return self.answer(200, stub.repo)
                 if path == "/api/v1/repositories/repo-1/pools":
                     if method == "GET":
-                        return self.answer(200, [stub.shown(p) for p in stub.pools.values()])
+                        # v0.2.2's list query omits extra_specs (database/sql/pools.go, Omit); only a pool by id has them
+                        return self.answer(200, [{k: v for k, v in stub.shown(p).items() if k != "extra_specs"}
+                                                 for p in stub.pools.values()])
                     b = self.body()
                     err = stub.refuse(b, create=True)
                     if err:
@@ -159,6 +161,8 @@ class StubGarm:
                 if m and method == "GET" and m.group(1) in stub.pools:
                     return self.answer(200, stub.instances.get(m.group(1), []))
                 m = re.fullmatch(r"/api/v1/pools/([\w-]+)", path)
+                if m and method == "GET" and m.group(1) in stub.pools:
+                    return self.answer(200, stub.shown(stub.pools[m.group(1)]))
                 if m and method == "PUT" and m.group(1) in stub.pools:
                     b = self.body()
                     merged = dict(stub.pools[m.group(1)], **b)

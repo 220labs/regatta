@@ -928,6 +928,15 @@ class Api:
         got = self.call("GET", "/repositories/%s/pools" % repo_id)
         if not isinstance(got, list):
             raise ApiError("GARM's pool list is no list")
+        # v0.2.2's list queries Omit("extra_specs") (database/sql/pools.go) and only a pool read by id carries them:
+        # without this read a plan sees {} and updates every pool with extra specs at each apply (S6, 2026-12-11)
+        for gp in got:
+            if isinstance(gp, dict) and "extra_specs" not in gp and gp.get("id"):
+                one = self.call("GET", "/pools/%s" % gp["id"])
+                if not isinstance(one, dict):
+                    raise ApiError("GARM's pool %s is unreadable" % gp["id"])
+                if "extra_specs" in one:
+                    gp["extra_specs"] = one["extra_specs"]
         return got
 
     def controller(self):
