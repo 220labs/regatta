@@ -25,10 +25,10 @@ Read `README.md` first. For an agent:
 - `ask poll`'s peer jobs are one list and one loop (`poll_jobs`, `run_jobs`): `hail subs --fulfil` first,
   then, where the tick has wharf's pass, wharf's step (`poll_wharf`: `helm tick --wharf-only`, up to 600 s,
   keeping `TICK_FLOOR` of the budget for the scan, the tick and the rest; an ended step, unless braked, hands the tick `PLAN_NO_WHARF`), then the scan (after a step, under `scan_deadline`'s earlier deadline), then the
-  tick (after a step, `REST_RESERVE` short of the poll's deadline) (`poll_tick`) on the laptop and on a host some scope's `yard` names
+  tick (`poll_tick`, leaving `BOARD_RESERVE`, 240 s, on the board host even with no wharf step, and `REST_RESERVE` after a step on a yard) on the laptop and on a host some scope's `yard` names
   (a worker with local unleased ask records runs `--asks-only`, with no run judge, follow-up, wharf,
   skipper or dead-man pass, under the same local arming and notification guards)
-  (skipper-resilience S8), the stand sweep and the drain on the laptop only, and last
+  (skipper-resilience S8), then the board (`poll_board`, right after the tick so its kept judgment is fresh and before a slow lookout can take its share), then the stand sweep and the drain on the laptop only, and last
   `keel lookout --if-due`; the fulfil and the lookout run on every host (the build Mac too). Each ticking
   host judges its own store: the laptop still reads a yard over ssh for the shared facts and judges none
   of its runs (`stalls.self_judging()`), so no stall is judged or dispatched twice; off the laptop a torn registry is no tick (`helmlib.yard_hosts`, fail

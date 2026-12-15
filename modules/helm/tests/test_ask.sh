@@ -4167,7 +4167,7 @@ chmod +x "$T/wharfrec" "$T/tickrec"
 WP() { (cd "$T" && env -u PLAN_NO_WHARF ASK_BOARD_CMD=true PLAN_NO_DEPLOY=1 ASK_CACHE_DIR="$T/wcache" SURFACES_HOST=laptop ASK_KEEL="$T/keelstub" ASK_HAIL="$T/hailstub" ASK_WHARF_CMD="$T/wharfrec" ASK_TICK_CMD="$T/tickrec" \
         PYTHONUNBUFFERED=1 "$@" python3 -c "$LH
 m.poll_repos = lambda r: [m.Path('$R')]
-for k in ('TICK_FLOOR', 'WHARF_MIN', 'MIN_LEFT', 'REST_RESERVE'):   # a case's own small budget, in seconds
+for k in ('TICK_FLOOR', 'WHARF_MIN', 'MIN_LEFT', 'REST_RESERVE', 'BOARD_RESERVE'):   # a case's own small budget, in seconds
     if __import__('os').environ.get('SUITE_' + k): setattr(m, k, float(__import__('os').environ['SUITE_' + k]))
 def slow(*a, **k):   # the scan takes the poll's budget (a yard's mirrors past their deadline), as the judge took the tick's
     print('scan stub: deadline in %.1f s' % (k['deadline'] - time.time()))
@@ -4186,7 +4186,7 @@ check "$(printf '%s\n' "$out" | grep -n 'wharf stub\|ask poll: 0 open\|tick stub
   "wharf stub: |ask poll: 0 open, 0 new|tick|keel stub: lookout --if-due|" "  in order: wharf's step, the repos' scan, the tick, the lookout"
 # the step keeps TICK_FLOOR for the scan's tail and the tick, whose ping is its last act: a step that takes its whole cap
 # still leaves the tick its floor (scaled down: a 20 s budget, a 10 s floor)
-out=$(WP env ASK_POLL_BUDGET=20 SUITE_TICK_FLOOR=10 SUITE_WHARF_MIN=2 SUITE_MIN_LEFT=1 SUITE_REST_RESERVE=3 WHARF_SLEEP_SHORT=0.5)
+out=$(WP env ASK_POLL_BUDGET=20 SUITE_TICK_FLOOR=10 SUITE_WHARF_MIN=2 SUITE_MIN_LEFT=1 SUITE_REST_RESERVE=3 SUITE_BOARD_RESERVE=3 WHARF_SLEEP_SHORT=0.5)
 left=$(printf '%s\n' "$out" | sed -n 's/.*wharf stub: .*, \([0-9]*\) s left.*/\1/p')
 check "$([ "${left:-99}" -le 10 ] && [ "${left:-0}" -ge 5 ] && echo yes || echo "no: $left")" "yes" \
   "a step's cap is what is left less the tick's floor ($left s of 20, floor 10)"
@@ -4197,23 +4197,28 @@ hasnt "$out" "tick skipped" "  …never skipped for want of time"
 sc=$(printf '%s\n' "$out" | sed -n 's/^scan stub: deadline in \(-*[0-9]*\).*/\1/p' | head -1)
 check "$([ -n "$sc" ] && [ "$sc" -le 2 ] && echo yes || echo "no: $sc")" "yes" \
   "  the scan after a step that took its cap keeps to its own deadline, the tick's floor less MIN_LEFT before the poll's ($sc s)"
-# the tick after a step leaves REST_RESERVE to the lookout, the board and poll_resume: its passes run to its deadline
+# the tick after a step leaves REST_RESERVE (or BOARD_RESERVE on the board host) to what follows: its passes run to its deadline
 tl=$(printf '%s\n' "$out" | sed -n 's/.*tick stub, PLAN_NO_WHARF=1, left \([0-9]*\).*/\1/p')
 check "$([ -n "$tl" ] && [ "$tl" -le 8 ] && echo yes || echo "no: $tl")" "yes" \
   "  the tick after a step is capped REST_RESERVE short of the poll's deadline ($tl s of the ~10 left, reserve 3)"
 has "$out" "keel stub: lookout" "  …and the lookout still runs after it"
-out=$(WP env ASK_POLL_BUDGET=20 SUITE_TICK_FLOOR=10 SUITE_WHARF_MIN=15 SUITE_MIN_LEFT=1 SUITE_REST_RESERVE=3)
+out=$(WP env ASK_POLL_BUDGET=20 SUITE_TICK_FLOOR=10 SUITE_WHARF_MIN=15 SUITE_MIN_LEFT=1 SUITE_REST_RESERVE=3 SUITE_BOARD_RESERVE=6)
 sc=$(printf '%s\n' "$out" | sed -n 's/^scan stub: deadline in \(-*[0-9]*\).*/\1/p' | head -1)
 check "$([ -n "$sc" ] && [ "$sc" -ge 12 ] && echo yes || echo "no: $sc")" "yes" \
   "  with no step, the scan keeps the poll's own deadline ($sc s)"
 tl=$(printf '%s\n' "$out" | sed -n 's/.*tick stub, PLAN_NO_WHARF=-, left \([0-9]*\).*/\1/p')
-check "$([ -n "$tl" ] && [ "$tl" -ge 12 ] && echo yes || echo "no: $tl")" "yes" \
-  "  …and the tick the whole of what is left, as before the step ($tl s)"
+check "$([ -n "$tl" ] && [ "$tl" -le 15 ] && [ "$tl" -ge 8 ] && echo yes || echo "no: $tl")" "yes" \
+  "  …and on the board host the tick still leaves BOARD_RESERVE even with no step ($tl s of 20, reserve 6)"
+echo '{"repos": {"r": {}}, "scopes": {"dock": {"repos": ["r"], "yard": "yardhost-w"}}}' > "$T/wyard.json"
+out=$(WP env SURFACES_HOST=yardhost-w PLAN_HOST=yardhost-w CLAUDE_REPOS_JSON="$T/wyard.json" ASK_POLL_BUDGET=20 SUITE_TICK_FLOOR=10 SUITE_WHARF_MIN=15 SUITE_MIN_LEFT=1 SUITE_REST_RESERVE=3 SUITE_BOARD_RESERVE=12)
+tl=$(printf '%s\n' "$out" | sed -n 's/.*tick stub, PLAN_NO_WHARF=-, left \([0-9]*\).*/\1/p')
+check "$([ -n "$tl" ] && [ "$tl" -ge 14 ] && echo yes || echo "no: $tl")" "yes" \
+  "  …while on a yard (no board) with no step, the tick keeps the whole of what is left ($tl s, unaffected by BOARD_RESERVE 12)"
 out=$(WP env WHARF_REFUSE=1)
 has "$out" "refused: it needs 400s" "a step whose start was refused for time says wharf's line"
 has "$out" "escalations: tick stub, PLAN_NO_WHARF=1" \
   "  and is the poll's one wharf pass all the same: a second apply in the tick would count TICK_STARTS afresh"
-out=$(WP env ASK_POLL_BUDGET=20 SUITE_TICK_FLOOR=10 SUITE_WHARF_MIN=15 SUITE_MIN_LEFT=1)
+out=$(WP env ASK_POLL_BUDGET=20 SUITE_TICK_FLOOR=10 SUITE_WHARF_MIN=15 SUITE_MIN_LEFT=1 SUITE_BOARD_RESERVE=6)
 has "$out" "ask poll: wharf's step skipped — the poll's budget keeps its rest for the tick" \
   "a budget whose rest past the floor holds no session start skips the step, one line"
 hasnt "$out" "wharf stub" "  …starting nothing"

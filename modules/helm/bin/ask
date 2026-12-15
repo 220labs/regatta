@@ -120,13 +120,16 @@ the RELAYED line (docs/session-asks-2026-10-09.md R2–R6, B3).
         then, where the tick runs wharf's pass, that pass as its own step (`helm tick --wharf-only`, up to
         10 min: a laid session start's 400 s, which the tick's last minute could not hold; poll_wharf);
         the repos' scan; on the laptop and on a host some scope's `yard` names (skipper-resilience S8),
-        a real run's `helm tick --json` (orchestration B4; with no wharf pass of its own once that step ran), its stall
-        count cached in ~/Library/Caches/ask/stalls.json for the statusline's `stalled N`; then on the laptop
-        `keel stand --sweep --if-armed` (entry S3: at most hourly, and only once the owner armed it) and
-        `keel sheep drain --if-due` (crew design S6: the pages' heartbeats into reads.jsonl, at most
-        every 6 h); on every host, `keel lookout --if-due` (its own 15 minutes; a pass acts only
-        once armed); last, on the laptop, the board (`helm board --deploy`, skipper-modes S5: its open
-        questions on one page, deployed when its cards change). An absent peer is one line; a failing job is one stderr line, never the poll's.
+        a real run's `helm tick --json` (orchestration B4; with no wharf pass of its own once that step ran;
+        on the laptop it keeps BOARD_RESERVE, 4 min, for the board, and on a yard after a wharf step
+        REST_RESERVE, 2 min, for the lookout and resume), its stall
+        count cached in ~/Library/Caches/ask/stalls.json for the statusline's `stalled N`; next, on the
+        laptop, the board (`helm board --deploy`, skipper-modes S5: its open questions on one page,
+        deployed when its cards change, reading the tick's kept judgment before the lookout runs); then
+        on the laptop `keel stand --sweep --if-armed` (entry S3: at most hourly, and only once the owner
+        armed it) and `keel sheep drain --if-due` (crew design S6: the pages' heartbeats into reads.jsonl,
+        at most every 6 h); last, on every host, `keel lookout --if-due` (its own 15 minutes; a pass acts
+        only once armed). An absent peer is one line; a failing job is one stderr line, never the poll's.
         One poll at a time (poll.lock in the cache): a poll or dry run that meets another says so and exits 0. Each
         mirror is whole, with git's own upkeep off; the poll repacks it itself past 20 packs or 2000 loose objects.
     ask status            this worktree's ask.json
@@ -158,7 +161,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -6282,14 +6285,18 @@ def poll_locked(a):
         tmp.write_text(json.dumps(d, indent=1, ensure_ascii=False))
         os.replace(str(tmp), str(cache_dir() / "asks.json"))
     print("ask poll: %d open, %d new%s" % (len(found), len(new), ", %d carried from the last poll" % len(carried) if carried else ""))
+    board = not (a.dry_run or a.repos) and surfaces.host() == laptop_name()
     if not a.dry_run:
-        if stepped:   # REST_RESERVE stays for the lookout, the board and poll_resume
-            poll_tick(deadline, rest=REST_RESERVE)
+        reserve = tick_reserve(stepped, board)
+        if reserve:   # BOARD_RESERVE on the board host; REST_RESERVE after a wharf step on a yard
+            poll_tick(deadline, rest=reserve)
         else:
             poll_tick(deadline)
-    run_jobs(rest, deadline)
-    if not (a.dry_run or a.repos) and surfaces.host() == laptop_name():
+    # board runs right after the tick (keeping its kept stall judgment fresh and before a slow lookout can eat the
+    # rest of the pass); whatever of BOARD_RESERVE it does not use goes on to stand/drain/lookout and poll_resume
+    if board:
         poll_board(deadline)
+    run_jobs(rest, deadline)
     poll_resume(deadline, dry=bool(a.dry_run))
     return 0
 
@@ -6428,7 +6435,7 @@ def outbox_row_landed(r):
 
 def poll_resume(deadline=None, dry=False):
     """ask-resume-road S3: retry rows in cache_dir()/resume-outbox.jsonl last in `ask poll`, on every host,
-    after the board's laptop-only block. Starts at the row tried longest ago; skips a timed-out row's repo for
+    after the board and the peers' rest jobs. Starts at the row tried longest ago; skips a timed-out row's repo for
     the rest of the pass while other repos' rows go on; stops after two timeouts; retries each row as its caller
     (cwd=origin, DISPATCH_ORIGIN, CLAUDE_CODE_SESSION_ID, REGATTA_UNATTENDED=1 when unattended; guarded rows
     with `--on here` and never `--answer`); drops on 0, 7 (with a banner), missing origin (banner, failing
@@ -6883,32 +6890,77 @@ def poll_actions(deadline=None):
         print("ask poll: actions failed (%s: %s)" % (type(e).__name__, str(e)[:160]), file=sys.stderr)
 
 
-def poll_board(deadline=None):
-    """skipper-modes S5: the board rendered and deployed at the end of the poll's 5-minute job, so the
-    open questions — asks, WAITING sessions on both Macs, prompts, held dnd items — are on one page
+def _fmt_limit(seconds: float) -> str:
+    r = round(seconds, 1)
+    return "%ds" % int(round(r)) if r >= 10 or r == int(r) else "%.1fs" % r
+
+
+def poll_board(deadline: "float | None" = None) -> None:
+    """skipper-modes S5: the board rendered and deployed in the poll's 5-minute job, so the open
+    questions — asks, WAITING sessions on both Macs, prompts, held dnd items — are on one page
     without anyone running `helm board`. The laptop's only (the sweep's gate): one page, one pin. A
     failure is one line, never the poll's; ASK_BOARD_CMD stands in for the tests. The board deploys only
     when its state changed (helm_render.overview), and its timeout stays under the poll's 5-minute
-    interval, so a slow peer or deploy never overlaps the next poll (landing review 10); it runs last,
-    after the peers' jobs, under what is left of the poll's deadline, and not at all with under MIN_LEFT."""
-    left = (deadline - time.time()) if deadline else None
+    interval, so a slow peer or deploy never overlaps the next poll (landing review 10); it runs right
+    after the tick (which keeps BOARD_RESERVE for it and whose kept judgment it reads) and before the
+    peers' rest jobs (stand sweep, drain, lookout), so neither a slow tick nor a slow lookout can take
+    its share, under what is left of the poll's deadline, and not at all with under MIN_LEFT."""
+    global _STARTING, _PENDING
+    left = (deadline - time.time()) if deadline is not None else None
     if left is not None and left < MIN_LEFT:
-        print("ask poll: the board skipped — the poll's deadline is near (ASK_POLL_BUDGET)", file=sys.stderr)
+        print("ask poll: the board skipped — the poll's deadline is near (%s left, ASK_POLL_BUDGET)"
+              % _fmt_limit(max(0.0, left)), file=sys.stderr)
         return
-    cmd = shlex.split(os.environ.get("ASK_BOARD_CMD") or "") or [sys.executable, str(HERE.parent / "libexec" / "helm"), "board", "--deploy"]
+    limit = None
     try:
+        cmd = shlex.split(os.environ.get("ASK_BOARD_CMD") or "") or [sys.executable, str(HERE.parent / "libexec" / "helm"), "board", "--deploy"]
         # HELM_BOARD_POLL: the poll's log says a redeploy pause once, at its crossing (a hand-run, every time).
         # STALLS_DEADLINE, its kill time, as the tick gets: near it the stall judge reads the proofs the tick kept, so the
         # page deploys; without it the judge proved each old branch again until the kill, and the shared board stood
         # still for 15 days (2026-12-12)
-        limit = min(float(os.environ.get("ASK_BOARD_TIMEOUT") or 240), left if left is not None else float("inf"))
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit,
-                           env=dict(os.environ, HELM_BOARD_POLL="1", STALLS_DEADLINE=str(int(time.time() + limit))))
-        if r.returncode:
-            raise RuntimeError("exit %d: %s" % (r.returncode, ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1][:120]))
-        print("ask poll: board — %s" % " · ".join(x.strip() for x in r.stdout.splitlines() if x.strip())[:300])
-    except Exception as e:  # incl. TimeoutExpired
-        print("ask poll: board failed (%s: %s)" % (type(e).__name__, str(e)[:160]), file=sys.stderr)
+        raw = float(os.environ.get("ASK_BOARD_TIMEOUT") or BOARD_RESERVE)
+        if not math.isfinite(raw) or raw <= 0:
+            raise ValueError("ASK_BOARD_TIMEOUT=%r is not a positive number of seconds" % os.environ.get("ASK_BOARD_TIMEOUT"))
+        limit = min(raw, left) if left is not None else raw
+        env = dict(os.environ, HELM_BOARD_POLL="1", STALLS_DEADLINE=str(int(time.time() + limit)))
+        # its own process group, as run_bounded and poll_tick: a timeout or a poll unwind (SIGTERM/SIGHUP) kills the
+        # board's git, ssh and keel children too (the detached backlog supervisor starts its own session, so it is untouched)
+        proc, done = None, False
+        try:
+            _STARTING = True
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                        text=True, start_new_session=True, env=env)
+            finally:
+                _STARTING = False
+                if _PENDING:
+                    signum, _PENDING = _PENDING, 0
+                    raise SystemExit(128 + signum)
+            out, err = proc.communicate(timeout=limit)
+            done = True
+        finally:
+            if proc is not None and not done:
+                with suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                with suppress(OSError):
+                    proc.kill()
+                try:
+                    proc.communicate(timeout=5)
+                except (subprocess.TimeoutExpired, OSError, ValueError):
+                    for stream in (proc.stdout, proc.stderr):
+                        if stream is not None:
+                            with suppress(OSError):
+                                stream.close()
+                    with suppress(OSError, subprocess.TimeoutExpired):
+                        proc.wait(timeout=5)
+        if proc.returncode:
+            raise RuntimeError("exit %d: %s" % (proc.returncode, ((err or out).strip().splitlines() or ["no output"])[-1][:120]))
+        print("ask poll: board — %s" % " · ".join(x.strip() for x in out.splitlines() if x.strip())[:300])
+    except subprocess.TimeoutExpired:
+        print("ask poll: board failed (TimeoutExpired: limit %s)" % _fmt_limit(limit), file=sys.stderr)
+    except Exception as e:  # cq: broad-except one step's fault never costs the poll
+        lim = "; limit %s" % _fmt_limit(limit) if limit is not None else ""
+        print("ask poll: board failed (%s: %s%s)" % (type(e).__name__, str(e)[:160], lim), file=sys.stderr)
 
 
 def tick_cmd() -> list:
@@ -6944,12 +6996,21 @@ _TICK_POLL = False    # inside poll_locked: tick_road() keeps its answer for the
 _WHARF_DONE = False   # this poll's own wharf step ended (poll_wharf): the tick then runs no second wharf pass
 _ADOPT_OWED = False   # that step's net waited for time (helm's adopt_share): the tick runs the net though not wharf's pass
 WHARF_STEP = 600      # the early wharf step's cap, as wharf_once's own: one start's 400 s and its margins, past the ships' reads
-REST_RESERVE = 120    # of the poll's budget a tick after a wharf step leaves to the jobs after it (the lookout, the board,
+REST_RESERVE = 120    # of the poll's budget a tick after a wharf step leaves to the jobs after it (the lookout,
                       # poll_resume): the tick's passes run to its deadline, so without it they met MIN_LEFT
+BOARD_RESERVE = 240   # of the poll's budget kept on the board host (the laptop, an ordinary poll) for poll_board: matches
+                      # its default timeout cap (ASK_BOARD_TIMEOUT); neither the tick nor the lookout may take it
 TICK_FLOOR = 520      # of the poll's budget kept past the wharf step for the scan, the tick and the rest: the stall judge
                       # (about 300 s on a busy yard, no deadline of its own), PING_RESERVE, MIN_LEFT and REST_RESERVE
 WHARF_MIN = 520       # the least step worth starting: a session start's 400 s, wharf's 30 s margin, wharf_once's 15 s
                       # and about 75 s for helm's start and the ships' reads before start()
+
+
+def tick_reserve(stepped: bool, board: bool) -> float:
+    """Seconds of the poll's budget poll_tick leaves for what follows it: BOARD_RESERVE on the board host (even when no
+    wharf step ran, so a slow tick cannot eat the board's share), and REST_RESERVE after a wharf step on hosts without a
+    board (or where REST_RESERVE is larger)."""
+    return max(REST_RESERVE if stepped else 0, BOARD_RESERVE if board else 0)
 
 
 def poll_wharf(deadline: "float | None" = None) -> bool:
@@ -7059,7 +7120,7 @@ def poll_tick(deadline=None, rest: float = 0):
             if deadline - time.time() < MIN_LEFT:
                 print("ask poll: tick skipped — the poll's deadline is near (ASK_POLL_BUDGET)", file=sys.stderr)
                 return
-            # after a wharf step, `rest` (REST_RESERVE) stays for the lookout, the board and poll_resume
+            # keep `rest` (BOARD_RESERVE on the board host, REST_RESERVE after a wharf step) for what follows
             limit = min(limit, max(deadline - time.time() - rest, MIN_LEFT))
         env = dict(os.environ, STALLS_DEADLINE=str(int(time.time() + limit)))
         if _WHARF_DONE and not asks_only:

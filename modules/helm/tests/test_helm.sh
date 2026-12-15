@@ -1336,6 +1336,128 @@ del h.os.environ["HELM_BOARD_POLL"]
 h.stall_branch_landed({}, [False], None, "/r", "r", "claude/h/b", "h", cheap=False)
 print(seen)')
   check "$ck" "[True, False]" "  its pass reads the landed proofs the tick kept; every other pass proves"
+  # board-budget (issue [board-pass-load]): poll_board's failure line names the limit it was given (never cut off past
+  # 160 chars of argv), kills its process group on timeout, and a slow tick + slow lookout still leave the board its share
+  pb=$(ASK_BOARD_CMD="false" ASK_BOARD_TIMEOUT=75 python3 -c 'import importlib.machinery as M, importlib.util as U, sys; s = U.spec_from_loader("ask_mod", M.SourceFileLoader("ask_mod", sys.argv[1])); m = U.module_from_spec(s); s.loader.exec_module(m); m.poll_board()' "$B/ask" 2>&1)
+  has "$pb" "ask poll: board failed (RuntimeError: exit 1: no output; limit 75s)" "  a non-zero board failure line names the limit it was given"
+  pb=$(ASK_BOARD_CMD="true" ASK_BOARD_TIMEOUT=10m python3 -c 'import importlib.machinery as M, importlib.util as U, sys; s = U.spec_from_loader("ask_mod", M.SourceFileLoader("ask_mod", sys.argv[1])); m = U.module_from_spec(s); s.loader.exec_module(m); m.poll_board()' "$B/ask" 2>&1); check "$?" "0" "  a malformed ASK_BOARD_TIMEOUT costs the board step, never the poll"
+  has "$pb" "ask poll: board failed (ValueError:" "  …and says so"
+  pb=$(ASK_BOARD_CMD="true" ASK_BOARD_TIMEOUT=-5 python3 -c 'import importlib.machinery as M, importlib.util as U, sys; s = U.spec_from_loader("ask_mod", M.SourceFileLoader("ask_mod", sys.argv[1])); m = U.module_from_spec(s); s.loader.exec_module(m); m.poll_board()' "$B/ask" 2>&1)
+  has "$pb" "ask poll: board failed (ValueError:" "  a non-positive ASK_BOARD_TIMEOUT is refused in one line"
+  pb=$(ASK_BOARD_CMD="true" python3 -c 'import importlib.machinery as M, importlib.util as U, sys, time; s = U.spec_from_loader("ask_mod", M.SourceFileLoader("ask_mod", sys.argv[1])); m = U.module_from_spec(s); s.loader.exec_module(m); m.poll_board(time.time() + 10)' "$B/ask" 2>&1)
+  has "$pb" "ask poll: the board skipped — the poll's deadline is near (" "  with under MIN_LEFT left the board skips in one line naming what remained"
+  has "$pb" "left, ASK_POLL_BUDGET)" "  …naming the seconds left"
+  cat > "$T/board-slow.sh" <<'SH'
+#!/bin/sh
+sleep 30 &
+echo "$!" > "$1.tmp" && mv "$1.tmp" "$1"
+wait
+SH
+  chmod +x "$T/board-slow.sh"
+  pad=$(python3 -c 'print("x" * 180)')
+  rm -f "$T/board-child.pid" "$T/board-child.pid.tmp"
+  pb=$(ASK_BOARD_CMD="$T/board-slow.sh $T/board-child.pid $pad" ASK_BOARD_TIMEOUT=2 python3 -c 'import importlib.machinery as M, importlib.util as U, sys; s = U.spec_from_loader("ask_mod", M.SourceFileLoader("ask_mod", sys.argv[1])); m = U.module_from_spec(s); s.loader.exec_module(m); m.poll_board()' "$B/ask" 2>&1); rc=$?
+  check "$rc" "0" "  a board that times out is one line, never the poll's"
+  has "$pb" "ask poll: board failed (TimeoutExpired: limit 2s)" "  its TimeoutExpired line names the limit it was given even with an argv past 160 chars"
+  cpid=$(cat "$T/board-child.pid" 2>/dev/null)
+  bb_dead() { local st; st=$(ps -o stat= -p "$1" 2>/dev/null | tr -d '[:space:]'); [ -z "$st" ] || [ "${st#Z}" != "$st" ]; }
+  check "$([ -n "$cpid" ] && until_ "bb_dead $cpid" && echo gone || echo "still:$cpid")" "gone" "  and its timeout kills its process group's children too"
+  rm -f "$T/board-term.pid" "$T/board-term.pid.tmp"
+  cat > "$T/board-term.py" <<'PY'
+import importlib.machinery as M, importlib.util as U, os, signal, sys, threading, time
+spec = U.spec_from_loader("ask_mod", M.SourceFileLoader("ask_mod", sys.argv[1]))
+m = U.module_from_spec(spec)
+spec.loader.exec_module(m)
+signal.signal(signal.SIGTERM, m._poll_term)
+pidf = sys.argv[2]
+def hit():
+    for _ in range(200):
+        if os.path.exists(pidf):
+            break
+        time.sleep(0.05)
+    os.kill(os.getpid(), signal.SIGTERM)
+threading.Thread(target=hit, daemon=True).start()
+m.poll_board()
+PY
+  ASK_BOARD_CMD="$T/board-slow.sh $T/board-term.pid" ASK_BOARD_TIMEOUT=30 python3 "$T/board-term.py" "$B/ask" "$T/board-term.pid" >/dev/null 2>&1; rc=$?
+  check "$rc" "$((128 + $(python3 -c 'import signal; print(int(signal.SIGTERM))')))" "  a SIGTERM unwinds poll_board (SystemExit, never swallowed)"
+  tpid=$(cat "$T/board-term.pid" 2>/dev/null)
+  check "$([ -n "$tpid" ] && until_ "bb_dead $tpid" && echo gone || echo "still:$tpid")" "gone" "  …and kills its process group's children too"
+  cat > "$T/bb-wharf" <<'SH'
+#!/bin/sh
+printf '%s\n' '{"wharf": []}'
+SH
+  cat > "$T/bb-tick-slow" <<'SH'
+#!/bin/sh
+printf '%s' "$STALLS_DEADLINE" > "$1.tmp" && mv "$1.tmp" "$1"
+sleep 30
+SH
+  cat > "$T/bb-tick-fast" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys, time
+dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+open(sys.argv[1], "w").write("%.2f %.2f\n" % (dl, dl - time.time()))
+print(json.dumps({"dry": True, "hosts": [], "unsure": [], "stalls": []}))
+PY
+  cat > "$T/bb-board" <<'PY'
+#!/usr/bin/env python3
+import os, sys, time
+dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+open(sys.argv[1], "w").write("%.2f %.2f %s\n" % (dl, dl - time.time(), os.environ.get("HELM_BOARD_POLL") or ""))
+print("overview: /x/index.html — ok")
+PY
+  cat > "$T/bb-keel" <<'PY'
+#!/usr/bin/env python3
+import os, sys, time
+if sys.argv[1:2] == ["lookout"] and os.environ.get("BB_SLOW_LOOKOUT"):
+    time.sleep(30)
+print("keel stub:", " ".join(sys.argv[1:]))
+PY
+  chmod +x "$T/bb-wharf" "$T/bb-tick-slow" "$T/bb-tick-fast" "$T/bb-board" "$T/bb-keel"
+  cat > "$T/bb-run.py" <<'PY'
+import argparse, importlib.machinery as M, importlib.util as U, os, sys
+spec = U.spec_from_loader("ask_mod", M.SourceFileLoader("ask_mod", sys.argv[1]))
+m = U.module_from_spec(spec)
+spec.loader.exec_module(m)
+for k in ("TICK_FLOOR", "WHARF_MIN", "MIN_LEFT", "REST_RESERVE", "BOARD_RESERVE"):
+    if os.environ.get("SUITE_" + k):
+        setattr(m, k, float(os.environ["SUITE_" + k]))
+m.memo = lambda: None
+m.poll_repos = lambda r: []
+m.poll_actions = lambda d=None: None
+m.poll_bug_outbox = lambda d=None: None
+m.poll_main_check = lambda r, d=None: None
+m.poll_doc_watch = lambda d=None: None
+m.poll_doc_pages = lambda d=None: None
+sys.exit(m.cmd_poll(argparse.Namespace(dry_run=False, repos=None)))
+PY
+  rm -f "$T/bb-tdl" "$T/bb-tdl.tmp" "$T/bb-bdl"
+  bb=$(env -u PLAN_NO_WHARF -u ASK_BOARD_TIMEOUT -u ASK_TICK_TIMEOUT -u ASK_WHARF_TIMEOUT ASK_POLL_BUDGET=16 SUITE_TICK_FLOOR=12 SUITE_WHARF_MIN=1 SUITE_MIN_LEFT=1 SUITE_REST_RESERVE=1 SUITE_BOARD_RESERVE=10 \
+       SURFACES_HOST=laptop ASK_CACHE_DIR="$T/bb-cache" ASK_HAIL="$T/no-hail" ASK_KEEL="$T/bb-keel" BB_SLOW_LOOKOUT=1 \
+       ASK_WHARF_CMD="$T/bb-wharf" ASK_TICK_CMD="$T/bb-tick-slow $T/bb-tdl" ASK_BOARD_CMD="$T/bb-board $T/bb-bdl" \
+       PYTHONUNBUFFERED=1 python3 "$T/bb-run.py" "$B/ask" 2>&1); rc=$?
+  check "$rc" "0" "board-budget: a slow tick and a slow lookout do not fail the poll"
+  has "$bb" "ask poll: tick failed (TimeoutExpired" "  the slow tick hits its own cap"
+  has "$bb" "ask poll: board — overview: /x/index.html — ok" "  and the board still runs and deploys"
+  has "$bb" "the lookout did not finish (TimeoutExpired" "  while the slow lookout runs after and hits the poll's deadline"
+  check "$(python3 -c 'import sys; t = float(open(sys.argv[1]).read()); b, left, poll = open(sys.argv[2]).read().split(); gap = float(b) - t; print("ok" if 8 <= gap <= 12 and float(left) >= 2 and poll == "1" else "bad: gap=%.2f left=%s poll=%s" % (gap, left, poll))' "$T/bb-tdl" "$T/bb-bdl")" "ok" \
+    "  the board receives its BOARD_RESERVE share past the tick's deadline (with HELM_BOARD_POLL=1)"
+  check "$(printf '%s\n' "$bb" | grep -n 'tick failed\|ask poll: board —\|the lookout did not finish' | cut -d: -f2- | sed 's/ (.*//; s/ — .*//' | tr '\n' '|')" \
+    "ask poll: tick failed|ask poll: board|ask poll: the lookout did not finish|" \
+    "  in order: tick, board, lookout"
+  rm -f "$T/bb-tdl2" "$T/bb-bdl2"
+  bb2=$(env -u PLAN_NO_WHARF -u ASK_BOARD_TIMEOUT -u ASK_TICK_TIMEOUT -u ASK_WHARF_TIMEOUT ASK_POLL_BUDGET=30 SUITE_TICK_FLOOR=15 SUITE_WHARF_MIN=30 SUITE_MIN_LEFT=1 SUITE_REST_RESERVE=2 SUITE_BOARD_RESERVE=10 \
+        SURFACES_HOST=laptop ASK_CACHE_DIR="$T/bb-cache2" ASK_HAIL="$T/no-hail" ASK_KEEL="$T/bb-keel" \
+        ASK_WHARF_CMD="$T/bb-wharf" ASK_TICK_CMD="$T/bb-tick-fast $T/bb-tdl2" ASK_BOARD_CMD="$T/bb-board $T/bb-bdl2" \
+        PYTHONUNBUFFERED=1 python3 "$T/bb-run.py" "$B/ask" 2>&1); rc=$?
+  check "$rc" "0" "board-budget (no wharf step): the poll exits 0"
+  has "$bb2" "wharf's step skipped" "  wharf's step is skipped"
+  has "$bb2" "ask poll: board — overview: /x/index.html — ok" "  and the board still deploys"
+  check "$(python3 -c 'import sys; _, tleft = open(sys.argv[1]).read().split(); _, bleft, _ = open(sys.argv[2]).read().split(); tl, bl = float(tleft), float(bleft); print("ok" if 12 <= tl <= 21 and 4 <= bl <= 10.5 else "bad: tleft=%.2f bleft=%.2f" % (tl, bl))' "$T/bb-tdl2" "$T/bb-bdl2")" "ok" \
+    "  even without a wharf step, the laptop's tick still leaves BOARD_RESERVE for the board"
+  check "$(printf '%s\n' "$bb2" | grep -n 'ask poll: tick —\|ask poll: board —\|keel stub: lookout' | cut -d: -f2- | sed 's/ — .*//' | tr '\n' '|')" \
+    "ask poll: tick|ask poll: board|keel stub: lookout --if-due|" \
+    "  and the board runs between the tick and the lookout"
   echo "finding 15: the week's line from tier_check.weekly(parsed .claude.json)"
   echo "{\"cachedUsageUtilization\": {\"fetchedAtMs\": $(( $(date +%s) * 1000 )), \"utilization\": {\"limits\": [{\"kind\": \"weekly_all\", \"percent\": 41, \"resets_at\": \"2030-01-06T12:00:00+00:00\"}]}}}" > "$T/cj.json"
   wk=$(CLAUDE_TIER_CLAUDE_JSON="$T/cj.json" CLAUDE_TIER_APP_HISTORY="$T/none.json" "$HM" $BOARD --json | python3 -c "import json,sys; print(json.load(sys.stdin)['header']['week'])")

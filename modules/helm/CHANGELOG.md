@@ -10,6 +10,12 @@
   matched to that Save alone, by its own time, so a seq a restarted room uses again never borrows another's; the run
   host's `taken` beats another host's `held` of the same Save, an item the pass kept the doc's own answer for reads
   refused with that why, and an older snapshot never turns a judged rung back to answered.
+- The ask poll keeps `BOARD_RESERVE` (240 s) on the board host for `poll_board` and runs the board right after
+  `poll_tick` (before the stand sweep, drain and lookout), so neither a slow tick (with or without a wharf step) nor a
+  slow lookout can starve it, and `poll_board` reads the tick's kept judgment while fresh while handing unused time on
+  to the lookout; `poll_board` kills its own process group on timeout or poll unwind and always names the limit it was
+  given in its failure line, never cut off past 160 characters of command path (issue [board-pass-load]).
+
 - The ask poll and board treat an empty Answer box with a closing reply (`> **Void.**`, `> **Done.**`, any
   reply) as answered, by keel's own `answered()`, and so do the ship hill's decision count and the listener's
   `ask_settled`; a last `> **Reopened.**` keeps the item open, and an
