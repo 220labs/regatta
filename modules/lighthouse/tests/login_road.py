@@ -725,6 +725,28 @@ for line in sys.stdin:
         r = self.cli("account-tokens", "--dry-run", "--local", "--label", self.rows[0]["label"], "--json")
         self.assertEqual(json.loads(r.stdout)["results"][0]["status"], "skipped")
 
+    def test_a_fleet_wide_pass_leaves_an_ephemeral_nodes_builders_out(self):
+        # a trial guest (yard-node launch --node) is named by --host only: its builder users too, matched by the
+        # node's name or alias as their fence is (the landing review of test-env S1, round 2)
+        config = self.config
+        (config / "wharf-runs/nodes/sd1").mkdir(parents=True)
+        (config / "wharf-runs/nodes/sd1/ssh").write_text("sd1\n")
+        (config / "regatta").mkdir()
+        (config / "regatta/fleet-ssh").write_text("sd1-codex:codex@sd1\nother-codex:codex@sd1\n"
+                                                 "laptop-antigravity:antigravity@localhost\n")
+        for mark in ("yes\n", ""):
+            (config / "wharf-runs/nodes/sd1/ephemeral").write_text(mark)
+            names = [x[0] for x in self.tokens.discover_targets()]
+            self.assertNotIn("sd1", names, repr(mark))
+            self.assertNotIn("sd1-codex", names, repr(mark))
+            self.assertNotIn("other-codex", names, repr(mark))
+            self.assertIn("laptop-antigravity", names, repr(mark))
+            self.assertEqual([x[0] for x in self.tokens.discover_targets(want_host="sd1-codex")], ["sd1-codex"])
+        (config / "wharf-runs/nodes/sd1/ephemeral").unlink()
+        names = [x[0] for x in self.tokens.discover_targets()]
+        self.assertIn("sd1-codex", names)
+        self.assertIn("other-codex", names)
+
     def test_delivery_roster_includes_owners_builders_and_fenced_nodes(self):
         config = self.config
         (config / "wharf-runs/nodes/nodebox").mkdir(parents=True)

@@ -6142,14 +6142,16 @@ check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_
   "--host takes a node by its name file, not only its folder or alias"
 has "$T/out" "seat-tok@box-a" "…and judges that node"
 echo yes > "$(cfg_own wharf-runs/nodes/box-a/ephemeral)"   # a trial guest: out of a fleet-wide pass, in where --host names it
-T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT --check > /dev/null
-hasnt "$T/out" "seat-tok@box-a" "a fleet-wide pass leaves an ephemeral node out"
+check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT --check)" 0 \
+  "a fleet-wide check beside an ephemeral node: exit 0"
+hasnt "$T/out" "seat-tok@box-a" "…and leaves the ephemeral node out"
 check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT --check --host box-a)" 0 \
   "…and --host still reaches it"
 has "$T/out" "seat-tok@box-a" "…by name"
 : > "$(cfg_own wharf-runs/nodes/box-a/ephemeral)"   # an empty mark still narrows: present is the mark (traps-guards)
-T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT --check > /dev/null
-hasnt "$T/out" "seat-tok@box-a" "an empty ephemeral file leaves the node out of a fleet-wide pass too"
+check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT --check)" 0 \
+  "a fleet-wide check beside an empty ephemeral file: exit 0"
+hasnt "$T/out" "seat-tok@box-a" "…an empty ephemeral file leaves the node out of a fleet-wide pass too"
 rm -f "$(cfg_own wharf-runs/nodes/box-a/ephemeral)"
 rm -f "$(cfg_own wharf-runs/nodes/box-a/name)"
 # A later vault-file mtime must still preserve that earlier mint on unchanged tokens.

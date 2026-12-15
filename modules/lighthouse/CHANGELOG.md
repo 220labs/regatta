@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- test-env S1: `account-tokens` skips ephemeral trial nodes (`wharf-runs/nodes/<name>/ephemeral`) during a fleet-wide pass and reaches one only when `--host` names it.
+- test-env S1: `account-tokens` skips ephemeral trial nodes (`wharf-runs/nodes/<name>/ephemeral`) during a fleet-wide pass and reaches one only when `--host` names it; a `regatta/fleet-ssh` builder on such a node (by its name or alias, as its fence is matched) is left out alike.
 - agy-fence-domain (2026-12-14): `account`'s Antigravity home log (`cli.log`, `log/cli-*.log`, `logs/agy.log`)
   refuses a row only while it is the newest evidence of the home's login. A node's agy home kept a week-old `cli.log`
   naming the login whose sign-in file had once been copied in; every failed live probe (one 8 s try under dispatch-rc's

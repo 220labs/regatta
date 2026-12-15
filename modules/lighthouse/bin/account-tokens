@@ -745,11 +745,13 @@ def discover_targets(local_only=False, want_host=None):
     me = this_host()
     targets = [(me, "local", None, None)]
     node_names = {}   # a node folder's host name (its `name` file), which `--host` takes too: account's lines print it
+    ephemeral_builders = set()   # builder rows on an ephemeral node: named by --host only, as the node itself
     if not local_only:
         # the nodes first: a node folder is a node, its `logins` fence read, even where `wharf-runs/ssh` also lists
         # its name or alias (a peer line for it would deliver unfenced: the build review, round 1)
         seen, nodes, peer_names = {me.lower()}, [], set()
         node_fences = {}   # a node's folder, alias and host names → its logins fence, which a builder on it takes too
+        ephemeral_keys = set()   # the same names of an ephemeral node, whose builders a fleet-wide pass leaves out too
         nodes_dir = CONFIG / "wharf-runs" / "nodes"
         if nodes_dir.is_dir():
             for nd in sorted(nodes_dir.iterdir()):
@@ -763,9 +765,12 @@ def discover_targets(local_only=False, want_host=None):
                 if host_lines:
                     node_names[nd.name.lower()] = host_lines[0].lower()
                 nodes.append((nd.name, "node", alias, fenced))
+                eph = os.path.lexists(nd / "ephemeral")
                 for key in {nd.name.lower(), alias.lower(), alias.rpartition("@")[2].lower()} | \
                         ({host_lines[0].lower()} if host_lines else set()):
                     node_fences[key] = fenced
+                    if eph:
+                        ephemeral_keys.add(key)
         for line in config_lines("wharf-runs/ssh"):
             host, sep, alias = line.partition(":")
             host, alias = host.strip(), alias.strip()
@@ -805,6 +810,8 @@ def discover_targets(local_only=False, want_host=None):
                     # peer's address) says nothing of whose builder it is (the landing review, 2026-12-08)
                     fence = unmatched_builder_fence("" if resolved else far.lower(), peer_names, me.lower(), base)
                 targets.append((host, "builder-" + vendor, alias.strip(), fence))
+                if base in ephemeral_keys or far.lower() in ephemeral_keys:
+                    ephemeral_builders.add(host.lower())
     if want_host:
         w = want_host.strip().lower()
         targets = [t for t in targets if t[0].lower() == w or (t[2] and t[2].lower() == w)
@@ -813,7 +820,9 @@ def discover_targets(local_only=False, want_host=None):
             raise ValueError(f"unknown --host {want_host!r} (not this host, in wharf-runs/ssh, or under wharf-runs/nodes/)")
     else:   # an ephemeral guest (yard-node launch --node) is no standing peer: delivered to only where --host names it;
         # the file being there is the mark, whatever it holds, so an empty or unreadable one still narrows (traps-guards)
-        targets = [t for t in targets if t[1] != "node" or not os.path.lexists(CONFIG / "wharf-runs" / "nodes" / t[0] / "ephemeral")]
+        # a builder on that guest (`<node>-codex: codex@<node>` in fleet-ssh) is matched as its fence is: by name or alias
+        targets = [t for t in targets if (t[1] != "node" or not os.path.lexists(CONFIG / "wharf-runs" / "nodes" / t[0] / "ephemeral"))
+                   and t[0].lower() not in ephemeral_builders]
     return targets
 
 
