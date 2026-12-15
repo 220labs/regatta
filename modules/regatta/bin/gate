@@ -562,7 +562,7 @@ def classify(site, items, ask, labels, context=None, source=None, approved=None,
             out = _classify_jev(jev, row, items, ask, labels, context, source, quote, caller or site,
                                 timeout, attempts)
         elif prov == "claude":
-            out = _classify_claude(row, items, ask, labels, context, timeout, reason)
+            out = _classify_claude(row, items, ask, labels, context, timeout, reason, attempts)
         else:
             raise GateError("%s: provider %s has no classify adapter yet" % (site, prov))
     except Exception as e:
@@ -713,7 +713,7 @@ def claude_env(env=None):
     return e
 
 
-def _classify_claude(row, items, ask, labels, context, timeout, reason=False):
+def _classify_claude(row, items, ask, labels, context, timeout, reason=False, attempts=None):
     one = ({"type": "object", "additionalProperties": False, "required": ["label", "reason"],
             "properties": {"label": {"enum": list(labels)}, "reason": {"type": "string"}}}
            if reason else {"enum": list(labels)})
@@ -724,7 +724,9 @@ def _classify_claude(row, items, ask, labels, context, timeout, reason=False):
            "--json-schema", json.dumps(schema)]
     env = claude_env()
     prompt, cost, why = _claude_prompt(items, ask, labels, context, reason), 0.0, None
-    for _ in range(2):  # one retry on a bad reply, then raise
+    # one retry on a bad reply, then raise; ATTEMPTS 1 for a caller whose whole wait is bounded (todo-md's todo.same)
+    n = attempts if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 0 else 2
+    for _ in range(n):
         try:
             p = subprocess.run(cmd, input=prompt, env=env, capture_output=True, text=True,
                                timeout=timeout or CLAUDE_TIMEOUT)
@@ -740,7 +742,7 @@ def _classify_claude(row, items, ask, labels, context, timeout, reason=False):
         out, why = _claude_reply(res, items, labels)
         if out is not None:
             return {"items": out, "model": row.get("model"), "cost_usd": cost}
-    raise GateError("%s: Claude's reply, twice: %s" % (row["site"], why))
+    raise GateError("%s: Claude's reply, %s: %s" % (row["site"], "twice" if n == 2 else "%d time(s)" % n, why))
 
 
 # --- the CLI -------------------------------------------------------------------------------------
