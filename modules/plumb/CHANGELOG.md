@@ -54,9 +54,18 @@
 - `crew-report`'s census reads a registered checkout that is not on this host as having no worktrees: one
   confidential scope's repo checked out elsewhere no longer costs every scope its row and node report.
 - `crew-report`'s glob census prunes a folder's children by name before it reads any, so a link elsewhere
-  (into a hung mount) is never stat'ed, and never follows a link: one the glob could take fails the census
-  closed (a scope listing `alias-*` over linked aliases now gets no node report); with no link followed it
-  meets no cycle. git's paths are read as bytes, the one terminator removed.
+  (into a hung mount) is never stat'ed, and never follows a link; with no link followed it meets no cycle.
+  A link the glob could take is a suspect, never a census failure: its path, its target as the link names
+  it and that target's worktrees (git in a child abandoned after 10 s). A suspect inside a folder the census
+  read (a checkout's `.env` link) costs nothing; any other makes each project near it its own unattributed
+  row, in no node, and no node report is written into it, while the rest of the census stands. A census that
+  still fails fences by text every project a confidential glob could reach, so a project only the census
+  would have fenced is never named. A glob's own folder name (`client-[x]`) and a folder above a literal
+  entry are walked. git's paths are read as bytes (`worktree list --porcelain -z`, NUL-split).
+- `crew-report` judges registry keys by folder without resolving them (a key that is a link by what it
+  names), once a run. It refuses a node whose anchor sits in a registered open repo's outside worktree:
+  the exclude line would go into that repo's own (issue [crew-report-wt-top]; crew-report.sh's "anchor in
+  an open repo's outside worktree" case).
 - `crew-report` takes a scope's roots from its checkouts and worktrees alone, so an open project
   holding the transcripts archive stays named; a checkout git cannot list fails the census.
 - `crew-report`'s glob census stops at a matched checkout and counts folders only; a census that

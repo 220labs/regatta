@@ -376,7 +376,7 @@ this Mac, a registry that cannot be read, or ignore protection Git cannot verify
 so without a name. Literal path characters are escaped in the exclude pattern; an anchor without a
 checkout never writes a report into an enclosing open repository (the checkout git finds above the
 anchor must be the anchor, a checkout the scope lists, or one the registry does not list under any
-spelling of its key). A relative scope entry names keys under
+spelling of its key, and so must the checkout whose exclude is written, the main checkout of a worktree). A relative scope entry names keys under
 the projects folder alone, never an absolute path. A project of two
 scopes is in neither node's report. Group membership includes the core's discovered Git worktrees
 for every expanded scope key and unregistered literal root, including relative aliases and
@@ -393,14 +393,18 @@ bounded `scope_match` (the core's `scope_paths` under those ceilings), and only 
 fenced at all is the core's own `scope_match`, which may climb, and so fences more, never less. A
 registered checkout not on this Mac has no worktrees to read and fails nothing. The census prunes a
 folder's children by name before it reads any, so a link elsewhere (into a hung mount) is never touched,
-and it never follows a link: one the glob could take fails it. A glob with a wildcard before a later path
-part (`*-x`, `*/name`) walks the checkouts it does not take in full, and one taking a checkout's
-children (`<checkout>/*`) walks that checkout's whole tree: on a real machine such a glob can exhaust the
-bound or meet a link (any link in the projects folder under a leading `*`, a `.env` link in the
-checkout), and then no scope report is written. Unreadable directories, a link the glob could take or
-an exhausted bound keep each confidential project its own
-unattributed row (an open project stays named) and withhold every node's named report: a node is
-judged by the week's one census. Each destination filename, including
+and it never follows a link. A link the glob could take is a suspect: its own path and its target as the
+link names it (never resolved) and, when that target is a checkout, its worktrees (read by git in a child
+abandoned after 10 s). A suspect under a folder the census read (a checkout's `.env` link to a file, a
+loop back into it) leaves nothing unread; any other makes each project near it its own unattributed row,
+in no node, and no node report is written into it. The rest of the census stands and the nodes are written.
+A glob with a wildcard before a later path part (`*-x`, `*/name`) walks the checkouts it does not take
+in full, and one taking a checkout's children (`<checkout>/*`) walks that checkout's whole tree: on a
+real machine such a glob can exhaust the bound, and then no scope report is written. Unreadable
+directories, a checkout git refuses or an exhausted bound fail the census: it fences by text, reading
+nothing more, so each project the fence calls confidential, each a confidential glob could reach and
+each near a link met before the failure is its own unattributed row (any other project stays named),
+and every node's named report is withheld: a node is judged by the week's one census. Each destination filename, including
 `latest.md` when written, is checked in both lexical and resolved form before ignore-file changes or
 report writes. Full paths and uncollapsed relative forms are checked alongside repository keys,
 so filename claims beneath a checkout's own worktrees folder retain their meaning. usage-report keeps the same rule for
