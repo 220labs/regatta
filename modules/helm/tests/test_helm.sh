@@ -6895,7 +6895,11 @@ print([stalls.limit_wait(w) for w in ("no account may run this now — a: week 9
       "vendor build waits: the own run cap (2 of 2 own runs busy); the next step waits for a run to end",
       "wharf-runs/own-cap does not read; starts held; the next step waits for a run to end",
       "held: steprepo has 19 open PRs (limit 15)",
-      "held: steprepo has 19 open PRs")])
+      "held: steprepo has 19 open PRs",
+      # queue-fire-race: a start crowded out by other hosts' writes is a wait; an unread home stays raised
+      "the queue did not authorize fleet:repo--x at fire time on h (mine exit 4: contended: the queue ref's lease was lost to "
+      "other hosts' writes at every ask: x (asked 6 times in 41 s)); the next step waits for a run to end",
+      "the queue did not read at fire time on h (mine exit 4: unreadable: x (asked twice))")])
 print([stalls.limit_wait("host H2 retired: x", p) for p in (None, "", "h2", "h3")])
 for why in (None, "not UTF-8"):   # absent, then a queue-home key that will not read: the queue gap, never "no queue"
     class Fresh:
@@ -6927,7 +6931,7 @@ S6 raise owner ['testhost', 'local=hushscope:repo--sc-loc', 'stuck'] no host may
 ['fleet:repo--sc-acct', 'fleet:repo--sc-old', 'fleet:repo--sc-retp', 'fleet:repo--sc-rqr', 'fleet:repo--sc-vfc', 'fleet:repo--sc-x', 'fleet:repo--sc-yard', 'local=hushscope:repo--sc-loc']
 {'fleet:repo--sc-acct': False, 'fleet:repo--sc-old': False, 'fleet:repo--sc-retp': False, 'fleet:repo--sc-rqr': False, 'fleet:repo--sc-vfc': False, 'fleet:repo--sc-x': False, 'local=hushscope:repo--sc-loc': True}
 0 0 0 0 {'queue': True} 0
-[True, True, True, True, True, True, True, False, False, True, False, False, False, False, True, False, True, True, True, False, True, False, True, False, True, True, False, False, False, True, True, True, False, True, True, False, True, False]
+[True, True, True, True, True, True, True, False, False, True, False, False, False, False, True, False, True, True, True, False, True, False, True, False, True, True, False, False, False, True, True, True, False, True, True, False, True, False, True, False]
 [True, True, False, True]
 0 {}
 0 {'queue': True}

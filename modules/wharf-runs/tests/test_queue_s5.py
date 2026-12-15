@@ -400,7 +400,8 @@ def test_stale_info_start_retry_and_reserve_ttl():
        and any(ev.get("what") == "started" for ev in events("start-retry")),
        "S2 replay: stale-info rejection on finish started retries once and succeeds (%d %s)" % (rc, buf.getvalue().strip()))
 
-    # When both tries reject with stale info, started exits 4 (unconfirmed) and never tombstones the finish
+    # When every ask rejects with stale info (queue-fire-race: asked again up to START_LOST_MAX), started exits 4, said as
+    # contention, and never tombstones the finish
     reset()
     seed_hosts(10000)
     rc, out, err = cli("enqueue", "--kind", "finish", "--repo", REPO, "--branch", branch("s2-fail2"),
@@ -411,7 +412,7 @@ def test_stale_info_start_retry_and_reserve_ttl():
                  "job": "org.example.claude.finish.s2-fail2", "cond": {"id": e0["id"]}}], "claim fin2", defer=False)
     e = entry("s2-fail2")
     qid = "fleet:" + e["key"]
-    fake_git2, seen2 = _stale_info_git(2 * q.TRIES)
+    fake_git2, seen2 = _stale_info_git(99)
     buf2 = io.StringIO()
     with patch.object(q.Fleet, "git", fake_git2), patch.object(q, "now", return_value=10020), \
             patch.dict(os.environ, {"DISPATCH_HOST": "laptop", "DISPATCH_QUEUE_START_PAUSE": "0"}), \
@@ -420,8 +421,8 @@ def test_stale_info_start_retry_and_reserve_ttl():
                       "--job-id", e["job_id"], "--lease-n", str(e["lease_n"]), "--no-retry-down", *CTX])
     q._FRESH.clear(); q._DOWN.clear()
     cur = entry("s2-fail2")
-    ok(rc2 == 4 and "unconfirmed" in buf2.getvalue() and len(seen2) == 2 * q.TRIES and cur["state"] == "claimed",
-       "S2 replay: repeated stale-info rejection exits 4 unconfirmed, finish untouched (%d %s)" % (rc2, buf2.getvalue().strip()))
+    ok(rc2 == 4 and q.CONTENDED in buf2.getvalue() and len(seen2) == q.START_LOST_MAX * q.TRIES and cur["state"] == "claimed",
+       "S2 replay: repeated stale-info rejection exits 4 contended, finish untouched (%d %s)" % (rc2, buf2.getvalue().strip()))
 
     # started settling a waiting --replace retries cleanly on stale-info rejection (without calling cmd_mine)
     reset()

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""queue-claim-dead (TODO.md's item, 2026-11-24/25): a start whose write to the queue ref loses the swap is asked once
-more from a fresh read, and one that loses again leaves its claim to dispatch's hand-back (`refused --start-held`, its
-claim_back), queued again and claimed again, never `claimed` with no run. The item's three refusal shapes, each as the
+"""queue-claim-dead (TODO.md's item, 2026-11-24/25): a start whose write to the queue ref loses the swap is asked again
+from a fresh read, and one that loses past its bound leaves its claim to dispatch's hand-back (`refused --start-held`,
+its claim_back), queued again and claimed again, never `claimed` with no run. queue-fire-race (2026-12-15): a lost
+lease is contention, asked again within START_CONTEND_S and START_LOST_MAX asks and said `contended:` past them, its
+hand-back (`--contended`) giving the attempt back; an unanswered push keeps its one more ask. The item's three refusal shapes, each as the
 home answers git's push: a stale-info reject (the client's lease), a ref lock mismatch (`cannot lock ref … but
 expected`), and an unpublished start permission (a push the home never answered: `start permission was not published`).
 Each against both start words dispatch asks: `mine` (its fence under the start lock) and `started` (its record's word).
@@ -123,10 +125,10 @@ def home_answers(rc, out, err, times, before=None):
     return git, seen
 
 
-def run(argv, at=None):
-    """q.main in this process, under the suite's env: (rc, stdout)."""
+def run(argv, at=None, env=None):
+    """q.main in this process, under the suite's env and ENV's extra: (rc, stdout)."""
     buf = io.StringIO()
-    env = dict(ENV)
+    env = dict(ENV, **(env or {}))
     if at is not None:
         env["DISPATCH_QUEUE_NOW"] = str(at)
     with patch.dict(os.environ, env), contextlib.redirect_stdout(buf):
@@ -158,7 +160,64 @@ for name, (prc, verdict, hout, herr) in SHAPES.items():
         ok(len(retries) == 1 and retries[0].get("what") == word and retries[0].get("key") == qid,
            "  one start-retry line in queue.jsonl, naming the word and the entry (%s)" % retries)
 
-        print("  %s, %s: lost again, handed back to queued and claimed again" % (name, word))
+        if verdict == "lost":
+            # queue-fire-race (2026-12-15): a lost lease is contention, asked again within START_CONTEND_S
+            print("  %s, %s: lost three asks in a row, then won" % (name, word))
+            reset()
+            qid, label = claimed_here("c")
+            git, seen = home_answers(prc, hout, herr, 3 * times)
+            with patch.object(q.Fleet, "git", git):
+                argv = [word, qid, "--label", label] + (["--session", "sess-c"] if word == "started" else []) + CTX
+                rc, said = run(argv)
+            e = entry("c") or {}
+            want = ("claimed", None) if word == "mine" else ("running", "sess-c")
+            ok(rc == 0 and len(seen) == 3 * times + 1 and (e.get("state"), e.get("session") or None) == want
+               and len(events("start-retry")) == 3,
+               "  the fourth ask wins: exit 0, %s, three start-retry lines (%s; %d pushes; %d retries; %s)"
+               % (want[0], rc, len(seen), len(events("start-retry")), said.strip()[-120:]))
+
+            print("  %s, %s: lost past the bound, handed back held with no attempt spent" % (name, word))
+            reset()
+            t0 = int(time.time())
+            qid, label = claimed_here("h", at=t0)
+            prev_attempts = int((entry("h") or {}).get("attempts") or 0)
+            git, seen = home_answers(prc, hout, herr, 99)
+            with patch.object(q.Fleet, "git", git):
+                argv = [word, qid, "--label", label] + (["--session", "sess-h"] if word == "started" else []) + CTX
+                rc, said = run(argv, at=t0)
+            ok(rc == 4 and len(seen) == q.START_LOST_MAX * times,
+               "  asked START_LOST_MAX times, lost each: exit 4 (%s; %d pushes; %s)" % (rc, len(seen), said.strip()[-160:]))
+            ok(len(said.strip().splitlines()) == 1 and said.startswith(q.CONTENDED) and "rejected]" in said
+               and "asked %d times" % q.START_LOST_MAX in said,
+               "  saying so in one line: contended, the home's answer, the asks (%s)" % said.strip()[-200:])
+            ok((entry("h") or {}).get("state") == "claimed", "  the claim is left for its job's hand-back, unchanged")
+            # dispatch's claim_back of a contended word: held, its attempt given back
+            rc, out, err = cli("refused", qid, "--label", label, "--why", "the queue did not authorize %s (%s); the next "
+                               "step waits for a run to end" % (qid, said.strip()), "--start-held", "--contended",
+                               "--cls", "wait", "--code", "queue-contended", *CTX, at=t0 + 1)
+            e = entry("h") or {}
+            ok(rc == 0 and ": queued" in out and e.get("state") == "queued" and not e.get("claimed_by")
+               and "laptop" not in (e.get("refused_by") or {}) and int(e.get("attempts") or 0) == prev_attempts - 1,
+               "  `refused --contended` puts it back queued, no host skipping it, its attempt given back (%s %s attempts=%s)"
+               % (rc, out.strip(), e.get("attempts")))
+            rc, out, err = cli("claim", *CTX, at=t0 + 5)
+            e = entry("h") or {}
+            ok(e.get("state") == "claimed" and int(e.get("attempts") or 0) == prev_attempts and e.get("job") != label,
+               "  and the next claim takes it again, counting one attempt as the first did (attempts=%s state=%s)"
+               % (e.get("attempts"), e.get("state")))
+
+            print("  %s, %s: the time bound stops the asks before START_LOST_MAX" % (name, word))
+            reset()
+            qid, label = claimed_here("b")
+            git, seen = home_answers(prc, hout, herr, 99)
+            with patch.object(q.Fleet, "git", git):
+                argv = [word, qid, "--label", label] + (["--session", "sess-b"] if word == "started" else []) + CTX
+                rc, said = run(argv, env={"DISPATCH_QUEUE_START_CONTEND_S": "0.001"})
+            ok(rc == 4 and len(seen) == times and not events("start-retry") and q.CONTENDED in said,
+               "  one ask only, said contended (%s; %d pushes; %s)" % (rc, len(seen), said.strip()[-160:]))
+            continue
+
+        print("  %s, %s: unanswered again, handed back to queued and claimed again" % (name, word))
         reset()
         # Step dispatch-queue's fake clock (DISPATCH_QUEUE_NOW) between claims: job_label stamps whole seconds
         # (.q<YYYYmmddHHMMSS>), and on the "down" shape nothing sleeps (DISPATCH_QUEUE_START_PAUSE=0), so a fast runner
@@ -170,11 +229,11 @@ for name, (prc, verdict, hout, herr) in SHAPES.items():
         with patch.object(q.Fleet, "git", git):
             argv = [word, qid, "--label", label] + (["--session", "sess-h"] if word == "started" else []) + CTX
             rc, said = run(argv, at=t0)
-        ok(rc == 4 and len(seen) == 2 * times, "asked twice, lost twice: exit 4, unanswered (%s; %d pushes; %s)"
+        ok(rc == 4 and len(seen) == 2 * times, "asked twice, unanswered twice: exit 4 (%s; %d pushes; %s)"
            % (rc, len(seen), said.strip()[-160:]))
-        named = {"lost": "rejected]", "down": "failed to push some refs"}[verdict]
-        ok(len(said.strip().splitlines()) == 1 and named in said and ("asked twice" in said if word == "mine" else "unconfirmed" in said),
-           "  saying so in one line, with the home's answer (%s)" % said.strip()[-160:])
+        ok(len(said.strip().splitlines()) == 1 and "failed to push some refs" in said and "asked twice" in said
+           and q.CONTENDED not in said and ("unreadable: " in said if word == "mine" else "unconfirmed" in said),
+           "  saying so in one line, with the home's answer, never as contention (%s)" % said.strip()[-160:])
         ok((entry("h") or {}).get("state") == "claimed", "  the claim is left for its job's hand-back, unchanged")
         # dispatch's claim_back: the job's own conditional hand-back, its cap words
         rc, said, err = cli("refused", qid, "--label", label, "--why", "the queue did not authorize %s under the start lock "

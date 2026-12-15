@@ -1954,6 +1954,11 @@ FLOOR_UNREAD = "— the floor judge did not read"   # dispatch's start-floor hol
 # words; a wait fixes it (claim-start-room). Its hostfail twin, "never started interactively on H, and the start lock
 # was held for its retry", is a failed start first, and stays raised.
 LOCK_WAIT = (" is held for ", " s (another run starting?); the next step waits for a run to end")
+# dispatch's claim_back of a start word that lost the queue ref's lease to other hosts' writes at every ask
+# (dispatch-queue's CONTENDED, after its time-bounded retries): contention clears by itself, so no refused start
+# (queue-fire-race, 2026-12-15: about 60 S6 stalls whose last refusal was a lost `stale info` or `cannot lock ref`
+# swap, on every host). An unread home ("could not tell") keeps its raise; only this head is the wait.
+CONTENTION_WAIT = "contended: the queue ref's lease was lost to other hosts' writes"
 # A queued finish's own waits, which a claim meets as a build's do (the queue's claim never reads limits): dispatch's
 # --start on the cap or on memory (headroom's bare `<host>: no room:` line), the lander's limit road (autofinish-run's
 # account roads, cut at 300 characters by its back(), so matched by their heads), and a host retired under a claim
@@ -1985,7 +1990,7 @@ def limit_wait(why, pin=None):
     limits alone (its `--force` tail, never logged out or not set up), the run cap, the host's memory (dispatch's
     `memory on`, a vendor build's headroom `no room:`), the start floor's hold (never its judge crashed), a repo's
     open-PR WIP hold (`wharf-runs/wip-limit`), the start
-    lock held past its wait (LOCK_WAIT), a queued finish's cap, memory or limit road, a host retired under a claim, or
+    lock held past its wait (LOCK_WAIT), a start word that lost the queue ref's lease at every ask (CONTENTION_WAIT), a queued finish's cap, memory or limit road, a host retired under a claim, or
     a Fable tier with no login that has room; `no account may run this now` only where one of its logins' rows is a reset's (RESETS_RE).
     PIN is the entry's host pin: a retirement of that very host is no wait."""
     w = str(why or "").strip()
@@ -1998,6 +2003,8 @@ def limit_wait(why, pin=None):
     if w.startswith("--account "):
         return w.endswith(ACCOUNT_WAIT_TAIL)
     if LOCK_WAIT[0] in w and w.endswith(LOCK_WAIT[1]):
+        return True
+    if CONTENTION_WAIT in w:
         return True
     retired = RETIRED_RE.match(w)
     if retired:

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- queue-fire-race (2026-12-15): stalls reads a start handed back because its start word lost the queue ref's lease
+  to other hosts' writes at every ask (dispatch-queue's `contended:` line, `CONTENTION_WAIT`) as a wait, never a
+  refused start toward S6's "claimed N times, last refused at its start"; an unread home stays raised.
+
 - A guarded or confidential repo's Course docs are cards on the deployed board, whole: the ask poll scans their
   branches, and the board shows their title, Summary and pick, drains their Saves and shows their receipts, as any
   other repo's. `helm/board-guarded` brings the placeholders back for a board whose space someone besides the owner

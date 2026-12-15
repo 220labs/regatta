@@ -3827,6 +3827,8 @@ queue_refused() {   # WHY [skip|hostfail]
   if [ "${2:-}" = hostfail ]; then [ -n "$fromq" ] || return 1; sk=(--host-failure); fi
   # hold: a wait only this host's next claim needs (lock_back) — no hour's skip, as the start floor's hold
   [ "${2:-}" = hold ] && sk=() && [ -n "$fromq" ] && sk=(--start-held)
+  # a hand-back of contention (claim_back): its attempt given back too (queue-fire-race)
+  [ "${2:-}" = hold ] && [ "${q_contended:-0}" = 1 ] && [ -n "$fromq" ] && sk+=(--contended)
   if [ -n "$fromq" ]; then
     local rrc
     # a refusal frees no slot a claim could use (cap, memory), or names a login the next entry of the repo would
@@ -4047,6 +4049,14 @@ q_done() { qdone=1; trap - TERM HUP INT; }
 # the one "not mine": never this job's to move.
 queue_unsure() {   # MRC WHY
   case "$1" in 0|3) return 0;; esac
+  # queue-fire-race (2026-12-15): every ask lost the queue ref's lease to other hosts' writes (mine's `contended:`
+  # line, after its time-bounded retries). Contention, not an unread home: the claim goes back held for this Mac's next
+  # claim and any host's, its attempt given back (claim_back), never the hour's skip a refusal here would cost it
+  if queue_contended "${2:-}"; then
+    claim_back "the queue did not authorize $fromq at fire time on $self_host (mine exit $1: ${2:-no answer})" && exit 1
+    echo "FAILED: the queue did not say whether $fromq is still this job's claim (exit $1: ${2:-no answer}); not running"
+    exit 1
+  fi
   # a wait, as claim_back's for the same unanswered queue: no fault of the run's, so no budget spent (round 2's review)
   set_fail_class wait queue-unread
   queue_refused "the queue did not read at fire time on $self_host (mine exit $1: ${2:-no answer})" \
@@ -4061,9 +4071,10 @@ queue_unreserve() {
 }
 # Under the same start lock the sweep uses for cancellation: a delayed launcher must atomically flip its own claim
 # (`claimed`/`waiting` -> `running`) BEFORE any CLI is spawned (queue-no-eat S5, R7, R8), in every start road
-# (`--from-queue` builds and `--start --queued` finishes). Its `started` retries a confirmed lost lease once, never a
-# timeout, a busy clone or a 502 (--no-retry-down: a second slow round would hold the lock past its waiters' 150 s).
-# An unanswered one (exit 4: its write lost the swap twice, or the home did not read) hands the claim back queued
+# (`--from-queue` builds and `--start --queued` finishes). Its `started` retries a confirmed lost lease within
+# dispatch-queue's START_CONTEND_S (60 s, well inside its waiters' 150 s), never a timeout, a busy clone or a 502
+# (--no-retry-down: a second slow round would hold the lock past them). An unanswered one (exit 4: its write lost the
+# swap at every ask, said `contended:`, or the home did not read) hands the claim back queued
 # (claim_back), never ends the entry; a moved/stale one (exit 3) is not this job's to move and starts nothing.
 qstarted=0; qstarted_word=""
 queue_start_fence() {
@@ -4090,8 +4101,8 @@ queue_start_fence() {
   echo "FAILED: the queue did not authorize $fq under the start lock (${fw:-exit $frc}); not starting"
   exit 1
 }
-# claim_back WHY: a start whose queue word went unanswered after its retry (mine's or started's exit 4: the queue
-# ref's swap lost twice, a start permission the home did not take) gives its claim back, queued again by its own
+# claim_back WHY: a start whose queue word went unanswered after its retries (mine's or started's exit 4: the queue
+# ref's swap lost at every ask, a start permission the home did not take) gives its claim back, queued again by its own
 # conditional write (`refused --start-held`: no hour's skip, claimable at this Mac's next claim and by any host),
 # as a start lock given up on does (lock_back, whose words it says). 0 once the queue had its word, its line said.
 # queue-claim-dead (2026-11-25): such a claim read `claimed … on <host>` for hours with no run, until a hand cancel.
@@ -4099,8 +4110,19 @@ queue_start_fence() {
 # budget after five unanswered words on one host (the fix round's review)
 claim_back() {   # WHY
   set_fail_class wait queue-unread
+  # a word that lost the lease at every ask (dispatch-queue's CONTENDED, after its time-bounded retries): held as any
+  # hand-back here, and `refused --contended` gives the claim's attempt back, so a start crowded out by other hosts'
+  # writes never counts toward the queue-stuck card (queue-fire-race)
+  if queue_contended "$1"; then set_fail_class wait queue-contended; q_contended=1; fi
   lock_why="$1"
   lock_back
+}
+# queue_contended TEXT: true when TEXT holds dispatch-queue's CONTENDED head (start_unanswered): every ask of a start
+# word lost the queue ref's lease to other hosts' writes
+q_contended=0
+queue_contended() {
+  case "${1:-}" in *"contended: the queue ref's lease was lost to other hosts' writes"*) return 0;; esac
+  return 1
 }
 # A claim that moved after this run was recorded leaves no queue join on the record, on every start road.
 queue_claim_lost() {
@@ -5722,7 +5744,8 @@ lock_back() {
   [ -z "${bm_tip:-}" ] || base_unmerge   # as queue_refused's: before the word, a merge no session took
   if [ -n "$landq" ]; then
     qfc_build
-    r=$(python3 "$Q" refused "$landq" --label "$qlabel" --why "$w" --start-held ${qfc_args[@]+"${qfc_args[@]}"} "${qctx[@]}" 2>/dev/null) || return 1
+    local qc=(); [ "${q_contended:-0}" = 1 ] && qc=(--contended)
+    r=$(python3 "$Q" refused "$landq" --label "$qlabel" --why "$w" --start-held ${qc[@]+"${qc[@]}"} ${qfc_args[@]+"${qfc_args[@]}"} "${qctx[@]}" 2>/dev/null) || return 1
     q_done
     # `refused` exits 0 on `moved` and `gone` too: a claim cancelled or handed back during the wait is not queued by us
     case "$r" in

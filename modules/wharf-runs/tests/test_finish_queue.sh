@@ -375,6 +375,40 @@ DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JE" AUTOFINISH_
   "$B/dispatch" "$BR-e" --repo "$T/repo" --finish --from-queue fleet:repo--e > "$T/out" 2>&1
 has "$T/out" "a stale queue job" "a job whose claim is gone: not running"
 check "$([ -f "$T/start.args" ] && echo started || echo none)" "none" "  no start"
+# queue-claim-finish-mine (2026-11-26) and queue-fire-race (2026-12-15): `mine` that could not tell (4) hands the claim
+# back held, never reads it stale and leaves it `claimed` with no run; one that lost the lease at every ask is
+# contention, its attempt given back (--contended). A stand-in queue records the words it was sent
+cat > "$T/mine4-queue" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$MINE4_LOG"
+case "$1" in
+  mine) printf '%s\n' "$MINE4_SAYS"; exit 4;;
+  refused) echo "queue $2: queued"; exit 0;;
+esac
+exit 0
+SH
+chmod +x "$T/mine4-queue"
+for shape in contended unread; do
+  case "$shape" in
+    contended) says="contended: the queue ref's lease was lost to other hosts' writes at every ask: ! x [rejected] (stale info) (asked 6 times in 41 s)";;
+    *) says="unreadable: error: RPC failed; HTTP 502 (asked twice)";;
+  esac
+  : > "$T/mine4.log"
+  MINE4_LOG="$T/mine4.log" MINE4_SAYS="$says" AUTOFINISH_QUEUE="$T/mine4-queue" DISPATCH_LABEL=org.example.claude.finish.z \
+    AUTOFINISH_HOST=buildbox "$B/autofinish-run" queued fleet:repo--z --repo "$T/repo" --branch "$BR-z" > "$T/out" 2>&1
+  check "$?" "0" "queued finish, mine $shape (exit 4): its word said, exit 0"
+  has "$T/out" "queued again: the queue did not authorize fleet:repo--z" "  handed back, said as queued again, never a stale job"
+  hasnt "$T/out" "a stale queue job" "  never read as stale"
+  has "$T/mine4.log" "refused fleet:repo--z --label org.example.claude.finish.z" "  its own conditional hand-back, by its job's label"
+  has "$T/mine4.log" "--start-held" "  held for the next claim, no host skipping it"
+  if [ "$shape" = contended ]; then
+    has "$T/mine4.log" "--code queue-contended --contended" "  contention: its attempt given back"
+  else
+    has "$T/mine4.log" "--code queue-unread" "  an unread home: a wait"
+    hasnt "$T/mine4.log" "--contended" "  but no contention, so its attempt stays spent"
+  fi
+  hasnt "$T/mine4.log" "unreserve" "  no unreserve as a stale job's"
+done
 # a claim whose tip origin has moved past: failed for good, its tombstone holding that tip
 TM=$(mkbranch m)
 fin m "$TM" "$RIGHTS" "${QL2[@]}" > /dev/null; python3 "$QB" claim "${QB2[@]}" > /dev/null; JM=$(qget repo--m job)

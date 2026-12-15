@@ -5475,13 +5475,13 @@ for road in headless rc vendor finish; do
     fi
   done
 done
-sed -n '/^queue_start_fence() {$/,/^}$/p; /^claim_back() {/,/^}$/p' "$B/dispatch" > "$T/start-fence.sh"
+sed -n '/^queue_start_fence() {$/,/^}$/p; /^claim_back() {/,/^}$/p; /^queue_contended() {/,/^}$/p' "$B/dispatch" > "$T/start-fence.sh"
 cat >> "$T/start-fence.sh" <<'SH'
 Q=$1; fromq=fleet:repo--demo; landq=; qctx=()
 q_done() { :; }
 drop_lock() { echo dropped; }
 set_fail_class() { echo "class: $1 $2"; }
-lock_back() { echo "handed back: $lock_why"; }
+lock_back() { echo "handed back: $lock_why (contended=${q_contended:-0})"; }
 queue_start_fence
 echo "CLI would start"
 SH
@@ -5504,17 +5504,35 @@ has "$T/fence.out" "handed back: the queue did not authorize fleet:repo--demo un
 hasnt "$T/fence.out" "FAILED" "  said as the hand-back says it, never FAILED"
 has "$T/fence.out" "class: wait queue-unread" \
   "  as a wait that spends no budget, as take_lock's give-up is: the hand-back skips no host (the fix round's review)"
+has "$T/fence.out" "(contended=0)" "  an unanswered home is no contention: its attempt stays spent"
+# queue-fire-race (2026-12-15): every ask lost the lease to other hosts' writes (dispatch-queue's CONTENDED line)
+printf '%s\n' 'import sys' 'print("contended: the queue ref'"'"'s lease was lost to other hosts'"'"' writes at every ask: ! [rejected] (stale info) (asked 6 times in 41 s)")' 'sys.exit(4)' \
+  > "$T/start-contended.py"
+bash "$T/start-fence.sh" "$T/start-contended.py" > "$T/fence.out" 2>&1
+check "$?" "1" "a start fence that lost the lease at every ask starts nothing"
+hasnt "$T/fence.out" "CLI would start" "  no CLI"
+has "$T/fence.out" "class: wait queue-contended" "  handed back as contention, a wait (queue-fire-race)"
+has "$T/fence.out" "(contended=1)" "  its hand-back says --contended, so the claim's attempt is given back"
 # round 2's review: queue_unsure (mine unanswered at fire time) is the same wait, and a queued finish traps signals
-sed -n '/^queue_unsure() {/,/^}$/p' "$B/dispatch" > "$T/unsure.sh"
+sed -n '/^queue_unsure() {/,/^}$/p; /^claim_back() {/,/^}$/p; /^queue_contended() {/,/^}$/p' "$B/dispatch" > "$T/unsure.sh"
 cat >> "$T/unsure.sh" <<'SH'
 fromq=fleet:repo--demo; self_host=laptop
 set_fail_class() { echo "class: $1 $2"; }
-queue_refused() { return 0; }
-queue_unsure 4 "unreadable"
+queue_refused() { echo "refused: $1 ${2:-plain}"; return 0; }
+lock_back() { echo "held back: $lock_why (contended=${q_contended:-0})"; return 0; }
+queue_unsure 4 "$1"
 SH
-bash "$T/unsure.sh" > "$T/unsure.out" 2>&1
+bash "$T/unsure.sh" "unreadable" > "$T/unsure.out" 2>&1
 check "$?" "1" "queue_unsure: an unanswered fire-time mine exits, its claim handed back"
 has "$T/unsure.out" "class: wait queue-unread" "  as a wait that spends no budget, as claim_back's (round 2's review)"
+hasnt "$T/unsure.out" "held back" "  through queue_refused, as before (an unread home is no contention)"
+bash "$T/unsure.sh" "contended: the queue ref's lease was lost to other hosts' writes at every ask: x (asked 6 times in 41 s)" \
+  > "$T/unsure.out" 2>&1
+check "$?" "1" "queue_unsure: a fire-time mine that lost the lease at every ask exits too (queue-fire-race)"
+has "$T/unsure.out" "class: wait queue-contended" "  as contention, a wait"
+has "$T/unsure.out" "held back: the queue did not authorize fleet:repo--demo at fire time on laptop (mine exit 4: contended:" \
+  "  held for the next claim through claim_back, never the hour's skip a plain refusal costs"
+has "$T/unsure.out" "(contended=1)" "  with its attempt given back (--contended)"
 check "$(grep -c '^if \[ -n "\$fromq\$landq" \]; then' "$B/dispatch")" "1" \
   "  a queued finish (landq) traps its signals too, so cleanup's word says host signal (round 2's review)"
 # the landing review's item 7 (2026-12-05): a queued finish whose start ended unclassed with no FAILED line (a crash)

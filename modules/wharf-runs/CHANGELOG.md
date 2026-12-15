@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- queue-fire-race (2026-12-15): a start word (`mine`, `started`) whose write keeps losing the queue ref's lease to
+  other hosts' writes is asked again with a growing jittered pause for up to `START_CONTEND_S` (60 s) and
+  `START_LOST_MAX` (6) asks, the whole question re-read each time; an unanswered push keeps its one more ask. Exhausted
+  on contention alone it says `contended: …` (exit 4 as before), and dispatch (`queue_unsure`, `claim_back`) and
+  autofinish-run's queued half hand the claim back held with `refused --contended`, which gives the claim's attempt
+  back, so a crowded-out start never counts toward the queue-stuck card. About 60 stall alerts on every host
+  (2026-12-01..15) were such starts. Also: autofinish-run's queued half hands back a claim `mine` could not tell
+  about (4, 5) instead of leaving it claimed (queue-claim-finish-mine); a claim's job carries the lease its own round
+  minted, never `lease_n + 1` (queue-claim-lease-guess); a by-hand requeue's hour skip survives the login clear in
+  the same op (requeue-skip-wiped, requeue-skip-cleared); a claimed finish a stuck lander key refuses waits
+  `STUCK_BACKOFF_S` (an hour) before any claim (stuck-key-requeue); a signal between a queued finish's start fence
+  and its CLI hands it back held, never tombstoned (s5-finish-fence-signal).
+
 - agy-trust-config (2026-12-15): an Antigravity turn's after-turn git trust reads the clone's common config row by
   row and leaves out what a sibling run's `push -u` writes there (`branch.<name>.remote` = origin, `.merge` =
   refs/heads/<name>, at those values only) and editors' branch notes git never reads (VS Code's merge base, the

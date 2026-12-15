@@ -490,6 +490,15 @@ TRIES = 3
 PUT_TRIES = 3            # S14: a put the home refuses, tried this many times before it is said not queued (exit 6)
 PUT_PAUSE = 5            # seconds before the first retry, twice that before the second; DISPATCH_QUEUE_PUT_PAUSE in the suites
 START_RETRY_PAUSE = 2    # queue-claim-dead: seconds, jittered, before a start's lost swap is tried once more; DISPATCH_QUEUE_START_PAUSE in the suites
+# queue-fire-race (2026-12-15): a start word whose write keeps losing the lease to other hosts' writes is asked again,
+# with a growing jittered pause, for up to START_CONTEND_S in all (DISPATCH_QUEUE_START_CONTEND_S in the suites), and
+# at most START_LOST_MAX asks. One ask is one do() round of TRIES pushes; this host's queue.jsonl of 2026-12-01..15 put
+# a lost round plus the hand-back after it at 20-40 s (median ~30), so 60 s is two or three more rounds, and the
+# start fence that asks it under the start lock still ends well inside its waiters' 150 s bound (a round is never
+# begun that the last one's cost says would end past the bound). One lost retry had won only 64 of 261 times.
+START_CONTEND_S = 60
+START_LOST_MAX = 6
+START_PAUSE_MAX = 8      # the pause doubles per lost ask from START_RETRY_PAUSE, up to this, then jittered 0.5-1.5x
 NOT_QUEUED = 6           # enqueue's exit for a put the home refused every try: nothing queued, nothing scheduled
 REMOVALS_FILE = "removals.jsonl"   # S14: the queue ref's own log of departures, at its root (Fleet.write)
 REMOVALS_KEEP = 500      # lines kept: about twelve days of the fleet's departures at ~40 a day (2026-11), so on a busy
@@ -956,6 +965,10 @@ PUSH_TEXT_MAX = 2048   # push's whole text kept in an event (write-refused, outb
 # this host's queue.jsonl, 2026-11-16), a lock another push held (`File exists`), and GitHub's
 # `incorrect old value provided`. Read per line, and only on a line that names no refusal itself: a home whose own
 # filesystem refuses the lock says `cannot lock ref …: Unable to create '….lock': Permission denied` (probed, git 2.43)
+# queue-fire-race: the head of a start word's line when every ask lost the queue ref's lease to other hosts' writes
+# (start_unanswered): contention, a wait. dispatch reads it (`contended:*`) to hand the claim back held, with no
+# attempt spent, and helm's stalls read the hand-back's words (CONTENTION_WAIT there) as no refused start
+CONTENDED = "contended: the queue ref's lease was lost to other hosts' writes at every ask:"
 PUSH_LOST = re.compile(r"stale info|fetch first|non-fast-forward|cannot lock ref|but expected|incorrect old value|"
                        r"file exists|another git process")
 # The home's own no to this host's write: its credential, its access, a hook's or a rule's decline
@@ -6223,6 +6236,14 @@ def settled_class(op):
     return settle_class(op)
 
 
+def attempt_refund(cur, op):
+    """queue-fire-race: give back the attempt the claim counted when OP hands it back as contention (`refund`: its
+    start word lost the queue ref's lease at every ask, refused --contended). Applied with the op, under its condition
+    (this claim), so a replay or a stale word refunds nothing twice; never below 0."""
+    if op.get("refund"):
+        cur["attempts"] = max(0, int(_num(cur.get("attempts"))) - 1)
+
+
 def settle_fields(cur, op, claim=True):
     """OP's FIELDS (a finish's tombstone, a relayed keep, a vendor end's words) applied to CUR after its transition: a
     None removes the field. Never the job's own fields nor its identity; CLAIM False keeps the claim fields the
@@ -6420,6 +6441,7 @@ def _ledger_settle_after(
     if cls == "wait":
         cur.update(state="queued")
         settle_fields(cur, op, claim=False)   # a vendor limit's words, freed fields and own-host skip (S5); claim kept free
+        attempt_refund(cur, op)
         if op.get("keep_on"):
             cur["running_on"] = op["keep_on"]
         if _whole(op.get("until")) > t:
@@ -7484,6 +7506,7 @@ def apply_op(entries, op):
         hb = dict(cur.get("handed_back_at") or {}) if isinstance(cur.get("handed_back_at"), dict) else {}
         hb[hop] = op["at"]
         cur.update(state="queued", refused_by=rb, refused_until=ru, last_refusal=op["why"], session="", handed_back_at=hb)
+        attempt_refund(cur, op)
         if is_wip_hold(op.get("why")):
             cur["wip_step"] = True
             cur["wip_hold"] = op["why"]
@@ -15164,28 +15187,86 @@ def cmd_resume_record(a, ctx):
     return 0
 
 
+# The tally of this process's start word (one verb, one question): when its first ask began, when the current one
+# began, and how many asks went unanswered as lost leases and as a home that did not answer. start_ask opens each ask
+# and start_retry reads it; the suites' in-process runs reset it through start_ask(first=True).
+_START_TALLY = {"t0": None, "ask_at": None, "lost": 0, "down": 0, "asks": 0}
+
+
+def start_ask(first=False):
+    """Mark the start of one ask of a start word (mine, started): FIRST resets the tally, as a verb's first ask."""
+    t = time.monotonic()
+    if first or _START_TALLY["t0"] is None:
+        _START_TALLY.update(t0=t, lost=0, down=0, asks=0)
+    _START_TALLY["ask_at"] = t
+    _START_TALLY["asks"] += 1
+
+
+def start_contend_s():
+    """START_CONTEND_S, or DISPATCH_QUEUE_START_CONTEND_S (the suites')."""
+    try:
+        return max(0.0, float(os.environ.get("DISPATCH_QUEUE_START_CONTEND_S") or START_CONTEND_S))
+    except ValueError:
+        return float(START_CONTEND_S)
+
+
 def start_retry(s, x, what, qid, down=True):
-    """True, after a jittered pause, when a start word's write that raised X (Unreachable) is worth one more try: the
+    """True, after a jittered pause, when a start word's write that raised X (Unreachable) is worth another try: the
     home answered with a lost lease, or did not answer, never its own refusal of this host (write_refused). The caller
-    re-reads the ref and asks once more (queue-claim-dead, 2026-11-25: nine starts on one host in two days ended with
-    their entry `claimed` and no run, each on one lost swap: `stale info`, `cannot lock ref … but expected`, or a
-    start permission the hosts ref did not take). Said in queue.jsonl, so a retry that wins still shows. A fetch that
-    failed marks the home down for DOWN_S, so its second ask fails at once: only a lost lease or a push that went
-    unanswered is really asked again. DOWN False (mine's --no-retry-down, dispatch's start fence under its start lock)
-    retries a confirmed lost lease only (the store's `contended`, or the home's lost-lease line), never a push that
-    timed out, a busy clone lock or a 502: a second slow round would hold the lock past its waiters' 150 s (the
-    landing reviews, 2026-11-26)."""
+    re-reads the ref and asks the whole question again (queue-claim-dead, 2026-11-25: nine starts on one host in two
+    days ended with their entry `claimed` and no run, each on one lost swap: `stale info`, `cannot lock ref … but
+    expected`, or a start permission the hosts ref did not take). Said in queue.jsonl, so a retry that wins still shows.
+
+    A lost lease is contention, not an absent home: another host's sweep, put or start word moved the one queue ref
+    between this ask's fetch and its push. It is asked again with a growing jittered pause while the whole question
+    stays inside START_CONTEND_S and START_LOST_MAX asks (queue-fire-race, 2026-12-15: about 60 stall alerts on every
+    host, each a start whose claim was fine refused at fire time after its one retry lost too). Here, not in the
+    store's do(): do() serves every writer (sweeps, puts, claims) and already spends TRIES pushes a round; a longer
+    loop there would hold each sweep's clone lock and slow the writes this start races, while a start word alone must
+    win or wait, and the caller's re-read of the whole question (the entry may have moved: then 3, never a grant)
+    belongs between rounds. A push that went unanswered keeps its one more try (a fetch that failed marks the home down
+    for DOWN_S, so its second ask fails at once). DOWN False (mine's --no-retry-down, dispatch's start fence under its
+    start lock) retries a confirmed lost lease only (the store's `contended`, or the home's lost-lease line), never a
+    push that timed out, a busy clone lock or a 502: a second slow round would hold the lock past its waiters' 150 s
+    (the landing reviews, 2026-11-26)."""
     if getattr(s, "write_refused", None):
         return False
-    if not down and not (getattr(s, "contended", False) or PUSH_LOST.search(str(x).lower())):
-        return False
+    tl = _START_TALLY
+    t = time.monotonic()
+    t0 = tl["t0"] if tl["t0"] is not None else t
+    cost = t - (tl["ask_at"] if tl["ask_at"] is not None else t)
+    lost = bool(getattr(s, "contended", False) or PUSH_LOST.search(str(x).lower()))
+    if lost:
+        tl["lost"] += 1
+    else:
+        tl["down"] += 1
+        if not down or tl["down"] > 1:
+            return False
     try:
-        pause = max(0.0, float(os.environ.get("DISPATCH_QUEUE_START_PAUSE") or START_RETRY_PAUSE))
+        base = max(0.0, float(os.environ.get("DISPATCH_QUEUE_START_PAUSE") or START_RETRY_PAUSE))
     except ValueError:
-        pause = START_RETRY_PAUSE
-    event("start-retry", key=qid, host=host_name(), what=what, why=push_text(str(x))[:300])
-    time.sleep(pause * random.uniform(0.5, 1.5))
+        base = START_RETRY_PAUSE
+    pause = min(START_PAUSE_MAX, base * (2 ** max(0, tl["lost"] - 1))) * random.uniform(0.5, 1.5) if lost else \
+        base * random.uniform(0.5, 1.5)
+    if lost and (tl["lost"] >= START_LOST_MAX or (t - t0) + pause + cost > start_contend_s()):
+        return False
+    event("start-retry", key=qid, host=host_name(), what=what, why=push_text(str(x))[:300],
+          lost=tl["lost"], spent=round(t - t0, 1))
+    time.sleep(pause)
     return True
+
+
+def start_unanswered(x, head="unreadable: "):
+    """The one line a start word prints once its write went unanswered and start_retry gave up: `contended: …` when
+    every ask lost the lease to other hosts' writes (a wait: dispatch hands the claim back held, spending no attempt),
+    else HEAD and the home's answer, with how many asks it took."""
+    tl = _START_TALLY
+    spent = time.monotonic() - tl["t0"] if tl["t0"] is not None else 0.0
+    n = max(1, tl["asks"])
+    tail = " (asked %s)" % ("twice" if n == 2 else "once" if n == 1 else "%d times in %d s" % (n, spent))
+    if tl["lost"] and not tl["down"]:
+        return "%s %s%s" % (CONTENDED, start_why(x), tail)
+    return "%s%s%s" % (head, start_why(x), tail if n > 1 else "")
 
 
 def start_why(x):
@@ -19933,8 +20014,8 @@ def _mine_replace_settle(a, ctx, s, k, e, h, retry, caller="mine"):
         if retry and start_retry(s, x, caller, a.qid, down=not getattr(a, "no_retry_down", False)):
             if caller == "started":
                 return -1
-            return cmd_mine(a, ctx, retry=False)
-        print("unreadable: %s%s" % (start_why(x), "" if retry else " (asked twice)"))
+            return cmd_mine(a, ctx, again=True)
+        print(start_unanswered(x))
         return 4
     except Torn as x:
         print("unreadable: %s" % x)
@@ -19946,15 +20027,17 @@ def _mine_replace_settle(a, ctx, s, k, e, h, retry, caller="mine"):
     return 3
 
 
-def cmd_mine(a, ctx, retry=True):
+def cmd_mine(a, ctx, retry=True, again=False):
     """The fired job's question before it starts (dispatch --from-queue): is QID still this job's claim —
     claimed or waiting, by this host, with this job's label, and no run of the claim recorded yet? 0 yes,
     3 no, 4 unreadable. A RunAtLoad plist a kill or a power loss left behind fires again at the next login,
     and an entry may have been requeued or replaced since (the review's item 3): either way, not this job's.
-    A start permission whose write loses the swap is asked once more from a fresh read (RETRY; start_retry), the
-    whole question again: the entry may have moved meanwhile, and then the answer is 3, never a grant."""
+    A start permission whose write loses the swap is asked again from a fresh read (RETRY; start_retry: a lost lease
+    within its time bound, an unanswered push once), the whole question again: the entry may have moved meanwhile, and
+    then the answer is 3, never a grant. AGAIN: this call is such a retry, inside the first one's tally."""
     s, k = split_qid(a.qid)
     h = host_name()
+    start_ask(first=not again)
     try:
         if isinstance(s, Fleet):
             _FRESH.pop(s.url, None)   # a fired job verifies the current retirement word before starting
@@ -20005,8 +20088,8 @@ def cmd_mine(a, ctx, retry=True):
                           "start permission for %s by %s" % (k, h), defer=False)[0]
         except Unreachable as x:
             if retry and start_retry(s, x, "mine", a.qid, down=not getattr(a, "no_retry_down", False)):
-                return cmd_mine(a, ctx, retry=False)
-            print("unreadable: %s%s" % (start_why(x), "" if retry else " (asked twice)"))
+                return cmd_mine(a, ctx, again=True)
+            print(start_unanswered(x))
             return 4
         except Torn as x:
             print("unreadable: %s" % x)
@@ -20027,8 +20110,8 @@ def cmd_mine(a, ctx, retry=True):
             result, reason = hs.start_permission(h)
         except Unreachable as x:
             if retry and start_retry(hs, x, "mine", a.qid, down=not getattr(a, "no_retry_down", False)):
-                return cmd_mine(a, ctx, retry=False)
-            print("unreadable: %s%s" % (start_why(x), "" if retry else " (asked twice)"))
+                return cmd_mine(a, ctx, again=True)
+            print(start_unanswered(x))
             return 4
         except Torn as x:
             print("unreadable: %s" % x)
@@ -20301,7 +20384,7 @@ def _started_scope_fence(s, a, h, retry):
     except Unreachable as x:
         if retry and start_retry(hs, x, "started", a.qid, down=not getattr(a, "no_retry_down", False)):
             return "retry", True
-        print("queue %s: unconfirmed — start permission was not published (%s)" % (a.qid, start_why(x)))
+        print(start_unanswered(x, "queue %s: unconfirmed — start permission was not published: " % a.qid))
         return None, False
     except Torn:
         print("queue %s: unconfirmed — start permission was not published" % a.qid)
@@ -20315,8 +20398,11 @@ def _started_scope_fence(s, a, h, retry):
 def fire_started(s, k, cond, a, h, ctx=None):
     """S5 (R7, R8): the one pre-spawn compare-and-swap (`claimed`/`waiting` -> `running`), verifying retirement,
     ownership, job_id, lease_n and any waiting --replace. Returns 'running', a refusal word ('stale'/'moved'/
-    'gone'/'retired'/'replaced'), or None on unconfirmed/unreachable (exit 4)."""
-    for retry in (True, False):
+    'gone'/'retired'/'replaced'), or None on unconfirmed/unreachable (exit 4). Each pass re-reads the whole question;
+    start_retry bounds the passes (a lost lease within START_CONTEND_S, an unanswered push once)."""
+    retry = True
+    start_ask(first=True)
+    while True:
         try:
             if isinstance(s, Fleet):
                 _FRESH.pop(s.url, None)
@@ -20347,11 +20433,13 @@ def fire_started(s, k, cond, a, h, ctx=None):
             if ledger(e) and isinstance(e.get("replace"), dict):
                 rc = _mine_replace_settle(a, ctx, s, k, e, h, retry, caller="started")
                 if rc == -1:
+                    start_ask()
                     continue
                 return None if rc == 4 else "replaced"
             if isinstance(s, Scope):
                 sf, again = _started_scope_fence(s, a, h, retry)
                 if again:
+                    start_ask()
                     continue
                 if sf != "ok":
                     return sf
@@ -20363,13 +20451,13 @@ def fire_started(s, k, cond, a, h, ctx=None):
             return s.do([op], "running %s on %s" % (k, h), defer=False)[0]
         except Unreachable as x:
             if retry and start_retry(s, x, "started", a.qid, down=not getattr(a, "no_retry_down", False)):
+                start_ask()
                 continue
-            print("queue %s: unconfirmed — start permission was not published (%s)" % (a.qid, start_why(x)))
+            print(start_unanswered(x, "queue %s: unconfirmed — start permission was not published: " % a.qid))
             return None
         except Torn:
             print("queue %s: unconfirmed — start permission was not published" % a.qid)
             return None
-    return None
 
 
 def cmd_lease_check(a, ctx):
@@ -20632,6 +20720,15 @@ def cmd_fire(a, ctx):
         r = s.do([vendor_fallback_op(k, e, lcond, a.why)], "vendor pre-flight fallback %s" % k)[0]
         event("vendor-fallback", key=a.qid, host=h, why=a.why)
     elif a.verb == "refused":
+        if getattr(a, "contended", False):
+            # queue-fire-race: the start word lost the queue ref's lease at every ask (start_unanswered's CONTENDED).
+            # A wait: held for this host's next claim as a start lock given up on is (--start-held), and the claim's
+            # attempt is given back (the op's `refund`), so neither the sweep's queue-stuck card nor helm's S6 counts
+            # a start other hosts' writes crowded out as a refused one
+            a.start_held = True
+            a.host_failure = False
+            if not getattr(a, "cls", None):
+                a.cls, a.code = "wait", getattr(a, "code", None) or "queue-contended"
         capped = host_fail_capped(s, a.qid, k, h) if a.host_failure else None
         if capped:
             # the cap (claim-host-failure): ended here, with its card, never handed back to fail on the next host
@@ -20664,12 +20761,15 @@ def cmd_fire(a, ctx):
                 e = {}
             if ledger(e):
                 op, why_text = _refused_settle_op(a, k, e, h, cond)
+                if getattr(a, "contended", False):
+                    op["refund"] = True
                 r = s.do([op], "refused %s on %s" % (k, h))[0]
                 if (r == PARKED or (r == "set" and _as_dict(op.get("fields")).get("state") == "ended")) and not s.offline:
                     park_card(s, k, e, h, why_text, op["at"], code=op.get("code"))
             else:
                 r = s.do([{"op": "refuse", "key": k, "host": h, "at": now(), "why": a.why or "refused", "cond": cond,
                            "start_hold": bool(getattr(a, "start_held", False)),
+                           "refund": bool(getattr(a, "contended", False)),
                            "skip": bool(a.skip_hour or a.host_failure), "host_fail": bool(a.host_failure),
                            "skip_until": cooldown_end(a.why, now(), getattr(a, "refused_at", None)) if not a.host_failure else None,
                            "keep_on": h if branch_live_here(k, records()) else None}], "refused %s on %s" % (k, h))[0]
@@ -23466,6 +23566,8 @@ def main(argv=None):
         sp.add_argument("--refused-at", type=int, default=0)
         sp.add_argument("--host-failure", action="store_true")
         sp.add_argument("--start-held", action="store_true")
+        # queue-fire-race: the start word's write lost the lease at every ask (refused only): held, no attempt spent
+        sp.add_argument("--contended", action="store_true")
         if v == "landed":
             sp.add_argument("--tip", default="")
         if v == "vendor-fallback":

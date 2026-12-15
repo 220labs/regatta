@@ -4883,6 +4883,10 @@ def queue_home():
         return False
 
 
+# dispatch-queue's CONTENDED head (start_unanswered): a start word that lost the queue ref's lease at every ask
+CONTENDED_HEAD = "contended: the queue ref's lease was lost to other hosts' writes"
+
+
 def queue_word(*argv):
     """(rc, out, err) of one dispatch-queue verb; never raises (a word that did not land is said, never a lost run)."""
     try:
@@ -5396,6 +5400,24 @@ def queued_main(argv):
         print("autofinish-run queued: the claim's launchd job's verb (DISPATCH_LABEL unset)", file=sys.stderr)
         return 2
     rc, out, err = queue_word("mine", a.qid, "--label", label, "--json")
+    if rc in (4, 5):
+        # queue-claim-finish-mine (2026-11-26) and queue-fire-race (2026-12-15): `mine` could not tell (4: its write went
+        # unanswered or lost the lease at every ask; 5: its bound or a crash). The claim may still be this job's, so it
+        # goes back queued by its own conditional word, held for this Mac's next claim and any host's (dispatch's
+        # claim_back), never read as stale and left `claimed` with no run until the sweep's stall. A word that lost the
+        # lease at every ask is contention: `--contended` gives the claim's attempt back
+        said = (out or err or "exit %d" % rc)[-200:]
+        contended = CONTENDED_HEAD in (out or "")
+        why = "the queue did not authorize %s (%s); the next step waits for a run to end" % (a.qid, said)
+        brc, bout, berr = queue_word("refused", a.qid, "--label", label, "--why", why[:300], "--start-held",
+                                     "--cls", "wait", "--code", "queue-contended" if contended else "queue-unread",
+                                     *(("--contended",) if contended else ()))
+        if brc == 0 and ": queued" in bout:
+            print("queued again: %s — claimable at this Mac's next claim, and by any host with room (dispatch --queue)" % why)
+        else:
+            print("FAILED: %s; not starting — the queued finish %s is not this start's claim now (%s)"
+                  % (why, a.qid, (bout or berr or "exit %d" % brc)[-160:]))
+        return 0
     if rc:
         print("== a stale queue job: %s is not this job's claim now (%s); not running" % (a.qid, (out or err or "exit %d" % rc)[-200:]))
         queue_word("unreserve", a.qid, "--label", label)
