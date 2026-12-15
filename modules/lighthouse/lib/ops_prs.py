@@ -5,7 +5,11 @@ child_env(), the core as `o.common`). Nothing here runs on its own.
 What it does, each pass of the desk's 10-minute job (after `ops land`), and on `ops prs`:
   watch     every open pull request a `lighthouse/prs.json` query finds (GitHub's search, `is:pr is:open <query>`):
             incoming ones on our repos (`user:<owner>`), ones we sent or were asked on elsewhere (`involves:<login>`,
-            `author:<login>`), any qualifier search takes. No file: the pass is off and says nothing.
+            `author:<login>`), any qualifier search takes. No file: the pass is off and says nothing. A repo a
+            confidential scope holds is never watched, on its own yard too, nor any repo of an owner whose listed
+            repos all are (an employer's org: its unlisted repos too). A pull request labelled `no-agent-review`, or with the word in
+            its description, is left alone (read as answered; the owner's `--round` or go still rounds), and every
+            reply's footer says so.
   notice    a pull request whose activity by someone else changed since its last round: a comment, a review or a
             review comment by a login that is not ours (the registry's machine account, the owner's `helm/mention`
             login, `self`) and not a bot, or a new head commit on a pull request whose author is not ours. Our own
@@ -61,6 +65,11 @@ DEFAULTS = {"queries": [], "self": [], "trusted": [], "trusted_roles": ["OWNER",
             "cooldown_min": 30, "diff_max": 60000}
 SITE = "lighthouse.pr-triage"
 MARK = "<!-- ops-desk: pr %s -->"
+NO_YARD = ""                  # the host the fence is asked for: none, so a confidential scope fences on its own
+                              # yard too (the owner, 2026-12-15: "outside of confidential scopes")
+OPT_OUT = "no-agent-review"   # a label, or the word in the description: the desk leaves the pull request alone
+FOOTER = ("<sub>An agent wrote this review. To turn agent reviews off on this pull request, add the label `%s` "
+          "or put `%s` in its description.</sub>" % (OPT_OUT, OPT_OUT))
 ROUND_TIMEOUT = 900       # s one round's claude -p may take: a pass holds the desk's job while it runs
 REPLY_MAX = 60000         # characters of a reply posted (GitHub refuses a body over 65,536 characters)
 HELD = "held — "          # a round's failure the same for every pull request: it holds the pass, spends no try
@@ -440,7 +449,7 @@ def post(o, slug, n, ans, fp, ours_pr, trust, sha, note=""):
     reply = ans["reply"].strip()
     if len(reply) > REPLY_MAX:
         reply = reply[:REPLY_MAX] + "\n\n…(reply cut at %d characters)" % REPLY_MAX
-    text = "\n\n".join(x for x in (reply, note) if x)
+    text = "\n\n".join(x for x in (reply, note, FOOTER) if x)
     body = text + "\n\n" + (MARK % fp)
     event = ans["event"]
     if ours_pr or event == "NONE":
@@ -629,6 +638,47 @@ def pr_ref(url):
     return (m.group(1), int(m.group(2))) if m else (None, 0)
 
 
+def walls(o, reg, host):
+    """The pass's fence, read once: owner/repo -> (registry key, fenced). Fenced: no pull request's URL (None), a repo
+    a confidential scope holds, or any repo of a walled owner."""
+    by_slug = keys_by_slug(reg)
+    walled = walled_owners(o, reg, host, by_slug)
+
+    def wall(slug):
+        if not slug:
+            return None, True
+        key = by_slug.get(slug.lower())
+        return key, bool(key and o.repo_fenced(key, reg, host)) or slug.split("/")[0].lower() in walled
+    return wall
+
+
+def walled_owners(o, reg, host, by_slug):
+    """GitHub owners every listed repo of which a confidential scope fences here: a pull request on any repo of theirs,
+    listed in the registry or not, is that scope's own (an employer's org). An owner with one open repo beside a
+    confidential one is not walled; its confidential repos are, one by one."""
+    fenced = {}
+    for slug, key in by_slug.items():
+        fenced.setdefault(slug.split("/")[0], []).append(bool(o.repo_fenced(key, reg, host)))
+    return {own for own, fs in fenced.items() if all(fs)}
+
+
+def opted_out(pr):
+    """The pull request asks for no agent review: the label OPT_OUT, or the word in its description."""
+    labels = {str(x.get("name") or "").lower() for x in (pr.get("labels") or []) if isinstance(x, dict)}
+    return OPT_OUT in labels or OPT_OUT in str(pr.get("body") or "").lower()
+
+
+def left_alone(pr, rec, fp, sha, go, only):
+    """True when the pull request opted out and nothing overrides it (the owner's --round, a go not yet spent). It is
+    read as answered, so taking the opt-out away later rounds only on what comes after it; a kept reply is dropped."""
+    if only or (go and go[0] != rec.get("go_spent")) or not opted_out(pr):
+        return False
+    rec["fp"], rec["sha"] = fp, sha
+    for k in ("would", "pending"):
+        rec.pop(k, None)
+    return True
+
+
 def pass_ready(o, say):
     """(rc, None) when the pass is off (0) or refused (3); (0, (cfg, reg, us)) when ready."""
     cfg, why = config(o)
@@ -668,7 +718,7 @@ def prs(o, now=None, dry=False, only=None, say=print):
     if ready is None:
         return rc
     cfg, reg, us = ready
-    machine, host, by_slug = norm_login(reg.get("machine_account")), o.common.host_name(), keys_by_slug(reg)
+    machine, wall = norm_login(reg.get("machine_account")), walls(o, reg, NO_YARD)
     armed, arm_why = o.armed()
     live = armed and not dry
     st = read_state(o)
@@ -689,11 +739,9 @@ def prs(o, now=None, dry=False, only=None, say=print):
 
     for url, item in sorted(found.items(), key=lambda kv: kv[1].get("updated_at") or "", reverse=True):
         slug, n = pr_ref(url)
-        if not slug:
-            continue
-        key = by_slug.get(slug.lower())
-        if key and o.repo_fenced(key, reg, host):
-            continue   # a confidential scope's pull requests are its own yard's
+        key, walled = wall(slug)
+        if walled:
+            continue   # not a pull request, or a confidential scope's (its own yard's too)
         rec = st["prs"].setdefault(url, {})
         new = note_seen(rec, qs, by_q.get(url, ()), st["baseline"], now, only)
         owed = live and ("would" in rec or isinstance(rec.get("pending"), dict))   # a would or a kept reply to act on
@@ -709,6 +757,8 @@ def prs(o, now=None, dry=False, only=None, say=print):
         sha = (pr.get("head") or {}).get("sha") or ""
         rec["updated"] = item.get("updated_at") or pr.get("updated_at")
         trust = trusted(cfg, us, pr, slug)   # judged now: a kept reply posts with today's trust, never its round's
+        if left_alone(pr, rec, fp, sha, go, only):
+            continue
         if live and isinstance(rec.get("pending"), dict):
             if only:   # the owner's round answers the same activity: the kept reply is dropped, never posted twice
                 drop_pending(o, url, fp, rec, "the owner's --round answers it", say)

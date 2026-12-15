@@ -656,7 +656,8 @@ P.run_round = run_round
 # a reply is cut under GitHub's body limit
 del WRITES[:]
 P.post(ops.OPS, "acme/app", 76, {"reply": "x" * 70000, "event": "COMMENT"}, "f", True, None, "")
-check(len(WRITES[0][2]["body"]) < 60100, True, "a reply past GitHub's limit is cut, so its post is not refused")
+check((len(WRITES[0][2]["body"]) < 65536, WRITES[0][2]["body"].count("x") == P.REPLY_MAX), (True, True),
+      "a reply past GitHub's limit is cut, so its post (footer and marker too) is not refused")
 check("reply cut at" in WRITES[0][2]["body"], True, "…and says it was cut")
 
 print("ops prs: the landing review's second fixes")
@@ -955,6 +956,61 @@ text = P.fix_brief("acme/app", 80, U % 80, {"fix_brief": "", "summary": "s"}, Tr
 check(("our own pull request" in text, "refs/pull" in text, "    | s" in text), (True, False, True),
       "our own pull request's brief starts from main and fetches nothing; an empty brief falls back to the summary")
 ANSWER.update(fix_wanted=False, fix_brief="")
+
+print("ops prs: the opt-out and the walled owners")
+cfg()
+fresh()
+ANSWER.update(summary="s", reply="r", event="COMMENT")
+optb = pr(91)
+optb["body"] = "Small fix.\n\nNo-Agent-Review, please."
+world([pr(90, labels=("No-Agent-Review",)), optb, pr(92)], comments={n: [c("acct-stranger", "a")] for n in (90, 91, 92)}, updated="o1")
+run()
+more = {n: [c("acct-stranger", "a"), c("acct-stranger", "b", "2026-12-14T02:00:00Z")] for n in (90, 91, 92)}
+world([pr(90, labels=("No-Agent-Review",)), optb, pr(92)], comments=more, updated="o2")
+rc, out = run()
+check(sorted(w[1] for w in WRITES), ["repos/acme/app/pulls/92/reviews"],
+      "the label or the word in the description (any case) opts a pull request out; the others still round")
+check([P.FOOTER in w[2]["body"] for w in WRITES], [True], "…and every reply's footer says how to opt out")
+world([pr(90), optb, pr(92)], comments=more, updated="o3")
+rc, out = run()
+check(len(ROUNDS), 0, "taking the label away rounds nothing the opt-out already read")
+world([pr(90), optb, pr(92)], comments={**more, 90: more[90] + [c("acct-stranger", "c", "2026-12-14T03:00:00Z")]},
+      updated="o4")
+rc, out = run()
+check([w[1] for w in WRITES], ["repos/acme/app/pulls/90/reviews"], "…the next word after it rounds again")
+world([pr(90, labels=("no-agent-review",)), optb, pr(92)], comments=more, updated="o5")
+rc, out = run(only=U % 91)
+check(len(ROUNDS), 1, "the owner's --round still rounds an opted-out pull request")
+
+reg_before = dict(REG)
+fenced_keys = set()
+ops.repo_fenced = lambda key, reg, host: "confidential" if key in fenced_keys else None
+REG["repos"] = {"corp-a": {"github": "Corp/a"}, "corp-b": {"github": "corp/b"}, "mix-a": {"github": "mix/a"},
+                "mix-b": {"github": "mix/b"}}
+fenced_keys.update(("corp-a", "corp-b", "mix-a"))
+check(P.walled_owners(ops.OPS, REG, "box", P.keys_by_slug(REG)), {"corp"},
+      "an owner whose listed repos are all confidential is walled; one with an open repo beside them is not")
+REG["repos"] = {"acme-secret": {"github": "acme/secret"}}
+fenced_keys.clear()
+fenced_keys.add("acme-secret")
+fresh()
+world([pr(93)], comments={93: [c("acct-stranger", "a")]}, updated="w1")
+run()
+world([pr(93)], comments={93: [c("acct-stranger", "a"), c("acct-stranger", "b", "2026-12-14T02:00:00Z")]}, updated="w2")
+rc, out = run()
+check((len(ROUNDS), "0 rounded" in out), (0, True), "a walled owner's repo the registry does not list is never rounded")
+ops.repo_fenced = lambda key, reg, host: None if host == "box" else ("confidential" if key in fenced_keys else None)
+REG["repos"] = {"acme-app": {"github": "acme/app"}}
+fenced_keys.add("acme-app")
+fresh()
+world([pr(94)], comments={94: [c("acct-stranger", "a")]}, updated="w3")
+run()
+world([pr(94)], comments={94: [c("acct-stranger", "a"), c("acct-stranger", "b", "2026-12-14T02:00:00Z")]}, updated="w4")
+rc, out = run()
+check(len(ROUNDS), 0, "a confidential scope whose yard is this host still fences its repos from the desk")
+REG.clear()
+REG.update(reg_before)
+ops.repo_fenced = lambda key, reg, host: None
 
 
 sys.exit(1 if fails else 0)

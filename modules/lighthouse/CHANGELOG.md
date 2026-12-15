@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- pr-desk S12 (`ops prs`, `lib/ops_prs.py`): a pull request labelled `no-agent-review`, or with the word in its
+  description, is left alone (read as answered, so taking the opt-out away rounds only what comes after; the owner's
+  `--round` or go still rounds), and every reply ends with a footer saying how to opt out. A confidential scope fences the
+  desk on its own yard too, and every repo of a GitHub owner whose listed repos a confidential scope all fences is
+  walled, its unlisted repos included. The watch's queries
+  (the ops host's `prs.json`) become every pull request on the owner's repos and, elsewhere, `involves:` and
+  `review-requested:` for the owner and the machine account (docs/pr-desk-2026-12-14.md).
 - pr-desk S1's landing review (`ops prs`, `lib/ops_prs.py`): a pull request met late is judged from the first read of
   the queries that found it (`ops-prs.json`'s `queries`), so a query added months on rounds no settled thread, and one
   a pass missed (search lag, a query that did not read) still rounds; a refused post keeps the paid reply and the next
