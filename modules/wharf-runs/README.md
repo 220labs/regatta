@@ -1060,7 +1060,8 @@ any do), the run-cap row and the fleet-ssh alias stay the owner's (owed). The ha
 Open scopes without `berths` admit every fleet host: lighthouse's configured hosts, each host a
 `wharf-runs/features` line names, and registered, non-retired nodes whose row on the locally cached
 hosts ref was sampled within a day. Builders are eligible for every open scope's repo, under the open-repo rule
-below (a repo no scope takes stays off them). A repo
+below (a repo no scope takes, the vault's, and one another tenant than the owner's may hold stay off them, so a
+put with a vendor need there is refused rather than queued where no builder claims). A repo
 without `hosts` inherits its scope's berths; `hosts: []` is GitHub-only. Every matching scope
 narrows placement, so an open umbrella cannot hide a confidential scope. A confidential scope
 without `berths` never inherits the fleet: its repos stay on the judging host (its node-local

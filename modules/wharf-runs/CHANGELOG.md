@@ -35,6 +35,17 @@
   `mergeOptions` and every other key still move the trust; a row naming an include also hashes the file it
   names; a config git cannot parse, or one that is not a plain file, is hashed whole.
 
+- berth-builder-tenancy (2026-12-15): berth offers the builder rows for an open repo only where no tenant but the
+  owner's may hold it, as builder-host's `_open_repos` keeps such a repo off every builder's queue-repos and clones
+  (yard-node's `untenanted` over the non-owner tenants; the owner's tenant holds `lighthouse/vault`, on a node also the
+  one `wharf-runs/node/owner-tenant` names). Before, a put with a vendor need for such a repo passed eligibility
+  (berth listed the builders), every builder's `fleet_fence` refused its claim, and it waited queued, carded
+  `queue-unclaimed` or parked "unclaimable". No vault key makes every tenant another's; a tenancy that does not read
+  (no file and no local copy holding an object, JSON null included) or names two owner tenants offers no builder,
+  the codex rows included (fails closed, as builder-host's own list holds nothing). The tenants file is read once a
+  process for both rules (`_tenancy`), a plain file before its local copy as builder-host reads it; a link only
+  through its copy.
+
 - Branch-state vendor pre-flight refusals (a Redesign? question or a Cap park item) take the Claude fallback even
   while a builder draw stands, for a builder's coin draw only: a vendor typed with `--harness`, `--model` or
   `--effort` keeps its arm fault, which its breaker counts, as before. They settle as waits, including an unconfirmed fallback, so

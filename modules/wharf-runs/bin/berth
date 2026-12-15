@@ -10,7 +10,7 @@ the core's scope_of_repo — editable data, because "these rules may change", th
 crossed with the repo's clone `hosts`. Missing clone hosts inherit scope berths; an open scope
 with no berths admits every fleet host (lighthouse/hosts plus registered, non-retired nodes on
 the cached hosts ref sampled within a day, and a host a wharf-runs/features line names; builder rows for an open
-scope's repo, as builder-host's open-repo rule gives each builder every one; this host last). Explicit lists narrow. Then load: the first candidate with a free
+scope's repo no other tenant than the owner's may hold, as builder-host's open-repo rule gives each builder every one; this host last). Explicit lists narrow. Then load: the first candidate with a free
 slot (its own `dispatch --slots`: busy runs under its cap, the one rule for the cap) and a 5-minute
 load per core under `wharf-runs/load-max`; a later one only when every earlier one fails and its
 own load per core is lower than the lightest earlier one's by `wharf-runs/load-margin`. When none
@@ -45,6 +45,7 @@ import math
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -286,39 +287,104 @@ def builder_takes(key, reg):
     except (TypeError, ValueError, AttributeError):
         return False
     vault = (common.config_line("lighthouse/vault") or "").strip().strip("/")
-    return not (vault and (key == vault or key.startswith(vault + "/") or vault.startswith(key + "/")))
+    if vault and (key == vault or key.startswith(vault + "/") or vault.startswith(key + "/")):
+        return False
+    return not other_tenant_holds(key, vault)
 
 
+def other_tenant_holds(key: str, vault: str) -> bool:
+    """Whether a tenant other than the owner's may hold KEY, as builder-host's _open_repos drops such a repo from every
+    builder's queue-repos and clones (berth-builder-tenancy, 2026-12-15: berth offered the builder rows for a repo
+    another tenant holds, so a put with a vendor need passed eligibility, every builder's fleet_fence refused its claim,
+    and the entry waited queued for good). The owner's tenant holds VAULT (on a node also the one
+    `wharf-runs/node/owner-tenant` names); no vault key makes every tenant another's, and a tenancy that does not read,
+    or names more than one owner tenant, holds everything (fails closed, as builder-host's own list holds nothing)."""
+    tenants = _tenancy()["tenants"]
+    if tenants is False:
+        return True
+    if not tenants:
+        return False
+    try:
+        y = yard_mod()
+        y.tenant_entries_of(tenants)
+        owners = [n for n, t in tenants.items() if vault and isinstance(t.get("repos"), list)
+                  and y.tenant_holds(vault, [y.tenant_key(e) for e in t["repos"]])]
+        if sys.platform.startswith("linux"):   # builder-host's on_linux: a node that clones no vault
+            named = (common.config_line("wharf-runs/node/owner-tenant") or "").strip()
+            if re.fullmatch(r"tenant-[0-9a-f]{8}", named) and isinstance(tenants.get(named), dict):
+                owners = sorted(set(owners) | {named})
+        if len(owners) > 1 or owners == ["agy-routing"]:
+            return True
+        return not y.untenanted(key, y.tenant_entries_of({n: t for n, t in tenants.items() if n not in owners}))
+    except Exception:   # noqa: BLE001  # cq: broad-except yard-node's NodeError, a module that will not load: fail closed
+        return True
+
+
+_YARD = []
+
+
+def yard_mod() -> object:
+    """yard-node as a module, loaded once: its tenancy rule (tenant_entries_of, tenant_holds, untenanted), the one
+    builder-host's open set reads."""
+    if not _YARD:
+        _YARD.append(common.load_source("berth_yard_node", str(HERE / "yard-node")))
+    return _YARD[0]
+
+
+# one read a process of the owner's accounts and tenants files: {"tenants": object, None (no file) or False (does not
+# read), "agy": the antigravity confinement, None or False}; the suites clear it between fixtures
 _AGY_HELD = []
 
 
-def antigravity_takes(key):
-    """Whether the owner's routing confinement of its antigravity rows lets an Antigravity builder take KEY (the core's
-    antigravity_confinement, as builder-host's open set reads it). Read once a process; the tenants file's local copy
-    first where tenants.json is a link, never through the link itself (the hooks' trap). A file that does not read gives False (fails
-    closed: the codex builders still take the repo)."""
+def _tenancy() -> dict:
+    """The owner's tenancy as builder-host's tenants() reads it: a plain file before its local copy, each tried in
+    turn, a file that does not parse or holds no object (JSON null included) passed over for the next; where
+    tenants.json is a link, its local copy alone, never through the link itself (the hooks' trap; stricter than
+    builder-host, which reads a link that answers when no copy stands). None: no file at all; False: none reads."""
     if not _AGY_HELD:
         base = common.CONFIG / "lighthouse"
+        copy, live = base / ".tenants.json.last", base / "tenants.json"
+        tenants, seen = None, False
+        # one lstat decides the road and never raises: a lighthouse folder the caller cannot search is unread (fails
+        # closed), never an exception out of candidates (the landing's narrow review)
+        try:
+            st = os.lstat(live)
+        except FileNotFoundError:
+            st = None
+        except OSError:
+            st = False
+        link = st is not None and st is not False and stat.S_ISLNK(st.st_mode)
+        # a Drive link: its local copy, never the link itself (the hooks' trap); a plain file reads first, as
+        # builder-host's tenants() reads it (round 2's review: the copy may be older than a plain file)
+        for p in ([] if st is False else [copy] if link else [live, copy]):
+            if not os.path.lexists(p):
+                continue
+            seen = True
+            try:
+                got = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(got, dict):
+                tenants = got
+                break
+        if tenants is None and (seen or link or st is False):
+            tenants = False   # a file stood and none read as an object, or a link with no local copy: unread
         try:
             accounts = None
             if os.path.lexists(base / "accounts.json"):
                 accounts = json.loads((base / "accounts.json").read_text(encoding="utf-8"))
-            copy, live = base / ".tenants.json.last", base / "tenants.json"
-            tenants = None
-            if live.is_symlink():
-                # a Drive link: its local copy, never the link itself (the hooks' trap); a plain file reads as it is,
-                # as builder-host's tenants() reads it (round 2's review: the copy may be older than a plain file)
-                if not os.path.exists(copy):
-                    raise ValueError("tenants.json is a link and no local copy stands")
-                tenants = json.loads(copy.read_text(encoding="utf-8"))
-            elif os.path.lexists(live):
-                tenants = json.loads(live.read_text(encoding="utf-8"))
-            elif os.path.exists(copy):
-                tenants = json.loads(copy.read_text(encoding="utf-8"))
-            _AGY_HELD.append(common.antigravity_confinement(accounts, tenants))
+            agy = False if tenants is False else common.antigravity_confinement(accounts, tenants)
         except (OSError, ValueError):
-            _AGY_HELD.append(False)
-    held = _AGY_HELD[0]
+            agy = False
+        _AGY_HELD.append({"tenants": tenants, "agy": agy})
+    return _AGY_HELD[0]
+
+
+def antigravity_takes(key):
+    """Whether the owner's routing confinement of its antigravity rows lets an Antigravity builder take KEY (the core's
+    antigravity_confinement, as builder-host's open set reads it). Read once a process (_tenancy). A file that does
+    not read gives False (fails closed; builder_takes drops the codex rows too then, other_tenant_holds)."""
+    held = _tenancy()["agy"]
     if held is False:
         return False
     return held is None or common.confinement_holds(key, held)
