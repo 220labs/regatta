@@ -3294,6 +3294,18 @@ out=$(br narrow "$W7"); check "$?" "3" "at the cap, a capped round below the bar
 has "$out" "below the bar (wharf-runs/build-review-bar), so no round reads their fix: end it clean" "  saying the clean end it owes"
 case "$out" in *"the cap stands"*) echo "  FAIL   the narrow refusal also told it the cap stands"; fails=$((fails+1));; *) echo "  ok     and never also that the cap stands";; esac
 out=$(br end "$W7" --outcome clean); check "$?" "0" "  and the clean end is taken"
+export CLAUDE_CODE_SESSION_ID=barunc; WUC=$(bwt uncommitted)   # logbook #2008, #1117: narrow and end judge one move
+# below_road is the one test narrow (grant_count) and end both read; judged here on the recorded round itself, so the
+# lane a tiny fixture diff falls in (docs_only_end) cannot answer for it. cm comes later in the file
+printf 'true\n' >> "$WUC/tests/test_a.sh"; printf 'e = 1\n' >> "$WUC/a.py"; git -C "$WUC" commit -qam base; rgb "$WUC"
+br round "$WUC" --verdicts "$(vfb 'tests/test_a.sh:1 — [S2] x|WRONG|B')" --fixed 1 --check green >/dev/null
+broad() { python3 -c 'import json, sys; from importlib.machinery import SourceFileLoader as L; b = L("br", sys.argv[1]).load_module()
+print(b.below_road(sys.argv[3], json.load(open(sys.argv[2]))["rounds"][-1], sys.argv[4], "build"))' "$B/build-review" "$(brec "$WUC")" "$WUC" "$BR" 2>&1; }
+check "$(broad)" "True" "a below-bar round, nothing moved since its review: the bar's road is open"
+mkdir -p "$WUC/gated"; printf 'run\n' > "$WUC/gated/x.sh"
+check "$(broad)" "False" "  its fix still uncommitted on a gated path: closed, as end will find it once committed"
+git -C "$WUC" add gated; git -C "$WUC" commit -qm gated
+check "$(broad)" "False" "  committed: still closed, one verdict for narrow and end"
 printf '5\n' > "$K"
 
 echo "-- the build review's round 1: where the below-bar road is closed, the loop grants and ends as before the bar"

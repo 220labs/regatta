@@ -1309,9 +1309,13 @@ def below_road(wt, rnd, repo, phase, prose=False):
     base = base_ref(wt, repo)
     moved = own_moved_paths(wt, base, head, "HEAD")
     gated = gated_paths(wt, base, repo)
-    if moved is None or gated is None:
+    # the fix may still be uncommitted when `narrow` asks (its round recorded the check green on the working tree): the
+    # paths it holds are the move too, or narrow read nothing moved, said "end it clean", and `end`, once the fix was
+    # committed, refused a clean end over the same gated or unnamed paths (logbook #2008, #1117)
+    dirt = dirty_paths(wt, True)
+    if moved is None or gated is None or dirt is None:
         return False
-    moved = [x for x in moved if prose or not PROSE_RE.search(x)]
+    moved = [x for x in dict.fromkeys(moved + dirt) if prose or not PROSE_RE.search(x)]
     if any(is_gated(x, gated) for x in moved):
         return False
     if phase == "finish":

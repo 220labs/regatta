@@ -56,6 +56,9 @@
   verdict (#915); the DIRTY retake names a refused label write, never a push it did not try (#2136).
   `CHECK_CI_WAIT_S` stands in for `--ci-wait`'s minutes in the suites.
 
+- handover-gaps (2026-12-15): `build-review narrow` and `end` judge one move: a below-bar capped round's fix
+  still uncommitted counts its paths as moved (`below_road`), so narrow never says "end it clean" over a gated or
+  unnamed path that `end` then refuses once the fix is committed (logbook #2008, #1117).
 - handover-gaps (2026-12-15): a brief's trailing `## Open feedback` heading, which keel keeps last and a stop doc's
   section is written above, no longer hides its fix round from `handover.fix_round` or `shipqueue.fix_round`
   (logbook #2614).
