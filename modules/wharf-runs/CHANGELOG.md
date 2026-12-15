@@ -221,6 +221,11 @@
   `dispatch --deny-prompting` is its trial reader), drops the key fleet-wide with `off`, no landing needed, should a
   refusal streak end dispatched turns early.
 
+- `check --ci` polls check runs, commit statuses and PR heads through REST, retaining each page's ETag, body and
+  pagination link for 304 responses. PR lookup and mergeability reads use REST too. Required-context buckets,
+  missing-check waits and head verification keep their existing meaning. A rate-limit refusal waits once within
+  the CI deadline (the primary reset, or at least a minute for a secondary limit), then retries a read once;
+  PR writes are never replayed. Captured headers and error bodies stay out of fallback diagnostics.
 - agy-fence-domain (2026-12-14): the owner's Antigravity block in its slot-share `runs.json` is refreshed whatever a
   sweep's length. `dispatch-rc refresh_soon` (cheap: two file reads, a non-blocking lock, at most one detached
   `refresh`) is now called at every count (`peer_slots`, the pending poll's minute room check too) and by a ticker

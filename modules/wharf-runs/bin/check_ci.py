@@ -14,7 +14,7 @@ never a red one).
 
 A PR GitHub reads DIRTY (it conflicts with main) runs no CI (dirty-pr-ci-wait, 2026-12-03: four issue-loop runs each
 waited out the 120-minute window on one, then ran the whole line locally until their lifetime cut them). check reads the
-PR's mergeStateStatus (a read of its own: one that does not answer is no DIRTY, and main's road goes on) and says it at
+PR's REST mergeable_state (a read of its own: one that does not answer is no DIRTY, and main's road goes on) and says it at
 once, never after the window: where main moved and the PR
 reads DIRTY before any push (a ready PR), or where it reads DIRTY with no required context reported yet and this head
 lacks the fetched main on two probes a minute apart (GitHub computes the state after a push, so a head that holds
@@ -58,6 +58,7 @@ import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import core_path
+import ghpoll
 import planmerge
 
 MARK = "<!-- wharf-runs check --ci -->"
@@ -73,7 +74,6 @@ CI_ROUND = "ci-round"
 ROUND_CTX = "check-linux: round"
 LINUX_CTX = "ci/circleci: check-linux"
 FINISHING_TTL = 2 * 3600   # wharf's checkpoint hook's: an older /finish marker is an abandoned finish
-PR_FIELDS = "number,isDraft,headRefOid,body,baseRefName,isCrossRepository,labels"
 CURATED = "curated by `/finish`"
 # check owns this explicit list: CI has no private word list and no overlay marker. Match contract commands
 # exactly, never infer local work from a filename. These cheap commands run beside CI, without a slot: the
@@ -113,6 +113,7 @@ REFUSED_SHAPE_RE = re.compile(r"^command refused: gh .*\(exit -?\d+, ([a-z ]+)\)
 CALL_TIMEOUT = _knob("CHECK_CI_CALL_TIMEOUT", (60.0,))[0] or 60.0
 BACKOFF = _knob("CHECK_CI_BACKOFF", (15.0, 30.0, 60.0))
 RATE_BACKOFF = _knob("CHECK_CI_RATE_BACKOFF", (60.0, 120.0, 300.0))
+RATE_PAUSE_MAX = _knob("CHECK_CI_RATE_PAUSE_MAX", (float("inf"),))[0]   # the suites' cap on run()'s one wait
 # s between the wait's reads: the first for POLL_FAST_S of the wait, the second after it (vendor-ci-wait): every read is
 # two or three gh calls on the login every build on a host shares, and a Linux run takes 30 min to hours, so a read a
 # minute past the first ten costs a verdict at most a minute and cuts a long wait's calls by three quarters
@@ -154,6 +155,12 @@ class WaitedOut(Deadline):
     """The --ci-wait window ended while patient() waited out a refusal that clears by itself (TRANSIENT_REFUSALS): the
     window's end, as a Deadline is to every reader, its words the refusal's (vendor-ci-wait's landing review: raised as a
     plain refusal, a cancelled run's red stood FAILED where the window's end leaves it PENDING)."""
+
+
+class RateLimited(Unavailable):
+    def __init__(self, why, pause):
+        super().__init__(why)
+        self.pause = pause
 
 
 class Dirty(Unavailable):
@@ -283,6 +290,8 @@ class CI:
         self.on_road = False   # CI is this branch's road: under --builder a no-answer from here on is PENDING
         self.jobs = []   # complete()'s local inputs: a signal to this helper stops their groups too (main())
         self.refused = 0   # --builder: refused gh reads tried again on the road (patient)
+        self.rate_waited = False   # one rate-limit wait for the whole CI road, never an outer retry loop
+        self.polls = ghpoll.Polls(self.rest_read)
         self.local_red = []   # complete()'s local inputs that exited non-zero by themselves within their bound: a red
         self.dirty_probed = None
         self.dirty_since = None   # the head a first probe found DIRTY and lacking main: a second probe confirms it
@@ -310,6 +319,26 @@ class CI:
             self.pending = time.monotonic() + max(0.0, secs - (time.time() - t0 if t0 else 0.0))
 
     def run(self, *args, ok=(0,), timeout=None, raw=False, cleanup=False):
+        try:
+            return self._run_once(*args, ok=ok, timeout=timeout, raw=raw, cleanup=cleanup)
+        except RateLimited as e:
+            # Only reads are replayed (gh's multi-request writes may have partially landed), and a cleanup call never
+            # waits: neither may spend the one wait or sleep before it is refused anyway.
+            if self.rate_waited or self.reuse_only or cleanup or not ghpoll.is_read(args):
+                raise
+            self.rate_waited = True
+            end = min(d for d in (self.deadline, self.window_end,
+                                  self.pending if self.on_road else None,
+                                  self.started + self.window_s) if d is not None)
+            pause = min(e.pause, RATE_PAUSE_MAX)
+            if pause >= end - time.monotonic():
+                # the window ends on a rate limit: named as one, as patient()'s WaitedOut is (vendor-ci-wait)
+                raise WaitedOut(str(e)) from None
+            print("check: GitHub rate limit; waiting once for %ds" % round(pause), flush=True)
+            time.sleep(pause)
+        return self._run_once(*args, ok=ok, timeout=timeout, raw=raw, cleanup=cleanup)
+
+    def _run_once(self, *args, ok=(0,), timeout=None, raw=False, cleanup=False):
         timeout = CALL_TIMEOUT if timeout is None else timeout
         if not cleanup:
             deadline = self.deadline
@@ -324,11 +353,16 @@ class CI:
         try:
             p = subprocess.run(args, cwd=self.wt, capture_output=True, text=True,
                                timeout=timeout, stdin=subprocess.DEVNULL,
-                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1"))
+                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1",
+                                        **({"GH_DEBUG": "api"} if args[0] == "gh" else {})))
         except subprocess.TimeoutExpired:
             raise Timeout("command could not answer: %s (timed out)" % call_words(args)) from None
         except OSError as e:
             raise Unavailable("command could not answer: %s (%s)" % (call_words(args), type(e).__name__)) from None
+        if args[0] == "gh" and p.returncode:
+            pause = ghpoll.rate_pause(p.stdout + "\n" + p.stderr, time.time())
+            if pause is not None:
+                raise RateLimited(refused_why(args, p.returncode, "rate limit"), pause)
         if p.returncode not in ok:
             # the call, exit code and fixed gh shape only: output stays captured (a refused remote may echo credentials)
             raise Unavailable(refused_why(args, p.returncode, p.stderr))
@@ -361,6 +395,9 @@ class CI:
                 road = self.builder and self.on_road and str(e).startswith("command refused: gh ")
                 shape = refused_shape(e) if road else None
                 transient = shape in TRANSIENT_REFUSALS
+                if isinstance(e, RateLimited) and not road:
+                    raise   # run() already spent this call's one rate-limit wait; a vendor build's road reads
+                    # it again below while the window lasts, as every transient refusal (vendor-ci-wait)
                 if not isinstance(e, Timeout) and not transient and not (road and self.refused < REFUSED_TRIES):
                     raise
                 if not isinstance(e, Timeout) and not transient:
@@ -395,24 +432,32 @@ class CI:
         except ValueError:
             raise Unavailable("CI response did not read: " + call_words(("gh",) + args)) from None
 
-    def checks(self, number, timeout=None):
-        p = self.gh("pr", "checks", str(number), "--json", "name,bucket,link",
-                    ok=(0, 1, 8), timeout=timeout, raw=True)
-        # Before CI starts, gh exits 1 with this diagnostic and no JSON. Treat only that
-        # response as missing contexts: auth/network errors must still fall back locally.
-        if p.returncode == 1 and not p.stdout.strip() and re.fullmatch(
-                r"no checks reported on the '[^\r\n]+' branch", p.stderr.strip()):
-            return []
-        if p.returncode == 1 and not p.stdout.strip():
-            # an auth or HTTP error: no answer, named as run() names a refusal, never as an unreadable one
-            raise Unavailable(refused_why(("gh", "pr", "checks"), p.returncode, p.stderr))
+    def rest_read(self, *args, **kwargs):
+        p = self.run(*args, ok=(0, 1), **kwargs)
+        if p.returncode:
+            try:
+                status, _, _ = ghpoll.response(p.stdout)
+            except ValueError:
+                status = None
+            if status != 304:
+                raise Unavailable(refused_why(args, p.returncode, p.stderr))
+        return p
+
+    def rest(self, path, timeout=None):
         try:
-            rows = json.loads(p.stdout)
-        except ValueError:
-            raise Unavailable("CI response did not read: gh pr checks") from None
-        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-            raise Unavailable("CI response did not read: gh pr checks")
-        return rows
+            data, _ = self.polls.get("repos/%s/%s" % (self.slug, path), timeout)
+            if not isinstance(data, dict):
+                raise ValueError()
+            return data
+        except (ValueError, KeyError, TypeError):
+            raise Unavailable("CI response did not read: gh api") from None
+
+    def checks(self, number, timeout=None, head=None):
+        try:
+            head = head or self.rest("pulls/%s" % number, timeout)["head"]["sha"]
+            return ghpoll.checks(self.polls, self.slug, head, timeout)
+        except (ValueError, KeyError, TypeError):
+            raise Unavailable("CI response did not read: gh api") from None
 
     def _core(self):
         if self.common is None and core_path.add():
@@ -876,7 +921,7 @@ class CI:
         tree = self.git("rev-parse", "HEAD^{tree}")
         if self.git("rev-parse", head + "^{tree}", ok=(0, 128)) != tree:
             return False
-        rows = self.pend_going(self.patient(self.checks, pr["number"]))
+        rows = self.pend_going(self.patient(self.checks, pr["number"], head=head))
         groups = [[r for r in rows if r.get("name") == n] for n in self.judged_names(names, rows)]
         green = all(g and all(r.get("bucket") == "pass" for r in g) for g in groups)
         reds = [r for g in groups for r in g if r.get("bucket") in {"fail", "cancel", "skipping"}]
@@ -1147,8 +1192,11 @@ class CI:
         except subprocess.TimeoutExpired:
             return -signal.SIGKILL
 
-    def find_pr(self, branch):
-        rows = self.patient(self.data, "pr", "list", "--head", branch, "--state", "open", "--json", PR_FIELDS)
+    def find_pr(self, branch, state="open"):
+        try:
+            rows = self.patient(ghpoll.pulls, self.polls, self.slug, branch, state)
+        except (ValueError, KeyError, TypeError):
+            raise Unavailable("CI response did not read: gh api") from None
         rows = [r for r in rows if r.get("baseRefName") == "main" and r.get("isCrossRepository") is False]
         if len(rows) > 1:
             raise Unavailable("ambiguous PR")
@@ -1262,22 +1310,22 @@ class CI:
             pass   # stale ci-asked fails open; never turns a CI verdict into a failure or fallback
 
     def merge_state(self, number: object) -> str:
-        """GitHub's mergeStateStatus for the PR, a read of its own, so main's head read (same_head) stays as it was:
+        """GitHub's mergeable_state for the PR, a read of its own, so main's head read (same_head) stays as it was:
         "" when it does not answer or read (a refusal is no DIRTY, and the road goes on as before), the --ci-wait
         window's end excepted, which stands."""
         refused = self.refused
         try:
-            pr = self.patient(self.data, "pr", "view", str(number), "--json", "mergeStateStatus")
+            pr = self.patient(self.rest, "pulls/%s" % number)
         except Unavailable as e:
-            if isinstance(e, Deadline) or str(e) == WAIT_EXPIRED:
+            if isinstance(e, (Deadline, RateLimited)) or str(e) == WAIT_EXPIRED:
                 raise
             self.refused = refused   # its refusals are no refusals on the road: --builder's budget is the road's
             return ""
-        return str(pr.get("mergeStateStatus") or "") if isinstance(pr, dict) else ""
+        return str(pr.get("mergeable_state") or "unknown").upper()
 
     def same_head(self, number, head, timeout=None):
-        pr = self.data("pr", "view", str(number), "--json", "headRefOid,state", timeout=timeout)
-        return (pr.get("state") == "OPEN" and pr.get("headRefOid") == head
+        pr = self.rest("pulls/%s" % number, timeout)
+        return (pr.get("state") == "open" and (pr.get("head") or {}).get("sha") == head
                 and self.git("rev-parse", "HEAD") == (self.local_head or head))
 
     def failure_lines(self, row, index):
@@ -1312,20 +1360,8 @@ class CI:
             if not self.patient(self.same_head, number, head):
                 self.head_moved = True
                 return self.failed("CI head moved or PR closed; rerun check for the current head")
-            # gh returns 8 for pending checks and 1 for failures or no checks yet. Missing
-            # required contexts wait; malformed output and command errors are unavailable.
-            try:
-                rows = self.patient(self.checks, number)
-            except Unavailable as e:
-                # ci-dirty-checks-refused (logbook #913): on a PR GitHub reads DIRTY, `gh pr checks` may exit 1 with no
-                # JSON and no "no checks reported" line. A plain refusal there (no fixed shape: not a rate limit, a 5xx,
-                # the network or auth) is read as no context reported, so dirty_seen's two probes judge the DIRTY
-                # road as for an empty list; on a PR that does not read DIRTY it stays the refusal it was
-                if (isinstance(e, Timeout) or not str(e).startswith("command refused: gh pr checks")
-                        or refused_shape(e) or self.merge_state(number) != "DIRTY"):
-                    raise
-                rows = []
-            rows = self.pend_going(rows)
+            # Empty REST lists mean no checks yet. Missing contexts wait; an unreadable response is unavailable.
+            rows = self.pend_going(self.patient(self.checks, number, head=head))
             groups = [[r for r in rows if r.get("name") == n] for n in self.judged_names(names, rows)]
             # A required failure is already a red verdict, even with another context pending
             # or absent. Waiting for both would let a timeout erase it via a local fallback.
@@ -1641,8 +1677,7 @@ class CI:
             if has_asked:
                 self.asked_ci = True
             return self.waited(pr, pr["headRefOid"], names, commands)
-        if not pr and self.patient(self.data, "pr", "list", "--head", branch, "--state", "merged", "--base", "main",
-                                   "--json", "number"):
+        if not pr and self.find_pr(branch, state="merged"):
             # A spent worktree must not recreate its deleted branch or open a stale PR.
             raise Unavailable("branch already landed")
         self.patient(self.git, "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")

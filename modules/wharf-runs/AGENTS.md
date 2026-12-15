@@ -103,6 +103,9 @@ Read `README.md` first: it is the chart. For an agent:
   (answered A: the cleanup is not held off; revisit if `--broken` posts monthly): the private repo's
   `docs/rc-hosts-versions-2026-10-23.md`.
 - check: `bash modules/wharf-runs/tests/check.sh`.
+- A conditional REST poll keeps pagination metadata with its cached body: a 304 may omit Link as well as the
+  body. Dropping that metadata can silently lose required contexts past page one. `test_check_ci` exercises
+  multi-page 304 reuse and separate head caches. prose: the headers GitHub returns vary with the response.
 - Fleet pinning reads canonical and rotated pending-answer batches in every worktree. A row's recorded branch
   owns its intake even after a checkout switches branches; file presence on the currently checked-out branch alone
   cannot protect undelivered feedback. prose: retained intake outlives the consumer process and its checkout.

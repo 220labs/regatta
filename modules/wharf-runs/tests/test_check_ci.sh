@@ -34,7 +34,16 @@ if kind == 'ps':
 with open(os.environ['CI_CALLS'], 'a') as f:
     f.write(json.dumps([kind] + a) + '\n')
 def save(): state.write_text(json.dumps(d))
-def emit(v): print(json.dumps(v))
+rest_kind = None
+def emit(v):
+    if rest_kind == 'checks':
+        conclusion = dict(pending=None, **{'pass': 'success', 'fail': 'failure',
+                                          'cancel': 'cancelled', 'skipping': 'skipped'})
+        v = dict(check_runs=[dict(name=r['name'], status='in_progress' if r['bucket'] == 'pending' else 'completed',
+                                 conclusion=conclusion[r['bucket']], details_url=r['link']) for r in v])
+    if rest_kind:
+        print('HTTP/2.0 200 OK\nContent-Type: application/json\n')
+    print(json.dumps(v))
 def invalid():
     with open(os.environ['CI_INVALID'], 'a') as f: f.write(repr([kind] + a) + '\n')
     sys.exit(2)
@@ -62,6 +71,16 @@ if kind == 'git':
         save(); sys.exit(0)
     os.execv(os.environ['CI_REAL_GIT'], [os.environ['CI_REAL_GIT']] + a)
 if kind != 'gh': invalid()
+if a[:1] == ['api'] and len(a) >= 5 and a[2:5] == ['--method', 'GET', '--include']:
+    if len(a) != 5: invalid()  # conditional requests have dedicated cases below
+    path = a[1]
+    rest_kind = 'api'
+    a = ['rest', path]
+    if '/check-runs?filter=latest&per_page=100&page=1' in path:
+        rest_kind = 'checks'
+        a = ['rest', 'checks']
+    elif path.startswith('repos/example/checks/commits/') and path.endswith('/status?per_page=100&page=1'):
+        emit(dict(statuses=d.get('statuses', []))); sys.exit(0)
 if a == ['api', 'repos/example/checks/branches/main/protection/required_status_checks']:
     if d.get('api_refused'): sys.exit(1)
     emit(d.get('required_rule', {'checks': [{'context': 'mac-tests'}, {'context': 'linux-tests'}]}))
@@ -102,8 +121,9 @@ if a[:1] == ['api'] and len(a) == 2 and a[1].startswith('repos/example/checks/')
         if d.get('annotations_refused'): sys.exit(1)
         emit(d.get('annotations', {}).get(path.split('/')[1], [])); sys.exit(0)
     invalid()
-if len(a) < 2 or a[-2:] != ['--repo', 'example/checks']: invalid()
-a = a[:-2]
+if not rest_kind:
+    if len(a) < 2 or a[-2:] != ['--repo', 'example/checks']: invalid()
+    a = a[:-2]
 branch = 'claude/test/check-ci'
 head = subprocess.check_output([os.environ['CI_REAL_GIT'], 'rev-parse', 'HEAD'], text=True).strip()
 remote_head = d.get('pr_head', d.get('pushed_head', d.get('initial_head', head)))
@@ -115,14 +135,19 @@ def dirty():
     if not d.get('dirty'): return False
     return subprocess.run([os.environ['CI_REAL_GIT'], 'merge-base', '--is-ancestor', 'refs/remotes/origin/main',
                            remote_head], capture_output=True).returncode != 0
-fields = 'number,isDraft,headRefOid,body,baseRefName,isCrossRepository,labels'
-if a == ['pr', 'list', '--head', branch, '--state', 'open', '--json', fields]:
+def pull(sha=remote_head, **extra):
+    p = dict(number=17, draft=d.get('draft', False), state='open',
+             head=dict(sha=sha, ref=branch, repo=dict(full_name='example/checks')),
+             base=dict(ref='main'), labels=d.get('labels', []))
+    p.update(extra)
+    return p
+query = 'head=example%3Aclaude%2Ftest%2Fcheck-ci&state=STATE&base=main&per_page=100&page=1'
+if a == ['rest', 'repos/example/checks/pulls?' + query.replace('STATE', 'open')]:
     if d.get('offline'): sys.exit(1)
     body = d.get('body', 'curated by `/finish`' if d.get('ready') else '<!-- wharf-runs check --ci -->')
-    emit([dict(number=17, isDraft=d.get('draft', False), headRefOid=remote_head, body=body,
-               baseRefName='main', isCrossRepository=False, labels=d.get('labels', []))] if d.get('pr') else [])
-elif a == ['pr', 'list', '--head', branch, '--state', 'merged', '--base', 'main', '--json', 'number']:
-    emit([dict(number=5)] if d.get('landed') else [])
+    emit([pull(body=body)] if d.get('pr') else [])
+elif a == ['rest', 'repos/example/checks/pulls?' + query.replace('STATE', 'closed')]:
+    emit([pull(merged_at='2026-12-01T00:00:00Z')] if d.get('landed') else [])
 elif a == ['label', 'create', 'hold', '--color', 'B60205', '--description', 'automerge stays off while set']:
     sys.exit(1)  # an existing label, as the real gh returns
 elif a == ['label', 'create', 'ci-asked', '--color', '0E8A16', '--description', 'check asked for CI on a held PR']:
@@ -164,24 +189,20 @@ elif a[:2] == ['pr', 'create']:
     if d.get('create_label_refused'):
         d.update(pr=True, draft=True, held=False, body=body, labels=[]); save(); sys.exit(1)
     d.update(pr=True, draft=True, held=True, asked=True, body=body, labels=[dict(name='hold'), dict(name='ci-asked')]); save()
-elif a == ['pr', 'view', '17', '--json', 'mergeStateStatus']:
-    # a read of its own (dirty-pr-ci-wait): main's head read keeps its fields, and a refusal here is no DIRTY
-    d['merge_views'] = d.get('merge_views', 0) + 1; save()
-    if d.get('merge_view_refused'):
-        print('HTTP 502 ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr); sys.exit(1)
-    if d.get('merge_states'):   # GitHub's lazy answers in turn (UNKNOWN first), then the PR's own state
-        emit(dict(mergeStateStatus=d['merge_states'].pop(0))); save(); sys.exit(0)
-    emit(dict(mergeStateStatus='DIRTY' if dirty() else 'CLEAN'))
-elif a == ['pr', 'view', '17', '--json', 'headRefOid,state']:
+elif a == ['rest', 'repos/example/checks/pulls/17']:
     if d.get('head_view_refused'): sys.exit(1)
+    d['merge_views'] = d.get('merge_views', 0) + 1
+    merge_state = ('unknown' if d.get('merge_view_refused') else
+                   d['merge_states'].pop(0).lower() if d.get('merge_states') else
+                   'dirty' if dirty() else 'clean')
     d['views'] = d.get('views', 0) + 1
     if d.get('main_moves_to') and not d.get('main_moved'):
         subprocess.check_call([os.environ['CI_REAL_GIT'], 'update-ref', 'refs/remotes/origin/main', d['main_moves_to']])
         d['main_moved'] = True
     save()
     moved = d.get('moved') or (d.get('moved_after') and d['views'] >= 2)
-    emit(dict(headRefOid='other-head' if moved else remote_head, state='OPEN'))
-elif a == ['pr', 'checks', '17', '--json', 'name,bucket,link']:
+    emit(pull(sha='other-head' if moved else remote_head, mergeable_state=merge_state))
+elif a == ['rest', 'checks']:
     if d.get('kill_helper') and d.get('pushed'):
         # an outside kill of the helper (the low-memory killer) once the head is pushed: its caller is the helper
         import signal; os.kill(os.getppid(), signal.SIGKILL); sys.exit(1)
@@ -190,21 +211,20 @@ elif a == ['pr', 'checks', '17', '--json', 'name,bucket,link']:
         msg = d.get('checks_stderr', 'HTTP 503')
         print(msg + ' ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr); sys.exit(1)
     if d.get('checks_malformed'):
+        print('HTTP/2.0 200 OK\nContent-Type: application/json\n')
         print(d['checks_malformed']); sys.exit(0)
     if (d.get('dirty') or d.get('dirty_views')) and dirty():
         # GitHub runs no workflow for a PR that conflicts with its base
         d['dirty_polls'] = d.get('dirty_polls', 0) + 1; save()
-        if d.get('dirty_checks_refused'):   # gh's refusal with no JSON and no "no checks reported" line (#913)
-            print('unclassified refusal ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr); sys.exit(1)
-        print("no checks reported on the '%s' branch" % branch, file=sys.stderr); sys.exit(1)
+        emit([]); sys.exit(0)
     if not d.get('pushed') and not d.get('pre_green'):
-        emit([dict(name='mac-tests', bucket='pending', link='')]); sys.exit(8)
+        emit([dict(name='mac-tests', bucket='pending', link='')]); sys.exit(0)
     d['polls'] = d.get('polls', 0) + 1; save()
     if d.get('slow') or d['polls'] <= d.get('slow_polls', 0) or d['polls'] >= d.get('slow_from', float('inf')):
         import time; time.sleep(60)
     if os.environ.get('CI_WAIT_SEEN'): Path(os.environ['CI_WAIT_SEEN']).touch()
     if d.get('no_checks') or d['polls'] <= d.get('no_checks_polls', 0):
-        print("no checks reported on the '%s' branch" % branch, file=sys.stderr); sys.exit(1)
+        emit([]); sys.exit(0)
     text = subprocess.run([os.environ['CI_REAL_GIT'], 'show', 'origin/main:.github/main-protection.json'],
                           text=True, capture_output=True).stdout
     rule = (json.loads(text)['required_status_checks'] if text else d.get('required_rule',
@@ -221,13 +241,12 @@ elif a == ['pr', 'checks', '17', '--json', 'name,bucket,link']:
         rows.append(dict(name='suite (broken)', bucket='fail', link='https://github.com/example/checks/actions/runs/10/job/21'))
         if d.get('other_pending'): rows[1]['bucket'] = 'pending'
         if d.get('other_missing'): rows.pop(1)
-        emit(rows); sys.exit(1)
+        emit(rows); sys.exit(0)
     for i, (bucket, link) in enumerate(d.get('rows', [])):
         rows[i].update(bucket=bucket, link=link)
     if d.get('missing'): rows.pop()
     if d.get('skipped'): rows[0]['bucket'] = 'skipping'
     emit(rows)
-    if any(r['bucket'] == 'fail' for r in rows): sys.exit(1)
 elif a[:2] == ['run', 'view'] and a[2].isdigit() and a[3:4] == ['--log-failed'] and (
         len(a) == 4 or (len(a) == 6 and a[4] == '--job' and a[5].isdigit())):
     if d.get('head_after_log') == 'moved':
@@ -664,9 +683,9 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         self.env['CHECK_CI_BACKOFF'] = '0'   # a refused read is tried again first (the next case): no pause here
         # a 5xx is waited out while the window lasts (vendor-ci-wait): 3 s stand in for --ci-wait's minutes
         for state, args, why, wait_s in (
-                ({'checks_error': True}, (), 'command refused: gh pr checks (exit 1, server error)', '3'),
+                ({'checks_error': True}, (), 'command refused: gh api (exit 1, server error)', '3'),
                 ({'checks_error': True, 'checks_stderr': 'gh: not logged into any GitHub hosts'}, (),
-                 'command refused: gh pr checks (exit 1, auth)', None),
+                 'command refused: gh api (exit 1, auth)', None),
                 ({}, ('--ci-wait', '0'), 'no CI verdict within --ci-wait', None)):
             with self.subTest(why=why):
                 if wait_s:
@@ -711,7 +730,7 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         # view` refused on a rate limit; one clears by itself, so the wait reads it out past REFUSED_TRIES (3), at its
         # own longer pauses, and the verdict that follows stands
         self.builder_contract()
-        self.env.update(CHECK_CI_BACKOFF='0', CHECK_CI_RATE_BACKOFF='0')
+        self.env.update(CHECK_CI_BACKOFF='0', CHECK_CI_RATE_BACKOFF='0', CHECK_CI_RATE_PAUSE_MAX='0')
         self.set_state(pr=True, checks_errors=5,
                        checks_stderr='You have exceeded a secondary rate limit (HTTP 403)')
         p = self.run_check('--builder')
@@ -725,7 +744,7 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         p = self.run_check('--builder')
         self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
         last = (self.out / 'summary').read_text().splitlines()[-1]
-        self.assertTrue(last.startswith('PENDING CI — command refused: gh pr checks (exit 1, auth)'), last)
+        self.assertTrue(last.startswith('PENDING CI — command refused: gh api (exit 1, auth)'), last)
         self.assertTrue(last.endswith('the queue looks at CI again by itself'), last)
         self.assertEqual(json.loads(self.state.read_text())['errs'], 4)
 
@@ -739,15 +758,16 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         from unittest.mock import patch
         tick, pauses = [0], []
         def sleep(seconds): pauses.append(seconds); tick[0] += seconds
-        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
         with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
             ci = m.CI(self.wt, self.out, 11, False)
             ci.slug = 'example/checks'
             with self.assertRaises(m.Deadline):
                 ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
         self.assertEqual(pauses, [15.0] * 40 + [60.0])   # 600 s at 15, then the window's last minute at 60
-        # and the refusals' pauses: a rate limit's own, a 5xx's BACKOFF
-        for stderr_msg, want in (('API rate limit exceeded (HTTP 403)', [60.0, 120.0, 300.0, 300.0]),
+        # and the refusals' pauses: a rate limit's own (run()'s one wait for the read, the limit's 60 s with no reset
+        # header, then patient()'s RATE_BACKOFF), a 5xx's BACKOFF
+        for stderr_msg, want in (('API rate limit exceeded (HTTP 403)', [60.0, 60.0, 120.0, 300.0]),
                                  ('HTTP 502 Bad Gateway', [15.0, 30.0, 60.0, 60.0])):
             self.set_state(pr=True, pushed=True, checks_errors=4, checks_stderr=stderr_msg)
             tick[0], pauses[:] = 0, []
@@ -1846,7 +1866,7 @@ First step description.
         p = self.run_check('--ci-pending', '30')
         self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
         self.assertEqual((self.out / 'summary').read_text().splitlines()[-1],
-                         "PENDING CI — command refused: gh pr checks (exit 1, server error): local inputs passed, the verdict on head "
+                         "PENDING CI — command refused: gh api (exit 1, server error): local inputs passed, the verdict on head "
                          "%s (on origin, its PR open) is owed" % self.g('rev-parse', 'HEAD')[:12])
         self.assertTrue(json.loads(self.state.read_text()).get('pushed'))
         self.assertFalse((self.root / 'local').exists())
@@ -1855,11 +1875,11 @@ First step description.
         # local line answers, inside the window
         self.set_state(pr=True, checks_error=True)
         p = self.local('--ci-pending', '30')
-        self.assertIn('(command refused: gh pr checks (exit 1, server error))', p.stdout)
+        self.assertIn('(command refused: gh api (exit 1, server error))', p.stdout)
         (self.root / 'local').unlink()
         self.set_state(pr=True, offline=True)
         p = self.local('--ci-pending', '30')
-        self.assertIn('(command refused: gh pr list (exit 1))', p.stdout)
+        self.assertIn('(command refused: gh api (exit 1))', p.stdout)
         self.assertIn("runs under --ci-pending's window", p.stdout)
 
     def test_ci_pending_fallback_line_past_the_linger_is_pending(self):
@@ -2157,7 +2177,7 @@ First step description.
                 ci.slug = 'example/checks'
                 tick = [0]
                 def sleep(seconds): tick[0] += seconds
-                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
                 with patch.object(m, 'time', clock):
                     if not state.get('pending_once'):
                         with self.assertRaises(m.Unavailable): ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
@@ -2177,7 +2197,7 @@ First step description.
                 self.set_state(pr=existing, pre_green=True, no_checks_polls=2)
                 tick = [0]
                 def sleep(seconds): tick[0] += seconds
-                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
                 argv = ['check_ci.py', str(self.wt), str(self.out), '1', '0']
                 with patch.dict(os.environ, self.env, clear=True), patch.object(sys, 'argv', argv), \
                      patch.object(m, 'time', clock):
@@ -2202,7 +2222,7 @@ First step description.
                 argv = ['check_ci.py', str(self.wt), str(self.out), '1', '0']
                 # Patch only this module's clock: patching time.sleep globally also counts
                 # subprocess.wait's short process-reaping sleeps as CI polling on a busy Mac.
-                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
                 with patch.dict(os.environ, self.env, clear=True), patch.object(sys, 'argv', argv), \
                      patch.object(m, 'time', clock):
                     self.assertEqual(m.main(), 1)
@@ -2382,9 +2402,9 @@ First step description.
         real_run = m.CI.run
         api_calls, checks_calls = [0], [0]
         def counting_run(ci_self, *args, **kwargs):
-            if args[:3] == ('gh', 'pr', 'checks'):
+            if args[:2] == ('gh', 'api') and '/check-runs?filter=latest' in args[2]:
                 checks_calls[0] += 1
-            elif args[:2] == ('gh', 'api'):
+            elif args[:2] == ('gh', 'api') and '--include' not in args:
                 api_calls[0] += 1
                 if checks_calls[0] >= 3 and '/annotations' in args[2]:
                     raise m.Unavailable('command refused: gh api (exit 1)')
@@ -2416,7 +2436,7 @@ First step description.
                 self.out.mkdir(exist_ok=True)
                 tick = [0.0]
                 def sleep(seconds): tick[0] += seconds
-                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
                 real_run = m.CI.run
                 def slow_run(ci_self, *args, **kwargs):
                     if args[:1] == ('gh',):
@@ -2567,7 +2587,7 @@ First step description.
                 self.set_state(pr=True, pushed=True, rows=[row], jobs={'30': self.UNSTARTED})
                 real_run = m.CI.run
                 def fake_run(ci_self, *args, **kwargs):
-                    if args[:2] == ('gh', 'api'):
+                    if args[:2] == ('gh', 'api') and ('/actions/' in args[2] or '/annotations' in args[2]):
                         if exc_kind == 'timeout' or (exc_kind == 'notes_timeout' and 'annotations' in args[2]):
                             raise m.Timeout('command could not answer: gh api (timed out)')
                         if exc_kind == 'deadline':
@@ -2791,7 +2811,7 @@ First step description.
             ci.slug = 'example/checks'
             tick = [0]
             def sleep(seconds): tick[0] += seconds
-            clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+            clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
             with patch.object(m, 'time', clock):
                 self.assertEqual(ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests']), 0)
         self.assertEqual(json.loads(self.state.read_text())['polls'], 2)
@@ -2889,7 +2909,7 @@ First step description.
         p = subprocess.Popen(['bash', str(B / 'check'), str(self.wt), '--ci', '--out', str(self.out)],
                              env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         for _ in range(600):
-            if any(e[:3] == ['gh', 'pr', 'checks'] for e in self.events()): break
+            if any(e[:2] == ['gh', 'api'] and '/check-runs?filter=latest' in e[2] for e in self.events()): break
             time.sleep(0.1)
         p.send_signal(signal.SIGTERM)
         out, err = p.communicate(timeout=60)
@@ -2917,7 +2937,7 @@ First step description.
         self.out.mkdir(exist_ok=True)
         tick = [0]
         def sleep(seconds): tick[0] += seconds
-        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
         argv = ['check_ci.py', str(self.wt), str(self.out), minutes, merge]
         with patch.dict(os.environ, self.env, clear=True), patch.object(sys, 'argv', argv), \
              patch.object(m, 'time', clock), patch.object(m, 'CALL_TIMEOUT', call_timeout):
@@ -2955,7 +2975,7 @@ First step description.
         self.set_state(pr=True, pushed=True, checks_error=True)
         tick = [0]
         def sleep(seconds): tick[0] += seconds
-        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
         with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
             ci = m.CI(self.wt, self.out, 1, False)
             ci.slug = 'example/checks'
@@ -2963,12 +2983,12 @@ First step description.
                 ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
         # a 503 with no JSON is a refusal, its exit code named: final, never waited on
         self.assertNotIsInstance(e.exception, m.Timeout)
-        self.assertEqual(str(e.exception), 'command refused: gh pr checks (exit 1, server error)')
+        self.assertEqual(str(e.exception), 'command refused: gh api (exit 1, server error)')
         self.assertEqual(tick[0], 0)
         # and through check, a refused gh: the local line, said once, never a retry
         self.set_state(pr=True, offline=True)
         p = self.local('--ci')
-        self.assertIn('(command refused: gh pr list (exit 1))', p.stdout)
+        self.assertIn('(command refused: gh api (exit 1))', p.stdout)
         self.assertNotIn('trying again', p.stdout)
 
     def test_red_then_timeout_stays_red(self):
@@ -3012,7 +3032,7 @@ First step description.
         self.set_state(pr=True, pushed=True, pending_once=True, slow_from=2)
         tick = [0]
         def sleep(seconds): tick[0] += seconds
-        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
         with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock), \
              patch.object(m, 'CALL_TIMEOUT', 5.0):
             ci = m.CI(self.wt, self.out, 1, False)
@@ -3028,7 +3048,7 @@ First step description.
         m = self.ci_module()
         tick = [100]
         def sleep(seconds): tick[0] += seconds
-        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
         from unittest.mock import patch
         ci = m.CI(self.wt, self.out, 1, False)
         ci.started, ci.deadline, ci.window_end = 0, None, 150
@@ -3280,7 +3300,7 @@ First step description.
                 shutil.rmtree(self.out, ignore_errors=True)
                 p = self.run_check('--ci')
                 self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
-                why = 'command refused: gh pr list (exit 1)' if road == 'offline' else 'no .github/ci/share.sh line or .github/ci/line to compare'
+                why = 'command refused: gh api (exit 1)' if road == 'offline' else 'no .github/ci/share.sh line or .github/ci/line to compare'
                 line = ('check: CI unavailable (%s) and this host has no room (1 %% free, under 10 %%' % why)
                 self.assertIn(line, p.stdout)
                 self.assertIn('; no local fallback', p.stdout)
@@ -3300,7 +3320,7 @@ First step description.
         self.set_state(pr=True, offline=True)
         p = self.run_check('--ci')
         self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
-        self.assertIn('check: CI unavailable (command refused: gh pr list (exit 1)) and this host has no room '
+        self.assertIn('check: CI unavailable (command refused: gh api (exit 1)) and this host has no room '
                       '(load 11.4 on 4 cores, over 1.5 per core); no local fallback', p.stdout)
         self.assertNotIn('falling back', p.stdout)
         last = (self.out / 'summary').read_text().splitlines()[-1]
@@ -3329,7 +3349,7 @@ First step description.
     def test_headroom_cannot_tell_falls_back(self):
         self.env['HEADROOM_SAMPLE'] = 'unreadable'
         self.set_state(pr=True, offline=True)
-        self.assertIn('(command refused: gh pr list (exit 1))', self.local('--ci').stdout)
+        self.assertIn('(command refused: gh api (exit 1))', self.local('--ci').stdout)
 
     def test_guarded_repo_uses_local(self):
         self.registry.write_text(json.dumps({'guarded': [self.wt.name]}))
@@ -3400,7 +3420,7 @@ First step description.
             ci.slug = 'example/checks'
             with self.assertRaises(m.Timeout) as e:
                 ci.checks(17)
-        self.assertEqual(str(e.exception), 'command could not answer: gh pr checks (timed out)')
+        self.assertEqual(str(e.exception), 'command could not answer: gh api (timed out)')
 
     # a confidential scope's repo whose PR CI runs its whole check line (the owner, 2026-11-27: "ci yes")
     def main_declares(self, line, agents=None, workflow=None, share=False):
@@ -3457,29 +3477,29 @@ First step description.
         m = self.ci_module()
         self.out.mkdir()
         cases = (
-            ('HTTP 503 https://secret.example.invalid/private', 'command refused: gh pr checks (exit 1, server error)'),
-            ('GraphQL: Something went wrong while executing your query', 'command refused: gh pr checks (exit 1, server error)'),
-            ('gh: API rate limit exceeded for acct (HTTP 403)', 'command refused: gh pr checks (exit 1, rate limit)'),
-            ('HTTP 429 Too Many Requests', 'command refused: gh pr checks (exit 1, rate limit)'),
-            ('gh: To get started with GitHub CLI, please run:  gh auth login', 'command refused: gh pr checks (exit 1, auth)'),
-            ('HTTP 401: Bad credentials', 'command refused: gh pr checks (exit 1, auth)'),
-            ('HTTP 403: Resource not accessible by personal access token', 'command refused: gh pr checks (exit 1, auth)'),
-            ('error connecting to api.github.com', 'command refused: gh pr checks (exit 1, network)'),
-            ('gh: token expired for api.github.com', 'command refused: gh pr checks (exit 1, auth)'),
-            ('gh: revoked access token', 'command refused: gh pr checks (exit 1, auth)'),
-            ('unclassified failure at https://secret.example.invalid/private', 'command refused: gh pr checks (exit 1)'),
-            ('unclassified failure at https://secret.example.invalid/pull/503', 'command refused: gh pr checks (exit 1)'),
-            ('unclassified failure at https://secret.example.invalid/pull/403', 'command refused: gh pr checks (exit 1)'),
-            ('unclassified failure at https://secret.example.invalid/pull/429', 'command refused: gh pr checks (exit 1)'),
-            ('unclassified token note at https://secret.example.invalid/private', 'command refused: gh pr checks (exit 1)'),
-            ("failed to get token: invalid character 'x' looking for beginning of value", 'command refused: gh pr checks (exit 1)'),
-            ('could not parse token: invalid JSON', 'command refused: gh pr checks (exit 1)'),
+            ('HTTP 503 https://secret.example.invalid/private', 'command refused: gh api (exit 1, server error)'),
+            ('GraphQL: Something went wrong while executing your query', 'command refused: gh api (exit 1, server error)'),
+            ('gh: API rate limit exceeded for acct (HTTP 403)', 'command refused: gh api (exit 1, rate limit)'),
+            ('HTTP 429 Too Many Requests', 'command refused: gh api (exit 1, rate limit)'),
+            ('gh: To get started with GitHub CLI, please run:  gh auth login', 'command refused: gh api (exit 1, auth)'),
+            ('HTTP 401: Bad credentials', 'command refused: gh api (exit 1, auth)'),
+            ('HTTP 403: Resource not accessible by personal access token', 'command refused: gh api (exit 1, auth)'),
+            ('error connecting to api.github.com', 'command refused: gh api (exit 1, network)'),
+            ('gh: token expired for api.github.com', 'command refused: gh api (exit 1, auth)'),
+            ('gh: revoked access token', 'command refused: gh api (exit 1, auth)'),
+            ('unclassified failure at https://secret.example.invalid/private', 'command refused: gh api (exit 1)'),
+            ('unclassified failure at https://secret.example.invalid/pull/503', 'command refused: gh api (exit 1)'),
+            ('unclassified failure at https://secret.example.invalid/pull/403', 'command refused: gh api (exit 1)'),
+            ('unclassified failure at https://secret.example.invalid/pull/429', 'command refused: gh api (exit 1)'),
+            ('unclassified token note at https://secret.example.invalid/private', 'command refused: gh api (exit 1)'),
+            ("failed to get token: invalid character 'x' looking for beginning of value", 'command refused: gh api (exit 1)'),
+            ('could not parse token: invalid JSON', 'command refused: gh api (exit 1)'),
         )
         for stderr_msg, want in cases:
             with self.subTest(stderr_msg=stderr_msg):
                 self.set_state(pr=True, pushed=True, checks_error=True, checks_stderr=stderr_msg)
                 with patch.dict(os.environ, self.env, clear=True):
-                    ci = m.CI(self.wt, self.out, 1, False)
+                    ci = m.CI(self.wt, self.out, 1, False, reuse_only=True)
                     ci.slug = 'example/checks'
                     with self.assertRaises(m.Unavailable) as e:
                         ci.checks(17)
@@ -3493,15 +3513,15 @@ First step description.
         # and through check --builder, the fixed shape reaches PENDING CI without echoing stderr; a rate limit or a
         # 5xx is waited out until the window ends (vendor-ci-wait: 3 s stand in for its minutes), then names its cause
         self.builder_contract()
-        self.env.update(CHECK_CI_BACKOFF='0', CHECK_CI_RATE_BACKOFF='0', CHECK_CI_WAIT_S='3')
+        self.env.update(CHECK_CI_BACKOFF='0', CHECK_CI_RATE_BACKOFF='0', CHECK_CI_RATE_PAUSE_MAX='0', CHECK_CI_WAIT_S='3')
         for stderr_msg, shape in (('gh: not logged into any GitHub hosts', 'auth'),
-                                  ('You have exceeded a secondary rate limit (HTTP 403)', 'rate limit'),
+                                  ('You have exceeded a secondary rate limit (HTTP 403)\nX-RateLimit-Reset: 0', 'rate limit'),
                                   ('HTTP 502 Bad Gateway', 'server error')):
             self.set_state(pr=True, checks_error=True, checks_stderr=stderr_msg)
             p = self.run_check('--builder')
             self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
             summary = (self.out / 'summary').read_text()
-            self.assertIn('PENDING CI — command refused: gh pr checks (exit 1, %s)' % shape, summary)
+            self.assertIn('PENDING CI — command refused: gh api (exit 1, %s)' % shape, summary)
             self.assertNotIn(self.env['GH_TOKEN'], p.stdout + p.stderr + summary)
 
     def test_follows_a_workflow_with_a_non_ascii_name(self):
@@ -3626,6 +3646,161 @@ First step description.
         summary = (self.out / 'summary').read_text() if (self.out / 'summary').exists() else ''
         self.assertNotEqual(rc, 76, summary)
         self.assertNotIn('PENDING CI', summary)
+
+    def test_rest_checks_statuses_buckets_and_links(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.slug = 'example/checks'
+        outcomes = [('success', 'pass'), ('failure', 'fail'), ('timed_out', 'fail'),
+                    ('action_required', 'fail'), ('cancelled', 'cancel'), ('skipped', 'skipping'),
+                    ('neutral', 'skipping'), ('stale', 'pending'), ('startup_failure', 'pending'), (None, 'pending')]
+        runs = [dict(name=str(i), status='completed', conclusion=conclusion,
+                     details_url='https://example.invalid/run/%s' % i) for i, (conclusion, _) in enumerate(outcomes)]
+        runs.append(dict(name='queued', status='queued', conclusion='success', details_url=''))
+        statuses = [dict(context='status-' + s, state=s, target_url='https://example.invalid/status')
+                    for s in ('success', 'failure', 'error', 'pending')]
+        def read(*args, **kwargs):
+            path = args[2]
+            body = dict(check_runs=runs) if '/check-runs?' in path else dict(statuses=statuses)
+            return subprocess.CompletedProcess(args, 0, 'HTTP/2.0 200 OK\r\n\r\n' + json.dumps(body), '')
+        with patch.object(ci, 'run', read):
+            rows = ci.checks(17, head='abc')
+        self.assertEqual([r['bucket'] for r in rows], [v for _, v in outcomes] +
+                         ['pending', 'pass', 'fail', 'fail', 'pending'])
+        self.assertEqual(rows[0]['link'], 'https://example.invalid/run/0')
+        self.assertEqual(rows[-1]['link'], 'https://example.invalid/status')
+
+    def test_rest_conditional_pages_keep_body_link_and_head_identity(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.slug = 'example/checks'
+        calls = []
+        def read(*args, **kwargs):
+            calls.append(args)
+            path = args[2]
+            tag = '"%s"' % path
+            if '--header' in args:
+                self.assertEqual(args[-1], 'If-None-Match: ' + tag)
+                return subprocess.CompletedProcess(args, 1, 'HTTP/2.0 304 Not Modified\r\n\r\n', '')
+            page2 = path.endswith('page=2')
+            if '/check-runs?' in path:
+                body = dict(check_runs=[dict(name='second' if page2 else 'first', status='completed',
+                                            conclusion='success', details_url='')])
+                link = '' if page2 else 'Link: <https://api.github.com/next>; rel="next"\r\n'
+            else:
+                body, link = dict(statuses=[]), ''
+            return subprocess.CompletedProcess(args, 0, 'HTTP/2.0 200 OK\r\nETag: ' + tag + '\r\n' +
+                                               link + '\r\n' + json.dumps(body), '')
+        with patch.object(ci, 'run', read):
+            first = ci.checks(17, head='abc')
+            self.assertEqual(ci.checks(17, head='abc'), first)
+            self.assertEqual(ci.checks(17, head='def'), first)
+        self.assertEqual([r['name'] for r in first], ['first', 'second'])
+        self.assertEqual(len(calls), 9)
+        self.assertTrue(all('--header' in a for a in calls[3:6]))
+        self.assertTrue(all('--header' not in a for a in calls[6:]))
+
+    def test_rest_304_without_cache_and_incomplete_pages_refuse(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        for body in ('HTTP/2.0 304 Not Modified\n\n', 'HTTP/2.0 200 OK\n\n{}',
+                     'HTTP/2.0 200 OK\n\n{"check_runs":[null]}',
+                     'HTTP/2.0 200 OK\nLink: <https://example.invalid/next>; rel="next"\n\n{"check_runs":[]}'):
+            with self.subTest(body=body):
+                ci = m.CI(self.wt, self.out, 1, False)
+                ci.slug = 'example/checks'
+                with patch.object(ci, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 0, body, '')):
+                    with self.assertRaises(m.Unavailable):
+                        ci.checks(17, head='abc')
+
+    def test_rest_304_at_exhausted_budget_is_still_usable(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.slug = 'example/checks'
+        first = subprocess.CompletedProcess([], 0, 'HTTP/2.0 200 OK\nETag: "pr"\n\n{"state":"open"}', '')
+        unchanged = subprocess.CompletedProcess([], 1,
+            'HTTP/2.0 304 Not Modified\nX-RateLimit-Remaining: 0\n\n', 'gh: Not Modified (HTTP 304)')
+        with patch.object(m.subprocess, 'run', side_effect=[first, unchanged]) as run:
+            self.assertEqual(ci.rest('pulls/17'), dict(state='open'))
+            self.assertEqual(ci.rest('pulls/17'), dict(state='open'))
+        self.assertFalse(ci.rate_waited)
+        self.assertIn('If-None-Match: "pr"', run.call_args.args[0])
+
+    def test_rest_pull_filter_and_encoding(self):
+        m = self.ci_module()
+        calls = []
+        def read(*args, **kwargs):
+            calls.append(args)
+            p = dict(number=1, draft=False, head=dict(sha='abc', repo=dict(full_name='example/checks')),
+                     base=dict(ref='main'), body=None, labels=[])
+            body = [dict(p, merged_at=None), dict(p, number=2, merged_at='2026-12-01T00:00:00Z')]
+            return subprocess.CompletedProcess(args, 0, 'HTTP/2.0 200 OK\n\n' + json.dumps(body), '')
+        rows = m.ghpoll.pulls(m.ghpoll.Polls(read), 'example/checks', 'topic/#one&two', 'merged')
+        self.assertEqual([r['number'] for r in rows], [2])
+        self.assertFalse(rows[0]['isCrossRepository'])
+        self.assertIn('head=example%3Atopic%2F%23one%26two&state=closed&base=main', calls[0][2])
+        self.assertTrue(m.ghpoll.pull_fields(dict(number=1, head=dict(sha='abc', repo=None),
+                                                base=dict(ref='main')), 'example/checks')['isCrossRepository'])
+
+    def test_rate_limit_waits_once_and_never_enters_patient_retry(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        for message, pause in [('GraphQL: API rate limit exceeded\nX-RateLimit-Reset: 110', 10),
+                               ('You have exceeded a secondary rate limit\nX-RateLimit-Reset: 9999', 60),
+                               ('HTTP/2.0 429 Too Many Requests\nRetry-After: 75', 75)]:
+            with self.subTest(message=message):
+                ci = m.CI(self.wt, self.out, 5, False)
+                ci.started = 0
+                tick, waits = [0], []
+                def sleep(seconds): waits.append(seconds); tick[0] += seconds
+                clock = types.SimpleNamespace(monotonic=lambda: tick[0], time=lambda: 100, sleep=sleep)
+                refused = subprocess.CompletedProcess([], 1, '', message + '\nfakekey')
+                with patch.object(m, 'time', clock), patch.object(m.subprocess, 'run', return_value=refused) as run:
+                    with self.assertRaises(m.RateLimited) as error:
+                        ci.patient(ci.run, 'gh', 'api', 'repos/example/checks/pulls/17')
+                self.assertEqual(waits, [pause])
+                self.assertEqual(run.call_count, 2)
+                self.assertNotIn('fakekey', str(error.exception))
+
+    def test_rate_limit_recovers_and_respects_deadline_and_write_safety(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        refused = subprocess.CompletedProcess([], 1, '', 'API rate limit exceeded\nX-RateLimit-Reset: 110')
+        success = subprocess.CompletedProcess([], 0, '{}', '')
+        slept = []
+        clock = types.SimpleNamespace(monotonic=lambda: 0, time=lambda: 100, sleep=slept.append)
+        with patch.object(m, 'time', clock):
+            ci = m.CI(self.wt, self.out, 5, False)
+            with patch.object(m.subprocess, 'run', side_effect=[refused, success]) as run:
+                self.assertEqual(ci.run('gh', 'pr', 'view', '17'), '{}')
+                self.assertEqual(run.call_count, 2)
+            self.assertEqual(slept, [10])
+            del slept[:]
+            ci = m.CI(self.wt, self.out, 5, False)
+            ci.deadline = 5
+            with patch.object(m.subprocess, 'run', return_value=refused) as run:
+                with self.assertRaises(m.Deadline): ci.run('gh', 'api', 'repos/example/checks/pulls/17')
+                self.assertEqual(run.call_count, 1)
+            ci = m.CI(self.wt, self.out, 5, False)
+            with patch.object(m.subprocess, 'run', return_value=refused) as run:
+                with self.assertRaises(m.RateLimited): ci.run('gh', 'pr', 'create', '--draft')
+                self.assertEqual(run.call_count, 1)
+            ci = m.CI(self.wt, self.out, 5, False)
+            with patch.object(m.subprocess, 'run', return_value=refused) as run:
+                with self.assertRaises(m.RateLimited):
+                    ci.run('gh', 'api', 'repos/example/checks/issues', '--method', 'POST')
+                self.assertEqual(run.call_count, 1)
+            # a write or a cleanup call is refused at once: no sleep, and the run's one wait is left for a read
+            ci = m.CI(self.wt, self.out, 5, False)
+            with patch.object(m.subprocess, 'run', return_value=refused) as run:
+                with self.assertRaises(m.RateLimited): ci.run('gh', 'pr', 'edit', '17', '--add-label', 'hold')
+                with self.assertRaises(m.RateLimited): ci.run('gh', 'api', 'repos/example/checks/pulls/17', cleanup=True)
+                self.assertEqual(run.call_count, 2)
+            self.assertEqual(slept, [])
+            self.assertFalse(ci.rate_waited)
 
     def test_ci_asked_added_before_push_and_removed_after_green(self):
         # ci-linux-scope S5 / ci-solid S13: ci-asked is added after hold and before git push, and removed after wait()
