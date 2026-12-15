@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- issue-loop S23: `/finish` keeps a fix branch's `Covers:`, `Duplicate:` and `Left:` lines in its curated commit
+  messages and its report (the pull request's body), where the lander's size cap and the desk read them.
 - landing-ci-reds (2026-12-15): `pr rerun-red <N> --head <sha>`, a landing's one rerun of a CI red on its own tip.
   69 unattended landings of 2026-12-01..15 stopped at G1 or G11 on a CI red the branch did not cause, each left for a
   person whose move was one rerun; `pr restack`'s rerun road never took them (a landing's PR is a held draft). The

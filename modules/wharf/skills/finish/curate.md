@@ -47,8 +47,9 @@ step 4's and step 6's `keel landing` send it to.
    ```
    Hunks of one file split across commits: `git diff <file> > p`, trim, `git apply --cached p`.
    Final messages: subject + why; **no prompts** (they stay in `-raw`, local only); a
-   `Deployed: yes|no|<what>` trailer where a live system is involved; the Co-Authored-By
-   trailer. To redo, reset to the same merge-base again — `-raw` is the reference.
+   `Deployed: yes|no|<what>` trailer where a live system is involved; a fix branch's (`bl-bug-`) `Covers:`,
+   `Duplicate:` and `Left:` lines, kept whole at column 0 (the lander's size cap counts the `Covers:` ones,
+   S23); the Co-Authored-By trailer. To redo, reset to the same merge-base again — `-raw` is the reference.
    **Never reset to `origin/main`** (or any base newer than `-raw`'s): `--soft` keeps `-raw`'s
    tree, so the commit undoes everything main gained since, and step 9 still prints nothing. Moving onto origin is step 11.1's rebase. Step 9's `pr strays` catches it
    before the push, and `bin/pr ready` and `merge` refuse it again (`--drops-ok` only when

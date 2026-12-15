@@ -155,6 +155,67 @@ try:
     over_plain = wt("plain-over", add_line("src/x.py", "y\n" * (af.FIX_MAX_INSERTED + 1)))
     check(af.handed_held(R, str(over_plain), MAIN), None, "  a plain branch has no size cap")
 
+    print("the size cap grows by one fix's cap for each rider the fix names fixed (the issue loop's S23)")
+    reg(work={"repos": [R], "ops_mode": "yolo"})
+
+    def riders(topic, lines, *names, carried=None, key=True, curate=False, ref="example/logbook"):
+        """A fix of LINES inserted lines whose commit message names NAMES on `Covers:` lines, its seed brief carrying
+        CARRIED (NAMES by default; None writes no brief) on `Rider:` lines; with CURATE, squashed as /finish curates it,
+        the brief dropped and kept on `<branch>-raw` alone."""
+        carried = names if carried is None else carried
+        tag = (lambda n: " [k%d]" % n) if key else (lambda n: "")
+        brief = "docs/handoff/2026-11-28-%s.md" % topic
+        w = wt(topic, lambda w: write(w, brief, "Task: Fix example/logbook#1\n" + "".join(
+            "Rider: %s#%d%s\n" % (ref, n, tag(n)) for n in carried)) if carried != () else write(w, "docs/a.md", "seed\n"))
+        (w / "src/x.py").open("a").write("y\n" * lines)
+        git(w, "commit", "-qam", "fix: the parser\n\n" + "".join("Covers: %s#%d%s\n" % (ref, n, tag(n)) for n in names))
+        if curate:
+            git(w, "branch", "-f", branch(topic) + "-raw", "HEAD")
+            git(w, "reset", "-q", "--soft", "main")
+            git(w, "rm", "-q", "--cached", brief)
+            (w / brief).unlink()
+            git(w, "commit", "-qm", "fix: the parser, curated\n\n" + "".join(
+                "Covers: %s#%d%s\n" % (ref, n, tag(n)) for n in names))
+        return w
+
+    def capped(w, cap, label):
+        """The size cap holds fix W at CAP (the seed brief's own lines count too, as on an uncurated branch)."""
+        got = af.handed_held(R, str(w), MAIN) or ""
+        check((got.startswith("a fix over the size cap ("), "inserted lines, the cap %s" % cap in got), (True, True), label)
+
+    real_max, real_log = af.fix_group_max, af.fix_logbook
+    af.fix_logbook = lambda: "example/logbook"
+    try:
+        one = riders("bl-bug-20-one", af.FIX_MAX_INSERTED + 50, 21)
+        check(af.handed_held(R, str(one), MAIN), None, "a fix naming one fixed rider its brief carried lands past the lead's cap")
+        own = riders("bl-bug-22-own", af.FIX_MAX_INSERTED + 50, 22)
+        capped(own, "%d)" % af.FIX_MAX_INSERTED, "  its own bug's Covers line grows nothing")
+        twice = riders("bl-bug-23-twice", 2 * af.FIX_MAX_INSERTED + 50, 24)
+        capped(twice, "%d: %d and as much for each of 1 fixed riders)" % (2 * af.FIX_MAX_INSERTED, af.FIX_MAX_INSERTED),
+             "  one rider grows it by one fix's cap, no more")
+        for label, w in (("no seed brief at all", riders("bl-bug-41-nobrief", af.FIX_MAX_INSERTED + 50, 42, carried=())),
+                         ("a ref its brief never carried", riders("bl-bug-43-other", af.FIX_MAX_INSERTED + 50, 44, carried=(45,))),
+                         ("a ref off the logbook", riders("bl-bug-46-elsewhere", af.FIX_MAX_INSERTED + 50, 47, ref="any/repo"))):
+            capped(w, "%d)" % af.FIX_MAX_INSERTED, "  a Covers line grows nothing for %s" % label)
+        keyless = riders("bl-bug-48-keyless", af.FIX_MAX_INSERTED + 50, 49, key=False)
+        check(af.handed_held(R, str(keyless), MAIN), None, "a keyless rider's `Covers:` line, the Rider line's text, counts")
+        curated = riders("bl-bug-50-curated", af.FIX_MAX_INSERTED + 50, 51, curate=True)
+        check(af.handed_held(R, str(curated), MAIN), None, "a curated fix: its brief read from the `-raw` backup")
+        af.fix_logbook = lambda: None
+        starts(af.handed_held(R, str(one), MAIN), "a fix over the size cap", "  the logbook key unread: it grows nothing")
+        af.fix_logbook = lambda: "example/logbook"
+        many = riders("bl-bug-25-many", 3 * af.FIX_MAX_INSERTED, *range(26, 36))
+        af.fix_group_max = lambda: 2
+        capped(many, "%d:" % (3 * af.FIX_MAX_INSERTED), "  at most helm/bug-group-max riders count")
+        af.fix_group_max = lambda: 0
+        starts(af.handed_held(R, str(one), MAIN), "a fix over the size cap", "  a cap of 0 (or one unread) grows nothing")
+        af.fix_group_max = real_max
+        check(isinstance(real_max(), int), True, "fix_group_max reads through lighthouse's one reader, a whole number")
+        check(af.handed_held(R, str(riders("plain-riders", 3 * af.FIX_MAX_INSERTED, 40)), MAIN), None,
+              "  a plain branch has no size cap still")
+    finally:
+        af.fix_group_max, af.fix_logbook = real_max, real_log
+
     reg(work={"repos": [R], "ops_mode": "yolo"})
     link = wt("bl-bug-6-link", lambda w: os.symlink("../modules/gated/g.py", str(w / "src/l.py")))
     starts(af.handed_held(R, str(link), MAIN), "a fix's symlink (src/l.py)", "a symlink into a gated path, under yolo, holds")

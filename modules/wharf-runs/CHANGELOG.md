@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- issue-loop S23: a fix branch's size cap grows by one `FIX_MAX_INSERTED` for each rider its commits name on a
+  `Covers: <ref>[ [<key>]]` line (not its own bug's) that its own seed brief's `Rider:` lines carried on the logbook
+  (`helm/logbook-repo`; the brief read from the branch's history or its `-raw` backup), at most `helm/bug-group-max`
+  as lighthouse's one reader reads it; nothing where the brief, the logbook key or the cap does not read.
 - disabled-arm-strikes (2026-12-15): a claimed entry whose drawn vendor arm cannot fire goes back to the queue as a
   wait (code `arm-redrawn`), never a strike on the claiming builder's arm breaker. One such entry had been handed back
   46 times, holding every Antigravity builder's breaker open. `buildercoin.py arm --repo` grades a drop: exit 3, dead
