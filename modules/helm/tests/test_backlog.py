@@ -49,6 +49,12 @@ class Common:
         with patch.object(common, "PROJECTS", self.PROJECTS):
             return common.scope_of_repo(repo, reg=reg)
 
+    def tool(self, name):
+        # A peer's file as the real core finds it (helmlib.peer reads it through _common), so a pass that loads
+        # lighthouse's ops (bug_group_max's reader, S23) loads this checkout's.
+        import common
+        return common.tool(name)
+
     def config_read(self, key):
         p = self.CONFIG / key
         return (p.read_text().splitlines(), None) if p.exists() else (None, None)

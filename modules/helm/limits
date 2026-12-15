@@ -9,6 +9,8 @@ helm/backlog-starts-pass plain 2 libexec/helm backlog --limit starts-pass
 helm/backlog-todo-starts plain 1 libexec/helm backlog --limit todo-starts
 helm/backlog-arm plain off libexec/helm backlog --limit arm
 helm/backlog-model plain off libexec/helm backlog --limit model
+# The issue loop's S23: open bugs on a lead's `Where:` file its start carries as riders, fixed in the same change
+helm/bug-group-max plain 4 libexec/helm backlog --limit helm/bug-group-max
 
 # group: overhead
 # bounds: on-change|5min|off

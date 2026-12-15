@@ -113,6 +113,25 @@ def limit_value(name, common=None):
     return value
 
 
+GROUP_KEY = "helm/bug-group-max"
+
+
+def bug_group_max(common=None):
+    """The issue loop's S23: how many open bugs on a lead's file its start carries as riders (GROUP_KEY), read by
+    lighthouse's one reader (bin/ops' read_group_max, default 4, ASCII digits alone) so the starter, the desk and the
+    lander judge one value; 0 carries none. ValueError, as limit_value's, where it does not read or ops is absent."""
+    try:
+        reader = getattr(load_peer("ops"), "read_group_max", None)
+    except (AttributeError, ImportError, OSError):   # a core with no peer lookup: no reader, so no rider
+        reader = None
+    if not callable(reader):
+        raise ValueError("lighthouse ops absent: helm/bug-group-max has no reader")
+    n, why = reader(common or helmlib._common())
+    if n is None:
+        raise ValueError(why)
+    return str(n)
+
+
 def priors(common):
     """The seed is state, not a repository table a future calibration must edit."""
     p = common.CONFIG / "state" / "helm" / "backlog-priors.json"
@@ -807,7 +826,7 @@ def command(args):
         return backlog_course.publish(args) if action == "publish" else backlog_course.narrow(args)
     if args.limit:
         try:
-            value = limit_value(args.limit.removeprefix("helm/backlog-"))
+            value = bug_group_max() if args.limit == GROUP_KEY else limit_value(args.limit.removeprefix("helm/backlog-"))
         except ValueError as e:
             if str(e) == "backlog limit unreadable":
                 raise

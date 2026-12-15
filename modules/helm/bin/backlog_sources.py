@@ -175,6 +175,19 @@ def approve_judgement(v, head, repo, filer, now=None):
     return None, "; ".join(waits) or None
 
 
+# S23: a bug start's brief names each rider at column 0 (backlog_start's bug_brief), apart from its `Issue:` and
+# `Backlog:` lines: a rider is never at sea by the brief alone, only while the lead it rides with is (Sources.ride)
+RIDER_LINE = re.compile(r"^Rider:[ \t]*([\w.-]+/[\w.-]+#[1-9]\d*)(?:[ \t]+\[[\w-]{1,24}\])?[ \t]*$", re.M)
+BRIEF_LEAD = re.compile(r"^Backlog:[ \t]*(bug:\S+)[ \t]*$", re.M)
+
+
+def brief_riders(text):
+    """[(rider identity, lead key)] of a bug brief's `Rider:` lines, the lead its `Backlog:` line's; [] for any other
+    brief. Quoted issue prose sits behind `    | `, so it never forges a line here."""
+    lead = BRIEF_LEAD.search(text or "")
+    return [(issue_identity("bug:" + m.group(1)), lead.group(1)) for m in RIDER_LINE.finditer(text or "")] if lead else []
+
+
 def bug_queue_live(i, queue):
     """Whether a failed bug's earlier attempt may still be queued; an unread queue holds it too."""
     srcs = set(i.get("sea_by") or [])
@@ -346,6 +359,7 @@ class Sources:
         self.entries = self.queue["entries"] if has_entries else []  # known at-sea entries still hold on a partial read
         self.prs = {}
         self.bug_aliases = {}
+        self.rides = []   # S23: (rider, lead) pairs, each a (node_id, key) of which either may be None
 
     def add(self, i, repo=None, scope=None, origin=None):
         if origin and self.fence.hidden(origin):
@@ -665,6 +679,8 @@ class Sources:
                      issue_key=sid if re.fullmatch(r"[\w-]{1,24}", sid) else None,
                      issue_auto=head.get("Auto"), issue_reversible=head.get("Reversible"),
                      issue_where=head.get("Where"), done_means=head.get("Done means"),
+                     # S23: the files its Where names, the first its own: a lead's riders share it (the desk's reader)
+                     where_files=ops.where_files(head.get("Where")) if callable(getattr(ops, "where_files", None)) else [],
                      evidence=bug_evidence(row.get("body"), head))
             keyed.setdefault(key, []).append(i)
             self.add(i, repo)
@@ -866,6 +882,7 @@ class Sources:
                         self.states["branches"] = "some branch briefs unread"
                 elif text:
                     self.mark_sea(brief_keys(text, key, docs, root=root), sea_source(branch))
+                    self.rides += [((None, r), (None, ld)) for r, ld in brief_riders(text)]
         self.states.setdefault("branches", "ok")
 
     def gh_prs(self, root):
@@ -907,6 +924,7 @@ class Sources:
                 self.states["prs"] = "some PR briefs unread"
                 return
             self.mark_sea(brief_keys(brief, key, docs, root=root), "pr:%s" % pr.get("headRefName"))
+            self.rides += [((None, r), (None, ld)) for r, ld in brief_riders(brief)]
 
     def set_of(self, project, rel):
         """{slug: rel} of the nested set `rel` is in, the entry's under "entry" — keel's set_names over the
@@ -1046,7 +1064,47 @@ class Sources:
             i["at_sea"] = not i.get("failed_attempt", False) and (i["at_sea"] or i["key"] in self.sea)
             if i["kind"] == "todo" and i.get("sha") and self.takeable.get(i["key"]) == i["sha"]:
                 i.update(takeable=True, class_sails=True, word_why=None)
+        self.ride()
         return self.items
+
+    def started_rides(self):
+        """(rider, lead) pairs of the starter's own record on this host (backlog_start's backlog-started.json): each
+        bug's newest start row and the riders it carried, so a group whose seed branch is pruned still holds its riders
+        while its lead is out (a merged fix waits for its proof). A record that does not read adds none: the briefs
+        still say it where their branches stand."""
+        d = read_json(self.common.CONFIG / "state" / "helm" / "backlog-started.json")
+        rows = d.get("rows") if isinstance(d, dict) and isinstance(d.get("rows"), list) else []
+        newest = {}
+        for r in rows:
+            if isinstance(r, dict) and r.get("kind") == "bug" and isinstance(r.get("at"), (int, float)):
+                lead = r.get("node_id") or r.get("key")
+                if isinstance(lead, str) and (lead not in newest or r["at"] >= newest[lead]["at"]):
+                    newest[lead] = r
+        return [((x.get("node_id"), x.get("key")), (r.get("node_id"), r.get("key"))) for r in newest.values()
+                for x in r.get("riders") or [] if isinstance(x, dict)]
+
+    def ride(self):
+        """S23: a rider reads at sea while the lead it rides with does (read before any ride is applied) and neither has
+        failed: never started alone, never a second group's rider, meanwhile. Once the lead closes, fails or is out of
+        view, a rider no fix named is the backlog's again as it was. The pairs: each brief's `Rider:` lines (the
+        branch or pull request that carries it, any host) and this host's start record."""
+        bugs = [i for i in self.items if i["kind"] == "bug"]
+        by_node = {i["node_id"]: i for i in bugs if i.get("node_id")}
+        by_key = {i["key"]: i for i in bugs}
+
+        def find(ref):
+            node, key = ref
+            hit = by_node.get(node) if isinstance(node, str) else None
+            if hit is None and isinstance(key, str):
+                hit = by_key.get(self.bug_aliases.get(key, key))
+            return hit
+        sea = {id(i): i["at_sea"] for i in bugs}
+        for rider, lead in self.rides + self.started_rides():
+            r, ld = find(rider), find(lead)
+            if r is None or ld is None or r is ld or not sea[id(ld)] or ld.get("failed_attempt") or r.get("failed_attempt"):
+                continue
+            r.update(at_sea=True, rider_of=ld["key"])
+            r["sea_by"] = sorted(set(r.get("sea_by") or []) | {"rider:" + ld["key"]})
 
     def ci(self):
         """Read the pick anew. A rate absent from the lane remains null, never a guessed zero.

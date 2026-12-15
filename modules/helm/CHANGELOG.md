@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- issue-loop S23: a bug's start carries up to `helm/bug-group-max` (a new limit, default 4) open bugs of its target
+  repo whose `Where:` names the lead's file (a file-like word: an extension or a repo root), the unattended class
+  first, then by rank, each passing the desk's gate as if it sailed alone (`ops:takeable` in the class; outside it only
+  beside an approved lead, `Reversible: yes` and no `approve_why`); never one ops:failed, at sea, fenced, the lead's own
+  alias, held or killed on the Course doc or refused by the start record, and none beside a lead the desk does not
+  follow (approved, not takeable: issue [s19-desk-follow]). After the seed and before dispatch the starter posts a
+  marker comment on the lead (the seed branch and a `Rider:` line each), the record the desk closes by; one that does
+  not post gives the start back as a refused dispatch. `bug_group_max` reads through lighthouse's one reader. The brief
+  names each on a `Rider:` line and quotes its title, Where and Done means as untrusted prose, and in place of "Do not
+  broaden scope" says which to fix and the pull request's `Covers:` (the `Rider:` line's text copied, key optional),
+  `Duplicate:` and `Left:` lines. A rider reads
+  at sea while its lead does (the brief's `Rider:` lines, and the starter's record on its host), and goes back as it was
+  when the group ends: its labels, verdicts and an approve untouched.
 - The board's data alone goes up again (issue [board-data-conflict]): every version of the board's space builds on
   the one this Mac published last (`overview-version.txt`), the data's `create_version` as its `parent` and the
   whole page's CLI deploy as its `--base`. Without a parent spacesheep laid each data version on the MCP client's

@@ -294,7 +294,24 @@ approve on either road, so one approve is one run; an `ops:failed` bug starts ag
 last attempt, and never while that attempt's pull request is open or its queue entry lives. A fresh approved
 attempt gets a distinct topic while a dispatch refusal reuses its recorded branch, a second approve inside the
 refusal's day waiting it out; neither a new approval nor
-its age clears a label rollback error. Its branch, topic `bl-bug-`, lands under R7 as every fix does. Then the
+its age clears a label rollback error. Its branch, topic `bl-bug-`, lands under R7 as every fix does. A bug's
+start carries up to `helm/bug-group-max` (default 4, lighthouse's one reader, ASCII digits alone) riders (the issue
+loop's S23): open bugs of its target repo whose `Where:` names its file (a word with a `/` and an extension, or a repo
+path like `modules/…`), the unattended class first, then by rank, each passing the desk's gate as if it sailed alone
+(in the class only one labelled `ops:takeable`; outside it only beside an approved bug, only `Reversible: yes`, and
+only one the approve road takes), never one `ops:failed`, at sea, its own alias, held or killed on the Course doc, or
+refused by the start record. A lead the desk does not follow (started on an approve alone, never labelled takeable)
+carries none until issue [s19-desk-follow]: the desk would never close it, so its riders would read at sea for good.
+Its brief names each on a `Rider:` line and asks for `Covers:` (the `Rider:` line's text copied), `Duplicate:` and
+`Left:` lines; after the seed and before dispatch the starter posts a marker comment on the lead naming the seed
+branch and each `Rider:` line (one that does not post gives the start back, as a refused dispatch, for a retry a day
+on). The desk's `ops land` closes, on the lead's proof, only what the body names and the marker lists, and closes the
+lead after them; the lander's size cap grows only by `Covers:` refs the seed brief's `Rider:` lines carried. A rider
+reads at sea while its lead does, and is the backlog's again, as it was, after. A limit: that at-sea read comes from
+the briefs on branches and open pull requests and from this host's start record, and `/finish` drops the brief when
+it curates, so once a lead is curated only the record on the backlog's host holds its riders; after an
+`aurora/host` change a running lead's riders read free on the new host and may be started alone (the marker on the
+lead would serve as the record there; no reader takes it yet). Then the
 budgets, read live: every arm the
 builder odds can draw passes its start floor for a normal entry (`dispatch-queue start-floor --check`,
 D4-A) and has room (an eligible login; a vendor arm also a North Star ceiling above 0; the vendor's
