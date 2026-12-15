@@ -8,6 +8,11 @@
   VMs stop. It changes nothing while `CI_LINUX_ROUTING` is `off`, when every suite, heavy ones included, takes any
   share runner.
 
+- The knowledge pre-push template accepts creates and updates under `refs/build-review/claude/**`,
+  `refs/build-intent/claude/**` and `refs/ship-picks/**`, matching the code template's side refs.
+  Lookout refs remain creation-only, main remains fast-forward-only, and deletions stay refused.
+  Installed copies refresh through `repos --hooks` (tracked symlink targets take its branch/PR road).
+
 - `scopes`' config-freeze fallback (coding-scope S1's landing review): a registry repo whose trunk is not `main`
   answers from a ref whose own workflow.json names it the trunk (never HEAD's tip), else HEAD's policy, instead
   of refusing every write; git's mount-point "not a git repository" counts as a non-repository, a dangling

@@ -1738,6 +1738,38 @@ echo "repos --branches --classify: noop, a probably-launched branch whose merge 
   ck "$(krun "$a $a refs/lookout/claude/x/hd/answer/$a/1 $a\n")" "1" "knowledge: an existing take is never moved"
   ck "$(krun "$z $z refs/lookout/claude/x/hd/answer/$a/1 $a\n")" "1" "knowledge: a take's deletion refused"
   ck "$(krun "$a $a refs/lookout/other/x/1 $z\n")" "1" "knowledge: a take outside claude/* refused"
+  # Build records and kept picks have the code hook's create/update rules, never deletion.
+  # Keep the knowledge hook's existing fast-forward-only main road covered with real commits.
+  git init -q -b main "$T/ppk"
+  kgit() { git -C "$T/ppk" -c user.name=t -c user.email=t@t "$@"; }
+  kgit commit -q --allow-empty -m base
+  base=$(kgit rev-parse HEAD)
+  kgit commit -q --allow-empty -m next
+  tip=$(kgit rev-parse HEAD)
+  for SH in /bin/sh bash "bash --posix" dash "busybox sh"; do
+    command -v "${SH%% *}" > /dev/null || continue
+    krun() { (cd "$T/ppk" && printf "$1" | env -u GIT_PUSH_OK -u VSCODE_GIT_COMMAND $SH "$K" 2>"$T/ppk.err"); echo $?; }
+    for p in refs/build-review/claude/x refs/build-intent/claude/x refs/ship-picks/docs-sample-md; do
+      ck "$(krun "$a $a $p $z\n")" "0" "$SH knowledge: $p creation passes"
+      ck "$(krun "$a $a $p $tip\n")" "0" "$SH knowledge: $p replacement passes"
+      ck "$(krun "(delete) $z $p $a\n")" "1" "$SH knowledge: $p deletion refused"
+      ck "$(grep -c "^  $p (deletion)$" "$T/ppk.err")" "1" "$SH knowledge: deleted ref named"
+      ck "$(grep -c 'allowed refs are .*refs/build-review/claude/\*\*, refs/build-intent/claude/\*\*, refs/ship-picks/\*\*.*never a deletion' "$T/ppk.err")" "1" "$SH knowledge: message names the side refs and deletion rule"
+    done
+    for p in refs/build-review/main refs/build-review/other/x refs/build-review/claude \
+             refs/build-intent/main refs/build-intent/other/x refs/build-intent/claude \
+             refs/ship-picks-other/x refs/ship-pick/x refs/ship-picks refs/tags/claude/x refs/heads/other; do
+      ck "$(krun "$a $a $p $z\n")" "1" "$SH knowledge: $p refused"
+    done
+    ck "$(krun "$tip $tip refs/heads/main $base\n")" "0" "$SH knowledge: fast-forward main still passes"
+    ck "$(krun "$base $base refs/heads/main $tip\n")" "1" "$SH knowledge: non-fast-forward main refused"
+    ck "$(krun "(delete) $z refs/heads/main $tip\n")" "1" "$SH knowledge: main deletion refused"
+    ck "$(krun "$a $a refs/build-review/claude/x $z\n$base $base refs/heads/main $tip\n")" "1" "$SH knowledge: side ref with main rewrite refused"
+    ck "$(krun "$a $a refs/build-review/claude/x $z\n(delete) $z refs/heads/claude/x $tip\n")" "1" "$SH knowledge: side ref with branch deletion refused"
+    ck "$(krun "$a $a refs/heads/claude/x $z\n$a $a refs/build-review/claude/x $z\n")" "0" "$SH knowledge: branch and round ref pass together"
+    ck "$(krun "$a $a refs/lookout/claude/x/1 $z\n")" "0" "$SH knowledge: lookout creation passes"
+    ck "$(krun "$a $a refs/lookout/claude/x/1 $tip\n")" "1" "$SH knowledge: lookout replacement refused"
+  done
   # the road the change exists for: a loop that never reaches its sentinel (here: an echo that prints nothing) refuses
   out=$(printf "refs/heads/claude/x $a refs/heads/claude/x $z\n" | env -u GIT_PUSH_OK -u VSCODE_GIT_COMMAND sh -c 'echo() { :; }; . "$0"' "$H" 2>&1); rc=$?
   ck "$rc" "1" "a loop that does not finish refuses the push (fails closed)"
