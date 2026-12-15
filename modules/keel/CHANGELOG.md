@@ -8,8 +8,9 @@
   verb where a move opens, never a list of pointers back, the narrower rule the first version's diverging review
   asked for. Over the regatta project's 7,497 turn-final replies it fired on 130, each read by hand and real, with no
   false block; it misses about a third (docs/stop-backref-redo-2026-12-07.md). A question or a D-item option's text is
-  no ask. Another check that already refused the same closing ask (inline command, paste ask, closing pointer, go-once
-  wait, slash command, choice in chat) speaks alone, and a skipper's run relays it instead. A bare `say go` with no
+  no ask. Another check that already refused the same closing ask speaks alone (inline command, paste ask, go-once
+  wait, slash command, choice in chat; a run or paste gives way only to a finding that puts the command in a block),
+  the closing pointer speaks beside it, and a skipper's run relays it instead. A bare `say go` with no
   block, which four older cases let pass, now draws it.
 
 - `origin_view` reads a guarded repo's branch tips from helm's poll mirror in the checkout's own `.git`

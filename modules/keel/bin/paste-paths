@@ -2481,6 +2481,10 @@ def _move_ask_clean_shapes(pr: str) -> list[tuple[str, str | tuple[str, str]]]:
         ("clean: the session runs it", "your word and I cancel the entries, then run the hooks script here"),
         ("clean: the session runs it, after a list", "approve the merge; I cancel the entries, and run the hooks script here"),
         ("clean: we, upper case", "APPROVE IT; WE'LL MERGE, THEN RUN THE SUITE"),
+        ("clean: I'LL, upper case", "APPROVE THE MERGE; I'LL CANCEL THE ENTRIES, THEN RUN THE HOOKS SCRIPT HERE"),
+        ("clean: I'M, upper case", "APPROVE IT; I'M MERGING, THEN RUN THE SUITE"),
+        ("clean: we're", "approve it; we're cancelling the entries, then run the hooks script here"),
+        ("clean: we've", "approve it; we've cancelled the entries, and then run the suite"),
         ("clean: the session re-runs", "your word on the cap; I then reinstall the runners and re-run the failed suites"),
         ("clean: may I rerun", f"may I rerun the cancelled check on {pr} after the other run ends"),
         ("clean: still yours to run", "say whether to seed S7; the S6 dispatch is still yours to run"),
@@ -2493,7 +2497,14 @@ def _move_ask_clean_shapes(pr: str) -> list[tuple[str, str | tuple[str, str]]]:
         ("clean: an option with a determiner", "answer D5 for S5: land as is (C, recommended), split it (A), or run the review rounds again (B)"),
         ("clean: an option, letter last", "answer D5: land as is (C), or run the full suite again (B)"),
         ("clean: a D-item's options after its colon", "answer D3: run the shards on the node, or keep them on the Macs"),
+        ("clean: options after a page answer's colon", "answer D3 on the page: run the shards on the node, or keep them on the Macs"),
+        ("clean: options after a step's colon", "answer D3 for S2: run the shards on the node, or keep them on the Macs"),
+        ("clean: ask relay's waiting line", "D1 in docs/ci.md (Run the nightly on the node)"),
+        ("clean: ask relay's waiting line, paste", "D1 in docs/ci.md (Paste the token line into the vault)"),
+        ("clean: a settled D-number's clause, a known miss", "D2 is settled, so the last step: run the landing line"),
         ("clean: a question in a D-item's parenthesis", "answer D1 (run the nightly on the node?) on the page"),
+        ("clean: ask relay's waiting line, a title cut after its own colon",
+         "D4 in docs/x.md (The full run: run the other 16 case-runs now, after the coun)"),
         ("clean: a run asked as a question", "run the backfill now?"),
         ("clean: a yes or no on a run", "a yes or no: run the backfill on node-a tonight?"),
         # idioms with run, and a bare word that opens a phrase (round 1's review)
@@ -2596,7 +2607,6 @@ def move_ask_cases() -> list[tuple[str, str, bool, str | None]]:
         ("say a code word", "say `land 1127` to land the runner sail; the CI reads continue meanwhile", "reply_say"),
         ("say a bold word", "say **kill** to stop the server on host-a; otherwise it keeps swapping", "reply_say"),
         ("say a bold word at the line's end", "the build is done; say **go**", "reply_say"),
-        ("run after a settled D-number's clause", "D2 is settled, so the last step: run the landing line", "run_paste"),
         ("say a bare go", "say go to turn on the tick and release S3", "reply_say"),
         ("say a bare go, upper case", "SAY GO TO LAND THE TODOS AND RESUME THE WATCH.", "reply_say"),
         ("say a bare merge", f"say merge to land S3 ({pr}, held at the gate); the rest runs on without you", "reply_say"),
@@ -4215,10 +4225,12 @@ MOVE_ASK_HEAD = "an ask to run, paste or type with no block in the reply"
 NO_DOC_HEAD = "the reply asks the owner D-items but hands no doc"
 # the findings that already refused a closing ask, which then speak alone (stop_hook): the WAITING line's head covers
 # wait_go's go-once and the slash command's
-MOVE_ASK_YIELDS = (INLINE_HEAD, PASTE_ASK_HEAD, CLOSING_POINTER_HEAD, "the WAITING line asks the owner to ",
+# the closing pointer is none: its fix names the step on the line but asks for no block, and the resend is never judged
+# (the finish review), so both speak and their fixes fit together
+MOVE_ASK_YIELDS = (INLINE_HEAD, PASTE_ASK_HEAD, "the WAITING line asks the owner to ",
                    "a choice asked in chat", "the WAITING FOR YOU line is an ask, and this one says ")  # the two waits
 # a run or paste ask yields only to these: their fix puts the command in a block (the slash command's head included)
-MOVE_ASK_RUN_YIELDS = (INLINE_HEAD, PASTE_ASK_HEAD, CLOSING_POINTER_HEAD, "the WAITING line asks the owner to run ")
+MOVE_ASK_RUN_YIELDS = (INLINE_HEAD, PASTE_ASK_HEAD, "the WAITING line asks the owner to run ")
 _MV_LINK, _MV_CODE, _MV_QUOTE, _MV_BOLD, _MV_PICK = "\ue000", "\ue001", "\ue002", "\ue003", "\ue004"
 _MV_LINK_MD = re.compile(r"\[([^\]\n]*)\]\(([^)\s]+)(?:\s+\"[^\"\n]*\")?\)")
 _MV_URL = re.compile(r"https?://[^\s<>)\]]*[^\s<>)\].,;:!?]")  # a stop after it is the sentence's
@@ -4229,16 +4241,22 @@ _MV_PICK_RE = re.compile(r"\bD\d+\s*[:=]\s*[A-H]\b")
 _MV_KEEL_LINE = re.compile(r"\[[^\]\n]+\]\([^)\n]+#L1\b[^)\n]*\)")
 _MV_SPLIT_KEEP = re.compile(r"([;:?!()]|\.(?=\s|$)|\s[\u2014\u2013-]\s)")  # a group: split keeps each delimiter
 _MV_OPTION = re.compile(r"\s*[A-H]\s*(?:,[^)]*)?$")  # "(B)", "(C, recommended)": an option's letter
-_MV_DNUM = re.compile(r"\bD\d+['’]?s?\s*$")  # the D-number ends the clause before the `:` or `(`
+# a D-number anywhere in the clause before the `:` or `(` ("D1 in docs/ci.md (Run the nightly …)", ask relay's line;
+# "answer D3 on the page: run …"), as round 1 measured it; a settled item's clause passes too, a known miss: a
+# carve-out for it added fires the measurement never saw (the finish review's narrow round)
+_MV_DNUM = re.compile(r"\bD\d+\b")
 _MV_WRAP = re.compile(r"(\*\*|__|\*|_)(.*)\1", re.S)  # markers that open and close the whole line
 _MV_LEAD = r"(?:(?:please|just|now|also|then|either|first|next)\s+)*"
 _MV_HEAD = re.compile(r"^[\s,]*(?:(?:and|or|then|plus|but)\s+)*" + _MV_LEAD + r"$", re.I)
 # never a bare " then": "the lander will then run the suite" is another subject's verb (round 1's review)
 _MV_SEQUENCE = re.compile(r"(?:,\s*(?:and\s+then|then|and|or|plus|but)|\s+and\s+then)\s+" + _MV_LEAD + r"$", re.I)
 _MV_WEAK = re.compile(r"(?:,|\s+and|\s+or)\s+" + _MV_LEAD + r"$", re.I)
-_MV_FIRST_PERSON = re.compile("(?<![\\w'\u2019])(?:I|I['\u2019](?:ll|d|ve|m)|(?i:we)|(?i:we)['\u2019](?i:ll))(?![\\w'\u2019])")
+# the bare "I" keeps its case, so the word "i" is never read; a contraction reads in any case (the finish review)
+_MV_FIRST_PERSON = re.compile("(?<![\\w'\u2019])(?:I|(?i:i['\u2019](?:ll|d|ve|m))|(?i:we(?:['\u2019](?:ll|re|ve|d))?))(?![\\w'\u2019])")
 _MV_DET = r"(?:the|this|that|these|those|both|my|your)"
-_MV_RUN_IDIOM = r"(?:numbers|risks?|eyes|show|gauntlet|errands?|by)\b"  # "run the numbers", "run that by someone"
+# "run the numbers", "run that by someone"; the word after the determiner only, so "run the plan by the owner" still
+# fires (issue [keel-move-ask-idioms])
+_MV_RUN_IDIOM = r"(?:numbers|risks?|eyes|show|gauntlet|errands?|by)\b"
 _MV_RUN = re.compile(
     r"(?<![-\w])(?:re-?run|run)\s+(?:(?P<code>" + _MV_CODE + r")|(?P<link>(?:" + _MV_DET + r"\s+)?" + _MV_LINK + r")"
     r"|(?P<thing>(?:" + _MV_DET + "|[\\w.-]+['\u2019]s)\\s(?!" + _MV_RUN_IDIOM + r")))", re.I)
@@ -4306,6 +4324,22 @@ def _mv_option_or_question(parts: list[str], i: int) -> bool:
         return True
     if i >= 2 and parts[i - 1].strip() in (":", "(") and _MV_DNUM.search(parts[i - 2]):
         return True
+    return _mv_in_dnum_paren(parts, i)
+
+
+def _mv_in_dnum_paren(parts: list[str], i: int) -> bool:
+    """Does clause `parts[i]` sit inside a parenthesis a D-number's clause opens, whatever splits it there? ask
+    relay's waiting line "D4 in docs/x.md (The full run: run the other 16 case-runs now, after the coun)" carries a
+    title cut at 60 characters, its own `:` and lost `?` included (the landing review, 2026-12-15)."""
+    depth = 0
+    for j in range(i - 1, 0, -2):  # the delimiters before the clause, nearest first
+        d = parts[j].strip()
+        if d == ")":
+            depth += 1
+        elif d == "(":
+            if depth == 0:
+                return bool(_MV_DNUM.search(parts[j - 1]))
+            depth -= 1
     return False
 
 

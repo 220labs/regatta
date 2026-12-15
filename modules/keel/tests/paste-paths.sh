@@ -436,7 +436,7 @@ check "$(sh_ "$T/mv5.jsonl" | grep -cF "$MV")" 0 "move ask: a report in the body
 tr_ "$T/mv7.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `ssh nas sudo tailscale up` on the NAS'
 check "$(o=$(sh_ "$T/mv7.jsonl"); printf %s "$o" | grep -cF "$INL"; printf %s "$o" | grep -cF "$MV")" "$(printf '1\n0')" "move ask: the inline command's finding speaks alone on the same ask"
 tr_ "$T/mv6.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line above to land it'
-check "$(o=$(sh_ "$T/mv6.jsonl"); printf %s "$o" | grep -cF 'a closing line that points elsewhere'; printf %s "$o" | grep -cF "$MV")" "$(printf '1\n0')" "  and so does the closing pointer's"
+check "$(o=$(sh_ "$T/mv6.jsonl"); printf %s "$o" | grep -cF 'a closing line that points elsewhere'; printf %s "$o" | grep -cF "$MV")" "$(printf '1\n1')" "move ask: the closing pointer's fix asks no block, so both speak"
 tr_ "$T/q42.jsonl" $'Built it.\n\n⏳ SAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste so the runs start'
 check "$(sh_ "$T/q42.jsonl" | grep -cF "$ASK")" 1 "paste ask: a WAITING FOR YOU line typed with ⏳ asks all the same (judged by its kind)"
 check "$(o=$(sh_ "$T/q42.jsonl"); printf %s "$o" | grep -cF 'a closing line that points elsewhere'; printf %s "$o" | grep -cF "$MV")" "$(printf '0\n0')" "move ask: the paste ask's finding speaks alone on the same ask (no closing pointer here)"

@@ -91,7 +91,7 @@ upper-cased, one word each (the Stop check matches `\S+` there):
 | `--to-cloud` | `🛑 <OWNER>, THIS SESSION GOES TO THE CLOUD FROM THE NEW TERMINAL WINDOW — ANSWER /TELEPORT THERE, THEN CLOSE THIS TAB.` |
 
 A 🛑 line that asks a command typed (`TYPE /MOVE …`) has the reply carry it too, in a fenced block at its top under
-**Do this now** (me/core.md): keel's Stop check refuses the `WAITS TO MOVE` line without one; the `READY TO MOVE` line,
+**Do this now** (the owner's rules): keel's Stop check refuses the `WAITS TO MOVE` line without one; the `READY TO MOVE` line,
 which it does not judge, carries its block by the same rule.
 
 `--cancel` and `--check` hand nothing over: no closing line.
