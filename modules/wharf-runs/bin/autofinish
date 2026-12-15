@@ -688,8 +688,9 @@ def board_keys_change(repo, wt, main):
 # ramp, lighthouse-ops-sense D4-B: `dnd` for the first ten fixes, then `yolo` by the owner's raise through
 # `scopes set --ops-mode`, the key's one writer), whatever mode or label its launch carries, and in either mode a
 # ready PR holds it past FIX_MAX_INSERTED inserted lines (the size cap, the lander's hold), on a diff that does not
-# read in full, or on a symlink it adds, changes or deletes (a link's path says nothing of what it reaches). The cap
-# is a constant, not a live limit (a change to it lands as any other, its review at the top tier: autofinish_exclude).
+# read in full, or on a symlink it adds, changes or deletes (a link's path says nothing of what it reaches). The cap's
+# base is a constant, not a live limit (a change to it lands as any other, its review at the top tier: autofinish_exclude);
+# only the riders below grow it, per fix.
 # The issue loop's S23: a fix whose start carried riders (other open bugs on its file) and fixed some grows the cap by
 # one FIX_MAX_INSERTED for each, as its commits' `Covers: <ref>[ [<key>]]` lines name them (fix_riders), counting only
 # refs on the logbook (helm/logbook-repo) that its own seed brief's `Rider:` lines carried — the brief the starter
