@@ -24,6 +24,11 @@ TASK_DATED = re.compile(r"/?(?:[\w.-]+/)*[\w-]+-\d{4}-\d{2}-\d{2}\.md")
 TASK_ANY = re.compile(r"/?(?:[\w.-]+/)*[\w-]+\.md")
 BUG_LINES = {"xs": 20, "s": 100, "m": 400, "l": 1081}  # estimates, not measured sizes
 
+# `pickup seeds` walks every claude/* branch of the repo (its collect()): on a checkout with about 1,150 such refs it
+# took 2:00.7 on the backlog host (2026-12-15), past peer_read's 60 s, so every pass read "what is at sea did not read
+# (seeds)" and skipped every bug it would have started. The read is once a repo a pass, inside an hourly job.
+SEEDS_TIMEOUT = 300
+
 
 def issue_identity(value):
     """Only qualified GitHub slugs ignore case; unqualified bug keys keep their spelling."""
@@ -796,7 +801,8 @@ class Sources:
             self.states["prs"] = "unread"
         prs = prs if isinstance(prs, list) else []
         self.prs[key] = prs
-        seeds = None if os.environ.get("PLAN_NO_WHARF") else peer_read("pickup", ["seeds", "--repo", root, "--no-fetch"], as_json=False)
+        seeds = None if os.environ.get("PLAN_NO_WHARF") else peer_read("pickup", ["seeds", "--repo", root, "--no-fetch"],
+                                                                        as_json=False, timeout=SEEDS_TIMEOUT)
         if seeds is not None:
             self.states.setdefault("seeds", "ok")
         else:

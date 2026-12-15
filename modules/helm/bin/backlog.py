@@ -44,11 +44,11 @@ def load_peer(name):
         sys.path[:] = before
 
 
-def run(args, cwd=None):
+def run(args, cwd=None, timeout=60):
     """No child's stderr or exception text is an output field (it may name a private repo)."""
     try:
         p = subprocess.run([str(a) for a in args], cwd=cwd, capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, timeout=60)
+                           stdin=subprocess.DEVNULL, timeout=timeout)
         return p.stdout if p.returncode == 0 else None
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         return None
@@ -66,11 +66,11 @@ def course_url(value):
     return value if isinstance(value, str) and re.fullmatch(r"https://[A-Za-z0-9.-]+/[^\s?#]*", value) else None
 
 
-def peer_read(name, args, cwd=None, as_json=True):
+def peer_read(name, args, cwd=None, as_json=True, timeout=60):
     tool = helmlib.peer(name)
     if not tool:
         return None
-    value = run([tool, *args], cwd)
+    value = run([tool, *args], cwd, timeout=timeout)
     if not as_json or value is None:
         return value
     try:

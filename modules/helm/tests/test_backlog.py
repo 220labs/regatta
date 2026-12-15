@@ -250,6 +250,28 @@ class Backlog(unittest.TestCase):
                 patch.object(reader, "external"), patch.object(reader, "bugs"):
             return reader.collect()
 
+    def test_seeds_read_outlasts_the_default_peer_timeout(self):
+        # `pickup seeds` walks every claude/* ref: 2:00 on a checkout with ~1,150 refs, past peer_read's 60 s, and a
+        # seeds read that times out skips every bug a pass would start ("what is at sea did not read (seeds)")
+        r = self.bugs([[self.bug(labels=("bug", "ops:takeable"))]])
+        calls = []
+
+        def peer(name, args, cwd=None, as_json=True, timeout=60):
+            calls.append((name, timeout))
+            return ""
+
+        def git(root, *args):
+            return "" if args[0] == "for-each-ref" else None
+        with patch.object(r, "git", side_effect=git), patch.object(r, "gh_prs", return_value=[]), \
+                patch.object(s, "peer_read", side_effect=peer), patch.object(r, "steps"), patch.object(r, "todos"), \
+                patch.object(r, "external"), patch.object(r, "bugs"):
+            r.collect()
+        self.assertIn(("pickup", s.SEEDS_TIMEOUT), calls)
+        self.assertGreaterEqual(s.SEEDS_TIMEOUT, 180)
+        with patch.object(b.subprocess, "run", side_effect=subprocess.TimeoutExpired("pickup", 1)) as run:
+            self.assertIsNone(b.run(["pickup"], timeout=7))
+        self.assertEqual(run.call_args.kwargs["timeout"], 7)
+
     def test_bugs_issue_and_pr_labels_are_case_insensitive(self):
         for labels, expected in [(("Bug", "Ops:Takeable"), "sailing"),
                                  (("bUg", "OPS:AUTO", "Ops:Failed"), "word"),
