@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- agy-trust-config (2026-12-15): an Antigravity turn's after-turn git trust reads the clone's common config row by
+  row and leaves out what a sibling run's `push -u` writes there (`branch.<name>.remote` = origin, `.merge` =
+  refs/heads/<name>, at those values only) and editors' branch notes git never reads (VS Code's merge base, the
+  GitHub Pull Requests extension's and gh's PR keys), so a sibling's push on the same clone mid-turn no longer
+  discards the turn as tainted. The turn's own branch is hashed whole; another value, `pushRemote`, `rebase`,
+  `mergeOptions` and every other key still move the trust; a row naming an include also hashes the file it
+  names; a config git cannot parse, or one that is not a plain file, is hashed whole.
+
 - Branch-state vendor pre-flight refusals (a Redesign? question or a Cap park item) take the Claude fallback even
   while a builder draw stands, for a builder's coin draw only: a vendor typed with `--harness`, `--model` or
   `--effort` keeps its arm fault, which its breaker counts, as before. They settle as waits, including an unconfirmed fallback, so

@@ -516,6 +516,16 @@ def signed_in(who, domain, email=None):
     return bool(w) and w.rpartition("@")[2].lower() == domain and (not email or w.lower() == email.strip().lower())
 
 
+# A sibling branch's lines in the common config that git_trust leaves out (issue [agy-trust-config]): what a
+# sibling's `push -u` writes, `branch.<name>.remote` = origin and `.merge` = refs/heads/<name>, at those values only
+# (another remote, URL or ref still moves it, as does `pushRemote` or `rebase`: an argless push or a pull would
+# follow them); and editors' notes git never reads, at any value (VS Code's merge base, the GitHub Pull Requests
+# extension's and gh's PR keys). The turn's own branch is hashed whole: tidy and sync read its upstream as a fact.
+SIBLING_PUSH_U = {b"remote": lambda name, value: value == b"origin",
+                  b"merge": lambda name, value: value == b"refs/heads/" + name}
+EDITOR_NOTE_VARS = (b"vscode-merge-base", b"github-pr-owner-number", b"github-pr-base-branch", b"gh-merge-base")
+
+
 def git_trust(wt, review=False):
     """What the launcher's unsandboxed git and check scope trust: static configs, hooks/, info/, objects/info
     alternates, and this worktree's own gitfile, gitdir/commondir links and HEAD symref target. Shared refs,
@@ -637,14 +647,69 @@ def git_trust(wt, review=False):
 
         emit(root, root_mode, root_items)
 
+    def own_branch():
+        """The turn's own branch (its HEAD's symref target under refs/heads/), or None on a detached HEAD."""
+        try:
+            with open(os.path.join(own, b"HEAD"), "rb") as fh:
+                head = fh.read(1024).strip()
+        except OSError:
+            return None
+        return head[len(b"ref: refs/heads/"):] if head.startswith(b"ref: refs/heads/") else None
+
+    def add_config(tag, b_path):
+        """The clone's common config, every row in file order but a sibling branch's push -u lines and editor notes
+        (SIBLING_PUSH_U, EDITOR_NOTE_VARS; issue [agy-trust-config]): each sibling run on the clone writes its
+        branch's tracking lines at its `push -u` while this turn may still run (a node's 55-minute turn held on
+        2026-12-15 by a sibling's push). Every other row stays in, the remotes, aliases and merge drivers among them
+        (the launcher's merge runs a driver), and a row naming an include also hashes the file it names, as
+        add_entry hashes it. A file git cannot parse, or one that is no plain file, is hashed as add_entry hashes it
+        (a link by its target path), so a turn that breaks or links it still holds."""
+        h.update(tag + b"\0" + b_path + b"\0")
+        try:
+            st = os.lstat(b_path)
+        except FileNotFoundError:
+            h.update(b"-\0")
+            return
+        if not stat.S_ISREG(st.st_mode):
+            add_entry(tag + b"-whole", b_path)
+            return
+        # --file alone follows no include (git config's default for a named file), so each include row's file is
+        # hashed below; cwd "/" reads no repo's config
+        try:
+            r = subprocess.run(["git", "config", "--file", os.fsdecode(b_path), "--list", "-z"], cwd="/",
+                               capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        except (subprocess.TimeoutExpired, OSError) as ex:
+            raise Error("the clone's common config does not read: %s" % ex) from ex
+        if r.returncode:
+            add_entry(tag + b"-whole", b_path)
+            return
+        mine = own_branch()
+        h.update(b"F%o\0" % (st.st_mode & 0o7777))
+        for row in r.stdout.split(b"\0"):
+            key, nl, value = row.partition(b"\n")
+            section, _, rest = key.partition(b".")
+            sub, dot, var = rest.rpartition(b".")
+            section, var = section.lower(), var.lower()
+            if section == b"branch" and dot and sub and sub != mine and nl:
+                if var in EDITOR_NOTE_VARS or (var in SIBLING_PUSH_U and SIBLING_PUSH_U[var](sub, value)):
+                    continue
+            h.update(b"row:" + row + b"\0")
+            if nl and var == b"path" and (section == b"include" or (section == b"includeif" and dot and sub)):
+                inc = os.path.expanduser(value) if value.startswith(b"~/") else value
+                add_entry(tag + b"-include", os.path.join(os.path.dirname(b_path), inc))
+
     add_entry(b"wt-git", os.path.join(os.fsencode(os.path.abspath(str(wt))), b".git"))
     # a review turn leaves the common config's content out (a host sweep may write it while a reviewer reads); its
     # path, the gitfile and every other entry still hold a reviewer that redirects `wt/.git` (the landing review)
     if not review:
-        add_entry(b"common-config", os.path.join(common_dir, b"config"))
+        add_config(b"common-config", os.path.join(common_dir, b"config"))
     add_head(b"own-head", os.path.join(own, b"HEAD"))
     for tag, name in ((b"own-config", b"config"), (b"own-config-wt", b"config.worktree"),
                       (b"own-commondir", b"commondir"), (b"own-gitdir", b"gitdir")):
+        # a worktree that is the clone's main checkout has its config in common_dir: add_config's above, or a review
+        # turn's exemption
+        if own == common_dir and name == b"config":
+            continue
         add_entry(tag, os.path.join(own, name))
     for prefix, base in (((b"common", common_dir),) + (((b"own", own),) if own != common_dir else ())):
         add_tree(prefix + b"-hooks", os.path.join(base, b"hooks"))

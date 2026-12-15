@@ -8775,6 +8775,78 @@ class AntigravityTests(unittest.TestCase):
         (sib/'sib.txt').write_text('sib\n')
         v.git(sib,'add','sib.txt'); v.git(sib,'commit','-qm','sibling commit')
         self.assertEqual(v.agybuild.git_trust(self.wt), t0)
+        # A sibling's push -u writes its branch's tracking lines into the shared config mid-turn (issue
+        # [agy-trust-config]): trust holds. A dotted branch name splits at its last dot, as git does.
+        orig_cfg=(gd/'config').read_bytes()
+        def moved(*kv):
+            try:
+                for i in range(0,len(kv),2):
+                    self.git('config',kv[i],kv[i+1])
+                return v.agybuild.git_trust(self.wt) != t0
+            finally:
+                (gd/'config').write_bytes(orig_cfg)
+        try:
+            for name in ('claude/laptop/sib', 'claude/laptop/sib.v2'):
+                self.git('config','branch.%s.remote' % name,'origin')
+                self.git('config','branch.%s.merge' % name,'refs/heads/%s' % name)
+                for note in ('vscode-merge-base','github-pr-owner-number','gh-merge-base'):
+                    self.git('config','branch.%s.%s' % (name,note),'origin/main')
+            self.assertEqual(v.agybuild.git_trust(self.wt), t0)
+        finally:
+            (gd/'config').write_bytes(orig_cfg)
+        self.assertEqual(v.agybuild.git_trust(self.wt), t0)
+        sib_b='branch.claude/laptop/sib'
+        # a sibling's lines at any value push -u never writes, or a key an argless push or a pull follows, move it
+        self.assertTrue(moved(sib_b+'.remote','/tmp/elsewhere.git'))
+        self.assertTrue(moved(sib_b+'.merge','refs/heads/main'))
+        self.assertTrue(moved(sib_b+'.pushremote','origin'))
+        self.assertTrue(moved(sib_b+'.rebase','interactive'))
+        self.assertTrue(moved(sib_b+'.mergeoptions','--no-ff'))
+        # the turn's own branch is hashed whole, even at push -u's values
+        mine=v.git(self.wt,'branch','--show-current')
+        self.assertTrue(moved('branch.%s.remote' % mine,'origin','branch.%s.merge' % mine,'refs/heads/%s' % mine))
+        # an include row's file is hashed: a change to a file the config already includes moves it
+        inc=gd/'extra.cfg'
+        inc.write_text('[user]\n\tname = a\n')
+        try:
+            self.git('config','include.path','extra.cfg')
+            t1=v.agybuild.git_trust(self.wt)
+            inc.write_text('[core]\n\tfsmonitor = /tmp/planted\n')
+            self.assertNotEqual(v.agybuild.git_trust(self.wt), t1)
+        finally:
+            (gd/'config').write_bytes(orig_cfg); inc.unlink()
+        self.assertEqual(v.agybuild.git_trust(self.wt), t0)
+        # a config git cannot parse never reads as unchanged: rev-parse refuses it first (the after-turn hold's
+        # "became unreadable")
+        try:
+            (gd/'config').write_bytes(orig_cfg+b'\n[broken\n')
+            with self.assertRaises(v.agybuild.Error):
+                v.agybuild.git_trust(self.wt)
+        finally:
+            (gd/'config').write_bytes(orig_cfg)
+        # and where only the row reader refuses it, the file is hashed whole: a byte the rows never showed moves it
+        real_run=subprocess.run
+        def config_list_refused(args, *a, **kw):
+            if args[:3]==['git','config','--file']:
+                return subprocess.CompletedProcess(args,128,b'',b'bad config')
+            return real_run(args, *a, **kw)
+        with patch.object(v.agybuild.subprocess,'run',side_effect=config_list_refused):
+            t_whole=v.agybuild.git_trust(self.wt)
+            self.assertNotEqual(t_whole, t0)
+            (gd/'config').write_bytes(orig_cfg+b'\n# a comment\n')
+            try:
+                self.assertNotEqual(v.agybuild.git_trust(self.wt), t_whole)
+            finally:
+                (gd/'config').write_bytes(orig_cfg)
+        # a config swapped for a link to a byte-identical copy moves it
+        cfg_copy=gd/'config.copy'
+        cfg_copy.write_bytes(orig_cfg)
+        try:
+            (gd/'config').unlink(); (gd/'config').symlink_to(cfg_copy)
+            self.assertNotEqual(v.agybuild.git_trust(self.wt), t0)
+        finally:
+            (gd/'config').unlink(); (gd/'config').write_bytes(orig_cfg); cfg_copy.unlink()
+        self.assertEqual(v.agybuild.git_trust(self.wt), t0)
         # Live regular *.lock files and transient *.lock entries unlinked between listdir and lstat are ignored.
         lock_file=gd/'info/refs.lock'
         lock_file.parent.mkdir(parents=True, exist_ok=True); lock_file.write_text('lock\n')
