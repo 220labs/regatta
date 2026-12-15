@@ -2454,6 +2454,7 @@ CAND_KEEP = 7 * 86400     # s a candidate is kept while its repo's intake state 
 HEAD_KEYS, head_fields, filer_of = ops_land.HEAD_KEYS, ops_land.head_fields, ops_land.filer_of
 where_files = ops_land.where_files
 read_group_max = ops_land.read_group_max   # S23: helm/bug-group-max's one reader, for helm's starter as for the desk
+related_of = ops_land.related_of           # S24: a `similar` filing's Related line, for helm's rider pick as for the desk
 
 
 def owner_login():

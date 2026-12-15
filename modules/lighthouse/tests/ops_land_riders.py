@@ -175,7 +175,8 @@ bugs = {"log#12": lead()}
 p = mkpass(o, T0 + 3600, True, bugs)
 p.one("log#12", bugs["log#12"], TARGET)
 check((bugs["log#12"]["state"], sorted(bugs), closes(o)), ("landed", ["log#12"], []), "the lead landed, waiting; nothing closed")
-check(bugs["log#12"]["lead_head"], {"repo": "demo", "file": "modules/demo/bin/parse.py"}, "…its head read at the merge")
+check(bugs["log#12"]["lead_head"], {"repo": "demo", "file": "modules/demo/bin/parse.py", "key": "k12", "related": None},
+      "…its head read at the merge")
 
 print("the lead's proof closes it and each bug its body names, on the same proof")
 o.runs = [run(5, "success", "main", T0 + 7200)]
@@ -197,7 +198,8 @@ check(("Closed on proof with ex/log#12" in c13, "https://ci/run/5" in c13, "<!--
 check(c14.startswith("Closed as a duplicate of ex/log#12"), True, "the duplicate's comment names the lead")
 rode = bugs["log#12"]["rode"]
 check((rode["ex/log#13"], rode["ex/log#14"], rode["ex/log#16"], rode["ex/log#17"], rode["ex/log#19"]),
-      ("covers", "duplicate", "refused: its Where names another file", "refused: labelled ops:failed",
+      ("covers", "duplicate", "refused: its Where names another file, and no Related line links it to the lead",
+       "refused: labelled ops:failed",
        "refused: another target"), "the lead keeps each named ref's outcome")
 check(sorted((e["key"], e["event"]) for e in p.events if e["event"] in ("rides", "rider refused")),
       [("log#12", "rider refused"), ("log#12", "rider refused"), ("log#12", "rider refused"),
@@ -304,6 +306,45 @@ mkpass(o, T0 + 8000, True, bugs).one("log#12", bugs["log#12"], TARGET)
 check((closes(o), bugs["log#13"]["state"], "gone_at" in bugs["log#13"], bugs["log#12"]["rode"]["ex/log#14"]),
       ([(12, "completed"), (13, "completed")], "closed", False, "refused: followed on its own road"),
       "gone with no take and no pull request: it rides; gone after a take: refused")
+
+print("S24: a rider on another file rides when a Related line links it to its lead, either way")
+for body, want in (("Repo: demo\nKey: k20\n\nRelated: issue [k12] (#12)\n\nprose", {"key": "k12", "number": 12}),
+                   ("Repo: demo\n\nRelated: #12", {"key": None, "number": 12}),
+                   ("Repo: demo\n\nprose\nRelated: #12", None), ("Repo: demo\nRelated: #12\n\nprose", None),
+                   ("Repo: demo\n\nRelated: issue [k12]", None), ("Repo: demo\n\nRelated: other/log#12", None), ("", None)):
+    check(ops_land.related_of(body), want, "related_of(%r): the evidence's first line alone, in todo-md's shape" % body)
+
+
+def linked_body(n, line, where="modules/demo/bin/other.py"):
+    return head(n, where=where).replace("\n\nprose", "\n\n%s\n\nprose" % line)
+
+
+o = O("\n".join(["Covers: ex/log#20 [k20]", "Covers: ex/log#21 [k21]", "Covers: ex/log#22 [k22]", "Covers: ex/log#23 [k23]"]),
+      runs=[], carried=(20, 21, 22, 23))
+o.issues[12] = O.issue(12, linked_body(12, "Related: issue [k23] (#23)", where="modules/demo/bin/parse.py:40"),
+                       ["bug", "ops:auto"])                                       # the lead names 23
+o.issues[20] = O.issue(20, linked_body(20, "Related: issue [k12] (#12)"), ["bug"])   # names the lead by key and number
+o.issues[21] = O.issue(21, linked_body(21, "Related: #12"), ["bug"])                 # by number alone
+o.issues[22] = O.issue(22, linked_body(22, "Related: issue [k99] (#99)"), ["bug"])   # another bug: no link
+o.issues[23] = O.issue(23, head(23, where="modules/demo/bin/other.py"), ["bug"])
+bugs = {"log#12": lead()}
+mkpass(o, T0 + 3600, True, bugs).one("log#12", bugs["log#12"], TARGET)
+check(bugs["log#12"]["lead_head"], {"repo": "demo", "file": "modules/demo/bin/parse.py", "key": "k12",
+                                    "related": {"key": "k23", "number": 23}}, "the lead's head and its Related line, read at the merge")
+o.runs = [run(5, "success", "main", T0 + 7200)]
+mkpass(o, T0 + 8000, True, bugs).one("log#12", bugs["log#12"], TARGET)
+check(closes(o), [(12, "completed"), (20, "completed"), (21, "completed"), (23, "completed")],
+      "a rider naming its lead, and one its lead names, close on the lead's proof though their Where names another file")
+check((bugs["log#12"]["rode"]["ex/log#22"], o.issues[22]["state"]),
+      ("refused: its Where names another file, and no Related line links it to the lead", "open"),
+      "a Related line to another bug links nothing: refused, open")
+o = O("Covers: ex/log#20 [k20]", runs=[run(5, "success", "main", T0 + 7200)], carried=(13,))
+o.issues[20] = O.issue(20, linked_body(20, "Related: #12"), ["bug"])
+bugs = {"log#12": lead()}
+for t in (T0 + 3600, T0 + 8000):
+    mkpass(o, t, True, bugs).one("log#12", bugs["log#12"], TARGET)
+check((o.issues[20]["state"], 20 in [n for n, _ in closes(o)]), ("open", False),
+      "a linked bug the starter's marker does not list stays open: the link widens the file check, never the marker")
 
 print("unarmed: it says what it would close, and closes nothing")
 o = O(BODY, runs=[run(5, "success", "main", T0 + 7200)])

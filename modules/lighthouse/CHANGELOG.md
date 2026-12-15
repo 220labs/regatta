@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- issue-loop S24: the desk closes a rider whose `Where:` names another file when a `Related:` line links it to its
+  lead either way (a `similar` filing's, wharf's todo-md), read by `related_of`, the one reader helm's rider pick
+  takes through `bin/ops`; the starter's marker, the trusted login and every other gate stand.
+
 - pr-desk S12 (`ops prs`, `lib/ops_prs.py`): a pull request labelled `no-agent-review`, or with the word in its
   description, is left alone (read as answered, so taking the opt-out away rounds only what comes after; the owner's
   `--round` or go still rounds), and every reply ends with a footer saying how to opt out. A confidential scope fences the

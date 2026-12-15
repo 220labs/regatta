@@ -296,6 +296,38 @@ def head_fields(body):
     return out if "Repo" in out else None
 
 
+# S24: a `similar` filing's link to its near bug, its evidence's first line (wharf's todo-md related_line): the one
+# reader, which helm's backlog source reads through bin/ops as the desk does here
+RELATED_RE = re.compile(r"Related: (?:issue \[([\w-]{1,24})\] \(#(\d{1,9})\)|#(\d{1,9}))[ \t]*$")
+
+
+def related_of(body):
+    """{key, number} of the near bug a filed BODY's `Related:` line names (`Related: issue [<key>] (#<n>)`, or
+    `Related: #<n>` for one with no key: a number of the same logbook), else None. Only the evidence's first line,
+    right after the head's blank line, reads: it is the filer's alone, the rest anyone's prose."""
+    lines = str(body or "").replace("\r\n", "\n").split("\n")
+    for i, line in enumerate(lines):
+        if not line.strip():
+            m = RELATED_RE.fullmatch(lines[i + 1].strip()) if i + 1 < len(lines) else None
+            return {"key": m.group(1), "number": int(m.group(2) or m.group(3))} if m else None
+    return None
+
+
+def related(link, num, key):
+    """True when LINK (related_of's, or None) names the bug numbered NUM or keyed KEY."""
+    return isinstance(link, dict) and ((link.get("number") is not None and link.get("number") == num)
+                                       or bool(link.get("key") and link.get("key") == key))
+
+
+def linked(b, n, h, issue):
+    """S24: True when a `Related:` line links lead B and rider N either way: the rider's names the lead (its number in
+    the lead's logbook, or its Key), or the lead's, read at the merge (`lead_head`), names the rider. Both are issues of
+    the lead's logbook (rider_why reads the rider's repository first), so a number names one bug there."""
+    head = b.get("lead_head") or {}
+    return related(related_of(issue.get("body")), b.get("number"), head.get("key")) \
+        or related(head.get("related"), n, (h or {}).get("Key"))
+
+
 def where_files(where):
     """The files a head's `Where:` names, in order, each once. A word (split at blanks, quotes, backticks, brackets,
     commas and semicolons) names one when it holds a `/` between plain parts and either its last part has an extension
@@ -715,7 +747,8 @@ class Pass:
     def rider_why(self, b, n):
         """Why issue N of lead B's logbook may not close as its rider ('' when it may; None when it does not read): it
         must be an open bug, no alarm, neither failed nor another run's (ops:auto), its head on the lead's target and
-        its `Where:` naming the lead's file (`lead_head`, read at the merge). A recheck of what may have changed since
+        its `Where:` naming the lead's file (`lead_head`, read at the merge) or a `Related:` line linking it to the lead
+        either way (S24, `linked`). A recheck of what may have changed since
         the start: what the starter carried at all (its class, the desk's gate, the Course's word) is its marker's
         list, which ride judges first, so a body naming a bug the start never carried closes nothing."""
         o, head = self.o, b.get("lead_head") or {}
@@ -734,7 +767,8 @@ class Pass:
                 else "an alarm" if low & set(getattr(o, "ALARM_KINDS", ())) else "labelled %s" % o.FAILED if o.FAILED in low
                 else "another run has it (%s)" % o.AUTO if o.AUTO in low else "its head does not read" if h is None
                 else "another target" if h.get("Repo") != head.get("repo")
-                else "its Where names another file" if head["file"] not in where_files(h.get("Where")) else "")
+                else "its Where names another file, and no Related line links it to the lead"
+                if head["file"] not in where_files(h.get("Where")) and not linked(b, n, h, issue) else "")
 
     def one(self, key, b, tslug):
         o = self.o
@@ -799,7 +833,8 @@ class Pass:
             h = head_fields(issue.get("body")) or {}
             files = where_files(h.get("Where"))
             b.update(named=named(pr.get("body"), b["slug"], b["number"]),
-                     lead_head={"repo": h.get("Repo"), "file": files[0] if files else None})
+                     lead_head={"repo": h.get("Repo"), "file": files[0] if files else None, "key": h.get("Key"),
+                                "related": related_of(issue.get("body")) if h else None})
         return self.close(key, b, tslug)
 
     def due(self, key, b, reg, repos, host):
