@@ -11086,7 +11086,7 @@ def entry_hold(e, t, health=None):
         return "its branch runs on %s" % e["running_on"]
     if _num(e.get("not_before")) > t:
         try:
-            return "not before its retry time (%s)" % time.strftime("%H:%M", time.localtime(_num(e["not_before"])))
+            return "not before its retry time (%s)" % time.strftime("%H:%M %Z", time.localtime(_num(e["not_before"])))
         except (OverflowError, OSError, ValueError):
             return "not before its retry time"
     if health is not None and ledger(e):
@@ -11896,7 +11896,7 @@ def claimable(e, h, t=None, fleet=False, floor=None, scope=None, health=None):
     if _num(e.get("not_before")) > t:
         # S2: a ledger step's backoff after an arm or unknown end, or a wait's own time (R12)
         try:
-            return "not before its retry time (%s)" % time.strftime("%H:%M", time.localtime(_num(e["not_before"])))
+            return "not before its retry time (%s)" % time.strftime("%H:%M %Z", time.localtime(_num(e["not_before"])))
         except (OverflowError, OSError, ValueError):   # an entry is data: a time no clock reads still holds, unsaid
             return "not before its retry time"
     if health is not None and ledger(e):
@@ -17621,7 +17621,7 @@ def words_tend():
         except OSError:
             pass
         with open(log, "a") as lf:
-            lf.write("== %s words --all\n" % time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now())))
+            lf.write("== %s words --all\n" % time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(now())))
             lf.flush()
             subprocess.Popen([sys.executable, str(HERE / "yard-node"), "words", "--all"], stdin=subprocess.DEVNULL,
                              stdout=lf, stderr=lf, start_new_session=True, close_fds=True)
@@ -17732,7 +17732,7 @@ def cmd_removals(a, ctx):
             print(json.dumps(x, sort_keys=True))
             continue
         print("%s %s %s by %s (%s%s)%s: %s" % (
-            time.strftime("%Y-%m-%d %H:%M", time.localtime(int(x["at"]))), x["key"], x.get("action") or "left",
+            time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(int(x["at"]))), x["key"], x.get("action") or "left",
             x.get("host") or "?", x.get("state") or "?", ", on %s" % x["running_on"] if x.get("running_on") else "",
             " for %s" % str(x["next_id"])[:8] if x.get("next_id") else "", x.get("why") or "no reason given"))
     if not rows and not a.json:
@@ -17920,7 +17920,7 @@ def cmd_moves(a, ctx):
             continue
         what = x.get("action") if x["move"] == "depart" else x.get("state")
         print("%s %s %s %s (%s%s%s)%s: %s" % (
-            time.strftime("%Y-%m-%d %H:%M", time.localtime(int(x["at"]))), x.get("host") or "?", x["move"],
+            time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(int(x["at"]))), x.get("host") or "?", x["move"],
             x.get("key") or x.get("subject") or "?", what or "?", ", lease %s" % x["n"] if x.get("n") else "",
             ", steps %s" % "; ".join(x["steps"]) if x.get("steps") else "",
             " for %s" % str(x["next_id"])[:8] if x.get("next_id") else "", x.get("why") or "no reason given"))
@@ -21503,7 +21503,7 @@ def cmd_watch(a, ctx):
         except Torn as x:
             st, say = "unreadable", "unreadable: %s" % x
         if say != last:
-            print("%s %s: %s" % (time.strftime("%H:%M:%S"), a.qid, say), flush=True)
+            print("%s %s: %s" % (time.strftime("%H:%M:%S %Z"), a.qid, say), flush=True)
             last = say
         if st in want:
             return 0

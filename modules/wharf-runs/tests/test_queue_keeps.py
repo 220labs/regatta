@@ -17,6 +17,7 @@ import importlib.machinery
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -251,6 +252,14 @@ ok(rc == 0 and len(rows) == 1 and rows[0]["key"] == "fleet:repo--r1" and rows[0]
 ok(rows and rows[0].get("branch") == "claude/laptop/2026-11-14-r1", "  with its branch")
 rc, text, _ = cli("removals", "--key", "repo--r1", *CTX, host="buildbox")
 ok(rc == 0 and "fleet:repo--r1 removed by laptop (queued)" in text, "  the plain listing says the same: %s" % text.strip())
+# accounts-todo: a listing read on another host names its clock
+for zone in ("UTC", "America/Los_Angeles"):
+    rc, text, _ = cli("removals", "--key", "repo--r1", *CTX, host="buildbox", TZ=zone)
+    ok(rc == 0 and re.match(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} (UTC|P[DS]T) fleet:repo--r1 removed", text)
+       and (" UTC " in text) == (zone == "UTC"), "  the plain listing names its zone (%s): %s" % (zone, text.strip()))
+    rc, text, _ = cli("moves", "--key", "repo--r1", *CTX, host="buildbox", TZ=zone)
+    ok(rc == 0 and text.strip() and all(re.match(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} (UTC|P[DS]T) ", l) for l in text.splitlines()),
+       "  and so does the moves listing (%s): %s" % (zone, text.strip()))
 enqueue("r2")
 enqueue("r2", "--priority", "high", host="buildbox")
 rc, rows = removals("laptop", "--key", "fleet:repo--r2")

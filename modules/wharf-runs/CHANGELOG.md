@@ -27,6 +27,9 @@
   a claim at a lowered 3 leaves it. Each step is one a claim judging by the put's cap would answer the other way (the
   case docs/cap-split-2026-11-02.md asked of finish-as-task; logbook issue [live-cap-case]'s config-driven half stays open).
 
+- `dispatch-queue` labels retry times, moves, removals and watch/log timestamps with the host's time zone so
+  queue reports read on another host keep their clock clear. Epochs and machine-readable records stay as before.
+
 - agy-trust-config (2026-12-15): an Antigravity turn's after-turn git trust reads the clone's common config row by
   row and leaves out what a sibling run's `push -u` writes there (`branch.<name>.remote` = origin, `.merge` =
   refs/heads/<name>, at those values only) and editors' branch notes git never reads (VS Code's merge base, the

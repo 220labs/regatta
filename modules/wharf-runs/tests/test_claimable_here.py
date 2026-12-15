@@ -15,6 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -92,6 +93,23 @@ class ClaimableHere(unittest.TestCase):
     def test_a_live_runs_own_next_counts_none(self):
         # busy holds the run, and the claim gives its --next that run's slot
         self.assertEqual(self.count(self.entry("a", running_on=HOST)), [])
+
+    def test_retry_times_name_the_zone_on_both_hold_roads(self):
+        # One fleet retry read on a UTC node and a Pacific Mac, including the repeated autumn hour.
+        cases = ((1793521800, "08:30 UTC", "01:30 PDT"), (1793525400, "09:30 UTC", "01:30 PST"))
+        try:
+            for zone, column in (("UTC", 1), ("America/Los_Angeles", 2)):
+                with mock.patch.dict(os.environ, TZ=zone):
+                    time.tzset()
+                    for case in cases:
+                        stamp, expected = case[0], case[column]
+                        with self.subTest(zone=zone, stamp=stamp):
+                            entry = self.entry(not_before=stamp)
+                            why = "not before its retry time (%s)" % expected
+                            self.assertEqual(self.q.entry_hold(entry, stamp - 60), why)
+                            self.assertEqual(self.q.claimable(entry, "buildbox", t=stamp - 60), why)
+        finally:
+            time.tzset()
 
     def test_an_entry_that_does_not_read_is_skipped_not_the_count(self):
         self.assertEqual(self.count(self.entry("a", running_on=1, branch=7), self.entry("b")), ["local=open:b"])
