@@ -5109,7 +5109,16 @@ def landing(where, base=None, startup=False):
     for why in answers:
         print(why)
     top, briefs = landing_briefs(where, base)
-    stops = load_lib("stop_docs").landing(keel_self(), top, briefs or [], startup=startup)
+    if briefs is None:
+        # no base to diff against (a main by another name): judge every handoff doc in the tree, so no stop doc lands
+        # unjudged (review r3); only a marked one can hold
+        briefs = []
+        for f in sorted((top / "docs/handoff").glob("*.md")):
+            try:
+                briefs.append((f.relative_to(top).as_posix(), f.read_text(encoding="utf-8")))
+            except (OSError, UnicodeDecodeError):
+                continue
+    stops = load_lib("stop_docs").landing(keel_self(), top, briefs, startup=startup)
     for why in stops:
         print(why)
     if found or cut or feedback or answers or stops:

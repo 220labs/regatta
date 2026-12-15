@@ -4107,6 +4107,10 @@ def stop_doc_line(t, st, outcome):
         docs = [top / rel for rel, text in briefs or [] if sd.marked(k, text) and (top / rel).is_file()
                 and any(not (it.get("answer") or "").strip() for it in k.parse(text)[1])]
         if not docs:
+            # a question in a design doc (G4) or the dispatch brief (a cap park, never marked) is handed over by the
+            # stop's own line: say "no course" only where the stop names no doc at all (review r3)
+            if re.search(r"\.md\b", reply):
+                return ""
             return "stop doc: no course — the owner stop left no committed Stop-Doc in docs/handoff/"
         return " | ".join(stop_handover(kpath, t, st, p) for p in docs)
     except Exception as e:  # cq: broad-except a failed handover must never lose the stop record
@@ -4497,13 +4501,14 @@ def record(t, st, log_from, rc, why, notes, *, end_tip=None):
         # wrote, so the board's held card (helm_render) reads it from `autofinished`, not from prose
         gate, lines = "held", ["held (%s): %s" % (st["hold"], lines[0] if lines else "a ready PR waits for the owner's tap")] + lines[1:]
     st.pop("stop_line", None)
+    ended = now_iso()   # the run's end, before the page handover's calls below (review r3: it drifted by their time)
     stop_line_ = stop_doc_line(t, st, outcome)
     if stop_line_:
         st["stop_line"] = stop_line_
     said = ""
     if outcome not in common.LAUNCHED_OUTCOMES and gate not in REFUSED_GATES:
         pr, said = comment(t, st, outcome, gate, lines)
-    st["ended"] = now_iso()   # the run's end, before ls-remote's up to 30 s below
+    st["ended"] = ended   # the run's end, before the handover above and ls-remote's up to 30 s below
     if gate not in REFUSED_GATES:   # what --settle proves a landing by (task-shape S1); nothing ran: nothing to prove
         if end_tip and end_tip != st.get("tip"):
             st["end_tip"] = end_tip   # captured before releasing ownership; a later writer's HEAD is never this stop's

@@ -26,7 +26,7 @@ Nonempty Open feedback, open steps and unmet musts in a reused brief must be set
 the source item's own final record and removes the ask's `.review` and `.save` sidecars; a concurrent Save refuses
 the fold. An option changed since the owner's answer requires the owner to pick again.
 `Stop-Doc: yes` and each item's `Stop-Source: D1 docs/design.md#S1` identify these docs;
-all items in a reused brief need a source. `TODO.md` is the source when no design exists.
+every item needs its source, so `add` refuses to mark an ask doc already holding D-items written another way. `TODO.md` is the source when no design exists.
 `keel landing` refuses a surviving temporary doc, including marked saved intent whose file was removed.
 Startup callers use `keel landing --startup`: a committed owner answer with its provenance may start the
 finish, whose curation writes the Applied record and folds; nothing is written, and the final landing gate is unchanged.

@@ -120,7 +120,10 @@ def single(k, value):
 def metadata(k, text):
     if not marked(k, text):
         raise k.Stop("stop doc: no Stop-Doc marker")
-    rows = SOURCE.findall(text)
+    # fence-aware, as `marked` is: a quoted example `Stop-Source:` line is no source (review r3)
+    lines = text.split("\n")
+    mask = k.fenced(lines)
+    rows = [m.groups() for i, l in enumerate(lines) if not mask[i] for m in [SOURCE.match(l)] if m]
     if len({d for d, _ in rows}) != len(rows):
         raise k.Stop("stop doc: duplicate Stop-Source item")
     return dict(rows)
@@ -223,9 +226,15 @@ def add(k, a):
     if len(options) < 2 or a.recommend not in [x[0] for x in options]:
         raise k.Stop("stop doc: supply two options and a listed recommendation")
     items = k.parse(old)[1]
+    if items and not marked(k, old):
+        # marking it would leave its earlier items with no Stop-Source, which fold and the landing refuse for good
+        # (review r3): a doc already asking questions written another way keeps them; this question gets its own doc
+        raise k.Stop("stop doc: %s already holds D-items with no Stop-Source; use another %s name" % (rel, ASK_SUFFIX))
     iid = "D%d" % (max([it["n"] for it in items] + [0]) + 1)
     header = "\n\n" + MARK + "\n" if not marked(k, old) else "\n\n"
-    body = insert(k, old, header + "Stop-Source: %s %s\n\n## Stop question %s\n\n" % (iid, a.source, iid)
+    # the heading first: a line between the last item's `➤ Answer:` box and the next heading reads as that answer
+    # (review r3: a second add gave D1 the answer `Stop-Source: D2 …`)
+    body = insert(k, old, header + "## Stop question %s\n\nStop-Source: %s %s\n\n" % (iid, iid, a.source)
             + "Source: [%s](<%s>).\n\n" % (a.source, os.path.relpath(top / a.source.partition("#")[0], p.parent)
                                                       + ("#" + a.source.partition("#")[2] if "#" in a.source else ""))
             + "- **%s — %s**\n" % (iid, single(k, a.question))
@@ -326,8 +335,17 @@ def fold(k, doc, *, check_only=False, startup=False):
     """Fold a stop doc's owner answers into their sources and remove it. `startup` judges whether finish
     may start: the owner's provenance still counts, but the Applied records and the open-step check are the
     started finish's own work (curate.md writes them), so requiring them here would hold it forever (review r1)."""
+    # the folder resolved, the leaf kept (path_in still refuses a linked leaf): an absolute path spelled through a
+    # link (/tmp on macOS) is inside the resolved top (review r3); a removed folder asks git from the nearest one left,
+    # so the read below names the removal, not git's "cannot change to"
     p = Path(doc).absolute()
-    top = Path(k.git(p.parent, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
+    p = p.parent.resolve() / p.name
+    at = p.parent
+    while not at.is_dir() and at != at.parent:
+        at = at.parent
+    top = Path(k.git(at, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
+    if not p.is_relative_to(top):
+        raise k.Stop("stop doc: %s is not inside %s" % (doc, top))
     rel = p.relative_to(top).as_posix()
     p = path_in(k, top, rel)
     if not rel.startswith("docs/handoff/") or p.suffix != ".md":

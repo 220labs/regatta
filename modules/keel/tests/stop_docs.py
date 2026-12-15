@@ -18,6 +18,10 @@ sys.argv = [sys.argv[0]] + sys.argv[3:]
 sys.path.insert(0, str(KEEL.parents[2] / "regatta/tests"))
 from own_config import own
 own(TEMP, "stop_docs")
+# landing.sh moves HOME: the suite's own git identity, or a commit fails where none survives the move (CircleCI's twin)
+os.environ["GIT_CONFIG_GLOBAL"] = str(TEMP / "stop_docs-gitconfig")
+Path(os.environ["GIT_CONFIG_GLOBAL"]).write_text("[user]\n\tname = Test\n\temail = t@t\n"
+                                                 "[init]\n\tdefaultBranch = main\n")
 k = importlib.machinery.SourceFileLoader("stop_docs_keel", str(KEEL)).load_module()
 s = k.load_lib("stop_docs")
 # Peers: modules/wharf-runs/bin/build-review and modules/wharf-runs/bin/autofinish-run.
@@ -556,15 +560,19 @@ class StopDocs(unittest.TestCase):
     def test_an_answered_older_stop_doc_is_not_handed_over_again(self):
         self.add()
         self.answer()
-        reply = af.common.WAITING_PREFIX + "answer D1 in docs/plan.md"
         tool, load = af.common.tool, af.common.load_source
-        with patch.object(af, "last_reply", return_value=reply), \
-                patch.object(af.common, "tool", side_effect=lambda n: str(KEEL) if n == "keel" else tool(n)), \
-                patch.object(af.common, "load_source", side_effect=lambda n, p: k if n == "autofinish_stop_keel" else load(n, p)), \
-                patch.object(af, "stop_handover") as line:
-            got = af.stop_doc_line(NS(path=self.top), {"session": "test"}, "stopped")
-        line.assert_not_called()
-        self.assertIn("left no committed Stop-Doc", got)
+        got = {}
+        # a stop naming its doc (a design doc's G4 item, a cap park's brief) hands that doc over itself: no "no course"
+        # line beside it (review r3); a stop naming no doc at all still gets one
+        for said in ("answer D1 in docs/plan.md", "answer D1"):
+            with patch.object(af, "last_reply", return_value=af.common.WAITING_PREFIX + said), \
+                    patch.object(af.common, "tool", side_effect=lambda n: str(KEEL) if n == "keel" else tool(n)), \
+                    patch.object(af.common, "load_source", side_effect=lambda n, p: k if n == "autofinish_stop_keel" else load(n, p)), \
+                    patch.object(af, "stop_handover") as line:
+                got[said] = af.stop_doc_line(NS(path=self.top), {"session": "test"}, "stopped")
+            line.assert_not_called()
+        self.assertEqual(got["answer D1 in docs/plan.md"], "")
+        self.assertIn("left no committed Stop-Doc", got["answer D1"])
 
     def test_an_unanswered_stop_doc_is_the_owners_hold_not_a_wait(self):
         self.add()
@@ -593,6 +601,47 @@ class StopDocs(unittest.TestCase):
         self.assertEqual(result.count("Keep the owner's words."), 1)
         with patch.object(br, "keel", side_effect=k.Stop("no peer")):
             self.assertIn("stop doc: no course", br.park_handover(self.doc)[1])
+
+    # Review r3's cases.
+    def test_second_question_leaves_the_first_unanswered(self):
+        self.add()
+        self.add(source="TODO.md")
+        items = k.parse(self.doc.read_text())[1]
+        self.assertEqual([it["id"] for it in items], ["D1", "D2"])
+        # an empty box reads as no pick at all (None); before review r3, D1 read `Stop-Source: D2 …` as its answer
+        self.assertEqual([k.item_pick_of(it)[0] for it in items], [None, None])
+        self.assertEqual(s.metadata(k, self.doc.read_text()), {"D1": "docs/source.md#S1", "D2": "TODO.md"})
+        self.doc.write_text(self.doc.read_text().replace("➤ Answer:", "➤ Answer: B", 1))
+        items = k.parse(self.doc.read_text())[1]
+        self.assertEqual(k.item_pick_of(items[0]), ("letter", "B"))
+        self.assertIsNone(k.item_pick_of(items[1])[0])
+
+    def test_add_refuses_to_mark_a_doc_asking_unsourced_questions(self):
+        self.doc.parent.mkdir(parents=True)
+        self.doc.write_text("# Ask\n\n- **D1 — Which?**\n  - A — one\n  - B — two\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n")
+        self.save("an ask written another way")
+        with self.assertRaisesRegex(k.Stop, "no Stop-Source"):
+            self.add()
+        self.assertNotIn(s.MARK, self.doc.read_text())
+
+    def test_landing_without_a_base_still_judges_the_trees_stop_docs(self):
+        self.add()
+        self.git("branch", "-m", "main", "trunk")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(k.landing(self.top), 1)
+        self.assertIn("stop doc: docs/handoff/2026-12-13-demo-ask.md", out.getvalue())
+
+    def test_fold_through_a_linked_folder_is_judged_not_a_traceback(self):
+        self.add()
+        link = Path(self.scratch.name) / "linked"
+        link.symlink_to(self.top, target_is_directory=True)
+        with self.assertRaisesRegex(k.Stop, "D1"):
+            s.fold(k, str(link / self.doc.relative_to(self.top)), check_only=True)
+
+    def test_a_fenced_stop_source_is_no_source(self):
+        self.add()
+        self.doc.write_text(self.doc.read_text() + "\n```\nStop-Source: D1 TODO.md\n```\n")
+        self.assertEqual(s.metadata(k, self.doc.read_text()), {"D1": "docs/source.md#S1"})
 
     # Review r2's cases.
     def test_add_refuses_the_branchs_dispatch_brief(self):
