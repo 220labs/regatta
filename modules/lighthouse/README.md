@@ -408,6 +408,17 @@ wires it into each login's settings through its installer, and until it does onl
 install runs it.
 Tests: `tests/scratch_allow.sh` (included in `tests/check.sh`).
 
+**A stuck mount** (`secrets_guard`, since 2026-11-29): a wedged NAS share once left every lookup
+into it asleep in the kernel, the guard's `realpath` among them, and the session waited on its hook
+until a reboot. A path under `lighthouse/nas` is judged by its text and never looked up, through the
+core's `hooks/nolookup.py`, which the guard loads by its path; a `.env` there is refused by its name,
+including when no Drive secrets folder is mounted.
+wharf's checkpoint makes the same skip. The guard's checks also run in a forked child under a
+5-second budget: past it the parent uses literal rules and the child's completed policy snapshots, says so
+on stderr and exits without filesystem discovery, fence logging or waiting for the child. A fork that fails
+checks in place, unbounded, as before.
+Its pure shell parser lives beside it in `hooks/secrets_shell.py`, loaded inside that budget.
+
 The credential wall also closes `discord-rig/bot.json` in the config dir and the Discord channel
 plugin's `.env` under the home folder's `.claude/channels/discord` (other Claude homes and
 `DISCORD_STATE_DIR` included). Neighbours such as `.env.example` and `access.json` stay open.
