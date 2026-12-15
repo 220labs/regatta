@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lighthouse's bin/burst (S1: plans only) and lib/burst.py's rule: the rule's cases (burst_rule.py), then the tool
+# lighthouse's bin/burst and lib/burst.py's rule: the rule's cases (burst_rule.py), then the tool
 # against a stub `gcloud` that logs every call and refuses any verb but describe, start and stop, saved readings in
 # place of `ci-provider --overflow reading`, and a scratch HOME and config dir. Every name made up (burst-1..3,
 # synthetic projects). No network, no cloud, no GitHub.
@@ -7,7 +7,7 @@
 set -u
 _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
-unset REGATTA_HOME REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLOUDSDK_CONFIG CLOUDSDK_ACTIVE_CONFIG_NAME
+unset REGATTA_HOME REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLOUDSDK_CONFIG CLOUDSDK_ACTIVE_CONFIG_NAME CODEX_SESSION_ID CODEX_THREAD_ID
 C="$(cd "$(dirname "$0")/.." && pwd)"; R="$(cd "$C/../.." && pwd -P)"
 B="$C/bin/burst"
 T=$(mktemp -d) || exit 2; trap 'rm -rf "$T"' EXIT
@@ -36,7 +36,7 @@ printf '%s\n' "$*" >> "$FAKE_GC/calls"
 [ "$1 $2" = "compute instances" ] || { echo "stub gcloud: not an instances call" >&2; exit 9; }
 case "$3" in describe|start|stop) ;; *) echo "stub gcloud: verb $3 refused" >&2; exit 9;; esac
 [ -e "$FAKE_GC/signed-out" ] && { echo "ERROR: (gcloud.compute.instances.describe) There was a problem refreshing your current auth tokens" >&2; exit 1; }
-[ "$3" = describe ] || { echo "stub gcloud: $3 is S4's" >&2; exit 9; }
+[ "$3" = describe ] || { echo "stub gcloud: $3 is not a describe" >&2; exit 9; }
 cat "$FAKE_GC/$4.json" 2>/dev/null || { echo "ERROR: (gcloud.compute.instances.describe) Could not fetch resource: not found" >&2; exit 1; }
 EOF
 chmod +x "$T/bin/gcloud"
@@ -124,8 +124,8 @@ has "$(cat "$T/out")" "0.00 USD of compute spent, 20.00 of disks, ceiling 40.00"
 check "$(calls | wc -l | tr -d ' ')" 3 "…one describe a VM"
 check "$(calls | grep -c -v -E '^compute instances describe burst-[123] --configuration=burst --project=example-burst-[123] --zone=us-west1-b --format=json --quiet$')" 0 \
   "…each call names its configuration, project and zone, and no other verb is run"
-check "$(grep -c '"instances"' "$B") $(grep -c '^GCLOUD_VERBS = (("compute", "instances", "describe"),)' "$B")" "1 1" \
-  "bin/burst's one gcloud verb list holds describe alone (S4 adds start and stop)"
+check "$(grep -c '"instances"' "$B") $(grep -c '^GCLOUD_VERBS =' "$B")" "1 1" \
+  "bin/burst uses one gcloud adapter and one allowed verb list (live cases judge its exact commands)"
 rm -f "$G/burst-3.json"
 check "$(burst status)" 3 "one VM's describe fails: exit 3"
 has "$(cat "$T/out")" "unread: burst-3" "…naming it"
@@ -145,6 +145,11 @@ check "$(burst plan --json --reading "$T/backlog.json"; python3 -c 'import json,
   "0
 plan 165 [] ['burst-1', 'burst-2', 'burst-3']" "--json: the verdict, the reading and the states"
 
+desc burst-2 RUNNING "$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc)-d.timedelta(seconds=90)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+burst plan --reading "$T/push.json" > /dev/null; has "$(cat "$T/out")" "would bill burst-2" "plan before any state: what the first armed tick would bill"
+check "$(ls "$ST" 2>/dev/null)" "" "…still nothing written"
+desc burst-2 TERMINATED
+
 echo "-- tick --dry-run: its own clocks, never the live ones"
 rm -rf "$ST"
 check "$(burst tick --dry-run --reading "$T/backlog.json")" 0 "a dry tick: exit 0"
@@ -161,7 +166,7 @@ check "$(burst tick --dry-run --reading "$T/backlog.json")" 0 "a dry tick 3 min 
 has "$(cat "$T/out")" "would start burst-2" "…would start the best jobs per dollar"
 check "$(calls | grep -c -v ' describe ')" 0 "…and no gcloud verb but describe was run"
 check "$(burst tick --reading "$T/backlog.json")" 2 "a live tick: refused, exit 2 (S4's)"
-has "$(cat "$T/out")" "S1 plans only" "…saying so"
+has "$(cat "$T/out")" "fixture overrides" "…live ticks refuse fixture overrides"
 
 echo "-- a running VM: billed in the dry tick's would-bill lines, never in a ledger row"
 desc burst-2 RUNNING "$(date -u -d @$(( $(date +%s) - 1800 )) +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r $(( $(date +%s) - 1800 )) +%Y-%m-%dT%H:%M:%SZ)"
@@ -189,8 +194,13 @@ check "$(burst plan --reading "$T/backlog.json")" 3 "a torn ledger with every VM
 has "$(cat "$T/out")" "nothing moved" "…and nothing starts"
 desc burst-2 RUNNING "$(date -u -d @$(( $(date +%s) - 1800 )) +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r $(( $(date +%s) - 1800 )) +%Y-%m-%dT%H:%M:%SZ)"
 printf '{"at": %s, "vm": "burst-2", "usd": 19.5}\n{"at": 1' "$(date +%s)" > "$ST/burst-ledger.jsonl"
-check "$(burst status)" 0 "a torn last line (a write in flight) reads: exit 0"
-has "$(cat "$T/out")" "19.50 USD of compute spent" "…the whole rows counted"
+# status, plan and a dry tick read without the tick's lock: an unterminated last line is the live tick's append in
+# flight, left out (the live tick, strict after heal_ledger, still judges it: burst_live_test's torn-ledger cases)
+check "$(burst status)" 0 "an unterminated last line, read by status: the append in flight, left out, exit 0"
+has "$(cat "$T/out")" "19.50 USD of compute spent" "…the rows before it counted"
+printf '{"at": %s, "vm": "burst-2", "usd": 19.5}\n{"at": 1\n' "$(date +%s)" > "$ST/burst-ledger.jsonl"
+check "$(burst status)" 3 "the same fragment ended by a newline is a torn ledger: exit 3"
+has "$(cat "$T/out")" "torn line 2" "…naming it"
 rm -f "$ST/burst-ledger.jsonl"
 
 echo "-- revised three-tier fixture through describe alone"
@@ -241,8 +251,8 @@ cfg, why = module.rule.config({"repo": "regatta", "month_ceiling_usd": 100, "usu
 assert cfg, why
 memory = {}
 ledger = [{"at": begin, "usd": 99.97}]
-power = {"burst-3": {"status": "RUNNING", "last_start": begin - 3600}}
-args = SimpleNamespace(json=True)
+power = {"burst-3": {"status": "RUNNING", "last_start": begin}}   # the first tick bills from the start it reads
+args = SimpleNamespace(json=True, reading=None)
 def read_queue(*args):
     return {"at": clock[0], "queued": 2, "usual_online": 11, "usual_idle": 0, "oldest_wait_s": 0,
             "vm_runners": {"burst-3": {"online": 1, "busy": 1, "serving": 1}}}, None
@@ -259,7 +269,7 @@ with patch.object(module, "load_config", return_value=(cfg, Path("fixture"), Non
         patch.object(module, "reading_of", side_effect=read_queue), \
         patch.object(module, "load_state", side_effect=lambda dry: copy.deepcopy(memory)), \
         patch.object(module, "save_state", side_effect=remember), \
-        patch.object(module, "ledger_rows", side_effect=lambda: (copy.deepcopy(ledger), None)), \
+        patch.object(module, "ledger_rows", side_effect=lambda strict=True: (copy.deepcopy(ledger), None)), \
         patch.object(module.time, "time", side_effect=lambda: clock[0]):
     for minute in range(4):
         clock[0] = begin + minute * 60
@@ -288,4 +298,5 @@ check "$(burst tick --dry-run --reading "$T/short.json")" 0 "a dry tick crossing
 has "$(cat "$T/out")" "would stop burst-3" "…the just-billed minute crosses the ceiling before judging"
 
 echo
+python3 "$C/tests/burst_live_test.py" "$B" "$T" || fails=$((fails+1))
 if [ "$fails" -eq 0 ]; then echo "burst: all passed"; else echo "burst: $fails failed"; exit 1; fi

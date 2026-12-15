@@ -112,34 +112,19 @@ PY
     fi
     mkdir -p "$la"
     write_plist() {
-    python3 - "$job" "$1" "$2" "$3" "$4" <<'PY'
+    python3 - "$job" "$1" "$2" "$3" "$4" "$here/lib" <<'PY'
 import os, plistlib, sys
-here, label, out, verb, every = sys.argv[1:6]
-sys.path.insert(0, os.path.join(here, "lib"))
+here, label, out, verb, every, mine = sys.argv[1:7]
+sys.path[:0] = [os.path.join(here, "lib"), mine]
+import desk_job
 import find_core
 sys.path.insert(0, find_core.hooks())
 import common
 log = common.LOG_DIR
 log.mkdir(parents=True, exist_ok=True)
-# LIGHTHOUSE_DESK=1 makes it the desk's job, the one reader of the owner's token (bin/ops' header);
-# a job does not inherit the installer's shell, so the config dir's override is carried. The PATH ends with the
-# home folder's .local/bin, Claude Code's native installer's home for `claude`, which the gate's claude rows run: without it
-# every classify read "claude -p did not answer" (the desk's first pass, 2026-10-29)
-env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:%s/.local/bin" % os.path.expanduser("~"),
-       "LIGHTHOUSE_DESK": "1"}
-if os.environ.get("REGATTA_CONFIG"):
-    env["REGATTA_CONFIG"] = os.environ["REGATTA_CONFIG"]
-plist = {
-    "Label": label,
-    "ProgramArguments": [sys.executable, os.path.join(here, "bin", "ops"), verb],
-    "StartInterval": int(every),
-    "RunAtLoad": True,
-    "EnvironmentVariables": env,
-    "StandardOutPath": str(log / ("ops-%s.log" % verb)),
-    "StandardErrorPath": str(log / ("ops-%s.log" % verb)),
-}
+# the job's shape is lib/desk_job.py's, shared with `burst arm`
 with open(out, "wb") as f:
-    plistlib.dump(plist, f)
+    plistlib.dump(desk_job.plist(here, label, verb, every, log), f)
 PY
     }
     load() {

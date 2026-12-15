@@ -4,9 +4,10 @@ back to sleep when it drains, inside a month's credit ceiling (docs/ci-burst-vms
 lib/burst.py).
 
     burst plan [--json] [--config FILE] [--reading FILE] [--status FILE]
-                     what a tick would do now, and why: GitHub's reading (`ci-provider REPO --overflow reading`), each
-                     VM's power state (`gcloud compute instances describe`), the month's ledger and the state the
-                     last live tick left; reads only, writes nothing
+                     what a tick would do now, and why: the reading the live tick takes (the overflow tick's published
+                     one while fresh, with the burst hosts' units; else GitHub's, `ci-provider REPO --overflow
+                     reading`), each VM's power state (`gcloud compute instances describe`), the month's ledger and
+                     the state the last live tick left; reads only, writes nothing
     burst tick --dry-run [same flags]
                      the same, with its own clocks kept between dry runs (the dry state file beside the live one), so
                      a run each minute shows the sustain and calm clocks as a live tick would hold them, and the
@@ -15,17 +16,19 @@ lib/burst.py).
     burst status [--json] [--config FILE] [--status FILE]
                      the config as read, each VM's state, price and jobs per dollar, the month's spend and the ceiling
 
-S1 plans only: the live tick (start, stop, the ledger, the roster the overflow tick reads, `burst arm`) is S4's, so
-`tick` without --dry-run refuses. The only gcloud verb this file can run is `compute instances describe`, always with
-the VM's `--configuration`, `--project` and `--zone` from the config (R6); S4 adds start and stop.
+    burst arm [--off|--check]   arm on the desk host; install its minute overflow job (attended only)
+    burst log                  the recent power moves and alarms
+
+The live tick runs only in the armed desk job. It describes, starts and stops configured instances; power writes
+are asynchronous. Its lock, ledger, roster, alias refresh and alarms live in lib/burst_live.py.
 
 Config: `lighthouse/burst.json` in the regatta config dir (the overlay's: projects, zones and aliases are names public
 code never holds), lib/burst.py's `config()` its reader; absent, nothing is read and nothing moves (exit 0, no
 gcloud or GitHub call). --config FILE reads another (a fixture); --reading FILE takes a saved `--overflow reading`
 answer and --status FILE a saved `{vm: {"status": …, "last_start": …}}` in place of the live reads.
 
-Exit 0 judged (a hold included, no config included); 2 a usage error, a config that does not read, or the live tick;
-3 a read that failed (gcloud missing or signed out, a VM's state, the reading): said, nothing judged on it.
+Exit 0 judged (a hold included, no config included, a live tick while not armed); 1 a live tick's power move that
+failed; 2 a usage error, a config that does not read, or a live tick refused (no desk); 3 a read that failed (gcloud missing or signed out, a VM's state, the reading): said, nothing judged on it.
 Python 3.9, stdlib only.
 """
 import argparse
@@ -36,19 +39,42 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load lighthouse's lib holds the rule and finds the core, as in every lighthouse tool
 import burst as rule  # noqa: E402
 import find_core  # noqa: E402
+import burst_live as live  # noqa: E402
 
 sys.path.insert(0, find_core.hooks())  # cq: path-load the core's hooks dir holds common, as in every lighthouse tool
 import common  # noqa: E402
 
 KEY = "lighthouse/burst.json"
-GCLOUD_VERBS = (("compute", "instances", "describe"),)   # S4 adds start and stop, with --async; nothing else, ever
-GCLOUD_TIMEOUT = 60
+GCLOUD_VERBS = tuple(("compute", "instances", v) for v in ("describe", "start", "stop"))
+GCLOUD_TIMEOUT = 15     # s a start or stop (--async: GCE takes the request and answers)
+# s a describe: the reads run in one wave of up to 16 at once (statuses_of), so the fleet's reads take this once, and a
+# loaded desk's token refresh fits. One wave and the shared reading leave the moves well inside DEADLINE (burst_live's
+# 110 s), and a start sent at DEADLINE plus its describe still ends before ALARMS_BY; 15 read every VM unread on a
+# slow minute, and an unread VM holds every move (the landing review, 2026-12-15)
+DESCRIBE_TIMEOUT = 30
+TIMED_OUT = "timeout"
 READING_TIMEOUT = 100
+# s: the overflow tick's published reading, taken while younger than this: the judge's own bar for any reading, less 5 s
+# so the judge a moment later still takes it. It is stamped at its GitHub read, before that repo's moves, the later
+# repos' ticks and this tick's describes, so a 60 s bar missed it on a busy minute, and the live read that replaced it
+# carries no units word (the landing review, 2026-12-15)
+SHARED_FRESH = rule.READING_MAX - 5
+READ_VAR = "WHARF_READ_TOKEN"
+READ_TOKEN = None   # the desk's token, held here once shed() took it out of the environment
+
+
+def shed():
+    """The desk's marker and its GitHub token leave this process's environment before any child starts (bin/ops'
+    header): the token reaches the ci-provider reading alone, never gcloud or helm's ask."""
+    global READ_TOKEN
+    READ_TOKEN = os.environ.pop(READ_VAR, None) or READ_TOKEN
+    os.environ.pop("LIGHTHOUSE_DESK", None)
 
 
 def state_dir():
@@ -88,7 +114,8 @@ def read_json(path, what):
 
 
 def gcloud(vm, verb):
-    """(rc, stdout or why) of one gcloud call on VM, VERB one of GCLOUD_VERBS; rc None when gcloud could not run."""
+    """(rc, stdout or why) of one gcloud call on VM, VERB one of GCLOUD_VERBS; rc None when gcloud could not run,
+    TIMED_OUT when it gave no answer within GCLOUD_TIMEOUT (DESCRIBE_TIMEOUT for a describe)."""
     if verb not in GCLOUD_VERBS:
         raise ValueError("gcloud %s is not a verb burst runs" % " ".join(verb))
     exe = shutil.which("gcloud")
@@ -96,12 +123,20 @@ def gcloud(vm, verb):
         return None, "gcloud is not installed here"
     cmd = [exe] + list(verb) + [vm["instance"], "--configuration=%s" % vm["gcloud_configuration"],
                                 "--project=%s" % vm["project"], "--zone=%s" % vm["zone"], "--format=json", "--quiet"]
+    if verb[-1] != "describe":
+        cmd.append("--async")
     try:
-        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=GCLOUD_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as e:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=DESCRIBE_TIMEOUT if verb[-1] == "describe" else GCLOUD_TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        # no answer in time: an --async request may still have been taken, so its outcome is unknown, not failed
+        return TIMED_OUT, "gcloud: %s" % e
+    except OSError as e:
         return None, "gcloud: %s" % e
     if r.returncode != 0:
         tail = (r.stderr.strip() or r.stdout.strip()).splitlines()
+        # gcloud's own ERROR line where it printed one: a crash ends on its `gcloud feedback` advice, which says nothing
+        tail = [x for x in tail if x.startswith("ERROR:")] or tail
         return r.returncode, "gcloud exit %d: %s" % (r.returncode, tail[-1] if tail else "no output")
     return 0, r.stdout
 
@@ -109,6 +144,11 @@ def gcloud(vm, verb):
 def describe(vm):
     """({"status", "last_start", "machine_type"}, None) or (None, why)."""
     rc, out = gcloud(vm, GCLOUD_VERBS[0])
+    if rc not in (0, None, TIMED_OUT) and "database is locked" in out:
+        # the wave's describes share one configuration, and an expired token is refreshed by each at once: gcloud's
+        # sqlite credential cache can refuse one, which would read the VM unread and hold the tick. A read is safe
+        # to ask again, once (the landing review, 2026-12-15)
+        rc, out = gcloud(vm, GCLOUD_VERBS[0])
     if rc != 0:
         return None, out
     try:
@@ -117,9 +157,13 @@ def describe(vm):
         return None, "gcloud describe %s: not JSON" % vm["name"]
     if not isinstance(d, dict) or not isinstance(d.get("status"), str):
         return None, "gcloud describe %s: no status" % vm["name"]
+    if d["status"] not in rule.CANON:
+        return None, "gcloud describe %s: unknown state %s" % (vm["name"], d["status"])
     mt = str(d.get("machineType") or "").rsplit("/", 1)[-1] or None
     return {"status": d["status"], "last_start": rule.stamp(d.get("lastStartTimestamp")),
-            "last_stop": rule.stamp(d.get("lastStopTimestamp")), "machine_type": mt}, None
+            "last_stop": rule.stamp(d.get("lastStopTimestamp")), "machine_type": mt,
+            "ip": next((a.get("natIP") for nic in d.get("networkInterfaces", [])
+                        for a in nic.get("accessConfigs", []) if a.get("natIP")), None)}, None
 
 
 def statuses_of(cfg, a):
@@ -139,15 +183,40 @@ def statuses_of(cfg, a):
     out, whys = {}, []
     if not shutil.which("gcloud"):
         return {vm["name"]: None for vm in cfg["vms"]}, ["gcloud is not installed here: every VM's state unread"]
-    for vm in cfg["vms"]:
-        out[vm["name"]], why = describe(vm)
-        if why:
-            whys.append("%s: %s" % (vm["name"], why))
+    # one wave for every configured VM (up to 16 at once, the fleet's whole node list): a second wave would double the
+    # reads' time to DESCRIBE_TIMEOUT twice (the landing review, 2026-12-15)
+    with ThreadPoolExecutor(max_workers=max(1, min(16, len(cfg["vms"])))) as pool:
+        for vm, (st, why) in zip(cfg["vms"], pool.map(describe, cfg["vms"])):
+            out[vm["name"]] = st
+            if why:
+                whys.append("%s: %s" % (vm["name"], why))
     return out, whys
 
 
+def shared_file():
+    return state_dir() / "ci-overflow-reading.json"
+
+
+def reading_now(cfg, a):
+    """(reading dict or None, why or None) for a tick's judgement: the reading the overflow tick has just published
+    on this host (the same desk job runs it first) while it is fresh and of this repo, else reading_of's live call
+    (docs/burst-power-tick-2026-12-11.md). The reread before a stop stays reading_of's. "Of this repo" is the
+    published `repo`, the registry key the overflow tick's folder has, which burst.json's `repo` names too: only
+    that repo's tick publishes (wharf's burst_roster.publish), and the GitHub slug's name may differ from the key."""
+    if not a.reading:
+        raw, why = read_json(shared_file(), "the shared reading") if shared_file().exists() else (None, "none")
+        repo = raw.get("repo") if isinstance(raw, dict) else None
+        at = raw.get("at") if isinstance(raw, dict) else None
+        now = time.time()
+        if (not why and repo == cfg["repo"] and rule.number(at) and 0 <= now - at <= SHARED_FRESH):
+            got = rule.reading(raw, cfg["vms"], at)   # waits aged to the sample, as a live read's are
+            if got[0] is not None:
+                return got
+    return reading_of(cfg, a)
+
+
 def reading_of(cfg, a):
-    """(reading dict or None, why or None)."""
+    """(reading dict or None, why or None), read from GitHub now (or --reading's file)."""
     if a.reading:
         raw, why = read_json(a.reading, "--reading")
         if why:
@@ -161,7 +230,8 @@ def reading_of(cfg, a):
             return None, "%s is not cloned at %s" % (cfg["repo"], repo)
         try:
             r = subprocess.run([str(cp), str(repo), "--overflow", "reading"], stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, timeout=READING_TIMEOUT)
+                               capture_output=True, text=True, timeout=READING_TIMEOUT,
+                               env=dict(os.environ, **({READ_VAR: READ_TOKEN} if READ_TOKEN else {})))
         except (OSError, subprocess.TimeoutExpired) as e:
             return None, "ci-provider --overflow reading: %s" % e
         if r.returncode != 0:
@@ -181,24 +251,32 @@ def reading_of(cfg, a):
     return rule.reading(raw, cfg["vms"], time.time())
 
 
-def ledger_rows():
+def ledger_rows(strict=True):
     """(rows, None), or (None, why) for a ledger that does not read: no file is no spend, but a file that cannot be
-    opened, or a torn line before its last (the last may be a write in flight), is unknown spend, which the caller
-    holds on (the ceiling must never read an unreadable ledger as 0 spent)."""
+    opened, or a torn line anywhere in it, is unknown spend, which the caller
+    holds on (the ceiling must never read an unreadable ledger as 0 spent). STRICT False (status, plan and a dry tick,
+    which read without the tick's lock): an unterminated last line that does not parse is the live tick's append in
+    flight, left out, never a torn ledger; the live tick (strict, after heal_ledger) still judges it."""
     try:
         with ledger_file().open(encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
+            text = fh.read()
     except FileNotFoundError:
-        return [], None
+        return (None, "the ledger is a dangling link") if ledger_file().is_symlink() else ([], None)
     except (OSError, UnicodeDecodeError) as e:
         return None, "the ledger %s unread: %s" % (ledger_file(), e)
+    lines = text.splitlines()
+    open_tail = bool(text) and not text.endswith("\n")
     rows = []
     for i, line in enumerate(lines):
         try:
-            rows.append(json.loads(line))
-        except ValueError:
-            if i < len(lines) - 1:
-                return None, "the ledger %s has a torn line %d" % (ledger_file(), i + 1)
+            row = json.loads(line)
+            if not live.ledger_row(row):
+                return None, "the ledger has an invalid row %d" % (i + 1)
+            rows.append(row)
+        except (ValueError, RecursionError):
+            if not strict and open_tail and i == len(lines) - 1:
+                break
+            return None, "the ledger %s has a torn line %d" % (ledger_file(), i + 1)
     return rows, None
 
 
@@ -234,7 +312,7 @@ def cmd_status(a):
         return 0
     sts, whys = statuses_of(cfg, a)
     now = time.time()
-    rows, lwhy = ledger_rows()
+    rows, lwhy = ledger_rows(strict=False)
     if lwhy:
         whys.append(lwhy)
     spend = rule.month_spend(rows or [], now)
@@ -242,9 +320,10 @@ def cmd_status(a):
     if a.json:
         print(json.dumps({"config": str(path), "ceiling_usd": cfg["month_ceiling_usd"], "spent_usd": round(spend, 4),
                           "disks_usd_month": round(disks, 4), "vms": {vm["name"]: sts.get(vm["name"]) for vm in cfg["vms"]},
-                          "unread": whys}, sort_keys=True))
+                          "armed": live.armed(common), "unread": whys}, sort_keys=True))
     else:
         print("burst: %s, repo %s" % (path, cfg["repo"]))
+        print("  armed: %s" % live.armed(common))
         print("  month: %.2f USD of compute spent, %.2f of disks, ceiling %.2f (list-only, from credits)" % (
             spend, disks, cfg["month_ceiling_usd"]))
         for vm in cfg["vms"]:
@@ -258,6 +337,7 @@ def cmd_status(a):
 
 
 def cmd_plan(a, dry_tick=False):
+    shed()
     cfg, path, why = load_config(a)
     if why:
         print("burst: %s refused: %s" % (path, why), file=sys.stderr)
@@ -266,19 +346,32 @@ def cmd_plan(a, dry_tick=False):
         print("burst: no config (%s): nothing to do" % path)
         return 0
     sts, whys = statuses_of(cfg, a)
-    rd, rwhy = reading_of(cfg, a)
+    # the live tick's own read (reading_now): the overflow tick's published reading carries the burst hosts' units,
+    # which a plain GitHub read lacks, so a draining VM's stop on its units' word shows here as the tick makes it
+    # (the landing review, 2026-12-15); a file read alone, and --reading still wins
+    rd, rwhy = reading_now(cfg, a)
     if rwhy:
         whys.append(rwhy)
     # judged at the clock after the reads: a slow describe never makes the queue's wait look younger than it is
     now = time.time()
     state = load_state(dry_tick)
-    rows, lwhy = ledger_rows()
+    if not live.valid_state(state):
+        # a hand-repaired file the live tick would take its stateless road on (every VM up stops): say so, plan on none
+        whys.append("the %s state does not read as one (a live tick stops every VM up on it)" % (
+            "dry" if dry_tick else "live"))
+        state = {}
+    rows, lwhy = ledger_rows(strict=False)
     if lwhy:
         # unknown spend: hold, as on any read that failed (nothing moves; the ceiling cannot be judged)
         whys.append(lwhy)
         rd = None
-    bill_rows, prev = rule.bill(state.get("bill") or {}, sts, cfg, now)
-    pending = rule.uncommitted((state.get("uncommitted") or []) + bill_rows, rows or [])
+    # no state yet: what the first armed tick would bill, so a plan before the arm shows the month as it will stand
+    # a VM the config gained bills as the live tick bills it (added_bill); the state is this call's own fresh load
+    if state.get("bill"):
+        rule.added_bill(state["bill"], cfg, now)
+    bill_rows, prev = rule.bill(state.get("bill") or rule.first_bill(cfg, now), sts, cfg, now)
+    pending = [r for r in rule.uncommitted((state.get("uncommitted") or []) + bill_rows, rows or [])
+               if rule.month_spend([r], now) > 0]
     # an unreadable ledger is unknown spend, never 0: the ceiling judges it spent, so every VM up stops, busy or
     # not, while starts and drains stay held (rd is None)
     spend = float("inf") if lwhy else rule.month_spend((rows or []) + pending, now)
@@ -304,7 +397,7 @@ def cmd_plan(a, dry_tick=False):
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(prog="burst", description="cloud runner VMs woken for a Linux CI backlog (S1: plans only)")
+    ap = argparse.ArgumentParser(prog="burst", description="cloud runner VMs woken for a Linux CI backlog")
     sub = ap.add_subparsers(dest="verb", required=True)
     for name in ("plan", "tick", "status"):
         p = sub.add_parser(name)
@@ -315,13 +408,20 @@ def main(argv):
             p.add_argument("--reading", metavar="FILE")
         if name == "tick":
             p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("arm")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--off", action="store_true")
+    group.add_argument("--check", action="store_true")
+    sub.add_parser("log")
     a = ap.parse_args(argv)
+    if a.verb == "arm":
+        return live.cmd_arm(sys.modules[__name__], a)
+    if a.verb == "log":
+        return live.cmd_log(sys.modules[__name__])
     if a.verb == "status":
         return cmd_status(a)
     if a.verb == "tick" and not a.dry_run:
-        print("burst: the live tick is S4's (docs/ci-burst-vms-2026-12-03.md): S1 plans only, run `tick --dry-run`",
-              file=sys.stderr)
-        return 2
+        return live.cmd_tick(sys.modules[__name__], a)
     return cmd_plan(a, dry_tick=a.verb == "tick")
 
 

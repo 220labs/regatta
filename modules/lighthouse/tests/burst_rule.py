@@ -29,7 +29,7 @@ def has(text, part, label):
 BASE = {
     "repo": "regatta", "month_ceiling_usd": 40, "usual_jobs_per_runner_hour": 10.9,
     "bars": {"drain_min": 30, "wait_min": 10, "sustain_s": 120, "calm_min": 15, "calm_for_min": 10,
-             "min_run_min": 10, "drain_max_min": 50, "boot_grace_min": 5},
+             "min_run_min": 10, "drain_max_min": 50, "boot_grace_min": 5, "starts_max": 1},
     "vms": [
         {"name": "burst-1", "alias": "burst-1-ci", "gcloud_configuration": "burst", "project": "example-burst-1",
          "zone": "us-west1-b", "instance": "burst-1", "runner_prefix": "burst-1-runner", "usd_per_hour": 1.183,
@@ -49,9 +49,10 @@ NOW = 1_800_000_000.0   # 2027-01-15, mid-month: no month boundary near
 def rd(queued=0, wait_min=0, online=11, idle=0, vm=None, at=NOW):
     """A reading as burst.reading() makes it: the usual pool, the queue, each VM's runners."""
     r = {"at": at, "usual_online": online, "usual_idle": idle, "queued": queued, "oldest_wait_s": wait_min * 60,
-         "vm_runners": {v["name"]: {"online": 0, "busy": 0, "listed": 8, "serving": 0} for v in CFG["vms"]}}
+         "vm_runners": {v["name"]: {"online": 0, "busy": 0, "listed": 8, "serving": 0, "units_read": True,
+                                    "units_up": 0} for v in CFG["vms"]}}
     for n, (on, busy) in (vm or {}).items():
-        r["vm_runners"][n].update(online=on, busy=busy, serving=on)
+        r["vm_runners"][n].update(online=on, busy=busy, serving=on, units_up=on)   # a unit runs each online runner
     return r
 
 
@@ -110,12 +111,13 @@ got, w = burst.reading(raw, CFG["vms"], NOW)
 check(w, None, "a reading reads")
 check((got["usual_online"], got["usual_idle"]), (3, 2), "the usual pool: share runners online off every VM's prefix, "
                                                         "a lookalike name (burst-1-runnerx) included, a Mac's never")
-check(got["vm_runners"]["burst-1"], {"online": 2, "busy": 1, "listed": 2, "serving": 2}, "a VM's runners: its prefix, or prefix-…")
-check(got["vm_runners"]["burst-2"], {"online": 0, "busy": 0, "listed": 1, "serving": 0},
+NOUNITS = {"units_read": False, "units_up": 0}   # a plain GitHub read: no VM's own word
+check(got["vm_runners"]["burst-1"], dict(NOUNITS, online=2, busy=1, listed=2, serving=2), "a VM's runners: its prefix, or prefix-…")
+check(got["vm_runners"]["burst-2"], dict(NOUNITS, online=0, busy=0, listed=1, serving=0),
       "a VM runner without the share's label (taken off by hand) is listed, but serves nothing")
 lab_off = dict(raw, runners=[{"name": "burst-1-runner-1", "status": "online", "busy": True, "labels": ["self-hosted", "linux"]}])
 got2, _ = burst.reading(lab_off, CFG["vms"], NOW)
-check(got2["vm_runners"]["burst-1"], {"online": 1, "busy": 1, "listed": 1, "serving": 0},
+check(got2["vm_runners"]["burst-1"], dict(NOUNITS, online=1, busy=1, listed=1, serving=0),
       "a busy VM runner whose share label was taken off still counts online and busy (what a stop judges by)")
 v = burst.judge(got2, sts(burst_1=("RUNNING", NOW - 3600)), CFG, 0.0, {"last_tick": NOW - 60, "draining": {"burst-1": NOW - 120}}, NOW)
 check(v.stops, [], "…so a draining VM is never stopped under that runner's job")
@@ -241,11 +243,23 @@ print("-- drain and stop")
 up = sts(burst_1=("RUNNING", NOW - 3600), burst_2=("RUNNING", NOW - 3600))
 busy_vms = {"burst-1": (20, 3), "burst-2": (8, 2)}
 v = tick(rd(queued=4, vm=busy_vms), up, {"last_tick": NOW - 60})
+check(sorted(v.state["calm_since"]), [], "four jobs queued: no calm clock, whatever the rest could clear (R1)")
+v = tick(rd(queued=0, vm=busy_vms), up, {"last_tick": NOW - 60})
 check((v.drains, sorted(v.state["calm_since"])), ([], ["burst-1", "burst-2"]), "calm: the clocks start, nothing drains yet")
-v = tick(rd(queued=4, vm=busy_vms), up, {"last_tick": NOW - 60, "calm_since": {"burst-1": NOW - 600, "burst-2": NOW - 600}})
-check(v.drains, ["burst-1"], "calm 10 min: one VM drains, the worst jobs per dollar first")
-check(v.state["draining"], {"burst-1": NOW}, "…its drain remembered")
-v = tick(rd(queued=4, vm=busy_vms), sts(burst_1=("RUNNING", NOW - 300)),
+v = tick(rd(queued=0, vm=busy_vms), up, {"last_tick": NOW - 60, "calm_since": {"burst-1": NOW - 600, "burst-2": NOW - 600}})
+check(v.drains, ["burst-2"], "an empty queue 10 min: one VM drains, the one with the fewest busy runners (R1)")
+check(v.state["draining"], {"burst-2": NOW}, "…its drain remembered")
+v = tick(rd(queued=0, vm={"burst-1": (20, 2), "burst-2": (8, 2)}), up,
+         {"last_tick": NOW - 60, "calm_since": {"burst-1": NOW - 600, "burst-2": NOW - 600}})
+check(v.drains, ["burst-1"], "a tie of busy runners: the dearest drains (R1)")
+v = tick(rd(queued=0, vm=dict(busy_vms, **{"burst-3": (8, 1)})),
+         sts(burst_1=("RUNNING", NOW - 3600), burst_2=("RUNNING", NOW - 3600), burst_3=("RUNNING", NOW - 3600)),
+         {"last_tick": NOW - 60, "calm_since": {"burst-1": NOW - 600, "burst-2": NOW - 600}, "draining": {"burst-3": NOW - 60}})
+check(v.drains, [], "one VM drains at a time: none other while burst-3 drains (R3)")
+v = tick(rd(queued=0, vm={"burst-1": (0, 0)}), up, {"last_tick": NOW - 60, "draining": {"burst-1": NOW - 120},
+                                                    "calm_since": {"burst-2": NOW - 600}})
+check((v.stops, v.drains), (["burst-1"], ["burst-2"]), "the last but one stops, the last drains: down to none, no floor (R3)")
+v = tick(rd(queued=0, vm=busy_vms), sts(burst_1=("RUNNING", NOW - 300)),
          {"last_tick": NOW - 60, "calm_since": {"burst-1": NOW - 900}})
 check(v.drains, [], "calm 15 min, but up 5: no drain before min_run_min")
 v = tick(rd(queued=0, vm={"burst-1": (0, 0)}), up, {"last_tick": NOW - 60, "draining": {"burst-1": NOW - 120}})
@@ -255,8 +269,33 @@ v = tick(rd(queued=0, vm={"burst-1": (4, 0)}), up, {"last_tick": NOW - 60, "drai
 check(v.stops, [], "draining 2 min, runners still online and idle: not stopped yet (the overflow tick stops them)")
 v = tick(rd(queued=0, vm={"burst-1": (4, 1)}), up, {"last_tick": NOW - 60, "draining": {"burst-1": NOW - 3600}})
 check(v.stops, [], "draining past drain_max_min, a runner busy: never stopped under a job")
+v = tick(rd(queued=0, vm={"burst-1": (4, 0)}), up, {"last_tick": NOW - 60, "draining": {"burst-1": NOW - 1800}})
+check(v.stops, [], "draining 30 min, runners online and idle: not stopped, one could take a job (R2)")
 v = tick(rd(queued=0, vm={"burst-1": (4, 0)}), up, {"last_tick": NOW - 60, "draining": {"burst-1": NOW - 3600}})
-check(v.stops, ["burst-1"], "past drain_max_min with none busy: stopped")
+check(v.stops, [], "past drain_max_min, runners online and idle: not stopped, one could take a job (R2)")
+check(v.stuck.get("burst-1", {}).get("stopped"), False, "…named stuck, held, for the tool's alarm")
+v = tick(rd(queued=0, vm={"burst-1": (4, 0), "burst-2": (8, 0)}), up,
+         {"last_tick": NOW - 60, "calm_since": {"burst-2": NOW - 600}, "draining": {"burst-1": NOW - 3600}})
+check((v.stops, v.drains, sorted(v.state["draining"]), v.stuck.get("burst-1", {}).get("online")),
+      ([], ["burst-2"], ["burst-1", "burst-2"], 4),
+      "online idle past the bar: held, named stuck, and the next VM drains beside it (R3)")
+has(v.why, "burst-1 held, 4 runners online", "…the why names it held")
+quiet_units = rd(queued=0, vm={"burst-1": (0, 0)})
+quiet_units["vm_runners"]["burst-1"]["units_up"] = 1
+v = tick(quiet_units, up, {"last_tick": NOW - 60, "draining": {"burst-1": NOW - 120}})
+check(v.stops, [], "GitHub reads every runner offline, the VM a unit still running: not stopped (R2)")
+quiet_units["vm_runners"]["burst-1"].update(units_up=0, units_read=False)
+v = tick(quiet_units, up, {"last_tick": NOW - 60, "draining": {"burst-1": NOW - 120}})
+check((v.stops, v.state["draining"]), ([], {"burst-1": NOW - 120}), "the VM's units unread: not stopped, the drain kept (R2)")
+v = tick(quiet_units, up, {"last_tick": NOW - 60, "draining": {"burst-1": NOW - 3600}})
+check((v.stops, v.state["draining"], v.stuck.get("burst-1", {}).get("units_read")), (["burst-1"], {}, False),
+      "…unread past drain_max_min (no road published them): stopped all the same, named stuck, units unread")
+has(v.why, "the units never read none running: burst-1", "…and the why says so")
+v = tick(rd(queued=0, vm={"burst-1": (0, 0)}), up, {"last_tick": NOW - 60, "draining": {"burst-1": NOW - 120}})
+check((v.stops, v.stuck), (["burst-1"], {}), "a drain ended on its units' word is no stuck one")
+v = tick(rd(queued=3, vm={"burst-1": (0, 0)}), up, {"last_tick": NOW - 60, "draining": {"burst-1": NOW - 120}})
+check((v.undrains, v.stops, v.state["draining"]), (["burst-1"], [], {}),
+      "a queue while a VM drains, its idle units already stopped: the drain is called off, never stopped (R7)")
 v = tick(rd(queued=200, wait_min=20, vm={"burst-1": (20, 20)}), up,
          {"last_tick": NOW - 60, "hot_since": {v["name"]: NOW - 600 for v in CFG["vms"]}, "draining": {"burst-1": NOW - 120}})
 check((v.undrains, v.starts), (["burst-1"], []), "hot again while one drains: kept awake rather than another started")
@@ -311,7 +350,8 @@ def replay(cfg, q0, pushes, usual_h, hours, boot=3):
         r = {"at": now, "usual_online": 11, "usual_idle": 0 if q > serving else 11, "queued": int(round(q)),
              "oldest_wait_s": wait * 60,
              "vm_runners": {n: {"online": by[n]["runners"] if online[n] else 0, "serving": by[n]["runners"] if online[n] else 0,
-                                "busy": by[n]["runners"] if online[n] and q > 0 else 0, "listed": 8} for n in names}}
+                                "busy": by[n]["runners"] if online[n] and q > 0 else 0, "listed": 8, "units_read": True,
+                                "units_up": by[n]["runners"] if online[n] else 0} for n in names}}
         s = {n: {"status": power[n], "last_start": NOW + since[n] * 60 if since[n] is not None else None} for n in names}
         new, prev = burst.bill(prev, s, cfg, now)
         rows += new
@@ -355,7 +395,7 @@ tier = copy.deepcopy(BASE)
 tier["month_ceiling_usd"] = 100
 tier["vms"][0]["bars"] = {"drain_min": 30, "wait_min": 10}
 tier["vms"][1]["bars"] = {"drain_min": 15, "wait_min": 5}
-tier["vms"][2].update(spot=True, usd_per_hour=0.15)
+tier["vms"][2].update(spot=True, usd_per_hour=0.15, bars={"calm_for_min": 0})   # R16's no calm hold, as a config
 tiers, why = burst.config(tier)
 assert tiers, why
 for key, value in (("spot", "true"), ("bars", {"wait_min": -1}), ("bars", {"spot_drain_min": True}),
@@ -435,11 +475,11 @@ _, before = burst.bill({}, sts(), CFG, NOW)
 gap = sts()
 gap["burst-2"].update(last_start=NOW + 60, last_stop=NOW + 660)
 rows, after = burst.bill(before, gap, CFG, NOW + 900)
-check([(r["seconds"], r["usd"]) for r in rows], [(600, 0.085)],
-      "an entire run between stopped observations bills its 600 seconds")
+check([(r["seconds"], r["usd"]) for r in rows], [(660, 0.0935)],
+      "unobserved start/stop pairs conservatively bill the whole gap to the last stop")
 check(burst.bill(after, gap, CFG, NOW + 960)[0], [], "the same stop timestamps never bill that run twice")
 _, unread = burst.bill(before, {n: None for n in gap}, CFG, NOW + 300)
-check(burst.bill(unread, gap, CFG, NOW + 900)[0][0]["seconds"], 600,
+check(burst.bill(unread, gap, CFG, NOW + 900)[0][0]["seconds"], 660,
       "an unread tick in the gap preserves the last known stopped boundary")
 for sequence in (("STOPPING", "TERMINATED"), ("TERMINATED",), ("STOPPING", None, "TERMINATED")):
     state = {"power": {"burst-3": "RUNNING"}}
@@ -494,8 +534,8 @@ for saw_running in (False, True):
     stopped["burst-2"]["last_stop"] = NOW + 920
     new, previous = burst.bill(previous, stopped, CFG, NOW + 960)
     rows += new
-    check(sum(r["seconds"] for r in rows), 860,
-          "start 60, STOPPING 900, stop 920: all 860 seconds billed, prior RUNNING observed=%s" % saw_running)
+    check(sum(r["seconds"] for r in rows), 860 if saw_running else 920,
+          "start 60, STOPPING 900, stop 920: observed runtime exact, unobserved gap conservative, observed=%s" % saw_running)
     check(burst.bill(previous, stopped, CFG, NOW + 1020)[0], [], "the settled STOPPING interval cannot bill twice")
 
 print("-- budget drains precede Spot recovery")
@@ -575,8 +615,8 @@ has(burst.config(dup)[1] or "", "given twice", "two entries naming one GCE insta
 canon = burst.canonical({"a": {"status": "STOPPED"}, "b": {"status": "PENDING_STOP"}, "c": {"status": "DEPROVISIONING"},
                          "d": {"status": "REPAIRING"}, "e": {"status": "SUSPENDED"}, "f": None})
 check({k: (x or {}).get("status") for k, x in canon.items()},
-      {"a": "TERMINATED", "b": "STOPPING", "c": "STOPPING", "d": None, "e": None, "f": None},
-      "GCE's other states fold onto the rule's: STOPPED a stop, PENDING_STOP and DEPROVISIONING stopping, the rest unread")
+      {"a": "TERMINATED", "b": "STOPPING", "c": "STOPPING", "d": "PROVISIONING", "e": "SUSPENDED", "f": None},
+      "known GCE states do not freeze unrelated VMs; suspended is never startable")
 for mid in ("STOPPING", "PENDING_STOP", "DEPROVISIONING"):
     def st2(status, stop=None):
         out = sts()
@@ -590,7 +630,7 @@ for mid in ("STOPPING", "PENDING_STOP", "DEPROVISIONING"):
 r, p = burst.bill({}, {"burst-2": {"status": "RUNNING", "last_start": NOW - 1000}}, CFG, NOW - 180)
 r, p = burst.bill(p, {"burst-2": {"status": "STOPPING", "last_start": NOW - 1000}}, CFG, NOW - 120)
 r, p = burst.bill(p, {"burst-2": {"status": "RUNNING", "last_start": NOW - 10, "last_stop": NOW - 60}}, CFG, NOW)
-check(round(sum(x["seconds"] for x in r)), 70, "STOPPING then RUNNING again: the runtime to the stop billed, then the new start")
+check(round(sum(x["seconds"] for x in r)), 120, "STOPPING then RUNNING again: the uncertain gap billed once without overlapping spans")
 
 r, p = burst.bill({}, {"burst-2": {"status": "RUNNING", "last_start": NOW - 1000}}, CFG, NOW - 180)
 r1, p = burst.bill(p, {"burst-2": {"status": "STOPPING", "last_start": NOW - 1000}}, CFG, NOW - 120)
@@ -600,6 +640,183 @@ check(round(sum(x["seconds"] for x in r1 + r2 + r3)), 180,
       "STOPPING, STOPPING, then TERMINATED with no stop stamp: the pending runtime billed to now, never dropped")
 r4, _ = burst.bill(p, {"burst-2": {"status": "TERMINATED", "last_start": NOW - 1000}}, CFG, NOW + 60)
 check(r4, [], "…and the next stopped read bills nothing more")
+
+print("-- the owner's ramp (2026-12-14): one shape of Spot nodes from the config, rules R1-R8 by their defaults")
+# R4: every node one Spot shape, eight suite runners and runner #1 (the tiny pool's) each, all from the config; the
+# rule names no shape. The bars are the defaults bar the ceiling.
+FLEET, why = burst.config({
+    "repo": "regatta", "month_ceiling_usd": 1000, "usual_jobs_per_runner_hour": 10,
+    "vms": [{"name": "node-%d" % i, "alias": "node-%d-ci" % i, "gcloud_configuration": "burst",
+             "project": "example-burst-%d" % (i % 3 + 1), "zone": "us-east1-b" if i % 2 else "europe-west1-b",
+             "instance": "node-%d" % i, "runner_prefix": "node-%d-runner" % i, "usd_per_hour": 0.12,
+             "jobs_per_hour": 40, "disk_gb": 0, "runners": 9, "spot": True} for i in range(1, 7)]})
+assert FLEET, why
+check((FLEET["bars"]["min_run_min"], FLEET["bars"]["calm_for_min"], FLEET["bars"]["node_runners"],
+       FLEET["bars"]["starts_max"]), (20, 10, 8, 4), "the defaults: up 20 min, an empty queue 10, 8 runners a node, 4 a round")
+
+
+def fleet_rd(queued=0, vm=None, at=NOW):
+    r = {"at": at, "usual_online": 0, "usual_idle": 0, "queued": queued, "oldest_wait_s": 600 if queued else 0,
+         "vm_runners": {v["name"]: {"online": 0, "busy": 0, "listed": 9, "serving": 0, "units_read": True, "units_up": 0}
+                        for v in FLEET["vms"]}}
+    for n, (on, busy) in (vm or {}).items():
+        r["vm_runners"][n].update(online=on, busy=busy, serving=on, units_up=on)
+    return r
+
+
+def fleet_sts(**up):
+    out = {v["name"]: {"status": "TERMINATED", "last_start": None} for v in FLEET["vms"]}
+    for k, since in up.items():
+        out[k.replace("_", "-")] = {"status": "RUNNING", "last_start": since}
+    return out
+
+
+for queued, want in ((1, 1), (8, 1), (9, 2), (20, 3), (1000, 4)):
+    v = burst.judge(fleet_rd(queued), fleet_sts(), FLEET, 0.0, {}, NOW)
+    check(len(v.starts), want, "%d queued: %d nodes start in one round, ceil(queued / 8) up to 4 (R6)" % (queued, want))
+v = burst.judge(fleet_rd(10), fleet_sts(), dict(FLEET, month_ceiling_usd=0.1), 0.0, {}, NOW)
+check(len(v.starts), 1, "the round's nodes burn together: 0.06 USD for the first, 0.12 for both, a 0.10 ceiling")
+v = burst.judge(fleet_rd(1000), fleet_sts(node_1=NOW - 30), FLEET, 0.0, {}, NOW, requested=("node-1",))
+check(v.starts, [], "a round while a node still boots: none (its runners are not online yet)")
+
+up3 = fleet_sts(node_1=NOW - 3600, node_2=NOW - 7200, node_3=NOW - 600)
+busy3 = {"node-1": (9, 3), "node-2": (9, 1), "node-3": (9, 0)}
+v = burst.judge(fleet_rd(0, busy3), up3, FLEET, 0.0, {"last_tick": NOW - 60, "calm_since": {
+    "node-1": NOW - 300, "node-2": NOW - 300, "node-3": NOW - 300}}, NOW)
+check(v.drains, [], "an empty queue 5 min: nothing drains before 10 (R8)")
+v = burst.judge(fleet_rd(0, busy3), up3, FLEET, 0.0, {"last_tick": NOW - 60, "calm_since": {
+    "node-1": NOW - 600, "node-2": NOW - 600, "node-3": NOW - 600}}, NOW)
+check(v.drains, ["node-2"], "an empty queue 10 min: node-2 drains, the fewest busy of those up 20 min; node-3 is up 10 "
+      "(R1, R8)")
+v = burst.judge(fleet_rd(0, {"node-1": (9, 1), "node-2": (9, 1)}), up3, FLEET, 0.0, {"last_tick": NOW - 60, "calm_since": {
+    "node-1": NOW - 600, "node-2": NOW - 600}}, NOW)
+check(v.drains, ["node-2"], "a tie, the same price: the oldest drains (R1)")
+state = {"last_tick": NOW - 60, "calm_since": {"node-1": NOW - 1200, "node-3": NOW - 1200}, "draining": {"node-2": NOW - 300}}
+two = fleet_sts(node_1=NOW - 3600, node_2=NOW - 7200, node_3=NOW - 3600)
+v = burst.judge(fleet_rd(0, {"node-1": (9, 0), "node-2": (1, 1), "node-3": (9, 0)}), two, FLEET, 0.0, state, NOW)
+check((v.drains, v.stops), ([], []), "node-2 still drains, a runner busy: no other drain, no stop (R2, R3)")
+for n in ("node-2", "node-1", "node-3"):
+    # node-2's last job ends and the overflow tick stops its unit: GitHub and the VM both read none running
+    rd_n = fleet_rd(0, {m: (0, 0) if m == n else (9, 0) for m in two if two[m]["status"] == "RUNNING"})
+    v = burst.judge(rd_n, two, FLEET, 0.0, dict(v.state, last_tick=NOW - 60), NOW)
+    check(v.stops, [n], "%s stops once GitHub and its units read none running (R2)" % n)
+    two[n] = {"status": "TERMINATED", "last_start": None}
+    check(len(v.state["draining"]) <= 1, True, "…one VM draining at a time (R3)")
+check([n for n, x in two.items() if x["status"] == "RUNNING"], [], "…down to none: no floor, no always-on node (R3)")
+v = burst.judge(fleet_rd(5), two, FLEET, 0.0, {}, NOW)
+check(len(v.starts), 1, "a queue at zero nodes brings one back (R3)")
+
+units = {"at": NOW, "share": ["linux"], "runners": [
+    {"name": "node-1-runner-1", "status": "offline", "busy": False, "labels": ["linux"]}], "jobs": [],
+    "burst_units": {"node-1-ci": {"node-1-runner-1": "inactive", "node-1-runner-2": "failed", "other-runner": "active"},
+                    "node-2-ci": {"node-2-runner-1": "inactive"}}}
+got, w = burst.reading(units, FLEET["vms"], NOW)
+check([(got["vm_runners"][n]["units_read"], got["vm_runners"][n]["units_up"]) for n in ("node-1", "node-2", "node-3")],
+      [(True, 1), (True, 0), (False, 0)], "the VM's own word: every unit on its host counts, a host not read is unread (R2)")
+check(burst.reading(dict(units, burst_units={"node-1-ci": ["inactive"]}), FLEET["vms"], NOW)[0], None,
+      "burst units that do not read: no reading")
+
+print("-- the landing review's second round (2026-12-15)")
+# a unit held up past drain_max_min (systemd's restart loop, its runner offline on GitHub): the drain ends there
+STUCK, why = burst.config({"repo": "sample", "month_ceiling_usd": 100, "usual_jobs_per_runner_hour": 10,
+    "vms": [{"name": n, "alias": n + "-ci", "gcloud_configuration": "c", "project": "example-proj", "zone": "us-east5-a",
+             "instance": n, "runner_prefix": n + "-runner", "usd_per_hour": 0.3, "jobs_per_hour": 60, "disk_gb": 0,
+             "spot": True} for n in ("a", "b", "c")]})
+assert STUCK, why
+state, now, stops, stuck = {"draining": {"a": NOW - 60}, "last_tick": NOW - 60}, NOW, [], {}
+three = {n: {"status": "RUNNING", "last_start": NOW - 7200} for n in "abc"}
+for minute in range(60):
+    vr = {n: {"online": 0, "busy": 0, "listed": 8, "serving": 0, "units_read": True, "units_up": 0} for n in "abc"}
+    vr["a"]["units_up"] = 1
+    for n in "bc":
+        vr[n].update(online=8, serving=8, units_up=8)
+    for n in "abc":
+        if three[n]["status"] != "RUNNING":
+            vr[n].update(online=0, serving=0, units_up=0)
+    v = burst.judge({"at": now, "hosted": False, "usual_online": 2, "usual_idle": 2, "queued": 0, "oldest_wait_s": 0,
+                     "vm_runners": vr}, three, STUCK, 1.0, state, now)
+    for n in v.stops:
+        three[n] = {"status": "TERMINATED", "last_start": None}
+        stops.append((n, int((now - NOW) // 60)))
+    stuck.update(v.stuck)
+    state, now = v.state, now + 60
+check(stops[0], ("a", 49), "units_up held at 1: the drain ends at drain_max_min (50 min from its start), not never")
+check(stuck.get("a", {}).get("units_up"), 1, "…named stuck, its units_up carried for the alarm")
+check([n for n, _ in stops[1:]], [], "…b and c, awake and idle, keep running: a stop of a is no stop of theirs")
+check(sorted(state["draining"]), ["b"], "…and the ramp-down went on: the next drains once a has stopped (R3)")
+
+# a share on a hosted image: the overflow tick still publishes the burst units, so a drained VM stops on their word
+HOSTED, why = burst.config({"repo": "sample", "month_ceiling_usd": 100, "usual_jobs_per_runner_hour": 10,
+    "bars": {"drain_max_min": 600},
+    "vms": [{"name": "a", "alias": "a-ci", "gcloud_configuration": "c", "project": "example-proj", "zone": "us-east5-a",
+             "instance": "a", "runner_prefix": "a-runner", "usd_per_hour": 0.3, "jobs_per_hour": 60, "disk_gb": 0}]})
+one = {"a": {"status": "RUNNING", "last_start": NOW - 7200}}
+state, now, drains, stops = {"last_tick": NOW - 60}, NOW, [], []
+for minute in range(60):
+    units = {"a-runner-1": "active" if minute < 35 else "inactive"}   # the overflow tick stops it once drained
+    raw = {"at": now, "repository": "o/sample", "share": None, "jobs": [], "burst_units": {"a-ci": units},
+           "runners": [{"name": "a-runner-1", "status": "offline", "busy": False, "labels": ["self-hosted"]}]}
+    v = burst.judge(burst.reading(raw, HOSTED["vms"], now)[0], one, HOSTED, 1.0, state, now)
+    drains += v.drains
+    stops += v.stops
+    if v.stops:
+        one["a"] = {"status": "TERMINATED", "last_start": None}
+    state, now = v.state, now + 60
+check((drains, stops), (["a"], ["a"]), "a hosted share with the units published: drained, then stopped on their word")
+check(v.stuck, {}, "…well inside drain_max_min, no stuck alarm")
+
+# a drain past the bar with a job busy holds no other drain (Tick.drain passes over it)
+v = tick(rd(queued=0, vm={"burst-1": (20, 1), "burst-2": (8, 0)}), up,
+         {"last_tick": NOW - 60, "calm_since": {"burst-2": NOW - 600}, "draining": {"burst-1": NOW - 3600}})
+check((v.stops, v.drains), ([], ["burst-2"]), "burst-1 drains past drain_max_min under a job: kept, and burst-2 drains beside it")
+v = tick(rd(queued=0, vm={"burst-1": (20, 1), "burst-2": (8, 0)}), up,
+         {"last_tick": NOW - 60, "calm_since": {"burst-2": NOW - 600}, "draining": {"burst-1": NOW - 600}})
+check(v.drains, [], "…but under the bar it still holds the next one (R3)")
+
+# the ceiling's stops carry the reading's counts where the reading reads
+v = tick(rd(queued=5, vm={"burst-1": (8, 6)}), sts(burst_1=("RUNNING", NOW - 3600)), {"last_tick": NOW - 60}, spend=25.0)
+check((v.stops, v.tally.get("queued"), v.tally.get("busy", {}).get("burst-1")), (["burst-1"], 5, 6),
+      "a ceiling stop's tally: the queue and the VM's busy runners (R5)")
+v = tick(None, sts(burst_1=("RUNNING", NOW - 3600)), {"last_tick": NOW - 60}, spend=25.0)
+check((v.stops, v.tally), (["burst-1"], {}), "…none without a reading, the stop all the same")
+
+# node_runners and starts_max are common bars (the doc's rule 6)
+for key in ("node_runners", "starts_max"):
+    bad = copy.deepcopy(BASE)
+    bad["vms"][0]["bars"] = {key: 20}
+    has(burst.config(bad)[1] or "", "a common bar, never a VM's", "a VM's own %s: refused" % key)
+wide = copy.deepcopy(FLEET)
+wide["bars"]["node_runners"] = 20
+check((len(burst.judge(fleet_rd(20), fleet_sts(), FLEET, 0.0, {}, NOW).starts),
+       len(burst.judge(fleet_rd(20), fleet_sts(), wide, 0.0, {}, NOW).starts)), (3, 1),
+      "the common node_runners sizes the round: 20 queued, three VMs at 8, one at 20 (R6)")
+
+# hot spot VMs alone, none startable: the why falls back to held, never a bare count
+SPOTS = copy.deepcopy(BASE)
+for x in SPOTS["vms"]:
+    x["spot"] = True
+cs, why = burst.config(SPOTS)
+pre = {"last_tick": NOW - 60, "power": {x["name"]: "RUNNING" for x in cs["vms"]},
+       "pending_preemptions": [x["name"] for x in cs["vms"]]}
+v = burst.judge(rd(queued=200, wait_min=20), sts(), cs, 0.0, pre, NOW)
+check((v.starts, v.why.startswith("held (")), ([], True), "hot spot VMs just preempted: held (…), the reason never empty")
+
+print("-- the landing review's third round (2026-12-15)")
+# a VM stopped as dead whose stop did not take comes back as a drain (expected_retry): no queue calls it off
+loud = rd(queued=3, vm={"burst-1": (0, 0)})
+loud["vm_runners"]["burst-1"]["units_up"] = 1   # a unit in its restart loop: no runner, the drain not quiet
+v = burst.judge(loud, up, CFG, 0.0,
+                {"last_tick": NOW - 60, "expected_stops": ["burst-1"], "stop_at": {"burst-1": NOW - 300}}, NOW,
+                dead={"burst-1": NOW - 300})
+check((v.undrains, "burst-1" in v.state["draining"]), ([], True),
+      "a dead VM's retried stop under a queue: still draining, never kept awake")
+v = burst.judge(rd(queued=3, vm={"burst-1": (0, 0)}), up, CFG, 0.0,
+                {"last_tick": NOW - 60, "expected_stops": ["burst-1"], "stop_at": {"burst-1": NOW - 300}}, NOW,
+                dead={"burst-1": NOW - 300})
+check((v.undrains, v.stops), ([], ["burst-1"]), "…its units quiet: stopped again")
+v = burst.judge(rd(queued=3, vm={"burst-1": (0, 0)}), up, CFG, 0.0,
+                {"last_tick": NOW - 60, "expected_stops": ["burst-1"], "stop_at": {"burst-1": NOW - 300}}, NOW)
+check(v.undrains, ["burst-1"], "…another VM's retried stop under a queue: kept awake, as before (R7)")
 
 print()
 if fails:

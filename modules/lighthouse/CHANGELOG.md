@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- `burst tick` runs in the armed minute desk job: configured cloud VMs start by price efficiency and stop after
+  draining, with a monthly ledger/ceiling, budget alarms through helm, and pinned SSH
+  alias address refresh. Failed Spot starts yield to the next tier; unread state/spend holds starts and enforces
+  ceiling stops. `burst arm [--off|--check]`, `status` and `log` expose the switch, spend and moves.
+  The tick judges by the overflow pass's fresh `ci-overflow-reading.json` on the same host, else reads GitHub;
+  one live reread serves a tick's normal stops, none starts past the tick's 110 s, a start so held is no
+  keep-alive attempt, and every alarm follows the moves and the saved roster and state while 65 s remain before
+  ops' kill (the reads', a failed start's and an incomplete keep-alive's queued in the state); a ledger that does not write holds starts and alarms, its rows counted from the state. A whole last
+  ledger line that parses but lacks its newline gets it and is judged as any row; only a torn fragment is cut. A VM the config gains is billed as installation bills it (in `burst plan` too), a renamed one keeps its bill.
+  The owner's ramp (2026-12-14): a start round brings a VM for every 8 queued jobs, at most 4 (`node_runners`,
+  `starts_max`). A drain waits for an empty queue for 10 minutes and a VM up 20, takes the VM with the fewest busy
+  runners, and runs one VM at a time down to none. A drained VM stops once GitHub reads its runners offline
+  and its own units read none running, or past `drain_max_min` (50) on GitHub reading every runner offline and none
+  busy, its units unread or still up; a runner still online keeps it. Past the bar either way files a `bug` alarm,
+  "drain stuck: <vm>", naming what was read, and a drain past the bar holds no other. A queue calls a drain off. Each start and stop row logs the queue and the VM's busy runners, the
+  ceiling's and the unread state's stops included. `node_runners` and `starts_max` are common bars: a VM's own is
+  refused. The shared reading is taken by the publishing repo's folder key, never the GitHub slug's name. A VM
+  renamed while burst is off keeps its bill at the re-arm. `describe` waits 30 s (starts and stops 15); `status`,
+  `plan` and `tick --dry-run` leave a ledger append in flight out, and `plan` screens a state that does not read.
+  `plan` and the dry tick take the shared reading as the live tick does, units included; it is taken while under
+  85 s old (the judge's 90 less 5), not 60. The describes run in one wave of up to 16, and one a sqlite "database
+  is locked" refused is asked again once. A VM stopped as dead whose stop did not take is stopped again, never kept
+  awake by a queue; a failed move's exit 1 outlasts a later hold; a stuck drain's alarm settles once the VM reads
+  stopped, so the next stuck drain files again; an ssh address pending 15 minutes files `ssh address pending: <vm>`;
+  an unread burst config alarms disarmed too. `burst arm` finds the overflow job under install.sh's
+  `LIGHTHOUSE_LABEL`/`LIGHTHOUSE_LAUNCH_DIR`, or any plist that is the desk's `ops overflow`, and on Linux refuses a
+  timer whose ops has no burst tick.
+
 - pr-desk S11 (`ops prs`, `lib/ops_prs.py`): the fix road. The round also answers `fix_wanted` and `fix_brief`; a wanted
   fix is seeded on a branch from main (`pickup seed --no-start`, the round's words quoted under the desk's own `Task:`,
   within pickup's caps; someone else's head fetched pinned to the SHA the round read) and dispatched unattended and

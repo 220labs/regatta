@@ -75,7 +75,8 @@ accident guard, not a wall: any process of the node's agent user can read the fi
 the wall would be an OS user of the desk's own (not built). `secrets_guard` refuses a session's tool
 call that names the dir when `lighthouse/guarded-dirs` lists it; `ops usage` says so when it does not.
 The token goes into one request header, and ci-provider's environment for its admin-only reads
-(`WHARF_READ_TOKEN`), and nowhere else: never an argv, a log, a row or the output.
+(`WHARF_READ_TOKEN`), and nowhere else: never an argv, a log, a row or the output. `ops overflow`
+ends with `burst tick` where `lighthouse/burst.json` is, which hands it to ci-provider alone, never to gcloud.
 Without it (absent, refused, unreadable) every account reads `absent` or `refused`, and the pick
 treats every hosted lane of a private repo as over budget.
 
@@ -182,6 +183,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import find_core  # noqa: E402
+import burst_live  # noqa: E402
 import issue_classes  # noqa: E402
 import ops_land  # noqa: E402  (S7's land pass, lib/ops_land.py)
 import ops_prs  # noqa: E402  (the desk's pull-request round, lib/ops_prs.py; docs/pr-desk-2026-12-14.md)
@@ -2982,9 +2984,10 @@ def main(argv):
     k.add_argument("--apply", action="store_true")
     k.add_argument("repo", nargs="*")
     a = ap.parse_args(argv)
-    return {"usage": cmd_usage, "pick": cmd_pick, "sample": cmd_sample, "status": cmd_status,
+    rc = {"usage": cmd_usage, "pick": cmd_pick, "sample": cmd_sample, "status": cmd_status,
             "is-host": cmd_is_host, "ingest": cmd_ingest, "intake": cmd_intake, "classify": cmd_classify,
             "digest": cmd_digest, "overflow": cmd_overflow, "land": cmd_land, "arm": cmd_arm, "prs": lambda a: ops_prs.cmd_prs(OPS, a)}[a.verb](a)
+    return burst_live.after_overflow(OPS, a, rc) if a.verb == "overflow" else rc
 
 
 if __name__ == "__main__":
