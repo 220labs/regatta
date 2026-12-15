@@ -2003,6 +2003,14 @@ class ShakedownTests(unittest.TestCase):
             self.assertFalse(ln.guest_launched, label)
             self.assertEqual(dropped, [], label)
             self.assertEqual(run["drop_reason"], "not launched", label)
+        # a launch that could not remove its own guest again (exit 6): this run's to drop, whatever its words
+        left = self.case_dir / "yard-launch-left"
+        left.write_text("#!/bin/sh\necho 'sd1 may stand on hv (ssh hv incus delete: exit 1)' >&2\nexit 6\n", encoding="utf-8")
+        left.chmod(0o755)
+        ln6 = R.LiveNode("shakedown-1", str(left), cfg_dir, ssh_dir)
+        with self.assertRaises(R.Transport):
+            ln6.sh("yard-node launch --node shakedown-1")
+        self.assertTrue(ln6.guest_launched)
         # any other launch failure is still Regatta's red, and made no guest of its own
         other = self.case_dir / "yard-launch-image"
         other.write_text("#!/bin/sh\necho 'image not found' >&2\nexit 1\n", encoding="utf-8")
@@ -2012,6 +2020,21 @@ class ShakedownTests(unittest.TestCase):
         results2 = R.run_scenarios([("provision", prov)], ln2, R.FixtureTruth({}), run2, keep_node=False)
         self.assertEqual(results2[0]["verdict"], "red")
         self.assertFalse(ln2.guest_launched)
+        # a cloud-init degraded or error end, or a guest wait that ran out (exit 2 after undo_launch), stays red even if its detail quotes ssh/exists words
+        for ci_tag, ci_msg in (
+            ("degraded", "yard-node: shakedown-1 on hv: cloud-init ended degraded (degraded done — WARNING: ssh.service: timed out) — the guest it had made was removed again"),
+            ("error", "yard-node: shakedown-1 on hv: cloud-init ended in error (error - done — path exists on root) — the guest it had made was removed again"),
+            ("ssh-wait", "yard-node: shakedown-1 on hv: ssh shakedown-1 did not answer within 300 s; the last try: ssh shakedown-1 true: exit 255 — Permission denied (publickey) — the guest it had made was removed again"),
+            ("ci-wait", "yard-node: shakedown-1 on hv: cloud-init did not finish within 900 s; the last poll: ssh shakedown-1 cloud-init status: exit 255 — the guest it had made was removed again"),
+        ):
+            ci_stub = self.case_dir / ("yard-launch-ci-" + ci_tag)
+            ci_stub.write_text("#!/bin/sh\nprintf '%s\\n' " + R.shlex.quote(ci_msg) + " >&2\nexit 2\n", encoding="utf-8")
+            ci_stub.chmod(0o755)
+            ln_ci = R.LiveNode("shakedown-1", str(ci_stub), cfg_dir, ssh_dir)
+            run_ci: dict[str, Any] = {"id": "sd-ci-" + ci_tag, "tree": "main", "sha": "abc", "node": "shakedown-1", "file_max": 2}
+            res_ci = R.run_scenarios([("provision", prov)], ln_ci, R.FixtureTruth({}), run_ci, keep_node=False)
+            self.assertEqual(res_ci[0]["verdict"], "red", ci_tag)
+            self.assertFalse(ln_ci.guest_launched, ci_tag)
 
     def test_timeout_min_is_wall_clock_minutes_whatever_the_poll_interval(self) -> None:
         now = [0.0]

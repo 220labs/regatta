@@ -460,6 +460,25 @@
 - A hail to a Codex thread on another login row queues it in that row's `CODEX_HOME`, never the native store;
   research and council scratch homes stay unnamed.
 
+- test-env S1, named nodes generally: a `provider` of `incus` takes the shared node's `user` and `ssh-keys`; an empty
+  `marketplace` file adds no marketplace (it read as the twin); an empty `size` file refuses (it read as the default).
+  `launch --node` refuses `YARD_NODE_LAUNCH_WAIT=0` before any ssh call, and a printed sign-in line names the reach
+  file's absolute path where the run knows it.
+  A failed launch whose own undo cannot run ssh (an exec failure under fork pressure) ends on exit 6 naming the guest
+  that may stand, never a traceback, so shakedown drops it (D1-A).
+- test-env S1 (`yard-node`, `node/profiles/shakedown/`): `yard-node launch --node NAME` launches a named render on
+  the Incus hypervisor marked `user.regatta.ephemeral` (refused under R19's `guest size + 2 GiB` `MemAvailable` floor
+  read from the hypervisor, exit 3; exit 5 where the guest stands), attaches its persistent empty `<node>-signins`
+  volume at `/mnt/signins` and the R18 `shakedown-out` network ACL (denying RFC 1918, the tailnet's CGNAT range,
+  link-local and every hypervisor address bar bridge DHCP/DNS), reads back the guest's IPv4 address from Incus,
+  writes a `ProxyJump` `Host` block with a per-run `0600` known-hosts file into the folder `YARD_NODE_SSH_CONFIG`
+  names (leaving the live `.ssh` folder untouched), and waits over that reach for ssh (`true`) and clean
+  `cloud-init status` done without pinning `bootcmd`'s first host keys (a degraded or error end fails on its own
+  line, never a clean pass, and any failed launch removes the guest and reach it made, or exits 6 where removal
+  failed). `yard-node drop --node NAME` refuses unless both the node folder and the guest's Incus config say
+  ephemeral (never dropping the shared `agent` guest; a guest already gone has its reach cleared, a create still pending is waited for), and removes the guest, its `Host` block and its known-hosts
+  file while keeping the sign-in volume. Added `node/profiles/shakedown/` (no `registry` phase, no `spacesheep`, no
+  `tailscale`, bare origin `regatta ./origin/regatta.git` cloned without `gh` auth).
 - ci-solid S3: updated `tests/test_check.sh` workflow matrix cases for `.github/ci/linux-routing.py` emitting bare-lane rows
   for every requested id (light-only, disabled and `CI_LINUX_ROUTING=off`), while keeping the empty-include fallback check.
 - The owner's claim keeps a slot for a slot-share peer (`<host>-antigravity`, `<host>-codex`) whose entry ranks ahead:

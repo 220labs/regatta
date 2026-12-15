@@ -811,6 +811,9 @@ def discover_targets(local_only=False, want_host=None):
                    or (t[1] == "node" and node_names.get(t[0].lower()) == w)]
         if not targets:
             raise ValueError(f"unknown --host {want_host!r} (not this host, in wharf-runs/ssh, or under wharf-runs/nodes/)")
+    else:   # an ephemeral guest (yard-node launch --node) is no standing peer: delivered to only where --host names it;
+        # the file being there is the mark, whatever it holds, so an empty or unreadable one still narrows (traps-guards)
+        targets = [t for t in targets if t[1] != "node" or not os.path.lexists(CONFIG / "wharf-runs" / "nodes" / t[0] / "ephemeral")]
     return targets
 
 

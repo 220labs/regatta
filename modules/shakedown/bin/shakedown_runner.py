@@ -43,8 +43,10 @@ GIT_TIMEOUT_S = 60
 DEFAULT_BG_JOIN_S = 120.0
 YARD_NODE_MEMORY_REFUSED_RC = 3
 # yard-node launch's refusal of a name that already stands (a kept guest): S1's own exit code, carry/S1-from-S2.md.
-# Today's launch refuses with exit 2 and "<name> exists on <alias>: …", which LAUNCH_EXISTS_RE reads the same.
+# A yard-node before S1 refuses with exit 2 and "<name> exists on <alias>: …", which LAUNCH_EXISTS_RE reads the same.
 YARD_NODE_EXISTS_RC = 5
+# yard-node launch that failed and could not remove the guest it may have made: this run's to drop.
+YARD_NODE_GUEST_UNKNOWN_RC = 6
 QUEUE_REF = "refs/regatta/queue"
 REQUIRED_SCENARIO_ATTRS = ("NEEDS", "TIMEOUT_MIN", "SPENDS", "TARGETS", "drive", "expect")
 TARGET_NAMES = ("node", "live", "env")
@@ -61,6 +63,11 @@ SSH_TRANSPORT_RE = re.compile(
 # marks one as this run's (a kept guest of that name stays). Its wording is S1's to keep (carry/S1-from-S2.md).
 LAUNCH_PRECHECK_RE = re.compile(r"\bssh \S+ incus list\b")
 LAUNCH_EXISTS_RE = re.compile(r"\bexists on \S+")
+CLOUD_INIT_END_RE = re.compile(r"\bcloud-init (?:ended|is disabled)\b")
+# yard-node launch --node's guest waits: the hop to the hypervisor answered moments before in the same launch, so a
+# fresh guest that takes no ssh login, or whose cloud-init never finishes, is the render's or the fence's fault, red
+# like a cloud-init end, never a lost transport (the landing review, round 1; yard-node removed the guest itself).
+GUEST_WAIT_END_RE = re.compile(r"\b(?:ssh \S+ did not answer within|cloud-init did not finish within)\b")
 # yard-node up's own line when its ssh to the node failed (its verdict unread): a lost node, whatever FAIL lines
 # other steps printed. Any other ssh error on stderr is a step's, beside a verdict that finished.
 UP_VERDICT_LOST_RE = re.compile(r"the node(?:'s)? verdict is not clean \((.*)\)")
@@ -908,16 +915,20 @@ class LiveNode:
                 self.last_up_stdout = r.stdout
                 self.up_completed = True
                 return r.stdout
-            if r.returncode == 255 or (
+            if is_launch and r.returncode == YARD_NODE_GUEST_UNKNOWN_RC:
+                self.guest_launched = True
+                raise Transport("yard-node launch failed and its guest may stand: %s" % (detail or "exit 6"))
+            ci_end = is_launch and bool(CLOUD_INIT_END_RE.search(detail) or GUEST_WAIT_END_RE.search(detail))
+            if not ci_end and (r.returncode == 255 or (
                 r.returncode in (1, 2)
                 and (SSH_TRANSPORT_RE.search(r.stderr) or SSH_TRANSPORT_RE.search(detail))
-            ):
+            )):
                 if is_launch and not LAUNCH_PRECHECK_RE.search(detail):
                     self.guest_launched = True
                 raise Transport("yard-node %s lost ssh: %s" % (" ".join(parts), detail))
             if is_launch and r.returncode == YARD_NODE_MEMORY_REFUSED_RC:
                 raise Blocked("yard-node launch refused (host memory below R19 floor): %s" % (detail or "exit 3"))
-            if is_launch and (r.returncode == YARD_NODE_EXISTS_RC or LAUNCH_EXISTS_RE.search(detail)):
+            if is_launch and not ci_end and (r.returncode == YARD_NODE_EXISTS_RC or LAUNCH_EXISTS_RE.search(detail)):
                 # a guest of that name stands (an earlier --keep run's): an unmet precondition, never Regatta's red
                 raise Blocked(
                     "a guest named %s already stands: drop it (shakedown drop) or run with --reuse: %s"

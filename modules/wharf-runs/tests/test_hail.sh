@@ -230,6 +230,11 @@ ncfg.mkdir(parents=True)
 reg.write_text(json.dumps({"repos": {}, "scopes": {"own": {"repos": [], "confidential": True}}}))
 assert h.message_peers() == {"buildbox": "buildbox-ssh", "node-a": "node-a", "node-b": "node-b"}, h.message_peers()
 assert h.message_peers(target="node-agent") == {"node-agent": "node-own-ssh"}
+(ncfg / "ephemeral").write_text("yes\n")   # a trial guest's folder is no peer
+assert h.message_peers(target="node-agent") == {}, h.message_peers(target="node-agent")
+(ncfg / "ephemeral").write_text("")   # an empty mark still marks: present is the mark, read or not
+assert h.message_peers(target="node-agent") == {}, h.message_peers(target="node-agent")
+(ncfg / "ephemeral").unlink()
 # A held folder (the scope, no ssh) is no open node: every added name is dropped.
 (ncfg / "ssh").unlink()
 assert h.message_peers() == {"buildbox": "buildbox-ssh"}

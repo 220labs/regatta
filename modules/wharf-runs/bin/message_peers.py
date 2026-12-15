@@ -6,6 +6,7 @@ Importing this module reads no config and starts no process; callers supply the 
 """
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -34,6 +35,8 @@ def configured_from(core):
     for path in sorted((core.CONFIG / "wharf-runs" / "nodes").glob("*/ssh")):
         name = path.parent.name
         if name.startswith("."):   # the core's nodes_here skips these: the fence and this reader walk one set
+            continue
+        if os.path.lexists(path.parent / "ephemeral"):   # a trial guest: no session there, no alias here (present is the mark, read or not)
             continue
         host = core.config_line("wharf-runs/nodes/%s/name" % name) or name
         alias = core.config_line("wharf-runs/nodes/%s/ssh" % name)
