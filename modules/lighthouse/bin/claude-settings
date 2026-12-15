@@ -27,14 +27,18 @@ config dir's `lighthouse/env-keys.json` ({name: [the values it may take]}). Neve
 Mac ran with no mode at all while the laptop ran `auto`, so its sessions asked for what the
 laptop's never did. A Mac's own allow click still goes into its live file; `check` then names it as
 undeclared, and declaring it in `shared` is how every Mac gets it. `model` and `theme` stay per
-machine: the one is chosen per session, the other is cosmetic.
+machine: the one is chosen per session, the other is cosmetic. `syncClaudeAiSkills` and
+`extraKnownMarketplaces` are declarable (2026-12-13) so every Mac can keep claude.ai skill sync
+off and declare plugin marketplaces in git; marketplace entries refuse `headers`,
+`headersHelper` and a URL with credentials in it, at any depth, so credentials never enter git.
 
 Apply keeps a state file beside the live one (`settings.declared.json`): what this Mac last took
 from the declaration. That is what lets a removal in git reach the live file, while an entry the
 machine added itself (a `/plugin` toggle, a Mac's own `ask` rule) is never touched — no ownership
 marks in the live file. Lists: declared entries are ensured, entries in state but no longer
 declared are removed. Maps: declared keys are set; a key in state but no longer declared is
-removed only while its live value still equals what was set. Declaring an entry the machine
+removed only while its live value still equals what was set; a marketplace entry is merged the
+same way field by field (a declared field set, one dropped from git removed while unchanged). Declaring an entry the machine
 set by hand hands it to the declaration: un-declaring it later removes it here too (the
 laptop's 13 overrides and 4 plugins became declared this way on 2026-09-29). Writes are backup-first, atomic,
 and re-read afterwards; the report is what the re-read shows, never the return code. Backups
@@ -70,6 +74,7 @@ import stat
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -94,6 +99,12 @@ ALLOWED = {  # key -> "list" | "map" | "scalar"
     "remoteControlAtStartup": "scalar",
     "skillOverrides": "map",
     "enabledPlugins": "map",
+    # 2026-12-13: keep claude.ai skill downloads off across machines (moves synced/ to .trash/).
+    # Probed 2026-12-13 on Claude Code 2.1.346; VALUES restricts it to a JSON boolean.
+    "syncClaudeAiSkills": "scalar",
+    # 2026-12-13: declare plugin marketplaces (each value holds a `source` object; no
+    # `headers`/`headersHelper` so credentials never enter git). Probed 2026-12-13 on 2.1.346.
+    "extraKnownMarketplaces": "map",
     # Paths Claude Code links from the main checkout into every worktree it creates itself — a
     # Remote Control spawn included (orchestration E2, 2026-10-02). Neither switches anything on
     # nor widens a permission: `.env` gets the link the git-workflow rule's recipe makes by hand.
@@ -140,6 +151,7 @@ VALUES = {
     "permissions.defaultMode": {"acceptEdits", "auto", "default", "dontAsk", "plan"},
     "effortLevel": {"low", "medium", "high", "xhigh"},
     "remoteControlAtStartup": {True, False},
+    "syncClaudeAiSkills": {True, False},
 }
 # validate(): a shared allow list keeps it. Not ExitWorktree: a bare rule would also pass
 # remove-with-discard; hooks/worktree_allow.py approves every other ExitWorktree (review 2026-10-07).
@@ -220,6 +232,93 @@ class Refused(Exception):
     pass
 
 
+CREDENTIAL_KEYS = ("headers", "headersHelper")
+SSH_SCHEMES = ("ssh", "git+ssh", "ssh+git")
+C0_OR_SPACE = "".join(map(chr, range(0x21)))  # the WHATWG C0 controls and space
+
+
+def _url_has_credentials(s: str) -> bool:
+    """A URL carrying a password, or a user name under any scheme but ssh's (a token in the
+    userinfo: `https://`, `git+https://`, a scheme-relative `//tok@host`); a user name alone over
+    ssh (`ssh://git@host/…`, and the scp form `git@host:…`, which has no netloc) names no secret and
+    stays allowed. A URL urlsplit cannot parse counts as one: refused, never passed unread. Leading
+    controls and spaces go first, as Python 3.12's urlsplit strips them and the Macs' 3.9.6 does not
+    (there `" https://tok@h/x"` read as no URL at all)."""
+    s = s.lstrip(C0_OR_SPACE)
+    try:
+        u = urllib.parse.urlsplit(s)
+    except ValueError:
+        return True
+    if not u.netloc or "@" not in u.netloc:
+        return False
+    return bool(u.password) or (bool(u.username) and u.scheme.lower() not in SSH_SCHEMES)
+
+
+def _credential_path(obj: object, at: str) -> str:
+    """The first credential at any depth of `obj` (dicts and lists): a `headers`/`headersHelper`
+    key, or a string that is a URL with credentials in its userinfo; else ""."""
+    if isinstance(obj, str):
+        return at if _url_has_credentials(obj) else ""
+    if isinstance(obj, dict):
+        for k in sorted(obj):
+            if k in CREDENTIAL_KEYS:
+                return f"{at}.{k}"
+            found = _credential_path(obj[k], f"{at}.{k}")
+            if found:
+                return found
+    elif isinstance(obj, list):
+        for i, e in enumerate(obj):
+            found = _credential_path(e, f"{at}[{i}]")
+            if found:
+                return found
+    return ""
+
+
+def _marketplace_problem(name: str, key: str, mk: str, mv: object) -> str:
+    """Empty when `mv` is a declarable marketplace entry, else the refusal reason. A credential key
+    at any depth refuses it: a settings-sourced marketplace's inline plugins carry their own."""
+    if not isinstance(mv, dict) or not isinstance(mv.get("source"), dict):
+        return f"`{name}.{key}.{mk}` must be an object holding a `source` object"
+    bad = _credential_path(mv, f"{name}.{key}.{mk}")
+    if bad:
+        return f"`{bad}` is not declarable — credentials never go in git"
+    return ""
+
+
+# Map keys whose entries are objects merged field by field: a declared entry sets its own fields
+# and keeps any the Mac added (Claude Code's /plugin auto-update toggle writes `autoUpdate` into
+# the marketplace's entry), and `check` compares the declared fields alone.
+FIELD_MERGE = {"extraKnownMarketplaces"}
+
+
+def _entry_holds(key: str, live: object, want: object) -> bool:
+    """True when the live map entry already carries what the declaration wants."""
+    if key in FIELD_MERGE and isinstance(live, dict) and isinstance(want, dict):
+        return all(live.get(f, "∅") == v for f, v in want.items())
+    return live == want
+
+
+def _merged_entry(key: str, live: object, want: object, was: object = None) -> object:
+    """The declared fields set over the live entry's. A field the last apply set (`was`) that the
+    declaration dropped leaves while its live value is still the one set; a Mac's own stays."""
+    if key in FIELD_MERGE and isinstance(live, dict) and isinstance(want, dict):
+        merged = {**live, **want}
+        if isinstance(was, dict):
+            for f, v in was.items():
+                if f not in want and merged.get(f, "∅") == v:
+                    del merged[f]
+        return merged
+    return want
+
+
+def _validate_marketplaces(name: str, key: str, value: dict) -> None:
+    """Each marketplace entry holds a `source` object and never carries `headers`/`headersHelper`."""
+    for mk, mv in sorted(value.items()):
+        err = _marketplace_problem(name, key, mk, mv)
+        if err:
+            raise Refused(err)
+
+
 def validate(decl):
     """The declaration's own shape: sections of allowed keys, each the right type."""
     if not isinstance(decl, dict):
@@ -258,6 +357,8 @@ def validate(decl):
                     if ev not in ENV_KEYS[ek]:
                         raise Refused(f"`{name}.env.{ek}` = {json.dumps(ev)} is not one of "
                                       f"{sorted(ENV_KEYS[ek])}")
+            if k == "extraKnownMarketplaces":
+                _validate_marketplaces(name, k, v)
     # The owner, 2026-10-06: worktrees never ask, on any account. A shared allow list that drops one
     # is refused here, so neither check nor apply carries the drop to a Mac. The cross-repo case
     # needs hooks/worktree_allow.py as well (bootstrap.sh --check reports it); this is the rest.
@@ -386,7 +487,8 @@ def merge(cfg, eff, prev):
             for k, v in was.items():
                 if k not in want and new.get(k) == v:
                     del new[k]
-            new.update(want)
+            for k, v in want.items():
+                new[k] = _merged_entry(key, new.get(k), v, was.get(k))
             if new != live:
                 for k in sorted(set(live) | set(new)):
                     if live.get(k, "∅") != new.get(k, "∅"):
@@ -481,6 +583,15 @@ def _apply(raw, eff, if_changed):
     return changes
 
 
+def _declarable_map_entry(key: str, k: str, v: object) -> bool:
+    """True when an undeclared live map entry may be printed and suggested to `declare`."""
+    if key == "env":
+        return k in ENV_KEYS
+    if key == "extraKnownMarketplaces":
+        return not _marketplace_problem("live", key, k, v)
+    return True
+
+
 def gaps(cfg, eff):
     """(missing, undeclared): declared entries absent live; live entries under a declared key
     that no section declares for this host."""
@@ -502,9 +613,10 @@ def gaps(cfg, eff):
             undeclared += [(key, e) for e in live if e not in want]
         else:
             live = live if isinstance(live, dict) else {}
-            missing += [f"{key}.{k} = {json.dumps(v)}" for k, v in want.items() if live.get(k, "∅") != v]
+            missing += [f"{key}.{k} = {json.dumps(v)}" for k, v in want.items()
+                        if not _entry_holds(key, live.get(k, "∅"), v)]
             undeclared += [(key, {k: v}) for k, v in live.items()
-                           if k not in want and (key != "env" or k in ENV_KEYS)]  # never print a secret
+                           if k not in want and _declarable_map_entry(key, k, v)]  # never print a secret
     return missing, undeclared
 
 
@@ -559,6 +671,12 @@ def declare(args):
         raise Refused(f"`{key}` is not declarable (allowed: {', '.join(sorted(ALLOWED))})")
     if key == "env" and not remove:
         validate({"shared": {key: value}})  # a secret's name is refused before touching git
+    if key == "extraKnownMarketplaces" and not remove and isinstance(value, dict):
+        validate({"shared": {key: value}})  # missing source or source headers refused before touching git
+    if key == "extraKnownMarketplaces" and remove and _credential_path(value, key):
+        # A removal needs the names alone; a credential typed into one never reaches a worktree.
+        raise Refused(f"`{_credential_path(value, key)}` is not declarable — credentials never go in git; "
+                      "a removal takes the names alone, e.g. '{\"name\": {}}'")
     kc = str(common.tool("knowledge-commit") or "")
     if not kc:
         raise Refused(f"atlas's knowledge-commit is not installed: edit {tilde(declared_path())} by hand, "
@@ -599,7 +717,10 @@ def declare(args):
     path.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(path, decl)
     where = f"hosts.{h}" if h else "shared"
-    what = f"{'remove from' if remove else 'add to'} {where} {key}: {json.dumps(value, ensure_ascii=False)}"
+    # A map's removal prints its names alone: the values given to it are never read, and a secret
+    # typed there (an env value) would otherwise reach the printed commit message.
+    shown = sorted(value) if remove and isinstance(value, dict) else value
+    what = f"{'remove from' if remove else 'add to'} {where} {key}: {json.dumps(shown, ensure_ascii=False)}"
     print(f"declared in {path}: {what}")
     print("Every settings change is reviewed before it launches (D3). Next, in this session:")
     q, msg = shlex.quote, shlex.quote(f"Settings: {what}")

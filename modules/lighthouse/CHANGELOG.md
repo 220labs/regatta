@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `claude-settings` allows `syncClaudeAiSkills` (JSON boolean only) and `extraKnownMarketplaces`
+  (entries must hold a `source` object, refusing `headers`, `headersHelper` and a URL with
+  credentials in it at any depth so credentials never reach git; a declared entry is merged field
+  by field, so a Mac's own `autoUpdate` stays and is never reported missing, while a field dropped
+  from git leaves the live entry). `declare --remove` of a map prints its names alone, never the
+  values given to it.
 - issue-loop S24: the desk closes a rider whose `Where:` names another file when a `Related:` line links it to its
   lead either way (a `similar` filing's, wharf's todo-md), read by `related_of`, the one reader helm's rider pick
   takes through `bin/ops`; the starter's marker, the trusted login and every other gate stand.

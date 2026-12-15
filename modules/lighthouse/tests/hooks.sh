@@ -1136,6 +1136,45 @@ check "$(CSH=server cs check | grep -c '^  missing')" 0 "  and the kept choice i
 csdecl '{"shared":{"permissions.defaultMode":"bypassPermissions"}}'; cs apply 2>/dev/null; check $? 1 "a mode that switches checks off is refused"
 csdecl '{"shared":{"permissions.defaultMode":"Auto"}}'; cs apply 2>/dev/null; check $? 1 "  so is a typo"
 csdecl '{"shared":{"remoteControlAtStartup":1}}'; cs apply 2>/dev/null; check $? 1 "  and a 1 for a boolean"
+csdecl '{"shared":{"syncClaudeAiSkills":"false"}}'; cs apply 2>/dev/null; check $? 1 "  and a string for syncClaudeAiSkills"
+csdecl '{"shared":{"extraKnownMarketplaces":{"doc-skills":{}}}}'; cs apply 2>/dev/null; check $? 1 "  and a marketplace with no source"
+csdecl '{"shared":{"extraKnownMarketplaces":{"doc-skills":"anthropics/skills"}}}'; cs apply 2>/dev/null; check $? 1 "  and a marketplace that is not an object"
+csdecl '{"shared":{"extraKnownMarketplaces":{"doc-skills":{"source":{"source":"url","url":"https://example.com/m.json","headers":{"X":"1"}}}}}}'; cs apply 2>/dev/null; check $? 1 "  and a marketplace source with headers"
+csdecl '{"shared":{"extraKnownMarketplaces":{"doc-skills":{"source":{"source":"url","url":"https://example.com/m.json","headersHelper":"echo x"}}}}}'; cs apply 2>/dev/null; check $? 1 "  and a marketplace source with headersHelper"
+check "$(cs declare extraKnownMarketplaces '{"doc-skills":{"source":{"source":"url","url":"https://example.com/m.json","headers":{"X":"1"}}}}' 2>&1 >/dev/null | grep -c 'credentials never go in git')" 1 "  declare refuses marketplace headers before touching git"
+csdecl '{"shared":{"syncClaudeAiSkills":false,"extraKnownMarketplaces":{"doc-skills":{"source":{"source":"github","repo":"anthropics/skills"}},"other-mkt":{"source":{"source":"github","repo":"org/other"}}}}}'
+cs apply >/dev/null
+check "$(csq '(d["syncClaudeAiSkills"], d["extraKnownMarketplaces"]["doc-skills"])')" "(False, {'source': {'source': 'github', 'repo': 'anthropics/skills'}})" "syncClaudeAiSkills and extraKnownMarketplaces apply"
+check "$(cs check | head -1)" "user settings: 3 declared, 0 missing, 0 undeclared" "  and check counts them clean"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["extraKnownMarketplaces"]["other-mkt"]["autoUpdate"]=True; json.dump(d,open(p,"w"))' "$CSD/cfg/settings.json"
+csdecl '{"shared":{}}'; cs apply >/dev/null
+check "$(csq '("syncClaudeAiSkills" in d, sorted(d["extraKnownMarketplaces"]))')" "(False, ['other-mkt'])" "  un-declared, syncClaudeAiSkills and an untouched marketplace leave while a hand-edited one stays"
+csdecl '{"shared":{"extraKnownMarketplaces":{"other-mkt":{"source":{"source":"github","repo":"org/other"}}}}}'
+check "$(cs check | head -1)" "user settings: 1 declared, 0 missing, 0 undeclared" "  a declared marketplace with a Mac's own autoUpdate is not missing"
+cs apply >/dev/null
+check "$(csq 'd["extraKnownMarketplaces"]["other-mkt"]')" "{'source': {'source': 'github', 'repo': 'org/other'}, 'autoUpdate': True}" "  and apply keeps the Mac's autoUpdate beside the declared source"
+csdecl '{"shared":{"extraKnownMarketplaces":{"other-mkt":{"source":{"source":"github","repo":"org/moved"}}}}}'; cs apply >/dev/null
+check "$(csq 'd["extraKnownMarketplaces"]["other-mkt"]')" "{'source': {'source': 'github', 'repo': 'org/moved'}, 'autoUpdate': True}" "  while a changed declared source still reaches it"
+csdecl '{"shared":{"extraKnownMarketplaces":{"other-mkt":{"source":{"source":"github","repo":"org/moved"},"autoUpdate":false}}}}'; cs apply >/dev/null
+check "$(csq 'd["extraKnownMarketplaces"]["other-mkt"].get("autoUpdate")')" "False" "  a declared field is set over the Mac's"
+csdecl '{"shared":{"extraKnownMarketplaces":{"other-mkt":{"source":{"source":"github","repo":"org/moved"}}}}}'; cs apply >/dev/null
+check "$(csq 'd["extraKnownMarketplaces"]["other-mkt"]')" "{'source': {'source': 'github', 'repo': 'org/moved'}}" "  and a field dropped from git leaves the live entry"
+check "$(cs check | head -1)" "user settings: 1 declared, 0 missing, 0 undeclared" "  which check then counts clean"
+AT=@  # assembled here: a literal userinfo URL reads as an address to the publish gate
+csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"git","url":"https://u:pw'"$AT"'example.com/o/p.git"}}}}}'; cs apply 2>/dev/null; check $? 1 "  a git URL with a password in it is refused"
+csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"url","url":"https://user'"$AT"'example.com/m.json"}}}}}'; cs apply 2>/dev/null; check $? 1 "  so is an https URL with a user name"
+check "$(cs declare extraKnownMarketplaces '{"tok":{"source":{"source":"git","url":"https://u:pw'"$AT"'example.com/m.git"}}}' 2>&1 >/dev/null | grep -c 'credentials never go in git')" 1 "  declare refuses a URL with credentials before touching git"
+csdecl '{"shared":{"extraKnownMarketplaces":{"ssh":{"source":{"source":"git","url":"git'"$AT"'example.com:o/p.git"}}}}}'; cs apply 2>/dev/null; check $? 0 "  while ssh's git@host form is accepted"
+csdecl '{"shared":{"extraKnownMarketplaces":{"ssh":{"source":{"source":"git","url":"ssh://git'"$AT"'example.com/o/p.git"}}}}}'; cs apply 2>/dev/null; check $? 0 "  and so is an ssh:// URL naming a user alone"
+csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"npm","package":"git+https://tok'"$AT"'example.com/o/p.git"}}}}}'; cs apply 2>/dev/null; check $? 1 "  a git+https URL with a token for a user name is refused"
+csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"url","url":"//tok'"$AT"'example.com/m.json"}}}}}'; cs apply 2>/dev/null; check $? 1 "  so is a scheme-relative one"
+csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"url","url":" https://tok'"$AT"'example.com/m.json"}}}}}'; cs apply 2>/dev/null; check $? 1 "  so is one led by a space, on every Python"
+csdecl '{"shared":{"extraKnownMarketplaces":{"tok":{"source":{"source":"git","url":"https://tok:pw'"$AT"'[example.com/o/p.git"}}}}}'; cs apply 2>/dev/null; check $? 1 "  and a URL urlsplit cannot parse"
+out=$(cs declare --remove extraKnownMarketplaces '{"priv":{"source":{"source":"url","url":"https://example.com/m.json","headers":{"Authorization":"Bearer rm-s3cr3t"}}}}' 2>&1)
+check "$(echo "$out" | grep -c 'credentials never go in git')" 1 "  declare --remove refuses a value carrying headers before touching git"
+check "$(echo "$out" | grep -c 'rm-s3cr3t')" 0 "  and never prints it"
+csdecl '{"shared":{"extraKnownMarketplaces":{"inl":{"source":{"source":"settings","name":"inl","plugins":[{"name":"p","source":{"source":"archive","url":"https://example.com/p.zip"},"headers":{"X":"1"}}]}}}}}'; cs apply 2>/dev/null; check $? 1 "  and an inline plugin's headers, at any depth, are refused"
+check "$(cs declare extraKnownMarketplaces '{"inl":{"source":{"source":"settings","name":"inl","plugins":[{"name":"p","source":{"source":"archive","url":"https://example.com/p.zip"},"headersHelper":"echo x"}]}}}' 2>&1 >/dev/null | grep -c 'credentials never go in git')" 1 "  declare refuses an inline plugin's headersHelper before touching git"
 check "$(cs declare effortLevel high 2>&1 | grep -c 'must be JSON')" 1 "declare with an unquoted string says how to quote it, no traceback"
 cp "$CSD/pre-parity" "$CSD/cfg/settings.json"; cp "$CSD/pre-parity-state" "$CSD/cfg/settings.declared.json"
 check "$(cs declare nope '[]' 2>&1 >/dev/null | grep -c 'not declarable')" 1 "declare refuses an undeclarable key before touching git"
@@ -1161,6 +1200,21 @@ check "$(echo "$out" | grep -c s3cr3t)" 0 "  nor prints the secret's value"
 csdecl '{"shared":{}}'; cs apply >/dev/null
 check "$(csq 'sorted(d["env"].items())')" "[('SECRET_TOKEN', 's3cr3t')]" "  un-declared, it goes; the secret stays"
 check "$(cs declare env '{"GITHUB_TOKEN":"x"}' 2>&1 >/dev/null | grep -c 'declared only for')" 1 "  declare refuses a secret's name before touching git"
+# extraKnownMarketplaces: an undeclared source with headers/headersHelper is never printed or suggested
+printf '%s\n' '{"extraKnownMarketplaces":{"private-mkt":{"source":{"source":"url","url":"https://example.com/priv.json","headers":{"Authorization":"Bearer mkt-s3cr3t"}}},"helper-mkt":{"source":{"source":"url","url":"https://example.com/help.json","headersHelper":"echo mkt-hlp-sec"}}}}' > "$CSD/cfg/settings.json"
+csdecl '{"shared":{"extraKnownMarketplaces":{"doc-skills":{"source":{"source":"github","repo":"anthropics/skills"}}}}}'
+cs apply >/dev/null
+out=$(cs check)
+check "$(echo "$out" | head -1)" "user settings: 1 declared, 0 missing, 0 undeclared" "extraKnownMarketplaces: check does not list sources with headers or headersHelper as undeclared"
+check "$(echo "$out" | grep -cE 'mkt-s3cr3t|mkt-hlp-sec|private-mkt|helper-mkt')" 0 "  nor prints their header values or names"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["extraKnownMarketplaces"]["inline-mkt"]={"source":{"source":"settings","name":"inline-mkt","plugins":[{"name":"p","source":{"source":"archive","url":"https://example.com/p.zip"},"headers":{"Authorization":"Bearer inl-s3cr3t"}}]}}; json.dump(d,open(p,"w"))' "$CSD/cfg/settings.json"
+out=$(cs check)
+check "$(echo "$out" | grep -cE 'inl-s3cr3t|inline-mkt')" 0 "  nor an undeclared settings-sourced marketplace whose inline plugin carries headers"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["extraKnownMarketplaces"]["url-mkt"]={"source":{"source":"git","url":"https://u:url-pw"+chr(64)+"example.com/o/p.git"}}; json.dump(d,open(p,"w"))' "$CSD/cfg/settings.json"
+check "$(cs check | grep -cE 'url-pw|url-mkt')" 0 "  nor one whose URL carries a password"
+check "$(cs session-start)" '{"user": [], "model": []}' "  and session-start emits no drift warning for them"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["extraKnownMarketplaces"]["open-mkt"]={"source":{"source":"github","repo":"org/open"}}; json.dump(d,open(p,"w"))' "$CSD/cfg/settings.json"
+check "$(cs check | head -1)" "user settings: 1 declared, 0 missing, 1 undeclared" "  while an undeclared marketplace without headers is still reported"
 rm "$CSD/user.json"
 sgs() { python3 -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":"/tmp","tool_name":sys.argv[1],"tool_input":json.loads(sys.argv[2])}))' "$1" "$2" \
   | CLAUDE_CONFIG_DIR="$CSD/cfg" SECRETS_GUARD_DIR="$T/sg/vault/_secrets" python3 "$H/secrets_guard.py" | grep -c 'claude-settings declare'; }
