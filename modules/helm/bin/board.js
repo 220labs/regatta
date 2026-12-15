@@ -55,7 +55,13 @@
   function EV() {   // the Engine room's view, built once; it reads E() at every call
     if (!E()) return null;   // a document the adapter refused: the fallback below, never a view over nothing
     if (ev || !window.ENGINE_VIEW) return ev;
-    return (ev = window.ENGINE_VIEW({ E: E, V: V, esc: esc, plural: plural, N: N, hhmm: hhmm, road: q.get('road'), render: function () { render(); }, url: function () { url(); }, toast: function (m) { toast(m); },
+    // the page's road (engine-room S5): the token road where `helm open` served it with its token, else the press road
+    var tokd = !!(B.token || document.getElementById('helm-token'));
+    return (ev = window.ENGINE_VIEW({ E: E, V: V, esc: esc, plural: plural, N: N, hhmm: hhmm, road: q.get('road') || (tokd ? 'token' : 'press'), render: function () { render(); }, url: function () { url(); }, toast: function (m) { toast(m); },
+      // a press goes out as the board's other actions do (sendActions: the token road's POST, else a room event), each
+      // envelope with its own id; its receipt comes back into the board's receipts, which the view reads at each render
+      send: function (envs) { var at = Math.round(Date.now() / 1000); envs = envs.map(function (e) { return Object.assign({ v: 1, id: uuid(), at: at }, e); }); sendActions(envs); return envs; },
+      receipts: function () { return receipts(); },
       week: function () { var w = String((S.header || {}).week || ''), m = w.match(/(\d+(?:\.\d+)?)\s*%/); return { pct: m ? Math.round(+m[1]) : null, line: w }; } }));
   }
   if (q.get('sky') === '0') document.documentElement.classList.add('nosky');
@@ -1902,6 +1908,18 @@
   // and the poll's included (the D6 round's review, round 2: a guard in takeReceipts alone met the anchor's own copy)
   function keepRung(o, k, v) {
     var x = o[k], xs = x && (x.state || x.status), vs = v && (v.state || v.status);
+    // Server outcomes outrank client clocks; final results outrank preliminary failures, even on a timestamp tie.
+    // Within the same stage keep the newest through storage, memory, the live anchor and the poll alike.
+    if (x && v && x.id && x.id === v.id && /^(kick|settle|pin|unpin|cancel|limits|ceiling)$/.test(x.kind)) {
+      var rank = function (r) {
+        if (r.transport || /^(sent|not drained)$/.test(r.state || r.status)) return 0;
+        // The fixed words also identify provisional receipts saved before the explicit marker was added.
+        if (r.provisional || ((r.state || r.status) === 'failed' && /^its drain ended before the verb answered:/.test(r.why || ''))) return 1;
+        return 2;
+      }, xr = rank(x), vr = rank(v);
+      if (vr > xr || (vr === xr && (ts(v.at) || 0) >= (ts(x.at) || 0))) o[k] = v;
+      return;
+    }
     if (xs === 'pushed' && (vs === 'not pushed' || vs === 'committed') && x.id && v && x.id === v.id) return;
     // nor a refusal of that same id another host made (its own clone diverged, or its drain failed) once one host took
     // it: the answer is in, and a re-minted Save would only be refused "answered already" (the landing review's round 2)
@@ -2560,7 +2578,7 @@
   B.apply = apply;
   function go(v) {
     if (NAMES.indexOf(v) < 0) return;
-    if (V.view !== v) { V.econfirm = null; if (kdc) kdc.K.release(); }
+    if (V.view !== v) { if (V.view === 'engine' && EV()) EV().leave(true); V.econfirm = null; if (kdc) kdc.K.release(); }
     V.view = v; put('view', v === 'ship' ? 'ships' : v); if (v === 'ship') put('ship', V.ship); closeSheets(); if (frameDoc) closeWhole(true); render(); url(); scrollTo(0, 0);
     if (v === 'ship') fireworks();   // fx.js keeps which ships it has shown on this device; a poll never calls go()
   }
@@ -2598,8 +2616,8 @@
     // (a card's links never opened, a click in a sheet closed it); a modified click opens its new tab as a link does
     var a = e.target.closest('a[data-view], [data-act], [data-jump], [data-goship], [data-toggle], [data-group], [data-esec], [data-verb], [data-cat], [data-mode], [data-take], [data-takeirr], [data-whole], [data-day], [data-seg], [data-rtab], [data-rf], [data-hail], .dq button.opt[data-letter], .dq button.opt[data-none]'); if (!a) return;
     var mod = e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button, s = a.closest('.dq[data-item]');
-    if (a.dataset.esec) { V.esec = a.dataset.esec; V.econfirm = null; render(); url(); return; }
-    if (a.dataset.verb && a.dataset.verb.slice(0, 2) === 'e:' && EV()) { var ep = a.dataset.verb.split(':'); EV().verb(ep[1], ep[2], ep.slice(3).join(':')); return; }
+    if (a.dataset.esec) { V.esec = a.dataset.esec; V.econfirm = null; if (EV()) EV().leave(); render(); url(); return; }
+    if (a.dataset.verb && a.dataset.verb.slice(0, 2) === 'e:' && EV()) { var ep = a.dataset.verb.split(':'); EV().verb(ep[1], ep[2], ep.slice(3).join(':'), a); return; }
     if (a.dataset.view) { if (mod) return; e.preventDefault(); go(a.dataset.view); return; }
     if (a.dataset.goship) { if (mod) return; e.preventDefault(); V.ship = a.dataset.goship; go('ship'); return; }
     if (a.dataset.day) { V.day = a.dataset.day; V.list = ''; render(); url(); return; }
@@ -2707,7 +2725,7 @@
     }
     // the Backlog view's own keys (backlog S1), kept from keel's controller as the board's are
     if (V.view === 'backlog' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !(V.g && Date.now() - V.g < 1500) && BV() && BV().key(e)) { e.stopImmediatePropagation(); return; }
-    if (e.key === 'Escape' && !typing && V.view === 'engine' && EV() && EV().escape()) { mine(); return; }   // the Engine room's own Escape (engine-room S3)
+    if (e.key === 'Escape' && V.view === 'engine' && (!typing || e.target.closest('[data-sheet], .eceil')) && EV() && EV().escape(e.target)) { mine(); return; }   // close the focused Engine sheet before generic input blur
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { mine(); if (V.view === 'decide' || V.view === 'skippers' || V.view === 'ship') doSave(); return; }
     if (e.key === 'Escape' && !typing && kdc && !kdc.pending) { var cur = kdc.K.cur(); if (cur && (V.step[cur.dataset.k] || 0) > 0) { mine(); step(cur, -1); return; } }
     if (e.key === 'Escape' && !typing && frameDoc && !(kdc && (kdc.pending || kdc.K.cur()))) { mine(); closeWhole(); return; }

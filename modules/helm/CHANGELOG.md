@@ -220,6 +220,29 @@
 
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 
+- Engine receipts rank server results above client clocks and provisional failures, including tied timestamps;
+  final refusals carry their completion time. Escape closes focused Limits and Ceiling controls, switching hosts
+  resets the previous Limits draft, and Ceiling reports partial completion only with evidence that a write occurred.
+  With Limits and a Ceiling open together, Escape closes the control holding focus first, so a Ceiling's draft
+  and focus never outlive an Escape typed in its field.
+- Engine room Ceiling opens empty, never a made-up 90 %, says its line stands over budgets.json until `regatta limit
+  unset`, and reads the login's own line first (naming what it replaced; a value it already holds is set again, the write being
+  `--all`); a known host `--all` has no road to reads part done, named. A provisional receipt reads running, then outcome unknown, never a failure to clear and press again; a press no drain
+  took in ten minutes says so; one Limits Save is one send. A load-max save on a berth log-only host is refused, Settle's
+  exit 3 reads part done where records ended, a future-stamped verified line is refused, and the usage source's time is
+  its newest sample's, never a file's mtime. A verb past its bound is killed with its process group and reads outcome
+  unknown; one is started only with its bound left of a caller's deadline; a Ceiling retried after part done reaches
+  every host again; load-max's refusal follows berth's own log-only rule (load-margin read too).
+- Engine room Limits refuses an unread host reader even when `limit get` exits zero with a file value. Receipt
+  merges keep newer Engine results over older preliminary failures, and the usage chart uses the shared source loader.
+- Engine room actions refuse to start when their replay-prevention record cannot be saved. Limits also refuses a
+  failed `regatta limit get`, even when its output still contains the file's value beside a failed reader's note.
+- Engine room, the code review's round: the POST's drain bounds its verbs by its own kill time (a verified press that
+  will not fit is refused in plain words), and a verified line waits for that drain's whole life before another refuses
+  it; a padded id matches its handed one; the provisional receipt is stamped as its verbs start and names its bound;
+  the Ceiling reads an overlay's `Login: 85` as the login's; the usage chart reads each sample file from its end, in a
+  child the render abandons past 20 s (a stalled share); the load chart keeps its last 8 h and a lone sample draws a
+  dot; leaving a tab or the Engine room, or pressing Ceiling again, closes the sheet or strip with its draft reset.
 - helmlib's GitHub merged-PR read falls back to a 3000 s recheck, as landed.py's `GH_RECHECK` now says, not 600
   (gh-quota-2: helm's readers on every host spent the machine account's hourly GitHub quota).
 - Retire `helm send --handoff` and its brief-to-blueprint maker (ships-default S5). Explicit blueprint
@@ -229,6 +252,19 @@
   Scope membership keeps relative repository keys whole and judges peer paths by every trailing key,
   closing S1's same-name leak for ships and stalls, including unlisted glob members (D5-C); a ship task's
   relative key reaches the judge whole through `_ship_private`.
+- engine-room S5: `helm act` runs the Engine room's presses — Kick (`dispatch --kick`), Settle (`dispatch-rc settle
+  --stale` on the host it names, a peer over `regatta/fleet-ssh`), Pin and Unpin (`dispatch-queue repin`), Cancel
+  (`dispatch-queue cancel`), Limits (`regatta limit set KEY VALUE --on HOST`, after a `limit get` whose live value must
+  be the one the page showed) and Ceiling (`regatta limit set week-hard-max LOGIN:PCT --all`) — each with a receipt the page
+  shows where the button stood, a refusal in the verb's own words. A press is an unattended caller (the markers
+  exported) and runs only on the host its envelope names; every verified kind (Pin, Unpin, Cancel, Limits, Ceiling) is
+  refused off the token road; on it, it runs only for the ids the local server's POST handed its own drain, never for
+  a line read back from the action log (any process of the login may append one), and never where the drain itself is
+  an unattended caller. Kick names the deploying host; each verb's drained mark is saved as it ends. The page sends through the
+  board's road (the token road where `helm open` served it), opens a host's Limits sheet (only changed fields sent,
+  each with the value it showed; an empty field is never an unset) and a login's Ceiling strip, and the Hosts tab draws
+  two charts: each host's load per core from its row's `history`, each login's week from usage-report's plan samples
+  (`engine.json`'s new `usage` source), unread where a source did not read, never zero.
 - code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py`, migrated identical test helpers to `modules/regatta/tests/lib/suite.sh`, and documented `test_helm.sh`'s `check()` variant.
 - The doc watch (`bin/doc_watch.py`, confidential-doc-watch): the ask poll reads keel's `sheep watch --json` on every
   host at most every half hour, and each confidential scope's page open beyond its Team (public, open, signed in, listed;

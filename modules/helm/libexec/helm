@@ -29,7 +29,7 @@
     helm open [<id>]                 # the local page in VS Code's Simple Browser
     helm board [--deploy] [--json] [--open]   # the board over every ship, memo doc, orphan run, PR and stall; --open serves it locally
     helm board --scope NAME                   # a confidential scope's own document, its cards whole, written inside it (scope_doc.py)
-    helm act [--drain | --listen | --stats] [--json] [--idle S] [--once]   # the board's action road (helm-board-ux S4)
+    helm act [--drain | --listen | --stats] [--json] [--idle S] [--once]   # the board's action road (helm-board-ux S4; the Engine room's presses, engine-room S5)
     helm backlog [publish|hold KEY|kill KEY] [--repo DIR]... [--scope SCOPE] [--course-repo DIR] [--json]  # rank; publish/hold/kill: the Course
     helm backlog approve bug:KEY    # an attended session's approve of a bug outside the unattended class (S19)
     helm backlog start [--dry-run] [--repo DIR]... [--json]   # the starter's hourly pass (S4): the Course, then starts while armed

@@ -211,3 +211,22 @@
 .eroom details.hgrp > summary::-webkit-details-marker { display: none; }
 .eroom details.hgrp > summary::before { content: "▸"; color: var(--graphite); }
 .eroom details.hgrp[open] > summary::before { content: "▾"; }
+
+/* engine-room S5: the Limits sheet, the Ceiling strip, a press's receipt and the Hosts tab's two charts */
+.eroom .esheet { margin-top: 12px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--rule-strong); background: var(--wash); font: var(--t-small); color: var(--ink); }
+.eroom .esheet .gh { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; margin-bottom: 8px; }
+.eroom .esheet .why { color: var(--graphite); }
+.eroom .esheet table { width: 100%; }
+.eroom .esheet td { padding: 4px 6px; vertical-align: top; }
+.eroom .esheet .eacts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.eroom input.lim { font: var(--t-mono); color: var(--ink); background: var(--surface); border: 1px solid var(--rule-strong); border-radius: 8px; padding: 3px 6px; max-width: 100%; }
+.eroom input.lim:focus { outline: 2px solid var(--run); outline-offset: 1px; }
+.eroom .eceil { margin-top: 6px; }
+.eroom .rcpt { display: inline-flex; align-items: center; gap: 6px; max-width: 46ch; white-space: normal; text-align: left; }
+.eroom .rcpt .btn { padding: 0 6px; }
+.eroom .echarts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+.eroom .ech { padding: 12px 14px; border: 1px solid var(--rule); border-radius: 14px; background: var(--surface); }
+.eroom .ech .lbl { margin: 0 0 6px; }
+.eroom .echart { display: block; height: auto; }
+.eroom .elegend { display: flex; flex-wrap: wrap; gap: 4px 14px; font: var(--t-small); color: var(--ink-2); margin-top: 6px; }
+.eroom .elegend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }

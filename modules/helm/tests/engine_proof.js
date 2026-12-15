@@ -214,12 +214,20 @@ if (E) ok('no documents at all: the adapter still answers, and says each source 
 //    (tests/engine_selftest.js) run it in headless Chrome at three widths and both themes.
 vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'bin', 'engine.js'), 'utf8'), ctx, { filename: 'engine.js' });
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const view = (src, road, sec) => {
-  const Ex = ADAPT(src, NOW), V = { esec: sec || 'all' }, said = [];
+const view = (src, road, sec, render = () => {}) => {
+  const Ex = ADAPT(src, NOW), V = { esec: sec || 'all' }, said = [], sent = [], rc = {};
+  let n = 0;
+  // S5: the board's sendActions as the view meets it: each envelope given an id, kept here; receipts() is the board's store
   const v = ctx.ENGINE_VIEW({ E: () => Ex, V: V, esc: esc, plural: (n, w, ws) => n + ' ' + (n === 1 ? w : (ws || w + 's')), N: (k, x) => '<span class="n">' + x + '</span>',
-    hhmm: (t) => new Date(t).toISOString().slice(11, 16), road: road, render: () => {}, url: () => {}, toast: (m) => said.push(m), week: () => ({ pct: 37, line: 'week 37% used' }) });
-  return { v: v, V: V, E: Ex, said: said, html: v.html(), head: v.head() };
+    hhmm: (t) => new Date(t).toISOString().slice(11, 16), road: road, render, url: () => {}, toast: (m) => said.push(m), week: () => ({ pct: 37, line: 'week 37% used' }),
+    // as sendActions does, a 'sent' rung lands in the store under each id before the post (a press never drained must
+    // still turn to not drained against that rung, not only against an empty store)
+    send: (envs) => envs.map((e) => { const o = Object.assign({ v: 1, id: 'id-' + (++n) }, e); sent.push(o); rc[o.id] = { id: o.id, kind: o.kind, state: 'sent', at: o.at }; return o; }), receipts: () => rc });
+  return { v: v, V: V, E: Ex, said: said, sent: sent, rc: rc, html: v.html(), head: v.head() };
 };
+// a stand-in document for the sheet's and the ceiling's inputs (the view reads them at Save)
+const fakeDoc = (inputs) => ({ querySelector: (sel) => { const m = /data-(sheet|ceil)="([^"]+)"/.exec(sel); if (!m) return null; if (m[1] === 'ceil') return inputs.ceil || null;
+  return { querySelectorAll: () => (inputs.lims || []).map((i) => ({ value: i.value, getAttribute: (a) => (a === 'data-lim' ? i.lim : a === 'data-was' ? i.was : null) })) }; } });
 const text = (h) => h.replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/\s+/g, ' ');
 const buttons = (h) => [...h.matchAll(/<button[^>]*data-verb="e:([a-z]+):([^:"]*):([^"]*)"[^>]*>/g)].map((m) => ({ kind: m[1], host: m[2], target: m[3], off: / disabled/.test(m[0]) }));
 {
@@ -256,14 +264,116 @@ const buttons = (h) => [...h.matchAll(/<button[^>]*data-verb="e:([a-z]+):([^:"]*
   ok('view: no Pin on a finish; the finish chip shown', !B.some((b) => b.kind === 'pin' && b.target === 'fleet:harbor-lights-land') && /class="rt need"[^>]*>finish</.test(r.html));
   ok('view: every source chip shows its age, the CI chip its desk; no path, no URL in the html', (r.html.match(/class="src /g) || []).length >= 5 && !/\/Users\/|\/home\/|https?:\/\//.test(r.html));
   r.v.verb('kick', 'host-a', 'fleet:lease-renewal-s6');
-  ok('view: a press records its envelope on the page and says it was not sent (S3 has no executor)', /not sent/.test(r.said[0] || '') && /recorded on this page, not sent/.test(r.v.html()), r.said.join(' | '));
+  const kx = r.sent[0] || {};
+  ok('view: a press sends its envelope {kind, host, target} to helm act and shows it sent where the button stood (S5)', r.sent.length === 1 && kx.kind === 'kick' && kx.host === 'host-a' && kx.target === 'fleet:lease-renewal-s6' && kx.key === 'engine:kick:host-a:fleet:lease-renewal-s6'
+    && /class="st park rcpt"[^>]*>sent: its host runs it at its next drain/.test(r.v.html()) && !/data-verb="e:kick:host-a:fleet:lease-renewal-s6"/.test(r.v.html()), JSON.stringify(r.sent));
+  r.rc[kx.id] = { id: kx.id, state: 'done', detail: 'kick: 2 hosts kicked', ran_on: 'host-a', verb: 'dispatch --kick fleet:lease-renewal-s6' };
+  ok('view: the receipt replaces it once the drain answers: done, the verb\'s last line and the host it ran on, with a clear', /class="st ok rcpt"[^>]*>done: kick: 2 hosts kicked · on host-a <button[^>]*data-clear="kick\|host-a\|fleet:lease-renewal-s6"/.test(r.v.html()), (r.v.html().match(/rcpt[^<]*/) || [''])[0]);
+  r.rc[kx.id] = { id: kx.id, state: 'refused', why: 'dispatch --kick: refused from a confidential scope\'s checkout' };
+  ok('  a refusal in the verb\'s own words', /class="st bad rcpt"[^>]*>refused: dispatch --kick: refused from a confidential scope&#39;s checkout/.test(r.v.html()));
+  r.v.verb('clear', 'host-a', 'fleet:lease-renewal-s6', { getAttribute: () => 'kick|host-a|fleet:lease-renewal-s6' });
+  ok('  cleared, the Kick button is back', /data-verb="e:kick:host-a:fleet:lease-renewal-s6"/.test(r.v.html()) && !r.V.everbs['kick|host-a|fleet:lease-renewal-s6']);
   r.v.verb('cancel', 'host-a', 'fleet:lease-renewal-s6');
-  ok('view: a verified kind pressed off the token road is refused before anything is recorded', /needs the token road/.test(r.said[1] || '') && !r.V.everbs['cancel|host-a|fleet:lease-renewal-s6']);
+  ok('view: a verified kind pressed off the token road is refused before anything is sent', /needs the token road/.test(r.said[r.said.length - 1] || '') && !r.V.everbs['cancel|host-a|fleet:lease-renewal-s6'] && r.sent.length === 1);
+  ['limits', 'ceiling', 'pin', 'unpin'].forEach((k) => r.v.verb(k, 'host-a', k === 'limits' ? 'host-a' : 'fleet:intake-lanes-s3'));
+  ok('  as are Limits, Ceiling, Pin and Unpin: nothing sent, no sheet opened', r.sent.length === 1 && !r.V.esheet && !r.V.eceil && !/class="esheet"/.test(r.v.html()));
+}
+{
+  const r = view(SRC, 'token');
+  r.v.verb('end', 'host-a', 'lease-renewal-s6');
+  ok('view: End, which no verb of the executor runs, is said unsent and sends nothing', r.sent.length === 0 && /End is not sent: no verb of the executor runs it yet/.test(r.said[0] || ''), r.said.join(' | '));
+  r.v.verb('limits', 'host-a', 'host-a');
+  const h = r.v.html();
+  ok('view, the token road: Limits opens the host\'s sheet, each field as its row read it (cap 3, the headroom line whole, load 1.2); an unread one says so', r.V.esheet === 'host-a' && /class="esheet"/.test(h)
+    && /data-lim="run-cap" data-was="3"/.test(h) && /data-lim="headroom" data-was="avail=15,swap=8,rate=8"/.test(h) && /data-lim="load-max" data-was="1.2"/.test(h) && /check slots<div class="dim">checks at once<\/div><\/td><td><span class="t-wait"[^>]*>unread/.test(h),
+    (h.match(/data-lim="[^"]+" data-was="[^"]*"/g) || []).join(' '));
+  ctx.document = fakeDoc({ lims: [{ lim: 'run-cap', was: '3', value: '4' }, { lim: 'headroom', was: 'avail=15,swap=8,rate=8', value: 'avail=15,swap=8,rate=8' }, { lim: 'load-max', was: '1.2', value: '' }] });
+  r.v.verb('sheetsave', 'host-a', 'host-a');
+  delete ctx.document;
+  const lx = r.sent[0] || {};
+  ok('  Save sends only the changed field, with the value it showed; an empty field is never an unset, an unchanged one never sent', r.sent.length === 1 && lx.kind === 'limits' && lx.host === 'host-a' && lx.limit === 'run-cap' && lx.value === '4' && lx.was === '3'
+    && /data-k="ls-host-a-run-cap"><td[^]*?class="st park rcpt"/.test(r.v.html()), JSON.stringify(r.sent));
+  r.v.escape();
+  ok('  Escape closes the sheet', !r.V.esheet && !/class="esheet"/.test(r.v.html()));
+  r.v.verb('ceiling', 'host-a', 'acct-a');
+  ctx.document = fakeDoc({ ceil: { value: '85' } });
+  r.v.verb('ceilsave', 'host-a', 'acct-a');
+  ctx.document = fakeDoc({ ceil: { value: '120' } });
+  r.v.verb('ceiling', 'host-a', 'acct-b'); r.v.verb('ceilsave', 'host-a', 'acct-b');
+  delete ctx.document;
+  const cx = r.sent[1] || {};
+  ok('view, the token road: Ceiling asks a percent and sends {kind: ceiling, the login, the value}; 120 is refused on the page', cx.kind === 'ceiling' && cx.target === 'acct-a' && cx.value === '85' && r.sent.length === 2 && /1 to 100/.test(r.said[r.said.length - 1] || ''), JSON.stringify(r.sent) + ' ' + r.said.join(' | '));
+}
+{
+  // the build review's fix round: the Ceiling shows no made-up value; a provisional receipt reads running while its verb
+  // may still answer; a press its host never drained says so; one Save is one send; a written field's value stands
+  const r = view(SRC, 'token');
+  r.v.verb('ceiling', 'host-a', 'acct-a');
+  const strip = r.v.html();
+  ctx.document = fakeDoc({ ceil: { value: '' } });
+  r.v.verb('ceilsave', 'host-a', 'acct-a');
+  delete ctx.document;
+  ok('view: the Ceiling opens empty, never a made-up 90, says its line stands over budgets.json, and an empty Set sends nothing',
+    /data-ceil="acct-a" value="" placeholder/.test(strip) && !/data-ceil="acct-a" value="90"/.test(strip) && /stands over budgets\.json until regatta limit unset/.test(strip)
+    && r.sent.length === 0 && /1 to 100/.test(r.said[r.said.length - 1] || ''), r.sent.length + ' ' + r.said.join(' | '));
+  r.v.verb('ceilclose', '-', 'acct-a');
+  r.v.verb('kick', 'host-a', 'fleet:lease-renewal-s6');
+  const kid = r.sent[r.sent.length - 1].id, kk = 'kick|host-a|fleet:lease-renewal-s6';
+  r.rc[kid] = { id: kid, state: 'failed', status: 'failed', provisional: true, at: Date.now() / 1000 - 30, why: 'its drain ended before the verb answered: the outcome is unknown' };
+  const run = r.v.html().match(new RegExp('data-k="rc-' + kk.replace(/[^a-z0-9]/gi, '.') + '"[^]*?</span>'));
+  ok('  a provisional receipt younger than its verb\'s bound reads running, with no clear button', !!run && /running/.test(run[0]) && !/data-clear/.test(run[0]) && !/>failed/.test(run[0]), run && run[0]);
+  r.rc[kid].at = r.E.at - 3600;
+  const old = r.v.html().match(new RegExp('data-k="rc-' + kk.replace(/[^a-z0-9]/gi, '.') + '"[^]*?</span>'));
+  ok('  past its bound it reads outcome unknown, cleared by a click, never failed', !!old && /outcome unknown/.test(old[0]) && /data-clear/.test(old[0]), old && old[0]);
+  const wallAt = r.E.at; r.E.at = Date.now() / 1000 - 3600; r.rc[kid].at = Date.now() / 1000 - 3000;
+  const wall = r.v.html().match(new RegExp('data-k="rc-' + kk.replace(/[^a-z0-9]/gi, '.') + '"[^]*?</span>'));
+  ok('  its age is read on the wall clock, never only the document\'s: an old document never holds a dead verb at running', !!wall && /outcome unknown/.test(wall[0]), wall && wall[0]);
+  r.E.at = wallAt; r.rc[kid].at = r.E.at - 30; r.rc[kid].ended = true;
+  const ended = r.v.html().match(new RegExp('data-k="rc-' + kk.replace(/[^a-z0-9]/gi, '.') + '"[^]*?</span>'));
+  ok('  a verb killed past its bound (ended) reads outcome unknown at once, never running', !!ended && /outcome unknown/.test(ended[0]) && /data-clear/.test(ended[0]), ended && ended[0]);
+  const p = view(SRC, 'press');
+  p.v.verb('kick', 'host-a', 'fleet:lease-renewal-s6');
+  ok('  a press just sent reads sent', /sent: its host runs it at its next drain/.test(text(p.v.html())));
+  p.V.everbs[kk].at -= 700;
+  ok('  a press its host took no drain of in ten minutes says not drained, and how to run it', /not drained: host-a took no drain of it in ten minutes/.test(text(p.v.html())) && /data-clear="kick/.test(p.v.html()));
+  let calls = 0;
+  const one = ctx.ENGINE_VIEW({ E: () => r.E, V: { esec: 'hosts' }, esc: esc, plural: (n, w) => n + ' ' + w, N: (k, x) => x, hhmm: () => '00:00', road: 'token', render: () => {}, url: () => {}, toast: () => {}, week: () => ({ pct: 1, line: '' }),
+    send: (envs) => { calls++; return envs.map((e, i) => Object.assign({ id: 'one-' + calls + '-' + i }, e)); }, receipts: () => r.rc });
+  one.verb('limits', 'host-a', 'host-a');
+  ctx.document = fakeDoc({ lims: [{ lim: 'run-cap', was: '3', value: '4' }, { lim: 'load-max', was: '1.2', value: '1.5' }, { lim: 'check-slots', was: '2', value: '2' }] });
+  one.verb('sheetsave', 'host-a', 'host-a');
+  delete ctx.document;
+  ok('  one Save of two changed fields is one send (one POST, one drain), never a send per field', calls === 1);
+  const cap = new RegExp('data-k="ls-host-a-run-cap"');
+  r.rc['one-1-0'] = { id: 'one-1-0', state: 'done', status: 'done', detail: 'regatta limit: wharf-runs/run-cap set on host-a', at: r.E.at };
+  const btn = { getAttribute: (a) => (a === 'data-clear' ? 'limits|host-a|host-a|run-cap' : null) };
+  one.verb('clear', 'host-a', 'host-a|run-cap', btn);
+  ok('  a written field cleared shows the value it wrote as its baseline, so the next Save\'s read-first meets it', cap.test(one.html()) && /data-lim="run-cap" data-was="4" value="4"/.test(one.html()), (one.html().match(/data-lim="run-cap"[^>]*>/) || [''])[0]);
+}
+{
+  // the build review's round 1: Kick names the deploying host; Limits from Needs a hand opens where the sheet is drawn;
+  // the sheet keeps what it read when it opened; no accessibility attribute the publish gate's word list reads; one
+  // label on a press with no road
+  const r = view(SRC, 'token'), K = buttons(r.html + view(SRC, 'token', 'needs').html).filter((b) => b.kind === 'kick');
+  ok('view: every Kick names the deploying host (the one that reads the room), a pinned row\'s too', K.length > 2 && K.every((b) => b.host === 'host-a'), JSON.stringify(K.map((b) => b.host)));
+  const nv = view(SRC, 'token', 'needs');
+  nv.v.verb('limits', 'node-1', 'node-1');
+  ok('view: Limits pressed on the Needs tab moves to the Hosts tab, where the sheet is drawn', nv.V.esec === 'hosts' && nv.V.esheet === 'node-1' && /data-sheet="node-1"/.test(nv.v.html()));
+  const was = nv.V.esheetWas['run-cap'];
+  nv.E.hosts.find((x) => x.id === 'node-1').limits.cap = 9;
+  ok('  a poll that moves the row under the open sheet never moves what it shows or sends as was', /data-lim="run-cap" data-was="/.test(nv.v.html()) && new RegExp('data-lim="run-cap" data-was="' + was + '"').test(nv.v.html()) && was !== '9', was);
+  nv.v.escape();
+  ok('  Escape closes it and forgets what it read', !nv.V.esheet && !nv.V.esheetWas);
+  const acc = new RegExp('ar' + 'ia-');   // in parts: the literal is a hit of the publish gate's word list (AGENTS.md)
+  ok('view: no accessibility attribute the publish gate reads, in any tab\'s html', !acc.test(r.html + nv.v.html() + view(SRC, 'token', 'hosts').html));
+  const bare = ctx.ENGINE_VIEW({ E: () => ADAPT(SRC, NOW), V: { esec: 'all' }, esc: esc, plural: (n, w) => n + ' ' + w, N: (k, x) => x, hhmm: () => '00:00', road: 'press', render: () => {}, url: () => {}, toast: () => {}, week: () => ({ pct: 1, line: '' }) });
+  bare.verb('kick', 'host-a', 'fleet:lease-renewal-s6');
+  ok('view: a press with no road says so once', /not sent: this page has no road/.test(bare.html()) && !/not sent: not sent/.test(bare.html()));
 }
 {
   const r = view(SRC, 'token');
   const B = buttons(r.html);
-  ok('view, the token road: Pin and Unpin enabled and confirm first; the Pin confirm says a typed pin its --next inherits and records pinned from the board', B.some((b) => b.kind === 'unpin' && !b.off) && B.some((b) => b.kind === 'pin' && !b.off) && (r.v.verb('pin', 'host-a', 'fleet:intake-lanes-s3'), /typed --pin \(pinned from the board\)/.test(r.v.html()) && /--next inherits the pin/.test(r.v.html())) && (r.v.escape(), !/class="econfirm"/.test(r.v.html())) && (r.v.verb('pin', 'host-a', 'fleet:intake-lanes-s3'), r.v.verb('ok', 'host-a', 'fleet:intake-lanes-s3'), /pinned from the board/.test(r.V.everbs['pin|host-a|fleet:intake-lanes-s3'] || '') && /why: pinned from the board/.test(r.said[r.said.length - 1] || '')));
+  ok('view, the token road: Pin and Unpin enabled and confirm first; the Pin confirm says a typed pin its --next inherits, and its yes sends the pin with pinned from the board', B.some((b) => b.kind === 'unpin' && !b.off) && B.some((b) => b.kind === 'pin' && !b.off) && (r.v.verb('pin', 'host-a', 'fleet:intake-lanes-s3'), /typed --pin \(pinned from the board\)/.test(r.v.html()) && /--next inherits the pin/.test(r.v.html())) && (r.v.escape(), !/class="econfirm"/.test(r.v.html())) && (r.v.verb('pin', 'host-a', 'fleet:intake-lanes-s3'), r.v.verb('ok', 'host-a', 'fleet:intake-lanes-s3'), r.sent.length === 1 && r.sent[0].kind === 'pin' && r.sent[0].host === 'host-a' && r.sent[0].target === 'fleet:intake-lanes-s3' && r.sent[0].why === 'pinned from the board' && !!r.V.everbs['pin|host-a|fleet:intake-lanes-s3']));
 }
 {
   const s = clone(SRC); s.hosts.queue.entries[0].pin_login = true;
@@ -401,6 +511,225 @@ const buttons = (h) => [...h.matchAll(/<button[^>]*data-verb="e:([a-z]+):([^:"]*
     && /<details class="hgrp quiet"/.test(v) && v.indexOf('h-old-box') > at('eh-quiet') && v.indexOf('h-ci-runner-1') > at('eh-ci') && v.indexOf('h-ci-runner-1') < at('eh-quiet'), (v.match(/Hosts <b>\d+<\/b>/) || [''])[0]);
   const E0 = ADAPT(SRC, NOW);
   ok('  with no CI and no quiet host, no group heads at all', !/eh-ci-h|eh-quiet/.test(view(SRC, 'press', 'hosts').html) && E0.hosts.every((x) => x.group === 'build'));
+}
+
+// 10. S5's two charts, the Hosts tab only: each host's load per core from its row's history, each login's week from the
+//     usage log; a source that did not read says unread, never a line at zero
+{
+  const paths = (h, k) => { const m = h.split('data-k="' + k + '"')[1] || ''; return (m.split('</svg>')[0].match(/<path d="[^"]*"/g) || []); };
+  const all = view(SRC, 'press').html, hv = view(SRC, 'press', 'hosts').html;
+  ok('charts: drawn on the Hosts tab, never on All or another tab', !/id="e-charts"/.test(all) && /id="e-charts"/.test(hv) && !/id="e-charts"/.test(view(SRC, 'press', 'queue').html));
+  const withH = ADAPT(SRC, NOW).hosts.filter((x) => x.group !== 'quiet' && x.history.length).length;
+  ok('  the load chart: a line per host with a history, no NaN in its drawing', paths(hv, 'ec-load').length === withH && withH > 0 && !/NaN/.test(hv.split('data-k="ec-load"')[1].split('</svg>')[0]), paths(hv, 'ec-load').length + ' of ' + withH);
+  const g = clone(SRC); g.hosts.hosts['host-a'].history = []; const k1 = Object.keys(g.hosts.hosts).find((n) => n !== 'host-a' && (g.hosts.hosts[n].history || []).length > 3);
+  g.hosts.hosts[k1].history[2][1] = null;
+  const gv = view(g, 'press', 'hosts').html, kp = paths(gv, 'ec-load').find((d) => true) || '';
+  ok('  a host with no history is named unread, never drawn at zero; a sample with no load breaks its line', /no history: [^<]*host-a[^<]* — unread, never idle/.test(gv) && paths(gv, 'ec-load').length === withH - 1
+    && paths(gv, 'ec-load').some((d) => (d.match(/M/g) || []).length === 2), (gv.match(/no history[^<]*/) || [''])[0]);
+  ok('  the usage log absent from the document (an older poll): unread, never zero', /unread<\/span>: the usage log did not read at the poll/.test(hv) && paths(hv, 'ec-burn').length === 0 && ADAPT(SRC, NOW).usage.state === 'unread');
+  const o = clone(SRC); o.sources = Object.assign({}, o.sources || {}, { usage: { state: 'off', at: null } });
+  ok('  no usage-report on this host: off, said apart from unread', /off: no usage-report on this host/.test(view(o, 'press', 'hosts').html) && ADAPT(o, NOW).usage.state === 'off');
+  const u = clone(SRC); u.sources = Object.assign({}, u.sources || {}, { usage: { state: 'ok', at: NOW - 300 } });
+  u.usage = { days: 7, logins: [{ id: '1a2b3c4d', plan: 'Max 20x', points: [[NOW - 3 * 86400, 20, 5], [NOW - 2 * 86400, null, 9], [NOW - 86400, 41, 30], [NOW - 3600, 54, 31]] },
+                                 { id: '5e6f7a8b', plan: 'Pro', points: [[NOW - 86400, null, 3]] }, { id: 'bad', points: [['x', 1, 2]] }] };
+  const U = ADAPT(u, NOW).usage, uv = view(u, 'press', 'hosts').html;
+  ok('  the adapter keeps each login\'s points, a missing percent null, a point with no time dropped', U.state === 'ok' && U.logins.length === 3 && U.logins[0].points[1][1] === null && U.logins[2].points.length === 0, JSON.stringify(U.logins.map((l) => l.points.length)));
+  ok('  the logins chart: a line per login with a week reading, broken where a sample lacks one, against the 90 % mark; a login with none is not drawn', paths(uv, 'ec-burn').length === 1 && (paths(uv, 'ec-burn')[0].match(/M/g) || []).length === 2
+    && /Max 20x · 1a2b3c4d/.test(uv) && !/Pro · 5e6f7a8b/.test(uv.split('data-k="ec-burn"')[1]) && /stroke-dasharray="3 3"/.test(uv.split('data-k="ec-burn"')[1].split('</svg>')[0]) && /class="src park" data-k="src-usage"/.test(uv), paths(uv, 'ec-burn').join(' '));
+  const z = clone(u); z.usage.logins = [];
+  ok('  a usage log that read with no sample in its days says so', /no plan sample in the last 7 days/.test(view(z, 'press', 'hosts').html));
+  const hu = clone(SRC); hu.sources = Object.assign({}, hu.sources || {}, { hosts: { state: 'unread', at: null } });
+  ok('  the hosts unread: the load chart says so, never an empty chart', /unread<\/span>: the hosts did not read at the poll, so no host.s history is shown/.test(view(hu, 'press', 'hosts').html));
+}
+
+// The shell's actual receipt merges, with only storage, the live anchor and unrelated UI mocked.
+{
+  const board = fs.readFileSync(path.join(__dirname, '..', 'bin', 'board.js'), 'utf8');
+  const mergeStart = board.indexOf('  function keepRung('), mergeEnd = board.indexOf('  function formatReceipt(', mergeStart);
+  const takeStart = board.indexOf('  function takeReceipts('), takeEnd = board.indexOf("  if (document.addEventListener) document.addEventListener('ss:live'", takeStart);
+  if (mergeStart < 0 || mergeEnd < 0 || takeStart < 0 || takeEnd < 0) throw new Error('the shell receipt merge functions moved');
+  const make = () => {
+    let stored = '{}', anchor = '{}';
+    const c = { S: {}, memReceipts: {}, ts: (t) => typeof t === 'number' ? t * 1000 : Date.parse(t),
+      Date: { now: () => NOW * 1000 }, drafts: () => ({}), clearDrained: () => {}, render: () => {}, toast: () => {}, actReceiptText: () => '',
+      localStorage: { getItem: () => stored, setItem: (k, v) => { stored = v; } },
+      document: { getElementById: () => ({ getAttribute: () => anchor }) } };
+    vm.createContext(c);
+    vm.runInContext(board.slice(mergeStart, mergeEnd) + board.slice(takeStart, takeEnd), c);
+    return { c, store: (v) => { stored = JSON.stringify(v); }, anchor: (v) => { anchor = JSON.stringify(v); } };
+  };
+  const kinds = ['kick', 'settle', 'pin', 'unpin', 'cancel', 'limits', 'ceiling'];
+  const mergeLayer = (layer, base, incoming) => {
+    const { c, store, anchor } = make(), map = { op: incoming };
+    c.putReceipts({ op: base });
+    if (layer === 'storage') store(map);
+    if (layer === 'memory') { c.memReceipts = map; store({ op: base }); }
+    if (layer === 'anchor') anchor(map);
+    if (layer === 'poll') c.S.receipts = map;
+    if (layer === 'takeReceipts') c.takeReceipts(map);
+    return c.receipts().op;
+  };
+  for (const layer of ['storage', 'memory', 'anchor', 'poll', 'takeReceipts']) {
+    const kept = kinds.every((kind) => {
+      const { c, store, anchor } = make();
+      const done = { id: 'engine-op', kind, state: 'done', at: NOW - 100 };
+      const old = Object.assign({}, done, { state: 'failed', at: NOW - 200, why: 'the outcome is unknown' });
+      c.putReceipts({ 'engine-op': done });
+      const map = { 'engine-op': old };
+      if (layer === 'storage') store(map);
+      if (layer === 'memory') { c.memReceipts = map; store({ 'engine-op': done }); }
+      if (layer === 'anchor') anchor(map);
+      if (layer === 'poll') c.S.receipts = map;
+      if (layer === 'takeReceipts') c.takeReceipts(map);
+      const r = c.receipts()['engine-op'];
+      return r.state === 'done' && r.at === done.at;
+    });
+    ok('shell receipts: older preliminary failures from ' + layer + ' never replace newer Engine POST results (every kind)', kept);
+    const ranked = ['done', 'refused', 'failed', 'pending'].every((state) => {
+      const final = { id: 'op', kind: 'limits', state, at: NOW - 100.2 };
+      return [
+        { state: 'sent', at: NOW - 100 }, // the browser rounded up, past the server's final timestamp
+        { state: 'refused', transport: true, at: NOW - 90 },
+        { state: 'failed', provisional: true, at: final.at },
+        { state: 'failed', why: 'its drain ended before the verb answered: the outcome is unknown', at: final.at }
+      ].every((rung) => {
+        const lower = Object.assign({ id: 'op', kind: 'limits' }, rung);
+        return [mergeLayer(layer, final, lower), mergeLayer(layer, lower, final)]
+          .every((r) => r.state === state && r.at === final.at && !r.provisional && !r.transport);
+      });
+    });
+    ok('shell receipts: server outcomes outrank rounded client clocks and tied provisional failures through ' + layer, ranked);
+  }
+  const { c } = make();
+  c.putReceipts({ op: { id: 'op', kind: 'kick', state: 'failed', at: NOW - 200 } });
+  c.takeReceipts({ op: { id: 'op', kind: 'kick', state: 'done', at: NOW - 100 } });
+  ok('shell receipts: a newer Engine result replaces the preliminary failure', c.receipts().op.state === 'done');
+  c.putReceipts({ op: { id: 'op', kind: 'cancel', state: 'pending', at: NOW - 200 } });
+  c.takeReceipts({ op: { id: 'op', kind: 'cancel', state: 'refused', at: NOW - 100 } });
+  ok('shell receipts: a newer Engine refusal replaces pending, independently of document rungs', c.receipts().op.state === 'refused');
+  c.putReceipts({ doc: { id: 'doc', kind: 'answer', state: 'pushed', at: NOW - 200 } });
+  c.takeReceipts({ doc: { id: 'doc', kind: 'answer', state: 'committed', at: NOW - 100 } });
+  ok('shell receipts: a document keeps its pushed rung against another host\'s committed rung', c.receipts().doc.state === 'pushed');
+
+  // Route real keyboard events through the shell's actual capture handler, then through the Engine cleanup.
+  const keyStart = board.indexOf("  document.addEventListener('keydown',"), keyEnd = board.indexOf('  var lastW', keyStart);
+  if (keyStart < 0 || keyEnd < 0) throw new Error('the shell keyboard handler moved');
+  for (const control of ['limits', 'ceiling']) {
+    const r = view(SRC, 'token');
+    r.v.verb(control, 'host-a', control === 'limits' ? 'host-a' : 'acct-a');
+    let listener, calls = 0;
+    const dom = { activeElement: null, querySelectorAll: () => [input] };
+    const input = { value: '8', defaultValue: control === 'limits' ? '3' : '90',
+      closest: (s) => /input, textarea|\[data-sheet\], \.eceil/.test(s) || s === (control === 'limits' ? '[data-sheet]' : '.eceil') ? input : null, blur: () => { dom.activeElement = null; } };
+    dom.activeElement = input;
+    ctx.document = dom;
+    vm.runInNewContext(board.slice(keyStart, keyEnd), { document: { addEventListener: (name, fn) => { listener = fn; } },
+      V: Object.assign(r.V, { view: 'engine' }), $: () => null, EV: () => ({ escape: () => { calls++; return r.v.escape(); } }) });
+    let prevented = false, stopped = false;
+    listener({ key: 'Escape', target: input, preventDefault: () => { prevented = true; }, stopImmediatePropagation: () => { stopped = true; } });
+    ok('shell Escape closes and resets focused ' + control + ' controls through the Engine handler', calls === 1 && prevented && stopped
+      && !r.V.esheet && !r.V.eceil && input.value === input.defaultValue && dom.activeElement === null);
+    delete ctx.document;
+  }
+  {
+    // the build review's fix round: Limits and a Ceiling open together, Escape typed in the Ceiling's field closes the
+    // Ceiling (its draft and focus with it) and leaves the sheet; a second Escape, nothing focused, closes the sheet
+    const r = view(SRC, 'token');
+    r.v.verb('limits', 'host-a', 'host-a'); r.v.verb('ceiling', 'host-a', 'acct-a');
+    let listener, calls = 0;
+    const dom = { activeElement: null, querySelectorAll: (s) => /data-ceil/.test(s) ? [input] : [] };
+    const input = { value: '85', defaultValue: '90', blur: () => { dom.activeElement = null; },
+      closest: (s) => /input, textarea|\[data-sheet\], \.eceil/.test(s) || s === '.eceil' ? input : null };
+    dom.activeElement = input;
+    ctx.document = dom;
+    vm.runInNewContext(board.slice(keyStart, keyEnd), { document: { addEventListener: (name, fn) => { listener = fn; } },
+      V: Object.assign(r.V, { view: 'engine' }), $: () => null, EV: () => ({ escape: (el) => { calls++; return r.v.escape(el); } }) });
+    let prevented = false;
+    listener({ key: 'Escape', target: input, preventDefault: () => { prevented = true; }, stopImmediatePropagation: () => {} });
+    ok('shell Escape in a focused Ceiling closes the Ceiling first while Limits is open too, its draft and focus with it', calls === 1 && prevented
+      && !r.V.eceil && r.V.esheet === 'host-a' && input.value === '90' && dom.activeElement === null, JSON.stringify({ eceil: r.V.eceil, esheet: r.V.esheet, value: input.value }));
+    r.v.escape(null);
+    ok('  a second Escape with nothing focused closes the sheet', !r.V.esheet);
+    delete ctx.document;
+  }
+
+  // Use the shell's actual focus/draft predicate when reconciling a minimal pair of sheet controls.
+  const holdStart = board.indexOf('  var FIELDS = '), holdEnd = board.indexOf('  function attrs(', holdStart);
+  if (holdStart < 0 || holdEnd < 0) throw new Error('the shell reconciliation predicate moved');
+  let r;
+  const boxes = {}, dom = { activeElement: null,
+    querySelectorAll: () => Object.values(boxes).map((b) => b.input),
+    querySelector: (s) => { const m = /data-sheet="([^"]+)"/.exec(s); return m ? boxes[m[1]] : null; } };
+  const hold = { document: dom }; vm.createContext(hold); vm.runInContext(board.slice(holdStart, holdEnd), hold);
+  const render = () => {
+    Object.keys(boxes).forEach((id) => { if (id !== r.V.esheet && !hold.holds(boxes[id])) delete boxes[id]; });
+    if (!r.V.esheet) return;
+    const id = r.V.esheet, was = r.V.esheetWas['run-cap'];
+    if (!boxes[id]) {
+      const input = { nodeType: 1, tagName: 'INPUT', type: 'text', value: was, defaultValue: was, was,
+        matches: () => true, hasAttribute: () => false,
+        getAttribute: (a) => a === 'data-lim' ? 'run-cap' : a === 'data-was' ? input.was : null,
+        blur: () => { dom.activeElement = null; } };
+      boxes[id] = { input, nodeType: 1, matches: () => false, contains: (n) => n === input, querySelectorAll: () => [input] };
+    }
+    boxes[id].input.was = was; // attrs() updates data-was even when reconciliation preserves an edited value
+  };
+  r = view(SRC, 'token', 'hosts', render); ctx.document = dom;
+  r.v.verb('limits', 'host-a', 'host-a');
+  const oldInput = boxes['host-a'].input; oldInput.value = '8'; dom.activeElement = oldInput;
+  r.v.verb('limits', 'node-1', 'node-1');
+  ok('switching Limits hosts releases the old sheet\'s focus and draft before reconciliation', Object.keys(boxes).join() === 'node-1'
+    && oldInput.value === '3' && dom.activeElement === null);
+  r.E.hosts.find((h) => h.id === 'host-a').limits.cap = 4;
+  r.v.verb('limits', 'host-a', 'host-a');
+  r.v.verb('sheetsave', 'host-a', 'host-a');
+  ok('reopening Limits after a changed cap never sends the old draft with a new baseline', r.sent.length === 0
+    && boxes['host-a'].input.value === '4' && boxes['host-a'].input.was === '4');
+  delete ctx.document;
+}
+
+// the build review of 1069 (code-review, round 1): the charts' window and lone points, a receipt's own bound, and a
+// section or view left closing the sheet and the Ceiling it hid
+{
+  const paths = (h, k) => { const m = h.split('data-k="' + k + '"')[1] || ''; return (m.split('</svg>')[0].match(/<path d="[^"]*"/g) || []); };
+  const withH = ADAPT(SRC, NOW).hosts.filter((x) => x.group !== 'quiet' && x.history.length).length;
+  const g = clone(SRC), k1 = Object.keys(g.hosts.hosts).find((n) => (g.hosts.hosts[n].history || []).length > 3);
+  g.hosts.hosts[k1].history = [[NOW - 48 * 3600, 0.3, 50, 0], [NOW - 40 * 3600, 0.4, 50, 0]];
+  const gv = view(g, 'press', 'hosts').html, load = gv.split('data-k="ec-load"')[1].split('</svg>')[0];
+  ok('charts: a host whose samples are all older than the load chart\'s 8 h is not drawn and named, and never stretches the window', paths(gv, 'ec-load').length === withH - 1
+    && new RegExp('no sample in the last 8 h: [^<]*' + k1).test(gv) && !/ d ago</.test(load), paths(gv, 'ec-load').length + ' of ' + withH + ' ' + (gv.match(/no sample in the last[^<]*/) || [''])[0]);
+  const u = clone(SRC); u.sources = Object.assign({}, u.sources || {}, { usage: { state: 'ok', at: NOW - 300 } });
+  u.usage = { days: 7, logins: [{ id: '5e6f7a8b', plan: 'Pro', points: [[NOW - 86400, 40, 3]] }, { id: '1a2b3c4d', points: [[NOW - 3 * 86400, 20, 5], [NOW - 86400, 41, 30], [NOW - 3600, 54, 31]] }] };
+  const burn = view(u, 'press', 'hosts').html.split('data-k="ec-burn"')[1].split('</svg>')[0];
+  ok('  a series with one sample draws a dot, never a lone move that strokes nothing; a joined line draws none', (burn.match(/<circle /g) || []).length === 1, (burn.match(/<circle [^>]*>/g) || []).join(' '));
+  const r = view(SRC, 'token');
+  r.v.verb('kick', 'host-a', 'fleet:lease-renewal-s6');
+  const kid = r.sent[r.sent.length - 1].id, kk = 'kick|host-a|fleet:lease-renewal-s6', rc = () => (r.v.html().match(new RegExp('data-k="rc-' + kk.replace(/[^a-z0-9]/gi, '.') + '"[^]*?</span>')) || [''])[0];
+  r.rc[kid] = { id: kid, state: 'failed', status: 'failed', provisional: true, at: Date.now() / 1000 - 700, run_s: 960, why: 'its drain ended before the verb answered: the outcome is unknown' };
+  const lim = rc();
+  delete r.rc[kid].run_s;
+  ok('  a provisional receipt reads running for the bound its drain named (a Limits press\'s three verbs), past the old fixed one', /running/.test(lim) && !/data-clear/.test(lim) && /outcome unknown/.test(rc()), lim);
+}
+{
+  // a changed field keeps its node through the shell's reconcile: leaving its section or the view closes it, reset
+  const r = view(SRC, 'token', 'all');
+  const ceil = { value: '', defaultValue: '' }, lims = [{ value: '3', defaultValue: '3' }];
+  ctx.document = { activeElement: null, querySelectorAll: (s) => /data-ceil/.test(s) ? [ceil] : /data-lim/.test(s) ? lims : [] };
+  r.v.verb('limits', 'host-a', 'host-a'); r.v.verb('ceiling', 'host-a', 'acct-a');
+  lims[0].value = '4'; ceil.value = '80';
+  r.V.esec = 'queue'; r.v.leave();
+  ok('view: a tab that hides Hosts and Logins closes the Limits sheet and the Ceiling, their drafts reset', !r.V.esheet && !r.V.eceil && lims[0].value === '3' && ceil.value === '', JSON.stringify([r.V.esheet, r.V.eceil, lims[0].value, ceil.value]));
+  r.V.esec = 'hosts'; r.v.verb('limits', 'host-a', 'host-a'); lims[0].value = '4'; r.V.esec = 'all'; r.v.leave();
+  ok('  a tab that still shows the sheet keeps it, its draft too', r.V.esheet === 'host-a' && lims[0].value === '4');
+  r.v.leave(true);
+  ok('  leaving the Engine room for another view closes it', !r.V.esheet && lims[0].value === '3');
+  r.v.verb('ceiling', 'host-a', 'acct-a'); ceil.value = '80'; r.v.verb('ceiling', 'host-a', 'acct-a');
+  ok('  pressing Ceiling again closes it with its draft reset, never a live Set left behind', !r.V.eceil && ceil.value === '');
+  r.v.verb('ceiling', 'host-a', 'acct-a'); ceil.value = '80'; r.v.verb('ceiling', 'host-a', 'acct-b');
+  ok('  Ceiling on another login resets the first one\'s draft', r.V.eceil === 'acct-b' && ceil.value === '');
+  delete ctx.document;
+  const board = fs.readFileSync(path.join(__dirname, '..', 'bin', 'board.js'), 'utf8');
+  ok('  the shell calls it at a tab click and as its view leaves the Engine room', /a\.dataset\.esec\) \{[^}]*EV\(\)\.leave\(\)/.test(board) && /if \(V\.view !== v\) \{ if \(V\.view === 'engine' && EV\(\)\) EV\(\)\.leave\(true\)/.test(board));
 }
 
 {

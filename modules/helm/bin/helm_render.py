@@ -32,6 +32,7 @@ import hashlib
 import html
 import io
 import json
+import math
 import os
 import re
 import shlex
@@ -1012,7 +1013,7 @@ def _serve_handler(root, port, token=None, last=None):
                     valid.append(ev)
             if not valid:
                 return self._send(400, '{"ok":false,"error":"missing id or kind"}', "application/json")
-            res = act_drain_fresh(root_p)
+            res = act_drain_fresh(root_p, verified=[str(ev["id"]) for ev in valid])
             return self._send(200, json.dumps({"ok": True, "receipts": public_receipts(res.get("receipts") or {})}, ensure_ascii=False), "application/json")
 
         def _browser(self):
@@ -5428,6 +5429,9 @@ ENGINE_ALLOW = {
                                                   "month_minutes": _V, "margin": _V, "week_share": _V}}},
     "alarms": {"*": {"level": _V, "issue": _V, "since": _V}},
     "intake": {"open": [{"repo": _V, "number": _V, "kind": _V, "created": _V, "author": _V}], "guarded": {"*": _V}},
+    # S5: the logins' burn from usage-report's plan samples, a series per login id (its 8-character prefix, as the
+    # report names it) of [at, week %, five-hour %]
+    "usage": {"days": _V, "logins": [{"id": _V, "plan": _V, "points": "series"}]},
 }
 # lighthouse's bin/hosts' scrub, in its order (URLISH, PATHISH, ADDRISH; PATHISH is dispatch-queue's, the gate's), and a
 # path after any other punctuation: a second layer over what hosts cut already, never weaker than it
@@ -5504,6 +5508,9 @@ def engine_pick(v, spec):
         if isinstance(v, list):
             return [x for x in (_scalar(y) for y in v) if x is not None]
         return _scalar(v)
+    if spec == "series":   # S5's usage points: the history's shape, a longer series, finite numbers only
+        return [[x if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) else None for x in p]
+                for p in v if isinstance(p, list)][-ENGINE_USAGE_POINTS:] if isinstance(v, list) else None
     if spec == _PR_URL:
         return v if isinstance(v, str) and PR_URL_RE.match(v) else None
     if spec == _HIST:
@@ -5524,7 +5531,132 @@ def engine_pick(v, spec):
     return out
 
 
-ENGINE_SOURCES = ("hosts", "ops", "budgets", "alarms", "intake")
+ENGINE_SOURCES = ("hosts", "ops", "budgets", "alarms", "intake", "usage")
+ENGINE_USAGE_DAYS = 7      # the logins chart's span
+ENGINE_USAGE_STEP = 3600   # one point per login an hour: the newest sample of each hour
+ENGINE_USAGE_POINTS = ENGINE_USAGE_DAYS * 24 + 1
+ENGINE_USAGE_TAIL = 1 << 20   # bytes: the first window read from a sample file's end, doubled until it reaches the span
+ENGINE_USAGE_TIMEOUT = 20   # s: the usage read's child, abandoned past it (engine_usage_bounded)
+
+
+def _usage_tail(f, since):
+    """The lines of sample file F from the first that may fall in the window: read from the file's end, the window
+    doubled until its first line that reads is older than SINCE, or the file's start. usage-report appends each file
+    in time order, so the history before the window is never parsed (it grows for good; 1069's item 8); a line out of
+    order across that boundary is the one thing missed, and the hour's newest sample is all the chart keeps."""
+    with open(f, "rb") as fh:
+        size = fh.seek(0, os.SEEK_END)
+        want = ENGINE_USAGE_TAIL
+        while True:
+            start = max(0, size - want)
+            fh.seek(start)
+            lines = fh.read(size - start).decode("utf-8", errors="replace").splitlines()
+            if start == 0:
+                return lines
+            lines = lines[1:]   # the first is cut by the window: never parsed as a whole line
+            for line in lines:
+                try:
+                    t = float(json.loads(line)["t"]) / 1000.0
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if math.isfinite(t):
+                    if t < since:
+                        return lines
+                    break
+            want *= 2
+
+
+def engine_usage(now=None):
+    """(doc, state, at) for the logins chart (S5): usage-report's plan samples (`<data>/*/limits.jsonl`, `usage-report
+    sample`'s, every host's that reached this one) of the last ENGINE_USAGE_DAYS, a series per login id of [at, week %,
+    five-hour %], the newest sample of each hour. `off` where plumb's usage-report is absent; `unread` where its data
+    folder or every sample file will not read; a percent a sample lacks stays null, never 0. USAGE_DATA stands in for
+    the folder (usage-report's own variable)."""
+    now = time.time() if now is None else now
+    try:
+        d = os.environ.get("USAGE_DATA")
+        if d:
+            data = Path(d)
+        else:
+            p = helmlib.peer("usage-report")
+            if not p:
+                return None, "off", None
+            data = Path(_load_source("usage_report", p).data_dir())
+    except Exception:   # cq: broad-except its config will not read: unread, never none
+        return None, "unread", None
+    files = sorted(glob.glob(str(data / "*" / "limits.jsonl")))
+    if not files:
+        return None, "unread", None
+    since, series, newest, read = now - ENGINE_USAGE_DAYS * 86400, {}, None, 0
+    for f in files:
+        try:
+            lines = _usage_tail(f, since)
+            read += 1
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                r = json.loads(line)
+                t = float(r["t"]) / 1000.0
+                if not math.isfinite(t):
+                    continue   # a NaN or an infinity passes every window test and fails the hour's int()
+            except (ValueError, KeyError, TypeError):
+                continue
+            acct = r.get("account")
+            if r.get("src") not in ("cache", "exhaustion") or not isinstance(acct, str) or not acct or t < since or t > now + 600:
+                continue
+            lim = r.get("limits") if isinstance(r.get("limits"), dict) else {}
+
+            def pct(k):
+                v = (lim.get(k) or {}).get("percent") if isinstance(lim.get(k), dict) else None
+                # a NaN would reach engine.json as a bare NaN, which the page's JSON.parse refuses
+                return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+            s = series.setdefault(acct[:8], {"plan": None, "plan_t": 0, "hours": {}})
+            if r.get("plan") and isinstance(r["plan"], str) and t >= s["plan_t"]:
+                s["plan"], s["plan_t"] = r["plan"], t   # the newest sample's plan, in any file order
+            # each window's newest reading in the hour, whichever file held it: an exhaustion point carries one window,
+            # and the hour keeps the other's (the build review's round 2: the files' order decided it)
+            cell = s["hours"].setdefault(int(t // ENGINE_USAGE_STEP), {"t": t, "week": (-1, None), "five": (-1, None)})
+            cell["t"] = max(cell["t"], t)
+            newest = max(newest or 0, t)   # the source's time is its newest sample's, never a file's mtime (a sync moves those)
+            for name, v in (("week", pct("weekly_all")), ("five", pct("session"))):
+                if v is not None and t >= cell[name][0]:
+                    cell[name] = (t, v)
+    if not read:
+        return None, "unread", None
+    logins = [{"id": a, "plan": s["plan"],
+               "points": [[c["t"], c["week"][1], c["five"][1]] for c in (s["hours"][h] for h in sorted(s["hours"]))]}
+              for a, s in sorted(series.items())]
+    return {"days": ENGINE_USAGE_DAYS, "logins": logins}, "ok", newest
+
+
+def engine_usage_bounded(now=None):
+    """engine_usage in a child the render abandons past ENGINE_USAGE_TIMEOUT, unread then. Its folder may be a network
+    share (usage-report's data_dir: the NAS when mounted), whose stat or read may never return from the kernel, and an
+    in-process read would hold every `helm board` and the ask poll's drains with it (traps-portable: a call stuck in
+    the kernel is bounded from outside, the work in a child left behind; 1069's item 3). The child's group is killed
+    and never waited for."""
+    try:
+        p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "usage", repr(time.time() if now is None else float(now))],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True,
+                             start_new_session=True)
+    except OSError:
+        return None, "unread", None
+    try:
+        out, _ = p.communicate(timeout=ENGINE_USAGE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            os.killpg(p.pid, signal.SIGKILL)
+        with contextlib.suppress(OSError):
+            p.stdout.close()
+        return None, "unread", None   # never waited for: a child asleep in the kernel takes no SIGKILL until it wakes
+    try:
+        d = json.loads(out or "null")
+    except ValueError:
+        return None, "unread", None
+    if p.returncode != 0 or not isinstance(d, list) or len(d) != 3 or d[1] not in ("ok", "off", "unread"):
+        return None, "unread", None
+    return d[0] if isinstance(d[0], dict) else None, d[1], d[2] if isinstance(d[2], (int, float)) else None
 HOSTS_TIMEOUT = 60   # s; started before overview_state, so the board's own reads overlap it
 
 
@@ -5771,6 +5903,9 @@ def engine_state(raw=None, at=None, hosts=_READ):
         srcs["intake"] = {"state": "unread" if bad else "ok", "at": None if bad else t}
     else:
         out["intake"], srcs["intake"] = None, {"state": "unread", "at": None}
+    u, ust, uat = engine_usage_bounded(at)
+    out["usage"] = engine_pick(u, ENGINE_ALLOW["usage"]) if u is not None else None
+    srcs["usage"] = {"state": ust, "at": uat}
     for e in ((out.get("hosts") or {}).get("queue") or {}).get("entries") or []:
         if isinstance(e.get("by"), str):   # a session's first 8, as S4's hosts cuts it: never a whole id
             e["by"] = e["by"][:8]
@@ -5782,7 +5917,8 @@ def engine_state(raw=None, at=None, hosts=_READ):
 # what moves on every sample of an unchanged fleet: clocks, gauges and the history, never worth a new version
 ENGINE_SIG_DROP = {"at", "as_of", "age_s", "unseen_s", "sampled", "created", "queued_at", "claimed_at", "started", "since",
                    "five_hour_resets", "seven_day_resets", "history", "load", "mem", "five_hour", "seven_day",
-                   "fable_week", "used", "week_used", "share", "net_amount", "oldest_days", "near", "activity"}
+                   "fable_week", "used", "week_used", "share", "net_amount", "oldest_days", "near", "activity",
+                   "usage"}   # S5's chart: samples every quarter hour, a gauge
 ENGINE_SIG_TEXT = {"reason", "why", "last_refusal", "no_sample"}   # a judge's line carries the gauges in digits
 ENGINE_STALE_S = 30 * 60   # a row this old reads unread on the page: crossing it is a change
 ENGINE_QUIET_S = 48 * 3600   # engine_adapter.js's QUIET: a row this old is folded under Gone quiet, a change too
@@ -7115,6 +7251,17 @@ LAND_BY_ENV = "HELM_LAND_BY"   # act_drain_fresh's child: the epoch past which i
 LAND_MARGIN = 30
 
 
+def _drain_by():
+    """act_drain_fresh's child: the epoch its parent kills it at (LAND_BY_ENV, the margin taken), else None. The Engine
+    room's verbs take it as their deadline, so none runs past the kill with its receipt left provisional, and a verb
+    that will not fit is said, not started (1069's item 1); the drain's lock wait and its docs keep no deadline."""
+    try:
+        by = float(os.environ.get(LAND_BY_ENV) or 0)
+    except ValueError:
+        return None
+    return by if by > 0 and math.isfinite(by) else None
+
+
 def _land_fits():
     """Whether a land started now ends inside the drain child's own bound (act_drain_fresh's timeout, the lock wait
     included): a land that would not is left undrained for the next pass, never started to be killed mid-merge with
@@ -7325,15 +7472,480 @@ def _open_vscode(root_p, env, bstate, now, signed):
     return done("opened")
 
 
+# ---------------------------------------------------------------------------- the Engine room's executor (engine-room S5)
+#
+# docs/engine-room-2026-11-02.md S5: a press on the Engine room's page is an envelope {kind, host, target} drained here by
+# `helm act`, through S4's verbs and `regatta limit set`, with a receipt the page shows. Two roads (D2-A of
+# docs/fleet-page-2026-11-01.md): the token road (the local server's POST, `board (signed)`) runs as the drain's own
+# caller; the press road (a room event) runs every verb as an unattended caller, the markers exported, and only on the
+# host its envelope names. A verified kind (Pin, Unpin, Cancel, Limits, Ceiling) is refused off the token road before
+# any verb; on it, it runs only in the drain the POST itself starts, for the ids that POST received (`verified`), never
+# for a line read back from the action log, which any process of the login may append (the build review's round 1: a
+# line alone ran `limit set` unmarked); and never where the drain itself is an unattended caller. A flag that stands for
+# a person's yes refuses an unattended caller (AGENTS.md). Kick and Settle run by any road. A refusal comes back in the
+# verb's own words, scrubbed of paths.
+# Where each runs: Kick, Pin, Unpin and Cancel act on the fleet store, one shared ref, so the draining host runs them
+# (the press road only where the envelope names it; the page names the deploying host for Kick and Pin); Settle ends the
+# peer records of the host it names, so the token road reaches another host over `regatta/fleet-ssh` (else
+# `wharf-runs/ssh`), the road `regatta limit` takes; Limits and Ceiling run `regatta limit set … --on HOST` (`--all` for a
+# login's ceiling, `lighthouse/week-hard-max`, which a login's own line judges by), which reaches each host itself.
+# Limits reads first (the design's "a missing value may be the owner's newer word"): `regatta limit get KEY --on HOST`,
+# and a live value that is not the one the page showed refuses the write, quoting it; `limit set` then judges the
+# newest change of every host itself and refuses to reverse another session's within 24 h. The sheet sends only the
+# values the owner changed: an empty field is never an unset.
+
+ENGINE_KINDS = {"kick": "one", "settle": "one", "pin": "verified", "unpin": "verified", "cancel": "verified",
+                "limits": "verified", "ceiling": "verified"}
+ENGINE_UNBUILT = ("raise", "end", "park", "unpark", "watch")   # the page draws them; no verb of S5's runs them
+ENGINE_PIN_WHY = "pinned from the board"   # engine.js's PIN_WHY
+_ENGINE_NUM = r"\d{1,6}(?:\.\d{1,3})?"
+_ENGINE_RULE = r"(?:avail|swap|rate)=" + _ENGINE_NUM
+ENGINE_LIMITS = {   # the sheet's keys: (the limit's whole name, the value's shape); `regatta limit`'s trial read judges the rest
+    "run-cap": ("wharf-runs/run-cap", re.compile(r"\d{1,3}")),
+    "check-slots": ("wharf-runs/check-slots", re.compile(r"\d{1,2}")),
+    "headroom": ("wharf-runs/headroom", re.compile(_ENGINE_RULE + "(?:," + _ENGINE_RULE + "){0,2}")),
+    "load-max": ("wharf-runs/load-max", re.compile(r"\d{1,3}(?:\.\d{1,3})?")),
+}
+# a login's own week ceiling: the pair key account judges by (account-limit-pairs); `week-max` is its old alias, which a
+# login's own week-hard-max line stands over, so a write there could read done while another value judges
+ENGINE_CEILING_KEY = "lighthouse/week-hard-max"
+ENGINE_QID_RE = re.compile(r"fleet:[A-Za-z0-9._@/+=-]{1,160}")
+ENGINE_HOST_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+ENGINE_LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+ENGINE_TIMEOUT = 300   # s per verb: a repin or cancel pushes the queue ref, a fleet-wide set reaches every host
+ENGINE_MIN_BOUND = 30   # s: a verb is started only with this much of a caller's deadline left for each it runs
+ACT_FRESH_TIMEOUT = 900   # s: act_drain_fresh's child, killed past it (the local server's POST and the listener)
+# a verified line the POST received this long ago and no POST drain took is refused, not left: past its POST's own
+# drain child's whole life, the lock wait included (that child waits on act.lock unbounded, behind a drain that may hold
+# it up to ACT_FRESH_TIMEOUT), so only a line whose POST drain is gone is refused (the build review's 1069 round, item 4)
+ENGINE_HANDED_S = ACT_FRESH_TIMEOUT + 60
+ENGINE_PRESS_MARK = "helm act (a press from the board)"
+ENGINE_PRESS_ENV = {"REGATTA_UNATTENDED": ENGINE_PRESS_MARK, "CLAUDE_UNATTENDED": "1",
+                    "AUTOFINISH_CALLER_UNATTENDED": ENGINE_PRESS_MARK}
+ENGINE_WHY_RE = re.compile(r"could not reach|refused|written, but|reads another|no road|predates", re.I)
+
+
+def _engine_norm(h):
+    return re.sub(r"[^a-z0-9-]", "-", str(h or "").lower()).strip("-")
+
+
+def engine_here():
+    """This host's name as the rows and `regatta limit` name it (HELM_ACT_HOST stands in for the tests)."""
+    h = os.environ.get("HELM_ACT_HOST") or os.environ.get("DISPATCH_HOST")
+    if not h:
+        try:
+            h = helmlib._common().host_name()
+        except Exception:   # cq: broad-except no core here: the board's own reading of the name
+            h = helmlib.host()
+    return _engine_norm(h)
+
+
+def _engine_tool(name):
+    """A verb's executable: HELM_ACT_TOOLS/<name> in the tests, else the core's tool() (dispatch, dispatch-queue,
+    dispatch-rc, limit)."""
+    d = os.environ.get("HELM_ACT_TOOLS")
+    if d:
+        p = Path(d) / name
+        return p if p.is_file() else None
+    return helmlib.peer(name)
+
+
+def _engine_alias(host):
+    """The ssh alias that reaches HOST, as `regatta limit` reads the fleet: `regatta/fleet-ssh`, else `wharf-runs/ssh`."""
+    try:
+        c = helmlib._common()
+        lines = c.config_lines("regatta/fleet-ssh")
+        if lines is None:
+            lines = c.config_lines("wharf-runs/ssh") or []
+    except Exception:   # cq: broad-except no core here: no road to a peer
+        return None
+    for line in lines:
+        h, colon, alias = str(line).partition(":")
+        if colon and _engine_norm(h) == host and alias.strip():
+            return alias.strip()
+    return None
+
+
+def _engine_last(text):
+    lines = [x.strip() for x in str(text or "").splitlines() if x.strip()]
+    return lines[-1] if lines else ""
+
+
+def _engine_why(err, out=""):
+    """The line that says why: the first of `regatta limit`'s refusals or unreached hosts (its later notes, a login
+    line's standing, are no reason), else the last line said."""
+    lines = [x.strip() for x in str(err or "").splitlines() if x.strip() and "limits.jsonl on" not in x
+             and not x.strip().startswith("regatta limit: --all is")]   # notes: the fleet's reads, the hosts reached
+    for line in lines:
+        if ENGINE_WHY_RE.search(line):
+            return line
+    return _engine_last(err) or _engine_last(out)
+
+
+ENGINE_NO_ANSWER = "no answer in "   # the head of a timed-out verb's err: _engine_receipt reads its outcome as unknown
+
+
+def _engine_run(argv, env, cwd, deadline=None):
+    """(rc or None, stdout, stderr): None when the verb did not start or outlasted its bound — ENGINE_TIMEOUT, or what
+    a caller's deadline leaves past DRAIN_MIN_LEFT (the ask poll's own jobs keep their turn). A verb past its bound is
+    killed with its whole process group: a timeout that kills the direct child alone leaves a grandchild (limit's or
+    settle's ssh) that may still land the write after the receipt said so (the build review's round 2)."""
+    bound = ENGINE_TIMEOUT if deadline is None else max(5, min(ENGINE_TIMEOUT, int(deadline - time.time() - DRAIN_MIN_LEFT)))
+    try:
+        p = subprocess.Popen([str(a) for a in argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             errors="replace", cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        return None, "", "it did not start (%s)" % type(e).__name__
+    try:
+        out, err = p.communicate(timeout=bound)
+        return p.returncode, out, err
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            os.killpg(p.pid, signal.SIGKILL)
+        with contextlib.suppress(Exception):   # cq: broad-except the group is gone; its pipes close
+            p.communicate(timeout=5)
+        return None, "", ENGINE_NO_ANSWER + "%d s" % bound
+
+
+def _engine_kicked(d):
+    """The peers a kick's road took: `kicked` is {peer: the road that took it, or None}."""
+    k = d.get("kicked") if isinstance(d, dict) else None
+    return sorted(p for p, road in k.items() if road) if isinstance(k, dict) else []
+
+
+def _engine_state(family, rc, out, err, many=False):
+    """A verb's exit read as its receipt's state. S4's cancel and repin: 3 nothing done, 4 a write in the outbox
+    (pending) or a home that did not answer (failed). `regatta limit`: 3 a host not reached or reading another value,
+    the rest done (partial) where it had others; on its one host, partial where it wrote and the read-back differs
+    (`written, but`), else failed (not reached: nothing written there). Kick: its JSON's `kicked`, the peers a road
+    took ({peer: road or None}); none taken is a refusal."""
+    if rc is None:
+        return "failed"
+    if family == "queue" and rc == 4:
+        return "pending" if "outbox" in (out + err) else "failed"
+    if family == "limit" and rc == 3:
+        written = re.search(r"^set \S+ on [\w.-]+: .+", out, re.MULTILINE)
+        return "partial" if (many and written) or "written, but" in err else "failed"
+    if family == "settle" and rc == 3:
+        # `N stale peer record(s) ended, K kept, M not written`: some ended is part done, none ended is a failure
+        m = re.search(r"\b(\d+) stale peer record\S* ended", out)
+        return "partial" if m and int(m.group(1)) > 0 else "failed"
+    if family == "kick" and rc == 0:
+        try:
+            return "done" if _engine_kicked(json.loads(_engine_last(out))) else "refused"
+        except ValueError:
+            return "refused"   # `kick: off`, `nothing to kick for`, no queue home: nothing kicked
+    return {0: "done", 2: "refused", 3: "refused"}.get(rc, "failed")
+
+
+def _engine_receipt(eid, env, road, here, verb, rc, out, err, family, many=False):
+    st = _engine_state(family, rc, out, err, many)
+    rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "host": env.get("host"), "target": env.get("target"),
+           "ran_on": here, "road": road, "verb": verb, "status": st, "state": st, "steps": ["sent", "drained", st],
+           "at": time.time()}
+    if family == "kick" and rc == 0:
+        try:
+            d = json.loads(_engine_last(out))
+            took, asked = _engine_kicked(d), sorted((d.get("kicked") or {}))
+            said = ("kicked " + ", ".join(took)) if took else \
+                ("no road reached %s: nothing kicked" % ", ".join(asked)) if asked else \
+                "no peer to kick: none but this host may take it (a pin here, or no other eligible host)"
+        except (ValueError, TypeError, AttributeError, KeyError):
+            said = _engine_last(out) or _engine_last(err) or "nothing kicked"
+    elif st in ("done", "partial"):
+        said = _engine_last(out) or _engine_last(err) or "done"
+    else:
+        said = _engine_why(err, out) or ("exit %s" % rc if rc is not None else "no answer")
+    if st == "done":
+        rec["detail"] = scrub(said)
+    elif st == "partial":
+        rec["detail"], rec["why"] = scrub(_engine_last(out) or "the rest set"), scrub(_engine_why(err, out))
+    else:
+        rec["why"] = scrub(said)
+    if rc is None and str(err or "").startswith(ENGINE_NO_ANSWER):
+        # started, then killed past its bound: it may have written, so the outcome is unknown, never a failure a click
+        # clears and presses again (the page reads `ended` as no longer running)
+        rec.update({"provisional": True, "ended": True,
+                    "why": scrub("%s: the outcome is unknown (dispatch --queue or regatta limit get says)" % err)})
+    if rc is not None:
+        rec["rc"] = rc
+    return rec
+
+
+def _engine_row(out, host):
+    """get's row for HOST as (value, where, the row's tail), or None: `limit` prints its columns two spaces apart
+    (`%-*s  %-*s  %-*s  %s · %s`), so a value holding one space (berth's log-only `1.5 log`) stays whole."""
+    for line in str(out or "").splitlines():
+        bits = re.split(r" {2,}", line.strip(), maxsplit=3)
+        if len(bits) == 4 and _engine_norm(bits[1]) == host:
+            return bits[2], bits[3].partition(" · ")[0], bits[3]
+    return None
+
+
+def _engine_limit_value(out, host):
+    """HOST's value only when get's row confirms its reader answered, not merely that its file was read."""
+    row = _engine_row(out, host)
+    if not row:
+        return None
+    # show() may exit zero with a file value beside `not read back`, or an old checkout's note.
+    # Accept only its answered forms, before the independent last-change history.
+    answered = re.fullmatch(r"(?:live|config|default)(?: \(\*:\))?(?:; its reader reads \S+(?: log)?)?", row[1])
+    return row[0] if row[0] != "?" and answered else None
+
+
+def _engine_same(a, b):
+    """Two limit values alike: numbers by value (15 and 15.0), a headroom line by its rules in any order."""
+    def norm(v):
+        v = str(v or "").strip()
+        if "=" in v:
+            try:
+                return tuple(sorted((k, float(x)) for k, _, x in (r.partition("=") for r in v.split(",") if r)))
+            except ValueError:
+                return v
+        try:
+            return float(v)
+        except ValueError:
+            return v
+    return norm(a) == norm(b)
+
+
+def _engine_queue(c):
+    """Kick, Pin, Unpin, Cancel: the fleet store's verbs, run here. (receipt or refusal text)."""
+    kind, target, host = c["kind"], c["target"], c["host"]
+    if not ENGINE_QID_RE.fullmatch(target):
+        return "invalid target: a fleet entry's queue id (fleet:…)"
+    if kind == "kick":
+        tool, args, verb, fam = "dispatch", ["--kick", target], "dispatch --kick %s" % target, "kick"
+    elif kind == "cancel":
+        tool, args, verb, fam = "dispatch-queue", ["cancel", target], "dispatch-queue cancel %s" % target, "queue"
+    elif kind == "unpin":
+        tool, args, verb, fam = "dispatch-queue", ["repin", target, "any"], "dispatch-queue repin %s any" % target, "queue"
+    else:
+        tool, args, verb, fam = ("dispatch-queue", ["repin", target, host, "--why", ENGINE_PIN_WHY],
+                                 "dispatch-queue repin %s %s" % (target, host), "queue")
+    p = _engine_tool(tool)
+    if not p:
+        return "not run: no %s on %s" % (tool, c["here"])
+    rc, out, err = _engine_run([p] + args, c["run_env"], c["cwd"], c["deadline"])
+    return _engine_receipt(c["eid"], c["env"], c["road"], c["here"], verb, rc, out, err, fam)
+
+
+def _engine_settle(c):
+    """Settle: `dispatch-rc settle --stale` on the host it names, here or over that host's ssh alias."""
+    host, here = c["host"], c["here"]
+    verb = "dispatch-rc settle --stale (on %s)" % host
+    if host == here:
+        p = _engine_tool("dispatch-rc")
+        if not p:
+            return "not run: no dispatch-rc on %s" % here
+        rc, out, err = _engine_run([p, "settle", "--stale"], c["run_env"], c["cwd"], c["deadline"])
+    else:
+        alias = _engine_alias(host)
+        if not alias:
+            return "not run: no road from %s to %s (regatta/fleet-ssh, else wharf-runs/ssh, names none)" % (here, host)
+        remote = ('c="${REGATTA_CONFIG:-$HOME/.config/regatta}"; r="$(head -n 1 "$c/home" 2>/dev/null)"; '
+                  '[ -n "$r" ] || { echo "no regatta home on this host" >&2; exit 2; }; '
+                  'exec "$r/modules/wharf-runs/bin/dispatch-rc" settle --stale')
+        ssh = shlex.split(os.environ.get("REGATTA_SSH") or "ssh") + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                                                                    "--", alias, remote]
+        rc, out, err = _engine_run(ssh, c["run_env"], c["cwd"], c["deadline"])
+        if rc == 255:
+            rc, err = None, "could not reach %s: %s" % (host, _engine_last(err) or "ssh failed")
+    return _engine_receipt(c["eid"], c["env"], c["road"], here, verb, rc, out, err, "settle")
+
+
+def _engine_limit(c):
+    """Limits (read first, then set on the host) and Ceiling (a login's own week ceiling on every host)."""
+    env, kind, host, target, here = c["env"], c["kind"], c["host"], c["target"], c["here"]
+    p = _engine_tool("limit")
+    if not p:
+        return "not run: no regatta limit on %s" % here
+    why = "the Engine room's %s, by the token road on %s" % (kind.capitalize(), here)
+    value = str(env.get("value") or "").strip()
+    if kind == "ceiling":
+        if not ENGINE_LOGIN_RE.fullmatch(target):
+            return "invalid target: a login's label"
+        if not re.fullmatch(r"\d{1,3}", value) or not 0 < int(value) <= 100:
+            return "invalid value: a ceiling is a whole percent, 1 to 100"
+        # read first: the login's own line as this host reads it (absent, budgets.json judges); `limit set` then
+        # judges the newest change of every host itself (another session's under 24 h, the other way, refused)
+        rc, out, err = _engine_run([p, "get", ENGINE_CEILING_KEY, "--on", here], c["run_env"], c["cwd"], c["deadline"])
+        row = _engine_row(out, here)
+        if rc != 0 or not row or row[0] == "?":
+            return "refused: %s's week-hard-max did not read on %s before the write (%s)" % (
+                target, here, scrub((row and row[2]) or _engine_why(err) or "no answer"))
+        # limit reads a login word as word_of does: any case, spaces after the colon (an overlay's `acct-a: 85` is
+        # merged as written), so the old value is matched alike, never missed as "none of its own" (1069's item 6)
+        own = re.search(r"(?i)(?:^|[\s,])" + re.escape(target) + r":\s*(\d{1,3})\b", row[0])
+        # no "already" refusal: the write is --all, and this host holding the value says nothing of a host the last
+        # write did not reach (a part done retried with the same value must reach it; the build review's round 2)
+        c["was"] = ("was %s %%" % own.group(1)) if own else "was none of its own (budgets.json judged)"
+        args = ["set", ENGINE_CEILING_KEY, "%s:%s" % (target, value), "--all", "--why", why]
+        verb, many = "regatta limit set week-hard-max %s:%s --all" % (target, value), True
+    else:
+        lim = ENGINE_LIMITS.get(str(env.get("limit") or ""))
+        if not lim:
+            return "invalid limit: the sheet sets %s" % ", ".join(ENGINE_LIMITS)
+        name, shape = lim
+        if not shape.fullmatch(value):
+            return "invalid value for %s: %r" % (env.get("limit"), value[:40])
+        was = str(env.get("was") or "").strip()
+        if not was:
+            return "refused: the sheet sent no value it read; reload the page and set it again"
+        # read first: the live value must be the one the page showed (a missing or newer one may be the owner's word)
+        rc, out, err = _engine_run([p, "get", name, "--on", host], c["run_env"], c["cwd"], c["deadline"])
+        live, row = _engine_limit_value(out, host), _engine_row(out, host)
+        if rc != 0 or live is None:
+            return "refused: %s's live %s did not read before the write (%s)" % (
+                host, env.get("limit"), scrub((row and row[2]) or _engine_why(err) or "no answer"))
+        if env.get("limit") == "load-max":
+            # berth's log-only week: a load key ending `log`, or neither load key set. The sheet's bare number would
+            # switch a log-only host to enforced, which no field on the page says; load-max unset beside a load-margin
+            # of its own is enforced already (berth's rule), and the write changes no mode there
+            if live.split()[1:] == ["log"]:
+                return "refused: %s's load-max is log-only (%s), and the sheet writes an enforced number; set it " \
+                       "with regatta limit by hand, which keeps the `log` word" % (host, scrub(row[2]))
+            if row[1].startswith("default"):
+                mrc, mout, merr = _engine_run([p, "get", "wharf-runs/load-margin", "--on", host], c["run_env"], c["cwd"],
+                                              c["deadline"])
+                mrow = _engine_row(mout, host)
+                if mrc != 0 or not mrow or mrow[0] == "?":
+                    return "refused: %s's load-margin did not read, so whether its load rule is log-only is unknown " \
+                           "(%s)" % (host, scrub((mrow and mrow[2]) or _engine_why(merr) or "no answer"))
+                if mrow[1].startswith("default"):
+                    return "refused: neither load key is set on %s, which berth keeps as its log-only week, and the " \
+                           "sheet writes an enforced number; set it with regatta limit by hand" % host
+        if not _engine_same(live, was):
+            return "refused: %s's %s is %s now, not the %s the page showed: %s" % (
+                host, env.get("limit"), live, was, scrub(_engine_last(out)))
+        if _engine_same(live, value):
+            return "not run: %s's %s is %s already" % (host, env.get("limit"), live)
+        args = ["set", name, value, "--on", host, "--why", why]
+        verb, many = "regatta limit set %s %s --on %s" % (env.get("limit"), value, host), False
+    rc, out, err = _engine_run([p] + args, c["run_env"], c["cwd"], c["deadline"])
+    rec = _engine_receipt(c["eid"], env, c["road"], here, verb, rc, out, err, "limit", many)
+    skipped = _engine_roadless(err) if kind == "ceiling" and rec.get("state") in ("done", "partial") else []
+    if skipped:
+        # `--all` writes only the hosts it has a road to and exits 0 past the rest, naming them in its header alone:
+        # a Ceiling promised on every host is part done where a host lighthouse/hosts lists was never written (the
+        # landing review, 2026-12-13)
+        miss = "no road from %s to %s: not written there" % (here, ", ".join(skipped))
+        rec.update({"status": "partial", "state": "partial", "steps": ["sent", "drained", "partial"],
+                    "why": scrub(("%s; %s" % (rec["why"], miss)) if rec.get("why") else miss)})
+    if c.get("was") and rec.get("detail"):
+        rec["detail"] = "%s · %s" % (c["was"], rec["detail"])
+    return rec
+
+
+def _engine_roadless(err):
+    """The hosts `regatta limit set … --all` named in its header as having no road from here, those lighthouse/hosts
+    lists alone: the header also names builder logins, which hold no login's week ceiling."""
+    m = re.search(r"^regatta limit: --all is .*?; no road to (.+?) \(", str(err or ""), re.MULTILINE)
+    if not m:
+        return []
+    known = _engine_known_hosts()
+    return [h for h in (_engine_norm(x) for x in m.group(1).split(",")) if h and h in known]
+
+
+def _engine_known_hosts():
+    """The hosts lighthouse/hosts lists, normalized; none where the core or the key does not read."""
+    try:
+        return {_engine_norm(x) for x in helmlib._common().config_lines("lighthouse/hosts") or []}
+    except Exception:   # cq: broad-except no core or a key that will not read: no host to name
+        return set()
+
+
+def _engine_unattended():
+    try:
+        return helmlib._common().unattended_caller()
+    except Exception:   # cq: broad-except an older core: the markers read here
+        return next(("%s=%s" % (n, os.environ[n]) for n in ENGINE_PRESS_ENV if os.environ.get(n)), None)
+
+
+def _engine_drain(env, bstate, now, signed, root_p, verified=None, deadline=None):
+    """One Engine room envelope: True when drained (a receipt written), False when it is left for another drain (the
+    press road runs only on the host it names; a verified kind's token-road line waits for the POST's own drain).
+    `verified`: the ids the local server's POST handed this drain itself. The receipt goes in board-state's receipts
+    under the envelope's id."""
+    eid = str(env.get("id") or "").strip()
+    kind = str(env.get("kind") or "").strip()
+    host = str(env.get("host") or "").strip().lower()   # judged as sent: a normalized `a b;c` would pass as `a-b-c`
+    target = str(env.get("target") or "").strip()
+    road = "token" if signed else "press"
+    here = engine_here()
+
+    def refuse(why):
+        _refuse(bstate, eid, kind, str(env.get("key") or "").strip(), None, time.time(), why)
+        bstate["receipts"][eid].update({"host": host or None, "target": target or None, "road": road})
+        return True
+    if kind in ENGINE_UNBUILT:
+        return refuse("not run: the executor runs Kick, Settle, Pin, Unpin, Cancel, Limits and Ceiling; %s has no verb here yet" % kind)
+    if not ENGINE_HOST_RE.fullmatch(host):
+        return refuse("invalid host: a host's name as its row gives it")
+    if not signed and host != here:
+        return False   # the press road runs on the host it names: that host's drain takes it
+    if ENGINE_KINDS[kind] == "verified":
+        if not signed:
+            return refuse("refused: %s is a verified kind, and a press is an unattended caller; only the token road "
+                          "(the page `helm open` serves) runs it" % kind.capitalize())
+        # the POST hands the ids as sent and eid is judged stripped: both sides alike, or a padded id is left and
+        # later refused as never handed on (1069's item 11)
+        if eid not in {str(x).strip() for x in verified or ()}:
+            got = env.get("received_at")
+            if isinstance(got, (int, float)) and 0 <= now - got < ENGINE_HANDED_S:
+                return False   # its POST's own drain takes it (this one is the poll's or the listener's)
+            return refuse("refused: %s was read from the action log, and no drain the local server's POST started took "
+                          "it (that drain ended first, or no POST sent it); a verified kind runs only there (any process "
+                          "of the login may append that log); set it again from the page" % kind.capitalize())
+        who = _engine_unattended()
+        if who:
+            return refuse("refused: this drain is an unattended caller (%s), and %s needs the owner's own: the page "
+                          "`helm open` serves" % (who, kind.capitalize()))
+    verbs = 3 if kind == "limits" else 2 if kind == "ceiling" else 1   # Limits: get, maybe load-margin's get, set
+    if deadline is not None and deadline - time.time() - DRAIN_MIN_LEFT < verbs * ENGINE_MIN_BOUND:
+        if ENGINE_KINDS[kind] == "verified":
+            # only this drain was handed it: the next pass would refuse it as never handed on, so say why here
+            return refuse("not run: the drain the local server's POST started had too little of its time left for %s's "
+                          "verbs (a long drain ran ahead of it); nothing was written; set it again" % kind.capitalize())
+        return False   # too little of the caller's deadline for its verbs: left for the next pass, never started to be killed
+    # the page reads this receipt as running while its verbs may still answer: each verb's bound, capped by the deadline
+    run_s = verbs * ENGINE_TIMEOUT + DRAIN_MIN_LEFT
+    if deadline is not None:
+        run_s = min(run_s, max(0, int(deadline - time.time())))
+    c = {"env": env, "eid": eid, "kind": kind, "host": host, "target": target, "road": road, "here": here,
+         "run_env": dict(os.environ, **(ENGINE_PRESS_ENV if not signed else {})), "deadline": deadline,
+         "cwd": root_p}   # never a checkout: kick refuses a caller in a confidential scope's checkout
+    bstate["receipts"][eid] = {"id": eid, "kind": kind, "key": env.get("key"), "host": host, "target": target, "road": road,
+                               "ran_on": here, "state": "failed", "status": "failed", "provisional": True, "steps": ["sent", "drained", "failed"],
+                               "why": "its drain ended before the verb answered: the outcome is unknown (dispatch --queue or "
+                                      "regatta limit get says)",
+                               # stamped when its verbs start, never at the pass's start: a later envelope in a long pass
+                               # would read "outcome unknown" while its verb still runs (1069's item 5)
+                               "at": time.time(), "run_s": run_s}
+    bstate["drained"][eid] = now   # saved before the verb: act_drain_fresh's kill never runs it twice, nor refuses it later
+    try:
+        write_board_state(bstate, root_p)
+    except OSError:
+        return refuse("not run: could not save the action before starting its verb; retry when the board state is writable")
+    rec = (_engine_queue if kind in ("kick", "pin", "unpin", "cancel") else _engine_settle if kind == "settle" else _engine_limit)(c)
+    if isinstance(rec, str):
+        return refuse(rec)
+    bstate["receipts"][eid] = rec
+    bstate["drained"][eid] = now
+    return True
+
+
 DRAIN_MIN_LEFT = 60   # ask's MIN_LEFT: no doc or hail is started with less of the poll's budget left (the D6 round's review)
 
 
 DRAIN_SHARE = 3   # a drain with a deadline starts no doc past a third of what was left when it began (the landing review's S3)
 
 
-def act_drain(root=None, deadline=None):
+def act_drain(root=None, deadline=None, verified=None):
     """Drain pending board actions from local `actions.jsonl` (the verified local POST road, `board (signed)`)
-    and from the board's room (`live_events` on `overview-space.txt`, never `board (signed)`). Returns
+    and from the board's room (`live_events` on `overview-space.txt`, never `board (signed)`). The Engine room's
+    envelopes go to _engine_drain (engine-room S5: S4's verbs and `regatta limit`); `verified` names the ids the
+    local server's POST handed this drain itself, the only ones a verified kind runs for. Returns
     `{"drained": int, "receipts": dict, "lines": [str]}`."""
     import fcntl
     import asklib
@@ -7521,6 +8133,22 @@ def act_drain(root=None, deadline=None):
                     _open_vscode(root_p, env, bstate, now, signed)
                 except Exception as e:   # noqa: BLE001 — one action never costs the pass the rest
                     _refuse(bstate, eid, kind, key, None, now, "the drain failed (%s)" % type(e).__name__)
+            elif kind in ENGINE_KINDS or kind in ENGINE_UNBUILT:   # the Engine room's envelopes (engine-room S5)
+                if late():   # left for the next pass, as a hail is
+                    continue
+                try:
+                    took = _engine_drain(env, bstate, now, signed, root_p, verified=verified,
+                                         deadline=deadline if deadline is not None else _drain_by())
+                except Exception as e:   # cq: broad-except one action never costs the pass
+                    took = _refuse(bstate, eid, kind, key, None, now, "the drain failed (%s)" % type(e).__name__)
+                if took:
+                    # each verb's mark saved as it ends: a drain killed later (act_drain_fresh's bound) never runs it again
+                    try:
+                        write_board_state(bstate, root_p)
+                    except OSError:
+                        pass
+                if took and not signed:
+                    append_local_action(dict(env, road="room", drained_at=now), root_p)
             elif kind in ("answer", "take", "feedback"):
                 m = (FEEDBACK_KEY_RE if kind == "feedback" else ACTION_KEY_RE).fullmatch(key)
                 if not m or ".." in m.group(3).split("/") or m.group(3).startswith("/"):
@@ -7598,15 +8226,16 @@ def act_drain(root=None, deadline=None):
             pass
 
 
-def act_drain_fresh(root_p, timeout=900):
+def act_drain_fresh(root_p, timeout=ACT_FRESH_TIMEOUT, verified=()):
     """`act_drain` in a child process, for the two long-lived drainers (the `helm open` server's POST, `act_listen`).
     keel's gate caches the confidential policy and `regatta/guarded` for its process's life, so a drain run inside a
     server up for hours would judge a repo made confidential since on the old policy and push its receipts to the
     board's space (S4's finish review, round 1, pick B). A child loads the gate afresh each pass. A child that dies or
-    answers nothing returns no receipts: the next pass drains what it left."""
+    answers nothing returns no receipts: the next pass drains what it left. `verified`: the ids a POST
+    received, the only ones a verified Engine room kind runs for (engine-room S5)."""
     try:
         env = dict(os.environ, **{LAND_BY_ENV: "%.0f" % (time.time() + timeout - LAND_MARGIN)})
-        r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "drain", str(root_p)],
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "drain", str(root_p)] + [str(x) for x in verified or ()],
                            capture_output=True, text=True, timeout=timeout, env=env)
         res = json.loads(r.stdout or "{}")
         return res if isinstance(res, dict) else {"drained": 0, "receipts": {}, "lines": []}
@@ -7851,7 +8480,7 @@ def act_main(a):
     return 0
 
 
-if __name__ == "__main__" and len(sys.argv) >= 3 and sys.argv[1] in ("serve", "listen", "drain"):
+if __name__ == "__main__" and len(sys.argv) >= 3 and sys.argv[1] in ("serve", "listen", "drain", "usage"):
     if sys.argv[1] == "serve" and len(sys.argv) == 4:
         serve(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "listen":
@@ -7863,5 +8492,7 @@ if __name__ == "__main__" and len(sys.argv) >= 3 and sys.argv[1] in ("serve", "l
                 and not _listen_off():
             os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())] + sys.argv[1:])
         sys.exit(rc)
+    elif sys.argv[1] == "usage":   # engine_usage_bounded's child: (doc, state, at) as JSON on stdout
+        print(json.dumps(list(engine_usage(float(sys.argv[2]) if len(sys.argv) > 2 else None)), ensure_ascii=False))
     elif sys.argv[1] == "drain":   # act_drain_fresh's child: one pass, its result as JSON on stdout
-        print(json.dumps(act_drain(root=sys.argv[2]), ensure_ascii=False, sort_keys=True))
+        print(json.dumps(act_drain(root=sys.argv[2], verified=set(sys.argv[3:])), ensure_ascii=False, sort_keys=True))

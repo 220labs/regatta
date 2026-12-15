@@ -253,7 +253,7 @@
       if (x.state === 'awake' && x.runsUnread) needs.push({ tone: 'wait', text: x.id + ': its runs are unread (no dispatch-rc there)' + (x.slotsUnread ? '' : '; ' + x.live + ' of ' + x.runs[1] + ' slots busy'), act: null, host: x.id });
     });
     // the line's action on the host its row's button names (engine.js: the run's host first; a Pin on this host)
-    queue.forEach(function (q) { if (q.tone === 'bad') { var a = q.acts[0] || null; needs.push({ tone: 'bad', text: q.step + ' ' + q.state + (q.why ? ' · ' + q.why : ''), act: a, host: a === 'pin' ? H.here : q.runningOn || q.pin || q.on || H.here, target: q.qid }); } });
+    queue.forEach(function (q) { if (q.tone === 'bad') { var a = q.acts[0] || null; needs.push({ tone: 'bad', text: q.step + ' ' + q.state + (q.why ? ' · ' + q.why : ''), act: a, host: a === 'pin' || a === 'kick' ? H.here : q.runningOn || q.pin || q.on || H.here, target: q.qid }); } });
     if (!unread.hosts && (Q.unreadable || Q.fence_unreadable || Q.guard_unread)) needs.push({ tone: 'bad', text: Q.unreadable ? 'the queue ref did not read: the queue is unknown here, not empty' : Q.fence_unreadable ? 'the registry did not read, so every entry was dropped: the queue is unknown here, not empty' : 'the guarded list did not read, so every run and entry was hidden: the queue is unknown here, not empty', act: null });
     logins.forEach(function (l) { if (!l.parked && !l.eligible) needs.push({ tone: l.tone, text: l.id + ' ' + l.word + ': ' + l.why, act: null }); });
     if (unread.ops) needs.push({ tone: 'wait', text: 'CI unread: the desk\'s row did not read at the poll', act: null });
@@ -266,6 +266,14 @@
     if (unread.intake) needs.push({ tone: 'wait', text: 'Intake unread: the desk\'s intake did not read at the poll', act: null });
     if (alarms) needs.push({ tone: 'bad', text: alarms + (alarms === 1 ? ' alarm' : ' alarms') + ' in Intake', act: 'intake' });
 
+    /* the logins chart's series (S5): usage-report's plan samples, [at, week %, five-hour %] per login id; a percent a
+       sample lacks stays null (a gap), never 0; a document without them (an older poll's) reads unread */
+    var U = state('usage') === 'ok' && src.usage && typeof src.usage === 'object' ? src.usage : null;
+    var usage = { state: U ? 'ok' : state('usage') === 'off' ? 'off' : 'unread', days: (U && num(U.days)) || 7,
+      logins: (U && Array.isArray(U.logins) ? U.logins : []).filter(function (l) { return l && typeof l.id === 'string' && l.id; }).map(function (l) {
+        return { id: l.id, plan: typeof l.plan === 'string' ? l.plan : '', points: (Array.isArray(l.points) ? l.points : []).filter(function (p) { return Array.isArray(p) && num(p[0]) != null; }).map(function (p) { return [p[0], num(p[1]), num(p[2])]; }) };
+      }) };
+
     /* a chip per feed: its own `at` where the poll recorded one, its age, and whether it read */
     var OFF = { ci: 'off: no desk sample on this host', intake: 'off: no intake on this host' };
     var peerAge = Math.max.apply(null, hosts.filter(function (x) { return x.state === 'awake' && !x.here; }).map(function (x) { return x.age; }).concat([0]));
@@ -274,6 +282,7 @@
       queue: { label: 'the queue ref', at: num(H.at), age: unread.hosts ? null : mins(H.at), unread: unread.hosts || !!Q.unreadable, live: unread.hosts ? 'unread: hosts --json did not answer at the poll' : Q.unreadable ? 'unread: the queue ref did not read' : 'read at the poll' },
       logins: { label: 'account limits', at: num(H.at), age: unread.hosts || !logins.length || logins.some(function (l) { return !l.parked && l.sampled == null; }) ? null : Math.max.apply(null, logins.filter(function (l) { return !l.parked; }).map(function (l) { return l.sampled; }).concat([0])), unread: (unread.hosts && !off.hosts) || !logins.length, live: unread.hosts ? 'unread: hosts --json did not answer at the poll' : !logins.length ? 'unread: no login in the answer (account limits may have failed)' : 'the cached read; a parked login is not walked, so its reading does not age the chip' },
       ci: { label: 'the desk', at: row ? num(row.as_of) : srcAt('ops'), age: opsAge, unread: unread.ops, off: !row && !unread.ops, live: unread.ops ? 'unread: ops status --json did not answer at the poll' : row ? 'the desk\'s 15-minute job' + (O.stale ? ' · stale' : '') + (row.partial ? ' · partial' : '') + (unread.budgets ? ' · ci-budgets.json unread' : '') + (unread.alarms ? ' · the alarms file unread' : '') : OFF.ci },
+      usage: { label: 'the usage log', at: srcAt('usage'), age: usage.state === 'ok' ? mins(srcAt('usage')) : null, unread: usage.state === 'unread', off: usage.state === 'off', live: usage.state === 'off' ? 'off: no usage-report on this host' : usage.state === 'unread' ? 'unread: the usage log did not read at the poll' : 'usage-report\'s plan samples, its age the newest one\'s: a login\'s sample lands when its cache refreshes, so a quiet login reads old' },
       intake: { label: 'the desk', at: srcAt('intake'), age: unread.intake || off.intake || I.why ? null : srcAt('intake') != null ? mins(srcAt('intake')) : opsAge, unread: unread.intake, off: !unread.intake && (off.intake || !!I.why), live: unread.intake ? 'unread: ops intake --json did not answer at the poll' : off.intake || I.why ? OFF.intake : 'the desk\'s 10-minute job' }
     };
     return {
@@ -281,7 +290,7 @@
       queueHealth: src.queue_health || null,
       ops: { runs: runs, runsUnknown: runsUnknown, runsPartial: counted.length < awake.length, reserved: reserved, checks: checks, ci: ciWeek, logins: logins, ci_budgets: budgets, partial: !!(row && row.partial), host: opsHost, stale: !!(row && O.stale) },
       records: H.records && typeof H.records === 'object' ? { stale: num(H.records.stale), oldest_days: num(H.records.oldest_days) || 0 } : { stale: unread.hosts ? null : 0, oldest_days: 0 },
-      intake: intake, intakeGuarded: guarded, alarms: alarms, needs: needs, sources: sources, guardUnread: !!Q.guard_unread,
+      intake: intake, intakeGuarded: guarded, alarms: alarms, needs: needs, sources: sources, guardUnread: !!Q.guard_unread, usage: usage,
       // a null CI week is "no week share set" only when the row's budget read and every budget in it read ok; a budget
       // that did not read (null: the desk's read timed out or crashed; or any unread account) is unread
       ciRead: !!row && !unread.ops && !!row.budget && typeof row.budget === 'object' && budgets.every(function (b) { return !b.unread; }),

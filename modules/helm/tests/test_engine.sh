@@ -17,9 +17,11 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export PLANS_DIR="$T/plans" PLAN_HOST=testhost PLAN_PROJECTS_DIR="$T/projects" PLAN_CACHE_DIR="$T/cache" HOME="$T/home" \
   PLAN_NO_GH=1 PLAN_NO_DEPLOY=1 SURFACES_FILE="$T/surfaces.json" ASK_SESSIONS_DIR="$T/sess" ASK_CACHE_DIR="$T/askcache" \
   COST_RATIO="$T/ratio.json" PLAN_NO_MEMO=1 PLAN_PROJECTS_ROOT="$T/projects-root" \
-  STALLS_PEERS= STALLS_REPOS= STALLS_ORCA=0 STALLS_CANARY=0 PLAN_NO_WHARF=1   # test_helm.sh's guards: no ssh, no Orca app, no real repo
+  STALLS_PEERS= STALLS_REPOS= STALLS_ORCA=0 STALLS_CANARY=0 PLAN_NO_WHARF=1 \
+  USAGE_DATA="$T/usage"   # test_helm.sh's guards: no ssh, no Orca app, no real repo; S5's usage log a folder of the suite's
+unset HELM_ACT_TOOLS HELM_ACT_HOST REGATTA_SSH MEMO_SHEEP_MCP
 unset CLAUDE_CONFIG_DIR PLAN_NO_HOSTS HELM_HOSTS HELM_OPS
-unset CLAUDE_CODE_SESSION_ID CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS HELM_BOARD_POLL
+unset CLAUDE_CODE_SESSION_ID CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS HELM_BOARD_POLL
 printf %s "{\"providers\": {\"anthropic\": {\"ratio\": 0.0166, \"week_ending\": \"2026-11-01\"}}}" > "$T/ratio.json"
 mkdir -p "$HOME" "$PLANS_DIR" "$PLAN_PROJECTS_DIR" "$T/config/lighthouse"
 fails=0
@@ -32,7 +34,7 @@ else
   sed -n 's/^PASS /  ok   /p; s/^FAIL /  FAIL /p' "$T/proof.out"
   n=$(grep -c '^FAIL' "$T/proof.out"); fails=$((fails+n))
   [ "$prc" = 0 ] || [ "$n" != 0 ] || { echo "  FAIL the proof exited $prc: $(tail -3 "$T/proof.out")"; fails=$((fails+1)); }
-  check "$(grep -c '^PASS' "$T/proof.out")" "116" "the proof ran every case (116)"
+  check "$(grep -c '^PASS' "$T/proof.out")" "177" "the proof ran every case (177)"
 fi
 
 # the stubs: a hosts tool and an ops tool that print what the real ones may, private fields included
@@ -315,6 +317,83 @@ printf '{torn' > "$T/config/lighthouse/ci-budgets.json"
 python3 "$T/engine.py" "$B" doc > "$T/doc5.json" 2>/dev/null
 check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["sources"]["budgets"]["state"], d["budgets"])' "$T/doc5.json" 2>&1)" "unread None" \
   "a ci-budgets.json that does not parse: its source unread"
+
+echo "the usage log: the logins chart's source (S5: usage-report's plan samples, <data>/*/limits.jsonl)"
+mkdir -p "$T/usage"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; d, st, at = h.engine_usage(); print(st, d)' "$B" 2>&1 | tail -1)" "unread None" \
+  "a usage folder with no sample file: unread, never a chart at zero"
+mkdir -p "$T/usage/host-a" "$T/usage/host-b"
+cat > "$T/usage.py" <<'PY'
+import json, sys, time
+d = sys.argv[1]
+mid = (int(time.time()) // 3600) * 3600 - 1800   # the middle of the last whole hour: a pair a few seconds apart shares its hour
+ms = lambda s: int((mid - s) * 1000)
+a = [{"src": "cache", "t": ms(3 * 86400 + 30), "host": "host-a", "account": "aaaaaaaa", "plan": "Max 20x", "org": "org12345",
+      "limits": {"weekly_all": {"percent": 20}, "session": {"percent": 5}}},
+     {"src": "cache", "t": ms(3 * 86400), "host": "host-a", "account": "aaaaaaaa", "plan": "Max 20x",
+      "limits": {"weekly_all": {"percent": 21}, "session": {"percent": 6}}},
+     {"src": "cache", "t": ms(30 * 3600), "host": "host-a", "account": "aaaaaaaa", "limits": {"session": {"percent": 9}}},
+     {"src": "cache", "t": ms(10 * 86400), "host": "host-a", "account": "aaaaaaaa", "limits": {"weekly_all": {"percent": 3}}},
+     {"src": "app", "t": ms(3600), "host": "host-a", "limits": {"weekly_all": {"percent": 77}}}]
+a.append({"src": "exhaustion", "t": ms(50), "host": "host-a", "account": "bbbbbbbbcccc", "limits": {"session": {"percent": 100}}})   # read before host-b's older sample of that hour
+open(d + "/host-a/limits.jsonl", "w").write("\n".join(json.dumps(x) for x in a) + "\n{torn\n" + '{"src": "cache", "t": NaN, "account": "aaaaaaaa"}\n'
+    + '{"src": "cache", "t": %d, "account": "aaaaaaaa", "limits": {"weekly_all": {"percent": NaN}}}\n' % ms(30 * 3600 - 10))
+b = [{"src": "cache", "t": ms(100), "host": "host-b", "account": "bbbbbbbbcccc", "plan": "Pro", "limits": {"weekly_all": {"percent": 54}, "session": {"percent": 31}}},
+     {"src": "exhaustion", "t": ms(0), "host": "host-b", "account": "bbbbbbbbcccc", "limits": {"session": {"percent": 100}}}]
+open(d + "/host-b/limits.jsonl", "w").write("\n".join(json.dumps(x) for x in b) + "\n")
+PY
+python3 "$T/usage.py" "$T/usage"
+cat > "$T/usage-read.py" <<'PY'
+import json, sys, time
+sys.path.insert(0, sys.argv[1])
+import helm_render as h
+e = h.engine_state({"ops": h.ops_json("status"), "intake": h.ops_json("intake")})
+u, s = e["usage"], e["sources"]["usage"]
+a = [l for l in u["logins"] if l["id"] == "aaaaaaaa"][0]
+b = [l for l in u["logins"] if l["id"] == "bbbbbbbb"][0]
+print(s["state"], isinstance(s["at"], float), [l["id"] for l in u["logins"]], a["plan"], len(a["points"]), [p[1:] for p in a["points"]],
+      [p[1:] for p in b["points"]], "org" in json.dumps(u) or "host-a" in json.dumps(u), s["at"] < time.time() - 1700)
+PY
+check "$(python3 "$T/usage-read.py" "$B" 2>&1 | tail -1)" "ok True ['aaaaaaaa', 'bbbbbbbb'] Max 20x 2 [[21, 6], [None, 9]] [[54, 100]] False True" \
+  "the samples of the last 7 days, a series per login's 8-character id, the newest of each hour (an exhaustion point keeping the other window's reading); a missing percent null; an app sample, an old one, a torn line and a NaN stamp or percent dropped; each window its newest reading in the hour, whatever file held it; no org or host passes; the source's time is its newest sample's (half an hour ago at least), never the files' fresh mtime"
+cat > "$T/usage-sig.py" <<'PY'
+import copy, sys, time
+sys.path.insert(0, sys.argv[1])
+import helm_render as h
+e = h.engine_state({"ops": h.ops_json("status"), "intake": h.ops_json("intake")})
+m = copy.deepcopy(e); m["usage"]["logins"][0]["points"].append([time.time(), 60, 40])
+print(h.engine_sig(e) == h.engine_sig(m))
+PY
+check "$(python3 "$T/usage-sig.py" "$B" 2>&1 | tail -1)" "True" "a new usage sample is no new version (a gauge, as the history)"
+cat > "$T/usage-tail.py" <<'PY'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+import helm_render as h
+d = sys.argv[2]
+os.makedirs(d + "/host-t", exist_ok=True)
+now = time.time()
+row = lambda acct, t, pct: json.dumps({"src": "cache", "t": int(t * 1000), "account": acct, "limits": {"weekly_all": {"percent": pct}}})
+# a sample out of order at the file's head, then a long history older than the window, then 50 hours of the window
+lines = [row("zzzzzzzz", now - 3600, 1)] + [row("aaaaaaaa", now - 10 * 86400 - i, 2) for i in range(3000)] + \
+        [row("aaaaaaaa", now - (50 - i) * 3600, 3) for i in range(50)]
+open(d + "/host-t/limits.jsonl", "w").write("\n".join(lines) + "\n")
+os.environ["USAGE_DATA"] = d
+h.ENGINE_USAGE_TAIL = 4096   # the window's 50 lines span more than one: it doubles until it reaches past the span
+seen = []
+real = h.json.loads
+h.json.loads = lambda x, *a, **k: (seen.append(1), real(x, *a, **k))[1]
+u, st, at = h.engine_usage(now)
+h.json.loads = real
+print(st, [l["id"] for l in u["logins"]], len(u["logins"][0]["points"]), len(seen) < 500)
+PY
+check "$(python3 "$T/usage-tail.py" "$B" "$T/usage-tail" 2>&1 | tail -1)" "ok ['aaaaaaaa'] 50 True" \
+  "a sample file is read from its end back to the window's start (doubling), never parsed whole: the history before it is never read (1069's item 8)"
+mkdir -p "$T/usage-hang/host-h"
+mkfifo "$T/usage-hang/host-h/limits.jsonl"
+check "$(USAGE_DATA="$T/usage-hang" python3 -c 'import sys, time; sys.path.insert(0, sys.argv[1]); import helm_render as h; h.ENGINE_USAGE_TIMEOUT = 2; t = time.time(); d, st, at = h.engine_usage_bounded(); print(st, d, time.time() - t < 10)' "$B" 2>&1 | tail -1)" "unread None True" \
+  "a usage read that never returns (a stalled share; here a FIFO nobody writes): the render abandons its child past the bound, unread (1069's item 3)"
+check "$(env -u USAGE_DATA python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; h.helmlib.peer = lambda n: None; print(h.engine_usage()[1])' "$B" 2>&1 | tail -1)" "off" \
+  "no usage-report on this host: the usage source off, said apart from unread"
 printf '%s' '{"reserve": 0.2, "accounts": {"gh": {"provider": "github", "month_minutes": 3000, "week_share": 0.35}}}' > "$T/config/lighthouse/ci-budgets.json"
 
 echo "board_sig over the Engine room: no ages, no gauges, no history (AGENTS.md: a change check over a rendered state)"
@@ -340,12 +419,23 @@ d = h.cache_root() / "overview"
 eng = json.loads((d / "engine.json").read_text())
 page = (d / "index.html").read_text()
 snap = re.findall(r'<script type="application/json" id="engine-snapshot">(.*?)</script>', page, re.S)
-print(sorted(eng["sources"]) == ["alarms", "budgets", "hosts", "intake", "ops"], len(snap) == 1 and json.loads(snap[0]) == eng,
+print(sorted(eng["sources"]) == ["alarms", "budgets", "hosts", "intake", "ops", "usage"], len(snap) == 1 and json.loads(snap[0]) == eng,
       "window.ENGINE_ADAPT" in page and "window.ENGINE_VIEW" in page and ".eroom" in page, h.BOARD_DEPLOYED == ("index.html", "state.json", "engine.json", "backlog.json"),
       "{{ENGINE" not in page)
 PY
 check "$(python3 "$T/overview.py" "$B" 2>&1 | tail -1)" "True True True True True" \
-  "overview() writes engine.json with its five sources, inlines it as the page's first document with the adapter, the view and its rules, and includes the backlog in the deployed files"
+  "overview() writes engine.json with its six sources, inlines it as the page's first document with the adapter, the view and its rules, and includes the backlog in the deployed files"
+
+echo "the executor: helm act's drain of the Engine room's envelopes (S5; tests/engine_act_cases.py)"
+mkdir -p "$T/acttools"
+for t in dispatch dispatch-queue dispatch-rc limit ssh; do ln -s "$TD/engine_act_stub.py" "$T/acttools/$t"; done
+mkdir -p "$(cfg_own regatta)" && printf 'node-2:node2-alias\n' > "$(cfg_own regatta/fleet-ssh)"
+HELM_ACT_TOOLS="$T/acttools" HELM_ACT_HOST=node-1 REGATTA_SSH="$T/acttools/ssh" ACT_LOG="$T/act.log" ACT_MODE="$T/actmode" \
+  python3 "$TD/engine_act_cases.py" "$B" "$T" > "$T/act.out" 2>&1; arc=$?
+grep -v '^engine_act_cases:' "$T/act.out"
+n=$(grep -c '^  FAIL' "$T/act.out"); fails=$((fails+n))
+[ "$arc" = 0 ] || [ "$n" != 0 ] || { echo "  FAIL engine_act_cases exited $arc: $(tail -3 "$T/act.out")"; fails=$((fails+1)); }
+check "$(grep -c '^  ok' "$T/act.out")" "91" "the executor's cases all ran (91)"
 
 echo "the Engine room under headless Chrome: 1440, 720 and a true 390, both themes, both roads"
 cat > "$T/fixture.js" <<'JS'
@@ -405,8 +495,8 @@ PY
 python3 "$T/frames.py" "$B" "$T/engine.json" "$T/frames" "$TD/engine_selftest.js" > "$T/frames.out" 2>&1
 sed 's/^/  /' "$T/frames.out"
 n=$(grep -c '^FAIL' "$T/frames.out"); fails=$((fails+n))
-grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "255" \
-  "every frame posted every read (36 per press frame, 39 on the token road)"
+grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "263" \
+  "every frame posted every read (37 per press frame, 41 on the token road)"
 
 echo
 skipped=$(grep -q "^SKIP" "$T/frames.out" && echo " (the render cases skipped: $(sed -n "s/^SKIP //p" "$T/frames.out" | head -1))")

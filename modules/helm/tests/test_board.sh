@@ -796,7 +796,7 @@ test('a pick held in page memory cannot retain a duplicate doc when it changes g
 });
 test('Engine room and sheets share keys cleanly with Decide: view switches clear econfirm and release keel, typing esc blurs first, sheet holds ⌘⏎', () => {
   let released = 0, saved = 0, escaped = 0, sheetOpen = false, current = null;
-  const listeners = [], pointerListeners = [], clicked = [], focused = [], store = {}, cl = { remove() {}, add() {}, toggle() {} };
+  const left = [], listeners = [], pointerListeners = [], clicked = [], focused = [], store = {}, cl = { remove() {}, add() {}, toggle() {} };
   const scrim = { classList: cl, addEventListener() {} }, sheet = { classList: cl };
   const window = {
     KDC: { init(cfg) { this.cfg = cfg; }, click(button) { clicked.push(button); }, takeRec() { return 'ticked'; }, items() { return []; }, sync() {}, applyMode() {}, K: { release() { released++; }, cur() { return current; }, focus(s, k) { focused.push([s, k]); } } },
@@ -804,6 +804,7 @@ test('Engine room and sheets share keys cleanly with Decide: view switches clear
     ENGINE_VIEW(ctx) {
       return {
         head() { return { e: '', h1: '', sub: '' }; }, html() { return ''; }, verb() {},
+        leave(all) { left.push(!!all); },   // go() closes the room's sheet and strip as its view leaves (review-1)
         escape() { if (!ctx.V.econfirm) return false; ctx.V.econfirm = null; escaped++; return true; }
       };
     }
@@ -833,7 +834,7 @@ test('Engine room and sheets share keys cleanly with Decide: view switches clear
   }
   const H = window.HELM, V = H.test.V;
   fire('g'); fire('e');
-  assert.equal(V.view, 'engine'); assert.equal(released, 1);
+  assert.equal(V.view, 'engine'); assert.equal(released, 1); assert.deepEqual(left, []);
   V.econfirm = { key: 'pin|host-a|q1' };
   let blurred = 0;
   const input = { closest(sel) { return sel.includes('input') ? input : null; }, blur() { blurred++; } };
@@ -843,7 +844,7 @@ test('Engine room and sheets share keys cleanly with Decide: view switches clear
   assert.equal(escaped, 1); assert.equal(V.econfirm, null); assert.equal(rEsc.stopped, true);
   V.econfirm = { key: 'pin|host-a|q1' };
   fire('g'); fire('d');
-  assert.equal(V.view, 'decide'); assert.equal(V.econfirm, null); assert.equal(released, 2);
+  assert.equal(V.view, 'decide'); assert.equal(V.econfirm, null); assert.equal(released, 2); assert.deepEqual(left, [true]);
   sheetOpen = true;
   const rCmd = fire('Enter', { metaKey: true, target: input });
   assert.equal(rCmd.stopped, true); assert.equal(saved, 0);
@@ -1741,7 +1742,7 @@ queue = work / "queue-empty"
 queue.write_text("#!/bin/sh\nprintf '%s\\n' '{\"entries\": [], \"unreadable\": false, \"why\": [], \"bad_stores\": []}'\n")
 queue.chmod(0o755)
 os.environ["ASK_DISPATCH_QUEUE"] = str(queue)
-h.act_drain_fresh = lambda root_p, timeout=900: h.act_drain(root=root_p)
+h.act_drain_fresh = lambda root_p, timeout=900, verified=(): h.act_drain(root=root_p, verified=set(verified))   # the real one hands the POST's ids on (engine-room S5)
 doc_text = (
     "# S4 course\n\n## Decisions\n\n"
     "- **D1 — First pick?**\n  - A — fast\n  - B — safe\n\n  Reversible: yes\n\n  ➤ Recommended: A — fast\n\n  ➤ Answer:\n\n"
@@ -1973,7 +1974,7 @@ H, tok, _ = h._serve_handler(root, 43210, token="tk-s4")
 # the server drains in a child (finish review, round 1: keel's gate is read afresh each pass); this suite's cases patch
 # helmlib in this process, so they drain here, and the child road has its own case below
 real_fresh = h.act_drain_fresh
-h.act_drain_fresh = lambda root_p, timeout=900: h.act_drain(root=root_p)
+h.act_drain_fresh = lambda root_p, timeout=900, verified=(): h.act_drain(root=root_p, verified=set(verified))   # the real one hands the POST's ids on (engine-room S5)
 root_child = work / "cache-child"; root_child.mkdir(parents=True, exist_ok=True)
 res_child = real_fresh(root_child)
 assert isinstance(res_child, dict) and res_child.get("drained") == 0 and res_child.get("receipts") == {}, res_child
@@ -3740,7 +3741,7 @@ root_v = work / "cache-vscode"; (root_v / "overview").mkdir(parents=True, exist_
     ]}],
 }))
 real_fresh = h.act_drain_fresh
-h.act_drain_fresh = lambda rp, timeout=900: h.act_drain(root=rp)
+h.act_drain_fresh = lambda rp, timeout=900, verified=(): h.act_drain(root=rp, verified=set(verified))
 helmlib.guarded = lambda r, **kw: "hush" in str(r)
 helmlib.repo_tops = lambda: {"demo": [main_only]}
 os.environ["HELM_CODE"] = str(code_stub)
