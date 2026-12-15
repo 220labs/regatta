@@ -5362,6 +5362,16 @@ cleanup() {
   [ -n "${DISPATCH_LABEL:-}" ] && rm_job "$DISPATCH_LABEL"
   # a claim whose run ended before its record (no brief, not on origin, the depth…): the entry goes with
   # a card, never back to queued, where every claim would fail the same way
+  # s5-finish-fence-signal (2026-12-05): a signal after a queued finish's start fence (`started`: the entry running)
+  # and before its CLI spawned (no cpid). `failed` would tombstone the finish at its tip though nothing ran (end_claim
+  # keeps a running finish's tombstone); it goes back queued, held, as a screen that never started does
+  # (rc_screen_fail's lock_back), a wait: a shutdown is no fault of the finish nor of this host
+  if [ -n "$qsig" ] && [ -n "$landq" ] && [ -z "$fromq" ] && [ "${qstarted:-0}" = 1 ] && [ -z "${cpid:-}" ] \
+      && [ "$qdone" = 0 ] && [ "$dry" = 0 ]; then
+    set_fail_class wait signal
+    lock_why="a signal ended the start of $landq on $self_host after its start fence, before its CLI started"
+    lock_back >> "$log" 2>&1 || :
+  fi
   if [ -n "$cq" ] && [ "$qdone" = 0 ] && [ "$dry" = 0 ]; then
     # its reason from the bytes this job wrote: the log is the day's for the topic, and an earlier run's
     # FAILED line is not this one's (the second review's item 7)

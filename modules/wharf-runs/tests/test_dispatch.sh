@@ -5555,6 +5555,32 @@ check "$(bash "$T/unclassed.sh" fleet:repo--demo "" "" "$T/unclassed.log" "$U0" 
 check "$(bash "$T/unclassed.sh" fleet:repo--demo "" arm "$T/unclassed.log" "$U0" | head -1)" "done" "  a class already set stays"
 check "$(bash "$T/unclassed.sh" "" fleet:repo--demo "" "$T/unclassed.log" "$U0" | head -1)" "done" "  a build's claim (fromq) is not this road's"
 check "$(sed -n '/^cleanup() {$/,/^}$/p' "$B/dispatch" | grep -c '^    landq_unclassed$')" "1" "  cleanup asks it before its word"
+# s5-finish-fence-signal (2026-12-05): a signal after a queued finish's start fence and before its CLI spawned hands the
+# claim back held (lock_back), never `failed`, which would tombstone the finish at its tip though nothing ran
+sed -n '/^cleanup() {$/,/^}$/p' "$B/dispatch" > "$T/fencesig.sh"
+cat >> "$T/fencesig.sh" <<'SH'
+landq=fleet:repo--demo; fromq=""; qlabel=org.example.claude.finish.demo; qsig=$1; qstarted=$2; cpid=$3; qdone=0; dry=0
+self_host=laptop; log=$4; qlog0=0; qctx=(); Q=/dev/null; LC=true; DOM=gui/0; DISPATCH_LABEL=""
+drop_lock() { :; }
+rm_job() { :; }
+landq_unclassed() { :; }
+set_fail_class() { qcls=$1; qcode=$2; echo "class: $1 $2"; }
+qfc_build() { qfc_args=(); }
+lock_back() { echo "held back: $lock_why"; qdone=1; return 0; }
+queue_claim() { :; }
+python3() { echo "word: $2 $3"; }
+cleanup
+SH
+: > "$T/fencesig.log"
+bash "$T/fencesig.sh" 1 1 "" "$T/fencesig.log" > "$T/fencesig.out" 2>&1
+has "$T/fencesig.log" "held back: a signal ended the start of fleet:repo--demo on laptop after its start fence, before its CLI started" \
+  "a signal between a queued finish's fence and its CLI: handed back held (s5-finish-fence-signal)"
+has "$T/fencesig.out" "class: wait signal" "  as a wait: a shutdown is no fault of the finish"
+hasnt "$T/fencesig.log" "word: failed" "  never \`failed\`, which tombstones the finish at its tip"
+: > "$T/fencesig.log"
+bash "$T/fencesig.sh" 1 1 4242 "$T/fencesig.log" > "$T/fencesig.out" 2>&1
+hasnt "$T/fencesig.log" "held back" "  once its CLI started (a pid), the signal's word is the old one"
+has "$T/fencesig.log" "word: failed fleet:repo--demo" "  its \`failed\` as before"
 # the landing review (2026-12-05): a stopped run's end still records why no landing started
 sed -n '/^note_launch() {/,/^}$/p; /^queue_ended() {/,/^}$/p' "$B/dispatch" > "$T/stopped.sh"
 cat >> "$T/stopped.sh" <<'SH'
