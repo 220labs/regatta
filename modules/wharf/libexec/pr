@@ -112,7 +112,8 @@
                                   past (rebase and check the new tip), never CircleCI's (credits).
                                   --head: the tip the landing checked; a PR whose head is another is
                                   refused. Exit 0 reopened, or nothing red (one still running):
-                                  check again; 1 no rerun, the red stands; 2 not now.
+                                  check again; 1 no rerun, the red stands; 2 not now; 3 a red on a
+                                  base main moved past: rebase, push and check the new tip.
   pr carry-paths <before> <after> [--base <ref>]
                                   check-linux.yml's round road (ci-churn S1): the paths whose patch differs
                                   between <before> on its fork and <after> on its own, one a line, list files
@@ -1262,15 +1263,21 @@ def said_on(slug, n, mark, tok):
     """True when a comment holding <mark> is on the PR already (a finding: one comment a tip, however many
     sweeps), and when the comments cannot be read: a failed read must not post again every tick, nor rerun or
     red-restack again."""
+    return said_on_read(slug, n, mark, tok) is not False
+
+
+def said_on_read(slug, n, mark, tok):
+    """True when a comment holding <mark> is on the PR, False when the comments read whole and none holds it, None
+    when they cannot be read (rerun-red's road: a failed read is `not now`, never `asked already`)."""
     for page in range(1, 21):   # oldest first, 100 a page: the mark may sit past the first
         st, items = common.api("GET", f"/repos/{slug}/issues/{n}/comments?per_page=100&page={page}", tok=tok)
         if st != 200 or not isinstance(items, list):
-            return True
+            return None
         if any(mark in str((c or {}).get("body") or "") for c in items):
             return True
         if len(items) < 100:
             return False
-    return True
+    return None
 
 
 def leave(slug, n, tip, tok, text, dry):
@@ -1688,11 +1695,12 @@ def iso_epoch(text):
         return None
 
 
-def red_checks(slug, sha, contexts, tok):
+def red_checks(slug, sha, contexts, tok, strict=False):
     """The required contexts that failed on sha, each (context, when its run was made as an epoch or None, the
     Actions run id or None, whether it tests the head); [] when none failed or any is still running (a push would
     cancel it: round 2 of the build review, check red while check-linux ran; round 3, a status whose rerun runs);
     None when a run's making cannot be read now. Failed is RED_CONCLUSIONS: a cancelled run is someone's choice.
+    STRICT (rerun-red's): a check list or status GitHub does not answer is None too, never [] (nothing red).
 
     A check run (check.yml's `check`) tests GitHub's merge ref, made at the event: its time is the Actions run's
     `created_at`, which a rerun keeps (round 1: a hand rerun after main's fix read as "not moved"). A status
@@ -1704,7 +1712,7 @@ def red_checks(slug, sha, contexts, tok):
         q = urllib.parse.quote(ctx, safe="")
         st, body = common.api("GET", f"/repos/{slug}/commits/{sha}/check-runs?check_name={q}&per_page=20", tok=tok)
         if st != 200 or not isinstance(body, dict):
-            return []
+            return None if strict else []
         r = next((x for x in body.get("check_runs") or [] if isinstance(x, dict) and x.get("conclusion") != "skipped"), None)
         if r is not None:
             if r.get("status") != "completed":
@@ -1722,7 +1730,7 @@ def red_checks(slug, sha, contexts, tok):
             continue
         st, body = common.api("GET", f"/repos/{slug}/commits/{sha}/status?per_page=100", tok=tok)
         if st != 200 or not isinstance(body, dict):
-            return []
+            return None if strict else []
         x = next((x for x in body.get("statuses") or [] if isinstance(x, dict) and x.get("context") == ctx), None)
         if x is None or x.get("state") not in ("success", "failure", "error"):
             return []   # not reported yet, or pending: still running
@@ -1780,16 +1788,24 @@ def red_since(slug: str, n: int, ref: str, sha: str, base: str, primary: str, re
     return stale, since
 
 
-def rerun_failed(slug: str, tok: str, n: int, ref: str, sha: str, red: list, since: str, dry: bool) -> tuple:
+def rerun_failed(slug: str, tok: str, n: int, ref: str, sha: str, red: list, since: str, dry: bool,
+                 verb: str = "pr restack", strict: bool = False, asked: "list | None" = None) -> tuple:
     """(code, line): the failed jobs of each Actions run behind RED rerun, once a run — the PR records each as a
     RESTACK_RERUN mark, written before the rerun is asked, so `pr restack` and `pr rerun-red` never rerun one run
     twice between them. 0 asked (or would be, dry), 1 no rerun (none to ask, each asked already, GitHub refused),
-    2 not now (the mark did not write)."""
+    2 not now (the mark did not write; STRICT, rerun-red's: the PR's comments could not be read). VERB names the
+    asker in the PR's comment; ASKED, when given, gets the ids this call asked (the ones a wait may watch)."""
     names = ", ".join(c for c, _, _, _ in red)
     ids = sorted({r for _, _, r, _ in red if r})
     if not ids:
         return 1, f"#{n} {ref}: red ({names}): {since}, and no Actions run to rerun: its own fix comes first"
-    fresh = [i for i in ids if not said_on(slug, n, RESTACK_RERUN % i, tok)]
+    fresh = []
+    for i in ids:
+        seen = said_on_read(slug, n, RESTACK_RERUN % i, tok) if strict else said_on(slug, n, RESTACK_RERUN % i, tok)
+        if seen is None:
+            return 2, f"#{n} {ref}: not now — the PR's comments could not be read"
+        if not seen:
+            fresh.append(i)
     if not fresh:
         return 1, f"#{n} {ref}: red ({names}) after its rerun was asked: its own fix comes first"
     if dry:
@@ -1798,7 +1814,7 @@ def rerun_failed(slug: str, tok: str, n: int, ref: str, sha: str, red: list, sin
     for i in fresh:
         # the mark first: a rerun whose mark could not be written would be asked again every tick
         st, _ = common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
-            f"{RESTACK_RERUN % i}\n**pr restack:** the required check ({names}) failed on {sha[:12]}, and {since}, "
+            f"{RESTACK_RERUN % i}\n**{verb}:** the required check ({names}) failed on {sha[:12]}, and {since}, "
             f"so a rerun of its failed jobs is asked, once (run {i}); a red after it is the PR's own.")}, tok=tok)
         if st != 201:
             return 2, f"#{n} {ref}: not now — the rerun's mark could not be written (HTTP {st})"
@@ -1806,10 +1822,12 @@ def rerun_failed(slug: str, tok: str, n: int, ref: str, sha: str, red: list, sin
         if st not in (200, 201, 204):
             # said on the PR, so its mark does not read as a rerun done; never asked again (it would refuse again)
             common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
-                f"**pr restack:** GitHub refused the rerun of run {i} (HTTP {st}); it is not asked again: rerun it "
+                f"**{verb}:** GitHub refused the rerun of run {i} (HTTP {st}); it is not asked again: rerun it "
                 f"by hand, or push a fix.")}, tok=tok)
             return 1, f"#{n} {ref}: the rerun of run {i} was refused (HTTP {st}); said on the PR, not asked again"
         done.append(i)
+        if asked is not None:
+            asked.append(i)
     return 0, f"#{n} {ref}: rerun — the failed jobs of run {', '.join(done)} ({names}): {since}"
 
 
@@ -1983,12 +2001,27 @@ def run_attempt(slug: str, run_id: str, tok: str) -> tuple:
     return body.get("run_attempt"), body.get("status")
 
 
+def landing_contexts(slug: str, base: str, primary: str, tok: str) -> list:
+    """The base's required contexts for rerun-red: the protection endpoint's, else the branch's own read (a token
+    that endpoint answers 404, the machine account's), else origin/<base>'s .github/main-protection.json, else
+    ["check"]. A hidden protection must not shrink the list to `check` and read a check-linux red as nothing red."""
+    names = common.required_contexts(slug, base, tok) or branch_required(slug, base, tok)
+    if not names:
+        try:
+            names = _stuck_protection(primary, base)
+        except StuckUnreadable:
+            names = None
+    return list(names or ["check"])
+
+
 def rerun_red_one(slug: str, tok: str, n: int, base: str, primary: str, head: "str | None" = None,
                   dry: bool = False) -> tuple:
     """(code, line) for the landing's PR n: 0 its red runs' failed jobs rerun and reopened, or nothing red to rerun
     (none red, or one still running: a check reads its verdict); 1 no rerun, the red stands (each run rerun once
-    already, no Actions run behind it, a run that saw a base main moved past, GitHub refused, the head is not HEAD,
-    not this token's PR); 2 not now (a read failed, or the rerun asked did not reopen its run in RERUN_REOPEN s)."""
+    already, no Actions run behind it, GitHub refused, the head is not HEAD, not this token's PR); 2 not now (a read
+    failed, or the rerun asked did not reopen its run in RERUN_REOPEN s); 3 a red run that saw a base main has since
+    moved past: never rerun, the landing rebases, pushes and checks the new tip (its own code, so the road never
+    hangs on a line's words)."""
     p = gh_pull(slug, n, tok)
     if p is None:
         return 2, f"#{n}: GitHub could not be asked"
@@ -2011,10 +2044,10 @@ def rerun_red_one(slug: str, tok: str, n: int, base: str, primary: str, head: "s
     author = (p.get("user") or {}).get("login") or ""
     if author not in logins:
         return 1, f"#{n} {ref}: opened by {author or 'an unknown login'}, not this token's login or the machine account: left alone"
-    contexts = common.required_contexts(slug, base, tok) or ["check"]
-    red = red_checks(slug, sha, contexts, tok)
+    contexts = landing_contexts(slug, base, primary, tok)
+    red = red_checks(slug, sha, contexts, tok, strict=True)
     if red is None:
-        return 2, f"#{n} {ref}: not now — a red run's making could not be read from GitHub"
+        return 2, f"#{n} {ref}: not now — a required check or its run could not be read from GitHub"
     if not red:
         return 0, (f"#{n} {ref}: nothing to rerun — no required check reads red on {sha[:12]}, or one still runs "
                    f"(a rerun asked earlier among them): the check reads its verdict")
@@ -2026,16 +2059,18 @@ def rerun_red_one(slug: str, tok: str, n: int, base: str, primary: str, head: "s
     if stale is None:
         return 2, since
     if stale:
-        return 1, (f"#{n} {ref}: red ({names}) on a base {base} has since moved past: never rerun (it would replay "
+        return 3, (f"#{n} {ref}: red ({names}) on a base {base} has since moved past: never rerun (it would replay "
                    f"that base); rebase, push and check the new tip")
     ids = sorted({r for _, _, r, _ in red if r})
     before = {i: run_attempt(slug, i, tok)[0] for i in ids}
-    code, line = rerun_failed(slug, tok, n, ref, sha, red, since, dry)
+    asked = []
+    code, line = rerun_failed(slug, tok, n, ref, sha, red, since, dry, verb="pr rerun-red", strict=True, asked=asked)
     if code or dry:
         return code, line
     # a check started at once could still read the finished red attempt and stop on it: wait until GitHub shows each
-    # run reopened (a newer attempt, or a status other than completed), bounded
-    start, left = time.monotonic(), set(ids)
+    # run this call asked reopened (a newer attempt, or a status other than completed), bounded; a run marked earlier
+    # and red again is not watched (it reopens for no one)
+    start, left = time.monotonic(), set(asked)
     while left:   # bounded by the clock, never by a count of polls (a zero poll would spin past any count)
         for i in sorted(left):
             att, status = run_attempt(slug, i, tok)

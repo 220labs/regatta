@@ -5,7 +5,8 @@
 - landing-ci-reds (2026-12-15): `pr rerun-red <N> --head <sha>`, a landing's one rerun of a CI red on its own tip.
   69 unattended landings of 2026-12-01..15 stopped at G1 or G11 on a CI red the branch did not cause, each left for a
   person whose move was one rerun; `pr restack`'s rerun road never took them (a landing's PR is a held draft). The
-  verb shares restack's once-a-run marks and its stale rule, waits until GitHub shows the run reopened, and never
+  verb shares restack's once-a-run marks and its stale rule (a stale red is its exit 3: the landing rebases and checks
+  the new tip once), reads a GitHub answer it cannot get as `not now`, never as nothing red, waits until GitHub shows the run reopened, and never
   pushes, labels, merges or reruns CircleCI. The finish skill's `check.md` asks it on a CI red before calling the check
   failed, and waits on a check with no verdict (`INTERRUPTED … by no room`, `PENDING`) instead of stopping at once.
   `pr merge` reads GitHub's own pending words ("is in progress", "is expected") as the `still running` wait, never

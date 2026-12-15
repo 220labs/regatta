@@ -11,8 +11,11 @@ in two weeks stopped on a CI red the branch did not cause, a person's one rerun 
 failed or start a fix for a case this branch's change does not reach (a suite it never touches, a killed or timed-out
 case), ask its one rerun: `pr rerun-red <this branch's PR number> --head <the full sha this check judged>`. Exit 0:
 start the same check command again, with a new `--out` folder (unattended, as unattended.md's step 1 says), and take
-its verdict in place of the red. Exit 2: wait five minutes, then ask once more; a second 2 is exit 1. Exit 1 (each red
-run rerun once already, no Actions run behind it, a base main moved past, the head not this tip): the red stands,
+its verdict in place of the red. Exit 2: wait five minutes, then ask once more; a second 2 is exit 1. Exit 3 (the
+red run saw a base main has since moved past: a rerun would replay it): go back to step 11.1's rebase onto
+`origin/main`, push as launch.md's 11.2 says (the lease on this landing's last push), and start the same check on the
+new tip, once a landing; that tip's red is judged afresh, its own rerun-red included, and a second exit 3 is exit 1.
+Exit 1 (each red run rerun once already, no Actions run behind it, the head not this tip): the red stands,
 quote the verb's line. A red after the rerun is the branch's own when its change can reach the case: fix it, as
 before. One it cannot reach is a stop that names the rerun and its run; never `ci-circleci … rerun` (credits) and
 never `gh run rerun`: the verb is the one road, once a run, shared with `pr restack`.
