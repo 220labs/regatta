@@ -2889,6 +2889,42 @@ w2 = dict(pe, park=E["repo--h2wake"]["park"])
 ok(run(E, q.wake_op("repo--h2wake", w2, "ci", "x", 900))[0] is False,
    "  a wake the park does not name is refused")
 
+# unproved-reason (2026-12-15): the two settles dispatch's vendor road sends for a clean record whose hand-over spec was
+# refused (test_queue.sh checks that it sends them): a pushed tip whose only refusal is an owner's question parks built,
+# woken by the answer, carded at once, its record saying the answer starts it again (vendor_said), never `--person`;
+# any other failed proof parks unproved under the sentence that names it
+reset()
+s4_ledger_hosts(21000)
+for topic, words in (("urask", ["--outcome", "built", "--tip", SHA3, "--tip-on-origin", "--code", "ask",
+                                "--why", "open for the owner: docs/x.md D1 (Where the export job runs)"]),
+                     ("urunp", ["--outcome", "failed", "--cls", "unfinished", "--code", "unproved", "--park",
+                                "--why", "its build completion could not be proved: its worktree holds uncommitted changes"])):
+    br = "claude/laptop/2026-11-14-" + topic
+    subprocess.run(["git", "-C", REPO, "branch", "-f", br, "main"], check=True)
+    e, _ = s4_start(topic, host="laptop", at=21000, sid="s-" + topic)
+    vrec = T / (topic + "-vendor.json")
+    vrec.write_text(json.dumps({"mode": "vendor", "outcome": "clean", "turns": 1, "session": "s-" + topic, "ended": 21050,
+                                "repo": REPO, "branch": e["branch"], "tip": SHA3, "last_answer": "Built."}))
+    rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-" + topic, "--vendor-record",
+                       str(vrec), *words, *CTX, host="laptop", at=21060)
+    got = entry(topic) or {}
+    pk = got.get("park") or {}
+    said = json.loads(vrec.read_text()).get("vendor_next") or ""
+    cards = [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+    if topic == "urask":
+        ok(rc == 0 and pk.get("code") == "ask" and pk.get("wake") == "answer"
+           and (got.get("history") or [{}])[-1].get("outcome") == "built"
+           and str(pk.get("reason") or got.get("park_why") or "").startswith("open for the owner: docs/x.md D1")
+           and len(cards) == 1 and said.startswith("parked for the owner's answer (ask)") and "--person" not in said,
+           "  a clean vendor end asking the owner parks built, woken by the answer, carded, said so (%s, %r, %s, %s)"
+           % (pk, said, len(cards), err[-200:]))
+    else:
+        ok(rc == 0 and pk.get("code") == "unproved"
+           and "its worktree holds uncommitted changes" in str(pk.get("reason") or "")
+           and (got.get("history") or [{}])[-1].get("outcome") == "failed",
+           "  a clean vendor end whose proof failed parks unproved, naming the proof (%s, %r, %s)" % (pk, said, err[-200:]))
+    subprocess.run(["git", "-C", REPO, "branch", "-D", br], capture_output=True)
+
 # the sweep: a ci park waits silent, cards once past WAKE_BOUND, and a proved wake queues it again
 reset()
 s4_ledger_hosts(20000)

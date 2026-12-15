@@ -9287,6 +9287,11 @@ if [ "${S4OPEN:-0}" = 1 ]; then
   printf '\nSteps: S1 of docs/s4-plan.md\n' >> docs/handoff/2026-11-30-s4q.md
   git add docs
 fi
+if [ "${S4ASK:-0}" = 1 ]; then
+  # an owner's D-item the build asked (no landing question): the hand-over judge reads it "open for the owner"
+  printf '# Export — design\n\nWritten by `architect`\n\n- **D1 — Where the export job runs.**\n  - A — rent a cloud VM\n  - B — a cron job on the node\n\n  Reversible: no\n\n  ➤ Recommended: B\n\n  ➤ Answer:\n' > docs/s4-asked.md
+  git add docs
+fi
 if [ "${S4COMMIT:-0}" = 1 ]; then
   echo "built $sid" > s4-work.txt
   git add s4-work.txt
@@ -9496,6 +9501,12 @@ for S4PROOF in dirty unpushed no-reply open-step; do
     qfire "$QP") > /dev/null 2>&1
   check "$(s4get repo--s4q state park.cls park.code)" "parked unfinished unproved" \
     "S4 $S4PROOF: a clean exit without completion proof parks, never built"
+  # unproved-reason (2026-12-15): the park names which proof failed, never the bare word
+  S4UWHY=$(s4get repo--s4q park.why)
+  case "$S4UWHY" in "its build completion could not be proved: "?*) S4UWHY=named;; esac
+  check "$S4UWHY" "named" "  its park names which proof failed"
+  [ "$S4PROOF" != dirty ] || check "$(s4get repo--s4q park.why)" \
+    "its build completion could not be proved: its worktree holds uncommitted changes" "  dirty: the uncommitted work is the reason, in next_action's words"
   # the fix round's review: a default-mode build's no-hand-over note stays its record's reason (helm's NO_HANDOVER
   # card), never replaced by the generic "could not be proved" decline
   [ "$S4PROOF" != unpushed ] || check "$(python3 -c 'import glob, json, os, sys
@@ -9504,6 +9515,38 @@ n = (json.load(open(fs[-1])).get("launch") or "") if fs else ""
 print("kept" if n.startswith("no launch — no hand-over: ") else n)' "$RUNS/*-repo.s4q.*.json" 2>/dev/null)" \
     "kept" "  a default-mode build keeps its no-hand-over note (the fix round's review)"
 done
+
+# unproved-reason (2026-12-15): a pushed, clean build whose last reply the judge refused only for an owner's D-item is
+# built work waiting on an answer (dispatch-queue's asked_built), never an unproved park with no wake
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4REPLY="Built." S4ASK=1 S4COMMIT=1 S4PUSH=1; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state park.code park.wake history.-1.outcome)" "parked ask answer built" \
+  "S4 owner's question: a pushed build that asks the owner parks built, woken by the answer"
+S4AWHY=$(s4get repo--s4q park.why)
+case "$S4AWHY" in "open for the owner: docs/s4-asked.md D1"*) S4AWHY=asks;; esac
+check "$S4AWHY" "asks" "  its park names the owner's D-item"
+# the landing review: the run record's note is the owner's question too, never the no-hand-over "/finish" note
+check "$(python3 -c 'import glob, json, os, sys
+fs = sorted(glob.glob(sys.argv[1]), key=os.path.getmtime)
+n = (json.load(open(fs[-1])).get("launch") or "") if fs else ""
+print("asks" if n.startswith("no launch — open for the owner: docs/s4-asked.md D1") else n)' "$RUNS/*-repo.s4q.*.json" 2>/dev/null)" \
+  "asks" "  its run record's note names the owner's D-item too, so helm cards one next move"
+
+# the landing review: the judge's first refusal is the owner's question, but the brief's step is still open: judged
+# again without the question, the build is unfinished, so it parks unproved and names the open step first
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4REPLY="Built." S4ASK=1 S4OPEN=1 S4COMMIT=1 S4PUSH=1; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state park.code history.-1.outcome)" "parked unproved failed" \
+  "S4 owner's question beside an open brief step: unfinished work parks unproved, never built"
+S4AWHY=$(s4get repo--s4q park.why)
+case "$S4AWHY" in "its build completion could not be proved: its brief names open steps: "*"; and open for the owner: docs/s4-asked.md D1"*) S4AWHY=both;; esac
+check "$S4AWHY" "both" "  its park names the open step first, then the owner's D-item"
 
 s4reset
 python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null

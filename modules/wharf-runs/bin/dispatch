@@ -4153,14 +4153,50 @@ finish_ended() {
 # failure, and a builder's last reply on its RELAYED line passes `relayed` beside it (S7). The headless road removes
 # its entry.
 _head_origin_tip() {   # writes `<tip> <0|1>` (1 when tip is on origin or forge is none)
+  # A refusal leaves `<code>\t<reason>` in "$state.proof-why" (dirty, origin, unread, judge, error), which the settle
+  # reads: an unproved park says which proof failed, and a judge's owner question settles as an ask (unproved-reason)
   python3 - "$wt" "$branch" "${dforge:-}" "$state" "$core" "$here/bin" "${p_keel:-}" "$Q" "${repo:-$wt}" <<'PY'
 import glob, json, os, subprocess, sys
 wt, branch, dforge, state, core, bindir, keel, queue, repo = sys.argv[1:]
+why_path = state + ".proof-why"
+try:
+    os.remove(why_path)
+except OSError:
+    pass
+def say(code, reason):
+    # The code is decided by the caller on the whole refusal (ask is the owner's question alone); this copy is what
+    # the park and the record show. The free-text codes are scanned as the queue's park_why scans them: a reason
+    # naming a confidential scope keeps only the words before its first colon, or the code alone when those leak too
+    # (park_why would drop the whole sentence). The scan needs the core (holdcode's credential scan imports common).
+    one = " ".join(str(reason).split())[:400]
+    if code in ("judge", "ask", "error"):
+        try:
+            sys.path[:0] = [x for x in (core, bindir) if x and x not in sys.path]  # cq: path-load holdcode's park scan
+            import holdcode
+            if holdcode.leaks(one):
+                head = one.split(":", 1)[0]
+                one = code if ":" not in one or holdcode.leaks(head) else head + ": (withheld: it names what may not leave)"
+        except Exception:
+            one = code
+    try:
+        with open(why_path, "w") as f:
+            f.write("%s\t%s\n" % (code, one))
+    except OSError:
+        pass
 def git(*a):
-    return subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, timeout=45)
-tip = git("rev-parse", "HEAD").stdout.strip()
-status = git("status", "--porcelain")
+    return subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, timeout=45,
+                          stdin=subprocess.DEVNULL)
+# the reasons reuse handover.next_action's phrases ("uncommitted changes", "origin does not hold", "origin could
+# not vouch"), so the card names the commit-and-publish action; a hung git is a reason too, never a bare park
+try:
+    tip = git("rev-parse", "HEAD").stdout.strip()
+    status = git("status", "--porcelain")
+except (subprocess.SubprocessError, OSError, ValueError):   # a hang, a missing git, output that is not UTF-8
+    say("dirty", "its worktree's git did not answer")
+    print(" 0"); sys.exit(0)
 if len(tip) != 40 or status.returncode or status.stdout:
+    say("dirty", "its worktree's HEAD did not read" if len(tip) != 40 else "its worktree's status did not read"
+        if status.returncode else "its worktree holds uncommitted changes")
     print(" 0"); sys.exit(0)
 no_remote = dforge == "none"
 wf = {}
@@ -4169,13 +4205,22 @@ try:
     no_remote = no_remote or (isinstance(wf, dict) and wf.get("forge") == "none")
 except (OSError, ValueError):
     pass
-if not no_remote:
-    rc_url = git("config", "--get", "remote.origin.url")
-    if rc_url.returncode != 0 or not rc_url.stdout.strip():
-        no_remote = True
-if not no_remote:
-    ls = git("ls-remote", "--exit-code", "origin", "refs/heads/" + branch)
-    if ls.returncode or not ls.stdout.split() or ls.stdout.split()[0] != tip:
+try:
+    if not no_remote:
+        rc_url = git("config", "--get", "remote.origin.url")
+        if rc_url.returncode != 0 or not rc_url.stdout.strip():
+            no_remote = True
+    ls = None if no_remote else git("ls-remote", "--exit-code", "origin", "refs/heads/" + branch)
+except (subprocess.SubprocessError, OSError, ValueError):
+    say("origin", "origin could not vouch for its tip: it did not answer")
+    print("%s 0" % tip); sys.exit(0)
+if ls is not None:
+    heads = ls.stdout.split()
+    if ls.returncode or not heads or heads[0] != tip:
+        # ls-remote --exit-code: 2 is no such ref, any other non-zero (or no answer) an origin that did not answer
+        say("origin", "origin does not hold its branch" if ls.returncode == 2 else
+            "origin could not vouch for its tip: it did not answer" if ls.returncode or not heads else
+            "origin does not hold its tip %s (its branch is at %s)" % (tip[:10], heads[0][:10]))
         print("%s 0" % tip); sys.exit(0)
 # Landing eligibility (a switch, capacity, a recorded next step) is distinct from build proof.
 # Even when no landing can start, origin alone cannot vouch for a completed build.
@@ -4190,6 +4235,8 @@ try:
     if not text:
         dirs = [os.environ.get("CLAUDE_CONFIG_DIR") or "", os.path.join(os.path.expanduser("~"), ".claude")]
         hits = [p for d in dirs if d for p in glob.glob(os.path.join(d, "projects", "*", st["session"] + ".jsonl"))]
+        if not hits:
+            raise ValueError("its session's transcript was not found here")
         with open(hits[0]) as f:
             for line in f:
                 row = json.loads(line)
@@ -4209,9 +4256,36 @@ try:
                            session=st.get("session"), intent=handover.prepared_intent(wt))
     next_branch = branch if common.ending(text)[0] == "pending" and handover.recorded_next(
         state, repo, branch, st.get("session"), queue) else None
-    approved = bool(text) and not handover.judge(text, facts, common.ending, next_branch=next_branch)
-except Exception:
+    refusal = handover.judge(text, facts, common.ending, next_branch=next_branch) if text else ""
+    # `ask`: refused for an owner's question alone, decided here on the whole refusal (the settle reads the code,
+    # never the cut text). The judge returns its first refusal, and the owner's questions come before the closing
+    # line and the brief's open steps: judge again without the questions an answer can settle, so unfinished work
+    # stays unproved and is named first. Not questions: an item answered with a hold ("(answered: …)", no answer
+    # will come) and a scaffold blank (keel cards none). Never with a recorded next step (settle_built would take it
+    # and card no question), nor for a vendor build its own hand-over refused for anything but the same question
+    # or a missing hand-over (a fence refusal, an abnormal ending).
+    code = "judge"
+    if refusal.startswith(("open for ", "its relayed or waiting question", "its last reply stops for ")):
+        keep = [o for o in facts.get("open", []) if "(answered:" in o or "(a scaffold blank)" in o]
+        rest = handover.judge(text, dict(facts, open=keep, asked=[]), common.ending, next_branch=next_branch)
+        vlaunch = str(st.get("launch") or "") if st.get("mode") == "vendor" else ""
+        if rest and not rest.startswith("its last reply stops for "):
+            refusal = rest if rest == refusal else rest + "; and " + refusal
+        elif handover.recorded_next(state, repo, branch, st.get("session"), queue):
+            pass
+        elif vlaunch and not vlaunch.startswith(tuple("no launch — " + w for w in (
+                "open for ", "its relayed or waiting question", "its last reply stops for ", "no hand-over:"))):
+            pass
+        else:
+            code = "ask"
+    approved = bool(text) and not refusal
+    if not text:
+        say("unread", "its last reply could not be read")
+    elif refusal:
+        say(code, refusal)
+except Exception as exc:
     approved = False
+    say("error", str(exc) or type(exc).__name__)
 print("%s %d" % (tip, 1 if approved else 0))
 PY
 }
@@ -4372,10 +4446,17 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
         else
           local tip_on=""; tip_on=$(_head_origin_tip)
           local vtip="${tip_on%% *}" von="${tip_on##* }"
+          # the park names which proof failed (the proof's own record), never the bare word; a clean tip on origin
+          # whose only refusal is an owner's question settles built with code ask, as the Claude road below does
+          # (unproved-reason: the case that found it, a Codex builder's S15, was this road)
+          local vcode="" vwhy="" vq=0; [ ! -s "$state.proof-why" ] || IFS=$'\t' read -r vcode vwhy < "$state.proof-why"
+          [ "$von" = 1 ] || [ "$vcode" != ask ] || [ -z "$vtip" ] || vq=1
           if [ "$von" = 1 ] && [ -n "$vtip" ]; then
             vend_args=(--outcome built --tip "$vtip" --tip-on-origin)
+          elif [ "$vq" = 1 ]; then
+            vend_args=(--outcome built --tip "$vtip" --tip-on-origin --code ask --why "$vwhy")
           else
-            vend_args=(--outcome failed --cls unfinished --code unproved --park --why "its build completion could not be proved")
+            vend_args=(--outcome failed --cls unfinished --code unproved --park --why "its build completion could not be proved${vwhy:+: $vwhy}")
           fi
         fi
       fi
@@ -4511,7 +4592,27 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
     return "$erc"
   fi
   rm -f "$specf"
-  if [ "$on" = 1 ] && [ -n "$tip" ]; then
+  # Which proof failed, from the proof's own record (`_head_origin_tip`'s "$state.proof-why"). A clean tip on origin
+  # whose last reply the judge refused only for an owner's question (code ask: `_head_origin_tip` decides it on the
+  # whole refusal, says which items are no question and records any other refusal first) is built work waiting on
+  # an answer: the built settle with code ask (dispatch-queue's asked_built: carded at once, woken by the answer).
+  # Every other refusal parks unproved and names its reason; a ⚠ stop too, which no answer-store row need wake.
+  # Before this, each read "could not be proved" with no wake, so a finished build that asked D-items sat parked
+  # until a person found it (unproved-reason, 2026-12-15).
+  local pcode="" pwhy="" uwhy="its build completion could not be proved" owner_q=0
+  [ ! -s "$state.proof-why" ] || IFS=$'\t' read -r pcode pwhy < "$state.proof-why"
+  [ -z "$pwhy" ] || uwhy="$uwhy: $pwhy"
+  # a build its own review gate refused (fixable: findings open) is unfinished work, whatever it asked
+  if [ "$on" != 1 ] && [ "$pcode" = ask ] && [ -n "$tip" ] && [ -z "${ho_decline_fixable:-}" ]; then owner_q=1; fi
+  if [ "$owner_q" = 1 ]; then
+    # the owner's question is the park's reason and the record's note, whatever refusal was written first (a no
+    # hand-over note would card "/finish" beside the queue's question)
+    local m="$mode"; [ "$yolo" = 1 ] && m=yolo; [ "$handed" = 1 ] && m=handed
+    declined "$pwhy"
+    ho_judged=1
+    [ "${ho_decline_code:-}" = ask ] || { ho_decline_code=ask; ho_decline_reason="$pwhy"; ho_decline_fixable=""; }
+  fi
+  if [ -n "$tip" ] && { [ "$on" = 1 ] || [ "$owner_q" = 1 ]; }; then
     # The judge ran before this settle. Carry its refusal in the same write as the built park,
     # including when the queue home is down and this word waits in the outbox.
     [ -z "$ho_decline_reason" ] || decline_args=(--code "$ho_decline_code" --why "$ho_decline_reason")
@@ -4520,10 +4621,10 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
       --outcome built --tip "$tip" --tip-on-origin ${decline_args[@]+"${decline_args[@]}"} "${qctx[@]}"); erc=$?
   else
     local m="$mode"; [ "$yolo" = 1 ] && m=yolo; [ "$handed" = 1 ] && m=handed
-    [ "${ho_declined:-0}" = 1 ] || declined "its build completion could not be proved"
+    [ "${ho_declined:-0}" = 1 ] || declined "$uwhy"
     ho_judged=1
     eout=$(python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" \
-      --outcome failed --cls unfinished --code unproved --park --why "its build completion could not be proved" "${qctx[@]}"); erc=$?
+      --outcome failed --cls unfinished --code unproved --park --why "$uwhy" "${qctx[@]}"); erc=$?
   fi
   [ -z "$eout" ] || printf '%s\n' "$eout"
   _stale_salvage "$eout"

@@ -4015,6 +4015,10 @@ def vendor_said(op, result):
         # park-prevention S2 (R8): its sweep reads the tip's CI and queues it again; a card only past the bound
         return ("parked on its wake `%s` (%s): the sweep queues it again once that is proved, a card asks a person "
                 "after %d hours" % (op["park"]["wake"], op.get("code"), hold_mod().WAKE_BOUND // 3600))
+    if op.get("op") == "settle" and result == "parked" and asked_built(op):
+        # unproved-reason: a built settle the judge parked as the owner's question carries no park key of its own;
+        # the answer wakes it, never a person's --person
+        return "parked for the owner's answer (ask): the answer starts it again"
     if (op.get("op") == "settle" and result == "parked" and op.get("outcome") != "ended"
             and _as_dict(op.get("park")).get("wake") != "answer"):
         return "parked for a person (%s): `dispatch <branch> --person` queues it again" % (op.get("code") or "its end")

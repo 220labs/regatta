@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- unproved-reason (2026-12-15): a build whose completion proof fails no longer parks on the bare words "its build
+  completion could not be proved". `_head_origin_tip` leaves its refusal in `<state>.proof-why` (dirty, origin,
+  unread, judge, error; worded in `handover.next_action`'s phrases, a hung git included), and both settle roads, the
+  Claude build's and a vendor build's fallback, append it to the park's why. On both roads a clean tip on origin
+  whose last reply the hand-over judge refused only for an owner's question ("open for the owner", "its last reply
+  stops for", an unanswered relayed or waiting question: queue_declined's prefixes; judged again without the
+  questions, so an open brief step or a cut closing line still parks unproved, named first) settles built with code
+  ask (dispatch-queue's `asked_built`: carded at once, woken by the answer) instead of an unproved park with no
+  wake; the run record's note names the same question. An item already answered with a hold, and a ⚠ stop, still
+  park unproved, now named. 19 unproved ends since 2026-12-06 (9 still parked on 2026-12-15) read as one park; most
+  were a finished build handing over D-items, a ⚠ stop or a brief's open step.
 - clock: helm's scope-console job (`dev.regatta.helm.scope-console`, every 5 min) is a script job by default, so
   `clock check` no longer fails it as an agent-run calendar job (scope-console S3). An overlay that sets its own
   `wharf-runs/clock-scripts` adds the label there before the job is installed.
@@ -16,6 +27,11 @@
   main that moves elsewhere keeps it. `--verify` and autofinish-run's handover receipts match the commit alone,
   any fork: they ask whether a branch's head passed before it lands. An autofinish-run started before this landed
   holds the old reader and refuses a new receipt (fail-safe) until it restarts.
+
+- unproved-reason: `builder-host` copies `regatta/owner` into a vendor builder's config dir. Without it a builder's
+  `asklib.owner()` reads "owner", so a D-item "Relayed from <owner>" reads unsettled, keel reopens it and the
+  hand-over judge refuses the build (a Codex builder's S15, 2026-12-14). Each builder takes it at its next
+  `builder-host make`, which `check` shows as owed until then; it also addresses the builder's closing lines.
 
 - lookout-unknown-sub (2026-12-13): `dispatch-queue has --repo R --each` answers the branches on stdin, a JSON line
   each (`branch`, `rc`, `line`, as `has --branch` answers it), from one read of each store, for keel's lookout, which

@@ -3579,6 +3579,55 @@ check "$(qe_road vendor '' "$(printf 'Built half; D2 asked.\n\nRELAYED TO sk-1 �
 check "$(qe_road '' '' "$(printf 'RELAYED TO sk-1 — docs/x.md D2: which road')")" "" "  the headless road, the same reply: removed, as before (it reads no closing line)"
 check "$(qe_road rc done)" "" "  queue_ended rc, closing done: removed"
 check "$(qe_road rc 'relayed x')" "" "  a closing word that is no plain word is not passed on: removed"
+# unproved-reason (2026-12-15): a clean vendor end whose hand-over spec is refused sends `ended` the settle that names
+# its failed proof. This fixture's entry is pre-ledger, which any vendor end removes whatever its words, so the cases
+# read the words dispatch sends, through a recording stand-in before the real queue; test_queue_keeps.py settles the
+# same words on a ledger job (parked unproved; parked built, woken by the answer, and vendor_said)
+cat > "$T/qrec.py" <<'PY'
+import os, sys
+with open(os.environ["QREC_LOG"], "a") as f:
+    f.write("\x1f".join(sys.argv[1:]) + "\n")
+os.execv(sys.executable, [sys.executable, os.environ["QREC_Q"]] + sys.argv[1:])
+PY
+cat > "$T/qsent.py" <<'PY'
+import sys
+words = [ln.rstrip("\n").split("\x1f") for ln in open(sys.argv[1]) if ln.startswith("ended\x1f")]
+a = words[-1] if words else []
+val = lambda flag: a[a.index(flag) + 1] if flag in a else "-"
+print("\x1f".join((val("--outcome"), val("--code"), "park" if "--park" in a else "-", val("--why"))))
+PY
+qe_sent() {   # REPO: queue_ended vendor on a clean record of REPO's entry; prints OUTCOME CODE PARK WHY as sent to `ended`
+  : > "$T/qrec.log"
+  QREC_LOG="$T/qrec.log" QREC_Q="$QB" bash "$T/qended-run.sh" "$T/qended.sh" "$T/qrec.py" "$1" $RB s-qe "$T/qe-state.json" \
+    "$T/launchctl" "$B/dispatch" vendor "$B/../../regatta/hooks" > "$T/qe-output" 2>&1 \
+    || { echo "queue_ended fixture failed"; cat "$T/qe-output"; }
+  python3 "$T/qsent.py" "$T/qrec.log"
+}
+# here its worktree moved past the record's tip
+qreset; rl run $RB s-qe "$T/repo" > /dev/null
+python3 -c 'import json, sys
+print(json.dumps({"session": "s-qe", "repo": sys.argv[1], "branch": sys.argv[2], "mode": "vendor", "outcome": "clean",
+                  "tip": "0" * 40, "turns": 1, "exit": 0, "last_answer": "Built."}))' "$T/repo" "$RB" > "$T/qe-state.json"
+IFS=$'\x1f' read -r QEO QEC QEP QEWHY <<<"$(qe_sent "$T/repo")"
+[ "$QEWHY" != "its build completion could not be proved: the worktree moved past its vendor build tip" ] || QEWHY=named
+check "$QEO $QEC $QEP $QEWHY" "failed unproved park named" \
+  "  queue_ended vendor, a clean end its proof refused: parked unproved, naming which proof failed (unproved-reason)"
+# the landing review: a clean pushed tip whose only refusal is the owner's D-item settles built with code ask (woken by
+# the answer), never unproved
+VQ="$T/vqrepo"; git init -q -b main "$VQ"
+(cd "$VQ" && echo x > f && git add f && git commit -qm init && git checkout -qb "$RB" && mkdir docs &&
+  printf '# Export — design\n\nWritten by `architect`\n\n- **D1 — Where the export job runs.**\n  - A — rent a cloud VM\n  - B — a cron job on the node\n\n  Reversible: no\n\n  ➤ Recommended: B\n\n  ➤ Answer:\n' > docs/qe-asked.md &&
+  git add docs && git commit -qm asked)
+qreset; rl run $RB s-qe "$VQ" > /dev/null
+python3 -c 'import json, subprocess, sys
+tip = subprocess.run(["git", "-C", sys.argv[1], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+print(json.dumps({"session": "s-qe", "repo": sys.argv[1], "branch": sys.argv[2], "mode": "vendor", "outcome": "clean",
+                  "tip": tip, "turns": 1, "exit": 0, "last_answer": "Built."}))' "$VQ" "$RB" > "$T/qe-state.json"
+IFS=$'\x1f' read -r QEO QEC QEP QEWHY <<<"$(qe_sent "$VQ")"
+case "$QEWHY" in "open for the owner: docs/qe-asked.md D1"*) QEWHY=asks;; esac
+check "$QEO $QEC $QEP $QEWHY" "built ask - asks" \
+  "  queue_ended vendor, a clean pushed end that asks the owner a D-item: settled built with code ask, naming the D-item (unproved-reason)"
+rm_own "$VQ"
 qreset
 
 echo "  dispatch-rc: the closing word written to the record's own key, end_reason untouched; the watcher and the reaper read it first"
