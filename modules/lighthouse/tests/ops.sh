@@ -2109,5 +2109,10 @@ grep -q "ExecStart=.*bin/ops ingest" "$T/out" && grep -q "OnUnitActiveSec=10min"
 check "$(test -e "$LA/test.ops.ingest.plist" && echo there || echo absent)" "absent" "…no intake plist on Linux either"
 grep -q "ExecStart=.*bin/ops overflow" "$T/out" && grep -q "OnUnitActiveSec=1min" "$T/out"; check "$?" "0" "…and the overflow tick's unit, every minute"
 
+echo "ops land (S23): a fix's riders close on its lead's proof, each with its own comment: tests/ops_land_riders.py"
+python3 "$C/tests/ops_land_riders.py" > "$T/riders.out" 2>&1; rc=$?
+grep -E '^  (ok|FAIL)' "$T/riders.out"
+check "$rc" "0" "ops_land_riders.py: all passed"
+
 echo
 if [ "$fails" = 0 ]; then echo "ops: all ok"; else echo "ops: $fails FAILED"; exit 1; fi

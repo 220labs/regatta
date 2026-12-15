@@ -28,6 +28,14 @@ in a repo fenced here, is held and never touched):
             ops:auto (classify took the label back, or a person did): the desk follows it no further, until classify
             labels it again where no attempt ran (no take, no pull request). S10 adds ops:auto before it takes
             ops:takeable off, so the swap never reads as neither
+  riders    (S23) the merged pull request's body names other bugs of the lead's logbook on `Covers: <ref>[ [<key>]]` or
+            `Duplicate: <ref> of <lead ref>` lines: on the lead's own proof each one the starter's marker comment on
+            the lead (RIDERS_MARK, the seed branch's, the machine account's or the owner's) lists, still open, on the
+            lead's target and naming the lead's file in its `Where:`, joins the followed set as the lead's rider and
+            closes with its own comment (completed, or duplicate naming the lead), watched for a reopen as the lead
+            is; at most helm/bug-group-max of them (`ride`). The lead itself closes only once each named ref is
+            settled: closed, its close spent, or refused for good; an unread one, or a cap that does not read, waits
+            for the next pass. A `Left:` one, one the body does not name, or one the marker does not list stays open
 Every write is the machine account's gh, armed only (`ops arm`), each named and made once. A comment is posted only
 after the issue's comments were read for its marker, so a POST whose reply was lost, or a pass that died before its
 state was saved, never posts twice; a close or reopen whose reply was lost is the desk's when the issue reads so. A
@@ -68,6 +76,21 @@ PART_SHAPES = (("check (nightly 1/3)", "check (nightly 2/3)", "check (nightly 3/
                ("check (nightly the macOS share)", "nightly-linux"))
 PART_PREFIXES = ("check (nightly ", "nightly-linux")
 ENDED = ("closed", "failed", "gone")
+# S23: a fix's pull request body names the related bugs its run fixed (`Covers: <ref>[ [<key>]]`, the brief's `Rider:`
+# line's text after `Covers: `) or found one defect with the lead (`Duplicate: <ref> of <lead ref>`), each at column 0;
+# refs are `<owner>/<name>#<n>` alone. RIDER_LINE is the one form of a carried rider: the seed brief's `Rider:` lines
+# and the starter's marker comment's. The lander (wharf-runs' autofinish) reads the same `Covers:` form, key optional
+NAMED_LINE = re.compile(r"^(Covers|Duplicate):[ \t]*([\w.-]+/[\w.-]+)#([1-9]\d*)"
+                        r"(?:[ \t]*\[[\w-]{1,24}\])?(?:[ \t]+of[ \t]+([\w.-]+/[\w.-]+)#([1-9]\d*))?[ \t]*$", re.M)
+RIDER_LINE = re.compile(r"^Rider:[ \t]*([\w.-]+/[\w.-]+)#([1-9]\d*)(?:[ \t]*\[[\w-]{1,24}\])?[ \t]*$", re.M)
+# the starter's marker comment on a lead whose start carries riders (helm's backlog_start, riders_comment): this line,
+# naming the seed branch, then one RIDER_LINE each. Only the machine account's or the owner's counts
+RIDERS_MARK = re.compile(r"^<!-- helm-riders: (claude/[\w.-]+/[\w./-]+) -->[ \t]*$", re.M)
+GROUP_KEY, GROUP_MAX = "helm/bug-group-max", 4   # helm's limit: the riders one start carries, so one fix closes
+# S23: the first parts of a repo path a Where may name with no extension (`modules/helm/bin/backlog`); any other word
+# with a `/` names a file only when its last part has one (`Mac/Linux`, `and/or`, `S10/S19` name none)
+WHERE_ROOTS = ("modules", "docs", "bin", "lib", "libexec", "hooks", "tests", "scripts", "src", "settings",
+               ".github", ".circleci", ".claude")
 
 
 def state_file(o):
@@ -272,6 +295,81 @@ def head_fields(body):
         out[k] = v.strip()
     return out if "Repo" in out else None
 
+
+def where_files(where):
+    """The files a head's `Where:` names, in order, each once. A word (split at blanks, quotes, backticks, brackets,
+    commas and semicolons) names one when it holds a `/` between plain parts and either its last part has an extension
+    (`bin/parse.py`) or its first is a WHERE_ROOTS root (`modules/helm/bin/backlog`); its `:<line>`, a `#` anchor, a
+    leading `./`, a trailing `/` and closing punctuation are dropped. A glob, a URL, a `..` and prose with a slash
+    (`Mac/Linux`, `read/write`) name no file. The first is the bug's own file, which S23's group shares: helm's starter
+    picks a lead's riders by it, the desk checks them so. (bin/ops' named_paths reads paths for the publish check,
+    where a word like `Mac/Linux` costs nothing; this one must not group by one.)"""
+    out = []
+    for tok in re.split(r"[\s,;()\[\]{}<>`'\"]+", str(where or "")):
+        if "://" in tok or "*" in tok or "?" in tok:
+            continue
+        p = re.sub(r"#.*$", "", tok)
+        p = re.sub(r"[.,:;!]+$", "", p)
+        p = re.sub(r":\d+(?:[-:]\d+)*$", "", p)
+        p = re.sub(r"^(?:\./)+", "", re.sub(r"[.,:;!]+$", "", p)).rstrip("/")
+        parts = p.split("/")
+        if len(parts) < 2 or not all(re.fullmatch(r"[\w.-]+", x) for x in parts) or {".", ".."} & set(parts):
+            continue
+        if not (re.search(r"[^.]\.[A-Za-z][A-Za-z0-9]{0,7}$", parts[-1]) or parts[0] in WHERE_ROOTS):
+            continue
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def read_group_max(common):
+    """(n, None) of GROUP_KEY, helm's limit on the riders one start carries (default GROUP_MAX); (None, why) when it
+    does not read or is no whole number of ASCII digits. The one reader: helm's starter (bug_group_max, through bin/ops),
+    the desk (ride) and the lander (wharf-runs' autofinish, which loads this file) judge by it alike. An unread cap
+    carries no rider, grows no fix's size cap, and the desk waits on it rather than refuse a named rider for good."""
+    try:
+        words, why = common.config_read(GROUP_KEY)
+    except (OSError, ValueError, UnicodeError, AttributeError):
+        return None, "%s did not read" % GROUP_KEY
+    if why:
+        return None, "%s did not read" % GROUP_KEY
+    v = " ".join(words or []).strip() or str(GROUP_MAX)
+    if not re.fullmatch(r"[0-9]+", v):
+        return None, "%s is not a whole number" % GROUP_KEY
+    return int(v), None
+
+
+def carried(comments, branch, trusted):
+    """{(slug folded, n)} the newest riders marker (RIDERS_MARK) of seed BRANCH lists among an issue's COMMENTS, only a
+    TRUSTED login's (the machine account's or the owner's); an empty set where none does."""
+    want = {x.casefold() for x in trusted if isinstance(x, str) and x}
+    out = set()
+    for c in comments or []:
+        body = str((c or {}).get("body") or "").replace("\r\n", "\n")
+        m = RIDERS_MARK.search(body)
+        if not m or m.group(1) != branch or str(((c.get("user") or {}).get("login")) or "").casefold() not in want:
+            continue
+        out = {(s.casefold(), int(n)) for s, n in RIDER_LINE.findall(body)}   # the newest marker wins
+    return out
+
+
+def named(body, slug, number):
+    """[[role, n]] of the bugs a merged pull request's BODY names (S23), body order, each once: `covers` and
+    `duplicate` lines whose ref is an issue of the lead's own logbook SLUG other than the lead (NUMBER); a
+    `Duplicate:` only of this lead. Any other line (`Left:`, a ref elsewhere) names nothing."""
+    out, seen = [], set()
+    for m in NAMED_LINE.finditer(str(body or "").replace("\r\n", "\n")):
+        role, ref_slug, n = m.group(1).lower(), m.group(2), int(m.group(3))
+        if ref_slug.casefold() != str(slug).casefold() or n == int(number) or n in seen:
+            continue
+        if role == "duplicate" and not (m.group(4) and m.group(4).casefold() == str(slug).casefold()
+                                        and int(m.group(5)) == int(number)):
+            continue
+        if role == "covers" and m.group(4):
+            continue   # `Covers: <ref> of …` is no line of the brief's
+        seen.add(n)
+        out.append([role, n])
+    return out
 
 
 def filer_of(issue, me, owner):
@@ -520,14 +618,123 @@ class Pass:
         if run is None:
             return self.note(key, b, "waiting", why=why)
         n = int(b.get("reopened") or 0)
-        text = ("Closed on proof: its pull request %s merged, its landed commit %s is on %s, and main's scheduled check "
-                "passed on every part at a commit holding it: %s.%s" % (b.get("pr_url"), str(b["landed"])[:12], b["base"],
-                                                                         run.get("html_url"), self.spend(b)))
+        facts = ("its landed commit %s is on %s, and main's scheduled check passed on every part at a commit holding it: "
+                 "%s." % (str(b["landed"])[:12], b["base"], run.get("html_url")))
+        reason = "completed"
+        if b.get("role") == "duplicate":
+            text, reason = "Closed as a duplicate of %s, on its proof: its pull request %s merged, %s" % (
+                b.get("lead_ref"), b.get("pr_url"), facts), "duplicate"
+        elif b.get("lead"):
+            text = "Closed on proof with %s: its pull request %s fixed this bug too (`Covers:`) and merged, %s" % (
+                b.get("lead_ref"), b.get("pr_url"), facts)
+        else:
+            text = "Closed on proof: its pull request %s merged, %s%s" % (b.get("pr_url"), facts, self.spend(b))
         b["proof"] = run.get("html_url")
+        if not b.get("lead"):
+            self.ride(key, b, tslug)   # S23: the bugs its pull request names close on this same proof
+            owed = self.unsettled(b)
+            if owed:
+                # the lead closes last: once closed it is only watched, so a rider left unjudged here never would be
+                return self.note(key, b, "waiting", what="riders", why="its riders are not settled (%s)" % ", ".join(owed))
         if self.comment(key, b, "close comment:%d" % n, text) and self.act(
-                key, b, "close:%d" % n, "PATCH", "repos/%s/issues/%d" % (b["slug"], b["number"]), {"state": "closed", "state_reason": "completed"}):
+                key, b, "close:%d" % n, "PATCH", "repos/%s/issues/%d" % (b["slug"], b["number"]), {"state": "closed", "state_reason": reason}):
             self.end(key, b, "closed", "closed", run=run.get("html_url"))
         return None
+
+    def ride(self, key, b, tslug):
+        """S23: each bug lead B's merged pull request names (`named`, read at its merge) and the starter's marker on the
+        lead lists (`carried`, read once) joins the followed set as its rider and closes on the lead's proof (close, its
+        own comment and state reason), once: B's `rode` keeps each ref's outcome, so a later pass, a reopen's second
+        close or a write that failed never judges it twice. A ref whose issue, or the lead's comments or the cap, does
+        not read is judged on the next pass, nothing recorded. At most read_group_max riders, in body order."""
+        rode = b.setdefault("rode", {})
+        todo = [(role, n) for role, n in b.get("named") or [] if "%s#%d" % (b["slug"], n) not in rode]
+        if not todo:
+            return
+        cap, why = read_group_max(self.o.common)
+        if cap is None:
+            return self.note(key, b, "waiting", what="rider cap", why="its riders wait: %s" % why)
+        if "carried" not in b:
+            try:
+                cs = self.o.gh_lines("repos/%s/issues/%d/comments?per_page=100" % (b["slug"], b["number"]))
+            except self.o.Refused:
+                return self.note(key, b, "unread", what="riders marker", why="the lead's riders marker")
+            b["carried"] = sorted("%s#%d" % x for x in carried(cs, b.get("branch"), getattr(self, "trusted", ())))
+        listed = {x.casefold() for x in b["carried"]}
+        for role, n in todo:
+            ref = "%s#%d" % (b["slug"], n)
+            if sum(1 for v in rode.values() if v in ("covers", "duplicate")) >= cap:
+                rode[ref] = "refused: past %s (%d)" % (GROUP_KEY, cap)
+                self.ev(key, b, "rider refused", rider=ref, why=rode[ref])
+                continue
+            rk = "%s#%d" % (b.get("repo"), n)
+            old = self.bugs.get(rk)
+            # an entry with no attempt (classify took its label back, `gone` with no take and no pull request) is free
+            # to ride, as take_up reads it never tried; one taken, linked, another's rider, closed or failed is not
+            why = "not on the lead's riders marker" if ref.casefold() not in listed else \
+                "followed on its own road" if old is not None and unattempted(old) is None and (
+                    old.get("taken_at") or old.get("pr") or old.get("lead") or old.get("state") in ENDED) else None
+            why = why or self.rider_why(b, n)
+            if why is None:
+                continue   # unread: the next pass asks again
+            if why:
+                rode[ref] = "refused: %s" % why
+                self.ev(key, b, "rider refused", rider=ref, why=why)
+                continue
+            # in place: a candidate the desk labelled (followed, never taken) is that dict in this pass's own list
+            r = self.bugs.setdefault(rk, {})
+            for k in ("done", "tries", "verdict_ts", "gone_at", "why"):
+                r.pop(k, None)
+            r.update(slug=b["slug"], number=n, repo=b.get("repo"), target=b.get("target"), lead=key, role=role,
+                     lead_ref="%s#%d" % (b["slug"], b["number"]), pr=b["pr"], pr_url=b.get("pr_url"),
+                     branch=b.get("branch"), base=b["base"], landed=b["landed"], merged_at=b.get("merged_at"),
+                     after=b.get("after"), whole_after=b.get("whole_after"), since=int(self.now), state="landed")
+            rode[ref] = role
+            self.ev(rk, r, "rides", lead=key, role=role)
+            self.close(rk, r, tslug)
+
+    def unsettled(self, b):
+        """The refs lead B names that are not settled yet (S23), body order: one never judged (unread), or a rider still
+        open whose close is not spent. Settled: refused for good, or a rider closed, gone, failed or past WRITE_DAYS of
+        tries of its close."""
+        out = []
+        for _role, n in b.get("named") or []:
+            ref = "%s#%d" % (b["slug"], n)
+            v = (b.get("rode") or {}).get(ref)
+            if isinstance(v, str) and v.startswith("refused"):
+                continue
+            r = self.bugs.get("%s#%d" % (b.get("repo"), n)) if v else None
+            if v and (r is None or r.get("state") in ENDED):
+                continue   # a rider closed, gone or failed (or its entry no longer kept)
+            t = (r or {}).get("tries") or {}
+            if any(k.startswith("close") and self.now - x[0] > WRITE_DAYS * 86400 for k, x in t.items()):
+                continue   # its close spent: a person's now, as any spent write is
+            out.append(ref)
+        return out
+
+    def rider_why(self, b, n):
+        """Why issue N of lead B's logbook may not close as its rider ('' when it may; None when it does not read): it
+        must be an open bug, no alarm, neither failed nor another run's (ops:auto), its head on the lead's target and
+        its `Where:` naming the lead's file (`lead_head`, read at the merge). A recheck of what may have changed since
+        the start: what the starter carried at all (its class, the desk's gate, the Course's word) is its marker's
+        list, which ride judges first, so a body naming a bug the start never carried closes nothing."""
+        o, head = self.o, b.get("lead_head") or {}
+        if not head.get("file"):
+            return "the lead's Where names no file"
+        try:
+            issue = o.gh_json("repos/%s/issues/%d" % (b["slug"], n))
+        except o.Refused:
+            return None
+        if not isinstance(issue, dict) or not str(issue.get("repository_url") or "").lower().endswith(
+                "/repos/" + b["slug"].lower()) or "pull_request" in issue:
+            return "no issue of the lead's logbook"
+        low = {str(x.get("name") if isinstance(x, dict) else x).lower() for x in issue.get("labels") or []}
+        h = head_fields(issue.get("body"))
+        return ("not open" if issue.get("state") != "open" else "not a bug" if "bug" not in low
+                else "an alarm" if low & set(getattr(o, "ALARM_KINDS", ())) else "labelled %s" % o.FAILED if o.FAILED in low
+                else "another run has it (%s)" % o.AUTO if o.AUTO in low else "its head does not read" if h is None
+                else "another target" if h.get("Repo") != head.get("repo")
+                else "its Where names another file" if head["file"] not in where_files(h.get("Where")) else "")
 
     def one(self, key, b, tslug):
         o = self.o
@@ -543,6 +750,9 @@ class Pass:
                 b["done"]["close:%d" % int(b.get("reopened") or 0)] = True
                 return self.end(key, b, "closed", "closed", run=b["proof"], readback=True)
             return self.end(key, b, "gone", "gone", why="closed, not by the desk")
+        if b.get("lead"):
+            # S23: a rider follows its lead's merged pull request alone: no label, link or cost of its own
+            return self.close(key, b, tslug)
         if o.FAILED in low:
             b["why"] = "labelled %s by hand" % o.FAILED
             return self.end(key, b, "failed", "failed", why=b["why"])
@@ -584,6 +794,12 @@ class Pass:
                 self.ev(key, b, "merged", pr=b["pr"])
         if not b.get("landed"):
             return self.note(key, b, "waiting", why="the merge names no landed commit")
+        if "named" not in b:
+            # S23: what the merged body names, and the lead's own head its riders are judged against, read once
+            h = head_fields(issue.get("body")) or {}
+            files = where_files(h.get("Where"))
+            b.update(named=named(pr.get("body"), b["slug"], b["number"]),
+                     lead_head={"repo": h.get("Repo"), "file": files[0] if files else None})
         return self.close(key, b, tslug)
 
     def due(self, key, b, reg, repos, host):

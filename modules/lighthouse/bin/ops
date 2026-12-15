@@ -159,9 +159,11 @@ unlabelled where they apply. A run's cost written back is a row of its own: ts, 
 verdict's ts), pr and run_cost_usd (the growth since the last such row), which week_cap sums. Never a title, a body, a
 path the text names or an address: the issue's words reach the gate and nothing else.
 The land row (S7, the log dir's ops-land.jsonl), one an event: ts, key, repo, number, target, state, event (taken,
-linked, merged, closed, reopened, failed, gone, waiting, held, unread, would, spent, or a write's name: pr label, taken
-comment, linked comment, close, close comment, reopen, reopen comment, fail comment, fail label), armed, and why, pr,
-run, what or error where they apply; its state, ops-land.json, a bug a key, kept LAND_KEEP_DAYS after its end.
+linked, merged, closed, reopened, failed, gone, waiting, held, unread, would, spent, S23's rides and rider refused, or a
+write's name: pr label, taken comment, linked comment, close, close comment, reopen, reopen comment, fail comment, fail
+label), armed, and why, pr, run, what or error where they apply, and S23's lead and role (a rides row, the rider's
+own key) or rider (a rider refused row, on the lead's key); its state, ops-land.json, a bug a key, kept LAND_KEEP_DAYS
+after its end.
 
 Tests: tests/ops.sh; the pick's own cases are wharf's tests/test_ci_provider.sh; the board's row is
 helm's tests/test_helm.sh.
@@ -2447,8 +2449,11 @@ def place_of(key, reg):
 TAKEABLE, AUTO, FAILED = "ops:takeable", "ops:auto", "ops:failed"
 TAKE_GAP = 86400          # s between the two verdicts that make a bug takeable (the backlog's two sorts a day apart)
 CAND_KEEP = 7 * 86400     # s a candidate is kept while its repo's intake state is missing (a read that failed), then dropped
-# the filer's head and who filed it: lib/ops_land.py's pure readers, named here as classify reads them
+# the filer's head and who filed it: lib/ops_land.py's pure readers, named here as classify reads them; where_files, the
+# files a head's Where names, for helm's starter (S23: a lead's riders share its file), which loads this module as a peer
 HEAD_KEYS, head_fields, filer_of = ops_land.HEAD_KEYS, ops_land.head_fields, ops_land.filer_of
+where_files = ops_land.where_files
+read_group_max = ops_land.read_group_max   # S23: helm/bug-group-max's one reader, for helm's starter as for the desk
 
 
 def owner_login():

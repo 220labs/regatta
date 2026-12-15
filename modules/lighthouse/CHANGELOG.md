@@ -61,6 +61,13 @@
   the fix (started, seeded and waiting, in flight, or which assignment starts it). Labels none: the first build's
   `desk:go` and `desk:wants-go` are gone with its kept briefs and retries (D4: A). `tests/ops_prs.sh`.
 
+- issue-loop S23: `ops land` closes each bug a lead's merged pull request names `Covers:` (completed) or `Duplicate:
+  <ref> of <lead>` (duplicate, its comment naming the lead) on the lead's own proof, each with its own comment and read
+  back, and watches it for a reopen as the lead is; only one the starter's marker on the lead lists (the seed branch's,
+  the machine account's or the owner's), an open bug of the lead's logbook and target whose `Where:` names the lead's
+  file, at most `helm/bug-group-max`. The lead closes after every named ref is settled; an unread rider, marker or cap
+  waits for the next pass, and a rider entry that ended with no attempt may ride. `ops`' `where_files` is the one
+  reader of a head's files (file-like words only), and `read_group_max` the one reader of the cap (ASCII digits).
 - pr-desk S1 (`ops prs`, `lib/ops_prs.py`, `docs/pr-desk-2026-12-14.md`): the desk's pull-request round, run after
   `ops land` in the 10-minute ingest job while `lighthouse/prs.json` exists (lock-free `--dry-run` and the owner's
   attended `--round URL` in a session). Each open pull request a query finds gets one read-only `claude -p` round on
