@@ -88,6 +88,16 @@
   for itself (`rc` 5, a refusal's or a torn store's own code), and a store whose read raised answers so for every
   branch that reaches it, never "no entry" for the branches after the first.
 
+- `dispatch`: an interactive dispatched run now merges `"permissions":{"denyInsteadOfPrompting":true}` into its
+  single `--settings` JSON (`{"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}`) in
+  `runner_text` (covering both the live screen launch and `--start --dry-run`), so a tool call that would raise a
+  permission prompt is refused rather than left waiting at an unattended terminal: a backstop to plumb's
+  `attention.py`, which already refuses an unattended run's prompts, where that hook is missing or fails. Under the
+  key a streak of refusals ends the turn, auto mode's billed-classifier fallback refuses every classified call, and
+  an EnterWorktree outside the run's own repo's `.claude/worktrees/` is refused (no hook may answer that ask), read
+  from the CLI's code, not probed live. Attended sessions and headless `-p` launches (which have no interactive
+  prompt to wait on) are unchanged.
+
 - agy-fence-domain (2026-12-14): the owner's Antigravity block in its slot-share `runs.json` is refreshed whatever a
   sweep's length. `dispatch-rc refresh_soon` (cheap: two file reads, a non-blocking lock, at most one detached
   `refresh`) is now called at every count (`peer_slots`, the pending poll's minute room check too) and by a ticker

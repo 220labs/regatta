@@ -1274,7 +1274,9 @@ has "$T/err" "cannot be told (fails closed)" "  saying why"
 # the fired spawn's own worktree, made above: as git lists it
 WTS=$(git -C "$T/repo" worktree list --porcelain | sed -n 's/^worktree //p' | grep '/spawn$' | head -1)
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$WTS" "finish · spawn" --dry-run > "$T/out" 2>&1; check "$?" "0" "a --start on a reviewed spawn's worktree: judged and let through"
-check "$(grep -o -- '--settings [^ ]*' "$T/out" | tr '\n' ' ')" '--settings \{\"remoteControlAtStartup\":false\} ' "  and started with no inward --settings: its one is the Remote Control switch-off"
+check "$(python3 -c 'import shlex, sys; line = next((l for l in open(sys.argv[1]) if l.startswith("exec env ")), ""); toks = shlex.split(line); vals = [toks[i + 1] for i, t in enumerate(toks) if t == "--settings" and i + 1 < len(toks)]; print(len(vals), *vals)' "$T/out")" \
+  '1 {"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}' \
+  "  and started with no inward --settings: its one merges Remote Control off and denyInsteadOfPrompting"
 (cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$T/wt-stale" "finish · stale" --dry-run > /dev/null 2> "$T/err"); check "$?" "2" "  a --start from inside the node on an unvouched tree: refused"
 echo "confidential-reach S6's landing review: whose brief needs the review, whose scope the caller is in"
 s6pl() { ls "$S6LA"/org.example.claude.dispatch.repo."$1".[0-9]*.plist 2>/dev/null; }
@@ -1876,7 +1878,8 @@ print(d.get("mode"), d.get("brief"), " ".join("%s:%s" % (k, type(d.get(k)).__nam
 has "$T/claude.calls" "claude You are an unattended session" "interactive, the prompt first (the tool lists take every word after them)"
 grep -q -- " -p " "$T/claude.calls"; check "$?" "1" "  no -p"
 hasnt "$T/claude.calls" "--remote-control" "no Remote Control (the owner, 2026-12-05: never connected that way)"
-has "$T/claude.calls" '--settings {"remoteControlAtStartup":false} ' "  and none from a login's remoteControlAtStartup either (the owner's pick A, 2026-12-06)"
+has "$T/claude.calls" '--settings {"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}} ' "  its --settings turns Remote Control off and sets permissions.denyInsteadOfPrompting"
+check "$(grep -o -- '--settings' "$T/claude.calls" | wc -l | tr -d ' ')" "1" "  merged into one --settings flag, never a second"
 has "$T/claude.calls" "-n build-demo " "the session named <verb>-<topic> (the owner, 2026-11-01), never run-<topic>: a brief with no tier builds"
 has "$HOME/rc.log" ", name \"build-demo\"; state " "  and its log line names the session"
 has "$T/claude.calls" "--session-id $SID" "the session id is dispatch's, recorded in the run's state"
@@ -4718,6 +4721,7 @@ echo "--start --resume [--fork] (bin/harness V2; option A of the orchestration d
 OLD=11111111-2222-4333-8444-555555555555; NEW=99999999-8888-4777-8666-555555555555
 "$B/dispatch" --start go "$T/repo" "again · demo" --resume $OLD --headless --dry-run > "$T/out" 2>/dev/null
 has "$T/out" " -p go --resume $OLD --model opus" "a plain --resume: claude --resume ID, the id kept"
+hasnt "$T/out" "--settings" "  and the headless dry-run launch passes no --settings (no prompt to wait on)"
 check "$(grep -c -- '--session-id' "$T/out")" "0" "  and no --session-id beside it (claude refuses the pair without a fork)"
 "$B/dispatch" --start go "$T/repo" "again · demo" --resume $OLD --fork --session-id $NEW --headless --dry-run > "$T/out" 2>/dev/null
 has "$T/out" " -p go --session-id $NEW --resume $OLD --fork-session --model" "a fork: the caller's new id, --resume and --fork-session"
@@ -4727,6 +4731,9 @@ has "$T/out" " go --resume $OLD --model" "the visible path takes --resume the sa
 "$B/dispatch" --start go "$T/repo" "finish · vendor-hooks-names" --dry-run > "$T/out" 2>/dev/null
 has "$T/out" "-n finish-vendor-hooks-names " "a landing's session is finish-<topic>, never the run-finish every landing shared"
 hasnt "$T/out" "--remote-control" "  and no Remote Control"
+check "$(python3 -c 'import shlex, sys; line = next((l for l in open(sys.argv[1]) if l.startswith("exec env ")), ""); toks = shlex.split(line); vals = [toks[i + 1] for i, t in enumerate(toks) if t == "--settings" and i + 1 < len(toks)]; print(len(vals), *vals)' "$T/out")" \
+  '1 {"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}' \
+  "  and its dry-run interactive launch carries both --settings keys in one JSON"
 "$B/dispatch" --start go "$T/repo" "principal-council-fences-round-two" --dry-run > "$T/out" 2>/dev/null
 has "$T/out" "-n work-principal-council " "a harness task's name with no verb: work-<topic>, whole words dropped to fit 27"
 "$B/dispatch" --start go "$T/repo" "finish · finish-stale-tip" --dry-run > "$T/out" 2>/dev/null
@@ -4741,6 +4748,7 @@ has "$T/out" "-n work-build-review " "  a slug that starts with a verb's word is
 : > "$T/claude.calls"
 DISPATCH_LOG="$HOME/again.log" "$B/dispatch" --start go "$T/repo" "again · demo" --resume $OLD --headless >/dev/null 2>&1
 has "$T/claude.calls" "claude -p go --resume $OLD --model" "a headless --resume runs claude --resume"
+hasnt "$T/claude.calls" "--settings" "  and the headless launch passes no --settings (no prompt to wait on)"
 RR=$(ls "$HOME"/Library/Logs/claude-weekly/run-seed-runs/*.again-demo.11111111.json 2>/dev/null | head -1)
 check "$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s.get("session"), s.get("resumed_from"))' "$RR" 2>&1)" "$OLD $OLD" \
   "  its record: the session it continued, and resumed_from naming it"

@@ -6112,8 +6112,17 @@ runner_text() {   # PROMPT DIR SESSION-NAME PIDFILE — with $sid set; claude-ho
   # one laptop host; Claude Code 2.1.337), so the run's own --settings turns it off. Flag settings outrank a
   # login's user settings (Claude Code's settings precedence, from its docs, not probed); the owner's own
   # sessions on that host keep the key (the owner's pick A, 2026-12-06).
+  # Also set permissions.denyInsteadOfPrompting in the same --settings JSON (never a second --settings): a
+  # dispatched interactive run has nobody at the terminal, so a call that would prompt is refused rather than
+  # left waiting (Claude Code 2.1.319+; the owner's D9-A, 2026-12-07). It backs up plumb's attention.py,
+  # which already refuses each PermissionRequest of an unattended run (UNATTENDED_DENY), for a login without
+  # that hook or a hook that fails. Its costs, read from the CLI's code and strings, not probed live: a
+  # streak of such refusals ends the turn; under auto mode's billed-classifier fallback every classified call
+  # is refused; and an EnterWorktree outside this repo's own worktree folder is refused, as that ask is
+  # one no hook may answer, so worktree_allow.py's allow no longer reaches it (a run reaches another repo's
+  # worktree by `git -C`/`cd`). Attended sessions keep their own settings; headless -p launches stay unchanged.
   printf ' %q' "${renv[@]}" "${chain[@]}" ${hw[@]+"${hw[@]}"} "${CL[@]}" "$1" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} --model "$model" --effort "$effort" \
-    --permission-mode auto -n "$3" --settings '{"remoteControlAtStartup":false}' --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}"
+    --permission-mode auto -n "$3" --settings '{"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}' --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}"
   echo
 }
 
