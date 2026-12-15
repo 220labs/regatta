@@ -1156,6 +1156,10 @@ box, root = setup("mono-box", ["mono", "secret-x"],
 reg = {"repos": {"mono": {}, "mono/acme": {}, "secret-x": {}}, "scopes": {
     "s-acme": {"repos": ["mono/acme", "secret-x"], "confidential": True}}}
 (box / "registry.json").write_text(json.dumps(reg))
+# the same open repo registered by its absolute path: repo_key spells it relative, so a judge by key alone
+# read it as unlisted (the landing review, 2026-12-15)
+reg["repos"] = {str(root / "mono"): {}, "mono/acme": {}, "secret-x": {}}
+(box / "absolute.json").write_text(json.dumps(reg))
 # The core lists a scope's transcripts archive folder among its paths; an open project holding the
 # archive is no scope's root for that.
 box, root = setup("transcripts-box", ["anchor-a", "a-work", "transcripts"],
@@ -1163,6 +1167,10 @@ box, root = setup("transcripts-box", ["anchor-a", "a-work", "transcripts"],
 reg = {"repos": {"anchor-a": {}, "a-work": {}, "transcripts": {}}, "scopes": {
     "s-owner": {"repos": ["anchor-a", "a-work"], "confidential": True}}}
 (box / "registry.json").write_text(json.dumps(reg))
+# a second confidential scope whose registered repo is not checked out on this host
+reg["repos"]["gone-repo"] = {}
+reg["scopes"]["s-gone"] = {"repos": ["gone-repo"], "confidential": True}
+(box / "gone.json").write_text(json.dumps(reg))
 PYCROSS
 outc=$(HOME="$T/ceiling-box" CLAUDE_REPOS_JSON="$T/ceiling-box/registry.json" runc "$T/ceiling-box/config.json" --week 2026-W10 --write)
 has "fence, enclosing HOME repo: an open project stays named" "$(cat "$T/ceiling-box/reports/2026-W10.md" 2>&1)" "| alpha |"
@@ -1198,6 +1206,23 @@ has "node, no .git inside an open checkout: report refused" "$outm" "confidentia
 grep -q 'reports/crew' "$T/mono-box/projects/mono/.git/info/exclude" 2>/dev/null \
   && bad "node, no .git inside an open checkout: the open repo's exclude untouched" "$(cat "$T/mono-box/projects/mono/.git/info/exclude")" \
   || ok "node, no .git inside an open checkout: the open repo's exclude untouched"
+# An open repo registered by its absolute path is as registered as by its key: the anchor inside it is refused.
+outm=$(HOME="$T/mono-box" CLAUDE_REPOS_JSON="$T/mono-box/absolute.json" runc "$T/mono-box/config.json" --week 2026-W10 --write)
+has "node, no .git inside an open checkout registered by absolute path: report refused" "$outm" "confidential scope 1: ignore protection could not be verified — its report not written"
+[ -e "$T/mono-box/projects/mono/acme/reports" ] \
+  && bad "node, open checkout registered by absolute path: nothing written in the open repo's tree" "$outm" \
+  || ok "node, open checkout registered by absolute path: nothing written in the open repo's tree"
+grep -q 'reports/crew' "$T/mono-box/projects/mono/.git/info/exclude" 2>/dev/null \
+  && bad "node, open checkout registered by absolute path: the open repo's exclude untouched" "$(cat "$T/mono-box/projects/mono/.git/info/exclude")" \
+  || ok "node, open checkout registered by absolute path: the open repo's exclude untouched"
+rm_own "$T/mono-box/projects/mono/acme/reports"
+# A registered repo of another scope not checked out here fails no census: each scope keeps its row and node.
+outg=$(HOME="$T/transcripts-box" CLAUDE_REPOS_JSON="$T/transcripts-box/gone.json" runc "$T/transcripts-box/config.json" --week 2026-W10 --write)
+lacks "fence, a scope's repo not on this host: the census reads whole" "$outg" "scope ownership cannot be read"
+has "fence, a scope's repo not on this host: the other scope keeps its row" "$(cat "$T/transcripts-box/reports/2026-W10.md" 2>&1)" "| (confidential #1) | 2 · 2 min |"
+has "node, a scope's repo not on this host: the other scope's report is written" "$outg" "confidential scope 1: its report written in its node"
+has "node, a scope's repo not on this host: own work remains named" "$(cat "$T/transcripts-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)" "| a-work |"
+rm_own "$T/transcripts-box/projects/anchor-a/reports"
 outt=$(HOME="$T/transcripts-box" CLAUDE_REPOS_JSON="$T/transcripts-box/registry.json" runc "$T/transcripts-box/config.json" --week 2026-W10 --write)
 has "fence, transcripts archive: the open project stays named" "$(cat "$T/transcripts-box/reports/2026-W10.md" 2>&1)" "| transcripts |"
 nr=$(cat "$T/transcripts-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)
@@ -1216,7 +1241,7 @@ for variant in linked-unrelated linked-unrelated-glob; do
   has "node, $variant: own work remains named" "$(cat "$T/parent-box/projects/team/anchor/reports/crew/2026-W10.md" 2>&1)" "| private-work |"
   rm_own "$T/parent-box/projects/team/anchor/reports"
 done
-for registry in registry relative-glob absolute-glob unregistered unregistered-alias absolute-literal unregistered-relative-glob unregistered-absolute-glob unregistered-alias-glob unregistered-bracket-glob unregistered-sub-glob unregistered-sub-absolute-glob unregistered-src-glob unregistered-src-absolute-glob; do
+for registry in registry relative-glob absolute-glob unregistered unregistered-alias absolute-literal unregistered-relative-glob unregistered-absolute-glob unregistered-sub-glob unregistered-sub-absolute-glob unregistered-src-glob unregistered-src-absolute-glob; do
   for variant in config linked explicit; do
     outwt=$(HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/$registry.json" runc "$T/worktree-box/$variant.json" --week 2026-W10 --write)
     for side in a b; do
@@ -1224,6 +1249,20 @@ for registry in registry relative-glob absolute-glob unregistered unregistered-a
       has "node, $registry $variant worktree group: $side's own work remains named" "$nr" "| $side-work |"
       lacks "node, $registry $variant worktree group: mixed project excluded from $side" "$nr" "| mixed |"
       lacks "node, $registry $variant worktree group: mixed opening excluded from $side" "$nr" "/group-open"
+      rm_own "$T/worktree-box/projects/anchor-$side/reports"
+    done
+  done
+done
+# A glob that takes a link (`alias-*` takes alias-b, `alias-?b?` alias-[b], both links to b-work) is never
+# followed: what the link reaches is unread, so the census fails closed (the landing review, 2026-12-15).
+for registry in unregistered-alias-glob unregistered-bracket-glob; do
+  for variant in config linked explicit; do
+    outwt=$(HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/$registry.json" runc "$T/worktree-box/$variant.json" --week 2026-W10 --write)
+    has "fence, $registry $variant: a link the glob takes fails the census" "$outwt" "scope ownership cannot be read"
+    lacks "fence, $registry $variant: the shared report never names the mixed project" "$(cat "$T/worktree-box/reports/2026-W10.md" 2>&1)" "| mixed |"
+    for side in a b; do
+      [ ! -e "$T/worktree-box/projects/anchor-$side/reports" ] \
+        && ok "node, $registry $variant: no named report for $side" || bad "node, $registry $variant: report written for $side" "$outwt"
       rm_own "$T/worktree-box/projects/anchor-$side/reports"
     done
   done
@@ -1241,7 +1280,12 @@ dest_box="$T/destination-worktree-box"
 cp "$dest_box/projects/b-work/.git/info/exclude" "$dest_box/exclude-before"
 for registry in literal relative-glob absolute-glob unregistered unregistered-alias unregistered-relative-glob unregistered-absolute-glob unregistered-alias-glob unregistered-bracket-glob unregistered-sub-glob unregistered-sub-absolute-glob unregistered-src-glob unregistered-src-absolute-glob; do
   outwt=$(HOME="$dest_box" CLAUDE_REPOS_JSON="$dest_box/$registry.json" runc "$dest_box/config.json" --week 2026-W10 --write)
-  has "node, $registry destination worktree: shared anchor refused" "$outwt" "confidential scope 1: its reports folder resolves outside its node — refused"
+  case "$registry" in
+    # a glob taking a link to b-work fails the census before any node is judged
+    unregistered-alias-glob|unregistered-bracket-glob)
+      has "node, $registry destination worktree: no node report, the census failed" "$outwt" "scope ownership cannot be read — no confidential scope's report written" ;;
+    *) has "node, $registry destination worktree: shared anchor refused" "$outwt" "confidential scope 1: its reports folder resolves outside its node — refused" ;;
+  esac
   cmp -s "$dest_box/exclude-before" "$dest_box/projects/b-work/.git/info/exclude" \
     && ok "node, $registry destination worktree: ignore file untouched" || bad "node, $registry destination worktree: ignore file changed" "$outwt"
   [ ! -e "$dest_box/projects/anchor-a/reports" ] \
@@ -1250,7 +1294,7 @@ for registry in literal relative-glob absolute-glob unregistered unregistered-al
   cp "$dest_box/exclude-before" "$dest_box/projects/b-work/.git/info/exclude"
 done
 # An incomplete glob census must anonymize instead of trusting its partial roots (`b-*/src` walks
-# b-work, which it does not take, and meets the link back to it).
+# b-work, which it does not take, and meets a link back to it, which the glob could take below).
 ln -s "$T/worktree-box/projects/b-work" "$T/worktree-box/projects/b-work/cycle"
 outwt=$(HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/unregistered-src-glob.json" runc "$T/worktree-box/config.json" --week 2026-W10 --write)
 has "fence, glob cycle: incomplete ownership says so" "$outwt" "scope ownership cannot be read — confidential projects kept apart, unattributed"
@@ -1262,22 +1306,25 @@ for side in a b; do
     && ok "node, glob cycle: no named report for $side" || bad "node, glob cycle: report written for $side" "$outwt"
 done
 rm_own "$T/worktree-box/projects/b-work/cycle"
-# A link that loops on itself holds no folder; a matched checkout's own tree is never walked, so
-# its size never exhausts the bound (a JS checkout's node_modules) and a loop in it is never met.
+# A link the glob could take is never followed, even one that loops on itself: `b-*/src` walks b-work
+# and could take below b-work/self, so the census fails closed (the landing review, 2026-12-15).
 ln -s self "$T/worktree-box/projects/b-work/self"
+outwt=$(HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/unregistered-src-glob.json" runc "$T/worktree-box/config.json" --week 2026-W10 --write)
+has "fence, a self-loop the glob could take: the census fails closed" "$outwt" "scope ownership cannot be read"
+[ ! -e "$T/worktree-box/projects/anchor-a/reports" ] \
+  && ok "node, a self-loop the glob could take: no named report" || bad "node, a self-loop the glob could take: report written" "$outwt"
+rm_own "$T/worktree-box/projects/anchor-a/reports" "$T/worktree-box/projects/anchor-b/reports"
+# A matched checkout's own tree is never walked, so its size never exhausts the bound (a JS checkout's
+# node_modules) and a link or loop in it is never met.
 python3 -c 'import os, sys
 for n in range(10001): os.makedirs(os.path.join(sys.argv[1], "d%05d" % n))' "$T/worktree-box/projects/b-work/deps-tree"
-for registry in unregistered-src-glob unregistered-relative-glob; do
-  [ "$registry" = unregistered-relative-glob ] && ln -s "$T/worktree-box/projects/b-work" "$T/worktree-box/projects/b-work/cycle"
-  [ "$registry" = unregistered-src-glob ] && mv "$T/worktree-box/projects/b-work/deps-tree" "$T/worktree-box/deps-aside"
-  outwt=$(HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/$registry.json" runc "$T/worktree-box/config.json" --week 2026-W10 --write)
-  [ "$registry" = unregistered-src-glob ] && mv "$T/worktree-box/deps-aside" "$T/worktree-box/projects/b-work/deps-tree"
-  lacks "fence, $registry census: a self-loop or a matched checkout's tree anonymizes nothing" "$outwt" "scope ownership cannot be read"
-  nr=$(cat "$T/worktree-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)
-  has "node, $registry census: own work remains named" "$nr" "| a-work |"
-  lacks "node, $registry census: mixed project excluded" "$nr" "| mixed |"
-  rm_own "$T/worktree-box/projects/anchor-a/reports" "$T/worktree-box/projects/anchor-b/reports"
-done
+ln -s "$T/worktree-box/projects/b-work" "$T/worktree-box/projects/b-work/cycle"
+outwt=$(HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/unregistered-relative-glob.json" runc "$T/worktree-box/config.json" --week 2026-W10 --write)
+lacks "fence, unregistered-relative-glob census: a matched checkout's tree anonymizes nothing" "$outwt" "scope ownership cannot be read"
+nr=$(cat "$T/worktree-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)
+has "node, unregistered-relative-glob census: own work remains named" "$nr" "| a-work |"
+lacks "node, unregistered-relative-glob census: mixed project excluded" "$nr" "| mixed |"
+rm_own "$T/worktree-box/projects/anchor-a/reports" "$T/worktree-box/projects/anchor-b/reports"
 rm_own "$T/worktree-box/projects/b-work/cycle" "$T/worktree-box/projects/b-work/self" "$T/worktree-box/projects/b-work/deps-tree"
 # A checkout git cannot list fails the census: its outside worktree unread, a project holding it
 # would read as the other scope's alone and enter that scope's node report.
@@ -1314,16 +1361,16 @@ reg = json.load(open(os.environ["CLAUDE_REPOS_JSON"]))
 root = os.path.join(os.environ["HOME"], "projects")
 c = {"projects_root": root, "projects": {}}
 census = {}
-got = cr.fence_scopes(c, ["open-a", "beta", "acme.io"], snap=(reg, False), census=census)
+got = cr.fence_scopes(c, os.environ.get("EDGE_PROJECTS", "open-a beta acme.io").split(), snap=(reg, False), census=census)
 print("census failed" if census.get("failed") else "census whole")
 for p, s in sorted(got.items()):
     print("%s -> %s" % (p, "quoted" if s is None else ",".join(sorted(s))))
 PYE
-edge() {  # box registry-json — fence_scopes over open-a, beta and acme.io
+edge() {  # box registry-json [projects] — fence_scopes over the projects (default open-a, beta and acme.io)
   box="$T/edge-$1"
   [ -d "$box/projects" ] || { mkdir -p "$box/projects" && for r in open-a anchor-b beta acme acme.io; do git init -q "$box/projects/$r"; done; mkdir -p "$box/projects/notes"; }
   printf '%s\n' "$2" > "$box/registry.json"
-  HOME="$box" CLAUDE_REPOS_JSON="$box/registry.json" CR_TOOL="$D/bin/crew-report" python3 "$T/edge-scopes.py" 2>&1
+  EDGE_PROJECTS="${3:-open-a beta acme.io}" HOME="$box" CLAUDE_REPOS_JSON="$box/registry.json" CR_TOOL="$D/bin/crew-report" python3 "$T/edge-scopes.py" 2>&1
 }
 two='"s-two": {"repos": ["anchor-b", "beta"], "confidential": true}'
 regs='"repos": {"open-a": {}, "anchor-b": {}, "beta": {}, "acme": {}, "acme.io": {}, "notes": {}}'
@@ -1341,6 +1388,55 @@ oute=$(edge homerepo "{$regs, \"scopes\": {\"s-one\": {\"repos\": [\"acme\", \"n
 has "fence, plain folder under a HOME repo: the census reads whole" "$oute" "census whole"
 lacks "fence, plain folder under a HOME repo: the open project is not the scope's" "$oute" "open-a -> s-one"
 has "fence, plain folder under a HOME repo: another scope keeps its own" "$oute" "beta -> s-two"
+# An open umbrella scope listed before a confidential glob scope hides nothing: each confidential scope
+# is asked alone, so the glob's project, not on disk (a deleted checkout whose sessions are archived),
+# still folds into its scope (the landing review, 2026-12-15).
+oute=$(edge umbrella '{"repos": {"open-a": {}}, "scopes": {"s-all": {"repos": ["*"]}, "s-glob": {"repos": ["client-*"], "confidential": true}}}' "open-a client-x")
+has "fence, an open umbrella listed first: the glob's project is still its scope's" "$oute" "client-x -> s-glob"
+has "fence, an open umbrella listed first: the open project stays quoted" "$oute" "open-a -> quoted"
+# The census prunes a child by name before reading anything about it: a link the glob cannot take (here into
+# a folder no one may enter, standing for a hung mount) is never stat'ed, so it neither hangs nor fails it.
+mkdir -p "$T/locked-box/inner" && chmod 000 "$T/locked-box"
+ln -s "$T/locked-box/inner/mount" "$T/worktree-box/projects/mnt-link"
+cat > "$T/census-reads.py" <<'PYR'
+import importlib.machinery, importlib.util, os
+ld = importlib.machinery.SourceFileLoader("crew_report", os.environ["CR_TOOL"])
+spec = importlib.util.spec_from_loader("crew_report", ld); cr = importlib.util.module_from_spec(spec); ld.exec_module(cr)
+seen, real = [], os.scandir
+class Entry:   # a DirEntry noting each read of the entry itself
+    def __init__(self, e):
+        self._e, self.name, self.path = e, e.name, e.path
+    def __getattr__(self, what):
+        seen.append((self.name, what))
+        return getattr(self._e, what)
+class Listing:
+    def __init__(self, it):
+        self._it = it
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        self._it.close()
+    def __iter__(self):
+        return (Entry(e) for e in self._it)
+class Scandir:   # an object, not a function: pathlib may bind a plain one as a method (regatta's Traps)
+    def __call__(self, path="."):
+        return Listing(real(path))
+os.scandir = Scandir()
+try:
+    found = cr.scope_glob_checkouts({"repos": ["b-*"], "confidential": True})
+finally:
+    os.scandir = real
+print("b-work found" if any(f.endswith("/b-work") for f in found) else "b-work missing")
+print("mnt-link read: " + (",".join(w for n, w in seen if n == "mnt-link") or "never"))
+PYR
+outr=$(HOME="$T/worktree-box" CR_TOOL="$D/bin/crew-report" python3 "$T/census-reads.py" 2>&1)
+has "census, a link the glob cannot take: the glob's own checkout is found" "$outr" "b-work found"
+has "census, a link the glob cannot take: never read" "$outr" "mnt-link read: never"
+outwt=$(HOME="$T/worktree-box" CLAUDE_REPOS_JSON="$T/worktree-box/unregistered-relative-glob.json" runc "$T/worktree-box/config.json" --week 2026-W10 --write)
+lacks "fence, a link the glob cannot take into a closed folder: the census reads whole" "$outwt" "scope ownership cannot be read"
+has "node, a link the glob cannot take into a closed folder: the node report is written" "$(cat "$T/worktree-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)" "| a-work |"
+rm_own "$T/worktree-box/projects/anchor-a/reports" "$T/worktree-box/projects/anchor-b/reports"
+chmod 755 "$T/locked-box"; rm_own "$T/worktree-box/projects/mnt-link"
 # A census that fails in the week's read fails the nodes too: a second census reading whole would
 # write a week with rows into a node as an idle one.
 cat > "$T/census-once.py" <<'PYC'
@@ -1427,12 +1523,21 @@ done
 HOME="$T/group-box" CLAUDE_REPOS_JSON="$T/group-box/single.json" runc "$T/group-box/config.json" --week 2026-W10 --write > /dev/null
 has "node, linked group in one scope: mixed project remains named" "$(cat "$T/group-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)" "| mixed | 2 · 5 min |"
 has "node, linked group in one scope: its opening remains named" "$(cat "$T/group-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)" "/group-open 1"
-for registry in glob-unrelated glob-neighbor glob-leading; do
+for registry in glob-unrelated glob-neighbor; do
+  rm_own "$T/group-box/projects/anchor-a/reports"
   HOME="$T/group-box" CLAUDE_REPOS_JSON="$T/group-box/$registry.json" runc "$T/group-box/config.json" --week 2026-W10 --write > /dev/null
   nr=$(cat "$T/group-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)
   has "node, $registry: the mixed project remains named" "$nr" "| mixed | 2 · 5 min |"
   has "node, $registry: its opening remains named" "$nr" "/group-open 1"
 done
+# A leading wildcard could take below every child of the projects folder, the link linked-group among them:
+# the census never follows it and fails closed (the landing review, 2026-12-15), naming nothing confidential.
+rm_own "$T/group-box/projects/anchor-a/reports"
+outl=$(HOME="$T/group-box" CLAUDE_REPOS_JSON="$T/group-box/glob-leading.json" runc "$T/group-box/config.json" --week 2026-W10 --write)
+has "fence, glob-leading: a link the glob could take fails the census" "$outl" "scope ownership cannot be read"
+lacks "fence, glob-leading: the shared report never names the mixed project" "$(cat "$T/group-box/reports/2026-W10.md" 2>&1)" "| mixed |"
+[ ! -e "$T/group-box/projects/anchor-a/reports" ] \
+  && ok "node, glob-leading: no named report" || bad "node, glob-leading: report written" "$outl"
 for variant in lexical resolved nested; do
   outa=$(HOME="$T/alias-box" CLAUDE_REPOS_JSON="$T/alias-box/registry.json" runc "$T/alias-box/$variant.json" --week 2026-W10 --write)
   nr=$(cat "$T/alias-box/projects/anchor-a/reports/crew/2026-W10.md" 2>&1)

@@ -1254,20 +1254,32 @@ def bounded_worktrees(top):
     above the projects folder or HOME: a matched folder with no `.git` of its own would otherwise hand
     an enclosing open repo (a dotfiles repo at HOME) to the scope as its root. A checkout git cannot
     list (a timeout, a refused repo: anything but "not a git repository") raises: its worktrees unread
-    would read a project holding one as another scope's alone."""
+    would read a project holding one as another scope's alone. A registered checkout not on this host (no
+    folder there) is [top] alone: git answers it "cannot change to", and no worktree of it could be read
+    here anyway, so one scope's repo checked out elsewhere never fails every scope's census (the landing
+    review, 2026-12-15); any other error reading it still raises."""
+    try:
+        st = os.stat(top)
+    except (FileNotFoundError, NotADirectoryError):
+        return [top]
+    if not stat.S_ISDIR(st.st_mode):
+        return [top]
     ceilings = list(dict.fromkeys(str(p) for b in (common.PROJECTS, Path.home())
                                   for p in (b, os.path.realpath(b))))
     trees = [top]
     try:
+        # bytes, split on "\n" alone: text=True and splitlines() would eat a carriage return that ends a
+        # worktree's folder name and record a sibling's path (regatta's Traps: text=True capture)
         r = subprocess.run(["git", "-C", str(top), "worktree", "list", "--porcelain"],
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
                            env=dict(common._git_clean_env(), LC_ALL="C",
                                     GIT_CEILING_DIRECTORIES=os.pathsep.join(ceilings)))
     except (OSError, subprocess.SubprocessError) as ex:
         raise OSError("worktree list unread") from ex
     if r.returncode == 0:
-        trees += [Path(l[len("worktree "):]) for l in r.stdout.splitlines() if l.startswith("worktree ")]
-    elif "not a git repository" not in r.stderr:
+        trees += [Path(os.fsdecode(l[len(b"worktree "):])) for l in r.stdout.split(b"\n")
+                  if l.startswith(b"worktree ")]
+    elif b"not a git repository" not in r.stderr:
         # with or without a .git of its own: under the ceilings a plain folder answers "not a git
         # repository", so any other refusal (dubious ownership) is a checkout left unread (landing review 3)
         raise OSError("worktree list unread")
@@ -1281,9 +1293,13 @@ def scope_glob_checkouts(sc):
     worktrees, and everything below it lies under it (a nested checkout's own outside worktrees are
     not walked for, as for a literal entry). A matched folder with no `.git` (`b-work/sub*`,
     `b-*/src`) enters too, the topmost on its branch of the walk below each checkout, so `git worktree
-    list` run inside it names that checkout's worktrees, as for a literal subfolder entry. Only folders count toward the bound;
-    a link that resolves nowhere is skipped. An unreadable directory, a cycle or an exhausted bound
-    raises rather than proving ownership."""
+    list` run inside it names that checkout's worktrees, as for a literal subfolder entry. Only folders count toward the bound.
+    A child is pruned by its name before anything about it is read, so a link elsewhere under the walk (into
+    a hung network share) is never stat'ed; a link the glob could take is never followed and raises (one that
+    could reach a member would leave it unread: regatta's Traps, glob.glob), and, never following one, the
+    walk meets no cycle. The glob's literal prefix is read as written, through a link too: the scope names
+    that folder itself. An unreadable directory, such a link or an exhausted bound raises rather than
+    proving ownership."""
     out, remaining = [], 10000
     for entry in sc.get("repos") or []:
         if not common.is_glob(entry):
@@ -1293,15 +1309,13 @@ def scope_glob_checkouts(sc):
         try:
             if not stat.S_ISDIR(start.stat().st_mode):
                 continue
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             continue   # no directory below this literal prefix can match
         # covered: a match above this folder already stands for its checkout
-        pending = [(str(start), frozenset(), False)]
+        pending = [(str(start), False)]
         while pending:
-            folder, parents, covered = pending.pop()
+            folder, covered = pending.pop()
             real = os.path.realpath(folder)
-            if real in parents:
-                raise OSError("scope directory cycle")
             checkout = os.path.lexists(os.path.join(folder, ".git"))
             if (not at_or_above_ceiling(real)
                     and any(takes(entry, p) for p in (folder, os.path.relpath(folder, common.PROJECTS)))):
@@ -1315,21 +1329,41 @@ def scope_glob_checkouts(sc):
                 covered = False
             with os.scandir(folder) as children:
                 for child in children:
-                    if child.name == ".git":
+                    # by name first: nothing about a child the glob cannot take is read
+                    if child.name == ".git" or not glob_may_reach(entry, child.path):
                         continue
-                    try:
-                        if not child.is_dir():
-                            continue
-                    except OSError:
-                        continue   # a link that loops on itself or resolves nowhere holds no folder
+                    try:   # no follow: the entry's own type (d_type, else an lstat)
+                        link = child.is_symlink()
+                        is_folder = not link and child.is_dir(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue   # gone since the listing: no folder
+                    if link:
+                        raise OSError("link in scope census")
+                    if not is_folder:
+                        continue
                     remaining -= 1
                     if remaining < 0:
                         raise OSError("scope directory limit")
-                    if (takes(entry, child.path)
-                            or takes(entry, os.path.relpath(child.path, common.PROJECTS))
-                            or scope_glob_descendants({"repos": [entry]}, [child.path])):
-                        pending.append((child.path, parents | {real}, covered))
+                    pending.append((child.path, covered))
     return out
+
+
+def glob_may_reach(entry, path):
+    """Could glob ENTRY take PATH, or a folder below it, by PATH's text alone? takes()'s pairing (a relative
+    entry against relative forms, never a climbing one), and a descendant when a complete prefix of the glob
+    matches PATH + "/" (fnmatch's `*` spans slashes). No lookup: entry_takes and repo_key resolve a path,
+    which would stat the very link the census prunes by this."""
+    forms = {f for f in (os.path.normpath(path), os.path.relpath(path, common.PROJECTS)) if not climbs(f)}
+    for pattern in {entry, os.path.normpath(str(common.PROJECTS / entry))}:
+        mine = [f for f in forms if is_abs(pattern) or not is_abs(f)]
+        if any(fnmatch.fnmatchcase(f, pattern) for f in mine):
+            return True
+        # Never split a bracket class: an unfinished class would be read as literal text.
+        for token in re.finditer(r"\[!?\]?[^\]]*\]|.", pattern, re.S):
+            if ((token.end() < len(pattern) or token.group() == "*")
+                    and any(fnmatch.fnmatchcase(f + "/", pattern[:token.end()]) for f in mine)):
+                return True
+    return False
 
 
 def scope_entries_take(sc, paths):
@@ -1347,26 +1381,6 @@ def scope_entries_take(sc, paths):
     entries = {p for e in sc.get("repos") or [] if names_folder(e)
                for p in path_forms([common.PROJECTS / e]) | {e}}
     return any(takes(e, k) for e in entries for k in keys)
-
-
-def scope_glob_descendants(sc, paths):
-    """Can a scope glob match below a group, even with no registered descendant? A directory's
-    prefix must match a complete prefix of the glob; the remaining tokens can name a descendant.
-    Use fnmatch's rules (wildcards span slashes), without walking confidential directories."""
-    prefixes = {p.rstrip("/") + "/" for p in set(paths) | {common.repo_key(p) for p in paths}}
-    for entry in sc.get("repos") or []:
-        if not common.is_glob(entry):
-            continue
-        patterns = path_forms([common.PROJECTS / entry]) | {entry}
-        for pattern in patterns:
-            # a relative pattern names relative keys alone (takes(), above)
-            mine = {p for p in prefixes if not climbs(p) and (is_abs(pattern) or not is_abs(p))}
-            # Never split a bracket class: an unfinished class would be read as literal text.
-            for token in re.finditer(r"\[!?\]?[^\]]*\]|.", pattern, re.S):
-                if ((token.end() < len(pattern) or token.group() == "*")
-                        and any(fnmatch.fnmatchcase(p, pattern[:token.end()]) for p in mine)):
-                    return True
-    return False
 
 
 def paths_overlap(paths, roots):
@@ -1402,7 +1416,8 @@ def fence_scopes(c, projects, fence=None, snap=None, census=None):
     the registry cannot be read; a project is judged by its folder under projects_root and under the
     core's projects folder, and by each repo its config lists, and fenced too when it holds a
     confidential checkout (a group folder). Which scopes is asked only of a fenced project, and of every
-    confidential scope (a fence walks every scope, regatta's Traps): its paths by the core's scope_match,
+    confidential scope (a fence walks every scope, regatta's Traps): its paths by bounded_scope_match (the
+    core's scope_paths under the ceilings; the core's own climbing scope_match decides the fence alone),
     a group folder by the checkouts it holds, an unlisted checkout by each scope's entries (entry_takes).
     An empty set is a project fenced with no scope that can be told (an unreadable registry). CENSUS, a
     dict, keeps each confidential scope's roots ("roots"), or "failed" when they cannot be read, for
@@ -1438,8 +1453,11 @@ def fence_scopes(c, projects, fence=None, snap=None, census=None):
 
     def in_glob(path):
         """A checkout the registry does not list but a confidential scope's glob matches (the core's
-        gather_fence quotes it): its key, or the nearest folder above it, lands in that scope."""
-        return any(common.scope_of_repo(k, reg=reg_dict)[0] in conf for k in keys(path))
+        gather_fence quotes it): its key, or the nearest folder above it, lands in that scope. Each
+        confidential scope is asked alone, as rotation_fence asks: the registry's first scope listing a key
+        would let an open umbrella (`"*"`) listed earlier hide it (regatta's Traps, a fence walks every scope)."""
+        return any(common.scope_of_repo(k, reg={"scopes": {n: sc}})[0] == n
+                   for n, sc in conf.items() for k in keys(path))
 
     def scopes_of(paths):
         out = set()
@@ -1942,9 +1960,14 @@ def _node_report(c, week, d, latest, i, name, sc, repos, fence, reg, conf):
     # repo of no such scope (an open one) would put the exclude line, and the named report, in that repo.
     # Neither the fence (it calls a repo holding a confidential folder fenced) nor the roots (worktree
     # discovery from a subfolder entry takes in its containing checkout) can judge this.
+    # Registered is judged by folder, every key resolved (an absolute key joins as itself): repo_key makes a
+    # path under the projects folder relative, so an open repo registered by its absolute path read as
+    # unlisted by key alone (the landing review, 2026-12-15); the key still covers a worktree it folds.
     own_tops = path_forms([common.PROJECTS / k for k in keys])
+    registered = {os.path.realpath(common.PROJECTS / os.path.expanduser(k)) for k in repos}
     if not keep_untracked(anchor, "/".join(NODE_REPORTS), files,
-                          top_ok=lambda t: t == top or t in own_tops or common.repo_key(t) not in repos):
+                          top_ok=lambda t: t == top or t in own_tops
+                          or (t not in registered and common.repo_key(t) not in repos)):
         print(f"crew-report: confidential scope {i}: ignore protection could not be verified — its report not written")
         return []
     text = render(c, week, d, scope=name)
@@ -1984,9 +2007,12 @@ def keep_untracked(anchor, sub, files, top_ok=None):
                     ceilings.append(p)
         env = dict(common._git_clean_env(), GIT_CEILING_DIRECTORIES=os.pathsep.join(ceilings))
         r = subprocess.run(["git", "-C", str(anchor), "rev-parse", "--git-common-dir", "--show-toplevel"],
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
                            env=env)   # a hook's GIT_DIR would name another repo's exclude
-        lines = r.stdout.strip().split("\n")
+        # bytes, the one terminator removed: text=True and strip() would eat a carriage return or a space
+        # ending the top's folder name and judge a sibling (regatta's Traps: text=True capture)
+        raw = r.stdout[:-1] if r.stdout.endswith(b"\n") else r.stdout
+        lines = [os.fsdecode(ln) for ln in raw.split(b"\n")]
         if r.returncode or len(lines) != 2:
             return False
         if top_ok is not None and not top_ok(os.path.realpath(lines[1])):

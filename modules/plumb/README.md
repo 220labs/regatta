@@ -368,14 +368,15 @@ this Mac, which its checkout ignores (`info/exclude`). A week with no row of the
 node that keeps its reports already: it gets the week's file with no rows, so its `latest.md` never stays an
 older week's. A scope's entries are read as the core's `entry_takes` reads them: an absolute path counts as its key
 (linked spellings included), a glob as the registry's keys it takes (an absolute glob writes no node
-report until `TODO.md` `[fence-abs-glob]`). The rows and the node are judged by the week's one registry
+report until TODO.md [fence-abs-glob]). The rows and the node are judged by the week's one registry
 read. Never published; the week's other lines (the
 attributed line, what was not counted, measured reading) stay in the shared report. Written only
 where the fence calls the folder the scope's, never through a link that leads out; an anchor not on
 this Mac, a registry that cannot be read, or ignore protection Git cannot verify writes none and says
 so without a name. Literal path characters are escaped in the exclude pattern; an anchor without a
 checkout never writes a report into an enclosing open repository (the checkout git finds above the
-anchor must be the anchor, a checkout the scope lists, or one the registry does not list). A relative scope entry names keys under
+anchor must be the anchor, a checkout the scope lists, or one the registry does not list under any
+spelling of its key). A relative scope entry names keys under
 the projects folder alone, never an absolute path. A project of two
 scopes is in neither node's report. Group membership includes the core's discovered Git worktrees
 for every expanded scope key and unregistered literal root, including relative aliases and
@@ -387,10 +388,17 @@ and discovered worktrees used for group membership. Glob-owned checkouts are fou
 bounded directory census that reads metadata alone, including unregistered checkouts and aliases
 and a matched subfolder's containing checkout. It stops at a matched checkout (a nested checkout's
 own outside worktrees are not looked for, as for a literal entry) and counts folders only; its
-worktree discovery never climbs to a repo at or above the projects folder or HOME (membership also
-asks the core's `scope_match`, which may climb, and so fences more, never less). A glob with a
-wildcard before a later path part (`*-x`, `*/name`) walks the checkouts it does not take in full.
-Unreadable directories, cycles or an exhausted bound keep each confidential project its own
+worktree discovery never climbs to a repo at or above the projects folder or HOME: membership asks a
+bounded `scope_match` (the core's `scope_paths` under those ceilings), and only whether a project is
+fenced at all is the core's own `scope_match`, which may climb, and so fences more, never less. A
+registered checkout not on this Mac has no worktrees to read and fails nothing. The census prunes a
+folder's children by name before it reads any, so a link elsewhere (into a hung mount) is never touched,
+and it never follows a link: one the glob could take fails it. A glob with a wildcard before a later path
+part (`*-x`, `*/name`) walks the checkouts it does not take in full, and one taking a checkout's
+children (`<checkout>/*`) walks that checkout's whole tree: on a real machine such a glob can exhaust the
+bound or meet a link (any link in the projects folder under a leading `*`, a `.env` link in the
+checkout), and then no scope report is written. Unreadable directories, a link the glob could take or
+an exhausted bound keep each confidential project its own
 unattributed row (an open project stays named) and withhold every node's named report: a node is
 judged by the week's one census. Each destination filename, including
 `latest.md` when written, is checked in both lexical and resolved form before ignore-file changes or

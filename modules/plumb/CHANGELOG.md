@@ -46,6 +46,17 @@
   starts the new document's own history, preserving its recommendation and answer dates.
 - `asks` skips undated interruptions before collecting overrule weeks or replaying answer acceptance,
   including all-history (`--days 0`) reads, while retaining dated answers.
+- `crew-report` judges the checkout git finds above a node's anchor as registered under any spelling of its
+  registry key: an open repo registered by its absolute path no longer gets a confidential scope's exclude line
+  and named report.
+- `crew-report` asks each confidential scope alone whether its glob takes an unlisted checkout, so an open
+  umbrella scope (`"*"`) listed first no longer leaves the glob's project, one not on disk included, named.
+- `crew-report`'s census reads a registered checkout that is not on this host as having no worktrees: one
+  confidential scope's repo checked out elsewhere no longer costs every scope its row and node report.
+- `crew-report`'s glob census prunes a folder's children by name before it reads any, so a link elsewhere
+  (into a hung mount) is never stat'ed, and never follows a link: one the glob could take fails the census
+  closed (a scope listing `alias-*` over linked aliases now gets no node report); with no link followed it
+  meets no cycle. git's paths are read as bytes, the one terminator removed.
 - `crew-report` takes a scope's roots from its checkouts and worktrees alone, so an open project
   holding the transcripts archive stays named; a checkout git cannot list fails the census.
 - `crew-report`'s glob census stops at a matched checkout and counts folders only; a census that
