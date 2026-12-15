@@ -172,7 +172,8 @@ digests valid. New plan records use `steps` and task fields use `step`.
 
 A ledger finish's `finished` word carries its PR, readied head, job ID and lease number. `pr ready` freezes
 that head in the owning finish's protected state; a later commit in the same session cannot replace it, though the
-word also carries the finish's other own heads (each earlier ready of that PR, and the head its session ended on where its own push sent it).
+word also carries the finish's other own heads (each earlier ready of that PR, and the head its session ended on where its own last push sent it, read from that push's report even once the PR's
+merge has deleted the branch).
 `launched` becomes `landing`, kept until that PR merges at one of those heads, or at a head `pr restack` made from one,
 which its comment on the PR records (posted by the repo's OWNER, the registry's `machine_account` or the sweeping token's own login). A different merged head parks; a closed unmerged PR
 or 48 hours without merge proof parks with the lander's wake. A stopped finish keeps its gate, and the lander's

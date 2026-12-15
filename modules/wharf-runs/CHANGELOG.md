@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- head-moved-own-push (2026-12-15): a landing whose own push after its ready merged before its session ended keeps
+  that head as its own. `record()` counted the head the session ended on only while origin's branch still held it
+  (`pushed`), and the merge had already deleted the branch, so the finished word carried no `--heads` and the queue's
+  landed road parked it person-class "head moved" (regatta#1542: readied 6f7ed6c, `pr merge` refused a conflict, its
+  own rebase pushed f115246, automerge landed it). The session's own last push report alone now vouches for the head it
+  ended on; an up-to-date push, a push of another sha, or none still vouches for nothing, and R5 still parks them.
+
 - builder-host-row (2026-12-15): a make, check or repos with no `--host` and no `DISPATCH_HOST` takes the host row from
   the owner's `wharf-runs/host` before the core's host name. Root under sudo has no config dir of its own, so the core
   read the kernel's name, which on a node need not be its fleet name: a bare make there wrote `<kernel name>-<vendor>`

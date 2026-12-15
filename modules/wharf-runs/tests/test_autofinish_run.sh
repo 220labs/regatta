@@ -1788,18 +1788,26 @@ with patch.object(af, "RECORD", "reput-record.tmp"), \
     # the head it ended on, but not one its own push sent (the checkpoint hook's push, a stranger's): never owned
     with open(ready_path, "w") as f:
         json.dump(dict(session=sid, ready_branch=t.branch, ready_pr=7, ready_head="a" * 40), f)
-    lf.return_value = {"pushed": "c" * 40}
-    rec_written.clear()
-    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
-              0, 0, None, [], end_tip="b" * 40)
-    args = word.call_args.args
-    assert "--heads" not in args and args[args.index("--head") + 1] == "a" * 40, args
-    assert "ready_heads" not in rec_written[0], rec_written[0]
-    lf.return_value = {"pushed": None}
-    rec_written.clear()
-    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
-              0, 0, None, [], end_tip="b" * 40)
-    assert "--heads" not in word.call_args.args, word.call_args.args
+    for sent, pushed in ((None, "b" * 40), ("c" * 7, "c" * 40), ("c" * 7, None)):
+        ps.return_value, lf.return_value = sent, {"pushed": pushed}
+        rec_written.clear()
+        af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+                  0, 0, None, [], end_tip="b" * 40)
+        args = word.call_args.args
+        assert "--heads" not in args and args[args.index("--head") + 1] == "a" * 40, (sent, pushed, args)
+        assert "ready_heads" not in rec_written[0], rec_written[0]
+    # its own last push sent the head it ended on, and its merge deleted the branch before the session ended (origin
+    # reads no head: `pushed` unknown), or a later push moved origin on: still its own head (regatta#1542, 2026-12-15:
+    # readied 6f7ed6c, rebased and pushed f115246 itself, merged there, parked "head moved" before this)
+    ps.return_value = "b" * 9
+    for pushed in (None, "c" * 40):
+        lf.return_value = {"pushed": pushed}
+        rec_written.clear()
+        af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+                  0, 0, None, [], end_tip="b" * 40)
+        args = word.call_args.args
+        assert args[args.index("--head") + 1] == "a" * 40 and args[args.index("--heads") + 1] == "b" * 40, (pushed, args)
+        assert rec_written[0]["ready_heads"] == ["b" * 40], rec_written[0]
     # an up-to-date last push sent nothing: origin's head equals the end, but the hook may have pushed it
     lf.return_value = {"pushed": "b" * 40}
     ps.return_value = af.UP_TO_DATE

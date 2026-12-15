@@ -4308,8 +4308,14 @@ def readied_head(t, sid, pr):
 def owned_heads(t, sid, pr, end_tip=None):
     """The landing's other own heads beside its last ready (head-moved-own-push): every head its `pr ready` readied
     for this PR, and the head its own session ended on (END_TIP, captured before ownership was released; record()
-    passes it only where it is the sha the session's own push sent), which a landing that pushed after its ready
-    lands at; [] with no ready receipt (no head of any kind is vouched for)."""
+    passes it only where it is the sha the session's own last push sent, whether or not its merge has since deleted
+    the branch), which a landing that pushed after its ready lands at; [] with no ready receipt (no head of any kind
+    is vouched for).
+    Whether origin still holds END_TIP at the end (`pushed`) is no part of it: a landing whose own push merged
+    before its session ended finds its branch deleted by that merge, so `pushed` reads unknown on exactly the road R5
+    judges (regatta#1542, 2026-12-15: readied 6f7ed6c, `pr merge` refused a conflict, its own rebase pushed f115246,
+    automerge landed it and GitHub deleted the branch 3 min before the session ended: parked "head moved"). A later
+    push over the session's is another head, which nothing here owns."""
     row = ready_receipt(t, sid, pr)
     if not row:
         return []
@@ -4951,12 +4957,11 @@ def record(t, st, log_from, rc, why, notes, *, end_tip=None):
         st.pop("ready_heads", None)   # only this run's receipt names them, never a list an earlier record left
         if st["ready_head"]:
             st.update(ready_pr=pr, ready_branch=t.branch)
-            # the head it ended on counts only as the sha its own last push sent, still on origin (`pushed`), and
-            # never by an up-to-date push, which sent nothing: a head the checkpoint hook or anyone else pushed after
-            # the ready was never checked, and still parks (R5)
+            # the head it ended on counts only as the sha its own last push sent, never by an up-to-date push, which
+            # sent nothing: a head the checkpoint hook or anyone else pushed after the ready still parks (R5); never
+            # by origin still holding it either (owned_heads says why)
             sent = push_sent(sid, t.branch)
-            own = (end_tip if end_tip and end_tip == st.get("pushed") and sent and sent != UP_TO_DATE
-                   and end_tip.startswith(sent) else None)
+            own = end_tip if end_tip and sent and sent != UP_TO_DATE and end_tip.startswith(sent) else None
             heads = owned_heads(t, sid, pr, end_tip=own)
             if heads:
                 st["ready_heads"] = heads
