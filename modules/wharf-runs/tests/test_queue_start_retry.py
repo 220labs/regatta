@@ -162,12 +162,13 @@ for name, (prc, verdict, hout, herr) in SHAPES.items():
            "  one start-retry line in queue.jsonl, naming the word and the entry (%s)" % retries)
 
         if verdict == "lost":
-            # queue-fire-race (2026-12-15): a lost lease is contention, asked again within START_CONTEND_S
+            # queue-fire-race (2026-12-15): a lost lease is contention, asked again within START_CONTEND_S. do()'s
+            # own pauses between its TRIES pushes are skipped here (up to 18 lost pushes a case); the bound is clocked
             print("  %s, %s: lost three asks in a row, then won" % (name, word))
             reset()
             qid, label = claimed_here("c")
             git, seen = home_answers(prc, hout, herr, 3 * times)
-            with patch.object(q.Fleet, "git", git):
+            with patch.object(q.Fleet, "git", git), patch.object(q.time, "sleep", lambda _s: None):
                 argv = [word, qid, "--label", label] + (["--session", "sess-c"] if word == "started" else []) + CTX
                 rc, said = run(argv)
             e = entry("c") or {}
@@ -183,7 +184,7 @@ for name, (prc, verdict, hout, herr) in SHAPES.items():
             qid, label = claimed_here("h", at=t0)
             prev_attempts = int((entry("h") or {}).get("attempts") or 0)
             git, seen = home_answers(prc, hout, herr, 99)
-            with patch.object(q.Fleet, "git", git):
+            with patch.object(q.Fleet, "git", git), patch.object(q.time, "sleep", lambda _s: None):
                 argv = [word, qid, "--label", label] + (["--session", "sess-h"] if word == "started" else []) + CTX
                 rc, said = run(argv, at=t0)
             ok(rc == 4 and len(seen) == q.START_LOST_MAX * times,
@@ -211,7 +212,7 @@ for name, (prc, verdict, hout, herr) in SHAPES.items():
             reset()
             qid, label = claimed_here("b")
             git, seen = home_answers(prc, hout, herr, 99)
-            with patch.object(q.Fleet, "git", git):
+            with patch.object(q.Fleet, "git", git), patch.object(q.time, "sleep", lambda _s: None):
                 argv = [word, qid, "--label", label] + (["--session", "sess-b"] if word == "started" else []) + CTX
                 rc, said = run(argv, env={"DISPATCH_QUEUE_START_CONTEND_S": "0.001"})
             ok(rc == 4 and len(seen) == times and not events("start-retry") and q.CONTENDED in said,
