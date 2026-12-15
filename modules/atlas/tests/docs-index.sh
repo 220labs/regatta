@@ -210,4 +210,7 @@ has "$T/r1" "record      2 reads        5 lines    2 sessions" "reads: records i
 has "$T/r1" "chart       1 reads        1 lines    1 sessions" "  a chart read"
 has "$T/r1" "sessions reading a record but no map or chart: 1" "  the session that read only a record (R3's count)"
 
+echo "scoped skips and a one-path keel stamp at 2,000 refs"
+python3 "$B/../tests/test_skip_set.py" "$T" || fails=$((fails+1))
+
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

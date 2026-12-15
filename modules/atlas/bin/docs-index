@@ -90,8 +90,8 @@ NOT_LIVE_DIRS = ("sextant/", "templates/", "bench/design-2026-10-04/")
 NOT_LIVE_DIR_RE = re.compile(r"^docs/(?:[^/]+/)*[^/]+-\d{4}-\d{2}-\d{2}/")
 
 
-def git(repo, *args, check=False):
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+def git(repo, *args, check=False, input=None):
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, input=input)
     if check and r.returncode:
         sys.exit(f"docs-index: git {' '.join(args)}: {r.stderr.strip()}")
     return r.stdout
@@ -460,11 +460,19 @@ def check(repo):
 
 # ---- skips --------------------------------------------------------------------------------
 
-def skip_set(repo):
+def skip_set(repo, paths=None):
     """{path: [branch, …]}: files an unmerged claude/* branch (local or origin) changes, where
     the branch's copy was never main's. A branch GitHub rebase-merged keeps its own shas, and
     one that launched before main edited the file again holds an older copy of main's — neither
-    is a conflict, so both are judged by the blob, not by ancestry."""
+    is a conflict, so both are judged by the blob, not by ancestry. With repo-relative `paths`,
+    return only those entries: batch their branch blobs and discard copies main already held
+    before asking about ancestry or diffs. `paths` name regular files, as both callers' records
+    are: a gitlink or tree at one answers as not held, where the full walk would name its branch.
+    Without paths the full-set walk is unchanged."""
+    if paths is not None:
+        paths = tuple(dict.fromkeys(paths))
+        if not paths:
+            return {}
     base_ref = "origin/main" if git(repo, "rev-parse", "-q", "--verify", "origin/main").strip() else "main"
     refs = git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/claude/", "refs/remotes/origin/claude/").split()
     own = git(repo, "symbolic-ref", "-q", "--short", "HEAD").strip()  # the run's own branch edits freely
@@ -474,14 +482,43 @@ def skip_set(repo):
         if short != own and not short.endswith("-raw"):  # -raw: /finish's pre-curation backup, as hooks/branches.py skips it
             names.setdefault(short, ref)
     hist, out = {}, {}
+    candidates, blobs = {}, {}
+    if paths is not None:
+        # Keep the full reader's answers for names its historical pathspec query treats
+        # specially, or that cat-file's line protocol cannot carry without ambiguity.
+        if any(f.startswith(":") or any(c in f for c in "\n\r*?[") for f in paths):
+            return {f: bs for f, bs in skip_set(repo).items() if f in paths}
+        if not names:
+            return {}
+        for f in paths:
+            hist[f] = {""} | set(git(repo, "--literal-pathspecs", "log", "--format=", "--raw",
+                                     "--no-abbrev", base_ref, "--", f).split())
+        pairs = [(short, f) for short in sorted(names) for f in paths]
+        # --batch-check is available on the git 2.37 floor. Missing paths are not holders,
+        # just as an empty rev-parse answer is not one in the full-set walk below. A gitlink's
+        # reply (`missing`, or `<oid> submodule` on newer git) is no blob either: not held here,
+        # unlike the full walk, which the docstring's regular-files contract accepts.
+        replies = git(repo, "cat-file", "--batch-check=%(objectname)", check=True,
+                      input="".join(f"{names[short]}:{f}\n" for short, f in pairs)).splitlines()
+        for (short, f), blob in zip(pairs, replies):
+            if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", blob) and blob not in hist[f]:
+                candidates.setdefault(short, []).append(f)
+                blobs[short, f] = blob
     for short, ref in sorted(names.items()):
+        if paths is not None and short not in candidates:
+            continue
         base = git(repo, "merge-base", base_ref, ref).strip()
         if not base:
             continue
-        for f in git(repo, "-c", "core.quotePath=false", "diff", "--name-only", base, ref).splitlines():
+        scope = ["--", *candidates[short]] if paths is not None else []
+        for f in git(repo, "--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--name-only",
+                     base, ref, *scope).splitlines():
+            if paths is not None and (short, f) not in blobs:
+                continue
             if f not in hist:
                 hist[f] = {""} | set(git(repo, "log", "--format=", "--raw", "--no-abbrev", base_ref, "--", f).split())
-            if git(repo, "rev-parse", "-q", "--verify", f"{ref}:{f}").strip() in hist[f]:
+            blob = blobs[short, f] if paths is not None else git(repo, "rev-parse", "-q", "--verify", f"{ref}:{f}").strip()
+            if blob in hist[f]:
                 continue
             out.setdefault(f, []).append(short)
     return out
@@ -833,7 +870,7 @@ def main(argv):
         chart = None if args[2] == "none" else norm(".", args[2] if "/" in args[2] else f"docs/{args[2]}")
         if chart and not (repo / chart).is_file():
             sys.exit(f"docs-index: no chart {chart}")
-        held = skip_set(repo).get(rec)
+        held = skip_set(repo, paths=(rec,)).get(rec)
         if held and not opts.get("force"):  # R2: a banner at the top conflicts with that branch's edit
             print(f"refused {rec}: skipped — {', '.join(held[:3])} edits it (--force to banner anyway)")
             return 1

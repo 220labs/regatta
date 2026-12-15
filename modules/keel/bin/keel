@@ -20296,7 +20296,12 @@ def stamp(memo, stood=None):
     word = review_word(rv, stood)
     # stand --apply (stood passed) stamps inside its own Stood-By commit: the stood fact is read
     # from this branch's range only, so a later launch could not stamp it — never skipped there
-    held = [] if stood else [b for b in di.skip_set(top).get(rel, []) if b != "main"]
+    # an older atlas's skip_set takes no path limit: choose by signature, so a TypeError raised
+    # inside a newer one is never mistaken for an old peer and turned into the slow full walk
+    import inspect
+    scoped = "paths" in inspect.signature(di.skip_set).parameters
+    held = [] if stood else [b for b in (di.skip_set(top, paths=(rel,)) if scoped else di.skip_set(top)).get(rel, [])
+                             if b != "main"]
     if held:  # R2, as `docs-index banner` refuses: a line at the top would conflict with that branch's edit
         print("skipped %s: %s edits it too — the next launch stamps it; review: %s" % (rel, ", ".join(held[:3]), word))
         return 0

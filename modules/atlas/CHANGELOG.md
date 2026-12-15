@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `docs-index skip_set` accepts a path limit of regular files (a gitlink answers as not held), batching branch blob reads and ignoring copies already
+  in main's history before checking ancestry and diffs. `banner` uses it for its record; `move`,
+  `due` and `skips` retain their full-set walk. Regression cases compare the original answers,
+  including renames, and bound a keel stamp's git calls with 2,000 distinct branch tips.
 - `knowledge-commit` commits only the explicit note paths during a redaction release, preserving unrelated
   staged changes so they cannot inherit the release's secret-check exemption. Releases without paths are refused, and one
   whose notes already match HEAD says nothing to commit, whatever else is staged.

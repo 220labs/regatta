@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `status --stamp` limits atlas's skip-set query to the stamped record, avoiding history scans for
+  unrelated files on other branches while retaining the same competing-edit refusal; an older atlas
+  without the limit gets the full query.
 - A page Save's outcome line names the space its Save was drained from, not the pin's current one (issue
   [page-outcome-m19-space]): a Save carried from a lost space (M19) was noted by the watch under that space, so its
   outcome, stamped with the new space, never met its note, and a refused carried Save read answered on the board
