@@ -43,7 +43,7 @@ spec = importlib.util.spec_from_loader("prmod", loader); pr = importlib.util.mod
 pr.common.token = lambda: "tok"
 pr.common.forge = lambda *a, **k: os.environ.get("PR_FORGE") or "github"   # the origin is a local bare repo; GitHub is what is faked here
 pr.common.repo_slug = lambda url: None if os.environ.get("PR_FORGE") else "o/r"
-pull = {"number": 7, "title": "WIP: x", "body": "", "draft": True, "html_url": "u7", "base": {"repo": {"full_name": "o/r"}},
+pull = {"number": 7, "title": "WIP: x", "body": "", "draft": True, "labels": [], "html_url": "u7", "base": {"repo": {"full_name": "o/r"}},
         "head": {"sha": os.environ.get("PR_HEAD") or pr.git("rev-parse", "HEAD")}}
 if os.environ.get("PR_BOARD_READY"):   # a PR `pr ready` readied: its curated title, no tool's hold note (a board land's)
     pull.update(title="Docs: board", body="Report.", draft=False)
@@ -768,4 +768,46 @@ PY
   has "$T/b-forge.out" "a board land needs GitHub" "--board off GitHub: refused, never a plain local merge"
   R=$R0
 fi
+
+echo "pr merge --verdict --head (finish-two-phase S3): re-judge an ended finish run's rights and hold"
+VGD=$(g rev-parse --absolute-git-dir); mkdir -p "$VGD/claude"
+VHEAD=$(g rev-parse HEAD)
+# ended held launch: ordinary pr merge ignores ended state, --verdict keeps the hold and refuses
+printf '{"session": "vs-1", "ended": "2026-12-06T00:00:00Z", "by": "handed", "hold": "mode ask"}\n' > "$VGD/claude/autofinish.json"
+CLAUDE_CODE_SESSION_ID=vs-1 PR_CURATED=1 PR_HEAD="$VHEAD" run "$T/v-held.out" merge --verdict --head "$VHEAD"
+has "$T/v-held.out" "pr: NOT merged — this launch is held at a ready PR (mode ask)" "merge --verdict refuses an ended held launch"
+lacks "$T/v-held.out" "MERGE CALLED" "  before asking GitHub to merge"
+# missing or mismatched session id refuses fail-closed
+CLAUDE_CODE_SESSION_ID=other PR_CURATED=1 PR_HEAD="$VHEAD" run "$T/v-mismatch.out" merge --verdict --head "$VHEAD"
+has "$T/v-mismatch.out" "--verdict requires this worktree's matching autofinish run record" "merge --verdict refuses a mismatched session"
+lacks "$T/v-mismatch.out" "MERGE CALLED" "  before asking GitHub to merge"
+# draft PR and mismatched --head refuse BEFORE refuse_sweep_gate (no hold label posted on GitHub)
+CLAUDE_CODE_SESSION_ID=vs-1 PR_HEAD="$VHEAD" run "$T/v-draft-held.out" merge --verdict --head "$VHEAD"
+has "$T/v-draft-held.out" "is a draft" "merge --verdict on draft refuses before sweep gate"
+lacks "$T/v-draft-held.out" "API POST /repos/o/r/issues/7/labels" "  without posting hold label on GitHub"
+CLAUDE_CODE_SESSION_ID=vs-1 PR_CURATED=1 PR_HEAD="$VHEAD" run "$T/v-head-held.out" merge --verdict --head 0123456789abcdef0123456789abcdef01234567
+has "$T/v-head-held.out" "expected head 01234567" "merge --verdict with mismatched --head refuses before sweep gate"
+lacks "$T/v-head-held.out" "API POST /repos/o/r/issues/7/labels" "  without posting hold label on GitHub"
+# off GitHub (forge=git): --verdict and --head are refused, never delegated to without_github
+PR_FORGE=git CLAUDE_CODE_SESSION_ID=vs-1 run "$T/v-forge.out" merge --verdict --head "$VHEAD"
+has "$T/v-forge.out" "--verdict/--head needs GitHub" "merge --verdict/--head off GitHub: refused, never local fast-forward"
+lacks "$T/v-forge.out" "MERGE CALLED" "  and never merged"
+PR_FORGE=git run "$T/v-forge-head.out" merge --head "$VHEAD"
+has "$T/v-forge-head.out" "--verdict/--head needs GitHub" "merge --head off GitHub: refused"
+# draft PR and labelled hold PR refused under --verdict
+printf '{"session": "vs-2", "ended": "2026-12-06T00:00:00Z", "by": "typed", "attended": true}\n' > "$VGD/claude/autofinish.json"
+CLAUDE_CODE_SESSION_ID=vs-2 PR_HEAD="$VHEAD" run "$T/v-draft.out" merge --verdict --head "$VHEAD"
+has "$T/v-draft.out" "is a draft" "merge --verdict refuses a draft PR"
+lacks "$T/v-draft.out" "MERGE CALLED" "  before asking GitHub to merge"
+CLAUDE_CODE_SESSION_ID=vs-2 PR_CURATED=1 PR_LABELED=1 PR_HEAD="$VHEAD" run "$T/v-lbl.out" merge --verdict --head "$VHEAD"
+has "$T/v-lbl.out" "carries \`hold\`" "merge --verdict refuses a PR carrying hold"
+lacks "$T/v-lbl.out" "MERGE CALLED" "  before asking GitHub to merge"
+# ended unheld launch with matching session and head merges; wrong --head refuses
+CLAUDE_CODE_SESSION_ID=vs-2 PR_CURATED=1 PR_HEAD="$VHEAD" run "$T/v-wronghead.out" merge --verdict --head 0123456789abcdef0123456789abcdef01234567
+has "$T/v-wronghead.out" "expected head 01234567" "merge --verdict --head refuses a mismatched head"
+lacks "$T/v-wronghead.out" "MERGE CALLED" "  before asking GitHub to merge"
+CLAUDE_CODE_SESSION_ID=vs-2 PR_CURATED=1 PR_HEAD="$VHEAD" run "$T/v-ok.out" merge --verdict --head "$VHEAD"
+has "$T/v-ok.out" "MERGE CALLED" "merge --verdict merges an ended unheld launch at the matching head"
+rm -f "$VGD/claude/autofinish.json"
+
 [ $fails -eq 0 ] && echo "test_pr: all passed" || { echo "test_pr: $fails failed"; exit 1; }

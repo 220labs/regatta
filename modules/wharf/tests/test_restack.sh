@@ -185,6 +185,28 @@ prrun "$T/carry2.out" carry "$OLD" "origin/main"
 has "$T/carry2.out" "RUN code.py differs" "pr carry: a head whose code differs runs the whole line"
 has "$T/carry2.out" "EXIT 1" "  exit 1"
 
+echo "== a DIRTY PR whose push the guard refuses: one mark, its failure said, one more try, then tried already"
+fresh ad
+branch claude/t/ad; printf '\n- [beta] **Beta** — the branch.\n' >> "$R/TODO.md"; printf 'x = 2\n' > "$R/code.py"
+git -C "$R" commit -qam "Branch: beta"; ship claude/t/ad
+git -C "$W" pull -q; printf '\n- [delta] **Delta** — main.\n' >> "$W/TODO.md"; main_commit "TODO: delta"
+OLD=$(tip claude/t/ad); pull 7 claude/t/ad "$OLD"
+GD="$R/.git"; printf '#!/bin/sh\necho "guard: refused" >&2\nexit 1\n' > "$GD/hooks/pre-push"; chmod +x "$GD/hooks/pre-push"
+prrun "$T/ad1.out" restack 7
+has "$T/ad1.out" "the push was refused" "a push the guard refuses: not pushed"
+check "$(grep -c 'pushing as' "$T/ad1.out")" 1 "  one mark comment, before the push (the verdict road follows it)"
+has "$T/ad1.out" "list-merge: TODO.md" "  the mark names what restack settled (the merge detail kept)"
+has "$T/ad1.out" "the next pass tries it once more" "  the failed push is said on the PR"
+check "$(tip claude/t/ad)" "$OLD" "  origin untouched"
+prrun "$T/ad2.out" restack 7
+check "$(grep -c 'pushing as' "$T/ad2.out")" 1 "the next pass: one more try after a failure it said"
+has "$T/ad2.out" "its second try" "  the mark says it is the second"
+has "$T/ad2.out" "no restack takes this tip again" "  and its failure closes the tip"
+prrun "$T/ad3.out" restack 7
+has "$T/ad3.out" "a restack of this tip was tried already" "the third pass: tried already"
+lacks "$T/ad3.out" "COMMENT" "  no comment a tick"
+rm -f "$GD/hooks/pre-push"
+
 echo "== CI's carry: main changed the patch's own module meanwhile — the two never ran together, so the line runs"
 # regatta#1319 (2026-12-11): main added a keel.sh case that the branch's keel change broke; the rebased head carried the
 # old head's green, every line of the patch the same, and keel's suite never ran on the pair
@@ -205,6 +227,13 @@ prrun "$T/ap2.out" carry "$OLD" "$NEW2"
 has "$T/ap2.out" "RUN main changed modules/m/test.sh since" "pr carry: main changed a file in the patch's module meanwhile: runs"
 has "$T/ap2.out" "in modules/m/ beside the patch: the two never ran together" "  …and says why"
 has "$T/ap2.out" "EXIT 1" "  exit 1"
+# the verdict road's (finish-two-phase S3, R11): restack's own proof, never CI's, so restack's push is still the patch
+prrun "$T/ap2r.out" carry "$OLD" "$NEW2" --restack
+has "$T/ap2r.out" "CARRY the patch is ${OLD:0:8}'s" "pr carry --restack: a same-module main change is still restack's patch"
+has "$T/ap2r.out" "EXIT 0" "  exit 0"
+prrun "$T/ap2u.out" carry "$OLD" 0123456789abcdef0123456789abcdef01234567 --restack
+has "$T/ap2u.out" "UNREAD " "pr carry --restack: a head git cannot read is unread, never a different patch"
+has "$T/ap2u.out" "EXIT 2" "  exit 2"
 # ci-churn S1: a round's question is only what its own change touched, main's commits aside (finish judges those)
 prrun "$T/cp1.out" carry-paths "$OLD" "$NEW2"
 check "$(grep -v '^EXIT' "$T/cp1.out")" "" "pr carry-paths: the same patch rebased over main's change to its module: no path"
@@ -313,6 +342,9 @@ has "$T/ks.doc" "status: done 2026-11-21 claude/t/ks" "  the branch's S3 stamp k
 has "$T/ks.doc" "action plan: 3 of 4 steps done" "  the Status line derived from the merged plan, never a side's 2"
 prrun "$T/ks-carry.out" carry "$OLD" "$NEW"
 has "$T/ks-carry.out" "RUN docs/fork-2026-11-20.md differs" "  pr carry (CI's) never carries it: the whole line runs on that push"
+prrun "$T/ks-carry-r.out" carry "$OLD" "$NEW" --restack
+has "$T/ks-carry-r.out" "CARRY the patch is ${OLD:0:8}'s" "  pr carry --restack reads keel's derived Status line aside, as restack's own proof"
+has "$T/ks-carry-r.out" "EXIT 0" "  exit 0"
 # the same doc where the branch also wrote another line main changed: keel cannot settle it, refused as before
 fresh kx
 printf 'docs/**/*.md merge=keel\n' >> "$R/.gitattributes"; mkdir -p "$R/docs"

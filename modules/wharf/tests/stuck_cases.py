@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -859,7 +860,7 @@ class Dirty(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
-    def judge(self, stop=None, pr_base=None, gh_main=None, gh_status=200):
+    def judge(self, stop=None, pr_base=None, gh_main=None, gh_status=200, comments=(), comments_status=200):
         base = self.git("rev-parse", "main")
         self.git("update-ref", "refs/remotes/origin/main", base)
         row = {"head": self.sha, "branch": REF, "worktree": "tree", "kind": "dirty", "request": None}
@@ -867,6 +868,9 @@ class Dirty(unittest.TestCase):
         stop = stop or {"outcome": "launched", "ended": "then", "tip": self.sha}
 
         def api(method, path, body=None, tok=None, **kw):
+            if method == "GET" and path.startswith(f"/repos/o/r/issues/{p['number']}/comments?"):
+                rows = [b if isinstance(b, dict) else {"body": b} for b in comments]
+                return (comments_status, rows) if comments_status == 200 else (comments_status, None)
             assert (method, path, body, tok) == ("GET", "/repos/o/r/branches/main", None, "tok"), (method, path)
             return gh_status, {"name": "main", "commit": {"sha": gh_main or base}} if gh_status == 200 else None
         with patch.object(pr.common, "api", side_effect=api):
@@ -909,6 +913,59 @@ class Dirty(unittest.TestCase):
         self.assertEqual(row["kind"], "restack", row)
         self.assertIsNone(row["request"])
         self.assertEqual(self.git("rev-parse", f"origin/{REF}"), self.sha)
+
+    def test_a_tried_restack_stays_dirty_and_an_unread_list_is_unknown(self):
+        # restack_one tries a tip once, its mark before the push: a marked head still here never landed its push,
+        # so the row stays dirty for the tick to raise, never `restack`, which the tick passes over
+        row = self.judge(comments=["x " + pr.RESTACK_FROM % self.sha])
+        self.assertEqual((row["kind"], row["request"]), ("dirty", None), row)
+        self.assertIn("tried already", row["reason"])
+        row = self.judge(comments_status=502)
+        self.assertEqual((row["kind"], row["request"]), ("unknown", None), row)
+        row = self.judge(comments=["x " + pr.RESTACK_FROM % ("c" * 40)])
+        self.assertEqual(row["kind"], "restack", row)
+
+    def test_a_failed_push_said_or_in_flight_stays_with_restack(self):
+        # the S3 finish review, finding 10: a push whose failure restack said gets one more try, and a mark moments
+        # old may be a push landing now on another host: neither is the owner's alarm; a second failure is
+        mark = pr.RESTACK_FROM % self.sha
+        row = self.judge(comments=["x " + mark, pr.RESTACK_UNPUSHED % self.sha])
+        self.assertEqual((row["kind"], row["request"]), ("restack", None), row)
+        self.assertIn("tries it once more", row["reason"])
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        row = self.judge(comments=[{"body": "x " + mark, "created_at": now}])
+        self.assertEqual((row["kind"], row["request"]), ("restack", None), row)
+        self.assertIn("may be landing", row["reason"])
+        old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 2 * pr.RESTACK_INFLIGHT_S))
+        row = self.judge(comments=[{"body": "x " + mark, "created_at": old}])
+        self.assertEqual(row["kind"], "dirty", row)
+        twice = ["x " + mark, pr.RESTACK_UNPUSHED % self.sha,
+                 "y " + mark + " " + pr.RESTACK_AGAIN % self.sha, pr.RESTACK_UNPUSHED % self.sha]
+        row = self.judge(comments=twice)
+        self.assertEqual(row["kind"], "dirty", row)
+        self.assertIn("tried already", row["reason"])
+
+    def test_a_head_the_verdict_followed_is_the_stops_own(self):
+        # the verdict record followed a restack from the stop's tip to this head (R11): refinish takes it
+        (self.r / "f").write_text("main\n")
+        self.git("commit", "-qam", "conflict")
+        stop = {"outcome": "launched", "ended": "then", "tip": BASE, "pushed": BASE}
+        followed = {"stop": stop, "verdict": {"head": self.sha, "from_heads": [BASE]}}
+        with patch.object(pr, "stuck_lander_entry", return_value=followed):
+            row = self.judge(stop)
+        self.assertEqual(row["request"], {"road": "refinish", "worktree": "tree", "head": self.sha}, row)
+        # finding 11: the run's own hand-over, its push unconfirmed (pushed null) and its tip the pre-curation start:
+        # the verdict's session is the stop's, so the followed head is still its own
+        unconfirmed = {"outcome": "launched", "ended": "then", "tip": "e" * 40, "pushed": None, "session": "hand-1"}
+        own = {"stop": unconfirmed, "verdict": {"head": self.sha, "from_heads": [BASE], "session": "hand-1"}}
+        with patch.object(pr, "stuck_lander_entry", return_value=own):
+            row = self.judge(unconfirmed)
+        self.assertEqual(row["request"], {"road": "refinish", "worktree": "tree", "head": self.sha}, row)
+        foreign = {"stop": stop, "verdict": {"head": self.sha, "from_heads": ["d" * 40]}}
+        with patch.object(pr, "stuck_lander_entry", return_value=foreign):
+            row = self.judge(stop)
+        self.assertIsNone(row["request"], row)
+        self.assertIn("did not see", row["reason"])
 
     def test_code_conflict_requests_only_s1_stop(self):
         (self.r / "f").write_text("main\n")

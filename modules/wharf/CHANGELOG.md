@@ -84,6 +84,20 @@
   session once, at `review-gate merge`, not twice; each path is removed before its
   spawn and named per round, and a hand-back whose first line says the write failed and that carries the report is written over the file, else a non-empty file stands, else (file missing or empty) a hand-back holding a report is written there, else the review is run again with no path and its final message written there: a one-line hand-back, an error or an empty reply is never a report; the agent picks a heredoc delimiter no report line equals. `agents/reviewer.md`, `reviewer-high.md` and `code-reviewer.md` allow that one write (and, for the two reviewers, scratch probes), nothing else.
 
+- finish-two-phase S3: `pr merge --verdict [--head SHA]` re-judges an ended finish run's `autofinish.json` record under
+  its `CLAUDE_CODE_SESSION_ID` (`held_launch` and `refuse_sweep_gate` fail closed on missing/mismatched records,
+  drafts, `hold`/`lander-hold` labels and head mismatches), so `autofinish-run lander verdict`'s unarmed-green merge
+  cannot bypass a held launch or a lowered mode.
+  `pr carry --restack` is restack's own proof of the patch (no regatta#1319 module overlap, keel's derived Status
+  lines aside), exit 2 where git cannot answer, so the verdict road follows restack's push rather than clearing it. The
+  DIRTY road's `pushed=` mark now goes before the push (it names what restack settled: list-merge, keel, git), so a
+  tip whose restack was tried already is not tried again (never a comment a tick); a push that fails after the mark is
+  said on the PR (`unpushed-from=`), which buys the tip one more try (`from-again=`), and a second failure closes it. A
+  comments list that does not read waits (exit 2); `pr stuck` leaves a tried head `dirty`, so the lander tick raises
+  it rather than passing it over as `restack`, but reads a failure said, or a mark younger than 10 min (a push that may
+  be landing from another host), as restack's still. `pr stuck` asks the refinish road for a head the verdict record
+  followed from the stopped run's own tip, or from its own hand-over (the record's session, its push unconfirmed).
+  `pr merge` refuses an option it does not know; pr's usage names `--verdict`, `--head` and `carry --restack`.
 - The shard coverage regression expects `test_sync_worktrees.py` as the final tools test,
   matching the runner order while verifying that an earlier failure preserves a failing exit.
 - ci-solid S13: a waiting Linux status records the creating trigger's run ID before the carry text. Gather

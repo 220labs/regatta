@@ -62,6 +62,15 @@
                                   status-only never-started context gets its local pass posted at once,
                                   while a never-started check run posts only once every peer passed, and
                                   stops without posting if one is still pending at the end.
+  pr merge --verdict --head SHA   autofinish-run's `lander verdict` (finish-two-phase S3, R13): the
+                                  merge of a handed-over PR left green and unarmed, under the ended
+                                  finish run's own record (CLAUDE_CODE_SESSION_ID its session):
+                                  that record's hold and its sweep gate re-judged as if it were
+                                  running; a draft, a `hold` or `lander-hold` label, no matching
+                                  record, or a local HEAD or PR head that is not SHA refuses with
+                                  `pr: NOT merged — …` before GitHub is asked. --head alone pins
+                                  the head the same way. Only --verdict, --head and --drops-ok are
+                                  read: any other option is refused (`pr: unknown option`).
   pr merge --board FILE            a board land (helm-board-ux S5): the owner's passkey over this PR's
                                   head, verified again (wharf-runs' boardsign: the pinned key, the ledger
                                   of ids autofinish-run --by board started minutes ago and never refused),
@@ -121,7 +130,7 @@
                                   commits aside. Exit 0 with the list (empty: the same patch); 1 with a reason
                                   when it cannot tell (a head not here, no fork point, a git that does not
                                   answer), when the round runs every suite of its scope.
-  pr carry <before> <after> [--base <ref>] [--scope <cmds>]
+  pr carry <before> <after> [--base <ref>] [--scope <cmds>] [--restack]
                                   CI's question after a push (check.yml, check-linux.yml): does <after>
                                   on <base> (default origin/main) add and remove, file by file and in
                                   order, the lines <before> did on its fork, TODO.md and CHANGELOG.md
@@ -130,7 +139,12 @@
                                   alone: share.sh linux-cmds, one command a line) carries over the paths
                                   whose lines differ too when check_scope.py, this pr's own tree's copy,
                                   SKIPs every command for them; a .github/ path is never silent, and
-                                  the line names the paths carried over.
+                                  the line names the paths carried over. --restack (`lander verdict`'s
+                                  R11 proof) asks restack's own question instead: is <after> the
+                                  patch restack pushed from <before>, keel's derived Status lines
+                                  aside, never CI's (which runs a same-module main change again)?
+                                  `CARRY …` exit 0, `RUN …` exit 1 only where the patches differ,
+                                  `UNREAD …` exit 2 where git could not answer (a head not here).
 
   pr stuck [--json] [--dry-run]   on the repo's scope yard, else the primary laptop: list ready
                                   claude/* PRs by stop kind. DIRTY conflicts restack refuses at a
@@ -545,13 +559,14 @@ def run_record(me):
     return None
 
 
-def held_launch():
+def held_launch(ended_ok=False):
     """Why this session's own launch is held at a ready PR (autofinish-run's `hold`: mode ask, the dnd
     slice; or the keel's `keel_hold`), or None. The launch's own session only: the owner's `pr merge`
-    from a terminal (no session id) is the tap it waits for."""
+    from a terminal (no session id) is the tap it waits for. With `ended_ok` (`pr merge --verdict`),
+    a finished hand-over's ended record keeps its hold under its own session id."""
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")
     st = run_record(me)
-    if st and me and st.get("session") == me and not st.get("ended") and (st.get("hold") or st.get("keel_hold")):
+    if st and me and st.get("session") == me and (ended_ok or not st.get("ended")) and (st.get("hold") or st.get("keel_hold")):
         return st.get("hold") or "the keel holds it (--hold)"
     return None
 
@@ -599,7 +614,7 @@ def lift_lander_hold(slug, tok, pr, branch):
     return True
 
 
-def refuse_sweep_gate(up, base, verb, hold=None):
+def refuse_sweep_gate(up, base, verb, hold=None, verdict=False):
     """Stop `ready`/`merge` in an unattended `/finish` the sweep started (autofinish-run's state:
     by=sweep, or yolo — a retry the sweep starts for a yolo run that died, bin/autofinish
     runner_by — not ended, this session) whose curated diff its own slice holds. No road holds a gated path
@@ -624,7 +639,9 @@ def refuse_sweep_gate(up, base, verb, hold=None):
     ops_mode and the size cap (the issue loop's S6)."""
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")
     st = run_record(me)
-    why = held_launch() if verb == "merged" else None
+    if verdict and (not me or not st or st.get("session") != me):
+        sys.exit("pr: NOT merged — --verdict requires this worktree's matching autofinish run record")
+    why = held_launch(ended_ok=verdict) if verb == "merged" else None
     if why:
         # a held launch stops at a ready PR; its prompt says so and its permissions deny `pr merge` —
         # this is the third wall, for a session whose rules were widened by hand (follow-ups' landing
@@ -642,7 +659,7 @@ def refuse_sweep_gate(up, base, verb, hold=None):
     # run it starts unattended. A record without the flag re-judges (fails closed). Which of them is a fix branch is
     # read below, from the worktree's HEAD
     FIX_ROADS = ("sweep", "tidy", "chain") + (() if st and st.get("attended") is True else ("override", "typed"))
-    if not st or st.get("ended") or st.get("by") not in (
+    if not st or (not verdict and st.get("ended")) or st.get("by") not in (
             "sweep", "yolo", "dnd", "ship", "brief", "handed", "lander", "tidy", "yard") + FIX_ROADS:
         return
     # the labels judged by their own slice rather than the whole list (autofinish-run's landing())
@@ -703,7 +720,7 @@ def refuse_sweep_gate(up, base, verb, hold=None):
             # answers only for the launch's own session (S2's review round 4). A start held already, by the mode
             # or by handed_held itself, is left to it and the `hold` label, a ready PR as its prompt promised;
             # only `ready` reaches here held, as `merged` stopped above (the landing review)
-            if own == "handed_held" and held_launch():
+            if own == "handed_held" and held_launch(ended_ok=verdict):
                 gate = None
             elif own == "handed_held" and not gate:
                 # handed is no person's yes, so mode ask holds it at the start (landing()): a mode lowered to ask
@@ -831,6 +848,13 @@ RESTACK_RED_FROM = "<!-- pr-restack red-from=%s -->"   # a red restack tried fro
 # queue's landed road reads to take the new head as the landing's own (dispatch-queue's restack_receipts)
 RESTACK_FROM = "<!-- pr-restack from=%s -->"
 RESTACK_RERUN = "<!-- pr-restack rerun=%s -->"     # a run whose failed jobs were rerun: once a run
+# A dirty restack marks before its push (the verdict road follows the mark), so a push that failed after it would retire
+# the tip for good: the failure is said with UNPUSHED, which buys the tip one more try, marked AGAIN beside its FROM; a
+# second failure, or a mark with neither (a push in flight, or a run that died), is tried already (the S3 finish
+# review, finding 10). Neither matches dispatch-queue's receipt patterns (pushed=, from=, red-from=).
+RESTACK_UNPUSHED = "<!-- pr-restack unpushed-from=%s -->"
+RESTACK_AGAIN = "<!-- pr-restack from-again=%s -->"
+RESTACK_INFLIGHT_S = 600   # a mark younger than this with no push yet may be a push still running on another host
 MARKER_RE = r"^(<<<<<<< |=======$|>>>>>>> )"
 RESTACK_WAIT = float(os.environ.get("PR_RESTACK_WAIT", "3"))   # GitHub computes mergeable_state lazily
 RUN_ID_RE = re.compile(r"/actions/runs/(\d+)")
@@ -1280,6 +1304,45 @@ def said_on_read(slug, n, mark, tok):
     return None
 
 
+def marks_read(slug, n, marks, tok):
+    """{mark: [created_at, …]} of the PR's comments holding each mark (an empty list where none does), or None when
+    the comments did not read (an API blip, or past 20 pages)."""
+    found = {m: [] for m in marks}
+    for page in range(1, 21):   # oldest first, 100 a page
+        st, items = common.api("GET", f"/repos/{slug}/issues/{n}/comments?per_page=100&page={page}", tok=tok)
+        if st != 200 or not isinstance(items, list):
+            return None
+        for c in items:
+            body = str((c or {}).get("body") or "")
+            for m in marks:
+                if m in body:
+                    found[m].append(str((c or {}).get("created_at") or ""))
+        if len(items) < 100:
+            return found
+    return None
+
+
+def restack_tried(slug, n, sha, tok, inflight=False):
+    """Whether a dirty restack of tip SHA may be tried: "fresh" (no mark), "retry" (one try whose push it said failed),
+    "tried" (a second try, or a mark with no failure said), None when the comments did not read. With INFLIGHT (`pr
+    stuck`, which may run on another host while restack pushes), a "tried" whose newest mark is younger than
+    RESTACK_INFLIGHT_S reads "inflight": the push may land in seconds (the S3 finish review, finding 10)."""
+    got = marks_read(slug, n, (RESTACK_FROM % sha, RESTACK_UNPUSHED % sha, RESTACK_AGAIN % sha), tok)
+    if got is None:
+        return None
+    tries, failed, again = got[RESTACK_FROM % sha], got[RESTACK_UNPUSHED % sha], got[RESTACK_AGAIN % sha]
+    if not tries:
+        return "fresh"
+    if failed and not again:
+        return "retry"
+    if inflight and not (again and len(failed) >= 2):
+        newest = max((iso_epoch(x) or 0 for x in tries), default=0)
+        if newest and time.time() - newest < RESTACK_INFLIGHT_S:
+            return "inflight"
+    return "tried"
+
+
+
 def leave(slug, n, tip, tok, text, dry):
     if dry or said_on(slug, n, RESTACK_MARK % tip, tok):
         return
@@ -1565,7 +1628,7 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refr
                                         if plain else "") if x) or "no path changed on both sides"
         if dry:
             return 0, f"would push {sha[:8]} → {new[:8]} ({merged})", new
-        if before_push is not None and not before_push(new):
+        if before_push is not None and not before_push(new, merged):
             return 2, f"the mark for {new[:8]} could not be written on the PR: nothing pushed", None
         # the push shape /finish's step 11 makes, from the repo itself so its pre-push guard reads the ref
         p = run(primary, "push", "-q", f"--force-with-lease=refs/heads/{ref}:{sha}", "origin",
@@ -1848,11 +1911,11 @@ def red_road(slug, tok, n, ref, sha, base, primary, red, dry):
             # its push failed after the mark (a guard, a credential): one try a tip, never a comment a tick
             return 1, f"#{n} {ref}: red — {why}; a red restack of this tip was tried already: its own push comes next"
 
-        def mark(new):   # the bound's marks before the push, both tips: a lost one would repeat the act
+        def mark(new, merged=""):   # the bound's marks before the push, both tips: a lost one would repeat the act
             st, _ = common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
                 f"{RESTACK_DONE % new} {RESTACK_RED % new} {RESTACK_RED_FROM % sha}\n**pr restack:** {why}, so it "
-                f"is rebased onto `{base}` and pushing as {new[:12]}. The check runs on the new head; a red there is "
-                f"the PR's own (no second red restack of that tip).")}, tok=tok)
+                f"is rebased onto `{base}` and pushing as {new[:12]}{f' ({merged})' if merged else ''}. The check runs "
+                f"on the new head; a red there is the PR's own (no second red restack of that tip).")}, tok=tok)
             return st == 201
         try:
             code, text, new = restack_tree(primary, ref, sha, base, dry, red=True, before_push=mark)
@@ -1925,22 +1988,50 @@ def restack_one(slug, tok, n, base, primary, dry=False, logins=None):
     wait = checks_settled(slug, sha, base, tok)
     if wait:
         return 2, f"#{n} {ref}: not now — {wait}"
+    tried = restack_tried(slug, n, sha, tok)
+    if tried is None:
+        # an unread list is no proof of a try: wait, never a final refusal (the S3 landing's review)
+        return 2, f"#{n} {ref}: not now — its comments did not read"
+    if tried == "tried":
+        # the mark goes before the push (the verdict road follows it), so a push that failed after it twice, or a
+        # mark whose run never said its push failed, left it on a head still here: never a comment a tick, as the red
+        # road's; `pr stuck` reads the same marks and leaves the row dirty, so the tick raises it to the owner
+        return 1, f"#{n} {ref}: DIRTY; a restack of this tip was tried already: its own push comes next"
+    again = tried == "retry"
+    posted = []
+
+    def mark(new, merged=""):
+        wf = run(primary, "show", f"origin/{base}:.github/workflows/check.yml").stdout
+        tail = (" The PR's own lines are unchanged bar the lists, so check.yml carries the last green (`pr carry`)."
+                if "pr carry" in wf else " This repo's check runs again on the new head.")
+        marks = f"{RESTACK_DONE % new} {RESTACK_FROM % sha}" + (f" {RESTACK_AGAIN % sha}" if again else "")
+        st, _ = common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
+            f"{marks}\n**pr restack:** rebased onto `{base}` and pushing as {new[:12]}"
+            f"{' (its second try: the first push failed)' if again else ''}{f', {merged}' if merged else ''}.{tail}")},
+            tok=tok)
+        posted.append(st == 201)
+        return st == 201
+    def unpushed(why):
+        # the mark is up and the push failed (a network blip, a 5xx, a timeout, the guard): said, so one more try may
+        # come; a second failure leaves the tip tried. A push that timed out yet landed moved the head off SHA, so
+        # this mark on the old tip is never read again
+        if posted and posted[-1] and not dry:
+            common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
+                f"{RESTACK_UNPUSHED % sha}\n**pr restack:** the push of {sha[:12]}'s restack failed; "
+                + ("it was the second try, so no restack takes this tip again" if again else
+                   "the next pass tries it once more")
+                + f" ({' '.join(why.split())[:200]}).")}, tok=tok)
     try:
-        code, text, new = restack_tree(primary, ref, sha, base, dry)
+        code, text, new = restack_tree(primary, ref, sha, base, dry, before_push=mark)
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        unpushed(f"{type(e).__name__}: {e}")
         return 2, f"#{n} {ref}: not judged ({type(e).__name__}: {str(e)[:200]})"
+    if code == 2:
+        unpushed(text)
     if code == 1:
         leave(slug, n, sha, tok, f"**pr restack: not restacked.** GitHub marks this PR DIRTY, and {text}.\n\n"
               f"Head {sha[:12]}; the next push to the branch is judged again.", dry)
         return 1, f"#{n} {ref}: refused — {text}"
-    if code == 0 and not dry:
-        # the carry is said only where this repo's check.yml has one (regatta's; the template has none)
-        wf = run(primary, "show", f"origin/{base}:.github/workflows/check.yml").stdout
-        tail = (" The PR's own lines are unchanged bar the lists, so check.yml carries the last green (`pr carry`)."
-                if "pr carry" in wf else " This repo's check runs again on the new head.")
-        common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
-            f"{RESTACK_DONE % new} {RESTACK_FROM % sha}\n**pr restack:** rebased onto `{base}` and pushed, {text}.{tail}")},
-            tok=tok)
     return code, f"#{n} {ref}: " + ("restacked — " if code == 0 else "not now — ") + text
 
 
@@ -2470,6 +2561,22 @@ def stuck_lander_entry(primary, ref):
     return e
 
 
+def stuck_verdict_followed(entry, stop, sha):
+    """True when the lander's verdict record followed a `pr restack` push from the stopped run's own tip to sha: the
+    record is the stop's, moved by a verified restack (R11), so refinish takes that head as its own (the S3 landing's
+    review: the verdict waits on refinish for a DIRTY followed head, which only this request starts)."""
+    v = (entry or {}).get("verdict") if isinstance(entry, dict) else None
+    if not isinstance(v, dict) or v.get("head") != sha:
+        return False
+    if stop.get("session") and v.get("session") == stop.get("session"):
+        # the record is this very run's hand-over: its head moved only by verified follows. Its `pushed` may be null
+        # (landing_fields could not confirm the push) and its `tip` is the pre-curation start, in no from_heads (the
+        # S3 finish review, finding 11)
+        return True
+    prior = [h for h in (v.get("from_heads") or ()) if isinstance(h, str)]
+    return any(own and own in prior for own in (stop.get("pushed"), stop.get("end_tip"), stop.get("tip")))
+
+
 def stuck_dirty(slug, tok, primary, p, base, row, stop):
     """Only S1(a)'s stop is requested. The tick re-judges S1's full start predicate and cap.
     Restack's dry success owns list conflicts; its refusals need the branch's own finish."""
@@ -2487,8 +2594,25 @@ def stuck_dirty(slug, tok, primary, p, base, row, stop):
         row.update(kind="unknown", reason=f"this host's {up} is not GitHub's: wait for repo sync")
         return
     code, why, _ = restack_tree(primary, ref, sha, base, True, refresh=False)
+    if code == 0:
+        # restack_one tries a tip once (its mark goes before the push): a marked head still here is a push that
+        # never landed, which no restack takes again, so the row stays dirty and the tick's dirty_row raises it
+        # (the S3 landing's review: kind `restack` is one the tick passes over, so nobody was told)
+        tried = restack_tried(slug, p["number"], sha, tok, inflight=True)
+        if tried is None:
+            row.update(kind="unknown", reason="its comments did not read: whether a restack was tried is not known")
+        elif tried == "tried":
+            row["reason"] = "a restack of this tip was tried already and its push never landed: no road restacks it again"
+        elif tried == "inflight":
+            # restack on another host marked moments ago and may be pushing now: no alarm for a push that lands in
+            # seconds (the S3 finish review, finding 10); the next pass judges it again
+            row.update(kind="restack", reason="a restack of this tip was marked moments ago: its push may be landing")
+        else:
+            row.update(kind="restack", reason=why if tried == "fresh" else "its first restack's push failed: the "
+                       "next restack tries it once more")
+        return
     if code != 1:
-        row.update(kind="restack" if code == 0 else "unknown", reason=why)
+        row.update(kind="unknown", reason=why)
         return
     if not stop or not stop.get("ended"):
         row["reason"] = "no ended landing record here"
@@ -2514,7 +2638,7 @@ def stuck_dirty(slug, tok, primary, p, base, row, stop):
     if not eligible:
         row["reason"] = "the last stop is outside S1's refinish predicate"
         return
-    if sha != (stop.get("pushed") or stop.get("tip")):
+    if sha != (stop.get("pushed") or stop.get("tip")) and not stuck_verdict_followed(entry, stop, sha):
         row["reason"] = "this head holds work the stopped run did not see"
         return
     ancestor = run(primary, "merge-base", "--is-ancestor", base_sha, sha).returncode
@@ -3548,11 +3672,17 @@ def main():
         sys.exit(0)
     if cmd == "carry":
         # CI's, offline: no token, no branch (a runner's checkout is a detached merge ref)
-        pos, up, scope, rest = [], f"origin/{main_branch()}", None, list(args[1:])
+        pos, up, scope, own_proof, rest = [], f"origin/{main_branch()}", None, False, list(args[1:])
         while rest:
             a = rest.pop(0)
             if a == "--base" and rest:
                 up = rest.pop(0)
+            elif a == "--restack":
+                # autofinish-run's `lander verdict` (finish-two-phase S3, R11): is a restacked head the patch restack
+                # pushed? restack's own proof (restack_tree's carry_verdict: no `apart`, keel's derived Status lines
+                # aside), never CI's, which runs a same-module main change again (regatta#1319) and would clear a
+                # record restack moved. Exit 1 only where the patches differ; 2 where git could not answer.
+                own_proof = True
             elif a == "--scope" and rest:
                 # the commands, one a line (share.sh linux-cmds): the Linux trigger's alone; the Macs' carry passes none
                 scope = rest.pop(0).split("\n")
@@ -3561,7 +3691,18 @@ def main():
             else:
                 pos.append(a)
         if len(pos) != 2:
-            sys.exit("pr carry: <before> <after> [--base <ref>] [--scope <cmds>]")
+            sys.exit("pr carry: <before> <after> [--base <ref>] [--scope <cmds>] [--restack]")
+        if own_proof:
+            try:
+                docs = {p for p in (names_between(None, up, pos[0]) | names_between(None, up, pos[1]))
+                        if p.startswith("docs/") and p.endswith(".md")}
+                ok, why = carry_verdict(pos[0], pos[1], up, derived=docs)
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+                ok, why = None, str(e)
+            if ok is False and " differs between the two patches " not in why and " twice" not in why:
+                ok = None   # not here, no merge base, a git that failed: unread, never a different patch
+            print(("CARRY " if ok else "RUN " if ok is False else "UNREAD ") + why)
+            sys.exit(0 if ok else 1 if ok is False else 2)
         ok, why = carry_verdict(pos[0], pos[1], up, scope=scope, apart=True)
         print(("CARRY " if ok else "RUN ") + why)
         sys.exit(0 if ok else 1)
@@ -3576,6 +3717,8 @@ def main():
     if fg != "github" and not common.repo_slug(git("remote", "get-url", "origin")):
         if cmd == "merge" and "--board" in args:
             sys.exit(f"pr: NOT merged — a board land needs GitHub (forge {fg})")
+        if cmd == "merge" and ("--verdict" in args or "--head" in args):
+            sys.exit(f"pr: NOT merged — --verdict/--head needs GitHub (forge {fg})")
         return without_github(cmd, args, branch, main_branch(), fg)
     slug = common.repo_slug(git("remote", "get-url", "origin"))
     if cmd in ("restack", "stuck", "rerun-red"):
@@ -3718,10 +3861,24 @@ def main():
         board_merge(args, slug, tok, pr, branch, base)
         return
     if cmd == "merge":
+        verdict = False
+        want_head = None
+        i = 1
+        while i < len(args):
+            if args[i] == "--verdict":
+                verdict = True; i += 1
+            elif args[i] == "--head":
+                if i + 1 >= len(args) or not args[i + 1]:
+                    sys.exit("pr: --head needs a commit sha")
+                want_head = args[i + 1]; i += 2
+            elif args[i] == "--drops-ok":
+                i += 1
+            else:
+                sys.exit(f"pr: unknown option {args[i]}")
         if not pr:
             # automerge may have launched it already (a repo with .github/workflows/automerge.yml):
             # GitHub's merged PR at exactly this tip is the proof, and the carried pass still runs
-            done = common.merged_pr(slug, branch, git("rev-parse", "HEAD"), tok)
+            done = common.merged_pr(slug, branch, want_head or git("rev-parse", "HEAD"), tok)
             if not done:
                 sys.exit("pr: no open pull request for this branch — `pr ready` first")
             print(f"merged {pr_link(slug, done)}: already, by automerge")
@@ -3732,15 +3889,28 @@ def main():
         git("fetch", "-q", "origin", base)
         before = git("rev-parse", "-q", "--verify", f"origin/{base}")
         refuse_strays(f"origin/{base}" if before else base, branch, "merged", args)
+        if verdict:
+            if pr.get("draft") is not False:
+                sys.exit(f"pr: NOT merged — PR #{pr['number']} is a draft or its draft flag did not read")
+            labels = pr.get("labels")
+            if not isinstance(labels, list) or any(not isinstance(l, dict) or not isinstance(l.get("name"), str) for l in labels):
+                sys.exit(f"pr: NOT merged — PR #{pr['number']}'s labels did not read")
+            names = [l["name"] for l in labels]
+            for lbl in (common.HOLD["name"], "lander-hold"):
+                if lbl in names:
+                    sys.exit(f"pr: NOT merged — PR #{pr['number']} carries `{lbl}`")
+        # the check judged local HEAD; GitHub merges the PR's head — they must be one commit
+        local_head = git("rev-parse", "HEAD")
+        remote = ((pr.get("head") or {}).get("sha") or "")
+        if want_head and (local_head != want_head or remote != want_head):
+            sys.exit(f"pr: NOT merged — expected head {want_head[:8]}, got local {local_head[:8]} / PR {remote[:8]}")
         def hold():
             common.api("POST", f"/repos/{slug}/labels", common.HOLD, tok=tok)  # 201 made, 422 already there
             st, _ = common.api("POST", f"/repos/{slug}/issues/{pr['number']}/labels",
                                {"labels": [common.HOLD["name"]]}, tok=tok)
             return st == 200
-        refuse_sweep_gate(f"origin/{base}" if before else base, base, "merged", hold)
-        # the check judged local HEAD; GitHub merges the PR's head — they must be one commit
-        remote = ((pr.get("head") or {}).get("sha") or "")
-        if remote and remote != git("rev-parse", "HEAD"):
+        refuse_sweep_gate(f"origin/{base}" if before else base, base, "merged", hold, verdict=verdict)
+        if remote and remote != local_head:
             sys.exit(f"pr: NOT merged — the PR's head {remote[:8]} is not this HEAD: push first (step 11.2)")
         # A refusal is read back, never assumed: in a repo with automerge.yml a token that is no
         # admin (the other Mac's) is refused while `check` runs and automerge launches the PR a minute
