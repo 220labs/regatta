@@ -3307,6 +3307,21 @@ git(W, "commit", "-q", "-am", "the owner's answer")
 set_prev(session=SID_W, tip=stop_tip, end_tip=run_tip, outcome="stopped", gate="G4")
 check(judge("lander", "unblocked"), (0, ""), "a stop that committed past its start (end_tip): the answer is judged from there")
 git(W, "reset", "-q", "--hard", stop_tip)
+with open(os.path.join(W, "docs", "stop-ask.md"), "w") as f:
+    f.write("the stop's own ask doc\n")
+git(W, "add", "docs/stop-ask.md")
+git(W, "commit", "-q", "-m", "the stop's ask doc, before its wait")
+wait_tip = head()
+set_prev(session=SID_W, tip=stop_tip, outcome="stopped", gate="G4")
+was_wait = dict(entry()["wait"])
+m.lander_update(m.lander_key(tree().primary, tree().branch), lambda e: e.update(wait=dict(e["wait"], tip=wait_tip)))
+with open(os.path.join(W, "docs", "wait.md"), "a") as f:
+    f.write("  B\n")
+git(W, "commit", "-q", "-am", "the owner's answer")
+check(judge("lander", "unblocked"), (0, ""),
+      "a stop that committed before its wait, no end_tip: the answer is judged from the wait's tip (PR 972's review)")
+m.lander_update(m.lander_key(tree().primary, tree().branch), lambda e: e.update(wait=was_wait))
+git(W, "reset", "-q", "--hard", stop_tip)
 set_prev(session=SID_W, tip=stop_tip, outcome="stopped", gate="G4")
 print("  an answer made on GitHub, on origin's branch alone")
 saved_origin = git(W, "ls-remote", "origin", "refs/heads/" + tree().branch).split()[0]

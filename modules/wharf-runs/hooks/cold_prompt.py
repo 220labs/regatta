@@ -136,9 +136,17 @@ def age(s):
     return f"{int(s // 3600)} h" if s >= 3600 else f"{int(s // 60)} min"
 
 
+# autofinish-run's PRIO_UNATTENDED: a caller it refuses `--merge` (exit 2). A skipper's typed /finish carries
+# SKIPPER_SCOPE, not CLAUDE_UNATTENDED, so decide() lets it reach the runner; without `--merge` it still hands off,
+# where with it the refusal would leave the whole /finish to run in this cold tab (PR 972's landing review).
+NO_MERGE_ENV = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "SKIPPER_SCOPE", "AUTOFINISH_CALLER_UNATTENDED")
+
+
 def runner_args():
-    """What follows the worktree on the runner's line: a typed hand-off, with the owner's yes, on every host."""
-    return ["--rule", "C", "--by", "typed", "--merge"]
+    """What follows the worktree on the runner's line: a typed hand-off, with the owner's yes, on every host;
+    no `--merge` for a caller autofinish-run refuses it (NO_MERGE_ENV)."""
+    yes = [] if any(os.environ.get(n) for n in NO_MERGE_ENV) else ["--merge"]
+    return ["--rule", "C", "--by", "typed"] + yes
 
 
 def handover_context(ctx, model, top, sid):

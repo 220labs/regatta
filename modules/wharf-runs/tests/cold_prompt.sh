@@ -138,6 +138,14 @@ check "$(python3 -c 'import json,sys; print(json.dumps({"prompt": "/finish", "cw
   | env CLAUDE_UNATTENDED=dispatch COLD_PROMPT_NOW=$CPNOW AUTOFINISH_STATE_DIR="$CP/state" \
     CLAUDE_AUTOFINISH_RUN="$CP/runner" python3 "$H/cold_prompt.py")" "" "an unattended session: passes, so nothing carries --merge for it"
 check "$(wc -c < "$CP/calls" | tr -d ' ')" "0" "  and no runner"
+for v in SKIPPER_SCOPE REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED; do
+  out=$(python3 -c 'import json,sys; print(json.dumps({"prompt": "/finish", "cwd": sys.argv[1], "transcript_path": sys.argv[2], "session_id": sys.argv[3]}))' "$CP/repo" "$COLD" "$CPSID" \
+    | env -u CLAUDE_HOOK_NO_AUTOFINISH -u CLAUDE_UNATTENDED "$v=x" COLD_PROMPT_NOW=$CPNOW AUTOFINISH_STATE_DIR="$CP/state" \
+      CLAUDE_AUTOFINISH_RUN="$CP/runner" python3 "$H/cold_prompt.py")
+  check "$(echo "$out" | field 'd["decision"]')" "block" "$v set (a caller autofinish-run refuses --merge): still handed off"
+  check "$(cat "$CP/calls")" "$TOP --rule C --by typed --session $CPSID" "  by typed, without --merge"
+  : > "$CP/calls"
+done
 
 echo "what passes untouched"
 check "$(cpr '/finish --here' "$COLD")" "" "/finish --here passes, cold"

@@ -42,9 +42,10 @@ A ⚠ stop's closing line: choose its line by who owns the next move (stuck-ship
   alone does not hand it over.
 - **The owner, one move** (never-block S2, docs/never-block-redesign-2026-11-24.md R1): a G4 item only the
   owner answers (keel's stand never takes it), this run's own stop doc's included. Record the wait first, as a Bash
-  call of its own that sets both variables (as the formatter below does: shell state does not carry between calls)
-  or spells the tool's absolute path: `AUTOFINISH_RUN=<the tool>; FINISH_WORKTREE=<this worktree>;
-  "$AUTOFINISH_RUN" lander wait --worktree "$FINISH_WORKTREE" --on item --what <doc>#D<n>` (the doc's path in the
+  call of its own that starts with the tool's absolute main-checkout path (the spelling a run's allow rule names):
+  `<the tool> lander wait --worktree <this worktree> --on item --what <doc>#D<n>`; where that path is not known, one
+  call that sets both variables (shell state does not carry between calls): `AUTOFINISH_RUN=<the tool>;
+  FINISH_WORKTREE=<this worktree>; "$AUTOFINISH_RUN" lander wait --worktree "$FINISH_WORKTREE" --on item --what <doc>#D<n>` (the doc's path in the
   repo, committed; with several open, the first: a restart that stops on the next records that one, its own
   restart). Only its `lander wait: recorded …` line (exit 0) permits ending `🛑 <OWNER>, THIS SESSION IS WAITING FOR
   YOU — <the one move: answer D<n> on its page, with the doc's handover line>`, with no **Do this now** block and no

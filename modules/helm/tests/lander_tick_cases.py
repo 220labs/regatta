@@ -226,6 +226,7 @@ check(any(c["tool"] == "pr" for c in calls()), True, "pr stuck asked in the repo
 
 print("the fix round is asked once per stop; a run going is a wait")
 afr = lander_tick.afr_mod()
+check(lander_tick.OWNER_MOVE, afr.OWNER_MOVE, "the tick's OWNER_MOVE is autofinish-run's, word for word (never-block S2)")
 afr.lander_update(afr.lander_key(str(R), BRANCHES["round"]), lambda e: e.update(rounds=1))
 reset_calls()
 r = run_tick(road_rows)

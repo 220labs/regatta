@@ -1237,6 +1237,9 @@ check "$(blocks "$T/kel4.jsonl" 'the closing line opens with')" 1 "lander: the m
 tf_ "$T/kel5.jsonl" "$FIN" 'git status' "$LANDER"$'\nMore prose.'
 check "$(blocks "$T/kel5.jsonl" 'only links may follow it')" 1 "lander: still the last line"
 # never-block S2: an armed host's recorded item wait names one move, no lander line; every other stop owes it
+REC_PP=$(grep -E '^LANDER_RECORDED = ' "$B/paste-paths" | sed -E 's/^[^"]*"([^"]*)".*/\1/')
+REC_AFR=$(grep -E '^WAIT_RECORDED = ' "$B/../../wharf-runs/bin/autofinish-run" | sed -E 's/^[^"]*"([^"]*)".*/\1/')
+check "$REC_PP" "$REC_AFR" "never-block: paste-paths' LANDER_RECORDED is autofinish-run's WAIT_RECORDED, word for word"
 AW='/r/modules/wharf-runs/bin/autofinish-run lander wait --worktree /r/.claude/worktrees/t --on item --what docs/a.md#D2'
 REC='lander wait: recorded item:docs/a.md#D2 for claude/x at 1a2b3c4: the lander restarts this landing once (--road unblocked) when it reads settled'
 ONE="🛑 SAM, THIS SESSION IS WAITING FOR YOU — answer D2 of docs/a.md; the lander restarts the landing then"

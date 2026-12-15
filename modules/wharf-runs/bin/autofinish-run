@@ -2700,7 +2700,9 @@ def moved_since_wait(t, prev):
     waited doc (`keel pull`, an answer on GitHub that unblocked_follow fast-forwarded in). Any other commit since is new
     work: the sweep's to judge."""
     w = getattr(t, "lander_wait", None) or {}
-    tips = [x for x in (prev.get("tip"), prev.get("end_tip"), prev.get("pushed")) if x]
+    # the wait's own tip too (wait_unowned asked first: it is this stop's): a stop that committed (its stop doc) before
+    # `lander wait` with no end_tip recorded would else be judged from its start, where that doc is new work
+    tips = [x for x in (prev.get("tip"), prev.get("end_tip"), prev.get("pushed"), w.get("tip")) if x]
     if t.tip in tips:
         return None
     base = newest_tip(t.path, tips, t.tip)

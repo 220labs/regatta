@@ -16,4 +16,4 @@ longer holds the commits the checkpoint pushed; fetch `<its tip>` first if the w
 bare lease or a `+` refspec — the push shape
 the checkpoint hook accepts for another repo (`cd <repo> && git push …` is refused) —
 then `cd <that worktree> && pr ready --body-file <report>`, and
-the same merge question, one per PR. Report every PR it produced.
+then step 11.4's `pr merge` (unless the landing ladder held that launch), one per PR. Report every PR it produced.
