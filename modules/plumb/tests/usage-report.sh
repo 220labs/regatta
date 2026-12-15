@@ -480,6 +480,25 @@ USAGE_DAY_REPORT="$T/dayrep.py" USAGE_CONFIG="$T/cfg.json" USAGE_NOW="2026-09-20
 has "$T/tick3b.out" "branch-sessions backfill testmac:" "a marker of older rules (no version) runs the backfill again, the same day"
 USAGE_RENDER=0 USAGE_NOW="2026-09-21T09:00:00-07:00" "$B/usage-report" tick > "$T/tick4.out"
 has "$T/tick4.out" "does not render" "a collector-only host never renders"
+# no-stacking tick lock (node-sweep-starved): a second tick while one holds .tick.lock skips cleanly
+rm -f "$T/tick-locked" "$T/tick-release"
+python3 - "$T/data/testmac/.tick.lock" "$T/tick-locked" "$T/tick-release" <<'PY' &
+import fcntl, os, sys, time
+f = open(sys.argv[1], "a")
+fcntl.flock(f, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+end = time.monotonic() + 30
+while not os.path.exists(sys.argv[3]) and time.monotonic() < end:
+    time.sleep(0.05)
+PY
+TLOCK_PID=$!
+for _ in $(seq 1 100); do [ -e "$T/tick-locked" ] && break; sleep 0.05; done
+USAGE_RENDER=0 USAGE_NOW="2026-09-21T09:15:00-07:00" "$B/usage-report" tick > "$T/tick-skip.out" 2>&1
+tlock_rc=$?
+: > "$T/tick-release"; wait "$TLOCK_PID" 2>/dev/null
+check "$tlock_rc" "0" "a tick meeting a held .tick.lock exits 0"
+has "$T/tick-skip.out" "another tick is still running; skipped" "  …skipping immediately without stacking"
+lacks "$T/tick-skip.out" "refresh: stub" "  …and running neither refresh nor collect"
 # the backfill's marker (trim-usage-key): a run that read no transcript, or raised, is not done; it is
 # tried again the next day, not every tick
 TK="$T/tk"; mkdir -p "$TK/data/testmac/calls" "$TK/empty"; cp "$BS/before.csv" "$TK/data/testmac/calls/2026-09-19.csv"

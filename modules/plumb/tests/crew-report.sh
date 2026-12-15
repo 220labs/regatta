@@ -347,6 +347,7 @@ p = plistlib.load(open(sys.argv[1], "rb"))
 assert p["Label"] == "org.example.claude.usage", p["Label"]
 assert p["ProgramArguments"][1:] == [sys.argv[2] + "/bin/usage-report", "tick", "--export"], p["ProgramArguments"]
 assert p["StartInterval"] == 900 and p["RunAtLoad"] is True, p
+assert p["Nice"] == 15 and p["LowPriorityIO"] is True, p
 assert p["StandardOutPath"].endswith("/ulogs/usage.log"), p["StandardOutPath"]
 PY
 has "usage job: bootstrapped through the given launchctl" "$(cat "$STUB_LAUNCHCTL_LOG")" "bootstrap gui/$(id -u) $T/la/org.example.claude.usage.plist"

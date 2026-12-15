@@ -141,6 +141,9 @@ has "$UN/$L2.service" "WorkingDirectory=$T/w d" "  WorkingDirectory= unquoted (a
 hasnt "$UN/$L2.service" 'WorkingDirectory="' "    never in quotes"
 hasnt "$UN/$L2.timer" "Persistent=" "  an interval timer: no Persistent= (OnCalendar only)"
 has "$UN/$L2.service" "KillMode=process" "  its children left alone"
+hasnt "$UN/$L2.service" "Nice=" "  ProcessType Background alone stays at normal CPU priority (queue-sweep stays ahead of housekeeping)"
+hasnt "$UN/$L2.service" "CPUWeight=" "    no CPUWeight throttling"
+hasnt "$UN/$L2.service" "IOSchedulingClass=" "    no I/O throttling"
 has "$UN/$L2.service" "StandardOutput=append:$T/q.log" "  its log"
 has "$UN/$L2.timer" "OnActiveSec=600" "  first run one interval after load, as launchd's"
 has "$UN/$L2.timer" "OnUnitActiveSec=600" "  then every interval"
@@ -151,6 +154,26 @@ hasnt "$T/sd.calls" "start --no-block $L2.service" "  no RunAtLoad: the service 
 out=$("$SL" print "gui/$U/$L2"); check "$?" 0 "  print: loaded"
 echo "$out" | grep -q "state = not running"; check "$?" 0 "  and not running between passes"
 "$SL" bootout "gui/$U/$L2"; check "$?:$(ls "$UN" | wc -l | tr -d ' ')" "0:0" "  bootout: both unit files gone"
+LP=org.example.claude.housekeep
+mkplist "$T/lowprio.plist" "{'Label': '$LP', 'ProgramArguments': ['/x/housekeep'], 'StartInterval': 600, 'Nice': 15, 'LowPriorityIO': True}"
+"$SL" bootstrap "gui/$U" "$T/lowprio.plist"; check "$?" 0 "  low-priority housekeeping plist: exit 0"
+has "$UN/$LP.service" "Nice=15" "    Nice=15 rendered"
+has "$UN/$LP.service" "CPUWeight=20" "    CPUWeight=20 rendered (Nice >= 10)"
+has "$UN/$LP.service" "IOSchedulingClass=best-effort" "    IOSchedulingClass=best-effort rendered (LowPriorityIO)"
+has "$UN/$LP.service" "IOSchedulingPriority=7" "    IOSchedulingPriority=7 rendered"
+has "$UN/$LP.service" "IOWeight=20" "    IOWeight=20 rendered"
+"$SL" bootout "gui/$U/$LP" >/dev/null
+mkplist "$T/midprio.plist" "{'Label': 'org.example.claude.mid', 'ProgramArguments': ['/x/mid'], 'StartInterval': 600, 'Nice': 5}"
+"$SL" bootstrap "gui/$U" "$T/midprio.plist" >/dev/null
+has "$UN/org.example.claude.mid.service" "Nice=5" "  Nice=5 alone: Nice=5 rendered"
+hasnt "$UN/org.example.claude.mid.service" "CPUWeight=" "    without CPUWeight=20 (only Nice >= 10)"
+hasnt "$UN/org.example.claude.mid.service" "IOSchedulingClass=" "    and without I/O throttling"
+"$SL" bootout "gui/$U/org.example.claude.mid" >/dev/null
+: > "$T/sd.calls"
+mkplist "$T/lowonce.plist" "{'Label': 'org.example.claude.lowonce', 'ProgramArguments': ['/x/low'], 'RunAtLoad': True, 'Nice': 15, 'LowPriorityIO': True}"
+"$SL" bootstrap "gui/$U" "$T/lowonce.plist"; check "$?" 0 "  transient unit with Nice=15 + LowPriorityIO: exit 0"
+has "$T/sd.calls" "-p Nice=15 -p CPUWeight=20 -p IOSchedulingClass=best-effort -p IOSchedulingPriority=7 -p IOWeight=20" "    priority properties passed to systemd-run"
+"$SL" bootout "gui/$U/org.example.claude.lowonce" >/dev/null
 mkplist "$T/cal.plist" "{'Label': 'org.example.claude.dispatch.repo.t.202610310905', 'ProgramArguments': ['/x/dispatch', 'b'], 'StartCalendarInterval': {'Month': 10, 'Day': 31, 'Hour': 9, 'Minute': 5}}"
 "$SL" bootstrap "gui/$U" "$T/cal.plist"
 has "$UN/org.example.claude.dispatch.repo.t.202610310905.timer" "OnCalendar=*-10-31 09:05:00" "  a one-shot's calendar: no year, as launchd's"

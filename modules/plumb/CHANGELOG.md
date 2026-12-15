@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- node-sweep-starved (2026-12-13): `usage-report tick` takes a non-blocking `.tick.lock` per host so overrun
+  ticks never stack, lowers its CPU and I/O priority in-process on Linux, and `install.sh --schedule-usage`
+  sets `Nice=15` and `LowPriorityIO=true` in the scheduled plist.
+
 - `interruptions` documents when a move preserves an answer's proven date and when it may establish
   a new date, including re-dated memos and changed old answer boxes.
 - `trim advise` judges its `escapes` rail relative to a standing change's `old` cohort or the four-week baseline before

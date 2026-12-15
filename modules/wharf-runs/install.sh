@@ -147,6 +147,7 @@ plist = {
     # An interval: a Mac asleep skips the tick and runs the next one after waking.
     "StartInterval": 600,
     "RunAtLoad": True,
+    # no Nice or LowPriorityIO: a landing it starts on the direct road would inherit them (autofinish's low_prio)
     "EnvironmentVariables": env,
     "StandardOutPath": os.path.join(logs, "autofinish-launchd.log"),
     "StandardErrorPath": os.path.join(logs, "autofinish-launchd.log"),

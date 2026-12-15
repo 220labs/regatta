@@ -276,6 +276,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -389,9 +390,10 @@ def host():
 
 
 def git(repo, *args, timeout=30):
-    """stdout stripped, or None when git failed — never an exception to the caller."""
+    """stdout stripped, or None when git failed — never an exception to the caller. At low priority on Linux."""
     try:
-        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(low_prio() + ["git", "-C", str(repo), *args], capture_output=True, text=True,
+                           timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout.strip() if r.returncode == 0 else None
@@ -1887,7 +1889,8 @@ def github_state(repo, branch, since):
 def raw(repo, *args, timeout=30):
     """git's stdout unstripped (a -z listing ends in NUL, a diff's lines keep their spaces), or None."""
     try:
-        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(low_prio() + ["git", "-C", str(repo), *args], capture_output=True, text=True,
+                           timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout if r.returncode == 0 else None
@@ -2619,24 +2622,94 @@ def remember(repo, branch, tip, rule, kind):
                              "branch": branch, "tip": tip, "rule": rule, "kind": kind}) + "\n")
 
 
+SWEEPING = False   # set by sweep() alone: autofinish-run and the other callers of git() keep their plain commands
+
+
+def low_prio() -> list:
+    """On Linux, during a sweep, the nice/ionice prefix for its heavy children (its git reads, `pr restack`): the
+    sweep's own process keeps its priority, since on the direct road (no queue home) the landing sessions it starts
+    descend from it and would inherit a lowered one (the build review, 2026-12-15). [] elsewhere, outside a sweep."""
+    if not (SWEEPING and sys.platform.startswith("linux")):
+        return []
+    prefix = []
+    try:
+        cur = os.nice(0)
+        nb = shutil.which("nice")
+        if cur < 15 and nb:
+            prefix += [nb, "-n", str(15 - cur)]
+    except OSError:
+        pass
+    ib = shutil.which("ionice")
+    if ib:
+        prefix += [ib, "-t", "-c", "2", "-n", "7"]   # -t: a refused ioprio_set never fails the command
+    return prefix
+
+
+def _pid_start(pid: int) -> str:
+    """PID's UTC start stamp (`ps -o lstart=`, squeezed), matching bin/check's slot identity; "" if unread."""
+    try:
+        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=5,
+                           env=dict(os.environ, TZ="UTC", LC_ALL="C"))
+        return " ".join(r.stdout.split()) if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _pid_alive(text: str, start: str = "") -> bool:
+    """True when TEXT names a live non-zombie process of this user matching START when recorded."""
+    try:
+        pid = int(str(text or "").strip())
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except (ValueError, ProcessLookupError, PermissionError, OverflowError, OSError):
+        return False
+    try:
+        r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=5)
+        if r.returncode == 0 and r.stdout.strip().startswith("Z"):
+            return False
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if start:
+        now_start = _pid_start(pid)
+        if now_start and now_start != start:
+            return False   # PID was reused by a later process: the old holder is gone
+    return True
+
+
+def _lock_start() -> str:
+    try:
+        return " ".join((STATE / "sweep.lock" / "start").read_text().split())
+    except OSError:
+        return ""
+
+
 def take_lock():
     """True when this process now holds the sweep lock (R12: two sweeps, or a sweep and a
-    SessionEnd start, never start two runners at once). mkdir is the atomic test-and-set; a lock
-    older than LOCK_TTL is a holder that died, taken over."""
+    SessionEnd start, never stack). mkdir is the atomic test-and-set; a lock older than
+    LOCK_TTL whose holder is gone (or whose PID was reused) is taken over, while a live slow sweep keeps its lock."""
     STATE.mkdir(parents=True, exist_ok=True)
     lock = STATE / "sweep.lock"
     for _ in range(2):
         try:
             lock.mkdir()
+            started = _pid_start(os.getpid())
+            if started:
+                (lock / "start").write_text(started)
             (lock / "pid").write_text(str(os.getpid()))
             return True
         except FileExistsError:
             age = time.time() - (mtime(lock) or time.time())
-            if age < LOCK_TTL:
+            if age < LOCK_TTL or _pid_alive(lock_holder(), _lock_start()):
                 return False
-            for f in lock.iterdir():
-                f.unlink()
-            lock.rmdir()
+            try:
+                for f in lock.iterdir():
+                    f.unlink()
+                lock.rmdir()
+            except OSError:
+                continue
     return False
 
 
@@ -2646,12 +2719,16 @@ def drop_lock():
     lock = STATE / "sweep.lock"
     if lock_holder() != str(os.getpid()):
         return
+    saved = _lock_start()
+    mine = _pid_start(os.getpid()) if saved else ""
+    if saved and mine and saved != mine:
+        return
     try:
         for f in lock.iterdir():
             f.unlink()
         lock.rmdir()
     except OSError:
-        pass
+        return
 
 
 def lock_holder():
@@ -2766,13 +2843,38 @@ def attempt(name, repo, branch, ctx, own=None, reply=None, v=None):
     return kind
 
 
+def verdict_lock():
+    """A disarmed sweep's own non-blocking lock (STATE/verdict.lock): its verdicts-only pass never stacks on an
+    overrun one, and it never takes sweep.lock, which tidy's C1 seeds and C2 refinish starts take on a disarmed
+    host too (the landing review, 2026-12-14). The open file, or None while another pass holds it."""
+    import fcntl
+    STATE.mkdir(parents=True, exist_ok=True)
+    f = open(STATE / "verdict.lock", "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        f.close()
+        return None
+
+
 def sweep():
-    """launchd's entry: every repo judged and logged; armed, at most SWEEP_CAP starts."""
+    """launchd's entry: every repo judged and logged; armed, at most SWEEP_CAP starts. Armed, it holds
+    sweep.lock (the starts' lock); disarmed, verdict.lock alone, so a pass never stacks either way."""
     on = armed()
+    vlock = None
     if on and not take_lock():
         print(f"autofinish: a sweep or start (pid {lock_holder()}) holds {STATE / 'sweep.lock'}; "
               f"this tick does nothing", flush=True)
         return 0
+    if not on:
+        vlock = verdict_lock()
+        if vlock is None:
+            print(f"autofinish: another disarmed sweep holds {STATE / 'verdict.lock'}; this tick does nothing",
+                  flush=True)
+            return 0
+    global SWEEPING
+    SWEEPING = True
     try:
         repos = known_repos()
         if on:  # disarmed is verdicts and logs only: its dry run says `died, not recorded yet`
@@ -2797,6 +2899,8 @@ def sweep():
     finally:
         if on:
             drop_lock()
+        if vlock is not None:
+            vlock.close()
 
 
 RESTACK_TIMEOUT = 600   # one repo's `pr restack --all`: a fetch and a rebase a dirty PR; the next tick waits on the lock
@@ -2820,8 +2924,8 @@ def restack_dirty(repos):
     rows = []
     for name, repo in repos:
         try:
-            r = subprocess.run([cmd, "restack", "--all"], cwd=str(repo), capture_output=True, text=True,
-                               timeout=RESTACK_TIMEOUT)
+            r = subprocess.run(low_prio() + [cmd, "restack", "--all"], cwd=str(repo), capture_output=True,
+                               text=True, timeout=RESTACK_TIMEOUT)
         except (OSError, subprocess.TimeoutExpired) as e:
             print(f"restack {name} — not run ({type(e).__name__})", flush=True)
             continue

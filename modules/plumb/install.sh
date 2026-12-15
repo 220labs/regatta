@@ -162,6 +162,8 @@ plist = {
     # every 15 min, as the Macs' job (the overlay's usage_plist): an interval, so a host down at a slot runs the next
     "StartInterval": 900,
     "RunAtLoad": True,
+    "Nice": 15,
+    "LowPriorityIO": True,
     "EnvironmentVariables": env,
     "StandardOutPath": os.path.join(logs, "usage.log"),
     "StandardErrorPath": os.path.join(logs, "usage.log"),

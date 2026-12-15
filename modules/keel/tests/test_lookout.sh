@@ -3081,7 +3081,7 @@ import sys
 from importlib.machinery import SourceFileLoader as L
 m = L("k", sys.argv[1]).load_module()
 bk, mk, ok = "r@claude/x:docs/a.md", "r@main:docs/a.md", "other@main:x.md"
-m.routed_docs = lambda tops, since, keys=None: {mk: {"space": "sp1", "landed": "claude/x"}}   # landed: read under the main key
+m.routed_docs = lambda tops, since, keys=None, unread=None: {mk: {"space": "sp1", "landed": "claude/x"}}   # landed: read under the main key
 def unread(*a, **k):
     raise RuntimeError("no page here")
 m.sheep_comments = unread
@@ -3091,17 +3091,34 @@ out = m.lookout_merge(prev, new, {bk})
 print(ev, sorted(out["comments"]), sorted(out["read"]))
 ev, new = m.lookout_events({}, prev, {}, {}, [None, 0], True, [])
 print(sorted(new["comments"]), sorted(new["read"]))
+def miss(tops, since, keys=None, unread=None):
+    unread.add("r")
+    return {}
+m.routed_docs = miss
+ev, new = m.lookout_events({}, prev, {}, {}, [None, 0], True, [])
+print(sorted(new["comments"]), sorted(new["read"]))
+# a landed routed doc's open record (its tip, its answers) stands while its repo's walk is unread, in the full pass
+# and in a one-doc pass, so the next read diffs from that tip: never a fresh baseline that hides an answer
+rec = {"items": [], "tip": "abc123", "answered": ["D1"]}
+prev_open = dict(prev, open={mk: rec, "q@main:docs/b.md": rec})
+ev, new = m.lookout_events({}, prev_open, {}, {}, [None, 0], True, [])
+print(sorted(new["open"]), new["open"].get(mk) == rec)
+ev, new = m.lookout_events({}, prev_open, {}, {}, [None, 0], True, [], only={mk})
+print(sorted(m.lookout_merge(prev_open, new, {mk})["open"]), sorted(new["open"]))
 EOF
 )" "[] ['other@main:x.md', 'r@claude/x:docs/a.md'] ['other@main:x.md', 'r@claude/x:docs/a.md']
-[] []" \
-  "a one-doc pass prunes nothing it did not read: a landed doc's branch key keeps its words and read for the full pass's baseline under main's key (the landing's D1-A); the full pass prunes it"
+[] []
+['r@claude/x:docs/a.md'] ['r@claude/x:docs/a.md']
+['r@main:docs/a.md'] True
+['q@main:docs/b.md', 'r@main:docs/a.md'] ['r@main:docs/a.md']" \
+  "a one-doc pass prunes nothing it did not read: a landed doc's branch key keeps its words and read for the full pass's baseline under main's key (the landing's D1-A); the full pass prunes it, unless its repo's routed walk went unread that pass (node-sweep-starved), and that repo's landed docs keep their open records (tip, answers) in the full pass and the one-doc pass alike"
 check "$(SPACESHEEP_KEY=x python3 - "$B/keel" <<'EOF'
 import sys
 from importlib.machinery import SourceFileLoader as L
 m = L("k", sys.argv[1]).load_module()
 bk = "r@claude/x:docs/a.md"
 seen = []
-m.routed_docs = lambda tops, since, keys=None: (seen.append(keys), {})[1]
+m.routed_docs = lambda tops, since, keys=None, unread=None: (seen.append(keys), {})[1]
 prev = {"open": {}, "comments": {}, "pending": [], "read": {}}
 m.lookout_events({}, prev, {}, {}, [None, 0], True, [], only={bk})
 m.lookout_events({}, prev, {}, {}, [None, 0], True, [])
@@ -3109,6 +3126,29 @@ print(seen)
 EOF
 )" "[{'r@claude/x:docs/a.md'}, None]" \
   "the one-doc pass hands its keys to the routed read (only its docs' routed history is scanned); the full pass reads every doc's"
+check "$(SPACESHEEP_KEY=x python3 - "$B/keel" 2>/dev/null <<'EOF' | tail -1
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+class Wk:
+    busy, bound, abandoned, live = None, 0, False, True
+m.pins, m.open_asks, m.lookout_state = (lambda: {}), (lambda: {}), (lambda: {})
+m.repo_tops = lambda pinned: {"r": "/nonexistent-r", "q": "/nonexistent-q"}
+calls = []
+def rd(tops, horizon, stop=None, deadline=None, unread=None, keys=None):
+    calls.append(deadline is not None)
+    if len(calls) == 1:
+        return {"r@claude/x:docs/a.md": {"space": "sp-a", "at": 1}, "q@claude/y:docs/b.md": {"space": "sp-b", "at": 1}}
+    unread.add("r")
+    return {}
+m.routed_docs = rd
+w = m.Watch("ss_test")
+w.refresh(Wk())
+w.refresh(Wk())
+print(calls, sorted(w.routed_last))
+EOF
+)" "[True, True] ['r@claude/x:docs/a.md']" \
+  "the watch's refresh bounds its routed read by its pass deadline, and a repo that read went unread keeps the last refresh's routed pages; a repo read since without them drops its own (the build review, 2026-12-15)"
 check "$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])).get("read") or {}; print(sys.argv[2] in r)' "$MEMO_STATE_DIR/lookout-state.json" "$K3")" "True" \
   "…and the state keeps each page's newest words at its last read, the one-doc pass's included"
 

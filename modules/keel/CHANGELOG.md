@@ -65,6 +65,27 @@
   `call deploy --json`'s MCP text payload. Tool errors and unreadable payloads leave the pin unchanged;
   ordinary parent conflicts still receive no retry.
 
+- node-sweep-starved (2026-12-13): `routed_docs` now caches whole-repo `Routed:` history by commit-peeled ref
+  tips in `routed-cache.json` (zero `git log` calls when refs have not moved, incremental `--stdin` scans on
+  new tips, single `git cat-file --batch` blob reads), bounds each git call (`ROUTED_GIT_TIMEOUT = 120` s,
+  env `KEEL_ROUTED_GIT_TIMEOUT`; a repo's first, uncached walk `ROUTED_COLD_FACTOR` times that) with the git
+  killed on timeout or interruption, kept in its caller's process group so a group kill of the pass ends it too,
+  and a cache-preserving fallback; checks cooperative `stop=` cancellation from `Watch.refresh` so an abandoned
+  worker stops launching walks while saving partial progress; and runs its git at low CPU and I/O priority
+  (`nice` + `ionice -t`) on Linux. A repo the walk could not read is named unread, and the full pass keeps its
+  routed pages' baselines rather than pruning them. The lookout's own process keeps its priority: the sessions
+  it wakes are its descendants and would inherit a lowered one. Fix round: `stop=` is asked only before a git
+  call starts, so a walk that finished is kept; each repo's cache entry is saved as soon as its scan succeeds; a
+  walk ends `ROUTED_MARGIN` git bounds before its caller's deadline (Watch's `pass` bound, else `ask poll`'s
+  `ASK_POLL_DEADLINE`) and none starts without that room, so a cold walk never outlives its caller and is never
+  walked again on top of itself; the cache's hits read back for refs that moved name the repo unread too; and a
+  landed routed doc's `open` record (its tip and answers) stands while its repo is unread, so an answer committed
+  on main meanwhile still raises its event. The one-doc pass's keyed read reads the refs first and names its repo
+  unread on any failed read, as the full pass does; a repo with a cache entry is read before an uncached one, and a
+  repo halted for want of time gives its cache's hits, named unread; Watch keeps the last refresh's routed pages of
+  a repo it could not read; and a git killed at its bound takes its descendants with it (a blobless clone's lazy
+  fetch outlived it).
+
 - `plumb_where` no longer refuses a branch that diverged from origin: the take-in (a page Save, a board answer) is
   committed onto origin's tip and pushed there, this host's branch and any worktree with it out left as they are for a
   session to settle (the owner, 2026-12-13: answers refused "diverged" never reached the doc). A push that fails keeps

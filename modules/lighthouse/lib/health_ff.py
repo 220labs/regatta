@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import signal
 import stat
@@ -557,7 +558,33 @@ def track(repo, result, old, now, host, ask_factory=helm_ask, guard=None):
     return old
 
 
+def _low_priority() -> None:
+    """Lower CPU and I/O priority for scheduled primary upkeep on Linux nodes (best-effort, never raises)."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        cur = os.nice(0)
+        if cur < 15:
+            os.nice(15 - cur)
+    except OSError:
+        cur = None
+    ionice = shutil.which("ionice")
+    if ionice and hasattr(os, "posix_spawn"):
+        try:
+            pid = os.posix_spawn(
+                ionice, ["ionice", "-t", "-c", "2", "-n", "7", "-p", str(os.getpid())], os.environ,
+                file_actions=[(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+                              (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0),
+                              (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0)],
+            )
+            os.waitpid(pid, 0)
+        except OSError:
+            return
+
+
 def main(scheduled=False):
+    if scheduled:
+        _low_priority()
     root = Path(os.environ.get("HEALTH_LOG_DIR") or common.LOG_DIR)
     root.mkdir(parents=True, exist_ok=True)
     with (root / "health-ff.lock").open("a") as lock:

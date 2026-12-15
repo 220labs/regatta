@@ -96,6 +96,7 @@ URLISH = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+|git@\S+")   # a git error qu
 ADDRISH = re.compile(r"[^\s@()<>\"',;]+@[^\s@()<>\"',;]+")   # account's judge() quotes a login's address in `why`
 TIMEOUT = 60
 PUT_TIMEOUT = 480       # s for `hosts put`: three tries of a 45 s lock wait, a 30 s fetch and a 60 s push, with room
+REFRESH_LOCK_WAIT = 20  # s: a sweep's --refresh waits briefly for a claim's sample, never 8 min stacked behind a stuck one
 
 
 def now():
@@ -123,18 +124,73 @@ def peer(name):
     return common.tool(name)
 
 
+def _descendants(pid: int) -> list:
+    """PID's live child tree, leaves first (dispatch-queue's _descendants); [] if ps fails."""
+    try:
+        r = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if r.returncode != 0:
+        return []
+    kids = {}
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            kids.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found, todo = [], [pid]
+    while todo:
+        for c in kids.get(todo.pop(), []):
+            found.append(c)
+            todo.append(c)
+    return found[::-1]
+
+
+def _kill_tree(proc) -> None:
+    """SIGKILL PROC and its descendants and reap without hanging on inherited pipes."""
+    for dpid in _descendants(proc.pid) + [proc.pid]:
+        try:
+            os.kill(dpid, 9)
+        except OSError:
+            continue
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        for fh in (proc.stdout, proc.stderr):
+            if fh:
+                fh.close()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return
+
+
 def run(name, *args, input=None, env=None, timeout=TIMEOUT):
-    """(exit, stdout) of peer NAME, or (None, "") when it is absent, would not start or ran past TIMEOUT."""
+    """(exit, stdout) of peer NAME, or (None, "") when it is absent, would not start or ran past TIMEOUT.
+    Stays in this process's group (so an outer sweep bound kills the whole tree) and kills descendants on timeout
+    so a timed-out git helper never holds the pipe open."""
     p = peer(name)
     if not p:
         return None, ""
     cmd = ([sys.executable] if name != "dispatch" else ["bash"]) + [str(p)] + list(args)
     try:
-        r = subprocess.run(cmd, input=input, capture_output=True, text=True, timeout=timeout,
-                           env=dict(os.environ, **(env or {})))
-    except (OSError, subprocess.TimeoutExpired):
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env=dict(os.environ, **(env or {})))
+    except OSError:
         return None, ""
-    return r.returncode, r.stdout
+    done = False
+    try:
+        out, _ = proc.communicate(input=input, timeout=timeout)
+        done = True
+        return proc.returncode, out
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        done = True
+        return None, ""
+    finally:
+        if not done and proc.poll() is None:
+            _kill_tree(proc)
 
 
 def run_json(name, *args, env=None, timeout=TIMEOUT):
@@ -958,7 +1014,7 @@ def sample_lock(wait=0):
     p = history_file().with_name("hosts-sample.lock")
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        f = open(p, "w")
+        f = open(p, "a")
     except OSError:
         return None
     end = time.monotonic() + wait
@@ -974,18 +1030,29 @@ def sample_lock(wait=0):
 
 
 def cmd_sample(a):
-    lock = sample_lock(wait=PUT_TIMEOUT if a.refresh else 0) if a.put else True
+    if a.put:
+        try:
+            wait = float(os.environ.get("HOSTS_LOCK_WAIT") or REFRESH_LOCK_WAIT) if a.refresh else 0
+        except ValueError:
+            wait = REFRESH_LOCK_WAIT if a.refresh else 0
+        lock = sample_lock(wait=max(0.0, wait))
+    else:
+        lock = True
     if not lock:
         print("hosts: another sample is putting this host's row; this one stops")
         return 0
-    row = sample(a.host, a.cap, keep_history=not a.no_history)
-    if not a.put:
-        print(json.dumps(row, indent=1, sort_keys=True))
-        return 0
-    # no --host: the put judges the row against its own host (dispatch-queue's host_name), so a row naming another
-    # host is refused on this road too
-    rc, out = run("dispatch-queue", "hosts", "put", *(["--refresh"] if a.refresh else []), input=json.dumps(row, sort_keys=True),
-                  timeout=PUT_TIMEOUT)
+    try:
+        row = sample(a.host, a.cap, keep_history=not a.no_history)
+        if not a.put:
+            print(json.dumps(row, indent=1, sort_keys=True))
+            return 0
+        # no --host: the put judges the row against its own host (dispatch-queue's host_name), so a row naming another
+        # host is refused on this road too
+        rc, out = run("dispatch-queue", "hosts", "put", *(["--refresh"] if a.refresh else []),
+                      input=json.dumps(row, sort_keys=True), timeout=PUT_TIMEOUT)
+    finally:
+        if lock and lock is not True:
+            lock.close()
     print(out.strip() or "hosts: dispatch-queue hosts put printed nothing (exit %s)" % rc)
     if a.refresh:
         reef_soon(row)

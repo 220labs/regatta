@@ -426,6 +426,7 @@ import plistlib
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -3196,10 +3197,16 @@ def cmd_rotation(a, ctx):
         if not url:
             raise Refused("dispatch-queue rotation put: no queue home here (wharf-runs/queue-repo), so no hosts ref", 6)
         # one put at a time here, its rows read inside the lock: a put that read older rows and pushed after a newer
-        # one would leave the ref holding the older; a later put waits and reads every row so far
+        # one would leave the ref holding the older; a later put waits (or skips under --no-wait, rotation_tend's
+        # detached sweep road, so an overrun put never stacks behind a stuck one)
         qdir().mkdir(parents=True, exist_ok=True)
-        with open(qdir() / "rotation-put.lock", "w") as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX)
+        with open(qdir() / "rotation-put.lock", "a") as lk:
+            try:
+                fcntl.flock(lk, fcntl.LOCK_EX | (fcntl.LOCK_NB if getattr(a, "no_wait", False) else 0))
+            except BlockingIOError:
+                print(json.dumps({"host": row_name(host_name()), "result": "skipped",
+                                  "why": "another rotation put holds rotation-put.lock"}, sort_keys=True))
+                return 0
             try:
                 return _rotation_put(a, url)
             finally:
@@ -3299,8 +3306,9 @@ def rotation_tend():
             pass
         qdir().mkdir(parents=True, exist_ok=True)
         stamp.touch()
-        subprocess.Popen([sys.executable, str(HERE / "dispatch-queue"), "rotation", "put"], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        subprocess.Popen([sys.executable, str(HERE / "dispatch-queue"), "rotation", "put", "--no-wait"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
     except Exception:  # noqa: BLE001  # cq: broad-except a failed start never stops the sweep
         pass
 
@@ -3431,6 +3439,30 @@ def cmd_drain(a, ctx):
         event("drain-put-failed", why=str(last)[:200])
         print(json.dumps({"result": "not written", "why": str(last)[:200]}, sort_keys=True))
         return 6
+    lock_fh = None
+    if a.drain_verb == "copy" and getattr(a, "no_wait", False):
+        qdir().mkdir(parents=True, exist_ok=True)
+        fh = open(qdir() / "drain-copy.lock", "a")
+        acquired = False
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquired = True
+            lock_fh = fh
+        except BlockingIOError:
+            print(json.dumps({"drain": None, "sha": None, "offline": None, "unreadable": None, "copied": False,
+                              "skipped": "another drain copy holds drain-copy.lock"}, sort_keys=True))
+            return 0
+        finally:
+            if not acquired:
+                fh.close()
+    try:
+        return _cmd_drain_read(a, url)
+    finally:
+        if lock_fh is not None:
+            lock_fh.close()
+
+
+def _cmd_drain_read(a, url):
     out = {"drain": None, "sha": None, "offline": None, "unreadable": None}
     if not url:
         out["unreadable"] = "no queue home here (wharf-runs/queue-repo)"
@@ -3481,8 +3513,9 @@ def drain_tend():
             pass
         qdir().mkdir(parents=True, exist_ok=True)
         stamp.touch()
-        subprocess.Popen([sys.executable, str(HERE / "dispatch-queue"), "drain", "copy"], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(qdir()))
+        subprocess.Popen([sys.executable, str(HERE / "dispatch-queue"), "drain", "copy", "--no-wait"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True, cwd=str(qdir()))
     except Exception:  # noqa: BLE001  # cq: broad-except a failed start never stops the sweep
         pass
 
@@ -3557,14 +3590,44 @@ def cmd_fresh(a, ctx):
 
 SAMPLE_GAP = 30          # s: a claim's sampler is started at most once in this long (a run's end, the poll, a kick and
                          # enqueue --claim each claim); the sweep's ignores it
+SAMPLE_SWEEP_WAIT = 120  # s: the sweep's row-first sample runs bounded in the foreground, killed whole if it overruns
 
 
-def sample_soon(refresh=False):
-    """Start lighthouse's `hosts sample --put` detached (S2): every claim refreshes this host's row, put only when it
-    changed and at most once a SAMPLE_GAP; the sweep's (REFRESH, after its claims) puts it whatever it says and
-    ignores the gap, so its sampler waits for a claim's rather than giving way. Never waits, never raises: the row is the page's, and no claim
-    waits on it. Off where `wharf-runs/hosts-sample` says `off` (the suites' fixture), where this host has no
-    queue home, or where lighthouse is absent."""
+def _kill_pg(pid: int, proc: Any = None) -> None:
+    """Stop process group PID (SIGTERM, brief grace, then SIGKILL); reaps leader first so macOS zombie leaders
+    never make killpg raise EPERM and skip SIGKILL."""
+    for sig, pause in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 0.0)):
+        if proc is not None:
+            proc.poll()
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            return
+        except OSError:
+            if sig == signal.SIGKILL:
+                return
+            continue
+        if pause:
+            end = time.monotonic() + pause
+            while time.monotonic() < end:
+                if proc is not None:
+                    proc.poll()
+                try:
+                    os.killpg(pid, 0)
+                except ProcessLookupError:
+                    return
+                except OSError:
+                    break
+                time.sleep(0.1)
+
+
+def sample_soon(refresh=False, wait=0, ignore_gap=False):
+    """Start lighthouse's `hosts sample --put` (S2): every claim refreshes this host's row detached, put only when it
+    changed and at most once a SAMPLE_GAP; the sweep's (REFRESH, WAIT > 0, at the start of the sweep) runs bounded in
+    the foreground and kills its process group if it overruns, so a slow sweep still leaves a fresh row and overrun
+    samplers never stack. Never raises: the row is the page's, and no claim or sweep fails on it. Off where
+    `wharf-runs/hosts-sample` says `off` (the suites' fixture), where this host has no queue home, or where lighthouse
+    is absent."""
     try:
         if ((common.config_lines("wharf-runs/hosts-sample") or [""])[0].strip().lower() == "off") or not home():
             return None
@@ -3575,8 +3638,8 @@ def sample_soon(refresh=False):
         stamp = qdir() / "hosts-sample.stamp"
         qdir().mkdir(parents=True, exist_ok=True)
         try:
-            # REFRESH (the sweep's): never held back by a claim's sample, which may have pushed nothing
-            if not refresh and time.time() - stamp.stat().st_mtime < SAMPLE_GAP:
+            # REFRESH (the sweep's) or ignore_gap (post-claim slot update): never held back by SAMPLE_GAP
+            if not refresh and not ignore_gap and time.time() - stamp.stat().st_mtime < SAMPLE_GAP:
                 return None
         except OSError:
             pass
@@ -3593,8 +3656,30 @@ def sample_soon(refresh=False):
         # appended, never truncated by a second start (the sampler's lock stops that one at once); its own folder as
         # cwd: the claimer's may be a worktree removed under it, and then every git call of the put fails
         with open(out, "a") as log:
-            return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                     start_new_session=True, close_fds=True, cwd=str(qdir()))
+        if wait and wait > 0:
+            done = False
+            try:
+                proc.wait(timeout=wait)
+                done = True
+            except subprocess.TimeoutExpired:
+                _kill_pg(proc.pid, proc)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                done = True
+                event("hosts-sample-timeout", host=host_name(), wait_s=wait)
+                return None
+            finally:
+                if not done and proc.poll() is None:
+                    _kill_pg(proc.pid, proc)
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+        return proc
     except Exception as x:   # noqa: BLE001 — the page's row never stops a claim
         event("hosts-sample-error", why="%s: %s" % (type(x).__name__, str(x)[:160]))
         return None
@@ -16225,6 +16310,25 @@ def silent_word(e, t, last, host_rows):
     return why, ("retire %s" % e.get("claimed_at")) if retire else None
 
 
+def sweep_lock() -> Any:
+    """Non-blocking lock for one sweep at a time on this host (qdir()/sweep.lock): an overrun sweep
+    never stacks a second sweep behind it (timer, kick, or hand run). Returns the open file, or None
+    when another live sweep holds it."""
+    d = qdir()
+    d.mkdir(parents=True, exist_ok=True)
+    f = open(d / "sweep.lock", "a")
+    acquired = False
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquired = True
+        return f
+    except BlockingIOError:
+        return None
+    finally:
+        if not acquired:
+            f.close()
+
+
 @contextmanager
 def ag_tend():
     """dispatch-rc's refresh_soon at the body's start and every AG_TEND seconds while it runs, from a daemon thread: the
@@ -16260,10 +16364,14 @@ def ag_tend():
 
 
 def cmd_sweep(a, ctx):
+    lk = sweep_lock()
+    if lk is None:
+        print("queue sweep on %s: another sweep is still running; skipped" % host_name())
+        event("sweep-skipped", host=host_name(), why="another sweep holds sweep.lock")
+        return 0
     finish_readiness.cache_clear()
     if _LANDED:
-        _LANDED[0].reset()
-    primary_ff_soon()
+        _LANDED[0].reset()   # one origin snapshot per pass (bug-1701), read anew after the lock
     _SWEEPING[0] = True
     try:
         # the ticker spans vendor_tend too: a slow node spends minutes there before _sweep's own start call
@@ -16273,15 +16381,19 @@ def cmd_sweep(a, ctx):
             rescued = vendor_tend()   # only acknowledged publication permits a dead vendor claim to move
             return _sweep(a, ctx, vendor_rescued=rescued)
     finally:
-        _SWEEPING[0] = False
-        _SWEEP_JUDGED.clear()
-        if ctx is not None:
-            ctx._fleet_unreadable = None
-        # every pass, whichever road _sweep returned by: a writes-only host returns early, and tends the nodes' word
-        # list all the same (node-lands' landing review, finding 9). words_tend never raises
-        words_tend()
-        rotation_tend()   # this host's builder rows on the hosts ref (coin-fixes); never raises
-        drain_tend()      # the desk's drain plan copied here for account (account-drain S4); never raises
+        try:
+            _SWEEPING[0] = False
+            _SWEEP_JUDGED.clear()
+            if ctx is not None:
+                ctx._fleet_unreadable = None
+            # every pass, whichever road _sweep returned by: a writes-only host returns early, and tends the nodes' word
+            # list and primary checkouts all the same (after the sweep's row-first hosts sample, so upkeep never races it).
+            primary_ff_soon()
+            words_tend()
+            rotation_tend()   # this host's builder rows on the hosts ref (coin-fixes); never raises
+            drain_tend()      # the desk's drain plan copied here for account (account-drain S4); never raises
+        finally:
+            lk.close()
 
 
 def vendor_tend() -> set[tuple]:
@@ -16506,7 +16618,7 @@ def kicks_mid_pass(ctx, h):
     kickstart without -k), and the pass may have fetched before its entry existed — one more hold and claim, or the
     entry waited for the next interval (the S8 review, G3's 30 s). Called after the claims and after the hourly audit."""
     if not any(kicks_dir().glob("*.json")):
-        return
+        return False
     kick_hold(ctx, h)
     for s in stores():
         if isinstance(s, Fleet):
@@ -16514,8 +16626,10 @@ def kicks_mid_pass(ctx, h):
                 flush(s)
             except (Unreachable, Torn):   # as the pass's own loop: a torn ref skips the flush, not the claim
                 pass
-    for qid, label, log in claim(ctx):
+    got = claim(ctx)
+    for qid, label, log in got:
         print("claimed %s: job %s, log %s (a kick heard mid-pass)" % (qid, label, log))
+    return bool(got)
 
 
 def _sweep(a, ctx, vendor_rescued=()):
@@ -16552,6 +16666,16 @@ def _sweep(a, ctx, vendor_rescued=()):
         if ctx is not None:   # a retired host claims nothing: no pending poll each minute (poll-always's review)
             poll_tend(ctx, closed=True)
         return 0
+    # Write this host's row first and bounded, before store fetches, PR reads, gc, canaries, claims or audit:
+    # a slow or overloaded sweep still leaves a fresh row on refs/regatta/hosts rather than reading silent. A torn
+    # or unread retirement register is no reason to skip it (it lives on the fleet ref, the row on the hosts ref;
+    # main sampled whatever the register said, the landing review, 2026-12-14): only a host known retired returns above.
+    if home() and not dark_wake():
+        try:
+            wait_s = float(os.environ.get("DISPATCH_QUEUE_SAMPLE_WAIT") or SAMPLE_SWEEP_WAIT)
+        except ValueError:
+            wait_s = SAMPLE_SWEEP_WAIT
+        sample_soon(refresh=True, wait=max(1.0, wait_s))
     host_rows = None
     if not claims_here():
         # a writes-only host (S10(g)): its sweep is its outbox's replay at wake — a requeue owed since the sleep
@@ -16568,8 +16692,6 @@ def _sweep(a, ctx, vendor_rescued=()):
                   % (h, n, len(s.ob_files())))
         for key, moved in migrate_local(h):
             print("moved %s into its scope's shared queue: %s" % (key, moved))
-        if home() and not dark_wake():
-            sample_soon(refresh=True)   # its row too: the page shows a writes-only host's runs (S2)
         if ctx is not None:
             poll_tend(ctx)
         return 0
@@ -17115,7 +17237,9 @@ def _sweep(a, ctx, vendor_rescued=()):
         sweep_canaries(ctx, h)
     except Exception as x:   # noqa: BLE001  # cq: broad-except a canary's error never stops the claim after it (S7's landing review)
         event("canary-unread", host=h, why="%s: %s" % (type(x).__name__, x))
+    claimed_any = False
     for qid, label, log in claim(ctx):
+        claimed_any = True
         print("claimed %s: job %s, log %s" % (qid, label, log))
     try:
         # ask-resume-road S2: the answer store's pass, one fetch of its ref, after the claim: its origin reads (a
@@ -17123,7 +17247,8 @@ def _sweep(a, ctx, vendor_rescued=()):
         answers_sweep(h, now())
     except Exception as x:   # noqa: BLE001 — never stops a sweep
         event("answers-sweep-error", host=h, why="%s: %s" % (type(x).__name__, x))
-    kicks_mid_pass(ctx, h)
+    if kicks_mid_pass(ctx, h):
+        claimed_any = True
     audited = False
     try:
         # queue-no-eat S6: the audit, at most hourly per host (audit_pass), after the claims, a kick's included: its
@@ -17135,12 +17260,12 @@ def _sweep(a, ctx, vendor_rescued=()):
     if audited:
         # a kick heard while the audit ran waits no interval (round 3), outside the audit's own guard, as the first
         # call is: its error is a claim's, never the audit's (the fix round)
-        kicks_mid_pass(ctx, h)
-    if not _SKIPPED[0]:
-        # after the claims (the build review's fourth round): the row's slots hold what the sweep just claimed (its run
-        # is listed once its record exists: the next claim's sample or sweep), and
-        # it is put whatever it says (Hosts.put's refresh), so a quiet host's row is about one sweep old at most
-        sample_soon(refresh=True)
+        if kicks_mid_pass(ctx, h):
+            claimed_any = True
+    if claimed_any and not _SKIPPED[0]:
+        # the row-first refresh already ran at the start of the sweep; only when this sweep claimed work
+        # (slots moved) kick a quick non-blocking update so the page shows the new slot
+        sample_soon(ignore_gap=True)
     poll_tend(ctx)
     return 0
 
@@ -17194,7 +17319,7 @@ def primary_ff_soon():
             pass
         with path.open("a") as log:
             subprocess.Popen(["bash", str(tool), "--ff-only", "--scheduled"], stdin=subprocess.DEVNULL,
-                             stdout=log, stderr=log, start_new_session=True)
+                             stdout=log, stderr=log, start_new_session=True, close_fds=True)
     except Exception as exc:
         event("primary-ff-failed", why="%s: %s" % (type(exc).__name__, exc))
 
@@ -17237,7 +17362,7 @@ def words_tend():
             lf.write("== %s words --all\n" % time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now())))
             lf.flush()
             subprocess.Popen([sys.executable, str(HERE / "yard-node"), "words", "--all"], stdin=subprocess.DEVNULL,
-                             stdout=lf, stderr=lf, start_new_session=True)
+                             stdout=lf, stderr=lf, start_new_session=True, close_fds=True)
         event("words-started", host=host_name())
     except Exception as x:   # noqa: BLE001 — the queue's pass never fails for it
         event("words-unsent", why="%s: %s" % (type(x).__name__, x))
@@ -22917,12 +23042,14 @@ def main(argv=None):
     ctxargs(ro)
     ro.add_argument("rot_verb", choices=("put", "get"))
     ro.add_argument("--refresh", action="store_true")
+    ro.add_argument("--no-wait", action="store_true")
     ro.add_argument("--branch", default="")
     ro.add_argument("--cached", action="store_true")
     dr = sub.add_parser("drain")
     ctxargs(dr)
     dr.add_argument("drain_verb", choices=("put", "get", "copy"))
     dr.add_argument("--cached", action="store_true")
+    dr.add_argument("--no-wait", action="store_true")
     sw = sub.add_parser("switch")
     ctxargs(sw)
     sw.add_argument("switch_verb", nargs="?", choices=("on", "off", "list"))

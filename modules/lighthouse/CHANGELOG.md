@@ -79,6 +79,12 @@
   which had refused every rung-1 bug on the `max_open_auto_prs` cap; another 422, any other refusal and a
   registry with no owner searched still read unread. The check slots' read moves to `lib/ops_slots.py`,
   keeping `bin/ops` under quality's giant line.
+- node-sweep-starved (2026-12-13): `hosts sample --put --refresh` bounds its `hosts-sample.lock` wait to
+  `REFRESH_LOCK_WAIT` (20 s, env `HOSTS_LOCK_WAIT`) instead of stacking behind an overrun sampler for 8 min,
+  releases the lock before detached `reef_soon`/`reread_soon` helpers, and kills timed-out peer descendants in
+  `hosts.run()` while staying in `hosts`'s process group so an outer sweep timeout stops the whole tree.
+  `health_ff.py --scheduled` lowers its CPU and I/O priority on Linux nodes.
+
 - Scoped facts and health resolve yards through helm's node-aware alias reader, including authorized
   shared guests; an unresolved configured yard remains unread. The 150-second budget also bounds
   local commands and Git membership reads, retaining completed rows on expiry. Login rows require

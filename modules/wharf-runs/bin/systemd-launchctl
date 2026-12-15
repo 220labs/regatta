@@ -38,9 +38,13 @@ The mapping, per plist:
     beside a timer starts the service at once as well.
   - Every unit: the plist's ProgramArguments, EnvironmentVariables, StandardOutPath/StandardErrorPath
     (appended), WorkingDirectory; `KillMode=process`, because launchd leaves a job's detached children
-    alone (autofinish-run's /finish outlives the run that started it) where systemd's default kills the
-    whole cgroup when the main process ends; and XPC_SERVICE_NAME=LABEL, the variable launchd sets in
-    each job, which dispatch-queue's job_load reads so a pass never reloads the job it runs in.
+    alone (autofinish-run's /finish waiter, queue-sweep's detached upkeep, lookout watch's in-flight pass)
+    where systemd's default kills the whole cgroup when the main process ends — stacking is prevented instead
+    by each job's own non-blocking lock and bounded process-group kills on overrun helpers; XPC_SERVICE_NAME=LABEL,
+    the variable launchd sets in each job, which dispatch-queue's job_load reads so a pass never reloads the job
+    it runs in; and launchd's `Nice` (mapped to `Nice=` plus `CPUWeight=20` when `>= 10`) and `LowPriorityIO`
+    (`IOSchedulingClass=best-effort`, `IOSchedulingPriority=7`, `IOWeight=20`) so heavy housekeeping yields to
+    builds and the queue sweep.
   - KeepAlive (a standing job: keel's lookout watch, its plist in LaunchAgents): a unit file in the home folder's
     .config/systemd/user, the service enabled (`WantedBy=default.target`), so the user manager starts it at boot as
     launchd loads LaunchAgents at login, and started at once. `Restart=always` with `StartLimitIntervalSec=0`, never
@@ -60,7 +64,9 @@ The mapping, per plist:
   - bootout from inside the job itself (dispatch's cleanup, last, as on launchd where it SIGTERMs the
     script) stops without waiting: a blocking stop would wait on its own caller.
 
-What it does not do: launchd's ProcessType, the `system/` domain — no caller here uses them.
+What it does not do: launchd's ProcessType alone (dispatch-queue's sweep sets ProcessType=Background on
+macOS, and on a loaded Linux node the sweep stays at normal priority above Nice/LowPriorityIO housekeeping),
+or the `system/` domain — no caller here uses it.
 An unknown key is ignored, as launchd ignores one it does not know.
 
 A bootstrap while a command it runs for that plist is the real one refuses a plist outside the real user's Library/LaunchAgents
@@ -192,6 +198,21 @@ def starts_at_load(p, keep):
     return bool(p.get("RunAtLoad")) or keep[0] != "on-abnormal"
 
 
+def priority_props(p: dict) -> list:
+    """Systemd [Service] CPU and I/O priority lines from launchd's Nice and LowPriorityIO keys.
+    ProcessType alone is left unmapped so queue-sweep (ProcessType=Background on macOS) stays above
+    heavy housekeeping (Nice >= 10, LowPriorityIO) on a loaded node."""
+    props = []
+    nice = p.get("Nice")
+    if isinstance(nice, int) and not isinstance(nice, bool) and -20 <= nice <= 19:
+        props.append("Nice=%d" % nice)
+        if nice >= 10:
+            props.append("CPUWeight=20")
+    if p.get("LowPriorityIO") is True:
+        props += ["IOSchedulingClass=best-effort", "IOSchedulingPriority=7", "IOWeight=20"]
+    return props
+
+
 def service_text(label, p):
     keep = keep_alive(p)
     head = ["[Unit]", "Description=%s (its launchd plist, loaded by systemd-launchctl)" % label]
@@ -200,7 +221,8 @@ def service_text(label, p):
         # a path setting takes its text as written (no unquoting, specifiers apply): `%` doubled; it skips the boot
         # start quietly, but systemd never tests it on an automatic restart: ExecCondition below holds the job down
         head += ["ConditionPathExists=%s%s" % ("" if on else "!", path.replace("%", "%%")) for path, on in keep[1]]
-    out = head + ["", "[Service]", "Type=exec", "KillMode=process", "ExecStart=" + " ".join(q(a) for a in argv_of(p))]
+    out = head + ["", "[Service]", "Type=exec", "KillMode=process"] + priority_props(p) + [
+        "ExecStart=" + " ".join(q(a) for a in argv_of(p))]
     if keep:
         out += ["ExecCondition=" + " ".join(q(a) for a in ["/usr/bin/test"] + ([] if on else ["!"]) + ["-e", path])
                 for path, on in keep[1]]
@@ -295,6 +317,8 @@ def bootstrap(plist_path):
         err = p.get("StandardErrorPath") or out
         cmd = [RUN, "--user", "--unit", label, "--collect", "--quiet", "--service-type=exec", "--expand-environment=no",
                "-p", "KillMode=process"]
+        for prop in priority_props(p):
+            cmd += ["-p", prop]
         if out:
             cmd += ["-p", "StandardOutput=append:%s" % out]
         if err:

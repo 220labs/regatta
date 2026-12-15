@@ -586,6 +586,40 @@ has "$(python3 "$H" sample --put 2>&1)" "another sample is putting this host's r
 check "$(python3 "$H" sample --put --refresh | j 'd["result"]')" "pushed" "the sweep's waits for the lock, then puts"
 wait "$holder" 2>/dev/null
 check "$(python3 "$Q" hosts get | j 'd["rows"]["alpha"]["limits"]["cap"], d["rows"]["alpha"]["slots"]["busy"]')" "(3, 1)" "  its row reached the ref (the stand-in's slots, not the 99 put by hand)"
+# bounded --refresh lock wait (node-sweep-starved): a stuck sampler does not stack a second --refresh for 8 min
+rm -f "$T/held2" "$T/held2-go"
+python3 - "$LK" "$T/held2" "$T/held2-go" <<'PY' &
+import fcntl, os, sys, time
+f = open(sys.argv[1], "a")
+fcntl.flock(f, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+end = time.monotonic() + 30
+while not os.path.exists(sys.argv[3]) and time.monotonic() < end:
+    time.sleep(0.05)
+PY
+holder2=$!
+for _ in $(seq 1 100); do [ -e "$T/held2" ] && break; sleep 0.1; done
+t0=$(date +%s)
+out=$(HOSTS_LOCK_WAIT=1 python3 "$H" sample --put --refresh 2>&1)
+t1=$(date +%s)
+: > "$T/held2-go"
+wait "$holder2" 2>/dev/null
+has "$out" "another sample is putting this host's row" "a --refresh sample stops once HOSTS_LOCK_WAIT passes instead of stacking for 8 min"
+check "$([ $((t1 - t0)) -lt 15 ] && echo quick || echo slow)" "quick" "  …returning promptly after HOSTS_LOCK_WAIT"
+# hosts.run() kills a timed-out peer cleanly and returns (None, "") without hanging
+cat > "$T/run-timeout.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys, time
+ld = importlib.machinery.SourceFileLoader("hosts_to", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("hosts_to", ld)); ld.exec_module(m)
+slow = os.path.join(sys.argv[2], "slow-peer")
+open(slow, "w").write("import time\ntime.sleep(60)\n")
+os.environ["HOSTS_TOOL_HEADROOM"] = slow
+t0 = time.monotonic()
+rc, out = m.run("headroom", timeout=1)
+dt = time.monotonic() - t0
+print(rc is None, out == "", dt < 8.0)
+PY
+check "$(python3 "$T/run-timeout.py" "$H" "$T")" "True True True" "hosts.run kills a timed-out peer cleanly without hanging"
 
 echo "the sweep's sampler re-reads the logins cooling down, at most hourly (reread_soon; claude-lock-reread)"
 RS="$HL/Caches/lighthouse/account-reread.at"; RO="$HL/Caches/lighthouse/account-reread.out"

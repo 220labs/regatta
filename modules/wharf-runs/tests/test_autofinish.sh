@@ -1514,6 +1514,21 @@ echo "$out" | grep -q "holds the lock; the next sweep looks again" && echo "  ok
 touch -t 202001010000 "$T/state/sweep.lock"
 out=$(AUTOFINISH_RUNNER="$T/slow" SW --sweep 2>&1)
 check "$(echo "$out" | cut -d' ' -f1-2)" "start sw" "  a lock older than 20 min is a sweep that died: taken over"
+# a live pid holding sweep.lock past 20 min is NOT stolen (node-sweep-starved: no stacking under load)
+(sleep 30 >/dev/null 2>&1) & LIVE_LOCK=$!
+mkdir -p "$T/state/sweep.lock"; echo "$LIVE_LOCK" > "$T/state/sweep.lock/pid"
+touch -t 202001010000 "$T/state/sweep.lock"
+out=$(AUTOFINISH_RUNNER="$T/slow" SW --sweep 2>&1)
+echo "$out" | grep -q "holds $T/state/sweep.lock; this tick does nothing" && echo "  ok   a lock older than 20 min whose pid is still alive is not stolen" \
+  || { echo "  FAIL live old lock stolen: $out"; fails=$((fails+1)); }
+# a reused pid (live pid whose recorded start time differs) past 20 min IS taken over
+echo "Mon Jan 1 00:00:00 2020" > "$T/state/sweep.lock/start"
+touch -t 202001010000 "$T/state/sweep.lock"
+out=$(AUTOFINISH_RUNNER="$T/slow" SW --sweep 2>&1)
+kill "$LIVE_LOCK" 2>/dev/null; wait "$LIVE_LOCK" 2>/dev/null; rm -rf "$T/state/sweep.lock"
+echo "$out" | grep -q "holds $T/state/sweep.lock" \
+  && { echo "  FAIL reused pid old lock not taken over: $out"; fails=$((fails+1)); } \
+  || echo "  ok   a lock older than 20 min whose pid was reused (start mismatch) is taken over"
 printf '#!/bin/sh\necho no screen >&2; exit 1\n' > "$T/broken"; chmod +x "$T/broken"
 mk sw failing docs/failing.md "x"; ghjson
 out=$(AUTOFINISH_RUNNER="$T/broken" $AF --worktree "$(wtp sw failing)" 2>&1)
@@ -1693,6 +1708,28 @@ print("kept" if lock.exists() else "dropped")
 EOF
 check "$(cat "$T/droplock" | tr '\n' ' ')" "kept dropped " "another pid's lock (one that took over a dead sweep's) stays; our own goes"
 $AF disarm > /dev/null
+# a disarmed sweep never takes sweep.lock (tidy's C1/C2 starts take it on a disarmed host too) and runs past a
+# held one; it stacks on nothing either: a second disarmed pass skips while verdict.lock is held
+(sleep 30 >/dev/null 2>&1) & LIVE_DISARM=$!
+mkdir -p "$T/state/sweep.lock"; echo "$LIVE_DISARM" > "$T/state/sweep.lock/pid"
+out=$(SW --sweep 2>&1)
+kept=$(cat "$T/state/sweep.lock/pid" 2>/dev/null)
+kill "$LIVE_DISARM" 2>/dev/null; wait "$LIVE_DISARM" 2>/dev/null; rm -rf "$T/state/sweep.lock"
+case "$out" in
+  (*"this tick does nothing"*) echo "  FAIL disarmed sweep stopped on sweep.lock: $out"; fails=$((fails+1)) ;;
+  (*) [ "$kept" = "$LIVE_DISARM" ] && echo "  ok   a disarmed sweep runs past a held sweep.lock and leaves it to its holder" \
+        || { echo "  FAIL disarmed sweep touched sweep.lock: $kept"; fails=$((fails+1)); } ;;
+esac
+rm -f "$T/vl.ready"
+python3 -c 'import fcntl, sys, time
+f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX)
+open(sys.argv[2], "w").write("held"); time.sleep(30)' "$T/state/verdict.lock" "$T/vl.ready" & VHOLD=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$T/vl.ready" ] && break; sleep 0.5; done
+out=$(SW --sweep 2>&1)
+kill "$VHOLD" 2>/dev/null; wait "$VHOLD" 2>/dev/null
+echo "$out" | grep -q "another disarmed sweep holds $T/state/verdict.lock; this tick does nothing" \
+  && echo "  ok   a disarmed sweep skips while another holds verdict.lock: no stacking" \
+  || { echo "  FAIL disarmed verdict lock: $out"; fails=$((fails+1)); }
 
 echo "the launchd job (the overlay's bootstrap.sh --schedule)"
 # The overlay schedules the sweep where one is installed (install.sh --schedule refuses there): its
@@ -2464,6 +2501,25 @@ mkdir -p "$T/cfg-np/wharf-runs"; printf '\n  dev.y.claude\r\n' > "$T/cfg-np/whar
 check "$?" "0" "off a Mac with no launchctl named: scheduled"
 check "$(ls "$T/la-sd")" "dev.y.claude.autofinish.plist" "  under the prefix with no overlay marker, its blank line and CR dropped"
 has "$T/units/dev.y.claude.autofinish.timer" "OnUnitActiveSec=600" "  through bin/systemd-launchctl: a user timer every 10 min"
+# the unit keeps normal priority: a landing the sweep starts on the direct road descends from it (the build review)
+hasnt "$T/units/dev.y.claude.autofinish.service" "Nice=" "  …at normal CPU priority: no Nice, which its landings would inherit"
+hasnt "$T/units/dev.y.claude.autofinish.service" "CPUWeight=" "  …no CPUWeight on the cgroup its landings stay in"
+hasnt "$T/units/dev.y.claude.autofinish.service" "IOSchedulingClass=" "  …no lowered I/O class"
+# its heavy children run low instead: the sweep's own process keeps nice 0, which a landing it starts inherits
+cat > "$T/lowprio.py" <<'LP'
+import os, sys
+from importlib.machinery import SourceFileLoader
+m = SourceFileLoader("autofinish", sys.argv[1]).load_module()
+before = os.nice(0)
+outside = m.low_prio()   # autofinish-run and the other callers of git() keep their plain commands
+m.SWEEPING = True
+p = m.low_prio()
+linux = sys.platform.startswith("linux")
+low = (not p) if not linux else (any(w.endswith("ionice") for w in p) or before >= 15 or any(w.endswith("nice") for w in p))
+print(os.nice(0) == before, low, not hasattr(m, "_low_priority"), outside == [])
+LP
+check "$(python3 "$T/lowprio.py" "$B/autofinish" 2>&1)" "True True True True" \
+  "the sweep lowers its git reads and pr restack by a nice/ionice prefix on Linux, never its own process (the build review: a direct-road landing would inherit it), and only during a sweep (autofinish-run's git() keeps plain commands)"
 has "$T/sc.calls" "enable --now dev.y.claude.autofinish.timer" "  …enabled through the systemctl it was given"
 ( REGATTA_CONFIG="$T/cfg-bare" WHARF_RUNS_OS=Linux IN --schedule ) > /dev/null 2>&1
 check "$([ -f "$T/la/dev.regatta.autofinish.plist" ] && echo there)" "there" "off a Mac with no prefix: the module's own label"
@@ -2474,6 +2530,7 @@ IP="$T/la/dev.regatta.autofinish.plist"
 if command -v plutil >/dev/null; then
   check "$(plutil -extract StartInterval raw -o - "$IP")" "600" "  every 10 min"
   check "$(plutil -extract RunAtLoad raw -o - "$IP")" "true" "  and at load"
+  check "$(python3 -c 'import plistlib,sys;d=plistlib.load(open(sys.argv[1],"rb"));print("Nice" in d,"LowPriorityIO" in d)' "$IP")" "False False" "  no Nice, no LowPriorityIO: a landing it starts would inherit them"
   MAINCO="$(cd "$(git -C "$B" rev-parse --path-format=absolute --git-common-dir)/.." && pwd -P)"
   check "$(for k in 0 1 2; do plutil -extract ProgramArguments.$k raw -o - "$IP"; done | tr '\n' ' ')" \
     "/usr/bin/python3 $MAINCO/modules/wharf-runs/bin/autofinish --sweep " "  the main checkout's autofinish --sweep, never a worktree's"

@@ -95,6 +95,27 @@
   An ordinary fix-round park still dispatches when optional Keel is absent. The owner-question road
   reports the unavailable Course page and retains the findings without guessing a D-item number.
 
+- node-sweep-starved (2026-12-13): keep a loaded node's hosts row fresh and prevent overrun sweeps and
+  housekeeping jobs from stacking:
+  - `dispatch-queue sweep` now takes a non-blocking `sweep.lock` (so overlapping sweeps skip cleanly), runs the
+    hosts sample (`sample_soon(refresh=True, wait=120)`) **first and bounded** before store fetches, canaries,
+    claims or audit (killing the sampler's whole process group on timeout and kicking a post-claim non-blocking
+    update only when work was claimed), defers `primary_ff_soon` into `cmd_sweep`'s `finally:` with
+    `close_fds=True`, and passes `--no-wait` to background `rotation put` and `drain copy` helpers.
+  - `systemd-launchctl` maps plist `Nice` (plus `CPUWeight=20` when `Nice >= 10`) and `LowPriorityIO`
+    (`IOSchedulingClass=best-effort`, `IOSchedulingPriority=7`, `IOWeight=20`) into systemd units and transient
+    runs while leaving `ProcessType=Background` unmapped so `queue-sweep` stays at normal priority above heavy
+    housekeeping; `KillMode=process` is retained so intentionally detached helpers survive normal unit exit,
+    with stacking prevented by non-blocking per-job locks and bounded process-group kills.
+  - `autofinish --sweep` records the `sweep.lock` holder's UTC `lstart` beside its PID and refuses to steal a lock
+    past `LOCK_TTL` while the same process is still alive (still taking over a dead or reused PID); a disarmed
+    sweep takes its own non-blocking `verdict.lock` instead of `sweep.lock`, which tidy's starts take too; on Linux
+    its git reads and `pr restack` run under a nice/ionice prefix (`low_prio`), while the sweep's own process and its
+    job keep normal priority: a landing it starts on the direct road descends from it and would inherit a lowered one.
+  - `yard-link.service` (in both `agent.payload.yaml` and `node-up.py`) and `yard-tidy.service` run at low CPU
+    and I/O priority (`Nice=15`, `CPUWeight=20`, `IOSchedulingClass=best-effort`, `IOSchedulingPriority=7`,
+    `IOWeight=20`), and `node-up.py clones` lowers its own priority in-process on Linux.
+
 - codex-sandbox-tmp (2026-12-12): a Codex build's, harness run's or Orca worker's scratch (its TMPDIR) is made, on a
   Mac, under the home folder's `.rcx/<checkout digest>` (`codex.scratch_parent`), on HOME's walk, instead of in
   `/private/var/folders` or `/private/tmp`, which the fence denies whole. A denied root refuses its own `stat`, and

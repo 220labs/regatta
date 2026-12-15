@@ -5753,7 +5753,62 @@ def tick_backfill(c, now):
     mark(ok, "it ran, and runs again tomorrow")
 
 
+def _low_priority() -> None:
+    """Lower CPU and I/O priority for background usage ticks on Linux nodes (best-effort, never raises)."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        cur = os.nice(0)
+        if cur < 15:
+            os.nice(15 - cur)
+    except OSError:
+        cur = None
+    ionice = shutil.which("ionice")
+    if ionice and hasattr(os, "posix_spawn"):
+        try:
+            pid = os.posix_spawn(
+                ionice, ["ionice", "-t", "-c", "2", "-n", "7", "-p", str(os.getpid())], os.environ,
+                file_actions=[(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+                              (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0),
+                              (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0)],
+            )
+            os.waitpid(pid, 0)
+        except OSError:
+            return
+
+
+def _tick_lock(c):
+    """Non-blocking lock for one tick at a time per host (<data>/<host>/.tick.lock): an overrun tick never
+    stacks behind itself. Returns (acquired, file_or_None); a share without flock runs unlocked like calls_lock."""
+    d = c["data"] / c["host"]
+    d.mkdir(parents=True, exist_ok=True)
+    fh = open(d / ".tick.lock", "a")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True, fh
+    except BlockingIOError:
+        fh.close()
+        return False, None
+    except OSError as e:
+        print(f"usage-report: {d} cannot be locked ({e}); running tick unlocked", file=sys.stderr)
+        fh.close()
+        return True, None
+
+
 def cmd_tick(c, export=False):
+    ok, lock_fh = _tick_lock(c)
+    if not ok:
+        print(f"tick {c['host']}: another tick is still running; skipped")
+        return
+    try:
+        _low_priority()
+        _cmd_tick_locked(c, export=export)
+    finally:
+        if lock_fh is not None:
+            lock_fh.close()
+
+
+def _cmd_tick_locked(c, export=False):
     refresh_copies()
     n = cmd_sample(c)
     now = c["tz_now"]

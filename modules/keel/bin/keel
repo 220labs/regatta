@@ -11259,11 +11259,104 @@ class Uncommitted(Stop):
 GIT_TIMEOUT = None  # seconds; hooks/branches.py sets it — the session start has a budget, a CLI run none
 
 
-def git(top, *args, check=True):
+def _low_priority_prefix(low_prio: bool = False) -> list:
+    """On Linux, prefix an expensive background git command with nice/ionice when not already niced."""
+    if not (low_prio and sys.platform.startswith("linux")):
+        return []
+    import shutil
+    prefix = []
     try:
-        r = subprocess.run(["git", "-C", str(top), *args], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+        cur = os.nice(0)
+        if cur < 15:
+            nb = shutil.which("nice")
+            if nb:
+                prefix += [nb, "-n", str(15 - cur)]
+    except OSError:
+        cur = None
+    ib = shutil.which("ionice")
+    if ib:
+        # -t (--ignore): never fail git exec when seccomp/userns returns EPERM on ioprio_set
+        prefix += [ib, "-t", "-c", "2", "-n", "7"]
+    return prefix
+
+
+def _git_descendants(pid) -> list:
+    """PID's descendants, deepest last (`ps -A -o pid=,ppid=`); [] when ps will not answer."""
+    try:
+        r = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    kids = {}
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            kids.setdefault(int(parts[1]), []).append(int(parts[0]))
+    out, todo = [], list(kids.get(pid, []))
+    while todo:
+        c = todo.pop(0)
+        if c not in out and c != pid:
+            out.append(c)
+            todo += kids.get(c, [])
+    return out
+
+
+def _kill_git(proc) -> None:
+    """SIGKILL the git process PROC and its descendants, and reap it without hanging on inherited pipes. A walk's
+    verbs start children on a blobless clone (a node's `--filter=blob:none`): `log -G` and `cat-file` lazy-fetch the
+    blobs they read through `git fetch` and its remote helper, which outlived a killed git (the build review,
+    2026-12-15). nice/ionice exec into git, so the pid is git's."""
+    import signal
+    for dpid in _git_descendants(proc.pid):
+        try:
+            os.kill(dpid, signal.SIGKILL)
+        except OSError:
+            continue
+    try:
+        proc.kill()
+    except OSError:
+        proc.poll()
+    try:
+        proc.communicate(timeout=5)
     except subprocess.TimeoutExpired:
-        r = subprocess.CompletedProcess(args, 124, "", "timed out after %ss" % GIT_TIMEOUT)
+        for fh in (proc.stdout, proc.stderr):
+            if fh:
+                fh.close()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return
+
+
+def _run_git_raw(top, args, text=True, timeout=None, input=None, low_prio=False):
+    """Run git in TOP, killing it on timeout or interruption. Git stays in the caller's process group (never a
+    session of its own), so a group kill aimed at the caller (Watch's overrun kill, helm's bound on a pass) ends
+    the walk too, as dispatch-queue's `_clone_run` keeps it (the landing review, 2026-12-14)."""
+    cmd = _low_priority_prefix(low_prio) + ["git", "-C", str(top), *args]
+    if timeout is None:
+        return subprocess.run(cmd, input=input, stdin=None if input is not None else subprocess.DEVNULL,
+                              capture_output=True, text=text, timeout=timeout)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text)
+    done = False
+    try:
+        out, err = proc.communicate(input=input, timeout=timeout)
+        done = True
+        return subprocess.CompletedProcess(args, proc.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        _kill_git(proc)
+        done = True
+        empty = "" if text else b""
+        msg = "timed out after %ss" % timeout
+        return subprocess.CompletedProcess(args, 124, empty, msg if text else msg.encode("utf-8"))
+    finally:
+        if not done and proc.poll() is None:
+            _kill_git(proc)
+
+
+def git(top, *args, check=True, timeout=None, input=None, low_prio=False):
+    eff_timeout = GIT_TIMEOUT if timeout is None else timeout
+    r = _run_git_raw(top, args, text=True, timeout=eff_timeout, input=input, low_prio=low_prio)
     if check and r.returncode:
         raise Stop("git %s: %s" % (" ".join(args), (r.stderr or r.stdout).strip()))
     return r
@@ -16241,23 +16334,299 @@ def landed_line(top, rel, ln):
     return False
 
 
-def routed_docs(tops, horizon, keys=None):
+ROUTED_CACHE = "routed-cache.json"
+ROUTED_GIT_TIMEOUT = 120   # s: bound each git call of a routed history walk so Watch never stalls or stacks git log
+ROUTED_COLD_FACTOR = 10    # a repo's first (uncached) whole-window walk gets this many bounds: it seeds the cache,
+                           # and a loaded node whose cold walk always overran would never read its routed pages
+ROUTED_MARGIN = 2          # git bounds left before the caller's deadline when a walk starts: its parse and annotation
+
+
+def _routed_timeout():
+    try:
+        v = float(os.environ.get("KEEL_ROUTED_GIT_TIMEOUT") or ROUTED_GIT_TIMEOUT)
+        return max(1.0, v)
+    except ValueError:
+        return float(ROUTED_GIT_TIMEOUT)
+
+
+def _git_blobs(top, specs, timeout=None, low_prio=False):
+    """Read {spec: text_or_None} in one `git cat-file --batch` call (binary mode: header sizes are bytes)."""
+    uniq = [s for s in dict.fromkeys(specs) if "\n" not in s and "\r" not in s]
+    if not uniq:
+        return {}
+    inp = ("\n".join(uniq) + "\n").encode("utf-8", "surrogateescape")
+    r = _run_git_raw(top, ("cat-file", "--batch"), text=False, timeout=timeout, input=inp, low_prio=low_prio)
+    if r.returncode != 0:
+        return None
+    data, pos, out = r.stdout, 0, {}
+    for spec in uniq:
+        nl = data.find(b"\n", pos)
+        if nl < 0:
+            break
+        head = data[pos:nl].decode("utf-8", "replace")
+        pos = nl + 1
+        if head.endswith(" missing") or head.endswith(" ambiguous"):
+            out[spec] = None
+            continue
+        parts = head.split()
+        if len(parts) >= 3 and parts[2].isdigit():
+            size = int(parts[2])
+            body = data[pos:pos + size]
+            pos += size + 1
+            out[spec] = body.decode("utf-8", "replace") if parts[1] == "blob" else None
+        else:
+            out[spec] = None
+    return out
+
+
+def _routed_cache_load():
+    try:
+        d = json.loads((state_dir() / ROUTED_CACHE).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _routed_cache_save(updates):
+    if not updates:
+        return
+    import fcntl
+    try:
+        d = state_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / (ROUTED_CACHE + ".lock"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            cur = _routed_cache_load()
+            cur.update(updates)
+            tmp = d / ("%s.%d.tmp" % (ROUTED_CACHE, os.getpid()))
+            tmp.write_text(json.dumps(cur, sort_keys=True) + "\n", encoding="utf-8")
+            tmp.replace(d / ROUTED_CACHE)
+    except OSError:
+        pass
+
+
+def _parse_routed_log(top, stdout, horizon, timeout, low_prio=True):
+    """Parse `--format=%x1e%H %ct --name-only` records and read all matched blobs in one cat-file batch."""
+    pairs = []
+    for rec in stdout.split("\x1e"):
+        lines = [l for l in rec.strip().splitlines() if l.strip()]
+        if len(lines) < 2:
+            continue
+        head = lines[0].split()
+        sha = head[0]
+        ct = int(head[1]) if len(head) > 1 and head[1].lstrip("-").isdigit() else 0
+        for rel in lines[1:]:
+            pairs.append((sha, ct, rel))
+    if not pairs:
+        return []
+    blobs = _git_blobs(top, ["%s:%s" % (sha, rel) for sha, _, rel in pairs], timeout=timeout, low_prio=low_prio)
+    if blobs is None:
+        return None
+    hits = []
+    for sha, ct, rel in pairs:
+        ln = routed_line(blobs.get("%s:%s" % (sha, rel)) or "")
+        at = epoch(ln["at"]) if ln else None
+        if not at or at < horizon:
+            continue
+        hits.append({"sha": sha, "ct": ct, "rel": rel, "at": at, "space": ln["space"], "branch": ln["branch"]})
+    return hits
+
+
+def _annotate_routed_hits(top, hits, cur_refs, timeout, low_prio=True):
+    """Compute landed/stands for each hit against CUR_REFS in one cat-file batch (zero per-doc git shows)."""
+    specs = []
+    main_refs = [r for r in ("refs/remotes/origin/" + LANDED, "refs/heads/" + LANDED) if r in cur_refs]
+    for h in hits:
+        rel, br = h["rel"], h["branch"]
+        for r in main_refs:
+            specs.append("%s:%s" % (r, rel))
+        for r in ("refs/heads/" + br, "refs/remotes/origin/" + br):
+            if r in cur_refs:
+                specs.append("%s:%s" % (r, rel))
+    blobs = _git_blobs(top, specs, timeout=timeout, low_prio=low_prio)
+    if blobs is None:
+        return None
+
+    def matches_ref(r, rel, sp, br):
+        cur = routed_line(blobs.get("%s:%s" % (r, rel)) or "")
+        return bool(cur and (cur["space"], cur["branch"]) == (sp, br))
+
+    annotated = []
+    for h in hits:
+        rel, sp, br = h["rel"], h["space"], h["branch"]
+        landed = br != LANDED and any(matches_ref(r, rel, sp, br) for r in main_refs)
+        if landed:
+            stands = True
+        else:
+            own = [r for r in ("refs/heads/" + br, "refs/remotes/origin/" + br) if r in cur_refs]
+            if not own:
+                stands = True
+            else:
+                stands = any(matches_ref(r, rel, sp, br) for r in own + [
+                    r for r in ("refs/heads/main", "refs/remotes/origin/main") if r in cur_refs])
+        annotated.append(dict(h, landed=landed, stands=stands))
+    return annotated
+
+
+def _reduce_routed_hits(name, hits, horizon, out, page):
+    """Fold annotated hits (newest first) into OUT and PAGE with routed_docs' deduplication rules."""
+    ordered = sorted((h for h in hits if h["at"] >= horizon),
+                     key=lambda h: (-h["at"], -h.get("ct", 0), h["rel"], h["sha"]))
+    for h in ordered:
+        rel, sp, br, at = h["rel"], h["space"], h["branch"], h["at"]
+        landed = bool(h.get("landed"))
+        key = "%s@%s:%s" % (name, LANDED if landed else br, rel)
+        if key in out and out[key]["at"] >= at:
+            continue
+        if not (landed or h.get("stands")):
+            continue
+        was = page.get((name, rel, sp))
+        if was and out[was]["at"] >= at:
+            continue
+        out.pop(was, None)
+        page[(name, rel, sp)] = key
+        out[key] = dict({"space": sp, "at": at}, **({"landed": br} if landed else {}))
+
+
+def _commit_refs(top, timeout, low_prio=True):
+    """({refname: commit_sha} or None) for every ref in TOP pointing/peeling to a commit."""
+    fmt = "%(if)%(*objecttype)%(then)%(*objecttype) %(*objectname)%(else)%(objecttype) %(objectname)%(end) %(refname)"
+    rf = git(top, "for-each-ref", "--format=" + fmt, check=False, timeout=timeout, low_prio=low_prio)
+    if rf.returncode != 0:
+        return None
+    out = {}
+    for line in rf.stdout.splitlines():
+        parts = line.split(" ", 2)
+        if len(parts) == 3 and parts[0] == "commit":
+            out[parts[2]] = parts[1]
+    return out
+
+
+def _routed_repo_scan(top, horizon, cur_refs, entry, gt, stop=None, room=None):
+    """Scan one repo incrementally against cached ENTRY (or a full bounded scan). Returns (annotated_hits,
+    cacheable, stale). STALE: the hits are the cache's, kept because the refs moved and a git call failed, overran
+    or was not started (STOP, or no ROOM before the caller's bound), so the caller counts the repo unread: a doc
+    routed since the cache's refs is missing from them. STOP is asked only before a git call starts, never after
+    one returned: a walk that finished is annotated and kept, whatever the caller decided meanwhile (the fix
+    round, 2026-12-15). ROOM(want): the bound for a git call that wants WANT seconds, None when the caller's
+    deadline leaves no room to start it."""
+    reusable = (isinstance(entry, dict) and entry.get("v") == 1
+                and isinstance(entry.get("horizon"), (int, float)) and horizon >= entry["horizon"]
+                and isinstance(entry.get("refs"), dict) and isinstance(entry.get("hits"), list))
+    if reusable and entry["refs"] == cur_refs:
+        return entry["hits"], False, False
+
+    def fallback():
+        return (entry["hits"], False, True) if reusable else (None, False, False)
+
+    def bound(want):
+        if stop and stop():
+            return None
+        return room(want) if room else want
+    hits, scan_ok, timed_out = None, False, False
+    if reusable:
+        prev_shas = set(entry["refs"].values())
+        cur_shas = set(cur_refs.values())
+        new_tips = sorted(cur_shas - prev_shas)
+        gone_tips = prev_shas - cur_shas
+        kept = [h for h in entry["hits"] if isinstance(h, dict) and h.get("at", 0) >= horizon]
+        scan_ok = True
+        if gone_tips and kept:
+            b = bound(gt)
+            if b is None:
+                return fallback()
+            rv = git(top, "rev-list", "--all", "--since=@%d" % int(horizon), check=False, timeout=b, low_prio=True)
+            if rv.returncode == 0:
+                live = set(rv.stdout.splitlines())
+                kept = [h for h in kept if h.get("sha") in live]
+            else:
+                scan_ok, timed_out = False, (rv.returncode == 124)
+        added = []
+        if scan_ok and new_tips:
+            b = bound(gt)
+            if b is None:
+                return fallback()
+            stdin_revs = "\n".join(new_tips + ["^" + s for s in sorted(prev_shas)]) + "\n"
+            r = git(top, "log", "--since=@%d" % int(horizon), "-G", "^Routed: ", "--format=%x1e%H %ct",
+                    "--name-only", "--stdin", "--", "*.md", check=False, input=stdin_revs, timeout=b, low_prio=True)
+            if r.returncode == 0:
+                added = _parse_routed_log(top, r.stdout, horizon, gt, low_prio=True)
+                if added is None:
+                    scan_ok, timed_out = False, True
+            elif r.returncode == 124:
+                scan_ok, timed_out = False, True
+            else:
+                scan_ok, hits = False, None   # pruned prev_sha or odd ref: fall back to full bounded scan
+        if scan_ok:
+            by_pair = {(h["sha"], h["rel"]): h for h in kept}
+            for h in added:
+                by_pair[(h["sha"], h["rel"])] = h
+            hits = list(by_pair.values())
+    if not scan_ok:
+        if timed_out:
+            return fallback()
+        b = bound(gt * ROUTED_COLD_FACTOR)
+        if b is None:
+            return fallback()
+        r = git(top, "log", "--all", "--since=@%d" % int(horizon), "-G", "^Routed: ", "--format=%x1e%H %ct",
+                "--name-only", "--", "*.md", check=False, timeout=b, low_prio=True)
+        if r.returncode == 0:
+            hits = _parse_routed_log(top, r.stdout, horizon, gt, low_prio=True)
+            scan_ok = hits is not None
+        if not scan_ok:
+            return fallback()
+    annotated = _annotate_routed_hits(top, hits or [], cur_refs, gt, low_prio=True)
+    if annotated is None:
+        return fallback()
+    return annotated, scan_ok, False
+
+
+def _routed_deadline(deadline):
+    """The epoch second the caller is killed at: DEADLINE (Watch's pass bound), else the ASK_POLL_DEADLINE `ask poll`
+    gives the lookout's job, the earlier of the two; None when neither is set (a typed pass: no bound but git's)."""
+    ends = [deadline] if deadline is not None else []
+    try:
+        ends.append(float(os.environ["ASK_POLL_DEADLINE"]))
+    except (KeyError, ValueError):
+        pass
+    return min(ends) if ends else None
+
+
+def routed_docs(tops, horizon, keys=None, stop=None, unread=None, deadline=None):
     """{pin key: {space, at}} of every doc whose `Routed:` line is newer than `horizon`, on any ref the
-    repos' checkouts hold (their origin refs included): one `git log -G` per repo over the window. KEYS
-    (lookout-only-routed, the one-doc pass): the doc keys a pass reads, which narrow the scan to the repos
-    they name and each repo's `git log` to their doc paths — the whole repo's history was about 110 s of a
-    Save's pass (306 commits, 437 `git show`s in regatta alone), the one doc's 1.4 s. The paths are the keys'
-    whatever their branch, so a doc routed again to another branch still shows its newest line to the same
-    dedupe as the whole scan, and the result is that scan's for those docs, bar a doc renamed inside the window (the
-    keyed log sees no old name, so it reads the rename as an add and finds the routing at its new path, which
-    the whole scan misses). A key outside its repo (an absolute or `..` path) reads nothing. None: every doc, the full pass's. The
-    key names the line's branch; one key per page — the newest line wins, so a doc routed again is read
-    once, under its newest routing. A line taken back since (line_stands) names no page. A landed
-    routing (landed_line) is read under `main`'s key, its line's branch kept as `landed`: no run holds a
-    landed doc, and a host whose checkout still has the branch reads the key every other host reads
-    (routed comments S5)."""
+    repos' checkouts hold (their origin refs included): one bounded `git log -G` per repo over the window,
+    cached by ref tips on disk for whole-repo scans (so repeated Watch refreshes and passes do not rewalk
+    all 14 days of history when refs have not moved, and scan only `new_tips --not prev_tips` when they have).
+    Each repo's cache entry is saved as soon as its scan succeeds, so a pass killed later keeps it.
+    STOP (optional callable): checked between repos and before each git call starts, never after one returned, so
+    an abandoned Watch refresh stops launching new walks and still keeps the one that finished.
+    DEADLINE (optional epoch second, else ASK_POLL_DEADLINE): when the caller is killed; no git call is started
+    that could outrun it with ROUTED_MARGIN git bounds left for the reads after a walk, and a walk's bound ends
+    there, so a cold walk on a loaded node never outlives its caller (the fix round, 2026-12-15).
+    KEYS (lookout-only-routed, the one-doc pass): the doc keys a pass reads, which narrow the scan to the repos
+    they name and each repo's `git log` to their doc paths — the paths are the keys' whatever their branch, so
+    a doc routed again to another branch still shows its newest line to the same dedupe as the whole scan. A key
+    outside its repo (an absolute or `..` path) reads nothing. None: every doc, the full pass's. The key names
+    the line's branch; one key per page — the newest line wins, so a doc routed again is read once, under its
+    newest routing. A line taken back since (line_stands) names no page. A landed routing (landed_line) is read
+    under `main`'s key, its line's branch kept as `landed` (routed comments S5). UNREAD (optional set): the
+    names of the repos this call could not read (a git call that failed, overran or was not started, the cache's
+    hits kept for refs that moved since included), so the full pass keeps their pages' baselines rather than
+    pruning them as unrouted."""
+    import time
     out, page = {}, {}
-    paths = None   # {repo name: [doc paths]} under KEYS
+    gt = _routed_timeout()
+    miss = unread if unread is not None else set()
+    end = _routed_deadline(deadline)
+
+    def room(want):
+        if end is None:
+            return want
+        left = end - time.time() - ROUTED_MARGIN * gt
+        return min(want, left) if left >= 1 else None
+
+    def halted():
+        return bool(stop and stop()) or room(gt) is None
     if keys is not None:
         paths = {}
         for k in sorted(keys):
@@ -16268,30 +16637,58 @@ def routed_docs(tops, horizon, keys=None):
             if rel.startswith("/") or ".." in rel.split("/"):
                 continue   # outside the repo: git exits 128 on it and the repo's other keys would read nothing
             paths.setdefault(n, []).append(":(literal)" + rel)
-    for name, top in sorted(tops.items()):
-        if not Path(top).is_dir() or (paths is not None and name not in paths):
+        for name, top in sorted(tops.items()):
+            if not Path(top).is_dir() or name not in paths:
+                continue
+            # every read that fails or overruns names the repo unread, so the one-doc pass keeps its docs' records
+            # (a failed ref read would key a landed doc under its branch; the build review, 2026-12-15)
+            cur_refs = None if halted() else _commit_refs(top, room(gt) or 1, low_prio=True)
+            if cur_refs is None or halted():
+                miss.add(name)
+                continue
+            r = git(top, "log", "--all", "--since=@%d" % int(horizon), "-G", "^Routed: ", "--format=%x1e%H %ct",
+                    "--name-only", "--", *paths[name], check=False, timeout=room(gt) or 1, low_prio=True)
+            if r.returncode != 0:
+                miss.add(name)
+                continue
+            hits = _parse_routed_log(top, r.stdout, horizon, gt, low_prio=True)
+            annotated = _annotate_routed_hits(top, hits, cur_refs, gt, low_prio=True) if hits else hits
+            if annotated is None:
+                miss.add(name)
+                continue
+            _reduce_routed_hits(name, annotated, horizon, out, page)
+        return out
+    cache = _routed_cache_load()
+
+    def cached(top):
+        e = cache.get(os.path.realpath(str(top)))
+        return e if isinstance(e, dict) and isinstance(e.get("hits"), list) and isinstance(e.get("horizon"), (int, float)) \
+            and horizon >= e["horizon"] else None
+    # a repo with a cache entry first: one whose cold walk takes the deadline's room never starves the warm ones after
+    # it, and a repo halted for want of time gives its cache's hits, named unread (the build review, 2026-12-15)
+    for name, top in sorted(tops.items(), key=lambda nt: (cached(nt[1]) is None, nt[0])):
+        if not Path(top).is_dir():
             continue
-        r = git(top, "log", "--all", "--since=@%d" % int(horizon), "-G", "^Routed: ", "--format=%x1e%H",
-                "--name-only", "--", *(paths[name] if paths is not None else ["*.md"]), check=False)
-        for rec in r.stdout.split("\x1e"):
-            lines = [l for l in rec.strip().splitlines() if l.strip()]
-            for rel in lines[1:]:
-                ln = routed_line(git(top, "show", "%s:%s" % (lines[0], rel), check=False).stdout)
-                at = epoch(ln["at"]) if ln else None
-                if not at or at < horizon:
-                    continue
-                landed = ln["branch"] != LANDED and landed_line(top, rel, ln)
-                key = "%s@%s:%s" % (name, LANDED if landed else ln["branch"], rel)
-                if key in out and out[key]["at"] >= at:
-                    continue   # git log runs newest first: a key keeps its newest line's space
-                if not (landed or line_stands(top, rel, ln)):
-                    continue
-                was = page.get((name, rel, ln["space"]))
-                if was and out[was]["at"] >= at:
-                    continue
-                out.pop(was, None)
-                page[(name, rel, ln["space"])] = key
-                out[key] = dict({"space": ln["space"], "at": at}, **({"landed": ln["branch"]} if landed else {}))
+        if halted():
+            miss.add(name)
+            if cached(top):
+                _reduce_routed_hits(name, cached(top)["hits"], horizon, out, page)
+            continue
+        cur_refs = _commit_refs(top, gt, low_prio=True)
+        if cur_refs is None:
+            miss.add(name)
+            continue
+        repo_id = os.path.realpath(str(top))
+        if not cur_refs:
+            _routed_cache_save({repo_id: {"v": 1, "horizon": int(horizon), "refs": {}, "hits": []}})
+            continue
+        annotated, save, stale = _routed_repo_scan(top, horizon, cur_refs, cache.get(repo_id), gt, stop=stop, room=room)
+        if annotated is None or stale:
+            miss.add(name)
+        if annotated is not None:
+            _reduce_routed_hits(name, annotated, horizon, out, page)
+            if save:
+                _routed_cache_save({repo_id: {"v": 1, "horizon": int(horizon), "refs": cur_refs, "hits": annotated}})
     return out
 
 
@@ -17313,7 +17710,7 @@ def lookout_lock(what):
     import fcntl
     import time
     state_dir().mkdir(parents=True, exist_ok=True)
-    f = open(state_dir() / "lookout.lock", "w")
+    f = open(state_dir() / "lookout.lock", "a")
     t0 = time.time()
     while True:
         try:
@@ -22735,7 +23132,8 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
     # routed pages (routed comments S2, finding C): every doc whose `Routed:` line is within ROUTED_DAYS,
     # open items or none, landed or not, read on every host — from this host's pin, else from the line;
     # its first read here counts every open thread as new, and the prune below keeps it
-    routed = routed_docs(tops, now_ts() - ROUTED_DAYS * 86400, keys=only)
+    unrouted = set()   # repos whose routed walk could not be read this pass: the prune keeps their pages
+    routed = routed_docs(tops, now_ts() - ROUTED_DAYS * 86400, keys=only, unread=unrouted)
     # a landed routed doc's commits on main are answer events (routed comments S5: the cutover's "after
     # landing"), read from its first pass here on: that pass is the baseline, so the landing's own commits
     # are never an answer, nor is an answer typed before it (the branch's run had it)
@@ -22975,13 +23373,29 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
     def pruned(k):
         if only is not None:
             return k not in only   # out of scope: lookout_merge keeps the file's copy
-        return k not in asks and k not in talked and k not in routed
+        if k in asks or k in talked or k in routed:
+            return False
+        try:   # a page of a repo whose walk was not read this pass keeps its baseline (the landing review, 2026-12-14)
+            return key_parts(k)[0] not in unrouted
+        except Stop:
+            return True
     for key in list(new_comments):
         if pruned(key.partition("#")[0]):   # a page given up keeps its words while its doc's line stands
             del new_comments[key]
     for key in list(new_read):
         if pruned(key.partition("#")[0]):
             del new_read[key]
+    # a landed routed doc's record (its tip, its answers) reaches the loop above only through `routed`: where its
+    # repo's walk was not read, the record stands as the file had it, so the next read's diff starts from that tip
+    # and an answer committed on main meanwhile is still an event, never a fresh baseline (the fix round, 2026-12-15)
+    for key, rec in prev["open"].items():
+        if key in new_open or (only is not None and key not in only):
+            continue
+        try:
+            if key_parts(key)[0] in unrouted:
+                new_open[key] = rec
+        except Stop:
+            continue
     return events, {"open": new_open, "comments": new_comments, "pending": [], "read": new_read}
 
 
@@ -24300,7 +24714,7 @@ def lookout(dry=False, if_due=False, only=None):
             print("lookout: disarmed — a dry run (keel lookout --arm acts)")
             dry = True
     else:
-        lock = open(state_dir() / "lookout.lock", "w")
+        lock = open(state_dir() / "lookout.lock", "a")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -25091,11 +25505,22 @@ class Watch:
         try:
             pinned, asks, st = pins(), open_asks() or {}, lookout_state()
             tops = repo_tops(pinned)
-            routed = routed_docs(tops, now_ts() - ROUTED_DAYS * 86400) if self.key else {}
+            # the walk ends inside the stall bound (deadline), so supervise() never abandons a walk and stacks another;
+            # a repo it could not read keeps the last refresh's routed pages, never dropped from the watch
+            unread = set()
+            routed = routed_docs(tops, now_ts() - ROUTED_DAYS * 86400, stop=lambda: wk.abandoned or not wk.live,
+                                 deadline=wk.busy + self.k["pass"], unread=unread) if self.key else {}
+            for k, v in (getattr(self, "routed_last", None) or {}).items():
+                try:
+                    if k not in routed and key_parts(k)[0] in unread:
+                        routed[k] = v
+                except Stop:
+                    continue
         finally:
             wk.busy = None
         if wk.abandoned:
             return
+        self.routed_last = routed
         talked = {k for k, p in pinned.items() if talks_on(k, p)}
         # the Team pages the pass reads its own open items for (team_asks): helm's asks.json never lists a guarded repo's
         # docs, so the watch takes the keys the last pass drained with open items (its state's `team` list; issue
@@ -25620,7 +26045,7 @@ def lookout_watch(secs=None):
         print("lookout watch: disarmed — the watch runs only where the lookout is armed (keel lookout --arm)")
         return 0
     state_dir().mkdir(parents=True, exist_ok=True)
-    lock = open(state_dir() / "lookout-watch.lock", "w")
+    lock = open(state_dir() / "lookout-watch.lock", "a")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
