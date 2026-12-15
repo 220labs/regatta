@@ -425,6 +425,7 @@ import os
 import plistlib
 import random
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -15502,7 +15503,10 @@ def _logbook_card_copy(kind, qid, e, why, h, shut):
             answer_text = "\n\nThe queue's home did not answer, so this card holds no answer to that exact park."
         elif ledger(e):
             ident = "--job %s --park-at %s --lease-n %s" % (e["job_id"], park_of(e).get("at"), e.get("lease_n", 0))
-            answer = "ask answer queue:%s %%s %s --from <owner>" % (qid, ident)
+            # the owner's name fills --from (ask requires it), so the command runs as pasted; `<owner>` only where the
+            # core names no owner (S10's landing review, issue [park-card-runnable])
+            owner = getattr(common, "OWNER_NAME", "") or ""
+            answer = "ask answer queue:%s %%s %s --from %s" % (qid, ident, shlex.quote(owner) if owner else "<owner>")
             retry = (built_park_road(e) if built_park(e) else finish_retry_road(e) if finish_retry_held(e)
                      else "`%s`" % (answer % "retry"))
             changed = ("cancel with `%s`, then publish the brief and put a new build" % (answer % "cancel")

@@ -2355,16 +2355,23 @@ for road in ("failed", "refused", "vendor-end"):
     if not said.call_args:
         continue
     card_e = said.call_args.args[2]
-    _, body, note = q._logbook_card_copy("queue-parked", qid, card_e, "parked", "laptop", False)
+    with patch.object(q.common, "OWNER_NAME", "Owner O'Hara"):   # quoted as the card prints it, so a shell takes it whole
+        _, body, note = q._logbook_card_copy("queue-parked", qid, card_e, "parked", "laptop", False)
     commands = [shlex.split(x) for x in body.split("`") if x.startswith("ask answer queue:")]
     note_commands = [shlex.split(x) for x in note.split("`") if x.startswith("ask answer queue:")]
     ok(len(commands) == 3 and note_commands == commands and all(
         words[words.index("--park-at") + 1] == "2000" for words in commands)
        and said.call_args.kwargs["mark"].endswith(" 2000"), road + " card and dedup mark name the committed park")
     for words in commands:
-        r = subprocess.run([sys.executable, str(ask)] + words[1:-1] + ["Owner", "--dry-run"],
+        # the card's words as printed, the owner's name included (issue [park-card-runnable]): nothing replaced
+        r = subprocess.run([sys.executable, str(ask)] + words[1:] + ["--dry-run"],
                            capture_output=True, text=True, env=env)
-        ok(r.returncode == 0, road + " card's " + words[3] + " passes the real ask parser and queue guard: " + r.stderr)
+        ok(words[-2:] == ["--from", "Owner O'Hara"] and r.returncode == 0,
+           road + " card's " + words[3] + " runs as printed through the real ask parser and queue guard: " + r.stderr)
+
+with patch.object(q.common, "OWNER_NAME", ""):
+    _, unnamed, _ = q._logbook_card_copy("queue-parked", qid, card_e, "parked", "laptop", False)
+ok(unnamed.count("--from <owner>`") == 3, "with no owner named the card keeps the <owner> placeholder, never an empty --from")
 
 # A card read racing a new job/lease or an unpark cannot publish an answer to the old settlement.
 for fields in ({"job_id": "replacement"}, {"id": "replacement"}, {"lease_n": 2}, {"state": "queued"}, {"park": {}}):
