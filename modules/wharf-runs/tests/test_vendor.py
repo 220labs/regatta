@@ -6812,6 +6812,8 @@ First step description.
         self.assertFalse(any(r.get("taken") for r in rows))
 
     def test_s7_typed_pin_on_a_builder_row_with_an_answer_waiting_fails_with_its_card(self):
+        # A ledger refusal parks; the legacy case below removes. A sampler turning the ledger on mid-case
+        # caused the old intermittent leftover, so test_vendor.sh disables sampling and each case selects its mode.
         text, entries, rows = self.s7_vendor_fire(pin=True, ledger=True)
         self.assertIn("FAILED: refused for good, answers wait for this branch (docs/x.md D1), which a Claude run applies, and its "
                       "entry is pinned (typed) to laptop, a builder row no Claude run starts on", text)
@@ -9690,7 +9692,12 @@ if os.environ.get('CHROME_SHOT_LATE'): time.sleep(float(os.environ['CHROME_SHOT_
 sys.stderr.write(os.environ.get('CHROME_ERR','')); sys.stderr.flush()
 # headless Chrome may write its page and never exit (keel.sh's chrome_dom)
 if os.environ.get('CHROME_SIG'): import signal; os.kill(os.getpid(), int(os.environ['CHROME_SIG']))
-if os.environ.get('CHROME_HANG'): time.sleep(60)
+if os.environ.get('CHROME_HANG'):
+    # Stay alive until the relay kills us: a sleep that ends before RELAY_BUDGET (120 s) hides a broken completion check.
+    # The relay starts us in our own session, so a killed test Python never reaps us: end when the parent that started us
+    # is gone (compared with the first ppid, as a Linux subreaper may adopt us), and at 300 s, past every client wait.
+    ppid, end = os.getppid(), time.time() + 300
+    while os.getppid() == ppid and time.time() < end: time.sleep(0.5)
 sys.exit(int(os.environ.get('CHROME_RC','0')))
 '''
 
