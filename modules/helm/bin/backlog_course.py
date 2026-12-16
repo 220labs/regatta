@@ -156,7 +156,8 @@ def word(keel, it, action):
     opts = dict(it.get("options") or [])
     if opts != dict(zip("ABC", OPTIONS[action])):
         return None
-    kind, pick = keel.pick_of(answer, it["options"])
+    # the owner's judged `B - <words>` too, passed only when set: a keel older than the keyword still reads the rest
+    kind, pick = keel.pick_of(answer, it["options"], **({"judged": it["judged"]} if it.get("judged") else {}))
     if kind == "recommended":
         pick = keel.rec_letter(it)
     return dict(zip("ABC", OPTIONS[action])).get(pick)

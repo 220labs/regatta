@@ -4879,7 +4879,9 @@ def item_of_hit(items, branch, hit):
 def pick_kind(it):
     """(kind, why) of a Redesign? item's answer by keel's own pick_of: split, continue or land, else None and why."""
     k = keel()
-    cls, letter = k.pick_of(it.get("answer"), it.get("options") or [], it.get("shape"))
+    # judged: intake's line under the owner's `B - <words>` (keel-letter-condition) makes it read B here too
+    cls, letter = k.pick_of(it.get("answer"), it.get("options") or [], it.get("shape"),
+                            **({"judged": it["judged"]} if it.get("judged") else {}))   # set only: an older keel lacks it
     if cls is None:
         return None, "%s is unanswered: the question stands" % it["id"]
     if cls != "letter":
@@ -7292,7 +7294,8 @@ def parked(wt, branch, session="", repo=None):
         print("build-review: %s has uncommitted changes: an answer counts once it is committed" % rel, file=sys.stderr)
         return 2
     try:
-        cls, letter = keel().pick_of(it.get("answer"), it.get("options") or [], it.get("shape"))
+        cls, letter = keel().pick_of(it.get("answer"), it.get("options") or [], it.get("shape"),
+                                     **({"judged": it["judged"]} if it.get("judged") else {}))
     except Exception as err:  # noqa: BLE001 -- never a traceback's exit 1, which the prompt does not read
         print("build-review: %s %s's answer does not read (%s)" % (rel, it["id"], err), file=sys.stderr)
         return 2

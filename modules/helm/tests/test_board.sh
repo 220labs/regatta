@@ -4151,6 +4151,10 @@ assert h._answer_pick(k, relay_set, opts, "old", "any") == "words"
 assert h._answer_pick(k, "= recommended", opts, "new", "any") == "recommended"
 assert h._answer_pick(k, "not listed", opts, "new", "any") == "words"
 assert h._answer_pick(k, "A + C", opts, "new", None) == "words"
+# keel-letter-condition: the owner's `B - <words>` reads B under intake's judged line (its grant), words without one
+cond = "B - with a weekly summary"
+cond_grant = k._conditions().candidate(k, cond, opts)[2]
+assert h._answer_pick(k, cond, opts, "new") == "words" and h._answer_pick(k, cond, opts, "new", None, {cond_grant}) == "B"
 repo = root / "delta"
 tz = zoneinfo.ZoneInfo("America/Los_Angeles")
 t10 = dt.datetime(2026, 12, 8, 10, 0, tzinfo=tz)

@@ -1238,6 +1238,18 @@ j = t.index("➤ Answer:", i) + len("➤ Answer:")
 open(p, "w").write(t[:j] + "\n  " + a + t[j:])
 PYA
 git -C "$1" commit -q -am "answer"; }
+# keel-letter-condition: intake's judged line under item $2 of doc $1, whose answer is the owner's `B - <words>`, written by
+# keel's own mark_nopicks on a judge's yes and committed as a session's checkpoint commits it (an agent's trailer)
+judged() { python3 - "$B/../../keel/bin/keel" "$1" "$2" <<'PYJ'
+import sys
+from importlib.machinery import SourceFileLoader
+k = SourceFileLoader("k", sys.argv[1]).load_module()
+p, d = sys.argv[2], sys.argv[3]
+t = open(p).read()
+st = k.condition_state(next(x for x in k.parse(t)[1] if x["id"] == d))
+open(p, "w").write(k.mark_nopicks(t, {d}, judged={"verdicts": {st[2]: True}})[0])   # a judge's yes, as an intake hands it
+PYJ
+git -C "$(dirname "$1")" commit -q -am "Checkpoint: the answer taken in" -m "Co-Authored-By: Claude Opus 5.5"; }
 WQ=$(qwt qsplit)
 out=$(CLAUDE_CODE_SESSION_ID=qqsplit "$B/build-review" redesign "$WQ" 2>/dev/null); check "$? $out" "0 D2 docs/plan.md" "redesign after an armed hit: the next free id in the doc the brief's Steps: line names"
 check "$(git -C "$WQ" status --porcelain) $(git -C "$WQ" log -1 --format=%s)" " Docs: Redesign? D2 — 2026-11-03-qsplit's review loop is diverging" "  committed, that file alone"
@@ -1294,6 +1306,13 @@ CLAUDE_CODE_SESSION_ID=qqnone "$B/build-review" redesign "$WQ" >/dev/null 2>&1; 
 ans "$WQ" "not sure, maybe B or C"
 out=$(CLAUDE_CODE_SESSION_ID=w br answer "$WQ" docs/plan.md D2); check "$?" "2" "an answer that picks no option: refused"
 has "$out" "picks no listed option" "  the owner answers again"
+WQ=$(qwt qcond)
+CLAUDE_CODE_SESSION_ID=qqcond "$B/build-review" redesign "$WQ" >/dev/null 2>&1; CLAUDE_CODE_SESSION_ID=qqcond br end "$WQ" --outcome diverging --why "D2 redesign" >/dev/null
+ans "$WQ" "B - once the notes are out"
+out=$(CLAUDE_CODE_SESSION_ID=w br answer "$WQ" docs/plan.md D2); check "$?" "2" "the owner's letter and a condition, unjudged: no listed option yet"
+judged "$WQ/docs/plan.md" D2
+out=$(CLAUDE_CODE_SESSION_ID=w br answer "$WQ" docs/plan.md D2); check "$?" "0" "  under intake's judged line it reads B (keel-letter-condition): continue"
+has "$out" "continue recorded" "  the continue written"
 WQ=$(nwt qnohit)
 out=$(CLAUDE_CODE_SESSION_ID=x br redesign "$WQ" --doc docs/x.md); check "$?" "2" "redesign with no armed hit: refused"
 rm -f "$DM"
@@ -4654,6 +4673,10 @@ pans "$W11/docs/handoff/2026-11-20-capsplit.md" D1 B; out=$(br parked "$W11"); c
 has "$out" "pickup seed capsplit-redo --file <brief> --beside claude/laptop/2026-11-20-capsplit" "  the split road: a seed, no code"
 pkrepo capfix; W12="$T/wt-capfix"; capped "$W12" pk21; PARK_RC=2 PARK_OUT="dispatch: no" CLAUDE_CODE_SESSION_ID=pk21 br park "$W12" >/dev/null
 pans "$W12/docs/handoff/2026-11-20-capfix.md" D1 A; out=$(br parked "$W12"); check "$?" "0" "answered A: exit 0"
+has "$out" "one more fix round" "  the fix round's order"
+pkrepo capcond; W60="$T/wt-capcond"; capped "$W60" pk60; PARK_RC=2 PARK_OUT="dispatch: no" CLAUDE_CODE_SESSION_ID=pk60 br park "$W60" >/dev/null
+pans "$W60/docs/handoff/2026-11-20-capcond.md" D1 "A - once the notes are out"; out=$(br parked "$W60"); check "$?" "2" "answered A with a condition, unjudged: the cap park stands"
+judged "$W60/docs/handoff/2026-11-20-capcond.md" D1; out=$(br parked "$W60"); check "$?" "0" "  under intake's judged line it reads A (keel-letter-condition)"
 has "$out" "one more fix round" "  the fix round's order"
 # An ask wrote no park trailer. After answer A, compare with that asked loop, not the older dispatched loop.
 pans "$T/wt-capmore/docs/handoff/2026-11-20-capmore.md" D1 A

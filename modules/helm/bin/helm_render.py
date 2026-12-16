@@ -4040,11 +4040,14 @@ def _leading_pick(text, fallback):
     return " + ".join(sorted(parts))
 
 
-def _answer_pick(k, ans, options, shape=None, mode=None):
-    """The pick keel reads: the answer as written (never its squashed copy), the item's shape and pick_mode, as keel's item_pick_of."""
+def _answer_pick(k, ans, options, shape=None, mode=None, judged=None):
+    """The pick keel reads: the answer as written (never its squashed copy), the item's shape, pick_mode and judged grants
+    (intake's judged line under an owner's `B - <words>`, keel-letter-condition), as keel's item_pick_of."""
     try:
         if not hasattr(k, "pick_of"):
             cls, val = None, None
+        elif judged:   # only where parse found a judged line: a keel too old to write one is never handed the keyword
+            cls, val = k.pick_of(ans, options, shape, mode, judged=judged)
         elif mode is not None:
             cls, val = k.pick_of(ans, options, shape, mode)
         else:
@@ -4055,7 +4058,8 @@ def _answer_pick(k, ans, options, shape=None, mode=None):
 
 
 def _doc_answers(k, text):
-    """{item id: (answer squashed, title, options, answer as written, shape, pick_mode)} of a doc's answered items, keel's parse."""
+    """{item id: (answer squashed, title, options, answer as written, shape, pick_mode, judged)} of a doc's answered items,
+    keel's parse."""
     if not text:
         return {}
     try:
@@ -4063,7 +4067,7 @@ def _doc_answers(k, text):
     except Exception:   # cq: broad-except a doc keel cannot parse answers nothing
         return {}
     return {it["id"]: (" ".join(str(it.get("answer") or "").split()), str(it.get("title") or ""), list(it.get("options") or ()),
-                       str(it.get("answer") or ""), it.get("shape"), it.get("pick_mode"))
+                       str(it.get("answer") or ""), it.get("shape"), it.get("pick_mode"), it.get("judged"))
             for it in items if str(it.get("answer") or "").strip()}
 
 
@@ -4150,9 +4154,10 @@ def _new_answers(k, new, old):
     typo) is no new decision."""
     out = []
     for i, (a, t, o, raw, shape, *rest) in sorted(new.items()):
-        mode = rest[0] if rest else None
-        pk = _answer_pick(k, raw, o, shape, mode)
-        if i in old and _answer_pick(k, old[i][3], old[i][2], old[i][4], old[i][5] if len(old[i]) > 5 else None) == pk:
+        mode, judged = (list(rest) + [None, None])[:2]
+        pk = _answer_pick(k, raw, o, shape, mode, judged)
+        if i in old and _answer_pick(k, old[i][3], old[i][2], old[i][4], old[i][5] if len(old[i]) > 5 else None,
+                                     old[i][6] if len(old[i]) > 6 else None) == pk:
             continue
         out.append([i, a, t, _answer_who(k, a), pk])
     return out

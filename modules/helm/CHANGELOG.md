@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- keel-letter-condition (2026-12-15): Reports' answer pick (`_answer_pick`, `_doc_answers`) and the backlog Course's
+  word read keel's judged grants, so the owner's `B - <words>` under intake's judged line reads B there as in keel; the backlog passes them only when set, so an older keel still reads the rest.
 - queue-fire-race (2026-12-15): stalls reads a start handed back because its start word lost the queue ref's lease
   to other hosts' writes at every ask (dispatch-queue's `contended:` line, `CONTENTION_WAIT`) as a wait, never a
   refused start toward S6's "claimed N times, last refused at its start"; an unread home stays raised.

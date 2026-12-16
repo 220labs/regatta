@@ -219,6 +219,16 @@ class Course(unittest.TestCase):
         it.update(answer="A", options=[("A", "approve"), ("B", "hold"), ("C", "kill")])
         self.assertIsNone(c.word(self.keel, it, "sail"))
 
+    def test_a_judged_letter_and_condition_reads_its_letter(self):
+        # keel-letter-condition: the owner's `B - <words>` reads B under intake's judged line, and none without one
+        it = self.keel.parse(self.text)[1][0]
+        words = "B - once the notes are out"
+        it.update(answer=words, options=list(zip("ABC", c.OPTIONS["sail"])))
+        it.pop("judged", None)
+        self.assertIsNone(c.word(self.keel, it, "sail"))
+        it["judged"] = {self.keel._conditions().candidate(self.keel, words, it["options"])[2]}
+        self.assertEqual(c.word(self.keel, it, "sail"), "hold")
+
     def test_all_history_is_read_not_just_tip_author(self):
         self.answer("D1", "sail", "Edit\n\nCo-Authored-By: Codex")
         base = self.git("rev-parse", "refs/heads/" + self.branch)

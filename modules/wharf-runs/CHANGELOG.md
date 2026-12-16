@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- keel-letter-condition (2026-12-15): build-review's Redesign? answer (`pick_kind`) and the Cap park read take keel's
+  judged grants, so the owner's `B - <words>` under intake's judged line reads its letter there as in keel; passed only when set, so an older keel still reads the rest.
 - budgets-to-nodes (2026-12-16): `yard-node words` carries the vault's `regatta/budgets.json` to each named node's
   `lighthouse/budgets.json` on the hourly fleet pass (FLEET_ALSO), by a fleet value's rules: hash-compared, mode 600,
   the vault's mtime, never over a copy edited on the node later. The vault file is each such path's one source: a copy
