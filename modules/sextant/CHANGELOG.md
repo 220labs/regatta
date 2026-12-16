@@ -17,6 +17,14 @@
   It reads each style text on its own in one pass, counts an unclosed `url(`, a table's
   `background` and a link's `imagesrcset`, and keeps its sidecar lock in the git dir.
 
+- `pitch memo` carries local SVG image lines as captioned data images through keel's folder,
+  size and sanitizer rules. Mermaid fences use keel's build-time drawing in both themes when
+  available; unsupported figures remain unplaced, with nothing written.
+  Figure integration tests skip when the optional keel peer is absent; fallback tests run without it.
+  The checks (`pitch check`, `pitch memo --check`) never draw: each drawn diagram carries a key of
+  its fence's source and is compared by that key, so a page's verdict holds on a host without Chrome
+  while an edited fence still drifts; a figure's caption is prose, never read as a network call.
+
 - `pitch publish` refuses nonempty iframe `srcdoc` pages and checks SVG presentation attributes
   for local resource URLs. Internal SVG fragments remain supported.
 

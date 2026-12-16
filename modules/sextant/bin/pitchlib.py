@@ -24,8 +24,10 @@ export this came from (the rules, the checker, the builder, the calibrator); the
 comments are kept, so a change there reads as a change here. The fifth, the document (its deck
 fence, its generated page, the captain review's shape), is this module's own.
 """
+import base64
 import copy
 import datetime
+import hashlib
 import html
 import json
 import os
@@ -1754,7 +1756,7 @@ def check_folder_deck(project, cfg):
 
 # Read rather than spoken, so a captain render keeps its tables and its density, but not type
 # nobody can read. While the rule was only a note, an 11 px declaration passed everything.
-MEMO_LOAD = re.compile(r'<(?:script|link|img|iframe|video|audio|source)\b[^>]*?\b(?:src|href)="([^"]+)"', re.I)
+MEMO_LOAD = re.compile(r'<(script|link|img|iframe|video|audio|source)\b[^>]*?\b(?:src|href)="([^"]+)"', re.I)
 
 
 def captain_floor(path, cfg):
@@ -1789,7 +1791,13 @@ def _load_hosts(cfg):
 def _code_of(text):
     """A page's scripts, styles and tags, without its prose: a memo about `fetch(` calls none."""
     parts = re.findall(r"<(script|style)\b[^>]*>(.*?)</\1\s*>", text, re.S | re.I)
-    return "\n".join([body for _, body in parts] + re.findall(r"<[^>]+>", text))
+    # A figure's alt is the document's prose (a caption may name WebSocket or fetch()) and its src
+    # an inert SVG data URI: neither can call anything, so neither is read as code.
+    tags = [FIGURE_ATTR.sub("", t) for t in re.findall(r"<[^>]+>", text)]
+    return "\n".join([body for _, body in parts] + tags)
+
+
+FIGURE_ATTR = re.compile(r'\s(?:alt="[^"]*"|src="data:image/svg\+xml;base64,[A-Za-z0-9+/=]*")(?=[\s/>])', re.I)
 
 
 def captain_contrast(path, md, cfg):
@@ -1823,8 +1831,9 @@ def check_memo(path, cfg, md=None):
         out += memo_drift(md, path, cfg) + captain_contrast(path, md, cfg)
     text = path.read_text(encoding="utf-8")
     hosts = _load_hosts(cfg)
-    bad = [u for u in MEMO_LOAD.findall(text)
-           if u.startswith(("http://", "https://", "//", "data:")) and not u.startswith(hosts)]
+    bad = [u for tag, u in MEMO_LOAD.findall(text)
+           if u.startswith(("http://", "https://", "//", "data:")) and not u.startswith(hosts)
+           and not (tag.lower() == "img" and u.startswith("data:image/svg+xml;base64,"))]
     apis = [m.group(0) for m in NETWORK_APIS.finditer(_code_of(text))]
     if bad or apis:
         out.append(("captain.allowlist", f"{path.name} loads from outside the allowlist: {bad}, APIs {apis}"))
@@ -2880,21 +2889,112 @@ def contract_problems(path, cfg):
 # The shapes it places (the review fixture under tests/fixtures/pitch/review holds every one):
 # headings, paragraphs, bulleted and numbered lists nested to any depth with continuation blocks in
 # an item, pipe tables, block quotes, fenced code, rules, and inline bold, italic, code spans and
-# links. An HTML comment is dropped, a block or inside a line (a template's guidance is never the reader's); the deck fence is
+# links. A paragraph holding one local SVG image line becomes a figure with its alt as caption:
+# keel's own folder/size reader and safe_svg sanitize it, and an img data URI isolates its markup.
+# Mermaid fences use keel's build-time drawing when available, both themes, with no page script.
+# An HTML comment is dropped, a block or inside a line (a template's guidance is never the reader's); the deck fence is
 # cut (it is the decks' words). What it will not place is reported by line and nothing is written:
-# a raw HTML block, an image (in a paragraph, a heading or a table), a diagram fence (mermaid and the
-# like: a page draws nothing from text), indented code, a heading underlined with = or -, a table
+# a raw HTML block, a remote or non-SVG image, an image mixed with prose, in a heading or a table,
+# a diagram fence keel cannot draw (or a kind other than mermaid), indented code, a heading underlined with = or -, a table
 # whose rows lack their leading |, a reference-style link, text after a comment's -->. A link the reader can follow from a
 # published page (https, mailto) stays a link; any other target, a path in the repo or on a disk,
 # keeps only its text, since an artifact has no repo around it and a disk path would leak.
 
 MEMO_MARK = '<meta name="generator" content="pitch memo">'
+# A drawn Mermaid figure exactly as keel's mermaid_html writes it (MERMAID_THEMES' lt then dk), keyed by its
+# fence's source, and what the checks compare in its place: the key keeps an edited fence a drift, and any
+# other shape (a hand edit inside the figure) stays unmasked and drifts too.
+MMD_IMG = r'<img class="%s" src="data:image/svg\+xml;base64,[A-Za-z0-9+/=]*" alt="Diagram">'
+MMD_FIGURE = re.compile(r'<figure class="fig mmd" data-src="([0-9a-f]{16})">' + MMD_IMG % "lt" + MMD_IMG % "dk"
+                        + "</figure>")
+
+
+def mmd_key(source):
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
+
+
+def mmd_mask(key):
+    return f'<figure class="fig mmd" data-src="{key}"></figure>'
+
+
+def memo_masked(page):
+    """A page with each drawn figure masked to its key: what a check compares, since drawing is the host's."""
+    return MMD_FIGURE.sub(lambda m: mmd_mask(m.group(1)), page)
 DIAGRAM_FENCES = {"mermaid", "dot", "graphviz", "plantuml", "d2", "svgbob"}
 LIST_ITEM = re.compile(r"^( *)([-*+]|\d{1,9}[.)])( +|$)(.*)$")
 TABLE_SEP = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 RULE_LINE = re.compile(r"^ {0,3}([-*_])(?:\s*\1){2,}\s*$")
 HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
 IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+
+
+def _figure_keel():
+    """The optional keel peer, through the core; absent, figure blocks stay unplaced."""
+    lib = str(HERE.parent / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)  # cq: path-load the core bootstrap locator itself
+    import find_core
+    if not find_core.add():
+        return None
+    import common
+    peer = common.tool("keel")
+    return common.load_source("pitch_keel", peer) if peer else None
+
+
+class _MemoFigures:
+    """One memo's optional figure reader, loaded only for figures, and one batch of diagrams."""
+
+    def __init__(self, md, drawing=True):
+        self.md, self.diagrams, self.drawing = md, [], drawing
+        self.keel, self.loaded = None, False
+
+    def peer(self):
+        if not self.loaded:
+            self.loaded = True
+            self.keel = _figure_keel()
+        return self.keel
+
+    def image(self, text):
+        k = self.peer()
+        if k is None:
+            return None, "keel is not installed"
+        m = k.IMAGE_LINE_RE.fullmatch(text)
+        if not m or "://" in m.group(2):
+            return None, "use one local SVG image line in the doc's figure folder"
+        try:
+            svg, why = k.figure_check(k.figs_on_disk(self.md), m.group(2))
+        except (OSError, RuntimeError, ValueError) as e:   # ValueError: a NUL in the target
+            return None, str(e)
+        if svg is None:
+            return None, why
+        src = "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+        alt = m.group(1)
+        return (f'<figure class="fig"><img src="{src}" alt="{_href(alt)}">'
+                f'<figcaption>{_esc(alt)}</figcaption></figure>'), None
+
+    def diagram(self, n, source):
+        mark = f"\x00pitch-diagram-{len(self.diagrams)}\x00"
+        self.diagrams.append((n, source, mark))
+        return mark
+
+    def draw(self, body, unplaced):
+        if not self.diagrams:
+            return body
+        if not self.drawing:
+            # The drift check's road: drawing is the host's (Chrome, cache, fonts), so a check never
+            # draws; each fence stands as its keyed mask, and the saved page's figures are masked alike.
+            for _, source, mark in self.diagrams:
+                body = body.replace(mark, mmd_mask(mmd_key(source)))
+            return body
+        k = self.peer()
+        drawn = k.mermaid_svgs([s for _, s, _ in self.diagrams])[0] if k else {}
+        for n, source, mark in self.diagrams:
+            pair = drawn.get(k.mermaid_text(source)) if k else None
+            if pair:
+                body = body.replace(mark, k.mermaid_html(pair, f' data-src="{mmd_key(source)}"'))
+            else:
+                unplaced.append((n, "a mermaid fence: keel could not draw it; place a local SVG image line instead"))
+        return body
 
 
 def _indent(line):
@@ -2980,7 +3080,7 @@ def _starts_block(line):
                 or (m and m.group(4).strip() and (not m.group(2)[0].isdigit() or int(m.group(2)[:-1]) == 1)))
 
 
-def _blocks(rows, cfg, unplaced):
+def _blocks(rows, cfg, unplaced, figures=None):
     """HTML for a list of (line number, text) rows, recursively for quotes and list items."""
     out, i = [], 0
     section, planned = None, False      # the `## ` heading above, and whether the plan's table is placed
@@ -3003,7 +3103,9 @@ def _blocks(rows, cfg, unplaced):
             while j < len(rows) and not _closes(rows[j][1], f.group(1)):
                 j += 1
             info = f.group(2).lower()
-            if info in DIAGRAM_FENCES:
+            if info == "mermaid" and figures is not None:
+                out.append(figures.diagram(n, "\n".join(r[1] for r in rows[i + 1:j])))
+            elif info in DIAGRAM_FENCES:
                 unplaced.append((n, f"a {info} fence: a page draws no diagram from text; draw it as an image, or cut it"))
             elif info != cfg.naming["deck_fence"]:
                 body = "\n".join(r[1] for r in rows[i + 1:j])
@@ -3047,11 +3149,11 @@ def _blocks(rows, cfg, unplaced):
                 q = rows[j][1].strip()[1:]
                 quoted.append((rows[j][0], q[1:] if q.startswith(" ") else q))
                 j += 1
-            out.append("<blockquote>\n" + _blocks(quoted, cfg, unplaced) + "\n</blockquote>")
+            out.append("<blockquote>\n" + _blocks(quoted, cfg, unplaced, figures) + "\n</blockquote>")
             i = j
             continue
         if LIST_ITEM.match(line) and LIST_ITEM.match(line).group(4).strip():
-            html, i = _list(rows, i, cfg, unplaced)
+            html, i = _list(rows, i, cfg, unplaced, figures)
             out.append(html)
             continue
         if re.match(r"^ {0,3}<(?!https://)[A-Za-z/!?]", line):
@@ -3080,7 +3182,12 @@ def _blocks(rows, cfg, unplaced):
             j += 1
         text = "\n".join(para)
         if IMAGE.search(text):
-            unplaced.append((n, "an image: upload it as an asset and place it by hand"))
+            placed, why = figures.image(text) if figures and len(para) == 1 else (None, "use one local SVG image line")
+            if placed is not None:
+                out.append(placed)
+                i = j
+                continue
+            unplaced.append((n, f"an image: {why}"))
         if re.search(r"^ {0,3}\[[^\]]+\]:\s", text, re.M) or re.search(r"\[[^\]]+\]\[[^\]]*\]", text):
             # printed as it stands, a definition's target (a disk path, say) would reach the page
             unplaced.append((n, "a reference-style link: write it inline, [text](target)"))
@@ -3089,7 +3196,7 @@ def _blocks(rows, cfg, unplaced):
     return "\n".join(out)
 
 
-def _list(rows, i, cfg, unplaced):
+def _list(rows, i, cfg, unplaced, figures=None):
     """One list from rows[i]: each item's rows dedented to its content and read as blocks. An item
     of another marker (`*` after `-`, `1)` after `1.`) starts another list, as CommonMark has it; a
     blank line between or inside items makes the list loose, and its items keep their paragraphs."""
@@ -3126,7 +3233,7 @@ def _list(rows, i, cfg, unplaced):
             else:
                 break
             i += 1
-        items.append(_blocks(item, cfg, unplaced))
+        items.append(_blocks(item, cfg, unplaced, figures))
         k = i
         while k < len(rows) and not rows[k][1].strip():
             k += 1
@@ -3159,13 +3266,28 @@ PLAN_CSS = """table.plan th:nth-child(n+3), table.plan td:nth-child(n+3) { white
 """
 
 
-def memo_page(md, cfg):
+FIGURE_CSS = """figure.fig { margin: 24px 0; }
+.fig img { max-width: 100%; height: auto; }
+figcaption { color: var(--muted); margin-top: 8px; }
+.fig.mmd .dk { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .fig.mmd .lt { display: none; }
+  :root:not([data-theme="light"]) .fig.mmd .dk { display: inline; }
+}
+:root[data-theme="dark"] .fig.mmd .lt { display: none; }
+:root[data-theme="dark"] .fig.mmd .dk { display: inline; }
+"""
+
+
+def memo_page(md, cfg, drawing=True):
     """(html, unplaced): the captain page for a document, or the blocks it could not place, as
-    [(line, what)]; the page is None when any block could not be placed."""
+    [(line, what)]; the page is None when any block could not be placed. With drawing off, each
+    Mermaid fence is its keyed mask in place of its drawn figure (the checks' comparison, memo_masked)."""
     text = Path(md).read_text(encoding="utf-8")
     rows = list(enumerate(text.split("\n"), 1))
     unplaced = []
-    body = _blocks(rows, cfg, unplaced)
+    figures = _MemoFigures(Path(md), drawing)
+    body = figures.draw(_blocks(rows, cfg, unplaced, figures), unplaced)
     title = document_title(text)
     if not title:
         unplaced.append((1, "no `# ` title: a page needs one, and its <title> is that line"))
@@ -3182,6 +3304,7 @@ def memo_page(md, cfg):
         return f"{max(n, floor)}px"
     face = f'<link rel="stylesheet" href="{cfg.face_href}">\n' if cfg.face_href else ""
     plan_css = PLAN_CSS if '<table class="plan">' in body else ""
+    figure_css = FIGURE_CSS if '<figure class="fig' in body else ""
     page = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -3208,7 +3331,7 @@ th, td {{ text-align: left; vertical-align: top; padding: 8px; border-bottom: 1p
 pre {{ background: var(--raised); padding: 12px 16px; overflow-x: auto; }}
 code {{ font-family: ui-monospace, Menlo, monospace; font-size: {px(16)}; }}
 hr {{ border: 0; border-top: 1px solid var(--muted); margin: 32px 0; }}
-{plan_css}</style>
+{plan_css}{figure_css}</style>
 </head>
 <body>
 <main>
@@ -3224,12 +3347,16 @@ def memo_drift(md, path, cfg):
     """A page `pitch memo` wrote must still be what it writes: the document corrected and the page
     left behind is the root trap, and a hand edit would be lost at the next run. A hand-written page
     (no generator mark) is the person's until a correction replaces it."""
-    if MEMO_MARK not in path.read_text(encoding="utf-8"):
+    saved = path.read_text(encoding="utf-8")
+    if MEMO_MARK not in saved:
         return []
-    page, unplaced = memo_page(md, cfg)
+    # Drawn figures are compared as masks: another host may lack Chrome or draw other bytes, and a
+    # check never draws (it would start Chrome and may fetch mermaid.js). Each fence's source key, count
+    # and place still have to match; its pictures are the writer's.
+    page, unplaced = memo_page(md, cfg, drawing=False)
     if unplaced:
         return [("captain.unplaced", f"{md.name}:{n}: {what}") for n, what in unplaced]
-    if page != path.read_text(encoding="utf-8"):
+    if page != memo_masked(saved):
         return [("captain.generator-drift", f"{path.name} differs from what `pitch memo` writes from {md.name}: "
                                             "the document changed without its page, or the page was edited by hand")]
     return []

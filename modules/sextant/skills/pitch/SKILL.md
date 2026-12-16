@@ -89,9 +89,11 @@ render` on the deck (method.md, section 5, "The calibrator").
 ## 4. Build the renders, never type them
 
 - **The captain page:** `pitch memo <document.md>` writes `<stem>-memo.html` beside the document. A
-  block it cannot place (raw HTML, an image, a diagram, indented code) is listed by line and nothing
-  is written: rewrite that block in the document. A page someone wrote by hand is overwritten only
-  with `--replace`, once its words are all in the document.
+  lone local SVG image line in the doc's figure folder (`![alt](<stem>/x.svg)`) becomes a captioned
+  figure, and a Mermaid fence too where keel can draw it. A block it cannot place (raw HTML, a remote or
+  non-SVG image, an image mixed with prose or in a heading or table, a diagram keel cannot draw, indented
+  code) is listed by line and nothing is written: rewrite that block in the document. A page someone
+  wrote by hand is overwritten only with `--replace`, once its words are all in the document.
 - **The decks:** their words go into one ```` ```deck ```` fence at the document's end (in a captain review after the decisions, behind a `---` rule and above
   the open-feedback line, as `/captain`'s template has it), a JSON list
   with one object per slide (`id`, `headline` stating the message, at most three `statements`, the

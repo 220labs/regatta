@@ -161,6 +161,7 @@ note is still filed.
 | a messenger (any command) | `notify`: a text to the owner | no texts |
 | aurora (`weekly-run`) | runs the weekly `/sextant` with its lists, launch check and retry | the module's own runner, which starts no work |
 | wharf-runs (`pickup`, `dispatch`), keel | step 2c seeds and schedules a queued sounding | `soundings next` prints the owner's line instead |
+| keel (`safe_svg`, figure reader, `mermaid_svgs`) | `pitch memo` embeds a standalone local SVG image line from the doc's own `<stem>/` folder (up to 4 MB), with its alt as caption, or draws a Mermaid fence at build time | figures are reported unplaced by line; prose still renders. Mermaid also stays unplaced where drawing is unavailable |
 | keel (its shared page privacy policy) | `pitch publish` checks registry and guarded-document rules before deploying open documents; Team publication is unavailable | publication refuses in one line |
 | atlas (`knowledge-commit`, its layer and vault keys) | `/sextant`'s worktrees, its launch, where it works | `where` says MISSING and the pass stops |
 

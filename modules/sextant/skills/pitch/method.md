@@ -163,7 +163,9 @@ paragraph's own text. The palette, contrast, the runtime's limits and the fit es
   a page whose document has one; every other page stays byte for byte what it was.
 - It is generated: `pitch memo <document>` writes it from the document's Markdown, and the check
   refuses a generated page that differs from what it writes now. A block the converter cannot place
-  (raw HTML, an image, a diagram, indented code) is a finding by line, never dropped. A page written by
+  (raw HTML, a remote or non-SVG image, an image mixed with prose or in a heading or table, a diagram
+  keel cannot draw, indented code) is a finding by line, never dropped; a lone local SVG image line becomes a captioned
+  figure, and a Mermaid fence keel can draw a figure. A page written by
   hand stays until a correction touches it; then `pitch memo --replace` takes over, once its words are
   all in the document.
 

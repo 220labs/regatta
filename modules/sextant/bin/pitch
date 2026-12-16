@@ -28,7 +28,8 @@ a deck's folder and a first `deck.json` if there are none. Exit 1 on a refusal o
 could not run.
 
 `memo` writes the captain page, `<stem>-memo.html`, from the document's Markdown; a block it cannot
-place (raw HTML, an image, a diagram) is listed by line and nothing is written, exit 1. It will not
+place (raw HTML, an unsupported image, a diagram keel cannot draw) is listed by line and nothing is written, exit 1.
+Local SVG image lines use keel's reader and sanitizer; Mermaid uses its build-time drawing when available. It will not
 overwrite a page it did not write unless `--replace` says to. `--check` compares only.
 
 `review` holds a captain review (a document whose title ends `(captain review, <date>)`) to its
@@ -186,13 +187,13 @@ def cmd_memo(a):
     except SystemExit as e:             # no config: could not run, never the refusal's 1
         raise CouldNotRun(e.code)
     path = md.with_name(md.stem + cfg.naming["memo_suffix"])
-    page, unplaced = pl.memo_page(md, cfg)
+    page, unplaced = pl.memo_page(md, cfg, drawing=not a.check)   # a check never draws: memo_drift's rule
     if unplaced:
         print("\n".join(f"captain.unplaced             {md.name}:{n}: {what}" for n, what in unplaced))
         sys.exit(f"{len(unplaced)} block(s) the page cannot place; nothing written")
     on_disk = path.read_text(encoding="utf-8") if path.exists() else None
     if a.check:
-        if on_disk != page:
+        if on_disk is None or pl.memo_masked(on_disk) != page:
             sys.exit(f"{path.name} differs from what `pitch memo` writes from {md.name}")
         print(f"{path.name} matches its document")
         return 0

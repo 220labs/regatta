@@ -23,6 +23,7 @@ the older template, its generated page, its sidecar and both decks from one fenc
 and spike/ (plan-first reviews: one with an admiral deck, one that costs hours and no money, one capped
 step that finds something out). One line per case, `ok` or `FAIL`; exit 1 on any failure.
 """
+import base64
 import contextlib
 import html
 import importlib.machinery
@@ -39,6 +40,7 @@ import tempfile
 import time
 from pathlib import Path
 from unittest import mock
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
@@ -1276,7 +1278,7 @@ def group_document(scratch):
         shapes = {
             "raw HTML": ("<div>boxed</div>", "raw HTML block"),
             "image": ("See ![the hall](hall.png) here.", "an image"),
-            "diagram": ("```mermaid\nflowchart LR\n  A --> B\n```", "a mermaid fence"),
+            "diagram": ("```dot\ndigraph { A -> B }\n```", "a dot fence"),
             "indented code": ("    code", "indented code"),
             "setext": ("A heading\n=========", "underlined"),
             "setext dashes": ("A heading\n---", "underlined"),
@@ -1295,6 +1297,157 @@ def group_document(scratch):
         assert page is None and "no `# ` title" in found[0][1], found
     case("memo: raw HTML, an image, a diagram, indented code, a setext heading (= or -), a reference link, "
          "text after a comment, no title: each a finding by line", unplaced)
+
+    def svg_memo():
+        if pl._figure_keel() is None:
+            print("  skip SVG memo integration: keel is not installed")
+            return
+        root, md = review_copy(work, "svg-memo")
+        folder = md.with_suffix(""); folder.mkdir()
+        svg = folder / "flow.svg"
+        svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60">'
+                       '<rect width="120" height="60" fill="#fff"/></svg>', encoding="utf-8")
+        base = md.read_text(encoding="utf-8")
+        md.write_text(base + f'\n![Flow & "caption" <text>]({md.stem}/flow.svg)\n', encoding="utf-8")
+        result = run("memo", md)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        page = md.with_name(md.stem + "-memo.html")
+        text = page.read_text(encoding="utf-8")
+        assert text.count('<figure class="fig">') == 1, text
+        assert '<figcaption>Flow &amp; "caption" &lt;text&gt;</figcaption>' in text
+        assert 'alt="Flow &amp; &quot;caption&quot; &lt;text&gt;"' in text
+        assert '<img src="data:image/svg+xml;base64,' in text
+        assert not pl.check_memo(page, pl.find_config(root), md), pl.check_memo(page, pl.find_config(root), md)
+        assert run("memo", md, "--check").returncode == 0
+        assert "max-width: 100%" in text and str(root) not in text
+        for tag in ("script", "iframe", "link"):
+            page.write_text(text.replace('<img src="data:', f'<{tag} src="data:'), encoding="utf-8")
+            assert "captain.allowlist" in rules(pl.check_memo(page, pl.find_config(root))), tag
+        page.write_text(text.replace("data:image/svg+xml;base64,", "data:image/png;base64,"), encoding="utf-8")
+        assert "captain.allowlist" in rules(pl.check_memo(page, pl.find_config(root)))
+        page.write_text(text.replace('<img src=', '<img onerror="fetch(1)" src='), encoding="utf-8")
+        assert "captain.allowlist" in rules(pl.check_memo(page, pl.find_config(root))), "a handler beside alt is still code"
+        for caption in ("WebSocket handshake", "How fetch() reaches the API", "The import() graph"):
+            md.write_text(base + f"\n![{caption}]({md.stem}/flow.svg)\n", encoding="utf-8")
+            assert run("memo", md).returncode == 0, caption
+            found = pl.check_memo(page, pl.find_config(root), md)
+            assert not found, ("a caption naming an API is prose, not a call", caption, found)
+    case("memo: a local SVG image line yields one captioned data image and passes its own checker", svg_memo)
+
+    def hostile_svg():
+        if pl._figure_keel() is None:
+            print("  skip SVG sanitizer integration: keel is not installed")
+            return
+        root, md = review_copy(work, "hostile-svg")
+        folder = md.with_suffix(""); folder.mkdir()
+        (folder / "bad.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)">'
+            '<script>alert(1)</script><SCRIPT>alert(2)</SCRIPT>'
+            '<foreignObject><div>breakout</div></foreignObject>'
+            '<style>@import "https://example.com/a.css";</style>'
+            '<image href="https://example.com/x.png"/><rect width="10" height="10"/></svg>', encoding="utf-8")
+        md.write_text(md.read_text(encoding="utf-8") + f"\n![Safe]({md.stem}/bad.svg)\n", encoding="utf-8")
+        result = run("memo", md)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        text = md.with_name(md.stem + "-memo.html").read_text(encoding="utf-8")
+        raw = base64.b64decode(re.search(r'data:image/svg\+xml;base64,([^"]+)', text).group(1)).decode()
+        for bad in ("script", "onload", "foreignObject", "@import", "https://", "breakout"):
+            assert bad.lower() not in raw.lower(), raw
+        assert "rect" in raw, raw
+    case("memo: keel sanitizes a hostile SVG before the data image is written", hostile_svg)
+
+    def refused_figures():
+        if pl._figure_keel() is None:
+            print("  skip SVG reader integration: keel is not installed")
+            return
+        root, md = review_copy(work, "refused-figures")
+        folder = md.with_suffix(""); folder.mkdir()
+        safe = '<svg xmlns="http://www.w3.org/2000/svg"/>'
+        (root / "outside.svg").write_text(safe, encoding="utf-8")
+        (folder / "link.svg").symlink_to(root / "outside.svg")
+        (folder / "broken.svg").write_text("<svg", encoding="utf-8")
+        (folder / "entity.svg").write_text('<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
+        (folder / "large.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><!--' + "x" * (4 * 1024 * 1024)
+                                          + '--></svg>', encoding="utf-8")
+        for target in ("https://example.com/flow.svg", "//example.com/flow.svg", "flow.png", "../outside.svg",
+                       f"{md.stem}/missing.svg", f"{md.stem}/link.svg", f"{md.stem}/broken.svg",
+                       f"{md.stem}/entity.svg", f"{md.stem}/large.svg", f"{md.stem}/\x00.svg"):
+            md.write_text(f"# T\n\n![X]({target})\n", encoding="utf-8")
+            page, found = pl.memo_page(md, pl.find_config(root))
+            assert page is None and found[0][0] == 3 and "an image" in found[0][1], (target, found)
+            why = {"../outside.svg": "outside", f"{md.stem}/link.svg": "outside", f"{md.stem}/large.svg": "over 4 MB"}
+            assert why.get(target, "") in found[0][1], ("the reason names the rule", target, found)
+        (folder / "flow.svg").write_text(safe, encoding="utf-8")
+        flow = f"{md.stem}/flow.svg"
+        md.write_text(f"# T\n\n![X]({flow})\n", encoding="utf-8")
+        assert pl.memo_page(md, pl.find_config(root))[0] is not None, "the control places"
+        for block in (f"Before ![X]({flow})", f"![X]({flow}) after", f"![X]({flow})\ncontinued",
+                      f"## ![X]({flow})", f"| X |\n| --- |\n| ![X]({flow}) |"):
+            md.write_text(f"# T\n\n{block}\n", encoding="utf-8")
+            page, found = pl.memo_page(md, pl.find_config(root))
+            assert page is None and any("image" in why for _, why in found), (block, found)
+    case("memo: remote, raster, mixed, outside, linked, invalid and oversized SVG images stay unplaced", refused_figures)
+
+    def mermaid_memo():
+        k = pl._figure_keel()
+        if k is None:
+            print("  skip Mermaid memo integration: keel is not installed")
+            return
+        diagram = "flowchart LR\nA --> B"
+        pair = ('<svg xmlns="http://www.w3.org/2000/svg"><text>Light</text></svg>',
+                '<svg xmlns="http://www.w3.org/2000/svg"><text>Dark</text></svg>')
+        text = f"# T\n\n```mermaid\n{diagram}\n```\n\n> ~~~mermaid\n> {diagram.replace(chr(10), chr(10) + '> ')}\n> ~~~\n"
+        with patch.object(pl, "_figure_keel", return_value=k), patch.object(k, "mermaid_svgs", return_value=({diagram: pair}, 0)) as draw:
+            page, found = page_of(text, scratch, "mermaid")
+        assert not found, found
+        assert draw.call_count == 1 and draw.call_args.args[0] == [diagram, diagram], draw.call_args
+        assert page.count('<figure class="fig mmd" data-src="%s">' % pl.mmd_key(diagram)) == 2, page
+        assert page.count('data:image/svg+xml;base64,') == 4
+        assert '.fig.mmd .dk { display: none; }' in page and '<script' not in page
+        with patch.object(pl, "_figure_keel", return_value=k), patch.object(k, "mermaid_svgs", return_value=({}, 1)):
+            page, found = page_of(text, scratch, "mermaid-unavailable")
+        assert page is None and [n for n, _ in found] == [3, 8], found
+        # Written where keel draws, checked where it cannot or draws other bytes: the drift check never draws.
+        root = scratch / "conv-mermaid"
+        md, saved = root / "mermaid.md", root / "mermaid-memo.html"
+        cfg = pl.Config.load(root / "pitch.json")
+        with patch.object(pl, "_figure_keel", return_value=k), patch.object(k, "mermaid_svgs", return_value=({diagram: pair}, 0)):
+            page, _ = pl.memo_page(md, cfg)
+        saved.write_text(page, encoding="utf-8")
+        other = tuple(svg.replace("Light", "Other").replace("Dark", "Other") for svg in pair)
+        for answer in (({}, 1), ({diagram: other}, 0)):
+            with patch.object(pl, "_figure_keel", return_value=k), patch.object(k, "mermaid_svgs", return_value=answer) as draw:
+                found = pl.memo_drift(md, saved, cfg)
+            assert found == [] and draw.call_count == 0, ("the drift check compares drawn figures as masks", answer, found)
+        with patch.object(pl, "_figure_keel", return_value=k), patch.object(k, "mermaid_svgs", return_value=({}, 1)) as draw:
+            result = run("memo", md, "--check")
+        assert result.returncode == 0 and draw.call_count == 0, ("memo --check never draws either", result.stdout, result.stderr)
+        for edit in ("<p>gone</p><figure", '<figure onmouseover="x()"', '<figure class="fig mmd" title="x"'):
+            saved.write_text(page.replace('<figure class="fig mmd"', edit, 1), encoding="utf-8")
+            assert rules(pl.memo_drift(md, saved, cfg)) == {"captain.generator-drift"}, ("a hand edit at a figure drifts", edit)
+        saved.write_text(page.replace("<img class=\"dk\"", "<script>x()</script><img class=\"dk\"", 1), encoding="utf-8")
+        assert rules(pl.memo_drift(md, saved, cfg)) == {"captain.generator-drift"}, "a hand edit inside a figure drifts"
+        md.write_text(text.replace("A --> B", "A --> Z", 1), encoding="utf-8")
+        saved.write_text(page, encoding="utf-8")
+        with patch.object(pl, "_figure_keel", return_value=k), patch.object(k, "mermaid_svgs", return_value=({}, 1)) as draw:
+            assert rules(pl.memo_drift(md, saved, cfg)) == {"captain.generator-drift"}, "a fence edited in place drifts"
+            assert run("memo", md, "--check").returncode != 0, "memo --check sees the edited fence too"
+        assert draw.call_count == 0
+        md.write_text(text, encoding="utf-8")
+        md.write_text(text.split("\n> ~~~mermaid")[0], encoding="utf-8")
+        saved.write_text(page, encoding="utf-8")
+        assert rules(pl.memo_drift(md, saved, cfg)) == {"captain.generator-drift"}, "a fence removed from the doc still drifts"
+    case("memo: Mermaid uses keel's batch drawing in both themes; unavailable drawing stays unplaced by line", mermaid_memo)
+
+    def absent_keel():
+        with patch.object(pl, "_figure_keel", return_value=None):
+            page, found = page_of("# T\n\n![X](doc/x.svg)\n", scratch, "no-keel")
+            assert page is None and "keel is not installed" in found[0][1], found
+            page, found = page_of("# T\n\n```mermaid\nA --> B\n```\n", scratch, "no-keel-mermaid")
+            assert page is None and "a mermaid fence" in found[0][1], found
+            page, found = page_of("# T\n\nPlain words.\n", scratch, "no-keel-prose")
+            assert page and not found, found
+    case("memo: without the keel peer, figures stay unplaced and prose still renders", absent_keel)
 
     def hostile():
         md = ('# T\n\nSee <https://x.example/"onmouseover="alert(1)> now.\n\n'
