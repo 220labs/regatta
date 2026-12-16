@@ -4713,9 +4713,9 @@ def main():
             print(json.dumps(deny(
                 f"⛔ `{undo}` puts a ready pull request back to draft, and readying it again reruns `check` on the "
                 "same stale merge ref (#434, an hour lost, 2026-11-04). A PR whose required check is red on a base "
-                "main has moved past is wharf's `pr restack <N>`: it rebases it onto main to a new tip, or reruns "
-                "its failed jobs once where main has not moved; the armed sweep runs it each tick. A draft is "
-                "/finish's to ready."), ensure_ascii=False))
+                "main has moved past is wharf's `pr restack <N>` (rebases onto main); where main has not moved, "
+                "use `pr rerun <N>` (reruns failed required CI jobs once, sharing `pr restack`'s claim); the armed "
+                "sweep runs `pr restack` each tick. A draft is /finish's to ready."), ensure_ascii=False))
             return
         tok_hit = runner_token_cmd((data.get("tool_input") or {}).get("command", ""))
         if tok_hit:

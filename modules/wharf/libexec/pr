@@ -115,6 +115,14 @@
                                   touches main. Exit 0 restacked, rerun or nothing to do, 1 refused, 2 not now
                                   (checks running, GitHub or git unanswerable, a lost lease);
                                   --all exits 0 or 2, each refusal on its PR.
+  pr rerun <N> [--dry-run]        rerun failed or timed-out required CI jobs on open, ready, non-fork
+                                  PR N once (Actions `rerun-failed-jobs`, CircleCI via `ci-circleci
+                                  rerun`, and failed `trigger` runs for `ci/circleci: check-linux`;
+                                  fresh `trigger` success within 3600 s reads pending). Shares
+                                  `pr restack`'s `<!-- pr-restack rerun=<key> -->` atomic claim
+                                  (ascending comment id) and `run_attempt == 1` check. Exit 0 started/
+                                  passing/dry-run; 3 standing refusal; 2 wait/usage/auth/forge/pending/
+                                  git stall/API read or pre-marker write error; 1 uncaught error only.
   pr rerun-red <N> [--head <sha>] [--dry-run]
                                   /finish's one rerun of a CI red (landing-ci-reds, 2026-12-15): the
                                   failed jobs of each Actions run behind a red required check on PR N's
@@ -1866,45 +1874,15 @@ def red_since(slug: str, n: int, ref: str, sha: str, base: str, primary: str, re
 
 def rerun_failed(slug: str, tok: str, n: int, ref: str, sha: str, red: list, since: str, dry: bool,
                  verb: str = "pr restack", strict: bool = False, asked: "list | None" = None) -> tuple:
-    """(code, line): the failed jobs of each Actions run behind RED rerun, once a run — the PR records each as a
-    RESTACK_RERUN mark, written before the rerun is asked, so `pr restack` and `pr rerun-red` never rerun one run
-    twice between them. 0 asked (or would be, dry), 1 no rerun (none to ask, each asked already, GitHub refused),
-    2 not now (the mark did not write; STRICT, rerun-red's: the PR's comments could not be read). VERB names the
-    asker in the PR's comment; ASKED, when given, gets the ids this call asked (the ones a wait may watch)."""
-    names = ", ".join(c for c, _, _, _ in red)
-    ids = sorted({r for _, _, r, _ in red if r})
-    if not ids:
-        return 1, f"#{n} {ref}: red ({names}): {since}, and no Actions run to rerun: its own fix comes first"
-    fresh = []
-    for i in ids:
-        seen = said_on_read(slug, n, RESTACK_RERUN % i, tok) if strict else said_on(slug, n, RESTACK_RERUN % i, tok)
-        if seen is None:
-            return 2, f"#{n} {ref}: not now — the PR's comments could not be read"
-        if not seen:
-            fresh.append(i)
-    if not fresh:
-        return 1, f"#{n} {ref}: red ({names}) after its rerun was asked: its own fix comes first"
-    if dry:
-        return 0, f"#{n} {ref}: would rerun the failed jobs of run {', '.join(fresh)} ({names}): {since}"
-    done = []
-    for i in fresh:
-        # the mark first: a rerun whose mark could not be written would be asked again every tick
-        st, _ = common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
-            f"{RESTACK_RERUN % i}\n**{verb}:** the required check ({names}) failed on {sha[:12]}, and {since}, "
-            f"so a rerun of its failed jobs is asked, once (run {i}); a red after it is the PR's own.")}, tok=tok)
-        if st != 201:
-            return 2, f"#{n} {ref}: not now — the rerun's mark could not be written (HTTP {st})"
-        st, _ = common.api("POST", f"/repos/{slug}/actions/runs/{i}/rerun-failed-jobs", {}, tok=tok)
-        if st not in (200, 201, 204):
-            # said on the PR, so its mark does not read as a rerun done; never asked again (it would refuse again)
-            common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
-                f"**{verb}:** GitHub refused the rerun of run {i} (HTTP {st}); it is not asked again: rerun it "
-                f"by hand, or push a fix.")}, tok=tok)
-            return 1, f"#{n} {ref}: the rerun of run {i} was refused (HTTP {st}); said on the PR, not asked again"
-        done.append(i)
-        if asked is not None:
-            asked.append(i)
-    return 0, f"#{n} {ref}: rerun — the failed jobs of run {', '.join(done)} ({names}): {since}"
+    """(code, line): delegate to pr_rerun's shared atomic claim and Actions rerun, translating its
+    standing refusal exit (RERUN_REFUSED_RC = 3) back to 1 for `pr restack` and `pr rerun-red`."""
+    import pr_rerun
+    code, line = pr_rerun.rerun_actions_shared(
+        slug, tok, n, ref, sha, red, since, dry, verb=verb, asked=asked,
+    )
+    if code == pr_rerun.RERUN_REFUSED_RC:
+        return 1, line
+    return code, line
 
 
 def red_road(slug, tok, n, ref, sha, base, primary, red, dry):
@@ -3378,6 +3356,9 @@ def record_local_pass(slug, pr, head, unstarted, verdict, tok):
 def without_github(cmd, args, branch, base, fg):
     """`pr` on a forge that is not GitHub (`none`: no remote; `git`: a plain git remote): no pull
     request, and `merge` lands the branch on main here (the module docstring; the owner's A2, A3)."""
+    if cmd == "rerun":
+        print(f"pr rerun: origin is not on GitHub (forge {fg}) — nothing done", file=sys.stderr)
+        sys.exit(2)
     if cmd in ("hold", "ask-ci", "restack", "stuck", "rerun-red"):
         # "origin is not on GitHub" is the words helm's lander tick reads as a quiet skip (lander_tick.pr_rows)
         sys.exit(f"pr {cmd}: origin is not on GitHub (forge {fg}) — nothing done")
@@ -3638,6 +3619,23 @@ def clear_ci_asked(slug, pr, tok, had=False):
 def main():
     args = sys.argv[1:]
     cmd = args[0] if args else "status"
+    if cmd == "rerun":
+        import pr_rerun
+        try:
+            base = main_branch()
+            fg = common.forge(git("rev-parse", "--show-toplevel") or ".", base) if hasattr(common, "forge") else "github"
+            slug = common.repo_slug(git("remote", "get-url", "origin"))
+        except (subprocess.TimeoutExpired, OSError) as e:
+            print(f"pr rerun: not now — git stalled ({type(e).__name__}: {e})", file=sys.stderr)
+            sys.exit(pr_rerun.RERUN_WAIT_RC)
+        if fg != "github" and not slug:
+            print(f"pr rerun: origin is not on GitHub (forge {fg}) — nothing done", file=sys.stderr)
+            sys.exit(pr_rerun.RERUN_WAIT_RC)
+        tok = common.token() if slug else None
+        if not slug or not tok:
+            print(f"pr rerun: {'no GitHub token' if slug else 'origin is not on GitHub'} — nothing done", file=sys.stderr)
+            sys.exit(pr_rerun.RERUN_WAIT_RC)
+        sys.exit(pr_rerun.rerun_cli(args, slug, tok, base))
     branch = git("symbolic-ref", "--quiet", "--short", "HEAD")
     if cmd == "route":
         try:

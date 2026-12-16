@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- pr-rerun-close S1: `pr rerun <N> [--dry-run]` (`modules/wharf/lib/pr_rerun.py`) reruns failed or timed-out required
+  CI jobs once per run across GitHub Actions (`rerun-failed-jobs`), CircleCI (`ci-circleci rerun`, in the project the
+  status URL names, `circleci/…` or `gh/<org>/<repo>`, since job numbers are per project; else `CI_LINUX_TARGET`, else
+  `.circleci/project-slug`),
+  and failed `trigger` runs for `ci/circleci: check-linux` (fresh `trigger` success within 3600 s reads pending).
+  Shares `<!-- pr-restack rerun=<key> -->` and an ascending-comment-ID atomic claim plus `run_attempt == 1` re-check
+  with `pr restack` and `pr rerun-red` (translating standing refusal exit `3` back to `1` for `pr restack` and
+  `pr rerun-red`), fetches PR heads with `--no-tags --refmap=` under bounded git timeouts, re-checks PR state/head
+  before claiming, and strictly separates standing refusals (exit `3`) from retryable waits/errors (exit `2`).
+  Required contexts read fail closed (exit `2`): a protection API body or `origin/<base>:.github/main-protection.json`
+  whose `contexts`/`checks` are not GitHub's shape, or that will not parse (deep nesting included), never shrinks to `check`.
+  A claim whose read-back never verifies after its mark posted, and a ci-circleci call that times out before printing
+  its rerun, are said on the PR and refused (exit `3`, never a wait the standing mark would turn into "asked already"),
+  the timeout as "result unknown", never "refused". A red Actions run someone else reran already (`run_attempt > 1`)
+  gets the shared mark with no rerun asked, so autofinish's restack verdict stops counting it as a move.
+  `checkpoint.py`'s `ready_undo` deny hint now names `pr rerun <N>` beside `pr restack <N>`, and
+  `modules/wharf/bin/ci-circleci` is registered as a gated tool in `.claude/workflow.json` and
+  `docs/contract/autofinish.md`.
+
 - `pr merge` reports an unposted required check as `NOT merged`, with `check --ci --ci-full` as the next action.
   The finish skill distinguishes it from running CI and explains check-linux's legacy protected context name.
 

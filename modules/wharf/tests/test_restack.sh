@@ -95,13 +95,15 @@ def api(method, path, body=None, tok=None, timeout=15):
     if m and method == "GET" and "page=" in path and not path.endswith("page=1"):
         return 200, []
     if m and method == "GET":
-        return 200, [{"body": b} for b in comments.get(m.group(1), [])]
+        return 200, [{"id": i + 1, "body": b} for i, b in enumerate(comments.get(m.group(1), []))]
     if m and method == "POST":
-        comments.setdefault(m.group(1), []).append(body["body"])
+        lst = comments.setdefault(m.group(1), [])
+        lst.append(body["body"])
+        cid = len(lst)
         json.dump(comments, open(os.path.join(T, "comments.json"), "w"))
         text = body["body"].split("\n", 1)[1] if body["body"].startswith("<!--") else body["body"]
         print("COMMENT", m.group(1), text[:200].replace("\n", " "))
-        return 201, {}
+        return 201, {"id": cid}
     print("API?", method, path)
     return 404, None
 pr.common.api = api
@@ -711,6 +713,18 @@ check "$(tip claude/t/v)" "$NEW" "  the tip stays"
 prrun "$T/v2.out" restack 25
 lacks "$T/v2.out" "RERUN" "  once a run"
 has "$T/v2.out" "after its rerun was asked: its own fix comes first" "  then the red is the PR's own"
+# a red run someone else reran already (run_attempt 2, no mark): never rerun, and marked spent on the PR so
+# autofinish's restack verdict stops counting it as a move
+printf '{"%s": {"conclusion": "failure", "started": "2999-01-01T00:00:00Z", "created": "2999-01-01T00:00:00Z", "run": 80}}' "$NEW" > "$T/checks.json"
+printf '{"80": 2}' > "$T/attempts.json"
+prrun "$T/v2a.out" restack 25
+lacks "$T/v2a.out" "RERUN 80" "a red run at run_attempt 2: never rerun"
+has "$T/v2a.out" "run_attempt > 1" "  says why"
+has "$T/comments.json" "<!-- pr-restack rerun=80 -->" "  marked spent with restack's own mark"
+has "$T/v2a.out" "run 80 was rerun already (run_attempt > 1)" "  the PR is told no rerun is asked"
+prrun "$T/v2b.out" restack 25
+lacks "$T/v2b.out" "COMMENT" "  the next sweep posts nothing more"
+rm -f "$T/attempts.json"
 # main moves again: the tip the red road made is never red-restacked again
 git -C "$W" pull -q; printf 'z = 1\n' > "$W/more.py"; main_commit "more"
 printf '{"%s": {"conclusion": "failure", "started": "2000-01-01T00:00:00Z", "created": "2000-01-01T00:00:00Z", "run": 79}}' "$NEW" > "$T/checks.json"

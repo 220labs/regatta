@@ -26,7 +26,7 @@ the vendor fence against that login. Another enabled row's native sign-in cannot
 | `hooks/sync.py` | at session start: `main` fast-forwarded from origin, dead sessions' worktrees committed and pushed, landed branches archived, one note; under claude-host, the overlay's `bootstrap.sh --config` in a detached, bounded child where its primary checkout moved since the config dir's last run (`regatta/.config-at`) |
 | `hooks/branches.py`, `hooks/carried.py` | the branch survey and the proof a branch's content is on `main`; what one branch carries from another |
 | `hooks/worktree_allow.py` | EnterWorktree and ExitWorktree into any repo's `.claude/worktrees/` never ask |
-| `libexec/pr` | the branch's pull request without `gh`: `regatta pr status | ready | strays | route | merge | carried | restack | carry | stuck` — outside `bin/`, since `/usr/bin/pr` wins on a stock PATH |
+| `libexec/pr` | the branch's pull request without `gh`: `regatta pr status | ready | strays | route | merge | carried | restack | rerun | rerun-red | carry | stuck` — outside `bin/`, since `/usr/bin/pr` wins on a stock PATH |
 | `bin/council` | the principal tier's council: blind complete designs from an Opus, a Codex and a Gemini arm, each on its own copy of the home repo (git writes it from a pack of the commit's trees) behind its fence (`hooks/vendorbox.py`, enforced by `vendorbox_lint.py`), a blind cross-examination (each arm adopts, concedes or holds with evidence), `redo` and `examine --arms` (only the failed arms again, the rest kept), the build path's `codex exec review`, the Receipt read from what the arms recorded, `council run --check` (every refusal a run makes before an arm's box, nothing copied), and `council fences`, the monthly re-probe: the H probes' nine commands and a denied tool per arm as a table, an arm a case broke refused until one holds; its model rows in `settings/models.json` |
 | `bin/council-arm-user` | the council's Gemini arm's own macOS account, made or checked as root: a hidden, empty user with its own group, a deny entry on every other home, and the runner's sudo to it alone with no password (checked by `visudo -c`); never a builder host's account; prints the `<host>:<user>` line of `regatta/council-agy-user` that turns the road on |
 | `bin/vendoruser.py` | the one account maker a vendor CLI's macOS user is made by, called as root by `council-arm-user` and wharf-runs' `builder-user` (`account`, `deny`, `sudoers`): the group and the user with a random, unprinted password, a deny entry on every other home, the runner's sudoers rule to that user alone, checked by `visudo -c` and set 0440; `--check` changes nothing |
@@ -79,6 +79,16 @@ retries before the config links exist. `repos --clone` also accepts invitations 
 without berths permits any fleet host, explicit berth lists narrow that default, and every
 matching confidential scope still applies to an inherited list. An explicit `hosts` list clones
 as written (main's rule), and `hosts: []` keeps a repo GitHub-only.
+
+`regatta pr rerun <N> [--dry-run]` reruns failed or timed-out required CI jobs on an open, ready, non-fork PR at
+most once per run (GitHub Actions `rerun-failed-jobs`, CircleCI via `ci-circleci rerun`, and failed `trigger` runs for
+`ci/circleci: check-linux`; a fresh `trigger` success within 3600 s reads pending). It shares `pr restack`'s
+`<!-- pr-restack rerun=<key> -->` marker with an ascending-comment-ID atomic claim and re-checks `run_attempt == 1`
+before calling Actions. Exit codes: `0` on rerun started, all checks passing, or eligible dry-run; `3` strictly for
+standing refusals (non-open/fork/draft PR, second rerun or `run_attempt > 1`, `cancelled` or unrerunnable check, run
+older than `origin/<base>`'s last move pointing to `pr restack <N>`, competing-claim loss, a claim that never reads
+back after its marker posted, or provider refusal or timeout after a winning claim marker with a refusal comment); `2` for usage errors, missing token, non-GitHub forge, pending checks,
+mid-run PR changes, git stalls, and any failed API read or pre-marker write; `1` for uncaught errors only.
 
 `regatta pr rerun-red <N> --head <sha>` is a landing's one rerun of a CI red on its own tip: the failed jobs of each
 Actions run behind a red required check rerun once a run, sharing `pr restack`'s marks, on a draft or held PR too
