@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- The owner's `B - <words>` picks B, its words a condition, where a judge reads the words as going ahead with B
+  (keel-letter-condition; the owner, 2026-12-13: "letter-and-note: A"). A word-list reader was pulled before landing:
+  three review rounds each found refusals it read as picks ("B - but I'm against the idea", "B - put it on hold") and
+  real conditions it refused ("B - with no manual steps"). Now two layers, `lib/conditions.py`: a closed shape in code
+  (a listed capital, a spaced hyphen or en dash, words with no question mark and no other listed letter; an em dash,
+  a colon, a lowercase lead read as before), then four Nouls to the new `keel.letter-condition` gate row (Jev, pinned
+  `jev-1.14.0`) decided in code: the owner goes ahead with the named option (p at least 0.8) and the words neither turn
+  it down, put it off nor mix in another option (each p at most 0.3), each answer alone in its Jev state. The verdict
+  lives in git: an intake road that can ask (`keel pull` and its fast-forward release, `sheep pull --write`, `keel
+  light`, `merge --write`, `keel conditions <doc> --judge`) writes `> **Picked.** B, the words after it its condition
+  (judged <grant>) …` under the item, the grant a hash of the letter, the words and the options, so a changed answer
+  inherits nothing; `pick_of` reads that line alone, so every host, the history walk, the Stop lint and the board read
+  one commit alike, and a hook never calls out. Only the owner's own answer is judged into a grant: an answer a
+  session's commit gave last (a builder's box edit) or an edit no commit carries is read as today's none. Every answer
+  intake could not judge yes is reopened as any none, so git holds it whoever commits the take-in and through a
+  curation (review round 2 found a pending answer with no line released by a session's checkpoint), and a later judged
+  yes lifts it (`keel pull`'s release writes the judged line); a session road's take-in (`keel light`, `merge
+  --write`, committed by the session) is judged at take-in or not at all, so `keel held` names the owner's new answer
+  and `keel conditions` reads it as none, never pending. A refusal is final here (a guarded or confidential repo
+  by name or by path, an off row, a row outside `TAKES`): the reopen then says this repo's answers go to no judge, so
+  the owner answers with the letter alone, the condition in a comment, and `keel held` says the no-pick's own line;
+  or passing (no key, a bare mirror, a judge that errs, a reply missing the answer or from another version): `keel
+  held` and the lookout say it waits for a judged reading and name the roads that take it (the lookout's card `keel
+  sheep pull <doc> --write`, where the Save is). Each intake road hands its own judge's report to the lines it writes,
+  so no verdict crosses repos in one process. The host's store is a cache keyed by the questions, the
+  row's model and the repo too, so a poll never asks twice; a key the process cannot read is never cached, and a judge
+  that erred is skipped for an hour by the lookout's plumb alone. Only the owner's roads reach it (the box, a chat tap's
+  `Other —`, the owner's chat quote): a skipper's relay, a yolo take and a `Pick: any` item keep the closed shapes
+  alone. keel's suites run with the row off, their own log dir and no Jev key (`tests/config.sh`). `keel conditions
+  bench` runs the corpus (`bench/letter-conditions.jsonl`, 74 answers) through the live row, one answer per call; it
+  spends. The bench's record, the one home for its counts: on 2026-12-15 the first per-call run read "B - with the
+  other road's cron" as a pick (mixes p 0.26), 73 of 74; the state now names `other_options` apart and the mixes
+  question asks about them, and the three runs after each read 74 of 74 (0 false picks, 0 missed; row 39's mixes p
+  0.86, the real conditions' highest 0.11). Two roads are left as they are: `sheep pull`'s separate-Saves road (the
+  batch a writer judging each commit opts into) folds without judging, so its `B - <words>` is reopened until the
+  owner's answer is judged by the next `keel pull`; and every intake road prints `keel: a letter with a condition is
+  not judged (…) — …` on stderr for a shaped answer it could not judge, the off row included. Why not the
+  confirmation road (the page and board showing "reads as B, with: …" before Save): the page already offers "Keep B —
+  save the words as a note", and an answer typed on GitHub or in an editor has no screen to confirm on.
 - paste-paths' Stop hook refuses an ask to run, paste or type with no block in the reply (stop-backref-redo): a
   WAITING FOR YOU reply with no fenced or indented block whose closing line opens a clause with a move the owner
   types (run or paste a thing, type or say a literal word) is told to carry it in a Do this now block. It reads the

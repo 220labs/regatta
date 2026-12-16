@@ -26,5 +26,24 @@ keel_config() {  # <dir>
   printf 'vault\narchive\n' > "$d/regatta/guarded"
   printf 'layer\n%s\nATLAS_LAYER\n' "$d/layer" > "$d/atlas/layer"
   printf 'vault\n%s\nATLAS_VAULT\n' "$d/vault" > "$d/atlas/vault"
+  # No keel suite reaches a live gate or the owner's logs (keel-letter-condition's review round 1): the core's table
+  # with the keel.letter-condition row off (a case that judges brings its own GATE_TABLE or stand-in gate), the usage
+  # logs under the scratch dir, and no Jev key in the environment
+  python3 - "$(cat "$d/home")/modules/regatta/settings/models.json" \
+    "$(dirname "${BASH_SOURCE[0]}")/../../regatta/settings/models.json" "$d/regatta/models.json" <<'PY'
+import json, sys
+t = None
+for src in sys.argv[1:3]:
+    try:
+        t = json.load(open(src))
+        break
+    except (OSError, ValueError):
+        pass
+t = t if isinstance(t, dict) and isinstance(t.get("sites"), dict) else {"defaults": {}, "sites": {}}
+t["sites"]["keel.letter-condition"] = {"kind": "classify", "provider": "off", "when_off": "skip"}
+json.dump(t, open(sys.argv[3], "w"), indent=1)
+PY
+  printf '%s\n' "$d/logs" > "$d/regatta/log-dir"
+  unset TYPESAFE_API_KEY
   export REGATTA_CONFIG="$d"
 }

@@ -8,7 +8,8 @@
 # architect's design pass of its `## Split from S<n> into S<m>` section (keel held, the Course card).
 # keel-answer-shapes S2 (docs/keel-answer-shapes-2026-11-25.md): a `Pick: any` item's set, its closed grammar (the
 # design's reference reader's cases), the tool takes, lint's dated rules and a raw set committed on GitHub holding
-# nothing. Scratch repos only; no network.
+# nothing. keel-letter-condition: the owner's `B - <words>`, a closed shape then intake's judged line, its corpus
+# (bench/letter-conditions.jsonl) through a stand-in gate, and every road that fails closed (reopened, held in git). Scratch repos only; no network.
 #   bash modules/keel/tests/picks.sh
 set -u
 _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
@@ -962,6 +963,399 @@ has "$T/classes.out" "stated option I: True" "both stated-pick forms select exac
 has "$T/classes.out" "letter of a chat quote: ('letter', 'B')" "a chat relay picks what its quote picks (S6)"
 has "$T/classes.out" "letter of go with B: B" "a letter in the first words is the pick"
 has "$T/classes.out" "letter of A over B: A A B None" "the letter picked, never the one refused beside it; a lowercase letter upper-cased; a choice verb after a refusal no pick (S6)"
+
+echo "the owner's letter and a condition (keel-letter-condition): a judged line in git, failing closed"
+# The corpus is bench/letter-conditions.jsonl (the pulled matcher's ~70 probes, the owner's real conditions and the
+# refusals its review rounds found). The gate is a stand-in that answers each answer as the corpus intends: these cases
+# prove the closed shape, the judged line, the roads and the fail-closed paths, never the model (`keel conditions bench`
+# does, and spends). keel_config's table holds the row off, so no case here reaches a live gate
+cat > "$T/conditions.py" <<'PY'
+import json, os, subprocess, sys, time
+from importlib.machinery import SourceFileLoader
+sys.argv = ["keel"]
+k = SourceFileLoader("keel", os.environ["KEEL"]).load_module()
+c = k._conditions()
+T = os.environ["T"]
+abc = [("A", "one road"), ("B", "another road"), ("C", "a third way")]
+L = [x for x, _ in abc]
+rows = [json.loads(l) for l in open(os.environ["CORPUS"]) if l.strip()]
+for r in rows:
+    r["answer"] = r["answer"].replace("{owner}", k.OWNER)
+WANT = {}
+for r in rows:
+    w = k.condition_words(r["answer"])
+    hit = c.shape(k, w, L) if w is not None else None
+    if hit:
+        WANT[hit[1]] = r["intended"]
+def say(ok, what):
+    print(("ok   " if ok else "FAIL ") + what)
+
+class Gate:
+    """keel.letter-condition's stand-in: `oracle` answers as the corpus intends; `fixed` gives each question its p;
+    `raise` fails with `err`; `off` is an off row (resolve None). `model` is the row's, `answered` the reply's."""
+    def __init__(self, mode="oracle", p=None, empty=False, err="vendor down", model="jev-1.14.0", answered=None):
+        self.mode, self.p, self.empty, self.err, self.calls = mode, p or {}, empty, err, []
+        self.model, self.answered = model, answered or model
+    def resolve(self, site):
+        return None if self.mode == "off" else {"site": site, "kind": "classify", "provider": "jev", "model": self.model}
+    def classify(self, site, items, ask, labels, context=None, source=None, caller=None, timeout=None, attempts=None, **kw):
+        self.calls.append((site, ask, dict(items), source))
+        if self.mode == "raise":
+            raise RuntimeError(self.err)
+        q = next(n for n, (a, _) in c.QUESTIONS.items() if a == ask)
+        out = {}
+        for i, it in items.items():
+            if self.mode == "oracle":
+                go = WANT[it["words_after_the_letter"]] == "letter"
+                p = (0.95 if go else 0.08) if q == "accepts" else (0.04 if go else 0.9)
+            else:
+                p = self.p.get(q)
+            out[i] = {"label": "yes" if (p or 0) >= 0.5 else "no", "p": p}
+        return {"items": {} if self.empty else out, "provider": "jev", "model": self.answered}
+
+def fresh(name, gate):
+    os.environ["MEMO_STATE_DIR"] = os.path.join(T, "cs-" + name)
+    k._gate = lambda: gate
+    return gate
+
+def pairs(answers):
+    return [(k.condition_words(a), abc) for a in answers if k.condition_words(a) is not None]
+
+def grant(a, options=abc):
+    return c.candidate(k, k.condition_words(a), options)[2]
+
+real_fence = k.never_mirrored
+k.never_mirrored = lambda repo, rel: None
+fresh("offline", None)
+say(all(k.pick_of(r["answer"], abc) == ("none", None) for r in rows),
+    "no judged line: every corpus answer reads none, as before the rule (nothing reads worse offline)")
+rep = c.judge(k, pairs(["B - with tests"]), "regatta")
+say(not rep["verdicts"] and "not judged" in rep["why"] and rep["final"] is False,
+    "no gate at all: no verdict, and why; passing (a later intake may judge)")
+
+g = fresh("oracle", Gate())
+rep = c.judge(k, pairs(r["answer"] for r in rows), "regatta")
+asked = {it["words_after_the_letter"] for _, _, items, _ in g.calls for it in items.values()}
+say(len(g.calls) == 4 * len(WANT) and all(len(items) == 1 for _, _, items, _ in g.calls)
+    and {s for s, _, _, _ in g.calls} == {"keel.letter-condition"},
+    "one answer per Jev state: four questions per answer, %d calls on the keel.letter-condition row" % len(g.calls))
+say(asked == set(WANT) and all(r["asked"] == (c.shape(k, k.condition_words(r["answer"]) or "", L) is not None) for r in rows),
+    "only answers in the closed shape reach the judge: %d of %d" % (len(asked), len(rows)))
+yes = {g_ for g_, v in rep["verdicts"].items() if v}
+x = c._item("B", "with the other road's cron", "B - with the other road's cron", abc)
+say(x["other_options"] == {"A": "one road", "C": "a third way"} and x["named_option"] == "B — another road",
+    "the state names the other options apart, so the mixes question can resolve `the other road` (bench row 39)")
+def expect(r):
+    return ("letter", c.shape(k, k.condition_words(r["answer"]), L)[0]) if r["intended"] == "letter" else ("none", None)
+miss = [r["answer"] for r in rows if k.pick_of(r["answer"], abc, judged=yes) != expect(r)]
+say(not miss, "judged yes lines: the owner's conditions pick their letter, every refusal and out-of-shape answer reads none (%s)" % miss[:3])
+say(rep["judged"] == len(asked) and rep["picked"] == sum(1 for v in WANT.values() if v == "letter"), "the pass reports its count")
+before = len(g.calls)
+rep = c.judge(k, pairs(r["answer"] for r in rows), "regatta")
+say(len(g.calls) == before and {g_ for g_, v in rep["verdicts"].items() if v} == yes,
+    "the host's cache: the next pass asks nothing and has the same verdicts")
+store = open(os.path.join(T, "cs-oracle", c.STORE)).read()
+say("with tests" not in store and "veto" not in store, "the cache holds hashes and verdicts, never the owner's words")
+c.judge(k, pairs(["B - with tests"]), "other-repo")
+say(len(g.calls) == before + 4, "…keyed by the repo too: another repo's answer is asked again")
+g2 = fresh("oracle", Gate(model="jev-1.15.0"))
+rep = c.judge(k, pairs(["B - with tests"]), "regatta")
+say(not g2.calls and not rep["verdicts"] and "not a benched version" in rep["why"] and rep["final"],
+    "a row on a model outside TAKES: never asked, no verdict, the cache's rows unused; final")
+g2 = fresh("answered", Gate(answered="jev-1.15.0"))
+rep = c.judge(k, pairs(["B - with tests"]), "regatta")
+say(len(g2.calls) == 4 and not rep["verdicts"] and not rep["final"], "a reply from a model outside TAKES: no verdict, passing")
+
+g = fresh("roads", Gate())
+j = {grant("B - with tests")}
+owner = ["B - with tests", "D1: B - with tests", "Taken in chat (%s, 2026-12-13 06:00Z): Other — B - with tests" % k.OWNER,
+         '%s, in the chat, 2026-12-13: "B - with tests"' % k.OWNER, "B\t-\twith tests", "B – with tests"]
+say([k.pick_of(a, abc, judged=j) for a in owner] == [("letter", "B")] * 6,
+    "the owner's roads: the box, an item prefix, a chat tap's Other, the chat quote, a tab and an en dash")
+others = ["Relayed from skipper (skipper, 2026-12-13): B - with tests",
+          "Taken unattended (%s's yolo, 2026-12-13): B - with tests" % k.OWNER,
+          'Delegated in chat, 2026-12-13: "B - with tests"']
+got = [k.pick_of(a, abc, judged=j) for a in others] + [k.pick_of("B - with tests", abc, mode="any", judged=j)]
+base = [k.pick_of(a, abc) for a in others] + [k.pick_of("B - with tests", abc, mode="any")]
+say(got == base and ("letter", "B") not in got,
+    "a skipper's relay, a yolo take, a delegation and a Pick: any item read as before, judged line or not (%s)" % got)
+say(k.pick_of("B - with tests and docs", abc, judged=j) == ("none", None)
+    and k.pick_of("B - with tests", abc[:2], judged=j) == ("none", None)
+    and k.pick_of("B - with tests", abc, judged={"0123456789abcdef"}) == ("none", None),
+    "a grant is the judged answer's alone: changed words, changed options or a typed hash grant nothing")
+
+def doc(answer, extra=""):
+    return ("# Roads (design, 2026-12-15)\n\n- **D1 — which road** (the question)\n  - A — one road\n  - B — another road\n"
+            "  - C — a third way\n\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n  %s\n%s" % (answer, extra))
+def d1(text):
+    return k.parse(text)[1][0]
+g = fresh("lines", Gate())
+text = doc("B - with tests")
+new, nopick, picked = k.mark_nopicks(text)
+say(nopick == ["D1"] and not picked and "answers again with a letter" in new,
+    "intake with no judged yes: main's reopen, held in git whoever commits it (review round 2)")
+merged, mrep = k.merge(doc(""), {"items": {"D1": "B - with tests"}})
+say(mrep["reopened"] == ["D1"] and "Reopened" in merged, "…and a merge (the board's drain, serve, a Save) reopens it alike")
+rep = k.judge_conditions(T, pairs(["B - with tests"]))   # T is no checkout: refused, no verdict
+say(not g.calls and not rep["verdicts"] and rep["final"] is False, "judge_conditions outside a work tree: refused, nothing asked, passing")
+new, nopick, picked = k.mark_nopicks(text, judged=rep)
+say(nopick == ["D1"] and "answers again with a letter" in new, "…its reopen is the plain one: a later intake may judge it")
+rep = c.judge(k, pairs(["B - with tests"]), "regatta")
+new, nopick, picked = k.mark_nopicks(text, judged=rep)
+line = next((l for l in new.split("\n") if "(judged " in l), "")
+say(picked == ["D1"] and grant("B - with tests") in line and k.PICKED_RE.match(line.strip()),
+    "a judged yes: intake's Picked. line naming the grant (%s)" % line.strip()[:80])
+it = d1(new)
+say(k.item_pick_of(it) == ("letter", "B") and not k.reopened(it, new.split("\n")), "…every reader of the text reads B, not reopened")
+say(k.mark_nopicks(new, judged=rep)[0] == new and k.mark_nopicks(new)[0] == new, "…and a second intake adds nothing")
+fenced = text + "\n  ```\n  " + line.strip() + "\n  ```\n"
+say(k.item_pick_of(d1(fenced)) == ("none", None), "a judged line inside a code fence grants nothing")
+relayed = doc("Relayed from skipper (skipper, 2026-12-13): B - with tests", "\n  " + line.strip() + "\n")
+say(k.item_pick_of(d1(relayed)) == ("none", None), "a skipper's relay under a judged line still reads by the closed shapes")
+g = fresh("judged-no", Gate("fixed", {"accepts": 0.2, "rejects": 0.9, "defers": 0.05, "mixes": 0.05}))
+rep = c.judge(k, pairs(["B - with tests"]), "regatta")
+new, nopick, picked = k.mark_nopicks(text, judged=rep)
+say(nopick == ["D1"] and not picked and rep["verdicts"] == {grant("B - with tests"): False}, "a judged no: the reopen, as any none")
+yes_rep = {"verdicts": {grant("B - with tests"): True}}
+say(k.mark_nopicks(text, others={"D1"}, judged=yes_rep)[1] == ["D1"],
+    "a yes for words someone else wrote in the box (others): never a judged line, the reopen")
+
+def failing(name, err, retry_free):
+    g = fresh(name, Gate("raise", err=err))
+    rep = c.judge(k, pairs(["B - with tests"]), "regatta", retry=False)
+    say(not rep["verdicts"] and "not judged" in (rep["why"] or "") and not rep["final"], "%s: no verdict, and why; passing" % name)
+    c.judge(k, pairs(["B - with tests"]), "regatta", retry=False)
+    return g
+g = failing("no key", "no TYPESAFE_API_KEY in the environment", True)
+say(len(g.calls) == 8 and not os.path.exists(os.path.join(T, "cs-no key", c.STORE)),
+    "…a key the process cannot read is never cached: even the lookout's plumb asks again")
+g = failing("vendor down", "vendor down", False)
+say(len(g.calls) == 4, "…a vendor that errs is cached as failed: the plumb skips it within the hour")
+c.judge(k, pairs(["B - with tests"]), "regatta")
+say(len(g.calls) == 8, "…an attended intake or --judge asks again regardless")
+c.judge(k, pairs(["B - with tests"]), "regatta", retry=False, now=time.time() + c.RETRY_AFTER + 1)
+say(len(g.calls) == 12, "…and the plumb after the hour")
+
+g = fresh("off", Gate("off"))
+rep = c.judge(k, pairs(["B - with tests"]), "regatta")
+say(not g.calls and not rep["verdicts"] and "row is off" in rep["why"] and rep["final"], "an off row: nothing asked, no verdict, final")
+new, nopick, picked = k.mark_nopicks(text, judged=rep)
+line = next((l for l in new.split("\n") if "Reopened" in l), "")
+say(nopick == ["D1"] and k.NOPICK_RE.match(line) and "go to no judge" in line and "letter alone" in line,
+    "…its reopen says this repo's words go to no judge: the letter alone, the condition in a comment")
+
+def fixed(name, p, empty=False, want=None, what=""):
+    g = fresh(name, Gate("fixed", p, empty))
+    got = c.judge(k, pairs(["B - with tests"]), "regatta")["verdicts"].get(grant("B - with tests"))
+    say(got == want, what + " (%s)" % (got,))
+    return g
+g = fixed("low", {"accepts": 0.6, "rejects": 0.05, "defers": 0.05, "mixes": 0.05}, want=False, what="low confidence (accepts 0.6): a judged no")
+rep = c.judge(k, pairs(["B - with tests"]), "regatta")
+say(len(g.calls) == 4 and rep["verdicts"].get(grant("B - with tests")) is False, "…cached: a poll never asks twice")
+fixed("defers", {"accepts": 0.95, "rejects": 0.05, "defers": 0.5, "mixes": 0.05}, want=False, what="goes ahead but may put it off (defers 0.5): no")
+fixed("mixes", {"accepts": 0.95, "rejects": 0.05, "defers": 0.05, "mixes": 0.35}, want=False, what="goes ahead but mixes in another option (0.35): no")
+fixed("clear", {"accepts": 0.95, "rejects": 0.05, "defers": 0.05, "mixes": 0.05}, want=True, what="clear on all four: yes")
+fixed("no p", {"accepts": 0.95, "rejects": None, "defers": 0.05, "mixes": 0.05}, what="a reply without a probability: no verdict, never a no")
+fixed("empty", {"accepts": 0.95}, empty=True, what="a reply missing the answer's item: no verdict, never a no")
+
+g = fresh("fence", Gate())
+k.never_mirrored = lambda repo, rel: "%s is private — it is never mirrored" % repo if "vault" in str(repo) else None
+rep = c.judge(k, pairs(["B - with tests"]), "vault")
+say(not g.calls and "private" in rep["why"] and rep["final"], "a guarded repo's answers are never sent; final")
+say("go to no judge" in k.mark_nopicks(text, judged=rep)[0],
+    "…an open repo's yes for the same words never reaches its take-in: each road hands its own report (review round 2)")
+rep = c.judge(k, pairs(["B - with tests"]), "helm-ask-mirror.git", where=os.path.join(T, "vault", ".git", "helm-ask-mirror.git"))
+say(not g.calls and "private" in rep["why"], "…nor by a copy named otherwise inside one: the whole path is fenced")
+
+# S1's fence, end to end with the real gate list (keel_config guards `vault`): helm's poll mirror inside a guarded
+# checkout, and a work tree cloned into it, never reach the judge, whatever their own folder is named
+k.never_mirrored = real_fence
+def run(*a, cwd=None):
+    subprocess.run(a, cwd=cwd, check=True, capture_output=True)
+V = os.path.join(T, "fence", "vault")
+os.makedirs(os.path.join(V, "docs"))
+run("git", "init", "-q", V)
+open(os.path.join(V, "docs", "d.md"), "w").write(doc("B - with tests"))
+run("git", "add", "-A", cwd=V)
+run("git", "commit", "-qm", "D1", cwd=V)
+mirror = os.path.join(V, ".git", "helm-ask-mirror.git")
+run("git", "clone", "-q", "--bare", V, mirror)
+inner = os.path.join(V, ".git", "helm-ask-clone")
+run("git", "clone", "-q", V, inner)
+g = fresh("mirror", Gate())
+p = pairs(["B - with tests"])
+r1 = k.judge_conditions(mirror, p)
+r2 = k.judge_conditions(inner, p)
+r3 = k.judge_conditions(V, p)
+say(not g.calls and all("not judged" in (r or {}).get("why", "") for r in (r1, r2, r3))
+    and [r["final"] for r in (r1, r2, r3)] == [False, True, True],
+    "the poll mirror in a guarded checkout, a clone inside it and the checkout itself: the stand-in gate was never called (%s)"
+    % [(r or {}).get("why", "")[:50] for r in (r1, r2, r3)])
+k.never_mirrored = lambda repo, rel: None
+rep = k.judge_conditions(os.path.join(T, "no-such-repo"), pairs(["B - with tests"]))
+say("not judged" in rep["why"] and not rep["final"], "an intake road whose repo will not read: passing, never a raise")
+PY
+KEEL="$B/keel" T="$T" CORPUS="$B/../bench/letter-conditions.jsonl" python3 "$T/conditions.py" > "$T/conditions.out" 2>&1
+check "$(grep -c "^ok  " "$T/conditions.out")" "46" "every letter-and-condition case"
+lacks "$T/conditions.out" "FAIL" "…none misread"
+grep "^FAIL" "$T/conditions.out" | sed 's/^/         | /'
+lacks "$T/conditions.out" "Traceback" "…none raised"
+# the verb, on a doc: the reading, and --judge under keel_config's off row asks nothing and leaves it pending
+R5="$T/cond"; git init -q "$R5"; mkdir -p "$R5/docs"
+cat > "$R5/docs/d.md" <<'EOF'
+# Roads — which road the build takes (design, 2026-12-15)
+
+Status: proposed — 1 of 1 decision answered · action plan: 0 of 1 steps done
+
+- **D1 — which road** (the one question)
+  - A — one road
+  - B — another road
+
+  Reversible: yes
+
+  ➤ Recommended: A
+
+  ➤ Answer:
+
+## Action plan — the steps
+
+- **S1 — build it** — the work · session `worker` · after: D1 · status: not started
+EOF
+git -C "$R5" add -A; git -C "$R5" commit -qm "Docs: the design" -m "$AGENT"
+# the owner's answer, in a commit of the owner's (no agent trailer): the hold starts here while it reads none
+python3 - "$R5/docs/d.md" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+open(p, "w").write(s.replace("  ➤ Answer:\n", "  ➤ Answer:\n  B - with tests\n", 1))
+PY
+git -C "$R5" commit -qam "D1"
+(cd "$R5" && python3 "$B/keel" conditions docs/d.md --judge) > "$T/cond.out" 2>&1
+has "$T/cond.out" "keel.letter-condition row is off" "keel conditions --judge under keel_config's off row says so"
+has "$T/cond.out" "D1  none: no judge reads this repo here" "…reads D1 as none: an off row is final here"
+has "$T/cond.out" "reopened: D1 (written, not committed)" "…and writes main's reopen, as any none (review round 2)"
+has "$R5/docs/d.md" "go to no judge here, so a letter with words after it reads as none" "…worded for the letter alone"
+check "$([ -e "$T/config/logs/gate.jsonl" ] && echo called || echo none)" "none" "…and nothing left the host"
+git -C "$R5" checkout -q -- docs/d.md
+check "$(cd "$R5" && python3 "$B/keel" parse docs/d.md | python3 -c 'import json,sys; print(json.load(sys.stdin)["items"][0]["pick"])')" "none" "parse: the unjudged answer picks none"
+(cd "$R5" && python3 "$B/keel" held docs/d.md S1) > "$T/cond-held.out" 2>&1; rc=$?
+check "$rc" "3" "keel held: the unjudged answer holds S1, as before the rule"
+has "$T/cond-held.out" "its answer picks no listed option" "…where no judge reads the repo, held says the no-pick's own line"
+lacks "$T/cond-held.out" "judged reading" "…never a wait for a judge that will not come"
+# an intake that can judge (a stand-in gate's yes, run as `keel conditions --judge`) writes the judged line; committed by
+# a session's checkpoint, it releases the hold, and every reader on any host reads B from the text alone
+cat > "$T/cond-judge.py" <<'PY'
+import os, sys
+from importlib.machinery import SourceFileLoader
+argv, sys.argv = sys.argv[1:], ["keel"]   # the verb to run: held, or conditions --judge
+k = SourceFileLoader("keel", os.environ["KEEL"]).load_module()
+c = k._conditions()
+class Gate:
+    def resolve(self, site):
+        return {"site": site, "provider": "jev", "model": "jev-1.14.0"}
+    def classify(self, site, items, ask, labels, **kw):
+        q = next(n for n, (a, _) in c.QUESTIONS.items() if a == ask)
+        return {"items": {i: {"label": "yes" if q == "accepts" else "no", "p": 0.95 if q == "accepts" else 0.02}
+                          for i in items}, "model": "jev-1.14.0"}
+k._gate = lambda: Gate()
+k.never_mirrored = lambda repo, rel: None
+sys.exit(k.main(argv))
+PY
+(cd "$R5" && KEEL="$B/keel" MEMO_STATE_DIR="$T/cond-state" python3 "$T/cond-judge.py" held docs/d.md S1) > "$T/cond-held2.out" 2>&1; rc=$?
+check "$rc" "3" "where a judge could read it (a stand-in row on), held still holds S1"
+has "$T/cond-held2.out" "wait for a judged reading" "…and says it waits for a judged reading, not a new answer"
+lacks "$T/cond-held2.out" "keel conditions" "…naming the roads, never a command a builder could run (review round 2)"
+(cd "$R5" && KEEL="$B/keel" MEMO_STATE_DIR="$T/cond-state" python3 "$T/cond-judge.py" conditions docs/d.md --judge) > "$T/cond-judge.out" 2>&1
+has "$T/cond-judge.out" "picked: D1 (written, not committed)" "conditions --judge with a judge's yes: intake's judged line written"
+has "$R5/docs/d.md" "(judged " "…the line names its grant"
+git -C "$R5" commit -qam "Checkpoint: D1 taken in" -m "$AGENT"
+check "$(cd "$R5" && python3 "$B/keel" held docs/d.md S1 >/dev/null 2>&1; echo $?)" "0" "…committed, it releases S1, with no verdict on this host (an empty state dir)"
+check "$(cd "$R5" && python3 "$B/keel" conditions docs/d.md)" "  D1  picked (B)" "…keel conditions names the pick"
+check "$(cd "$R5" && python3 "$B/keel" parse docs/d.md | python3 -c 'import json,sys; print(json.load(sys.stdin)["items"][0]["pick"])')" "letter" "…parse reads a letter"
+# the owner changes the words: the line's grant is the old answer's, so the new one is pending and held again
+python3 - "$R5/docs/d.md" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+open(p, "w").write(s.replace("  B - with tests\n", "  B - with tests and docs\n", 1))
+PY
+git -C "$R5" commit -qam "D1 again"
+check "$(cd "$R5" && python3 "$B/keel" parse docs/d.md | python3 -c 'import json,sys; print(json.load(sys.stdin)["items"][0]["pick"])')" "none" "a changed answer inherits no grant: none"
+check "$(cd "$R5" && python3 "$B/keel" held docs/d.md S1 >/dev/null 2>&1; echo $?)" "3" "…and S1 is held again"
+# review round 2: an answer intake could not judge holds in git whoever commits the take-in. A fresh repo with the empty
+# design (R5's first commit), an answer the box takes; setbox writes the box as a commit would carry it
+cond_repo() { rm -rf "$1"; git init -q "$1"; mkdir -p "$1/docs"
+  git -C "$R5" show "$(git -C "$R5" rev-list --max-parents=0 HEAD):docs/d.md" > "$1/docs/d.md"
+  git -C "$1" add -A; git -C "$1" commit -qm "Docs: the design" -m "$AGENT"; }
+setbox() { python3 - "$1/docs/d.md" "$2" <<'PY'
+import re, sys
+p, a = sys.argv[1], sys.argv[2]
+s = open(p).read()
+open(p, "w").write(re.sub(r"(  ➤ Answer:\n)(  [^\n]+\n)?", lambda m: m.group(1) + "  " + a + "\n", s, count=1))
+PY
+}
+R6="$T/cond-merge"; cond_repo "$R6"
+printf '{"items": {"D1": "B - but not this week"}}\n' > "$T/cond-ans.json"
+(cd "$R6" && python3 "$B/keel" merge docs/d.md "$T/cond-ans.json" --write) > "$T/cond-merge.out" 2>&1
+git -C "$R6" commit -qam "Checkpoint: the owner's chat answer taken in" -m "$AGENT"
+has "$R6/docs/d.md" "**Reopened.** no listed option picked" "merge --write of an unjudged \`B - <words>\`: intake's reopen"
+check "$(cd "$R6" && python3 "$B/keel" held docs/d.md S1 >/dev/null 2>&1; echo $?)" "3" "…committed under an agent's trailer, it still holds S1"
+# a session road's take-in is judged at take-in or not at all (review round 3): with a judge that could answer now, held
+# names the owner's new answer, never a judged reading no road will make, and `conditions` says why it is none
+(cd "$R6" && KEEL="$B/keel" MEMO_STATE_DIR="$T/cond-state6" python3 "$T/cond-judge.py" held docs/d.md S1) > "$T/cond-held6.out" 2>&1
+has "$T/cond-held6.out" "its answer picks no listed option" "…a session's take-in: held says the no-pick's own line, a judge on or not"
+lacks "$T/cond-held6.out" "judged reading" "…never a wait for a judged reading"
+(cd "$R6" && KEEL="$B/keel" MEMO_STATE_DIR="$T/cond-state6" python3 "$T/cond-judge.py" conditions docs/d.md) > "$T/cond-list6.out" 2>&1
+has "$T/cond-list6.out" "D1  none: a session's commit gave it, not judged" "…and keel conditions reads it as none, not pending"
+R7="$T/cond-squash"; cond_repo "$R7"; git -C "$R7" checkout -qb claude/x
+setbox "$R7" "B - but not this week"; git -C "$R7" commit -qam "D1"
+(cd "$R7" && python3 "$B/keel" conditions docs/d.md --judge) >/dev/null 2>&1
+git -C "$R7" commit -qam "Checkpoint: intake" -m "$AGENT"
+git -C "$R7" reset -q --soft main; git -C "$R7" commit -qm "Docs: D1 answered" -m "$AGENT"
+check "$(git -C "$R7" rev-list --count main..HEAD) $(cd "$R7" && python3 "$B/keel" held docs/d.md S1 >/dev/null 2>&1; echo $?)" "1 3" \
+  "the owner's answer and intake's reopen squashed into one agent-trailer commit (a /finish curation): S1 still held"
+# a builder's box edit into `B - <words>` is never judged into a grant: released_picks (keel pull's fast-forward road) with
+# a judge that says yes leaves it held; the owner's own `B - <words>` after it is judged and taken in
+cat > "$T/cond-released.py" <<'PY'
+import os, sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+sys.argv = ["keel"]
+k = SourceFileLoader("keel", os.environ["KEEL"]).load_module()
+c = k._conditions()
+class Gate:
+    def resolve(self, site):
+        return {"site": site, "provider": "jev", "model": "jev-1.14.0"}
+    def classify(self, site, items, ask, labels, **kw):
+        q = next(n for n, (a, _) in c.QUESTIONS.items() if a == ask)
+        return {"items": {i: {"label": "x", "p": 0.95 if q == "accepts" else 0.02} for i in items}, "model": "jev-1.14.0"}
+k._gate = lambda: Gate()
+k.never_mirrored = lambda repo, rel: None
+top = Path(os.environ["R"])
+k.released_picks(top, "docs/d.md", top / "docs/d.md")
+PY
+R8="$T/cond-builder"; cond_repo "$R8"
+setbox "$R8" "B, but not this week"; git -C "$R8" commit -qam "D1"
+(cd "$R8" && KEEL="$B/keel" R="$R8" MEMO_STATE_DIR="$T/cond-state8" python3 "$T/cond-released.py") > "$T/cond-r8a.out" 2>&1
+has "$R8/docs/d.md" "**Reopened.** no listed option picked" "the owner's none fast-forwarded in: released_picks writes the reopen"
+git -C "$R8" commit -qam "Checkpoint: intake" -m "$AGENT"
+# a builder's box edit no commit carries yet, then keel pull's release with a judge that says yes: the working copy is
+# read too, so nothing is judged into a grant (review round 3)
+setbox "$R8" "B - with tests"
+(cd "$R8" && KEEL="$B/keel" R="$R8" MEMO_STATE_DIR="$T/cond-state8" python3 "$T/cond-released.py") > "$T/cond-r8u.out" 2>&1
+lacks "$R8/docs/d.md" "(judged " "an uncommitted \`B - <words>\` in the box with a judge that says yes: no judged line"
+git -C "$R8" commit -qam "Checkpoint: the box edit" -m "$AGENT"
+check "$(cd "$R8" && python3 "$B/keel" held docs/d.md S1 >/dev/null 2>&1; echo $?)" "3" "…committed by the session's checkpoint, S1 still held"
+git -C "$R8" reset -q --hard HEAD~1
+setbox "$R8" "B - with tests"; git -C "$R8" commit -qam "Checkpoint: a builder restates the box" -m "$AGENT"
+(cd "$R8" && KEEL="$B/keel" R="$R8" MEMO_STATE_DIR="$T/cond-state8" python3 "$T/cond-released.py") > "$T/cond-r8b.out" 2>&1
+lacks "$R8/docs/d.md" "(judged " "a builder's \`B - <words>\` with a judge that says yes: no judged line (review round 2)"
+check "$(git -C "$R8" status --porcelain) $(cd "$R8" && python3 "$B/keel" held docs/d.md S1 >/dev/null 2>&1; echo $?)" " 3" "…nothing written, S1 still held"
+setbox "$R8" "B - with tests and docs"; git -C "$R8" commit -qam "D1 again"
+(cd "$R8" && KEEL="$B/keel" R="$R8" MEMO_STATE_DIR="$T/cond-state8" python3 "$T/cond-released.py") > "$T/cond-r8c.out" 2>&1
+has "$T/cond-r8c.out" "picked: D1" "the owner's own \`B - <words>\` after it: judged and taken in"
+git -C "$R8" commit -qam "Checkpoint: keel pull" -m "$AGENT"
+check "$(cd "$R8" && python3 "$B/keel" held docs/d.md S1 >/dev/null 2>&1; echo $?)" "0" "…committed, it releases S1"
 
 # a Course doc: D1 with two options and an empty box, S1 after D1, S2 after S1 — written by an agent
 R="$T/repo"; git init -q "$R"; mkdir -p "$R/docs"

@@ -995,6 +995,8 @@ def parse(text):
             raise Stop("%s appears twice, at lines %d and %d — renumber or reword one"
                        % (it["id"], seen[it["id"]] + 1, it["start"] + 1))
         seen[it["id"]] = it["start"]
+    if "(judged " in text:   # intake's judged line under an owner's `B - <words>` (keel-letter-condition)
+        _attach_judged(lines, items)
     return lines, items, feedback_section(feedback_markers(lines, fence), items)
 
 
@@ -1885,12 +1887,13 @@ def rec_set_spelling(it):
     return "comma" if "," in head else "spelling"
 
 
-def pick_of(answer, options, shape=None, mode=None):
+def pick_of(answer, options, shape=None, mode=None, judged=None):
     """(class, letter) of one answer against its item's listed options [(letter, text)]: class "letter",
     "recommended" or "none", or (None, None) when there is no answer or no option to pick. Each pick is a closed
     shape on the lists above; whatever matches none of them is none. `mode` "any", a `Pick: any` item's (item_pick_of
     passes it), reads by the set's roads instead: class "set", its value `A + C`, `B` or `none` (set_text), never
-    "letter"."""
+    "letter". `judged`, the grants intake's judged `Picked.` lines name under the item (item_pick_of passes parse's): the
+    owner's `B - <words>` picks B only where its grant is among them (keel-letter-condition)."""
     a = (answer or "").strip()
     if not a or not options:
         return None, None
@@ -1901,8 +1904,8 @@ def pick_of(answer, options, shape=None, mode=None):
     if m:
         body = a[m.end():].strip()
         if CHAT_ANSWER_RE.match(a):
-            if PICK_OTHER_RE.match(body):   # typed words keep the ordinary closed classifier
-                return own(body, options, letters)
+            if PICK_OTHER_RE.match(body):   # typed words keep the ordinary closed classifier, and the owner's condition
+                return _owner_pick(body, options, letters, own, marked, judged)
             note_re = PICK_TAP_NOTE_OLD_RE if shape == "old" else PICK_TAP_NOTE_RE
             payload = note_re.split(body, maxsplit=1)[0]
             if marked:   # the ticks, letters first: `A + C — <label>; <label>`, `none — None of these`
@@ -1941,7 +1944,7 @@ def pick_of(answer, options, shape=None, mode=None):
             cls, letter = _chip_pick(m.group(1), options, letters)   # a tapped chip is its letter by construction
             return ("set", letter) if marked and cls == "letter" else (cls, letter)
         q = PICK_CHAT_QUOTE_RE.match(rest)
-        return own(q.group(1), options, letters) if q else ("none", None)
+        return _owner_pick(q.group(1), options, letters, own, marked, judged) if q else ("none", None)
     d = PICK_DELEGATED_RE.match(a)
     if d:
         q = PICK_CHAT_QUOTE_RE.match(a[d.end():])
@@ -1949,7 +1952,141 @@ def pick_of(answer, options, shape=None, mode=None):
                 x.group(1).upper() in letters for x in SET_LONE_RE.finditer(q.group(1)))):
             return "none", None   # "your call, all", "your call, a": words beside letters (the landing review, round 1)
         return ("recommended", None) if q and _delegates(q.group(1), letters) else ("none", None)
-    return own(a, options, letters)
+    return _owner_pick(a, options, letters, own, marked, judged)
+
+
+# keel-letter-condition (the owner, 2026-12-13: "letter-and-note: A"): the owner's `B - <words>` picks B, its words a
+# condition, where intake's judged line stands under the item (lib/conditions.py: a closed shape first, then four
+# questions to the keel.letter-condition row, decided in code; a yes is written as `> **Picked.** B, … (judged <grant>)`,
+# the grant a hash of the letter, the words and the options). Only the owner's own roads reach it: the box, a chat tap's
+# typed `Other —` and the owner's chat quote; a skipper's relay, a yolo take and a `Pick: any` item keep the closed
+# shapes alone (traps-keel: never widen what a relay is judged by). Readers take the line in git alone, so every host,
+# the history walk and the Stop lint read one commit alike (review round 1: a per-host verdict read it two ways).
+_CONDITIONS = []
+CONDITION_DASH_RE = re.compile(r"[ \t][-\u2013][ \t]")   # conditions.SHAPE_RE's separator: the cheap test before it
+JUDGED_GRANT_RE = re.compile(r"\(judged ([0-9a-f]{16})\)")
+
+
+def _conditions():
+    """lib/conditions.py, loaded once (its cache and its state are per call; a verdict travels in judge's report)."""
+    if not _CONDITIONS:
+        _CONDITIONS.append(load_lib("conditions"))
+    return _CONDITIONS[0]
+
+
+def _attach_judged(lines, items):
+    """parse's: each item's grants (`it["judged"]`, a set) read from intake's `Picked.` lines in its region, outside
+    fences; set only where one stands, so every other item parses to the dict it did before."""
+    mask = fence_mask(lines) if any(FENCE_LINE_RE.match(x) for x in lines) else set()
+    for it in items:
+        got = set()
+        for k in range(it["end"], _region_end(it, lines, mask)):
+            if k not in mask and PICKED_RE.match(lines[k]):
+                got.update(JUDGED_GRANT_RE.findall(lines[k]))
+        if got:
+            it["judged"] = got
+
+
+def _owner_pick(a, options, letters, own, marked, judged=None):
+    """The owner's own words: the closed shapes first, then the owner's letter with a condition a judged line grants."""
+    cls, letter = own(a, options, letters)
+    if cls == "none" and not marked and judged and CONDITION_DASH_RE.search(a):
+        hit = _conditions().read(keel_self(), a, options, letters, judged)
+        if hit:
+            return "letter", hit
+    return cls, letter
+
+
+def condition_words(answer):
+    """The owner's words an answer's road hands `_owner_pick` (pick_of's three owner roads), else None: a relay, a take,
+    a delegation or a tapped chip has none."""
+    a = (answer or "").strip()
+    m = PICK_TAKEN_RE.match(a)
+    if m:
+        body = a[m.end():].strip()
+        return body if CHAT_ANSWER_RE.match(a) and PICK_OTHER_RE.match(body) else None
+    m = PICK_CHAT_RE.match(a)
+    if m:
+        q = None if m.group(1) else PICK_CHAT_QUOTE_RE.match(a[m.end():])
+        return q.group(1) if q else None
+    return None if PICK_DELEGATED_RE.match(a) else a
+
+
+def condition_state(it, answer=None):
+    """(letter, words, grant) of a pick-one item's owner answer (`answer` in place of its own) in the letter-and-
+    condition shape that the closed shapes read as none, else None."""
+    opts = it.get("options") or []
+    ans = it.get("answer") if answer is None else answer
+    if not opts or pick_any(it) or not isinstance(ans, str):
+        return None
+    words = condition_words(ans)
+    if not words or not CONDITION_DASH_RE.search(words) or _own_pick(words, opts, [o[0] for o in opts])[0] != "none":
+        return None
+    return _conditions().candidate(keel_self(), words, opts)
+
+
+def condition_pairs(text, ids=None, answers=None):
+    """[(owner's words, options)] of a doc's pick-one items (of `ids`, every item when None) whose answer is in the
+    letter-and-condition shape and picks none by the closed shapes: what an intake road hands the judge.
+    `answers`, a merge's {Dn: answer}: those answers instead of the doc's own, before the merge writes them."""
+    try:
+        items = parse(text)[1]
+    except Stop:
+        return []
+    out = []
+    for it in items:
+        if ids is not None and it["id"] not in ids:
+            continue
+        ans = (answers or {}).get(it["id"], it.get("answer")) if answers is not None else it.get("answer")
+        if condition_state(it, ans if isinstance(ans, str) else "") is not None \
+                and pick_of(ans, it["options"], it.get("shape"), None, it.get("judged"))[0] != "letter":
+            out.append((condition_words(ans), it["options"]))   # a judged line already grants it: nothing to ask
+    return out
+
+
+def condition_fence(where, source=None):
+    """(why, final, source, common): why the checkout at `where` sends no answer to the judge (None where it may), and
+    whether that is final (conditions.refusal). Fenced on the repo's identity, never the reader's git dir: `source` (the
+    repo's name, else the checkout's), the checkout's whole path and its common git dir must each pass never_mirrored
+    (final), and a bare repo or a git dir is refused (passing: the checkout it mirrors may judge; review round 1: helm's
+    poll mirror inside a guarded checkout read as a repo of its own folder's name). Asks no model; never raises."""
+    try:
+        w = Path(where).resolve()
+        if git(w, "rev-parse", "--is-inside-work-tree", check=False).stdout.strip() != "true":
+            return "not judged: %s is no checkout's work tree" % w.name, False, None, None
+        common = git(w, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+        fence = next(filter(None, (never_mirrored(x, "") for x in (str(w), common))), None)
+        if fence:
+            return "not judged: %s" % fence[:160], True, None, None
+        src = source or repo_name(w)
+        return _conditions().refusal(keel_self(), src, common)[:2] + (src, common)
+    except Exception as e:   # cq: broad-except a repo git will not name, a lib that will not load: passing, reopened as none
+        return "not judged: %s: %s" % (type(e).__name__, str(e)[:160]), False, None, None
+
+
+def judge_conditions(where, pairs, caller="keel intake", source=None, retry=True, call=True, owner_road=True):
+    """Judge `pairs` (condition_pairs) for the checkout at `where` (condition_fence) before an intake writes its lines:
+    the report (conditions.judge's, "verdicts" and "final" in it) the road hands mark_nopicks as `judged`, None where
+    nothing is in the shape. Never raises: an answer a judge cannot read is reopened as any none (review round 2), and
+    the refusal is said on stderr; "a later intake may judge it" only on a road whose commit is the owner's
+    (`owner_road`): a session road's take-in is judged at take-in or not at all (review round 3)."""
+    if not pairs:
+        return None
+    why, final, src, common = condition_fence(where, source)
+    if why:
+        rep = {"judged": 0, "picked": 0, "verdicts": {}, "why": why, "final": final}
+    else:
+        try:
+            rep = _conditions().judge(keel_self(), pairs, src, where=common, caller=caller, retry=retry, call=call)
+        except Exception as e:   # cq: broad-except a judge that raises: passing, the answer reopened as none
+            rep = {"judged": 0, "picked": 0, "verdicts": {}, "why": "not judged: %s: %s" % (type(e).__name__, str(e)[:160]),
+                   "final": False}
+    if rep.get("why"):
+        why = ("this repo's answers go to no judge here" if rep.get("final") else
+               "a later intake may judge it" if owner_road else "")
+        print("keel: a letter with a condition is not judged%s — %s" % (" (%s)" % why if why else "", rep["why"]),
+              file=sys.stderr)
+    return rep
 
 
 def _chip_pick(chip, options, letters):
@@ -1965,7 +2102,7 @@ def _chip_pick(chip, options, letters):
 
 def item_pick_of(it):
     """(class, letter) of a parsed item's answer (pick_of), its pick mark read: a marked item's set is ("set", "A + C")."""
-    return pick_of(it.get("answer"), it.get("options") or [], it.get("shape"), it.get("pick_mode"))
+    return pick_of(it.get("answer"), it.get("options") or [], it.get("shape"), it.get("pick_mode"), it.get("judged"))
 
 
 def item_pick(it):
@@ -1986,6 +2123,12 @@ NOPICK_REPLY = ("> **Reopened.** no listed option picked — %s answers again wi
 NOPICK_SET_REPLY = ("> **Reopened.** no listed option picked — %s answers again with any of %s joined by a plus (`%s`), "
                     "or `none` (on the page or on GitHub; the letters alone, an instruction in a comment), "
                     "or a fresh architect's design pass revises %s; a builder's reply releases nothing")
+# …and on the owner's `B - <words>` where no judge will ever read this repo's answers (keel-letter-condition, review
+# round 2: the fence, an off row, a row outside the benched models): the letter alone, the condition in a comment
+NOPICK_FINAL_REPLY = ("> **Reopened.** no listed option picked — this repo's answers go to no judge here, so a letter "
+                      "with words after it reads as none: %s answers again with the letter alone (on the page or on "
+                      "GitHub; the condition in a comment), or a fresh architect's design pass revises %s; a builder's "
+                      "reply releases nothing")
 DESIGN_PASS_RE = re.compile(r"^Design-pass:[ \t]*(\S+)[ \t]+(D\d+(?:[ \t]*,[ \t]*D\d+)*)\b[^\n]*$", re.M | re.I)
 
 
@@ -2090,7 +2233,7 @@ def nopick_reply(it):
     return NOPICK_REPLY % (WHO, it["id"])
 
 
-def mark_nopicks(text, ids=None, others=(), before=None):
+def mark_nopicks(text, ids=None, others=(), before=None, judged=None):
     """(text, reopened ids, picked ids): intake's lines under each item of `ids` (every item when None), after
     its last line of replies, at its indent — the no-pick reopen under an answer that picks none (unless the
     reopen is the item's last intake line already: a second no-pick Save adds nothing), and `> **Picked.**`
@@ -2099,7 +2242,12 @@ def mark_nopicks(text, ids=None, others=(), before=None):
     builder's commit `keel pull` brings in): the reopen stands (the second fix round's review loop, rounds 1 and 2).
     `before`, the text before this take-in: an item whose answer there picked none gets the `Picked.` too, reopen
     or not — git holds from the owner's commit that wrote it, whichever road brought it in (this build's review loop).
-    The lines go after the region's last line, a code fence in it included, never into the fence."""
+    The lines go after the region's last line, a code fence in it included, never into the fence.
+    The owner's `B - <words>` (keel-letter-condition) reads by `judged`, the report of the road's judge_conditions: a
+    yes gets the judged `Picked.` line that grants it; a no, and an answer no judge read, the reopen, as any none (review
+    round 2: a pending answer with no line held nothing in git once a session's commit carried it), worded for the
+    letter alone where the refusal is final. A later judged yes lifts it (released_picks). A collaborator's (`others`)
+    is never judged: today's none."""
     lines, items, _ = parse(text)
     was_none = set()
     if before is not None:
@@ -2113,8 +2261,13 @@ def mark_nopicks(text, ids=None, others=(), before=None):
             continue
         pk, letter = item_pick_of(it)
         last = intake_state(it, lines)[1]
+        cond = condition_state(it) if pk == "none" and it["id"] not in others else None
+        if cond is not None and ((judged or {}).get("verdicts") or {}).get(cond[2]):
+            todo.append((it, _conditions().JUDGED_REPLY % (cond[0], cond[2], WHO, _conditions().SITE, it["id"]), "picked"))
+            continue
         if pk == "none" and last != "reopen":
-            todo.append((it, nopick_reply(it), "reopen"))
+            final = cond is not None and bool((judged or {}).get("final"))
+            todo.append((it, NOPICK_FINAL_REPLY % (WHO, it["id"]) if final else nopick_reply(it), "reopen"))
         elif pk and pk != "none" and (last == "reopen" or it["id"] in was_none) and it["id"] not in others \
                 and not taken_answer(it.get("answer") or ""):
             what = ("none of its options" if pk == "set" and letter == "none" else letter) \
@@ -5931,6 +6084,41 @@ def box_pick(top, ref, rel, item, texts=None):
     return pk[1] if pk[0] in ("letter", "set") else None
 
 
+# keel held's line for the owner's `B - <words>` a judge could still read here (keel-letter-condition): it waits for a
+# judged reading, not for a new answer. It names the roads, never a command (review round 2: a builder reads this line,
+# as the no-pick's); where no judge reads the repo, held prints the no-pick's own line
+CONDITION_HELD = ("held: %s %s waits on %s — its letter and condition (since %s) wait for a judged reading, which the "
+                  "next intake of %s's answer that can ask the keel.letter-condition row writes (a pull, a page Save "
+                  "taken in); %s's answer with the letter alone, given on the doc's page or on GitHub, releases it too; "
+                  "a builder's reply releases nothing")
+
+
+def box_condition(top, ref, rel, item, texts=None):
+    """The box of `item` holds the owner's `B - <words>` no judged line grants yet, and a judge may still read this
+    repo's answers (condition_fence: not final; keel-letter-condition). An answer a session's commit gave last
+    (unowned_answers at `ref`: a take-in by keel light or merge --write, a builder's edit) is never judged later, so its
+    hold is the no-pick's own: the owner's new answer releases it (review round 3)."""
+    where, d = item.rsplit(" ", 1) if " " in item else (rel, item)
+    body = (texts or {}).get(where)
+    handed = body is not None   # a Save handed to held is the page's, never a session's commit
+    if body is None:
+        show = git(top, "show", "%s:%s" % (ref, where), check=False)
+        if show.returncode:
+            return False
+        body = show.stdout
+    try:
+        it = next((x for x in parse(body)[1] if x["id"] == d), None)
+    except Stop:
+        return False
+    if not it or item_pick(it) != "none" or condition_state(it) is None:
+        return False
+    if not handed:
+        unowned = unowned_answers(top, where, ref=ref)
+        if unowned is None or d in unowned:
+            return False
+    return not condition_fence(top)[1]
+
+
 def box_mode(top, ref, rel, item):
     """The pick mark (`any`, `one`, or None) of `item` at `ref`, as box_pick finds the item; None where it does not read."""
     where, d = item.rsplit(" ", 1) if " " in item else (rel, item)
@@ -6327,6 +6515,9 @@ def held_cmd(brief=None, doc=None, steps=(), repo=None, ref="HEAD", save=None):
         moved = bool(shown) and since != SAVE_SHA and box_pick(top, since, then, item) is None and \
             box_answer(top, ref, d, item, texts=handed_texts) == box_answer(top, since, then, item)
         cause = hold_cause(top, since, then, ref, d, item, moved, handed_texts)
+        if not shown and box_condition(top, ref, d, item, texts=handed_texts):
+            print(CONDITION_HELD % (d, sid, item, since[:7], WHO, WHO))
+            continue
         # round 3: no "or a Save" here — a Save still on the page is not in git, and the lookout's seed for it
         # meets this hold before its run takes it in; that road is rabbit-holes S5's. The second fix round (items 15
         # and 16): no recipe for the release, which a builder reads, and the roads that release named
@@ -10477,7 +10668,7 @@ def place_note(lines, anchors, c, req_at=None):
     return hits[0] if len(hits) == 1 else None
 
 
-def merge(text, answers, today=None, others=()):
+def merge(text, answers, today=None, others=(), judged=None):
     lines, items, feedback_line, _, ctx = page_parts(text, draw=False, blank_cards=True)
     today = today or dt.date.today().isoformat()
     changed = []
@@ -10561,7 +10752,7 @@ def merge(text, answers, today=None, others=()):
     for e in sorted(edits, key=lambda e: (e[0], e[1], e[3] if len(e) > 3 else -1), reverse=True):
         lines[e[0]:e[1]] = e[2]
     # intake (rabbit-holes D3-A): an answer that picks no listed option is reopened where it is taken in
-    out, nopick, _ = mark_nopicks("\n".join(lines), set(changed), others=others, before=text)
+    out, nopick, _ = mark_nopicks("\n".join(lines), set(changed), others=others, before=text, judged=judged)
     return out, {"changed": changed, "unchanged": unchanged, "feedback": fb_added,
                  "notes": placed, "notes_to_feedback": len(stray), "reopened": nopick,
                  "unknown": sorted(set(answers["items"]) - {it["id"] for it in items})}
@@ -12643,6 +12834,26 @@ def answer_others(top, base, ref, rel):
     return out
 
 
+def unowned_answers(top, rel, text=None, ref="HEAD"):
+    """{Dn} whose answer at `ref` no owner's commit gave last (answer_others over the doc's whole history) and, given
+    `text` (the working copy), whose answer differs from `ref`'s (an edit no commit carries yet): the answers an intake
+    never judges into a grant (keel-letter-condition, review round 2). None where it cannot tell: no history, or a
+    version that does not read; the caller then judges none."""
+    roots = git(top, "rev-list", "--max-parents=0", ref, check=False).stdout.split()
+    if not roots:
+        return None
+    try:
+        out = answer_others(top, roots[-1], ref, rel)
+        if text is not None:
+            head = git(top, "show", "%s:%s" % (ref, rel), check=False)
+            a0 = answers_of(head.stdout)[0] if head.returncode == 0 else {}
+            a1 = answers_of(text)[0]
+            out |= {d for d in a1 if a1[d] != a0.get(d)}
+    except Stop:
+        return None
+    return out
+
+
 def released_picks(top, rel, p):
     """Intake's reopen under each item git holds at HEAD whose box picks none and was never reopened (the finish
     review: a no-pick fast-forwarded in), and its `Picked.` under each reopened item whose box picks and which git no longer holds at HEAD
@@ -12655,14 +12866,18 @@ def released_picks(top, rel, p):
         lines, items, _ = parse(text)
     except (Stop, OSError):
         return
+    unowned = []   # unowned_answers, read once and only where an item needs it
+    seen = text   # the working copy as this pull found it: a box edit no commit carries yet is no owner's (round 3)
+
+    def others():
+        if not unowned:
+            got = unowned_answers(top, rel, seen)
+            unowned.append({it["id"] for it in items} if got is None else got)
+        return unowned[0]
     ids = {it["id"] for it in items if it["id"] not in holds and intake_state(it, lines)[1] == "reopen"
            and item_pick(it) not in ("none", None) and not taken_answer(it.get("answer") or "")}
     if ids:   # round 3: the box's answer must be the owner's, never a builder's later edit (answer_others over the history)
-        roots = git(top, "rev-list", "--max-parents=0", "HEAD", check=False).stdout.split()
-        try:
-            ids -= answer_others(top, roots[-1], "HEAD", rel) if roots else ids
-        except Stop:
-            return
+        ids -= others()
     if ids:
         new, _, picked = mark_nopicks(text, ids)
         if picked:
@@ -12677,12 +12892,22 @@ def released_picks(top, rel, p):
         lines, items, _ = parse(text)
     except Stop:
         return
-    hold = {it["id"] for it in items if it["id"] in holds and item_pick(it) == "none"
-            and intake_state(it, lines)[1] != "reopen"}
+    # …and the owner's `B - <words>` under its reopen (an intake could not judge it then, a judge can now): judged here,
+    # held items only (review round 2: a pull asked again for every released answer), and only the owner's own answer,
+    # never a builder's box edit (a judged line would release the owner's hold); a yes writes the judged line
+    hold = {it["id"] for it in items if it["id"] in holds and item_pick(it) == "none"}
+    cond = {it["id"] for it in items if it["id"] in hold and condition_state(it) is not None}
+    mine = cond - others() if cond else set()
+    hold = {it["id"] for it in items if it["id"] in hold and (intake_state(it, lines)[1] != "reopen" or it["id"] in mine)}
     if hold:
-        new, nopick, _ = mark_nopicks(text, hold)
-        if nopick:
+        judged = judge_conditions(top, condition_pairs(text, mine), caller="keel pull") if mine else None
+        new, nopick, picked = mark_nopicks(text, hold, others=others() if cond else (), judged=judged)
+        if new != text:
             p.write_text(new)
+        if picked:   # the owner's `B - <words>` a judge read as going ahead with B (keel-letter-condition)
+            print("picked: %s — %s's letter and condition, judged and taken in (written, not committed)"
+                  % (", ".join(picked), WHO))
+        if nopick:
             print("reopened: %s — no listed option picked, held in git since %s's answer came in by another road; "
                   "the step after it waits (written, not committed)" % (", ".join(nopick), WHO))
 
@@ -12721,16 +12946,19 @@ def pull(memo):
         print("answers not compared: %s" % e)
         return 1
     changed = [k for k in a1 if a1[k] != a0.get(k)]
-    picks = {it["id"]: item_pick_of(it) for it in parse(after)[1]}
+    # intake (rabbit-holes D3-A): an answer that picks no listed option is reopened under it, left for the
+    # session's checkpoint to commit; the step after it waits (`keel held`). The owner's `B - <words>` is judged first
+    # (keel-letter-condition) and the picks printed after its line is written, so the print says what the doc reads
+    others = answer_others(top, old, ref, rel)
+    judged = judge_conditions(top, condition_pairs(after, set(changed) - others), caller="keel pull")
+    new, nopick, picked = mark_nopicks(after, set(changed), others=others, before=before, judged=judged)
+    picks = {it["id"]: item_pick_of(it) for it in parse(new)[1]}
     for k in changed:
         cls, letter = picks.get(k, (None, None))
         print("  %s → %s%s" % (k, a1[k] or "(empty)", " (pick: %s%s)" % (cls, " " + letter if letter else "") if cls else ""))
     print("changed: %s; unchanged: %s; feedback: %s" % (
         ", ".join(changed) or "none", ", ".join(k for k in a1 if k not in changed) or "none",
         "changed" if f1 != f0 else "none"))
-    # intake (rabbit-holes D3-A): an answer that picks no listed option is reopened under it, left for the
-    # session's checkpoint to commit; the step after it waits (`keel held`)
-    new, nopick, picked = mark_nopicks(after, set(changed), others=answer_others(top, old, ref, rel), before=before)
     if picked:
         print("picked: %s — %s's new Answer names an option; the reopen no longer holds the step (written, "
               "not committed)" % (", ".join(picked), WHO))
@@ -15474,7 +15702,8 @@ def fold_page_saves(top, rel, text, saves, applied=None, kept_out=None):
     """Fold `saves` onto `text` (at `rel` in `top`), without page comments, as `sheep_pull` folds them:
     returns `(new_text, rep, viewers, refused)`. Used by `lookout_gone` before seeding and by `keel held`
     when judging a handed Save (rabbit-holes S5). `kept_out`, when given, gets fold_saves' `D1 (why)` for each
-    answer a folded Save carried that the doc kept its own for (git changed it after the page's commit)."""
+    answer a folded Save carried that the doc kept its own for (git changed it after the page's commit). It asks no
+    judge: the owner's `B - <words>` folds as none, reopened (keel-letter-condition)."""
     import copy
     try:
         now, _ = answers_of(text)
@@ -15839,7 +16068,14 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                    for t, w in taken if re.match(r"^D\d+$", w or "")
                    for c in [t] + list(t.get("replies") or []))
     if versions is None:
-        new_text, rep = merge(text, answers, others=takein_others(answers, saved, others or other_viewer or stranger))
+        others_ = takein_others(answers, saved, others or other_viewer or stranger)
+        judged = None
+        if write:   # a preview spends no call; the lookout's plumb skips an answer whose judging erred within the hour
+            judged = judge_conditions(top, condition_pairs(text, set(answers["items"]) - set(others_), answers["items"]),
+                                      caller="keel sheep pull", retry=not plumb,
+                                      # the take-in commits as the owner's, bar session_takein's `unsure` road
+                                      owner_road=plumb or any(n.strip() for n in (_config_lines(OWNER_VIEWERS_KEY) or [])))
+        new_text, rep = merge(text, answers, others=others_, judged=judged)
     talking = talking_ids(pin, take, threads)
     # a talking thread's replies are the session's to answer: never late, never marked seen below
     late = [(t, rs) for t, rs in late_replies(threads, pin) if t["id"] not in talking]
@@ -20130,7 +20366,10 @@ def light_write(memo, why, review=None, session=None):
         take[i] += "".join("\n\n**%s, %s:** %s" % ((OWNER,) + n) for n in ns)
     t_asked = min(v[0] for v in used.values())
     t_answered = max(v[1] for v in used.values())
-    new, _ = merge(text, {"items": take, "feedback": "\n\n".join(feedback)}, today=utc(t_answered, "%Y-%m-%d"))
+    judged = judge_conditions(p.resolve().parent, condition_pairs(text, set(take), take), caller="keel light",
+                              owner_road=False)   # a session's checkpoint commits it
+    new, _ = merge(text, {"items": take, "feedback": "\n\n".join(feedback)}, today=utc(t_answered, "%Y-%m-%d"),
+                   judged=judged)
     same_day = utc(t_asked, "%Y-%m-%d") == utc(t_answered, "%Y-%m-%d")
     gate = "Gate: light — %s in chat (%s); asked %s, answered %s (%s); why: %s; review: %s" % (
         OWNER, light_surface(), utc(t_asked, "%Y-%m-%dT%H:%M:%SZ"),
@@ -22646,6 +22885,14 @@ def lookout_gone(ev, kind, row, dry):
                                     % ", ".join(kept))
             changed = changed or list(ev["items"])
             nopicks = [d for d in changed if picks.get(d) == "none"]
+            pending = [it["id"] for it in mitems if it["id"] in nopicks and condition_state(it) is not None]
+            if pending and not condition_fence(top)[1]:   # the checkout, never the poll mirror ref[0] names (round 3)
+                # keel-letter-condition: the lookout's classification never judges; the Save is still on the page, so
+                # the road that takes it in and asks is the doc's session's sheep pull (review round 2); where no judge
+                # reads this repo, the card is the plain reopen's
+                return lookout_card(ev, "held (%s: a letter with a condition, pending a judged reading: `keel sheep pull "
+                                        "%s --write` in the doc's session takes the Save in and asks the "
+                                        "keel.letter-condition row); no seed started" % (", ".join(pending), ev["rel"]))
             if nopicks:
                 return lookout_card(ev, "reopened (%s: no listed option picked); no seed started" % ", ".join(nopicks))
             doc_text, items_for = merged, changed
@@ -26227,6 +26474,7 @@ def main(argv=None):
     op.add_argument("--root", default=os.environ.get("MEMO_ROOT", str(Path.home() / "projects")))
     op.add_argument("--json", action="store_true")
     load_lib("stop_docs").register(sub)
+    _conditions().register(sub)
     for name, h in (("line", "the hand-over line: [course] | [github] | [space] — [file]; starts what it links"),
                     ("url", "line under its old name"),
                     ("link", "the title and decision count, then the hand-over line"),
@@ -26519,6 +26767,8 @@ def main(argv=None):
             return light_write(a.memo, a.why, review=a.review, session=a.session)
         if a.cmd == "stop":
             return load_lib("stop_docs").run(keel_self(), a)
+        if a.cmd == "conditions":
+            return _conditions().run(keel_self(), a)
         if a.cmd == "landing":
             if a.dry_run and not a.mark:
                 raise Stop("landing: --dry-run goes with --mark")
@@ -26689,7 +26939,12 @@ def main(argv=None):
         if a.cmd == "merge":
             src = sys.stdin.read() if a.answers == "-" else Path(a.answers)
             answers = load_answers(src)
-            new_text, rep = merge(text, answers)
+            judged = None
+            if a.write:   # keel-letter-condition: a written merge is an intake road
+                judged = judge_conditions(memo.parent, condition_pairs(text, set(answers.get("items") or {}),
+                                                                       answers.get("items") or {}), caller="keel merge",
+                                          owner_road=False)   # a session's checkpoint commits it
+            new_text, rep = merge(text, answers, judged=judged)
             summary = summarize(rep)
             if a.write:
                 if new_text != text:
