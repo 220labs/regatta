@@ -12318,8 +12318,8 @@ def line_plan(path, gone=None):
         owed["github"] = detached_edit_why(top, plan["branch"])
     else:
         owed["github"] = "GitHub's %s lacks this copy — %s" % (plan["branch"], push_hint(top, plan["branch"], plan["rel"]))
-    why = never_mirrored(plan["repo"], plan["rel"])
-    block = page_team(p, plan["repo"], plan["rel"]) if why else None
+    # the page writers' fence (sheep-mirror-default S1): a block only where main's Team road takes the doc (sheep-teams S4)
+    block, why = mirror_target(plan["repo"], plan["rel"], p)
     plan["team_block"] = block
     if block:
         why = team_page_refused(plan, top, text, block)
@@ -13154,13 +13154,20 @@ def repo_name(top):
     return (common_dir.parent if common_dir.name == ".git" else common_dir).name
 
 
-def never_mirrored(repo, rel):
+def sheep_gate_module():
+    """hooks/sheep_gate.py, loaded fresh (its caches empty): the fence's private list and the registry's scopes."""
+    return _load_source("sheep_gate", Path(__file__).resolve().parent.parent / "hooks" / "sheep_gate.py")
+
+
+def never_mirrored(repo, rel, gate=None):
     """D4: `rules/`, `me/` and anything in the vault never leave the machine; nor the transcripts
     and the guarded repos — hooks/sheep_gate.py's PRIVATE_REPOS, the one list, case-folded — nor a
     confidential scope's repo (its private_part). Fails closed: a gate that will not load, or
-    confidential scopes it cannot read, mirror nothing."""
+    confidential scopes it cannot read, mirror nothing. GATE: a loaded sheep_gate to judge by (mirror_target's,
+    so one registry read decides the whole verdict), else loaded here."""
     try:
-        gate = _load_source("sheep_gate", str(Path(__file__).resolve().parent.parent / "hooks" / "sheep_gate.py"))
+        if gate is None:
+            gate = sheep_gate_module()
         if getattr(gate, "confidential_roots", lambda: ())() is None:
             return "the registry's confidential scopes do not read — nothing is mirrored until they do"
         private = gate.private_part(repo)
@@ -13171,6 +13178,77 @@ def never_mirrored(repo, rel):
     if LAYER and repo == LAYER and rel.startswith("rules/"):
         return "rules/ is always-loaded — it is never mirrored"
     return None
+
+
+def mirror_target(repo, rel, where, team_where=None):
+    """(team, why): where the page of the doc `rel` of `repo` may go, asked by the two page writers alone,
+    the deploy (`sheep`) and `keel line`'s space link. The owner, 2026-11-21: "mirror all docs to spacesheep
+    in all non-confidential scopes, as well as the confidential ones that have a private team assigned."
+
+    S1 of docs/sheep-mirror-default-2026-11-26.md: (None, None), the owner's own space, for every doc of an
+    open scope; (None, why) for all never_mirrored refuses (the guarded repos, the transcripts, `rules/`, a
+    registered confidential scope's repo, a fence that does not read) and for three layouts it lets through: a
+    doc at WHERE under a confidential scope's entry the registry's `repos` lacks (a literal, or a glob over a
+    folder no key names: entry_takes_path), any doc while the guarded list does not read, and any doc while the
+    registry's own `guarded` list holds anything but names. Where never_mirrored refuses, the Team slot is
+    main's Team road (sheep-teams S4, which landed while S1 was in review): page_team's block, judged at
+    TEAM_WHERE (the checkout, for a branch's blob) or WHERE, with never_mirrored's words still the why, as the
+    two callers read it there; never while an unread list holds (scope_publish refuses those itself, kept here so
+    the seam says it whatever page_team reads), so S1 only closes. never_mirrored
+    stays the fence of every other reader (the threads' judge, the notes, the lookout's tiers).
+
+    One gate load: its cached policy is one registry read for the pages road and one for the sessions road,
+    and never_mirrored's guarded names are the same load's, so a read that fails between two loads never opens
+    what the first refused (build review round 1). The two roads are still two reads: a registry rewritten
+    between them can take back the malformed-list refusal, never more than main's verdict (round 2);
+    page_team reads the registry once more, as on main."""
+    try:
+        gate = sheep_gate_module()
+    except Exception as exc:  # cq: broad-except a gate that will not load fails closed
+        return None, "hooks/sheep_gate.py did not load (%s) — nothing is mirrored without the private list" % exc
+    why = never_mirrored(repo, rel, gate)
+    policy, shut = None, None
+    try:
+        if gate.PRIVATE_UNREAD:
+            shut = "the guarded list does not read — nothing is mirrored until it does"
+        else:
+            policy = gate._confidential_policy(False)   # the snapshot never_mirrored judged by, from the cache
+            if policy is None or gate._confidential_policy(True) is None:
+                # the sessions road also reads a registry `guarded` list holding anything but names as unread;
+                # the pages road drops such a list and keeps main's fence, so a repo it names would mirror
+                shut = "the registry's guarded list or its scopes do not read — nothing is mirrored until they do"
+    except Exception as exc:  # cq: broad-except any gate error fails closed
+        shut = "the private list did not read (%s) — nothing is mirrored until it does" % exc
+    if why:
+        return (None if shut else page_team(team_where or where, repo, rel)), why
+    if shut:
+        return None, shut
+    try:
+        closed = entry_takes_path(policy[1], where) if where else False
+    except Exception as exc:  # cq: broad-except any gate error fails closed
+        return None, "the private list did not read (%s) — nothing is mirrored until it does" % exc
+    if closed:
+        return None, "%s is in a confidential scope — it is never mirrored" % repo
+    return None, None
+
+
+def entry_takes_path(entries, where):
+    """Whether WHERE lies inside one of ENTRIES (closed confidential entries, absolute, globs kept), judged
+    part by part over WHERE's leading parts: a glob's `*` stays inside one path part. The core's entry_takes
+    and the gate's matcher let `*` cross `/` (the safe side for a key or a session's path), but over a doc's
+    path an entry `*ink` took an open repo's `docs/ink/` and a worktree named `fix-ink` (build review round 1).
+    So an unlisted folder nested under another (`films/blink` for `*ink`) is not matched here, as on main; nor
+    is a glob-matched folder reached through a link, as callers pass a resolved path: S2's (round 2). Both
+    spellings of WHERE and of each entry, case-folded, as the gate compares."""
+    import fnmatch
+    spelt = {Path(os.path.abspath(str(where))).parts, Path(os.path.realpath(str(where))).parts}
+    for entry in entries:
+        for want in {Path(str(entry)).parts, Path(os.path.realpath(str(entry))).parts}:
+            for got in spelt:
+                if len(got) >= len(want) and all(g.casefold() == w.casefold() or fnmatch.fnmatchcase(g.casefold(), w.casefold())
+                                                 for g, w in zip(got, want)):
+                    return True
+    return False
 
 
 def team_page_refused(plan, top, text, block):
@@ -14243,10 +14321,10 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         p, top, branch, rel, slug, key, repo = None, src["top"], src["branch"], src["rel"], src["slug"], src["key"], src["repo"]
     else:
         p, top, branch, rel, slug, key, repo = sheep_where(memo, detached_ok)
-    why = never_mirrored(repo, rel)
-    # a confidential scope with a Team set by hand: the page goes into that Team, checked on the server's answer
-    # (S4); `src` (the lookout's redeploy of a branch's blob) is judged on its checkout, the file not being out
-    block = page_team(p or top, repo, rel) if why else None
+    # the page writers' fence (sheep-mirror-default S1), the doc's own path, a branch's copy included; a confidential
+    # scope with a Team set by hand: the page goes into that Team, checked on the server's answer (sheep-teams S4).
+    # `src` (the lookout's redeploy of a branch's blob) is judged for its Team on its checkout, the file not being out
+    block, why = mirror_target(repo, rel, p or Path(top) / rel, team_where=p or top)
     if why and not block:
         raise Stop(why)
     dirty = git(top, "status", "--porcelain", "--", rel, posixpath.splitext(rel)[0]).stdout if p else ""

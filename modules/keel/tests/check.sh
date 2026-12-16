@@ -18,7 +18,7 @@ rc=0
 # the parts, each a file under tests/ (plugin: the module's own validate, below)
 PRE="plugin landing overruled plan_merge keel"
 SIDE="paste-paths owed test_lookout sheep_gate"
-POST="sheep_control sheep_trust routed ui decision picks course watch_job scope_pages"
+POST="sheep_control sheep_trust routed ui decision picks course watch_job scope_pages mirror_scope"
 SHARDS="dlist side rest"
 shard_parts() {
   case "$1" in
@@ -104,6 +104,7 @@ for s in $side; do
 done
 # sheep_control and routed (S2) came after that audit, ui (helm-ui S10), decision (S8), picks (rabbit-holes S3) and
 # course (S9) after them, watch_job (lookout-realtime S5), then scope_pages (sheep-teams S4), sheep_trust (hooks-everywhere)
-# beside sheep_control: alone, until someone shows they share nothing with the four
+# beside sheep_control, and mirror_scope (sheep-mirror-default S1) last: alone, until someone shows they share nothing
+# with the four
 for s in $POST; do want "$s" || continue; echo "== $s"; bash "$D/$s.sh" || rc=1; done
 exit $rc

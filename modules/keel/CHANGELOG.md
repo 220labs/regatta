@@ -520,6 +520,15 @@
   PR's summary, so words like "answer" or "pick" in a title stopped blocking a status reply (five times in one
   session, 2026-11-25). Only the rules' shape, `[repo#N (summary)](…/pull/N)` with the URL ending at the number: a doc's
   link, a link into a PR's files view, an ask in any other label, and any ask beside the PR link still block.
+- `keel sheep` and `keel line` ask one fence, `mirror_target` (sheep-mirror-default S1, 2026-11-26; the owner,
+  2026-11-21: "mirror all docs to spacesheep in all non-confidential scopes, as well as the confidential ones that
+  have a private team assigned"). It opens nothing: an open scope's doc mirrors as before, a confidential scope's doc
+  with no Team is refused, and one with a Team goes on to the Team road sheep-teams S4 opened, which `mirror_target`
+  hands its block. It closes three layouts main let through: a doc under a confidential scope's
+  entry the registry's `repos` lacks (a literal, or a glob over a folder no key names), any doc while the guarded list
+  does not read, and any doc while the registry's own `guarded` list holds anything but names. A doc under a
+  confidential entry's folder is refused, an open repo nested there included. `never_mirrored`, the
+  fence of every other reader, is unchanged. New suite `tests/mirror_scope.sh`.
 - Landing refuses pending board feedback, including an apply in flight or intake for the branch in another
   worktree. The hold clears after `ask apply` commits the feedback; pending decision answers keep their rules.
 - The decision suite covers the feedback-only Course merge used by Helm's board: existing heading and lead
