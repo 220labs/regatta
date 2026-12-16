@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- agy-why-drain-lift (2026-12-16): slot-share publication preserves the judge's numeric drain-line reason for an
+  eligible Antigravity row. The sanitizer still refuses free text in that phrase; real-judge cases cover `on` and
+  `advise`, build and landing lifts, and local and fleet run counts.
+
 - agy-rows-preflight (2026-12-16): queue history keeps each attempt's refusal reason, bounded and filtered by the
   existing credential and confidential-scope scan, so another claim no longer loses the cause left in the run log.
   `builder-host probe antigravity` runs the full vendor pre-flight as the builder on Mac and Linux, even without

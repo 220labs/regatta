@@ -1972,9 +1972,15 @@ _AGY_WEEK_WHY = (
     r"(?:(?i:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) reserve|last [\d.]+ h of the week)"
     r"(?:, capped by (?:budgets\.json|lighthouse/week-max|lighthouse/week-soft-max))?)"
 )
+_AGY_DRAIN_WHY = (
+    r"drain line [\d.]+%: [\d.]+ h to its reset at [\d.]+ points an hour, over the static [\d.]+% "
+    + _AGY_WEEK_WHY
+    + r"; [\d.]+ for a (?:build|landing) and [\d.]+ committed "
+    r"\(\d+ live runs? on it here(?:, \d+ in the fleet)?\) fit"
+)
 _AGY_SAFE_WHY_RE = re.compile(
     r"^(?:"
-    r"week [\d.]+% (?:(?:<|≥) [\d.]+% \(" + _AGY_WEEK_WHY + r"\)"
+    r"week [\d.]+% (?:(?:<|≥) [\d.]+% \((?:" + _AGY_WEEK_WHY + "|" + _AGY_DRAIN_WHY + r")\)"
     r"|under pace [\d.]+% \(soft [\d.]+% " + _AGY_WEEK_WHY + r"(?:, hard [\d.]+%)?\))"
     r"(?:; no 5-hour window|; resets [A-Za-z0-9 ?:+-]+|"
     r", 5h [\d.]+% (?:≤ [\d.]+%|< [\d.]+%|under [\d.]+% \(runs whatever the pace\)|"

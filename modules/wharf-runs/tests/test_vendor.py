@@ -10114,6 +10114,34 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual(rc_mod._sanitize_antigravity_why("rules.week_max 'x is confined to y' is not a number (a ceiling that does not read refuses the row)"),
                          'a ceiling rule does not read (the row is refused)')
 
+    def test_publish_antigravity_sanitizer_keeps_drain_lifts_on_and_advise(self):
+        rc = v.common.load_source('drain_why_rc', B / 'dispatch-rc')
+        acct = v.common.load_source('drain_why_account', B.parents[1] / 'lighthouse/bin/account')
+        t = time.time()
+        a = {'label': 'acct-agy', 'provider': 'antigravity', 'home': self.root / 'drain-why',
+             'rules': {'week_hard_max': 70}, 'enabled': True}
+        lim = {'seven_day': 75, 'seven_day_resets': t + 3600, 'five_hour': 5,
+               'five_hour_resets': t + 1800, 'window_buckets': [], 'locked': []}
+        for mode in ('on', 'advise'):
+            for runs, fleet in ((0, None), (1, 1), (2, 3)):
+                for finish in (False, True):
+                    plan = {'rate': 1.5, 'drain_to': acct.DRAIN_TO, 'committed': fleet}
+                    with self.subTest(mode=mode, runs=runs, fleet=fleet, finish=finish), \
+                            patch.object(acct, '_DRAIN_MODE', []), \
+                            patch.object(acct, 'drain_bounds', return_value=(mode, 'fixture')), \
+                            patch.object(acct, 'plan_entry', return_value=(plan, None)), \
+                            patch.object(acct, 'live_runs_on', return_value=(runs, None)):
+                        ok, why = acct.judge(a, lim, t, at=t, finish=finish)
+                        self.assertEqual(ok, mode == 'on', why)
+                        self.assertEqual(rc._sanitize_antigravity_why(why), why)
+                        self.assertIn('drain line' if mode == 'on' else 'week hard ceiling', why)
+                        if mode == 'on':
+                            # Numeric drain fields and fixed phrases may pass, free text never does.
+                            for unsafe in (why.replace('week hard ceiling', 'private-scope'),
+                                           why.replace('on it here', 'on /private/path'), why + ' raw stderr'):
+                                self.assertEqual(rc._sanitize_antigravity_why(unsafe),
+                                                 'limits unknown (owner account check refused)')
+
 
 
 CHROME_STUB = r'''#!/usr/bin/env python3
