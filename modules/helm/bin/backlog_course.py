@@ -898,9 +898,15 @@ def push_or_rewind(repo, branch, base, sha, state, leases=None):
 
 def deployable(keel, repo):
     """keel.sheep's own local refusals, asked before a pass marks a page pending (D2-A, 2026-11-23):
-    a deploy that cannot start must never leave `publication_pending` to hold every later pass."""
-    if keel.never_mirrored(keel.repo_name(repo), DOC):
-        raise Refused("helm backlog: the Course repository is never mirrored; nothing published")
+    a deploy that cannot start must never leave `publication_pending` to hold every later pass. The fence
+    is keel's page writers' own, `mirror_target` (sheep-mirror-default S1: never_mirrored and three more
+    refusals, a malformed registry `guarded` list among them), else never_mirrored for an older keel; any
+    refusal holds, a Team scope's included, as this road publishes no Team page."""
+    name = keel.repo_name(repo)
+    judge = getattr(keel, "mirror_target", None)
+    why = judge(name, DOC, Path(repo) / DOC)[1] if judge else keel.never_mirrored(name, DOC)
+    if why:
+        raise Refused("helm backlog: the Course repository is never mirrored (%s); nothing published" % why)
     if not keel.sheep_key():
         raise Refused("helm backlog: no page key on this host; nothing published")
     if not keel.sheep_bin():

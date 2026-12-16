@@ -148,6 +148,7 @@
 - Temporary stop questions carry their own Course page and GitHub links on the board. A missing
   Course page is named on the card; a sibling branch's page cannot stand for the stop's answer form.
 
+- `backlog_course.py`'s `deployable()` asks keel's page fence, `mirror_target` (sheep-mirror-default S1), before a pass marks a page pending, falling back to `never_mirrored` on an older keel. A refusal only that fence makes (a malformed registry `guarded` list) used to fire inside `keel.sheep` after `publication_pending` was saved, and every later first-publication pass then stopped at "identity unresolved".
 - An answer is never left refused because this host's copy of its branch diverged from origin: keel now writes it onto
   origin's tip, and every answer an older drain refused "diverged" is taken again once. Each receipt carries the words
   given, and a card shows the answer last given for it, wherever it waits ("You answered here at 10:32: C · refused —

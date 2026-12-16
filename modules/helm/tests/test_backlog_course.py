@@ -893,7 +893,11 @@ class Course(unittest.TestCase):
         args = argparse.Namespace(scope=None, course_repo=str(self.repo), repo=[], json=True)
         refusals = ((patch.object(self.keel, "sheep_key", return_value=None), "no page key"),
                     (patch.object(self.keel, "sheep_bin", return_value=None), "no page CLI"),
-                    (patch.object(self.keel, "never_mirrored", return_value="private"), "never mirrored"))
+                    (patch.object(self.keel, "never_mirrored", return_value="private"), "never mirrored"),
+                    # a refusal of keel's page fence alone (sheep-mirror-default S1: a malformed registry
+                    # `guarded` list), which never_mirrored does not make
+                    (patch.object(self.keel, "mirror_target", return_value=(None, "guarded list does not read")),
+                     r"never mirrored \(guarded list does not read\)"))
         for refusal, why in refusals:
             with self.subTest(why=why), patch.object(self.keel, "sheep") as deploy, \
                     patch.object(self.keel, "sheep_key", return_value="test"), \
