@@ -2571,7 +2571,11 @@ def run(a):
                     try:
                         out = br_call("park", str(wt))
                         print(out)
-                        state["cap_park"] = json.loads(br_call("show", str(wt))).get("parked")
+                        capped = json.loads(br_call("show", str(wt)))
+                        state["cap_park"] = capped.get("parked")
+                        if isinstance(state["cap_park"], dict):
+                            state["cap_park"] = dict(state["cap_park"], ended=capped.get("ended"),
+                                                     session=capped.get("session"))
                         save_state()
                     except v.Refused as ex:
                         if str(ex).startswith("launcher stopped by signal"):

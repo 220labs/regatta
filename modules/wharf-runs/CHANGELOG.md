@@ -68,6 +68,16 @@
   working tree, and a template newer on `origin/main` than the checkout still hold it. An unchanged digest whose
   managed hook only lost a hard link no longer holds.
 
+- vendor-cap-next-check (2026-12-16): a vendor cap releases its recorded next only when the capped session put it
+  between the loop's end and park's receipt, using the same judge as Claude. Vendor receipts now keep the loop end
+  and session; older receipts and unrelated next puts leave the cap parked. A failed coin read while turning an
+  answer park to Claude keeps that park on its vendor road, logs the failure and lets the write's other operations
+  finish (cap-park-turn-guard). A put with different step arguments also leaves the pending and limit built flags,
+  retry counts and pending retry times behind; a re-put changing only priority keeps them (vendor-pending-carry).
+  That comparison reads the pairs in any order, includes a note the put inherits, and leaves out the queue's own
+  words (`--resumed`, a vendor retry's model flags where the put names none); malformed saved or incoming arguments
+  and object-shaped history remain replaceable and never interrupt the write's other operations.
+
 - chrome-hang-budget (2026-12-15): test_vendor's `CHROME_HANG` stand-in stays alive until the relay kills it, its
   parent is gone, or 300 s pass. Its old 60 s sleep ended inside the 120 s render budget, so a relay that never
   recognized completed output could pass on the stand-in's normal exit. Completion cases now require the relay to end

@@ -2465,10 +2465,14 @@ class VendorEndTests(unittest.TestCase):
     def test_the_default_next_move_follows_the_outcome(self):
         self.assertIn("resolve the hold", self.q.vendor_default_next({"outcome": "held"}))
         self.assertIn("remaining findings", self.q.vendor_default_next({"outcome": "cap"}))
-        fix = {"outcome": "cap", "cap_park": {"road": "fix-round", "line": "WAITING — the next step waits"}}
+        fix = {"outcome": "cap", "cap_park": {"road": "fix-round", "line": "WAITING — the next step waits",
+                                               "session": "first", "ended": 15, "at": 19}}
         # a fix-round receipt the settle cannot use (no recorded next) keeps the cap's own move (the landing review)
         self.assertIn("remaining findings", self.q.vendor_default_next(fix, {}))
-        self.assertEqual(self.q.vendor_default_next(fix, {"next": {"id": "n"}}), "WAITING — the next step waits")
+        e = {"session": "first", "next": {"id": "n", "by": "first", "put_at": 17}}
+        self.assertEqual(self.q.vendor_default_next(fix, e), "WAITING — the next step waits")
+        e["next"]["put_at"] = 14
+        self.assertIn("remaining findings", self.q.vendor_default_next(fix, e))
         self.assertIn("retry not confirmed", self.q.vendor_default_next({"outcome": "failed", "retry_vendor": True}))
         self.assertNotIn("retry", self.q.vendor_default_next({"outcome": "failed", "retry_vendor": False}))
 
@@ -2561,11 +2565,12 @@ class VendorEndTests(unittest.TestCase):
                              job_id="cap-job", step=1, lease_n=1, history=[])
                     entries = {"shop/build": e}
                     nxt = dict(id="fix-round", repo=e["repo"], branch=e["branch"], state="queued", session="",
-                               by=e["session"], args=[], needs=["keep"], env={}, **{"from": "laptop"})
+                               by=e["session"], put_at=17, args=[], needs=["keep"], env={}, **{"from": "laptop"})
                     self.assertEqual(self.q.apply_op(entries, dict(op="put", key="shop/build", entry=nxt)),
                                      (True, "next recorded"))
                     rec = self.record(cli=cli, outcome="cap", queue="fixture:shop/build", started=12,
-                                      cap_park=dict(road="fix-round", line="the fix round is queued", at=19))
+                                      cap_park=dict(road="fix-round", line="the fix round is queued", at=19,
+                                                    ended=15, session=e["session"]))
                     self.sweep_dead_vendor(entries, rec, at=rec["ended"] + age)
                     current = entries["shop/build"]
                     self.assertEqual((current["state"], current["id"], current["step"]), ("queued", "fix-round", 2))
@@ -2885,7 +2890,7 @@ class VendorEndTests(unittest.TestCase):
             end.assert_not_called()
         self.assertEqual(written["vendor_retries"], 1)
 
-    def supervisor_cap_end(self, cli, road, *, outcome="cap", next_step=False):
+    def supervisor_cap_end(self, cli, road, *, outcome="cap", next_step=False, next_at=17):
         root = Path(tempfile.mkdtemp(dir=T))
         e = dict(self.entry(), repo=str(root), args=["--harness", cli], needs=[cli, "keep"], env={},
                  job_id="cap-job", step=1, lease_n=1, history=[])
@@ -2893,13 +2898,13 @@ class VendorEndTests(unittest.TestCase):
         entries = {key: e}
         if next_step:
             nxt = dict(id="fix-round", repo=str(root), branch=e["branch"], state="queued", session="",
-                       by=e["session"], args=[], needs=["keep"], env={}, priority="high",
+                       by=e["session"], put_at=next_at, args=[], needs=["keep"], env={}, priority="high",
                        job_id="cap-job", step=1, lease_n=0, history=[], **{"from": "laptop"})
             self.assertEqual(self.q.apply_op(entries, dict(op="put", key=key, entry=nxt)), (True, "next recorded"))
         rec = self.record(repo=str(root), cli=cli, outcome=outcome,
                           end_reason="its review loop ended cap: 3 rounds, 2 real left")
         if road:
-            rec["cap_park"] = dict(road=road, line="cap park: " + road, at=19)
+            rec["cap_park"] = dict(road=road, line="cap park: " + road, at=19, ended=15, session=e["session"])
         path = root / "vendor.json"
         path.write_text(json.dumps(rec))
         ops = []
@@ -2950,6 +2955,17 @@ class VendorEndTests(unittest.TestCase):
                 resume = dict(op="resume", key="shop/build", repo=entry["repo"], branch=entry["branch"],
                               copy_id="answer", **{"from": "buildbox"}, at=40)
                 self.assertEqual(self.q.apply_op({"shop/build": entry}, resume), (True, "queued"))
+
+    def test_supervisor_cap_keeps_a_next_put_before_the_loop_capped(self):
+        for cli in ("codex", "agy"):
+            with self.subTest(cli=cli):
+                entry, op, rec, cards = self.supervisor_cap_end(cli, "fix-round", next_step=True, next_at=14)
+                self.assertEqual((op["outcome"], entry["state"], entry["step"]), ("failed", "parked", 1))
+                self.assertEqual(entry["next"]["put_at"], 14)
+                self.assertIsNone(entry["park"].get("wake"))
+                self.assertIn("its recorded next is not park's fix round", entry["park"]["reason"])
+                self.assertNotEqual(rec["vendor_next"], rec["cap_park"]["line"])
+                self.assertEqual(len(cards), 1)
 
     def test_supervisor_without_a_usable_cap_park_keeps_its_person_hold(self):
         for cli in ("codex", "agy"):
@@ -4342,6 +4358,9 @@ sys.exit(m.main())
         self.assertEqual(v.git(self.wt, "show", "refs/remotes/origin/claude/laptop/build:" + rel),
                          self.brief.read_text().strip())
         self.assertEqual(state["cap_park"]["road"], "fix-round", r.stdout + r.stderr)
+        loop = self.br_record()
+        self.assertEqual(state["cap_park"]["ended"], loop["ended"])
+        self.assertEqual(state["cap_park"]["session"], state["session"])
         self.assertIn("## Build fix round", self.brief.read_text())
         calls = [json.loads(x) for x in (self.root / "park-dispatch.calls").read_text().splitlines()]
         args = ["claude/laptop/build", "--next", "--repo", str(self.repo)]

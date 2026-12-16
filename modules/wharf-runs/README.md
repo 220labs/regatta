@@ -48,6 +48,8 @@ split: finish-phase `split` and `end --outcome land-split` require a recorded ro
 
 Codex and Antigravity caps use `build-review park` too, including on builder rows. The vendor record's `cap_park`
 receipt lets the queue take its recorded fix round as the next step or park its question with `wake: answer`.
+It keeps the capped loop's end and session: both cap roads require the session's own next put between that end
+and park's receipt. An older vendor receipt without those fields keeps the cap parked for a person.
 A Claude build's cap does the same through its supervisor: dispatch reads park's receipt from `build-review show`
 and passes it as `dispatch-queue ended --cap-park`, and the settle takes the recorded `--next` only where that
 session put it between the loop's cap end and park's record (`park_wrote_next`); else the cap parks for a person.

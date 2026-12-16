@@ -4808,7 +4808,7 @@ def vendor_default_next(rec, e=None):
     park = _as_dict(rec.get("cap_park"))
     if rec.get("outcome") == "cap" and park.get("line") and (
             park.get("road") == "ask" or (park.get("road") == "fix-round"
-                                          and (e is None or isinstance(e.get("next"), dict)))):
+                                          and (e is None or park_wrote_next(e, park)))):
         return park["line"]
     if rec.get("outcome") == "failed" and rec.get("retry_vendor"):
         return "retry not confirmed: no matching queue entry; inspect the run and dispatch again"
@@ -4976,7 +4976,7 @@ def vendor_end_settle(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
     if retry:
         return vendor_retry_settle(k, e, cond, rec, why, end_at, fields, code)
     cap_park = _as_dict(rec.get("cap_park")) if outcome == "cap" else {}
-    if outcome == "clean" or (cap_park.get("road") == "fix-round" and isinstance(e.get("next"), dict)):
+    if outcome == "clean" or park_wrote_next(e, cap_park):
         # the run's end, as a plain build's: no tip on the settle, so its built park takes its landing's put at any tip
         # (an `ended` settle carries no origin proof until S4; a tip here refused every later landing: S3's review)
         op = settle_op(k, e, cond, "ended", None, "vendor clean" if outcome == "clean" else "vendor cap fix-round", why, end_at,
@@ -5004,7 +5004,10 @@ def vendor_end_settle(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
     if cap_park.get("road") == "fix-round":
         # park counted its fix round on the round ref, but the queue holds no next for it (a put the queue did not
         # record as this run's next): a person's, said so, since the branch's next cap asks rather than dispatching
-        op["park"]["reason"] += "; a fix round was counted on the round ref but not recorded as this entry's next"
+        op["park"]["reason"] += ("; a fix round was counted on the round ref but not recorded as this entry's next"
+                                 if not isinstance(e.get("next"), dict) else
+                                 "; its recorded next is not park's fix round (put outside the cap end and park's record, "
+                                 "or by another session)")
     return op
 
 
@@ -6569,7 +6572,10 @@ def _ledger_settle_after(
             cur["park"]["pending"] = True   # vendor_pending_op's park: pending_park keeps its resume mark
         settle_fields(cur, op, claim=False)
         if op["park"].get("claude"):
-            claude_turn(cur)   # a vendor cap's question: its answer is a Claude run's (vendor_end_settle)
+            try:
+                claude_turn(cur)   # a vendor cap's question: its answer is a Claude run's (vendor_end_settle)
+            except Exception as x:   # noqa: BLE001  # cq: broad-except keep the answer park when its coin cannot load
+                event("cap-park-claude-failed", key=k, job_id=cur.get("job_id"), why="%s: %s" % (type(x).__name__, x))
         return True, PARKED
     if cls == "wait":
         cur.update(state="queued")
@@ -6906,6 +6912,25 @@ def arg_list(items):
     return [w for f, v in items for w in ((f,) if v is None else (f, v))]
 
 
+STEP_QUEUE_WORDS = ("--priority", RESUMED)   # rank, and the mark a resume writes: neither names another step
+STEP_RETRY_WORDS = ("--model", "--effort", "--model-why")   # a vendor retry rewrites these on the entry itself
+
+
+def vendor_same_step(new: dict, cur: dict, op: dict) -> bool:
+    """True when NEW is CUR's build step again (vendor-pending-carry): the same (flag, value) pairs in any order, for
+    dispatch writes --note first and note inheritance appends it last, leaving out the queue's own words (rank, a
+    resume's mark, and a vendor retry's --model/--effort/--model-why where the put names none of them, as a plain
+    re-dispatch or a --priority raise does). Unread argument shapes cannot prove a matching step."""
+    args = (new.get("args"), cur.get("args"))
+    if (new.get("kind") == FINISH or cur.get("kind") == FINISH or op.get("next_start")
+            or not all(a is None or isinstance(a, list) and all(isinstance(x, str) for x in a) for a in args)):
+        return False
+    put, kept = arg_items(args[0]), arg_items(args[1])
+    drop = STEP_QUEUE_WORDS + (() if any(f in STEP_RETRY_WORDS for f, _ in put) else STEP_RETRY_WORDS)
+    return (sorted((f, v or "") for f, v in put if f not in STEP_QUEUE_WORDS)
+            == sorted((f, v or "") for f, v in kept if f not in drop))
+
+
 def lower_mode(e, ceiling):
     """E's four mode carriers (the args' --yolo and --mode, env DISPATCH_MODE, the field `mode`) lowered together to
     CEILING when any of them is above it (a value no mode reads as above every ceiling: fails closed). True when
@@ -7235,6 +7260,7 @@ def apply_op(entries, op):
             # the key is the repo's basename and the topic: another branch (or repo) of that name holds it,
             # and replacing it would lose that branch's run silently
             return False, "clash with %s" % cur.get("branch")
+        same_vendor_step = vendor_same_step(new, cur, op)
         if inherit and not op.get("replace"):   # --replace is the caller's word on the step and its rank (S4's rule)
             inherit_rank(new, cur)
         # S2: a ledger entry's put rules (parked, landing, done, live); a queued one takes today's, then ledger_carry
@@ -7286,7 +7312,7 @@ def apply_op(entries, op):
                     step_fresh(new)
                     ledger_restart(new, True)
                     new["step"] = (_whole(cur.get("step")) or 1) + 1
-            if (not fin and not cur_fin and not ledger(cur) and cur.get("state") == "ended"
+            if (same_vendor_step and not ledger(cur) and cur.get("state") == "ended"
                     and cur.get("outcome") == "pending" and cur.get("vendor_pending_built")):
                 new["vendor_pending_built"] = True
             if cur.get("state") == RELAYED and not fin and not cur_fin and not op.get("next_start"):
@@ -7350,15 +7376,6 @@ def apply_op(entries, op):
                     new[f] = cur[f]
                     if f == "refused_by":
                         new["refused_until"] = dict(_as_dict(cur.get("refused_until")))
-            if not fin and not cur_fin and not fresh_tip:
-                if cur.get("vendor_pending_built") and (not unparked or was_pending_park):
-                    new["vendor_pending_built"] = True
-                if not unparked and cur.get("vendor_limit_built"):
-                    new["vendor_limit_built"] = True
-                if not unparked and not op.get("person"):
-                    for f in ("vendor_pending_retries", "vendor_pending_at") + (() if ledger(cur) else ("not_before",)):
-                        if cur.get(f) and not new.get(f):
-                            new[f] = cur[f]
             if not op.get("pin_demoted") and (not new.get("host") or held_same(new, cur)) and not (fin != cur_fin) \
                     and cur.get("pin_kind") == "typed" and cur.get("host") and new.get("by") and new.get("by") == cur.get("by") \
                     and (new.get("prefer") or cur["host"]).lower() == cur["host"].lower():   # an --on elsewhere is a newer word
@@ -7415,6 +7432,17 @@ def apply_op(entries, op):
                     claimable = False
                 if isinstance(kept, str) and re.fullmatch(FLAGS["--note"], kept) and claimable:
                     new["args"] = list(nargs or []) + ["--note", kept]
+            # Compare the arguments the run will receive, including a note this put was permitted to inherit.
+            same_vendor_step = vendor_same_step(new, cur, op)
+            if same_vendor_step and not fresh_tip:
+                if cur.get("vendor_pending_built") and (not unparked or was_pending_park):
+                    new["vendor_pending_built"] = True
+                if not unparked and cur.get("vendor_limit_built"):
+                    new["vendor_limit_built"] = True
+                if not unparked and not op.get("person"):
+                    for f in ("vendor_pending_retries", "vendor_pending_at") + (() if ledger(cur) else ("not_before",)):
+                        if cur.get(f) and not new.get(f):
+                            new[f] = cur[f]
             if not op["entry"].get("refused_by") and new.get("refused_by"):
                 # a fresh dispatch from a host is that host's new word: its own hour of skipping goes
                 new["refused_by"] = {h: t for h, t in new["refused_by"].items() if h != (new.get("from") or "").lower()}
@@ -7428,6 +7456,10 @@ def apply_op(entries, op):
             keep_host_activity(new, cur)
             if ledger(cur):
                 ledger_carry(new, cur, op, fresh_tip)   # S2: the same job goes on
+                # A pending-CI wait belongs to the old step's arguments; other ledger backoffs still stand.
+                if (not same_vendor_step and not fin and not cur_fin and "not_before" not in op["entry"]
+                        and (history_of(cur) or [{}])[-1].get("code") == "vendor-ci-pending"):
+                    new.pop("not_before", None)
                 if unparked:
                     ledger_restart(new, bool(op.get("person")))   # its park and waits go; a person's word restarts its budget
                     if op.get("person"):

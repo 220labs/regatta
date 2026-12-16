@@ -1377,11 +1377,12 @@ ok(op.get("free") == {"prefer": "laptop", "freed_at": 250} and seen and seen[0][
    "a retried vendor build's clean end with a recorded --next carries free_fields over that next, as relayed_end does")
 print("  a vendor cap follows its build-review park, never an un-wakeable person park")
 E, k = lrun("vcp", args=["--harness", "codex"])
-nxt = ljob("vcp", id="vcp-next", by="sess-run", args=[])
+nxt = ljob("vcp", id="vcp-next", by="sess-run", args=[], put_at=245)
 run(E, {"op": "put", "key": k, "entry": nxt})
 rec = {"mode": "vendor", "outcome": "cap", "turns": 3, "session": "sess-run", "ended": 260,
        "end_reason": "build-review round cap", "tip": SHA3,
-       "cap_park": {"road": "fix-round", "line": "the next step waits for a run to end", "at": 250}}
+       "cap_park": {"road": "fix-round", "line": "the next step waits for a run to end", "at": 250,
+                    "ended": 240, "session": "sess-run"}}
 with patch.object(q, "free_fields", return_value={"prefer": "buildbox", "freed_at": 260}):
     op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
 r = run(E, op)
@@ -1390,6 +1391,23 @@ ok(op["outcome"] == "ended" and r == (True, "queued") and E[k]["id"] == "vcp-nex
 ok(E[k]["history"][-1]["outcome"] == "ended" and E[k]["history"][-1]["cls"] is None
    and E[k]["prefer"] == "buildbox" and not E[k].get("park"),
    "  no failure spent or person park, and the next takes free_fields")
+for label, put_at, by, receipt in (
+        ("early", 230, "sess-run", rec["cap_park"]),
+        ("late", 255, "sess-run", rec["cap_park"]),
+        ("foreign-put", 245, "other", rec["cap_park"]),
+        ("foreign-receipt", 245, "sess-run", dict(rec["cap_park"], session="other")),
+        ("old-receipt", 245, "sess-run", {"road": "fix-round", "at": 250})):
+    E, k = lrun("vcp-" + label, args=["--harness", "codex"])
+    nxt = ljob("vcp-" + label, id="unrelated-next", by="sess-run", put_at=put_at)
+    ok(run(E, {"op": "put", "key": k, "entry": nxt}) == (True, "next recorded"),
+       "  vendor %s: the earlier next put is recorded" % label)
+    E[k]["next"]["by"] = by
+    with patch.object(q, "free_fields", return_value={"running_on": None}):
+        op = q.vendor_end_op(k, E[k], dict(rec, cap_park=receipt), REPO, "laptop", "fleet:" + k)
+    r = run(E, op)
+    ok(r == (True, "parked") and E[k]["next"]["id"] == "unrelated-next" and E[k]["step"] == 1
+       and not E[k]["park"].get("wake") and "its recorded next is not park's fix round" in E[k]["park"]["reason"],
+       "  vendor %s: an unrecorded park put never releases an unrelated next (%s)" % (label, r))
 E, k = lrun("vca", args=["--harness", "agy"])
 rec = dict(rec, cap_park={"road": "ask", "line": "RELAYED TO the skipper — D1", "at": 250})
 op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
@@ -1402,6 +1420,17 @@ ok("--harness" not in (E[k].get("args") or []) and not q.vendor_road(E[k]),
    "  the parked question is on the Claude road: only a Claude run acts on a Cap park answer")
 ok(run(E, {"op": "resume", "key": k, "repo": REPO, "branch": E[k]["branch"], "copy_id": "vca-answer",
            "from": "buildbox", "at": 500}) == (True, "queued"), "  the answer really wakes the cap's parked job")
+E, k = lrun("vca-coin", args=["--harness", "codex"], env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"})
+op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+E["other"] = {"id": "other", "state": "queued"}
+with patch.object(q, "coin_mod", side_effect=RuntimeError("coin unread")):
+    batch, _ = q.apply_changes(E, [op, {"op": "set", "key": "other", "fields": {"seen_at": 500}}])
+ok(batch == [(True, "parked"), (True, "set")] and E["other"]["seen_at"] == 500
+   and E[k]["park"]["wake"] == "answer" and q.vendor_road(E[k])
+   and E[k]["history"][-1]["outcome"] == "cap",
+   "  a failed coin read retains the vendor answer park and commits the unrelated batched op")
+ok(any(ev.get("key") == k and "coin unread" in ev.get("why", "") for ev in events("cap-park-claude-failed")),
+   "  the failed turn to Claude is named in an event")
 for st in ("claimed", "waiting"):
     # the claim's started word lost: the cap's question still parks for its answer (the landing review: an
     # `asked` settle is refused "no run" off a running entry, and the sweep re-issued it every pass)
@@ -2434,6 +2463,68 @@ ok(vc["state"] == "parked" and "3 rounds, 2 real left" in json.dumps(vc.get("par
    and cards and "3 rounds, 2 real left" in cards[0],
    "a vendor cap end's park and card name its round record (%s, %s)" % (vc.get("park"), cards))
 
+# vendor-pending-carry (2026-12-16): a put of another step sheds the pending state; the same step, rank aside, keeps it.
+for ledger_entry, state in ((True, "queued"), (False, "queued"), (False, "ended")):
+    # note first is the order dispatch writes; note inheritance appends the kept note last (r1 of fix round 1)
+    for same_step, omit_note, note_first in ((True, False, False), (True, True, False), (True, False, True),
+                                             (True, True, True), (False, False, False), (False, False, True)):
+        if omit_note and state != "queued":
+            continue   # note inheritance belongs to a queued put, never a legacy ended entry
+        old_args = (["--note", "pending step", "--harness", "codex"] if note_first
+                    else ["--harness", "codex", "--note", "pending step"])
+        old = ljob("pending-carry", args=old_args, needs=["codex", "keep"], state=state, outcome="pending", vendor_pending_built=True,
+                   vendor_limit_built=True, vendor_pending_retries=2, vendor_pending_at=300, not_before=2100,
+                   history=[{"code": "vendor-ci-pending", "cls": "wait", "outcome": "pending"}])
+        if not ledger_entry:
+            old = {f: v for f, v in old.items() if f not in q.LEDGER_FIELDS}
+            old["not_before"] = 2100
+        new_args = ((["--harness", "codex"] if omit_note else old_args) + ["--priority", "high"] if same_step
+                    else ["--harness", "codex", "--note", "new step"])
+        new = dict(old, id="pending-carry-new", state="queued", args=new_args, priority="high")
+        carried = ("vendor_pending_built", "vendor_limit_built", "vendor_pending_retries", "vendor_pending_at", "not_before")
+        for f in carried:
+            new.pop(f, None)
+        test_entries = {old["key"]: copy.deepcopy(old)}
+        r = run(test_entries, {"op": "put", "key": old["key"], "entry": new})
+        got = test_entries[old["key"]]
+        if same_step:
+            expected = ("vendor_pending_built",) if state == "ended" else carried
+            kept = all(got.get(f) == old[f] for f in expected)
+        else:
+            kept = not any(f in got for f in carried)
+        ok(r[0] and got["state"] == "queued" and kept,
+           "pending carry: ledger=%s state=%s same step=%s inherited note=%s note first=%s (%s)"
+           % (ledger_entry, state, same_step, omit_note, note_first, r))
+        if ledger_entry and not same_step:
+            backoff = copy.deepcopy(old)
+            backoff["history"][-1].update(code="arm-failure", cls="arm", outcome="failed")
+            test_entries = {old["key"]: backoff}
+            run(test_entries, {"op": "put", "key": old["key"], "entry": new})
+            ok(test_entries[old["key"]].get("not_before") == 2100,
+               "a new step sheds a pending wait alone: the ledger's failure backoff still stands")
+for ledger_entry in (False, True):
+    for saved_args, put_args in ((5, []), ([["x"]], []), (["--note", 7], []), (["--note", "x"], 5),
+                                 (["--note", "x"], "ab")):
+        old = ljob("pending-malformed", args=saved_args)
+        new = ljob("pending-malformed", id="pending-malformed-new", args=put_args)
+        if not ledger_entry:
+            old = {f: v for f, v in old.items() if f not in q.LEDGER_FIELDS}
+            new = {f: v for f, v in new.items() if f not in q.LEDGER_FIELDS}
+        test_entries = {old["key"]: old, "other": {"state": "queued"}}
+        batch, _ = q.apply_changes(test_entries, [{"op": "put", "key": old["key"], "entry": new},
+                                                {"op": "set", "key": "other", "fields": {"seen_at": 500}}])
+        ok(batch == [(True, "replaced"), (True, "set")] and test_entries[old["key"]]["args"] == put_args
+           and test_entries["other"]["seen_at"] == 500,
+           "malformed args stay replaceable in a batch: ledger=%s saved=%s put=%s" % (ledger_entry, saved_args, put_args))
+for saved_history in ({"old": "record"}, ["old"], [], None):
+    old = ljob("pending-history", args=["--note", "old"], history=saved_history, not_before=2100)
+    new = ljob("pending-history", id="pending-history-new", args=["--note", "new"])
+    test_entries = {old["key"]: old, "other": {"state": "queued"}}
+    batch, _ = q.apply_changes(test_entries, [{"op": "put", "key": old["key"], "entry": new},
+                                            {"op": "set", "key": "other", "fields": {"seen_at": 500}}])
+    ok(batch == [(True, "replaced"), (True, "set")] and test_entries[old["key"]]["args"] == new["args"]
+       and test_entries[old["key"]]["not_before"] == 2100 and test_entries["other"]["seen_at"] == 500,
+       "a replacement normalizes unread history for its pending-wait judge and completes the batch: %s" % saved_history)
 # vendor-pending-retry (2026-12-05): CheckPending requeues twice as a ~30 min timed wait (work, pin and sticky built
 # flag kept, 0 budget spent, DISPATCH_VENDOR_PENDING_BUILT exported), parks on the third pending end, resets on a
 # person's unpark, and strips vendor_pending_* when transitioning to a finish step.
