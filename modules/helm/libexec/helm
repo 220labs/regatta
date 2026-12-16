@@ -100,6 +100,7 @@
                                      #   Steps views, no auto-add filter taking job, machine account collaborator, and
                                      #   the machine token's project scope: ok, made, owed or FAIL); --create under the
                                      #   owner's login creates them
+    helm issues pass                 # jobs and queue-line comments; attended and helm/issues-armed=yes until S5
 
 ship: a noun here (one launch or feature); the merge is a launch. A task is a step's execution (a
 step is its description in a blueprint; `wharf apply` makes one task per step, naming it with
@@ -1924,6 +1925,7 @@ def main(argv=None):
     g = is_setup.add_mutually_exclusive_group()
     g.add_argument("--check", action="store_true"); g.add_argument("--create", action="store_true")
     is_setup.add_argument("--json", action="store_true")
+    isp.add_parser("pass", help="write jobs' queue lines (attended, armed issues host only until S5)")
     # the skipper's session verbs (S4), the tick's --start and --stop (S5), the listener's --line (S7)
     s = sp.add_parser("skipper"); g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--hold", action="store_true"); g.add_argument("--renew", metavar="PLAN")
@@ -2036,8 +2038,11 @@ def main(argv=None):
         import doc_watch
         return doc_watch.command(a)
     if a.cmd == "issues":
+        if a.issues_cmd == "pass":
+            import issues_writer
+            return issues_writer.run_pass()
         if a.issues_cmd != "setup":
-            print("usage: helm issues setup [--check | --create] [--json]", file=sys.stderr)
+            print("usage: helm issues setup [--check | --create] [--json] | pass", file=sys.stderr)
             return 2
         import issues
         return issues.run_setup(create=a.create, as_json=a.json)

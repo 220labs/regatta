@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- queue-issues S3: `helm issues pass` writes each job's queue lines as one comment per pass under its San Francisco
+  day's issue, keeping each moves file's cursor and index order (a cross-host claim after its put) and skipping
+  guarded repos, checked against one validated scope registry snapshot. Queue text links and mentions nothing: Markdown
+  and HTML are literal, and every `://`, bare `www.`, `issues/<n>`, `pull/<n>`, `GH-<n>` and `@name` (after a
+  non-ASCII letter too, and an address's `@`, so no email autolinks) carries a zero-width space; a branch shows verbatim in its code span, and a job's marker percent-encodes
+  `%`, `@` and `>`. The arming dates itself from before its read, less 120 s, so no line written meanwhile is lost; a
+  stepped-back clock never stretches the one-second write gap, and a malformed zone file falls back to UTC. A state
+  file that exists but does not read ends the pass at exit 4 with nothing written and the file kept; only a missing
+  one, or one for another ships repo, arms afresh. It requires
+  the issues host, the machine token, an attended caller and `helm/issues-armed=yes` until S5; state changes and
+  recovery follow in S7–S10.
 - keel-letter-condition (2026-12-15): Reports' answer pick (`_answer_pick`, `_doc_answers`) and the backlog Course's
   word read keel's judged grants, so the owner's `B - <words>` under intake's judged line reads B there as in keel; the backlog passes them only when set, so an older keel still reads the rest.
 - queue-fire-race (2026-12-15): stalls reads a start handed back because its start word lost the queue ref's lease
