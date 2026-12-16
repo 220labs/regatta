@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- budgets-to-nodes (2026-12-16): `yard-node words` carries the vault's `regatta/budgets.json` to each named node's
+  `lighthouse/budgets.json` on the hourly fleet pass (FLEET_ALSO), by a fleet value's rules: hash-compared, mode 600,
+  the vault's mtime, never over a copy edited on the node later. The vault file is each such path's one source: a copy
+  at the same path in `regatta/fleet/` is ignored and said so; a vault file that is a link is refused, never followed.
+  A node copy edited after the vault's ("newer there") still converges only when the vault file is saved again.
+
 - vendor-local-cap-ci-wake (2026-12-15): a build capped during a local check keeps its work pending with a person hold.
   The check's recorded road decides the hold code, including a fallback from CI; after its two timed waits the queue
   honors that code, cards a person and schedules no CI wake. A recorded CI road keeps its existing wake. The park
