@@ -6096,6 +6096,10 @@ def _attempt(cur, op, outcome, cls, code, t):
                             "claude" if cur.get("kind") == FINISH else entry_provider(cur))}
     if op.get("by"):
         a["by"] = str(op["by"])[:60]
+    if op.get("why"):
+        # Keep the cause on the attempt, not just the moves log or last_refusal (which the next claim replaces).
+        # Most callers use settle_op's scrubbed words; replayed and older ops must obey the same privacy rule.
+        a["why"] = hold_mod().park_why(op["why"], str(code or outcome or "failed")[:120], limit=300)
     arm = (cur.get("env") or {}).get("DISPATCH_ARM") if isinstance(cur.get("env"), dict) else None
     if arm:
         a["arm"] = str(arm)[:40]

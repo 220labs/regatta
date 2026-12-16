@@ -40,6 +40,27 @@ class LiveTests(unittest.TestCase):
         d.seed_build(road, r)
         return d, r, r["builds"][0]
 
+    def test_a_builder_probe_gets_the_preflight_s_wait(self):
+        # `builder-host probe` runs the vendor road's whole pre-flight (agy's bound 300 s): the 60 s every other ssh
+        # gets would read a healthy row as blocked; the wall budget still caps it
+        d = L.Driver(self.case_dir, L.rows("row-a agy"), "sample/framework", "sample/queue")
+        seen = []
+        def run(argv, **kw):
+            seen.append(kw["timeout"])
+            return subprocess.CompletedProcess(argv, 0, "ok\n", "")
+        with patch.object(L.subprocess, "run", side_effect=run):
+            d.remote("row-a", "wharf-runs", "builder-host", ["probe", "antigravity"])
+            d.remote("row-a", "wharf-runs", "builder-host", ["check", "antigravity"])
+            d.set_timeout_budget(lambda: 120)
+            d.remote("row-a", "wharf-runs", "builder-host", ["probe", "antigravity"])
+        self.assertEqual(seen, [L.PROBE_TIMEOUT, 60, 120])
+        self.assertGreater(L.PROBE_TIMEOUT, 600)
+        def late(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        with patch.object(L.subprocess, "run", side_effect=late):
+            with self.assertRaises(S.R.LimitReached):
+                d.remote("row-a", "wharf-runs", "builder-host", ["probe", "antigravity"])
+
     def test_rows_and_no_node_setup(self):
         for text in ("", "row-a bogus", "-bad codex", "row-a codex\nrow-a agy", "\n".join("row-%s codex" % n for n in range(7))):
             with self.assertRaises(S.R.TargetError):

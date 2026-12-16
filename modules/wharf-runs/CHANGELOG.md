@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- agy-rows-preflight (2026-12-16): queue history keeps each attempt's refusal reason, bounded and filtered by the
+  existing credential and confidential-scope scan, so another claim no longer loses the cause left in the run log.
+  `builder-host probe antigravity` runs the full vendor pre-flight as the builder on Mac and Linux, even without
+  `--with-model` or a declared feature: login, guards and catalog failures are named before a model turn, with
+  sandbox startup checked on Linux. macOS sandbox acceptance requires `probe --with-model` or a probe build.
+  The agy pre-flight allows 300 s for its sequential stages; both root roads allow 600 s, or 1200 s with model probes.
+  Disabled arms retain the existing strike-free re-draw road.
+
 - vcp-code-keys (2026-12-15): `vendorcheckpoint.code_trust` now hashes every row of the clone's, the worktree's and
   the per-worktree git config files (read through a link as git does, and any file an `include` or `includeIf` row
   names) except a branch's tracking lines in `push -u`'s shape (`branch.<name>.remote=origin`,

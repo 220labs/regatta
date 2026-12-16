@@ -78,6 +78,9 @@ def per_row(selected, listed):
     return expanded
 
 
+PROBE_TIMEOUT = 660
+
+
 class Driver:
     def __init__(self, root, listed, slug, queue_repo):
         self.root, self.listed, self.slug, self.queue_repo = root, listed, slug, queue_repo
@@ -86,15 +89,16 @@ class Driver:
     def set_timeout_budget(self, fn):
         self.budget = fn
 
-    def call(self, argv, data=None, cleanup=False, check=False):
+    def call(self, argv, data=None, cleanup=False, check=False, timeout=60):
         remaining = self.budget() if self.budget and not cleanup else None
         if remaining is not None and remaining <= 0:
             raise R.LimitReached("live wall limit reached")
         try:
             p = subprocess.run(argv, cwd=self.root, input=json.dumps(data) if data is not None else "",
-                               capture_output=True, text=True, timeout=min(60, remaining) if remaining is not None else 60)
+                               capture_output=True, text=True,
+                               timeout=min(timeout, remaining) if remaining is not None else timeout)
         except subprocess.TimeoutExpired:
-            if remaining is not None and remaining <= 60:
+            if remaining is not None and remaining <= timeout:
                 raise R.LimitReached("live wall limit reached") from None
             raise R.Transport("live command timed out: " + argv[0]) from None
         except OSError as e:
@@ -112,8 +116,12 @@ class Driver:
         return json.loads(self.call(args, data, cleanup))
 
     def remote(self, row, module, tool, args):
+        # `builder-host probe` runs the vendor road's whole pre-flight as the builder (agy's own bound is 300 s, the
+        # root roads wait 600 s): 660 s covers it and the other probes, still capped by the wall budget
+        timeout = PROBE_TIMEOUT if tool == "builder-host" and args[:1] == ["probe"] else 60
         return self.call(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", row,
-                          R._node_exec_tool(module, tool, args)], check=tool in ("builder-host", "regatta"))
+                          R._node_exec_tool(module, tool, args)], check=tool in ("builder-host", "regatta"),
+                         timeout=timeout)
 
     def setup(self, row, result=None):
         result = row.setdefault("setup", {}) if result is None else result

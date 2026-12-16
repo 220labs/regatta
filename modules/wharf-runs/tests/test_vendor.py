@@ -13648,6 +13648,79 @@ class ResearchWallTests(unittest.TestCase):
                     self.research_start({}, wall, candidate=True, damage=damage, refused="monthly fences candidate")
 
 
+class AgySandboxProbeTests(unittest.TestCase):
+    def test_mac_model_free_startup_probe_does_not_establish_sandbox_readiness(self):
+        agy = v.agybuild.agy
+        with patch.object(agy, "sys", SimpleNamespace(platform="darwin")), patch.object(agy.subprocess, "run") as run:
+            self.assertIsNone(agy.sandbox_probe({}))
+            run.assert_not_called()
+
+
+@unittest.skipUnless((B / "builder-host").is_file(), "builder-host is private (off the allowlist)")
+class BuilderPreflightBudgetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.bh = v.common.load_source("budget_builder_host", B / "builder-host")
+
+    def host(self, root):
+        return SimpleNamespace(vendor="antigravity", owner="acct-a", home=root / "builder", clone=root / "clone",
+                               cfg=root / "config", host="buildbox", prefix=lambda: "org.example",
+                               plist=lambda: {"EnvironmentVariables": {"PATH": "/usr/bin:/bin"}})
+
+    def test_sequential_preflight_stages_fit_the_inner_wait(self):
+        bh = self.bh
+        h = self.host(T)
+        # The reported 186 s success and stages near their own bounds; no wall-clock sleep or real vendor.
+        for stages in ((1, 110, 65, 10), (29, 119, 69, 29)):
+            with self.subTest(stages=stages):
+                def run(argv, **kw):
+                    self.assertGreater(kw["timeout"], sum(stages))
+                    return subprocess.CompletedProcess(argv, 0, "ready\n", "")
+                with patch.object(bh, "run", side_effect=run):
+                    self.assertEqual(bh.probe_road(h)[0], "ok")
+        with patch.object(bh, "run", return_value=subprocess.CompletedProcess([], 127, "", "pre-flight timed out")):
+            self.assertEqual(bh.probe_road(h), ("FAIL", "did not run: pre-flight timed out"))
+
+    def test_a_multi_line_refusal_reaches_the_probe_whole(self):
+        # probe_road reads ROAD's last line; an agy refusal can wrap a multi-line exception, its cause at the head
+        with tempfile.TemporaryDirectory(dir=T) as tmp:
+            (Path(tmp) / "vendorlib.py").write_text(
+                "def preflight(vendor, wt=None, check_feature=True):\n"
+                "    return 'agy pre-flight: login pick failed\\nTraceback (most recent call last):\\nKeyError: x'\n")
+            r = subprocess.run([sys.executable, "-I", "-c", self.bh.ROAD, tmp, "antigravity", tmp],
+                               capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.stdout.strip().splitlines()[-1],
+                         "agy pre-flight: login pick failed Traceback (most recent call last): KeyError: x")
+
+    def test_linux_root_wait_includes_preflight_and_model_probes(self):
+        bh = self.bh
+        for models in (False, True):
+            def run(argv, **kw):
+                self.assertGreater(kw["timeout"], 300 + 80 + (480 if models else 0))
+                return subprocess.CompletedProcess(argv, 0, "ready\n", "")
+            with patch.object(bh, "run", side_effect=run), patch.object(bh, "say"):
+                self.assertEqual(bh.probe_as_builder(self.host(T), SimpleNamespace(with_model=models)), 0)
+
+    def test_mac_root_wait_observes_completion_after_all_probes(self):
+        bh = self.bh
+        for models in (False, True):
+            with self.subTest(models=models), tempfile.TemporaryDirectory(dir=T) as tmp:
+                root, clock = Path(tmp), [0]
+                ready_at = 300 + 80 + (480 if models else 0)
+                def run(argv, **kw):
+                    state = "state = running\n" if clock[0] < ready_at else "last exit code = 0\n"
+                    return subprocess.CompletedProcess(argv, 0, state if argv[0:2] == ["launchctl", "print"] else "", "")
+                def sleep(seconds):
+                    clock[0] += seconds
+                with patch.object(bh, "DAEMONS", root / "daemons"), patch.object(bh, "mkdir_as", return_value=True), \
+                        patch.object(bh, "retire_probes"), patch.object(bh, "daemon_state", return_value=(True, False)), \
+                        patch.object(bh, "env_path", return_value="/usr/bin:/bin"), patch.object(bh, "say"), \
+                        patch.object(bh, "run", side_effect=run), patch.dict(sys.modules, time=SimpleNamespace(sleep=sleep)):
+                    self.assertEqual(bh.probe_daemon(self.host(root), SimpleNamespace(with_model=models)), 0)
+                self.assertGreaterEqual(clock[0], ready_at)
+                self.assertFalse(list((root / "daemons").glob("*.plist")))
+
+
 class DispatchPreflightTests(unittest.TestCase):
     """The real fire path's pre-flight routing, then the queue's same-job fallback and breaker fold."""
     @classmethod
@@ -13679,7 +13752,7 @@ python3() {
   esac
 }
 set_fail_class() { qcls=$1; qcode=$2; printf 'CLASS:%s:%s\n' "$1" "$2"; }
-queue_refused() { printf 'REFUSED:%s:%s:%s\n' "$qcls" "$qcode" "${2:-}"; return 0; }
+queue_refused() { printf 'REFUSED:%s:%s:%s\n%s\n' "$qcls" "$qcode" "${2:-}" "$1"; return 0; }
 base_unmerge() { echo BASE-RETURNED; }
 q_done() { echo DONE; }
 queue_claim() { echo CLAIM; }
@@ -13787,6 +13860,43 @@ pick_account() { return 0; }
         self.assertIn("REFUSED:arm:vendor-preflight", r.stdout)
         self.assertNotIn("QUEUE:vendor-fallback", r.stdout)
 
+    def test_agy_preflight_causes_survive_settlement_and_the_next_claim(self):
+        q = self.q
+        for why in ("agy pre-flight: builder sign-in missing", "agy pre-flight: git trust changed",
+                    "agy sandbox probe failed: permission denied"):
+            with self.subTest(why=why):
+                # The fire path says the cause in its run log; the same refusal settles the claimed job.
+                r = self.fire(why)
+                self.assertIn("pre-flight failed on laptop (%s)" % why, r.stdout)
+                e = dict(id="entry", job_id="job", step=1, lease_n=1, state="claimed", claimed_by="laptop",
+                         claimed_at=10, repo="shop", branch="claude/laptop/build", needs=["agy"],
+                         env={"DISPATCH_ARM": "argon-high:2:2099-01-01:0"})
+                op = q.settle_op("shop--build", e, {}, "failed", "arm", "vendor-preflight", why, at=20)
+                entries = {"shop--build": e}
+                changed, result = q.apply_op(entries, json.loads(json.dumps(op)))
+                self.assertTrue(changed, result)
+                self.assertEqual(e["history"][-1]["why"], why)
+                changed, result = q.apply_op(entries, dict(op="claim", key="shop--build", host="buildbox",
+                                                          at=int(e.get("not_before") or 30) + 1, job="next"))
+                self.assertTrue(changed, result)
+                self.assertEqual(e["history"][-1]["why"], why)
+
+    def test_history_reason_is_bounded_and_scrubbed_on_replayed_ops_too(self):
+        q = self.q
+        hold = q.hold_mod()
+        for why, expected in (("line one\nline two", "line one line two"), ("x" * 500, "x" * 300),
+                              ("x" * 301 + " qz-sealed", "vendor-preflight"),
+                              ("ghp_" + "x" * 40, "vendor-preflight")):
+            with self.subTest(why=why):
+                e = dict(lease_n=1, step=1, claimed_by="laptop", claimed_at=10)
+                with patch.object(q.common, "read_registry", return_value=(
+                        {"scopes": {"qz-sealed": {"confidential": True}}}, False)):
+                    a = q._attempt(e, {"why": why}, "failed", "arm", "vendor-preflight", 20)
+                self.assertEqual(a["why"], expected)
+        with patch.object(hold, "leaks", return_value="the scope registry does not read"):
+            self.assertEqual(q._attempt({}, {"why": "unread"}, "failed", "arm", "vendor-preflight", 20)["why"],
+                             "vendor-preflight")
+
     def test_a_judge_that_could_not_judge_keeps_the_draw_and_arm_class(self):
         # a broken build-review is this host's fault: it must trip a breaker, never turn every draw into Opus unseen
         for why in self.unjudged_words():
@@ -13827,6 +13937,7 @@ pick_account() { return 0; }
             self.assertEqual(q.step_counted(e), [])
             attempt = q.step_attempts(e)[-1]
             self.assertEqual((attempt["cls"], attempt["code"]), ("wait", "vendor-preflight"))
+            self.assertEqual(attempt["why"], why)
             self.assertIn(attempt["code"], q.ARM_NOT_RUN)
             moves += [dict(m, at=10 + i, host="laptop") for m in q.op_moves(op, before, e, None)]
         health = qb.fold_moves(moves, now=30)
