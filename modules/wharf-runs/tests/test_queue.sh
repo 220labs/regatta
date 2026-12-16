@@ -773,7 +773,10 @@ echo "  agy-claim-stall: the owner keeps a slot for a slot-share peer's entry ra
 # the peer is this suite's own user (read_peer wants a real one), its row laptop-<user>; the owner a stand-in name
 PH="$HL/Caches/run-seed/peer-holds.json"; QC1=(--cap 1 "${QC[@]:2}")
 qreset; rm_own "$PH"
-me_u=$(id -un); mkdir -p "$T/pshare/$me_u"
+me_u=$(id -un); mkdir -p "$T/pshare/$me_u" "$(cfg_own wharf)"
+python3 -c 'import json, os, sys; from pathlib import Path
+keys = list({str(Path(sys.argv[1]).resolve()), os.path.abspath(sys.argv[1])})
+Path(sys.argv[2]).write_text(json.dumps({"repos": {k: {"github": "example/repo"} for k in keys}, "scopes": {"open": {"repos": ["*"]}}}))' "$T/repo" "$(cfg_own wharf/repos.json)"
 echo "$T/pshare" > "$(cfg_own wharf-runs/slot-share)"
 echo "laptop-$me_u:agy" > "$(cfg_own wharf-runs/features)"
 pub() { printf '{"at": %s, "cap": %s, "runs": [], "slots": %s}\n' "$1" "${3:-3}" "${2:-0}" > "$T/pshare/$me_u/runs.json"; }
@@ -877,7 +880,7 @@ qreset; DISPATCH_QUEUE_NOW=$t0 enq pk-ut --needs agy
 check "$(python3 "$T/peerset.py" "$QB" "$T/pk-ut.json" "laptop-$me_u" 2>/dev/null)" "True True True True True True True True True True True True True True True" \
   "peer_holds_settle: kept passes in a row run the grace; a started run or nothing to take forgets it; it lapses at PEER_GRACE for SKIP; the peer takes it unless a --next, the owner's own Antigravity refusal, a finish, its own -store or no granted need; only a run counts as started"
 qreset; rm_own "$PH" "$T/pshare"
-rm -f "$(cfg_own wharf-runs/slot-share)" "$(cfg_own wharf-runs/features)"
+rm -f "$(cfg_own wharf/repos.json)" "$(cfg_own wharf-runs/slot-share)" "$(cfg_own wharf-runs/features)"
 
 echo "  a sweep's reason rides beside its stamp: written once, kept while it holds, cleared with it (agy-lanes-idle)"
 qreset

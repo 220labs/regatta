@@ -202,15 +202,18 @@ def fleet_hosts(me, builders=False):
     registered, retired, builder_rows = _ref_hosts()
     order += registered + (builder_rows if builders else [])
     mine = (me or "").strip().lower()
+    local = (here() or "").strip().lower()
     legacy = not order and not _ref_held(builders)   # neither a configured nor a registered fleet, stale rows counted
     order += feature_hosts()   # a builder-named one only where BUILDERS (the filter below), as a flagged row
     order += [h for h in ssh_aliases() if h != mine]   # each wharf-runs/ssh peer, as main offered it
     if legacy:
         order += [mine] if mine else []
-    # a builder-named row a fleet list holds stays for the host judging itself (main's eligibility: a builder draws for
-    # the repos its own fences let it carry); only an unflagged row reaches here, a flagged one waits for BUILDERS
+    # a builder-named row a fleet list holds stays only when this host is that row judging itself (never when a peer
+    # judges it by ME in eligibility, or builders=False would let a features-listed builder vouch for itself); only an
+    # unflagged row reaches here, a flagged one waits for BUILDERS
     out = list(dict.fromkeys(h.lower() for h in order if isinstance(h, str) and h.strip() and h.lower() not in retired
-                             and (builders or h.lower() == mine or not h.lower().endswith(BUILDER_SUFFIXES))))
+                             and (builders or (h.lower() == mine and mine == local)
+                                  or not h.lower().endswith(BUILDER_SUFFIXES))))
     # main's order kept: the dispatch host, then each wharf-runs/ssh peer, then the rest of the fleet (a laptop listed
     # first in lighthouse/hosts must not win `--on auto`, probes and `--start` over the build Mac); this host still
     # goes last, as main's "each peer, then H" did, the dispatch host judging itself included
@@ -219,7 +222,7 @@ def fleet_hosts(me, builders=False):
     out.sort(key=lambda h: rank.get(h, len(rank)))   # stable: the rest keep the fleet's order
     if mine in out:
         out = [h for h in out if h != mine] + [mine]
-    elif (mine and mine == (here() or "").lower() and mine not in retired
+    elif (mine and mine == local and mine not in retired
           and (builders or not mine.endswith(BUILDER_SUFFIXES))):
         out.append(mine)
     return out
@@ -265,7 +268,8 @@ def candidates(repo, me):
             # builder-host leaves it off every Antigravity builder's list (the owner's routing confinement): offered
             # there, an agy draw would stand and its build be claimed and held for a person (the build review)
             mine = (me or "").strip().lower()
-            order = [h for h in order if not h.endswith("-antigravity") or h == mine]
+            local = (here() or "").strip().lower()
+            order = [h for h in order if not h.endswith("-antigravity") or (h == mine and mine == local)]
     elif not deciding:   # clone hosts narrow the fleet's order, as before
         allowed = {h.lower() for h in order}
         fleet = [h for h in fleet_hosts(me) if h.lower() in allowed]

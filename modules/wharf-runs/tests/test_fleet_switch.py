@@ -24,7 +24,7 @@ class FleetSwitch(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         for k in list(os.environ):
-            if k in DROP or k.startswith("DISPATCH_"):
+            if k in DROP or k == "CLAUDE_REPOS_JSON" or k.startswith("DISPATCH_"):
                 os.environ.pop(k)
         cls.top = tempfile.TemporaryDirectory()
         cls.root = Path(__file__).resolve().parents[3]
@@ -516,11 +516,15 @@ class FleetSwitch(unittest.TestCase):
 
     def test_a_vendor_draw_counts_no_builder_switched_off(self):
         (self.config / "wharf-runs/features").write_text("skiff-codex:codex\n")
+        (self.config / "wharf").mkdir(parents=True, exist_ok=True)
+        (self.config / "wharf/repos.json").write_text(json.dumps({
+            "repos": {"tide": {"github": "example/tide"}}, "scopes": {"open": {"repos": ["*"]}}}))
         hs = self.q.Hosts(str(self.bare))
         row = {"host": "skiff-codex", "at": self.q.now(), "load": {}, "mem": {}, "limits": {}, "headroom": {}, "slots": {}, "runs": []}
         self.assertEqual(hs.put("skiff-codex", row, refresh=True)[0], "pushed")
-        repo = self.dir / "tide"
-        (repo / ".git").mkdir(parents=True, exist_ok=True)
+        repo = self.dir / "projects" / "tide"
+        repo.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
 
         def fresh():
             return subprocess.run([sys.executable, str(self.bin / "dispatch-queue"), "fresh", "--repo", str(repo),

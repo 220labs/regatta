@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- berth-builder-self-vouch (2026-12-16): `berth.fleet_hosts` (and `candidates`' `-antigravity` confinement filter)
+  keep a builder-suffixed row under `builders=False` (or `antigravity_takes=False`) only when `me == here()`, never
+  when another host judges that row through `dispatch-queue`'s `eligibility(e, me)` (issue [berth-builder-self-vouch]).
+  Before, any `wharf-runs/features`-listed builder row (`<host>-codex`, `<host>-antigravity`) vouched for itself on
+  every host's put, so a vendor put for another tenant's repo or an `agy`-confined repo still passed enqueue and waited
+  unclaimable in the queue instead of being refused at the put (`scope_hosts.py`; `test_fleet_switch.py` and
+  `test_queue.sh`'s `agy-claim-stall` now give their builder-named scratch fixtures an open-scope `repos.json`).
+
 - agy-trust-hooks (2026-12-15): an Antigravity turn's after-turn git trust accepts a mid-turn refresh of a fleet-managed
   hook in the clone's common `hooks/` folder (`pre-push` as a `0755` single-linked regular file matching wharf's
   `pre-push` template, or on a knowledge repo `pre-push-knowledge` and `pre-commit` as the exact symlink to wharf's
