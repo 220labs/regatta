@@ -726,7 +726,8 @@ p = PR([True], [BARE], [SKIPPED + OK_RUN])
 check(wait(p, head="abc12345", contexts=["check"])[0] and p.n == 1, "a draft's skipped run answers nothing; the run behind it does")
 p = PR([True], [BARE], [SKIPPED])
 ok, msg = wait(p, head="abc12345", contexts=["check"])
-check(not ok and "still running" in msg and p.n == 0, "only a skipped run: pending, never a pass")
+check(not ok and "has not been reported" in msg and "still running" not in msg and p.n == 0,
+      "only a skipped run: pending and unreported, never running or a pass")
 p = PR([True], [BARE], [FAILED])
 check(wait(p, head="abc12345", contexts=[]) == (True, "merged") and p.n == 1, "no required context: merged as before")
 check(common.check_state("o/r", "abc12345", ["check"]) == ("failure", "the required check `check` ended failure on abc12345"),

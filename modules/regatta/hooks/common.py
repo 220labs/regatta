@@ -4267,9 +4267,10 @@ def required_contexts(slug, base, tok=None):
 def check_state(slug, sha, contexts, tok=None):
     """("success" | "failure" | "pending", why) for the newest non-skipped check run of each required
     context on sha. A skipped run is a draft's (check.yml skips drafts, and GitHub counts it as passed:
-    automerge.yml's comment); it answers nothing. No run yet is pending: it starts seconds after a push.
-    A context with no check run is read from the commit's statuses: CircleCI reports `ci/circleci: <job>`
-    through the Statuses API, never as a check run (the CI split, 2026-10-27). The name is URL-encoded:
+    automerge.yml's comment); it answers nothing. No run or status yet is pending, but unreported rather
+    than running. A context with no check run is read from the commit's statuses: check-linux on GitHub
+    Actions posts the legacy protected name `ci/circleci: check-linux` through the Statuses API.
+    The name is URL-encoded:
     the space in it made the request invalid, and an unreadable answer reads as pending forever."""
     for ctx in contexts:
         q = urllib.parse.quote(ctx, safe="")
@@ -4282,6 +4283,9 @@ def check_state(slug, sha, contexts, tok=None):
                 continue
             if state in ("failure", "error"):
                 return "failure", f"the required check `{ctx}` ended {state} on {sha[:8]}"
+            if state is None:
+                share = "; check-linux (GitHub Actions) reports this protected context" if ctx == "ci/circleci: check-linux" else ""
+                return "pending", f"the required check `{ctx}` has not been reported on {sha[:8]}{share}"
             return "pending", f"the required check `{ctx}` is still running on {sha[:8]}"
         if run.get("status") != "completed":
             return "pending", f"the required check `{ctx}` is still running on {sha[:8]}"
@@ -4365,6 +4369,17 @@ def job_not_started(job, annotations=(), queue_bound=None, now=None):
     return "queued %d min with no runner taking it" % (waited // 60)
 
 
+def _pending_check_message(why, cur, waited):
+    """A pending merge's next action, using the last PR read to explain an unasked Linux share."""
+    if "has not been reported" in why:
+        labels = {(l or {}).get("name") for l in cur.get("labels") or []}
+        if "`ci/circleci: check-linux`" in why and HOLD["name"] in labels and CI_ASKED["name"] not in labels:
+            why += "; the Linux share skipped a held PR without `ci-asked`"
+        return f"{why} after {waited} s; run `check <worktree> --ci --ci-full` to ask for the required checks"
+    armed = "armed" if cur.get("auto_merge") else "not armed"
+    return f"{why} after {waited} s; automerge ({armed}) lands it when the check passes"
+
+
 def merge_pr_waiting(slug, number, tok=None, automerge=False, wait=AUTOMERGE_WAIT, poll=10, sleep=None,
                      head=None, contexts=None, before_put=None):
     """merge_pr, with a refusal read back before it counts — bin/pr merge's and sparks'.
@@ -4375,7 +4390,8 @@ def merge_pr_waiting(slug, number, tok=None, automerge=False, wait=AUTOMERGE_WAI
     check-scope landing review). A failed check refuses at once; a pending one is polled every `poll`
     s up to `wait` s, a merge automerge made meanwhile counted, and then refused with "still running":
     the caller reports that automerge lands it when the check passes (the check takes 40–90 min on a
-    loaded runner, past what a session's one call may wait).
+    loaded runner, past what a session's one call may wait). An unreported check stays pending too,
+    but the refusal asks for CI, explaining a held PR's skipped Linux share without promising a merge.
 
     A repo with automerge.yml and a required `check`: a token that is no admin (a machine account's) is
     refused while the check runs, and automerge launches the PR when it passes, about a minute
@@ -4420,8 +4436,7 @@ def merge_pr_waiting(slug, number, tok=None, automerge=False, wait=AUTOMERGE_WAI
             if waited >= wait:
                 if refused and not read:
                     return False, refused   # the last read failed: never the line that promises automerge
-                armed = "armed" if cur.get("auto_merge") else "not armed"
-                return False, f"{why} after {waited} s; automerge ({armed}) lands it when the check passes"
+                return False, _pending_check_message(why, cur, waited)
             sleep(poll)
             waited += poll
     if refused:

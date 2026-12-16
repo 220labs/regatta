@@ -77,8 +77,11 @@ if os.environ.get("PR_MERGE_HTTP0"):   # the merge PUT got no answer in time (co
 elif "PR_MERGE_REFUSED" in os.environ:   # GitHub refused the merge PUT in its own words (issue [merge-pending-check])
     pr.common.merge_pr_waiting = lambda slug, n, tok=None, automerge=False, **kw: (
         print("MERGE TRIED") or (False, os.environ["PR_MERGE_REFUSED"]))
-elif not os.environ.get("PR_MOVED"):
+elif not (os.environ.get("PR_MOVED") or os.environ.get("PR_CHECK_WAIT")):
     pr.common.merge_pr_waiting = lambda slug, n, tok=None, automerge=False, **kw: (print("MERGE CALLED") or (True, "ok"))
+if os.environ.get("PR_CHECK_WAIT"):
+    _wait = pr.common.merge_pr_waiting
+    pr.common.merge_pr_waiting = lambda *a, **k: _wait(*a, **k, wait=0)
 pr.common.required_contexts = lambda slug, base, tok=None: []
 if os.environ.get("PR_BOARD_CHECK"):   # a required check not green on the head: pending, failed, or a job GitHub never started
     _st = os.environ["PR_BOARD_CHECK"]
@@ -97,6 +100,8 @@ if os.environ.get("PR_BOARD_CHECKS"):   # per-context check-runs/status answers 
     pr.never_started = lambda slug, sha, ctx, tok: None
     _bapi = pr.common.api
     def _board_api(m, path, *a, **k):
+        if m == "GET" and path == "/repos/o/r/pulls/7":
+            return 200, dict(pull)
         if m == "GET" and "/check-runs?check_name=" in path:
             name = _up.unquote(path.split("check_name=", 1)[1].split("&", 1)[0])
             st = _mc.get(name, "absent")
@@ -312,6 +317,50 @@ PR_HEAD=$(g rev-parse HEAD) PR_MERGE_REFUSED='At least 1 approving review is req
 has "$T/review-merge.out" "pr: merge refused — At least 1 approving review is required." "any other refusal: still merge refused"
 PR_HEAD=$(g rev-parse HEAD) PR_MERGE_REFUSED='' run "$T/empty-merge.out" merge
 has "$T/empty-merge.out" "pr: merge refused — GitHub gave no reason" "an empty refusal says so, never an empty reason"
+# Exercise the real check reader and merge wait: an unposted required context has no job to wait for.
+for state in pending absent; do
+  PR_CHECK_WAIT=1 PR_BOARD_CHECKS="{\"ci/circleci: check-linux\":\"$state\"}" run "$T/check-$state.out" merge
+  has "$T/check-$state.out" "pr: NOT merged — " "a $state required status refuses the merge"
+  has "$T/check-$state.out" 'ci/circleci: check-linux' "  the protected context keeps its name"
+  lacks "$T/check-$state.out" "API PUT" "  no unchecked merge is attempted"
+done
+has "$T/check-pending.out" "is still running" "a posted pending status is running"
+has "$T/check-absent.out" "has not been reported" "an absent status is unreported"
+has "$T/check-absent.out" "check-linux (GitHub Actions" "  the share is named for its Actions road"
+has "$T/check-absent.out" 'check <worktree> --ci --ci-full' "  ask for the missing required check in full mode"
+lacks "$T/check-absent.out" "still running" "  never claims a missing check is running"
+lacks "$T/check-absent.out" "lands it when" "  never promises automerge without a reported check"
+PR_CHECK_WAIT=1 PR_LABELED=1 PR_BOARD_CHECKS='{"ci/circleci: check-linux":"absent"}' run "$T/check-held.out" merge
+has "$T/check-held.out" "the Linux share skipped a held PR" "a held PR without ci-asked explains the skip"
+has "$T/check-held.out" 'check <worktree> --ci --ci-full' "  naming the full CI asker"
+PR_CHECK_WAIT=1 PR_LABELED=1 PR_ASKED=1 PR_BOARD_CHECKS='{"ci/circleci: check-linux":"absent"}' run "$T/check-asked.out" merge
+lacks "$T/check-asked.out" "skipped a held PR" "a held PR already asked for CI is not called skipped"
+has "$T/check-asked.out" "has not been reported" "  it still reports the missing status"
+if [ -f "$CR" ]; then
+  python3 - "$CR" "$R" "$T/check-absent.out" "$T/check-held.out" "$T/check-asked.out" > "$T/check-recovery.out" 2>&1 <<'PY'
+import importlib.util, os, re, shlex, sys
+from pathlib import Path
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location("check_ci", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+for path in sys.argv[3:]:
+    command = re.search(r"run `(check [^`]+)`", Path(path).read_text()).group(1)
+    args = shlex.split(command)
+    with patch.dict(os.environ, {"CHECK_CI_FULL": "1" if "--ci-full" in args else ""}):
+        ci = m.CI(Path(sys.argv[2]), Path(path).parent, 1, False)
+    assert not ci.round, (command, "recovery outside finish must ask for full CI")
+    calls = []
+    ci.gh = lambda *a, **k: calls.append(a)
+    pull = {"number": 7, "labels": [{"name": m.CI_ROUND}, {"name": "hold"}]}
+    ci.round_label(pull)
+    assert ("pr", "edit", "7", "--remove-label", m.CI_ROUND) in calls, calls
+    rows = [{"name": m.ROUND_CTX, "bucket": "pass"}]
+    assert ci.judged_names([m.LINUX_CTX], rows) == [m.LINUX_CTX], command
+print("full recovery requests the protected Linux context")
+PY
+  check "$?" 0 "the suggested recovery selects full CI and removes a previous round label"
+  has "$T/check-recovery.out" "full recovery requests the protected Linux context" "  a round green cannot replace the required check"
+fi
 PR_HEAD=0123456789abcdef run "$T/stale-head.out" merge
 has "$T/stale-head.out" "pr: NOT merged — the PR's head 01234567 is not this HEAD" "pr merge refuses when GitHub's head is not the HEAD it judged"
 lacks "$T/stale-head.out" "MERGE CALLED" "  before asking GitHub to merge"

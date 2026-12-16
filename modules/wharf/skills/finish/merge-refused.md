@@ -2,6 +2,13 @@
 
 Part of the finish skill (`SKILL.md` beside this file). Read at step 11.4 when `pr merge` prints `NOT merged — …` or `merge refused — …`.
 
+**`pr merge` refuses with `NOT merged — the required check … has not been reported`**: ask for it with
+`check <worktree> --ci --ci-full`, then retry the merge once it passes. The full ask requests the protected
+context; a round can pass as `check-linux: round` while the required context remains unreported. A PR labelled
+`hold` without `ci-asked` skips the Linux share until that ask. `check-linux` runs on GitHub Actions under
+the legacy protected context `ci/circleci: check-linux`; that name is no reason to wait on CircleCI.
+An unreported check has no running job to wait for, so do not report that automerge will land it yet.
+
 **`pr merge` refuses with `NOT merged — the required check … is still running`**, or with GitHub's own pending
 words (`NOT merged — Required status check "…" is in progress.` or `… is expected.`; landing-ci-reds) (since
 2026-10-23: it waits for the base's required checks on the head before merging, as the

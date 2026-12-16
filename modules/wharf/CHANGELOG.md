@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `pr merge` reports an unposted required check as `NOT merged`, with `check --ci --ci-full` as the next action.
+  The finish skill distinguishes it from running CI and explains check-linux's legacy protected context name.
+
 - Traps files merge by bullet in tended clones and under `pr restack`, through their own `merge=traps`
   driver; two edits of one rule conflict, and so does a rule one side retired and the other changed.
   Uncertain merges and unpaired rewrites take git's plain merge, never union, and so does a clone

@@ -3969,6 +3969,8 @@ def main():
                 # R11: GitHub merged nothing, as the PUT named the head the check judged; the newer head is someone's
                 # push after it (a host back after losing its claim, an owner's fix), never this landing's to merge
                 sys.exit(f"pr: NOT merged — {msg}. Fetch and read the PR's new head before any landing.")
+            if "has not been reported" in msg:
+                sys.exit(f"pr: NOT merged — {msg}")
             if "still running" in msg or PENDING_REFUSAL_RE.search(msg):
                 sys.exit(f"pr: NOT merged — {msg}" + ("" if has_am else "; no automerge.yml on the base: run `pr merge` again once it passes"))
             sys.exit(f"pr: merge refused — {msg or 'GitHub gave no reason'}")

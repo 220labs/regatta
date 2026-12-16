@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Required checks with no run or status stay pending as unreported. The merge wait names check-linux's
+  GitHub Actions road and asks for full CI (`--ci --ci-full`), explaining a held PR's skip without promising automerge.
+
 - `common.builder_tenancy_refusal` puts one shared tenancy rule in the core for `builder-host` and `account-tokens`:
   confined-only tenant entries count as members on every host except a node's routing-only `agy-routing`,
   owner-tenant confinement resolves against `open_scope_repos` (including the vault repo), and `confine` keeps its
