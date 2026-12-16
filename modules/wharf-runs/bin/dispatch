@@ -6100,6 +6100,20 @@ arm_redraw() {
   exit 1
 }
 
+# An agy pre-flight refused because the owner's fence could not say (fence-unsure-is-wait): its publication's
+# unknowns, `owner's fence: … limits unknown …` and a missing routing verdict, or, off a builder row only, the owner
+# host's own pick (`limits unknown (…)` right after the prefix: there the pick is the owner's limits judge). On a
+# builder row (wharf-runs/only) that bare form is the builder's own account tool failing before the fence is read, a
+# fault of its arm. Never the builder's own faults either (`own login: limits unknown (builder agy home missing)` and
+# the like), which keep the arm class and its breaker, nor a pick's joined list of logins.
+owner_unsure() {
+  case "$1" in
+    *"agy pre-flight: owner's fence: "*"limits unknown"*|*"agy pre-flight: "*"owner routing verdict unavailable"*) return 0;;
+    *"agy pre-flight: limits unknown"*) [ ! -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ];;
+    *) return 1;;
+  esac
+}
+
 # The vendor-neutral build loop. Exit 3 is pre-flight only; no vendor has run.
 run_vendor() {
   local vrc why vflags=() menv=() claude_only="" coin=""
@@ -6124,6 +6138,16 @@ run_vendor() {
     0|2|3|4) ;;
     *) why="pre-flight could not tell (exit $vrc): $why"; vrc=4;;
   esac
+  # The owner's missing answer says nothing about this builder's arm (owner_unsure): it waits, skipping this host the
+  # hour as a spent login does (a pinned entry would otherwise be claimed again at every sweep, no breaker bounding it).
+  # Exit 3 is classed in the draw-stands road below, so the owner's draw-override `claude` keeps its Opus fallback; exit
+  # 2 carries no agy pre-flight words today (run-vendor prints them on 3, typed or drawn), so this road is defensive.
+  if [ "$vrc" = 2 ] && owner_unsure "$why"; then
+    set_fail_class wait vendor-owner-unsure
+    queue_refused "vendor build waits: its owner fence could not say on $self_host ($why)" skip \
+      || echo "FAILED: owner fence could not say ($why); the next step waits for a run to end"
+    exit 1
+  fi
   # a claimed entry whose drawn arm is dead or owes a re-draw goes back before the draw-stands road (arm_redraw)
   if [ "$vrc" = 3 ] && [ -z "${vendor_cancel_why:-}" ] && [ -n "${arm_dead:-}" ] && [ -n "$fromq" ]; then arm_redraw; fi
   # These are branch-state reads, not broken vendor arms. Only the Claude build prompt acts on them;
@@ -6143,9 +6167,10 @@ run_vendor() {
     # A login past its limits (agybuild's preflight words for LimitsSpent) skips this host the hour, pinned here or not,
     # as a pick past its limits does, or a vendor limit's held pin re-claims it at every sweep until the reset (account-drain S5);
     # its class is S5's after-turn limit's, a wait (vendor_limit_op), never an arm end of the pre-flight (queue-no-eat S4)
-    local lsk=""
-    case "$why" in *"agy pre-flight: usage limit: "*) lsk=skip;; esac
-    if [ -n "$lsk" ]; then set_fail_class wait vendor-limit; else set_fail_class arm vendor-preflight; fi
+    local lsk="" lcode=""
+    case "$why" in *"agy pre-flight: usage limit: "*) lsk=skip; lcode=vendor-limit;; esac
+    if [ -z "$lsk" ] && owner_unsure "$why"; then lsk=skip; lcode=vendor-owner-unsure; fi
+    if [ -n "$lsk" ]; then set_fail_class wait "$lcode"; else set_fail_class arm vendor-preflight; fi
     queue_refused "vendor build waits: its pre-flight failed on $self_host ($why); the draw stands" "$lsk" \
       || echo "FAILED: vendor pre-flight failed ($why); the draw stands, so the next step waits for a run to end"
     exit 1

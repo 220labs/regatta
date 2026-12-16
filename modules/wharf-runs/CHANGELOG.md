@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fence-unsure-is-wait (2026-12-16): dispatch classes an Antigravity pre-flight refused because the owner's fence could
+  not say (its routing verdict unavailable, its `limits unknown` forms) as `wait:vendor-owner-unsure`, drawn or typed,
+  with this host's hour skip. These pre-start waits never strike builder breakers or mark the step's arm as run; the
+  owner's draw-override `claude` keeps its Opus fallback; definite fence refusals, usage limits and the builder's own
+  faults (`own login: limits unknown (…)`, and on a builder row its account pick failing) keep their classes.
 - agy-why-drain-lift (2026-12-16): slot-share publication preserves the judge's numeric drain-line reason for an
   eligible Antigravity row. The sanitizer still refuses free text in that phrase; real-judge cases cover `on` and
   `advise`, build and landing lifts, and local and fleet run counts.

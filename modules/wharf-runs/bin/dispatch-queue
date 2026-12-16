@@ -19514,7 +19514,7 @@ def redraw_op(qid, k, e, t):
 
 
 # a ledger attempt whose arm never ran (a vendor pre-flight's hand-back, a replaced or cancelled reservation): no step's arm
-ARM_NOT_RUN = ("vendor-preflight", "replaced", "cancelled", "arm-redrawn")
+ARM_NOT_RUN = ("vendor-preflight", "vendor-owner-unsure", "replaced", "cancelled", "arm-redrawn")
 
 
 def redraw_shape(qid, e, env0, new, name, agent, needs, need, out):

@@ -13757,11 +13757,12 @@ class DispatchPreflightTests(unittest.TestCase):
         cls.q = v.common.load_source("arm_trip_queue", B / "dispatch-queue")
         cls.qb = v.common.load_source("arm_trip_blame", B / "queue_blame.py")
         source = (B / "dispatch").read_text()
-        preflight = source.split("run_vendor() {", 1)[1].split('  if [ "$vrc" = 4 ]; then', 1)[0]
-        cls.fire_source = "run_vendor() {" + preflight + "}\nrun_vendor\n"
+        preflight = source.split("run_vendor() {", 1)[1].split('  record_dispatched || exit 1', 1)[0]
+        unsure = "owner_unsure() {" + source.split("owner_unsure() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+        cls.fire_source = unsure + "run_vendor() {" + preflight + "}\nrun_vendor\n"
 
     def fire(self, why, *, cancelled=False, fallback_rc=0, preflight_rc=3, fromq=None, config=None, harness="",
-             qpin=""):
+             qpin="", override=""):
         # Everything up to the pre-flight's answer is stood in; run_vendor's routing is the checked-in shell.
         script = r'''
 here=/fixture; Q=/queue; wt=/fixture/worktree; fromq=${FROMQ-fleet:shop--build}
@@ -13774,7 +13775,7 @@ spawn_back() { exit 96; }
 python3() {
   case "$1" in
     "$here/bin/run-vendor") printf '%s\n' "$WHY" >&2; return "$PREFLIGHT_RC";;
-    "$here/bin/buildercoin.py") case "$2" in fallback) printf '%s\n' opus-high:3:2099-01-01:0;; *) printf '%s\n' none;; esac;;
+    "$here/bin/buildercoin.py") case "$2" in fallback) printf '%s\n' opus-high:3:2099-01-01:0;; *) printf '%s\n' "${OVERRIDE:-none}";; esac;;
     "$Q") printf 'QUEUE:%s\n' "$2"; return "$FALLBACK_RC";;
     *) exit 97;;
   esac
@@ -13789,7 +13790,7 @@ start_floor_gate() { echo "FLOOR:$1"; }
 pick_account() { return 0; }
 '''
         env = dict(os.environ, WHY=why, CANCELLED=str(int(cancelled)), FALLBACK_RC=str(fallback_rc),
-                   PREFLIGHT_RC=str(preflight_rc), TMPDIR=str(T), HARNESS=harness, QPIN=qpin)
+                   PREFLIGHT_RC=str(preflight_rc), TMPDIR=str(T), HARNESS=harness, QPIN=qpin, OVERRIDE=override)
         if fromq is not None:
             env["FROMQ"] = fromq
         if config is not None:
@@ -13819,6 +13820,100 @@ pick_account() { return 0; }
         return self.judged_words([(self.rv.redesign_stands, 1, tb), (self.rv.redesign_stands, 2, "unread"),
                                   (self.rv.parked_stands, 1, tb),
                                   (self.rv.parked_stands, 2, "build-review: /fixture is no git checkout", "")])
+
+    def agy_preflight_word(self, exc):
+        ab = v.agybuild
+        with patch.object(ab, 'builder_wall', return_value=None), \
+                patch.object(ab.agy, 'sandbox_flag', return_value=None), patch.object(ab, 'identity', side_effect=exc):
+            return ab.preflight('/fixture/worktree', 'gemini-3-pro')
+
+    def row_config(self, builder):
+        # an explicit config dir: the owner host's (no wharf-runs/only) or a builder row's, never the suite's shared one
+        cfg = Path(tempfile.mkdtemp(dir=T))
+        (cfg / "wharf-runs").mkdir()
+        if builder:
+            (cfg / "wharf-runs" / "only").write_text("agy\n")
+        return cfg
+
+    def test_a_builders_own_account_pick_failure_keeps_the_arm_class(self):
+        # on a builder row the bare `limits unknown (…)` is its own account tool failing before the owner's fence is
+        # read (agybuild.identity): a fault of its arm, which strikes the breaker; the owner host's same words wait
+        builder, owner = self.row_config(True), self.row_config(False)
+        for reason in ('limits unknown (account pick --provider antigravity failed: TimeoutExpired)',
+                       'limits unknown (account pick --provider antigravity returned unreadable JSON)',
+                       'limits unknown (account pick exit 137)'):
+            why = 'vendor pre-flight fallback: ' + self.agy_preflight_word(v.agybuild.LimitsHeld(reason))
+            for cfg, want in ((builder, 'CLASS:arm:vendor-preflight'), (owner, 'CLASS:wait:vendor-owner-unsure')):
+                with self.subTest(reason=reason, builder=cfg is builder):
+                    r = self.fire(why, config=cfg)
+                    self.assertEqual(re.findall(r'^CLASS:.*$', r.stdout, re.M), [want], r.stdout + r.stderr)
+
+    def test_an_owner_who_could_not_say_waits_on_both_preflight_roads(self):
+        reasons = ['owner routing verdict unavailable', "owner's fence: owner routing verdict unavailable",
+                   'limits unknown', 'limits unknown (owner account check refused)']
+        reasons += ["owner's fence: limits unknown" + tail for tail in (
+            '', ' (scope registry unreadable)', ' (worktree repo key unknown)',
+            ' (owner publication missing or stale)', ' (no owner slot-share Antigravity publication)',
+            ' (owner slot-share Antigravity publication is stale or missing timestamp)',
+            ' (routing verdict is stale or missing)', ' (owner slot-share has no routing verdict for shop)',
+            ' (routing verdict refused)', ' (authorized login identity missing)',
+            " (an authorized login's limits verdict does not read)")]
+        owner = self.row_config(False)   # the bare forms are the owner host's own pick; a builder's: the case above
+        for reason in reasons:
+            why = self.agy_preflight_word(v.agybuild.LimitsHeld(reason))
+            # run-vendor prints agy's words on exit 3, drawn or typed (harness agy); exit 2 is the defensive road
+            for rc, harness in ((3, ''), (3, 'agy'), (2, 'agy')):
+                with self.subTest(reason=reason, rc=rc, harness=harness):
+                    r = self.fire('vendor pre-flight fallback: ' + why if rc == 3 else why,
+                                  preflight_rc=rc, harness=harness, config=owner)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertEqual(re.findall(r'^CLASS:.*$', r.stdout, re.M), ['CLASS:wait:vendor-owner-unsure'])
+                    # the hour's skip on this host: a pinned entry is not claimed again at every sweep
+                    self.assertIn('REFUSED:wait:vendor-owner-unsure:skip', r.stdout)
+                    self.assertNotIn('QUEUE:vendor-fallback', r.stdout)
+
+    def test_the_owners_claude_override_keeps_its_fallback_when_the_owner_could_not_say(self):
+        why = self.agy_preflight_word(v.agybuild.LimitsHeld("owner's fence: limits unknown (routing verdict is stale or missing)"))
+        r = self.fire('vendor pre-flight fallback: ' + why, override='claude')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('QUEUE:vendor-fallback', r.stdout)
+        self.assertNotIn('vendor-owner-unsure', r.stdout)
+
+    def test_a_real_owner_no_and_usage_limit_keep_their_classes(self):
+        # the builder's own faults (its sign-in, its agy home, its account tool) and a pick's joined list keep the arm
+        # class: a broken builder still strikes its breaker
+        for reason, exc in (("owner's fence: confined to another repo", v.agybuild.LimitsHeld),
+                            ('5h 97% ≥ 90% (window hard ceiling)', v.agybuild.LimitsSpent),
+                            ('own login: limits unknown (builder agy home missing)', v.agybuild.LimitsHeld),
+                            ("own login: limits unknown (this home's sign-in is not an authorized login)", v.agybuild.LimitsHeld),
+                            ('own login: limits unknown (no window figures)', v.agybuild.LimitsHeld),
+                            ('acct-a: 5h 97% ≥ 90% (window hard ceiling); acct-b: limits unknown (no window figures)',
+                             v.agybuild.LimitsHeld)):
+            why = self.agy_preflight_word(exc(reason))
+            for rc, harness in ((3, ''), (3, 'agy'), (2, 'agy')):
+                with self.subTest(reason=reason, rc=rc, harness=harness):
+                    r = self.fire(why, preflight_rc=rc, harness=harness)
+                    cls, code = ('wait', 'vendor-limit') if rc == 3 and exc is v.agybuild.LimitsSpent else ('arm', 'vendor-preflight')
+                    self.assertEqual(re.findall(r'^CLASS:.*$', r.stdout, re.M), ['CLASS:%s:%s' % (cls, code)])
+
+    def test_repeated_owner_unknowns_never_strike_a_breaker_or_take_an_arm_trial(self):
+        q, qb = self.q, self.qb
+        r = self.fire(self.agy_preflight_word(v.agybuild.LimitsHeld("owner's fence: owner routing verdict unavailable")))
+        cls, code = re.search(r'^CLASS:([^:]+):([^\n]+)$', r.stdout, re.M).groups()
+        self.assertIn(code, q.ARM_NOT_RUN)
+        state, entries = qb.new_state(), {}
+        for n in range(1, 5):
+            k, host = 'shop--build-%d' % n, 'laptop-antigravity'
+            e = entries[k] = {'kind': 'build', 'history': []}
+            self.assertEqual(qb.mark_trial(state, k, n, host, 'build', 'agy', n * 10), [])
+            attempt = {'n': n, 'host': host, 'arm': 'agy', 'kind': 'build:agy', 'outcome': 'failed', 'cls': cls, 'code': code}
+            e['history'].append(attempt)
+            effects = qb.settle_entry(state, entries, k, e, attempt, n * 10 + 1)
+            self.assertFalse(effects['breaker_trips'])
+            self.assertNotIn('arm_trial', attempt)
+            self.assertEqual(q.step_counted(e), [])
+            for h in (host, '*'):
+                self.assertEqual(qb.breaker(state, h, 'arm:agy', n * 10 + 1), 'closed')
 
     def test_claude_only_words_override_a_standing_draw(self):
         for why in self.branch_words() + ["answers wait for this branch, which a Claude run applies"]:
