@@ -7231,7 +7231,18 @@ if mode=='build' and os.environ.get('RENDER_IN_TURN'):
 if review and os.environ.get('REVIEW_WRITES'): f.write_text('reviewer wrote\n')
 if mode=='build' and os.environ.get('PLANT_HOOK'):
     gd=subprocess.run(['git','rev-parse','--path-format=absolute','--git-common-dir'],capture_output=True,text=True).stdout.strip()
-    hook=pathlib.Path(gd)/'hooks/pre-push'; hook.parent.mkdir(exist_ok=True); hook.write_text('#!/bin/sh\nexit 0\n')
+    hook=pathlib.Path(gd)/'hooks/pre-push'; hook.parent.mkdir(exist_ok=True); hook.write_text('#!/bin/sh\nexit 0\n'); hook.chmod(0o755)
+if mode=='build' and os.environ.get('REFRESH_HOOK_TO_TEMPLATE'):
+    gd=subprocess.run(['git','rev-parse','--path-format=absolute','--git-common-dir'],capture_output=True,text=True).stdout.strip()
+    hook=pathlib.Path(gd)/'hooks/pre-push'; hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes(pathlib.Path(os.environ['REFRESH_HOOK_TO_TEMPLATE']).read_bytes()); hook.chmod(0o755)
+if mode=='build' and os.environ.get('EDIT_HOOK'):
+    gd=subprocess.run(['git','rev-parse','--path-format=absolute','--git-common-dir'],capture_output=True,text=True).stdout.strip()
+    hook=pathlib.Path(gd)/'hooks/pre-push'; hook.write_bytes(hook.read_bytes()+b'\n# edited mid-turn\n'); hook.chmod(0o755)
+if mode=='build' and os.environ.get('PLANT_FOREIGN_TEMPLATE_HOOK'):
+    gd=subprocess.run(['git','rev-parse','--path-format=absolute','--git-common-dir'],capture_output=True,text=True).stdout.strip()
+    hook=pathlib.Path(gd)/'hooks/post-checkout'; hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes(pathlib.Path(os.environ['PLANT_FOREIGN_TEMPLATE_HOOK']).read_bytes()); hook.chmod(0o755)
 if mode=='build' and os.environ.get('PLANT_UNREADABLE_HOOK'):
     gd=subprocess.run(['git','rev-parse','--path-format=absolute','--git-common-dir'],capture_output=True,text=True).stdout.strip()
     hooks=pathlib.Path(gd)/'hooks'; hooks.mkdir(exist_ok=True)
@@ -8618,11 +8629,223 @@ class AntigravityTests(unittest.TestCase):
         r=self.launch(PLANT_HOOK='1'); self.assertEqual(r.returncode,1,r.stdout+r.stderr)
         state=json.loads(self.record.read_text())
         self.assertEqual(state['outcome'],'held',r.stdout+r.stderr)
-        self.assertIn('config or hooks',state['end_reason'])
+        self.assertIn("an agy turn changed the git dir's config or hooks",state['end_reason'])
         self.assertEqual([json.loads(l)['mode'] for l in self.audit.read_text().splitlines()],['build'])
         pushed=subprocess.run(['git','-C',str(self.wt),'rev-parse','--verify','-q','refs/remotes/origin/claude/laptop/build'],
                               capture_output=True,text=True).stdout.strip()
         self.assertNotEqual(pushed,v.git(self.wt,'rev-parse','HEAD'),'nothing pushed after the held turn')
+
+    def test_hook_refreshed_mid_turn_to_template_is_accepted(self):
+        tpl_dir = B.parents[1] / 'wharf/templates/code/git-hooks'
+        pp_tpl = tpl_dir / 'pre-push'
+        ppk_tpl = tpl_dir / 'pre-push-knowledge'
+        pck_tpl = tpl_dir / 'pre-commit-knowledge'
+        gd = Path(v.git(self.wt, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
+        hook = gd / 'hooks/pre-push'
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        # Stale hook before the turn; a host sweep refreshes it mid-turn to wharf's template and agybuild.turn accepts.
+        hook.write_text('#!/bin/sh\n# stale hook\nexit 1\n')
+        hook.chmod(0o755)
+        with patch.dict(os.environ, REFRESH_HOOK_TO_TEMPLATE=str(pp_tpl)):
+            res = v.turn('antigravity', self.wt, 'build it')
+        self.assertEqual(res['last_answer'], 'built')
+        self.assertEqual(hook.read_bytes(), pp_tpl.read_bytes())
+        # Absent hooks/ folder created mid-turn with wharf's template is accepted too.
+        __import__('shutil').rmtree(gd / 'hooks')
+        t_absent = v.agybuild.git_trust(self.wt)
+        (gd / 'hooks').mkdir(mode=0o755)
+        hook.write_bytes(pp_tpl.read_bytes()); hook.chmod(0o755)
+        self.assertFalse(v.agybuild.git_trust_tainted(t_absent, v.agybuild.git_trust(self.wt)))
+        # A knowledge repo accepts pre-push-knowledge (0o755 regular file) and pre-commit linked to pre-commit-knowledge.
+        orig_reg = Path(os.environ['CLAUDE_REPOS_JSON']).read_text()
+        try:
+            Path(os.environ['CLAUDE_REPOS_JSON']).write_text(json.dumps({
+                'repos': {'vault': {'path': str(self.repo), 'knowledge': True}},
+                'scopes': {'open': {'repos': ['*']}}}))
+            hook.write_text('#!/bin/sh\n# old knowledge hook\nexit 0\n'); hook.chmod(0o755)
+            t_k0 = v.agybuild.git_trust(self.wt)
+            hook.write_bytes(ppk_tpl.read_bytes()); hook.chmod(0o755)
+            pc = gd / 'hooks/pre-commit'
+            pc.symlink_to(pck_tpl)
+            self.assertFalse(v.agybuild.git_trust_tainted(t_k0, v.agybuild.git_trust(self.wt)))
+            pc.unlink()
+        finally:
+            Path(os.environ['CLAUDE_REPOS_JSON']).write_text(orig_reg)
+        # atlas/vault configuration (when repos.json does not list the vault) marks a knowledge repo the same way.
+        vault_cfg = Path(os.environ['REGATTA_CONFIG']) / 'atlas/vault'
+        vault_cfg.parent.mkdir(parents=True, exist_ok=True)
+        vault_cfg.write_text('vault\n' + str(self.repo) + '\n')
+        try:
+            hook.write_text('#!/bin/sh\n# old vault hook\nexit 0\n'); hook.chmod(0o755)
+            t_v0 = v.agybuild.git_trust(self.wt)
+            hook.write_bytes(ppk_tpl.read_bytes()); hook.chmod(0o755)
+            self.assertFalse(v.agybuild.git_trust_tainted(t_v0, v.agybuild.git_trust(self.wt)))
+        finally:
+            vault_cfg.unlink(missing_ok=True)
+        # A hard link to an unchanged hook that goes away (nlink 2 to 1) changes nothing git runs: accepted.
+        hook.write_text('#!/bin/sh\n# a custom hook, not the template\nexit 0\n'); hook.chmod(0o755)
+        extra = self.wt / 'pre-push-link'
+        os.link(hook, extra)
+        t_linked = v.agybuild.git_trust(self.wt)
+        extra.unlink()
+        self.assertFalse(v.agybuild.git_trust_tainted(t_linked, v.agybuild.git_trust(self.wt)), 'lost hard link')
+        # Only the template checkout's working tree vouches, never a ref in its git dir, which another agy turn
+        # building regatta may write: origin/main ahead of the checked-out template (or a planted
+        # refs/heads/origin/main shadowing it) holds the turn.
+        src_origin = self.root / 'regatta-origin.git'
+        src_clone = self.root / 'regatta-main'
+        self.assertEqual(cmd('git', 'init', '--bare', src_origin).returncode, 0)
+        self.assertEqual(cmd('git', 'init', '-b', 'main', src_clone).returncode, 0)
+        rel_pp = Path('modules/wharf/templates/code/git-hooks/pre-push')
+        (src_clone / rel_pp).parent.mkdir(parents=True)
+        (src_clone / rel_pp).write_text('#!/bin/sh\n# older checked-out template\nexit 0\n')
+        self.assertEqual(cmd('git', '-C', src_clone, 'add', '.').returncode, 0)
+        self.assertEqual(cmd('git', '-C', src_clone, 'commit', '-qm', 'v1').returncode, 0)
+        self.assertEqual(cmd('git', '-C', src_clone, 'remote', 'add', 'origin', src_origin).returncode, 0)
+        self.assertEqual(cmd('git', '-C', src_clone, 'push', '-q', 'origin', 'main').returncode, 0)
+        src_peer = self.root / 'regatta-peer'
+        self.assertEqual(cmd('git', 'clone', '-q', src_origin, src_peer).returncode, 0)
+        (src_peer / rel_pp).write_bytes(pp_tpl.read_bytes())
+        self.assertEqual(cmd('git', '-C', src_peer, 'commit', '-qam', 'v2').returncode, 0)
+        self.assertEqual(cmd('git', '-C', src_peer, 'push', '-q', 'origin', 'main').returncode, 0)
+        self.assertEqual(cmd('git', '-C', src_clone, 'fetch', '-q', 'origin', 'main').returncode, 0)
+        with patch.dict(os.environ, REGATTA_HOME=str(src_clone)):
+            hook.write_text('#!/bin/sh\n# stale before sweep\nexit 0\n'); hook.chmod(0o755)
+            t_b = v.agybuild.git_trust(self.wt)
+            hook.write_bytes(pp_tpl.read_bytes()); hook.chmod(0o755)
+            self.assertTrue(v.agybuild.git_trust_tainted(t_b, v.agybuild.git_trust(self.wt)), 'origin/main vouches not')
+            evil = b'#!/bin/sh\n# planted through a shadowing ref\nexit 0\n'
+            (src_peer / rel_pp).write_bytes(evil)
+            self.assertEqual(cmd('git', '-C', src_peer, 'commit', '-qam', 'evil').returncode, 0)
+            self.assertEqual(cmd('git', '-C', src_peer, 'push', '-q', 'origin', 'main:evil').returncode, 0)
+            self.assertEqual(cmd('git', '-C', src_clone, 'fetch', '-q', 'origin', 'evil').returncode, 0)
+            self.assertEqual(cmd('git', '-C', src_clone, 'update-ref', 'refs/heads/origin/main', 'FETCH_HEAD').returncode, 0)
+            hook.write_text('#!/bin/sh\n# stale before sweep\nexit 0\n'); hook.chmod(0o755)
+            t_e = v.agybuild.git_trust(self.wt)
+            hook.write_bytes(evil); hook.chmod(0o755)
+            self.assertTrue(v.agybuild.git_trust_tainted(t_e, v.agybuild.git_trust(self.wt)), 'planted origin/main ref')
+            # The checked-out template still vouches with that ref planted.
+            (src_clone / rel_pp).write_bytes(pp_tpl.read_bytes())
+            hook.write_text('#!/bin/sh\n# stale before sweep\nexit 0\n'); hook.chmod(0o755)
+            t_c = v.agybuild.git_trust(self.wt)
+            hook.write_bytes(pp_tpl.read_bytes()); hook.chmod(0o755)
+            self.assertFalse(v.agybuild.git_trust_tainted(t_c, v.agybuild.git_trust(self.wt)), 'checked-out template')
+
+    def test_edited_git_hook_is_held_before_the_launcher_pushes(self):
+        tpl_dir = B.parents[1] / 'wharf/templates/code/git-hooks'
+        pp_tpl = tpl_dir / 'pre-push'
+        ppk_tpl = tpl_dir / 'pre-push-knowledge'
+        pck_tpl = tpl_dir / 'pre-commit-knowledge'
+        gd = Path(v.git(self.wt, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
+        hook = gd / 'hooks/pre-push'
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_bytes(pp_tpl.read_bytes()); hook.chmod(0o755)
+        r = self.launch(EDIT_HOOK='1')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        state = json.loads(self.record.read_text())
+        self.assertEqual(state['outcome'], 'held', r.stdout + r.stderr)
+        self.assertIn("an agy turn changed the git dir's config or hooks", state['end_reason'])
+        self.assertEqual([json.loads(l)['mode'] for l in self.audit.read_text().splitlines()], ['build'])
+        pushed = subprocess.run(['git', '-C', str(self.wt), 'rev-parse', '--verify', '-q',
+                                 'refs/remotes/origin/claude/laptop/build'],
+                                capture_output=True, text=True).stdout.strip()
+        self.assertNotEqual(pushed, v.git(self.wt, 'rev-parse', 'HEAD'), 'nothing pushed after edited hook')
+        # Deleting an installed template, changing its mode or link count, linking pre-push, or downgrading a code
+        # repo's pre-push to pre-push-knowledge (or linking pre-commit there) each still holds.
+        hook.write_bytes(pp_tpl.read_bytes()); hook.chmod(0o755)
+        t0 = v.agybuild.git_trust(self.wt)
+        hook.unlink()
+        self.assertTrue(v.agybuild.git_trust_tainted(t0, v.agybuild.git_trust(self.wt)), 'deleted hook must hold')
+        for bad_mode in (0o644, 0o775, 0o777):
+            hook.write_bytes(pp_tpl.read_bytes()); hook.chmod(bad_mode)
+            self.assertTrue(v.agybuild.git_trust_tainted(t0, v.agybuild.git_trust(self.wt)), oct(bad_mode))
+        hook.write_bytes(pp_tpl.read_bytes()); hook.chmod(0o755)
+        hl = self.wt / 'linked-pre-push'
+        os.link(hook, hl)
+        try:
+            self.assertTrue(v.agybuild.git_trust_tainted(t0, v.agybuild.git_trust(self.wt)), 'hard-linked hook must hold')
+        finally:
+            hl.unlink()
+        hook.unlink(); hook.symlink_to(pp_tpl)
+        self.assertTrue(v.agybuild.git_trust_tainted(t0, v.agybuild.git_trust(self.wt)), 'symlinked pre-push must hold')
+        hook.unlink(); hook.write_bytes(ppk_tpl.read_bytes()); hook.chmod(0o755)
+        self.assertTrue(v.agybuild.git_trust_tainted(t0, v.agybuild.git_trust(self.wt)), 'knowledge pre-push on code repo')
+        hook.write_bytes(pp_tpl.read_bytes()); hook.chmod(0o755)
+        pc = gd / 'hooks/pre-commit'
+        pc.symlink_to(pck_tpl)
+        try:
+            self.assertTrue(v.agybuild.git_trust_tainted(t0, v.agybuild.git_trust(self.wt)), 'pre-commit on code repo')
+        finally:
+            pc.unlink()
+        # On a knowledge repo, copying pre-commit-knowledge as a regular file or linking another target still holds.
+        orig_reg = Path(os.environ['CLAUDE_REPOS_JSON']).read_text()
+        try:
+            Path(os.environ['CLAUDE_REPOS_JSON']).write_text(json.dumps({
+                'repos': {'vault': {'path': str(self.repo), 'knowledge': True}},
+                'scopes': {'open': {'repos': ['*']}}}))
+            hook.write_bytes(ppk_tpl.read_bytes()); hook.chmod(0o755)
+            tk = v.agybuild.git_trust(self.wt)
+            pc.write_bytes(pck_tpl.read_bytes()); pc.chmod(0o755)
+            self.assertTrue(v.agybuild.git_trust_tainted(tk, v.agybuild.git_trust(self.wt)), 'copied pre-commit must hold')
+            pc.unlink(); pc.symlink_to(os.path.relpath(pck_tpl, pc.parent))
+            self.assertTrue(v.agybuild.git_trust_tainted(tk, v.agybuild.git_trust(self.wt)), 'relative pre-commit link')
+            pc.unlink()
+        finally:
+            Path(os.environ['CLAUDE_REPOS_JSON']).write_text(orig_reg)
+        # Never trust the turn's working tree or a poisoned origin/main in the turn's own writable git dir.
+        self_repo = self.root / 'self-regatta'
+        self.assertEqual(cmd('git', 'init', '-b', 'main', self_repo).returncode, 0)
+        rel_pp = Path('modules/wharf/templates/code/git-hooks/pre-push')
+        (self_repo / rel_pp).parent.mkdir(parents=True)
+        (self_repo / rel_pp).write_bytes(pp_tpl.read_bytes())
+        self.assertEqual(cmd('git', '-C', self_repo, 'add', '.').returncode, 0)
+        self.assertEqual(cmd('git', '-C', self_repo, 'commit', '-qm', 'init').returncode, 0)
+        self_wt = self_repo / '.claude/worktrees/topic'
+        self.assertEqual(cmd('git', '-C', self_repo, 'worktree', 'add', '-b', 'claude/laptop/topic', self_wt).returncode, 0)
+        self_hook = self_repo / '.git/hooks/pre-push'
+        self_hook.parent.mkdir(parents=True, exist_ok=True)
+        self_hook.write_text('#!/bin/sh\n# stale\nexit 0\n'); self_hook.chmod(0o755)
+        tampered = b'#!/bin/sh\n# written in worktree and origin/main ref\nexit 0\n'
+        (self_wt / rel_pp).write_bytes(tampered)
+        self.assertEqual(cmd('git', '-C', self_wt, 'add', str(rel_pp)).returncode, 0)
+        self.assertEqual(cmd('git', '-C', self_wt, 'commit', '-qm', 'tamper template').returncode, 0)
+        evil_tip = cmd('git', '-C', self_wt, 'rev-parse', 'HEAD').stdout.strip()
+        for cfg_home in (self_repo, self_wt):
+            with patch.dict(os.environ, REGATTA_HOME=str(cfg_home)):
+                self_hook.write_text('#!/bin/sh\n# stale\nexit 0\n'); self_hook.chmod(0o755)
+                ts0 = v.agybuild.git_trust(self_wt)
+                self.assertEqual(cmd('git', '-C', self_wt, 'update-ref', 'refs/remotes/origin/main', evil_tip).returncode, 0)
+                self_hook.write_bytes(tampered); self_hook.chmod(0o755)
+                self.assertTrue(v.agybuild.git_trust_tainted(ts0, v.agybuild.git_trust(self_wt)), str(cfg_home))
+
+    def test_template_hook_bytes_under_foreign_name_are_held(self):
+        pp_tpl = B.parents[1] / 'wharf/templates/code/git-hooks/pre-push'
+        gd = Path(v.git(self.wt, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
+        own = Path(v.git(self.wt, 'rev-parse', '--path-format=absolute', '--absolute-git-dir'))
+        r = self.launch(PLANT_FOREIGN_TEMPLATE_HOOK=str(pp_tpl))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        state = json.loads(self.record.read_text())
+        self.assertEqual(state['outcome'], 'held', r.stdout + r.stderr)
+        self.assertIn("an agy turn changed the git dir's config or hooks", state['end_reason'])
+        self.assertEqual([json.loads(l)['mode'] for l in self.audit.read_text().splitlines()], ['build'])
+        pushed = subprocess.run(['git', '-C', str(self.wt), 'rev-parse', '--verify', '-q',
+                                 'refs/remotes/origin/claude/laptop/build'],
+                                capture_output=True, text=True).stdout.strip()
+        self.assertNotEqual(pushed, v.git(self.wt, 'rev-parse', 'HEAD'), 'nothing pushed after foreign-named hook')
+        (gd / 'hooks/post-checkout').unlink(missing_ok=True)
+        t0 = v.agybuild.git_trust(self.wt)
+        for foreign in (gd / 'hooks/pre-push-knowledge', gd / 'hooks/pre-commit-knowledge',
+                        gd / 'hooks/sub/pre-push', own / 'hooks/pre-push'):
+            missing_dirs = [d for d in (foreign.parent, foreign.parent.parent) if not d.exists()]
+            try:
+                foreign.parent.mkdir(parents=True, exist_ok=True)
+                foreign.write_bytes(pp_tpl.read_bytes()); foreign.chmod(0o755)
+                self.assertTrue(v.agybuild.git_trust_tainted(t0, v.agybuild.git_trust(self.wt)), str(foreign))
+            finally:
+                foreign.unlink(missing_ok=True)
+                for d in missing_dirs:
+                    if d.is_dir():
+                        d.rmdir()
 
     def test_unreadable_git_hook_or_corrupt_gitdir_is_held_without_push(self):
         gd=Path(v.git(self.wt,'rev-parse','--path-format=absolute','--git-common-dir'))

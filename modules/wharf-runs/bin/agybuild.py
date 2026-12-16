@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from harness_adapters import agy, codex
 import common
@@ -524,90 +525,373 @@ def signed_in(who, domain, email=None):
 SIBLING_PUSH_U = {b"remote": lambda name, value: value == b"origin",
                   b"merge": lambda name, value: value == b"refs/heads/" + name}
 EDITOR_NOTE_VARS = (b"vscode-merge-base", b"github-pr-owner-number", b"github-pr-base-branch", b"gh-merge-base")
+HOOK_TEMPLATES_REL = (b"modules", b"wharf", b"templates", b"code", b"git-hooks")
+HOOK_TEMPLATE_MAX = 1 << 20
 
 
-def git_trust(wt, review=False):
+def _real_b(b_path: bytes) -> Optional[bytes]:
+    try:
+        return os.path.realpath(b_path)
+    except OSError:
+        return None
+
+
+def _inside_any(b_path: bytes, roots: Sequence[bytes]) -> bool:
+    for r in roots:
+        try:
+            if os.path.commonpath([b_path, r]) == r:
+                return True
+        except ValueError:
+            return True
+    return False
+
+
+def _untampered_root(raw: Union[str, Path], forbidden: Sequence[bytes]) -> Optional[Tuple[bytes, bytes]]:
+    """(abspath, realpath) of RAW when neither it nor any prefix of it enters a folder the turn could write."""
+    absp = os.fsencode(os.path.abspath(os.path.expanduser(str(raw))))
+    rp = _real_b(absp)
+    if rp is None or _inside_any(absp, forbidden) or _inside_any(rp, forbidden):
+        return None
+    cur = b"/"
+    for part in [x for x in absp.split(b"/") if x]:
+        cur = os.path.join(cur, part)
+        rc = _real_b(cur)
+        if rc is None or _inside_any(cur, forbidden) or _inside_any(rc, forbidden):
+            return None
+    return absp, rp
+
+
+def _is_knowledge_repo(wt: Union[str, Path], common_dir: bytes, forbidden: Sequence[bytes]) -> bool:
+    """Whether WT's clone gets wharf's knowledge hook templates (`pre-push-knowledge`, and `pre-commit` linked to
+    `pre-commit-knowledge`): an untampered `repos.json` marks it `knowledge`, or `atlas/vault` names its primary."""
+    if os.path.basename(common_dir) == b".git":
+        real_primary: Optional[bytes] = os.path.dirname(common_dir)
+    else:
+        co = common._checkout_of(wt) if wt else None
+        real_primary = _real_b(os.fsencode(str(co or wt)))
+    if not real_primary:
+        return False
+    reg_path = common.repos_json()
+    if reg_path and _untampered_root(reg_path, forbidden) is not None:
+        reg, torn = common.read_registry(reg_path)
+        if not torn and isinstance(reg, dict) and isinstance(reg.get("repos"), dict):
+            keys = {k for k in (common.repo_key(os.fsdecode(real_primary)), common.repo_key(str(wt))) if k}
+            for k, spec in reg["repos"].items():
+                if not isinstance(spec, dict) or not spec.get("knowledge"):
+                    continue
+                if k in keys:
+                    return True
+                raw_p = spec.get("path")
+                if isinstance(raw_p, str) and raw_p:
+                    rp = _real_b(os.fsencode(os.path.expanduser(raw_p)))
+                    if rp == real_primary:
+                        return True
+    if _untampered_root(common.CONFIG, forbidden) is not None:
+        lines = common.config_lines("atlas/vault") or []
+        raw_vault = (os.environ.get("ATLAS_VAULT")
+                     or (os.environ.get(lines[2]) if len(lines) > 2 else None)
+                     or (lines[1] if len(lines) > 1 else ""))
+        if raw_vault and _real_b(os.fsencode(os.path.expanduser(raw_vault))) == real_primary:
+            return True
+    return False
+
+
+def _template_source(forbidden: Sequence[bytes]) -> Optional[Tuple[bytes, bytes]]:
+    """(abspath, realpath) of the untampered regatta checkout holding wharf's git-hook templates, never a tree the
+    turn could write (FORBIDDEN)."""
+    configured = os.environ.get("REGATTA_HOME") or common.config_line("home")
+    if configured:
+        seeds = [Path(configured).expanduser()]
+    else:
+        r = common.regatta_root()
+        seeds = [r] if r else []
+    cands: List[Path] = []
+    for s in seeds:
+        if s not in cands:
+            cands.append(s)
+        main = common._checkout_of(s)
+        if main and Path(main) not in cands:
+            cands.append(Path(main))
+    for c in cands:
+        pair = _untampered_root(c, forbidden)
+        if pair and os.path.isdir(os.path.join(pair[1], *HOOK_TEMPLATES_REL)):
+            return pair
+    return None
+
+
+def _read_untampered_template(rp: bytes, name: bytes) -> Optional[Tuple[int, bytes]]:
+    """(mode_bits, bytes) of rp/modules/wharf/templates/code/git-hooks/<name> when every folder under rp is a real
+    directory and the leaf is a plain file, else None."""
+    cur = rp
+    for part in HOOK_TEMPLATES_REL:
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return None
+        if not stat.S_ISDIR(st.st_mode):
+            return None
+    leaf = os.path.join(cur, name)
+    try:
+        st = os.lstat(leaf)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > HOOK_TEMPLATE_MAX:
+            return None
+        fd = os.open(leaf, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            fs = os.fstat(fd)
+            if not stat.S_ISREG(fs.st_mode) or (fs.st_dev, fs.st_ino) != (st.st_dev, st.st_ino) or fs.st_size > HOOK_TEMPLATE_MAX:
+                return None
+            chunks = []
+            total = 0
+            while total <= HOOK_TEMPLATE_MAX:
+                buf = os.read(fd, 65536)
+                if not buf:
+                    break
+                chunks.append(buf)
+                total += len(buf)
+            return (fs.st_mode & 0o7777, b"".join(chunks)) if total <= HOOK_TEMPLATE_MAX else None
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+
+
+def _fleet_hook_specs(knowledge: bool, forbidden: Sequence[bytes]) -> Dict[bytes, Tuple[Set[Tuple[bytes, int]], Set[bytes]]]:
+    """{hook_name: ({(sha256_digest, size), ...} for 0o755 regular copies, {link_target, ...} for exact symlinks)}."""
+    src = _template_source(forbidden)
+    if not src:
+        return {}
+    absp, rp = src
+    pp_tpl = b"pre-push-knowledge" if knowledge else b"pre-push"
+    reg_ok: Set[Tuple[bytes, int]] = set()
+    got = _read_untampered_template(rp, pp_tpl)
+    if got is not None:
+        reg_ok.add((hashlib.sha256(got[1]).digest(), len(got[1])))
+    specs: Dict[bytes, Tuple[Set[Tuple[bytes, int]], Set[bytes]]] = {}
+    if reg_ok:
+        specs[b"pre-push"] = (reg_ok, set())
+    if knowledge:
+        pck = _read_untampered_template(rp, b"pre-commit-knowledge")
+        if pck is not None and (pck[0] & 0o111) and not (pck[0] & 0o7002):
+            links = {os.path.join(base, *HOOK_TEMPLATES_REL, b"pre-commit-knowledge") for base in (absp, rp)}
+            specs[b"pre-commit"] = (set(), links)
+    return specs
+
+
+def _read_managed_hook(tag: bytes, b_path: bytes, h: Any) -> Optional[Tuple[Any, ...]]:
+    """Hash one fleet-managed hook slot into H as add_entry does, reading it once without following a regular-file swap,
+    and return its comparison tuple for git_trust_tainted."""
+    h.update(tag + b"\0" + b_path + b"\0")
+    try:
+        st = os.lstat(b_path)
+    except FileNotFoundError:
+        h.update(b"-\0")
+        return None
+    mode = st.st_mode
+    if stat.S_ISLNK(mode):
+        target = os.readlink(b_path)
+        h.update((b"L%o:%d:" % (mode & 0o7777, len(target))) + target + b"\0")
+        return ("lnk", mode & 0o7777, target)
+    if stat.S_ISREG(mode):
+        fd = os.open(b_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            fs = os.fstat(fd)
+            if not stat.S_ISREG(fs.st_mode):
+                raise OSError("hook entry changed file type")
+            chunks = []
+            while True:
+                buf = os.read(fd, 65536)
+                if not buf:
+                    break
+                chunks.append(buf)
+            data = b"".join(chunks)
+        finally:
+            os.close(fd)
+        h.update((b"F%o:%d:" % (fs.st_mode & 0o7777, len(data))) + data + b"\0")
+        return ("reg", fs.st_mode & 0o7777, fs.st_nlink, hashlib.sha256(data).digest(), len(data))
+    if stat.S_ISDIR(mode):
+        h.update(b"D%o\0" % (mode & 0o7777))
+        return ("dir", mode & 0o7777)
+    h.update(b"O%o\0" % mode)
+    return ("other", mode)
+
+
+class _Trust(str):
+    """git_trust's full sha256 hex digest (a str, so callers comparing `git_trust(wt) == t0` still judge every byte),
+    paired with the split between static state and the clone's fleet-managed hook slots (issue [agy-trust-hooks])."""
+    rest: str
+    hooks_dir: Optional[Tuple[str, Optional[int]]]
+    hooks: Dict[bytes, Any]
+    common_dir: bytes
+    forbidden: Tuple[bytes, ...]
+    knowledge: bool
+
+    def __new__(cls, digest: str, *, rest: str = "", hooks_dir: Optional[Tuple[str, Optional[int]]] = None,
+                hooks: Optional[Dict[bytes, Any]] = None, common_dir: bytes = b"",
+                forbidden: Sequence[bytes] = (), knowledge: bool = False) -> "_Trust":
+        obj = super().__new__(cls, digest)
+        obj.rest = rest
+        obj.hooks_dir = hooks_dir
+        obj.hooks = dict(hooks or {})
+        obj.common_dir = common_dir
+        obj.forbidden = tuple(forbidden)
+        obj.knowledge = knowledge
+        return obj
+
+
+def _matches_fleet_hook(name: bytes, entry: Any,
+                        specs: Dict[bytes, Tuple[Set[Tuple[bytes, int]], Set[bytes]]]) -> bool:
+    if entry is None or name not in specs:
+        return False
+    reg_ok, link_ok = specs[name]
+    if entry[0] == "reg":
+        return bool(entry[1] == 0o755 and entry[2] == 1 and (entry[3], entry[4]) in reg_ok)
+    if entry[0] == "lnk":
+        return bool(entry[2] in link_ok)
+    return False
+
+
+def git_trust_tainted(before: str, after: str) -> bool:
+    """True when AFTER differs from BEFORE in anything other than a mid-turn refresh of a fleet-installed hook in
+    common_dir/hooks to wharf's current template (exact kind, mode and untampered bytes or link target)."""
+    if not isinstance(before, _Trust) or not isinstance(after, _Trust):
+        return before != after
+    if before == after:
+        # Every byte, mode and link target is the same: only a managed hook that gained a hard link (nlink is
+        # outside the digest) holds it; a lost link or a flip of the knowledge read changes nothing git runs.
+        return any(b is not None and a is not None and b[0] == a[0] == "reg" and a[2] > b[2]
+                   for b, a in ((before.hooks[n], after.hooks[n]) for n in set(before.hooks) & set(after.hooks)))
+    if before.rest != after.rest or before.common_dir != after.common_dir or before.knowledge != after.knowledge:
+        return True
+    b_hd, a_hd = before.hooks_dir, after.hooks_dir
+    if a_hd is None or a_hd[0] != "dir":
+        return True
+    if b_hd == ("absent", None):
+        if a_hd[1] not in (0o755, 0o775):
+            return True
+    elif b_hd != a_hd:
+        return True
+    changed = [name for name in set(before.hooks) | set(after.hooks)
+               if before.hooks.get(name) != after.hooks.get(name)]
+    if not changed:
+        return True
+    forbidden = tuple(dict.fromkeys(before.forbidden + after.forbidden))
+    specs = _fleet_hook_specs(before.knowledge, forbidden)
+    return any(not _matches_fleet_hook(name, after.hooks.get(name), specs) for name in changed)
+
+
+def git_trust(wt, review=False, *, forbidden=()):
     """What the launcher's unsandboxed git and check scope trust: static configs, hooks/, info/, objects/info
     alternates, and this worktree's own gitfile, gitdir/commondir links and HEAD symref target. Shared refs,
     packed-refs and pack/graph metadata move on normal commits, gc and host sweeps, so they are not hashed."""
     def rp(*args):
         return subprocess.run(["git", "-C", str(wt), "rev-parse", "--path-format=absolute", *args],
-                              capture_output=True, text=True, check=True).stdout.strip()
+                              capture_output=True, text=True, check=True, timeout=30,
+                              stdin=subprocess.DEVNULL).stdout.strip()
     try:
         common_dir = os.path.realpath(os.fsencode(rp("--git-common-dir")))
         own = os.path.realpath(os.fsencode(rp("--absolute-git-dir")))
-    except (subprocess.CalledProcessError, OSError) as ex:
+        real_wt = os.path.realpath(os.fsencode(os.path.abspath(str(wt))))
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as ex:
         raise Error("the worktree's git dir does not read: %s" % ex) from ex
+    closed = [real_wt, common_dir, own]
+    for extra in forbidden:
+        if not extra:
+            continue
+        ab = os.fsencode(os.path.abspath(str(extra)))
+        for cand in (ab, _real_b(ab)):
+            if cand and cand not in closed:
+                closed.append(cand)
+    knowledge = _is_knowledge_repo(wt, common_dir, closed)
+    managed = (b"pre-push", b"pre-commit") if knowledge else (b"pre-push",)
     h = hashlib.sha256()
+    h_rest = hashlib.sha256()
+    hooks_dir: List[Optional[Tuple[str, Optional[int]]]] = [None]
+    managed_hooks: Dict[bytes, Any] = {}
+
+    def feed(chunk: bytes) -> None:
+        h.update(chunk)
+        h_rest.update(chunk)
 
     def add_entry(tag, b_path):
-        h.update(tag + b"\0" + b_path + b"\0")
+        feed(tag + b"\0" + b_path + b"\0")
         try:
             st = os.lstat(b_path)
         except FileNotFoundError:
-            h.update(b"-\0")
+            feed(b"-\0")
             return
         mode = st.st_mode
         if stat.S_ISLNK(mode):
             target = os.readlink(b_path)
-            h.update((b"L%o:%d:" % (mode & 0o7777, len(target))) + target + b"\0")
+            feed((b"L%o:%d:" % (mode & 0o7777, len(target))) + target + b"\0")
         elif stat.S_ISREG(mode):
             with open(b_path, "rb") as fh:
                 data = fh.read()
-            h.update((b"F%o:%d:" % (mode & 0o7777, len(data))) + data + b"\0")
+            feed((b"F%o:%d:" % (mode & 0o7777, len(data))) + data + b"\0")
         elif stat.S_ISDIR(mode):
-            h.update(b"D%o\0" % (mode & 0o7777))
+            feed(b"D%o\0" % (mode & 0o7777))
         else:
-            h.update(b"O%o\0" % mode)
+            feed(b"O%o\0" % mode)
 
     def add_head(tag, b_path):
-        h.update(tag + b"\0" + b_path + b"\0")
+        feed(tag + b"\0" + b_path + b"\0")
         try:
             st = os.lstat(b_path)
         except FileNotFoundError:
-            h.update(b"-\0")
+            feed(b"-\0")
             return
         mode = st.st_mode
         if stat.S_ISLNK(mode):
             target = os.readlink(b_path)
-            h.update((b"L%o:%d:" % (mode & 0o7777, len(target))) + target + b"\0")
+            feed((b"L%o:%d:" % (mode & 0o7777, len(target))) + target + b"\0")
         elif stat.S_ISREG(mode):
             with open(b_path, "rb") as fh:
                 data = fh.read(1024)
             stripped = data.strip()
             if stripped.startswith(b"ref:"):
                 ref = stripped[4:].strip()
-                h.update((b"S:%d:" % len(ref)) + ref + b"\0")
+                feed((b"S:%d:" % len(ref)) + ref + b"\0")
             else:
-                h.update((b"H:%d:" % len(stripped)) + stripped + b"\0")
+                feed((b"H:%d:" % len(stripped)) + stripped + b"\0")
         elif stat.S_ISDIR(mode):
-            h.update(b"D%o\0" % (mode & 0o7777))
+            feed(b"D%o\0" % (mode & 0o7777))
         else:
-            h.update(b"O%o\0" % mode)
+            feed(b"O%o\0" % mode)
 
     def add_link_only(tag, b_path):
-        h.update(tag + b"\0" + b_path + b"\0")
+        feed(tag + b"\0" + b_path + b"\0")
         try:
             st = os.lstat(b_path)
         except FileNotFoundError:
-            h.update(b"-\0")
+            feed(b"-\0")
             return
         if stat.S_ISLNK(st.st_mode):
             target = os.readlink(b_path)
-            h.update((b"L%o:%d:" % (st.st_mode & 0o7777, len(target))) + target + b"\0")
+            feed((b"L%o:%d:" % (st.st_mode & 0o7777, len(target))) + target + b"\0")
         elif stat.S_ISDIR(st.st_mode):
-            h.update(b"-\0")
+            feed(b"-\0")
         else:
-            h.update(b"O%o\0" % st.st_mode)
+            feed(b"O%o\0" % st.st_mode)
 
-    def add_tree(tag, root, skip_root_reg=(), fold_empty_dir=False):
-        h.update(b"T:" + tag + b"\0" + root + b"\0")
+    def add_tree(tag, root, skip_root_reg=(), fold_empty_dir=False, managed_root=()):
+        if not managed_root:
+            feed(b"T:" + tag + b"\0" + root + b"\0")
+        else:
+            h.update(b"T:" + tag + b"\0" + root + b"\0")
         try:
             st = os.lstat(root)
         except FileNotFoundError:
-            h.update(b"-\0")
+            if not managed_root:
+                feed(b"-\0")
+            else:
+                h.update(b"-\0")
+                hooks_dir[0] = ("absent", None)
+                h_rest.update(b"T:" + tag + b"\0" + root + b"\0unmanaged:0\0")
             return
         if not stat.S_ISDIR(st.st_mode):
+            if managed_root:
+                hooks_dir[0] = ("non-dir", st.st_mode & 0o7777)
+                h_rest.update(b"T:" + tag + b"\0" + root + b"\0non-dir\0")
             add_entry(b"T-leaf:" + tag, root)
             return
 
@@ -634,18 +918,32 @@ def git_trust(wt, review=False):
 
         root_mode, root_items = collect(root, True)
         if fold_empty_dir and not root_items:
-            h.update(b"-\0")
+            feed(b"-\0")
             return
 
         def emit(cur, mode_bits, items):
-            h.update(b"dir:" + cur + (b":%o:%d\0" % (mode_bits, len(items))))
+            feed(b"dir:" + cur + (b":%o:%d\0" % (mode_bits, len(items))))
             for kind, child, sub in items:
                 if kind == b"D":
                     emit(child, sub[0], sub[1])
                 else:
                     add_entry(b"tree:" + tag, child)
 
-        emit(root, root_mode, root_items)
+        if not managed_root:
+            emit(root, root_mode, root_items)
+            return
+        hooks_dir[0] = ("dir", root_mode)
+        unmanaged = sum(1 for kind, child, _ in root_items
+                        if not (kind == b"E" and os.path.basename(child) in managed_root))
+        h.update(b"dir:" + root + (b":%o:%d\0" % (root_mode, len(root_items))))
+        h_rest.update(b"T:" + tag + b"\0" + root + (b"\0unmanaged:%d\0" % unmanaged))
+        for kind, child, sub in root_items:
+            if kind == b"D":
+                emit(child, sub[0], sub[1])
+            elif os.path.basename(child) in managed_root:
+                managed_hooks[os.path.basename(child)] = _read_managed_hook(b"tree:" + tag, child, h)
+            else:
+                add_entry(b"tree:" + tag, child)
 
     def own_branch():
         """The turn's own branch (its HEAD's symref target under refs/heads/), or None on a detached HEAD."""
@@ -664,11 +962,11 @@ def git_trust(wt, review=False):
         (the launcher's merge runs a driver), and a row naming an include also hashes the file it names, as
         add_entry hashes it. A file git cannot parse, or one that is no plain file, is hashed as add_entry hashes it
         (a link by its target path), so a turn that breaks or links it still holds."""
-        h.update(tag + b"\0" + b_path + b"\0")
+        feed(tag + b"\0" + b_path + b"\0")
         try:
             st = os.lstat(b_path)
         except FileNotFoundError:
-            h.update(b"-\0")
+            feed(b"-\0")
             return
         if not stat.S_ISREG(st.st_mode):
             add_entry(tag + b"-whole", b_path)
@@ -684,7 +982,7 @@ def git_trust(wt, review=False):
             add_entry(tag + b"-whole", b_path)
             return
         mine = own_branch()
-        h.update(b"F%o\0" % (st.st_mode & 0o7777))
+        feed(b"F%o\0" % (st.st_mode & 0o7777))
         for row in r.stdout.split(b"\0"):
             key, nl, value = row.partition(b"\n")
             section, _, rest = key.partition(b".")
@@ -693,7 +991,7 @@ def git_trust(wt, review=False):
             if section == b"branch" and dot and sub and sub != mine and nl:
                 if var in EDITOR_NOTE_VARS or (var in SIBLING_PUSH_U and SIBLING_PUSH_U[var](sub, value)):
                     continue
-            h.update(b"row:" + row + b"\0")
+            feed(b"row:" + row + b"\0")
             if nl and var == b"path" and (section == b"include" or (section == b"includeif" and dot and sub)):
                 inc = os.path.expanduser(value) if value.startswith(b"~/") else value
                 add_entry(tag + b"-include", os.path.join(os.path.dirname(b_path), inc))
@@ -712,13 +1010,15 @@ def git_trust(wt, review=False):
             continue
         add_entry(tag, os.path.join(own, name))
     for prefix, base in (((b"common", common_dir),) + (((b"own", own),) if own != common_dir else ())):
-        add_tree(prefix + b"-hooks", os.path.join(base, b"hooks"))
+        add_tree(prefix + b"-hooks", os.path.join(base, b"hooks"),
+                 managed_root=managed if prefix == b"common" else ())
         add_tree(prefix + b"-info", os.path.join(base, b"info"), skip_root_reg=(b"refs",), fold_empty_dir=True)
         add_link_only(prefix + b"-objects", os.path.join(base, b"objects"))
         add_link_only(prefix + b"-obj-info", os.path.join(base, b"objects", b"info"))
         add_entry(prefix + b"-alt", os.path.join(base, b"objects", b"info", b"alternates"))
         add_entry(prefix + b"-http-alt", os.path.join(base, b"objects", b"info", b"http-alternates"))
-    return h.hexdigest()
+    return _Trust(h.hexdigest(), rest=h_rest.hexdigest(), hooks_dir=hooks_dir[0], hooks=managed_hooks,
+                  common_dir=common_dir, forbidden=closed, knowledge=knowledge)
 
 
 def tree_state(wt):
@@ -807,7 +1107,8 @@ def turn(wt, prompt, *, model, effort, conversation, home, on_pid, on_thread, on
         if not review and not add_dirs and (wt / ".git").is_file():
             raise Error("the worktree's git dir does not read")
         argv = agy._argv({"model": model, "effort": effort}, log, None, conversation, add_dirs=add_dirs)
-        trust = git_trust(wt, review)
+        turn_forbidden = [p for p in (home.get("HOME"), home.get("GEMINI_CLI_HOME"), tmp) if p]
+        trust = git_trust(wt, review, forbidden=turn_forbidden)
         before = tree_state(wt) if review else None
         # headless Chrome will not start inside the seatbelt: a builder turn's KEEL_CHROME and CHROME name the relay,
         # whose broker runs the real one outside it, narrowed (renderrelay's header). Its folder is in the turn's own
@@ -830,6 +1131,8 @@ def turn(wt, prompt, *, model, effort, conversation, home, on_pid, on_thread, on
             try:
                 box.__enter__()
                 env["TMPDIR"] = box.temp
+                if box.temp:
+                    turn_forbidden.append(box.temp)
                 if agy._config_first("wharf-runs/builder-source"):
                     env["PYTHONUSERBASE"] = os.environ.get("PYTHONUSERBASE") or user_base()
                 env.update(box.render(roots=renderrelay.turn_roots(wt, box.temp)))
@@ -953,10 +1256,10 @@ def turn(wt, prompt, *, model, effort, conversation, home, on_pid, on_thread, on
                     pass
                 # after the process group is gone and before any launcher git: a held turn overrides its own result
                 try:
-                    after = git_trust(wt, review)
+                    after = git_trust(wt, review, forbidden=turn_forbidden)
                 except Exception as ex:
                     raise Held("held: the git dir's config or hooks became unreadable after an agy turn") from ex
-                if after != trust:
+                if git_trust_tainted(trust, after):
                     raise Held("held: an agy turn changed the git dir's config or hooks")
                 if review and tree_state(wt) != before:
                     raise Held("held: an agy reviewer changed the worktree")

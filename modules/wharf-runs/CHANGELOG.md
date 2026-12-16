@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- agy-trust-hooks (2026-12-15): an Antigravity turn's after-turn git trust accepts a mid-turn refresh of a fleet-managed
+  hook in the clone's common `hooks/` folder (`pre-push` as a `0755` single-linked regular file matching wharf's
+  `pre-push` template, or on a knowledge repo `pre-push-knowledge` and `pre-commit` as the exact symlink to wharf's
+  `pre-commit-knowledge`), read from the regatta main checkout's working tree when no folder handed to the turn
+  holds it (never a ref or blob in a git dir, which another agy turn building regatta may write), so a host sweep
+  refreshing a stale hook mid-turn no longer holds agybuild's check (a launched build turn also passes
+  vendorcheckpoint's, whose fix is its own). A planted, edited, deleted, re-moded, hard-linked or mis-kinded hook,
+  template bytes under any other hook name or in the worktree's own git dir, template bytes written in the turn's
+  working tree, and a template newer on `origin/main` than the checkout still hold it. An unchanged digest whose
+  managed hook only lost a hard link no longer holds.
+
 - head-moved-own-push (2026-12-15): a landing whose own push after its ready merged before its session ended keeps
   that head as its own. `record()` counted the head the session ended on only while origin's branch still held it
   (`pushed`), and the merge had already deleted the branch, so the finished word carried no `--heads` and the queue's
