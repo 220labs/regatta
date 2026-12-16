@@ -4996,6 +4996,125 @@ check "$(kk undated.md 'X — y')" "rc=0 : no findings" "kind: an undated doc (a
 printf '# X — y\n\nShort.\n' > "$K/digest-2026-10-17.md"; "$B/keel" lint "$K/digest-2026-10-17.md" > "$T/kkind.out" 2>&1
 check "$(sed "s|$K/||" "$T/kkind.out")" "digest-2026-10-17.md: no findings" "kind: a doc no architect wrote (a digest) is never judged"
 
+echo "a new doc for people over 800 prose words needs a figure (docs-figures)"
+python3 - "$B/keel" "$T" <<'PY' > "$T/figure-warning.out"
+import importlib.machinery as M, importlib.util as U, pathlib, sys
+s = U.spec_from_loader("figure_warning", M.SourceFileLoader("figure_warning", sys.argv[1]))
+k = U.module_from_spec(s); s.loader.exec_module(k)
+root = pathlib.Path(sys.argv[2]) / "figure-warning"; root.mkdir()
+long = "word " * 801
+title = "# X (design, 2026-12-11)\n\n"
+path = root / "topic-2026-12-11.md"
+def warns(text, p=path):
+    return k.figure_warnings(text, p)
+assert warns(title + long), "a new long design needs a figure"
+nested = root / "record" / "topic-2026-12-11.md"
+said = " ".join(warns(title + long, nested))
+assert (nested.parent / nested.stem).as_posix() + "/" in said and "under " + str(root / "topic-2026-12-11") not in said, \
+    ("the warning names the figure folder beside a nested doc, which figure_lint reads", said)
+for kind in ("research", "proposal", "vision", "review", "digest", "captain review"):
+    assert warns(title.replace("design", kind) + long), kind
+for family in ("architect", "sr-architect", "principal-architect", "sounder"):
+    assert warns("# X\n\nWritten by `" + family + "`\n\n" + long), family
+assert not warns(title + "word " * 790), "under 800"
+assert not warns(title + "word " * (800 - k.words(title.splitlines()))), "exactly 800"
+assert not warns(title + "short\n\n```python\n" + long + "\n```"), "code is not prose"
+assert not warns(title + long + "\n\n![caption](topic-2026-12-11/x.png)"), "any image line counts"
+assert not warns(title + long + "\n\n```mermaid\nflowchart LR\nA --> B\n```"), "mermaid counts"
+assert warns(title + long + "\n\n````markdown\n```mermaid\nA --> B\n```\n````"), "quoted mermaid does not"
+assert warns(title + long + "\n\n```markdown\n![caption](x.svg)\n```"), "quoted image does not"
+assert warns(title + long + "\n\n<!-- ![caption](x.svg) -->"), "a commented image does not count"
+assert warns(title + long + "\n\n<!--\n![caption](x.svg)\n-->"), "a block-commented image does not count"
+assert warns(title + long + "\n\n<!--\n```mermaid\nA --> B\n```\n-->"), "commented mermaid does not count"
+assert not warns(title + "Short.\n\n<!-- " + long + " -->"), "commented words are not prose"
+assert not warns(title + "Short.\n\n<!--\n" + long + "\n-->"), "block-commented words are not prose"
+assert not warns(title + "Short.\n\n<!-- " + long), "an unclosed comment is not prose"
+for slashes in (1, 3):
+    for close in ("", " -->"):
+        assert warns(title + "\\" * slashes + "<!-- " + long + close), ("an escaped comment opener is visible prose", slashes, close)
+for slashes in (2, 4):
+    assert not warns(title + "\\" * slashes + "<!-- " + long + " -->"), ("an escaped backslash still permits a real comment", slashes)
+for slashes in (0, 2, 4):
+    for ticks in ("`", "``"):
+        literal = "\\" * slashes + ticks + "<!--" + ticks
+        source = title + literal + "\n\n" + long
+        assert k.words(k.figure_content(source)[0].splitlines()) >= 801, ("backslash pairs before a span preserve following prose", slashes, ticks)
+        assert warns(source), ("backslash pairs before a span do not hide the warning", slashes, ticks)
+        assert not warns(title + literal + "\n\n<!-- " + long + " -->"), ("a real comment after the span still hides its words", slashes, ticks)
+for slashes in (1, 3):
+    assert not warns(title + "\\" * slashes + "`<!--`\n\n" + long), ("an odd escape leaves the comment outside inline code", slashes)
+for indent in ("    ", "\t"):
+    for separator in ("\n", "\n\n"):
+        source = title + indent + "<!--" + separator + long
+        assert k.words(k.figure_content(source)[0].splitlines()) >= 801, ("an indented comment literal preserves following prose", indent, separator)
+        assert warns(source), ("indented code cannot suppress the warning", indent, separator)
+    assert not warns(title + "Short.\n\n" + indent + long), ("indented code's words are excluded", indent)
+    assert not warns(title + "Continued prose\n" + indent + "<!-- " + long + " -->"), ("indented text cannot start a code block inside a paragraph", indent)
+    assert warns(title + "Continued prose\n" + indent + "<!-- hidden -->\n" + indent + long), ("an indented paragraph continuation still contributes prose", indent)
+    assert not warns(title + indent + "<!--\n\n<!-- " + long + " -->"), ("a real comment after indented code still hides its words", indent)
+    assert warns(title + long + "\n\n" + indent + "![example](x.svg)"), ("an image in indented code is an example", indent)
+assert warns(title + "## Example\n    <!--\n\n" + long), "indented code can follow a heading without a blank line"
+assert warns(title + ">     <!--\n>\n> " + long), "an indented comment literal inside a quote preserves following prose"
+assert warns(title + "- item\n\n      <!--\n\n" + long), "an indented comment literal inside a list preserves following prose"
+for literal in ("`<!--`", "``a ` and <!--``", "`<!--\ncontinued`",
+                "```html\n<!--\n```", "~~~html\n<!--\n~~~",
+                "````markdown\n```html\n<!--\n```\n````"):
+    assert warns(title + literal + "\n\n" + long), ("a code literal preserves later prose", literal)
+    for figure in ("![caption](topic-2026-12-11/x.svg)", "```mermaid\nA --> B\n```"):
+        assert not warns(title + long + "\n\n" + literal + "\n\n" + figure), ("a code literal preserves later figures", literal, figure)
+    assert warns(title + literal + "\n\n" + long + "\n\n<!--\n![caption](x.svg)\n-->"), ("real comments after literals stay hidden", literal)
+assert warns(title + "<!--\n```html\n-->\n" + long), "a real comment's fence cannot hide prose after the comment"
+assert not warns(title + "`<!--`\n\n<!-- " + long + " -->"), "a real comment after a code span still hides its words"
+image = "![caption](topic-2026-12-11/x.svg)"
+for prefix in ("- ", "* ", "+ ", "1. ", "1) ", "> ", "> > ", "> - ", "- > "):
+    assert not warns(title + long + "\n\n" + prefix + image), ("a displayed image in a container counts", prefix)
+for diagram in ("> ```mermaid\n> A --> B\n> ```", "> > ~~~mermaid\n> > A --> B\n> > ~~~",
+                "- ```mermaid\n  A --> B\n  ```", "> - ```mermaid\n>   A --> B\n>   ```"):
+    assert not warns(title + long + "\n\n" + diagram), ("a displayed Mermaid fence in a container counts", diagram)
+assert warns(title + long + "\n\n> ```markdown\n> " + image + "\n> ```"), "a quoted code fence's image is an example"
+for opener, inside, after in (
+        ("- ```text", "  hidden", ""), ("1. ~~~text", "   hidden", ""),
+        ("> - ```text", ">   hidden", "> "), ("- > ```text", "  > hidden", ""),
+        ("- - ```text", "    hidden", "  "), ("- item\n\n  ```text", "  hidden", "")):
+    literal = opener + "\n" + inside + "\n\n" + after
+    assert warns(title + literal + long), ("an unclosed list fence ends with its item", opener)
+    assert not warns(title + long + "\n\n" + literal + image), ("a figure after the list fence remains visible", opener)
+assert warns(title + "- ```text\n  hidden\n- " + long), "a sibling item ends an unclosed list fence"
+assert warns(title + "> ```text\n> hidden\n\n" + long), "leaving a quote still ends its unclosed fence"
+assert not warns(title + "- ```text\n\n  " + long + "\n  ```"), "blank lines do not end a list fence whose content stays indented"
+assert not warns(title + "- ```text\n\t" + long + "\n\t```"), "a tab can indent content inside a list fence"
+for ticks in ("`", "``"):
+    assert warns(title + long + "\n\n" + ticks + "example" + ticks + image), "an image beside inline code is not an image-only line"
+    for first, continuation in (("", ""), ("- ", "  "), ("> ", "> "), ("> - ", ">   ")):
+        literal = first + ticks + "example\n" + continuation + image + "\n" + continuation + ticks
+        assert warns(title + long + "\n\n" + literal), ("a multiline code span's image is an example", literal)
+        assert not warns(title + long + "\n\n" + literal + "\n\n" + image), ("a real image after a code span still counts", literal)
+    for example in ("2026. " + image, "    - " + image):
+        assert warns(title + long + "\n\n" + ticks + "example\n" + example + "\n" + ticks), ("a non-interrupting marker stays in its paragraph's code span", example)
+    for block in (
+            "- " + ticks + "first\n- " + image + "\n- " + ticks,
+            "1. " + ticks + "first\n2. " + image + "\n3. " + ticks,
+            "> - " + ticks + "first\n> - " + image + "\n> - " + ticks,
+            ticks + "first\n## Heading\n" + image + "\n" + ticks,
+            "## Heading " + ticks + "first\n" + image + "\n" + ticks,
+            ticks + "first\n- " + image + "\n" + ticks,
+            ticks + "first\n> " + image + "\n" + ticks):
+        assert not warns(title + long + "\n\n" + block), ("code spans cannot cross Markdown block boundaries", block)
+for name in ("topic.md", "topic-2026-12-10.md"):
+    assert not warns(title + long, root / name), name
+for name in ("Handoff brief", "Build record", "Fix round"):
+    assert not warns("# " + name + "\n\n" + long), name
+path.write_text(title + long)
+errors, warnings = k.lint(path.read_text(), strict=True, path=path)
+assert not errors and any("over 800 prose words with no figure" in w for w in warnings), (errors, warnings)
+print("all warning cases passed")
+PY
+check "$?" 0 "figure warning: people, word boundary, fences, figures, dates and build records"
+"$B/keel" lint --strict "$T/figure-warning/topic-2026-12-11.md" > "$T/figure-warning.out"
+check "$?" 0 "figure warning: never an error, under --strict too"
+has "$T/figure-warning.out" "warning: over 800 prose words with no figure" "figure warning: lint names the missing figure"
+has "$T/figure-warning.out" '![caption](topic-2026-12-11/figure.svg)' "figure warning: the fix names the doc's SVG folder and image line"
+
 echo "the Requirements section (keel-requirements S3): the R-lines, meets:, lint, the cap"
 Q="$T/req"; mkdir -p "$Q"
 cat > "$Q/r.md" <<'EOF'

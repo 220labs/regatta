@@ -177,6 +177,16 @@
   where git cannot tell (a rename rewritten past its similarity threshold, a failed diff) the line keeps "renamed or
   removed" and the refresh, naming the docs the branch added.
 
+- `keel lint` warns when a doc for people dated 2026-12-11 or later exceeds 800 words outside
+  fences without an image line or Mermaid diagram, naming suitable figures and the doc's SVG folder.
+  HTML comments supply neither prose words nor figures; comment markers in code remain literal.
+  Figures inside lists and blockquotes count; image examples in multiline code spans do not.
+  Escaped comment openers remain prose, an unclosed list fence ends with its item, and inline
+  code never spans sibling list items or headings.
+  Backslash pairs before inline code and comment literals in indented code preserve later prose;
+  indented code is excluded from figure coverage, while indented paragraph continuations remain prose.
+  The warning names the figure folder beside the doc, nested docs included.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
 
 - `bin/paste-paths`'s Stop hook now refuses a `🛑` closing line that points elsewhere for the owner's step

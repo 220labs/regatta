@@ -2508,6 +2508,8 @@ def lint(text, strict=False, path=None):
       is quiet;
     - a warning: an architect's doc dated KIND_SINCE or later whose title names no kind, or one off DOC_KINDS
       (kind_warnings) — research, proposal, design, in that order for most things;
+    - a warning: a doc for people dated FIGURE_SINCE or later with over 800 words outside fences and
+      no image line or Mermaid fence (figure_warnings), with suggestions for a figure;
     - a warning: an open D-item with options and no trade-offs table, or one with no row for an option or no
       outcome column (tradeoff_warnings; d-tradeoffs, 2026-11-08). Answered and settled items are quiet."""
     lines, items, _ = parse(text)
@@ -2610,7 +2612,8 @@ def lint(text, strict=False, path=None):
     fe, fw = figure_lint(text, path)
     # a set's component carries no Receipt of its own: the entry holds the set's (the shared body's set shape)
     pe, pw = principal_lint(text) if strict and not set_component(path) else ([], [])
-    return errors + ke + re_ + fe + pe, warnings + kw + rw + fw + pw + kind_warnings(text, path)
+    return (errors + ke + re_ + fe + pe,
+            warnings + kw + rw + fw + pw + kind_warnings(text, path) + figure_warnings(text, path))
 
 
 # keel-answer-shapes S2 (R7, R8): how a doc dated PICK_SINCE or later writes a pick-any item, so no older doc's lint moves
@@ -2910,6 +2913,185 @@ def kind_warnings(text, path):
     if kind not in DOC_KINDS:
         return ["the title's kind `%s` is none of %s (the owner, 2026-10-16)" % (kind, ", ".join(DOC_KINDS))]
     return []
+
+
+FIGURE_SINCE = "2026-12-11"
+FIGURE_KINDS = {"research", "proposal", "design", "vision", "review", "digest", "captain review"}
+FIGURE_AUTHOR_RE = re.compile(r"\bWritten by\s+`?(?:principal-architect|sr-architect|architect|sounder)`?(?![\w-])")
+FIGURE_IMAGE_RE = re.compile(r"^!\[[^\]]*\]\([^\n]+\)$")
+# Escapes are consumed before spans: a backslash pair cannot veto the following backtick.
+FIGURE_SOURCE_RE = re.compile(r"\\[\\<`]|<!--.*?(?:-->|\Z)|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|\n", re.S)
+FIGURE_CONTAINER_RE = re.compile(r"^(?:[ \t]*(?:>[ \t]?|(?:[-*+]|\d+[.)])[ \t]+))+")
+FIGURE_PART_RE = re.compile(r"[ \t]*(?:(?P<quote>>)[ \t]?|(?:[-*+]|\d+[.)])[ \t]+)")
+FIGURE_HEAD_RE = re.compile(r"^#{1,6}(?:\s|$)")
+
+
+def figure_span_continues(head, tail, core):
+    """Soft line breaks share a code span; new headings, items and quotes do not."""
+    head = head.expandtabs(4)
+    prefix = FIGURE_CONTAINER_RE.match(head)
+    parts = list(FIGURE_PART_RE.finditer(prefix.group())) if prefix else []
+    quotes = sum(bool(p.group("quote")) for p in parts)
+    quote_end = max((p.end() for p in parts if p.group("quote")), default=0)
+    item_end = max((p.end() for p in parts if not p.group("quote")), default=quote_end)
+    indent = max(0, item_end - quote_end)
+    in_item = any(not p.group("quote") for p in parts)
+    if tail and FIGURE_HEAD_RE.match(FIGURE_CONTAINER_RE.sub("", head).strip()):
+        return False
+    for line in tail:
+        line = line.expandtabs(4)
+        prefix = FIGURE_CONTAINER_RE.match(line)
+        parts = list(FIGURE_PART_RE.finditer(prefix.group())) if prefix else []
+        body = FIGURE_CONTAINER_RE.sub("", line).strip()
+        item = next((p for p in parts if not p.group("quote")), None)
+        # An ordered marker other than 1 cannot interrupt an ordinary paragraph.
+        new_item = bool(item and len(item.group()) - len(item.group().lstrip()) <= indent + 3
+                        and (in_item or re.match(r"(?:[-*+]|1[.)])[ \t]", item.group().lstrip())))
+        quote_end = max((p.end() for p in parts if p.group("quote")), default=0)
+        content = line[quote_end:]
+        heading = len(content) - len(content.lstrip()) <= indent + 3 and FIGURE_HEAD_RE.match(content.lstrip())
+        if (not body or sum(bool(p.group("quote")) for p in parts) != quotes
+                or new_item or heading
+                or BLANK_BREAK_RE.match(body) or core.fence_opener(body)):
+            return False
+    return True
+
+
+def figure_indented_end(text, at, item):
+    """End of an indented code block starting here, or at; called outside a paragraph.
+    Reuse the current item's content column and require explicit quote continuations."""
+    end = text.find("\n", at)
+    line = text[at:len(text) if end < 0 else end + 1].expandtabs(4)
+    matched = item.match(line) if item else None
+    if item and not matched:
+        return at
+    column = matched.end() if matched else 0
+    quote = re.match(r"(?: {0,3}> ?)+", line[column:])
+    prefix = (item.pattern[1:] if item else "") + (r"(?: {0,3}> ?){%d}" % quote.group().count(">") if quote else "")
+    container = re.compile("^" + prefix)
+    if not line[container.match(line).end():].startswith("    "):
+        return at
+    stop = at
+    while stop < len(text):
+        end = text.find("\n", stop)
+        end = len(text) if end < 0 else end + 1
+        line = text[stop:end].expandtabs(4)
+        matched = container.match(line)
+        if not matched:
+            break
+        body = line[matched.end():]
+        if body.strip() and not body.startswith("    "):
+            break
+        stop = end
+    return stop
+
+
+def figure_content(text):
+    """(prose, text with masked code spans, has Mermaid), excluding comments and code blocks.
+    Read code before comment markers, and recognize figures inside lists and blockquotes."""
+    core = _common()
+    out, visible, diagrams, at, items = [], [], False, 0, []
+    paragraph, previous_quotes = False, 0
+    while at < len(text):
+        if at == 0 or text[at - 1] == "\n":
+            end = text.find("\n", at)
+            end = len(text) if end < 0 else end + 1
+            line = text[at:end].expandtabs(4)
+            prefix = FIGURE_CONTAINER_RE.match(line)
+            quotes = prefix.group().count(">") if prefix else 0
+            paragraph = paragraph and quotes == previous_quotes
+            previous_quotes = quotes
+            # An item continues at its content column, including quote markers before the item.
+            # Keep parent items too, so leaving a nested item returns to the parent's content.
+            if line.strip(" \t>\r\n"):
+                while items and not items[-1].match(line):
+                    items.pop()
+            stop = figure_indented_end(text, at, items[-1] if items else None) if not paragraph else at
+            if stop > at:
+                blank = "\n" * text[at:stop].count("\n")
+                out.append(blank)
+                visible.append(blank)
+                at = stop
+                continue
+            continuation = ""
+            for part in FIGURE_PART_RE.finditer(prefix.group() if prefix else ""):
+                continuation += r"[ \t]*>[ \t]?" if part.group("quote") else r"[ \t]{%d}" % len(part.group())
+                if not part.group("quote"):
+                    items.append(re.compile("^" + continuation))
+            if prefix:
+                line = " " * prefix.end() + line[prefix.end():]
+            opener = core.fence_opener(line)
+            if opener:
+                indent, stop = core.fence_indent(line), end
+                quote_prefix = re.compile(r"^(?:[ \t]*>[ \t]?){%d}" % quotes) if quotes else None
+                while stop < len(text):
+                    end = text.find("\n", stop)
+                    end = len(text) if end < 0 else end + 1
+                    candidate = text[stop:end].expandtabs(4)
+                    if items and candidate.strip(" \t>\r\n") and not items[-1].match(candidate):
+                        break  # leaving the list item ends even an unclosed fence
+                    if quote_prefix:
+                        prefix = quote_prefix.match(candidate)
+                        if not prefix:  # leaving the quote also ends its fenced block
+                            break
+                        candidate = " " * prefix.end() + candidate[prefix.end():]
+                    closes = core.fence_closes(candidate, opener, indent)
+                    stop = end
+                    if closes:
+                        break
+                blank = "\n" * text[at:stop].count("\n")
+                out.append(blank)
+                visible.append(blank)
+                diagrams = diagrams or bool(MERMAID_FENCE_RE.match(line))
+                paragraph = False
+                at = stop
+                continue
+            body = line.strip()
+            comment_block = body.startswith("<!--") and (not paragraph or core.fence_indent(line) < 4)
+            paragraph = bool(body) and not (FIGURE_HEAD_RE.match(body) or BLANK_BREAK_RE.match(body) or comment_block)
+        m = FIGURE_SOURCE_RE.search(text, at)
+        if not m:
+            out.append(text[at:])
+            visible.append(text[at:])
+            break
+        out.append(text[at:m.start()])
+        visible.append(text[at:m.start()])
+        token = m.group()
+        if token.startswith("<!--"):
+            out.append("\n" * token.count("\n"))
+            visible.append("\n" * token.count("\n"))
+        else:
+            # Inline code is scoped to its Markdown block, before matching its backticks.
+            span = token.startswith("`")
+            head = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+            if span and not figure_span_continues(head, token.split("\n")[1:], core):
+                token = m.group(1)
+                span = False
+            out.append(token)
+            # Keep boundaries so a span beside an image cannot turn it into an image-only line.
+            visible.append(re.sub(r"[^\n]", "#", token) if span else token)
+        at = m.start() + len(token)
+    return "".join(out), "".join(visible), diagrams
+
+
+def figure_warnings(text, path):
+    """A dated doc for people over 800 prose words needs a figure; never change older docs' lint.
+    This sits beside figure_lint's existing errors: an image need not be valid to count here."""
+    if not doc_dated(path, FIGURE_SINCE):
+        return []
+    text, visible, diagrams = figure_content(text)
+    prose = text.split("\n")
+    head = "\n".join(prose).split("\n## ", 1)[0]
+    if not FIGURE_AUTHOR_RE.search(head) and title_kind(text) not in FIGURE_KINDS:
+        return []
+    if words(prose) <= 800 or diagrams or any(FIGURE_IMAGE_RE.fullmatch(FIGURE_CONTAINER_RE.sub("", l).strip())
+                                            for l in visible.split("\n")):
+        return []
+    return ["over 800 prose words with no figure — add an architecture or flow diagram for a system, "
+            "a mock-up for a screen or output, a chart for a number series, or a timeline for a plan; "
+            "save it as SVG under %s/ (the folder beside the doc, which figure_lint reads) "
+            "and place it with `![caption](%s/figure.svg)`"
+            % (figure_dir(path).as_posix(), Path(path).stem)]
 
 
 def action_plan(lines, fence=None):
