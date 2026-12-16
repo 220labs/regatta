@@ -4344,7 +4344,10 @@ sys.exit(m.main())
         self.assertEqual(state["cap_park"]["road"], "fix-round", r.stdout + r.stderr)
         self.assertIn("## Build fix round", self.brief.read_text())
         calls = [json.loads(x) for x in (self.root / "park-dispatch.calls").read_text().splitlines()]
-        self.assertEqual(calls, [[["claude/laptop/build", "--next", "--repo", str(self.repo)], "-", state["session"]]])
+        args = ["claude/laptop/build", "--next", "--repo", str(self.repo)]
+        if not isinstance(self, AntigravityTests):
+            args += ["--harness", "codex"]
+        self.assertEqual(calls, [[args, "-", state["session"]]])
         self.assertEqual(r.stdout.splitlines()[-1], state["cap_park"]["line"])
 
     def test_cap_park_relays_and_publishes_its_item_when_the_round_cannot_start(self):

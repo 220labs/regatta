@@ -326,7 +326,8 @@ branch's newest brief (the last round's confirmed findings verbatim, fenced), co
 commit, as dispatch --next's brief-last rule wants; a spawn's brief with its `.review` re-judged beside it, below), writes
 the `park` trailer, and runs `dispatch <branch> --next --repo
 <main checkout>` from the worktree, so dispatch hands this run off and it ends a minute after its turn; it prints the line
-dispatch gave it. Not `## Fix round`: that heading is a stopped landing's (handover.fix_round), which hands its landing
+dispatch gave it. A vendor build's fix round keeps its vendor unless the brief names a principal tier, which runs Claude.
+Not `## Fix round`: that heading is a stopped landing's (handover.fix_round), which hands its landing
 over whatever the landing switch says, and a build's cap asked no landing; under a brief that is such a fix round the
 section is a `###` one, so that round's hand-over stands. At the ceiling, without progress, with unreadable counts,
 or when it cannot start (the trailer not written, dispatch refused, a ship's step whose --next seeds no round), it writes the park as a
@@ -7102,9 +7103,16 @@ def park(wt, d, branch, repo, session, dry=False):
             why_ask = "the park was counted on this host's round ref and %s, so another host could not count it" % werr
         else:
             disp = park_tool("BUILD_REVIEW_DISPATCH", HERE / "dispatch")
-            # No builder coin: the fix round is a Claude run's, as an answer's is. Vendor caps use this same road,
-            # including on a builder row whose fleet queue sends the round to a host that can run Claude.
-            r = subprocess.run([disp, branch, "--next", "--repo", repo], cwd=str(wt), capture_output=True, text=True,
+            # No builder coin: vendor fix rounds keep their harness; Claude and principal briefs run Claude.
+            # A Cap park answer stays on its separate Claude road.
+            args = [disp, branch, "--next", "--repo", repo]
+            agent = os.environ.get("REGATTA_BUILD_AGENT")
+            if agent in ("agy", "codex"):
+                bl = _load_source("park_blueprintlib", str(HERE / "blueprintlib.py"))
+                tier = bl.brief_tier(text)
+                if not bl.principal(tier) and tier != bl.TIER_UNCLEAR:
+                    args += ["--harness", agent]
+            r = subprocess.run(args, cwd=str(wt), capture_output=True, text=True,
                                env=dict(os.environ, DISPATCH_ARM="-")) if disp else None
             out = ((r.stdout or "") + (r.stderr or "")).strip() if r else ""
             if out:

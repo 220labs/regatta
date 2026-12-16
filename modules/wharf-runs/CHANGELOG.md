@@ -37,6 +37,9 @@
   unclaimable in the queue instead of being refused at the put (`scope_hosts.py`; `test_fleet_switch.py` and
   `test_queue.sh`'s `agy-claim-stall` now give their builder-named scratch fixtures an open-scope `repos.json`).
 
+- park-vendor-harness (2026-12-16): capped Codex and agy builds keep their vendor for fix rounds without drawing a builder coin; Claude builds and principal-tier briefs keep the Claude road.
+  Launcher integration cases assert the explicit Codex harness in both ordinary and prepared builds.
+
 - agy-trust-hooks (2026-12-15): an Antigravity turn's after-turn git trust accepts a mid-turn refresh of a fleet-managed
   hook in the clone's common `hooks/` folder (`pre-push` as a `0755` single-linked regular file matching wharf's
   `pre-push` template, or on a knowledge repo `pre-push-knowledge` and `pre-commit` as the exact symlink to wharf's

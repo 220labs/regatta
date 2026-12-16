@@ -4114,6 +4114,32 @@ out=$(ASK_RC=1 CLAUDE_CODE_SESSION_ID=pk4 br park "$PW"); check "$?" "0" "a rela
 last=$(printf '%s\n' "$out" | tail -1)
 has "$last" "D2 in docs/handoff/2026-11-20-capdemo.md: the build review's cap park" "  its own WAITING line names the item and the doc"
 check "$(kind "$last")" "waiting" "  a closing line dispatch-rc ends the run on"
+# A vendor cap keeps its harness without drawing a builder coin; principal briefs still need Claude.
+# Every row owns its branch and session so its park cannot reuse another row's receipt.
+for park_case in codex agy empty claude unknown antigravity padded principal-worker principal-architect principal-unclear; do
+  park_agent="$park_case"; park_tier=worker; park_harness=
+  case "$park_case" in
+    codex|agy) park_harness=" --harness $park_case" ;;
+    empty) park_agent= ;;
+    unknown) park_agent=other ;;
+    padded) park_agent='codex ' ;;
+    principal-worker) park_agent=codex; park_tier=principal-worker ;;
+    principal-architect) park_agent=agy; park_tier=Principal-architect ;;
+    principal-unclear) park_agent=codex; park_tier=principal ;;
+  esac
+  pkrepo "capharness-$park_case"
+  PHW="$T/wt-capharness-$park_case"; PHB="claude/laptop/2026-11-20-capharness-$park_case"
+  printf 'Tier: %s\n' "$park_tier" >> "$PHW/docs/handoff/2026-11-20-capharness-$park_case.md"
+  git -C "$PHW" commit -qam "the fix round tier"
+  REGATTA_BUILD_AGENT="$park_agent" capped "$PHW" "ph-$park_case"
+  out=$(REGATTA_BUILD_AGENT="$park_agent" DISPATCH_ARM=codex CLAUDE_CODE_SESSION_ID="ph-$park_case" br park "$PHW")
+  check "$?" "0" "$park_case cap: park succeeds"
+  check "$(tail -1 "$PK/dispatch.calls")" "$(cd "$PHW" && pwd -P)|$PHB --next --repo $(cd "$T/repo" && pwd -P)$park_harness" \
+    "  $park_case: dispatch receives the expected harness arguments"
+  check "$(tail -1 "$PK/dispatch.arm")" "-" "  $park_case: DISPATCH_ARM=- suppresses a fresh coin"
+  check "$(js "$(git -C "$PHW" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["parked"]["road"]')" "fix-round" \
+    "  $park_case: a fix round was dispatched"
+done
 # Progress is measured between final reviews of capped loops, not within one loop, from left, or as a sum.
 pkrepo capprogress; WP="$T/wt-capprogress"; BP=claude/laptop/2026-11-20-capprogress
 capped_count() {   # WORKTREE SESSION FOUND FIXED
