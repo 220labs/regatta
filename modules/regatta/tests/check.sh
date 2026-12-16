@@ -931,6 +931,46 @@ null -
 null -
 "ValueError" -' \
   "antigravity_confinement(): a confined row's entries (normalised, a glob over a nested key); an entry with .. or a confined that is no object confines to nothing; two names of one label to nothing; an unconfined row narrows nothing; no enabled row, none; no accounts registry, every label's union; no rows list raises"
+echo "builder_tenancy_refusal: one shared rule for builder delivery and builder-host reporting"
+cat > "$T/btr.py" <<'PY2'
+import json, sys
+sys.path.insert(0, sys.argv[1]); import common
+g = {"github": "example-org/x"}
+reg = {"repos": {"regatta": dict(g), "open-a": dict(g), "vault-repo": dict(g), "secret-b": dict(g)},
+       "scopes": {"open": {"repos": ["regatta", "open-a", "vault-repo"]},
+                  "vault": {"repos": ["secret-b"], "confidential": True}}}
+reg_shut = {"repos": reg["repos"],
+            "scopes": {"open": {"repos": ["regatta", "open-a"]},
+                       "vault": {"repos": ["vault-repo", "secret-b"], "confidential": True}}}
+cases = [
+    # confined-only tenant entry on a Mac (not node_routing, not agy-routing): refused
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"]}, "routing": {"confined": {"acct-y": ["*"]}}}, "vault-repo", reg, False, None, False, "other than the vault's owner"),
+    # agy-routing on a Mac is refused just like any non-owner tenant
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"]}, "agy-routing": {"confined": {"acct-y": ["*"]}}}, "vault-repo", reg, False, None, False, "other than the vault's owner"),
+    # node_routing exempts agy-routing without repos/logins, never another entry or one holding repos/logins
+    ("acct-y", "box-antigravity", {"tenant-0a1b2c3d": {"repos": ["regatta"], "logins": [], "confined": {"acct-y": ["*"]}}, "agy-routing": {"confined": {"acct-y": ["*"]}}}, "", reg, True, "tenant-0a1b2c3d", False, None),
+    ("acct-y", "box-antigravity", {"agy-routing": {"repos": [], "logins": [], "confined": {"acct-y": ["*"]}}}, "", reg, True, None, False, None),
+    ("acct-y", "box-antigravity", {"agy-routing": {"repos": [], "logins": [], "confined": {"acct-y": ["secret-b"]}}}, "", reg, True, None, False, "no open-scope repo"),
+    ("acct-y", "box-antigravity", {"tenant-0a1b2c3d": {"repos": ["regatta"]}, "agy-routing": {"repos": ["secret-b"], "confined": {"acct-y": ["*"]}}}, "", reg, True, "tenant-0a1b2c3d", False, "other than the vault's owner"),
+    ("acct-y", "box-antigravity", {"tenant-0a1b2c3d": {"repos": ["regatta"]}, "routing": {"confined": {"acct-y": ["*"]}}}, "", reg, True, "tenant-0a1b2c3d", False, "other than the vault's owner"),
+    # owner-tenant confinement naming only the vault repo: open when vault-repo is open, refused when confidential
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"], "confined": {"acct-y": ["vault-repo"]}}}, "vault-repo", reg, False, None, False, None),
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"], "confined": {"acct-y": ["vault-repo"]}}}, "vault-repo", reg_shut, False, None, False, "no open-scope repo"),
+    # first-form confine in another tenant is not counted in tenant_members; in owner tenant it confines to nothing
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"]}, "other": {"repos": ["open-a"], "confine": {"acct-y": ["*"]}}}, "vault-repo", reg, False, None, False, None),
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"], "logins": ["acct-y"], "confine": {"acct-y": ["open-a"]}}}, "vault-repo", reg, False, None, False, "no open-scope repo"),
+    # unread tenancy and torn registry refuse
+    ("acct-y", "box-antigravity", None, "vault-repo", reg, False, None, True, "does not read"),
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"], "confined": {"acct-y": ["*"]}}}, "vault-repo", "torn", False, None, False, "registry does not read"),
+]
+for label, host, ten, vault, r, nr, ot, un, want in cases:
+    rr = (lambda r=r: (None, True) if r == "torn" else (r, False))
+    got = common.builder_tenancy_refusal(label, host, ten, vault=vault, read_reg=rr, node_routing=nr, owner_tenant=ot, tenants_unread=un)
+    assert (got is None) if want is None else (want in (got or "")), (label, nr, got, want)
+print("ok")
+PY2
+check "$(python3 -I "$T/btr.py" "$M/hooks")" ok \
+  "builder_tenancy_refusal(): confined-only tenant refused (Mac), node agy-routing exempted, vault-repo confinement matches open_scope_repos, first-form confine rules, unread/torn fail closed"
 echo "the coins' scope rule (scope-rotation): scope_rotates, one rule both rotation fences ask"
 cat > "$T/rot.py" <<'PY2'
 import json, sys

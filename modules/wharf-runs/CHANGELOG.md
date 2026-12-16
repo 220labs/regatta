@@ -93,6 +93,9 @@
   suspended force (exit 3, the next relaunch asks again) rather than dropping the force for good. A build's settle
   with a recorded next step judges no forced landing it never puts.
 
+- `builder-host` delegates `agy_login_held` to `common.builder_tenancy_refusal` and picks each label's enabled
+  Antigravity row before judging confinement or hold status, resolving held-row mismatches and parked-first rows.
+
 - head-moved-own-push (2026-12-15): a landing whose own push after its ready merged before its session ended keeps
   that head as its own. `record()` counted the head the session ended on only while origin's branch still held it
   (`pushed`), and the merge had already deleted the branch, so the finished word carried no `--heads` and the queue's

@@ -950,29 +950,30 @@ for line in sys.stdin:
         self.assertTrue({r["home"] for r in self.rows[:2]} <= homes)
 
     def test_builder_takes_no_login_whose_tenants_hold_no_open_repo(self):
-        """builder-host's own rule (its _open_repos): no tenants written passes; a login in no tenant is the owner's;
-        another tenant's login never reaches a builder; an owner-tenant login confined passes only where its
-        confinement holds one of the builder's open repos, #350's first form confining to nothing; a tenancy that does
-        not read, no vault key or two owners refuse (the landing reviews, 2026-12-08)."""
-        reader = SimpleNamespace(CLOSED="(tenancy unread)", tenants_file=lambda: True,
-                                 tenant_entry=lambda r: r.strip("/") if isinstance(r, str) else None,
-                                 tenant_confined=lambda t: t.get("confined") or {},
-                                 first_form=lambda t: t.get("confine") or {},
-                                 tenant_members=lambda t: list(t.get("logins") or []) + list(t.get("confined") or {}))
-        tenants = {"emp": {"repos": ["open-*"], "logins": ["acct-emp"]},
+        """Shared core rule (common.builder_tenancy_refusal): no tenants written passes; a login in no tenant is the
+        owner's; a confined-only entry on a Mac belongs to another tenant; an owner-tenant login confined passes only
+        where its confinement holds one of HOST's open_scope_repos (including vault-repo when open, refused when
+        confidential); #350's first form in another tenant is not a member, and in owner tenant confines to nothing;
+        node agy-routing exemption applies only on a node without repos/logins; unread/no-single-owner refuse."""
+        import common   # setUp installs the fixture config before the core validates it.
+
+        reader = SimpleNamespace(CLOSED="(tenancy unread)", tenants_file=lambda: True)
+        tenants = {"emp": {"repos": ["open-*"], "logins": ["acct-emp"], "confine": {"acct-first": ["*"]}},
+                   "routing": {"confined": {"acct-confined-only": ["*"]}},
                    "own": {"repos": ["vault-v", "open-a", "secret-b"], "logins": ["acct-own", "acct-old"],
                            "confined": {"acct-route": ["secret-b"], "acct-ok": ["open-*"]}, "confine": {"acct-old": ["open-a"]}},
                    "str": {"repos": "open-*", "logins": ["acct-str"]}}
         seen_hosts = []
-        core = SimpleNamespace(read_registry=lambda: ({}, False),
-                               open_scope_repos=lambda reg, host: seen_hosts.append(host) or ["open-a", "tool-x"])
         reader.read_tenants_file = lambda quiet=False: tenants
         judge = self.tokens.builder_tenancy_refusal
         vault = ["vault-v"]
-        with patch.object(self.tokens, "account_reader", return_value=reader), patch.dict(sys.modules, common=core), \
+        with patch.object(self.tokens, "account_reader", return_value=reader), \
+                patch.object(common, "read_registry", return_value=({}, False)), \
+                patch.object(common, "open_scope_repos", side_effect=lambda reg, host: seen_hosts.append(host) or ["open-a", "tool-x"]), \
                 patch.object(self.tokens, "config_lines", side_effect=lambda rel: vault if rel == "lighthouse/vault" else []):
-            for label, want in (("acct-free", None), ("acct-own", None), ("acct-ok", None),
+            for label, want in (("acct-free", None), ("acct-own", None), ("acct-ok", None), ("acct-first", None),
                                 ("acct-emp", "other than the vault's owner"), ("acct-str", "other than the vault's owner"),
+                                ("acct-confined-only", "other than the vault's owner"),
                                 ("acct-route", "no open-scope repo"), ("acct-old", "no open-scope repo")):
                 judge.cache_clear()
                 got = judge(label, "box-antigravity")
@@ -992,6 +993,34 @@ for line in sys.stdin:
             reader.tenants_file = lambda: False
             judge.cache_clear()
             self.assertIsNone(judge("acct-emp", "box-antigravity"))
+        # Real open_scope_repos: owner-tenant confinement naming only vault-v passes when open, refuses when confidential.
+        reg_open = {"repos": {"vault-v": {"github": "example-org/v"}, "open-a": {"github": "example-org/a"}},
+                    "scopes": {"open": {"repos": ["vault-v", "open-a"]}}}
+        reg_shut = {"repos": reg_open["repos"],
+                    "scopes": {"open": {"repos": ["open-a"]}, "v": {"repos": ["vault-v"], "confidential": True}}}
+        ten_vault = {"own": {"repos": ["vault-v", "open-a"], "confined": {"acct-vault": ["vault-v"]}}}
+        reader = SimpleNamespace(CLOSED="(tenancy unread)", tenants_file=lambda: True, read_tenants_file=lambda quiet=False: ten_vault)
+        with patch.object(self.tokens, "account_reader", return_value=reader), \
+                patch.object(self.tokens, "config_lines", side_effect=lambda rel: ["vault-v"] if rel == "lighthouse/vault" else []):
+            with patch.object(common, "read_registry", return_value=(reg_open, False)):
+                judge.cache_clear()
+                self.assertIsNone(judge("acct-vault", "box-antigravity"))
+            with patch.object(common, "read_registry", return_value=(reg_shut, False)):
+                judge.cache_clear()
+                self.assertIn("no open-scope repo", judge("acct-vault", "box-antigravity"))
+        # On a local node, node-up's routing-only `agy-routing` entry is exempted while `routing` is not.
+        ten_node = {"tenant-0a1b2c3d": {"repos": ["open-a"], "logins": [], "confined": {"acct-y": ["*"]}},
+                    "agy-routing": {"repos": [], "logins": [], "confined": {"acct-y": ["*"]}},
+                    "routing": {"confined": {"acct-r": ["*"]}}}
+        reader = SimpleNamespace(CLOSED="(tenancy unread)", tenants_file=lambda: True, read_tenants_file=lambda quiet=False: ten_node)
+        with patch.object(self.tokens, "account_reader", return_value=reader), \
+                patch.object(self.tokens, "is_local_node", return_value=True), \
+                patch.object(common, "read_registry", return_value=(reg_open, False)), \
+                patch.object(self.tokens, "config_lines", side_effect=lambda rel: ["tenant-0a1b2c3d"] if rel == "wharf-runs/node/owner-tenant" else []):
+            judge.cache_clear()
+            self.assertIsNone(judge("acct-y", "box-antigravity"))
+            judge.cache_clear()
+            self.assertIn("other than the vault's owner", judge("acct-r", "box-antigravity"))
         judge.cache_clear()
         # the real reader with no tenants file at all: nothing written, nothing filtered (builder-host's tenants())
         judge.cache_clear()

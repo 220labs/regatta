@@ -848,14 +848,20 @@ def open_scope_repos(reg, host, projects_dir=None, guarded=None):
     return sorted(out)
 
 
-def _confine_key(e):
-    """A `confined` entry as lighthouse's account reads it (confine_entry): a relative key, "./" and "/" stripped;
-    None for a non-string, an absolute or `~` entry, or one with a `.` or `..` segment."""
+def _tenant_entry(e):
+    """A tenant's `repos` entry as a key (account's tenant_entry, yard-node's tenant_key): "/" and leading "./"
+    stripped; None for a non-string, an empty one, an absolute one or one under `~`."""
     if not isinstance(e, str) or e.startswith(("/", "~")):
         return None
     while e.startswith("./"):
         e = e[2:]
-    e = e.strip("/")
+    return e.strip("/") or None
+
+
+def _confine_key(e):
+    """A `confined` entry as lighthouse's account reads it (confine_entry): a relative key, "./" and "/" stripped;
+    None for a non-string, an absolute or `~` entry, or one with a `.` or `..` segment."""
+    e = _tenant_entry(e)
     return e if e and not any(s in (".", "..") for s in e.split("/")) else None
 
 
@@ -919,6 +925,96 @@ def confinement_holds(key, entries):
     """KEY is covered by one of ENTRIES (antigravity_confinement's), as account's confine matches: equal, a glob over
     the key (its `*` spans `/`), or a literal entry that is a folder above it."""
     return any(key == e or fnmatch.fnmatchcase(key, e) or key.startswith(e + "/") for e in entries if e)
+
+
+def _tenant_logins(t):
+    logins = t.get("logins") if isinstance(t, dict) else None
+    logins = [logins] if isinstance(logins, str) else logins
+    return [l for l in logins if isinstance(l, str)] if isinstance(logins, list) else []
+
+
+def _tenant_confined(t):
+    c = t.get("confined") if isinstance(t, dict) else None
+    if not isinstance(c, dict):
+        return {}
+    return {l: (list(dict.fromkeys(_confine_key(x) for x in v))
+                if isinstance(v, list) and v and all(isinstance(x, str) and _confine_key(x) for x in v) else [])
+            for l, v in c.items() if isinstance(l, str)}
+
+
+def _tenant_members(t):
+    """Every label a tenants-file entry makes the tenant's (account's tenant_members): `logins` then `confined`."""
+    return list(dict.fromkeys(_tenant_logins(t) + list(_tenant_confined(t))))
+
+
+def _node_routing_only(name, t, node_routing):
+    """Node-up's routing-only `agy-routing` entry (no repos, no logins): never a tenant owning logins of its own."""
+    return (node_routing and name == "agy-routing" and isinstance(t, dict)
+            and t.get("repos") in (None, []) and t.get("logins") in (None, []))
+
+
+def _tenant_label_confinement(t, label):
+    """(is_confined, allowed_entries) for LABEL in tenant object T, matching account's tenant_closed + tenant_confined."""
+    if not isinstance(t, dict):
+        return False, []
+    if ((t.get("confined") is not None and not isinstance(t.get("confined"), dict))
+            or (t.get("confine") is not None and not isinstance(t.get("confine"), dict))):
+        return True, []
+    conf = _tenant_confined(t)
+    first = _tenant_confined({"confined": t.get("confine")})
+    if label not in conf and label not in first:
+        return False, []
+    return True, conf[label] if label in conf else []
+
+
+def builder_tenancy_refusal(label, host, tenants, vault="", read_reg=None, projects_dir=None, guarded_lines=None,
+                            node_routing=False, owner_tenant=None, tenants_unread=False):
+    """Why LABEL's sign-in may not go to the builder user HOST (`<base>-<vendor>`), or None: the shared builder tenancy
+    rule for account-tokens (delivery) and builder-host (reporting). No tenants written passes. A tenants file that
+    does not read refuses. A login in no tenant is the owner's, bar node-up's routing-only `agy-routing` entry when
+    NODE_ROUTING holds (never a Mac's confined-only entry). The owner tenant is the one tenant holding VAULT (or on a
+    node, OWNER_TENANT); every other tenant's logins are refused. A confined login (`confined`, or #350's `confine`,
+    which confines to nothing) passes only where an entry of its confinement holds one of HOST's open_scope_repos."""
+    if tenants_unread or (tenants is not None and (not isinstance(tenants, dict) or "(tenancy unread)" in tenants)):
+        return "the tenants file does not read"
+    if tenants is None:
+        return None
+    mine = [n for n, t in tenants.items()
+            if isinstance(t, dict) and not _node_routing_only(n, t, node_routing) and label in _tenant_members(t)]
+    confined, allowed = False, []
+    if mine:
+        v = (vault or "").strip().strip("/")
+        owners = [n for n, t in tenants.items() if v and isinstance(t, dict) and isinstance(t.get("repos"), list)
+                  and confinement_holds(v, [e for e in (_tenant_entry(r) for r in t["repos"]) if e])]
+        if node_routing and isinstance(owner_tenant, str) and re.fullmatch(r"tenant-[0-9a-f]{8}", owner_tenant.strip()):
+            named = owner_tenant.strip()
+            if isinstance(tenants.get(named), dict):
+                owners = sorted(set(owners) | {named})
+        if len(owners) != 1 or owners[0] == "agy-routing":
+            return "the vault has no single owner tenant, so builder-host takes no tenant's repos as the owner's"
+        if any(n != owners[0] for n in mine):
+            return "it belongs to a tenant other than the vault's owner, whose repos builder-host keeps off every builder"
+        confined, allowed = _tenant_label_confinement(tenants[owners[0]], label)
+    if node_routing and _node_routing_only("agy-routing", tenants.get("agy-routing"), True):
+        r_conf, r_allowed = _tenant_label_confinement(tenants["agy-routing"], label)
+        if r_conf:
+            if not confined:
+                confined, allowed = True, r_allowed
+            elif allowed != r_allowed:
+                allowed = []
+    if not confined:
+        return None
+    reg, torn = (read_reg or read_registry)()
+    if torn:
+        return "the scope registry does not read"
+    if projects_dir is None and guarded_lines is None:
+        keys = open_scope_repos(reg or {}, host)
+    else:
+        g = guarded_names(reg or {}, lines=guarded_lines) if guarded_lines is not None else None
+        keys = open_scope_repos(reg or {}, host, projects_dir=projects_dir, guarded=g)
+    if any(confinement_holds(k, allowed) for k in keys):
+        return None
+    return "its confinement holds no open-scope repo this builder takes"
 
 
 def configured_hosts():

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `tests/login_road.py` imports the core after fixture setup, so incomplete or unreadable caller configuration
+  cannot abort the synthetic suite before its tests run.
+
+- `account-tokens` delegates `builder_tenancy_refusal` to `regatta`'s `common` module so token delivery and
+  `builder-host` agree on confined-only tenants, open-scope vault-repo confinement, and node `agy-routing`.
+
 - `account` labels reset, cooldown, login-end and Fable probe times with the host's time zone, including the zone
   at a reset across a daylight-saving change, so fleet refusal lines can be compared between hosts.
 

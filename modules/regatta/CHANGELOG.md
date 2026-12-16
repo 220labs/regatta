@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `common.builder_tenancy_refusal` puts one shared tenancy rule in the core for `builder-host` and `account-tokens`:
+  confined-only tenant entries count as members on every host except a node's routing-only `agy-routing`,
+  owner-tenant confinement resolves against `open_scope_repos` (including the vault repo), and `confine` keeps its
+  role as first-form confinement.
+
 - machine-voice: `common.api` sends a POST that speaks on GitHub (a new issue, an issue or pull-request comment, a
   review, a review comment) as the registry's `machine_account` where this host holds its login (git's credential
   file, else `gh auth token --user`) and the machine may push to the repo (read once per repo; without push GitHub

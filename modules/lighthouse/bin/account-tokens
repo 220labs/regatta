@@ -28,7 +28,6 @@ import argparse
 import base64
 import datetime as dt
 import errno
-import fnmatch
 import functools
 import hashlib
 import json
@@ -829,56 +828,27 @@ def discover_targets(local_only=False, want_host=None):
 LOCAL_NAMES = {"localhost", "127.0.0.1", "::1"}
 
 
-def _holds(key, entry):
-    """KEY is held by tenant ENTRY as account's denied() matches (yard-node's tenant_holds): equal, a glob over the
-    key (its `*` spans `/`), or a literal folder above it."""
-    return bool(entry) and (key == entry or fnmatch.fnmatchcase(key, entry) or key.startswith(entry + "/"))
-
-
 @functools.lru_cache(maxsize=None)
 def builder_tenancy_refusal(label, host):
-    """Why LABEL's sign-in may not go to the builder user HOST (its whole name, `<base>-<vendor>`), or None: builder-host's
-    own rule (its _open_repos), so the sign-in goes only where the builder may take that login's work (the landing
-    reviews, 2026-12-08). No tenants written: builder-host filters nothing, and nor does this. A login in no tenant is
-    the owner's. The owner tenant is the one tenant holding the vault's key; every other tenant's repos are off every
-    builder, so its logins are refused. An owner-tenant login confined (`confined`, or #350's `confine`, which confines
-    to nothing) passes only where an entry of its confinement holds one of HOST's open-scope repos. A tenants file that
-    does not read, no vault key or more than one owner tenant refuses, as builder-host refuses."""
+    """Why LABEL's sign-in may not go to the builder user HOST (its whole name, `<base>-<vendor>`), or None: the
+    core's shared builder tenancy rule (common.builder_tenancy_refusal)."""
     try:
         reader = account_reader()
         if not reader.tenants_file():
             return None
         tenants = reader.read_tenants_file(quiet=True)
+        import common
         if not isinstance(tenants, dict) or reader.CLOSED in tenants:
             return "the tenants file does not read"
-        mine = [n for n, t in tenants.items() if isinstance(t, dict) and label in reader.tenant_members(t)]
-        if not mine:
-            return None
-
-        def entries(t):   # `repos` read only as a list, as account and builder-host read it
-            rs = t.get("repos") if isinstance(t, dict) and isinstance(t.get("repos"), list) else []
-            return [e for e in (reader.tenant_entry(r) for r in rs) if e]
         vault = (config_lines("lighthouse/vault") or [""])[0].strip().strip("/")
-        owners = [n for n, t in tenants.items() if vault and any(_holds(vault, e) for e in entries(t))]
-        if len(owners) != 1:
-            return "the vault has no single owner tenant, so builder-host takes no tenant's repos as the owner's"
-        if any(n != owners[0] for n in mine):
-            return "it belongs to a tenant other than the vault's owner, whose repos builder-host keeps off every builder"
-        t = tenants[owners[0]]
-        conf, first = reader.tenant_confined(t), reader.first_form(t)
-        if label not in conf and label not in first:
-            return None
-        allowed = conf[label] if label in conf else []
-        import common
-        reg, torn = common.read_registry()
-        if torn:
-            return "the scope registry does not read"
-        keys = common.open_scope_repos(reg or {}, host)
+        node = is_local_node()
+        owner_tenant = (config_lines("wharf-runs/node/owner-tenant") or [""])[0].strip() if node else None
+        return common.builder_tenancy_refusal(
+            label, host, tenants, vault=vault, read_reg=common.read_registry,
+            node_routing=node, owner_tenant=owner_tenant,
+        )
     except Exception as e:  # cq: broad-except a tenancy read fails closed
         return "its tenancy does not read (%s)" % type(e).__name__
-    if any(_holds(k, e) for e in allowed for k in keys):
-        return None
-    return "its confinement holds no open-scope repo this builder takes"
 
 
 def builder_held(label, tname, tkind, args):
