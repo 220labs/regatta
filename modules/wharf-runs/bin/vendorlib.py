@@ -542,3 +542,63 @@ def merge_check(wt, files, seconds, out):
         last = (summary or ["exit %d, no summary" % rc])[-1]
         return False, "the launcher's check did not pass (exit %d: %s)" % (rc, last[-200:]), False
     return True, None, False
+
+
+# queue-no-eat S14 on the owner's D2 (2026-12-15: "If we have a better way to merge, it should apply to all builders";
+# moved from run-vendor, which crossed 3000 lines): every merge run is judged before its merge reaches the branch
+# (D4-A, bin/remedy.py's judge), on every road and for every builder, by another model than the resolver's, on a CLI
+# the row may run. A Claude row's resolver is run-vendor's MERGE_MODEL (Sonnet), judged by Opus; a builder row is
+# walled off from the Claude logins (Argon D1-B, "vendor builders run Claude-free"), so its resolver, the build's own
+# CLI, is judged by the other vendor's, where this host declares it (`wharf-runs/features`, as reviewer_cli's
+# cross-vendor review). Where none may judge, the merge holds: never an unjudged merge.
+def merge_judge_for(cli, model, vendor_road, judges, merge_model, features=None):
+    """(judge CLI, judge model, None) for a merge run of CLI's MODEL, or (None, None, why none may judge it). JUDGES maps
+    a resolver's CLI to its judges (run-vendor's MERGE_JUDGES; a None model is that CLI's own). Off the vendor road the
+    resolver is a Claude merge run (MERGE_MODEL) whatever the build's CLI; on it, the build's own CLI and MODEL, and a
+    judge must be another vendor this host declares (FEATURES, else features_here())."""
+    resolver = cli if vendor_road else "claude"
+    rmodel = (model or model_for(cli)) if vendor_road else merge_model
+    for jcli, jmodel in judges.get(resolver, ()):
+        jmodel = jmodel or model_for(jcli)
+        if jmodel == rmodel:
+            continue
+        if vendor_road:
+            if jcli == "claude":
+                continue   # a builder row runs no Claude, ever
+            if features is None:
+                features = features_here()
+            if CLIS[jcli] not in features:
+                continue
+        return jcli, jmodel, None
+    return None, None, ("no model but the resolver's (%s, %s) may judge a merge on this row: the merge holds"
+                        % (resolver, rmodel))
+
+
+def merge_login(msid, since, default):
+    """(found, login) for merge session MSID: whether dispatch's --start wrote its run record since SINCE, and the
+    login it picked there: the record's `config_dir`, or DEFAULT where it names none (dispatch writes
+    the field only for a login other than the default). The Claude judge asks on the login the fleet picked for the
+    merge it judges, never one of its own picking nor the one the launcher inherited (fix round 2: dispatch starts the
+    launcher before its own login pick, so that is any login, the primary's included)."""
+    runs = Path.home() / "Library/Logs/claude-weekly/run-seed-runs"
+    for f in runs.glob("*.json") if runs.is_dir() else []:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            if f.stat().st_mtime >= since - 5:
+                rec = json.loads(f.read_text())
+                if rec.get("session") == msid:
+                    cfg = rec.get("config_dir")
+                    return True, (cfg if isinstance(cfg, str) and cfg else default)
+    return False, None
+
+
+
+def merge_judge_stand_in(exe, cli, model):
+    """The suites' stand-in judge (VENDOR_MERGE_JUDGE): EXE CLI MODEL reads the prompt and prints the answer, as
+    remedy.judge's ASK returns it: (text, {"error": …}, failed)."""
+    def ask(prompt, seconds, _scratch):
+        try:
+            r = subprocess.run([exe, cli, model], input=prompt, capture_output=True, text=True, timeout=seconds)
+        except subprocess.TimeoutExpired:
+            return "", {"error": "timed out after %d s" % seconds}, False
+        return r.stdout, {"error": "" if not r.returncode else "exit %d" % r.returncode}, bool(r.returncode)
+    return ask
