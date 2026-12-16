@@ -34,11 +34,34 @@ class ForNow(v.Refused):
 
 
 class CheckPending(v.Held):
-    """The check's CI gave no verdict (check --builder's `PENDING CI — …`, exit 75): the build ends `pending`, with no
-    failure retry and no fix turn, as nothing was judged red; the queue puts it back as a timed wait (twice, then
+    """The check gave no verdict: the build ends `pending`, with no failure retry and no fix turn, as nothing was
+    judged red; the queue puts it back as a timed wait (twice, then
     parks) so a later dispatch checks again (builder-ci-only, 2026-11-28; vendor-pending-retry, 2026-12-05). Its hold's
-    code is `ci` (park-prevention S2): a park after the waits names the wake `ci`, which a sweep proves on the tip's CI."""
+    code is `ci` only on the CI road; a local check's cap parks for a person after the waits."""
     code = "ci"
+
+    def __init__(self, why, code="ci"):
+        super().__init__(why)
+        self.code = code
+
+
+def check_cap_pending(out=None):
+    """A cap's pending end follows the check's actual road, including a CI fallback to the local line.
+    Without a recorded CI road, the timed retries end at a person hold."""
+    road = None
+    if out is not None:
+        try:
+            meta = json.loads((out / ".check-run.json").read_text())
+            road = meta.get("road") if isinstance(meta, dict) else None
+        except (OSError, ValueError, RecursionError):
+            pass
+    # check rewrites its road only after the fallback's scope pass; the helper's `ci-unavailable` mark says it fell
+    # back at once (check_ci.py's exit 75), so a cap in between reads the local road it is on
+    ci = road == "ci" and not (out / "ci-unavailable").exists()
+    when = "inside its check" if out is not None else "before its check ran"
+    next_move = "the queue looks at CI again by itself" if ci else "the local check needs another run"
+    return CheckPending("PENDING %s — the build's time cap ended %s: no verdict on this tree; %s"
+                        % ("CI" if ci else "CHECK", when, next_move), code="ci" if ci else "other")
 
 
 class MainMoved(v.Held):
@@ -350,12 +373,8 @@ CHECK_RETRY_S = int(os.environ.get("VENDOR_CHECK_RETRY_S", "30"))
 # check, bounded by what was left of the build's cap, met it on a loaded host): the check's CI window is what is left of
 # the cap less CHECK_CAP_MARGIN (its setup, local inputs' stop and summary, then this end's push), at most check's own
 # 120 min, so CI's silence ends the check PENDING inside the cap; a cap the check meets all the same ends the build
-# `pending` too (CheckPending), its work kept for the queue's later look at CI, never a failure no fix turn answers
+# `pending` too (CheckPending), its work kept for another check, never a failure no fix turn answers
 CHECK_CI_WAIT_MIN = 120
-CAP_PENDING = ("PENDING CI — the build's time cap ended inside its check: no verdict on this tree; the queue looks at "
-               "CI again by itself")
-CAP_PENDING_BEFORE = ("PENDING CI — the build's time cap ended before its check ran: no verdict on this tree; the queue "
-                      "looks at CI again by itself")
 CHECK_CAP_MARGIN = int(os.environ.get("VENDOR_CHECK_CAP_MARGIN", "300"))
 
 FOR_NOW = ("does not read", "does not walk", "did not answer", "another vendor launcher", "another session holds",
@@ -1165,7 +1184,7 @@ def last_round_line(wt, branch):
 # test_vendor's VendorEndTests)
 VENDOR_NEXT = {"held": "resolve the hold and dispatch again",
                "cap": "inspect the round record and address the remaining findings before dispatching again",
-               "pending": "wait not confirmed: no matching queue entry; inspect CI and dispatch again"}
+               "pending": "wait not confirmed: no matching queue entry; inspect the check and dispatch again"}
 
 
 def built_past_fork(wt, base):
@@ -1870,7 +1889,7 @@ def run(a):
                 except v.Refused as ex:
                     if getattr(ex, "turn_cap", False):
                         # the cap ended between the last turn and its check: the build is on the branch, unjudged
-                        raise CheckPending(CAP_PENDING_BEFORE) from None
+                        raise check_cap_pending() from None
                     raise
                 args += ["--ci-wait", str(max(0, min(CHECK_CI_WAIT_MIN, int((left - CHECK_CAP_MARGIN) // 60))))]
                 p = subprocess.Popen(args, env=env, start_new_session=True)
@@ -1885,7 +1904,7 @@ def run(a):
                         os.killpg(p.pid, signal.SIGKILL); p.wait()
                     if isinstance(ex, subprocess.TimeoutExpired) or getattr(ex, "turn_cap", False):
                         # the cap ended inside the check: no verdict, no red (builder-check-timeout, above)
-                        raise CheckPending(CAP_PENDING) from None
+                        raise check_cap_pending(checks[-1]) from None
                     raise
                 # a refusal of the load the slots exist for (ps under fork pressure, a slot folder not made) passes
                 # on a re-run a little later: one wait, then it is read as any other refusal
@@ -2099,7 +2118,7 @@ def run(a):
                            "holds and finish what the brief still asks; commit nothing when nothing is left, and the "
                            "launcher's check and review rounds go on from this tip.")
             elif resuming:
-                stopped_on = "waiting on CI" if pending_resume and not limit_resume else "on a usage limit"
+                stopped_on = "waiting on a check verdict" if pending_resume and not limit_resume else "on a usage limit"
                 prompt += ("\n\nThe build is already on this branch: the run before committed it and stopped later %s, "
                            "in its check and review loop. Read what the branch holds and finish what the "
                            "brief still asks; commit nothing when nothing is left, and the launcher's check and review "
@@ -2369,7 +2388,7 @@ def run(a):
             state["failure_code"] = ("vendor-lifetime-cap" if getattr(ex, "turn_cap", False) else
                                      "vendor-held" if isinstance(ex, v.Held) else "vendor-failed")
             # CheckPending (vendor-pending-retry): `pending`, which the queue requeues as a timed wait (~30 min, twice)
-            # before parking on its `ci` wake (park-prevention S2; a person's once holdcode's WAKE_MAX wakes are spent)
+            # before parking by its hold code (CI's wake only on the CI road, otherwise a person's)
             if isinstance(ex, CheckPending):
                 outcome = "pending"
                 state["failure_class"] = "wait"

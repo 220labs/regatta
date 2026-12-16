@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- vendor-local-cap-ci-wake (2026-12-15): a build capped during a local check keeps its work pending with a person hold.
+  The check's recorded road decides the hold code, including a fallback from CI; after its two timed waits the queue
+  honors that code, cards a person and schedules no CI wake. A recorded CI road keeps its existing wake. The park
+  marks itself pending, so the card's `dispatch <branch> --person` resumes the build that stands on the branch.
 - berth-builder-self-vouch (2026-12-16): `berth.fleet_hosts` (and `candidates`' `-antigravity` confinement filter)
   keep a builder-suffixed row under `builders=False` (or `antigravity_takes=False`) only when `me == here()`, never
   when another host judges that row through `dispatch-queue`'s `eligibility(e, me)` (issue [berth-builder-self-vouch]).
@@ -20,6 +24,7 @@
   template bytes under any other hook name or in the worktree's own git dir, template bytes written in the turn's
   working tree, and a template newer on `origin/main` than the checkout still hold it. An unchanged digest whose
   managed hook only lost a hard link no longer holds.
+
 
 - chrome-hang-budget (2026-12-15): test_vendor's `CHROME_HANG` stand-in stays alive until the relay kills it, its
   parent is gone, or 300 s pass. Its old 60 s sleep ended inside the 120 s render budget, so a relay that never

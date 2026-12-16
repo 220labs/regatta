@@ -4766,7 +4766,7 @@ VENDOR_NEXT = {"held": "resolve the hold and dispatch again",
                "clean": "build clean; landing or the next step follows",
                "limit": "re-queued on its vendor's usage limit, its work kept; another builder host takes it back, "
                         "or this one after its hour where its worktree holds the work",
-               "pending": "wait not confirmed: no matching queue entry; inspect CI and dispatch again"}
+               "pending": "wait not confirmed: no matching queue entry; inspect the check and dispatch again"}
 # account-drain S5 (R16): a vendor build stopped on a usage limit goes back queued, its work kept, as a Claude build's
 # `--why limit` requeue does. The host whose login met the limit skips it this long (`refused_by`, `refused_until`), a
 # ledger entry's too, settled `wait`, which spends none of the step's budget
@@ -5083,29 +5083,36 @@ def vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retire
 def vendor_pending_op(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
                       cond: dict, fields: dict, why: str, recovery: dict,
                       retirement_owed: bool, rescue_why: object = None) -> dict:
-    """A vendor end on CheckPending (CI gave no verdict: a refused gh read or --ci-wait spent): requeued as a timed wait
+    """A vendor end on CheckPending (CI gave no verdict, or a cap cut the check): requeued as a timed wait
     (~30 min out, at most twice per step) with its draw, routing, rank, arguments, work and sticky built flag kept and no
-    failure budget spent, once origin holds any snapshot; on the third pending end it parks on its `ci` wake
-    (park-prevention S2), a person's once holdcode's WAKE_MAX wakes are spent."""
+    failure budget spent, once origin holds any snapshot; on the third pending end it parks by the recorded hold code
+    (park-prevention S2), with a CI wake only for the CI road."""
     n = _whole(e.get("vendor_pending_retries"))
     end_at = int(_num(rec.get("ended"))) or None
     t = now()
     built = bool(rec.get("built") or e.get("vendor_pending_built")
                  or e.get("vendor_retry_built") or e.get("vendor_limit_built"))
+    code = hold_mod().code_of("pending", why, rec.get("hold_code"))
+    check = "CI" if code == "ci" else "the check"
     if n >= VENDOR_PENDING_MAX:
+        # helm's stalls reads a spent end only by "CI pending waits spent" or "parked for a person": the local road's
+        # words carry the second (a person's, as its park is), never a CI phrase on a road that used no CI
         said = ("parked for a person (vendor-ci-pending): `dispatch <branch> --person` queues it again"
-                if ledger(e) else "CI pending waits spent on this branch; inspect CI and dispatch again")
+                if ledger(e) else "CI pending waits spent on this branch; inspect CI and dispatch again" if code == "ci"
+                else "check pending waits spent on this branch, parked for a person: inspect the check and dispatch again")
         pf = dict(fields, vendor_next=said, vendor_pending_built=built,
                   vendor_limit_built=None, vendor_retry_why=None, vendor_retry_built=None)
         if not ledger(e):
             return {"op": "set", "key": k, "fields": pf, "cond": cond}
         pf.update({f: v for f, v in free_fields(e, repo, h, end_at or t, qid).items()
                    if f not in ("running_on", "freed_at")})
-        # park-prevention S2 (R5, R8): the park after the waits is the table's `ci`, whose wake a sweep proves on the
-        # tip's required checks (green or red queues the step again, a resume), carding a person past WAKE_BOUND
-        op = settle_op(k, e, cond, "pending", "unfinished", "ci", why, end_at, pf)
-        vendor_park(op, e, "ci", cls="unfinished",
-                    reason=hold_mod().park_why("its vendor build ended pending after %d CI waits: %s" % (n, why), "ci"))
+        # A local check's cap has no CI verdict a sweep can prove: its recorded code cards a person at this park.
+        op = settle_op(k, e, cond, "pending", "unfinished", code, why, end_at, pf)
+        vendor_park(op, e, code, cls="unfinished",
+                    reason=hold_mod().park_why("its vendor build ended pending after %d %s waits: %s" % (n, check, why), code))
+        # the park says it ended pending, whatever its code (a local check's `other`): a person's unpark keeps its
+        # resume mark by this, never by the code alone (pending_park)
+        op["park"]["pending"] = True
         # the entry's own word is the park's (its sweep's wake, or a person's once WAKE_MAX wakes are spent), never
         # main's `vendor-ci-pending` person line, which the outbox road would quote into the run record
         op.setdefault("fields", {})["vendor_next"] = vendor_said(op, PARKED)
@@ -5117,8 +5124,8 @@ def vendor_pending_op(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
                   or "origin has not acknowledged the vendor snapshot")
         return vendor_retry_hold(k, e, rec, repo, h, qid, cond, why, recovery, retirement_owed, waited)
     until = (end_at or t) + VENDOR_PENDING_WAIT
-    said = "re-queued to check CI again in %d min (%d/%d), its work kept" % (
-        VENDOR_PENDING_WAIT // 60, n + 1, VENDOR_PENDING_MAX)
+    said = "re-queued to check %s again in %d min (%d/%d), its work kept" % (
+        "CI" if code == "ci" else "locally", VENDOR_PENDING_WAIT // 60, n + 1, VENDOR_PENDING_MAX)
     fields = dict(fields, vendor_next=said)
     fields.update(free_fields(e, repo, h, t, qid))
     fields.update(dict.fromkeys(VENDOR_WAIT_FIELDS))   # the next claim's wait starts afresh
@@ -6471,6 +6478,8 @@ def _ledger_settle_after(
         ledger_park(cur, t, op["park"].get("reason") or "its run ended %s" % out,
                     op["park"].get("cls") or "person", code or out, a["host"], wake=op["park"].get("wake"),
                     why=op["park"].get("why") or op.get("park_why"))
+        if op["park"].get("pending"):
+            cur["park"]["pending"] = True   # vendor_pending_op's park: pending_park keeps its resume mark
         settle_fields(cur, op, claim=False)
         if op["park"].get("claude"):
             claude_turn(cur)   # a vendor cap's question: its answer is a Claude run's (vendor_end_settle)
@@ -6707,6 +6716,13 @@ def ledger_op(entries, k, cur, op):
 PENDING_PARKS = ("ci", "vendor-ci-pending")
 
 
+def pending_park(e):
+    """Whether E's park followed a pending end: a park code above, or the park's own `pending` mark, which a local
+    check's pending park (code `other`, a person's) carries since vendor-local-cap-ci-wake."""
+    park = park_of(e)
+    return park.get("code") in PENDING_PARKS or bool(park.get("pending"))
+
+
 def ledger_unpark(cur, op, st, t):
     """(changed, result) for an unpark word OP on ledger entry CUR in state ST at T: a person's, or the park's own wake
     proved true (ledger_op)."""
@@ -6755,7 +6771,7 @@ def ledger_unpark(cur, op, st, t):
         for f in ("vendor_end_session", "vendor_next", "vendor_retry_why", "vendor_retry_built", "vendor_limit_built",
                   "woke", "put_unattended", "wip_hold", "wip_unjudged"):
             cur.pop(f, None)
-        if park_of(cur).get("code") not in PENDING_PARKS:
+        if not pending_park(cur):
             cur.pop("vendor_pending_built", None)   # a build parked on its CI stands: the next run resumes it
         cur["wip_step"] = False
         if cur.get("kind") != FINISH:
@@ -7138,7 +7154,7 @@ def apply_op(entries, op):
         got = ledger_put(entries, k, cur, new, op)
         unparked = got is UNPARKED
         was = cur.get("state")   # before an unpark reads it as queued: a relayed build's run ended (round 1's review)
-        was_pending_park = unparked and park_of(cur).get("code") in PENDING_PARKS
+        was_pending_park = unparked and pending_park(cur)
         if unparked:
             # read as the queued entry it now is; the clearing put is the person's or the wake's word, which no other
             # session's waiter holds back (its guard is for a queued step's put, never a park's answer)

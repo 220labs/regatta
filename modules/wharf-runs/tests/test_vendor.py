@@ -2749,6 +2749,20 @@ class VendorEndTests(unittest.TestCase):
         self.assertEqual(self.q.apply_op({'shop/build': e}, op), (True, 'set'))
         self.assertEqual((e['state'], e['outcome']), ('ended', 'pending'))
         self.assertIn('CI pending waits spent', e['vendor_next'])
+        self.pending_ledger(why, 'ci', saved)
+        # a local check's spent waits say so in words helm's stalls reads as a person's, never CI's
+        local = dict(self.entry(), state='running', session='local-third', running_on='laptop',
+                     vendor_pending_retries=2)
+        op = self.op(local, self.record(session='local-third', outcome='pending', hold_code='other', built=False,
+                                        end_reason='PENDING CHECK — the local check needs another run', ended=4000))
+        self.assertEqual(self.q.apply_op({'shop/build': local}, op), (True, 'set'))
+        self.assertIn('parked for a person', local['vendor_next'])
+        self.assertNotIn('CI', local['vendor_next'])
+
+    def test_a_local_check_pending_park_cards_a_person_without_a_ci_wake(self):
+        self.pending_ledger('PENDING CHECK — the local check needs another run', 'other', None)
+
+    def pending_ledger(self, why, code, saved):
         # Ledger entry through the supervisor's ended --vendor-record CLI: 2 timed waits (0 budget), then park + card.
         root = Path(tempfile.mkdtemp(dir=T))
         led = dict(self.entry(), repo=str(root), job_id='pending-job', step=1, lease_n=1, history=[])
@@ -2761,14 +2775,15 @@ class VendorEndTests(unittest.TestCase):
                        lease_n=i)
             path = root / ('vendor-%d.json' % i)
             path.write_text(json.dumps(self.record(repo=str(root), session=sid, outcome='pending',
-                                                   end_reason=why, built=built, ended=ended_at, snapshot=saved)))
+                                                   end_reason=why, hold_code=code, built=built,
+                                                   ended=ended_at, snapshot=saved)))
             with patch.object(self.q, 'stores', return_value=[]), patch.object(self.q, '_HOST', None), \
                     patch.object(self.q, 'host_name', return_value='laptop'), \
                     patch.object(self.q, 'find', return_value=[(store, 'shop/build', led, False)]), \
                     patch.object(self.q, 'free_fields', return_value={'running_on': None, 'freed_at': ended_at,
                                                                       'host': 'laptop',
                                                                       'pinned_why': 'held here: its worktree holds work'}), \
-                    patch.object(self.q, 'park_card', side_effect=lambda *args: cards.append(args)), \
+                    patch.object(self.q, 'park_card', side_effect=lambda *args, **kwargs: cards.append((args, kwargs))), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(self.q.main(['ended', '--repo', str(root), '--branch', led['branch'],
                                               '--session', sid, '--vendor-record', str(path)]), 0)
@@ -2779,14 +2794,22 @@ class VendorEndTests(unittest.TestCase):
                 self.assertEqual((led['host'], led['pinned_why']), ('laptop', 'held here: its worktree holds work'))
                 self.assertEqual([a.get('cls') for a in self.q.step_counted(led)], [], 'timed CI waits spend no budget')
                 self.assertEqual(cards, [])
-                self.assertIn('re-queued to check CI again in 30 min (%d/2)' % i, written['vendor_next'])
+                self.assertIn('re-queued to check %s again in 30 min (%d/2)' % ('CI' if code == 'ci' else 'locally', i),
+                              written['vendor_next'])
             else:
                 # park-prevention S2: the park after the waits is the table's `ci`, whose wake its sweep proves: no
                 # card at its park, one only once the wake stays unproved past holdcode's WAKE_BOUND
                 self.assertEqual((led['state'], led['park']['cls'], led['park']['code'], led['park'].get('wake')),
-                                 ('parked', 'unfinished', 'ci', 'ci'))
-                self.assertEqual(cards, [])
-                self.assertIn('parked on its wake `ci`', written['vendor_next'])
+                                 ('parked', 'unfinished', code, 'ci' if code == 'ci' else None))
+                self.assertEqual(len(cards), 0 if code == 'ci' else 1)
+                self.assertIn('parked on its wake `ci`' if code == 'ci' else 'parked for a person', written['vendor_next'])
+                # the card's `dispatch <branch> --person` unparks it: the build stands on the branch, so the next run
+                # resumes it (DISPATCH_VENDOR_PENDING_BUILT), on either road's park code
+                self.assertTrue(led['park'].get('pending'), led['park'])
+                self.assertEqual(self.q.apply_op(entries, {'op': 'unpark', 'key': 'shop/build', 'person': True,
+                                                           'cond': {'id': led['id'], 'job_id': led['job_id']}}),
+                                 (True, 'queued'))
+                self.assertIs(led.get('vendor_pending_built'), True, led)
 
     def test_delayed_end_cannot_replace_a_newer_entry(self):
         op = self.op(self.entry(), self.record())
@@ -3111,6 +3134,7 @@ class VendorTests(unittest.TestCase):
                          '[ "$3" = --out ] || exit 98\n'
                          'if [ -n "$CHECK_CALLS" ]; then echo call >> "$CHECK_CALLS"; fi\n'
                          'if [ -n "$CHECK_ARGS" ]; then printf "%s\\n" "$*" >> "$CHECK_ARGS"; fi\n'
+                         'mkdir -p "$4"; printf \'{"road":"%s"}\\n\' "${CHECK_ROAD:-ci}" > "$4/.check-run.json"\n'
                          'if [ -n "$CHECK_SLEEP" ]; then sleep "$CHECK_SLEEP"; fi\n'
                          'if [ -n "$CHECK_MAIN_MOVED" ] && { [ ! -f "$CHECK_MAIN_MOVED" ] || [ -n "$CHECK_MAIN_ALWAYS" ]; }; then\n'
                          '  touch "$CHECK_MAIN_MOVED"\n'
@@ -3456,6 +3480,32 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(s.get("hold_code"), "ci")   # its park's wake reads the tip's CI
         self.assertIn("--ci-wait 0",args.read_text())   # 60 s of cap less the 300 s margin: no CI window at all
         self.assertEqual([c["mode"] for c in self.calls()],["build"])
+
+    def test_a_cap_during_a_local_check_records_a_person_hold(self):
+        r = self.launch("--timeout", "60", CLEAN_REVIEWS="1", CHECK_SLEEP="240", CHECK_ROAD="local")
+        s = self.state()
+        self.assertEqual((s["outcome"], s["hold_code"], s["built"]), ("pending", "other", True), r.stdout + r.stderr)
+        self.assertIn("PENDING CHECK", s["end_reason"])
+        self.assertIn("the local check needs another run", s["end_reason"])
+        self.assertNotIn("CI", s["end_reason"])
+        self.assertEqual([c["mode"] for c in self.calls()], ["build"])
+
+    def test_a_check_cap_requires_evidence_of_the_ci_road(self):
+        launcher = v.common.load_source("cap_road_rv", B / "run-vendor")
+        self.assertEqual(launcher.check_cap_pending().code, "other")
+        out = self.root / "check-road"
+        out.mkdir()
+        meta = out / ".check-run.json"
+        self.assertEqual(launcher.check_cap_pending(out).code, "other")
+        for text in ('{', '[]', '{}', '{"road":"ci"}', '{"road":"local"}'):
+            meta.write_text(text)
+            self.assertEqual(launcher.check_cap_pending(out).code, "ci" if text == '{"road":"ci"}' else "other")
+        # CI's helper fell back (exit 75) before check rewrote its road: the cap reads the local road
+        meta.write_text('{"road":"ci"}')
+        (out / "ci-unavailable").write_text("")
+        self.assertEqual(launcher.check_cap_pending(out).code, "other")
+        # The local fallback replaces the CI road's metadata; a CI wake cannot follow the earlier road.
+        self.assertNotIn("CI", str(launcher.check_cap_pending(out)))
 
     def held_check(self, last):
         r=self.launch(CLEAN_REVIEWS="1",CHECK_RC="1",CHECK_SUMMARY=last+"\\n")
@@ -3984,7 +4034,7 @@ sys.exit(m.main())
         s = self.state()
         self.assertEqual(s["outcome"], "clean", r.stdout + r.stderr)
         prompt = self.calls()[0]["prompt"]
-        self.assertIn("stopped later waiting on CI", prompt)
+        self.assertIn("stopped later waiting on a check verdict", prompt)
         self.assertNotIn("Vendor retry after failed run", prompt)
 
     def test_a_run_a_ci_wake_queued_over_its_build_resumes_and_may_commit_nothing(self):
