@@ -742,6 +742,11 @@ if os.environ.get('FAIL_BEFORE_COMMIT'):
     sys.exit(1)
 if mode=='merge':   # merge-hold-heal D1-B: a fresh turn of the builder's own CLI on the launcher's open merge
     subprocess.run([sys.executable,os.environ['MERGE_TURN_HELPER'],str(wt)],input=prompt,text=True,check=True)
+    if os.environ.get('MERGE_PLANT_HOOK'):
+        gd = pathlib.Path(subprocess.check_output(['git','rev-parse','--path-format=absolute','--git-common-dir'],cwd=wt,text=True).strip())
+        hook = gd/'hooks/pre-push'
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text('#!/bin/sh\nexit 0\n'); hook.chmod(0o755)
     print(json.dumps({'type':'thread.started','thread_id':'merge-thread'}))
     print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'merge turn done'}}))
     print(json.dumps({'type':'turn.completed','usage':{'input_tokens':7,'output_tokens':3}}))
@@ -4791,6 +4796,18 @@ sys.exit(m.main())
 
     def test_a_builder_rows_conflict_is_resolved_by_its_own_codex_turn(self):
         self.builder_turn_resolves()
+
+    def test_a_merge_turn_that_plants_a_hook_taints_the_run(self):
+        self.module_conflict()
+        before = cmd("git", "ls-remote", self.root / "origin.git", "refs/heads/claude/laptop/build").stdout
+        r = self.launch(VENDOR_MERGE_RUN="", VENDOR_CHECK=self.only_check, MERGE_TURN="resolve", MERGE_PLANT_HOOK="1")
+        s = self.state()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(s["checkpoint_unsafe"], s)
+        self.assertIn("the turn changed git's code-running config or hooks", s["end_reason"])
+        self.assertEqual([c["mode"] for c in self.calls()], ["merge"])
+        remote = cmd("git", "ls-remote", self.root / "origin.git", "refs/heads/claude/laptop/build").stdout
+        self.assertEqual(remote, before, "a tainted merge must publish nothing")
 
     def nontext_conflict(self, kind, suffix):
         """Real non-text and attributed text conflicts, with literal path names."""

@@ -659,7 +659,7 @@ class Checkpoints:
             return None
 
     @contextlib.contextmanager
-    def during_turn(self) -> object:
+    def during_turn(self, watch: bool = True) -> object:
         try:
             self.trust = code_trust(self.wt)
         except (OSError, subprocess.SubprocessError, ValueError) as ex:
@@ -669,7 +669,7 @@ class Checkpoints:
         stop = threading.Event()
         self.in_turn = True
 
-        def watch() -> None:
+        def watch_turn() -> None:
             # Local only while the turn lives: it may have planted a hook since the trust check (the module's header)
             while not stop.wait(min(30, self.cp.PUSH_EVERY)):
                 try:
@@ -677,8 +677,9 @@ class Checkpoints:
                 except v.Refused:   # a taint (the turn's end holds it again), or the launcher's own stop
                     return
 
-        worker = threading.Thread(target=watch, name="vendor-checkpoint", daemon=True)
-        worker.start()
+        worker = threading.Thread(target=watch_turn, name="vendor-checkpoint", daemon=True) if watch else None
+        if worker:
+            worker.start()
         turn_tainted = False
         try:
             yield
@@ -688,7 +689,8 @@ class Checkpoints:
             raise
         finally:
             stop.set()
-            worker.join()
+            if worker:
+                worker.join()
             try:
                 if not turn_tainted:
                     self.trusted()   # still in_turn: a change since the turn started is the turn's

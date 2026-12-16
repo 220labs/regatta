@@ -1741,9 +1741,12 @@ def run(a):
                 def on_thread(t):
                     if started and agy_road:
                         started()
-                return v.turn(a.cli, wt, prompt, model=a.model, effort=a.effort, conversation=None, origin=a.origin,
-                              on_pid=on_pid, on_thread=on_thread, on_usage=usage, timeout=seconds, home=home,
-                              _identity=ident)
+                # The merge's unmerged index cannot be snapshotted by the watcher; its git trust still belongs to
+                # this turn, checked before the launcher stages, proves or commits the resolved merge.
+                with checkpoints.during_turn(watch=False):
+                    return v.turn(a.cli, wt, prompt, model=a.model, effort=a.effort, conversation=None, origin=a.origin,
+                                  on_pid=on_pid, on_thread=on_thread, on_usage=usage, timeout=seconds, home=home,
+                                  _identity=ident)
             finally:
                 state["turn_pid"] = None
                 save_state()

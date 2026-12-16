@@ -32,6 +32,8 @@
 
 - vendor-last-round-moved (2026-12-15): a cap raised while the last round is recorded grants another review when the
   check repair moved code past the reviewed head. A docs-only repair still ends capped without a refused extra round.
+- vendor-merge-trust (2026-12-15): a builder's merge turn now runs inside checkpoint trust checks, without the snapshot
+  watcher on its unmerged index. A changed Git hook taints the run before the launcher stages or publishes the merge.
 
 - head-moved-own-push (2026-12-15): a landing whose own push after its ready merged before its session ended keeps
   that head as its own. `record()` counted the head the session ended on only while origin's branch still held it
