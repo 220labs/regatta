@@ -25,11 +25,13 @@
   working tree, and a template newer on `origin/main` than the checkout still hold it. An unchanged digest whose
   managed hook only lost a hard link no longer holds.
 
-
 - chrome-hang-budget (2026-12-15): test_vendor's `CHROME_HANG` stand-in stays alive until the relay kills it, its
   parent is gone, or 300 s pass. Its old 60 s sleep ended inside the 120 s render budget, so a relay that never
   recognized completed output could pass on the stand-in's normal exit. Completion cases now require the relay to end
   the render itself, and a test Python killed mid-render no longer leaves the stand-in running.
+
+- vendor-last-round-moved (2026-12-15): a cap raised while the last round is recorded grants another review when the
+  check repair moved code past the reviewed head. A docs-only repair still ends capped without a refused extra round.
 
 - head-moved-own-push (2026-12-15): a landing whose own push after its ready merged before its session ended keeps
   that head as its own. `record()` counted the head the session ended on only while origin's branch still held it

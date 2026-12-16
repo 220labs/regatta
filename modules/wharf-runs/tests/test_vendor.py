@@ -4472,6 +4472,42 @@ sys.exit(m.main())
         self.assertEqual([r["check"] for r in rounds], ["red", "red"])
         self.assertFalse(any(r.get("narrow") for r in rounds))
 
+    def raised_cap_after_recording(self, docs):
+        cap = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/build-review-rounds"
+        old = cap.read_text()
+        self.addCleanup(cap.write_text, old)
+        cap.write_text("1\n")
+        driver = self.root / "raise-cap.py"
+        driver.write_text('''import os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import vendorlib
+from common import load_source
+m = load_source("rv_raise_cap", Path(sys.argv[1]) / "run-vendor")
+real = subprocess.run
+def run(argv, *args, **kwargs):
+    result = real(argv, *args, **kwargs)
+    if len(argv) > 2 and str(argv[1]).endswith("/build-review") and argv[2] == "round" and result.returncode == 0:
+        (Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/build-review-rounds").write_text("2\\n")
+    return result
+subprocess.run = run
+sys.argv = ["run-vendor"] + sys.argv[2:]
+sys.exit(m.main())
+''')
+        env = dict(os.environ, CLEAN_REVIEWS="1", CHECK_FAIL_ONCE=str(self.root / "checked"))
+        if docs:
+            env["DOCS_FIRST_FIX"] = str(self.root / "docs-fix")
+        r = cmd(sys.executable, driver, B, self.wt, "--cli", "codex", "--record", self.record,
+                "--brief", self.brief, "--effort", "xhigh", env=env)
+        self.assertEqual(self.state().get("outcome"), "cap" if docs else "clean", r.stdout + r.stderr)
+        self.assertEqual(self.state()["rounds"], 1 if docs else 2)
+
+    def test_a_cap_raised_at_recording_reviews_a_code_repair(self):
+        self.raised_cap_after_recording(docs=False)
+
+    def test_a_cap_raised_at_recording_ends_cap_after_a_docs_repair(self):
+        self.raised_cap_after_recording(docs=True)
+
     def test_narrow_round_reads_the_findings_a_wrong_fix_left(self):
         # round 2's verifier: a fix turn that changes another file than the finding's passes a review of the slice
         # alone; the narrow reviewers get the capped round's findings, see f.py still bad, and the cap stands

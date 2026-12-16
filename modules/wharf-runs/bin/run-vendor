@@ -1411,6 +1411,24 @@ def run(a):
                 return mod.grant_count(str(wt), r, d.get("repo"), "build")
             return found
 
+        def recorded_moved():
+            """Use build-review's moved-code test on the head the last recorded round reviewed. A round with no
+            reviewed head reads unmoved, as build-review's own round grant reads a build round; an unreadable record
+            reads unmoved too, so the run takes the cap road it took before (as recorded_grant falls back)."""
+            try:
+                d = json.loads(br_call("show", str(wt)))
+                r = (d.get("rounds") or [])[-1]
+                if not r.get("reviewed"):
+                    return False
+                mod = common.load_source("run_vendor_build_review", br)
+                return mod.branch_moved(str(wt), r["reviewed"], mod.base_ref(str(wt), d.get("repo"))) is not False
+            except v.Refused as ex:
+                if str(ex).startswith("launcher stopped"):
+                    raise
+                return False
+            except Exception:  # cq: broad-except an unread record takes main's cap road, as recorded_grant
+                return False
+
         # The turn's callbacks and the checkpoint watcher write and dump STATE from their own threads: every write
         # and its save under state_lock ("dictionary changed size during iteration" killed one or the other)
         def pid(p):
@@ -2261,9 +2279,9 @@ def run(a):
                 if outcome == "held":
                     break
                 if last_round and green and not found and not review.get("at_bar") and not (
-                        reviewed_green or docs_only or repaired_at_cap):
+                        reviewed_green or docs_only or repaired_at_cap) and not recorded_moved():
                     # recorded green as the last round: a cap raised since may not add a round, which build-review
-                    # refuses after a green round that found nothing (the landing review); the cap road (the loop's
+                    # refuses after a green round that found nothing and moved no code; the cap road (the loop's
                     # else) reads it, so the loop ends by its condition, never a break
                     last_recorded = True
                 # the bar (build-review's BAR_KEY), as the round just recorded judged it (its own read of the live key,
