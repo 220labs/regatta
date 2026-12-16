@@ -2983,6 +2983,10 @@ echo "gh-etag: common.api's GETs of an open repo are conditional on the last ETa
 check "$(python3 -I "$M/tests/gh_etag.py" "$M/hooks" 2>&1)" "ok" \
   "  a 304 reads as the kept body; a change, no ETag, a POST, a token, a spoilt file, a sealed repo, the off switches"
 
+echo "machine-voice: a POST that speaks on GitHub goes out as the registry's machine account where this host holds it"
+check "$(python3 -I "$M/tests/machine_voice.py" "$M/hooks" 2>&1)" "ok" \
+  "  comments, issues and reviews speak as the machine; a chosen token, other calls, GH_TOKEN, a refusal, no login keep theirs"
+
 # One sandbox (S9): a seatbelt profile, proxy, or vendor CLI turn composed outside vendorbox.py and fence.py fails
 echo "vendorbox_lint: one turn-box composition in vendorbox.py and fence.py (one-sandbox S9)"
 vl_out=$(python3 -I "$M/tests/vendorbox_lint.py" "$ROOT" 2>&1); vl_rc=$?

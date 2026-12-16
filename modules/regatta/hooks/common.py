@@ -3696,6 +3696,84 @@ def token():
     return None
 
 
+# machine-voice (the owner, 2026-12-14: "all automated replies go from the machine account — that
+# differentiates it from my own replies"): a POST that speaks on GitHub — a new issue, a comment on an
+# issue or pull request, a review, a review comment — goes out as the registry's `machine_account` where
+# this host holds its login and may push to the repo (without push, GitHub drops a new issue's labels),
+# whatever token() would pick. On a Mac whose gh is the owner's, token()
+# answers the owner, and a lander's note or a logbook comment read as the owner's own words; the
+# machine's login sits beside it as a second gh account (`gh auth token --user`). Everything else keeps
+# token(): a repo setting, a runner's registration or a merge may need the owner's admin. A GH_TOKEN or
+# GITHUB_TOKEN in the environment is the caller's choice (a suite's stand-in, a CI job) and is never
+# overridden; a host without the machine's login posts with token(), as before. Off: no
+# `machine_account` in the registry.
+VOICE_PATH = re.compile(r"/repos/[^/]+/[^/]+/(issues|issues/\d+/comments|pulls/\d+/(reviews|comments))/?$")
+_VOICE = {}
+
+
+def voice_token():
+    """The machine account's token for a POST that speaks, or None: GH_TOKEN/GITHUB_TOKEN set, no
+    `machine_account` in a readable registry, or no such login in this host's git credentials or gh.
+    Asked once per process."""
+    if os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"):
+        return None
+    if "tok" in _VOICE:
+        return _VOICE["tok"]
+    tok = None
+    reg, _ = read_registry()
+    who = (reg or {}).get("machine_account")
+    if isinstance(who, str) and who.strip():
+        who = who.strip()
+        try:
+            for line in (Path.home() / ".git-credentials").read_text().splitlines():
+                m = re.match(r"https://([^:]+):([^@]+)@github\.com(?::\d+)?/?$", line.strip())
+                if m and urllib.parse.unquote(m.group(1)).lower() == who.lower():
+                    tok = urllib.parse.unquote(m.group(2))
+                    break
+        except OSError:
+            pass
+        if not tok:
+            try:
+                r = subprocess.run(["gh", "auth", "token", "--hostname", "github.com", "--user", who],
+                                   capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+                tok = r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+            except (OSError, ValueError, subprocess.SubprocessError):
+                tok = None
+    _VOICE["tok"] = tok
+    return tok
+
+
+def _voice_can(slug, voice):
+    """Whether the machine may push to `slug` (owner/repo), asked once per process with its own token: a
+    login without push has a new issue's labels and assignees silently dropped (201), so such a repo
+    keeps token()."""
+    seen = _VOICE.setdefault("push", {})
+    if slug not in seen:
+        st, got = api("GET", "/repos/" + slug, tok=voice, _plain=True)
+        perms = (got or {}).get("permissions") if st == 200 and isinstance(got, dict) else None
+        seen[slug] = bool(isinstance(perms, dict) and (perms.get("push") or perms.get("maintain")
+                                                       or perms.get("admin")))
+    return seen[slug]
+
+
+def _voice_route(method, path, tok):
+    """The machine's token for a POST that speaks (VOICE_PATH) sent with no token or with token()'s own,
+    in a repo the machine may push to, where it differs from the token the request would carry; else None."""
+    m = VOICE_PATH.match(path.split("?", 1)[0]) if method == "POST" else None
+    if not m:
+        return None
+    voice = voice_token()
+    if not voice:
+        return None
+    usual = token()
+    if tok is not None and tok != usual:
+        return None   # a token the caller chose on purpose
+    if voice == usual:
+        return None   # this host's usual login is the machine already
+    slug = "/".join(path.split("?", 1)[0].split("/")[2:4])
+    return voice if _voice_can(slug, voice) else None
+
+
 # One merge method for every repo (the owner, 2026-09-26: all PRs merge with the rebase option): a
 # rebase merge keeps main linear and is what bin/pr merge asks for; delete-on-merge lets GitHub
 # drop a merged PR's head, which sync.py's prune_gone follows. bin/repos --github checks it;
@@ -3814,7 +3892,15 @@ def _etag_write(f, etag, raw):
 def api(method, path, body=None, tok=None, timeout=15, _plain=False):
     """One request. Returns (status, decoded JSON or None); status 0 means it never got an
     answer (no token, offline, timeout). A GET of an open repo is conditional on its last
-    answer's ETag (gh-etag): a 304 comes back as 200 with the kept body, free of the rate limit."""
+    answer's ETag (gh-etag): a 304 comes back as 200 with the kept body, free of the rate limit. A POST
+    that speaks goes out as the machine account where this host holds its login and the machine may push to the
+    repo (machine-voice); one the machine is refused or rate-limited (401, 403, 404, 429: nothing was posted) goes out once more as it would have before."""
+    if not _plain:
+        voice = _voice_route(method, path, tok)
+        if voice:
+            st, got = api(method, path, body, voice, timeout, _plain=True)
+            if st not in (401, 403, 404, 429):
+                return st, got
     tok = tok or token()
     if not tok:
         return 0, None

@@ -326,3 +326,13 @@ last answer (gh-etag, 2026-12-10). GitHub answers an unchanged resource with 304
 in the home folder on a Mac, `$XDG_CACHE_HOME` or .cache in the home folder elsewhere), under `regatta/gh-etag`, in a
 folder only that user may read; a confidential scope's repo is never cached. The config key `regatta/gh-etag` reading
 `off` turns it off; `REGATTA_GH_ETAG=0` does too, for one process.
+
+A POST that speaks on GitHub (a new issue, a comment on an issue or pull request, a review or a review comment)
+goes out as the registry's `machine_account` where this host holds its login, in git's credential file or as a
+second gh account, and the machine may push to the repo (machine-voice, 2026-12-14): automated replies read as the
+machine's, not the owner's. A token the caller passes other than this host's usual one, a `GH_TOKEN` or `GITHUB_TOKEN` in the environment, and every other request keep theirs; a POST
+the machine is refused or rate-limited goes out once more with the usual token. On a host whose usual login is not the
+machine (the owner's Mac), add the machine as a second gh account only: `token()` takes the first github.com line of
+git's credential file, so a machine line there would make every call the machine's. `gh auth login` makes the account
+it adds the active one, which `token()` then reads, so switch back to the usual login after it (`gh auth switch
+--user <usual login>`).

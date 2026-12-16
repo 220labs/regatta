@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- machine-voice: `common.api` sends a POST that speaks on GitHub (a new issue, an issue or pull-request comment, a
+  review, a review comment) as the registry's `machine_account` where this host holds its login (git's credential
+  file, else `gh auth token --user`) and the machine may push to the repo (read once per repo; without push GitHub
+  drops a new issue's labels), so a note or logbook comment sent through `common.api` reads as the machine's, not
+  the owner's. Tools that post through the gh CLI (helloworld's `logbook_issue`, whatsapp-rig, discord-rig) are
+  unchanged. A token the caller chose, a `GH_TOKEN` or `GITHUB_TOKEN` in the environment, and every other request (a merge, a
+  pull request opened, an edit, a read) keep theirs; a POST the machine is refused or rate-limited (401, 403, 404, 429) goes out once more
+  as before. Off: no `machine_account` in the registry, or no login of it on the host.
+
 - `fence.py`'s `security` calls share one floor, `SECURITY_S` (20 s, as before), which a suite's stand-in raises:
   a loaded CI runner stalled one stand-in start past 20 s and an agy narrow round read it as a keychain that hung.
 
