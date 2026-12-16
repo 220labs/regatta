@@ -13034,7 +13034,7 @@ class CheckpointCases:
         common = Path(v.git(self.wt,'rev-parse','--path-format=absolute','--git-common-dir'))
         with cp.during_turn():
             v.git(self.repo,'config','branch.claude/laptop/other.remote','origin')   # a sibling's push -u
-            v.git(self.repo,'config','branch.claude/laptop/other.merge','refs/heads/other')
+            v.git(self.repo,'config','branch.claude/laptop/other.merge','refs/heads/claude/laptop/other')
             cp.trusted()
         self.assertFalse(cp.tainted)
         # outside a live turn, another process's change to a code key is adopted, never the turn's
@@ -13045,6 +13045,134 @@ class CheckpointCases:
             hook = common/'hooks/pre-push'
             hook.parent.mkdir(parents=True,exist_ok=True)
             hook.write_text('#!/bin/sh\nexit 0\n'); hook.chmod(0o755)
+
+    def test_planted_command_config_keys_taint_a_turn(self):
+        import vendorcheckpoint as c
+        common = Path(v.git(self.wt,'rev-parse','--path-format=absolute','--git-common-dir'))
+        own = Path(v.git(self.wt,'rev-parse','--path-format=absolute','--absolute-git-dir'))
+        cfg = common/'config'
+        orig_cfg = cfg.read_bytes()
+        for key, value in (
+            ('alias.x', '!cmd'),
+            ('pager.log', 'cmd'),
+            ('interactive.diffFilter', 'cmd'),
+            ('mergetool.t.cmd', 'cmd'),
+            ('trailer.k.cmd', 'cmd'),
+            ('submodule.s.update', '!cmd'),
+            ('difftool.t.cmd', 'cmd'),
+            ('gc.recentObjectsHook', 'cmd'),
+            ('future.addedLater', 'cmd'),
+            ('branch.claude/laptop/other.remote', '/tmp/elsewhere.git'),
+            ('branch.claude/laptop/other.merge', 'refs/tags/v1'),
+            ('branch.claude/laptop/other.pushRemote', 'origin'),
+            ('branch.claude/laptop/other.rebase', 'interactive'),
+            ('branch.claude/laptop/other.mergeOptions', '--no-ff'),
+            ('branch.claude/laptop/other.rebase', 'merges'),
+            ('branch.claude/laptop/other.remote', '.'),
+            ('branch.claude/laptop/other.merge', 'refs/heads/main'),
+            ('branch.claude/laptop/build.merge', 'refs/heads/main'),
+            ('branch.claude/laptop/build.remote', 'elsewhere'),
+            ('branch.autoSetupMerge', 'always'),
+        ):
+            with self.subTest(key=key):
+                cp = self.checkpoint()
+                before = c.code_trust(self.wt)
+                try:
+                    with self.assertRaises(v.Tainted), cp.during_turn():
+                        v.git(self.repo,'config',key,value)
+                    self.assertNotEqual(c.code_trust(self.wt),before)
+                finally:
+                    cfg.write_bytes(orig_cfg)
+        # harmless tracking writes and editor notes on a sibling (dotted too) or the turn's own branch leave trust steady
+        cp = self.checkpoint()
+        before = c.code_trust(self.wt)
+        try:
+            with cp.during_turn():
+                for name in ('claude/laptop/sib', 'claude/laptop/sib.v2', cp.branch):
+                    v.git(self.repo,'config','branch.%s.remote' % name,'origin')
+                    v.git(self.repo,'config','branch.%s.merge' % name,'refs/heads/%s' % name)
+                    v.git(self.repo,'config','branch.%s.rebase' % name,'true')   # git's autoSetupRebase
+                    for note in ('vscode-merge-base','github-pr-owner-number','github-pr-base-branch','gh-merge-base'):
+                        v.git(self.repo,'config','branch.%s.%s' % (name,note),'origin/main')
+                cfg.write_bytes(cfg.read_bytes()+b'\n# harmless comment\n')
+                cp.trusted()
+            self.assertFalse(cp.tainted)
+            self.assertEqual(c.code_trust(self.wt),before)
+        finally:
+            cfg.write_bytes(orig_cfg)
+        # worktree config files, included files (active and inactive includeIf), a broken config and a symlink swap taint
+        for wt_cfg in (own/'config.worktree', own/'config'):
+            cp = self.checkpoint()
+            try:
+                with self.assertRaises(v.Tainted), cp.during_turn():
+                    wt_cfg.write_text('[alias]\n\tx = !cmd\n')
+            finally:
+                wt_cfg.unlink(missing_ok=True)
+        inc_dir = common/'sub'
+        inc_dir.mkdir(exist_ok=True)
+        inc_active = inc_dir/'active.cfg'
+        inc_inactive = inc_dir/'main-only.cfg'
+        hooks_from_inc = self.root/'inc-hooks'
+        hooks_from_inc.mkdir()
+        try:
+            inc_active.write_text('[core]\n\thooksPath = %s\n[includeIf "onbranch:main"]\n\tpath = main-only.cfg\n' % hooks_from_inc)
+            inc_inactive.write_text('[user]\n\tname = a\n')
+            v.git(self.repo,'config','include.path','sub/active.cfg')
+            cp = self.checkpoint()
+            with self.assertRaises(v.Tainted), cp.during_turn():
+                inc_inactive.write_text('[alias]\n\tx = !cmd\n')
+            cp = self.checkpoint()
+            with self.assertRaises(v.Tainted), cp.during_turn():
+                hook = hooks_from_inc/'pre-push'
+                hook.write_text('#!/bin/sh\nexit 0\n'); hook.chmod(0o755)
+        finally:
+            cfg.write_bytes(orig_cfg)
+            shutil.rmtree(inc_dir,ignore_errors=True)
+            shutil.rmtree(hooks_from_inc,ignore_errors=True)
+        cfg_copy = common/'config.copy'
+        cfg_copy.write_bytes(orig_cfg)
+        try:
+            cp = self.checkpoint()
+            with self.assertRaises(v.Tainted), cp.during_turn():
+                cfg.unlink(); cfg.symlink_to(cfg_copy)
+        finally:
+            cfg.unlink(missing_ok=True); cfg.write_bytes(orig_cfg); cfg_copy.unlink(missing_ok=True)
+        try:
+            cp = self.checkpoint()
+            with self.assertRaises(v.Tainted), cp.during_turn():
+                cfg.write_bytes(orig_cfg+b'\n[broken\n')
+        finally:
+            cfg.write_bytes(orig_cfg)
+        # a config that is already a link (git-new-workdir): a key planted through it taints, its target read as git does
+        try:
+            cfg.unlink(); cfg_copy.write_bytes(orig_cfg); cfg.symlink_to(cfg_copy)
+            cp = self.checkpoint()
+            before = c.code_trust(self.wt)
+            with self.assertRaises(v.Tainted), cp.during_turn():
+                v.git(self.repo,'config','alias.x','!cmd')
+            self.assertTrue(cfg.is_symlink())
+            self.assertNotEqual(c.code_trust(self.wt),before)
+        finally:
+            cfg.unlink(missing_ok=True); cfg.write_bytes(orig_cfg); cfg_copy.unlink(missing_ok=True)
+
+    def test_a_run_recorded_before_the_v2_digest_is_judged_by_its_own_reading(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        with cp.during_turn():
+            (self.wt/'f.py').write_text('unfinished\n')
+        self.assertTrue(cp.state['checkpoint_trust'].startswith(c.TRUST_V2))
+        legacy = c.code_trust(self.wt,legacy=True)
+        self.assertFalse(legacy.startswith(c.TRUST_V2))
+        cp.state.update(pid=None,turn_pid=None,started=1,checkpoint_trust=legacy); v.save(self.record,cp.state)
+        key = (cp.state['session'],str(self.wt),cp.branch)
+        self.assertIn(key,c.rescue(self.root))
+        hook = Path(v.git(self.wt,'rev-parse','--path-format=absolute','--git-common-dir'))/'hooks/pre-push'
+        hook.parent.mkdir(parents=True,exist_ok=True)
+        hook.write_text('#!/bin/sh\nexit 0\n'); hook.chmod(0o755)
+        (self.wt/'f.py').write_text('changed after the run\n')
+        rescued = c.rescue(self.root)
+        self.assertNotIn(key,rescued)
+        self.assertIn('changed since the run',rescued.why[key])
 
     def test_rescue_compares_against_the_runs_last_check_not_its_turn_start(self):
         import vendorcheckpoint as c

@@ -12,11 +12,13 @@ after-turn trust check, so while a turn is alive the watcher's snapshot is local
 reference-transaction or index hook) and `commit-tree --no-gpg-sign` (no gpg.program), and nothing is pushed. The
 end, cut and rescue roads publish it, each behind a passed trust check.
 
-Trust is `code_trust`: the hooks dirs and the config keys that run code, read by value, so a sibling's `push -u`
-(branch.<x>), a list-merge install between turns or sync's identical driver line never taints. Inside a live turn a
-change is the turn's (no other writer can be told apart); outside one the launcher re-reads it, since no turn is
-there to have made it. Rescue and requeue, which run after the launcher is gone, compare against the digest the run
-last checked (its last turn's end, or its run end), never a turn start hours old.
+Trust is `code_trust`: the hooks dirs and every config row in the clone and worktree except harmless branch tracking
+lines and editor notes, so a sibling's `push -u` (branch.<x>), a turn's own tracking write, a list-merge install
+between turns or sync's identical driver line never taints, while any command-running or redirecting key — including
+one a newer git adds — holds by default. Inside a live turn a change is the turn's (no other writer can be told apart);
+outside one the launcher re-reads it, since no turn is there to have made it. Rescue and requeue, which run after the
+launcher is gone, compare against the digest the run last checked (its last turn's end, or its run end), never a turn
+start hours old.
 """
 from __future__ import annotations
 
@@ -50,15 +52,42 @@ FEATURE_KEYS = ("completed_turn", "checkpoint_trust", "snapshot", "snapshot_comp
 # The run's own taint words (agybuild's after-turn holds, this module's), for a record whose end was not recorded
 TAINT_WORDS = ("changed the git dir's config or hooks", "the git dir's config or hooks became unreadable",
                "changed git's code-running config or hooks", "changed git's trusted files")
-# Config keys whose value runs a program in some later git call of the launcher, a push or a person's session:
-# hooks, the fsmonitor, transports and their helpers, filters, diff and merge drivers, signing, include redirects.
-CODE_KEY = re.compile(r"""^(?:
+# Deny-by-default config trust (issue [vcp-code-keys]): code_trust hashes every config row except a branch's harmless
+# tracking lines and editor notes, rather than keeping an allow-by-default CODE_KEY regex of command-running keys.
+# The regex missed documented command runners (alias.*, pager.<cmd>, interactive.diffFilter, mergetool.<tool>.cmd,
+# difftool.<tool>.cmd, trailer.<key>.cmd, submodule.<name>.update, gc.recentObjectsHook) and any key a newer git adds.
+# Callers (during_turn, rescue, requeue) tolerate deny-by-default once a branch's tracking lines in the shape a
+# `push -u` or a `--track` checkout of origin/<same name> writes (branch.<name>.remote=origin,
+# branch.<name>.merge=refs/heads/<name>, and the rebase=true that git's autoSetupRebase adds) and editor notes are
+# skipped — on the turn's own branch too, since its checkpoint pushes with -u. Any other upstream (another remote, `.`,
+# another branch's head: sync and pickup read @{u} as a fact), a URL, pushRemote, another rebase or mergeOptions holds.
+HARMLESS_BRANCH = {
+    b"remote": lambda sub, value: value == b"origin",
+    b"merge": lambda sub, value: value == b"refs/heads/" + sub,
+    b"rebase": lambda sub, value: value == b"true",
+}
+EDITOR_NOTE_VARS = (b"vscode-merge-base", b"github-pr-owner-number", b"github-pr-base-branch", b"gh-merge-base")
+# The digest's version: a run recorded before the deny-by-default digest holds a bare hex digest, judged by the old
+# CODE_KEY reading (legacy_rows) so its rescue or requeue is not refused for a format change alone.
+TRUST_V2 = "v2:"
+LEGACY_CODE_KEY = re.compile(r"""^(?:
     core\.(?:hookspath|fsmonitor|sshcommand|gitproxy|askpass|alternaterefscommand|editor|pager|worktree)
   | sequence\.editor | credential\..* | filter\..* | diff\.external | diff\..+\.(?:textconv|command)
   | merge\..+\.driver | gpg\..* | (?:commit|tag|push)\.gpgsign
   | remote\..+\.(?:url|pushurl|receivepack|uploadpack|proxy|vcs) | url\..+ | protocol\..*
   | include\..* | includeif\..* | uploadpack\.packobjectshook
 )$""", re.X)
+
+
+def harmless_config_row(key: bytes, nl: bytes, value: bytes) -> bool:
+    if not nl or b"\n" in value:
+        return False
+    section, _, rest = key.partition(b".")
+    sub, dot, var = rest.rpartition(b".")
+    if section.lower() != b"branch" or not dot or not sub:
+        return False
+    var = var.lower()
+    return var in EDITOR_NOTE_VARS or (var in HARMLESS_BRANCH and HARMLESS_BRANCH[var](sub, value))
 
 
 class TrustUnreadable(OSError):
@@ -73,10 +102,33 @@ def git_env() -> dict:
     return dict(os.environ, GIT_TERMINAL_PROMPT="0")
 
 
-def code_trust(wt: Path | str) -> str:
-    """The digest of what in the git dir runs code: each hooks dir (the common and own ones, and core.hooksPath's
-    target) entry by entry, the code-running config keys of the clone's and the worktree's config files by value, and
-    the gitfile and commondir links that redirect both. Never the refs, the index or a branch's tracking lines."""
+def legacy_rows(run: Callable[..., bytes], configs: list, h: "hashlib._Hash", hook_dirs: list, top: bytes) -> None:
+    """The config half of the digest before TRUST_V2: LEGACY_CODE_KEY's rows, sorted, of the local and worktree
+    config files, kept byte for byte so a run recorded then is judged as it was recorded."""
+    for tag, path in configs:
+        h.update(b"config:" + tag + b"\0" + path + b"\0")
+        if not os.path.lexists(path):
+            h.update(b"-\0")
+            continue
+        rows = []
+        for row in run("config", "--file", os.fsdecode(path), "--includes", "--list", "-z").split(b"\0"):
+            key, _, value = row.partition(b"\n")
+            if key and LEGACY_CODE_KEY.match(key.decode(errors="replace").lower()):
+                rows.append(key + b"=" + value)
+                if key.lower() == b"core.hookspath" and value:
+                    target = os.path.expanduser(value)
+                    hook_dirs.append(target if os.path.isabs(target) else os.path.join(top, target))
+        for row in sorted(rows):
+            h.update(row + b"\0")
+
+
+def code_trust(wt: Path | str, legacy: bool = False) -> str:
+    """The digest of what in the git dir runs code or redirects git: each hooks dir (the common and own ones, and
+    core.hooksPath's target) entry by entry, every config row of the clone's and the worktree's config files (read
+    through a link as git does, and the files their include rows name, each one level) except harmless branch
+    tracking lines and editor notes (HARMLESS_BRANCH, EDITOR_NOTE_VARS), and the gitfile and commondir links that
+    redirect both. Never the refs or the index. LEGACY: the digest before TRUST_V2 (LEGACY_CODE_KEY's rows), for a
+    run recorded then."""
     def run(*args: str) -> bytes:
         try:
             r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), *args], capture_output=True,
@@ -88,16 +140,19 @@ def code_trust(wt: Path | str) -> str:
                                   % (args[0], r.stderr.decode(errors="replace")[-300:]))
         return r.stdout
 
-    common_dir = os.path.realpath(run("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
-    own = os.path.realpath(run("rev-parse", "--path-format=absolute", "--absolute-git-dir").strip())
-    top = run("rev-parse", "--show-toplevel").strip()
+    def chomp(out: bytes) -> bytes:
+        return out[:-1] if out.endswith(b"\n") else out
+
+    common_dir = os.path.realpath(chomp(run("rev-parse", "--path-format=absolute", "--git-common-dir")))
+    own = os.path.realpath(chomp(run("rev-parse", "--path-format=absolute", "--absolute-git-dir")))
+    top = chomp(run("rev-parse", "--show-toplevel"))
     h = hashlib.sha256()
 
     def entry(tag: bytes, path: bytes) -> None:
         h.update(tag + b"\0" + path + b"\0")
         try:
             st = os.lstat(path)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             h.update(b"-\0")
             return
         if stat.S_ISLNK(st.st_mode):
@@ -111,21 +166,48 @@ def code_trust(wt: Path | str) -> str:
     entry(b"gitfile", os.path.join(os.fsencode(os.path.abspath(str(wt))), b".git"))
     entry(b"commondir", os.path.join(own, b"commondir"))
     hook_dirs = [os.path.join(common_dir, b"hooks"), os.path.join(own, b"hooks")]
-    for tag, path in ((b"local", os.path.join(common_dir, b"config")), (b"worktree", os.path.join(own, b"config.worktree"))):
+    configs = [(b"local", os.path.join(common_dir, b"config")), (b"worktree", os.path.join(own, b"config.worktree"))]
+    if legacy:
+        legacy_rows(run, configs, h, hook_dirs, top)
+        configs = []
+    elif own != common_dir:
+        configs.append((b"own", os.path.join(own, b"config")))
+    for tag, path in configs:
         h.update(b"config:" + tag + b"\0" + path + b"\0")
-        if not os.path.lexists(path):
+        try:
+            st = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
             h.update(b"-\0")
             continue
-        rows = []
-        for row in run("config", "--file", os.fsdecode(path), "--includes", "--list", "-z").split(b"\0"):
-            key, _, value = row.partition(b"\n")
-            if key and CODE_KEY.match(key.decode(errors="replace").lower()):
-                rows.append(key + b"=" + value)
-                if key.lower() == b"core.hookspath" and value:
-                    target = os.path.expanduser(value)
-                    hook_dirs.append(target if os.path.isabs(target) else os.path.join(top, target))
-        for row in sorted(rows):
-            h.update(row + b"\0")
+        if stat.S_ISLNK(st.st_mode):
+            # a link git writes through (git-new-workdir): its text moves the digest, and its target's rows are read
+            entry(b"config-link:" + tag, path)
+            try:
+                st = os.stat(path)
+            except (FileNotFoundError, NotADirectoryError):
+                h.update(b"dangling\0")
+                continue
+        if not stat.S_ISREG(st.st_mode):
+            entry(b"config-whole:" + tag, path)
+            continue
+        h.update(b"F%o\0" % (st.st_mode & 0o7777))
+        parts = run("config", "--file", os.fsdecode(path), "--show-origin", "--includes", "--list", "-z").split(b"\0")
+        if parts[-1] != b"" or (len(parts) - 1) % 2:
+            raise TrustUnreadable("git config returned an odd --show-origin record count")
+        for origin, row in zip(parts[:-1:2], parts[1::2]):
+            key, nl, value = row.partition(b"\n")
+            if harmless_config_row(key, nl, value):
+                continue
+            h.update(b"row:" + row + b"\0")
+            if nl and key.lower() == b"core.hookspath" and value:
+                target = os.path.expanduser(value)
+                hook_dirs.append(target if os.path.isabs(target) else os.path.join(top, target))
+            section, _, rest = key.partition(b".")
+            sub, dot, var = rest.rpartition(b".")
+            if nl and var.lower() == b"path" and value and (
+                    section.lower() == b"include" or (section.lower() == b"includeif" and dot and sub)):
+                base = origin[5:] if origin.startswith(b"file:") else path
+                entry(b"include:" + tag, os.path.join(os.path.dirname(base), os.path.expanduser(value)))
     for root in dict.fromkeys(hook_dirs):
         h.update(b"hooks\0" + root + b"\0")
         if not os.path.isdir(root) or os.path.islink(root):
@@ -137,7 +219,7 @@ def code_trust(wt: Path | str) -> str:
                 entry(b"hook", os.path.join(cur, name))
             for name in dirs:
                 h.update(b"dir\0" + os.path.join(cur, name) + b"\0")
-    return h.hexdigest()
+    return h.hexdigest() if legacy else TRUST_V2 + h.hexdigest()
 
 
 def cquote(path: bytes) -> bytes:
@@ -223,14 +305,15 @@ class Checkpoints:
     def trusted(self) -> None:
         if self.tainted:
             raise v.Tainted("vendor checkpoint: the turn changed git's code-running config or hooks; no git or push")
+        if self.recorded and not self.trust:
+            raise v.Held("vendor checkpoint: the run recorded no git trust digest; nothing is pushed")
         try:
-            now = code_trust(self.wt)
+            # a run recorded before TRUST_V2 is judged by the reading it recorded
+            now = code_trust(self.wt, legacy=bool(self.recorded and not str(self.trust).startswith(TRUST_V2)))
         except (OSError, subprocess.SubprocessError, ValueError) as ex:
             self.tainted = True
             raise v.Tainted("vendor checkpoint: the git dir's config or hooks became unreadable: %s" % ex) from ex
         if self.recorded:
-            if not self.trust:
-                raise v.Held("vendor checkpoint: the run recorded no git trust digest; nothing is pushed")
             if now != self.trust:
                 self.tainted = True
                 raise v.Tainted("vendor checkpoint: git's code-running config or hooks changed since the run's last "

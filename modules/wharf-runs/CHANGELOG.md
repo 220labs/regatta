@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- vcp-code-keys (2026-12-15): `vendorcheckpoint.code_trust` now hashes every row of the clone's, the worktree's and
+  the per-worktree git config files (read through a link as git does, and any file an `include` or `includeIf` row
+  names) except a branch's tracking lines in `push -u`'s shape (`branch.<name>.remote=origin`,
+  `branch.<name>.merge=refs/heads/<name>`, and the `rebase=true` git's autoSetupRebase adds) and editor notes
+  (`vscode-merge-base`, `github-pr-owner-number`, `github-pr-base-branch`, `gh-merge-base`), replacing the allow-by-default
+  `CODE_KEY` regex (issue [vcp-code-keys]). Command-running keys the regex missed (`alias.*`, `pager.<cmd>`,
+  `interactive.diffFilter`, `mergetool.<tool>.cmd`, `difftool.<tool>.cmd`, `trailer.<key>.cmd`, `submodule.<name>.update`,
+  `gc.recentObjectsHook`), any key a newer git adds and any other upstream (`.`, another branch, another remote) now
+  taint the turn. The digest carries a `v2:` prefix; a run recorded with the old bare digest is judged by the old
+  reading, so its rescue or requeue is not refused for the format change alone.
+
 - keel-letter-condition (2026-12-15): build-review's Redesign? answer (`pick_kind`) and the Cap park read take keel's
   judged grants, so the owner's `B - <words>` under intake's judged line reads its letter there as in keel; passed only when set, so an older keel still reads the rest.
 - budgets-to-nodes (2026-12-16): `yard-node words` carries the vault's `regatta/budgets.json` to each named node's
