@@ -126,6 +126,81 @@ DISPATCH_ACCOUNT="$T/account-forced" fin fhere "$TA" '{"by": "handed", "rule": "
   --pin laptop --why "a test" "${QL2[@]}" > /dev/null 2> "$T/err"
 check "$?" "0" "a forced landing whose login is set up here: queued"
 check "$(qget repo--fhere state account)" "queued acct-here" "  with that login as its account"
+check "$(qget repo--fhere force_attended)" "True" "  vouched: an attended put's force (relaunch-forced-pin), which its claim trusts whoever relaunches it"
+# forced-landing-unclaimed (2026-12-15): unpinned, a peer passed the verdicts on its login unread, so a forced landing no
+# host had the login for stayed queued, carded queue-unclaimed; this host's logins are all a put can read, and the put
+# comes from the host the forced run was on, so a login not set up here is refused at the put, with its road
+DISPATCH_ACCOUNT="$T/account-forced" fin fpeer "$TA" '{"by": "handed", "rule": "C", "from": "laptop", "login": "acct-gone"}' \
+  "${QL2[@]}" > /dev/null 2> "$T/err"
+check "$?" "3" "a forced landing only a peer could take (unpinned, its login not set up here): refused at the put (exit 3)"
+has "$T/err" "login acct-gone is unavailable here" "  saying which login"
+has "$T/err" "is refused, never queued" "  …and that the put is the place to refuse"
+has "$T/err" "--account acct-gone --force" "  …and the road: a person's landing where it is set up"
+check "$(qget repo--fpeer state)" "" "  never queued"
+# relaunch-forced-pin (2026-12-15, D1-A): an unattended relaunch's put (a chain's, the lander's) carries the landing's force
+# only where the branch's entry holds that force from an attended word (force_vouched); a bare login is refused
+TV=$(mkbranch fv)
+DISPATCH_ACCOUNT="$T/account-forced" fin fv "$TV" '{"by": "handed", "rule": "C", "from": "laptop", "login": "acct-here"}' \
+  "${QL2[@]}" > /dev/null 2>&1
+check "$(qget repo--fv force_attended)" "True" "  (an attended forced landing of another branch, queued and vouched)"
+# its relaunch is of a later tip: a commit on top, so the put is no same-tip one ("queued already")
+git -C "$T/repo" checkout -q "$BR-fv" && echo two >> "$T/repo/f-fv" && git -C "$T/repo" commit -qam "build fv again" \
+  && git -C "$T/repo" push -q origin "$BR-fv" 2>/dev/null; git -C "$T/repo" checkout -q main
+TV2=$(git -C "$T/repo" rev-parse "$BR-fv")
+CLAUDE_UNATTENDED=1 DISPATCH_ACCOUNT="$T/account-forced" fin fv "$TV2" \
+  '{"by": "chain", "rule": "C", "from": "laptop", "login": "acct-here"}' "${QL2[@]}" > /dev/null 2> "$T/err"
+check "$?" "0" "an unattended chain relaunch carrying the force its branch's attended landing holds: queued"
+check "$(qget repo--fv tip unattended account force_attended)" "$TV2 True acct-here True" "  marked unattended, its force vouched"
+TW=$(mkbranch fw)
+CLAUDE_UNATTENDED=1 DISPATCH_ACCOUNT="$T/account-forced" fin fw "$TW" \
+  '{"by": "chain", "rule": "C", "from": "laptop", "login": "acct-here"}' "${QL2[@]}" > /dev/null 2> "$T/err"
+check "$?" "0" "an unattended caller's finish naming a login no attended force of its branch holds: queued (the fix round's item 12)…"
+has "$T/err" "no attended force of this branch in the queue holds: queued unforced, the force dropped" "  saying why"
+check "$(qget repo--fw state account force_attended finish)" 'queued  None {"by": "chain", "from": "laptop", "rule": "C"}' \
+  "  …on its own pick, the force dropped, never refused at every relaunch for a record that keeps naming it"
+# the landing review: a key is the repo's basename and the topic, so a same-topic sibling branch (another host, another
+# date) shares repo--fv; its vouched force is never this branch's (traps-dispatch: a yes read by branch name alone)
+SIB=claude/elsewhere/2026-12-01-fv
+git -C "$T/repo" checkout -q -B "$SIB" main && echo sib > "$T/repo/f-sib" && git -C "$T/repo" add f-sib \
+  && git -C "$T/repo" commit -qm "sibling fv" && git -C "$T/repo" push -q origin "$SIB" 2>/dev/null; git -C "$T/repo" checkout -q main
+TSIB=$(git -C "$T/repo" rev-parse "$SIB")
+CLAUDE_UNATTENDED=1 DISPATCH_ACCOUNT="$T/account-forced" python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$SIB" \
+  --tip "$TSIB" --finish '{"by": "chain", "rule": "C", "from": "laptop", "login": "acct-here"}' "${QL2[@]}" > /dev/null 2> "$T/err"
+check "$?" "1" "an unattended put whose key a same-topic sibling's vouched force holds: never vouched by it (the put clashes)"
+check "$(qget repo--fv branch force_attended)" "$BR-fv True" "  the sibling's entry stands as it was"
+# a suspended force (finish.forced_off: a relaunch off the forced login) rides on the same word: an unattended put keeps it
+# only where this branch's entry vouches for it, else drops it and queues as an unforced finish; never beside a login
+git -C "$T/repo" checkout -q "$BR-fv" && echo three >> "$T/repo/f-fv" && git -C "$T/repo" commit -qam "build fv a third time" \
+  && git -C "$T/repo" push -q origin "$BR-fv" 2>/dev/null; git -C "$T/repo" checkout -q main
+TV3=$(git -C "$T/repo" rev-parse "$BR-fv")
+CLAUDE_UNATTENDED=1 fin fv "$TV3" '{"by": "chain", "rule": "C", "from": "laptop", "forced_off": "acct-here"}' "${QL2[@]}" > /dev/null 2> "$T/err"
+check "$?" "0" "an unattended relaunch off its branch's vouched force: queued"
+check "$(qget repo--fv force_attended finish)" 'True {"by": "chain", "forced_off": "acct-here", "from": "laptop", "rule": "C"}' "  on no login, its suspended force vouched and kept"
+CLAUDE_UNATTENDED=1 fin fw "$TW" '{"by": "chain", "rule": "C", "from": "laptop", "forced_off": "acct-here"}' "${QL2[@]}" > /dev/null 2> "$T/err"
+check "$?" "0" "an unattended relaunch naming a suspended force no attended word of its branch holds: queued…"
+check "$(qget repo--fw force_attended finish)" 'None {"by": "chain", "from": "laptop", "rule": "C"}' "  …with that force dropped"
+DISPATCH_ACCOUNT="$T/account-forced" fin bad "$TA" '{"by": "chain", "rule": "C", "from": "laptop", "forced_off": "acct-here", "login": "acct-here"}' "${QL2[@]}" > /dev/null 2>&1
+check "$?" "2" "a suspended force beside the login it runs on: refused"
+# the fix round of 2026-12-15 (D2-A): a suspended force whose lapse has passed asks the put to resume it
+# (finish.forced_resume); the put runs it forced where the branch's entry vouches and the login is set up here, else
+# queues it unforced and keeps it suspended, so a claimer that lacks the login is never refused at every later put
+git -C "$T/repo" checkout -q "$BR-fv" && echo four >> "$T/repo/f-fv" && git -C "$T/repo" commit -qam "build fv a fourth time" \
+  && git -C "$T/repo" push -q origin "$BR-fv" 2>/dev/null; git -C "$T/repo" checkout -q main
+TV4=$(git -C "$T/repo" rev-parse "$BR-fv")
+CLAUDE_UNATTENDED=1 DISPATCH_ACCOUNT="$T/account-forced" fin fv "$TV4" \
+  '{"by": "chain", "rule": "C", "from": "laptop", "forced_off": "acct-here", "forced_resume": true}' "${QL2[@]}" > /dev/null 2> "$T/err"
+check "$?" "0" "an unattended relaunch resuming its branch's vouched suspended force, its login set up here: queued"
+check "$(qget repo--fv account force_attended finish)" 'acct-here True {"by": "chain", "from": "laptop", "login": "acct-here", "rule": "C"}' \
+  "  forced on that login again, vouched, the mark gone"
+git -C "$T/repo" checkout -q "$BR-fw" && echo two >> "$T/repo/f-fw" && git -C "$T/repo" commit -qam "build fw again" \
+  && git -C "$T/repo" push -q origin "$BR-fw" 2>/dev/null; git -C "$T/repo" checkout -q main
+TW2=$(git -C "$T/repo" rev-parse "$BR-fw")
+DISPATCH_ACCOUNT="$T/account-forced" fin fw "$TW2" \
+  '{"by": "lander", "road": "refinish", "rule": "C", "from": "laptop", "forced_off": "acct-gone", "forced_resume": true}' "${QL2[@]}" > /dev/null 2> "$T/err"
+check "$?" "0" "a resume whose login is not set up on the putting host: queued, never refused"
+check "$(qget repo--fw account force_attended finish)" ' True {"by": "lander", "forced_off": "acct-gone", "from": "laptop", "road": "refinish", "rule": "C"}' \
+  "  unforced, the suspension kept for a later relaunch"
+has "$T/err" "does not resume from this host" "  saying so"
 fin sk "$TA" '{"by": "chain", "rule": "A", "from": "laptop", "skip": ["acct-c"], "skip_until": 1900000000}' "${QL2[@]}" > "$T/out"; check "$?" "0" "a chain relaunch's put carries the login its claim's pick leaves out"
 check "$(qget repo--sk finish)" '{"by": "chain", "from": "laptop", "rule": "A", "skip": ["acct-c"], "skip_until": 1900000000}' "  stored as given"
 fin chh "$TA" '{"by": "chain", "chain_by": "handed", "owed": ["docs/x.md S1"], "rule": "C", "from": "laptop", "skip": ["acct-c"]}' "${QL2[@]}" > "$T/out"; check "$?" "0" "a handed landing's chain relaunch carries chain_by=handed and owed"
@@ -1310,6 +1385,30 @@ python3 "$QB" sweep "${QL2[@]}" > "$T/out" 2>&1
 has "$T/out" "moved repo--lm from this host's landing queue: queued" "a queued lander start in the old landing queue: moved too"
 check "$(qget repo--lm finish)" '{"by": "lander", "from": "", "hold": false, "land_by": "dnd", "merge": false, "road": "refinish", "rule": "C"}' \
   "  carrying its road and its mode flag (stuck-ships S1), pinned here as every moved landing"
+# relaunch-forced-pin (2026-12-15): the drain's rebuilt finish of a landing that ran on its owner's force (its state's
+# `forced`) runs there too, vouched; one whose login is no longer set up here (its pinned host) is not moved, said
+for lg in acct-here acct-gone; do
+  TF=$(mkbranch "ld-$lg")
+  git -C "$T/repo" worktree add -q "$T/wt-ld-$lg" "$BR-ld-$lg" 2>/dev/null
+  GF=$(git -C "$T/wt-ld-$lg" rev-parse --absolute-git-dir)
+  mkdir -p "$GF/claude" "$HL/Caches/run-seed/queue-local/_land"
+  python3 - "$GF/claude" "$TF" "$HL/Caches/run-seed/queue-local/_land" "$BR-ld-$lg" "$(cd "$T/repo" && pwd -P)" "$lg" <<'PY'
+import json, os, sys
+d, tip, land, br, repo, lg = sys.argv[1:7]
+json.dump({"started": "2026-11-02T12:00:00-08:00", "session": "s-ld", "tip": tip, "by": "chain", "rule": "C", "forced": lg,
+           "ended": None, "outcome": None, "gate": None}, open(os.path.join(d, "autofinish" + ".json"), "w"))
+json.dump({"id": "x-" + lg, "key": "repo--ld-" + lg, "repo": repo, "branch": br, "kind": "landing", "priority": "normal",
+           "state": "queued", "host": "laptop", "queued_at": 1, "waiter_pid": 999999, "waiter_start": "Sat Oct 31 12:00:00 2026"},
+          open(os.path.join(land, "repo--ld-" + lg + ".json"), "w"))
+PY
+done
+DISPATCH_ACCOUNT="$T/account-forced" python3 "$QB" sweep "${QL2[@]}" > "$T/out" 2>&1
+has "$T/out" "moved repo--ld-acct-here from this host's landing queue: queued" "a drained landing its owner forced onto a login: moved"
+check "$(qget repo--ld-acct-here account force_attended)" "acct-here True" "  its rebuilt finish on that login, vouched"
+check "$(qget repo--ld-acct-here finish | python3 -c 'import json,sys; print(json.load(sys.stdin).get("login"))')" "acct-here" \
+  "  its rights carrying the login (finish.login), as the landing's claim reads it"
+has "$T/out" "login acct-gone is unavailable here" "a drained forced landing whose login is not set up here: not moved, said"
+check "$(qget repo--ld-acct-gone state)" "" "  never queued"
 
 echo "finish ceiling: direct picks, cached retries and dispatch auto/bound starts"
 qreset
@@ -1734,7 +1833,7 @@ print("ok")
 PY
 check "$(cat "$T/out" | tail -1)" "ok" "queued_main refuses disarmed handed/yolo, fails malformed vendor evidence, and hands back OSError"
 python3 - "$B" "$T/wt-vendor" "$BR-vendor" "$TV" "$T/repo" "$T/vendor-entry.json" <<'PY' > "$T/out"
-import importlib.machinery, json, os, sys
+import contextlib, importlib.machinery, io, json, os, sys
 from unittest.mock import patch
 b, wt, branch, tip, repo, ve_path = sys.argv[1:]
 sys.path.insert(0, b)
@@ -1886,6 +1985,88 @@ for finish, want in (({"by": "chain", "chain_by": "handed"}, []),
                        "gate": "no-landing", "ran_on": "buildbox", "finish": dict(finish, rule="C")},
                       "2026-11-13T10:30:00+00:00 stopped " + branch + " no-landing hit limit", "laptop")
     assert json.loads(sf_v.read_text()).get("owed", []) == want, (finish, sf_v.read_text())
+# relaunch-forced-pin's landing review: a vouched forced run's tombstone names its login as `account` too (the force
+# pinned it), so helm's stalls skip a limit-spent login; a run off the force keeps it as `forced_off`; an unvouched none
+for extra, fin_v, want in (({"force_attended": True, "account": "acct-a"}, {"login": "acct-a"}, ("acct-a", "acct-a", None)),
+                           ({"account": "acct-a"}, {"login": "acct-a"}, (None, None, None)),
+                           ({"force_attended": True}, {"forced_off": "acct-a"}, (None, None, "acct-a")),
+                           ({}, {"forced_off": "acct-a"}, (None, None, None))):
+    sf_v.write_text(json.dumps(dict(ts_v, ended="2026-11-13T10:05:00+00:00")))
+    with patch.object(dq, "repo_path", return_value=dq.Path(repo)), patch.object(dq, "worktree_of", return_value=wt):
+        dq.tomb_state(dict({"repo": "repo", "branch": branch, "tip": tip, "session": "s-peer-f", "outcome": "stopped",
+                            "gate": "no-landing", "ran_on": "buildbox", "finish": dict(fin_v, by="chain", rule="C")}, **extra),
+                      "2026-11-13T10:40:00+00:00 stopped " + branch + " no-landing hit limit", "laptop")
+    got = json.loads(sf_v.read_text())
+    assert (got.get("forced"), got.get("account"), got.get("forced_off")) == want, (extra, fin_v, got)
+# the fix round of 2026-12-15 (D1-A): the suspension's lapse rides with it, on the tombstone, through the claim
+# (queued_main, a vouched entry only) and in the finish rights the queue accepts (an epoch, only beside forced_off)
+for fin_v, want in (({"forced_off": "acct-a", "forced_off_until": 1900000000}, 1900000000),
+                    ({"forced_off": "acct-a", "forced_off_until": True}, None), ({"forced_off": "acct-a"}, None)):
+    sf_v.write_text(json.dumps(dict(ts_v, ended="2026-11-13T10:05:00+00:00")))
+    with patch.object(dq, "repo_path", return_value=dq.Path(repo)), patch.object(dq, "worktree_of", return_value=wt):
+        dq.tomb_state({"repo": "repo", "branch": branch, "tip": tip, "session": "s-peer-u", "outcome": "stopped",
+                       "gate": "no-landing", "ran_on": "buildbox", "force_attended": True,
+                       "finish": dict(fin_v, by="chain", rule="C")},
+                      "2026-11-13T10:50:00+00:00 stopped " + branch + " no-landing hit limit", "laptop")
+    got = json.loads(sf_v.read_text())
+    assert (got.get("forced_off"), got.get("forced_off_until")) == ("acct-a", want), (fin_v, got)
+base_f = {"by": "chain", "rule": "C", "from": "laptop"}
+assert dq.finish_bad({"tip": tip, "finish": dict(base_f, forced_off="acct-a", forced_off_until=1900000000)}) is None
+for bad in ({"forced_off_until": 1900000000}, {"forced_off": "acct-a", "forced_off_until": True},
+            {"forced_off": "acct-a", "forced_off_until": "soon"}, {"forced_off": "acct-a", "forced_off_until": 0},
+            {"forced_off": "acct-a", "forced_resume": True}):
+    assert dq.finish_bad({"tip": tip, "finish": dict(base_f, **bad)}) is not None, bad
+seen_f = []
+def go_forced(finish, attended=True):
+    row = {"branch": branch, "tip": tip, "repo": repo, "put_at": 0, "force_attended": attended,
+           "finish": dict(finish, **{"from": "laptop"})}
+    if finish.get("login"):
+        row["account"] = finish["login"]
+    qw = lambda *a: (0, json.dumps(row), "") if a[0] == "mine" else (0, "", "")
+    def capture(a):
+        seen_f.append((af.FORCE_CARRIED[0], af.FORCE_SUSPENDED[0], af.FORCE_SUSPENDED_UNTIL[0], af.FORCE_RESUME[0]))
+        return 0
+    with patch.object(af, "queue_word", side_effect=qw), patch.object(af, "queued_worktree", return_value=(wt, 0, "")), \
+            patch.object(af, "run_main", side_effect=capture), patch.dict(os.environ, DISPATCH_LABEL="job-forced"):
+        af.queued_main(["fleet:repo--skip", "--branch", branch, "--repo", repo])
+af.FORCE_RESUME[0] = True   # an ask left by an earlier start in this process: a claim never carries one
+go_forced({"by": "chain", "rule": "C", "forced_off": "acct-a", "forced_off_until": 1900000000})
+go_forced({"by": "chain", "rule": "C", "forced_off": "acct-a"})
+go_forced({"by": "chain", "rule": "C", "forced_off": "acct-a", "forced_off_until": 1900000000}, attended=False)
+go_forced({"by": "chain", "rule": "C", "login": "acct-a"})
+os.environ.pop("AUTOFINISH_FORCED_LOGIN", None)
+af.FORCE_CARRIED[0], af.FORCE_SUSPENDED[0], af.FORCE_SUSPENDED_UNTIL[0], af.FORCE_RESUME[0] = None, None, None, False
+assert seen_f == [(None, "acct-a", 1900000000, False), (None, "acct-a", None, False), (None, None, None, False),
+                  ("acct-a", None, None, False)], seen_f
+# D2-A: the put judges a lapsed suspended force (resume_force); D1 item 4: a home that does not answer refuses it (exit 3)
+class Home:
+    def __init__(self, held):
+        self.held = held
+    def entries(self):
+        if self.held is None:
+            raise dq.Unreachable("down")
+        return self.held
+mine = {"repo": "repo", "branch": branch, "force_attended": True, "finish": {"by": "chain", "forced_off": "acct-a"}}
+sib = dict(mine, branch=branch + "-sibling")
+def judge(held, unattended, fault=None):
+    f = {"by": "chain", "rule": "C", "forced_off": "acct-a", "forced_off_until": 1800000000, "forced_resume": True}
+    try:
+        with patch.object(dq, "login_here", return_value=fault), contextlib.redirect_stderr(io.StringIO()):
+            v = dq.resume_force(f, Home(held), "repo--k", branch, "repo", unattended)
+    except dq.Refused as x:
+        return "refused %d" % x.code
+    return "%s %s" % (v, json.dumps({k: f[k] for k in sorted(f) if k not in ("by", "rule")}))
+assert judge({"repo--k": mine}, True) == 'resumed {"login": "acct-a"}', judge({"repo--k": mine}, True)
+assert judge({"repo--k": mine}, True, "login acct-a is unavailable here") == 'kept {"forced_off": "acct-a"}'
+assert judge({"repo--k": mine}, True, "login acct-a does not read here " + dq.LOGIN_UNREAD) == 'kept {"forced_off": "acct-a"}'
+assert judge({}, True) == "dropped {}", judge({}, True)
+assert judge({"repo--k": sib}, True) == "dropped {}", "a same-topic sibling vouches for nothing"
+assert judge(None, True) == "refused 3", judge(None, True)
+assert judge(None, False) == 'resumed {"login": "acct-a"}', "an attended put is its own word: no store read"
+try:
+    dq.branch_entry(Home(None), "repo--k", branch, "repo", "the suspended force on login acct-a")
+except dq.Refused as x:
+    assert x.code == 3 and "did not answer" in str(x), x
 print("ok")
 PY
 check "$(tail -1 "$T/out")" "ok" "a claimed chain finish's pick skips the entry's logins; another by's entry carries none (overhead S12)"

@@ -3927,6 +3927,16 @@ def tomb_state(e, line, h):
         st["handover"] = True
     if owed:
         st["owed"] = owed
+    if force_vouched(e, f.get("login")) and e.get("account") == f.get("login"):
+        # relaunch-forced-pin: the run ran on its owner's force (its claim's FORCE_CARRIED), so a chain or lander relaunch from
+        # this worktree reads it here as from a run of its own (autofinish-run's relaunch_forced)
+        st["forced"] = f["login"]
+        # the run's login, which the force pinned: helm's stalls read a limit stop's `account` to skip that spent login
+        st["account"] = f["login"]
+    elif force_vouched(e, f.get("forced_off")):
+        st["forced_off"] = f["forced_off"]   # a run off the forced login: later relaunches go back to it (suspended_force)
+        if isinstance(f.get("forced_off_until"), int) and not isinstance(f["forced_off_until"], bool):
+            st["forced_off_until"] = f["forced_off_until"]   # …once its spent window has reset
     d.mkdir(exist_ok=True)
     tmp = d / ("autofinish.json.%d" % os.getpid())
     tmp.write_text(json.dumps(st))
@@ -4707,11 +4717,24 @@ def build_ended_op(k, e, cond, a, repo, h, qid, at, fields=None, why_default=Non
         tip = getattr(a, "tip", None) or spec.get("tip") or ""
         tip_on_origin = bool(getattr(a, "tip_on_origin", False) or spec.get("origin_has_tip"))
         free = free_fields(dict(e["next"], key=k), repo, h, at, qid) if isinstance(e.get("next"), dict) else None
+        fin = spec.get("finish") if isinstance(spec.get("finish"), dict) else None
+        # forced-landing-unclaimed (2026-12-15): a build's settle into its landing (ledger_to_finish) is a landing's put
+        # too, and judged nothing: a forced landing whose login this host (the build's) lacks went queued where no host
+        # had it. Judged here, on the writing host, never in the reducer, which every host replays: refused, the build
+        # parks built with the cause (settle_built's finish_refused), a person's landing its road
+        # a recorded next step takes the build's settle instead of its landing (settle_built), so no landing is judged
+        refused = (forced_login_fault(fin["login"]) if fin and forced_word(fin.get("login"))
+                   and not isinstance(e.get("next"), dict) else None)
         op = settle_op(k, e, cond, "built", None, code or "built", why or "built", at=at, fields=fields,
                        proof={"tip": tip, "tip_on_origin": tip_on_origin},
-                       finish=spec.get("finish") if isinstance(spec.get("finish"), dict) else None,
-                       finish_meta=spec.get("meta") if isinstance(spec.get("meta"), dict) else None,
+                       finish=None if refused else fin,
+                       finish_meta=spec.get("meta") if isinstance(spec.get("meta"), dict) and not refused else None,
                        free=free)
+        if refused:
+            # the park's reason, "built; its landing was refused (…): a person lands it" (160 characters); the road in
+            # the run's log
+            op["finish_refused"] = ("%s; a forced landing runs on it alone" % refused)[:160]
+            print("dispatch-queue: its landing %s" % forced_landing_refusal(fin["login"], refused), file=sys.stderr)
         if getattr(a, "launch_fixable", False) and code in LAND_PARKS:
             op["fixable"] = True   # the judge's decline was its review gate's (settle_built marks the park)
         return op
@@ -5791,6 +5814,62 @@ def built_park(cur):
             and (history_of(cur) or [{}])[-1].get("outcome") == "built")
 
 
+def forced_word(v):
+    """V when it is a login label a force may name (FLAGS' --account shape, never `auto` or `bound`), else None."""
+    return v if isinstance(v, str) and v not in ("auto", "bound") and re.fullmatch(FLAGS["--account"], v) else None
+
+
+def force_vouched(cur, login):
+    """Whether CUR, the branch's entry in the store, holds LOGIN as a force an attended word made (relaunch-forced-pin,
+    2026-12-15): its build forced it (`--account L --force`) or its landing carries it (finish.login), and the put that
+    did so was attended or vouched in turn (`force_attended`, which only cmd_enqueue writes). An unattended relaunch's
+    put carries the owner's force only on that word: a bare finish.login from an unattended caller is no owner's."""
+    cur = cur if isinstance(cur, dict) else {}
+    if cur.get("force_attended") is not True or not forced_word(login):
+        return False
+    fin = _as_dict(cur.get("finish"))
+    # forced_off: a relaunch that ran off the forced login (the limit road, a chain's skip) keeps its suspended force
+    return entry_forced_login(cur) == login or fin.get("login") == login or fin.get("forced_off") == login
+
+
+def branch_entry(store, k, branch, repo_w, what):
+    """The branch's own committed entry at K in STORE ({} where it holds none, or where a same-topic sibling's stands: a
+    key is the repo's basename and the topic), for force_vouched. Refused (exit 3) when the home does not answer, naming
+    WHAT could not be matched: an unread entry is no verdict, so the next relaunch asks again (the 2026-12-15 fix
+    round, item 4: a suspended force read as unvouched was dropped for good)."""
+    cur = committed_entry(store, k)
+    if cur is None:
+        raise Refused("dispatch-queue: the queue home did not answer, so %s could not be matched to this branch's own: "
+                      "refused, never queued; the next relaunch asks again" % what, 3)
+    return cur if cur.get("branch") == branch and cur.get("repo") == repo_w else {}
+
+
+def resume_force(fin, store, k, branch, repo_w, unattended):
+    """The put's judgement of a lapsed suspended force (finish.forced_resume beside finish.forced_off: autofinish-run's
+    suspended_force found its `forced_off_until` passed), D2-A of the 2026-12-15 fix round: one judge, at the put, for
+    whether the landing goes back to the login its owner forced. FIN changes in place and the verdict is returned:
+    "resumed" (finish.login, the force vouched: an attended put's word, or this branch's entry holding it, and the login
+    set up and read on this host, as the claim's eligibility needs), "kept" (vouched, but the login is not set up or
+    does not read here: queued unforced, the suspension kept for a later relaunch from a host that has it, never a
+    forced landing no host may claim), or "dropped" (no vouch: the force goes, as an unvouched forced_off does). A home
+    that does not answer is refused (branch_entry). The mark itself never reaches the store."""
+    login = fin["forced_off"]
+    fin.pop("forced_resume", None)
+    fin.pop("forced_off_until", None)   # lapsed: a past deadline says nothing more
+    if unattended and not force_vouched(branch_entry(store, k, branch, repo_w, "the suspended force on login %s" % login),
+                                        login):
+        fin.pop("forced_off", None)
+        return "dropped"
+    fault = login_here(login)
+    if fault:
+        print("dispatch-queue: the landing's suspended force on login %s does not resume from this host (%s): queued "
+              "unforced, kept for a later relaunch" % (login, fault), file=sys.stderr)
+        return "kept"
+    fin["login"] = login
+    fin.pop("forced_off", None)
+    return "resumed"
+
+
 def entry_forced_login(e):
     """The login build entry E's args force (`--account L … --force`, as dispatch's queue_args writes them), or None."""
     args = e.get("args") if isinstance(e.get("args"), list) else []
@@ -6211,6 +6290,10 @@ def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
                   and re.fullmatch(r"claude/shakedown/\d{4}-\d{2}-\d{2}-canary-[1-6]-[A-Za-z0-9-]+",
                                    str(cur.get("branch") or "")))
     built = carried_rank(cur, step=True)
+    if cur.get("force_attended") and _as_dict(finish).get("login") != entry_forced_login(cur):
+        # relaunch-forced-pin: the build's attended force vouches for its landing's login (force_vouched, the claim's
+        # FORCE_CARRIED) only where that landing carries the very login the build was forced onto; read before args go
+        cur.pop("force_attended", None)
     cur.update(kind=FINISH, tip=tip, finish=finish, state="queued", mode="", args=[], env={},
                needs=sorted({FINISH_NEED, KEEP_NEED}), freed_at=t, priority=built or "normal", rank=RANKS[built or "normal"])
     if built:
@@ -11383,6 +11466,30 @@ def login_pin_args(args):
 LOGIN_UNREAD = "(account did not answer)"
 
 
+def forced_login_fault(label):
+    """Why LABEL, the login a forced landing runs on (finish.login: the login its owner forced its build onto), is no
+    login a landing put from this host may name, or None (forced-landing-unclaimed, 2026-12-15; D1-A of
+    docs/queue-robust-2026-12-15.md: a forced landing no host can take on its login is refused at the put, never left
+    queued). A host reads only its own logins, and the hosts ref carries no host's login list (its rows name a run's
+    login, never what a host has set up), so the put's verdicts judged the login here alone and passed every peer: a
+    put this host could not take, or a build's settle into its landing (ledger_to_finish, which judged nothing),
+    stayed queued where no host had the login, carded queue-unclaimed for a person. A forced put comes from the host
+    whose run was forced onto LABEL (the build, its landing, a relaunch of it), so LABEL not set up here is the fault to
+    say. A landing that moved off its force and goes back to it (a lapsed `forced_off`) may be put from the host that
+    claimed its run off LABEL, which need not have LABEL: that put is judged by resume_force, which queues it unforced
+    and keeps the suspension there rather than refusing it (the 2026-12-15 fix round, D2-A). A login that does not read
+    here (LOGIN_UNREAD: account slow or crashed) is a wait, never a fault: the claim judges it again."""
+    why = login_here(label)
+    return None if not why or why.endswith(LOGIN_UNREAD) else why
+
+
+def forced_landing_refusal(label, fault):
+    """The put's refusal of a forced landing on LABEL for FAULT (forced_login_fault), with its road."""
+    # the fault last: autofinish-run keeps the last 300 characters of a refusal (refuse()), so the cause survives
+    return ("a forced landing on %s runs there alone and is refused, never queued; sign it in here, or "
+            "`autofinish-run <worktree> --by typed --account %s --force` where it is set up: %s" % (label, label, fault))
+
+
 @lru_cache(maxsize=None)
 def login_here(label):
     """A named login must be set up and signed in here. Limits and tenancy remain fire-time rules.
@@ -12511,7 +12618,14 @@ def finish_bad(e):
         # built-park-landing: the login its build's owner forced (autofinish-run's forced_login), which the claimed start
         # runs on past its ceiling; the entry's `account` names it too, so only a host where it is set up claims it
         return "finish.login is the login label the build was forced onto, as the entry's account"
-    extra = set(f) - {"by", "rule", "merge", "hold", "from", "digest", "road", "land_by", "chain_by", "owed", "skip", "skip_until", "skip_always", "fix_round", "origin_has_tip", "login"}
+    if "forced_off" in f and ("login" in f or not forced_word(f["forced_off"])):
+        # relaunch-forced-pin: the owner's force a run off it keeps for later relaunches, never beside a force it runs on
+        return "finish.forced_off is a login label, and never beside finish.login"
+    if "forced_off_until" in f and ("forced_off" not in f or isinstance(f["forced_off_until"], bool)
+                                    or not isinstance(f["forced_off_until"], int) or f["forced_off_until"] <= 0):
+        # when the suspension lapses (autofinish-run's suspended_force): an epoch, only beside the force it suspends
+        return "finish.forced_off_until is an epoch, and only beside finish.forced_off"
+    extra = set(f) - {"by", "rule", "merge", "hold", "from", "digest", "road", "land_by", "chain_by", "owed", "skip", "skip_until", "skip_always", "fix_round", "origin_has_tip", "login", "forced_off", "forced_off_until"}
     if extra:
         return "finish carries %s, which no finish reads" % ", ".join(sorted(extra))
     if "build_record" in e:
@@ -14480,8 +14594,8 @@ def cmd_enqueue(a, ctx):
     if isinstance(fin, dict) and isinstance(fin.get("login"), str):
         # a forced build's landing (finish.login) is claimed only where that login is set up: the verdicts below judge it
         # as the claim will (eligibility's login_here, this host's own word), so a put no candidate meets by this host's
-        # word is refused here (built-park-landing's review, item H); peers' logins are not read, so one only a peer
-        # could take may stay queued, carded queue-unclaimed (the CHANGELOG's limit)
+        # word is refused here (built-park-landing's review, item H). Peers' logins are not read, so one only a peer
+        # could take stayed queued, carded queue-unclaimed: the login must be set up here (forced_login_fault)
         probe["account"] = fin["login"]
     feats = features()
     cands, why_c = berth_candidates(probe["repo"], h)
@@ -14510,6 +14624,18 @@ def cmd_enqueue(a, ctx):
     if not verdicts:
         raise Refused("dispatch-queue: no host may take %s (berths %s, clone hosts %s) — refused, never queued"
                       % (why_c.get("repo"), why_c.get("berths"), why_c.get("hosts")), 3)
+    resumed = None   # resume_force's verdict on a lapsed suspended force: "resumed", "kept" or "dropped"
+    if isinstance(fin, dict) and fin.get("forced_resume") is True and forced_word(fin.get("forced_off")) \
+            and "login" not in fin:
+        # after the verdicts, which a resumed login would not change (a peer's reads unread, this host's is judged here)
+        resumed = resume_force(fin, store, k, a.branch, repo_word(repo),
+                               bool(caller_unattended() or os.environ.get("SKIPPER_SCOPE")))
+    if isinstance(fin, dict) and forced_word(fin.get("login")):
+        # forced-landing-unclaimed: the verdicts above passed every peer on the login unread, so a forced landing this
+        # host cannot take was queued for good where no host had it; its login must be set up here
+        fault = forced_login_fault(fin["login"])
+        if fault:
+            raise Refused("dispatch-queue: %s" % forced_landing_refusal(fin["login"], fault), 3)
     if pin and pin != h and fin is None:
         # handback-host-queue D1-A: a build pinned to another host from here (dispatch --pin HOST --why), the road that
         # waits for a sleeping host; a finish's put pins only to its own host (autofinish-run) and is left as it was
@@ -14578,6 +14704,37 @@ def cmd_enqueue(a, ctx):
             # its person's label lifts no cancel and replaces no queued finish (tomb_holds). A skipper's `--by override`
             # is no person either, as autofinish-run's PRIO_UNATTENDED reads it (the finish review, 2026-11-02)
             e["unattended"] = True
+        if isinstance(fin, dict) and forced_word(fin.get("login")):
+            # relaunch-forced-pin: the force rides with its landing (force_attended, which the claim's autofinish-run
+            # trusts whoever put it). An attended put's own word; an unattended one's (a chain or lander relaunch, the
+            # landing's own record carried it) only where the branch's entry holds that force already (force_vouched)
+            if not e.get("unattended") or resumed == "resumed":
+                e["force_attended"] = True   # a resumed force passed the same vouch already (resume_force)
+            else:
+                cur_v = branch_entry(store, k, a.branch, e["repo"], "the force on login %s" % fin["login"])
+                if force_vouched(cur_v, fin["login"]):
+                    e["force_attended"] = True
+                else:
+                    # no attended word of this branch holds it (its entry aged out, a non-forced put replaced it, or
+                    # none ever did): the force is dropped and the landing queued on its own pick, never refused at
+                    # every relaunch for a record that keeps naming it (the fix round's review, item 12)
+                    print("dispatch-queue: an unattended caller's finish names login %s, which no attended force of "
+                          "this branch in the queue holds: queued unforced, the force dropped; a person lands it there "
+                          "(`autofinish-run <worktree> --by typed --account %s --force`)"
+                          % (fin["login"], fin["login"]), file=sys.stderr)
+                    fin.pop("login", None)
+                    e["account"] = acct
+        if isinstance(fin, dict) and forced_word(fin.get("forced_off")) and not forced_word(fin.get("login")):
+            # a suspended force (a relaunch off the forced login) rides on the same word: an attended put's own, an
+            # unattended one's only where this branch's entry vouches for it; else dropped, and the run picks as before.
+            # A home that does not answer is no verdict: refused as the login's (branch_entry), never dropped for good
+            if not e.get("unattended") or resumed == "kept" or force_vouched(
+                    branch_entry(store, k, a.branch, e["repo"], "the suspended force on login %s" % fin["forced_off"]),
+                    fin["forced_off"]):
+                e["force_attended"] = True
+            else:
+                fin.pop("forced_off", None)
+                fin.pop("forced_off_until", None)
         why = finish_bad(e)
         if why:
             raise Refused("dispatch-queue: %s — refused, never queued" % why, 2)
@@ -23261,7 +23418,18 @@ def drain_land(h=None):
                        "pin_kind": "typed", "prefer": "", "confined": False, "state": "queued", "queued_at": int(e.get("queued_at") or t),
                        "event_at": t, "put_at": t, "by": "", "from": h, "waiter": "", "attempts": 0, "session": "",
                        "args": [], "env": {}, "mode": "", "pinned_why": DRAINED_WHY}
-                if not bad_args(new):
+                forced = forced_word(st.get("forced"))
+                fault = forced_login_fault(forced) if forced else None
+                if forced and not fault:
+                    # relaunch-forced-pin: the drained landing ran on its owner's force (autofinish-run's `forced`, a
+                    # record no session writes), so its rebuilt finish runs there too, vouched as an attended put is
+                    f["login"] = new["account"] = forced
+                    new["force_attended"] = True
+                if fault:
+                    # forced-landing-unclaimed: pinned here, where its login is not set up, no host could claim it; not
+                    # moved, said as a put's refusal is, and the sweep starts the branch again by its own rules
+                    moved = "refused: %s" % forced_landing_refusal(forced, fault)
+                elif not bad_args(new):
                     store, confined = route(repo, branch, repo)
                     if isinstance(store, Scope):
                         # a scope's shared store (scope-queue): into the scope's folder here, pinned as drained, so the

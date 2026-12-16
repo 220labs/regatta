@@ -54,6 +54,45 @@
 - vendor-merge-trust (2026-12-15): a builder's merge turn now runs inside checkpoint trust checks, without the snapshot
   watcher on its unmerged index. A changed Git hook taints the run before the launcher stages or publishes the merge.
 
+- relaunch-forced-pin, forced-landing-unclaimed (2026-12-15; D1-A of docs/queue-robust-2026-12-15.md, the owner: a
+  force travels with the landing to every relaunch, and a forced landing no host can take on its login is refused at the
+  put, never left queued). A landing that ran on its owner's force (`--account L --force` on its build, carried by
+  built-park-landing) records it in its autofinish.json as `forced` (and its refused relaunch's `prev_stop`, the
+  lander's kept stop, a peer run's record that tomb_state writes), and a chain relaunch (`autofinish-run --by
+  chain`), a lander road and the drain's rebuilt finish (`drain_land`) read it there and run on L again, whoever
+  calls: the force rides in the process (`FORCE_CARRIED`), never in an env a caller could set. Two roads still move off it,
+  as off any login: the lander's limit road, and a chain relaunch whose pick skips L (a limit stop on L, until its
+  reset). A queued relaunch carries it as `finish.login`; the queue vouches for it (`force_attended`) on an attended
+  put, or on an unattended relaunch's put only where the branch's entry already holds that force from an attended
+  word (`force_vouched`: its build's, or its landing's or tombstone's); an unattended put naming a login no attended
+  force of its branch holds is queued unforced, the force dropped and said, never refused at every relaunch for a
+  record that keeps naming it; a claim trusts a vouched force whoever put it. The waiter's own limit re-put carries
+  no unattended marker, so the queue judges it as an attended put, its force from the landing's own record. A forced landing whose login is not
+  set up on the putting host is now refused at the put on every road (exit 3, the road said: sign it in there, or
+  `autofinish-run <worktree> --by typed --account L --force` where it is set up): an unpinned put, which the peers
+  passed with their logins unread, and a build's settle into its landing (`ledger_to_finish`), which judged nothing
+  and now parks built with the cause; a login that does not read (account slow) is a wait, queued as before. Missing
+  for a judge of the peers: the hosts ref carries no host's login list (a row names a run's login only), so a put
+  reads this host's logins alone.
+  The landing's review: a run that moved off the force (the limit road, a chain's skip) records it as `forced_off`,
+  carried as `finish.forced_off` on its put and vouched the same way (an unvouched one is dropped, never refused); a
+  vouch is read from this branch's own entry only, never a same-topic sibling's that shares its key; a peer's tombstone
+  names the forced login as its `account`, so helm's stalls skip it after a limit stop there; and the refusal puts its
+  cause last, where autofinish-run's 300-character tail keeps it. A relaunch on the force runs in paid overage too, as
+  its first landing did. Not carried yet: the sweep's retry, and the drain's rebuilt finish of a run off the force.
+  Its fix round (D1-A, D2-A): the suspension records when it lapses, `forced_off_until` (the limit road's reset as
+  `reput_skip` reads it, a chain skip's `skip_until`), carried through the put (`finish.forced_off_until`), the claim
+  and the tombstone, and no relaunch goes back to L before it (L's recorded reset as reput_skip reads it, else 5
+  hours from the stop; a chain skip with no deadline records none). Once it has passed, the relaunch asks the put
+  (`finish.forced_resume`), and the put judges it (`resume_force`): forced on L where the branch's entry vouches and L
+  is set up and reads on the putting host; where L is not set up or does not read there, queued unforced with the
+  suspension kept, so the claimer of a run off L, which may lack L, never meets a refusal at every later put; where no
+  entry of this branch vouches (its tombstone aged out, a same-topic sibling holds the key), dropped, as an unvouched
+  `forced_off` is. Without a queue home, or where the queue does not take the put, a run goes back only where L's row
+  here is set up, signed in and not denied. A home that does not answer refuses an unattended put carrying a
+  suspended force (exit 3, the next relaunch asks again) rather than dropping the force for good. A build's settle
+  with a recorded next step judges no forced landing it never puts.
+
 - head-moved-own-push (2026-12-15): a landing whose own push after its ready merged before its session ended keeps
   that head as its own. `record()` counted the head the session ended on only while origin's branch still held it
   (`pushed`), and the merge had already deleted the branch, so the finished word carried no `--heads` and the queue's
@@ -628,13 +667,9 @@
   caller's `--force` (the put's record, `force_attended`, which the claim passes as `DISPATCH_FORCE_ATTENDED`; a bare
   `AUTOFINISH_FORCED_LOGIN` in its env), an unforced pin and a pick keep autofinish-run's own pick (the 2026-10-08
   review's wall). A forced landing runs in paid overage as its forced build did: start_env drops the unattended
-  markers, so dispatch's refusal of an unattended `--force` past overage does not fire on this road. Not yet carried:
-  a landing a chain (`autofinish-run --by chain`), the lander or the drain road's rebuilt finish starts again picks
-  its own login, as before (issue [relaunch-forced-pin]). A forced landing is judged against this host's logins only
-  (a host reads only its own): the put refuses where no candidate host meets the login by this host's word, but a
-  landing settled from its build (`ledger_to_finish`), or put where only peers could take it, stays queued where no
-  host has the login, and the sweeps card it `queue-unclaimed`, as any entry no host may claim
-  (issue [forced-landing-unclaimed]).
+  markers, so dispatch's refusal of an unattended `--force` past overage does not fire on this road. Its two limits,
+  a relaunch picking its own login and a forced landing queued where no host has the login, are closed by
+  relaunch-forced-pin and forced-landing-unclaimed (2026-12-15).
 - built-park-landing: `build-review restore-brief`, where the receipt road answers 3, restores the brief from the
   branch's history when HEAD keeps exactly one `.review` of the topic, its brief is the newest of the topic HEAD's
   history held, and that brief's last version before its removal hashes to the review's `sha256`: committed as those

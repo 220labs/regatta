@@ -441,7 +441,9 @@ refusals and both write:
     (built-park-landing, 2026-12-10): a build its owner forced onto a login (`dispatch --account L --force`, put by an
     attended caller) hands its landing that login, AUTOFINISH_FORCED_LOGIN from dispatch's hand-over or a claimed finish's
     `login`, and a person's `--account L --force` here says the same (refused to an unattended caller): no pick, the
-    start runs `dispatch --start --account L --force` (forced_login);
+    start runs `dispatch --start --account L --force` (forced_login). The landing records it (`forced`), and its
+    relaunches, a chain's, a lander road's (bar the limit road) and the drain's rebuilt finish, run there too, whoever
+    calls (relaunch_forced; relaunch-forced-pin, 2026-12-15);
   - no lock taken from a session at work: owner.json naming a session that is not the caller,
     live in the registry (~/.claude/sessions, its pid alive) and not `idle` — busy, waiting on a
     dialog — is a refusal, whoever calls (review, 2026-10-05: a typed hand-off took one), unless
@@ -456,7 +458,7 @@ refusals and both write:
     "outcome", "pr", "gate", "pushed", "base", "base_tip"}` (the last three at the end of a run a gate let
     start, task-shape S1), plus `"merge": true` for a `--merge` launch, `"hold": "<why>"` for a
     held one (S3b), `"from": "<host>"` for a finish another host put and `"queue": "<qid>"` for a claimed one
-    (Where); `"host"` in a state from before the queue — each key absent otherwise — and nothing else), then the worktree lock `owner.json` (hooks/common.py's
+    (Where), `"forced": "<login>"` for a run on its owner's force (relaunch_forced); `"forced_off": "<login>"` for a run that moved off that force for a limit or a skip, and `"forced_off_until": <epoch>` for when that lapses; `"host"` in a state from before the queue — each key absent otherwise — and nothing else), then the worktree lock `owner.json` (hooks/common.py's
     write_owner) in that id's name: the session holds the lock from its first call (P8), and a
     panel session still open on the branch is refused its next write, with the reason.
     Should the detach fail after that, the lock is given back (the previous owner.json, or none)
@@ -694,6 +696,17 @@ OPTIONAL_KEYS = ("merge", "hold", "keel_hold", "host", "from", "eff_mode", "land
 # (no mode, a "merge": "auto" repo, a person's caller) — which bin/pr's re-check reads where the branch
 # has no mode now, never a bare `by: yolo` (follow-ups item 4). land_mode: the branch's mode landing() read
 # beside it (None: no sent task), so a hold at bin/pr names what changed since the start (item 8)
+# forced (relaunch-forced-pin, 2026-12-15): the login this run ran on by the owner's force (forced_login), so a chain or
+# lander relaunch of the same landing, or the drain's rebuilt finish, reads it from this record and runs there too
+# (relaunch_forced). A record no session may write (checkpoint's AF_STATE guard), so it vouches as the put did
+OPTIONAL_KEYS += ("forced",)
+# forced_off: the owner's force a run moved off for its own reason (the limit road, a chain's skip of that login), kept
+# so a later relaunch goes back to it once the reason lapses (suspended_force); never a force this run ran on.
+# forced_off_until: when that reason lapses, an epoch (the limit road's reset, reput_skip; a chain skip's skip_until):
+# before it no relaunch goes back, so a landing does not return to a login whose recorded window is still spent (the
+# fix round of 2026-12-15, D1-A; reput_skip's reading, else 5 hours from the stop); absent, the next relaunch may go
+# back, and the put judges only its vouch and whether the login is set up there (D2-A)
+OPTIONAL_KEYS += ("forced_off", "forced_off_until")
 LAND_BY = ("yolo", "dnd")   # the mode launches (skipper-modes S3b): `--by` names the mode, plan.json decides
 PERSON_BY = ("override", "typed")   # a person's own launch: mode ask does not hold it (landing())
 MERGE_BY = PERSON_BY + ("ship",)   # whose yes --merge may carry: a person's, or the keel's for a ship (the header)
@@ -2425,6 +2438,8 @@ ROAD_PREDICATES = {"refinish": road_refinish, "login": road_login, "limit": road
                    "main-red": road_main_red, "done": road_done, "red": road_red, "unblocked": road_unblocked}
 STOP_KEYS = ("session", "started", "tip", "by", "rule", "host", "land_by", "eff_mode", "hold", "account", "ended", "outcome", "pr", "gate",
              "base", "base_tip", "pushed", "end_tip", "keel_hold", "hold_from", "handover", "owed", "priority")   # pushed: the refinish road's HEAD test on a kept stop (moved_since_stop)
+STOP_KEYS += ("forced",)   # a refused relaunch's prev_stop and the lander's kept stop keep the force (relaunch_forced)
+STOP_KEYS += ("forced_off", "forced_off_until")   # …and the force a run moved off, suspended, and until when
 
 
 def road_stop(prev, e):
@@ -3181,6 +3196,122 @@ FORCED_ENV = "AUTOFINISH_FORCED_LOGIN"   # dispatch's hand-over of a build its o
 # dispatch-queue's FLAGS["--account"], the shape finish_bad checks a finish's `login` by: a pin the queue would refuse is
 # no pin here either (LOGIN_WORD allows `+` and 80 characters, so such a landing was refused and parked)
 ACCOUNT_WORD = re.compile(r"[A-Za-z0-9_.@-]{1,60}")
+# relaunch-forced-pin (2026-12-15): the owner's force a relaunch carries, set in this process alone (relaunch_forced from
+# the landing's own record, queued_main from an entry the queue vouched for), never through an env a caller could set
+FORCE_CARRIED = [None]
+FORCE_SUSPENDED = [None]   # the owner's force this landing moved off (limit road, a chain's skip): recorded `forced_off`
+FORCE_SUSPENDED_UNTIL = [None]   # …and the epoch before which no relaunch goes back to it: recorded `forced_off_until`
+# a suspended force whose reason has lapsed, asked back: the put judges it (dispatch-queue's resume_force: the branch's
+# entry vouches and the login is set up there) and runs it forced, else queues it unforced and keeps it suspended (D2-A)
+FORCE_RESUME = [False]
+
+
+def forced_word(v):
+    """V when it is a login label a force may name (the queue's shape, never `auto` or `bound`), else None."""
+    v = v.strip() if isinstance(v, str) else ""
+    return v if v and v not in ("auto", "bound") and ACCOUNT_WORD.fullmatch(v) else None
+
+
+def relaunch_forced(t, args, src):
+    """The login the owner forced the landing a relaunch continues onto, or None (relaunch-forced-pin, D1-A of
+    docs/queue-robust-2026-12-15.md, 2026-12-15: a force travels with the landing to every relaunch). SRC is the stop
+    the relaunch continues, as start() judged it: a chain's underlying stop, a lander road's kept stop. Its `forced`
+    is what that run ran on by the owner's force (start_here records it; tomb_state writes it for a run another host
+    claimed), in a record no session may write, so the relaunch carries it whoever calls, a tick or a session.
+    Before this a chain (`--by chain`) or the lander relaunched it on its own pick, and met "no account may run it"
+    with every other login past its ceiling (regatta#1390's limit). Two roads move off it, as they move off any login:
+    the limit road (that login's usage window is spent, which no force outlasts: built-park-landing's second review),
+    and a chain relaunch whose pick leaves that very login out (a limit stop's `--skip-login`, until its reset); the
+    force is then suspended (suspended_force), never dropped. A claimed finish takes its force from its entry
+    (queued_main), never from this host's record of another run."""
+    if getattr(args, "queue", None) or args.by not in ("chain", "lander") or not isinstance(src, dict):
+        return None
+    if args.by == "lander" and getattr(args, "road", None) == "limit":
+        return None
+    v = forced_word(src.get("forced"))
+    if v and chain_skips(t, args, v):
+        return None
+    return v
+
+
+def chain_skips(t, args, login):
+    """Whether a chain relaunch's pick leaves LOGIN out: live_skip as start_here's pick reads it, so the two never
+    disagree on whether the forced login is left out."""
+    return args.by == "chain" and any(_norm_acct(x) == _norm_acct(login) for x in live_skip(args, t) or ())
+
+
+def until_word(v):
+    """V as a whole epoch when it is one (a positive number, never a bool), else None."""
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+
+
+def off_until(t, args, src):
+    """The epoch until which the force a relaunch moves off now stays off (D1-A of the 2026-12-15 fix round), or None
+    where nothing says (a chain's skip with no deadline): on the limit road, the stopped login's recorded reset, as
+    reput_skip reads it for a chain's `--skip-until` (None once that window has already reset); on a chain whose pick
+    skips it, the skip's own deadline (chain_skip_parts)."""
+    if args.by == "lander" and getattr(args, "road", None) == "limit":
+        _, _, text = (stop_line(t, src) or "").partition(" ") if t is not None else ("", "", "")
+        return until_word(reput_skip(src, text)[1])
+    if args.by == "chain":
+        return until_word(chain_skip_parts(t, args)[1])
+    return None
+
+
+def suspended_force(t, args, src):
+    """(login, until, resume) for the owner's force a relaunch does not run on (relaunch_forced gave None): the landing
+    keeps it suspended (`forced_off`) so a later relaunch goes back to it, and `until` (`forced_off_until`) says when.
+    A run that ran on it and moves off now (the limit road, a chain skipping it) suspends it until off_until. A run
+    that was already off it keeps it suspended while its until has not passed, or while this relaunch moves off it
+    again (the limit road, which picks; a chain that skips it, whose deadline then counts); once its until has passed,
+    `resume`: the put judges whether it runs forced again (dispatch-queue's resume_force, D2-A), never this host's
+    record alone. Before the until a landing that went back would meet the same spent window at once, or run in paid
+    overage (the fix round of 2026-12-15, item 1)."""
+    if getattr(args, "queue", None) or args.by not in ("chain", "lander") or not isinstance(src, dict):
+        return None, None, False
+    ran = forced_word(src.get("forced"))
+    if ran:
+        return ran, off_until(t, args, src), False
+    off = forced_word(src.get("forced_off"))
+    if not off:
+        return None, None, False
+    until = until_word(src.get("forced_off_until"))
+    limit_road = args.by == "lander" and getattr(args, "road", None) == "limit"
+    if chain_skips(t, args, off):
+        again = off_until(t, args, src)
+        until = max(until or 0, again or 0) or None
+        return off, until, False
+    if until and time.time() < until:
+        return off, until, False
+    return off, None, not limit_road
+
+
+RESUME_OFF = ("login_off", "logged_out", "same_as", "login_end_off", "denied")   # dispatch's named road refuses each
+
+
+def resume_here(login):
+    """Whether a lapsed suspended force may run forced on this Mac, where no queue judges the put (no queue home, or a
+    put the queue did not take): its login's registry row here (`account limits --cached`) is set up and signed in and
+    carries none of the marks dispatch's named-login road refuses even under --force (RESUME_OFF), as the put's
+    resume_force asks login_here. Else the run picks and the force stays suspended: a row alone sent every relaunch to
+    a signed-out or denied login that dispatch then refused (the fix round's review, item 7)."""
+    rows = cached_limit_rows()
+    if not home_from_rows(login, rows):
+        return False
+    norm = _norm_acct(login)
+    for a in rows or ():
+        if isinstance(a, dict) and a.get("home") and norm in (_norm_acct(a.get("label")), _norm_acct(a["home"])):
+            return a.get("here") is not False and not any(a.get(k) for k in RESUME_OFF)
+    return False
+
+
+def resume_locally():
+    """Settle a lapsed suspended force's ask (FORCE_RESUME) on a start that no put judges: forced where resume_here
+    says so, else kept suspended; the ask cleared either way, so start_here never sees it."""
+    if FORCE_RESUME[0]:
+        if resume_here(FORCE_SUSPENDED[0]):
+            FORCE_CARRIED[0], FORCE_SUSPENDED[0] = FORCE_SUSPENDED[0], None
+        FORCE_RESUME[0] = False
 
 
 def forced_login():
@@ -3193,7 +3324,12 @@ def forced_login():
     build did. None for anything else, which picks as before: a build on a second login must not run its landing past
     that login's ceiling (review, 2026-10-08), unless its owner said so for this branch's work (built-park-landing,
     2026-12-10); and None for an unattended caller, whose bare FORCED_ENV is no owner's word (a claimed finish an
-    unattended caller put reads as one: AUTOFINISH_CALLER_UNATTENDED)."""
+    unattended caller put reads as one: AUTOFINISH_CALLER_UNATTENDED). Except a relaunch's carried force (FORCE_CARRIED,
+    relaunch-forced-pin): read from this landing's own record or vouched by the queue, never from an env, so whoever
+    relaunches it, attended or not, carries the owner's word (D1-A of docs/queue-robust-2026-12-15.md: a relaunch is
+    the same landing)."""
+    if FORCE_CARRIED[0]:
+        return FORCE_CARRIED[0]
     v = (os.environ.get(FORCED_ENV) or "").strip()
     if not v or v in ("auto", "bound") or not ACCOUNT_WORD.fullmatch(v) or unattended_caller() \
             or any(os.environ.get(n) for n in PRIO_UNATTENDED):   # a skipper's scope too, as forced_flag_refusal reads it
@@ -5444,6 +5580,14 @@ def enqueue(t, args, by, via):
         # the build's forced pin rides to the claim (queued_main sets FORCED_ENV from it); the entry's `account` keeps the
         # claim to a host where that login is set up (dispatch-queue's eligibility, login_here)
         rights["login"] = forced_login()
+    elif FORCE_SUSPENDED[0]:
+        rights["forced_off"] = FORCE_SUSPENDED[0]   # the claim records it (queued_main), so the force outlives this run
+        if until_word(FORCE_SUSPENDED_UNTIL[0]):
+            rights["forced_off_until"] = until_word(FORCE_SUSPENDED_UNTIL[0])
+        elif FORCE_RESUME[0]:
+            # its reason lapsed: the put runs it forced where the branch's entry vouches and the login is set up there,
+            # else queues it unforced, kept suspended (dispatch-queue's resume_force, D2-A)
+            rights["forced_resume"] = True
     if digest0 and merge0:
         rights["digest"] = digest0
     if by0 == "chain" and by == HANDED and unpinned:
@@ -5612,6 +5756,7 @@ def enqueue(t, args, by, via):
             return refuse_tip(t, args, why)
         print("autofinish-run: the queue did not take the finish (%s); starting it here, as before the queue"
               % ((r.stderr or r.stdout).strip()[-200:] or "exit 1"))
+        resume_locally()   # the queue did not take the put: no put judges a lapsed force's ask (resume_locally)
         return start_here(t, args, prev_now, by, via)
     res = str(d.get("result") or "")
     # an answer read from the cached view while the home was unreachable (`offline`) is no word of the live queue: it
@@ -5856,6 +6001,14 @@ def queued_main(argv):
         os.environ[FORCED_ENV] = str(f["login"])   # the build's forced pin, put by its hand-over (forced_login)
     else:
         os.environ.pop(FORCED_ENV, None)
+    # relaunch-forced-pin: a force the queue vouched for (`force_attended`, set by the put itself: an attended caller's,
+    # or an unattended relaunch's matched against the branch's attended force in the store) is the owner's word whoever
+    # put it, so an unattended relaunch's claim keeps it, where the bare env above reads only an attended put's
+    FORCE_CARRIED[0] = forced_word(f.get("login")) if e.get("force_attended") is True and e.get("account") == f.get("login") \
+        else None
+    FORCE_SUSPENDED[0] = forced_word(f.get("forced_off")) if e.get("force_attended") is True and not f.get("login") else None
+    FORCE_SUSPENDED_UNTIL[0] = until_word(f.get("forced_off_until")) if FORCE_SUSPENDED[0] else None
+    FORCE_RESUME[0] = False   # a claim never asks: its put judged the resume already (resume_force)
     if vendor_ho:
         os.environ["HANDOVER_VENDOR"] = "1"
     else:
@@ -10731,6 +10884,15 @@ def start(t, args):
     # a hand-over's note and waiver: its own on a handed start, the stop's on a chain or lander relaunch of one
     t.handover = handover_of(by, args.by, t.stop if by == "lander" else u_prev if args.by == "chain" else None,
                              chain_handed=chain_handed)
+    if not args.queue:
+        # relaunch-forced-pin: the owner's force on the landing this relaunch continues rides on (relaunch_forced), to
+        # start_here's start and enqueue's rights alike; a claimed finish's came from its entry (queued_main)
+        src = t.stop if args.by == "lander" else u_prev
+        FORCE_CARRIED[0] = relaunch_forced(t, args, src)
+        # moved off it (the limit road, a chain's skip), now or before: kept as `forced_off` with when it lapses, so a
+        # later relaunch goes back to it once that has passed, judged by the put (suspended_force)
+        FORCE_SUSPENDED[0], FORCE_SUSPENDED_UNTIL[0], FORCE_RESUME[0] = (
+            (None, None, False) if FORCE_CARRIED[0] else suspended_force(t, args, src))
     hold, mode, eff = landing(t, by, args.rule)
     hold_from = None   # whose hold this start carries, where it carries one rather than judging it (OPTIONAL_KEYS)
     # A carried hold rides on whether or not this start's own landing() also holds: decided apart from `hold`, so a
@@ -10809,6 +10971,9 @@ def start(t, args):
             return refuse(t, args, str(e))
         except TipMoved as e:
             return refuse_tip(t, args, str(e))
+    # no queue home judges the put here: the lapsed force runs forced where its login is usable on this Mac, else this
+    # run picks as before and keeps it suspended for a later relaunch (resume_locally)
+    resume_locally()
     return start_here(t, args, prev, by, via)
 
 
@@ -10881,6 +11046,7 @@ def start_here(t, args, prev, by, via):
     """The run on this Mac: the login, the warm run, the writes and the detach."""
     hold, mode, keel_hold, eff = t.ladder
     cached_pick = args.dry or (args.by == "typed" and not args.queue) or getattr(t, "pick_cached", False)
+    forced = None
     if args.by == "lander" and args.road == "limit":
         if getattr(t, "limit_pick", None):
             label, cfg, picked = t.limit_pick
@@ -10891,9 +11057,15 @@ def start_here(t, args, prev, by, via):
             if why:
                 return refuse(t, args, why)
         # the limit road moves the landing off the login that stopped it, the forced one included: start_cmd must name
-        # the login picked here, never the forced pin (built-park-landing's second review)
+        # the login picked here, never the forced pin (built-park-landing's second review), nor a carried one
         os.environ.pop(FORCED_ENV, None)
+        if FORCE_CARRIED[0]:
+            # a claimed limit road's carried force: suspended, never dropped, until the spent window resets (off_until)
+            FORCE_SUSPENDED[0] = FORCE_CARRIED[0]
+            FORCE_SUSPENDED_UNTIL[0] = off_until(t, args, getattr(t, "stop", None) or prev)
+        FORCE_CARRIED[0] = None
     elif forced_login():
+        forced = forced_login()   # recorded below (OPTIONAL_KEYS' `forced`): this landing's relaunches carry it
         # the owner's forced pin on the build, carried (forced_login): no pick, which would refuse with every login past
         # its ceiling ("no account may run it"), or move the landing off the login the owner named; dispatch --start
         # takes it as `--account L --force` (start_cmd) and judges it there as it judged the build
@@ -10950,6 +11122,12 @@ def start_here(t, args, prev, by, via):
           # the issue loop's S6: a person's own attended start (landing()'s `person`), so bin/pr's re-judge of a fix
           # branch reads who started it from the record, never from the /finish's own env, which dispatch always marks
           "attended": True if (by in PERSON_BY and not unattended_caller()) else None}
+    if forced:
+        st["forced"] = forced   # relaunch-forced-pin: what a chain or lander relaunch of this landing reads
+    elif FORCE_SUSPENDED[0]:
+        st["forced_off"] = FORCE_SUSPENDED[0]   # moved off it for now: a later relaunch goes back (suspended_force)
+        if until_word(FORCE_SUSPENDED_UNTIL[0]):
+            st["forced_off_until"] = until_word(FORCE_SUSPENDED_UNTIL[0])   # …once this has passed
     cmd = start_cmd(t, sid, by=by, merge=args.merge, hold=hold, arm=arm, sent_from=args.sent_from,
                     priority=getattr(args, "priority", None), land_by=st["land_by"],
                     queue=(args.queue, args.job) if args.queue else None)

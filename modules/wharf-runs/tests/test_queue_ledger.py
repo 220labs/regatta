@@ -427,6 +427,26 @@ ok(r == (True, "parked") and E[k].get("kind") != q.FINISH and "finish.login" in 
 for bad in ("auto", "bound", "a b", 7):
     ok(q.finish_bad(dict(job("bph", kind=q.FINISH, tip=SHA, account=bad), finish=dict(fin_l, login=bad))) is not None,
        "  finish.login %r is no login label: refused" % (bad,))
+print("  relaunch-forced-pin: a build's attended force vouches for its landing's login, that login alone")
+forced_args = ["--account", "claude-a", "--login-pin", "--force"]
+E, k = claimed("bpv", account="claude-a", args=forced_args, force_attended=True)
+r = settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True}, finish=fin_l, finish_meta={"account": "claude-a"})
+ok(r == (True, "queued") and E[k].get("force_attended") is True and q.force_vouched(E[k], "claude-a")
+   and not q.force_vouched(E[k], "claude-b"),
+   "  its landing keeps the vouch for the very login the build was forced onto (%s)" % (r,))
+E, k = claimed("bpw", account="claude-a", args=forced_args, force_attended=True)
+r = settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True}, finish=dict(fin_l, login="claude-b"),
+           finish_meta={"account": "claude-b"})
+ok(r == (True, "queued") and "force_attended" not in E[k] and not q.force_vouched(E[k], "claude-b"),
+   "  a landing naming another login than the build's force: no vouch rides on (%s)" % (r,))
+for cur, why in ((job("bpx", args=forced_args), "a force no attended put made"),
+                 (job("bpx", args=forced_args, force_attended="yes"), "a vouch that is no true"),
+                 (dict(job("bpx", kind=q.FINISH, tip=SHA, account="claude-a"), finish=fin_l), "a landing's login with no vouch"),
+                 (None, "no entry")):
+    ok(not q.force_vouched(cur, "claude-a"), "  no vouch: %s" % why)
+ok(q.force_vouched(dict(job("bpy", kind=q.FINISH, tip=SHA, account="claude-a", force_attended=True), finish=fin_l), "claude-a")
+   and not q.force_vouched(dict(job("bpy", kind=q.FINISH, tip=SHA, account="claude-a", force_attended=True), finish=fin_l), "auto"),
+   "  a vouched landing (its tombstone too) vouches for its own login, never `auto`")
 E, k = claimed("bpa")
 settle(E, k, outcome="failed", cls="job", code="no brief")
 r = apply(E, {"op": "put", "key": k, "entry": job("bpa", id="bpa-p"), "person": True})

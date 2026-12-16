@@ -342,6 +342,150 @@ out += [flag("claude-a", True), flag(None, False), flag("claude-a", False), flag
 print("; ".join(out))
 PY
 )" "none; none; pin; unattended:none; skipper:none; set claude-a; set None; refused; refused; refused; refused; refused; refused; refused" "a forced pin: the queue's login shape, never an unattended caller's env; --account L --force a person's only"
+# relaunch-forced-pin (2026-12-15, D1-A of docs/queue-robust-2026-12-15.md: a relaunch is the same landing): each road
+# reads the force from the stop it continues (its record's `forced`, which start_here writes), whoever calls; the limit
+# road and a chain whose pick skips that very login move off it; a claim or a typed start reads none of it here
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import argparse, importlib.machinery, importlib.util, os, sys
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "SKIPPER_SCOPE", "AUTOFINISH_FORCED_LOGIN"):
+    os.environ.pop(n, None)
+stop = {"session": "s-stop", "outcome": "stopped", "gate": "no-landing", "forced": "claude-a"}
+def road(by, src=stop, **kw):
+    a = argparse.Namespace(by=by, queue=kw.pop("queue", None), road=kw.pop("road", None), skip_login=kw.pop("skip", []),
+                           skip_until=None, skip_always=[])
+    return str(af.relaunch_forced(None, a, src))
+out = ["chain:" + road("chain"), "lander:" + road("lander", road="refinish"), "login-road:" + road("lander", road="login"),
+       "limit-road:" + road("lander", road="limit"), "chain-skips-it:" + road("chain", skip=["claude-a"]),
+       "chain-skips-another:" + road("chain", skip=["claude-b"]), "typed:" + road("typed"), "sweep:" + road("sweep"),
+       "claimed:" + road("chain", queue="fleet:k"), "unforced:" + road("chain", src={"outcome": "stopped"}),
+       "auto:" + road("chain", src=dict(stop, forced="auto")), "bad:" + road("chain", src=dict(stop, forced="a b"))]
+print("; ".join(out))
+PY
+)" "chain:claude-a; lander:claude-a; login-road:claude-a; limit-road:None; chain-skips-it:None; chain-skips-another:claude-a; typed:None; sweep:None; claimed:None; unforced:None; auto:None; bad:None" \
+  "a chain or lander relaunch reads its stop's forced login; the limit road and a chain skipping that login move off it"
+# relaunch-forced-pin's landing review and its fix round (D1-A, 2026-12-15): a run that moved off the force (the limit
+# road, a chain's skip) keeps it as `forced_off` with when that lapses (`forced_off_until`: the limit road's reset as
+# reput_skip reads it, the chain skip's deadline); no relaunch goes back to it before then, and once it has passed the
+# relaunch asks the put to resume it (D2-A), never on this host's record alone; a tombstone's stop (no account) alike
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import argparse, importlib.machinery, importlib.util, os, sys, time
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "SKIPPER_SCOPE", "AUTOFINISH_FORCED_LOGIN"):
+    os.environ.pop(n, None)
+af.cached_limit_rows = lambda: []   # no registry rows: reput_skip reads the 5-hour span from now
+now = time.time()
+fut, past = int(now) + 3600, int(now) - 60
+off = {"session": "s-off", "outcome": "stopped", "gate": "G1", "account": "claude-b", "forced_off": "claude-a"}
+ran = {"session": "s-ran", "outcome": "stopped", "gate": "no-landing", "account": "claude-a", "forced": "claude-a"}
+def sus(by, src, **kw):
+    a = argparse.Namespace(by=by, queue=kw.pop("queue", None), road=kw.pop("road", None), skip_login=kw.pop("skip", []),
+                           skip_until=kw.pop("until", None), skip_always=[])
+    if af.relaunch_forced(None, a, src):
+        return "carried"
+    login, until, resume = af.suspended_force(None, a, src)
+    u = "none" if until is None else ("future" if until > now else "past")
+    return "%s/%s/%s" % (login, u, "resume" if resume else "held")
+out = ["no-until:" + sus("chain", off), "future:" + sus("chain", dict(off, forced_off_until=fut)),
+       "past:" + sus("lander", dict(off, forced_off_until=past), road="refinish"),
+       "tomb:" + sus("lander", dict(off, account=None, forced_off_until=fut), road="login"),
+       "limit-road:" + sus("lander", dict(off, forced_off_until=past), road="limit"),
+       "chain-skips-it:" + sus("chain", dict(off, forced_off_until=past), skip=["claude-a"], until=fut),
+       "chain-skips-another:" + sus("chain", dict(off, forced_off_until=fut), skip=["claude-b"], until=fut + 10),
+       "ran-limit:" + sus("lander", ran, road="limit"), "ran-skip:" + sus("chain", ran, skip=["claude-a"], until=fut),
+       "ran-on:" + sus("chain", ran), "claimed:" + sus("chain", off, queue="fleet:k"),
+       "unforced:" + sus("chain", {"outcome": "stopped"}), "bad-until:" + sus("chain", dict(off, forced_off_until=True)),
+       "keys:" + str(all(k in af.OPTIONAL_KEYS and k in af.STOP_KEYS for k in ("forced_off", "forced_off_until"))),
+       "contract:" + str(af.contract({"forced_off": "claude-a", "forced_off_until": fut}).get("forced_off_until") == fut)]
+af.cached_limit_rows = lambda: [{"label": "claude-a", "home": "/nowhere/a"}]
+out.append("here:%s/%s" % (af.resume_here("claude-a"), af.resume_here("claude-z")))
+# a row alone is no usable login: each mark dispatch refuses even under --force keeps the force suspended (review item 7)
+for mark in ("logged_out", "login_off", "denied", "login_end_off", "same_as"):
+    af.cached_limit_rows = lambda m=mark: [{"label": "claude-a", "home": "/nowhere/a", m: True}]
+    out.append("%s:%s" % (mark, af.resume_here("claude-a")))
+af.cached_limit_rows = lambda: [{"label": "claude-a", "home": "/nowhere/a", "here": False}]
+out.append("not-here:%s" % af.resume_here("claude-a"))
+# resume_locally settles the ask on a start no put judges (no queue home, or a put the queue did not take: item 3)
+for rows in ([{"label": "claude-a", "home": "/nowhere/a"}], [{"label": "claude-a", "home": "/nowhere/a", "denied": True}]):
+    af.cached_limit_rows = lambda r=rows: r
+    af.FORCE_CARRIED[0], af.FORCE_SUSPENDED[0], af.FORCE_RESUME[0] = None, "claude-a", True
+    af.resume_locally()
+    out.append("local:%s/%s/%s" % (af.FORCE_CARRIED[0], af.FORCE_SUSPENDED[0], af.FORCE_RESUME[0]))
+print("; ".join(out))
+PY
+)" "no-until:claude-a/none/resume; future:claude-a/future/held; past:claude-a/none/resume; tomb:claude-a/future/held; limit-road:claude-a/none/held; chain-skips-it:claude-a/future/held; chain-skips-another:claude-a/future/held; ran-limit:claude-a/future/held; ran-skip:claude-a/future/held; ran-on:carried; claimed:None/none/held; unforced:None/none/held; bad-until:claude-a/none/resume; keys:True; contract:True; here:True/False; logged_out:False; login_off:False; denied:False; login_end_off:False; same_as:False; not-here:False; local:claude-a/None/False; local:None/claude-a/False" \
+  "  a run off the force keeps it with its lapse (forced_off_until): held before it, the put asked once it has passed"
+# the record start_here writes (read from a dry start, contract(st)) on each road that moves off the force: the limit
+# road (start() suspends it with the reset), a claimed limit road (its carried force suspended there, with the reset), a
+# chain skipping it (with the skip deadline); and a carried force recorded as `forced`, nothing suspended beside it
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import argparse, contextlib, importlib.machinery, importlib.util, io, os, sys, time, types
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "SKIPPER_SCOPE", "AUTOFINISH_FORCED_LOGIN"):
+    os.environ.pop(n, None)
+now = time.time()
+fut = int(now) + 3600
+class Seen(BaseException):
+    pass
+def cap(st):
+    raise Seen(st)
+af.cached_limit_rows = lambda: []
+af.contract = cap
+af.use_account = lambda cfg: None
+af.draw_arm = lambda t: (None, "rotation off: a test")
+af.open_sessions = lambda *a: []
+af.start_cmd = lambda *a, **k: ["dispatch"]
+af.stop_line = lambda t, prev: "no-landing hit your limit"
+af.account_pick = lambda t, cached=False, skip=None: ("claude-b", None, "picked")
+ran = {"session": "s-ran", "outcome": "stopped", "gate": "no-landing", "account": "claude-a", "forced": "claude-a"}
+def record(by, carried=None, **kw):
+    t = types.SimpleNamespace(ladder=(None, None, False, None), path="/w", tip="a" * 40, session="finish · w",
+                              state_dir="/w/claude", branch="b", runlog="/w/log", stop=ran, warm_ended=True,
+                              limit_pick=("claude-b", None, "picked") if kw.get("road") == "limit" else None)
+    a = argparse.Namespace(by=by, road=kw.get("road"), dry=True, queue=kw.get("queue"), merge=False, sent_from=None,
+                           rule="C", session=None, job=None, priority=None, skip_login=kw.get("skip", []),
+                           skip_until=kw.get("until"), skip_always=[])
+    af.FORCE_CARRIED[0] = carried
+    af.FORCE_SUSPENDED[0], af.FORCE_SUSPENDED_UNTIL[0], af.FORCE_RESUME[0] = (
+        (None, None, False) if carried or a.queue else af.suspended_force(t, a, ran))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            af.start_here(t, a, None, by, "")
+    except Seen as s:
+        st = s.args[0]
+        u = st.get("forced_off_until")
+        return "%s/%s/%s/%s" % (st.get("account"), st.get("forced"), st.get("forced_off"),
+                                "none" if u is None else ("future" if u > now else "past"))
+    return "no record"
+print("; ".join(["limit:" + record("lander", road="limit"),
+                 "claimed-limit:" + record("lander", carried="claude-a", road="limit", queue="fleet:k"),
+                 "chain-skip:" + record("chain", skip=["claude-a"], until=fut),
+                 "carried:" + record("chain", carried="claude-a")]))
+PY
+)" "limit:claude-b/None/claude-a/future; claimed-limit:claude-b/None/claude-a/future; chain-skip:claude-b/None/claude-a/future; carried:claude-a/claude-a/None/none" \
+  "  start_here records the suspended force with its lapse on the limit road, a claimed limit road and a chain skip"
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import importlib.machinery, importlib.util, os, sys, types
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+af.common.regatta_root = lambda: None
+os.environ.pop("AUTOFINISH_FORCED_LOGIN", None)
+os.environ["CLAUDE_UNATTENDED"] = "1"   # the tick or a skipper's session relaunching: the carried force is no env's
+af.FORCE_CARRIED[0] = "claude-a"
+t = types.SimpleNamespace(branch="b", path="/w", window="finish · w", primary="/p")
+cmd = af.start_cmd(t, "sid")
+i = cmd.index("--account") if "--account" in cmd else -1
+out = [" ".join(cmd[i:i + 3]) if i >= 0 else "none", str("forced" in af.OPTIONAL_KEYS and "forced" in af.STOP_KEYS),
+       str(af.contract({"forced": "claude-a"}).get("forced"))]
+af.FORCE_CARRIED[0] = None
+out.append(str(af.forced_login()))
+print("; ".join(out))
+PY
+)" "--account claude-a --force; True; claude-a; None" \
+  "  the carried force reaches dispatch --start under an unattended caller, and the record keeps it (forced) for the next relaunch"
 hasnt "$T/claude.calls" "Bash(true" "  no allow rule for the contract's check: a branch may change it unwatched since D1-A (2026-10-13)"
 sed 's/.*--disallowedTools//' "$T/claude.calls" > "$T/denied"
 has "$T/denied" "Bash(ssh:*) Bash(python3 scripts/deploy.py:*)" "  denied: dispatch's list…"
@@ -1947,6 +2091,22 @@ for rem_val, push_rc in ((None, 0), ("0" * 40, 1)):
             patch.object(af.subprocess, "Popen", side_effect=fake_popen):
         assert af.enqueue(t3, a3, "handed", " via=chain") == 0
     assert "--prefer" in enq_lines[0], (rem_val, push_rc, enq_lines[0])
+# the fix round of 2026-12-15 (D1-A, D2-A): a suspended force rides on the put with its lapse; one whose lapse has
+# passed asks the put to resume it (forced_resume), which judges it there; a carried force is a login, nothing beside it
+for carried, susp, until, resume, want in ((None, "acct-a", 1900000000, False, {"forced_off": "acct-a", "forced_off_until": 1900000000}),
+                                           (None, "acct-a", None, True, {"forced_off": "acct-a", "forced_resume": True}),
+                                           (None, "acct-a", None, False, {"forced_off": "acct-a"}),
+                                           ("acct-a", None, None, False, {"login": "acct-a"})):
+    enq_lines.clear()
+    af.FORCE_CARRIED[0], af.FORCE_SUSPENDED[0], af.FORCE_SUSPENDED_UNTIL[0], af.FORCE_RESUME[0] = carried, susp, until, resume
+    with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t3.tip), \
+            patch.object(af, "fleet_held", return_value=None), patch.object(af, "count_chain"), \
+            patch.object(af, "lander_after_start"), patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+        assert af.enqueue(t3, a3, "handed", " via=chain") == 0
+    put = json.loads(enq_lines[0][enq_lines[0].index("--finish") + 1])
+    got = {k: put[k] for k in ("login", "forced_off", "forced_off_until", "forced_resume") if k in put}
+    assert got == want, (carried, susp, until, resume, got)
+af.FORCE_CARRIED[0], af.FORCE_SUSPENDED[0], af.FORCE_SUSPENDED_UNTIL[0], af.FORCE_RESUME[0] = None, None, None, False
 print("handed-unpinned")
 # With a skip active, failed picks refuse before ending a warm run; ordinary picks keep their fallback.
 pick_tree = af.Tree(wt)

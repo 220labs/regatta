@@ -860,6 +860,47 @@ for code in ("ask", "launch-declined", "no-handover"):
        and E[k]["park"]["reason"] == args.why and E[k]["park"]["wake"] == ("answer" if code == "ask" else "landed"),
        "a built settle carries the judge's %s refusal atomically" % code)
 
+# forced-landing-unclaimed (2026-12-15): a build's settle into its forced landing (ledger_to_finish) is a landing's put
+# too. Its login not set up on the writing host refuses the landing (parked built, the cause said), never queued where
+# no host has it; a login set up here, or one that does not read (a wait), still queues it
+fspec = T / "forced-spec.json"
+fspec.write_text(json.dumps({"tip": SHA3, "origin_has_tip": True, "meta": {"account": "claude-a"},
+                             "finish": {"by": "handed", "rule": "C", "merge": False, "hold": False, "from": "laptop",
+                                        "login": "claude-a"}}))
+for fault, want in (("login claude-a is unavailable here (not signed in as that login)", "parked"),
+                    (None, "queued"), ("login claude-a does not read here " + q.LOGIN_UNREAD, "queued")):
+    E, k = lrun("forced-settle-%s" % want + ("-unread" if fault and want == "queued" else ""),
+                args=["--account", "claude-a", "--force"], force_attended=True)
+    args = SimpleNamespace(outcome="built", tip=SHA3, tip_on_origin=True, code=None, why=None, finish_spec=str(fspec))
+    err = io.StringIO()
+    with patch.object(q, "free_fields", return_value={}), patch.object(q, "login_here", return_value=fault), \
+            contextlib.redirect_stderr(err):
+        op = q.build_ended_op(k, E[k], {"session": "sess-run"}, args, REPO, "laptop", "fleet:" + k, 300)
+    r = run(E, op)
+    if want == "parked":
+        ok(r == (True, "parked") and E[k].get("kind") != q.FINISH and "its landing was refused" in E[k]["park"]["reason"]
+           and "claude-a is unavailable here" in E[k]["park"]["reason"] and "--account claude-a --force" in err.getvalue(),
+           "a forced landing whose login the build's host lacks: refused at its settle, parked built, the cause and the "
+           "road said (%s)" % (r,))
+    else:
+        ok(r == (True, "queued") and E[k]["kind"] == q.FINISH and E[k]["finish"].get("login") == "claude-a"
+           and E[k].get("force_attended") is True and q.force_vouched(E[k], "claude-a"),
+           "  a login %s: its landing queued, the build's attended force vouching for it (%s)"
+           % ("set up here" if not fault else "that does not read (a wait)", r))
+
+# the fix round's review (item 8): a build with a recorded next step settles into that step, never its landing, so no
+# forced landing is judged or said refused there
+E, k = lrun("forced-settle-next", args=["--account", "claude-a", "--force"], force_attended=True)
+E[k]["next"] = {"branch": "claude/x/2026-12-15-next", "repo": REPO}
+args = SimpleNamespace(outcome="built", tip=SHA3, tip_on_origin=True, code=None, why=None, finish_spec=str(fspec))
+err = io.StringIO()
+with patch.object(q, "free_fields", return_value={}), \
+        patch.object(q, "login_here", side_effect=AssertionError("judged a landing it never puts")), \
+        contextlib.redirect_stderr(err):
+    op = q.build_ended_op(k, E[k], {"session": "sess-run"}, args, REPO, "laptop", "fleet:" + k, 300)
+ok("finish_refused" not in op and "is refused" not in err.getvalue(),
+   "  a forced build with a recorded next step: no landing judged or said refused (%s)" % err.getvalue()[:120])
+
 E, k = lrun("ask-held")
 args = SimpleNamespace(outcome="asked", code="ask", why="WAITING FOR docs/plan.md D1")
 with patch.object(q, "free_fields", return_value={"host": "laptop", "pinned_why": "work origin lacks"}):
