@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- landing-conflicts S1 (2026-12-16): `check --ci --ci-no-merge` now starts on a head behind `origin/main` unless
+  GitHub reads the PR `DIRTY`, instead of refusing every moved main at the start. When the open PR already holds the
+  local head, `check_ci.py` reads `mergeable_state` (retrying `UNKNOWN` twice as the ready road does) and fails with
+  `FAILED main moved;` only on `DIRTY`; otherwise (including no PR or another head on it) `needs_merge` is cleared so
+  the local tip is pushed as it stands with no merge of main and no `rehead()`, and a conflict found during the wait
+  still answers `FAILED main moved;` through `retake()`. Updated `check`'s usage header, `check_ci.py`'s header,
+  `README.md`, and `test_check_ci.sh`.
 - vendor-for-now-blind (2026-12-18): dispatch carries run-vendor's printed pre-flight refusal or recorded start
   refusal into the queue's reason. A third identical for-now refusal on the same builder row in the current
   step settles as a host failure with an hour skip, including pinned entries, so peers can take the work and

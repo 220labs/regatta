@@ -704,12 +704,14 @@ origin/main's `.github/main-protection.json` (never the branch's own), else the 
 CI minutes; each call may open or ready a PR. Dispatch asks both builders to use it in their
 review → fix → check loops; `build-review round --check green|red` records the outcome as before.
 `/finish` curates and rebases first, pushes, then runs `check --ci --ci-no-merge` on the tip to land,
-with the review gate in parallel; a moved main asks it to rebase again. Its `pr ready` releases
+with the review gate in parallel; on a moved main it starts unless GitHub reads the PR DIRTY, when it
+fails and asks for a rebase. Its `pr ready` releases
 the hold CI added; a hold already present before CI, or an explicit landing `--hold`, stays in place.
 
 A PR already readied by `/finish` cannot receive a merge of main unless `--ci-merge-main` is given;
 that flag is the owner's yes, refused unattended. With main moved, a ready landing uses the local
-line unless `--ci-no-merge` requires a rebase, or the PR reads DIRTY (below: a held one is rebased, a launched one
+line unless `--ci-no-merge` starts on the head as it stands (failing `FAILED main moved;` if the PR
+reads DIRTY), or the PR reads DIRTY (below: a held one is rebased, a launched one
 falls back naming it). Use `/finish` to rebase a landing PR.
 
 `--ci-pending MIN` bounds an unattended finish's wait (finish-two-phase S1; MIN from `check --linger`,
@@ -752,7 +754,7 @@ and an OSError, ValueError, TypeError, KeyError or AttributeError check_ci did n
 of this head is tried again after 15, 30, then 60 s while the `--ci-wait` window lasts (PR writes never are), and a red
 already read on the tree stays `FAILED` unless a later read reads it green (a rerun); a timeout or a pending read never
 clears it. A PR GitHub reads DIRTY (it conflicts with main) runs no CI, so `check` reads its REST `mergeable_state` (a read of its own,
-on a ready PR whose main moved and in the wait while no required context reports) and says `check: PR #<n> reads DIRTY: …` at once rather than wait out the window: where the caller owns
+on a ready PR whose main moved, under `--ci-no-merge` on a moved main when the PR already holds this head, and in the wait while no required context reports) and says `check: PR #<n> reads DIRTY: …` at once rather than wait out the window: where the caller owns
 the branch (check's mark, a hold note or /finish's curation on it, never an unheld launch) it takes main once (a curated
 PR rebased onto origin/main and pushed with a lease on the head it read, a build's PR merged as on its start) and waits on
 the new head, a conflict aborted and `FAILED`; under `--ci-no-merge` it is `FAILED main moved; …`; anyone else's PR falls

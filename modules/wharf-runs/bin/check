@@ -134,7 +134,8 @@
 #                never force (bar a DIRTY curated PR's rebase, below, with a lease). A conflict is FAILED, aborted with its files named. A PR readied by
 #                /finish uses local checks when main moved unless --ci-merge-main explicitly allows
 #                a merge (the owner's yes, refused unattended).
-#                --ci-no-merge refuses a moved main (the curated /finish tip must be rebased).
+#                --ci-no-merge never merges main: on a moved main it starts unless GitHub reads the
+#                PR DIRTY, when it fails with `FAILED main moved;` (the curated tip must be rebased).
 #                A round or the full scope (ci-churn S1, 2026-12-13; the owner: "patches should only run affected
 #                tests, not everything. Finish runs everything anyways"): an ask is a round unless the worktree's git
 #                dir holds claude/finishing (/finish's marker) or --ci-full is given. A round labels the PR ci-round

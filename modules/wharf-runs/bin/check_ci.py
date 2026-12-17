@@ -16,7 +16,7 @@ A PR GitHub reads DIRTY (it conflicts with main) runs no CI (dirty-pr-ci-wait, 2
 waited out the 120-minute window on one, then ran the whole line locally until their lifetime cut them). check reads the
 PR's REST mergeable_state (a read of its own: one that does not answer is no DIRTY, and main's road goes on) and says it at
 once, never after the window: where main moved and the PR
-reads DIRTY before any push (a ready PR), or where it reads DIRTY with no required context reported yet and this head
+reads DIRTY before any push (a ready PR, or under --ci-no-merge when the PR already holds this head), or where it reads DIRTY with no required context reported yet and this head
 lacks the fetched main on two probes a minute apart (GitHub computes the state after a push, so a head that holds
 main reads past a stale DIRTY, and a second probe past one read just as main moved on).
 Where the caller owns the branch (the PR carries check's mark, a hold note, or /finish's curation, and is no unheld
@@ -24,7 +24,8 @@ launch, whose armed automerge would land a new head unreviewed; its head is in t
 and waits on the new head: a /finish-curated PR is rebased onto origin/main and pushed with a lease on the head it read;
 a build's PR merges main, its own road (a rebase would rewrite the checkpoints build-review's prepare proves against
 its raw backup). A conflict is aborted and named, FAILED. Under --ci-no-merge (the curated tip /finish and the build
-loop rebase themselves) it is `FAILED main moved; …` at once. Anyone else's PR takes the stated fallback (or PENDING,
+loop rebase themselves) a clean moved head starts as it stands without merging main, and a DIRTY PR (at the start on
+the same head, or in the wait) is `FAILED main moved; …` at once. Anyone else's PR takes the stated fallback (or PENDING,
 under --builder) with the DIRTY reason named; a vendor build never rebases a /finish-curated PR (PENDING, as on main).
 A required run cancelled whole (every non-green job cancelled by a person or a newer run, or before any step ended:
 check-linux's suites, their logs empty) is no verdict either, never FAILED: no CI verdict, said as such once every
@@ -1378,6 +1379,22 @@ class CI:
             return ""
         return str(pr.get("mergeable_state") or "unknown").upper()
 
+    def read_merge_state(self, number: object) -> str:
+        """PR mergeable_state, retrying UNKNOWN twice (GitHub computes it lazily after main moves)."""
+        state = self.merge_state(number)
+        for _ in range(2):
+            if state != "UNKNOWN":
+                break
+            pause = MERGE_STATE_RETRY
+            if self.pending is not None:
+                left = self.pending - time.monotonic()
+                if left <= 0:
+                    raise Deadline(WAIT_EXPIRED)
+                pause = min(pause, left)
+            time.sleep(pause)
+            state = self.merge_state(number)
+        return state
+
     def same_head(self, number, head, timeout=None):
         pr = self.rest("pulls/%s" % number, timeout)
         return (pr.get("state") == "open" and (pr.get("head") or {}).get("sha") == head
@@ -1807,20 +1824,18 @@ class CI:
         needs_merge = base != self.git("rev-parse", "origin/main")
         if needs_merge:
             if self.merge_main == "never":
-                return self.failed("main moved; use /finish to rebase before CI")
-            body = (pr or {}).get("body") or ""
-            ready = pr and not pr.get("isDraft") and ("curated by `/finish`" in body
-                     or (MARK not in body and common.HOLD_NOTE not in body))
-            if ready and not self.merge_main:
-                state = self.merge_state(pr["number"])
-                for _ in range(2):
-                    if state != "UNKNOWN":
-                        break
-                    time.sleep(MERGE_STATE_RETRY)
-                    state = self.merge_state(pr["number"])
-                if state == "DIRTY":
-                    return self.retake(pr, pr.get("headRefOid"), names, dirty_why(pr["number"]))
-                raise Unavailable("PR readied by /finish and main moved")
+                if pr and pr.get("headRefOid") == self.local_head:
+                    if self.read_merge_state(pr["number"]) == "DIRTY":
+                        return self.retake(pr, pr.get("headRefOid"), names, dirty_why(pr["number"]))
+                needs_merge = False
+            else:
+                body = (pr or {}).get("body") or ""
+                ready = pr and not pr.get("isDraft") and ("curated by `/finish`" in body
+                         or (MARK not in body and common.HOLD_NOTE not in body))
+                if ready and not self.merge_main:
+                    if self.read_merge_state(pr["number"]) == "DIRTY":
+                        return self.retake(pr, pr.get("headRefOid"), names, dirty_why(pr["number"]))
+                    raise Unavailable("PR readied by /finish and main moved")
         if pr and self.launched(pr) and not self.merge_main:
             # A PR `/finish` launched: `pr ready` spent CI's hold, and nothing would take a new one
             # off, so holding it again turns automerge off for good. Its own head is only waited on;

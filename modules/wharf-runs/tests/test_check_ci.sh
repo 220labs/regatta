@@ -68,6 +68,7 @@ if kind == 'git':
             sys.exit(1)
         d['pushed'] = True
         d['pushed_head'] = subprocess.check_output([os.environ['CI_REAL_GIT'], 'rev-parse', 'HEAD'], text=True).strip()
+        d.pop('pr_head', None)
         save(); sys.exit(0)
     os.execv(os.environ['CI_REAL_GIT'], [os.environ['CI_REAL_GIT']] + a)
 if kind != 'gh': invalid()
@@ -1212,11 +1213,129 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         self.assertTrue(p.stdout.endswith('DONE 3/3\n'), p.stdout)
 
     def test_no_merge_for_curated_tip(self):
+        # landing-conflicts S1 (R6): --ci-no-merge starts on a moved main unless GitHub reads the PR DIRTY,
+        # pushing the local tip as it stands with no merge of main, no new commit and no rehead()
+        from unittest.mock import patch
+        before = self.g('rev-parse', 'HEAD')
         self.advance_main()
         p = self.run_check('--ci', '--ci-no-merge')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('DONE 2/2', p.stdout)
+        self.assertEqual(self.g('rev-parse', 'HEAD'), before)
+        self.assertEqual(self.g('rev-list', '--merges', 'origin/main..HEAD'), '')
+        state = json.loads(self.state.read_text())
+        self.assertEqual(state['pushed_head'], before)
+        ev = self.events()
+        self.assertFalse(any(e[:2] == ['git', 'merge'] for e in ev))
+        push = next(i for i, e in enumerate(ev) if e == ['git', 'push', 'origin', before + ':refs/heads/claude/test/check-ci'])
+        views = [i for i, e in enumerate(ev) if e[:3] == ['gh', 'api', 'repos/example/checks/pulls/17']]
+        self.assertEqual(len([i for i in views if i < push]), 1, ev)
+        # rehead() is not called when needs_merge is cleared under merge_main == "never"
+        self.tearDown(); self.doCleanups(); self.setUp()
+        before = self.g('rev-parse', 'HEAD')
+        self.advance_main()
+        m = self.ci_module()
+        with patch.object(m.CI, 'rehead', side_effect=AssertionError('rehead must not run under --ci-no-merge')):
+            rc, _ = self.run_main(m, merge='never')
+        self.assertEqual(rc, 0, (self.out / 'summary').read_text())
+        self.assertEqual(self.g('rev-parse', 'HEAD'), before)
+
+    def test_no_merge_moved_dirty_fails_main_moved(self):
+        # landing-conflicts S1 (R6): a moved head whose PR holds that head and reads DIRTY fails at once with
+        # `FAILED main moved;` (the prefix run-vendor prepares again on), with no push, merge or local fallback
+        before = self.g('rev-parse', 'HEAD')
+        self.advance_main()
+        self.set_state(pr=True, dirty=True)
+        p = self.run_check('--ci', '--ci-no-merge')
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
-        self.assertIn('use /finish to rebase before CI', p.stdout)
+        self.dirty_line(p.stdout)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith('FAILED main moved; PR #17 reads DIRTY'), last)
+        self.assertIn('use /finish to rebase before CI', last)
+        self.assertEqual(self.g('rev-parse', 'HEAD'), before)
+        self.assertFalse((self.root / 'local').exists())
+        self.assertFalse(any(e[:2] in (['git', 'push'], ['git', 'merge']) or e[:3] == ['gh', 'pr', 'edit']
+                             for e in self.events()))
+
+    def test_no_merge_moved_unknown_retries_like_ready_road(self):
+        # GitHub computes mergeable_state lazily after main moves: UNKNOWN retries twice; DIRTY fails with the prefix,
+        # persistent UNKNOWN starts the check without merging main
+        self.env['CHECK_CI_MERGE_STATE_RETRY'] = '0'
+        before = self.g('rev-parse', 'HEAD')
+        self.advance_main()
+        self.set_state(pr=True, dirty=True, merge_states=['UNKNOWN', 'UNKNOWN'])
+        p = self.run_check('--ci', '--ci-no-merge')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith('FAILED main moved; PR #17 reads DIRTY'), last)
+        self.assertEqual(json.loads(self.state.read_text())['merge_views'], 3)
         self.assertFalse(any(e[:2] in (['git', 'push'], ['git', 'merge']) for e in self.events()))
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.env['CHECK_CI_MERGE_STATE_RETRY'] = '0'
+        before = self.g('rev-parse', 'HEAD')
+        self.advance_main()
+        self.set_state(pr=True, merge_states=['UNKNOWN'] * 5)
+        p = self.run_check('--ci', '--ci-no-merge')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('DONE 2/2', p.stdout)
+        self.assertEqual(self.g('rev-parse', 'HEAD'), before)
+        self.assertEqual(json.loads(self.state.read_text())['pushed_head'], before)
+        ev = self.events()
+        self.assertFalse(any(e[:2] == ['git', 'merge'] for e in ev))
+        push = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'])
+        views = [i for i, e in enumerate(ev) if e[:3] == ['gh', 'api', 'repos/example/checks/pulls/17']]
+        self.assertEqual(len([i for i in views if i < push]), 3, ev)
+
+    def test_no_merge_moved_no_pr_or_other_head_pushes_and_starts(self):
+        # With no PR, or another head on it, --ci-no-merge skips the start merge-state read, pushes HEAD as it stands,
+        # and lets the wait's DIRTY probe answer if the pushed head conflicts
+        before = self.g('rev-parse', 'HEAD')
+        self.advance_main()
+        self.set_state(pr=False)
+        p = self.run_check('--ci', '--ci-no-merge')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('DONE 2/2', p.stdout)
+        self.assertEqual(self.g('rev-parse', 'HEAD'), before)
+        self.assertEqual(json.loads(self.state.read_text())['pushed_head'], before)
+        ev = self.events()
+        self.assertFalse(any(e[:2] == ['git', 'merge'] for e in ev))
+        push = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'])
+        self.assertFalse(any(i < push and e[:3] == ['gh', 'api', 'repos/example/checks/pulls/17']
+                             for i, e in enumerate(ev)), ev)
+        # Another head on the PR: its stale DIRTY does not block pushing the new local head
+        self.tearDown(); self.doCleanups(); self.setUp()
+        old = self.g('rev-parse', 'origin/main')
+        before = self.g('rev-parse', 'HEAD')
+        self.advance_main()
+        self.set_state(pr=True, pr_head=old, merge_states=['DIRTY'])
+        p = self.run_check('--ci', '--ci-no-merge')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('DONE 2/2', p.stdout)
+        self.assertEqual(self.g('rev-parse', 'HEAD'), before)
+        self.assertEqual(json.loads(self.state.read_text())['pushed_head'], before)
+        ev = self.events()
+        self.assertFalse(any(e[:2] == ['git', 'merge'] for e in ev))
+        push = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'])
+        self.assertFalse(any(i < push and e[:3] == ['gh', 'api', 'repos/example/checks/pulls/17']
+                             for i, e in enumerate(ev)), ev)
+        # Another head on the PR whose newly pushed head IS dirty: wait's DIRTY probe answers FAILED main moved;
+        self.tearDown(); self.doCleanups(); self.setUp()
+        old = self.g('rev-parse', 'origin/main')
+        before = self.g('rev-parse', 'HEAD')
+        self.advance_main()
+        self.set_state(pr=True, pr_head=old, dirty=True)
+        m = self.ci_module()
+        rc, _ = self.run_main(m, minutes='2', merge='never')
+        self.assertEqual(rc, 1)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith('FAILED main moved; PR #17 reads DIRTY'), last)
+        self.assertEqual(self.g('rev-parse', 'HEAD'), before)
+        self.assertEqual(json.loads(self.state.read_text())['pushed_head'], before)
+        ev = self.events()
+        self.assertFalse(any(e[:2] == ['git', 'merge'] for e in ev))
+        push = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'])
+        self.assertFalse(any(i < push and e[:3] == ['gh', 'api', 'repos/example/checks/pulls/17']
+                             for i, e in enumerate(ev)), ev)
 
     def test_new_pr(self):
         self.set_state(pr=False)

@@ -56,8 +56,8 @@ vault.md says how — read `<this skill's base directory>/vault.md` now, in full
        rebased tip, using step 1's background/polling instructions. Then apply step 1's review
        gate here (including its `covers` check), so the review and CI wait run in parallel.
        On the local road keep a completed step 1 review unless the rebase changed its code.
-       `--ci-no-merge` fails
-       if main moved and a merge would be needed: rebase again, push, and check the new tip.
+       `--ci-no-merge` starts on a moved main unless GitHub reads the PR DIRTY, when it fails
+       with `FAILED main moved;`: rebase again, push, and check the new tip.
        An exact-tree green says `PASSED <when> CI`; the explicit local-input list still runs
        here without slots. CI or review red: fix in this run, commit, rebase and repeat this
        step until both pass. A CI red in a case this branch does not reach, or no verdict, is check.md's first (its

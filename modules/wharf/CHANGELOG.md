@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- landing-conflicts S1 (2026-12-16): `/finish`'s `launch.md` now notes that `check --ci --ci-no-merge` starts on a
+  moved main unless GitHub reads the PR `DIRTY`, when it fails with `FAILED main moved;` and asks for a rebase.
 - pr-rerun-close S1: `pr rerun <N> [--dry-run]` (`modules/wharf/lib/pr_rerun.py`) reruns failed or timed-out required
   CI jobs once per run across GitHub Actions (`rerun-failed-jobs`), CircleCI (`ci-circleci rerun`, in the project the
   status URL names, `circleci/…` or `gh/<org>/<repo>`, since job numbers are per project; else `CI_LINUX_TARGET`, else
