@@ -306,26 +306,53 @@ def home_refusal(provider, home, platform=None):
     return None
 
 
+AGY_FORCE_FILE_ENV = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+BUILDER_KEYCHAIN = "builder-agy.keychain-db"   # builder-host's own keychain for a Mac agy builder (fence.BUILDER_KC)
+
+
+def _builder_keychain_home(provider: str, home: object, environ: object = None, platform: object = None) -> bool:
+    """True when HOME on macOS is this caller's native agy home on the builder-keychain road (builder-agy keychain
+    present and no sign-in file in HOME): the one Mac case where agy must read its sign-in from the keychain rather
+    than file storage."""
+    plat = platform or sys.platform
+    if plat != "darwin" or not facts(provider).get("shadow"):
+        return False
+    base = (environ or {}).get("HOME") or os.environ.get("HOME") or str(Path.home())
+    kc = os.path.join(base, "Library", "Keychains", BUILDER_KEYCHAIN)
+    if os.path.islink(kc) or not os.path.isfile(kc) or os.path.lexists(signin_path(provider, home)):
+        return False
+    try:
+        return os.path.realpath(str(home)) == os.path.realpath(os.path.join(base, facts(provider)["dir"]))
+    except (OSError, ValueError):
+        return False
+
+
 def environment(provider, home, environ=None, platform=None):
     """A fresh environment that points the vendor at exactly this row's state directory."""
     why = home_refusal(provider, home, platform)
     if why:
         raise ValueError(why)
+    plat = platform or sys.platform
     env = dict(os.environ if environ is None else environ)
     env[facts(provider)["env"]] = str(home)
     if facts(provider).get("linux_env") == "HOME":
-        if (platform or sys.platform).startswith("linux"):
+        if plat.startswith("linux"):
             env["HOME"] = str(Path(home).parent)
             # Secret Service must not shadow a row's file. An unavailable bus takes agy's file fallback.
             env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/dev/null"
-        elif Path(home).name == facts(provider)["dir"]:
-            # macOS agy ignores GEMINI_CLI_HOME as Linux agy does; main's probe_agy moved HOME for a .gemini home on
-            # every platform, and the native home's parent is HOME itself, so only a row's own home moves it
-            env["HOME"] = str(Path(home).parent)
+            env[AGY_FORCE_FILE_ENV] = "1"
+        else:
+            if Path(home).name == facts(provider)["dir"]:
+                # macOS agy ignores GEMINI_CLI_HOME as Linux agy does; main's probe_agy moved HOME for a .gemini home on
+                # every platform, and the native home's parent is HOME itself, so only a row's own home moves it
+                env["HOME"] = str(Path(home).parent)
+            if _builder_keychain_home(provider, home, environ, plat):
+                env.pop(AGY_FORCE_FILE_ENV, None)
+            else:
+                # Keep agy on file-based token storage so a quota probe or token refresh never writes
+                # gemini/antigravity back into the user's login keychain and re-shadows the row's file.
+                env[AGY_FORCE_FILE_ENV] = "1"
     return env
-
-
-BUILDER_KEYCHAIN = "builder-agy.keychain-db"   # builder-host's own keychain for a Mac agy builder (fence.BUILDER_KC)
 
 
 def shadow_refusal(provider, environ=None, platform=None, home=None):

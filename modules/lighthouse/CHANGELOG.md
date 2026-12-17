@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `tests/login_road.py` verifies with a stateful stub `security` and stub `agy` that repeated macOS quota probes on
+  non-builder native and secondary homes force file token storage and leave no `gemini`/`antigravity` item in the
+  login keychain while keeping the shadow check and builder-keychain road intact (issue [agy-probe-reshadows]).
+
 - `tests/login_road.py` imports the core after fixture setup, so incomplete or unreadable caller configuration
   cannot abort the synthetic suite before its tests run.
 

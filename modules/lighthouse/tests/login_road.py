@@ -36,7 +36,7 @@ class LoginRoad(unittest.TestCase):
         (self.config / "lighthouse").mkdir(parents=True)
         (self.config / "home").write_text(str(ROOT))
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(("CLAUDE", "REGATTA", "ACCOUNT", "CODEX", "GEMINI", "DISPATCH", "SECRETS"))}
+                    if not k.startswith(("CLAUDE", "REGATTA", "ACCOUNT", "CODEX", "GEMINI", "AGY", "DISPATCH", "SECRETS"))}
         self.env.update(HOME=str(self.base), REGATTA_CONFIG=str(self.config),
                         ACCOUNTS_FILE=str(self.base / "accounts.json"), ACCOUNT_HOST="laptop")
         self.env_patch = patch.dict(os.environ, self.env, clear=True)
@@ -689,9 +689,11 @@ for line in sys.stdin:
         for platform in ("linux", "darwin"):
             env = road.environment("antigravity", own, {"HOME": str(self.base)}, platform)
             self.assertEqual(env["HOME"], str(own.parent), platform)
+            self.assertEqual(env.get(road.AGY_FORCE_FILE_ENV), "1", platform)
         native = self.base / ".gemini"
-        self.assertEqual(road.environment("antigravity", native, {"HOME": str(self.base)}, "darwin")["HOME"],
-                         str(self.base))
+        darwin_native = road.environment("antigravity", native, {"HOME": str(self.base)}, "darwin")
+        self.assertEqual(darwin_native["HOME"], str(self.base))
+        self.assertEqual(darwin_native.get(road.AGY_FORCE_FILE_ENV), "1")
         self.assertIn("HOME/.gemini", road.home_refusal("antigravity", self.base / "agy-other", "darwin"))
         with patch.dict(os.environ, GEMINI_CLI_HOME=str(self.base / "agy-native")):
             self.assertIsNone(road.home_refusal("antigravity", self.base / "agy-native", "darwin"))
@@ -909,6 +911,113 @@ for line in sys.stdin:
         (p / "antigravity-cli").symlink_to(self.base, target_is_directory=True)
         with self.assertRaises(ValueError):
             road.write("antigravity", p, self.signin(), time.time())
+
+    def test_darwin_probe_forces_file_storage_without_reshadowing(self):
+        # A Mac non-builder probe must not recreate gemini/antigravity in login.keychain-db on token refresh;
+        # the Mac builder keychain road keeps reading its builder keychain only when no sign-in file exists.
+        kcs = self.base / "Library/Keychains"
+        kcs.mkdir(parents=True)
+        kc_item = self.base / "login-kc-item"
+        sec_stub = self.base / "stub-security"
+        sec_stub.write_text('''#!/usr/bin/env python3
+import os, pathlib, sys
+state = pathlib.Path(os.environ["STUB_KC_STATE"])
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "find-generic-password":
+    assert "-g" not in sys.argv and "-w" not in sys.argv
+    if state.exists():
+        print('keychain: "' + os.environ["STUB_LOGIN_KC"] + '"')
+        print('class: "genp"')
+        sys.exit(0)
+    sys.exit(44)
+if cmd == "add-generic-password":
+    state.write_text("present")
+    sys.exit(0)
+sys.exit(1)
+''')
+        sec_stub.chmod(0o700)
+        agy_stub = self.base / "stub-agy-refresh"
+        agy_stub.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+calls = pathlib.Path(os.environ["STUB_AGY_CALLS"])
+with calls.open("a") as fh:
+    fh.write("call\\n")
+force = os.environ.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "").strip().lower()
+if force not in ("1", "true"):
+    subprocess.run([os.environ["STUB_SECURITY"], "add-generic-password", "-s", "gemini", "-a", "antigravity"],
+                   check=True)
+tok_file = pathlib.Path(os.environ["HOME"]) / ".gemini/antigravity-cli/antigravity-oauth-token"
+tok_file.parent.mkdir(parents=True, exist_ok=True)
+tok_file.write_text(json.dumps(dict(auth_method="oauth", id_token_email="a" + "@example.invalid", token="ref")))
+tok_file.chmod(0o600)
+pathlib.Path(sys.argv[sys.argv.index("--log-file") + 1]).write_text(
+    "Print mode: authenticated as a" + "@example.invalid")
+print(json.dumps({"groups": [{"name": "Gemini", "buckets": [
+    {"name": "week", "window": "7d", "remaining_fraction": 0.8, "reset_time": "2030-01-01T00:00:00Z"}]}]}))
+''')
+        agy_stub.chmod(0o700)
+        calls_file = self.base / "agy-calls"
+        native = self.base / ".gemini"
+        road.write("antigravity", native, self.signin(), time.time())
+        actual_run = subprocess.run
+        stub_env = {
+            "ACCOUNT_AGY": str(agy_stub),
+            "STUB_SECURITY": str(sec_stub),
+            "STUB_KC_STATE": str(kc_item),
+            "STUB_LOGIN_KC": str(kcs / "login.keychain-db"),
+            "STUB_AGY_CALLS": str(calls_file),
+        }
+
+        def sec_run(argv, **kw):
+            if argv and argv[0] == "/usr/bin/security":
+                return actual_run([str(sec_stub)] + list(argv[1:]), **kw)
+            return actual_run(argv, **kw)
+
+        row_native = dict(self.rows[0], label="acct-native", home=native)
+        row_second = dict(self.rows[0], label="acct-second", home=Path(self.rows[0]["home"]))
+        with patch.dict(os.environ, stub_env), \
+                patch.object(self.account, "sys", SimpleNamespace(platform="darwin", path=sys.path)), \
+                patch.object(road.subprocess, "run", side_effect=sec_run):
+            # Two consecutive probes on a non-builder native home leave no login-keychain item and stay ok.
+            for _ in range(2):
+                got = self.account.probe_agy(row_native)
+                self.assertEqual(round(got["seven_day"]), 20)
+                self.assertFalse(kc_item.exists())
+                self.assertIsNone(road.shadow_refusal("antigravity", os.environ, "darwin", home=native))
+            # Secondary home on the same Mac user also leaves no login-keychain item.
+            got = self.account.probe_agy(row_second)
+            self.assertEqual(round(got["seven_day"]), 20)
+            self.assertFalse(kc_item.exists())
+            # Prove the stub reproduces the bug without the env switch, and shadow_refusal then blocks probe_agy.
+            before_calls = len(calls_file.read_text().splitlines())
+            no_force = {k: v for k, v in os.environ.items() if k != road.AGY_FORCE_FILE_ENV}
+            actual_run([str(agy_stub), "--log-file", str(self.base / "repro.log"), "-p", "/quota"],
+                       env=no_force, capture_output=True, check=True)
+            self.assertTrue(kc_item.exists())
+            self.assertIsNone(self.account.probe_agy(row_native))
+            self.assertIn("shadows", self.account._UNKNOWN_WHY.get("acct-native", ""))
+            self.assertEqual(len(calls_file.read_text().splitlines()), before_calls + 1)
+
+        # Mac builder keychain road: omit force-file only for native home with builder-agy.keychain-db and no file.
+        kc_item.unlink()
+        road.signin_path("antigravity", native).unlink()
+        bkc = kcs / road.BUILDER_KEYCHAIN
+        bkc.write_text("kc")
+        inherited = {"HOME": str(self.base), road.AGY_FORCE_FILE_ENV: "1"}
+        self.assertNotIn(road.AGY_FORCE_FILE_ENV, road.environment("antigravity", native, inherited, "darwin"))
+        self.assertNotIn(road.AGY_FORCE_FILE_ENV, road.environment("antigravity", native, {}, "darwin"))
+        self.assertEqual(road.environment("antigravity", self.base / "second/.gemini", inherited, "darwin")
+                         .get(road.AGY_FORCE_FILE_ENV), "1")
+        # Once the builder has a sign-in file in native home, file storage is forced there too.
+        road.write("antigravity", native, self.signin(), time.time())
+        self.assertEqual(road.environment("antigravity", native, inherited, "darwin").get(road.AGY_FORCE_FILE_ENV), "1")
+        self.assertEqual(road.environment("antigravity", native, {}, "darwin").get(road.AGY_FORCE_FILE_ENV), "1")
+        # A symlinked builder keychain never disables file storage.
+        road.signin_path("antigravity", native).unlink()
+        bkc_target = self.base / "kc-real"
+        bkc.rename(bkc_target)
+        bkc.symlink_to(bkc_target)
+        self.assertEqual(road.environment("antigravity", native, inherited, "darwin").get(road.AGY_FORCE_FILE_ENV), "1")
 
     def test_custom_home_credentials_remain_guarded(self):
         guard = ROOT / "modules/lighthouse/hooks/secrets_guard.py"

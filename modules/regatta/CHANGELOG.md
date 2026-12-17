@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `login_road.environment` sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` for Antigravity rows on the file road (Linux,
+  secondary homes, Mac non-builder homes, and Mac builder homes that hold a sign-in file) so `agy` quota probes and
+  token refreshes stay on file storage and never recreate the `gemini`/`antigravity` item in a Mac user's login
+  keychain (issue [agy-probe-reshadows]); Mac builders whose native home has `builder-agy.keychain-db` and no sign-in
+  file keep the builder keychain road, and `fence.env_holders` exempts `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` alongside
+  `FD_NAMES` so file-road `agy` runs never block concurrent macOS council arms.
+
 - Required checks with no run or status stay pending as unreported. The merge wait names check-linux's
   GitHub Actions road and asks for full CI (`--ci --ci-full`), explaining a held PR's skip without promising automerge.
 

@@ -925,7 +925,7 @@ PY
 {'Y_SECRET': 1} processes of this user hold credential-named variables an arm reads through sysctl (KERN_PROCARGS2), which no seatbelt rule closes
 False" "holders_why(): names and counts, never a value; the probe refuses first on any; the stand-in list is never an unattended caller's"
 if [ -n "$FENCE" ]; then
-  ( FAKE_HOLDER_TOKEN=x CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3 exec python3 -c 'import time; time.sleep(20)' ) & HP=$!
+  ( FAKE_HOLDER_TOKEN=x CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3 AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 exec python3 -c 'import time; time.sleep(20)' ) & HP=$!
   sleep 0.5
   check "$(F <<PY
 import os
@@ -933,9 +933,9 @@ print("FAKE_HOLDER_TOKEN" in (fence.env_names($HP) or []), "FAKE_HOLDER_TOKEN" i
 PY
 )" "True False True" "env_names(): a process's start variables by name; the stand-in list in place of the live read for an attended suite"
   check "$(REGATTA_FENCE_HOLDERS= F <<PY
-h = fence.env_holders(); print(h.get("FAKE_HOLDER_TOKEN", 0) >= 1, "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" in h)
+h = fence.env_holders(); print(h.get("FAKE_HOLDER_TOKEN", 0) >= 1, "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" in h, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" in h)
 PY
-)" "True False" "  the live read (sysctl, every process of this user) finds a process holding one; the Claude arm's fd number is no credential (round 1)"
+)" "True False False" "  the live read (sysctl, every process of this user) finds a process holding one; the Claude arm's fd number and agy's file-storage switch are no credentials (round 1)"
   kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
 fi
 echo "round 2 of the build review: links, names, the start environment, the proxy's body"

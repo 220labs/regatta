@@ -3154,7 +3154,7 @@ def env_holders():
     out = {}
     for pid in pids:
         for n in set(env_names(pid, cap, buf) or ()):
-            if SECRET_KEY.search(n) and n not in FD_NAMES:
+            if SECRET_KEY.search(n) and n not in FD_NAMES and n not in NON_SECRET_HOLDER_NAMES:
                 out[n] = out.get(n, 0) + 1
     return out
 
@@ -3162,6 +3162,9 @@ def env_holders():
 # the Claude arm's own variables naming the fd its login is read from: a number, never a credential (round 1: the
 # arms refused each other while opus's claude ran)
 FD_NAMES = ("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR")
+# agy's boolean switch forcing file-based token storage (login_road.AGY_FORCE_FILE_ENV; kept literal so fence.py
+# still runs standalone on stdin under python3 -I for user_holders()): "1"/"true", never a credential
+NON_SECRET_HOLDER_NAMES = ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE",)
 
 
 def is_stand_in(path):
