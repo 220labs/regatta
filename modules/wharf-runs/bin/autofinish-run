@@ -5308,6 +5308,11 @@ def bury(t, why):
 
 QUEUE = os.environ.get("AUTOFINISH_QUEUE") or os.path.join(HERE, "dispatch-queue")
 QUEUE_S = 120   # a queue verb's bound: its fetch may wait 45 s for the clone's lock and 30 s for the home
+# Mirror dispatch-queue's six-lease-loss cap plus its one unanswered retry: each ask has a view and two
+# three-try CAS rounds (outbox flush and permission).
+# A fetch can wait 45 s for its lock plus 30 s for transport; a push has 60 s. Keep the 60 s pause budget and
+# QUEUE_S for local work/startup too. Counting only one fetch/push per ask cut valid starts off at 900 s.
+QUEUE_MINE_S = (6 + 1) * (75 + 2 * 3 * (75 + 60)) + 60 + QUEUE_S
 OWN_FRESH_S = int(os.environ.get("AUTOFINISH_OWN_FRESH_S") or 600)   # the variable is the suite's (test_finish_queue)
 # OWN_FRESH_S: a claim this soon after its put, on the putting host, is the put's own handover: its caller's lock and
                     # its tree as they are; later, the caller may be at work again, and the start judges both as any
@@ -5334,7 +5339,8 @@ CONTENDED_HEAD = "contended: the queue ref's lease was lost to other hosts' writ
 def queue_word(*argv):
     """(rc, out, err) of one dispatch-queue verb; never raises (a word that did not land is said, never a lost run)."""
     try:
-        r = subprocess.run([sys.executable, QUEUE] + list(argv), capture_output=True, text=True, timeout=QUEUE_S)
+        r = subprocess.run([sys.executable, QUEUE] + list(argv), capture_output=True, text=True,
+                           timeout=QUEUE_MINE_S if argv and argv[0] == "mine" else QUEUE_S)
     except (OSError, subprocess.TimeoutExpired) as e:
         return 5, "", str(e)
     return r.returncode, r.stdout.strip(), r.stderr.strip()

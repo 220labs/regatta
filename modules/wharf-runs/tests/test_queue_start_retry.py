@@ -2,7 +2,7 @@
 """queue-claim-dead (TODO.md's item, 2026-11-24/25): a start whose write to the queue ref loses the swap is asked again
 from a fresh read, and one that loses past its bound leaves its claim to dispatch's hand-back (`refused --start-held`,
 its claim_back), queued again and claimed again, never `claimed` with no run. queue-fire-race (2026-12-15): a lost
-lease is contention, asked again within START_CONTEND_S and START_LOST_MAX asks and said `contended:` past them, its
+lease is contention, asked again within START_CONTEND_S outside asks and START_LOST_MAX asks and said `contended:` past them, its
 hand-back (`--contended`) giving the attempt back; an unanswered push keeps its one more ask. The item's three refusal shapes, each as the
 home answers git's push: a stale-info reject (the client's lease), a ref lock mismatch (`cannot lock ref … but
 expected`), and an unpublished start permission (a push the home never answered: `start permission was not published`).
@@ -109,6 +109,21 @@ SHAPES = {
 real_git = q.Fleet.git
 
 
+class Clock:
+    """Only the queue sees this clock; subprocess waiting keeps the real time module."""
+    def __init__(self):
+        self.value = 1000.0
+
+    def monotonic(self):
+        return self.value
+
+    def sleep(self, seconds):
+        self.value += seconds
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 def home_answers(rc, out, err, times, before=None):
     """A stand-in for git whose first TIMES pushes the home answers with OUT and ERR (exit RC), the rest real.
     BEFORE runs at the last such push (a peer's write meanwhile, after the first ask's last read). Returns (git,
@@ -212,9 +227,10 @@ for name, (prc, verdict, hout, herr) in SHAPES.items():
             reset()
             qid, label = claimed_here("b")
             git, seen = home_answers(prc, hout, herr, 99)
-            with patch.object(q.Fleet, "git", git), patch.object(q.time, "sleep", lambda _s: None):
+            with patch.object(q.Fleet, "git", git), patch.object(q, "time", Clock()), \
+                    patch.object(q.random, "uniform", return_value=1.0):
                 argv = [word, qid, "--label", label] + (["--session", "sess-b"] if word == "started" else []) + CTX
-                rc, said = run(argv, env={"DISPATCH_QUEUE_START_CONTEND_S": "0.001"})
+                rc, said = run(argv, env={"DISPATCH_QUEUE_START_CONTEND_S": "0.001", "DISPATCH_QUEUE_START_PAUSE": "1"})
             ok(rc == 4 and len(seen) == times and not events("start-retry") and q.CONTENDED in said,
                "  one ask only, said contended (%s; %d pushes; %s)" % (rc, len(seen), said.strip()[-160:]))
             continue
@@ -251,6 +267,162 @@ for name, (prc, verdict, hout, herr) in SHAPES.items():
            and e.get("job") and e.get("job") != label,
            "  and the next claim takes it again, under a new job (prev=%s job=%s attempts=%s state=%s)"
            % (label, e.get("job"), e.get("attempts"), e.get("state")))
+
+print("  start-budget-one-ask: slow asks lose twice then win; continued losses still stop at the ask cap")
+for word in ("mine", "started"):
+    for losses in (2, q.START_LOST_MAX):
+        reset()
+        qid, label = claimed_here("slow")
+        clock = Clock()
+        prc, _, out, err = SHAPES["a stale-info reject"]
+        git, seen = home_answers(prc, out, err, losses * q.TRIES)
+
+        def slow_git(self, *args, **kw):
+            if args and args[0] == "push":
+                clock.sleep(40.0 / q.TRIES)
+            return git(self, *args, **kw)
+
+        with patch.object(q.Fleet, "git", slow_git), patch.object(q, "time", clock), \
+                patch.object(q.random, "uniform", return_value=1.0):
+            argv = [word, qid, "--label", label, "--no-retry-down"] + \
+                (["--session", "sess-slow"] if word == "started" else []) + CTX
+            rc, said = run(argv, env={"DISPATCH_QUEUE_START_PAUSE": "2"})
+        e = entry("slow") or {}
+        if losses == 2:
+            ok(rc == 0 and len(seen) == 2 * q.TRIES + 1 and len(events("start-retry")) == 2
+               and e.get("state") == ("claimed" if word == "mine" else "running"),
+               "%s: two 40 s lost asks then a grant (%s; %d pushes; %s)" % (word, rc, len(seen), said.strip()))
+        else:
+            ok(rc == 4 and len(seen) == q.START_LOST_MAX * q.TRIES and said.startswith(q.CONTENDED)
+               and "asked %d times in %d s" % (q.START_LOST_MAX, clock.value - 1000) in said,
+               "%s: six slow lost asks refused with count and total seconds (%s)" % (word, said.strip()))
+
+print("  queued-finish waits for slow mine asks, preserving a grant or the contention refund")
+af = importlib.machinery.SourceFileLoader("af_start_retry", str(B / "autofinish-run")).load_module()
+real_run, real_do, real_locked = subprocess.run, q.Fleet.do, q.Fleet.locked
+for losses, fetch_s, push_s, lock_s, pending, down_first in (
+        (2, 10, 10, 0, False, False),
+        (5, 29, 31, 0, False, False),
+        (q.START_LOST_MAX, 20, 30, 0, False, False),
+        (5, 29, 59, 44, True, False),
+        (q.START_LOST_MAX, 29, 59, 44, True, False),
+        (5, 29, 59, 44, True, True)):
+    reset()
+    qid, label = claimed_here("queued-slow")
+    e = entry("queued-slow")
+    q.Fleet(URL).do([{"op": "set", "key": "repo--queued-slow", "fields": {
+        "kind": "finish", "tip": "a" * 40, "finish": {"by": "sweep", "rule": "A", "from": "laptop"}}}],
+        "test: a queued finish", defer=False)
+    clock, calls, flushing, transport = Clock(), [], [False], []
+    down_sent = [False]
+    if pending:
+        q.outbox_add({"op": "set", "key": "repo--queued-slow", "fields": {"retry_probe": True}})
+    prc, _, out, err = SHAPES["a stale-info reject"]
+    git, seen = home_answers(prc, out, err, losses * q.TRIES)
+
+    class QueueProcess:
+        """Run the actual queue in-process and enforce the caller's timeout against simulated elapsed time."""
+        def run(self, cmd, **kw):
+            if cmd[:2] != [sys.executable, af.QUEUE]:
+                return real_run(cmd, **kw)
+            calls.append((cmd[2:], kw["timeout"]))
+            before = clock.monotonic()
+            rc, said = run(cmd[2:] + CTX, env={"DISPATCH_QUEUE_START_PAUSE": "2"})
+            if clock.monotonic() - before > kw["timeout"]:
+                raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+            return subprocess.CompletedProcess(cmd, rc, said, "")
+
+        def __getattr__(self, name):
+            return getattr(subprocess, name)
+
+    def queued_do(self, ops, why, defer=True):
+        flushing[0] = why.startswith("outbox of ")
+        try:
+            return real_do(self, ops, why, defer=defer)
+        finally:
+            flushing[0] = False
+
+    def queued_locked(self, wait=75):
+        if calls and calls[-1][0][0] == "mine" and wait == 45:
+            assert lock_s < wait, "fixture exceeds the clone lock wait"
+            clock.sleep(lock_s)
+        return real_locked(self, wait=wait)
+
+    def queued_slow_git(self, *args, **kw):
+        if calls and calls[-1][0][0] == "mine" and args and args[0] in ("fetch", "push"):
+            cost = fetch_s if args[0] == "fetch" else push_s
+            assert cost < kw.get("timeout", 60), "fixture exceeds an individual transport timeout"
+            clock.sleep(cost)
+            transport.append((args[0], flushing[0]))
+            if args[0] == "push" and flushing[0]:
+                # Keep the real outbox pending through every ask, consuming its full CAS round before the view.
+                return subprocess.CompletedProcess(args, prc, out, err)
+            if args[0] == "push" and down_first and not down_sent[0]:
+                down_sent[0] = True
+                return subprocess.CompletedProcess(args, 124, "", "test: unanswered push")
+        return git(self, *args, **kw)
+
+    buf = io.StringIO()
+    with patch.dict(os.environ, dict(ENV, DISPATCH_LABEL=label, AUTOFINISH_HOST="laptop")), \
+            patch.object(q.Fleet, "git", queued_slow_git), patch.object(q.Fleet, "do", queued_do), \
+            patch.object(q.Fleet, "locked", queued_locked), patch.object(q, "time", clock), \
+            patch.object(q.random, "uniform", return_value=1.0), patch.object(af, "subprocess", QueueProcess()), \
+            patch.object(af, "queued_worktree", return_value=(REPO, 0, "")), \
+            patch.object(af, "Tree"), patch.object(af, "read_state", return_value=None), \
+            patch.object(af, "run_main", return_value=0) as launch, contextlib.redirect_stdout(buf):
+        rc = af.queued_main([qid, "--repo", REPO, "--branch", e["branch"]])
+    current = entry("queued-slow")
+    spent = clock.value - 1000
+    asks = min(losses + 1, q.START_LOST_MAX) + int(down_first)
+    ok(transport.count(("fetch", False)) == asks + transport.count(("push", False))
+       and transport.count(("push", True)) == (q.TRIES * asks if pending else 0),
+       "  each ask pays for its view, every CAS fetch/push and pending outbox (pending=%s)" % pending)
+    if losses < q.START_LOST_MAX:
+        ok(rc == 0 and spent > (5490 if down_first else 900 if losses == 5 else 120) and launch.call_count == 1
+           and len(seen) == losses * q.TRIES + 1 and len(calls) == 1,
+           "  slow mine grant reaches queued-finish's launcher after %d s (pending=%s; unanswered=%s; %s)"
+           % (spent, pending, down_first, buf.getvalue().strip()))
+    else:
+        ok(rc == 0 and spent > 900 and not launch.called and len(calls) == 2
+           and "--contended" in calls[-1][0] and "queue-contended" in calls[-1][0]
+           and calls[-1][1] == af.QUEUE_S and current["state"] == "queued"
+           and current["attempts"] == e["attempts"] - 1,
+           "  exhausted mine refunds the attempt after %d s (pending=%s; %s)"
+           % (spent, pending, buf.getvalue().strip()))
+
+print("  the contention budget still bounds accumulated pauses, excluding slow asks")
+reset()
+qid, label = claimed_here("pause-budget")
+clock = Clock()
+git, seen = home_answers(prc, out, err, 99)
+with patch.object(q.Fleet, "git", slow_git), patch.object(q, "time", clock), \
+        patch.object(q.random, "uniform", return_value=1.0):
+    rc, said = run(["mine", qid, "--label", label] + CTX,
+                   env={"DISPATCH_QUEUE_START_PAUSE": "8", "DISPATCH_QUEUE_START_CONTEND_S": "16"})
+ok(rc == 4 and len(seen) == 3 * q.TRIES and said.startswith(q.CONTENDED)
+   and "asked 3 times in %d s" % (clock.value - 1000) in said,
+   "three slow asks, two 8 s pauses, then refused without another pause (%s)" % said.strip())
+
+print("  start-flush-contended: a replay's lost lease does not turn a failed start read into contention")
+for off in (False, True):
+    reset()
+    qid, label = claimed_here("flush-down")
+
+    def replay_lost(store):
+        store.contended = True
+        return []
+
+    def unread_view(self):
+        if off:
+            return {}, "test: home unavailable after replay"
+        raise q.Unreachable("test: home unavailable after replay")
+
+    with patch.object(q, "flush", replay_lost), patch.object(q.Fleet, "view", unread_view):
+        rc, said = run(["started", qid, "--label", label, "--session", "sess-flush-down", "--no-retry-down"] + CTX)
+    ok(rc == 4 and not events("start-retry") and q._START_TALLY["asks"] == 1
+       and q._START_TALLY["lost"] == 0 and q._START_TALLY["down"] == 1 and q.CONTENDED not in said
+       and "asked once in " in said,
+       "failed view (offline=%s): no retry, unconfirmed with count and seconds (%s)" % (off, said.strip()))
 
 print("  a retry never grants a claim that moved meanwhile")
 reset()

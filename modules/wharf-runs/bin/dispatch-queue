@@ -507,11 +507,9 @@ PUT_TRIES = 3            # S14: a put the home refuses, tried this many times be
 PUT_PAUSE = 5            # seconds before the first retry, twice that before the second; DISPATCH_QUEUE_PUT_PAUSE in the suites
 START_RETRY_PAUSE = 2    # queue-claim-dead: seconds, jittered: the first pause before a start's lost swap is asked again, doubling per lost ask up to START_PAUSE_MAX; DISPATCH_QUEUE_START_PAUSE in the suites
 # queue-fire-race (2026-12-15): a start word whose write keeps losing the lease to other hosts' writes is asked again,
-# with a growing jittered pause, for up to START_CONTEND_S in all (DISPATCH_QUEUE_START_CONTEND_S in the suites), and
-# at most START_LOST_MAX asks. One ask is one do() round of TRIES pushes; this host's queue.jsonl of 2026-12-01..15 put
-# a lost round plus the hand-back after it at 20-40 s (median ~30), so 60 s is two or three more rounds, and the
-# start fence that asks it under the start lock still ends well inside its waiters' 150 s bound (a round is never
-# begun that the last one's cost says would end past the bound). One lost retry had won only 64 of 261 times.
+# with a growing jittered pause, for up to START_CONTEND_S outside the asks (DISPATCH_QUEUE_START_CONTEND_S in the
+# suites), and at most START_LOST_MAX asks. One ask is one do() round of TRIES pushes. Ask time is excluded:
+# a slow fetch-and-push must still get several asks, even when the start outlasts a lock waiter's 150 s bound.
 START_CONTEND_S = 60
 START_LOST_MAX = 6
 START_PAUSE_MAX = 8      # the pause doubles per lost ask from START_RETRY_PAUSE, up to this, then jittered 0.5-1.5x
@@ -15541,14 +15539,14 @@ def cmd_resume_record(a, ctx):
 # The tally of this process's start word (one verb, one question): when its first ask began, when the current one
 # began, and how many asks went unanswered as lost leases and as a home that did not answer. start_ask opens each ask
 # and start_retry reads it; the suites' in-process runs reset it through start_ask(first=True).
-_START_TALLY = {"t0": None, "ask_at": None, "lost": 0, "down": 0, "asks": 0}
+_START_TALLY = {"t0": None, "ask_at": None, "ask_s": 0.0, "lost": 0, "down": 0, "asks": 0}
 
 
 def start_ask(first=False):
     """Mark the start of one ask of a start word (mine, started): FIRST resets the tally, as a verb's first ask."""
     t = time.monotonic()
     if first or _START_TALLY["t0"] is None:
-        _START_TALLY.update(t0=t, lost=0, down=0, asks=0)
+        _START_TALLY.update(t0=t, ask_s=0.0, lost=0, down=0, asks=0)
     _START_TALLY["ask_at"] = t
     _START_TALLY["asks"] += 1
 
@@ -15570,7 +15568,7 @@ def start_retry(s, x, what, qid, down=True):
 
     A lost lease is contention, not an absent home: another host's sweep, put or start word moved the one queue ref
     between this ask's fetch and its push. It is asked again with a growing jittered pause while the whole question
-    stays inside START_CONTEND_S and START_LOST_MAX asks (queue-fire-race, 2026-12-15: about 60 stall alerts on every
+    stays inside START_CONTEND_S outside the asks and START_LOST_MAX asks (queue-fire-race, 2026-12-15: about 60 stall alerts on every
     host, each a start whose claim was fine refused at fire time after its one retry lost too). Here, not in the
     store's do(): do() serves every writer (sweeps, puts, claims) and already spends TRIES pushes a round; a longer
     loop there would hold each sweep's clone lock and slow the writes this start races, while a start word alone must
@@ -15588,7 +15586,7 @@ def start_retry(s, x, what, qid, down=True):
         return False
     t = time.monotonic()
     t0 = tl["t0"] if tl["t0"] is not None else t
-    cost = t - (tl["ask_at"] if tl["ask_at"] is not None else t)
+    tl["ask_s"] += t - (tl["ask_at"] if tl["ask_at"] is not None else t)
     # judged from this ask's own write: the store's `contended` is the last do()'s, and the next ask may fail at its
     # view with no do() at all, so it is read once and cleared (a down home after one lost round is no lost lease)
     contended = bool(getattr(s, "contended", False))
@@ -15607,7 +15605,7 @@ def start_retry(s, x, what, qid, down=True):
         base = START_RETRY_PAUSE
     pause = min(START_PAUSE_MAX, base * (2 ** max(0, tl["lost"] - 1))) * random.uniform(0.5, 1.5) if lost else \
         base * random.uniform(0.5, 1.5)
-    if lost and (tl["lost"] >= START_LOST_MAX or (t - t0) + pause + cost > start_contend_s()):
+    if lost and (tl["lost"] >= START_LOST_MAX or max(0.0, t - t0 - tl["ask_s"]) + pause > start_contend_s()):
         return False
     event("start-retry", key=qid, host=host_name(), what=what, why=push_text(str(x))[:300],
           lost=tl["lost"], spent=round(t - t0, 1))
@@ -15622,10 +15620,10 @@ def start_unanswered(x, head="unreadable: "):
     tl = _START_TALLY
     spent = time.monotonic() - tl["t0"] if tl["t0"] is not None else 0.0
     n = max(1, tl["asks"])
-    tail = " (asked %s)" % ("twice" if n == 2 else "once" if n == 1 else "%d times in %d s" % (n, spent))
+    tail = " (asked %s in %d s)" % ("twice" if n == 2 else "once" if n == 1 else "%d times" % n, spent)
     if tl["lost"] and not tl["down"]:
         return "%s %s%s" % (CONTENDED, start_why(x), tail)
-    return "%s%s%s" % (head, start_why(x), tail if n > 1 else "")
+    return "%s%s%s" % (head, start_why(x), tail)
 
 
 def start_why(x):
@@ -20766,6 +20764,10 @@ def fire_started(s, k, cond, a, h, ctx=None):
             if isinstance(s, Fleet):
                 _FRESH.pop(s.url, None)
                 flush(s)
+                # A replay's write is not this start's: a failed view below must not inherit its lost lease
+                # or its refusal. The start's own do() records its verdict if this pass reaches that write.
+                s.contended = False
+                s.write_refused = None
             entries, off = s.view()
             if off:
                 raise Unreachable(off)

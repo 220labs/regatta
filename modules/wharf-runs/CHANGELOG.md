@@ -30,6 +30,14 @@
   taint the turn. The digest carries a `v2:` prefix; a run recorded with the old bare digest is judged by the old
   reading, so its rescue or requeue is not refused for the format change alone.
 
+- start-budget-one-ask (2026-12-16): start retries exclude measured ask time from the contention budget, keeping
+  the six-ask cap so a slow fetch-and-push can lose twice and still win. Every unanswered start reports its ask
+  count and total seconds. A flush replay's lost lease is cleared before the start's own read, so an unavailable
+  home stays unconfirmed rather than being retried and reported as contention (start-flush-contended).
+  Queued finishes budget `mine` for the six-lease-loss cap and one unanswered retry, including each view, all three
+  fetch/push cycles for both permission and outbox flush, clone-lock waits and pauses. Slow grants past 15 minutes
+  reach the launcher and exhausted contention keeps its attempt refund; other queue words retain their 120-second timeout.
+
 - keel-letter-condition (2026-12-15): build-review's Redesign? answer (`pick_kind`) and the Cap park read take keel's
   judged grants, so the owner's `B - <words>` under intake's judged line reads its letter there as in keel; passed only when set, so an older keel still reads the rest.
 - budgets-to-nodes (2026-12-16): `yard-node words` carries the vault's `regatta/budgets.json` to each named node's
