@@ -303,6 +303,14 @@ while the host's own check (`bootstrap.sh --check`) is red for a host-state faul
 the repos whose check reads the host's config skip a host red for its own state; nothing here writes the
 owner's `wharf-runs/features` line or a live limit. A peer is judged by its own claim.
 
+`check --main-red` compares a landing's red with main's on this host. Root `TODO.md` and `CHANGELOG.md`, and prose
+under `docs/` (`.md`, `.markdown`, `.txt`, `.rst`), never count towards failing-suite ownership. A missing-key line
+from `secrets check` (`KEY missing — in .env.example, not in the file (…)`) is host state even where the branch
+edits a file the check reads, unless the branch introduced that key in a changed `.env.example`. The exception
+requires every failure to be such a line; mixed failures keep ordinary ownership. The comparison still requires
+matching failures, exit codes and complete runs on main. Only committed manifest blobs are read; host env files
+are never opened by this judge.
+
 A landing red the way main is red here waits on one card (part 1). When `check --main-red` stops,
 `bin/main_red.py compare --worktree W --out <that run>` asks whether the red is main's on this host, by
 check_compare's own rule 1 and rule 3 (every failing case of every red command fails the same way on

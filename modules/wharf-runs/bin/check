@@ -21,6 +21,8 @@
 # --main-red (finish-red-main, 2026-12-01; the finish-stops study's D2-B, the owner's pick): a landing whose check is red
 # the way main's is red goes on when every failing case of the branch's run fails on main's run of the same commands,
 # on this host and login, the branch touches none of the failing commands' files, and every command ran to a verdict.
+# Root TODO.md and CHANGELOG.md and docs/ prose (.md, .markdown, .txt, .rst) never count as those files. A missing
+# .env.example key is host state unless this branch introduced the key; shared cases and exit codes are still required.
 # It runs the run's UNRUN commands on the branch, then the red ones on a detached checkout of the branch's base (each
 # through this script's own --local --fresh --only, under its slot), compares by case and writes the verdict record,
 # <out>/main-red.json and <out>/main-red.md (the JSON last: poll for it), with a copy in the worktree's <git dir>/claude/.

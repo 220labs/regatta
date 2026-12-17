@@ -36,13 +36,22 @@ D2-B: such a landing goes on when ALL of these hold, and stops as before otherwi
      `make check`, a root script or a gate that reads the tree is touched by any change until main's map names it.
      The command's own in-tree path words always count beside a map's globs, and a `.` word reads the whole tree even
      where a map names the command, so a command with one (the publish gate, `overlay_refs.py .`, `todo-md lint .`)
-     never lands on a change. And check's own scope (check_scope.py over the change, main's map at the base) must not
+     never lands on a change beyond the prose records (below). And check's own scope (check_scope.py over the change, main's map at the base) must not
      run the command: a module's dependencies, a path the map places nowhere, a command no map names all reach it, as
      they reach it in a scoped run, so a red a scoped run reached never lands. Outside a repo whose main carries a
      complete scope map (`.claude/check-scope.json`), check's scope runs every command bar a module suite whose module
-     the change missed, so nothing lands there yet: regatta's suites are all CI-covered (a stop) and its uncovered
+     the change missed, so nothing but a prose-only change lands there yet: regatta's suites are all CI-covered (a stop) and its uncovered
      commands all hold a `.`, so a regatta map alone lands nothing either; the overlay has neither map nor modules/
      (the landing reviews of 2026-12-02 and -03, probed; TODO.md [main-red-yield]).
+     Two exceptions (main-red-records, 2026-12-13): root TODO.md and CHANGELOG.md, and prose under docs/
+     (.md, .markdown, .txt, .rst), never count towards ownership, including check's scope. Missing-key lines
+     (`KEY missing — in .env.example, not in the file (…)`) are host state even when the branch edits a command's
+     files, unless the branch introduced that key in a changed .env.example. Every failure must be such a line to
+     waive ownership: a missing-key case, or `bootstrap.sh --check`'s `secrets check:` header above secrets' own
+     `!! … missing — …` lines (no cases; compared with main's run's line by line instead). The waiver is asked only
+     where ownership would stop, and a manifest it cannot read leaves that stop standing. Case, exit-code and
+     completeness comparisons against main still apply. The real `secrets check` reads the primary checkouts'
+     manifests, never a branch worktree's, so there the "introduced" clause meets only a key main's run reports too.
   3. Every command ran to a verdict: a refused, interrupted, killed (rc 128+), unrunnable (126, 127), unrun or
      unrecorded command is never a pass, and neither is a run whose summary has no end line.
 
@@ -140,14 +149,16 @@ def mode():
     return "unattended" if os.environ.get("CLAUDE_UNATTENDED") else "attended"
 
 
-def git(wt, *args, ok=(0,)):  # cq: git-wrapper its failure is Unreadable, the judge's stop
+def git(wt, *args, ok=(0,), raw=False):  # cq: git-wrapper its failure is Unreadable, the judge's stop
     try:
-        p = subprocess.run(["git", "-C", wt, *args], capture_output=True, text=True, timeout=300)
+        p = subprocess.run(["git", "-C", wt, *args], capture_output=True, text=not raw, timeout=300)
     except (OSError, subprocess.SubprocessError) as e:
         raise Unreadable("git %s did not answer (%s)" % (args[0], type(e).__name__)) from None
     if p.returncode not in ok:
         raise Unreadable("git %s failed (exit %d)" % (args[0], p.returncode))
-    return p.stdout.strip() if p.returncode == 0 else None
+    if p.returncode:
+        return None
+    return os.fsdecode(p.stdout) if raw else p.stdout.strip()
 
 
 def base_ref(wt):
@@ -164,7 +175,9 @@ def is_ancestor(wt, a, b):
 
 def write_json(path, data):
     tmp = path + ".tmp.%d" % os.getpid()
-    with open(tmp, "w") as f:
+    # backslashreplace: a changed path that is not UTF-8 reaches the record as a surrogate, written as its \udcXX
+    # JSON escape instead of failing the write
+    with open(tmp, "w", errors="backslashreplace") as f:
         json.dump(data, f, indent=1, ensure_ascii=False)
         f.write("\n")
     os.replace(tmp, path)
@@ -561,6 +574,8 @@ def scope_says(command, line, wt, base, changed):
     over the change for COMMAND: (runs, why). A RUN means the
     change reaches the command: its dependencies, the paths a map places nowhere, a command no map names, all as the
     scoped run judges them, so the two judges never drift apart. Raises Unreadable when it gives no one verdict."""
+    if any("\n" in path for path in changed):
+        raise Unreadable("check_scope.py cannot preserve a filename containing a newline")
     env = {k: v for k, v in os.environ.items() if not k.startswith("CHECK_MAP")}
     text = map_text(wt, base)
     if text is not None:
@@ -588,6 +603,122 @@ def touched(changed, paths, globs):
                 or any(fnmatch.fnmatchcase(p, g) for g in globs):
             hits.append(p)
     return hits
+
+
+def prose_path(path):
+    """Records that never assign a shared red to the branch (main-red-records)."""
+    return path in ("TODO.md", "CHANGELOG.md") or path.startswith("docs/") and \
+        os.path.splitext(path)[1].lower() in (".md", ".markdown", ".txt", ".rst")
+
+
+def example_tree(wt, ref):
+    """Committed entries, including directories, with literal Git paths."""
+    entries = {}
+    for row in git(wt, "ls-tree", "-r", "-t", "-z", ref, raw=True).split("\0"):
+        if row:
+            header, path = row.split("\t", 1)
+            entries[path] = header.split()
+    return entries
+
+
+def example_keys(wt, ref, tree, path, follow_links=False):
+    """Read only committed blobs. Existing manifest links resolve inside each revision, never on the host."""
+    pending, resolved, seen = path.split("/"), [], set()
+    entry = None
+    while pending:
+        part, pending = pending[0], pending[1:]
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not resolved:
+                raise Unreadable("%s at %s leaves the committed tree" % (path, ref))
+            resolved.pop()
+            continue
+        name = "/".join(resolved + [part])
+        entry = tree.get(name)
+        if entry is None:
+            if not follow_links:
+                return set()
+            raise Unreadable("%s at %s has no committed target" % (path, ref))
+        mode, kind, oid = entry
+        if mode == "120000":
+            if not follow_links or name in seen or len(seen) >= 40:
+                raise Unreadable("%s at %s is no plain manifest" % (path, ref))
+            seen.add(name)
+            target = git(wt, "cat-file", "blob", oid, raw=True)
+            if not target or target.startswith("/"):
+                raise Unreadable("%s at %s has no in-tree manifest target" % (path, ref))
+            pending = target.split("/") + pending
+        else:
+            if pending and kind != "tree":
+                if not follow_links:
+                    return set()   # a file where a folder would be: no manifest at that ref, as a missing part
+                raise Unreadable("%s at %s has no committed target" % (path, ref))
+            resolved.append(part)
+    entry = tree.get("/".join(resolved))
+    if not entry or entry[0] not in ("100644", "100755") or entry[1] != "blob":
+        raise Unreadable("%s at %s is no plain manifest" % (path, ref))
+    text = git(wt, "cat-file", "blob", entry[2], raw=True)
+    keys = set()
+    for line in text.splitlines():
+        s = line.strip()
+        if s and not s.startswith("#") and "=" in s:
+            key = s.split("=", 1)[0].strip()
+            keys.add(key.removeprefix("export ").strip())
+    return keys
+
+
+MISSING_KEY = re.compile(r"(?:^|: )([A-Za-z_][A-Za-z0-9_]*) missing — in \.env\.example, not in the file "
+                         r"\(--fix adds the line(?: once .+ is back)?\)(?: #\d+)?$")
+SECRETS_HEADER = re.compile(r"^secrets check:(?: #\d+)?$")
+
+
+def secrets_lines(path, norm):
+    """secrets' own `!!` failure lines in a raw log, normalized. `bootstrap.sh --check` relays a red `secrets check` as
+    a `⚠ secrets check:` header (the only case cases() reads) above secrets' lines, indented, each `!! <text>`."""
+    try:
+        with open(path, errors="replace") as f:
+            text = f.read()
+    except OSError as e:
+        raise Unreadable("%s: %s" % (path, e.strerror or type(e).__name__)) from None
+    lines = (ANSI.sub("", raw).strip() for raw in text.splitlines())
+    return [norm(s[2:]) for s in lines if s.startswith("!!")]
+
+
+def host_missing_keys(wt, base, head, changed, failures, problems, bang):
+    """The keys of a red made only of missing-key lines, or None. Only the existing missing-key diagnostic is host
+    state, unless this branch introduced a named key. Every failure must qualify, as a missing-key label or the
+    `secrets check:` header with secrets' `!!` lines (BANG) under it, every one of them a missing key: a second kind
+    of red retains ordinary suite ownership and case comparison."""
+    if problems or not failures:
+        return None
+    keys, header = set(), False
+    for label in failures:
+        if SECRETS_HEADER.match(label):
+            header = True
+            continue
+        match = MISSING_KEY.search(label)
+        if not match:
+            return None
+        keys.add(match.group(1))
+    if header and not bang:
+        return None
+    for s in bang:
+        match = MISSING_KEY.search(s)
+        if not match:
+            return None
+        keys.add(match.group(1))
+    before, after = example_tree(wt, base), example_tree(wt, head)
+    manifests = {p for p in changed if p.rsplit("/", 1)[-1] == ".env.example"}
+    manifests.update(p for tree in (before, after) for p, entry in tree.items()
+                     if entry[0] == "120000" and p.rsplit("/", 1)[-1] == ".env.example")
+    for path in sorted(manifests):
+        # Changed manifest links retain the existing refusal; unchanged links may read an edited target.
+        follow = path not in changed
+        added = example_keys(wt, head, after, path, follow) - example_keys(wt, base, before, path, follow)
+        if keys & added:
+            return None
+    return sorted(keys)
 
 
 # --- the verdict -------------------------------------------------------------------------------------------------------
@@ -653,7 +784,7 @@ def judge(wt, branch_dirs, main_dir, need_main=True, hand=None):
                  "refuses the merge without an admin override (not taken)" % c)
     try:
         scope_map = read_scope_map(wt, base)
-        changed = sorted(set((git(wt, "diff", "--no-renames", "--name-only", base, head) or "").splitlines()))
+        changed = sorted(set(filter(None, (git(wt, "diff", "--no-renames", "--name-only", "-z", base, head, raw=True) or "").split("\0"))))
     except Unreadable as e:
         stop(str(e))
         return rec
@@ -780,30 +911,48 @@ def main_run(rec, main_dir, here, wt, base):
 def compare_one(rec, c, rc, log, r, mrun, tree, need_main=True):
     """One red command of the branch's run R: its files against the change, then its cases against main's run."""
     wt, base, scope_map, changed, line = tree
+    changed = [p for p in changed if not prose_path(p)]
     stop = rec["reasons"].append
     row = {"command": c, "branch_rc": rc, "main_rc": None, "both": [], "branch_only": [], "missing": [],
            "files": [], "touched": []}
     rec["commands"].append(row)
+    bnorm = normalizer([(wt, "<checkout>"), (r.out, "<logs>")])
     try:
+        bf, bok, bp = read_log(log, bnorm)
         paths, globs = files_of(c, wt, base, scope_map)
     except Unreadable as e:
         stop(str(e))
         return
     row["files"] = paths + globs
     row["touched"] = touched(changed, paths, globs)
-    if row["touched"]:
-        rec["touched"].append("%s: %s" % (c, ", ".join(row["touched"][:5])))
-        stop("the branch touches %s, a file of the failing %s" % (", ".join(row["touched"][:3]), c))
-    elif changed:
+    reach = None
+    if changed and not row["touched"]:
         try:
             runs, why = scope_says(c, line, wt, base, changed)
         except Unreadable as e:
             stop(str(e))
             return
         if runs:
+            reach = why
             row["touched"] = ["(check's scope) " + why]
-            rec["touched"].append("%s: %s" % (c, why))
-            stop("the branch's change reaches %s by check's own scope: %s" % (c, why))
+    # The missing-key waiver is asked only where ownership would stop, so a manifest it cannot read never stops a
+    # change ownership lets through; there it means no waiver, and the ownership stop names why.
+    host, unread, bang = None, "", []
+    if row["touched"]:
+        try:
+            bang = secrets_lines(log, bnorm)
+            host = host_missing_keys(wt, base, rec["head"], changed, bf, bp, bang)
+        except Unreadable as e:
+            unread = " (no host-state waiver: %s)" % e
+    if host:
+        row["host_state"] = host
+        rec.setdefault("waived", []).append("%s: %s" % (c, ", ".join(host)))
+    elif reach:
+        rec["touched"].append("%s: %s" % (c, reach))
+        stop("the branch's change reaches %s by check's own scope: %s%s" % (c, reach, unread))
+    elif row["touched"]:
+        rec["touched"].append("%s: %s" % (c, ", ".join(row["touched"][:5])))
+        stop("the branch touches %s, a file of the failing %s%s" % (", ".join(row["touched"][:3]), c, unread))
     if not mrun or not need_main:
         return
     mv = mrun.verdicts.get(c)
@@ -813,9 +962,22 @@ def compare_one(rec, c, rc, log, r, mrun, tree, need_main=True):
     row["main_rc"] = mv[0]
     if mv[0] and mv[0] != rc:
         stop("%s exits %d on the branch's run and %d on main's: a failure no case line shows" % (c, rc, mv[0]))
+    mnorm = normalizer([(mrun.meta.get("worktree"), "<checkout>"), (mrun.out, "<logs>")])
+    lost = []
     try:
-        bf, bok, bp = read_log(log, normalizer([(wt, "<checkout>"), (r.out, "<logs>")]))
-        mf, mok, mp = read_log(mv[1], normalizer([(mrun.meta.get("worktree"), "<checkout>"), (mrun.out, "<logs>")]))
+        mf, mok, mp = read_log(mv[1], mnorm)
+        if host and mv[0]:
+            # secrets' `!!` lines are no cases, so under the waiver they are compared here, both ways: a missing key
+            # only the branch's run reports is the branch's, and one only main's reports went unreported because the
+            # branch edited the check (rule 1's "lacks" cannot see a line that is no case)
+            mbang = secrets_lines(mv[1], mnorm)
+            lost = sorted(collections.Counter(mbang) - collections.Counter(bang))
+            gone = collections.Counter(bang) - collections.Counter(mbang)
+            if gone:
+                new = sorted(gone)
+                row["branch_only"] = new[:CAP]
+                rec["branch_only"].extend("%s: %s" % (c, k) for k in new[:CAP])
+                stop("%s fails %d case(s) main's run does not: %s" % (c, len(new), "; ".join(new[:3])))
     except Unreadable as e:
         stop(str(e))
         return
@@ -831,15 +993,19 @@ def compare_one(rec, c, rc, log, r, mrun, tree, need_main=True):
             stop("%s log of %s holds no failing case in a form this compare reads" % (who, c))
     only = sorted(k for k in bf if bf[k] > mf.get(k, 0))
     row["both"] = sorted(k for k in bf if k in mf)[:CAP]
-    row["branch_only"] = only[:CAP]
-    row["missing"] = sorted((mok | set(mf)) - bok - set(bf))[:CAP]
+    row["branch_only"] = (row["branch_only"] + only)[:CAP]
+    lacks = sorted((mok | set(mf)) - bok - set(bf))
+    row["missing"] = (lost + lacks)[:CAP]
     rec["both"] += sum(min(bf[k], mf[k]) for k in bf if k in mf)
     rec["branch_only"].extend("%s: %s" % (c, k) for k in only[:CAP])
     if only:
         stop("%s fails %d case(s) main's run does not: %s" % (c, len(only), "; ".join(only[:3])))
-    if row["missing"]:
+    if lost:
+        stop("the branch's run of %s lacks %d secrets line(s) main's run reported: %s"
+             % (c, len(lost), "; ".join(lost[:3])))
+    if lacks:
         stop("the branch's run of %s lacks %d case(s) main's run passed or failed (a run that stopped early?): %s"
-             % (c, len(row["missing"]), "; ".join(row["missing"][:3])))
+             % (c, len(lacks), "; ".join(lacks[:3])))
 
 
 # --- the record --------------------------------------------------------------------------------------------------------
@@ -853,10 +1019,13 @@ def report(rec):
     if rec["verdict"] == "land" and rec.get("note"):
         out.append("**Main-red compare: land** — %s." % rec["note"])
     elif rec["verdict"] == "land":
+        # a command whose every failure is a missing .env.example key may be one the branch edits (D1 B)
+        waived = "".join(", bar %s, whose every failure is a missing .env.example key (%s: host state, the owner's D1 B)"
+                         % (code(w.rsplit(": ", 1)[0]), w.rsplit(": ", 1)[1]) for w in rec.get("waived", []))
         out.append("**Landed past main's red** (`check --main-red`, the finish-stops study's D2-B): every failing case "
                    "of this branch's check fails the same way on main's run on this host, at main %s (the branch's base "
-                   "%s), and the branch touches none of the failing commands' files. GitHub's required checks still "
-                   "gated the merge." % (code(str(rec.get("main_head"))[:12]), code(str(rec.get("base"))[:12])))
+                   "%s), and the branch touches none of the failing commands' files%s. GitHub's required checks still "
+                   "gated the merge." % (code(str(rec.get("main_head"))[:12]), code(str(rec.get("base"))[:12]), waived))
     else:
         out.append("**Main-red compare: stop** — the check's red is not main's alone:")
         out.extend("- %s" % why for why in rec["reasons"][:20])
@@ -881,7 +1050,7 @@ def report(rec):
 def write_record(rec, out, wt, state=True):
     """main-red.json and main-red.md beside the run, then the state copy autofinish-run reads (the JSON last of the two
     in the run's folder: a caller polls for it)."""
-    with open(os.path.join(out, REPORT), "w") as f:
+    with open(os.path.join(out, REPORT), "w", errors="backslashreplace") as f:
         f.write(report(rec))
     write_json(os.path.join(out, RECORD), rec)
     if not state:
@@ -897,7 +1066,8 @@ def write_record(rec, out, wt, state=True):
 
 def say(rec):
     first = rec["reasons"][0] if rec["reasons"] else rec.get("note") or "%d failing case(s) main shares" % rec["both"]
-    print("MAIN-RED %s — %s" % (rec["verdict"].upper(), first), flush=True)
+    line = "MAIN-RED %s — %s" % (rec["verdict"].upper(), first)
+    print(line.encode("utf-8", "backslashreplace").decode("utf-8"), flush=True)   # a non-UTF-8 path, named
 
 
 def stopped(wt, out, why):

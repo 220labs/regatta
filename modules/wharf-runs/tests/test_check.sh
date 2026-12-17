@@ -680,6 +680,19 @@ check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["verdi
 check "$(git -C "$MR" worktree list | grep -c check-main)" "0" "main's checkout is gone after the compare"
 check "$(cut -d' ' -f4- "$T/land/main-red/main/summary" | grep -v '^$' | tr '\n' '|')" "bash suite.sh|bash host.sh|" "main's run: the red commands alone, on main's tree"
 
+W=$(mrb records 'echo task > TODO.md; echo release > CHANGELOG.md; mkdir -p docs/nested; for ext in md markdown txt rst; do echo prose > docs/nested/note.$ext; done')
+"$B/check" "$W" --main-red "$T/records" > /dev/null 2>&1
+check "$?:$(verdict "$T/records")" "0:land " "prose records reach neither red command, even where main has no map entry for them"
+W=$(mrb todo-only 'echo task > TODO.md')
+"$B/check" "$W" --main-red "$T/todo-only" > /dev/null 2>&1
+check "$?:$(verdict "$T/todo-only")" "0:land " "a TODO.md-only branch passes the compare against red main"
+W=$(mrb docs-code 'mkdir -p docs; echo code > docs/test.py')
+"$B/check" "$W" --main-red "$T/docs-code" > /dev/null 2>&1
+check "$?:$(verdict "$T/docs-code" | grep -c '^stop ')" "1:1" "code under docs still owns a red it reaches"
+W=$(mrb records-code 'echo task > TODO.md; echo more >> suite.sh')
+"$B/check" "$W" --main-red "$T/records-code" > /dev/null 2>&1
+check "$?:$(verdict "$T/records-code" | grep -c 'the branch touches suite.sh')" "1:1" "prose beside a suite edit never excuses that edit"
+
 W=$(mrb new 'echo c3 >> fails.txt')
 "$B/check" "$W" --main-red "$T/new" > /dev/null 2>&1; rc=$?
 check "$rc:$(verdict "$T/new")" "1:stop bash suite.sh fails 1 case(s) main's run does not: c3" "a fourth failure beside main's three: stop, naming it"
@@ -962,6 +975,145 @@ printf '⚠ deprecated flag --x\nerror: case Y broke\nok case A\n' > "$T/err-b.l
 printf '⚠ deprecated flag --x\nerror: case X broke\nok case A\n' > "$T/err-m.log"
 check "$(python3 "$CC" cases "$T/err-b.log" | grep -c '^FAIL error line: error: case Y broke$'):$(python3 "$CC" cases "$T/err-m.log" | grep -c 'case Y')" "1:0" \
   "a lower-case \`error:\` line is a failing case, keyed by its text"
+echo "--main-red: a filename newline cannot split one unclaimed path into two untested paths"
+MR="$T/newline-mr"; mkdir -p "$MR/.claude"
+printf -- '- check: `bash suite.sh`\n' > "$MR/AGENTS.md"
+printf 'echo "FAIL shared"\nexit 1\n' > "$MR/suite.sh"
+printf '{"commands":{"suite.sh":["suite.sh"]},"untested":["safe1","safe2"]}\n' > "$MR/.claude/check-scope.json"
+( cd "$MR" && git init -q && git checkout -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -qm red ) > /dev/null 2>&1
+W=$(mrb newline-path 'p=$(printf "safe1\nsafe2"); echo code > "$p"')
+"$B/check" "$W" --main-red "$T/newline-path" > /dev/null 2>&1
+check "$?:$(verdict "$T/newline-path" | grep -c 'cannot preserve a filename containing a newline')" "1:1" "a non-manifest filename newline cannot hide an unclaimed change from scope"
+W=$(mrb separate-paths 'echo code > safe1; echo code > safe2')
+"$B/check" "$W" --main-red "$T/separate-paths" > /dev/null 2>&1
+check "$?:$(verdict "$T/separate-paths")" "0:land " "two separate untested paths still share the ordinary red"
+
+echo "--main-red: missing manifest keys are host state unless the branch introduced the key"
+MR="$T/manifest-mr"; mkdir -p "$MR"
+printf -- '- check: `bash bootstrap.sh --check`\n' > "$MR/AGENTS.md"
+# bootstrap.sh --check's real relay: warn's header on stderr, then secrets' own lines, indented
+cat > "$MR/bootstrap.sh" <<'EOF'
+echo '⚠ secrets check:' >&2
+echo '          !! demo.env: KEY_A missing — in .env.example, not in the file (--fix adds the line)'
+echo '          !! demo.env: KEY_B missing — in .env.example, not in the file (--fix adds the line)'
+exit 1
+EOF
+printf 'KEY_A=\n' > "$MR/.env.example"
+( cd "$MR" && git init -q && git checkout -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -qm red ) > /dev/null 2>&1
+W=$(mrb manifest-host 'echo "# changed check" >> bootstrap.sh')
+"$B/check" "$W" --main-red "$T/manifest-host" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-host")" "0:land " "a bootstrap edit shares the missing-key host red, despite touching the failing command"
+waiver=$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["waived"], d["commands"][0]["touched"], d["commands"][0]["host_state"])' "$T/manifest-host/main-red.json")
+check "$waiver" "['bash bootstrap.sh --check: KEY_A, KEY_B'] ['bootstrap.sh'] ['KEY_A', 'KEY_B']" "…the record keeps the edit it waived and the keys it waived it for"
+check "$(grep -c 'bar `bash bootstrap.sh --check`, whose every failure is a missing .env.example key (KEY_A, KEY_B' "$T/manifest-host/main-red.md")" "1" "…and the report names the waiver"
+W=$(mrb manifest-add 'echo KEY_B= >> .env.example')
+"$B/check" "$W" --main-red "$T/manifest-add" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-add" | grep -c 'the branch touches .env.example')" "1:1" "a branch introducing the missing key still owns its red, even when main shares its diagnostic"
+W=$(mrb manifest-value 'printf "export KEY_A=demo\n# KEY_B= is a comment\n" > .env.example')
+"$B/check" "$W" --main-red "$T/manifest-value" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-value")" "0:land " "changing an existing key value or adding a comment never introduces the missing key"
+W=$(mrb manifest-nested 'mkdir -p sample; echo KEY_B= > sample/.env.example')
+"$B/check" "$W" --main-red "$T/manifest-nested" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-nested" | grep -c 'the branch touches sample/.env.example')" "1:1" "a missing key added in a new nested manifest is still owned"
+# A second failure kind beside the host line restores ordinary ownership, even when main shares it.
+cp -R "$T/manifest-host" "$T/manifest-mixed-log"
+cp -R "$T/manifest-host/main-red/main" "$T/manifest-mixed-main"
+printf 'FAIL another failure\n' >> "$T/manifest-mixed-log/01-bootstrap.sh.log"
+printf 'FAIL another failure\n' >> "$T/manifest-mixed-main/01-bootstrap.sh.log"
+python3 "$CC" judge "$T/wt-manifest-host" --branch "$T/manifest-mixed-log" --main "$T/manifest-mixed-main" --write "$T/manifest-mixed-log" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-mixed-log" | grep -c 'the branch touches bootstrap.sh')" "1:1" "a mixed missing-key and other failure never waives suite ownership"
+# Another kind of secrets line under the header keeps the stop; so does a header with no secrets line under it.
+cp -R "$T/manifest-host" "$T/manifest-bang-log"
+cp -R "$T/manifest-host/main-red/main" "$T/manifest-bang-main"
+printf '          !! demo: link → /x is missing — link it\n' >> "$T/manifest-bang-log/01-bootstrap.sh.log"
+printf '          !! demo: link → /x is missing — link it\n' >> "$T/manifest-bang-main/01-bootstrap.sh.log"
+python3 "$CC" judge "$T/wt-manifest-host" --branch "$T/manifest-bang-log" --main "$T/manifest-bang-main" --write "$T/manifest-bang-log" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-bang-log" | grep -c 'the branch touches bootstrap.sh')" "1:1" "a secrets line of another kind under the header never waives suite ownership"
+cp -R "$T/manifest-host" "$T/manifest-bare-log"
+cp -R "$T/manifest-host/main-red/main" "$T/manifest-bare-main"
+for f in "$T/manifest-bare-log/01-bootstrap.sh.log" "$T/manifest-bare-main/01-bootstrap.sh.log"; do
+  grep -v '!!' "$f" > "$f.new"; mv "$f.new" "$f"
+done
+python3 "$CC" judge "$T/wt-manifest-host" --branch "$T/manifest-bare-log" --main "$T/manifest-bare-main" --write "$T/manifest-bare-log" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-bare-log" | grep -c 'the branch touches bootstrap.sh')" "1:1" "a secrets header with no missing-key line under it never waives suite ownership"
+W=$(mrb manifest-new-red 'sed "s/KEY_B/KEY_C/" bootstrap.sh > revised; mv revised bootstrap.sh')
+"$B/check" "$W" --main-red "$T/manifest-new-red" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-new-red" | grep -c 'fails 1 case(s) main')" "1:1" "a new missing-key diagnostic absent from main still stops"
+W=$(mrb manifest-lost 'grep -v KEY_B bootstrap.sh > revised; mv revised bootstrap.sh')
+"$B/check" "$W" --main-red "$T/manifest-lost" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-lost" | grep -c 'lacks 1 secrets line(s) main.s run reported: demo.env: KEY_B missing')" "1:1" \
+  "a check edit that drops a missing-key line main reports still stops"
+W=$(mrb manifest-link 'mkdir -p sample; ln -s ../.env.example sample/.env.example')
+"$B/check" "$W" --main-red "$T/manifest-link" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-link" | grep -c 'is no plain manifest')" "1:1" "a changed linked manifest cannot prove the branch added no key"
+W=$(mrb manifest-tab 'd=$(printf ":sample\t"); mkdir -p "$d"; echo KEY_B= > "$d/.env.example"')
+"$B/check" "$W" --main-red "$T/manifest-tab" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-tab" | grep -c '^stop the branch touches ')" "1:1" "a quoted Git path or pathspec prefix cannot hide an introduced key"
+W=$(mrb manifest-space 'mkdir -p " sample"; echo KEY_B= > " sample/.env.example"')
+"$B/check" "$W" --main-red "$T/manifest-space" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-space" | grep -c '^stop the branch touches ')" "1:1" "a leading space in a manifest path cannot hide an introduced key"
+W=$(mrb manifest-crlf 'd=$(printf " sample\r\nend"); mkdir -p "$d"; echo KEY_B= > "$d/.env.example"')
+"$B/check" "$W" --main-red "$T/manifest-crlf" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-crlf" | grep -c '^stop the branch touches ')" "1:1" "Git path newlines are preserved without CRLF translation"
+# A file at base where the branch puts a folder holding a manifest: no manifest stood there, as for a missing folder.
+printf 'plain\n' > "$MR/plain"
+( cd "$MR" && git add -A && git -c user.name=t -c user.email=t@t commit -qm plain ) > /dev/null 2>&1
+W=$(mrb manifest-file-parent 'rm plain; mkdir plain; echo OTHER= > plain/.env.example; echo "# changed check" >> bootstrap.sh')
+"$B/check" "$W" --main-red "$T/manifest-file-parent" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-file-parent")" "0:land " "a manifest where base had a file shares the host red when it adds no missing key"
+# A changed path that is not UTF-8 (a Linux node's) reaches the record as a surrogate: the record still writes, naming it.
+python3 -c 'import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("cc", sys.argv[1]); cc = importlib.util.module_from_spec(spec); spec.loader.exec_module(cc)
+cc.write_json(sys.argv[2], {"touched": ["bad\udcffname.txt"]})
+print(json.load(open(sys.argv[2]))["touched"][0].encode("utf-8", "backslashreplace").decode())' "$CC" "$T/surrogate.json" > "$T/surrogate.out" 2>&1
+check "$(cat "$T/surrogate.out")" 'bad\udcffname.txt' "a non-UTF-8 path is written to the record as its escape, never a crash"
+
+# Main already carries this manifest link. Only its target changes on the branch.
+mkdir -p "$MR/config" "$MR/sample"
+printf 'KEY_A=\n' > "$MR/config/env-template"
+ln -s ../config/env-template "$MR/sample/.env.example"
+( cd "$MR" && git add -A && git -c user.name=t -c user.email=t@t commit -qm linked ) > /dev/null 2>&1
+W=$(mrb manifest-target-add 'echo KEY_B= >> config/env-template')
+"$B/check" "$W" --main-red "$T/manifest-target-add" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-target-add" | grep -c 'the branch touches config/env-template')" "1:1" "an unchanged manifest link still owns keys introduced by a target edit"
+W=$(mrb manifest-target-value 'echo KEY_A=demo > config/env-template')
+"$B/check" "$W" --main-red "$T/manifest-target-value" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-target-value")" "0:land " "an unchanged manifest link shares host state when its target only changes an existing value"
+W=$(mrb manifest-target-missing 'rm config/env-template')
+"$B/check" "$W" --main-red "$T/manifest-target-missing" > /dev/null 2>&1
+check "$?:$(verdict "$T/manifest-target-missing" | grep -c 'has no committed target')" "1:1" "an unresolved committed manifest link cannot establish key additions"
+
+for target in /missing-example-template ../missing-example-template; do
+  case "$target" in /*) name=external ;; *) name=unresolved ;; esac
+  rm "$MR/sample/.env.example"
+  ln -s "$target" "$MR/sample/.env.example"
+  ( cd "$MR" && git add -A && git -c user.name=t -c user.email=t@t commit -qm "$name" ) > /dev/null 2>&1
+  W=$(mrb "manifest-$name-prose" 'echo task > TODO.md')
+  "$B/check" "$W" --main-red "$T/manifest-$name-prose" > /dev/null 2>&1
+  check "$?:$(verdict "$T/manifest-$name-prose")" "0:land " "a prose-only change shares the missing-key red despite an unchanged $name manifest link"
+  W="$T/wt-manifest-$name-empty"
+  git -C "$MR" worktree add -q -b "claude/manifest-$name-empty" "$W" main
+  git -C "$W" -c user.name=t -c user.email=t@t commit -q --allow-empty -m empty
+  unscoped "$W" "$T/manifest-$name-empty"
+  "$B/check" "$W" --main-red "$T/manifest-$name-empty" > /dev/null 2>&1
+  check "$?:$(verdict "$T/manifest-$name-empty")" "0:land " "an empty diff shares the missing-key red despite an unchanged $name manifest link"
+done
+
+echo "--main-red: an unreadable manifest never stops a change ownership lets through"
+MR="$T/manifest-scope-mr"; mkdir -p "$MR/.claude" "$MR/other"
+printf -- '- check: `bash bootstrap.sh --check`\n' > "$MR/AGENTS.md"
+cp "$T/manifest-mr/bootstrap.sh" "$MR/bootstrap.sh"
+printf '{"commands":{"bootstrap.sh":["bootstrap.sh"]},"untested":["notes.txt"]}\n' > "$MR/.claude/check-scope.json"
+ln -s /missing-example-template "$MR/other/.env.example"
+( cd "$MR" && git init -q && git checkout -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -qm red ) > /dev/null 2>&1
+W=$(mrb scope-external 'echo note > notes.txt')
+"$B/check" "$W" --main-red "$T/scope-external" > /dev/null 2>&1
+check "$?:$(verdict "$T/scope-external")" "0:land " "an untested change shares the red beside an external manifest link"
+W=$(mrb scope-external-own 'echo "# changed check" >> bootstrap.sh')
+"$B/check" "$W" --main-red "$T/scope-external-own" > /dev/null 2>&1
+check "$?:$(verdict "$T/scope-external-own" | grep -c 'the branch touches bootstrap.sh, a file of the failing bash bootstrap.sh --check (no host-state waiver: other/.env.example')" "1:1" \
+  "an edit of the failing command keeps its ownership stop where the waiver cannot read a manifest, naming why"
+
 echo "--main-red: how a log reads"
 # node:test's spec marks (✖ a failure, ✔ a pass) are cases: a new one never hides behind a shared trailing FAILED
 printf '✔ a\n✖ old case\n✖ new case broke\nFAILED\n' > "$T/mark-b.log"

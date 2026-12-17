@@ -405,6 +405,21 @@
   two agy rows asked 108 `account` processes one after another (6+ min at load; the block's `at` is stamped at the
   probe's start, so it aged meanwhile); with a stand-in sleeping 0.2 s a call, 28.4 s one after another, 4.9 s now.
 
+- main-red-records (2026-12-14): `check --main-red` ignores root TODO.md, CHANGELOG.md and docs/ prose when judging
+  failing-suite ownership. Missing-key diagnostics from the host's env file can share main's red despite a check
+  script edit, unless the branch introduced that key in a changed `.env.example`. Mixed failures, new diagnostics,
+  unreadable manifests, exit codes and incomplete runs retain their existing stops. Regression cases cover both rules.
+  Review fixes preserve literal whitespace and newlines in Git paths, and compare unchanged manifest links through
+  their committed targets so a target edit cannot hide an introduced key; unresolved targets retain a stop.
+  Scope comparison refuses filenames containing newlines rather than splitting them into unrelated paths. Prose-only
+  and empty changes skip manifest ownership validation, while still comparing failures, exit codes and complete runs.
+  The waiver reads `bootstrap.sh --check`'s real relay (a `⚠ secrets check:` header above secrets' indented `!!`
+  lines, compared with main's line by line), is asked only where ownership would stop (an unreadable manifest then
+  leaves that stop standing, naming why), and the record and report name the commands and keys it waived.
+  Landing review: under the waiver the `!!` lines are compared both ways, so a check edit that drops a line main
+  reports stops; a manifest where base had a file reads as no manifest there; a non-UTF-8 path is written to the
+  record as its escape rather than crashing the write.
+
 - telegram-rig S3 (2026-12-14): clock's `DEFAULT_SCRIPTS` holds `dev.regatta.telegram-rig.ideas`, the rig's 15-minute
   ideas intake, so `clock check` reads it as a script job where no overlay's `wharf-runs/clock-scripts` replaces the list.
 - agy-walk-order (2026-12-14): an agy builder tries its homes in the order the owner publishes its logins (the
