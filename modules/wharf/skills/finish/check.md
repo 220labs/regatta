@@ -26,8 +26,10 @@ Wait ten minutes (polls under the Bash cap, unattended), then start the same che
 folder; up to six times, an hour in all. Only a run still without a verdict after that is a stop, and its ⚠ line says
 `no check verdict after an hour of waiting`, with each try's last summary line.
 
-An `ABSENT` line is a script main added after this branch forked; step 11.1's rebase brings it, and
-it is not a failure. An `UNRUN <command>` line (exit 3) is one only this branch's line has: run each
+An `ABSENT` line is a script main added after this branch forked, and it is not a failure. At step 1's check,
+step 11.1's rebase brings it. At step 11.2's check, main added it after that rebase. Under `--ci-no-merge` that check
+starts behind main (landing-conflicts S1), so the script never runs on this patch before it lands: name it as unrun in
+the report. An `UNRUN <command>` line (exit 3) is one only this branch's line has: run each
 by its own Bash call — unattended, `nohup` and poll it as unattended.md's step 1 says when it runs long — and the check passed only
 when each exits 0.
 **Off a Mac** (the Linux node; node-lands, 2026-10-31) wharf-runs' and sextant's macOS-only suites print
