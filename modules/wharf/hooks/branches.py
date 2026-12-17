@@ -1516,8 +1516,10 @@ def merge_adds(repo, tip, tgt):
     start: production.yaml edited again since) — main's side is the newer word; a hunk main
     never touched merges cleanly and shows up here."""
     # git hands -X to no external driver, so a `merge=keel` doc (regatta's docs/) conflicted here and C1/C2 went
-    # silent: the keel driver is swapped for merge-file's hunk-level --ours for this call (plan-header-merge review)
+    # silent: the keel driver is swapped for merge-file's hunk-level --ours for this call (plan-header-merge review),
+    # and so is list-merge's `traps` driver for the traps files (S6's landing review, probed)
     r = git(repo, "-c", "merge.keel.driver=git merge-file --ours %A %O %B",  # cq: git-floor an older git fails the call, read as no tree
+            "-c", "merge.traps.driver=git merge-file --ours %A %O %B",
             "merge-tree", "--write-tree", "--no-messages", "-X", "ours", tgt, tip)
     tree = r.stdout.split("\n", 1)[0].strip() if r.returncode == 0 else ""
     if not re.fullmatch(r"[0-9a-f]{40,64}", tree):

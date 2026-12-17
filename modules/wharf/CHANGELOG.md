@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Traps files merge by bullet in tended clones and under `pr restack`, through their own `merge=traps`
+  driver; two edits of one rule conflict, and so does a rule one side retired and the other changed.
+  Uncertain merges and unpaired rewrites take git's plain merge, never union, and so does a clone
+  without the driver: git text-merges an unconfigured driver name. Both line guards still apply.
+  Restack proves every changed traps line through the item driver; CI keeps its plain-merge proof and
+  runs again after a traps conflict. Branch reaping's merge reads a traps file at hunk level, as it
+  reads a keel doc.
+
 - issue-loop S24: before `todo-md file` opens an issue it reads the destination's open bugs of the same repo (those
   whose `Where:` names the finding's file and the title search's hits, ten at most) and asks the core's gate row
   `todo.same` once, before the outbox lock and within 60 s. `same`: a `Seen again` comment on that bug instead of a new

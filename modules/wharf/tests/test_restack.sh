@@ -534,7 +534,7 @@ branch claude/t/g; printf '\n- [beta] **Beta** — b.\n' >> "$R/TODO.md"; git -C
 git -C "$W" pull -q; printf '\n- [delta] **Delta** — d.\n' >> "$W/TODO.md"; main_commit "TODO: delta"
 OLD=$(tip claude/t/g); pull 16 claude/t/g "$OLD"
 prrun "$T/g.out" restack 16
-has "$T/g.out" "merge.union.driver is not list-merge" "a clone without the driver: refused to judge"
+has "$T/g.out" "merge.union.driver or merge.traps.driver is not list-merge" "a clone without the driver: refused to judge"
 has "$T/g.out" "EXIT 2" "  exit 2, nothing said"
 check "$(tip claude/t/g)" "$OLD" "  origin untouched"
 
@@ -641,6 +641,49 @@ NEW=$(tip claude/t/u)
 check "$(git -C "$O" show "$NEW:.helloworld/allowlist.txt" | sort | tr '\n' ' ')" "a.txt b.txt c.txt m.txt " "  both new lines kept"
 prrun "$T/u1.out" carry "$OLD" "$NEW"
 has "$T/u1.out" ".helloworld/allowlist.txt by its own lines" "  pr carry: judged by its lines, carried"
+
+echo "== traps-only conflicts restack by item; CI still runs"
+for folder in .claude/rules docs/traps; do
+  fresh "traps-${folder##*/}"
+  p="$folder/traps-example.md"
+  mkdir -p "$W/$folder"
+  printf '# Traps\n\n- Base rule.\n' > "$W/$p"
+  printf 'docs/**/*.md merge=keel\n.claude/rules/traps-*.md merge=traps\ndocs/traps/traps-*.md merge=traps\n' >> "$W/.gitattributes"
+  main_commit "Traps base"; git -C "$R" fetch -q origin
+  "$LM" install "$R" --here >/dev/null   # drop the old docs info/attributes rule main now overrides
+  branch claude/t/traps
+  printf '%s\n' '- Branch rule.' >> "$R/$p"
+  git -C "$R" commit -qam "Branch rule"; ship claude/t/traps
+  printf '%s\n' '- Main rule.' >> "$W/$p"; main_commit "Main rule"
+  OLD=$(tip claude/t/traps); pull 70 claude/t/traps "$OLD"
+  prrun "$T/traps.out" restack 70
+  has "$T/traps.out" "restacked — pushed ${OLD:0:8}" "$folder: traps-only conflict restacked"
+  NEW=$(tip claude/t/traps)
+  check "$(git -C "$O" show "$NEW:$p" | grep -c '^- ')" 3 "  both added rules survive"
+  prrun "$T/traps-carry.out" carry "$OLD" "$NEW"
+  has "$T/traps-carry.out" "RUN $p differs" "  CI's plain-merge proof runs the check"
+  prrun "$T/traps-proof.out" carry "$OLD" "$NEW" --restack
+  has "$T/traps-proof.out" "$p by its own lines" "  restack's proof compares every changed line"
+  git -C "$R" checkout -q --detach "$NEW"
+  printf '\n- Another unapproved rule.\n' >> "$R/$p"
+  git -C "$R" commit -qam "Changed patch"; ALTERED=$(git -C "$R" rev-parse HEAD)
+  prrun "$T/traps-altered.out" carry "$OLD" "$ALTERED" --restack
+  has "$T/traps-altered.out" "RUN $p differs" "  an extra rule fails restack's proof too"
+done
+fresh traps-two-edits
+p=.claude/rules/traps-example.md
+mkdir -p "$W/.claude/rules"
+printf '# Traps\n\n- Base rule.\n' > "$W/$p"
+printf '.claude/rules/traps-*.md merge=traps\n' >> "$W/.gitattributes"
+main_commit "Traps base"; git -C "$R" fetch -q origin
+branch claude/t/traps2
+printf '# Traps\n\n- Base rule, as the branch says.\n' > "$R/$p"
+git -C "$R" commit -qam "Branch edit"; ship claude/t/traps2
+printf '# Traps\n\n- Base rule, never as the branch says.\n' > "$W/$p"; main_commit "Main edit"
+OLD=$(tip claude/t/traps2); pull 71 claude/t/traps2 "$OLD"
+prrun "$T/traps2.out" restack 71
+has "$T/traps2.out" "stopped in $p" "two edits of one rule: the restack stops in the traps file"
+check "$(tip claude/t/traps2)" "$OLD" "  and pushes nothing"
 
 echo "== red on a base main has moved past: restacked to a new tip, never a rerun; then a rerun, once"
 fresh v

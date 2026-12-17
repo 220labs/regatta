@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """list-merge — git's merge driver for the lists every branch appends to: TODO.md and CHANGELOG.md, and the
-publish gate's `.helloworld/allowlist.txt`, merged as a set (set_merge).
+publish gate's `.helloworld/allowlist.txt`, merged as a set (set_merge). Traps files in
+`.claude/rules/` and `docs/traps/` merge as bullet-list prose under their own driver name, `traps`; uncertainty
+takes git's plain merge, never union.
 Also installs `merge.keel.driver`: `keel` mode delegates plan headers to keel's own reader,
 falling back to ordinary text merging when the optional peer is absent.
 
     list-merge <base> <ours> <theirs> <path>      the result goes into <ours>; exit 0 clean, 3 conflict
     list-merge install [<repo>] [--check] [--union-only] [--here] [--force]
-                                                   set (or check) <repo>'s union and keel drivers; one that is
+                                                   set (or check) <repo>'s union, traps and keel drivers; one that is
                                                    not list-merge's is left alone without --force
 
 Why (the owner, 2026-11-02: TODO.md's ids, then "can you apply this to release notes as well?"): two
@@ -52,6 +54,13 @@ move within the list on theirs or on both sides. Measured, not proved (round 2's
 each item lands in, never its order there, with no subsections and no merge where both sides moved, edited or
 renamed one block): 3 merges in about 64,000 placed an item worse than union would, each a release cut with a
 new section on each side in one merge (1 of them in the 12,000 after the last fix round).
+For traps prose, both line guards still apply, but uncertainty, an unpaired first-line rewrite, a block one side
+deleted and the other changed, and an input that does not read fall back to git's plain three-way merge
+(`merge_file`: markers local to the hunk, exit 3 on a conflict), never to union: what these files had before they
+were lists. Their attribute is `merge=traps`, not `merge=union` (S6's landing review, probed, git 2.54.0): git
+text-merges a path whose driver name nobody configured, so a clone without this driver, with a stale one or one
+that cannot run, GitHub's server and CI all merge traps as plain text, never as built-in union, which joins two
+contradictory rewrites of one rule. The traps driver line falls back to the plain merge, too.
 """
 import collections
 import difflib
@@ -64,6 +73,7 @@ import sys
 from pathlib import Path
 
 DRIVER_NAME = "union"
+TRAPS_DRIVER = "traps"   # the traps folders' own name: unconfigured, git text-merges them (the header's last part)
 CONFLICT = 3
 HEAD_RE = re.compile(r"(#{1,6})(?:\s|$)")
 ITEM_RE = re.compile(r"(?:[-*+] |\d+[.)] )")
@@ -71,12 +81,12 @@ ITEM_RE = re.compile(r"(?:[-*+] |\d+[.)] )")
 ID_RE = re.compile(r"- \[((?=[a-z0-9-]*[a-z])[a-z0-9]+(?:-[a-z0-9]+)+|(?=[a-z0-9]*[a-z])[a-z0-9]{2,})\] ")
 FENCE_RE = re.compile(r"\s*(```|~~~)")
 RENAME_LIKE = 0.6  # how alike a renamed block's first line must be to its old one (difflib ratio)
-OURS_RE = re.compile(r"list-merge'? %O %A %B %P; s=\$\?")  # the line driver_line writes
+OURS_RE = re.compile(r"list-merge'? %O %A %B %P; s=\$\?")  # the line driver_line writes (union and traps alike)
 DUP_RE = re.compile(r"#\d+$")  # the suffix give_keys puts on a repeated key; a heading's own #s are not it
 
 
 class Unsure(Exception):
-    """The merge cannot be judged safely: fall back to union."""
+    """The merge cannot be judged safely: fall back to union (prose: git's plain merge)."""
 
 
 SET_PATHS = (".helloworld/allowlist.txt",)   # one path a line, order free: merged as a set (set_merge)
@@ -87,6 +97,8 @@ def kind_of(path):
     norm = (path or "").replace(os.sep, "/")
     if any(norm == p or norm.endswith("/" + p) for p in SET_PATHS):
         return "set"
+    if re.fullmatch(r"(?:\.claude/rules|docs/traps)/traps-[^/]+\.md", norm):
+        return "prose"
     if name == "TODO.md":
         return "todo"
     if name.upper() in ("CHANGELOG.MD", "CHANGES.MD", "RELEASE-NOTES.MD", "RELEASE_NOTES.MD"):
@@ -184,7 +196,11 @@ def renames(o, x, kind):
     def likeness(i, j):
         """1.0 when one first line begins with the other (an entry reworded by extending it), else difflib's."""
         a, b = o[i].first.rstrip(".:;, "), x[j].first.rstrip(".:;, ")
-        return 1.0 if a.startswith(b) or b.startswith(a) else difflib.SequenceMatcher(None, a, b).ratio()
+        # autojunk off for prose: a one-line traps bullet of 200+ characters treats its common words as junk, so
+        # a one-word edit scored under RENAME_LIKE (the landing review: 8 of 633 measured); changelog keeps its
+        # measured pairing
+        sm = difflib.SequenceMatcher(None, a, b, autojunk=(kind != "prose"))
+        return 1.0 if a.startswith(b) or b.startswith(a) else sm.ratio()
 
     cands = {i: sorted((j for j in new if fits(i, j)), key=lambda j: -likeness(i, j)) for i in gone}
     out, taken = {}, set()
@@ -198,6 +214,8 @@ def renames(o, x, kind):
             raise Unsure(f"{o[i].first[:60]!r}: which new block renamed it cannot be told")
         out[js[0]] = o[i].first
         taken.add(js[0])
+    if kind == "prose" and any(i not in taken for i in new) and len(out) < len(gone):
+        raise Unsure("a prose rewrite cannot be paired with its old first line")
     return out
 
 
@@ -314,10 +332,14 @@ def merge(o_text, a_text, b_text, kind):
             if a is None:
                 if same(b.text(), o.text()):
                     continue
+                if kind == "prose":   # a rule one side retired and the other changed: git's plain merge conflicts
+                    raise Unsure(f"{k[:60]!r}: deleted on one side, changed on the other")  # (S6's landing review)
                 t, sec, donors = b.text(), b.section, (B, O)  # deleted on ours, changed on theirs: kept
             elif b is None:
                 if same(a.text(), o.text()):
                     continue
+                if kind == "prose":
+                    raise Unsure(f"{k[:60]!r}: changed on one side, deleted on the other")
                 t, sec, donors = a.text(), a.section, (A, O)
             else:
                 t = three(o.text(), a.text(), b.text())
@@ -477,6 +499,24 @@ def set_merge(o_text, a_text, b_text):
     return eol.join(res) + (eol if ends and res else "")
 
 
+def merge_file(o_path: str, a_path: str, b_path: str) -> int:
+    """git's plain three-way merge, into <ours>, histogram as merge-ort uses; a git before 2.44 refuses the flag
+    and merges without it. A prose file's answer to uncertainty (union could join two contradicting rules, and a
+    whole-file conflict stops merges git settles by hunk). 0 clean, else CONFLICT: a conflict leaves its markers
+    in <ours>, and any other failure reads as a conflict, never as clean."""
+    for extra in (["--diff-algorithm=histogram"], []):
+        try:
+            r = subprocess.run(["git", "merge-file", *extra, a_path, o_path, b_path], capture_output=True,
+                               text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return CONFLICT
+        if r.returncode == 0:
+            return 0
+        if r.returncode != 129 or not extra:
+            return CONFLICT
+    return CONFLICT
+
+
 def run_merge(o_path, a_path, b_path, path):
     kind = kind_of(path)
     if kind is None:
@@ -506,8 +546,12 @@ def run_merge(o_path, a_path, b_path, path):
         if odd:
             raise Unsure(f"{len(odd)} line(s) counted otherwise than both sides imply, the first: {odd[0][:80]!r}")
     except Exception as e:  # never worse than union, whatever this file does wrong
-        print(f"list-merge: {path}: {type(e).__name__}: {e}; merged as union", file=sys.stderr)
-        return union(o_path, a_path, b_path)
+        if kind == "prose":   # union could join two contradicting rules: git's plain merge, by hunk, instead
+            print(f"list-merge: {path}: {type(e).__name__}: {e}; merged as git's plain merge", file=sys.stderr)
+            return merge_file(o_path, a_path, b_path)
+        else:
+            print(f"list-merge: {path}: {type(e).__name__}: {e}; merged as union", file=sys.stderr)
+            return union(o_path, a_path, b_path)
     tmp = a_path + ".list-merge"
     try:  # whole or not at all: a crash mid-write never leaves the fallback a partial <ours>, nor a stray file
         with open(tmp, "w", encoding="utf-8", newline="") as f:
@@ -539,9 +583,10 @@ def main_copy(path):
     return there if os.path.isfile(there) else None
 
 
-def driver_line(me, plan=False):
+def driver_line(me, plan=False, traps=False):
     """This file through its own shebang; 0 is clean, 3 a conflict (git's 1); anything else, a gone file, a
-    missing interpreter or a crash included, is git's union, so no merge ever jams or keeps ours alone. %P
+    missing interpreter or a crash included, is git's union, so no merge ever jams or keeps ours alone; the traps
+    driver's (<traps>) is git's plain merge instead, never a union of two rules (S6's landing review). %P
     bare: git quotes it itself (the landing review, probed: a quoted one arrived as `'TODO.md'`).
     The keel driver text-merges when this file is gone, cannot start or fails (any exit but 0 and 3, which
     is keel's or the text merge's marked conflict): never a conflict that left %A as ours alone, and never a
@@ -555,13 +600,14 @@ def driver_line(me, plan=False):
                 f'e=$(git merge-file --diff-algorithm=histogram -L HEAD -L base -L "${{n:-theirs}}" --marker-size=%L %A %O %B 2>&1); '
                 f'r=$?; [ $r = 129 ] && exec git merge-file -L HEAD -L base -L "${{n:-theirs}}" --marker-size=%L %A %O %B; '
                 f'[ $r = 0 ] || echo "$e" >&2; exit $r')
+    u = "" if traps else "--union "
     return (f'[ -x {p} ] && {p} %O %A %B %P; s=$?; [ $s = 0 ] && exit 0; [ $s = {CONFLICT} ] && exit 1; '
-            f'e=$(git merge-file --union --diff-algorithm=histogram %A %O %B 2>&1); r=$?; '
-            f'[ $r = 129 ] && exec git merge-file --union %A %O %B; [ $r = 0 ] || echo "$e" >&2; exit $r')
+            f'e=$(git merge-file {u}--diff-algorithm=histogram %A %O %B 2>&1); r=$?; '
+            f'[ $r = 129 ] && exec git merge-file {u}%A %O %B; [ $r = 0 ] || echo "$e" >&2; exit $r')
 
 
-def install_one(repo, check=False, here=False, force=False, plan=False):
-    """One of <repo>'s union/keel drivers, naming the main checkout's copy of this file (`--here`: this copy,
+def install_one(repo, check=False, here=False, force=False, plan=False, traps=False):
+    """One of <repo>'s union/traps/keel drivers, naming the main checkout's copy of this file (`--here`: this copy,
     wherever it is — the suite's)."""
     me = os.path.realpath(__file__) if here else main_copy(os.path.realpath(__file__))
     if me is None:
@@ -570,8 +616,8 @@ def install_one(repo, check=False, here=False, force=False, plan=False):
     if not os.access(me, os.X_OK):
         print(f"list-merge: {me} is not executable: every merge would fall back to union (chmod +x it)")
         return 1 if check else 2
-    want = driver_line(me, plan=plan)
-    name = "keel" if plan else DRIVER_NAME
+    want = driver_line(me, plan=plan, traps=traps)
+    name = "keel" if plan else TRAPS_DRIVER if traps else DRIVER_NAME
     key = f"merge.{name}.driver"
     r = subprocess.run(["git", "-C", repo, "config", "--get", key], capture_output=True, text=True)
     have = r.stdout.strip()  # any scope: a driver the owner set globally is theirs too (round 2's review)
@@ -582,17 +628,20 @@ def install_one(repo, check=False, here=False, force=False, plan=False):
         if check:
             print(f"list-merge: {repo}: {key} is someone else's ({have[:60]}); left as it is (--force replaces it)")
             return 1
-        return 0  # said by --check only: a session start never nags about a driver the owner chose
+        return 0  # said by --check only; sync.py runs --check at each session start and says it there
     if check:
         print(f"list-merge: {repo}: {key} is {have or 'unset'}; want {want}")
         return 1
-    description = "keel: derived plan headers, else text" if plan else "list-merge: TODO.md and CHANGELOG.md by item, else union"
+    description = ("keel: derived plan headers, else text" if plan
+                   else "list-merge: traps by item, else git's plain merge" if traps
+                   else "list-merge: TODO.md and CHANGELOG.md by item, else union")
     for k, val in ((key, want), (f"merge.{name}.name", description)):
         w = subprocess.run(["git", "-C", repo, "config", "--local", k, val], capture_output=True, text=True)
         if w.returncode != 0:
             print(f"list-merge: {repo}: git config {k}: {w.stderr.strip()}", file=sys.stderr)
             return 2
-    what = "merges keel plan headers" if plan else "merges TODO.md and CHANGELOG.md by item"
+    what = ("merges keel plan headers" if plan else "merges traps by item" if traps
+            else "merges TODO.md and CHANGELOG.md by item")
     print(f"list-merge: {os.path.basename(os.path.abspath(repo))}: {what}"
           + (" (the driver moved)" if have else ""))
     return 0
@@ -913,7 +962,8 @@ def install_attrs(repo, check=False, force=False, union_only=False):
 
 
 def install(repo, check=False, here=False, force=False, union_only=False):
-    result = install_one(repo, check, here, force)
+    # --union-only is "the list drivers, not keel's": restack needs the traps driver beside union
+    result = max(install_one(repo, check, here, force), install_one(repo, check, here, force, traps=True))
     if not union_only:
         result = max(result, install_one(repo, check, here, force, plan=True))
     if result == 2:

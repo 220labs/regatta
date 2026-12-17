@@ -14,16 +14,18 @@ printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
 # the driver line `install` writes, never one of the suite's own (the landing review: a quoted %P passed here
 # and broke every real merge)
-drvline() { python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; print(L("lm", sys.argv[1]).load_module().driver_line(sys.argv[2]))' "$LM" "$1"; }
+drvline() { python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; print(L("lm", sys.argv[1]).load_module().driver_line(sys.argv[2], traps=len(sys.argv) > 3))' "$LM" "$@"; }
 DRV="$(drvline "$LM")"
-g() { git -C "$R" -c merge.union.driver="$DRV" "$@"; }
+DRVT="$(drvline "$LM" traps)"   # the traps driver's line: its fallback is git's plain merge, never union
+g() { git -C "$R" -c merge.union.driver="$DRV" -c merge.traps.driver="$DRVT" "$@"; }
 # A citation written in a fixture is spelled through $C, so this file holds none the repo's lint judges.
 C="TODO.md"
 
 # setup <dir> <file> <base text>: a repo on main with the union line and <file> committed
 setup() {
   R="$1"; git init -q "$R"
-  printf 'TODO.md merge=union\nCHANGELOG.md merge=union\nnotes.txt merge=union\n' > "$R/.gitattributes"
+  printf 'TODO.md merge=union\nCHANGELOG.md merge=union\nnotes.txt merge=union\ndocs/**/*.md merge=keel\n.claude/rules/traps-*.md merge=traps\ndocs/traps/traps-*.md merge=traps\n' > "$R/.gitattributes"
+  mkdir -p "$(dirname "$R/$2")"
   printf '%s' "$3" > "$R/$2"
   git -C "$R" add -A && git -C "$R" commit -qm base
 }
@@ -513,6 +515,151 @@ g rebase -q main >/dev/null 2>&1; check "$?" 0 "a subsection renamed under a sta
 check "$(grep -c '^### Added' "$R/CHANGELOG.md")|$(sed -n '/^### New features/,$p' "$R/CHANGELOG.md" | grep -c 'NEW')" "0|1" \
   "  is never remade: the line stays under the renamed one, as union keeps it"
 
+echo "== traps prose: item merges, uncertainty takes git's plain merge"
+TRAPS='# Traps
+
+- Keep the first rule.
+- Keep the last rule.
+'
+for folder in .claude/rules docs/traps; do
+  p="$folder/traps-example.md"
+  setup "$T/prose-${folder##*/}" "$p" "$TRAPS"; BASE=$(git -C "$R" rev-parse HEAD)
+  side main "$p" "${TRAPS}- Main added a rule.
+  Its continuation.
+"
+  side work "$p" "${TRAPS}- Branch added a rule.
+"
+  g rebase -q main >"$T/prose.out" 2>&1
+  check "$?" 0 "$folder: two new bullets at one spot rebase cleanly"
+  check "$(tail -4 "$R/$p" | tr '\n' '|')" '- Keep the last rule.|- Main added a rule.|  Its continuation.|- Branch added a rule.|' \
+    "  both bullets kept with the continuation under its own rule"
+  side main "$p" "${TRAPS/first rule/first rule as main revised it}"
+  side work "$p" "${TRAPS/first rule/first rule as the branch revised it}"
+  g rebase -q main >"$T/prose.out" 2>&1
+  check "$?" 1 "$folder: two edits of one bullet conflict"
+  check "$(grep -c '^<<<<<<< ours' "$R/$p")" 1 "  conflict markers keep both edited versions"
+  git -C "$R" rebase --abort >/dev/null 2>&1
+done
+# where list-merge cannot answer for a traps file, git's plain merge runs, never union: a traps driver line whose
+# file is not executable, and a clone with no traps driver at all (git text-merges an unconfigured driver name)
+p=.claude/rules/traps-example.md
+setup "$T/prose-noexec" "$p" "$TRAPS"; BASE=$(git -C "$R" rev-parse HEAD)
+side main "$p" "${TRAPS/first rule/first rule as main revised it}"
+side work "$p" "${TRAPS/first rule/first rule as the branch revised it}"
+cp "$LM" "$T/lm-traps-noexec"; chmod -x "$T/lm-traps-noexec"
+git -C "$R" -c merge.traps.driver="$(drvline "$T/lm-traps-noexec" traps)" rebase -q main >/dev/null 2>&1
+check "$?" 1 "a traps driver that cannot run conflicts on two edits of one rule"
+check "$(grep -c 'revised it' "$R/$p")|$(grep -c '^<<<<<<<' "$R/$p")" "2|1" "  both edits inside markers, never joined"
+git -C "$R" rebase --abort >/dev/null 2>&1
+git -C "$R" -c merge.union.driver="$DRV" rebase -q main >/dev/null 2>&1
+check "$?" 1 "a clone with no traps driver conflicts too: the text merge, never built-in union"
+git -C "$R" rebase --abort >/dev/null 2>&1
+prosemerge() {
+  printf '%s' "$1" > "$T/po"; printf '%s' "$2" > "$T/pa"; printf '%s' "$3" > "$T/pb"
+  python3 "$LM" "$T/po" "$T/pa" "$T/pb" .claude/rules/traps-example.md 2>"$T/prose.err"
+}
+prosemerge "$TRAPS" "$TRAPS" '# Traps
+
+- A wholly unrelated replacement instruction.
+- Keep the last rule.
+'
+check "$?" 0 "an unpaired prose rewrite only one side made merges as git's plain merge does"
+grep -q 'rewrite cannot be paired' "$T/prose.err"; check "$?" 0 "  names the unpaired rewrite"
+grep -q 'merged as git.s plain merge' "$T/prose.err"; check "$?" 0 "  and the road it took"
+grep -q 'wholly unrelated replacement' "$T/pa"; check "$?" 0 "  the rewrite kept, never union's both"
+prosemerge "$TRAPS" '# Traps
+
+- Keep the first rule, as ours rewrote it entirely.
+- Keep the last rule.
+' '# Traps
+
+- A wholly unrelated replacement instruction.
+- Keep the last rule.
+'
+check "$?" 3 "two rewrites of one rule conflict"
+grep -q '^<<<<<<<' "$T/pa"; check "$?" 0 "  markers local to the hunk"
+RETIRED='# Traps
+
+- Keep the last rule.
+'
+REWORDED="${TRAPS/first rule./first rule, unless the branch says otherwise.}"
+prosemerge "$TRAPS" "$RETIRED" "$REWORDED"
+check "$?" 3 "a rule ours retired and theirs reworded conflicts, as git's plain merge does"
+grep -q 'deleted on one side, changed on the other' "$T/prose.err"; check "$?" 0 "  and says why it left the item merge"
+prosemerge "$TRAPS" "$REWORDED" "$RETIRED"
+check "$?" 3 "  and so does one ours reworded and theirs retired"
+grep -q '^<<<<<<<' "$T/pa"; check "$?" 0 "  with markers, never the reworded rule kept silently"
+SIX='# Traps
+
+- Alpha rule.
+
+- Beta rule.
+
+- Gamma rule.
+
+- Delta rule.
+
+- Epsilon rule.
+
+- Zeta rule.
+'
+NOALPHA="${SIX/- Alpha rule.
+
+/}"
+prosemerge "$SIX" "${NOALPHA}
+- Zeta-new, an unrelated rule.
+" "${SIX/Delta rule/Delta rule, edited}"
+check "$?" 0 "a retired rule and an unrelated addition on one side, an edit far off on the other: clean, as plain merge"
+check "$(grep -c 'Alpha\|Zeta-new\|Delta rule, edited' "$T/pa")" 2 "  Alpha gone, the addition and the edit kept"
+grep -q '^<<<<<<<' "$T/pa"; check "$?" 1 "  no markers"
+printf '# Traps\n\n- Rule.\n' > "$T/po"; printf '# Traps\n\n- Rule as ours put it.\n' > "$T/pa"
+printf '# Traps\n\n- Rule as th\351irs put it.\n' > "$T/pb"
+python3 "$LM" "$T/po" "$T/pa" "$T/pb" docs/traps/traps-example.md 2>"$T/prose.err"
+check "$?" 3 "a side that is not UTF-8 takes git's plain merge, a conflict here"
+grep -q '^<<<<<<<' "$T/pa"; check "$?" 0 "  with markers, never ours alone"
+prosemerge '# Traps
+
+- Duplicated rule.
+- Duplicated rule.
+' '# Traps
+
+- Duplicated rule.
+' '# Traps
+
+- Duplicated rule.
+- Duplicated rule with an edit.
+'
+check "$?" 3 "Unsure about repeated blocks takes git's plain merge, a conflict here, never union"
+grep -q 'merged as git.s plain merge' "$T/prose.err"; check "$?" 0 "  says why it left the item merge"
+grep -q '^<<<<<<<' "$T/pa"; check "$?" 0 "  writes markers instead of silently keeping ours"
+# Exercise both guards independently of the parser: neither may turn uncertainty into union for prose.
+python3 - "$LM" "$T" <<'PY'
+import importlib.machinery, importlib.util, pathlib, sys
+loader = importlib.machinery.SourceFileLoader("lm_prose", sys.argv[1])
+spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+t = pathlib.Path(sys.argv[2])
+for guard in ("lost_additions", "miscounted"):
+    files = [t / (guard + s) for s in ("o", "a", "b")]
+    # two appends at one spot: the item merge is clean, union too; git's plain merge conflicts
+    for f, extra in zip(files, ("", "- Ours.\n", "- Theirs.\n")):
+        f.write_text("# Traps\n\n- Rule.\n" + extra)
+    original = getattr(m, guard)
+    setattr(m, guard, lambda *a: ["guard fixture"])
+    assert m.run_merge(*(str(f) for f in files), "docs/traps/traps-example.md") == m.CONFLICT
+    assert "\n<<<<<<< " in "\n" + files[1].read_text()   # merge-file labels a side by its path
+    setattr(m, guard, original)
+long = ("- **A tool changes its input between releases.** Version two hands a hook `call.name` where version one "
+        "sent `tool_name`; a hook reading one key denies every call. The shared reader takes both; a stand-in in "
+        "the suite sends each shape")
+o = "# Traps\n\n" + long + "\n\n- Short rule.\n"
+x = o.replace(" its input ", " its arguments ")   # 0.10 alike with difflib's autojunk, 0.97 without
+m.merge(o, x, o, "prose")   # a one-word edit of a long bullet pairs: no Unsure (autojunk off for prose)
+assert m.kind_of("docs/other/traps-example.md") is None
+assert m.kind_of("docs/traps/not-traps.md") is None
+PY
+check "$?" 0 "prose keeps both line guards and limits its kind to the two traps folders"
+
 echo "== the fallback"
 setup "$T/i" notes.txt 'a
 b
@@ -572,6 +719,13 @@ check "$(git config --global --get merge.union.driver)" "" "  and never the glob
 python3 "$LM" install "$R" --check --here; check "$?" 0 "  and --check passes after"
 git -C "$R" config --get merge.keel.driver | grep -q 'list-merge.* keel %O %A %B %P %L;'
 check "$?" 0 "  the same install registers keel header merging"
+git -C "$R" config --local --get merge.traps.driver | grep -q "list-merge.* %O %A %B %P; s=\$?; .*\[ \$r = 129 \] && exec git merge-file %A %O %B; .*exit \$r$"
+check "$?" 0 "  and the traps driver, falling back to git's plain merge"
+git -C "$R" config --local --get merge.traps.driver | grep -q -- '--union'; check "$?" 1 "  never to union"
+git -C "$R" config --unset merge.traps.driver
+python3 "$LM" install "$R" --check --here --union-only >/dev/null; check "$?" 1 "  union-only (restack's probe) requires the traps driver too"
+python3 "$LM" install "$R" --here --union-only >/dev/null
+python3 "$LM" install "$R" --check --here --union-only >/dev/null; check "$?" 0 "  and union-only install sets it"
 git -C "$R" config --unset merge.keel.driver
 python3 "$LM" install "$R" --check --here >/dev/null; check "$?" 1 "  --check notices a missing keel driver too"
 python3 "$LM" install "$R" --here >/dev/null

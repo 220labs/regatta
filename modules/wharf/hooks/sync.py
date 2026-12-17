@@ -2230,11 +2230,11 @@ def sitting_notes() -> list:
 
 
 def merge_driver_note(repos):
-    """Each tended repo's own union and keel drivers name wharf's list-merge (bin/list-merge's header: a TODO.md
-    or CHANGELOG.md merged by item, any other union file as union; per repo, never global, and never over a
-    driver the repo set itself). The keel driver delegates header derivation to keel, else text-merges.
-    Two `git config` reads per repo when set; a repo without it merges list
-    files as plain union, so a failure here is one line, never a stop."""
+    """Each tended repo's own union, traps and keel drivers name wharf's list-merge (bin/list-merge's header: a
+    TODO.md, CHANGELOG.md or traps file merged by item, any other union file as union; per repo, never global, and
+    never over a driver the repo set itself). The keel driver delegates header derivation to keel, else text-merges.
+    A few `git config` reads per repo when set; a repo without them merges list files as plain union and traps as
+    plain text, so a failure here is one line, never a stop."""
     tool = Path(__file__).resolve().parent.parent / "bin" / "list-merge"
     if not tool.exists():
         return []

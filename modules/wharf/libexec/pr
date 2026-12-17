@@ -90,14 +90,18 @@
   pr restack <N> | --all [--dry-run]
                                   a ready claude/* PR GitHub marks DIRTY where git's plain merge
                                   conflicts in list files alone (TODO.md, CHANGELOG.md,
-                                  .helloworld/allowlist.txt): rebased onto origin/main in a scratch
-                                  worktree of this repo, whose merge.union.driver must be list-merge,
+                                  .helloworld/allowlist.txt, .claude/rules/traps-*.md and
+                                  docs/traps/traps-*.md): rebased onto origin/main in a scratch
+                                  worktree of this repo, whose merge.union.driver and
+                                  merge.traps.driver must be list-merge,
                                   and force-pushed with a lease on the PR's head, so automerge lands it
                                   with no hand step (an allowlist conflict settled as a set). Pushed only
-                                  when every TODO.md or CHANGELOG.md both sides changed is `merge=union`,
+                                  when every TODO.md or CHANGELOG.md both sides changed is `merge=union`
+                                  and every traps file `merge=traps`,
                                   every other path has no merge attribute and merges clean, the rebase is clean, the list files hold no conflict markers,
                                   `todo-md lint . --base origin/main` passes, a CHANGELOG whose first
-                                  `## ` heading was Unreleased still has it first, and `pr carry` holds.
+                                  `## ` heading was Unreleased still has it first, and `pr carry`'s proof
+                                  holds (a traps file judged through list-merge, every changed line kept).
                                   A ready PR whose required check failed before main last moved is
                                   restacked the same way onto main (once a push), and one whose failure
                                   main has not moved past gets its failed jobs rerun, once a run.
@@ -840,6 +844,7 @@ LIST_FILES = ("TODO.md", "CHANGELOG.md")   # list-merge's kinds (its kind_of): t
 # conflicts there everywhere else: union (the build review, probed twice) revived a path main took off the list,
 # which would publish it again.
 LIST_PATHS = (".helloworld/allowlist.txt",)
+TRAPS_RE = re.compile(r"(?:\.claude/rules|docs/traps)/traps-[^/]+\.md")
 RESTACK_MARK = "<!-- pr-restack tip=%s -->"        # a finding on that tip: once a tip
 RESTACK_DONE = "<!-- pr-restack pushed=%s -->"     # a push that made that tip: never read as a finding on it
 RESTACK_RED = "<!-- pr-restack red=%s -->"         # a push the red road made: that tip is never red-restacked again
@@ -868,7 +873,7 @@ def run(cwd, *args, timeout=120, env=None):
 
 def is_list_file(path):
     """Restacked by itself: a path list-merge merges by item, or one merged as union (LIST_PATHS)."""
-    return os.path.basename(path) in LIST_FILES or path in LIST_PATHS
+    return os.path.basename(path) in LIST_FILES or path in LIST_PATHS or bool(TRAPS_RE.fullmatch(path))
 
 
 def carry_exempt(path):
@@ -931,7 +936,7 @@ def blob_bytes(cwd, rev, path):
     return None if r.returncode else r.stdout
 
 
-def clean_merge(cwd, f_old, f_new, before, after, path):
+def clean_merge(cwd, f_old, f_new, before, after, path, prose=False):
     """True when <path> at <after> is exactly what git's three-way merge of <before>'s change (f_old → before)
     onto main's copy at f_new makes, with no conflict: list-merge's set merge for LIST_PATHS (the same lines,
     in any order, as the order is free there), else git's plain text merge.
@@ -951,13 +956,14 @@ def clean_merge(cwd, f_old, f_new, before, after, path):
             names.append(os.path.join(tmp, str(i)))
             with open(names[-1], "wb") as f:
                 f.write(t)
-        if path in LIST_PATHS:   # the driver the rebase ran: <ours> (main's copy) takes the result
+        if path in LIST_PATHS or prose:   # restack's prose proof uses the driver; CI still uses plain text
             lm = Path(__file__).resolve().parent.parent / "bin" / "list-merge"
             r = subprocess.run([sys.executable, str(lm), names[1], names[0], names[2], path], capture_output=True,
                                timeout=60)
             with open(names[0], "rb") as f:
                 got = f.read()
-            return r.returncode == 0 and sorted(got.split(b"\n")) == sorted(texts[3].split(b"\n"))
+            equal = sorted(got.split(b"\n")) == sorted(texts[3].split(b"\n")) if path in LIST_PATHS else got == texts[3]
+            return r.returncode == 0 and equal
         for extra in (["--diff-algorithm=histogram"], []):   # merge-ort's algorithm; a git before 2.44 lacks the flag
             r = subprocess.run(["git", "merge-file", "-p", "-q", *extra, *names], capture_output=True,
                                timeout=60)
@@ -1150,7 +1156,7 @@ def base_overlap(cwd, f_old, f_new, paths):
     return None
 
 
-def carry_verdict(before, after, up, cwd=None, scope=None, derived=(), apart=False):
+def carry_verdict(before, after, up, cwd=None, scope=None, derived=(), apart=False, prose=False):
     """(True, why) when <after>'s patch on its fork is <before>'s on its own, TODO.md and CHANGELOG.md aside:
     every other path either side changes holds the same entry at both heads and at both forks, or the same
     added and removed lines in order, whatever context and positions main's commits gave them, in a file that is
@@ -1164,7 +1170,9 @@ def carry_verdict(before, after, up, cwd=None, scope=None, derived=(), apart=Fal
     A list that lists an entry twice, or a git that cannot answer, still runs: those are no difference of lines.
     <derived>: keel docs restack settled with keel's own resolver (keel_settle), judged by their own lines with keel's
     derived `Status:` line aside on both sides, never by a plain merge: keel derives that line from the merged plan,
-    which no plain merge makes. Only restack passes them; `pr carry` never does, so CI runs the whole line on that push."""
+    which no plain merge makes. Only restack passes them; `pr carry` never does, so CI runs the whole line on that push.
+    <prose>: restack's proof uses list-merge for traps files after comparing all their changed lines;
+    CI keeps git's plain merge, so settling a traps conflict still requires a check run."""
     for rev in (before, after, up):
         if run(cwd, "cat-file", "-e", f"{rev}^{{commit}}").returncode:
             return False, f"{rev[:12]} is not here"
@@ -1201,7 +1209,7 @@ def carry_verdict(before, after, up, cwd=None, scope=None, derived=(), apart=Fal
                     continue
             if old is None or new is None or old != new:
                 differ.append((p, f"{p} differs between the two patches ({'a binary file' if old is None or new is None else 'its added or removed lines'})"))
-            elif not clean_merge(cwd, f_old, f_new, before, after, p):
+            elif not clean_merge(cwd, f_old, f_new, before, after, p, prose=prose and bool(TRAPS_RE.fullmatch(p))):
                 differ.append((p, f"{p} differs between the two patches (not what a clean merge onto main's copy makes)"))
             else:
                 twice = doubled(cwd, before, after, p)
@@ -1532,13 +1540,18 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refr
                 return 2, "git check-attr did not answer for every path", None
         if both and run(wt, "rev-parse", "HEAD").stdout.strip() != sha:
             return 2, f"the scratch worktree is not on {sha[:12]} again", None
-        # TODO.md and CHANGELOG.md merge through the clone's driver (union); a LIST_PATHS file carries no attribute,
-        # so git conflicts on it everywhere else and the loop below settles it with list-merge's set merge (round
-        # 3: a union there revived a path main took off the list wherever list-merge was not the driver)
-        not_union = [p for p in lists if p not in LIST_PATHS and attrs[up][p] != "union"]
+        # TODO.md and CHANGELOG.md merge through the clone's driver (union), traps through its own (traps); a
+        # LIST_PATHS file carries no attribute, so git conflicts on it everywhere else and the loop below settles it
+        # with list-merge's set merge (round 3: a union there revived a path main took off the list wherever
+        # list-merge was not the driver)
+        def wanted(p):
+            return "traps" if TRAPS_RE.fullmatch(p) else "union"
+        not_union = [p for p in lists if p not in LIST_PATHS and attrs[up][p] != wanted(p)]
         if not_union:
-            return 1, f"{', '.join(not_union)} not `merge=union` in {up}'s .gitattributes: list-merge never runs there", None
-        unioned = [p for p in lists if attrs[up][p] == "union"]
+            return 1, (f"{', '.join(f'{p} not `merge={wanted(p)}`' for p in not_union)} at {up} (git check-attr: "
+                       f"its .gitattributes, or this clone's info/attributes shadowing it, `list-merge install "
+                       f"<repo>`): list-merge never runs there"), None
+        unioned = [p for p in lists if attrs[up][p] in ("union", "traps")]
         if unioned:
             # the driver is asked for only where a union file needs it (round 3: a red PR with no list file was
             # held for a driver it never used). Either copy passes: the one beside this `pr` (a suite's scratch
@@ -1549,7 +1562,7 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refr
             if c.returncode:
                 c = subprocess.run([str(lm), "install", primary, "--check", "--union-only"], capture_output=True, text=True, timeout=30)
             if c.returncode:
-                return 2, ("this clone's merge.union.driver is not list-merge (`list-merge install <repo>`): "
+                return 2, ("this clone's merge.union.driver or merge.traps.driver is not list-merge (`list-merge install <repo>`): "
                            + (c.stdout.strip() or c.stderr.strip())[:200]), None
         # every other path is merged by git's text merge, as GitHub's own merge would: a union, a custom driver
         # or `-merge` is a merge GitHub never makes, so the plain merge would not be the judge there
@@ -1592,7 +1605,7 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refr
             code = [p for p in stuck if not is_list_file(p)]
             if code:
                 return 1, (f"a code conflict: {', '.join(code[:8])}{' …' if len(code) > 8 else ''} conflicts under "
-                           f"git's plain merge (only {', '.join(LIST_FILES + LIST_PATHS)} restack by themselves): "
+                           f"git's plain merge (only {', '.join(LIST_FILES + LIST_PATHS)} and the traps files restack by themselves): "
                            f"`/finish` rebases it"), None
             return 1, (f"the rebase onto {up} stopped" + (f" in {', '.join(stuck)}" if stuck else "")
                        + f": `/finish` rebases it ({(r.stderr or r.stdout).strip()[:160]})"), None
@@ -1618,7 +1631,7 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refr
                 if unreleased_first(was) and not unreleased_first(now):
                     return 1, f"{p}: `## Unreleased` is no longer its first heading after the rebase", None
         # the proof the push is the approved patch, list files aside: what the CI carry asks of it, here first
-        same, why = carry_verdict(sha, new, up, cwd=wt, derived=keel_docs)
+        same, why = carry_verdict(sha, new, up, cwd=wt, derived=keel_docs, prose=True)
         if not same:
             return 1, f"the rebased patch is not the PR's: {why}", None
         merged = "; ".join(x for x in (f"list-merge: {', '.join(lists)}" if lists else "",
@@ -3695,8 +3708,8 @@ def main():
         if own_proof:
             try:
                 docs = {p for p in (names_between(None, up, pos[0]) | names_between(None, up, pos[1]))
-                        if p.startswith("docs/") and p.endswith(".md")}
-                ok, why = carry_verdict(pos[0], pos[1], up, derived=docs)
+                        if p.startswith("docs/") and p.endswith(".md") and not TRAPS_RE.fullmatch(p)}
+                ok, why = carry_verdict(pos[0], pos[1], up, derived=docs, prose=True)
             except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
                 ok, why = None, str(e)
             if ok is False and " differs between the two patches " not in why and " twice" not in why:

@@ -481,7 +481,8 @@ REAP_REASON = {"C1": "superseded: every commit's patch and every added line are 
                "noop": "probably launched: merging it changes nothing on main"}
 
 
-PLAIN_DRIVERS = ("-c", "merge.union.driver=git merge-file %A %O %B", "-c", "merge.keel.driver=git merge-file %A %O %B")
+PLAIN_DRIVERS = ("-c", "merge.union.driver=git merge-file %A %O %B", "-c", "merge.keel.driver=git merge-file %A %O %B",
+                 "-c", "merge.traps.driver=git merge-file %A %O %B")
 
 
 def merge_noop(repo, b, tgt):
@@ -490,8 +491,8 @@ def merge_noop(repo, b, tgt):
     main nothing. Plain, never branches.merge_adds' `-X ours`: that reads a conflict main "won" as no
     change, and so took R8's whitespace-only branch, which git cherry calls launched (patch-ids skip
     whitespace) and the design keeps C3 (round 1 of this build's review). Plain for the list files and
-    keel docs too: PLAIN_DRIVERS settles a `merge=union` path (TODO.md, CHANGELOG.md) and a `merge=keel`
-    doc by a plain `git merge-file`, so a real conflict stays one, where the built-in union, list-merge or
+    keel docs too: PLAIN_DRIVERS settles a `merge=union` path (TODO.md, CHANGELOG.md), a `merge=traps` traps
+    file and a `merge=keel` doc by a plain `git merge-file`, so a real conflict stays one, where the built-in union, list-merge or
     keel's header merge would settle it as main's text (round 2), and a clean hunk elsewhere in the file
     stays clean, where a driver of `false` failed every both-sides CHANGELOG (the landing's review). A
     conflict, an older git or a tip it cannot merge reads False: kept, as C3–C6 are."""
