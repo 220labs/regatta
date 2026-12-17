@@ -78,7 +78,7 @@ for h in architect sr-architect sounder; do grep -q "| \`$h\` |" "$SK"; ok $? " 
 # check_scope.py reads paths (`modules/<peer>` and `$D/../<peer>/`), so a peer named any other way skips this
 # suite on that peer's change. This comment is that path for the peers run by name (keep the spelling): modules/keel
 # (these flags), modules/wharf-runs (soundings.sh's queue_holds.py, pickup, dispatch), modules/wharf (principal.sh's
-# council receipt) and modules/plumb (trimlib, usage-report's config reader); wharf-runs' test_check.sh holds a case per peer.
+# council receipt), modules/lighthouse (`account pick --repo --json`) and modules/plumb (trimlib, usage-report's config reader); wharf-runs' test_check.sh holds a case per peer.
 KEEL=$(python3 "$D/../regatta/bin/regatta" which keel 2>/dev/null) || KEEL=""   # through the core, as wharf's test_agents.sh
 if [ -n "$KEEL" ]; then
   for v in lint line light yolo pull; do python3 "$KEEL" "$v" --help >/dev/null 2>&1; ok $? "  keel $v, which it runs, is a keel verb"; done
@@ -118,8 +118,9 @@ sys.exit(0 if isinstance(m, dict) and m.get("name") == sys.argv[2] and isinstanc
   want=$(cd -P "$D" && pwd)
   grep -qF '(cd -P "<base directory>/../.." && pwd)' "$D/skills/$s/SKILL.md" && [ "$(cd -P "$B/../.." && pwd)" = "$want" ]
   ok $? "  …and its pre-macOS-13 fallback, run on a linked skill, prints the module"
-  if command -v realpath >/dev/null; then [ "$(realpath "$B/../..")" = "$want" ] && [ -x "$want/bin/pitch" ]
-    ok $? "  …and realpath, run on a linked skill, prints the module that holds bin/pitch"
+  if command -v realpath >/dev/null; then
+    rp=1; if [ "$(realpath "$B/../..")" = "$want" ] && [ -x "$want/bin/pitch" ]; then rp=0; fi
+    ok "$rp" "  …and realpath, run on a linked skill, prints the module that holds bin/pitch"
   else echo "  skipped: realpath is not on this host (before macOS 13); the fallback case above stands"; fi
 done
 # /sounding --principal (the principal tier's S4): the council's road, bin/principal, against a council stand-in
@@ -167,13 +168,386 @@ grep -q '^8\. \*\*Models, prices, published evals\*\*' "$SX"; ok $? "  step 1's 
 TL="$D/../plumb/lib/trimlib.py"
 if [ -f "$TL" ]; then
   ex=$(grep -o '`- trim: builder — [^`]*`' "$SX" | tr -d '`'); printf '# entry\n%s\n' "$ex" > "$T/trim-entry.md"
-  [ "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import trimlib; print(trimlib.sextant_lines([sys.argv[2]]))' "$(dirname "$TL")" "$T/trim-entry.md")" \
-    = "['builder — cost per landed step — sonnet:high']" ]; ok $? "  its trim: tag line reads as trim's intake"
+  tr=1; if [ "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import trimlib; print(trimlib.sextant_lines([sys.argv[2]]))' "$(dirname "$TL")" "$T/trim-entry.md")" \
+    = "['builder — cost per landed step — sonnet:high']" ]; then tr=0; fi; ok "$tr" "  its trim: tag line reads as trim's intake"
 else echo "  skipped: plumb is not installed here (the trim: tag's reader)"; fi
 python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])" "$D/libexec/sextant-run"; ok $? "libexec/sextant-run parses"
 bash "$D/tests/schedule.sh" >"$T/schedule.log" 2>&1; sr=$?
 grep -E '^  FAIL|all passed|FAILED$' "$T/schedule.log"; [ "$sr" = 0 ] || tail -n 30 "$T/schedule.log"
 ok "$sr" "the weekly job's suite (tests/schedule.sh)"
+# sparks login (any OS): account pick --repo against vault, caller env precedence, token home, fallbacks
+mkdir -p "$T/lg-bin" "$T/lg-u" "$T/lg-cfg" "$T/lg-in" "$T/lg-vault/ideas" "$T/lg-arch" \
+  "$T/lg-acct-tk" "$T/lg-acct-oa" "$T/lg-proj"
+chmod 700 "$T/lg-acct-tk"
+git init -q "$T/lg-vault"
+cat > "$T/lg-models.json" <<'EOF'
+{"defaults": {"claude": {"model": "opus"}}, "sites": {"sparks.shape": {"kind": "generate", "provider": "claude", "model": "haiku"}, "sparks.route": {"kind": "generate", "provider": "claude"}}}
+EOF
+printf 'broken json' > "$T/lg-torn.json"
+python3 - "$T" <<'PY'
+import hashlib, json, os, stat, sys
+from pathlib import Path
+
+t = Path(sys.argv[1])
+tk = t / "lg-acct-tk"
+vault = t / "lg-vault"
+tok = "-".join(("fkl", "tkn", "s01", "qz9"))
+tok_file = tk / ".oauth-token"
+tok_file.write_text(tok + "\n", encoding="utf-8")
+os.chmod(tok_file, stat.S_IRUSR | stat.S_IWUSR)
+(t / "lg-tok-hash.txt").write_text(hashlib.sha256(tok.encode("utf-8")).hexdigest()[:12], encoding="utf-8")
+(t / "lg-accts.json").write_text(json.dumps({"accounts": [{"label": "tkrow", "home": str(tk.resolve()), "token_secret": "S1"}]}), encoding="utf-8")
+(t / "lg-repos.json").write_text(json.dumps({"repos": {"lg-vault": {"knowledge": True}}}), encoding="utf-8")
+(t / "lg-vault-real.txt").write_text(str(vault.resolve()), encoding="utf-8")
+(t / "lg-tk-real.txt").write_text(str(tk.resolve()), encoding="utf-8")
+PY
+cat > "$T/lg-bin/claude" <<'PY'
+#!/usr/bin/env python3
+import hashlib, json, os, sys
+from pathlib import Path
+
+out_dir = Path(os.environ["SPARKS_LG_CAP"])
+tok_val = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+rec = {
+    "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
+    "has_tok": bool(tok_val),
+    "tok_hash": hashlib.sha256(tok_val.encode("utf-8")).hexdigest()[:12] if tok_val else "",
+}
+(out_dir / "lg-claude-env.json").write_text(json.dumps(rec), encoding="utf-8")
+print("# Sparks login test\n\n## Summary\nNote from login test.\n\n## Topics\n### Login check\nBody line.")
+PY
+cat > "$T/lg-bin/account" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+cap = Path(os.environ["SPARKS_LG_CAP"])
+(cap / "lg-acct-args.json").write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+(cap / "lg-acct-env.json").write_text(
+    json.dumps({"claude_repos_json": os.environ.get("CLAUDE_REPOS_JSON")}),
+    encoding="utf-8",
+)
+mode = os.environ.get("LG_ACCT_MODE", "pick-tk")
+if mode == "pick-tk":
+    tk = (cap / "lg-tk-real.txt").read_text(encoding="utf-8").strip()
+    print(json.dumps({"account": "tkrow", "home": tk, "env": {"CLAUDE_CONFIG_DIR": tk}}))
+    sys.exit(0)
+if mode == "pick-def":
+    print(json.dumps({"account": "defrow", "home": str(cap / "lg-acct-oa"), "env": {}}))
+    sys.exit(0)
+if mode == "exit3":
+    print(json.dumps({"account": None, "skipped": [["tkrow", "fenced off vault"]]}))
+    sys.exit(3)
+if mode == "exit3-torn":
+    print(json.dumps({"account": None, "skipped": [["registry", "the registry does not read (torn?): x"]]}))
+    sys.exit(3)
+if mode == "exit4":
+    print(json.dumps({"account": None, "error": "no accounts registry"}))
+    sys.exit(4)
+if mode == "bad-json":
+    print("{not-json")
+    sys.exit(0)
+print("unexpected output")
+sys.exit(2)
+PY
+chmod +x "$T/lg-bin/claude" "$T/lg-bin/account"
+
+run_lg() {
+  env -u CLAUDECODE -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY \
+    -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_REPOS_JSON -u SPARKS_ACCOUNT -u SPARKS_CONFIG \
+    -u SPARKS_ROUTE -u SPARKS_LAUNCH -u ACCOUNTS_FILE -u REGATTA_HOME -u REGATTA_LEGACY \
+    HOME="$T/lg-u" REGATTA_CONFIG="$T/lg-cfg" GATE_TABLE="$T/lg-models.json" \
+    ACCOUNTS_FILE="$T/lg-accts.json" SPARKS_CONFIG="$T/lg-none.json" \
+    SPARKS_IN="$T/lg-in" SPARKS_OUT="$T/lg-vault/ideas" SPARKS_ARCHIVE="$T/lg-arch" \
+    SPARKS_STATE="$T/lg-state.json" SPARKS_LOG="$T/lg-sparks.log" \
+    SPARKS_PROJECTS="$T/lg-proj" SPARKS_REPOS="$T/lg-none.json" \
+    SPARKS_WRITTEN=1 SPARKS_COMMIT=0 WHISPER_MODEL="$T/no-model.bin" \
+    CLAUDE_BIN="$T/lg-bin/claude" SPARKS_LG_CAP="$T" \
+    "$@"
+}
+
+rm -f "$T/lg-acct-args.json" "$T/lg-acct-env.json" "$T/lg-claude-env.json"
+printf 'Idea one\nToken pick check.\n' > "$T/lg-in/2026-12-13-01.txt"
+out=$(run_lg env SPARKS_ACCOUNT="$T/lg-bin/account" LG_ACCT_MODE=pick-tk python3 "$D/bin/sparks")
+rc_lg=$?
+python3 - "$T" "$out" "$rc_lg" <<'PY'
+import json, os, sys
+from pathlib import Path
+
+t = Path(sys.argv[1])
+out = sys.argv[2]
+assert int(sys.argv[3]) == 0, sys.argv[3]
+args = json.loads((t / "lg-acct-args.json").read_text(encoding="utf-8"))
+vault_real = (t / "lg-vault-real.txt").read_text(encoding="utf-8").strip()
+assert args == ["pick", "--repo", vault_real, "--json"], args
+ce = json.loads((t / "lg-claude-env.json").read_text(encoding="utf-8"))
+tk_real = (t / "lg-tk-real.txt").read_text(encoding="utf-8").strip()
+assert Path(ce["config_dir"]).resolve() == Path(tk_real).resolve(), ce
+exp_hash = (t / "lg-tok-hash.txt").read_text(encoding="utf-8").strip()
+assert ce["has_tok"] and ce["tok_hash"] == exp_hash, ce
+tok = "-".join(("fkl", "tkn", "s01", "qz9"))
+assert tok not in out
+for md in (t / "lg-vault" / "ideas").glob("*.md"):
+    assert tok not in md.read_text(encoding="utf-8")
+PY
+ok $? "sparks login: account pick sets CLAUDE_CONFIG_DIR and loads .oauth-token via gate without printing token"
+
+rm -f "$T/lg-acct-args.json" "$T/lg-acct-env.json" "$T/lg-claude-env.json"
+printf 'Idea two\nDefault home pick.\n' > "$T/lg-in/2026-12-13-02.txt"
+out=$(run_lg env SPARKS_ACCOUNT="$T/lg-bin/account" LG_ACCT_MODE=pick-def python3 "$D/bin/sparks")
+rc_lg=$?
+python3 - "$T" "$out" "$rc_lg" <<'PY'
+import json, sys
+from pathlib import Path
+
+t = Path(sys.argv[1])
+assert int(sys.argv[3]) == 0, sys.argv[3]
+ce = json.loads((t / "lg-claude-env.json").read_text(encoding="utf-8"))
+assert ce["config_dir"] is None, ce
+assert "account" not in sys.argv[2], sys.argv[2]
+PY
+ok $? "sparks login: default account pick leaves CLAUDE_CONFIG_DIR unset without fallback log"
+
+rm -f "$T/lg-acct-args.json" "$T/lg-acct-env.json" "$T/lg-claude-env.json"
+printf 'Idea three\nPreset dir kept.\n' > "$T/lg-in/2026-12-13-03.txt"
+out=$(run_lg env SPARKS_ACCOUNT="$T/lg-bin/account" CLAUDE_CONFIG_DIR="$T/lg-acct-oa" python3 "$D/bin/sparks")
+rc_lg=$?
+python3 - "$T" "$rc_lg" <<'PY'
+import json, sys
+from pathlib import Path
+t = Path(sys.argv[1])
+assert int(sys.argv[2]) == 0, sys.argv[2]
+assert not (t / "lg-acct-args.json").exists()
+ce = json.loads((t / "lg-claude-env.json").read_text(encoding="utf-8"))
+assert ce["config_dir"] == str(t / "lg-acct-oa"), ce
+PY
+ok $? "sparks login: preset CLAUDE_CONFIG_DIR is kept and skips account pick"
+
+rm -f "$T/lg-acct-args.json" "$T/lg-acct-env.json" "$T/lg-claude-env.json"
+out=$(run_lg env SPARKS_ACCOUNT="$T/lg-bin/account" python3 - "$D/bin/sparks" <<'PY'
+import importlib.machinery, importlib.util, io, contextlib, os, sys
+os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "-".join(("pre", "set", "tk", "99"))
+ld = importlib.machinery.SourceFileLoader("sparks_pre", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("sparks_pre", ld))
+ld.exec_module(mod)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    env = mod.claude_env()
+assert env.get("CLAUDE_CODE_OAUTH_TOKEN") == os.environ["CLAUDE_CODE_OAUTH_TOKEN"]
+assert buf.getvalue() == ""
+PY
+)
+rc_lg=$?
+if [ "$rc_lg" = 0 ] && [ ! -f "$T/lg-acct-args.json" ]; then
+  ok 0 "sparks login: preset login token var is kept and skips account pick"
+else
+  ok 1 "sparks login: preset login token var is kept and skips account pick"
+fi
+
+rm -f "$T/lg-acct-args.json" "$T/lg-acct-env.json" "$T/lg-claude-env.json"
+printf 'Idea four\nExit 3 fallback.\n' > "$T/lg-in/2026-12-13-04.txt"
+out=$(run_lg env SPARKS_ACCOUNT="$T/lg-bin/account" LG_ACCT_MODE=exit3 python3 "$D/bin/sparks")
+rc_lg=$?
+python3 - "$T" "$out" "$rc_lg" <<'PY'
+import json, sys
+from pathlib import Path
+
+t = Path(sys.argv[1])
+out = sys.argv[2]
+assert int(sys.argv[3]) == 0, sys.argv[3]
+assert (t / "lg-acct-args.json").exists()
+ce = json.loads((t / "lg-claude-env.json").read_text(encoding="utf-8"))
+assert ce["config_dir"] is None, ce
+assert "no eligible account (exit 3)" in out, out
+assert "fenced off vault" not in out, out
+PY
+ok $? "sparks login: account pick exit 3 falls back with one log line and omits skipped details"
+
+rm -f "$T/lg-acct-args.json" "$T/lg-acct-env.json" "$T/lg-claude-env.json"
+printf 'Idea five\nMissing tool fallback.\n' > "$T/lg-in/2026-12-13-05.txt"
+out=$(run_lg env SPARKS_ACCOUNT="" python3 "$D/bin/sparks")
+rc_lg=$?
+python3 - "$T" "$out" "$rc_lg" <<'PY'
+import json, sys
+from pathlib import Path
+
+t = Path(sys.argv[1])
+out = sys.argv[2]
+assert int(sys.argv[3]) == 0, sys.argv[3]
+assert not (t / "lg-acct-args.json").exists()
+ce = json.loads((t / "lg-claude-env.json").read_text(encoding="utf-8"))
+assert ce["config_dir"] is None, ce
+assert "account tool not installed" in out, out
+PY
+ok $? "sparks login: missing account tool falls back with one log line"
+
+rm -f "$T/lg-acct-args.json"
+run_lg env SPARKS_ACCOUNT="$T/lg-bin/account" python3 - "$D/bin/sparks" <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, json, os, sys
+from pathlib import Path
+
+ld = importlib.machinery.SourceFileLoader("sparks_noenv", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("sparks_noenv", ld))
+ld.exec_module(mod)
+# An answer with no `env` is unreadable: its `home` is never set as CLAUDE_CONFIG_DIR.
+home = str(Path.home() / ".claude")
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    got = mod._parse_pick_result(0, json.dumps({"account": "defrow", "home": home}))
+assert got is None, got
+assert "returned unreadable output" in buf.getvalue(), buf.getvalue()
+# A core without gate.claude_env keeps the inherited login and never asks account.
+del mod.gate.claude_env
+env = mod.claude_env()
+assert "CLAUDE_CONFIG_DIR" not in env, env
+assert "CLAUDECODE" not in env
+assert not (Path(os.environ["SPARKS_LG_CAP"]) / "lg-acct-args.json").exists()
+PY
+r_ne=$?
+ok "$r_ne" "sparks login: an answer with no env falls back; a core without gate.claude_env picks nothing"
+
+out=$(run_lg python3 - "$D/bin/sparks" "$T/lg-torn.json" <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, json as _json, os, sys
+from pathlib import Path as _P
+
+sparks_path, torn_path = sys.argv[1], sys.argv[2]
+cap = _P(torn_path).parent
+os.environ["SPARKS_REPOS"] = torn_path
+ld = importlib.machinery.SourceFileLoader("sparks_torn", sparks_path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("sparks_torn", ld))
+ld.exec_module(mod)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    env = mod.claude_env()
+assert "repo registry unreadable" in buf.getvalue(), buf.getvalue()
+assert "CLAUDE_CONFIG_DIR" not in env
+assert "CLAUDECODE" not in env
+# Also exercise bad account path, common.tool returning None, and exit-3 torn skipped reason:
+os.environ["SPARKS_REPOS"] = str(cap / "lg-none.json")
+mod.CFG["repos"] = None
+os.environ["SPARKS_ACCOUNT"] = str(cap / "no-such-account")
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    mod.claude_env()
+assert "account tool unavailable" in buf.getvalue(), buf.getvalue()
+del os.environ["SPARKS_ACCOUNT"]
+mod.common.tool = lambda name: None
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    mod.claude_env()
+assert "account tool not installed" in buf.getvalue(), buf.getvalue()
+# Anchor fallback via repos.json knowledge entry when SPARKS_OUT is unset + exit3-torn/bad-json/exit2:
+del os.environ["SPARKS_OUT"]
+os.environ["SPARKS_REPOS"] = str(cap / "lg-repos.json")
+os.environ["SPARKS_PROJECTS"] = str(cap)
+os.environ["SPARKS_ACCOUNT"] = str(cap / "lg-bin/account")
+os.environ["LG_ACCT_MODE"] = "exit3-torn"
+ld2 = importlib.machinery.SourceFileLoader("sparks_know", sparks_path)
+mod2 = importlib.util.module_from_spec(importlib.util.spec_from_loader("sparks_know", ld2))
+ld2.exec_module(mod2)
+(cap / "lg-acct-args.json").unlink(missing_ok=True)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    mod2.claude_env()
+assert "repo registry unreadable (exit 3)" in buf.getvalue(), buf.getvalue()
+args = _json.loads((cap / "lg-acct-args.json").read_text(encoding="utf-8"))
+assert args == ["pick", "--repo", (cap / "lg-vault-real.txt").read_text(encoding="utf-8").strip(), "--json"], args
+for m, expected in (("bad-json", "returned unreadable output"), ("boom", "failed (exit 2)")):
+    os.environ["LG_ACCT_MODE"] = m
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        env_fb = mod2.claude_env()
+    assert expected in buf.getvalue(), (m, buf.getvalue())
+    assert "CLAUDE_CONFIG_DIR" not in env_fb
+# Active CFG["repos"] overrides common.repos_json() in both _repo_registry_unreadable and CLAUDE_REPOS_JSON:
+import subprocess as _sp
+torn_cfg = cap / "lg-cfg-torn"
+(torn_cfg / "wharf").mkdir(parents=True, exist_ok=True)
+(torn_cfg / "wharf" / "repos.json").write_text("broken json", encoding="utf-8")
+sub_script = (
+    "import contextlib, importlib.machinery, importlib.util, io, json, os, sys; "
+    "ld = importlib.machinery.SourceFileLoader('sparks_p', sys.argv[1]); "
+    "mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('sparks_p', ld)); "
+    "ld.exec_module(mod); buf = io.StringIO(); "
+    "\nwith contextlib.redirect_stdout(buf): env = mod.claude_env()\n"
+    "print(json.dumps({'out': buf.getvalue(), 'dir': env.get('CLAUDE_CONFIG_DIR')}))"
+)
+# Probe 1A: valid SPARKS_REPOS + torn REGATTA_CONFIG/wharf/repos.json (CLAUDE_REPOS_JSON unset)
+e1 = dict(os.environ, REGATTA_CONFIG=str(torn_cfg), SPARKS_REPOS=str(cap / "lg-repos.json"),
+          SPARKS_CONFIG=str(cap / "lg-none.json"), SPARKS_ACCOUNT=str(cap / "lg-bin/account"),
+          LG_ACCT_MODE="pick-tk")
+e1.pop("CLAUDE_REPOS_JSON", None)
+e1.pop("SPARKS_OUT", None)
+(cap / "lg-acct-env.json").unlink(missing_ok=True)
+r1 = _sp.run([sys.executable, "-c", sub_script, sparks_path], env=e1, stdin=_sp.DEVNULL,
+             capture_output=True, text=True, timeout=30, check=True)
+d1 = _json.loads(r1.stdout)
+assert "repo registry unreadable" not in d1["out"], d1
+assert _json.loads((cap / "lg-acct-env.json").read_text(encoding="utf-8")) == {
+    "claude_repos_json": str(cap / "lg-repos.json")
+}
+assert d1["dir"]
+# Probe 1B: config "repos" key sets CLAUDE_REPOS_JSON when SPARKS_REPOS is unset
+cfg_file = cap / "lg-sparks-repos.json"
+cfg_file.write_text(_json.dumps({"repos": str(cap / "lg-repos.json")}), encoding="utf-8")
+e2 = dict(os.environ, REGATTA_CONFIG=str(cap / "lg-cfg"), SPARKS_CONFIG=str(cfg_file),
+          SPARKS_ACCOUNT=str(cap / "lg-bin/account"), LG_ACCT_MODE="pick-tk")
+e2.pop("SPARKS_REPOS", None)
+e2.pop("CLAUDE_REPOS_JSON", None)
+e2.pop("SPARKS_OUT", None)
+(cap / "lg-acct-env.json").unlink(missing_ok=True)
+r2 = _sp.run([sys.executable, "-c", sub_script, sparks_path], env=e2, stdin=_sp.DEVNULL,
+             capture_output=True, text=True, timeout=30, check=True)
+d2 = _json.loads(r2.stdout)
+assert "repo registry unreadable" not in d2["out"], d2
+assert _json.loads((cap / "lg-acct-env.json").read_text(encoding="utf-8")) == {
+    "claude_repos_json": str(cap / "lg-repos.json")
+}
+# Probe 1C: pre-existing CLAUDE_REPOS_JSON is replaced when SPARKS_REPOS differs
+e3 = dict(os.environ, REGATTA_CONFIG=str(cap / "lg-cfg"), SPARKS_CONFIG=str(cap / "lg-none.json"),
+          SPARKS_REPOS=str(cap / "lg-repos.json"), CLAUDE_REPOS_JSON=str(cap / "lg-torn.json"),
+          SPARKS_ACCOUNT=str(cap / "lg-bin/account"), LG_ACCT_MODE="pick-tk")
+e3.pop("SPARKS_OUT", None)
+(cap / "lg-acct-env.json").unlink(missing_ok=True)
+r3 = _sp.run([sys.executable, "-c", sub_script, sparks_path], env=e3, stdin=_sp.DEVNULL,
+             capture_output=True, text=True, timeout=30, check=True)
+d3 = _json.loads(r3.stdout)
+assert "repo registry unreadable" not in d3["out"], d3
+assert _json.loads((cap / "lg-acct-env.json").read_text(encoding="utf-8")) == {
+    "claude_repos_json": str(cap / "lg-repos.json")
+}
+PY
+)
+rc_lg=$?
+ok "$rc_lg" "sparks login: torn registry, unavailable tool, missing peer, active repos override, and knowledge-repo anchor"
+
+ACCT=$(python3 "$D/../regatta/bin/regatta" which account 2>/dev/null) || ACCT=""
+if [ -n "$ACCT" ]; then
+  help_out=$("$ACCT" pick --help 2>&1)
+  if printf '%s\n' "$help_out" | grep -q -- '--repo' && printf '%s\n' "$help_out" | grep -q -- '--json'; then
+    ok 0 "lighthouse's account pick keeps the --repo and --json flags sparks expects"
+  else
+    ok 1 "lighthouse's account pick keeps the --repo and --json flags sparks expects"
+  fi
+  rm -f "$T/lg-claude-env.json"
+  printf 'Idea six\nReal account missing registry.\n' > "$T/lg-in/2026-12-13-06.txt"
+  out=$(run_lg env -u ACCOUNTS_FILE -u SPARKS_ACCOUNT python3 "$D/bin/sparks")
+  rc_lg=$?
+  python3 - "$T" "$out" "$rc_lg" <<'PY'
+import json, sys
+from pathlib import Path
+t = Path(sys.argv[1])
+out = sys.argv[2]
+assert int(sys.argv[3]) == 0, sys.argv[3]
+ce = json.loads((t / "lg-claude-env.json").read_text(encoding="utf-8"))
+assert ce["config_dir"] is None, ce
+assert "account registry missing (exit 4)" in out, out
+PY
+  ok $? "sparks login: real account peer missing accounts.json (exit 4) falls back cleanly"
+else
+  echo "  skipped: lighthouse is not installed here (an install of sextant alone)"
+fi
+
 # pitch (renders S1): the renders' checker and builder, stdlib Python and temp dirs, any OS
 bash "$D/tests/pitch.sh" >"$T/pitch.log" 2>&1; pr=$?; grep -E '^  FAIL|passed in|failed in' "$T/pitch.log"; [ "$pr" = 0 ] || tail -n 30 "$T/pitch.log"; ok "$pr" "pitch's suite (tests/pitch.sh)"
 sh -n "$D/install.sh"; ok $? "install.sh parses"

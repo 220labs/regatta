@@ -142,7 +142,7 @@ commit), SPARKS_ROUTE, SPARKS_LAUNCH, SPARKS_PROJECTS, SPARKS_REPOS, SPARKS_HOST
 otherwise comes back as an invented "Bye." or "you"), SPARKS_FAKE_MERGE (tests: push to the remote's main instead of
 calling GitHub), SPARKS_SPLIT, SPARKS_WRITTEN, SPARKS_TRANSCRIPT, SPARKS_PUBLISH, PUBLISH_BIN, OSASCRIPT_BIN, SPARKS_RETRY_WAIT, SPARKS_NOTES (1: ask
 Apple Notes; only sextant-host sets it), SPARKS_VOICEMEMOS (a Voice Memos library folder; set, the
-real app is never started), SPARKS_VM_WAIT (seconds a pass waits for a recording being written; 90).
+real app is never started), SPARKS_VM_WAIT (seconds a pass waits for a recording being written; 90), SPARKS_ACCOUNT (account tool binary for login picking; default: account peer).
 
 Stdlib only, Python 3.9 compatible. Exits 0 unless a *setup* problem needs a human: an
 unreadable inbox or a missing tool is reported and skipped, never retried in a loop.
@@ -163,6 +163,7 @@ import tempfile
 import time
 import unicodedata
 from pathlib import Path, PurePosixPath
+from typing import Dict, Optional
 from urllib.parse import quote
 
 # The core (the regatta module) is found by lib/find_core.py: this checkout, else the config dir's
@@ -187,12 +188,165 @@ def _core_load(name, path):
 gate = _core_load("gate", str(Path(common.__file__).resolve().parent.parent / "bin" / "gate"))
 
 
-def claude_env():
-    """The env for sparks' own `claude -p`: the gate's claude_env (a token login's token too), or, on an older core
-    without it, the environment as before (installed plugins are unpinned)."""
-    if hasattr(gate, "claude_env"):
-        return gate.claude_env()
-    return {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+def _has_caller_login(env: Dict[str, str]) -> bool:
+    """True when the caller already set CLAUDE_CONFIG_DIR or a login token."""
+    if env.get("CLAUDE_CONFIG_DIR"):
+        return True
+    token_vars = getattr(
+        common,
+        "LOGIN_TOKEN_VARS",
+        ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
+    )
+    return any(env.get(k) for k in token_vars)
+
+
+def _account_bin() -> Optional[str]:
+    """Path to lighthouse's `account` CLI (SPARKS_ACCOUNT override, else common.tool)."""
+    if "SPARKS_ACCOUNT" in os.environ:
+        raw = os.environ["SPARKS_ACCOUNT"].strip()
+        return raw or None
+    found = common.tool("account")
+    return str(found) if found else None
+
+
+def _anchor_repo() -> Optional[str]:
+    """Repo path or registry key Sparks files into (vault/OUT git root, else knowledge repo)."""
+    out = CFG.get("out") if "CFG" in globals() else None
+    if out is not None:
+        p = Path(out).expanduser().resolve()
+        for d in (p, *p.parents):
+            if (d / ".git").exists():
+                return str(d)
+        return str(p)
+    repos_path = CFG.get("repos") if "CFG" in globals() else None
+    if not repos_path or not hasattr(common, "read_registry"):
+        return None
+    reg, torn = common.read_registry(repos_path)
+    if torn or not isinstance(reg, dict):
+        return None
+    repos = reg.get("repos") or {}
+    if not isinstance(repos, dict):
+        return None
+    for name, meta in repos.items():
+        if isinstance(meta, dict) and meta.get("knowledge"):
+            projects = CFG.get("projects")
+            if projects:
+                cand = Path(projects).expanduser() / name
+                if (cand / ".git").exists() or cand.exists():
+                    return str(cand.resolve())
+            return str(name)
+    return None
+
+
+def _repo_registry_unreadable() -> bool:
+    """True when the active repo registry exists on disk but fails to parse cleanly."""
+    if not hasattr(common, "registry_unreadable"):
+        return False
+    reg_path = CFG.get("repos") if "CFG" in globals() else common.repos_json()
+    if not reg_path:
+        return False
+    return bool(common.registry_unreadable(reg_path))
+
+
+def _parse_pick_result(returncode: int, stdout: str) -> Optional[str]:
+    """Interpret `account pick --json` output; return picked CLAUDE_CONFIG_DIR ('' for default) or None."""
+    if returncode == 3:
+        try:
+            err_data = json.loads(stdout)
+        except (ValueError, RecursionError):
+            err_data = None
+        skipped = err_data.get("skipped") if isinstance(err_data, dict) else None
+        if isinstance(skipped, list) and any(
+            isinstance(item, list) and len(item) >= 2 and (
+                item[0] == "registry" or "the registry does not read" in str(item[1])
+            )
+            for item in skipped
+        ):
+            stamp("account pick: repo registry unreadable (exit 3) — using the current Claude environment")
+        else:
+            stamp("account pick: no eligible account (exit 3) — using the current Claude environment")
+        return None
+    if returncode == 4:
+        stamp("account registry missing (exit 4) — using the current Claude environment")
+        return None
+    if returncode != 0:
+        stamp(f"account pick failed (exit {returncode}) — using the current Claude environment")
+        return None
+    try:
+        data = json.loads(stdout)
+    except (ValueError, RecursionError):
+        stamp("account pick returned unreadable output — using the current Claude environment")
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("account"), str) or not data["account"]:
+        stamp("account pick returned no account — using the current Claude environment")
+        return None
+    # Only `env` says which CLAUDE_CONFIG_DIR to set: the default row's is {} (the variable must stay
+    # unset, or Claude Code looks for a keychain entry tied to that dir and starts signed out), so an
+    # answer without it is no answer, never a `home` read as a dir.
+    pick_env = data.get("env")
+    if not isinstance(pick_env, dict):
+        stamp("account pick returned unreadable output — using the current Claude environment")
+        return None
+    cfg_dir = pick_env.get("CLAUDE_CONFIG_DIR")
+    if not cfg_dir:
+        return ""
+    if not isinstance(cfg_dir, str):
+        stamp("account pick returned unreadable output — using the current Claude environment")
+        return None
+    return os.path.expanduser(cfg_dir)
+
+
+def _pick_claude_dir() -> Optional[str]:
+    """Ask lighthouse's `account pick` for CLAUDE_CONFIG_DIR; None on fallback (after logging)."""
+    if _repo_registry_unreadable():
+        stamp("account pick: repo registry unreadable — using the current Claude environment")
+        return None
+    acct = _account_bin()
+    if not acct:
+        stamp("account tool not installed — using the current Claude environment")
+        return None
+    anchor = _anchor_repo()
+    cmd = [acct, "pick"] + (["--repo", anchor] if anchor else []) + ["--json"]
+    sub_env = None
+    reg_path = CFG.get("repos") if "CFG" in globals() else None
+    core_repos = common.repos_json() if hasattr(common, "repos_json") else None
+    if reg_path is not None:
+        reg_norm = os.path.normpath(os.path.expanduser(str(reg_path)))
+        core_norm = os.path.normpath(os.path.expanduser(str(core_repos))) if core_repos else None
+        if reg_norm != core_norm:
+            sub_env = dict(os.environ)
+            sub_env["CLAUDE_REPOS_JSON"] = str(reg_path)
+    elif core_repos is not None and "CLAUDE_REPOS_JSON" in os.environ:
+        sub_env = {k: v for k, v in os.environ.items() if k != "CLAUDE_REPOS_JSON"}
+    try:
+        r = subprocess.run(
+            cmd,
+            env=sub_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        stamp("account tool unavailable — using the current Claude environment")
+        return None
+    return _parse_pick_result(r.returncode, r.stdout or "")
+
+
+def claude_env() -> Dict[str, str]:
+    """The env for sparks' own `claude -p`: keep a caller-supplied Claude home or login token;
+    otherwise pick a home via lighthouse's `account pick` and pass it through the gate's
+    claude_env (loading a token login's `.oauth-token`), or fall back on older cores / failure."""
+    env = dict(os.environ)
+    # An older core has no gate.claude_env to load a token row's `.oauth-token`: a picked home
+    # there would start signed out, so such a core keeps the inherited login and picks nothing.
+    if not hasattr(gate, "claude_env"):
+        return {k: v for k, v in env.items() if k != "CLAUDECODE"}
+    if not _has_caller_login(env):
+        picked = _pick_claude_dir()
+        if picked:
+            env["CLAUDE_CONFIG_DIR"] = picked
+    return gate.claude_env(env)
 
 HOME = Path.home()
 # The private values come through the config dir (the design's C3), never a literal here:

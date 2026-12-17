@@ -109,7 +109,10 @@ Google Drive unless the job has Full Disk Access, which TCC grants to the progra
 signed ad hoc. It needs two grants, which `--launcher` names after every build: Full Disk Access,
 and Automation for Notes (only if a config reads Apple Notes). A rebuild loses both, so the build
 runs only when its stamp — the template, both paths and the signing identifier — changes. The job
-runs `sparks --chain` when an inbox changes and every 15 minutes.
+runs `sparks --chain` when an inbox changes and every 15 minutes. For its Claude calls, `sparks`
+asks lighthouse's `account pick --repo` against the vault repo (passing `CLAUDE_CONFIG_DIR` through
+`gate.claude_env()`) unless `CLAUDE_CONFIG_DIR` or a login token is already set, falling back to
+the current environment with a log line when the tool or an eligible login is missing.
 
 **Messages**: want a text when a recording arrives and when it is filed? Point the config's
 `notify` at any command that texts you (a messenger with its own `install.sh` and Messages grant).
@@ -157,6 +160,7 @@ note is still filed.
 | Peer | What Sparks uses | Without it |
 | --- | --- | --- |
 | atlas (`knowledge-commit`) | commits the notes in the vault they were written to | "vault commit: atlas not installed" |
+| lighthouse (`account`) | picks the Claude login for the vault repo when `CLAUDE_CONFIG_DIR` and login tokens are unset | falls back to the current Claude environment with one log line |
 | lighthouse (`publish`) | `"publish": "vault"` copies what the pass wrote to a shared drive | "publish: lighthouse not installed" |
 | a messenger (any command) | `notify`: a text to the owner | no texts |
 | aurora (`weekly-run`) | runs the weekly `/sextant` with its lists, launch check and retry | the module's own runner, which starts no work |

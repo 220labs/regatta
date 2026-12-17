@@ -9,6 +9,11 @@
   `--light` (two or three options, `multiSelect: true`, `"None of these"` chip, whole-label transcript reads,
   unattended refusal) and `--yolo` (recommended sets).
 
+- sparks-login: `sparks` picks its Claude login through lighthouse's `account pick --repo` against
+  its vault/ideas repo, keeps a caller `CLAUDE_CONFIG_DIR` or login token, passes picked homes
+  through `gate.claude_env()` so token logins load `.oauth-token`, and falls back to the current
+  environment with one log line when the tool, registry, or eligible login is absent (`SPARKS_ACCOUNT`
+  override, README, and `check.sh` cases).
 - finish-spine-5k: the weekly pass's knowledge-commit reviewer writes its report to the scratch-folder path its brief
   names and hands back one line; the path is removed before each spawn, and a hand-back whose first line says the write failed and that carries the report is written there; else a non-empty file stands; else, the file missing or empty, a hand-back holding a report is written there; else the review is run again with no path and its final message written there unless it too is an error, empty or one line.
 
