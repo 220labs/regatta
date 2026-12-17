@@ -965,12 +965,13 @@ def brief_held(repo, wt, main, cfg=None):
 HANDED_SLICE = ()
 
 
-UNION_LINE_RE = re.compile(r"\s*(#.*)?|\s*/?(TODO|CHANGELOG)\.md\s+merge=union\s*")
+UNION_LINE_RE = re.compile(r"\s*(#.*)?|\s*/?(TODO|CHANGELOG)\.md\s+merge=union\s*"
+                           r"|\s*(?:\.claude/rules|docs/traps)/traps-\*\.md\s+merge=traps\s*")
 
 
 def union_lines_only(wt, base, tip, path):
     """Whether a branch's change to a .gitattributes only adds blank lines, comments and `TODO.md merge=union` /
-    `CHANGELOG.md merge=union` (todo-md migrate's lines): a merge attribute never makes a binary read as text, so
+    `CHANGELOG.md merge=union`, or the two traps-folder `merge=traps` patterns: a merge attribute never makes a binary read as text, so
     the guard below has nothing to fear from it, and every repo's first `/todo` writes one (the todo-ids
     landing review: one typed /finish per repo otherwise). Any removed line, or any other added line, holds.
     The two versions' lines are compared in order, never a diff's text: a diff header skipped by its
@@ -1031,7 +1032,7 @@ def handed_held(repo, wt, main, cfg=None, slice_=None, branch=None):
     a binary added or changed (the contract's "never a binary"; deleting one lands), a `.gitattributes` the
     branch changes (numstat reads the worktree's attributes, so `*.bin diff` would hide a binary; an
     uncommitted one or `info/attributes` still would: an accident guard, not a wall) bar a root one that only
-    adds the TODO.md / CHANGELOG.md union lines (union_lines_only). The launcher's own gates held here until the
+    adds the TODO.md / CHANGELOG.md union lines or the two traps-folder lines (union_lines_only). The launcher's own gates held here until the
     owner's word of 2026-12-05 (GATES' comment). Paths only, but for that one file's lines: no
     other line of the diff is read, so a stray CR or byte never holds what a typed /finish lands (S2's review).
     A fix branch (fix_branch: BRANCH, else the worktree's own) is also judged by held_slice under its scope's
@@ -2277,7 +2278,8 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
     if unparsed:
         return f"skip: asks ({unparsed[0]}: unparsed diff)"
     # a root .gitattributes that only adds the union lines rides with the records it serves (rule A): a
-    # repo's first `/todo` writes it beside TODO.md (union_lines_only)
+    # repo's first `/todo` writes it beside TODO.md; the traps lines ride too, a merge attribute that never
+    # hides a binary (union_lines_only)
     ua = {p for p in status if p == ".gitattributes" and status[p] in ("A", "M") and union_lines_only(wt, base, tip, p)}
 
     # asks, and rule D — the only start a branch with asks lines can get, bar rule M

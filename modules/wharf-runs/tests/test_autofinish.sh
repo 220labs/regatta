@@ -1442,6 +1442,28 @@ check "$(sed -n 17p "$T/handed-held")" "None" \
 check "$(sed -n 18p "$T/handed-held")" "a .gitattributes change (.gitattributes)" "  any other change to it holds"
 check "$(sed -n 19p "$T/handed-held")" "True False False False False False" \
   "  union_lines_only: the union lines alone pass; an added \`++*.dat diff\`, a removed line, a byte that will not decode, a reorder of the old lines, a line split by \\v hold"
+python3 - "$B/autofinish" <<'PY'
+import importlib.machinery, importlib.util, subprocess, sys, tempfile
+loader = importlib.machinery.SourceFileLoader("af_traps", sys.argv[1])
+spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+old = b"docs/**/*.md merge=keel\n"
+traps = b".claude/rules/traps-*.md merge=traps\ndocs/traps/traps-*.md merge=traps\n"
+with tempfile.TemporaryDirectory() as d:
+    def git(*args):
+        subprocess.run(["git", "-C", d, *args], capture_output=True, check=True)
+    git("init", "-q")
+    for text, msg in ((old, "base"), (old + traps, "traps")):
+        with open(d + "/.gitattributes", "wb") as f:
+            f.write(text)
+        git("add", "-A"); git("commit", "-qm", msg)
+    assert m.union_lines_only(d, "HEAD~1", "HEAD", ".gitattributes")
+for line in ("docs/traps/*.md merge=traps", "docs/**/*.md merge=traps", "TODO.md merge=traps",
+             ".claude/rules/traps-*.md merge=union", ".claude/rules/traps-*.md merge=text",
+             "docs/traps/traps-*.md merge=traps diff"):
+    assert not m.UNION_LINE_RE.fullmatch(line), line
+PY
+check "$?" 0 "the two traps-folder lines land; broader patterns, other drivers (union too) and extra attributes hold"
 out=$(cd "$(wtp bf bf-hook)" && $AF override off 2>&1)
 check "$(echo "$out" | sed -n 1p):$([ -e "$BRIEF" ] && echo there || echo gone)" "the yes at the brief off: $(br bf-hook):gone" "  override off in its worktree removes the yes at the brief"
 

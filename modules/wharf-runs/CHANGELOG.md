@@ -25,6 +25,10 @@
   The check's recorded road decides the hold code, including a fallback from CI; after its two timed waits the queue
   honors that code, cards a person and schedules no CI wake. A recorded CI road keeps its existing wake. The park
   marks itself pending, so the card's `dispatch <branch> --person` resumes the build that stands on the branch.
+- Autofinish accepts additions of the two traps-folder `merge=traps` patterns in `.gitattributes`
+  through the ordinary hand-over road. Other attributes, broader patterns and removed or reordered
+  old lines retain their holds.
+
 - berth-builder-self-vouch (2026-12-16): `berth.fleet_hosts` (and `candidates`' `-antigravity` confinement filter)
   keep a builder-suffixed row under `builders=False` (or `antigravity_takes=False`) only when `me == here()`, never
   when another host judges that row through `dispatch-queue`'s `eligibility(e, me)` (issue [berth-builder-self-vouch]).
