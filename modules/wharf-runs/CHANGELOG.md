@@ -237,6 +237,18 @@
   or `replace`, so replacing an older step cannot restore its typed pin; internal peer pins leave the caller's local
   worktree lock untouched, or restore it after a successful peer call with fallback. `test_autofinish_run.sh` keeps its
   lock fixture's holder alive through slow groups and reaps it after the group and on early exit.
+- check-void-cancel-rerun (2026-12-15): when every required red is a job cancelled before any step ended,
+  `check` reruns the linked Actions runs' failed jobs once and waits within its original CI window, including
+  stale cancellation rows after GitHub accepts the rerun. A second unrun cancellation or refused rerun keeps
+  the existing local fallback (or builder's pending result). Jobs that ran before cancellation are never rerun,
+  and a rerun that fails stays red. Regressions cover run and job links, duplicate rows, green suites beside
+  the cancellation, stale reads, repeat cancellations, refusals, timeouts, and the builder road.
+  Review fixes: stale job links resolve distinct replacement IDs before history is judged, keeping an active
+  rerun pending. Workflow-wide reruns validate nonrequired jobs too, falling back when any candidate ran.
+  Landing review: a run-link status stays pending while the rerun run has not moved past its attempt or holds
+  no finished non-green job of a newer attempt (the poster and the jobs list lag the run); another head's run is never rerun; a replacement job's
+  conclusion is bucketed as every other row; the rerun notice goes to stdout, not the summary; a window that
+  ends after an accepted rerun is the window's end, so `--ci-pending` still says PENDING.
 - clock: helm's scope-console job (`dev.regatta.helm.scope-console`, every 5 min) is a script job by default, so
   `clock check` no longer fails it as an agent-run calendar job (scope-console S3). An overlay that sets its own
   `wharf-runs/clock-scripts` adds the label there before the job is installed.

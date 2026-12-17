@@ -29,7 +29,10 @@ under --builder) with the DIRTY reason named; a vendor build never rebases a /fi
 A required run cancelled whole (every non-green job cancelled by a person or a newer run, or before any step ended:
 check-linux's suites, their logs empty) is no verdict either, never FAILED: no CI verdict, said as such once every
 other required context has ended (PENDING under --builder; builder-ci-only's landing found
-it, 2026-12-02). A job GitHub cancelled past its timeout-minutes (its annotation says so) stays a red.
+it, 2026-12-02). When every red was cancelled before any step ended, check reruns each linked Actions run's failed
+jobs once and keeps waiting inside the same window. A second unrun cancel or a refused rerun takes the existing
+fallback; a job that ran before cancellation is never rerun. A job GitHub cancelled past its timeout-minutes
+(its annotation says so) stays a red.
 Under --ci-pending (CHECK_CI_PENDING, an unattended finish's window in seconds from check's start, CHECK_CI_T0;
 finish-two-phase S1) the wait ends at that window, and once the head is pushed with its PR open (complete() entered) a
 CI with no answer (the window, a refused or timed-out read, a caught error of this helper's own) ends the summary `PENDING CI —
@@ -298,6 +301,8 @@ class CI:
         self.skipped_said = False
         self.retaken = False   # main taken once on a DIRTY PR; a second DIRTY read is no further retake
         self.void_cancels = {}   # (head, name, bucket, link, attempt) -> "<name> (run <id>)", judged once per head
+        self.cancel_jobs = {}   # the jobs behind each cached void cancel, for the narrower unrun-only rerun
+        self.cancel_reruns = {}   # (head, run_id) -> attempt requested once; stale cancelled rows keep waiting
         self.run_attempts = {}   # run_id -> run_attempt from run_going, so a fast rerun misses void_cancels
         self.local_all_passed = False   # complete()'s local inputs all exited 0, set once its whole fold ran
         self.red_judging = False   # a required red read, its void-cancel judgement still going: no ci-local-passed
@@ -660,8 +665,57 @@ class CI:
         except (ValueError, TypeError, AttributeError):
             return False
 
-    def pend_going(self, rows):
-        """The rows, a failed row whose run is still going read as pending (run_going)."""
+    def rerun_job(self, row: dict, head: "str | None") -> dict:
+        """Resolve an accepted rerun's job before history judges an old cancelled check URL.
+        An absent or running replacement is pending; completed replacements supply their own link and verdict."""
+        m = RUN_RE.search(str(row.get("link") or ""))
+        previous = self.cancel_reruns.get((head, m[1])) if m and m[2] else None
+        if previous is None or row.get("bucket") != "cancel":
+            return row
+        try:
+            old = self._api("repos/%s/actions/jobs/%s" % (self.slug, m[2]))
+            jobs = self._pages("repos/%s/actions/runs/%s/jobs?per_page=100" % (self.slug, m[1]), "jobs")
+            newer = [j for j in jobs if isinstance(j, dict) and old.get("name")
+                     and j.get("name") == old["name"] and int(j.get("run_attempt") or 1) > previous]
+            if not newer:
+                return dict(row, bucket="pending")
+            job = max(newer, key=lambda j: (int(j["run_attempt"]), int(j["id"])))
+            link = row["link"][:m.start(2)] + str(job["id"]) + row["link"][m.end(2):]
+            bucket = "pending"
+            if job.get("status") == "completed" and job.get("conclusion"):
+                bucket = ghpoll.bucket(job["conclusion"])   # the table every other row is read by
+            return dict(row, bucket=bucket, link=link)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            raise Unavailable("CI rerun jobs did not read") from None
+
+    def rerun_run(self, row: dict, head: "str | None") -> dict:
+        """A run-link red (check-linux's gather status) of a run this check reran: pending while the run has not
+        moved past the rerun attempt or its newest attempt holds no non-green job. The status poster lags the run, and
+        a run read mid-restart says completed, then queued, within one poll; neither is a verdict on the rerun."""
+        m = RUN_RE.search(str(row.get("link") or ""))
+        if not m or m[2] or row.get("bucket") not in ("fail", "cancel"):
+            return row
+        previous = self.cancel_reruns.get((head, m[1]))
+        if previous is None:
+            return row
+        try:
+            run = self._api("repos/%s/actions/runs/%s" % (self.slug, m[1]))
+            self.run_attempts[m[1]] = run.get("run_attempt")
+            if run.get("status") != "completed" or int(run.get("run_attempt") or 1) <= previous:
+                return dict(row, bucket="pending")
+            jobs = self._pages("repos/%s/actions/runs/%s/jobs?per_page=100" % (self.slug, m[1]), "jobs")
+            # only a finished non-green job of a newer attempt is a verdict: the jobs list can lag the run (an
+            # attempt-1 cancel still listed, or the new attempt's job still queued)
+            if not any(isinstance(j, dict) and j.get("status") == "completed" and j.get("conclusion") not in GREEN
+                       and int(j.get("run_attempt") or 1) > previous for j in jobs):
+                return dict(row, bucket="pending")
+        except (ValueError, TypeError, AttributeError):
+            raise Unavailable("CI rerun run did not read") from None
+        return row
+
+    def pend_going(self, rows, head=None):
+        """Resolve accepted job reruns, then read failed rows whose run is still going as pending (run_going)."""
+        rows = [self.rerun_run(self.rerun_job(r, head), head) for r in rows]
         return [dict(r, bucket="pending") if r.get("bucket") == "fail" and self.run_going(r) else r for r in rows]
 
     def not_started(self, rows, head=None):
@@ -921,7 +975,7 @@ class CI:
         tree = self.git("rev-parse", "HEAD^{tree}")
         if self.git("rev-parse", head + "^{tree}", ok=(0, 128)) != tree:
             return False
-        rows = self.pend_going(self.patient(self.checks, pr["number"], head=head))
+        rows = self.pend_going(self.patient(self.checks, pr["number"], head=head), head)
         groups = [[r for r in rows if r.get("name") == n] for n in self.judged_names(names, rows)]
         green = all(g and all(r.get("bucket") == "pass" for r in g) for g in groups)
         reds = [r for g in groups for r in g if r.get("bucket") in {"fail", "cancel", "skipping"}]
@@ -941,6 +995,7 @@ class CI:
         every red is a void cancel (reusing prior verdicts on this head), or "" when a real red stands."""
         red_keys = {self._red_key(head, r) for r in reds}
         self.void_cancels = {k: v for k, v in self.void_cancels.items() if k[0] == head and k in red_keys}
+        self.cancel_jobs = {k: v for k, v in self.cancel_jobs.items() if k in self.void_cancels}
         fresh = [r for r in reds if self._red_key(head, r) not in self.void_cancels]
         if fresh:
             why = self.red_why(fresh, head)
@@ -1355,13 +1410,13 @@ class CI:
         self.deadline = self.window_end = deadline
         print("check: CI PR #%s, head %s; waiting up to %s min" % (number, head[:12], self.minutes), flush=True)
         while time.monotonic() < deadline:
-            # every call here is a read, tried again after a timeout (patient); run() keeps each
-            # call inside the deadline, and a red read is returned at once, never waited past
+            # Reads are tried again after a timeout (patient); the unrun-cancel rerun write is tried once.
+            # run() keeps each call inside the deadline, and a real red is returned at once.
             if not self.patient(self.same_head, number, head):
                 self.head_moved = True
                 return self.failed("CI head moved or PR closed; rerun check for the current head")
             # Empty REST lists mean no checks yet. Missing contexts wait; an unreadable response is unavailable.
-            rows = self.pend_going(self.patient(self.checks, number, head=head))
+            rows = self.pend_going(self.patient(self.checks, number, head=head), head)
             groups = [[r for r in rows if r.get("name") == n] for n in self.judged_names(names, rows)]
             # A required failure is already a red verdict, even with another context pending
             # or absent. Waiting for both would let a timeout erase it via a local fallback.
@@ -1379,7 +1434,19 @@ class CI:
                     self.red_judging = False
                     if all(g and all(r.get("bucket") in TERMINAL for r in g) for g in groups):
                         self.existing_red = False
-                        raise Unavailable("CI run cancelled whole: %s; rerun it" % cancelled)
+                        if not self.patient(self.same_head, number, head):
+                            self.head_moved = True
+                            return self.failed("CI head moved or PR closed; rerun check for the current head")
+                        accepted = any((head, m[1]) in self.cancel_reruns
+                                       for m in (RUN_RE.search(str(r.get("link") or "")) for r in reds) if m)
+                        try:
+                            retrying = self.rerun_cancelled(reds, head)
+                        except Unavailable as e:
+                            if accepted and _transient_wait(e):
+                                raise   # a rerun accepted on an earlier poll is running: no fallback reason
+                            raise Unavailable("CI run cancelled whole: %s; rerun unavailable (%s)" % (cancelled, e)) from None
+                        if not retrying:
+                            raise Unavailable("CI run cancelled whole: %s; rerun it" % cancelled)
                     # no verdict from it (the newest read wins, so no red an earlier read kept): the other required
                     # contexts are waited for, and a red there stays a red
                     self.existing_red = failed = False
@@ -1490,6 +1557,7 @@ class CI:
                 if any(self.earlier_ran(j, cancels_too=False) for j in jobs) \
                         or self.history_ran(row, head, cancels_too=False):
                     return ""
+                self.cancel_jobs[self._red_key(head, row)] = jobs
                 named.append("%s (run %s)" % (row.get("name"), m[1]))
         except Unavailable as e:
             if _transient_wait(e):
@@ -1505,6 +1573,59 @@ class CI:
         except (ValueError, TypeError, AttributeError):
             return ""
         return "; ".join(dict.fromkeys(named))
+
+    def rerun_cancelled(self, reds: list, head: str) -> bool:
+        """Rerun only unrun cancels, once per run, then wait for a new attempt's verdict. False keeps the old fallback.
+        Validate every job the workflow-wide write can restart, including nonrequired jobs. Cached rows stay pending
+        until the jobs or run attempt advance; invalidating them makes the next poll read the new jobs. The write is never
+        retried after a timeout, since GitHub may already have accepted it."""
+        runs = {}
+        for row in reds:
+            jobs = self.cancel_jobs.get(self._red_key(head, row), [])
+            if not jobs or not all(unrun_cancel(j) for j in jobs):
+                return False
+            m = RUN_RE.search(str(row.get("link") or ""))
+            runs.setdefault(m[1], []).extend(jobs)
+        pending = []
+        try:
+            for run_id, jobs in runs.items():
+                run = self._api("repos/%s/actions/runs/%s" % (self.slug, run_id))
+                if run.get("head_sha") != head:
+                    return False   # gather may link a waited-on older head's run: rerunning it tests that head
+                attempt = int(run.get("run_attempt") or 1)
+                job_attempt = max(int(j.get("run_attempt") or 1) for j in jobs)
+                previous = self.cancel_reruns.get((head, run_id))
+                if previous is not None:
+                    if run.get("status") == "completed" and attempt > previous and job_attempt > previous:
+                        return False   # the rerun was cancelled before starting too
+                elif attempt != 1 or job_attempt != 1:
+                    return False   # already rerun, even by another check or a person
+                elif run.get("status") == "completed":
+                    all_jobs = self._pages("repos/%s/actions/runs/%s/jobs?per_page=100" % (self.slug, run_id), "jobs")
+                    if not all_jobs or any(not isinstance(j, dict) or j.get("status") != "completed" for j in all_jobs):
+                        return False
+                    candidates = [j for j in all_jobs if j.get("conclusion") not in GREEN]
+                    if not candidates or not all(unrun_cancel(j) and int(j.get("run_attempt") or 1) == attempt
+                                                 for j in candidates):
+                        return False
+                    pending.append((run_id, attempt))
+                # A reopened run or a stale job row is no new cancel verdict. Drop its cached judgement so the
+                # next poll sees the newest attempt, including a rerun that completed between two polls.
+                if previous is not None or run.get("status") != "completed":
+                    # a run link's key moves with its attempt (_red_key), but a judgement made from jobs no newer
+                    # than the rerun attempt (a lagging jobs list) must not outlive its poll
+                    stale = previous is not None and job_attempt <= previous
+                    for row in reds:
+                        rm = RUN_RE.search(str(row.get("link") or ""))
+                        if rm[1] == run_id and (rm[2] or stale):
+                            self.void_cancels.pop(self._red_key(head, row), None)
+        except (ValueError, TypeError, AttributeError):
+            return False
+        for run_id, attempt in pending:
+            self.cancel_reruns[head, run_id] = attempt
+            self.gh("run", "rerun", run_id, "--failed")
+            print("check: CI run %s cancelled before any step ended; rerunning failed jobs once" % run_id, flush=True)
+        return True
 
     def owns(self, pr: dict, remote: "str | None") -> str:
         """"" when this caller owns the PR's branch for a retake of main, else why not: an unheld launch's armed

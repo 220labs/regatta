@@ -104,12 +104,17 @@ if a[:1] == ['api'] and len(a) == 2 and a[1].startswith('repos/example/checks/')
         emit(jobs.get(i, ran(i))); sys.exit(0)
     if path.startswith('actions/runs/') and path.split('/')[2].isdigit() and path.count('/') == 2:
         r = path.split('/')[2]
-        emit(dict(id=int(r), status=d.get('run_status', {}).get(r, 'completed'))); sys.exit(0)
+        # the run's head: the PR's unless a case names another (gather may link a waited-on older head's run)
+        run_head = d.get('run_heads', {}).get(r) or d.get('pr_head', d.get('pushed_head', d.get('initial_head'))) \
+            or subprocess.check_output([os.environ['CI_REAL_GIT'], 'rev-parse', 'HEAD'], text=True).strip()
+        emit(dict(id=int(r), status=d.get('run_status', {}).get(r, 'completed'), head_sha=run_head,
+                  run_attempt=d.get('run_attempts', {}).get(r, 1))); sys.exit(0)
     if path.startswith('actions/runs/') and '/jobs?filter=all&per_page=100' in path:
         r = path.split('/')[2]
         emit(dict(jobs=d.get('attempts', {}).get(r, []))); sys.exit(0)
     if path.startswith('actions/runs/') and '/jobs?per_page=100' in path:
         r = path.split('/')[2]
+        if d.get('run_jobs_refused'): sys.exit(1)
         emit(dict(jobs=[jobs.get(i, ran(i)) for i in d.get('run_jobs', {}).get(r, [])])); sys.exit(0)
     if path.startswith('commits/') and '/check-runs?check_name=' in path:
         # every check run of a name on a head (filter=all), its history: none unless a case says
@@ -220,6 +225,54 @@ elif a == ['rest', 'checks']:
     if not d.get('pushed') and not d.get('pre_green'):
         emit([dict(name='mac-tests', bucket='pending', link='')]); sys.exit(0)
     d['polls'] = d.get('polls', 0) + 1; save()
+    if d.get('rerunning') and d.get('rerun_replacements'):
+        # Reruns create new jobs; an old cancelled check URL can linger while its replacement runs or ends.
+        d['rerun_reads'] = d.get('rerun_reads', 0) + 1
+        active = d['rerun_reads'] <= d.get('rerun_active_reads', 0)
+        for r in d['rerunning']:
+            d.setdefault('run_attempts', {})[r] = 2
+            d.setdefault('run_status', {})[r] = 'in_progress' if active else 'completed'
+            d['run_jobs'][r] = [d['rerun_replacements'].get(i, i) for i in d['run_jobs'][r]]
+        for old, new in d['rerun_replacements'].items():
+            job = dict(d['jobs'][old], id=int(new), run_attempt=2,
+                       status='in_progress' if active else 'completed',
+                       conclusion=None if active else d['rerun_outcome'])
+            job['steps'] = [] if job['conclusion'] == 'cancelled' else [dict(name='Set up job', conclusion='success')]
+            d['jobs'][new] = job
+            d.setdefault('check_history', {})[job['name']] = [d['jobs'][old], job]
+        save()
+    elif d.get('rerunning') and d.get('rerun_outcome'):
+        d['rerun_reads'] = d.get('rerun_reads', 0) + 1
+        if d['rerun_reads'] > d.get('rerun_stale_reads', 0):
+            for r in d.pop('rerunning'):
+                d.setdefault('run_attempts', {})[r] = 2
+            if d['rerun_outcome'] == 'green' and d.get('rerun_status_lag'):
+                # the run's jobs are green before gather posts: the status still reads attempt 1's failure
+                d['rows_clear_at'] = d['polls'] + d['rerun_status_lag']
+            elif d['rerun_outcome'] == 'green': d['rows'] = []
+            if d.get('rerun_jobs_lag'):
+                # the run reads attempt 2 before its jobs list does: attempt 1's cancel still listed, or the new
+                # attempt's job still queued, for this many reads
+                d['jobs_due'] = d['polls'] + d['rerun_jobs_lag']
+                if d.get('rerun_jobs_lag_shape') == 'queued':
+                    for job in d.get('jobs', {}).values():
+                        job.update(run_attempt=2, status='queued', conclusion=None, steps=[])
+            else:
+                d['jobs_due'] = d['polls']
+        save()
+    if d.get('jobs_due') and d['polls'] >= d['jobs_due']:
+        d.pop('jobs_due')
+        for job in d.get('jobs', {}).values():
+            job.update(run_attempt=2, status='completed')
+            if d['rerun_outcome'] == 'green' and d.get('rerun_status_lag'):
+                job.update(conclusion='success', steps=[dict(name='suite', conclusion='success')])
+            elif d['rerun_outcome'] == 'red':
+                job.update(conclusion='failure', steps=[dict(name='suite', conclusion='failure')])
+            elif d.get('rerun_jobs_lag_shape') == 'queued':
+                job.update(conclusion='cancelled')
+        save()
+    if d.get('rows_clear_at') and d['polls'] >= d['rows_clear_at']:
+        d['rows'] = []; save()
     if d.get('slow') or d['polls'] <= d.get('slow_polls', 0) or d['polls'] >= d.get('slow_from', float('inf')):
         import time; time.sleep(60)
     if os.environ.get('CI_WAIT_SEEN'): Path(os.environ['CI_WAIT_SEEN']).touch()
@@ -247,6 +300,10 @@ elif a == ['rest', 'checks']:
     if d.get('missing'): rows.pop()
     if d.get('skipped'): rows[0]['bucket'] = 'skipping'
     emit(rows)
+elif len(a) == 4 and a[:2] == ['run', 'rerun'] and a[2].isdigit() and a[3] == '--failed':
+    if d.get('rerun_refused'):
+        print('HTTP 403 ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr); sys.exit(1)
+    d.setdefault('rerunning', []).append(a[2]); save()
 elif a[:2] == ['run', 'view'] and a[2].isdigit() and a[3:4] == ['--log-failed'] and (
         len(a) == 4 or (len(a) == 6 and a[4] == '--job' and a[5].isdigit())):
     if d.get('head_after_log') == 'moved':
@@ -2336,6 +2393,7 @@ First step description.
                 if road == 'builder':
                     self.builder_contract()
                 self.set_state(pr=True, rows=rows, jobs=jobs, run_jobs={'9': run_jobs}, annotations=notes,
+                               rerun_refused=True,
                                attempts={'9': earlier + [jobs['40']]})
                 p = self.run_check(*(('--builder',) if road == 'builder' else ()))
                 summary = (self.out / 'summary').read_text()
@@ -2374,6 +2432,164 @@ First step description.
         p = self.run_check()
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertFalse((self.root / 'local').exists())
+
+    def test_unrun_cancels_rerun_once_then_ci_passes(self):
+        # A run status (check-linux's gather, with 29 green suites), a job row, and duplicate rows of one run.
+        run = 'https://github.com/example/checks/actions/runs/9'
+        unrun = dict(id=36, name='suite (a)', run_id=9, run_attempt=1, status='completed',
+                     conclusion='cancelled', runner_name='linux-1', steps=[dict(name='Set up job', conclusion='cancelled')])
+        for road, rows in (('status', [['fail', run]]), ('job', [['cancel', self.JOB + '36']]),
+                            ('duplicate', [['fail', run], ['cancel', self.JOB + '36']]),
+                            ('two runs', [['fail', run], ['fail', run + '0']]),
+                            ('builder', [['fail', run]]), ('status lags green', [['fail', run]])):
+            with self.subTest(road=road):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                if road == 'builder': self.builder_contract()
+                green = {str(100 + i): dict(id=100 + i, status='completed', conclusion='success') for i in range(29)}
+                jobs, run_jobs = dict(green, **{'36': unrun}), {'9': ['36', *green]}
+                if road == 'two runs':
+                    jobs['37'] = dict(unrun, id=37, run_id=90)
+                    run_jobs['90'] = ['37']
+                self.set_state(pr=True, pushed=True, pre_green=True, rows=rows, jobs=jobs,
+                               run_jobs=run_jobs, rerun_outcome='green',
+                               # the status lag: jobs green at once, the status a further two reads behind them
+                               rerun_stale_reads=0 if road == 'status lags green' else 2,
+                               rerun_status_lag=2 if road == 'status lags green' else 0)
+                m = self.ci_module()
+                if road == 'builder': self.env['CHECK_CI_BUILDER'] = '1'
+                rc, tick = self.run_main(m)
+                self.assertEqual(rc, 0)
+                self.assertGreaterEqual(tick, 30)   # stale red rows waited for, not rerun again or fallen back
+                reruns = [e for e in self.events() if e[:3] == ['gh', 'run', 'rerun']]
+                self.assertEqual(reruns, [['gh', 'run', 'rerun', r, '--failed', '--repo', 'example/checks']
+                                          for r in (['9', '90'] if road == 'two runs' else ['9'])])
+                self.assertFalse((self.out / 'ci-unavailable').exists())
+                self.assertFalse((self.root / 'local').exists())
+                self.assertIn('DONE', (self.out / 'summary').read_text())
+                # progress goes to stdout: check_compare reads every summary line as a verdict word
+                self.assertNotIn('rerunning failed jobs once', (self.out / 'summary').read_text())
+
+    def test_unrun_cancel_rerun_keeps_its_window_and_verdict(self):
+        run = 'https://github.com/example/checks/actions/runs/9'
+        unrun = dict(id=36, name='suite (a)', run_id=9, run_attempt=1, status='completed', conclusion='cancelled', steps=[])
+        for outcome, want in (('cancelled', 75), ('red', 1), ('stale', 75), ('refused', 75), ('timeout', 75),
+                              ('other head', 75)):
+            with self.subTest(outcome=outcome):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.set_state(pr=True, pushed=True, rows=[['fail', run]], jobs={'36': unrun}, run_jobs={'9': ['36']},
+                               rerun_outcome=outcome if outcome in ('cancelled', 'red') else '',
+                               rerun_refused=outcome == 'refused',
+                               run_heads={'9': 'f' * 40} if outcome == 'other head' else {})
+                m = self.ci_module()
+                from unittest.mock import patch
+                real = m.CI.gh
+                writes = []
+                def gh(ci, *args, **kwargs):
+                    if args[:2] == ('run', 'rerun'):
+                        writes.append(args)
+                        if outcome == 'timeout': raise m.Timeout('command could not answer: gh run rerun (timed out)')
+                    return real(ci, *args, **kwargs)
+                with patch.object(m.CI, 'gh', gh):
+                    rc, tick = self.run_main(m)
+                self.assertEqual(rc, want)
+                self.assertEqual(writes, [] if outcome == 'other head' else [('run', 'rerun', '9', '--failed')])
+                if outcome == 'other head':
+                    self.assertIn('rerun it', (self.out / 'ci-unavailable').read_text())
+                if outcome == 'stale':
+                    self.assertEqual(tick, 60)   # the rerun never restarts the one-minute wait window
+                    self.assertIn('no CI verdict within --ci-wait', (self.out / 'ci-unavailable').read_text())
+                elif want == 75:
+                    self.assertIn('CI run cancelled whole:', (self.out / 'ci-unavailable').read_text())
+                for path in (self.out / 'summary', self.out / 'ci-unavailable'):
+                    if path.exists(): self.assertNotIn('fakekey', path.read_text())
+
+    def test_unrun_cancel_rerun_reads_through_a_lagging_jobs_list(self):
+        # The run reads attempt 2 before its jobs list does: a stale attempt-1 cancel or a queued attempt-2 job is no
+        # verdict, so a real red still says FAILED and an unfinished green rerun is waited for (the landing review)
+        run = 'https://github.com/example/checks/actions/runs/9'
+        unrun = dict(id=36, name='suite (a)', run_id=9, run_attempt=1, status='completed', conclusion='cancelled', steps=[])
+        for outcome, shape, want in (('red', 'stale', 1), ('green', 'queued', 0)):
+            with self.subTest(outcome=outcome, shape=shape):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.set_state(pr=True, pushed=True, rows=[['fail', run]], jobs={'36': unrun}, run_jobs={'9': ['36']},
+                               rerun_outcome=outcome, rerun_jobs_lag=1, rerun_jobs_lag_shape=shape,
+                               rerun_status_lag=2 if outcome == 'green' else 0)
+                rc, tick = self.run_main(self.ci_module())
+                self.assertEqual(rc, want)
+                self.assertEqual(len([e for e in self.events() if e[:3] == ['gh', 'run', 'rerun']]), 1)
+                self.assertFalse((self.root / 'local').exists())
+
+    def test_stale_cancel_links_resolve_distinct_rerun_jobs(self):
+        unrun = dict(id=36, name='mac-tests', run_id=9, run_attempt=1,
+                     status='completed', conclusion='cancelled', steps=[])
+        for outcome, want in (('active', 75), ('success', 0), ('failure', 1), ('cancelled', 75)):
+            with self.subTest(outcome=outcome):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.set_state(pr=True, pushed=True, rows=[['cancel', self.JOB + '36']],
+                               jobs={'36': unrun}, run_jobs={'9': ['36']}, rerun_replacements={'36': '37'},
+                               rerun_active_reads=99 if outcome == 'active' else 2, rerun_outcome=outcome)
+                rc, tick = self.run_main(self.ci_module())
+                self.assertEqual(rc, want)
+                self.assertEqual(tick, 60 if outcome == 'active' else 45)
+                state = json.loads(self.state.read_text())
+                self.assertEqual(state['jobs']['36'], unrun)   # the old job never becomes the replacement
+                self.assertEqual(state['rows'], [['cancel', self.JOB + '36']])   # gh keeps the stale URL
+                self.assertEqual([e for e in self.events() if e[:3] == ['gh', 'run', 'rerun']],
+                                 [['gh', 'run', 'rerun', '9', '--failed', '--repo', 'example/checks']])
+                # a fallback writes no summary here (the rerun notice goes to stdout)
+                summary = (self.out / 'summary').read_text() if (self.out / 'summary').exists() else ''
+                if outcome == 'failure':
+                    self.assertIn('FAILED', summary)
+                else:
+                    self.assertNotIn('FAILED', summary)
+                if outcome == 'active':
+                    self.assertIn('no CI verdict within --ci-wait', (self.out / 'ci-unavailable').read_text())
+                elif outcome == 'cancelled':
+                    self.assertIn('CI run cancelled whole:', (self.out / 'ci-unavailable').read_text())
+
+    def test_job_link_rerun_validates_nonrequired_jobs(self):
+        unrun = dict(id=36, name='mac-tests', run_id=9, run_attempt=1,
+                     status='completed', conclusion='cancelled', steps=[])
+        for outcome in ('cancelled', 'failure', 'in_progress', 'unreadable', 'unrun'):
+            with self.subTest(outcome=outcome):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                other = dict(unrun, id=37, name='optional', conclusion=outcome,
+                             steps=[dict(name='Set up job', conclusion='success')])
+                if outcome == 'in_progress': other.update(status=outcome, conclusion=None)
+                if outcome == 'unrun': other.update(conclusion='cancelled', steps=[])
+                self.set_state(pr=True, pushed=True, rows=[['cancel', self.JOB + '36']],
+                               jobs={'36': unrun, '37': other}, run_jobs={'9': ['36', '37']},
+                               run_jobs_refused=outcome == 'unreadable', rerun_outcome='green')
+                rc, _ = self.run_main(self.ci_module())
+                self.assertEqual(rc, 0 if outcome == 'unrun' else 75)
+                self.assertEqual(sum(e[:3] == ['gh', 'run', 'rerun'] for e in self.events()),
+                                 1 if outcome == 'unrun' else 0)
+                self.assertTrue(any(e[:2] == ['gh', 'api'] and '/jobs?per_page=100' in e[2]
+                                    for e in self.events()))
+                if outcome != 'unrun':
+                    self.assertIn('CI run cancelled whole:', (self.out / 'ci-unavailable').read_text())
+
+    def test_ran_cancels_or_second_attempts_are_never_rerun(self):
+        run = 'https://github.com/example/checks/actions/runs/9'
+        unrun = dict(id=36, name='suite (a)', run_id=9, run_attempt=1, status='completed', conclusion='cancelled', steps=[])
+        ran = dict(unrun, steps=[dict(name='Set up job', conclusion='success')])
+        for road, job, attempt, other in (('person', ran, 1, None), ('mixed', unrun, 1, ran),
+                                        ('mixed contexts', unrun, 1, ran),
+                                        ('second with stale run', dict(unrun, run_attempt=2), 1, None),
+                                        ('second', dict(unrun, run_attempt=2), 2, None)):
+            with self.subTest(road=road):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                jobs = {'36': job}
+                if other: jobs['37'] = dict(other, id=37)
+                rows, run_jobs = [['fail', run]], {'9': list(jobs)}
+                if road == 'mixed contexts':
+                    rows.append(['cancel', self.JOB.replace('/9/', '/10/') + '37'])
+                    run_jobs['9'] = ['36']
+                self.set_state(pr=True, pushed=True, rows=rows, jobs=jobs,
+                               run_jobs=run_jobs, run_attempts={'9': attempt})
+                rc, _ = self.run_main(self.ci_module())
+                self.assertEqual(rc, 75)
+                self.assertFalse(any(e[:3] == ['gh', 'run', 'rerun'] for e in self.events()))
 
     def test_a_cancel_waits_for_the_other_contexts(self):
         # a context cancelled whole is no verdict, but another still running is waited for: its red stays a red

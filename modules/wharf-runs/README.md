@@ -746,7 +746,12 @@ PR rebased onto origin/main and pushed with a lease on the head it read, a build
 the new head, a conflict aborted and `FAILED`; under `--ci-no-merge` it is `FAILED main moved; …`; anyone else's PR falls
 back (or `PENDING CI`) with the DIRTY reason named. A required run cancelled whole (every failed job `cancelled` by a person, a newer run or before any step ended; one GitHub cut at its timeout-minutes
 stays red), once every other required context has ended, is no
-verdict, never `FAILED` (dirty-pr-ci-wait, 2026-12-03). Before falling back, `check` asks `headroom check --no-log`:
+verdict, never `FAILED` (dirty-pr-ci-wait, 2026-12-03). If every red was cancelled before any step ended,
+`check` reruns the linked Actions runs with `gh run rerun <id> --failed` once and keeps waiting within the
+original window. It validates every non-green job in each workflow, including nonrequired jobs, before rerunning.
+Stale job links after an accepted rerun stay pending until the replacement job supplies a verdict. A second unrun cancellation,
+a refused rerun, or a job that ran before cancellation keeps the existing fallback (`PENDING CI` under
+`--builder`); a rerun that runs and fails stays `FAILED`. Before falling back, `check` asks `headroom check --no-log`:
 on a host over its memory limits (exit 3) it runs no local line, prints `check: CI unavailable (<why>) and this host has
 no room (<reason>); no local fallback`, ends the summary `INTERRUPTED 0/0 by no room — …` and exits 75 (neither pass nor
 red: run `check` again later); room, or a headroom that cannot tell, falls back as before. `--local` and the local-only options (`--only`, `--full`, `--fresh`, `--builder`) never ask. Guarded repos and confidential ones (the core's `fenced_scopes`), an unreadable scope registry,
