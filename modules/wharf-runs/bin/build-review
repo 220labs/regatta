@@ -7267,12 +7267,30 @@ def park_asker(wt, rel, iid):
     return ""
 
 
-def parked(wt, branch, session="", repo=None):
+def park_fix_order(p, rel, iid, want):
+    """Print A's fix order, selecting a newer progress section when the branch holds one after the item."""
+    # a progress round park dispatched after this answer appends a newer section below the item: that one holds
+    # the findings left now, never the asked loop's above it
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except OSError:
+        raw = ""
+    at = re.search(r"^\s*-\s+\*\*%s\s*[—–-]\s*%s" % (re.escape(iid), re.escape(want)), raw, re.M)
+    newer = at and re.search(r"^#{2,3} Build fix round\b", raw[at.end():], re.M)
+    print("build-review: one more fix round (%s %s, answered A): fix the findings in the %s on this branch, then "
+          "run the review loop as the prompt says (a new cap; the branch's divergence count runs on); a further "
+          "cap dispatches another round only while its count falls, within the ceiling, else parks again" % (
+              rel, iid, "newest Build fix round section, below it" if newer else
+              "Build fix round section above it"))
+    return 0
+
+
+def parked(wt, branch, session="", repo=None, vendor=False):
     """`parked`: what the owner's answer to the branch's newest Cap park item tells the run it starts (the third run's
     verifier: nothing carried out B or C, and any answer resumes a run of the branch). Exit 0 with what to do and, for
     C, the line to end on; 2 the item stands open or its answer reads as none; 3 no Cap park item in the brief. REPO
     (the `--read` call's main checkout): on A or B, also the wake line (wake_line) the attended session that holds the
-    owner's answer runs to start that run."""
+    owner's answer runs to start that run. VENDOR accepts A alone; B and C stay on the Claude road and record no take."""
     p, _ = park_brief(wt, branch)
     if not p.is_file():
         print("build-review: no Cap park item: the branch holds no brief", file=sys.stderr)
@@ -7325,7 +7343,7 @@ def parked(wt, branch, session="", repo=None):
         if whose:
             print("build-review: %s %s" % (rel, whose), file=sys.stderr)
             return 2
-        if session:
+        if session and (not vendor or kind == "fix"):
             # recorded once read as the owner's, so the run it starts, if it prepares and stops, finds it again
             asker = park_asker(wt, rel, iid)   # from=: the loop park binds the next comparison to; unread, it asks
             _, why = append(wt, branch, "build-review: %s %s's answer taken (%s)" % (rel, iid, kind),
@@ -7334,26 +7352,16 @@ def parked(wt, branch, session="", repo=None):
             if why:
                 print("build-review: the taken answer was not recorded (%s): a restore of the brief may ask it again"
                       % why, file=sys.stderr)
+    if vendor and kind != "fix":
+        print("build-review: answered %s: a Claude run acts on this Cap park answer" % letter, file=sys.stderr)
+        return 2
     if repo and kind in ("fix", "split"):
         # a taken answer has woken its run already: a second dispatch would start the round, or the redo seed, again
         # (round 2's verifier)
         print(wake_line(wt, branch, repo) if not taken else
               "build-review: %s %s's answer was taken already, so its run has started: nothing to wake" % (rel, iid))
     if kind == "fix":
-        # a progress round park dispatched after this answer appends a newer section below the item: that one holds
-        # the findings left now, never the asked loop's above it
-        try:
-            raw = p.read_text(encoding="utf-8")
-        except OSError:
-            raw = ""
-        at = re.search(r"^\s*-\s+\*\*%s\s*[—–-]\s*%s" % (re.escape(iid), re.escape(want)), raw, re.M)
-        newer = at and re.search(r"^#{2,3} Build fix round\b", raw[at.end():], re.M)
-        print("build-review: one more fix round (%s %s, answered A): fix the findings in the %s on this branch, then "
-              "run the review loop as the prompt says (a new cap; the branch's divergence count runs on); a further "
-              "cap dispatches another round only while its count falls, within the ceiling, else parks again" % (
-                  rel, it["id"], "newest Build fix round section, below it" if newer else
-                  "Build fix round section above it"))
-        return 0
+        return park_fix_order(p, rel, iid, want)
     if kind == "split":
         print("build-review: split and redo (%s %s, answered B): change no code on this branch. Write a brief for a "
               "design pass that splits the step (from the brief and its Build fix round findings), hand it to pickup: "
@@ -7646,6 +7654,7 @@ def main(argv):
     pa.add_argument("--dry", action="store_true")
     pd = sub.add_parser("parked")
     pd.add_argument("worktree")
+    pd.add_argument("--vendor", action="store_true", help="accept only answer A's fix round; B and C exit 2 without recording a take")
     pd.add_argument("--read", action="store_true", help="a read: no round-ref sync, no taken record (run-vendor); origin's round ref peeked, the wake line printed; exit 2 adds PARKED_STANDS's line")
     ht = sub.add_parser("hit")
     ht.add_argument("worktree")
@@ -8032,7 +8041,7 @@ def main(argv):
         # pre-flight asks it with --read, which records nothing and syncs no round ref (round 2's verifier), reading
         # origin's as peeked (origin_trailers)
         rc = parked(a.worktree, branch, "" if a.read else os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
-                    repo if a.read else None)
+                    repo if a.read else None, vendor=a.vendor)
         if a.read and rc == 2:
             print(PARKED_STANDS)
         return rc

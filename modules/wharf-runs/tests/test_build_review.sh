@@ -4694,12 +4694,20 @@ last=$(printf '%s\n' "$out" | tail -1); has "$last" "nothing to do: the owner st
 check "$(kind "$last")" "waiting" "  a closing line dispatch-rc ends the run on"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.unrelayed_ask(sys.argv[2]))' "$B/../../regatta/hooks" "$last")" "None" \
   "  and no ask the Stop check would block on"
+out=$(CLAUDE_CODE_SESSION_ID=capvendorC br parked --read --vendor "$PW"); check "$?" "2" "answered C on a vendor: refused"
+has "$out" "build-review: parked: a Cap park item stands" "  the Claude-only preflight marker"
 pkrepo capsplit; W11="$T/wt-capsplit"; capped "$W11" pk20; PARK_RC=2 PARK_OUT="dispatch: no" CLAUDE_CODE_SESSION_ID=pk20 br park "$W11" >/dev/null
 pans "$W11/docs/handoff/2026-11-20-capsplit.md" D1 B; out=$(br parked "$W11"); check "$?" "0" "answered B: exit 0"
 has "$out" "pickup seed capsplit-redo --file <brief> --beside claude/laptop/2026-11-20-capsplit" "  the split road: a seed, no code"
+out=$(CLAUDE_CODE_SESSION_ID=capvendorB br parked --vendor "$W11"); check "$?" "2" "answered B on a vendor: refused"
+check "$(git -C "$W11" log --format=%B refs/build-review/claude/laptop/2026-11-20-capsplit | grep -c 'park-taken.*session=capvendorB')" "0" "  no taken receipt for the refused B"
 pkrepo capfix; W12="$T/wt-capfix"; capped "$W12" pk21; PARK_RC=2 PARK_OUT="dispatch: no" CLAUDE_CODE_SESSION_ID=pk21 br park "$W12" >/dev/null
-pans "$W12/docs/handoff/2026-11-20-capfix.md" D1 A; out=$(br parked "$W12"); check "$?" "0" "answered A: exit 0"
+pans "$W12/docs/handoff/2026-11-20-capfix.md" D1 A; out=$(br parked --read "$W12"); check "$?" "0" "answered A: exit 0"
 has "$out" "one more fix round" "  the fix round's order"
+out=$(br parked --read --vendor "$W12"); check "$?" "0" "answered A on a vendor preflight: accepted"
+has "$out" "Build fix round section above it" "  the section to fix"
+out=$(CLAUDE_CODE_SESSION_ID=capvendorA br parked --vendor "$W12"); check "$?" "0" "answered A on a vendor build: accepted"
+check "$(git -C "$W12" log --format=%B refs/build-review/claude/laptop/2026-11-20-capfix | grep -c 'park-taken.*pick=fix.*session=capvendorA')" "1" "  recorded as taken by the vendor session"
 pkrepo capcond; W60="$T/wt-capcond"; capped "$W60" pk60; PARK_RC=2 PARK_OUT="dispatch: no" CLAUDE_CODE_SESSION_ID=pk60 br park "$W60" >/dev/null
 pans "$W60/docs/handoff/2026-11-20-capcond.md" D1 "A - once the notes are out"; out=$(br parked "$W60"); check "$?" "2" "answered A with a condition, unjudged: the cap park stands"
 judged "$W60/docs/handoff/2026-11-20-capcond.md" D1; out=$(br parked "$W60"); check "$?" "0" "  under intake's judged line it reads A (keel-letter-condition)"

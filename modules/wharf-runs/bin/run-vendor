@@ -429,30 +429,8 @@ def redesign_stands(wt):
         r.returncode, r.stderr.strip()[-200:])
 
 
-# build-review's PARKED_STANDS: the line `parked --read` adds to its exit 2 once it judged an item open (StandsPreflightTests
-# holds the two equal)
-PARKED_STANDS = "build-review: parked: a Cap park item stands"
-
-
-def parked_stands(wt):
-    """Why a vendor build may not take this branch now, or None: a Cap park item stands in its brief (build-review
-    parked, exit 0, or 2 with its PARKED_STANDS line), whose answer only dispatch's build prompt reads: B and C change no code, and an open one waits
-    for the owner, so a Claude run takes it, as a standing Redesign? question does (build-cap-park's round 2 verifier:
-    a resumed run's coin could draw a vendor arm that built against an owner's C)."""
-    r = subprocess.run([sys.executable, str(v.HERE / "build-review"), "parked", "--read", str(wt)], capture_output=True, text=True)
-    if r.returncode == 3:   # no Cap park item; any other exit (1 is an uncaught error's) falls back
-        return None
-    # exit 2 is an open item only with build-review's own line for it (PARKED_STANDS): where()'s "no git checkout"
-    # and an argparse error exit 2 too, having judged nothing (the landing review)
-    stands = r.returncode == 0 or (r.returncode == 2 and PARKED_STANDS in r.stdout.splitlines())
-    if not stands:
-        # a crash is no Cap park item: its own words, so dispatch's Claude-only match (run_vendor) leaves it an arm
-        # fault while a draw stands, and a broken build-review trips the host's breaker instead of every draw going to Opus
-        # stderr's last line alone: dispatch reads the verdict as one line (a traceback's head would replace it)
-        return "build-review parked could not judge the branch (exit %d: %s): a Claude run judges it" % (
-            r.returncode, (r.stderr.strip().splitlines() or [""])[-1][-200:])
-    return "a Cap park item stands in the branch's brief (build-review parked exit %d): a Claude run acts on it" % (
-        r.returncode)
+PARKED_STANDS = v.PARKED_STANDS
+parked_stands = v.parked_stands
 
 
 def record_arm_model(record_path, cli):
@@ -1580,6 +1558,12 @@ def run(a):
                 # split (S8), takes the same road here: this launcher marks no step and writes no split, so the owner
                 # judges a vendor build's split (`redesign` writes the item for any armed hit, `end` takes diverging)
                 raise Diverging(out.strip())
+            if args[0] == "parked":
+                if rc == 3:   # no Cap park item: the original build task
+                    return ""
+                if rc:
+                    raise ForNow("the Cap park answer changed since preflight: a Claude run judges it (%s)" %
+                                 (err.strip() or out.strip())[-300:])
             if rc:
                 error = v.Held if args[0] == "prepare" else v.Refused
                 raise error("build-review %s: %s" % (args[0], err.strip() or out.strip()))
@@ -2268,8 +2252,13 @@ def run(a):
             env["DISPATCH_BRIEF"] = first_brief
             name, addr = vendor_identity(a.cli)
             title = v.common.session_name(build_verb(v, brief), state["topic"])
+            # Re-read under the build's lock, recording A as taken with br_call's fallback git identity.
+            park_order = br_call("parked", "--vendor", str(wt))
+            task = ("Fix only the findings in the brief's Build fix round section, following the owner's Cap park answer. "
+                    + park_order + "\n\nRead the brief at %s." % brief.relative_to(wt) if park_order else
+                    "Build the task in the brief at %s." % brief.relative_to(wt))
             prompt = ("%s\n\n"
-                      "Build the task in the brief at %s. Read it, AGENTS.md and the trap files its Traps index names (`.claude/rules/traps-*.md`) for the paths you touch, "
+                      "%s Read it, AGENTS.md and the trap files its Traps index names (`.claude/rules/traps-*.md`) for the paths you touch, "
                       "with your own tools before editing. Work only here on %s. You are unattended; "
                       "decide routine details; leave an unresolved decision as a committed D-item and make your last line "
                       "start WAITING FOR, naming the doc and the D-item (only then: a finished build ends on its summary, or on its last step with the hand-over line below; never WAITING FOR the "
@@ -2286,7 +2275,7 @@ def run(a):
                       "it saves its intent, curates and rebases with a raw backup and an exact publication lease "
                       "before each whole review, then runs checks and review rounds. "
                       "Never fetch, merge, rebase, push, run /finish, pr, dispatch, or start other agents. "
-                      % (title, brief.relative_to(wt), branch, name, addr, branch, BUILDER_CUT_RULE))
+                      % (title, task, branch, name, addr, branch, BUILDER_CUT_RULE))
             prompt += FOREGROUND
             if a.cli in ("codex", "antigravity") and v.agybuild.renderrelay.broker_chrome(cli=a.cli):
                 # agybuild.turn and vendorlib.turn name the relay in the turn's KEEL_CHROME and CHROME (renderrelay's header); before the

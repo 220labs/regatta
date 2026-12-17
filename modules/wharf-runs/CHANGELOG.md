@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- answered-park-vendor (2026-12-16): a validated Cap park answer A allows a vendor build, whose task is the brief's
+  Build fix round section and whose session records the answer as taken. B, C, unanswered and unread answers
+  retain the Claude road; preflight records no take. Park helpers keep the launcher and answer reader within
+  the quality gate's file and function limits; the receipt regression leaves the initial A read untaken.
+
 - fence-unsure-is-wait (2026-12-16): dispatch classes an Antigravity pre-flight refused because the owner's fence could
   not say (its routing verdict unavailable, its `limits unknown` forms) as `wait:vendor-owner-unsure`, drawn or typed,
   with this host's hour skip. These pre-start waits never strike builder breakers or mark the step's arm as run; the

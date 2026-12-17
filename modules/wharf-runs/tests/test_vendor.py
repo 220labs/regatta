@@ -3295,6 +3295,44 @@ class VendorTests(unittest.TestCase):
         return cmd(sys.executable, B / "run-vendor", self.wt, "--cli", "codex", "--record", self.record,
                    "--brief", self.brief, "--effort", "xhigh", *flags, env=dict(os.environ, **env))
 
+    def cap_answer(self, answer):
+        br = v.common.load_source("vendor_cap_answer_fixture", B / "build-review")
+        self.brief.write_text("Build it.\n\n## Build fix round 1\n\nFix the remaining finding.\n\n" +
+                              br.park_item(1, "build", 1, "no progress") + "  " + answer + "\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "owner answer").returncode, 0)
+
+    def test_cap_answer_a_builds_the_fix_round_on_vendor(self):
+        self.cap_answer("A")
+        r = self.launch("--preflight")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.audit.exists(), "preflight starts no turn")
+        self.assertNotIn("park-taken", cmd("git", "-C", self.wt, "log", "--all", "--format=%B").stdout)
+        r = self.launch(CLEAN_REVIEWS="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()["outcome"], "clean")
+        prompt = self.calls()[0]["prompt"]
+        self.assertIn("Fix only the findings in the brief's Build fix round section", prompt)
+        self.assertIn("Build fix round section above it", prompt)
+        self.assertIn("answered A", prompt)
+        self.assertNotIn("Build the task in the brief", prompt)
+        receipts = cmd("git", "-C", self.wt, "log", "--format=%B", "refs/build-review/claude/laptop/build").stdout
+        self.assertIn("park-taken item=D1 pick=fix doc=" + str(self.brief.relative_to(self.wt)) +
+                      " session=" + self._testMethodName, receipts)
+        self.assertFalse(Path(os.environ["CLAUDE_AUDIT"]).exists())
+
+    def test_cap_other_answers_refuse_vendor_before_any_turn(self):
+        for answer in ("B", "C", "", "A - only if changed", "anything"):
+            with self.subTest(answer=answer):
+                self.cap_answer(answer)
+                r = self.launch("--preflight")
+                self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+                self.assertIn("a Cap park item stands", r.stderr)
+                read = cmd(sys.executable, B / "build-review", "parked", "--vendor", self.wt,
+                           env=dict(os.environ, CLAUDE_CODE_SESSION_ID="refused-cap-vendor"))
+                self.assertEqual(read.returncode, 2, read.stdout + read.stderr)
+                self.assertFalse(self.audit.exists())
+                self.assertNotIn("park-taken", cmd("git", "-C", self.wt, "log", "--all", "--format=%B").stdout)
+
     def test_build_review_fix_clean(self):
         r=self.launch(); self.assertEqual(r.returncode,0,r.stdout+r.stderr)
         state=json.loads(self.record.read_text())
@@ -13476,7 +13514,7 @@ class AntigravityCheckpointTests(CheckpointCases, unittest.TestCase):
 
 class StandsPreflightTests(unittest.TestCase):
     """run-vendor's two Claude-only reads (build-cap-park's D1 asked for the park one): a Redesign? hit
-    (build-review hit) or a Cap park item (build-review parked) declines a vendor draw; only exit 3 lets it by."""
+    (build-review hit) or a Cap park item other than answered A declines a vendor draw."""
 
     @classmethod
     def setUpClass(cls):
@@ -13495,10 +13533,11 @@ class StandsPreflightTests(unittest.TestCase):
         self.assertIn(verb, seen[-1])
         if verb == "parked":   # a read only: a pre-flight writes no taken record and syncs no round ref
             self.assertIn("--read", seen[-1])
+            self.assertIn("--vendor", seen[-1])
         return why
 
     def test_a_cap_park_item_declines_a_vendor_draw(self):
-        self.assertIn("a Cap park item stands", self.judged(self.rv.parked_stands, 0, "parked"))
+        self.assertIsNone(self.judged(self.rv.parked_stands, 0, "parked"))   # validated A
         stands = self.judged(self.rv.parked_stands, 2, "parked", out=self.rv.PARKED_STANDS + "\n")
         self.assertIn("a Cap park item stands", stands)
         self.assertIn("exit 2", stands)
@@ -13828,8 +13867,9 @@ pick_account() { return 0; }
         return words
 
     def branch_words(self):
-        # a real answer: a Redesign? hit (exit 0), a Cap park item (parked exit 0 or 2)
-        return self.judged_words([(self.rv.redesign_stands, 0, ""), (self.rv.parked_stands, 0, ""),
+        # Three Claude-only refusals: a Redesign? hit and Cap park answers B and C.
+        return self.judged_words([(self.rv.redesign_stands, 0, ""),
+                                  (self.rv.parked_stands, 2, "", self.rv.PARKED_STANDS + "\n"),
                                   (self.rv.parked_stands, 2, "", self.rv.PARKED_STANDS + "\n")])
 
     def unjudged_words(self):

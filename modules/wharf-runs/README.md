@@ -189,7 +189,9 @@ fallback and every automatic vendor failure retry settle the same job; retries u
 backoff, and keep the sole builder eligible after that backoff. Held and review-capped vendor ends park as unfinished; a lifetime cut goes on twice.
 A step parked because its `--after` merge of main conflicted at its start is queued again by any host's sweep once git's dry merge of
 origin's two tips is clean, at most twice a step (queue-no-eat S11).
-Redesign? questions, Cap park items and waiting answers require the Claude build prompt.
+Redesign? questions, Cap park answers B and C, open or unread Cap park items and waiting answers require the Claude build prompt.
+An answered A passes `parked --read --vendor`: the vendor build records it as taken with `parked --vendor`
+and fixes only the findings in the brief's Build fix round section before its review loop.
 Their pre-flight refusals take that same-job fallback as waits even while a builder draw stands; no vendor turn
 ran. A Redesign? question or Cap park item does so for a builder's coin draw only: a vendor typed with
 `--harness`, `--model` or `--effort` keeps its arm fault, which its breaker counts, as before. Host pins remain in force; an entry pinned by

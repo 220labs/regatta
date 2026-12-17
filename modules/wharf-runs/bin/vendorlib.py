@@ -197,6 +197,31 @@ def login_env(cli, wt):
         yield
 
 
+# build-review's PARKED_STANDS: the line `parked --read` adds to its exit 2 once it judged an item open (StandsPreflightTests
+# holds the two equal)
+PARKED_STANDS = "build-review: parked: a Cap park item stands"
+
+
+def parked_stands(wt):
+    """Why a vendor build may not take this branch now: only a validated A or no Cap park item lets it build.
+    B, C and an open or unread answer keep the Claude road; this preflight records no taken answer."""
+    r = subprocess.run([sys.executable, str(HERE / "build-review"), "parked", "--read", "--vendor", str(wt)],
+                       capture_output=True, text=True)
+    if r.returncode in (0, 3):   # answered A, or no Cap park item
+        return None
+    # exit 2 is an open item only with build-review's own line for it (PARKED_STANDS): where()'s "no git checkout"
+    # and an argparse error exit 2 too, having judged nothing (the landing review)
+    stands = r.returncode == 2 and PARKED_STANDS in r.stdout.splitlines()
+    if not stands:
+        # a crash is no Cap park item: its own words, so dispatch's Claude-only match (run_vendor) leaves it an arm
+        # fault while a draw stands, and a broken build-review trips the host's breaker instead of every draw going to Opus
+        # stderr's last line alone: dispatch reads the verdict as one line (a traceback's head would replace it)
+        return "build-review parked could not judge the branch (exit %d: %s): a Claude run judges it" % (
+            r.returncode, (r.stderr.strip().splitlines() or [""])[-1][-200:])
+    return "a Cap park item stands in the branch's brief (build-review parked exit %d): a Claude run acts on it" % (
+        r.returncode)
+
+
 def preflight(cli, model=None, effort="high", wt=None, review=False, check_feature=True):
     try:
         with login_env(cli, wt):
