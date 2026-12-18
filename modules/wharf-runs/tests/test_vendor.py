@@ -10141,6 +10141,7 @@ class AntigravityTests(unittest.TestCase):
         # that does not read is mapped, since its text quotes the owner's value
         rc_mod = importlib.machinery.SourceFileLoader('test_dispatch_rc_why', str(B / 'dispatch-rc')).load_module()
         acct = importlib.machinery.SourceFileLoader('test_account_why', str(B.parents[1] / 'lighthouse/bin/account')).load_module()
+        acct._DRAIN_MODE[:] = [('advise', 'the case pins the static verdict: the sanitizer has no form for the drain line text yet')]
         t = time.time()
         today = time.strftime('%A', time.localtime(t))
         rules_set = [{}, {'week_max': 80, 'window_max': 60}, {'week_hard_max': 85},

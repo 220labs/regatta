@@ -255,7 +255,7 @@ end, a cooldown, paid overage, a ceiling rule that does not read), as do the 5-h
 scope's login, tenancy and Fable's own week, none of which the line touches. The primary is never lifted, whatever its
 overdraw key; `may_overdraw` narrows it (`overdraw: false`) and so does `rules.drain` (registry only): absent or `true` lifts, `false` never, any other value
 lifts nothing, said once. One mode line, `lighthouse/drain` (`mode=on|advise|off`, a host's own line, else `*:`, else
-the shipped `advise`): `off` lifts nothing; `advise` keeps every verdict static and has `pick` log the first lift its
+the shipped `on`, S7): `off` lifts nothing; `advise` keeps every verdict static and has `pick` log the first lift its
 walk would have granted, one `lift` row in the log dir's drain.jsonl per login, kind and grant each DRAIN_LOG_GAP; `on` grants
 it and logs it the same way. A line that does not read is `off`, said once. `account drain-mode` is the trial reader.
 
@@ -5823,7 +5823,7 @@ def _judge(a, lim, t, allow_overage=False, at=None, bar=None, bar_why=None, fini
 
 DRAIN_KEY = "lighthouse/drain"
 DRAIN_MODES = ("on", "advise", "off")
-DRAIN_DEFAULT = "advise"        # the shipped default, and lighthouse's limits file's (S7 turns it on)
+DRAIN_DEFAULT = "on"            # the shipped default, and lighthouse's limits file's (S7, 2026-12-15; advise before)
 DRAIN_TO = {"build": 97, "landing": 99}   # the week a login drains to by its reset, per kind of start
 DRAIN_RATE = 1.5                # week points an hour the line rises at, until S4 publishes each login's recorded burn
 DRAIN_NEED = {"build": 3, "landing": 1}   # week points a start needs: a build with its review, a landing

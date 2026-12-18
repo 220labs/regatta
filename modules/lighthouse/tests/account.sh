@@ -47,6 +47,7 @@ privy
 : > "$(cfg_own regatta/orca-deny)"; echo '~/usage' > "$(cfg_own regatta/log-dir)"   # orca-deny: written empty, as the overlay does, read by nothing since deny-drift
 echo '~/projects' > "$(cfg_own regatta/projects)"; echo privy > "$(cfg_own lighthouse/vault)"
 echo server:server-claude > "$(cfg_own wharf-runs/ssh)"
+printf '*:mode=advise\n' > "$(cfg_own lighthouse/drain)"   # the cases below are the static walk; the shipped default is on (account-drain S7)
 unset CLAUDE_CONFIG_DIR
 P1="$HOME/.claude"; S1="$HOME/.claude-spare"
 mkdir -p "$P1" "$S1"
@@ -4491,7 +4492,7 @@ use "$PA" "10 82"
 check "$(ACCOUNT_NOW=$TUE ALPF --repo "$PR/app" --lend) $(field "['account']") $(field "['overdraw']['lend']")" "0 acct-a True" "held room mode on lends to a finish past its finish lend bar"
 has "$T/out" 'static lend bar 80%' "…held room starts at the finish bar"
 has "$T/out" '1 for a landing' "…and uses landing need and drain_to"
-rm -f "$(cfg_own lighthouse/drain)"
+printf '*:mode=advise\n' > "$(cfg_own lighthouse/drain)"
 python3 -c 'import os; from pathlib import Path; Path(os.environ["HOME"], "usage", "drain-copy.json").unlink()'
 
 # 5. Window pair (window_soft_max / window_hard_max): margin lowers soft, 5h pace lifts soft, hard (default 90) never passed

@@ -53,6 +53,7 @@ class LoginRoad(unittest.TestCase):
                                       home=str(home), email=suffix + "@example.invalid",
                                       rules=dict(week_max=90)))
         self.save_rows()
+        (self.config / "lighthouse/drain").write_text("*:mode=advise\n")   # registry order and own bars; the shipped default is on (S7)
 
     def save_rows(self):
         Path(self.env["ACCOUNTS_FILE"]).write_text(json.dumps(dict(accounts=self.rows)))

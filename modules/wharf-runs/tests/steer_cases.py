@@ -134,12 +134,12 @@ for word_, label in (("off", "mode=off"), (None, "a lighthouse/drain line that d
     rolled, _, why = draw_rolled()
     ok(rolled == base and "steer" not in why and not steer_rows(), "%s: every vendor 1, nothing logged" % label)
 
-# the real reader: lighthouse's account drain-mode, no line here, reads the shipped `advise`
+# the real reader: lighthouse's account drain-mode, no line here, reads the shipped `on`
 os.environ.pop("BUILDERCOIN_ACCOUNT", None)
 DRAIN.unlink(missing_ok=True)
 fresh()
 rolled, _, why = draw_rolled()
-ok(rolled == base and c._STEER[0][1] == "advise", "account's own drain-mode, no lighthouse/drain line: advise, the owner's odds (%s)" % c._STEER[0][1])
+ok(c._STEER[0][1] == "on" and rolled == c.steered(base, {"codex": 4.0, "claude": 0.25}), "account's own drain-mode, no lighthouse/drain line: on, the published weights applied (%s)" % c._STEER[0][1])
 
 COPY.unlink(missing_ok=True)
 mode_tool("on")

@@ -26,6 +26,7 @@
   lead either way (a `similar` filing's, wharf's todo-md), read by `related_of`, the one reader helm's rider pick
   takes through `bin/ops`; the starter's marker, the trusted login and every other gate stand.
 
+- account-drain S7 (`bin/account`, `limits`): the drain line's shipped default is `on` (`lighthouse/drain`'s `mode=` column and `DRAIN_DEFAULT`), where it was `advise`. A host with no `lighthouse/drain` line of its own or a `*:` one now lifts week bars by the clock and walks by pressure (own rows first, the primary last, rows refused for tenancy or scope after the allowed ones, so a skip reason is written only for a row judged before the pick). The owner set the live lines to `on` with `regatta limit set --all` on 2026-12-06, so a host carrying that line keeps its behaviour; a host without one (a new node, a config dir the overlay has not written) moves. `off` and `advise` still read as set, and a line that does not read is still `off`.
 - pr-desk S12 (`ops prs`, `lib/ops_prs.py`): a pull request labelled `no-agent-review`, or with the word in its
   description, is left alone (read as answered, so taking the opt-out away rounds only what comes after; the owner's
   `--round` or go still rounds), and every reply ends with a footer saying how to opt out. A confidential scope fences the

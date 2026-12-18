@@ -19,6 +19,7 @@ lighthouse/overdraw-max  login  -  bin/account week-max {login} --for overdraw
 # them reef moves wharf-runs' run-cap and check-slots by the host's load.
 lighthouse/reef  host*  mode=advise  REEF_HOST={host} bin/reef bounds
 # the drain line's mode (bin/account's header, "The drain line"; account-drain S2, 2026-11-28): `mode=on|advise|off` per
-# host, a `*:` line only in the base file, as reef's. advise, shipped: every verdict static, the lifts the line would grant
-# logged in the host's drain.jsonl; on: granted; off: nothing. A line that does not read is off.
-lighthouse/drain  host*  mode=advise  DRAIN_HOST={host} bin/account drain-mode
+# host, a `*:` line only in the base file, as reef's. advise: every verdict static, the lifts the line would grant
+# logged in the host's drain.jsonl; on: granted; off: nothing. A line that does not read is off. Shipped `on` since
+# account-drain S7 (2026-12-15; `advise` before it): the owner set the line to `on` on the hosts `regatta limit set --all` reached on 2026-12-06.
+lighthouse/drain  host*  mode=on  DRAIN_HOST={host} bin/account drain-mode
