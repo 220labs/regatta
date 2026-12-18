@@ -325,10 +325,27 @@ def developer_dir():
     return _DEVDIR[0]
 
 
+def bundle_of(real):
+    """The `<name>.app` folder REAL runs from as its bundle's executable (`<name>.app/Contents/MacOS/<file>`), else
+    None. The innermost such bundle, so a helper app nested in another is staged alone with its own seal."""
+    parts = real.split(os.sep)
+    for i in range(len(parts) - 3, 0, -1):
+        if parts[i].endswith(".app") and parts[i + 1:i + 3] == ["Contents", "MacOS"] and i + 3 == len(parts) - 1:
+            return os.sep.join(parts[:i + 1])
+    return None
+
+
 def install_of(binary):
     """(the binary's real path, the folder an arm reads it from): the realpath's folder, the CLI's install."""
     real = os.path.realpath(shutil.which(binary) or binary)
     folder = os.path.dirname(real)
+    # A signed app bundle's executable runs only inside its bundle: the signature seals Contents/Info.plist, and macOS
+    # SIGKILLs a lone copy at launch ("invalid Info.plist"). Claude Code ships as `claude.app` under the home folder
+    # since 2.1.350 (2026-12-16), so the home rule below staged the binary alone and every Claude arm on its own user
+    # died at start with exit -9 and an empty log (idea-entry's council, 2026-12-18). The bundle is read whole.
+    app = bundle_of(real)
+    if app:
+        return real, app
     if any(folder == h or folder.startswith(h + os.sep) for h in homes()):
         # a folder in a home (agy's, a user's local bin folder) holds the user's other tools: the arm reads the binary alone (round 4)
         return real, real

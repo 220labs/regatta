@@ -1030,6 +1030,19 @@ t = fence.profile("$T/ib/box", 1, reads=[inst])
 print(inst == real, '(literal "%s")' % real in t, '(subpath "$HD/.local/bin")' in t)
 PY
 )" "True True False" "install_of(): a CLI installed in a home folder is read alone, never its neighbours"
+mkdir -p "$HD/.local/share/tool/versions/tool.app/Contents/MacOS" "$HD/.local/share/tool/versions/tool.app/Contents/_CodeSignature"
+printf 'x' > "$HD/.local/share/tool/versions/tool.app/Contents/MacOS/tool"; chmod +x "$HD/.local/share/tool/versions/tool.app/Contents/MacOS/tool"
+echo plist > "$HD/.local/share/tool/versions/tool.app/Contents/Info.plist"; echo other > "$HD/.local/share/tool/versions/helper"
+ln -s "$HD/.local/share/tool/versions/tool.app/Contents/MacOS/tool" "$HD/.local/bin/bundled"
+check "$(F <<PY
+real, inst = fence.install_of("$HD/.local/bin/bundled")
+print(inst == "$HD/.local/share/tool/versions/tool.app", real.endswith("tool.app/Contents/MacOS/tool"))
+print(fence.bundle_of("/a/x.app/Contents/MacOS/x"), fence.bundle_of("/a/x.app/Contents/Resources/x"), fence.bundle_of("/a/x.app/Contents/MacOS/sub/x"))
+print(fence.bundle_of("/a/o.app/Contents/Frameworks/h.app/Contents/MacOS/h"))
+PY
+)" "True True
+/a/x.app None None
+/a/o.app/Contents/Frameworks/h.app" "install_of(): a CLI that is a signed app bundle's executable (Claude Code since 2.1.350) is read with its whole bundle, never alone: a lone copy is SIGKILLed at launch; its neighbours stay out"
 ln -s /tmp "$T/linkbox"
 check "$(F <<PY
 try:
