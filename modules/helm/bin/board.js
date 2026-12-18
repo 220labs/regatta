@@ -1700,6 +1700,17 @@
     return Object.keys(labels).length ? '<table class="spendt"><tr><td>label</td><td class="r">opened</td><td class="r">closed</td></tr>' + Object.keys(labels).sort().map(function (n) { return '<tr><td>' + esc(n) + '</td><td class="r">' + esc(labels[n].opened) + '</td><td class="r">' + esc(labels[n].closed) + '</td></tr>'; }).join('') + '</table>' :
       '<p class="dim small">No label on this day’s issues.</p>';
   }
+  function dayCompleted(R) {
+    var F = R.fixed;
+    if (!F) return '';
+    return '<div class="rsub">Completed work</div><p class="dim small">' + esc(F.headline) + '</p>' +
+      (F.rows || []).map(function (r) {
+        var u = prUrl(r.pr_url);
+        return '<div class="drcompletion" data-find><span class="rdoc">' + esc(r.kind) + ' · ' + esc(r.ref) + '</span>' +
+          (u ? '<a href="' + esc(u) + '">' + esc(r.title) + '</a>' : esc(r.title)) +
+          '<span class="rdoc">started by ' + esc(r.road) + ' · landing ' + esc(r.landing) + '</span></div>';
+      }).join('');
+  }
   function dayReportHTML() {
     var D = dayReport(), ds = reportDays(), R = reportDay(), h = reportsBar();
     var unread = function (why) { return '<div class="quietday drunread" data-k="drunread">' + art('quietNight', 44) + '<div><b>Unread, not zero.</b> ' + esc(why) + '</div></div>'; };
@@ -1713,7 +1724,7 @@
     if (warn) h += '<p class="drwarn t-bad" data-k="drwarn">' + esc(warn) + '</p>';
     var tabs = [['needs', 'Needs you', C.needs != null ? C.needs : (R.needs || []).length], ['yours', 'Your sessions', C.owner == null ? '–' : C.owner], ['dispatched', 'Dispatched', C.dispatched || 0], ['logbook', 'Logbook', R.logbook && R.logbook.opened ? R.logbook.opened.count : '–']];
     var body = V.rtab === 'needs' ? dayNeeds(R) : V.rtab === 'yours' ? dayYours(R) + dayCounted(R) : V.rtab === 'logbook' ? dayLogbook(R) : dayDispatched(R) + dayCounted(R);
-    h += dayTiles(R) + '<div class="drtabs" data-k="drtabs">' + tabs.map(function (t) { return '<a href="' + dayHref(t[0], V.rf) + '" data-rtab="' + t[0] + '"' + (V.rtab === t[0] ? ' class="on"' : '') + '>' + t[1] + ' <b>' + esc(t[2]) + '</b></a>'; }).join('') + '</div>' +
+    h += dayTiles(R) + '<div class="drcompleted" data-k="drcompleted">' + dayCompleted(R) + '</div>' + '<div class="drtabs" data-k="drtabs">' + tabs.map(function (t) { return '<a href="' + dayHref(t[0], V.rf) + '" data-rtab="' + t[0] + '"' + (V.rtab === t[0] ? ' class="on"' : '') + '>' + t[1] + ' <b>' + esc(t[2]) + '</b></a>'; }).join('') + '</div>' +
       '<div class="drbody" data-k="drbody">' + body + '</div>';
     return h + '<div class="drsrcs" data-k="drsrcs"><div class="rsub">What this report read</div>' + (R.sources || []).map(function (s) {
       return '<div class="rline" data-find><span class="tm' + (s.state === 'ok' ? '' : ' t-bad') + '">' + esc(s.state) + '</span><span>' + esc(s.name) + '<span class="rdoc">' + esc(s.detail) + '</span></span><span></span></div>';

@@ -5641,6 +5641,9 @@ DAY_ALLOW = {
                     "host": _V, "login": _V, "start": _V, "end": _V, "cost_text": _V, "state": _V, "outcome": _V,
                     "pr": _V, "pr_url": _PR_URL}],
     "logbook": {"opened": _LABELLED, "closed": _LABELLED, "open": {"count": _V}},
+    "fixed": {"headline": _V, "state": _V, "unattended": _V, "total": _V, "hidden": _V,
+              "last_week": {"unattended": _V, "total": _V},
+              "rows": [{"kind": _V, "ref": _V, "title": _V, "road": _V, "landing": _V, "pr_url": _PR_URL}]},
 }
 
 

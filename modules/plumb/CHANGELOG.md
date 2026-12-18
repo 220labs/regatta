@@ -2,10 +2,41 @@
 
 ## Unreleased
 
+- `day-report` (S20 review): launching-session fence dependencies survive exclusions and missing owner usage;
+  historical issue fixes query their PR repositories through the existing fence without adding daily session rows.
+  A finish with no recorded end uses its recorded `max_h` (16 hours by default), with the report's one-hour grace.
+- `day-report` (S20 fix round): a typed finish joins its recorded launching session to a vouched owner session,
+  including cold and warm handoffs that end before the merge. A bare `typed` label still proves no person;
+  the launching session remains a fence dependency. TODO freshness also requires FETCH_HEAD's main URL to be
+  origin's, as well as its branch and tracked commit. Cases use the real session → run → merge order and cover
+  rider and duplicate proof collection and marks-only tokens.
+- `day-report`'s landing review (S20): the word `typed` in a finish record is no person by itself (a session
+  may launch `autofinish-run --by typed`), so a typed landing reads only through the owner's vouched `/finish`
+  session spanning the merge; ops' rider (`Closed on proof with …`) and duplicate closes take their lead PR's road;
+  a task run whose reason merely quotes an issue is no fix evidence; the TODO drain trusts FETCH_HEAD only where it
+  fetched main to the ref's own sha, reads move records from main's tip, and says once per repo where a landing did
+  not read (no GitHub remote included); a token made only of `._-+` no longer hides a row.
+- `day-report`'s completed issues join a session's `Issue:` dispatch through its run's own reason to its branch's
+  merged PR (no PR body carries the brief's line), and a run naming the issue whose PR did not read keeps the owner's
+  hand off; stalls_tick's multi-word class moves read `moved on`; ops' re-close after its own reopen follows the PR
+  its current proof names; a folded `/finish` span running long past the merge reads `unplaced`, not typed; and a
+  PR whose landing is not on main is skipped, not read as a failed drain attribution. An S6 reason naming the
+  logbook by its bare name joins too, while a brief that only quotes an `Issue:` line does not; the owner's hand is
+  read only where every host's records read and no pushed commit closed the issue; and the drain reads the repo's
+  configured main (`.claude/workflow.json`) and says unread where that ref was not fetched since the day ended.
 - node-sweep-starved (2026-12-13): `usage-report tick` takes a non-blocking `.tick.lock` per host so overrun
   ticks never stack, lowers its CPU and I/O priority in-process on Linux, and `install.sh --schedule-usage`
   sets `Nice=15` and `LowPriorityIO=true` in the scheduled plist.
 
+- `day-report`'s completed work counts only fixes: a closer's disposition (superseded, a class moved, an
+  episode reset, no longer read) or a not-planned close reads `moved on` and stays out of the fixed share. A
+  merged PR is an issue's fix only on fix evidence (a closing keyword, its run's issue reason, ops' proof, the
+  backlog's `bl-bug-<n>` topic), never a bare mention. A finish that stopped short of the merge, or whose
+  record has no end past STALE, credits no landing; a typed `/finish` and the owner's hand are read only where
+  every host vouches (a host found unasked late, or one a span session on the branch ran on, included); an
+  issue's or TODO item's text naming a host the fence holds or a guarded repo (a punctuated name such as
+  `_notes`, or one inside a longer word such as `_notes.git`, too) is never named. A yard landing reads
+  `unplaced`: the yard writes no run record the report reads.
 - `interruptions` documents when a move preserves an answer's proven date and when it may establish
   a new date, including re-dated memos and changed old answer boxes.
 - `trim advise` judges its `escapes` rail relative to a standing change's `old` cohort or the four-week baseline before
@@ -29,7 +60,45 @@
   improved its rail. In `trim judge`, an escapes rail with no
   cohort to compare masks no other rail (a landing-s1 revert still fires) and only keeps a loosening from `held`.
 
+- `day-report` excludes finishes that never started, keeps newer valid landing evidence ahead of old
+  typed attempts, and requires fallback typed sessions to cover the merge. Completion joins include
+  permitted active repositories outside the TODO registry and normalize GitHub repository identities.
+  Markdown completion rows now distinguish done TODO items from moves to the logbook.
+
+- `day-report` fences each removed TODO item's full text before displaying its shortened title, and
+  includes late-discovered unread hosts when judging absent fix records. Automatic `ship`, `tidy` and
+  `brief` landings count as unattended; branchless typed `/finish` and `/finish --here` use matching
+  repository and recorded-branch evidence.
+
+- `day-report` fences decoded completion fields and withholds historical completion pages when their
+  session or host dependencies cannot be validated. Delayed closures retain fenced typed `/finish --here`
+  evidence; current closer proofs stand independently of optional PR links, and merges before a reopen
+  cannot credit a later closure. TODO drain attribution also verifies earlier rebase-landed commits
+  through their introducing PR and main's ancestry.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
+
+- `day-report` lists completed issues and main's TODO drain by start and landing road, with an unattended
+  closure headline and the preceding week's share (issue loop S20). Qualified issue references, merged PRs,
+  closure proofs and retained run records supply the joins; missing or ambiguous evidence remains unplaced.
+  Fenced fixes count without names, and historical session and host dependencies follow the report's taint checks.
+  Typed `/finish` evidence matches the repository as well as the branch, so another repository's same-named
+  branch cannot change a fix's landing road.
+  A finish that stopped (its closing line waits, or it ended before the merge) proves no landing; the board's
+  passkey land reads typed, autofinish-run's default `override` (a skipper's or the sweep's launch too) unplaced, and a
+  typed `/finish` counts only where one of its own spans covers the merge. A build that lost its claim keeps the
+  owner's hand off its branch, as does a launcher's record-less session on it, or one the fence blanks on a host
+  never read; a builder login's records (`<host>-codex`) vouch for that login alone. Only the
+  owner's login (`helm/mention`) is the owner's hand; a closer's proof is its writer's own form (the queue's sweep,
+  `Cleared …:`, ops' budget "Superseded by #", helloworld's `Published:`, main_check's closing body line, deadman's
+  post-close comment), so the owner's own words never read as one, and ops' "Closed on proof:" whose PR did not join
+  reads unplaced (unread when the PR is outside the fence); stalls_tick's class-moved and reset closes are
+  closers' too. A typed `/finish` under an AI title is read from the finish skill's span on the branch; a lander's fix
+  round says nothing of who started a branch; the owner's hand is read from absent records only where the branch's
+  own host was asked. An
+  issue with no `Repo:` line is judged by its text, not fenced whole; a foreign PR only quoted in a comment spoils
+  no join. The drain reads registered repos cloned on the host, lists no drain repo's PRs, and says unread when
+  the registry is torn.
 
 - `knowledge-numbers` gives `interruptions` 900 s, as `asks` does: reading each document's history before its
   moves took the memo channel to about 4 min warm on a loaded node, close to the old 300 s cut.

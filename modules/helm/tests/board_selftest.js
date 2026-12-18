@@ -905,6 +905,11 @@
       /Guarded repos.*\$2\.00/.test(drb) && /Confidential scopes.*\$7\.00/.test(drb) && /Not read in full: mac-b/.test(txt($('#main .drwarn'))) && document.documentElement.scrollWidth <= w + 1,
       txt($('#main .rbar')) + ' | ' + drt.slice(0, 120) + ' | ' + drb.slice(0, 200) + ' ' + document.documentElement.scrollWidth + '/' + w);
     var drLink = ($('#main .rbar a.rpage') || {}).href, drSrcs = txt($('#main .drsrcs'));
+    var completed = $('#main [data-k="drcompleted"]');
+    read('S20: the day report carries completion roads and the unattended headline, with escaped titles',
+      /Fixed unattended 1 of 2 issues; last week 3 of 4/.test(txt(completed)) && /backlog.*unattended/.test(txt(completed)) &&
+      /todo moved.*clock-moved.*Clock <b>markup<\/b>.*session.*typed/.test(txt(completed)) && !completed.querySelector('b') && document.documentElement.scrollWidth <= w + 1,
+      txt(completed));
     click($('#main .drday[data-day="2026-11-02"]'));
     var drHref = ($('#main .drchips [data-rf="stopped"]') || { getAttribute: function () { return ''; } }).getAttribute('href');
     click($('#main .drtabs [data-rtab="yours"]'));

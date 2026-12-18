@@ -214,6 +214,9 @@ def state(g8=False):
              "owner": [{"name": "Look at the board's clock", "repo": "demo", "host": "mac-a", "start": "10:00", "end": "10:40", "cost_text": "$5.00 ($0.20 effective)", "state": "done", "outcome": "no branch", "started": ["d1"]}],
              "dispatched": [{"id": "d1", "name": "fix-bl-bug-42-the_long_unbroken_topic_name_held_in_one_piece_here", "reason": {"kind": "fix", "ref": "#42", "text": "a clock reads the wrong zone", "by": "the backlog"},
                              "repo": "demo", "host": "mac-a", "login": "acct-a", "start": "11:00", "end": "12:00", "cost_text": "$12.50 ($0.50 effective)", "state": "landed", "outcome": "landed acme/demo#7", "pr": "acme/demo#7", "pr_url": "https://github.com/acme/demo/pull/7"}],
+             "fixed": {"headline": "Fixed unattended 1 of 2 issues; last week 3 of 4", "rows": [
+                 {"kind": "issue", "ref": "acme/logbook#42", "title": "Fix the clock", "road": "backlog", "landing": "unattended", "pr_url": "https://github.com/acme/demo/pull/7"},
+                 {"kind": "todo moved", "ref": "demo: TODO.md " + "[clock-moved]", "title": "Clock <b>markup</b>", "road": "session", "landing": "typed"}]},
              "logbook": {"opened": {"count": 3, "labels": {"bug": 2}}, "closed": {"count": 1, "labels": {"stall": 1}}, "open": {"count": 61}}},
         ]}
     return out

@@ -468,6 +468,8 @@ table.tbl a { color: var(--ink); }
 .rsub { font: var(--t-label); letter-spacing: .09em; text-transform: uppercase; color: var(--graphite); margin: 18px 0 6px; }
 .spendt { width: 100%; border-collapse: collapse; font: 500 14px/20px var(--mono); } .spendt td { padding: 8px 0; border-top: 1px solid var(--rule); }
 .spendt td.r { text-align: right; white-space: nowrap; } .spendt tr.tot td { border-top: 1.5px solid var(--ink); font-weight: 700; }
+.drcompletion { border-top: 1px solid var(--rule); padding: 10px 0; overflow-wrap: anywhere; font: var(--t-meta); }
+.drcompletion .rdoc { display: block; color: var(--graphite); margin: 3px 0; }
 /* the day report (the issue loop's S16): its day switch, tabs and filter chips; rows and tiles are the Reports' own */
 .rbar .rpage { font: var(--t-small); color: var(--flag); white-space: nowrap; }
 .drdays, .drtabs, .drchips { display: flex; gap: 8px; flex-wrap: wrap; }

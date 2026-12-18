@@ -284,6 +284,9 @@
   the Ceiling reads an overlay's `Login: 85` as the login's; the usage chart reads each sample file from its end, in a
   child the render abandons past 20 s (a stalled share); the load chart keeps its last 8 h and a lone sample draws a
   dot; leaving a tab or the Engine room, or pressing Ceiling again, closes the sheet or strip with its draft reset.
+- Reports' Day report shows completed issues and TODO drain with their start and landing roads and the
+  unattended closure headline (issue loop S20), through the report's field and GitHub-link allowlists.
+
 - helmlib's GitHub merged-PR read falls back to a 3000 s recheck, as landed.py's `GH_RECHECK` now says, not 600
   (gh-quota-2: helm's readers on every host spent the machine account's hourly GitHub quota).
 - Retire `helm send --handoff` and its brief-to-blueprint maker (ships-default S5). Explicit blueprint

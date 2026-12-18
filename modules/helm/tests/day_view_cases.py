@@ -142,10 +142,15 @@ kept = open(f20, encoding="utf-8").read()
 j = json.loads(kept)
 j["dispatched"][0].update(pr_url="javascript:alert(1)", extra_field="a field day-report adds later")
 j["owner"][0]["pr_url"] = "https://github.com/acme/demo/pull/7"
+j["fixed"] = {"headline": "Fixed unattended 1 of 2 issues; last week 3 of 4", "state": "ok",
+              "rows": [{"kind": "issue", "ref": "acme/logbook#42", "title": "Fix the clock", "road": "backlog",
+                        "landing": "unattended", "pr_url": "javascript:alert(1)", "branch": "private-branch"}]}
 w(f20, json.dumps(j))
 R = day(board(), "2026-11-20")
 check((R["dispatched"][0].get("pr_url"), "extra_field" in R["dispatched"][0], R["owner"][0].get("pr_url")),
       (None, False, "https://github.com/acme/demo/pull/7"), "only a GitHub pull request's address is a link, and an unlisted field is dropped")
+check((R["fixed"]["headline"], R["fixed"]["rows"][0].get("pr_url"), "branch" in R["fixed"]["rows"][0]),
+      (j["fixed"]["headline"], None, False), "S20: completion rows reach the board through its field and link allowlists")
 w(f20, kept)
 
 print("a stored day that may no longer be shown")
