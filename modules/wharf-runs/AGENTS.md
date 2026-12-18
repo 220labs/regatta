@@ -59,7 +59,7 @@ Read `README.md` first: it is the chart. For an agent:
   fake inboxes only. The peer bundle embeds sources with `ascii()`: Python 3.9 reading a long
   non-ASCII line from stdin fails "Non-UTF-8 code".
 - `yard-node` and `node/` (the yard node's design, S2, 2026-10-22) drive a live host over
-  `ssh <alias> incus …`: in a session `render`, `check` and `--dry-run` only, unless the owner asked.
+  `ssh <alias> incus …` and `yard-node watch` resets a wedged cloud VM from `wharf-runs/nodes/<name>/reset`: in a session `render`, `check`, `watch --dry-run` and `--dry-run` only, unless the owner asked.
   Every private value is a line under `${REGATTA_CONFIG}/wharf-runs/node/`; a template placeholder
   is `@@NAME@@`, and one alone on its line becomes one line per value. `agent.user-data.yaml` names
   nothing of Incus (its suite greps for it): the same file boots a cloud instance. All four files and

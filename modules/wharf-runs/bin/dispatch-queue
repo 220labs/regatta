@@ -17311,6 +17311,7 @@ def cmd_sweep(a, ctx):
             words_tend()
             rotation_tend()   # this host's builder rows on the hosts ref (coin-fixes); never raises
             drain_tend()      # the desk's drain plan copied here for account (account-drain S4); never raises
+            watch_tend()      # cloud-node runner watchdog (yard-node watch --all); never raises
         finally:
             lk.close()
 
@@ -18286,6 +18287,47 @@ def words_tend():
         event("words-started", host=host_name())
     except Exception as x:   # noqa: BLE001 — the queue's pass never fails for it
         event("words-unsent", why="%s: %s" % (type(x).__name__, x))
+
+
+# cloud-node offline runner check: every sweep when a node's `reset` key exists. The stamp is written at a
+# sweep's end, so a sweep shorter than the last would skip a watch at a full SWEEP; two minutes' tolerance.
+WATCH_EVERY = SWEEP - 120
+
+
+def watch_tend() -> None:
+    """Run `yard-node watch --all` detached at most every WATCH_EVERY when a cloud node names a `reset` key.
+
+    Skipped in any agent session or when DISPATCH_WATCH=off. Never raises so queue claims stay isolated.
+    """
+    try:
+        if os.environ.get("DISPATCH_WATCH") == "off" or not (HERE / "yard-node").is_file():
+            return
+        nodes_dir = Path(common.CONFIG) / "wharf-runs" / "nodes"
+        if not nodes_dir.is_dir():
+            return
+        if not any(d.is_dir() and ((d / "reset").exists() or (d / "reset").is_symlink()) for d in nodes_dir.iterdir()):
+            return
+        stamp = qdir() / "watch-at"
+        if stamp.is_file():
+            raw = stamp.read_text().strip()
+            if raw.isdigit() and 0 <= now() - int(raw) < WATCH_EVERY:
+                return
+        if session_unattended() or primary_ff_in_session() or under_claude():
+            return
+        qdir().mkdir(parents=True, exist_ok=True)
+        stamp.write_text(str(now()))
+        logdir().mkdir(parents=True, exist_ok=True)
+        log = logdir() / "yard-watch.log"
+        if log.is_file() and log.stat().st_size > 64 * 1024:
+            log.unlink()
+        with open(log, "a") as lf:
+            lf.write("== %s watch --all\n" % time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now())))
+            lf.flush()
+            subprocess.Popen([sys.executable, str(HERE / "yard-node"), "watch", "--all"], stdin=subprocess.DEVNULL,
+                             stdout=lf, stderr=lf, start_new_session=True)
+        event("watch-started", host=host_name())
+    except Exception as x:  # noqa: BLE001  # cq: broad-except the watch never breaks a sweep, as words_tend
+        event("watch-unsent", why="%s: %s" % (type(x).__name__, x))
 
 
 def rows(all_=False, timeout=30, bad_stores=None, viewed=None):

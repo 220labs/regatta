@@ -182,6 +182,17 @@
   the same way (the key's first non-blank line, as the core reads it), and a new builder row with no row of its own in the
   owner's run-cap table now seeds its cap from the node's own row, as `default_cap` always meant.
 
+- Cloud-node DHCP, OOM, and provider-reset resilience (`node/`, `yard-node watch`, `dispatch-queue` `watch_tend`):
+  `node/net-resilience.sh`, which `yard-node up` applies as root over `sudo -n` (owed, with the line, where sudo
+  asks), writes `KeepConfiguration=dhcp` drop-ins (systemd 255) for every DHCP `.network` unit, adds
+  `yard-node-net-watchdog.timer` (reconfigures links after a lost default route for 10 min, rebooting at most twice in
+  6 h if recovery fails), protects `systemd-networkd` (`OOMScoreAdjust=-900`, `MemoryLow=64M`) and `ssh`
+  (`MemoryLow=64M`), and adds a host swap/zram cushion (`yard-node-swap`, never shared by runner containers whose
+  `--memory-swap` equals `--memory`); `node/runner/ci-setup.sh` caps the runner login's user slice (`MemoryHigh=65%`,
+  `MemoryMax=75%`). `yard-node watch` (`lib/yard_watch.py`, wired into `dispatch-queue`'s sweep via `watch_tend`)
+  resets a configured cloud VM when all its GitHub runners read offline for 30 min while its provider reads it RUNNING
+  and its ssh alias does not connect, logs rows to `yard-watch.jsonl`, saves a 6 h cooldown before each reset, and
+  files a logbook `bug` on a second miss within cooldown.
 - queue-fire-race (2026-12-15): a start word (`mine`, `started`) whose write keeps losing the queue ref's lease to
   other hosts' writes is asked again with a growing jittered pause for up to `START_CONTEND_S` (60 s) and
   `START_LOST_MAX` (6) asks, the whole question re-read each time; an unanswered push keeps its one more ask. Exhausted

@@ -3987,10 +3987,12 @@ ok(unknown["retired"] is None and unknown["rows"] == {} and unknown["unreadable"
 
 # Existing lightweight sweep callers use no context on their early-return paths.
 with patch.object(q, "claims_here", return_value=False), patch.object(q, "home", return_value=None), \
-     patch.object(q, "retirement_view", return_value={}), patch.object(q, "words_tend") as words:
-    ok(q.cmd_sweep(None, None) == 0 and words.called, "a writes-only context-free sweep still tends words")
-with patch.object(q, "_sweep", return_value="fixture"), patch.object(q, "words_tend") as words:
-    ok(q.cmd_sweep(None, None) == "fixture" and words.called, "the context-free sweep wrapper still refreshes and cleans up")
+     patch.object(q, "retirement_view", return_value={}), patch.object(q, "words_tend") as words, \
+     patch.object(q, "watch_tend") as watch:
+    ok(q.cmd_sweep(None, None) == 0 and words.called and watch.called, "a writes-only context-free sweep still tends words and watch")
+with patch.object(q, "_sweep", return_value="fixture"), patch.object(q, "words_tend") as words, \
+     patch.object(q, "watch_tend") as watch:
+    ok(q.cmd_sweep(None, None) == "fixture" and words.called and watch.called, "the context-free sweep wrapper still refreshes and cleans up")
 
 # poll-always's review: a retired host's sweep and the poll's own claim pass boot the pending poll out, and the
 # poll's claim pass samples this host's row (whose --slots publishes) only when it claimed
