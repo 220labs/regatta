@@ -22,4 +22,7 @@ lighthouse/reef  host*  mode=advise  REEF_HOST={host} bin/reef bounds
 # host, a `*:` line only in the base file, as reef's. advise: every verdict static, the lifts the line would grant
 # logged in the host's drain.jsonl; on: granted; off: nothing. A line that does not read is off. Shipped `on` since
 # account-drain S7 (2026-12-15; `advise` before it): the owner set the line to `on` on the hosts `regatta limit set --all` reached on 2026-12-06.
+# A builder user reads it too: dispatch's `arm` reads the steer where a drawn word fires, a builder's claimed run
+# among them (buildercoin's steer_weights), so a builder row left on another mode is named (limit-builder-rows).
+# builders: same
 lighthouse/drain  host*  mode=on  DRAIN_HOST={host} bin/account drain-mode

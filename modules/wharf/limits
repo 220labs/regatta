@@ -18,6 +18,7 @@ wharf/ci-share-jobs  repository  2  bin/ci-provider --key ci-share-jobs
 # lane and merge for the repo's project; a value that does not read is the defaults, said on stderr.
 # group: overhead
 # bounds: one 0-300, xhigh 300-5000, one never above xhigh
+# builders: same
 wharf/review-tiers  project  one=100,xhigh=1000  bin/review-gate limit wharf/review-tiers --project {project}
 # the review loop's bug-filing cap (docs/issue-loop-2026-11-21.md S2, S4, R4): at most this many quiet logbook issues
 # per review loop (`todo-md file --loop`), class A first, the rest one line each in one comment on its first; read at

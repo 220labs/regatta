@@ -21,9 +21,9 @@ row table (login_road.BUILDER_ROWS, bar claude's reserved `-cc`): `<host>-gpt` a
 each has its own live layer: a key
 set on the owner row alone leaves them as they were, and a floor lifted there still held its builders for 25 days
 (`wharf-runs/start-floor`, 2026-11-14 to 12-09). So after a set or unset on an owner row, each of its builder rows
-(one with a road here) that reads another value for the same key and word is named on stderr, unless either value
-is a number (a cap differs per row on purpose): its value, the last
-change of it (when, by whom, old → new, why) and the command that would align it. `--with-builders` writes the same
+(one with a road here) that reads another value for the same key and word is named on stderr, for a key its limits
+file marks `# builders: same` (a number on one too; the per-row caps, which differ on purpose, carry no mark): its
+value, the last change of it (when, by whom, old → new, why) and the command that would align it. `--with-builders` writes the same
 change to those rows in the same call, each with the same --why. A builder row the registry (`lighthouse/hosts`,
 `wharf-runs/features`) knows with no road from here is said, and the call exits 3. `get` and `list --on H` show H's
 builder rows beside it. `preset` neither warns nor takes the flag.
@@ -255,7 +255,8 @@ def module_dirs():
 def table():
     """{key: {shape, default, probe, star, module, alias}} from each module's `limits` file:
     `<key> <shape>[*] <default|-> <probe…>`, the probe run from the module's folder, `{host}` and `{login}`
-    its placeholders. An `# alias: <what>` comment before a key names what `list` marks it an alias of.
+    its placeholders. An `# alias: <what>` comment before a key names what `list` marks it an alias of; a
+    `# builders: same` one says a host's builder users read the key and should read what its owner row does.
     A line it cannot read is said on stderr and skipped."""
     out = {}
     for name, m in module_dirs():
@@ -271,7 +272,7 @@ def table():
                 directives = {}
                 continue
             if l.startswith("#"):
-                directive = re.match(r"^#\s*(alias|group|bounds):\s*(.+)$", l)
+                directive = re.match(r"^#\s*(alias|group|bounds|builders):\s*(.+)$", l)
                 if directive:
                     directives[directive.group(1)] = directive.group(2).strip()
                 continue
@@ -283,7 +284,8 @@ def table():
             out[parts[0]] = {"shape": parts[1].rstrip("*"), "star": parts[1].endswith("*"),
                              "default": None if parts[2] == "-" else parts[2], "probe": parts[3], "module": m,
                              "name": name, "alias": directives.get("alias"),
-                             "group": directives.get("group"), "bounds": directives.get("bounds", "")}
+                             "group": directives.get("group"), "bounds": directives.get("bounds", ""),
+                             "builders": directives.get("builders")}
             directives = {}
             if out[parts[0]]["shape"] == "provider":
                 out[parts[0]].update(shape="login", provider=True)
@@ -1086,59 +1088,73 @@ def reads(host, alias, items):
     return peer_reads(alias, host, items)
 
 
-def show(keys, tab, hosts, fl, rows, project=None, targets=None):
+def show(keys, tab, hosts, fl, rows, project=None, targets=None, added=()):
+    """Read each of HOSTS into ROWS; 1 when a host could not be read or refused a key. A row in ADDED (a builder row a
+    read of its owner row brought in) that fails is a note on stderr, never the exit: the exit answers for the hosts
+    the caller named, so one unreachable builder user never fails reef's or helm's read of the owner row."""
     bad = 0
     for h in hosts:
-        try:
-            got = read_host_keys(h, fl[h], keys)
-        except OSError as e:
-            rows += [(k, h, "?", "could not reach %s: %s" % (h, e)) for k in keys]
-            bad = 1
-            continue
-        # each host's reader's own answer, a peer's included (its checkout through its home file), so a line it
-        # ignores (a cap of 0, a typo, a checkout that predates the layer) shows as what it does, and one it
-        # refuses shows refused (the round-1 review)
-        asked = [k for k in keys if tab[k]["shape"] not in WORD_SHAPES
-                 or (tab[k]["shape"] == "project" and project)]
-        unasked = None
-        try:
-            ans = reads(h, fl[h], [(k, tab[k], project if tab[k]["shape"] == "project" else None) for k in asked])
-        except OSError as e:
-            ans, unasked = {}, "not read back (%s)" % e
-        ans = {k: ans.get(i, (None, unasked)) for i, k in enumerate(asked)}
-        for key in keys:
-            spec = tab[key]
-            layer, base = got[key]
-            v, where = effective(spec, h, layer, base)
-            if spec["shape"] == "project" and project:
-                v = value_for(spec, h, project, layer, base)
-                entries = common.config_entries(target_merge(spec, layer, base) or [])
-                selected = next((w for want in (project, "*") for w, _ in entries if w == want), None)
-                if targets is not None:
-                    targets[key, h] = selected or project
-                live_words = {w or "*" for w, _ in common.config_entries(layer or [])}   # a bare line is `*:` (S5)
-                where = "default" if selected is None else "live" if selected in live_words else "config"
-                if selected == "*":
-                    where += " (*:)"
-                where += " (project %s)" % project
-            rb, why = ans.get(key, (None, None))
-            if why == OLD:
-                # that host reads the config, not the layer: its value column is the config's (the landing review)
-                v, where = effective(spec, h, None, base)
-                if spec["shape"] == "project" and project:
-                    v = value_for(spec, h, project, None, base)   # the project's value, as the other rows show it
-                    where += " (project %s)" % project
-            if rb is not None and canon(rb) != canon(v):
-                where += "; its reader reads %s" % rb
-                v = rb
-            elif why in (OLD, NOKEY, unasked) and why:
-                where += "; " + why   # said, as a peer with no checkout is: the value is written, unread there
-            elif why:
-                where += "; " + why
+        if show_host(keys, tab, h, fl, rows, project, targets):
+            if h not in added:
                 bad = 1
-            elif rb is None and fl[h] is not None and key in asked:
-                where += "; not read back (no regatta checkout there)"
-            rows.append((key, h, v, where))
+            else:
+                say("regatta limit: builder row %s: not read (its line says why); the exit answers for the hosts "
+                    "named alone" % h)
+    return bad
+
+
+def show_host(keys, tab, h, fl, rows, project=None, targets=None):
+    """Read host H into ROWS; 1 when it could not be read or its reader refused a key."""
+    bad = 0
+    try:
+        got = read_host_keys(h, fl[h], keys)
+    except OSError as e:
+        rows += [(k, h, "?", "could not reach %s: %s" % (h, e)) for k in keys]
+        return 1
+    # each host's reader's own answer, a peer's included (its checkout through its home file), so a line it
+    # ignores (a cap of 0, a typo, a checkout that predates the layer) shows as what it does, and one it
+    # refuses shows refused (the round-1 review)
+    asked = [k for k in keys if tab[k]["shape"] not in WORD_SHAPES
+             or (tab[k]["shape"] == "project" and project)]
+    unasked = None
+    try:
+        ans = reads(h, fl[h], [(k, tab[k], project if tab[k]["shape"] == "project" else None) for k in asked])
+    except OSError as e:
+        ans, unasked = {}, "not read back (%s)" % e
+    ans = {k: ans.get(i, (None, unasked)) for i, k in enumerate(asked)}
+    for key in keys:
+        spec = tab[key]
+        layer, base = got[key]
+        v, where = effective(spec, h, layer, base)
+        if spec["shape"] == "project" and project:
+            v = value_for(spec, h, project, layer, base)
+            entries = common.config_entries(target_merge(spec, layer, base) or [])
+            selected = next((w for want in (project, "*") for w, _ in entries if w == want), None)
+            if targets is not None:
+                targets[key, h] = selected or project
+            live_words = {w or "*" for w, _ in common.config_entries(layer or [])}   # a bare line is `*:` (S5)
+            where = "default" if selected is None else "live" if selected in live_words else "config"
+            if selected == "*":
+                where += " (*:)"
+            where += " (project %s)" % project
+        rb, why = ans.get(key, (None, None))
+        if why == OLD:
+            # that host reads the config, not the layer: its value column is the config's (the landing review)
+            v, where = effective(spec, h, None, base)
+            if spec["shape"] == "project" and project:
+                v = value_for(spec, h, project, None, base)   # the project's value, as the other rows show it
+                where += " (project %s)" % project
+        if rb is not None and canon(rb) != canon(v):
+            where += "; its reader reads %s" % rb
+            v = rb
+        elif why in (OLD, NOKEY, unasked) and why:
+            where += "; " + why   # said, as a peer with no checkout is: the value is written, unread there
+        elif why:
+            where += "; " + why
+            bad = 1
+        elif rb is None and fl[h] is not None and key in asked:
+            where += "; not read back (no regatta checkout there)"
+        rows.append((key, h, v, where))
     return bad
 
 
@@ -1165,12 +1181,15 @@ def cmd_list(a, tab, keys):
         return bad
     fl = fleet()
     hosts = hosts_of(a, fl)
+    added = ()
     if a.on:   # a host's builder rows are its own (limit-builder-rows): read beside it, never left out of a read of it
+        named = hosts
         hosts, gone = with_builder_rows(hosts, fl)
+        added = [h for h in hosts if h not in named]   # shown, but the exit answers for the named hosts alone
         for b in gone:
             say("regatta limit: builder row %s has no road from here: its value is unread" % b)
     rows, targets = [], {}
-    bad |= show(keys, tab, hosts, fl, rows, a.project, targets)
+    bad |= show(keys, tab, hosts, fl, rows, a.project, targets, added)
     # each value's last change beside it (limit-history): the fleet's rows read once, the overlay once per key
     hist, notes, _ = fleet_rows(fl)
     for n in notes:
@@ -1534,7 +1553,11 @@ def builder_drift(key, spec, fl, plan, done):
     """After a write: each builder row of a written owner row that reads another value for the same key and word, said
     on stderr (the row, its value, its last change and the command that aligns it). Reads the layers as they stand now,
     so a row the same call wrote agrees and is silent; one that cannot be read is said, never skipped. Returns the
-    number of rows named."""
+    number of rows named. Only a key its limits file marks `# builders: same` is compared: the rest (helm's, plumb's,
+    reef's bounds, the owner's own switches) no builder user reads, and an align command for one would copy an owner
+    setting onto a row that ignores it (the landing review)."""
+    if spec.get("builders") != "same":
+        return 0
     seen, found, rows_hist = set(), 0, None
     for h, w, _ in plan:
         if h not in done or (h, w) in seen:
@@ -1547,6 +1570,9 @@ def builder_drift(key, spec, fl, plan, done):
             layer, base = read_host(h, fl[h], key)
         except OSError:
             continue   # apply and verify said what they could not read
+        # a tagged key is compared whatever its value's type: a number on one (build-review-rounds' plain cap) drifts
+        # as a word does. The per-row dials (run-cap, own-cap) differ on purpose and carry no tag, so they returned
+        # above, before any builder row is read over ssh (the landing review)
         ov = value_for(spec, h, w, layer, base)
         for b in builders:
             wb = b if spec["shape"] == "host" else w
@@ -1558,16 +1584,13 @@ def builder_drift(key, spec, fl, plan, done):
             bv = value_for(spec, b, wb, bl, bb)
             if canon(bv) == canon(ov):
                 continue
-            if num(ov) is not None or num(bv) is not None:
-                continue   # a number is a per-row dial (run-cap, own-cap): rows differ on purpose, and a warning on
-                           # every cap change would teach readers to skip it; the words (floors) are what drifted
             if rows_hist is None:
                 rows_hist = fleet_rows(fl)[0]
             c, _ = last_change(key, spec, b, wb if spec["shape"] != "plain" else None, rows_hist)
             cmd = align_command(key, spec, w, ov, has_line(spec, layer, w), has_line(spec, bl, wb), b, h)
             for_word = " for %s" % w if spec["shape"] in WORD_SHAPES else ""
-            say("regatta limit: builder row %s still reads %s for %s%s, not %s as %s does now; last changed %s; %s"
-                % (b, bv, key, for_word, ov, h, said(c) if c else "no change on record",
+            say("regatta limit: builder row %s still reads %s for %s%s, not %s as %s does now; last change: %s; %s"
+                % (b, bv, key, for_word, ov, h, said(c) if c else "none on record",
                    "to align it: " + cmd if cmd else "both read their config: the overlay holds the difference"))
             found += 1
     return found

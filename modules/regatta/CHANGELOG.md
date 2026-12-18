@@ -4,10 +4,14 @@
 
 - `limit`: a change to a host's owner row no longer misses its builder rows silently (limit-builder-rows). After a
   `set` or `unset`, each builder row (`<host>-gpt`, `<host>-agy`, or a legacy `-codex`, `-antigravity` row the fleet has not moved yet: the core's builder row table, bar claude's reserved `-cc`)
-  that reads another word-valued (not numeric: a cap differs per row on purpose) value for the same key and word is named on stderr with its value, its last change (when, by whom,
-  old → new, why) and the command that aligns it; `--with-builders` writes the same change to those rows in the same
+  that reads another value for the same key and word is named on stderr with its value, its last change (when, by whom,
+  old → new, why) and the command that aligns it, for a key its module's `limits` file marks `# builders: same` (one a
+  builder user reads: the floors, headroom, the coin's odds, the build loop's words, the landing road, lighthouse's
+  drain mode, which a fired word's steer reads, a number such as `build-review-rounds`' plain cap compared as a word is;
+  helm's, plumb's and lighthouse's other keys and the per-row caps, `run-cap` and `own-cap`, go without); `--with-builders` writes the same change to those rows in the same
   call, each with the same `--why`, and says a builder row the registry knows with no road from here (exit 3). `get` and
-  `list --on H` show H's builder rows beside it. Why: the `wharf-runs/start-floor` of a host and its builder rows was set
+  `list --on H` show H's builder rows beside it; one that cannot be read is a note on stderr, and the exit answers for
+  the hosts named alone, so reef's and helm's `get --on <owner row>` still read 0. Why: the `wharf-runs/start-floor` of a host and its builder rows was set
   to force on 2026-11-14 and the owner row alone lifted on 2026-11-23, so that host's agy and Codex builders refused
   every build below force for 25 days. Cases: `tests/limit.sh`, "builder rows".
 - `bin/hand`: a step made where sessions run as another user than the owner's terminal is found (logbook issue
