@@ -15108,6 +15108,31 @@ pick_account() { return 0; }
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn("QUEUE:vendor-fallback", r.stdout)
 
+    def test_the_judge_module_is_never_shadowed(self):
+        # S3's rebase over queue-no-eat S14: a `remedy` parameter or launcher function hid S14's `import remedy`, and
+        # every merge run raised AttributeError at its judge setup (the landing review)
+        import inspect
+        self.assertTrue(inspect.ismodule(self.rv.remedy) and hasattr(self.rv.remedy, "CLAUDE_CAP"))
+        self.assertNotIn("remedy", inspect.signature(self.rv.merge_run).parameters)
+
+    def test_a_scope_named_branch_pinned_to_a_builder_row_is_refused_for_good(self):
+        # park-prevention S3 (R4): the scope-name fallback is Claude-only as the branch words are, so a typed or login
+        # pin to a builder row fails with its card, never a Claude job no host may claim; a held or no pin goes back
+        cfg = Path(tempfile.mkdtemp(dir=T))
+        (cfg / "wharf-runs").mkdir()
+        (cfg / "wharf-runs" / "only").write_text("codex\n")
+        why = "vendor pre-flight fallback: " + self.rv.holdcode.SCOPE_BRANCH
+        for pin in ("typed", "login"):
+            with self.subTest(pin=pin):
+                r = self.fire(why, config=cfg, qpin=pin)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("CLASS:job:refused-for-good", r.stdout)
+                self.assertIn("FAILED: refused for good, its entry is pinned (%s) to laptop" % pin, r.stdout)
+                self.assertNotIn("QUEUE:vendor-fallback", r.stdout)
+        r = self.fire(why, config=cfg, qpin="")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("QUEUE:vendor-fallback", r.stdout)
+
     def test_a_one_shot_on_an_owner_host_runs_the_opus_fallback(self):
         cfg = Path(tempfile.mkdtemp(dir=T))   # no `only`: this host has a Claude login
         for why in self.branch_words():

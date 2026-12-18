@@ -6257,7 +6257,8 @@ run_vendor() {
     # A builder row claims only vendor work. Return its entry to the fleet;
     # running Claude here would use the vendor user's absent Claude login.
     if [ -n "$fromq" ]; then
-      if [ -n "$claude_only" ] && [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ]; then
+      # claude_only or a scope-named branch (R4's vendor_cancel_why): both are Claude-only, so a builder-row pin strands them
+      if [ -n "$claude_only${vendor_cancel_why:-}" ] && [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ]; then
         # an entry pinned here by type or login can be met by no Claude run (this row has no Claude login, and the
         # fallback keeps its pin): failed with its card, as stored_vendor fails waiting answers, never queued as a
         # Claude job no host claims (the pin leads the line: the queue keeps 200 characters); a held or no pin goes back below

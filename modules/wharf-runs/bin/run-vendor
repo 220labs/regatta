@@ -804,7 +804,7 @@ def _drop_merge_owner(gd, owner, branch, live=False):
 
 
 def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, owner, timeout, turn=None, model=None,
-              judge=None, held=None, prompt_of=None, message=None, hold_cls=None, remedy=None):
+              judge=None, held=None, prompt_of=None, message=None, hold_cls=None, remedy_code=None):
     """Settle origin/MAIN's conflict (its sha TIP) with BRANCH through one merge run, or raise MergeHeld with its
     reason (MergeWait where dispatch refused to start a Claude run). On a builder row the run is TURN(prompt, seconds):
     one fresh turn of the builder's own CLI (D1-B), handed the launcher's open merge; elsewhere a Claude run through
@@ -896,9 +896,9 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     log = Path(record).parent / ("%s.merge-%s.log" % (Path(record).stem, msid[:8]))
     row = {"branch": branch, "main": tip, "session": msid, "at": int(time.time()), "outcome": "started", "pid": os.getpid(),
            "pid_start": proc_start(os.getpid())}
-    if remedy:
-        row["remedy"] = remedy   # park-prevention S3: a remedy's slot is its own, beside the arm's merge run on the tip
-    remedy_or_claude = cli == "claude" or bool(remedy)
+    if remedy_code:
+        row["remedy"] = remedy_code   # park-prevention S3: a remedy's slot is its own, beside the arm's merge run on the tip
+    remedy_or_claude = cli == "claude" or bool(remedy_code)
     with ledger_locked(home):
         mine = [r for r in merge_ledger(home) if r.get("branch") == branch and r.get("main") == tip
                 and r.get("remedy") == row.get("remedy")]
@@ -1210,7 +1210,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
             return {line[1:] for line in r.stdout.splitlines() if line.startswith(b"+")}
 
         def staged_marked(f):
-            if remedy == "sandbox":
+            if remedy_code == "sandbox":
                 # A snapshot may hold marker-shaped fixtures and main (the fire's base merge, on HEAD's side) may
                 # too: a line is the run's own only where neither parent has it (round 2 of the fix round's review)
                 over_tip, over_head = added(tip, f), added("HEAD", f)
@@ -1226,7 +1226,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
             sizes = {7, marker_sizes.get(f, 7), merge_marker_size(wt, f)}
             return any(re.search(rb"^(?:<{%d}|>{%d})(?: |\r?$)" % (n, n), content, re.M) for n in sizes)
         marker_files = files
-        if remedy == "sandbox":
+        if remedy_code == "sandbox":
             changed = []
             for ref in (tip, "HEAD"):   # what the staged merge changes over each parent: the run's own lie in both
                 r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "diff", "--cached",
@@ -1605,7 +1605,7 @@ def remedy_merge(a, wt, gd, state, branch, code, common_args):
             if not conflicts:
                 raise ForNow("the launcher's merge of main %s failed with no conflict: %s" % (tip[:9], refused))
             with _remedy_live_mark(wt, gd, branch):
-                merge_run(wt, gd, tip=tip, files=conflicts, remedy=code, **common_args)
+                merge_run(wt, gd, tip=tip, files=conflicts, remedy_code=code, **common_args)
             how = "merged by its remedy run"
     if not planmerge.recount(wt, v.common, before, tip):
         raise MergeHeld("held: the merged plan headers could not be recounted")
@@ -1674,7 +1674,7 @@ def remedy_sandbox(a, wt, gd, state, branch, code, common_args):
     brief = a.brief or "docs/handoff (the branch's brief)"
     held = "held: the builder's sandbox left its work uncommitted on %s (snapshot %s)" % (branch, snap[:12])
     with _remedy_live_mark(wt, gd, branch):
-        merge_run(wt, gd, tip=snap, files=files, held=held, hold_cls=SandboxHeld, remedy=code,
+        merge_run(wt, gd, tip=snap, files=files, held=held, hold_cls=SandboxHeld, remedy_code=code,
                   prompt_of=lambda name, verdict: sandbox_prompt(name, a.cli, branch, wt, snap, files,
                                                                  merge_suites(wt, files), verdict, brief),
                   message="Commit %s's snapshot %s on %s" % (a.cli, snap[:12], branch), **common_args)
@@ -1753,7 +1753,7 @@ def _remedy_preflight(wt: Path) -> None:
         raise ex
 
 
-def remedy(a):
+def remedy_launch(a):
     """park-prevention S3 (R9, R10): the one Claude remedy run of a vendor hold coded A.remedy (holdcode.REMEDY), on a
     host with a Claude login, never a builder row. `merge`: origin's main merged by the launcher, a conflict through
     merge_run's Claude road; `sandbox`: the builder's pushed snapshot (DISPATCH_REMEDY_SNAP) through the same road, its
@@ -3492,7 +3492,7 @@ def main():
         return 0
     refusal_why = None
     try:
-        code = remedy(args) if args.remedy else run(args)
+        code = remedy_launch(args) if args.remedy else run(args)
     except (v.Refused, OSError, ValueError) as ex:
         refusal_why = str(ex)
         if isinstance(ex, ForNow) or any(w in str(ex) for w in FOR_NOW):

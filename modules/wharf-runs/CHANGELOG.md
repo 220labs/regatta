@@ -328,7 +328,7 @@
   unrestored); `run_remedy` re-checks `start_floor_gate claude` under the start lock and issues/cleans up a one-use
   `merge-receipt` (`DISPATCH_MERGE_RECEIPT`) for its nested `dispatch --start`; `run-vendor`'s `merge_run` treats a
   remedy's ledger row as a Claude start-merge's (`interrupted` stopped or dead-pid rows retry, a live launcher and
-  repeated start refusals wait with exit 4 instead of holding and spending the job's one remedy); `remedy()` rejects
+  repeated start refusals wait with exit 4 instead of holding and spending the job's one remedy); `remedy_launch()` rejects
   any builder row (`wharf-runs/only` present or unreadable), checks `merge_live` and pre-existing `MERGE_HEAD`
   (holding `other` without aborting), marks `MERGE_LIVE` around `merge_run`, proves `is_ancestor` early returns
   against `merge-runs.json` (and origin/ledger head for `sandbox`), and propagates `launcher stopped by signal`
