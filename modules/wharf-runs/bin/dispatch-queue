@@ -9724,11 +9724,26 @@ def busy(launchctl, repo="", topic="", except_qid=None, own_only=False, except_w
     runs = [st for _, st in every if not m.parked(st)]
     n = m.counted([(k, st) for k, st in every
                    if not (topic and st.get("topic") == topic and m.same_repo(st.get("repo"), repo))])
-    # a builder user's runs and the owner's share one Mac's cap (peer_slots: `wharf-runs/slot-share`; the Argon arm's S2)
+    # a builder user's runs and the owner's share one Mac's cap (peer_slots: `wharf-runs/slot-share`; the Argon arm's S2);
+    # on a builder the others' runs count only past the room its own cap leaves (builder-room: dispatch-rc's peer_slack)
     h = len(held(launchctl, except_qid, runs))
     peers = 0 if own_only else m.peer_slots([st for _, st in every], h, publish=publish)
     vendors = m.vendor_slots(except_worker=except_worker) if except_worker else m.vendor_slots()
     return n + vendors + peers + h
+
+
+def builder_bound(launchctl, cap):
+    """(bound, words) of what holds a builder user found full at CAP — its own runs, or the Mac's total (dispatch-rc's
+    bound_words) — or None off a builder and wherever a count does not read (the reason then keeps its plain words)."""
+    try:
+        m = rc_mod()
+        total_cap = m.builder_total()
+        if type(total_cap) is not int or type(cap) is not int:
+            return None
+        own = busy(launchctl, own_only=True)
+        return m.bound_words(own, cap, own + m.peer_slots(publish=False, whole=True), total_cap)
+    except Exception:   # noqa: BLE001  # cq: broad-except a reason's detail never stops a claim pass
+        return None
 
 
 # How long a claim waits on dispatch's start lock: no claim while a run is starting here (claim-start-room,
@@ -11355,9 +11370,10 @@ def taker_word(e, x, row, t, sw=None, health=None):
     """Why host X, which the config lets take queued entry E, has not taken it, read from what X itself wrote: its
     sweep's word on the entry (inelig_<x>, with its reason), its fire-time refusal (refused_by), a preference for
     another host, its lane switch, an open breaker on X, and its row on the hosts ref (its age, its slots). A builder's
-    slots count its whole Mac's runs, its owner's included, against its own cap (shared_cap), so a builder with no run
-    of its own reads full while its owner's runs hold every slot (agy-lanes-idle, 2026-12-07). Room is said as room,
-    never as a claim: X's own pass still judges what only X reads (its clone, an --after hold, its arm)."""
+    busy slots are its own runs and its Mac's other runs past the room its cap leaves (builder-room, 2026-12-18), so a
+    full builder is held by its own runs or by its Mac's total, said as which where its runs read (agy-lanes-idle,
+    2026-12-07). Room is said as room, never as a claim: X's own pass still judges what only X reads (its clone, an
+    --after hold, its arm)."""
     if e.get("inelig_" + x):
         return "refuses: " + (inelig_said(e, x) or "its own sweep says it may not (its reason unwritten)")
     if refusal_active(e, x, t):
@@ -11399,8 +11415,10 @@ def taker_word(e, x, row, t, sw=None, health=None):
         runs = row.get("runs")
         own = ("%d its own" % len(runs)) if isinstance(runs, list) else "its own runs unread"
         held = sl.get("reserved") if isinstance(sl.get("reserved"), int) and sl.get("reserved") > 0 else 0
-        return "full: %d of %d slots busy (%s%s; a builder counts its whole Mac's runs against its cap)" % (
-            busy, cap, own, ", %d reserved" % held if held else "")
+        # builder-room: its own runs and reservations at its cap hold it, else its Mac's total does
+        bound = ("its own runs or its Mac's total hold it" if not isinstance(runs, list)
+                 else "its own runs hold it" if len(runs) + held >= cap else "its Mac's total holds it")
+        return "full: %d of %d slots busy (%s%s; %s)" % (busy, cap, own, ", %d reserved" % held if held else "", bound)
     return "has room: its next sweep or claim judges it"
 
 
@@ -13085,9 +13103,11 @@ def start_job(ctx, store, key, e, label):
 # row read its shared cap full with no run of its own, and no agy lane claimed for over eight hours while 26 `needs agy`
 # entries waited, three of them ranked ahead of the Claude entry the owner took at 01:02. Now an entry of the open fleet
 # this host lacks a feature for, which a live peer on this Mac could take (not a peer's own --next, which takes its
-# run's slot, nor one the builder's own line refuses), holds one slot per peer at its rank: the owner stops at the lower
-# of its cap and the peer's published one (its own row's; with the owner's it makes its shared cap, counted over the
-# whole Mac) less the slots kept. The owner claims nothing ranked behind it into that slot.
+# run's slot, nor one the builder's own line refuses), holds one slot per peer at its rank: the owner stops at its cap
+# less the slots kept. The owner claims nothing ranked behind it into that slot. A peer may claim while its own runs are
+# under its own published cap and the Mac's total under the owner's, so the owner keeps a slot for a peer under its own
+# cap whatever the Mac holds (builder-room, 2026-12-18; until then a peer's cap counted the whole Mac, and a Mac holding
+# as many runs as a builder's row kept it none).
 # The grace counts passes that kept a free slot in a row (PEER_GAP apart at most): a peer that starts no run within
 # PEER_GRACE of them is passed over for SKIP, so a peer that cannot claim (its login, its publication, its own refusal,
 # a claim that dies before its run starts) idles at most PEER_GRACE of one slot an hour. A kept slot is recorded
@@ -13149,13 +13169,6 @@ def own_agy_refusal():
         return m.agy_block_refusal(data) if m.fresh(data) else None
     except (OSError, ValueError, KeyError, AttributeError, TypeError):   # unread: the grace bounds what is kept
         return None
-
-
-def peer_cap(peers, p, raw_cap):
-    """The count under which peer P could claim: its published cap (its own row's; the lower of that and the owner's
-    is its shared cap, so RAW_CAP bounds it here), never above RAW_CAP."""
-    c = (peers.get(p) or {}).get("cap")
-    return min(c, raw_cap) if type(c) is int and c > 0 else raw_cap
 
 
 def peer_taker(e, h, peers, fleet=False, scope=None, agy_refused=False, health=None):
@@ -13532,11 +13545,11 @@ def _claim(ctx, out=None):
             if not waits:
                 peer_best[p] = (prk, pq)
 
-    def peer_kept(rk, n, raw_cap):
-        """[(peer, qid)]: each peer whose best entry ranks ahead of RK and that could claim at this Mac's count N (its
-        published cap, under RAW_CAP)."""
-        return [(p, pq) for p, (prk, pq) in sorted(peer_best.items())
-                if prk < rk and n < peer_cap(peers_here(), p, raw_cap)]
+    def peer_kept(rk, n):
+        """[(peer, qid)]: each peer whose best entry ranks ahead of RK and that could claim at this Mac's count N: its
+        own runs under its own cap (share_peers kept only those) and N under the Mac's total, this host's cap, which
+        it publishes as the total its builders meet (builder-room: a builder's row bounds its own runs alone)."""
+        return [(p, pq) for p, (prk, pq) in sorted(peer_best.items()) if prk < rk and n < ctx.cap]
 
     def peer_why(why, total):
         """WHY, a slot kept for a peer, with the count TOTAL, or None: a recount keeps the peer's words."""
@@ -13572,8 +13585,16 @@ def _claim(ctx, out=None):
                 dropped.add(qid)
             landings.remove(qid)
 
-    def cap_why(n, kept_qid=None, land_qid=None):
+    bound_held = [None]   # on a builder user, the bound the last cap reason named ("own" or "machine"), for no-room
+
+    def cap_why(n, kept_qid=None, land_qid=None, cap=None):
         extra = []
+        # builder-room: a builder's reason says which bound held, its own runs or its Mac's total (CAP: the one the
+        # entry met, force's slot over included; this host's cap where the pass no longer knows it)
+        bound = builder_bound(ctx.launchctl, ctx.cap if cap is None else cap)
+        bound_held[0] = bound[0] if bound else None
+        if bound:
+            extra.append(bound[1])
         if kept_qid:
             extra.append("%s ranks ahead, waiting for a slot" % kept_qid)
         if land_qid:
@@ -13727,11 +13748,12 @@ def _claim(ctx, out=None):
                                       and not (own and absorbed(e))) else raw_cap
             # agy-claim-stall: a slot kept per slot-share peer whose entry ranks ahead of this one (never against a
             # live run's own --next, which takes its run's slot, not a free one)
-            kept_for = peer_kept(rk, n, raw_cap) if n < eff_cap and not (own and absorbed(e)) else []
+            kept_for = peer_kept(rk, n) if n < eff_cap and not (own and absorbed(e)) else []
             # recorded before it is kept: a grace that cannot be written would never lapse, so it keeps nothing
-            # the room is the lowest of this entry's cap and each kept peer's (it claims under its own, counting the
-            # whole Mac); a stop only the landing's narrowing makes holds builds alone, as the cap branch below does
-            peer_room = min([raw_cap] + [peer_cap(peers_here(), p, raw_cap) for p, _ in kept_for])
+            # the room is the lower of this entry's cap and the Mac's total a kept peer meets (its own runs judged in
+            # peer_kept; force's slot over this host's cap is none of the peer's); a stop only the landing's narrowing
+            # makes holds builds alone, as the cap branch below does
+            peer_room = min(raw_cap, ctx.cap)
             if kept_for and n >= min(eff_cap, peer_room) - len(kept_for) and peer_holds_keep(kept_for):
                 no_room.append(qid)
                 if kept and not kept_stop:
@@ -13754,7 +13776,7 @@ def _claim(ctx, out=None):
                 if n < raw_cap and landings:
                     narrowed = True
                     landing_slot = landing_slot or landings[0]
-                    ctx.no_room = cap_why(n, kept_qid=qid if kept else None, land_qid=landing_slot)
+                    ctx.no_room = cap_why(n, kept_qid=qid if kept else None, land_qid=landing_slot, cap=eff_cap)
                     build_full = n
                     own_stop = own_stop or own
                 else:
@@ -13762,7 +13784,7 @@ def _claim(ctx, out=None):
                     # whose build run still has a record reads as own, so `full` set only by the rest let the entries
                     # behind such a landing pass it (queue-rank). An own entry's n leaves its own run out: the host's whole
                     # count is taken after the loop, outside the start lock (own_stop)
-                    ctx.no_room = cap_why(n, kept_qid=qid if kept else None)
+                    ctx.no_room = cap_why(n, kept_qid=qid if kept else None, cap=eff_cap)
                     full = n
                     own_stop = own
                 continue
@@ -13940,6 +13962,9 @@ def _claim(ctx, out=None):
         kw = {"landing": landing_slot, "why": "last slot kept for %s; the next step waits for a run to end" % landing_slot} if landing_slot else {}
         if (ctx.no_room or "").startswith(("the own run cap (", "wharf-runs/own-cap ")) or "; a slot kept for " in (ctx.no_room or ""):
             kw["why"] = ctx.no_room
+        elif bound_held[0] and (ctx.no_room or "").startswith("the run cap ("):
+            # builder-room: a builder's line names the bound that held it, its own runs or its Mac's total
+            kw.update(why=ctx.no_room, bound=bound_held[0])
         event("no-room", host=h, keys=no_room, busy=full if full is not None else build_full, cap=ctx.cap, **kw)
         # S12: what prefers this host and found no room here goes to any host with room now, not after the grace
         release_passed([c for c in cands if "%s:%s" % (c[1].name, c[2]) in no_room], h,

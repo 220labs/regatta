@@ -8501,7 +8501,9 @@ The owner's ask mode (mode ask, skipper-modes S1): nothing answers this run's qu
   if [ "$n" -ge "$(pcap)" ]; then   # force: one slot over (D2-A)
     drop_lock
     set_fail_class wait run-cap
-    queue_refused "the run cap ($n of $max_runs busy on $self_host)" \
+    # builder-room: a builder user's refusal names the bound that held it, its own runs or its Mac's total
+    capbound=""; [ -z "$slotshare" ] || capbound=$(python3 "$here/bin/dispatch-rc" cap-bound "$repo" "$topic" "$(qreserved)" "$(pcap)" 2>/dev/null)
+    queue_refused "the run cap ($n of $max_runs busy on $self_host${capbound:+; $capbound})" \
       || echo "FAILED: $n other runs are busy (dispatch --status; warm or waiting ones not counted); not starting another (DISPATCH_MAX_RUNS)"
     exit 1
   fi

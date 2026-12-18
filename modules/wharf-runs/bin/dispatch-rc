@@ -47,6 +47,9 @@
     dispatch-rc own-room REPO TOPIC HELD
                                refuse at the owner's own ceiling (exit 3, waiting words), excluding TOPIC's
                                earlier run and adding HELD reservations; peers count only against the total
+    dispatch-rc cap-bound REPO TOPIC HELD CAP
+                               on a builder user found full at CAP, which bound holds it: its own runs, or
+                               the Mac's total (builder-room); nothing off a builder
     dispatch-rc reap           end every idle orphan (what live and status do on the way)
     dispatch-rc tidy [--dry-run]
                                close the Terminal windows nothing is behind any more: a run whose
@@ -1963,6 +1966,58 @@ def shared_cap(cap):
         return 0   # the claim also gives the repair command; missing data never widens a builder
 
 
+# ---- a builder's two bounds (builder-room, 2026-12-18) -----------------------------------------------------------
+#
+# A builder user's row bounds its own runs; the Mac's total, which its owner publishes (`cap` in the owner's runs.json,
+# the machine's run-cap), bounds every user's runs together. Until builder-room one count served both: a builder's
+# busy() added every other user's runs and met its row (shared_cap), so with the owner at 5 of a Mac's 7 a builder
+# whose row is 2 read 5 of 2 and never claimed, slots 6 and 7 idle (the laptop's agy lane, 2026-12-18: `no-room` nine
+# times in four hours, 37 agy steps waiting), and `wharf-runs/own-cap` reserved builder room no builder could take.
+# The owner's word is that builders share each Mac's run cap (docs/argon-builder-arm-2026-11-03.md, D1's applied note)
+# and that own-cap guarantees the non-Claude slots ("limit claude to 4 runs max, and raise to 7 to guarantee 3
+# non-claude tasks", 2026-11-11): nothing asked for the whole Mac against the row. No cap value changes here.
+# The two bounds keep one count, so every reader of busy() and `dispatch-rc live` (the claim, dispatch's start, force's
+# one slot over, harness's room, `dispatch --slots` and the hosts row) judges both without knowing there are two: the
+# other users' runs count against a builder's cap only past the room its cap leaves on the Mac (peer_slack). With C the
+# builder's cap (shared_cap), M the Mac's total, O its own count and P the others', O + max(0, P - (M - C)) < C exactly
+# when O < C and O + P < M; force's C + 1 is one over either bound, never both.
+
+def builder_total():
+    """The Mac's total a builder user meets (its owner's freshly published cap), or None off a builder and wherever the
+    builder's state does not read (shared_cap is then 0, so nothing is widened)."""
+    if common is None:
+        return None
+    try:
+        source, owner = builder_state()
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if source is None or not isinstance(owner, dict):
+        return None
+    total = owner.get("cap")
+    return total if type(total) is int and total > 0 else None
+
+
+def peer_slack():
+    """The room on this Mac a builder's cap leaves to the other users' runs before they count against it: the Mac's
+    total less the builder's cap (shared_cap's lower of its row and that total); 0 off a builder, where every peer counts."""
+    total = builder_total()
+    if total is None:
+        return 0
+    try:
+        return max(0, total - min(run_cap(), total))
+    except (OSError, ValueError, TypeError):
+        return 0   # a row that does not read: the whole Mac counted, as before builder-room
+
+
+def bound_words(own, cap, total, total_cap):
+    """(bound, words) for a builder found full at CAP: "own" when its own count OWN reached CAP, else "machine", the Mac's
+    TOTAL (every user's runs) at TOTAL_CAP. The no-room reason names it, so a reader can tell a builder holding its own
+    row from one waiting on its Mac."""
+    if own >= cap:
+        return "own", "its own runs hold it: %d of %d" % (own, cap)
+    return "machine", "the Mac's total holds it: %d of %d busy, %d its own" % (total, total_cap, own)
+
+
 # every phrase account's judge() writes for an Antigravity row, labels and paths aside: main's soft/hard ceilings
 # (week and window pairs, the pace lift, a reserve capped by a live line) beside the legacy forms; a phrase this does
 # not match publishes as "owner account check refused" (the build review after the soft/hard merge, 2026-11-08)
@@ -2681,9 +2736,11 @@ def peer_runs(d, name):
     return min(PEER_MAX, peer_cap(name), n + extra)
 
 
-def peer_slots(runs=None, held=None, publish=True):
+def peer_slots(runs=None, held=None, publish=True, whole=False):
     """The slots the other users' runs hold on this Mac (peer_runs, each other user's folder in the share), this
-    user's own published first (publish_slots, from RUNS when the caller has them). No share counts 0, as does a
+    user's own published first (publish_slots, from RUNS when the caller has them). On a builder user only those past
+    peer_slack count, unless WHOLE (the no-room reason's Mac total): its cap bounds its own runs, the Mac's total every
+    user's (builder-room, the section above builder_total). No share counts 0, as does a
     peer whose file does not read, said once on stderr: the cap is against load, and a count that cannot read never
     stops a run (as vendor_slots). PUBLISH False reads the peers only: the pending poll's minute room check
     (dispatch-queue's poll_tend), which must not rewrite runs.json each idle minute (poll-always's D1-A; no
@@ -2711,7 +2768,7 @@ def peer_slots(runs=None, held=None, publish=True):
             continue
         except Exception as e:   # noqa: BLE001 — one peer's file never stops the count
             say_once("dispatch-rc: %s's runs in %s did not read (%s): not counted" % (name, d, type(e).__name__))
-    return n
+    return n if whole else max(0, n - peer_slack())
 
 
 def say_once(line):
@@ -5303,6 +5360,23 @@ if __name__ == "__main__":
             print("dispatch-rc: wharf-runs/own-cap does not read as a cap; starts are held", file=sys.stderr)
             sys.exit(2)
         print(cap if cap is not None else "none")
+        sys.exit(0)
+    if verb == "cap-bound" and len(sys.argv) == 6:
+        # dispatch's run-cap refusal on a builder: which bound held (bound_words), counted as own-room counts its own;
+        # nothing off a builder or where a count does not read (the refusal keeps its plain words)
+        total_cap = builder_total()
+        if total_cap is not None:
+            out, sys.stdout = sys.stdout, sys.stderr
+            try:
+                own = (counted(live(sys.argv[2], sys.argv[3], False, os.environ.get("DISPATCH_MERGE_FOR") or None))
+                       + vendor_slots() + int(sys.argv[4]))
+                words = bound_words(own, int(sys.argv[5]), own + peer_slots(publish=False, whole=True), total_cap)[1]
+            except (OSError, ValueError, TypeError):
+                words = None
+            finally:
+                sys.stdout = out
+            if words:
+                print(words)
         sys.exit(0)
     if verb == "own-room" and len(sys.argv) == 5:
         # dispatch supplies the same reservation count (bar its own claim) used in its total count.

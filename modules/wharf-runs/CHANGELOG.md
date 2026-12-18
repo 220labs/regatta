@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- builder-room (2026-12-18): a builder user's row bounds its own runs and reservations, and its Mac's total (its
+  owner's published cap) bounds every user's runs together, so a builder claims while its own count is under its row
+  and the Mac's under the total. Until now it counted its whole Mac against its row: on a laptop at 5 of 7 owner runs a
+  builder whose row is 2 logged `no-room` (`busy 5, cap 2`) nine times in four hours with 37 agy steps waiting, and
+  `wharf-runs/own-cap` reserved builder room no builder could take. dispatch-rc's `peer_slots` counts the other users'
+  runs on a builder only past the room its cap leaves (`peer_slack`), so busy(), `dispatch-rc live`, `dispatch --slots`
+  and harness's room judge both bounds with no cap value changed; force keeps one slot over either bound. A builder's
+  run-cap refusal (the claim's `no-room`, with `bound: own|machine`, and dispatch's start, through `dispatch-rc
+  cap-bound`) and the queue's `takers:` line name the bound that held. The owner keeps a slot for a live peer under its
+  own published cap whatever the Mac holds, its own count stopping at its cap less the slots kept (agy-claim-stall's
+  keep had stopped at the peer's whole-Mac cap). tests/test_builder_room.py, run by test_builder_host.sh.
+
 - seeds-skip-backups (2026-12-18, logbook #3014): `pickup seeds` no longer lists a backup branch as a seed
   (names ending `-raw`, `-prerebase`, `-pre-reset`, `-local-pre-reset` or `-stale-<sha>`, each with an optional
   `-N`): a copy of a seed's tip passes the seed test, so `seeds --open` tried a tab on each. Within one run a

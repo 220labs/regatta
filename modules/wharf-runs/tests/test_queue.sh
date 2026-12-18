@@ -721,15 +721,16 @@ DISPATCH_RC_ME=builder-agy python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
 DISPATCH_RC_ME=builder-agy python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
 check "$(qget repo--nag state):$(grep -c "not here: laptop's owner publishes no Antigravity block" "$T/out")" "queued:1" "  its claim pass refuses it too, for that reason"
 # agy-lanes-idle (2026-12-07): every other agy lane wrote no word and claimed nothing for hours, its slots full with its
-# Mac's owner's runs (a builder counts the whole Mac against its cap): the queue line names each lane that may take it
+# Mac's owner's runs (until builder-room a builder counted the whole Mac against its cap): the queue line names each lane
+# that may take it, and which bound holds a full one
 abrow() {   # buildbox's row on the hosts ref, a builder's: BUSY of CAP slots, none of its runs its own
   printf '{"host": "buildbox", "at": %s, "builder": true, "load": {}, "mem": {}, "limits": {}, "headroom": {"room": true}, "slots": {"busy": %s, "cap": %s}, "runs": []}\n' \
     "$(date +%s)" "$1" "$2" > "$T/brow.json"
   DISPATCH_HOST=buildbox python3 "$QB" hosts put --file "$T/brow.json" --refresh > /dev/null 2>&1; }
 abrow 2 2
 DISPATCH_HOST=deskhost python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
-has "$T/out" "takers: buildbox full: 2 of 2 slots busy (0 its own; a builder counts its whole Mac's runs against its cap); laptop refuses: laptop's owner publishes no Antigravity block" \
-  "  a host that may not take it lists each agy lane: one full at its Mac's shared cap, one refusing with its own reason"
+has "$T/out" "takers: buildbox full: 2 of 2 slots busy (0 its own; its Mac's total holds it); laptop refuses: laptop's owner publishes no Antigravity block" \
+  "  a host that may not take it lists each agy lane: one full at its Mac's total (none its own), one refusing with its own reason"
 abrow 0 2
 DISPATCH_HOST=deskhost python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
 has "$T/out" "takers: buildbox has room: its next sweep or claim judges it; laptop refuses" "  the lane's slots free: the line says so, and leaves the claim to its pass"
@@ -755,7 +756,7 @@ python3 "$T/takers.py" "$QB" > "$T/out" 2>&1
 check "$(sed -n 1p "$T/out")" "refused it at its start within the hour (last: its pre-flight failed)" "  a lane that refused the step at its start says so, never room (round 1's finding)"
 check "$(sed -n 2p "$T/out")" "has room: its next sweep or claim judges it" "  a switch copy that does not read here says nothing of the lane's switch"
 check "$(sed -n 3p "$T/out")" "its lane switch does not read: its claims held" "  a lane's own switch entry that does not read: held, said as such"
-check "$(sed -n 4p "$T/out")" "full: 2 of 2 slots busy (its own runs unread, 1 reserved; a builder counts its whole Mac's runs against its cap)" \
+check "$(sed -n 4p "$T/out")" "full: 2 of 2 slots busy (its own runs unread, 1 reserved; its own runs or its Mac's total hold it)" \
   "  a builder whose runs are unread is never said to hold none"
 check "$(sed -n 5p "$T/out")" "takers: none but this host" "  the reading host the only lane: never 'none the config names'"
 check "$(sed -n 6p "$T/out")" "takers: each held: not before its retry time" "  a hold every lane meets is said once"
@@ -806,13 +807,13 @@ DISPATCH_QUEUE_NOW=$t0 enq pk-o1; DISPATCH_QUEUE_NOW=$(( t0 + 1 )) enq pk-o2
 DISPATCH_RC_ME=owner-x DISPATCH_QUEUE_NOW=$(( t0 + 2 )) python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
 DISPATCH_QUEUE_NOW=$(( t0 + 3 )) enq pk-agy5 --needs agy; DISPATCH_QUEUE_NOW=$(( t0 + 4 )) enq pk-o3
 DISPATCH_RC_ME=owner-x DISPATCH_QUEUE_NOW=$(( t0 + 5 )) python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
-check "$(qget repo--pk-o1 state) $(qget repo--pk-o2 state) $(qget repo--pk-o3 state)" "claimed claimed claimed" \
-  "the Mac at 2 of the owner's 3, the peer's published cap 2: it could not claim, so no slot is kept for it"
+check "$(qget repo--pk-o1 state) $(qget repo--pk-o2 state) $(qget repo--pk-o3 state)" "claimed claimed queued" \
+  "the Mac at 2 of the owner's 3, the peer at 0 of its own cap 2: it could claim, so the last slot is kept (builder-room; main counted the whole Mac against the peer's 2)"
 qreset; rm_own "$PH"; pub "$(date +%s)" 0 2
 DISPATCH_QUEUE_NOW=$t0 enq pk-agy6 --needs agy; DISPATCH_QUEUE_NOW=$(( t0 + 1 )) enq pk-o4; DISPATCH_QUEUE_NOW=$(( t0 + 2 )) enq pk-o5
 DISPATCH_RC_ME=owner-x DISPATCH_QUEUE_NOW=$(( t0 + 3 )) python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
-check "$(qget repo--pk-o4 state) $(qget repo--pk-o5 state)" "claimed queued" \
-  "the peer's published cap 2 under the owner's 3: the owner stops at 1, the slot under the peer's cap kept (main filled the Mac)"
+check "$(qget repo--pk-o4 state) $(qget repo--pk-o5 state)" "claimed claimed" \
+  "the peer's published cap 2 under the owner's 3: the owner stops at 2, its cap less the one slot kept (builder-room: the peer's cap bounds its own runs, never the Mac's)"
 phigh() {   # KEY: its priority made high in the scratch queue ref by plumbing (the put's own flag is refused unattended)
   local tip blob tree
   tip=$("${QGIT[@]}" rev-parse refs/regatta/queue)
@@ -868,7 +869,6 @@ print(r == {"p": {"since": t, "kept_at": t}},
       r3 == {"p": {"since": t, "kept_at": t + 600, "lapsed": t + g}},
       q.peer_lapsed(r3, "p", t + g + s - 1), q.peer_holds_settle(r3, {}, {"p"}, {}, t + g + s) == {},
       q.peer_holds_settle({"p": {"since": t + 100, "kept_at": t + 100}}, B, {"p"}, {}, t) == {"p": {"since": t, "kept_at": t}},
-      q.peer_cap({"p": {"cap": 2}}, "p", 3) == 2 and q.peer_cap({}, "p", 3) == 3,
       [q.peer_taker(dict(E, **x), "laptop", {P: {}}, agy_refused=r) for x, r in (
           ({}, False), ({"running_on": P}, False), ({}, True), ({"kind": q.FINISH}, False),
           ({"needs": ["agy", P + q.STORE_SUFFIX]}, False), ({"needs": ["keep"]}, False))] == [P] + [None] * 5,
@@ -877,7 +877,7 @@ print(r == {"p": {"since": t, "kept_at": t}},
 PY
 qreset; DISPATCH_QUEUE_NOW=$t0 enq pk-ut --needs agy
 "${QGIT[@]}" show refs/regatta/queue:queue/repo--pk-ut.json > "$T/pk-ut.json"
-check "$(python3 "$T/peerset.py" "$QB" "$T/pk-ut.json" "laptop-$me_u" 2>/dev/null)" "True True True True True True True True True True True True True True True" \
+check "$(python3 "$T/peerset.py" "$QB" "$T/pk-ut.json" "laptop-$me_u" 2>/dev/null)" "True True True True True True True True True True True True True True" \
   "peer_holds_settle: kept passes in a row run the grace; a started run or nothing to take forgets it; it lapses at PEER_GRACE for SKIP; the peer takes it unless a --next, the owner's own Antigravity refusal, a finish, its own -store or no granted need; only a run counts as started"
 qreset; rm_own "$PH" "$T/pshare"
 rm -f "$(cfg_own wharf/repos.json)" "$(cfg_own wharf-runs/slot-share)" "$(cfg_own wharf-runs/features)"
