@@ -700,7 +700,7 @@ core=""; overlay=""; lbin=""; p_account=""; p_trust=""; p_keel=""; p_ask=""; p_h
 # themselves, so a missing key is a default and never a broken run. One exception by choice: the spawn
 # gate (confidential-reach S6, spawn_judge) needs the core, and a core that does not load refuses whatever
 # may be a spawn, as a torn registry does (spawn_nocore); a run asked from inside its own repo goes on.
-peers=""; dhost=""; runcaps=""; lprefix="org.regatta.claude"; lprev=""; ldom="gui"; hostkey=""; laptop="laptop"; owner=""; handover=""; pendpre=""; waitpre=""; projects="$HOME/projects"; qkeys=""; basemerge=""; denyprompt=""
+peers=""; bsufs=""; dhost=""; runcaps=""; lprefix="org.regatta.claude"; lprev=""; ldom="gui"; hostkey=""; laptop="laptop"; owner=""; handover=""; pendpre=""; waitpre=""; projects="$HOME/projects"; qkeys=""; basemerge=""; denyprompt=""
 eval "$(python3 - "$here" <<'CORE'
 import os, re, shlex, sys
 sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
@@ -758,6 +758,11 @@ out["sessionkeys"] = "".join("<key>%s</key><string>%s</string>" % kv for kv in
                             (common.launchd_session_keys() if common and hasattr(common, "launchd_session_keys") else {}).items())
 out["ldom"] = first("wharf-runs/launchd-domain", "gui")   # `user` on a builder host (DOM below)
 out["hostkey"] = first("wharf-runs/host")   # the row of a builder host (local_host below; the core host_name reads it too)
+try:   # the core builder row table (login_road reads no config, so it loads where common does not)
+    import login_road
+    out["bsufs"] = " ".join(login_road.BUILDER_SUFFIXES)
+except (ImportError, AttributeError):
+    out["bsufs"] = ""
 out["laptop"] = common.LAPTOP if common else (os.environ.get("REGATTA_LAPTOP") or first("regatta/laptop", "laptop"))
 out["owner"] = common.OWNER_NAME if common else first("regatta/owner")
 out["handover"] = common.marked("handed", common.HANDOVER_LINE) if common else ""   # ⏳ first: MARKS in the core (no apostrophe: bash 3.2 heredoc)
@@ -5069,12 +5074,15 @@ if [ "$start$probe$cancel$fired" = 0000 ] && [ -z "$fromq$harness" ] && [ "$mode
     echo "== builder coin: no arm: $arm_why" >&2
     # A hard pin cannot follow the Claude fallback off a builder row. Refuse before putting an entry no host can
     # claim; a preference still permits an owner row, and the caller's pin is never removed. This row is known by
-    # its `only` file; a queued pin of another host (pin_queued) by its row's name, dispatch-queue's BUILDER_SUFFIXES
-    # (`<host>-codex`, `<host>-antigravity`), since no peer's `only` file reads from here. A pin by ssh meets this
-    # same test on the peer.
+    # its `only` file; a queued pin of another host (pin_queued) by its row's name, a suffix of the core's builder row
+    # table (`<host>-gpt`, `<host>-agy`, `<host>-cc`, the legacy `<host>-codex`, `<host>-antigravity`), since no
+    # peer's `only` file reads from here. Without the core's table, its suffixes as of 2026-12-18, so a core that
+    # does not load refuses no less than before. A pin by ssh meets this same test on the peer.
     pinned_row=""
     if [ -n "$qpin_peer" ]; then
-      case "$qpin_peer" in ?*-codex|?*-antigravity) pinned_row="$qpin_peer";; esac
+      for bsuf in ${bsufs:--gpt -agy -cc -codex -antigravity}; do
+        case "$qpin_peer" in ?*"$bsuf") pinned_row="$qpin_peer";; esac
+      done
     elif [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ] \
         && { [ "$on_typed$hardpin" = 11 ] || [ "${DISPATCH_HOST_PIN:-}" = 1 ]; }; then
       pinned_row="$self_host"

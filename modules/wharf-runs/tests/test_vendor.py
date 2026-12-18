@@ -8121,6 +8121,13 @@ First step description.
         # peer's `only` file: refused here by the row's name, never queued pinned where no host may claim it
         self.dead_at_fire(question=True, before_put=True, pinned="buildbox-codex")
 
+    def test_a_cap_park_before_dispatch_refuses_a_queued_pin_of_a_gpt_builder_row(self):
+        # the core table's current rows too, not the legacy suffixes alone
+        self.dead_at_fire(question=True, before_put=True, pinned="buildbox-gpt")
+
+    def test_a_cap_park_before_dispatch_refuses_a_queued_pin_of_an_agy_builder_row(self):
+        self.dead_at_fire(question=True, before_put=True, pinned="buildbox-agy")
+
     def test_a_cap_park_before_dispatch_drops_a_typed_codex_need(self):
         self.dead_at_fire(question=True, before_put=True, explicit_need="codex")
 

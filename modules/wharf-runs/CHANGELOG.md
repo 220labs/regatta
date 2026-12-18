@@ -19,6 +19,12 @@
 - `autofinish-run` carries its caller's session through `dispatch --start --why-session` into the run's
   `why.session`, separately from the new finish session. Local starts and local or peer queue claims keep this
   reporting provenance, which grants no permission; old callers keep their existing record shape.
+- builder-short-names (2026-12-18, fix round review): dispatch refuses a queued hard pin to a builder row by the
+  core's suffix table, so a `-gpt` or `-agy` row is refused for good as a legacy row is, never queued where no host
+  claims it. `dispatch-rc`'s `peer_row` keeps a custom fleet-ssh binding first but ranks a binding to a table row
+  behind the row the features (then the run-cap) name, so a binding left on the other generation mid-move no longer
+  keys a shared slot under a row with no feature line.
+
 - builder-short-names (2026-12-18, fix round): a node builder kept under a row the node user's fleet-ssh binds to
   `<vendor>@localhost` is served as a table row is: the node's kick sends that row to the builder's receiver, so the
   kick no longer exits 2 there, and node-up's `own_rows` lists it, so a timer pass's `--config` puts its features

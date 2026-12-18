@@ -118,9 +118,11 @@ class BuilderKick(unittest.TestCase):
                                 builder_refusal=lambda: None, own_cap=lambda host: None, peer_row=peer_row)
             spec = q.common.BUILDER_ROWS[vendor]
             other_row = next("buildbox" + s for s in (spec["suffix"], *spec["legacy"]) if s != suffix)
-            for bound, cap_row in ((False, None), (True, None), (False, other_row)):
+            # bound: no binding, one to the row the features name, or (mid-move: fleet-ssh is per host and edited by
+            # hand) one to the other generation's row, which must not take the reservation from the features' row
+            for bound, cap_row in ((None, None), (row, None), (None, other_row), (other_row, None)):
                 with self.subTest(row=row, bound=bound, cap_row=cap_row):
-                    self.write("regatta/fleet-ssh", row + ":" + vendor + "@localhost\n" if bound else "")
+                    self.write("regatta/fleet-ssh", bound + ":" + vendor + "@localhost\n" if bound else "")
                     self.write("wharf-runs/features", row + ":" + feature + "\n")
                     # During a move the cap can name the other generation; reservations must still use the
                     # feature-bearing row, or peer_taker refuses it and the owner consumes the builder's slot.
