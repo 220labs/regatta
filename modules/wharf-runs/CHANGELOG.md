@@ -168,6 +168,19 @@
   unreadable rotation key and odds (the host road, queue history and both arm breaker rings), a malformed rotation line
   and a non-boolean registry rotation (owed), and `arm`'s exits on and off a builder row.
 
+- vendor-preflight-loop (2026-12-16): dispatch draws no builder arm and keeps none when `build-review stands`
+  confirms a Redesign? question or an open Cap park item, on plain and next-step dispatches as on ask's resume;
+  a Cap park answered A (`stands --vendor`, as `parked --vendor` accepts it) keeps the draw, so its fix round may still
+  run on a vendor. A question
+  appearing after enqueue retires the carried arm at fire, returning the same job without its arm or vendor need
+  and without a breaker strike. Dead arms pinned by type or login to a builder-only host retain their permanent
+  refusal. An unconfirmed hand-back keeps its wait class and skips the host for an hour. A judge that cannot read
+  the branch keeps the existing fault road. Before enqueue, suppressing an arm refuses a hard pin to a builder row
+  (this host's by its `only` file, a queued pin of another host's by its `-codex`/`-antigravity` name) and removes explicit codex/agy needs while retaining other needs. An unqueued one-shot keeps its question's
+  cancellation reason so the local Opus fallback still runs, or on a builder row is handed back as a wait with no
+  vendor harness or need. The regression checks the real queue arguments, retaining other needs. A dry run never
+  asks `build-review stands`, whose sync writes the round ref.
+
 - head-moved-own-push (2026-12-15): a landing whose own push after its ready merged before its session ended keeps
   that head as its own. `record()` counted the head the session ended on only while origin's branch still held it
   (`pushed`), and the merge had already deleted the branch, so the finished word carried no `--heads` and the queue's

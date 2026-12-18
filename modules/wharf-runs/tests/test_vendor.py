@@ -8079,6 +8079,29 @@ First step description.
     def test_claimed_entry_whose_arm_is_dead_at_fire_goes_back_with_no_arm_and_no_strike(self):
         self.dead_at_fire()
 
+    def test_claimed_arm_on_a_new_cap_park_branch_goes_back_with_no_arm(self):
+        self.dead_at_fire(question=True)
+
+    def test_a_kept_vendor_arm_on_a_cap_park_branch_is_not_enqueued(self):
+        self.dead_at_fire(question=True, before_put=True)
+
+    def test_a_cap_park_before_dispatch_refuses_a_pinned_builder(self):
+        self.dead_at_fire(question=True, before_put=True, pinned=True)
+
+    def test_a_cap_park_before_dispatch_refuses_a_queued_pin_of_a_remote_builder_row(self):
+        # a typed --pin of another host's builder row goes through the queue (pin_queued), whose eligibility reads no
+        # peer's `only` file: refused here by the row's name, never queued pinned where no host may claim it
+        self.dead_at_fire(question=True, before_put=True, pinned="buildbox-codex")
+
+    def test_a_cap_park_before_dispatch_drops_a_typed_codex_need(self):
+        self.dead_at_fire(question=True, before_put=True, explicit_need="codex")
+
+    def test_a_cap_park_before_dispatch_drops_a_typed_agy_need(self):
+        self.dead_at_fire(question=True, before_put=True, explicit_need="agy")
+
+    def test_a_new_cap_park_on_a_pinned_builder_is_refused_for_good(self):
+        self.dead_at_fire(question=True, pinned=True)
+
     def test_claimed_vendor_word_whose_brief_turned_principal_goes_back_with_no_strike(self):
         # the brief as it fires leaves the coin (a principal tier): a fact every host reads alike, so the claimed vendor
         # word goes back dead, never the draw-stands road's strike at every claim (the landing review of 2026-12-15)
@@ -8102,7 +8125,8 @@ First step description.
         # draw-override `claude` brings back dispatch's pre-flight fallback: the host road never stands in its way
         self.dead_at_fire(bad_config="rotation-unread", override=True)
 
-    def dead_at_fire(self, principal=False, bad_config="", override=False):
+    def dead_at_fire(self, principal=False, bad_config="", override=False, question=False, before_put=False, pinned=False,
+                     explicit_need=""):
         # the logbook's disabled-arm-strikes (2026-12-14): a claimed entry drawn to a vendor word that can no longer fire
         # was handed back as `arm` / vendor-preflight with its word kept ("the draw stands"), 46 times, each a strike on
         # its builder's arm breaker. Now: a fence since the draw, on this builder row, is owed to the dispatch host
@@ -8112,6 +8136,25 @@ First step description.
         qhome = self.root / "queue.git"
         self.assertEqual(cmd("git", "init", "-q", "--bare", qhome).returncode, 0)
         cfg = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs"
+        if explicit_need:
+            features = cfg / "features"
+            old_features = features.read_bytes()
+            self.addCleanup(features.write_bytes, old_features)
+            features.write_text("laptop:%s,fixture\n" % explicit_need)
+            only = cfg / "only"
+            old_only = only.read_bytes()
+            self.addCleanup(only.write_bytes, old_only)
+            only.write_text(explicit_need + "\n")
+        if pinned:
+            reasons = cfg / "pin-reasons"
+            old = reasons.read_bytes() if reasons.exists() else None
+            self.addCleanup(reasons.write_bytes, old) if old is not None else self.addCleanup(reasons.unlink, missing_ok=True)
+            reasons.write_text("%s:physical fixture device\n" % (pinned if isinstance(pinned, str) else "laptop"))
+            if isinstance(pinned, str):
+                features = cfg / "features"
+                old_features = features.read_bytes()
+                self.addCleanup(features.write_bytes, old_features)
+                features.write_bytes(old_features + ("%s:codex\n" % pinned).encode())
         (cfg / "queue-repo").write_text(str(qhome) + "\n")
         self.addCleanup((cfg / "queue-repo").unlink, missing_ok=True)
         switch = cfg / "queue-ledger"
@@ -8119,9 +8162,19 @@ First step description.
         self.addCleanup(switch.write_bytes, before) if before is not None else self.addCleanup(switch.unlink, missing_ok=True)
         switch.write_text("on\n")
         self.rotation_on("sr-worker")
+        def cap_question():
+            self.brief.write_text("Tier: sr-worker\n\n- **D1 — Cap park: build's review stopped at its cap.**\n"
+                                  "  - A — Continue.\n  - ➤ Answer:\n")
+            self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "park").returncode, 0)
+            return "a Cap park item stands in %s on claude/laptop/build" % self.brief.relative_to(self.wt)
+        if before_put:
+            cap_question()
         dead = "gpt-big:3:2099-01-01:0"
         at = int(time.time())
         env = self.fire_env(DISPATCH_ARM=dead, DISPATCH_QUEUE_NOW=str(at))
+        if before_put or pinned:
+            env.pop("DISPATCH_LABEL", None)
+            env.pop("DISPATCH_LOG", None)
         row_file = self.root / "host-row.json"
         row_file.write_text(json.dumps(dict(host="laptop", at=at, protocol=3, load={}, mem={}, limits={}, headroom={},
                                             slots={}, runs=[])))
@@ -8129,9 +8182,34 @@ First step description.
         self.assertEqual(put.returncode, 0, put.stdout + put.stderr)
         la = Path(os.environ["HOME"]) / ".local/state/wharf-runs/jobs"
         try:
-            r = cmd(B / "dispatch", "claude/laptop/build", "--repo", self.repo, env=env, timeout=120)
+            flags = ["--pin", pinned if isinstance(pinned, str) else "here", "--why", "physical: fixture device"] if pinned else []
+            if explicit_need:
+                flags += ["--needs", explicit_need + ",fixture"]
+            r = cmd(B / "dispatch", "claude/laptop/build", "--repo", self.repo, *flags, env=env, timeout=120)
             queued = self.queued_entries(qhome)
+            if before_put and pinned:
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("refused for good", r.stdout + r.stderr)
+                self.assertIn("pinned", r.stdout + r.stderr)
+                self.assertIn("builder row", r.stdout + r.stderr)
+                self.assertIn("pinned to %s" % (pinned if isinstance(pinned, str) else "laptop"), r.stdout + r.stderr)
+                self.assertEqual(queued, [], "no unclaimable pinned job or unpinned replacement")
+                self.assertFalse(self.audit.exists(), "no vendor turn")
+                return
             self.assertEqual(len(queued), 1, r.stdout + r.stderr)
+            if before_put:
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("no arm: a Cap park item stands", r.stdout + r.stderr)
+                self.assertNotIn("DISPATCH_ARM", queued[0]["env"])
+                self.assertNotIn("codex", queued[0].get("needs") or [])
+                self.assertNotIn("agy", queued[0].get("needs") or [])
+                self.assertEqual(queued[0]["state"], "queued", "the builder cannot claim a Claude job")
+                if explicit_need:
+                    self.assertIn("fixture", queued[0]["needs"])
+                    args = queued[0]["args"]
+                    self.assertEqual(args[args.index("--needs") + 1], "fixture")
+                self.assertFalse(self.audit.exists(), "no vendor turn")
+                return
             self.assertEqual(queued[0]["env"].get("DISPATCH_ARM"), dead, json.dumps(queued[0]))
             jobs = [j for j in sorted(la.glob("*.plist")) if "--from-queue" in plistlib.loads(j.read_bytes())["ProgramArguments"]]
             self.assertTrue(jobs, r.stdout + r.stderr)
@@ -8170,6 +8248,8 @@ First step description.
                 if override:
                     (cfg / "draw-override").write_text("claude\n")
                     self.addCleanup((cfg / "draw-override").unlink, missing_ok=True)
+            elif question:
+                fence = cap_question()
             elif principal:
                 # the brief turned principal after the put (a ship step raised): it leaves the coin at fire
                 fence = "the brief as it fires is not on the coin (tier principal-worker)"
@@ -8216,7 +8296,12 @@ First step description.
                 self.assertFalse(self.audit.exists(), "no vendor turn")
                 self.assertFalse(Path(os.environ["CLAUDE_AUDIT"]).exists(), "no Claude fallback")
                 return
-            if not principal:
+            if pinned:
+                self.assertIn("FAILED: refused for good, its entry is pinned (typed) to laptop", text)
+                self.assertTrue(all(e["state"] == "parked" for e in self.queued_entries(qhome)))
+                self.assertFalse(self.audit.exists(), "no vendor turn")
+                return
+            if not principal and not question:
                 # this fixture is a builder row, whose registry is a copy: its firm fence is owed to the dispatch
                 # host's sweep, judged there on the owner's own registry; the word kept, marked, no strike
                 self.assertIn("builder coin: %s cannot fire here (%s" % (dead, fence), text)
@@ -15027,16 +15112,25 @@ class DispatchPreflightTests(unittest.TestCase):
         source = (B / "dispatch").read_text()
         preflight = source.split("run_vendor() {", 1)[1].split('  record_dispatched || exit 1', 1)[0]
         unsure = "owner_unsure() {" + source.split("owner_unsure() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
-        cls.fire_source = unsure + "run_vendor() {" + preflight + "}\nrun_vendor\n"
+        redraw = source.split("arm_redraw() {", 1)[1].split("\n}\n", 1)[0]
+        cls.fire_source = (unsure + "arm_redraw() {" + redraw + "\n}\nrun_vendor() {" + preflight
+                           + "}\nrun_vendor\n")
+        apply = source.split("arm_apply() {", 1)[1].split("\n}\n", 1)[0]
+        cls.arm_source = "arm_apply() {" + apply + "\n}\n"
+        fire_start = "  vendor_fire=0; vendor_kind=codex\n"
+        cls.arm_fire = fire_start + source.split(fire_start, 1)[1].split(
+            '  [ "$dry" = 1 ] || stored_vendor', 1)[0]
+        cls.queue_source = "queue_args() {" + source.split("queue_args() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
 
     def fire(self, why, *, cancelled=False, fallback_rc=0, preflight_rc=3, fromq=None, config=None, harness="",
-             qpin="", override=""):
+             qpin="", override="", dead=False, question_at_fire=False):
         # Everything up to the pre-flight's answer is stood in; run_vendor's routing is the checked-in shell.
         script = r'''
 here=/fixture; Q=/queue; wt=/fixture/worktree; fromq=${FROMQ-fleet:shop--build}
 vendor_cli=codex; model=gpt-6.1-sol; effort=xhigh; arm_word=gpt-big:3:2099-01-01:0
 harness=$HARNESS; model_given=0; effort_given=0; self_host=laptop; qctx=(); qpin=$QPIN; tier=; acct_short=
-bm_tip=fixture; qcls=; qcode=; vendor_cancel_why=
+bm_tip=fixture; qcls=; qcode=; vendor_cancel_why=; prio=normal; depth=1
+arm_dead=$ARM_DEAD; arm_drop_kind=dead; arm_drop_why="$WHY"
 if [ "$CANCELLED" = 1 ]; then vendor_cancelled=1; vendor_cancel_why="$WHY"; fi
 spawn_judge() { return 0; }
 spawn_back() { exit 96; }
@@ -15049,7 +15143,13 @@ python3() {
   esac
 }
 set_fail_class() { qcls=$1; qcode=$2; printf 'CLASS:%s:%s\n' "$1" "$2"; }
-queue_refused() { printf 'REFUSED:%s:%s:%s\n%s\n' "$qcls" "$qcode" "${2:-}" "$1"; return 0; }
+queue_refused() {
+  printf 'REFUSED:%s:%s:%s\n%s\n' "$qcls" "$qcode" "${2:-}" "$1"
+  printf 'PUT:harness=[%s] needs=[%s] arm_need=[%s]\n' "${harness:-}" "${needs:-}" "${arm_need:-}"
+  queue_args
+  printf 'QA:%s\n' "${qa[@]}"
+  return 0
+}
 base_unmerge() { echo BASE-RETURNED; }
 q_done() { echo DONE; }
 queue_claim() { echo CLAIM; }
@@ -15057,8 +15157,18 @@ arm_apply() { echo ARM-APPLIED; }
 start_floor_gate() { echo "FLOOR:$1"; }
 pick_account() { return 0; }
 '''
+        script += self.queue_source
+        if question_at_fire:
+            script += r'''
+start=0; probe=0; on_coin=1; gpt_size=gpt-big; arm_json=; arm_step=; needs=codex,agy,fixture; arm_need=codex
+arm_keep_gpt() { return 0; }
+arm_question() { printf '%s\n' "$WHY"; }
+vendor_pending() { [ -n "$harness$arm_word" ]; }
+'''
+            script += self.arm_source + self.arm_fire + '\narm_apply() { echo ARM-APPLIED; }\n'
         env = dict(os.environ, WHY=why, CANCELLED=str(int(cancelled)), FALLBACK_RC=str(fallback_rc),
-                   PREFLIGHT_RC=str(preflight_rc), TMPDIR=str(T), HARNESS=harness, QPIN=qpin, OVERRIDE=override)
+                   PREFLIGHT_RC=str(preflight_rc), TMPDIR=str(T), HARNESS=harness, QPIN=qpin, OVERRIDE=override,
+                   ARM_DEAD="gpt-big:3:2099-01-01:0" if dead else "")
         if fromq is not None:
             env["FROMQ"] = fromq
         if config is not None:
@@ -15205,6 +15315,12 @@ pick_account() { return 0; }
                 self.assertIn("REFUSED:wait:vendor-preflight:skip", r.stdout)
                 self.assertNotIn("CLASS:arm:", r.stdout)
 
+    def test_an_unconfirmed_dead_arm_handback_skips_the_host(self):
+        r = self.fire("", cancelled=True, fallback_rc=4, dead=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("REFUSED:wait:arm-redrawn:skip", r.stdout)
+        self.assertNotIn("CLASS:arm:", r.stdout)
+
     def test_a_typed_vendor_keeps_its_wait_on_claude_only_words(self):
         # only a builder's coin draw goes to Claude: a vendor the owner typed waits on its own arm, as before
         for why in self.branch_words():
@@ -15270,6 +15386,63 @@ pick_account() { return 0; }
                 self.assertIn("END:class=: model=claude-opus-5-5 effort=high arm=opus-high:3:2099-01-01:0 harness=[]",
                               r.stdout)
                 self.assertNotIn("CLASS:", r.stdout)
+
+    def test_a_question_added_before_an_unqueued_fire_reaches_the_local_fallback(self):
+        cfg = Path(tempfile.mkdtemp(dir=T))
+        for why in self.branch_words():
+            with self.subTest(why=why):
+                r = self.fire(why, fromq="", config=cfg, question_at_fire=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("fallback to Opus before any vendor turn", r.stdout)
+                self.assertIn("FLOOR:claude", r.stdout)
+                self.assertIn("END:class=: model=claude-opus-5-5 effort=high", r.stdout)
+                self.assertNotIn("REFUSED:", r.stdout)
+
+    def test_a_question_before_an_unqueued_fire_on_a_builder_row_carries_no_vendor_queue_args(self):
+        # the build review of 2026-12-16: arm_apply's question cancel reached run_vendor's builder-row one-shot as a
+        # bare cancel reason and was refused for good, where run-vendor's own question words hand it back as a wait
+        cfg = Path(tempfile.mkdtemp(dir=T))
+        (cfg / "wharf-runs").mkdir()
+        (cfg / "wharf-runs" / "only").write_text("codex\n")
+        for why in ("a Cap park item stands in docs/handoff/b.md on claude/laptop/build",
+                    "a Redesign? question stands on claude/laptop/build"):
+            with self.subTest(why=why):
+                r = self.fire(why, fromq="", config=cfg, question_at_fire=True)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("dropped — " + why, r.stdout + r.stderr)
+                self.assertIn("REFUSED:wait:vendor-preflight", r.stdout)
+                self.assertNotIn("refused for good", r.stdout)
+                self.assertNotIn("FLOOR:claude", r.stdout)
+                # the put is a plain Claude job: no typed vendor road a builder would claim and fail "the draw stands"
+                self.assertIn("PUT:harness=[] needs=[fixture] arm_need=[]", r.stdout)
+                args = re.findall(r"^QA:(.*)$", r.stdout, re.M)
+                self.assertIn("--arg=--needs", args)
+                self.assertIn("--arg=fixture", args)
+                self.assertNotIn("--arg=--harness", args)
+                self.assertFalse(any(set(arg.removeprefix("--arg=").split(",")) & {"codex", "agy"}
+                                     for arg in args), args)
+                self.assertFalse(any(arg.startswith("DISPATCH_ARM=") for arg in args), args)
+
+    def test_arm_question_asks_nothing_under_a_dry_run(self):
+        # stands syncs the round ref with origin's (a fetch, a ref write, a push when ahead): a dry run writes nothing
+        source = (B / "dispatch").read_text()
+        body = "arm_question() {" + source.split("arm_question() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+        stub = ('p_review=/fixture/build-review; repo=/fixture/repo; branch=claude/laptop/build\n'
+                'python3() { echo "CALLED:$*" >&2; printf "%s" "$STANDS"; return "$RC"; }\n')
+        def ask(dry, stands="a Cap park item stands in b.md", rc=0):
+            env = dict(os.environ, DRY=dry, STANDS=stands, RC=str(rc))
+            return subprocess.run(["bash", "-c", stub + body + 'dry=$DRY; why=$(arm_question) && echo "YES:$why" || echo NO'],
+                                  env=env, capture_output=True, text=True, timeout=15)
+        r = ask("1")
+        self.assertIn("NO", r.stdout)
+        self.assertNotIn("CALLED", r.stderr)
+        self.assertIn("would ask build-review stands /fixture/repo claude/laptop/build first", r.stderr)
+        r = ask("0")
+        self.assertIn("YES:", r.stdout)
+        self.assertIn("a Cap park item stands in b.md", r.stdout)
+        # an exit 0 with no words is no question: the arm's own road goes on
+        self.assertIn("NO", ask("0", stands="").stdout)
+        self.assertIn("NO", ask("0", rc=3).stdout)
 
     def test_a_real_vendor_preflight_fault_keeps_the_draw_and_arm_class(self):
         r = self.fire("vendor pre-flight fallback: codex login status failed")

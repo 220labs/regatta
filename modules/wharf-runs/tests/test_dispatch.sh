@@ -3047,6 +3047,68 @@ has "$T/claude.calls" "prepped/docs/handoff/2026-10-02-prepped.md" "  and the ru
 fi
 # ---- part 1: next: a finished step starts the next one itself
 if part_on 1; then
+echo "a Cap park branch draws no arm and keeps no inherited arm"
+CAPBR=claude/laptop/2026-10-02-cap-arm
+git -C "$T/repo" checkout -q -b "$CAPBR" main
+mkdir -p "$T/repo/docs/handoff"
+cat > "$T/repo/docs/handoff/2026-10-02-cap-arm.md" <<'EOF'
+Tier: worker
+
+- **D1 — Cap park: cap-arm's review stopped at its cap.**
+  - A — Continue.
+  - ➤ Answer:
+EOF
+git -C "$T/repo" add docs; git -C "$T/repo" commit -qm "seed: cap arm"
+git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "$CAPBR:refs/heads/$CAPBR" >/dev/null 2>&1
+git -C "$T/repo" checkout -q main
+echo "until $FUT" > "$(cfg_own wharf-runs/builder-rotation)"
+cat > "$T/cap-launchctl" <<'EOF'
+#!/bin/sh
+if [ "$1" = bootstrap ]; then printf '== now dispatch %s (opus high) in repo\n' "$CAP_BRANCH" >> "$DISPATCH_LOG"; fi
+exit 0
+EOF
+chmod +x "$T/cap-launchctl"
+for caproad in draw kept next; do
+  capenv=(DISPATCH_COIN=3); capargs=(--at "@$EP")
+  if [ "$caproad" != draw ]; then capenv+=("DISPATCH_ARM=gpt-big:3:$FUT:0" DISPATCH_ARM_STEP=kept:s-cap); fi
+  if [ "$caproad" = next ]; then
+    capargs=(--next)
+    capenv+=("DISPATCH_LAUNCHCTL=$T/cap-launchctl" "DISPATCH_LOG=$T/cap-next.log" "CAP_BRANCH=$CAPBR"
+      DISPATCH_NEXT_SETTLE=0 DISPATCH_NEXT_WAIT=0 DISPATCH_NEXT_DELAY=65)
+  fi
+  env -u DISPATCH_LABEL "${capenv[@]}" "$B/dispatch" "$CAPBR" --repo "$T/repo" --on here "${capargs[@]}" > "$T/cap-arm.out" 2>&1
+  check "$?" 0 "  $caproad: dispatch succeeds"
+  has "$T/cap-arm.out" "no arm: a Cap park item stands" "  $caproad: the branch state prevents a draw or kept arm"
+  hasnt "$T/cap-arm.out" "would run_vendor" "  $caproad: no vendor fire"
+  CAPPL=$(ls "$HOME"/.local/state/wharf-runs/jobs/*cap-arm.*.plist | head -1)
+  check "$(python3 -c 'import plistlib, sys; e = plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]; print(e.get("DISPATCH_ARM"), e.get("DISPATCH_ARM_STEP"))' "$CAPPL")" \
+    "None None" "  $caproad: the scheduled job carries neither arm nor step"
+  rm -f "$CAPPL"
+done
+# answered A (one more fix round), by a commit with no agent trailer: run-vendor's pre-flight builds it on a vendor
+# (its pre-flight, 2026-12-16), so dispatch keeps the draw (stands --vendor; vendor-preflight-loop's landing review)
+git -C "$T/repo" checkout -q "$CAPBR"
+cat > "$T/repo/docs/handoff/2026-10-02-cap-arm.md" <<'EOF'
+Tier: worker
+
+- **D1 — Cap park: cap-arm's review stopped at its cap.**
+  - A — One more fix round.
+  - B — Split and redo.
+  - C — Stop here.
+  - ➤ Answer:
+  A
+EOF
+git -C "$T/repo" commit -qam "answer"
+git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "$CAPBR:refs/heads/$CAPBR" >/dev/null 2>&1
+git -C "$T/repo" checkout -q main
+env -u DISPATCH_LABEL DISPATCH_COIN=3 "DISPATCH_ARM=gpt-big:3:$FUT:0" DISPATCH_ARM_STEP=kept:s-cap \
+  "$B/dispatch" "$CAPBR" --repo "$T/repo" --on here --at "@$EP" > "$T/cap-arm.out" 2>&1
+check "$?" 0 "  answered A: dispatch succeeds"
+# the question alone is judged here: whether the kept word then fits this worker brief's size is arm_keep_gpt's, as on
+# any branch with no question (test_build_review.sh holds stands --vendor's verdicts)
+hasnt "$T/cap-arm.out" "no arm: a Cap park item stands" "  answered A: no question drops the arm, its fix round may run on a vendor"
+CAPPL=$(ls "$HOME"/.local/state/wharf-runs/jobs/*cap-arm.*.plist | head -1); rm -f "$CAPPL"
+rm -f "$(cfg_own wharf-runs/builder-rotation)"
 echo "next: a finished step starts the next one itself"
 fi
 NB=claude/laptop/2026-10-04-step

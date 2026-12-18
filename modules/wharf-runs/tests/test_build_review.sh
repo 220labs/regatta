@@ -5008,6 +5008,12 @@ check "$(printf '%s\n' "$out" | tail -1)" "⏳ THIS SESSION IS WAITING FOR SOMET
 out=$(br stands "$T/repo" "$PB"); check "$?" "0" "stands: a Cap park item in the branch's newest brief, from the main checkout"
 has "$out" "a Cap park item stands in docs/handoff/2026-11-20-capdemo.md on $PB" "  naming the brief"
 out=$(br stands "$T/repo" claude/laptop/2026-11-20-capfix); check "$?" "0" "  an answered one stands too (parked's exit 0 is no 3)"
+# --vendor (dispatch's arm question): an answer A parked --vendor accepts is none, so its fix round keeps a vendor draw;
+# B and C stand, a judged conditional A is none (vendor-preflight-loop's landing review: the pre-flight's A road kept)
+out=$(br stands --vendor "$T/repo" claude/laptop/2026-11-20-capfix); check "$?" "3" "stands --vendor: a validated A is no question (3)"
+out=$(br stands --vendor "$T/repo" claude/laptop/2026-11-20-capsplit); check "$?" "0" "  answered B still stands for a vendor"
+out=$(br stands --vendor "$T/repo" claude/laptop/2026-11-20-capcond); check "$?" "3" "  a conditional A under intake's judged line reads A, as parked's: none"
+out=$(br stands --vendor "$T/repo" "$PB"); check "$?" "0" "  the brief's newest item, answered C, still stands"
 out=$(br stands "$T/repo" claude/laptop/2026-11-20-capclean); check "$?" "3" "stands: a parked fix round with no item, no hit: exit 3, the draw as before"
 out=$(br stands "$T/repo" claude/laptop/2026-11-20-capblind); check "$?" "3" "  a brief keel cannot read, no Cap park title in it: 3"
 out=$(br stands "$T/repo" claude/laptop/2026-11-20-nosuch); check "$?" "3" "  a branch this repo lacks: 3"

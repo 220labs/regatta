@@ -366,7 +366,9 @@ would decline and draw-override `none` would re-queue forever. Exit 0 when the r
 (`hit`'s 0) or the branch's newest brief, at any of origin's fetched tip, this host's origin/<branch> and its own
 branch, holds a Cap park item, answered or not (`parked`'s every exit but 3); 3 neither; 2 one did not read (origin's branch fetch failing included). It
 moves no branch or remote-tracking ref (origin's tip is read through a ref of its own, removed after); the round ref
-syncs with origin's as `hit`'s read does, so ask calls it on a real resume only, never on its dry run.
+syncs with origin's as `hit`'s read does, so ask calls it on a real resume only, never on its dry run. `--vendor`
+(dispatch's arm question) reads a Cap park item answered A, as `parked --vendor` accepts it, as none: the fix round it
+asks for may run on a vendor (run-vendor's pre-flight builds it), so the draw is kept.
 
 On a gated path (framework-overhead S5, D4-C), the same key at `fix-and-land` instead prints `fix-and-review`
 (exit 0). The landing fixes only the printed items, commits and checks green, then calls `cap-action --phase finish
@@ -4992,13 +4994,14 @@ def answer_writer(wt, rel, branch, hit, want, ref="HEAD", depth=0, _parsed=None)
     return sha, parents, body, cur[0], rel
 
 
-def answer_source(wt, rel, branch, hit, it):
+def answer_source(wt, rel, branch, hit, it, ref="HEAD"):
     """None when the Redesign? item's answer may be taken, else why it reads as no answer (rabbit-holes S7, D9-A): the
     commit that wrote it is the owner's by keel's own owners_commit (no agent trailer; a page Save whose viewers are all
     the owner), or helm's `bin/ask apply` relay, its `Ask-Answered: <doc>#D<n>` trailer naming this doc and this item
     (as the doc's path and the item's id stood at that commit) and no agent's trailer beside it. A builder's own commit
-    of a pick is neither, so a builder never releases its own stop."""
-    sha, parents, body, iid, wrel = answer_writer(wt, rel, branch, hit, fold(it.get("answer")))
+    of a pick is neither, so a builder never releases its own stop. REF: the commit whose history is read (stands'
+    read of a branch from its refs, no worktree of it)."""
+    sha, parents, body, iid, wrel = answer_writer(wt, rel, branch, hit, fold(it.get("answer")), ref=ref)
     if sha is None:
         return iid
     lines = ASK_ANSWERED_LINE_RE.findall(body)
@@ -7400,14 +7403,17 @@ def wake_line(wt, branch, repo):
            "one; never from an unattended run (Bash timeout 1500000: a judge may take minutes)" % run
 
 
-def stands(repo, branch):
+def stands(repo, branch, vendor=False):
     """`stands <repo> <branch>`: whether a question only a Claude run acts on stands on BRANCH, read from its refs in any
     checkout of REPO, no worktree of the branch needed (helm's ask resume, which runs where the skipper is: build-cap-park
     D1-A). An answer to it resumes the branch by dispatch, whose coin could draw a vendor arm that run-vendor's pre-flight
     then declines (`redesign_stands`, `parked_stands`), and under draw-override `none` the queue re-queues that draw
     hourly with no end; the resume dispatches with no coin while this says so. Exit 0 naming what stands (an armed
     Redesign? hit on the round ref, as `hit` reads it; a Cap park item in the branch's newest brief, answered or not, as
-    `parked`'s every exit but 3 reads it), 3 neither, 2 when one of them does not read and the other stands not."""
+    `parked`'s every exit but 3 reads it), 3 neither, 2 when one of them does not read and the other stands not.
+    VENDOR (dispatch's arm question): a Cap park item whose answer `parked --vendor` would accept, a validated A,
+    stands not, so the fix round it asks for may draw a vendor arm, as run-vendor's pre-flight lets it build
+    (vendor-preflight-loop's landing review: the plain read undid an answered A's vendor road at dispatch)."""
     if not git(repo, "rev-parse", "--git-dir") or not branch or branch == "HEAD" \
             or git(repo, "check-ref-format", "--branch", branch) is None:
         print("build-review: stands takes a checkout of the repo and a branch name", file=sys.stderr)
@@ -7432,16 +7438,19 @@ def stands(repo, branch):
             # no answer (exit 2, no coin), never "none" (round 1's verifier: a stale copy drew a coin)
             unread.append("origin's %s did not read (%s): this host's copy may be older" % (branch, last_line(err)))
     try:
-        return stands_park(repo, branch, mine_ref, unread)
+        return stands_park(repo, branch, mine_ref, unread, vendor)
     finally:
         git(repo, "update-ref", "-d", mine_ref)
 
 
-def stands_park(repo, branch, fetched, unread):
+def stands_park(repo, branch, fetched, unread, vendor=False):
     """`stands`' second half: the Cap park item in the branch's newest brief at any of FETCHED (origin's tip),
     this host's copy of origin's and this host's own branch; exit as `stands` says. Every copy is read, never the
     first that resolves: a park committed here and not yet on origin (a failed end push) read as none, and a coin
-    was drawn (the landing review). A stale copy can only add a false "stands", which costs a Claude run."""
+    was drawn (the landing review). A stale copy can only add a false "stands", which costs a Claude run. VENDOR: a
+    copy whose newest item reads as a validated A (park_vendor_a) clears that item in every copy, so an older copy
+    still showing it unanswered adds no "stands"; a newer item, or one unanswered in every copy, still stands."""
+    cleared = set()
     topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
     mine = re.compile(r"^docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic))
     want = "Cap park: %s's " % topic
@@ -7457,11 +7466,19 @@ def stands_park(repo, branch, fetched, unread):
         if text is None:
             unread.append("%s does not read at %s" % (rel, ref))
             continue
+        mine_items = []
         try:
             _, items, _ = keel().parse(text)
-            found = any((i.get("title") or "").startswith(want) for i in items)
+            mine_items = [i for i in items if (i.get("title") or "").startswith(want)]
+            found = bool(mine_items)
         except Exception:  # noqa: BLE001 -- a brief keel cannot read: its text, as parked reads it
             found = bool(re.search(r"^\s*-\s+\*\*D\d+\s*[—–-]\s*%s" % re.escape(want), text, re.M))
+        if found and vendor and mine_items:
+            it = max(mine_items, key=lambda i: int(i["id"][1:]) if re.fullmatch(r"D\d+", i.get("id") or "") else -1)
+            key = (rel, it.get("id"), it.get("title"))
+            if key in cleared or park_vendor_a(repo, branch, ref, rel, it):
+                cleared.add(key)
+                continue
         if found:
             print("a Cap park item stands in %s on %s" % (rel, branch))
             return 0
@@ -7469,6 +7486,25 @@ def stands_park(repo, branch, fetched, unread):
         print("build-review: %s" % "; ".join(unread), file=sys.stderr)
         return 2
     return 3   # never 1, which an uncaught error also exits with
+
+
+def park_vendor_a(repo, branch, ref, rel, it):
+    """True when Cap park item IT of REL, as REF holds it, carries the answer `parked --vendor` accepts: a letter
+    naming option A's "one more fix round", recorded as taken on the round ref or written by the owner (answer_source).
+    Anything else, or anything that does not read, is False: the item stands, the safe side (a Claude run)."""
+    try:
+        cls, letter = keel().pick_of(it.get("answer"), it.get("options") or [], it.get("shape"),
+                                     **({"judged": it["judged"]} if it.get("judged") else {}))
+        kind, rx = CAP_ANSWERS.get(letter, (None, None)) if cls == "letter" else (None, None)
+        if kind != "fix" or not rx.match(dict(it.get("options") or []).get(letter, "")):
+            return False
+        if park_taken(repo, branch, rel, it["id"], kind, False):
+            return True
+        iid, title = it["id"], it.get("title")
+        return not answer_source(repo, rel, branch, lambda items: next(
+            (i for i in items if i.get("id") == iid and i.get("title") == title), None), it, ref=ref)
+    except Exception:  # noqa: BLE001  # cq: broad-except an answer that does not read is no answer: the item stands
+        return False
 
 
 def park_unnumbered(d, wt, p, rel, text, existed, section, stood, topic, why_ask, why_keel):
@@ -7661,6 +7697,7 @@ def main(argv):
     sd = sub.add_parser("stands")
     sd.add_argument("repo")
     sd.add_argument("branch")
+    sd.add_argument("--vendor", action="store_true", help="a Cap park item answered A (parked --vendor's accept) stands not")
     an.add_argument("--phase", choices=PHASES, default="build", action=Once)
     lm = sub.add_parser("limit")
     lm.add_argument("key")
@@ -7721,7 +7758,7 @@ def main(argv):
         return 0
     if a.verb == "stands":
         # a read from the branch's refs, no worktree and no session: helm's ask resume asks it where the skipper is
-        return stands(a.repo, a.branch)
+        return stands(a.repo, a.branch, a.vendor)
     if a.verb == "dispatched":
         return record_dispatched(a.worktree, where(a.worktree)[1], no_origin=a.no_origin)
     if a.verb == "prepared-source":

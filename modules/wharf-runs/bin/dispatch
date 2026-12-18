@@ -48,7 +48,9 @@
 # start is known (busy, or never_started), a headless run's at its start (bin/buildercoin.py's header; S6 of
 # docs/self-tuning-2026-10-26.md). One arm per step: a draw for a branch whose step already started on an arm keeps
 # that arm, the step's word (DISPATCH_ARM_STEP) riding beside the word; a --next opens a new step, its own coin
-# (coin-fixes). No key, or any other tier, and nothing changes.
+# (coin-fixes). No key, or any other tier, and nothing changes, but that a coin brief asks `build-review stands` first:
+# a Redesign? question or Cap park item on the branch draws no arm and keeps none, drops typed codex/agy needs and
+# refuses a hard pin to a builder row (arm_question).
 #
 # Named run-seed until 2026-10-05 (the owner: "isn't named right"). Its on-disk state keeps the old
 # name — ~/Library/Caches/run-seed, …/run-seed-runs — so a run live across the rename stays
@@ -1724,6 +1726,17 @@ arm_keep_gpt() {
   python3 "$here/bin/buildercoin.py" keeps "$arm_word" "$gpt_size" 2>/dev/null || return 0
   [ "$on_coin" = 1 ] || { on_coin=1; rotates="$gpt_size"; }
 }
+# Only a confirmed branch question retires a carried draw: `stands --vendor`, so a Cap park answered A (the fix round
+# run-vendor's pre-flight lets a vendor build) is none and keeps its draw. An unread judge keeps the arm's existing fault road, and an
+# answer with no words is none. Never under --dry-run: stands syncs the round ref with origin's (a fetch, a ref write,
+# a push when this copy is ahead), so a dry run says it would ask, as ask's own dry run does
+arm_question() {
+  local why
+  if [ "${dry:-0}" = 1 ]; then echo "== builder coin: would ask build-review stands $repo $branch first" >&2; return 1; fi
+  why=$(python3 "$p_review" stands --vendor "$repo" "$branch" 2>/dev/null) || return 1
+  [ -n "$why" ] || return 1
+  printf '%s\n' "$why"
+}
 arm_apply() {
   local out why="" arm_rc=0 own=""
   [ -n "$arm_word" ] || return 0
@@ -1741,6 +1754,11 @@ arm_apply() {
       && [ -n "$gpt_size" ] && [ "$gpt_size" != - ] && ! python3 "$here/bin/buildercoin.py" keeps "$arm_word" "$gpt_size" 2>/dev/null; then
     why="the brief as it fires is $gpt_size, which ${arm_word%%:*} does not take"
   elif [ "$model_given$effort_given" != 00 ]; then why="a --model or --effort was given"; own=1
+  elif why=$(arm_question); then
+    own=1   # only a Claude run acts on this question: no arm rides it, as ask's resume draws none; arm_redraw retires a claimed vendor word
+    # An unqueued one-shot cannot hand its dead arm back: keep the Claude-only reason for run_vendor's local fallback,
+    # and on a builder row its hand-back as a wait (arm_claude_only), as run-vendor's own question words get
+    [ -n "$fromq$harness" ] || { vendor_cancel_why="$why"; arm_claude_only=1; }
   # the key's window and the fence again, on this host now: the owner's switch stops a word drawn before it
   # (an --at one-shot, a queued entry), and a repo fenced since runs today's builder, unrecorded (`arm --repo`)
   elif ! { out=$(python3 "$here/bin/buildercoin.py" arm "$arm_word" --repo "$repo" ${rotates:+--brief-class "$rotates"} 2>/dev/null); arm_rc=$?; [ "$arm_rc" = 0 ]; }; then
@@ -5039,6 +5057,31 @@ queue_claim() {   # [exit EPOCH] — exit: cleanup's, once the `failed` word fre
 # once. A fired job and a claimed entry came with theirs (or none) and draw nothing, nor does a peer's call
 # (its ssh line says DISPATCH_ARM=- when the sender drew none); a draw that fails is no arm. The fence and the key are judged in the draw; a line on stderr says the arm, or why none
 # when the key is there
+if [ "$start$probe$cancel$fired" = 0000 ] && [ -z "$fromq$harness" ] && [ "$model_given$effort_given" = 00 ] \
+    && { [ "$on_coin" = 1 ] || [ -n "$arm_word" ]; }; then
+  if arm_why=$(arm_question); then
+    echo "== builder coin: no arm: $arm_why" >&2
+    # A hard pin cannot follow the Claude fallback off a builder row. Refuse before putting an entry no host can
+    # claim; a preference still permits an owner row, and the caller's pin is never removed. This row is known by
+    # its `only` file; a queued pin of another host (pin_queued) by its row's name, dispatch-queue's BUILDER_SUFFIXES
+    # (`<host>-codex`, `<host>-antigravity`), since no peer's `only` file reads from here. A pin by ssh meets this
+    # same test on the peer.
+    pinned_row=""
+    if [ -n "$qpin_peer" ]; then
+      case "$qpin_peer" in ?*-codex|?*-antigravity) pinned_row="$qpin_peer";; esac
+    elif [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ] \
+        && { [ "$on_typed$hardpin" = 11 ] || [ "${DISPATCH_HOST_PIN:-}" = 1 ]; }; then
+      pinned_row="$self_host"
+    fi
+    if [ -n "$pinned_row" ]; then
+      echo "FAILED: refused for good, its dispatch is pinned to $pinned_row, a builder row no Claude run starts on: $arm_why" >&2
+      exit 2
+    fi
+    arm_none=1; arm_word=""; arm_json=""; arm_step=""
+    # Like the queue's needs_without_vendor, drop typed vendor needs too: only builder rows grant them.
+    needs=$(printf '%s\n' ${needs//,/ } | grep -vxE 'codex|agy' | paste -sd , -)
+  fi
+fi
 if [ -z "$arm_word" ] && [ "$arm_none" = 0 ] && [ "$on_coin" = 1 ] && [ "$model_given$effort_given" = 00 ] && [ "$start$probe$cancel$fired" = 0000 ] && [ -z "$fromq" ] && [ -z "$harness" ]; then
   # the run's own needs and pin go with it: a vendor arm's builder host must meet the whole run, or the draw falls back
   dpin=""
@@ -6165,6 +6208,14 @@ record_dispatched() {
 # does not read) takes the host-failure road in run_vendor; other drops keep the draw-stands road. Nothing is drawn here.
 # Exits: the entry handed back, or a wait the cap's words say.
 arm_redraw() {
+  if [ "$arm_drop_kind" = dead ] && [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ]; then
+    case "${qpin:-}" in typed|login)
+      [ -z "${bm_tip:-}" ] || base_unmerge
+      set_fail_class job refused-for-good
+      echo "FAILED: refused for good, its entry is pinned ($qpin) to $self_host, a builder row no Claude run starts on: $arm_drop_why"
+      exit 2;;
+    esac
+  fi
   if [ "$arm_drop_kind" = owed ]; then
     echo "== builder coin: $arm_dead cannot fire here ($arm_drop_why) — back to the fleet, its re-draw owed to the dispatch host's sweep"
   else
@@ -6176,7 +6227,7 @@ arm_redraw() {
     q_done; queue_claim; exit 0
   fi
   set_fail_class wait arm-redrawn
-  queue_refused "vendor build waits: the queue did not take its re-draw on $self_host" \
+  queue_refused "vendor build waits: the queue did not take its re-draw on $self_host" skip \
     || echo "FAILED: the arm re-draw was not put; the next step waits for a run to end"
   exit 1
 }
@@ -6303,8 +6354,15 @@ run_vendor() {
       q_done; queue_claim; exit 0
     fi
     if [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ]; then
-      if [ -n "$claude_only" ]; then
+      if [ -n "$claude_only${arm_claude_only:-}" ]; then
         # a one-shot with no fleet entry: hand it back as before this road (a later claim reaches the fallback)
+        # A question met at fire dropped its arm: the fire's synthetic vendor road (harness, arm need, the vendor
+        # needs) goes too, as the pre-enqueue suppression drops them, or the put is a typed vendor build that a
+        # builder claims and fails "the draw stands" again (the build review's narrow round, 2026-12-16)
+        if [ -n "${arm_claude_only:-}" ]; then
+          harness=""; arm_need=""
+          needs=$(printf '%s\n' ${needs//,/ } | grep -vxE 'codex|agy' | paste -sd , -)
+        fi
         set_fail_class wait vendor-preflight
         queue_refused "vendor build waits: its pre-flight failed on $self_host ($why)" \
           || echo "FAILED: vendor pre-flight failed ($why); the next step waits for a run to end"
