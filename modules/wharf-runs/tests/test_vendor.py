@@ -901,7 +901,7 @@ if mode=='merge':   # merge-hold-heal D1-B: a fresh turn of the builder's own CL
 if mode=='review':
     thread='review-'+str(len(open(os.environ['AUDIT']).readlines()))
     if 'You reformat a review' in prompt: text=os.environ.get('REFORMATTED','NO_FINDINGS')
-    elif 'name: code-reviewer' in prompt:
+    elif 'Role: code_review.' in prompt:
         assert 'answer NO_FINDINGS' not in prompt, 'the code reviewer is asked for a JSON list only'
         text=os.environ.get('CODE_REVIEW_TEXT','[]')
     elif 'fresh verifier' in prompt and os.environ.get('FIX_ELSEWHERE') and "narrow round's slice" in prompt \
@@ -2161,6 +2161,130 @@ class ScratchParentTests(unittest.TestCase):
 
 
 class TurnNameTests(unittest.TestCase):
+    def test_native_role_contracts_keep_discovery_and_verification_separate(self):
+        import vendorreview
+        for role in ('reviewer', 'code_review', 'verifier'):
+            text = vendorreview.role_prompt(role)
+            self.assertIn('Read the relevant files in full', text)
+            self.assertIn('.claude/rules/traps-*.md', text)
+            self.assertIn('relevant unchanged callers', text)
+            self.assertIn('Do not assume checks passed', text)
+            self.assertNotIn('skill: "code-review"', text)
+            self.assertNotIn('The one write', text)
+        self.assertIn('failure_scenario', vendorreview.role_prompt('code_review'))
+        self.assertIn('Try to disprove', vendorreview.role_prompt('verifier'))
+        self.assertIn('INCOMPLETE:', vendorreview.REFORMAT)
+
+    def test_complete_holds_trailing_and_formatted_incomplete_as_other(self):
+        import holdcode
+        import vendorreview
+        for sample in (
+            'INCOMPLETE: required caller read refused',
+            'NO_FINDINGS\n\nINCOMPLETE: required caller g.py read refused\n',
+            '```json\n[]\n```\n\nINCOMPLETE: required caller g.py read refused\n',
+            'f.py:1 — [S2] bad result\nverdict: OK-BUT\nclass: D\nevidence: partial read\nfix: none\n\n'
+            'INCOMPLETE: required caller g.py read refused\n',
+            'Read f.py.\nINCOMPLETE: required caller read refused',
+            '**INCOMPLETE:** required caller read refused',
+            '**INCOMPLETE**: required caller read refused',
+            '`INCOMPLETE:` required caller read refused',
+            '`INCOMPLETE`: required caller read refused',
+            'INCOMPLETE\n',
+            '**INCOMPLETE**\nrequired caller read refused',
+            '`INCOMPLETE`\n',
+            # whole-line formatted and space-before-colon forms (fix round 2026-12-18)
+            'NO_FINDINGS\n\n**INCOMPLETE: required caller g.py read refused**',
+            '```json\n[]\n```\n\n**INCOMPLETE: required caller g.py read refused**',
+            'NO_FINDINGS\n\n`INCOMPLETE: required caller g.py read refused`',
+            '**INCOMPLETE: required caller g.py read refused**',
+            '`INCOMPLETE: required caller g.py read refused`',
+            '**INCOMPLETE** : required caller read refused',
+            '`INCOMPLETE` : required caller read refused',
+            '**INCOMPLETE :** required caller read refused',
+            # an indented inner fence does not close the outer block, so the trailing line stays read
+            'f.py:1 — [S2] note\nverdict: OK-BUT\nevidence:\n```markdown\nExample:\n    ```\n    code\n```\n\n'
+            'INCOMPLETE: required caller g.py read refused\n',
+            'f.py:1 — [S2] note\nverdict: OK-BUT\nevidence:\n```markdown\nExample:\n    ```python\n    x = 1\n'
+            '    ```\n```\n\nINCOMPLETE: required caller g.py read refused\n',
+            # Markdown and punctuation forms, judged per line rather than listed (review round 2026-12-18)
+            'NO_FINDINGS\n\n- INCOMPLETE: could not read g.py',
+            'NO_FINDINGS\n\n* INCOMPLETE: could not read g.py',
+            'NO_FINDINGS\n\n1. INCOMPLETE: could not read g.py',
+            'NO_FINDINGS\n\n> INCOMPLETE: could not read g.py',
+            'NO_FINDINGS\n\n> **INCOMPLETE:** could not read g.py',
+            'NO_FINDINGS\n\n## INCOMPLETE: could not read g.py',
+            'NO_FINDINGS\n\n*INCOMPLETE:* could not read g.py',
+            'NO_FINDINGS\n\n_INCOMPLETE:_ could not read g.py',
+            'NO_FINDINGS\n\n__INCOMPLETE:__ could not read g.py',
+            'NO_FINDINGS\n\nINCOMPLETE — could not read g.py',
+            'NO_FINDINGS\n\nINCOMPLETE - could not read g.py',
+            'NO_FINDINGS\n\nINCOMPLETE (could not read g.py)',
+            'NO_FINDINGS\n\nINCOMPLETE:could not read g.py',
+            'NO_FINDINGS\n\nINCOMPLETE\uff1a could not read g.py',
+            '```json\n[]\n```\n\n- INCOMPLETE: could not read g.py',
+            # a reason that opens with a count, period forms and more Markdown (narrow round 2026-12-18)
+            'NO_FINDINGS\n\nINCOMPLETE: 2 changed files could not be read',
+            '```json\n[]\n```\n\nINCOMPLETE: 2 changed files could not be read',
+            'NO_FINDINGS\n\nINCOMPLETE : 3 of 5 files unread',
+            'INCOMPLETE: 3 of 5 changed files unread',
+            'NO_FINDINGS\n\nINCOMPLETE.',
+            'NO_FINDINGS\n\nINCOMPLETE. Could not read g.py',
+            'NO_FINDINGS\n\n**INCOMPLETE.** g.py unread',
+            'NO_FINDINGS\n\nINCOMPLETE--g.py unread',
+            'NO_FINDINGS\n\n>INCOMPLETE: could not read g.py',
+            'NO_FINDINGS\n\n> > INCOMPLETE: could not read g.py',
+            'NO_FINDINGS\n\n[INCOMPLETE] could not read g.py',
+            'NO_FINDINGS\n\n| INCOMPLETE | g.py unread |',
+            # a fence opened and never closed: its lines are judged as text
+            'NO_FINDINGS\n\nChecked the helper:\n```python\nx = 1\n\nINCOMPLETE: required caller g.py read refused',
+        ):
+            with self.subTest(sample=sample):
+                with self.assertRaises(v.Held) as cm:
+                    vendorreview.complete(sample)
+                self.assertEqual(getattr(cm.exception, 'code', None), 'other')
+                self.assertNotIn('\n', str(cm.exception))
+        # Fenced examples and INCOMPLETE filenames/line-refs are not incomplete-coverage declarations.
+        for ok in (
+            'NO_FINDINGS',
+            '```text\nINCOMPLETE: quoted example\n```\n\nNO_FINDINGS',
+            '~~~\nINCOMPLETE: tilde fence example\n~~~\n[]',
+            'INCOMPLETE.md:12 — [S2] broken link\nverdict: WRONG\nevidence: probe\nfix: fix link\n',
+            'INCOMPLETE:12 — [S2] broken line\nverdict: WRONG\nevidence: probe\nfix: fix line\n',
+            'f.py:1 — [S2] claim\nverdict: WRONG\nevidence: returns INCOMPLETE: foo\nfix: fix it\n',
+            '**INCOMPLETE.md:12** — [S2] broken link\nverdict: WRONG\nevidence: probe\nfix: fix link\n',
+            '**INCOMPLETE:12** — [S2] broken line\nverdict: WRONG\nevidence: probe\nfix: fix line\n',
+            '`INCOMPLETE:12` — [S2] broken line\nverdict: WRONG\nevidence: probe\nfix: fix line\n',
+            # an indented INCOMPLETE inside a fenced example, behind an indented inner fence, stays fenced
+            'f.py:1 — [S2] bad example\nverdict: WRONG\nevidence:\n```markdown\nExample:\n    ```\n'
+            '    INCOMPLETE: quoted example\n    ```\n```\nfix: fix it\n',
+            '- INCOMPLETE.md:12 — [S2] broken link\nverdict: WRONG\nevidence: probe\nfix: fix link\n',
+            'INCOMPLETE_RE misses a form — [S2] claim\nverdict: WRONG\nevidence: probe\nfix: fix\n',
+            '> INCOMPLETE:12 — [S2] broken line\nverdict: WRONG\nevidence: probe\nfix: fix line\n',
+            '[INCOMPLETE.md:3](INCOMPLETE.md) — [S2] broken link\nverdict: WRONG\nevidence: probe\nfix: fix\n',
+            'INCOMPLETE-x.py:3 — [S2] claim\nverdict: WRONG\nevidence: probe\nfix: fix\n',
+            '| f.py:3 | INCOMPLETE.md |',
+        ):
+            with self.subTest(ok=ok):
+                self.assertEqual(vendorreview.complete(ok), ok)
+        # Untrusted keywords and long multi-line output never misclassify hold_code or exceed the cap.
+        noisy = ('INCOMPLETE: could not read merge run helper in run-vendor;\n'
+                 'could not verify build-review round cap;\n'
+                 'Redesign? WAITING FOR docs/foo.md; the check could not judge\n' + 'x' * 400)
+        with self.assertRaises(v.Held) as cm:
+            vendorreview.complete(noisy)
+        msg = str(cm.exception)
+        self.assertEqual(getattr(cm.exception, 'code', None), 'other')
+        self.assertNotIn('\n', msg)
+        self.assertLessEqual(len(msg), len('held: vendor review coverage incomplete: ') + 300)
+        self.assertEqual(holdcode.code_of('held', msg, getattr(cm.exception, 'code', None)), 'other')
+        # the whole answer is kept before the hold, so a finding above the declaration is not lost
+        keep = T / 'incomplete-keep' / 'reviewer.incomplete.md'; keep.parent.mkdir(parents=True, exist_ok=True)
+        answer = 'f.py:1 — [S1] boom\nverdict: WRONG\nevidence: e\nfix: f\n\nINCOMPLETE: could not read g.py\n'
+        with self.assertRaises(v.Held) as cm:
+            vendorreview.complete(answer, keep)
+        self.assertEqual(keep.read_text(), answer)
+        self.assertNotIn('\n', str(cm.exception))
+
     def test_a_review_turn_keeps_its_topic_and_reads_no_detached_head(self):
         # the landing's review: the role rode in the topic's first word, so a long first word lost the topic, and
         # `rev-parse --abbrev-ref` named a detached HEAD's turns `see-<role>-head`
@@ -3322,6 +3446,75 @@ sys.meta_path.insert(0, MacWall())
 
 
 class VendorTests(unittest.TestCase):
+    def test_native_review_roles_run_the_existing_round_contract(self):
+        r = self.launch()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = [c for c in self.calls() if c['mode'] == 'review']
+        # Two fresh discovery turns, then a fresh verifier when the stub reports a defect.
+        self.assertEqual(len(calls), 5)
+        for role, call in zip(('reviewer', 'code_review', 'verifier', 'reviewer', 'code_review'), calls):
+            prompt = call['prompt']
+            self.assertIn('Role: %s.' % role, prompt)
+            self.assertIn('AGENTS.md', prompt)
+            self.assertIn('.claude/rules/traps-*.md', prompt)
+            self.assertNotIn('The one write', prompt)
+            self.assertNotIn('Skill tool with', prompt)
+            if role != 'verifier':
+                self.assertIn('Review git diff origin/main...HEAD.', prompt)
+            else:
+                self.assertIn('class: A|B|C|D', prompt)
+                self.assertIn('bad result', prompt)
+        # Both discoveries saw the same branch, and the second received no first-reader finding.
+        self.assertNotIn('bad result', calls[1]['prompt'])
+        self.assertEqual(self.state()['outcome'], 'clean')
+
+    def test_incomplete_review_holds_without_a_format_repair(self):
+        r = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT='INCOMPLETE: required caller read refused')
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()['outcome'], 'held')
+        self.assertIn('coverage incomplete', self.state()['end_reason'])
+        self.assertEqual(len([c for c in self.calls() if c['mode'] == 'review']), 1)
+
+    def test_incomplete_verifier_holds_instead_of_recording_clean(self):
+        r = self.launch(VERIFIER_TEXT='INCOMPLETE: required caller read refused')
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()['outcome'], 'held')
+        self.assertIn('coverage incomplete', self.state()['end_reason'])
+        self.assertEqual(len([c for c in self.calls() if c['mode'] == 'review']), 3)
+
+    def test_incomplete_reformat_holds_instead_of_recording_clean(self):
+        r = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT='Checked f.py; required caller read refused.',
+                        REFORMATTED='INCOMPLETE: required caller read refused')
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()['outcome'], 'held')
+        self.assertIn('coverage incomplete', self.state()['end_reason'])
+        self.assertEqual(len([c for c in self.calls() if c['mode'] == 'review']), 2)
+        # the reviewer's own report is kept beside the reformat turn's declaration, not only the one line
+        kept = (self.record.parent / (self.record.stem + '.review-1') / 'reviewer.incomplete.md').read_text()
+        self.assertIn('Checked f.py; required caller read refused.', kept)
+        self.assertIn('INCOMPLETE: required caller read refused', kept)
+
+    def test_incomplete_code_review_holds(self):
+        r = self.launch(CLEAN_REVIEWS='1', CODE_REVIEW_TEXT='INCOMPLETE: required caller read refused')
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()['outcome'], 'held')
+        self.assertEqual(self.state().get('hold_code'), 'other')
+        self.assertIn('coverage incomplete', self.state()['end_reason'])
+        self.assertEqual(len([c for c in self.calls() if c['mode'] == 'review']), 2)
+
+    def test_trailing_and_keyword_incomplete_holds_as_other(self):
+        r = self.launch(
+            CLEAN_REVIEWS='1',
+            CLEAN_TEXT='NO_FINDINGS\n\n**INCOMPLETE:** could not read merge run helper or Redesign? file\n' + 'y' * 400,
+        )
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual(st['outcome'], 'held')
+        self.assertEqual(st.get('hold_code'), 'other')
+        self.assertNotIn('\n', st['end_reason'])
+        self.assertLessEqual(len(st['end_reason']), len('held: vendor review coverage incomplete: ') + 300)
+        self.assertEqual(len([c for c in self.calls() if c['mode'] == 'review']), 1)
+
     @classmethod
     def setUpClass(cls):
         (T / "bin").mkdir(exist_ok=True)
@@ -8938,7 +9131,7 @@ event=json.loads(line)
 assert event['event']=='user' and event['message']['role']=='user'
 prompt=event['message']['content']; assert len(prompt.encode())<=65536
 judging=prompt.startswith('You judge one git merge.')   # queue-no-eat S14: a merge judge, read-only as a reviewer
-review='name: reviewer' in prompt or 'name: code-reviewer' in prompt or 'You reformat a review' in prompt or judging
+review='Role: ' in prompt or 'name: code-reviewer' in prompt or 'You reformat a review' in prompt or judging
 mode='review' if review else ('resume' if '--conversation' in flags else 'build')
 if 'You are its merge turn' in prompt: mode='merge'
 if judging: mode='judge'
@@ -9003,10 +9196,10 @@ if review:
         text='Read the three diffs.\n'+json.dumps({'main':'kept','branch':'kept' if what=='pass' else 'lost',
                                                    'verdict':'pass' if what=='pass' else 'fail',
                                                    'why':'the agy stand-in said '+what})
-    elif 'name: code-reviewer' in prompt: text='[]'
-    elif 'You reformat a review' in prompt: text='NO_FINDINGS'
+    elif 'Role: code_review.' in prompt or 'name: code-reviewer' in prompt: text=os.environ.get('CODE_REVIEW_TEXT','[]')
+    elif 'You reformat a review' in prompt: text=os.environ.get('REFORMATTED','NO_FINDINGS')
     elif 'fresh verifier' in prompt:
-        text='f.py:1 — [S2] bad result\nverdict: WRONG\nevidence: bad input produces bad output\nfix: write fixed'
+        text=os.environ.get('VERIFIER_TEXT') or 'f.py:1 — [S2] bad result\nverdict: WRONG\nevidence: bad input produces bad output\nfix: write fixed'
     elif os.environ.get('CLEAN_REVIEWS'): text=os.environ.get('CLEAN_TEXT','NO_FINDINGS')
     elif f.read_text().strip()=='bad' or os.environ.get('ALWAYS_FIND'):
         text='f.py:1 — [S2] bad result\nverdict: WRONG\nevidence: bad input produces bad output\nfix: write fixed'
@@ -9258,6 +9451,13 @@ class PreparedVendorTests(unittest.TestCase):
 
 
 class AntigravityTests(unittest.TestCase):
+    test_native_review_roles_run_the_existing_round_contract = VendorTests.test_native_review_roles_run_the_existing_round_contract
+    test_incomplete_review_holds_without_a_format_repair = VendorTests.test_incomplete_review_holds_without_a_format_repair
+    test_incomplete_verifier_holds_instead_of_recording_clean = VendorTests.test_incomplete_verifier_holds_instead_of_recording_clean
+    test_incomplete_reformat_holds_instead_of_recording_clean = VendorTests.test_incomplete_reformat_holds_instead_of_recording_clean
+    test_incomplete_code_review_holds = VendorTests.test_incomplete_code_review_holds
+    test_trailing_and_keyword_incomplete_holds_as_other = VendorTests.test_trailing_and_keyword_incomplete_holds_as_other
+
     platform = 'darwin'   # keep the Mac road exercised on Linux too
     test_review_unset_merge_driver_left_untouched_holds = VendorTests.test_review_unset_merge_driver_left_untouched_holds
     test_review_binary_merge_driver_left_untouched_holds = VendorTests.test_review_binary_merge_driver_left_untouched_holds

@@ -119,6 +119,22 @@
   The agy pre-flight allows 300 s for its sequential stages; both root roads allow 600 s, or 1200 s with model probes.
   Disabled arms retain the existing strike-free re-draw road.
 
+- review-vendors checks (2026-12-16): the Antigravity stand-in returns the JSON findings list for
+  both native role prompts and legacy code-reviewer probes, keeping adapter regressions intact.
+
+- review-vendors S1 (2026-12-15): vendor discovery and verification use self-contained native rubrics,
+  replacing the Claude Skill wrapper in the second discovery slot. Existing planned slots, effort,
+  block/JSON reports, deterministic merge and read-only adapters stay in use. A declared `INCOMPLETE`
+  coverage line holds every discovery, reformat, code-review and verifier turn as `hold_code=other`
+  with a bounded single-line summary, before repair or counting, and the whole answer is kept beside
+  the round's reports (`reviewer.incomplete.md`, with the reviewer's own report ahead of a reformat
+  turn's, `code_review.incomplete.md`, `verdicts.incomplete.md`). The line is judged per line rather
+  than by a list of spellings: leading Markdown (list, quote, heading and table marks, emphasis, code
+  ticks, a bracket) is dropped, and a line opening with the word holds, whatever follows it (a reason
+  opening with a count included), except a path's or a name's start (`INCOMPLETE.md`,
+  `INCOMPLETE_RE`, `INCOMPLETE-x`) and a line ref (`INCOMPLETE:12`, a digit right after the colon). Fenced blocks are skipped as the core's fence reader
+  reads them, and a block never closed is judged as text. Both vendor stand-ins cover the flow.
+
 - vcp-code-keys (2026-12-15): `vendorcheckpoint.code_trust` now hashes every row of the clone's, the worktree's and
   the per-worktree git config files (read through a link as git does, and any file an `include` or `includeIf` row
   names) except a branch's tracking lines in `push -u`'s shape (`branch.<name>.remote=origin`,
