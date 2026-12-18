@@ -447,7 +447,7 @@ PY
 echo '{"logins": {}}' > "$T/finish-logins.json"
 printf 'acct-queue:97\n' > "$(cfg_own lighthouse/week-max-finish)"
 export ACCOUNTS_FILE="$T/finish-accounts.json" ACCOUNT_CLAUDE=false ACCOUNT_LOGINS="$T/finish-logins.json"
-fin e "$TE" '{"by": "typed", "rule": "C", "merge": true, "from": "laptop"}' "${QL2[@]}" > /dev/null
+fin e "$TE" '{"by": "typed", "rule": "C", "merge": true, "from": "laptop"}' --by owner-launch "${QL2[@]}" > /dev/null
 python3 "$QB" claim "${QB2[@]}" > /dev/null
 JE=$(qget repo--e job)
 DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JE" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
@@ -455,6 +455,7 @@ DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JE" AUTOFINISH_
   "$B/dispatch" "$BR-e" --repo "$T/repo" --finish --from-queue fleet:repo--e > "$T/out" 2>&1; check "$?" "0" "dispatch --finish: the claim's job runs autofinish-run's queued half"
 has "$T/out" "the claimed finish fleet:repo--e: $BR-e at ${TE:0:7}" "  naming the entry and its tip"
 has "$T/start.args" "/finish $BR-e --unattended --merge --from=laptop" "  its prompt carries the entry's rights: the merge, and the host whose yes it is"
+check "$(grep -A1 -- '--why-session' "$T/start.args" | tail -1)" owner-launch "  a peer claim retains the original launching session for reporting"
 check "$(cat "$T/start.receipt")" True "the queued finish passes a dispatch receipt too"
 check "$(grep -A1 -- '--queued' "$T/start.args" | tr '\n' ' ')" "--queued fleet:repo--e " "  its dispatch --start holds the claim (--queued)…"
 check "$(grep -A1 -- '--job' "$T/start.args" | tail -1)" "$JE" "  …under the job's label (--job)"
@@ -1102,6 +1103,7 @@ AUTOFINISH_OWN_FRESH_S=0 DISPATCH_LABEL="$JU" AUTOFINISH_DISPATCH="$T/dispatch-s
   "$B/dispatch" "$BR-u" --repo "$T/repo" --finish --from-queue fleet:repo--u > "$T/out" 2>&1; check "$?" "0" "  its job runs"
 check "$([ -f "$T/start.args" ] && echo started || echo refused)" "started" "  and starts: the lock is the putting caller's own"
 hasnt "$T/out" "lock is held" "  no lock refusal"
+check "$(grep -A1 -- '--why-session' "$T/start.args" | tail -1)" s-caller "  a local claim retains its launching session too"
 
 echo "the landing review (2026-11-03): an unreadable put, another tip's finish held by another session"
 cat > "$T/dispatch-crash" <<'SH'

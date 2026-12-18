@@ -26,6 +26,7 @@
 # dispatch --requeue TOPIC|--all [--repo DIR] [--why TEXT] [--dry-run]
 # dispatch --start PROMPT DIR NAME [--session-id ID] [--resume ID [--fork]] [--allow TOOL]... [--undeny TOOL]...
 #                   [--model M] [--effort E] [--model-why TEXT] [--priority normal|high|force] [--life finish] [--headless] [--dry-run]
+#                   [--why-by WORD] [--why-session ID]
 # Prefer Tier: worker/sr-worker/principal-worker in the brief: the live odds choose the builder.
 # A typed --model or --effort requires --model-why TEXT; a named --account or --account-pin requires --account-why TEXT.
 # --why remains the host pin's reason. System continuations record their own reason; old queued entries still run.
@@ -607,6 +608,7 @@
 #            start with no room is refused (FAILED), as any run's. --priority (force-any) is its rank's cap.
 #            --life finish: the run is a landing, ended at DISPATCH_FINISH_MAX_H (16 h) rather than DISPATCH_MAX_H
 #            (8 h; Limits, below): a word, not a number, so a finish's life is this file's to say, never the caller's.
+#            --why-by and --why-session record its caller label and launching session for reporting; neither grants rights.
 #            --launch is its old name, kept as an alias for a week (S8 of docs/wharf-rename-2026-10-16.md
 #            drops it): a runner loaded before the rename still calls it; "launch" is the release verb now.
 #            --resume ID continues that session instead of starting a fresh one (bin/harness V2,
@@ -1099,7 +1101,7 @@ branch=""; repo="$primary"; repo_given=""; at=""; on=""; cancel=0; next=0; note=
 account=""; account_hard=0; model_why=""; account_why=""; force=0; fallback=""; on_here=0; on_typed=0; on_default=0; at_default=0; on_auto=0; ifroom=0; hardpin=0; on_seen=0
 xml_text() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 start=0; lprompt=""; ldir=""; lname=""; lsid=""; lresume=""; lfork=0; extra_allow=(); undeny=()
-whyby=""; why_probe=""   # the run record's `why` (the issue loop's S6): a --start's caller's --why-by; run_rc's probe
+whyby=""; whysession=""; why_probe=""   # the run record's `why`: caller label and session; run_rc's probe
 life=""   # --life finish: a landing's lifetime cap (Limits, the header)
 prio=normal; prio_given=0; fromq=""; qdone=0; qsig=""; qkid=""; qnoclaim=""; qback=""; sweep=0; qverb=""; evat=""; waitwhy=""; replace=0; person=0; needs=""; harness=""; harness_seen=0
 be_skipper=0   # typed-send: --skipper, a typed session that keeps today's road and becomes the run's skipper
@@ -1299,6 +1301,9 @@ while [ $# -gt 0 ]; do
     --why-by) [ -z "$whyby" ] || { echo "dispatch: --why-by given twice" >&2; exit 2; }
               [[ ${2:-} =~ ^[a-z][a-z0-9-]{0,23}$ ]] || { echo "dispatch: --why-by takes a lower-case word" >&2; exit 2; }
               whyby="$2"; shift 2;;
+    --why-session) [ -z "$whysession" ] || { echo "dispatch: --why-session given twice" >&2; exit 2; }
+                   [[ ${2:-} =~ ^[A-Za-z0-9_-]{1,128}$ ]] || { echo "dispatch: --why-session takes a session id" >&2; exit 2; }
+                   whysession="$2"; shift 2;;
     # the run's lifetime class (Limits, the header): `finish` alone, autofinish-run's landing; the hours stay this file's
     --life) [ -z "$life" ] || { echo "dispatch: --life given twice" >&2; exit 2; }
             [ "${2:-}" = finish ] || { echo "dispatch: --life takes finish" >&2; exit 2; }
@@ -1329,6 +1334,7 @@ if [ "${DISPATCH_HOST_PIN:-}" = 1 ] && [ -z "${DISPATCH_LABEL:-}" ] && [ "$pin_h
   host_pin_why=""
 fi
 [ -z "$whyby" ] || [ "$start" = 1 ] || { echo "dispatch: --why-by goes with --start" >&2; exit 2; }
+[ -z "$whysession" ] || [ "$start" = 1 ] || { echo "dispatch: --why-session goes with --start" >&2; exit 2; }
 [ -z "$life" ] || [ "$start" = 1 ] || { echo "dispatch: --life goes with --start" >&2; exit 2; }
 [ -z "$model_why" ] || [ "$model_given$effort_given" != 00 ] || { echo "dispatch: --model-why goes with --model or --effort" >&2; exit 2; }
 [ -z "$account_why" ] || [ -n "$account" ] || { echo "dispatch: --account-why goes with --account" >&2; exit 2; }
@@ -6094,6 +6100,7 @@ chain_record() {
   [ "$start" = 1 ] && wargs+=(--start "$lname")
   [ -n "${brief:-}" ] && wargs+=(--brief "$brief")
   [ -n "$whyby" ] && wargs+=(--by "$whyby")
+  [ -n "$whysession" ] && wargs+=(--session "$whysession")
   [ -n "$wmgr" ] && wargs+=(--manager "$wmgr")
   [ -n "$why_probe" ] && wargs+=(--probe)
   wj=$(python3 "$here/bin/runwhy.py" record --topic "$topic" --depth "${depth:-1}" ${wargs[@]+"${wargs[@]}"} 2>/dev/null) \

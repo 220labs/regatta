@@ -16,6 +16,9 @@
   Reasons normalize before shortening, and attempts keep a digest of the full cause so scrubbed reasons
   still escalate without conflating different causes that share a displayed prefix.
 
+- `autofinish-run` carries its caller's session through `dispatch --start --why-session` into the run's
+  `why.session`, separately from the new finish session. Local starts and local or peer queue claims keep this
+  reporting provenance, which grants no permission; old callers keep their existing record shape.
 - vendor-merge-judge (2026-12-17): a one-vendor builder row judges merges on its own CLI with another model.
   Cross-vendor judges remain first where declared; the resolver's model (including Gemini effort variants) and
   Claude on builder rows remain excluded. Both vendor launchers cover successful same-CLI judged merges.

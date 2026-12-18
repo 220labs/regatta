@@ -4137,7 +4137,8 @@ def handover_of(by, args_by, src, chain_handed=False):
     return False, []
 
 
-def start_cmd(t, sid, dry=False, by=None, merge=False, hold=None, arm=None, sent_from=None, priority=None, queue=None, land_by=None):
+def start_cmd(t, sid, dry=False, by=None, merge=False, hold=None, arm=None, sent_from=None, priority=None, queue=None, land_by=None,
+              caller_session=None):
     """dispatch --start, with E1's lists. The FINISH_TOOLS rules are the modules' in
     the regatta main checkout (/finish runs its tools there since B14b, 2026-10-23, which deleted the
     overlay's shims; B14a's D1-A), in the two spellings a session types them in: under `~/` and the
@@ -4174,6 +4175,8 @@ def start_cmd(t, sid, dry=False, by=None, merge=False, hold=None, arm=None, sent
     # any other shape is left out, as dispatch would refuse the whole start over it
     if by and re.fullmatch(r"[a-z][a-z0-9-]{0,23}", by):
         cmd += ["--why-by", by]
+    if isinstance(caller_session, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", caller_session):
+        cmd += ["--why-session", caller_session]
     if arm:   # the rotation's arm, by full id (the header); none: dispatch's default, today's finisher
         cmd += ["--model", arm["model"], "--effort", arm["effort"]]
         cmd += ["--model-why", "autofinish-run: preserve the selected finisher arm"]
@@ -6031,6 +6034,7 @@ def queued_main(argv):
     args = argparse.Namespace(
         worktree=wt, rule=f.get("rule") or "C", by=f.get("by") or "sweep", merge=bool(f.get("merge")),
         hold=bool(f.get("hold")), digest=f.get("digest") or None, session=own, on="here",
+        why_session=e.get("by"),   # reporting provenance survives a peer claim; lock ownership remains local
         priority=e.get("priority") if e.get("priority") in ("high", "force") else None, dry=False,
         queue=a.qid, job=label, queue_job_id=e.get("job_id"), queue_lease_n=e.get("lease_n"), sent=sent, sent_from=f["from"] if sent else None,
         road=f.get("road") if f.get("by") == "lander" else None, entry_land_by=f.get("land_by"),
@@ -11136,6 +11140,7 @@ def start_here(t, args, prev, by, via):
             st["forced_off_until"] = until_word(FORCE_SUSPENDED_UNTIL[0])   # …once this has passed
     cmd = start_cmd(t, sid, by=by, merge=args.merge, hold=hold, arm=arm, sent_from=args.sent_from,
                     priority=getattr(args, "priority", None), land_by=st["land_by"],
+                    caller_session=getattr(args, "why_session", None) or args.session,
                     queue=(args.queue, args.job) if args.queue else None)
     try:
         targets = open_sessions(t, args.session, args.by == "typed")
@@ -11163,7 +11168,7 @@ def start_here(t, args, prev, by, via):
         # detached waiter, passes; the session it prints is the same either way
         with common.finish_pick_env(start_env(t), target="dispatch") as (env, fds):
             return subprocess.call(start_cmd(t, sid, dry=True, by=by, merge=args.merge, hold=hold, arm=arm, sent_from=args.sent_from,
-                                             land_by=st["land_by"]),
+                                             land_by=st["land_by"], caller_session=getattr(args, "why_session", None) or args.session),
                                    env=env, pass_fds=fds)
     try:
         with open(os.path.join(t.state_dir, common.OWNER_FILE)) as f:

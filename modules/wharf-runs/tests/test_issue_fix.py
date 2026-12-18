@@ -332,6 +332,12 @@ try:
           "  none of them (an empty Issue: is none): the topic")
     check(rw.why("demo", "", start="finish · demo", by="handed", verbs=("finish", "build")),
           {"kind": "finish", "ref": "demo", "by": "handed"}, "a --start: its NAME's verb and its caller's --why-by")
+    check(rw.why("demo", start="finish · demo", by="typed", session="owner-launch"),
+          {"kind": "finish", "ref": "demo", "by": "typed", "session": "owner-launch"},
+          "a typed finish carries its launching session separately from the run's own id")
+    for sid in (None, "", "bad id", "x" * 129, "owner\nlaunch"):
+        check("session" in rw.why("demo", start="finish · demo", session=sid), False,
+              "  an absent or invalid session adds no provenance: %r" % sid)
     check(rw.why("demo", "", start="look around", verbs=("finish",))["kind"], "work", "  a NAME with no verb: work")
     check(rw.why("demo", "", start="Finish · demo", verbs=("finish",))["kind"], "finish",
           "  a capitalised lead reads as the core's session_name reads it")
@@ -357,6 +363,11 @@ try:
                         "--by", "lander", "--depth", "3"], capture_output=True, text=True)
     check((r.returncode, json.loads(r.stdout or "null")), (0, {"kind": "finish", "ref": "demo", "by": "lander"}),
           "record: one line of JSON, the core's verbs read")
+    r = subprocess.run([sys.executable, str(B / "runwhy.py"), "record", "--topic", "demo", "--start", "finish · demo",
+                        "--by", "typed", "--session", "owner-launch"], capture_output=True, text=True)
+    check((r.returncode, json.loads(r.stdout or "null")),
+          (0, {"kind": "finish", "ref": "demo", "by": "typed", "session": "owner-launch"}),
+          "record: the launching session survives the CLI")
     r = subprocess.run([sys.executable, str(B / "runwhy.py"), "record", "--topic", "demo", "--brief", str(T / "gone.md")],
                        capture_output=True, text=True)
     check((r.returncode, json.loads(r.stdout or "null")), (0, {"kind": "none", "ref": "demo", "by": "dispatch"}),

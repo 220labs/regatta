@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """runwhy — the reason a run record states (the issue loop's S6, docs/issue-loop-2026-11-21.md R16, G5).
 
-  runwhy.py record --topic T [--brief PATH] [--start NAME] [--probe] [--by WORD] [--manager ID] [--depth N]
+  runwhy.py record --topic T [--brief PATH] [--start NAME] [--probe] [--by WORD] [--session ID] [--manager ID] [--depth N]
                      one line of JSON, the record's `why`: {"kind", "ref", "by"}
   runwhy.py verb --brief PATH
                      prints `fix` and exits 0 when the brief has an `Issue:` line (dispatch names that run
@@ -21,6 +21,8 @@ that applies:
 typed…), else `skipper:<its id's first 8>` where a skipper sent the run, else `next` for a step an unattended run
 started (the chain's depth above 1), else `dispatch` (a person's or a launcher's first start). Words only: a ref is
 one line of at most REF_MAX characters, control characters dropped; nothing reads `why` to allow anything.
+An optional `session` names the launching session, distinct from the new run's own id. The daily report joins
+it to its vouched owner sessions; this label alone proves no person and grants no permission.
 """
 import argparse
 import json
@@ -95,7 +97,7 @@ def by_of(by=None, manager=None, depth=1):
     return "next" if deep else "dispatch"
 
 
-def why(topic, brief_text="", start=None, probe=False, by=None, manager=None, depth=1, verbs=None):
+def why(topic, brief_text="", start=None, probe=False, by=None, manager=None, depth=1, verbs=None, session=None):
     """The record's `why`, {kind, ref, by}. VERBS: the verbs a start's NAME may lead with (the core's
     SESSION_VERBS), else any word; a lead is compared lower-cased, as the core does."""
     if start is not None:
@@ -109,7 +111,10 @@ def why(topic, brief_text="", start=None, probe=False, by=None, manager=None, de
         kind, ref = brief_reason(brief_text)
         if not kind:
             kind, ref = "none", clean(topic)
-    return {"kind": kind, "ref": ref, "by": by_of(by, manager, depth)}
+    result = {"kind": kind, "ref": ref, "by": by_of(by, manager, depth)}
+    if isinstance(session, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session):
+        result["session"] = session
+    return result
 
 
 def core_verbs():
@@ -136,6 +141,7 @@ def main(argv):
     r.add_argument("--start")
     r.add_argument("--probe", action="store_true")
     r.add_argument("--by")
+    r.add_argument("--session")
     r.add_argument("--manager")
     r.add_argument("--depth", default="1")
     v = sub.add_parser("verb")
@@ -147,7 +153,7 @@ def main(argv):
             return 0
         return 1
     w = why(a.topic, read_brief(a.brief), start=a.start, probe=a.probe, by=a.by, manager=a.manager,
-            depth=a.depth, verbs=core_verbs() if a.start is not None else None)
+            depth=a.depth, verbs=core_verbs() if a.start is not None else None, session=a.session)
     print(json.dumps(w, ensure_ascii=False))
     return 0
 

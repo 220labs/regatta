@@ -196,7 +196,7 @@ printf 'Ran the check: all pass.\n\n⚠ step 4 — 2 open items before this bran
 TIP=$(git -C "$W" rev-parse HEAD)
 start=$(date +%s)
 echo force > "$(cfg_own wharf-runs/start-floor)"
-STUB_REPLY="$T/stop.txt" af --rule A --by sweep > "$T/out" 2>&1; check "$?" "0" "started"
+STUB_REPLY="$T/stop.txt" af --rule A --by sweep --session owner-launch > "$T/out" 2>&1; check "$?" "0" "started"
 rm -f "$(cfg_own wharf-runs/start-floor)"
 has "$T/out" 'started: /finish' "a direct finish starts under a force floor (its one-use finish-pick receipt)"
 # The elapsed call includes preflight, then the configured verdict wait. The positive started assertion
@@ -205,6 +205,12 @@ check "$(( $(date +%s) - start <= AUTOFINISH_VERDICT_S + 10 ))" "1" "  the calle
 has "$T/out" 'started: /finish claude/laptop/2026-10-05-demo --unattended — window "finish-demo"' "  and said where to watch"
 SID=$(field session)
 ended
+check "$(python3 - "$LOGS/run-seed-runs" "$SID" <<'PY'
+import json, pathlib, sys
+rows = [json.loads(p.read_text()) for p in pathlib.Path(sys.argv[1]).glob("*.json")]
+print(next(r["why"]["session"] for r in rows if r.get("session") == sys.argv[2]))
+PY
+)" "owner-launch" "the launching session reaches the real dispatch run record as why.session"
 S0="$T/at-start.$SID"
 has "$S0.lock" "\"session\": \"$SID\"" "the lock named the session before claude started (P8)"
 has "$S0.bundle" "── context ──" "  the bundle (pickup's context_bundle) was written before the start"
@@ -283,10 +289,11 @@ import importlib.machinery, importlib.util, sys, types
 sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
 af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
 af.common.regatta_root = lambda: None
-cmd = af.start_cmd(types.SimpleNamespace(branch="b", path="/w", window="finish · w", primary="/p"), "sid", hold="ask")
-print(" ".join(cmd[i] + " " + cmd[i + 1] for i, a in enumerate(cmd) if a == "--life"))
+cmd = af.start_cmd(types.SimpleNamespace(branch="b", path="/w", window="finish · w", primary="/p"), "sid", hold="ask",
+                   caller_session="owner-launch")
+print(" ".join(cmd[i] + " " + cmd[i + 1] for i, a in enumerate(cmd) if a in ("--life", "--why-session")))
 PY
-)" "--life finish" "a landing starts as dispatch's finish class (--life finish), held or not"
+)" "--life finish --why-session owner-launch" "a held landing keeps its lifetime class and launching session"
 # built-park-landing (2026-12-10): the build's forced pin (AUTOFINISH_FORCED_LOGIN, dispatch's hand-over) goes to dispatch
 # --start as that login, forced, with its reason; with none the start names no login and picks as before
 check "$(python3 - "$B/autofinish-run" <<'PY'
