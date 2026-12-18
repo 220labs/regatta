@@ -62,12 +62,12 @@ class _LoginRoad:
 
     def __getattr__(self, name):
         import sys as real   # never fence's module-level sys, which suites replace with a stand-in
-        mod = real.modules.get("login_road")
-        if mod is None:
-            here = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else ""
-            if here and here not in real.path:
-                real.path.insert(0, here)  # cq: path-load the core's hooks folder, beside this file
-            import login_road as mod
+        # no sys.modules shortcut: a thread that finds login_road there while another still runs its import gets
+        # the half-built module (council's parallel arms, 2026-12-15); `import` waits on the module's own lock
+        here = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else ""
+        if here and here not in real.path:
+            real.path.insert(0, here)  # cq: path-load the core's hooks folder, beside this file
+        import login_road as mod
         return getattr(mod, name)
 
 

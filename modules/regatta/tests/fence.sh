@@ -35,6 +35,8 @@ PY
 FENCE=""; [ "$(uname)" = Darwin ] && [ -x /usr/bin/sandbox-exec ] && FENCE=1
 python3 "$M/tests/agy_linux.py"
 check "$?" 0 "Linux agy sign-in seam: private file, scratch copy and cleanup, unsafe sources refused"
+python3 "$M/tests/login_road_race.py"
+check "$?" 0 "fence.login_road: threads reaching it first, mid-import, wait for the import and never meet a half-built module (2026-12-15)"
 # fence.py runs without login_road.py beside it: ArmBroker stages renderrelay.py and fence.py alone under `python -I`,
 # and user_holders() feeds this file's source to `python -I -` (login-road's landing review, 2026-12-06)
 mkdir -p "$T/stage-alone" && cp "$M/hooks/fence.py" "$T/stage-alone/"
