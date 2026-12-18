@@ -351,7 +351,16 @@ from branches import (BLUEPRINT_DIR, HANDOFF_DIR, SEED_SUBJECT, SEEDED_BY_RE as 
                       SEEDED_FROM_RE as SEEDED_FROM, CARRIED_NAME, common_dir, free_carried, seed_base,
                       seed_paths_ok)
 BRIEF_LINES, BRIEF_CHARS = 60, 4000
-TOPIC_RE = re.compile(r"^(?!.*-raw$)[a-z0-9][a-z0-9-]{2,39}$")  # -raw: /finish's backups, skipped everywhere
+# What /finish and the rescue roads name a branch they keep a copy on: <branch>-raw (finish step 8),
+# -prerebase, -pre-reset / -local-pre-reset[-N] (autofinish-run's settle) and -stale-<head7> (a stale
+# copy of another host's put). A copy of a seed's tip passes every structural test for a seed (all its
+# commits are `Seed:` ones, the brief in its diff), so the name is the only thing that tells it apart:
+# `seeds` skips such a name whatever else is there, and TOPIC_RE refuses it as a topic, one pattern for both.
+# A skip that needed the copied branch too would list a landed seed's copy again once GitHub deleted the base
+# and sync pruned it, and `seeds --mine --open` would start a second build of it (logbook #3014, the review).
+BACKUP_SUFFIX = r"-(?:raw|prerebase|pre-reset|local-pre-reset|stale-[0-9a-f]{7,40})(?:-\d+)?$"
+BACKUP_NAME = re.compile(BACKUP_SUFFIX)
+TOPIC_RE = re.compile(r"^(?!.*%s)[a-z0-9][a-z0-9-]{2,39}$" % BACKUP_SUFFIX)
 # machine → the ssh alias this one reads it with: the lines of `wharf-runs/ssh` (`<peer>:<alias>`, the
 # peer lower-cased, as dispatch reads them); every entry but this machine is asked. The build Mac has
 # no alias for the laptop (it sleeps), so a key that names only the build Mac runs laptop → build Mac only.
@@ -4863,6 +4872,10 @@ def cmd_seed(data, me, args):
     if os.environ.get("WEEKLY_RUN") and not args.no_start:
         raise Stop(f"under WEEKLY_RUN={os.environ['WEEKLY_RUN']} a seed takes --no-start: "
                    f"the queue dispatches it at the reset with --if-room")
+    if BACKUP_NAME.search(topic):
+        raise Stop(f"a seed topic may not end as a backup branch's name does (-raw, -prerebase, -pre-reset, "
+                   f"-local-pre-reset or -stale-<sha>, each with an optional -N): `pickup seeds` skips those, so "
+                   f"its seed would never start: {topic!r}")
     if not TOPIC_RE.match(topic):
         raise Stop(f"a seed topic is 3–40 characters of a-z, 0-9 and -: {topic!r}")
     try:
@@ -5476,12 +5489,6 @@ def cmd_restamp(root, me, args, repo_given):
         spend_overrule()   # one word, one judged text, as a seed spends it
     print(f"restamped {rpath} on {name}: the {len(delta.splitlines())} line(s) added to {brief} leaving {scope} are "
           f"{said}; {state}" + "".join(f"\n  {n}" for n in notes))
-
-# What /finish and the rescue roads name a branch they keep a copy on: <branch>-raw (finish step 8),
-# -prerebase, -pre-reset / -local-pre-reset[-N] (autofinish-run's settle) and -stale-<head7> (a stale
-# copy of another host's put). A copy of a seed's tip passes every structural test for a seed (all its
-# commits are `Seed:` ones, the brief in its diff), so the name is the only thing that tells it apart.
-BACKUP_NAME = re.compile(r"-(?:raw|prerebase|pre-reset|local-pre-reset|stale-[0-9a-f]{7,40})(?:-\d+)?$")
 
 
 def cmd_seeds(roots, me, args):

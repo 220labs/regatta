@@ -1391,7 +1391,36 @@ hasnt "$T/out" "$SN-" "…no backup of it is, whatever its suffix"
 hasnt "$T/out" "$SN-prerebase" "…not the -prerebase one"
 check "$(CLAUDE_CODE_SESSION_ID=$Q P seeds --mine --no-fetch)" 0 "seeds --mine, no --open"
 hasnt "$T/out" "$SN-" "…lists no backup either"
+# a backup is told by its name alone: once GitHub deletes a landed seed's branch and sync prunes it, its copy stands with
+# no base beside it, and listed it would start a second build (logbook #3014); a seed may not take such a topic instead
+TP=claude/$HN/$TODAY-tetra-prerebase
+git -C "$R" branch "$TP" "$SN"
+check "$(CLAUDE_CODE_SESSION_ID=$Q P seeds --mine --no-fetch)" 0 "seeds --mine with tetra-prerebase and no tetra branch"
+hasnt "$T/out" "$TP" "…tetra-prerebase is skipped with no tetra branch left: a backup whose base was pruned"
+hasnt "$T/out" "$SN-prerebase" "…as omega-prerebase, beside omega, is"
+check "$(CLAUDE_CODE_SESSION_ID=$Q P seed foo-prerebase --file "$SB" --repo "$R" --no-start --no-fetch)" 1 \
+  "pickup seed foo-prerebase is refused"
+has "$T/out" "a seed topic may not end as a backup branch's name does" "…saying its seed would be skipped, never started"
+check "$(git -C "$R" branch --list "claude/$HN/$TODAY-foo-prerebase" | wc -l | tr -d ' ')" 0 "…and no branch is made"
+git -C "$R" branch -D -q "$TP"
 for sfx in -raw -prerebase -pre-reset -local-pre-reset -local-pre-reset-2 -stale-8ed35c6; do git -C "$R" branch -D -q "$SN$sfx"; done
+
+echo "a walk asks \`code -n\` once per folder (seeds-skip-backups): a folder that showed no window is not tried again"
+# two seeds of this session in buildbox, where no window is open: the first row runs \`code -n\` and waits
+# PICKUP_VSCODE_WAIT for a window the stand-in never opens; the second says so at once
+for t in nwa nwb; do
+  check "$(CLAUDE_CODE_SESSION_ID=$Q P seed $t --file "$SB" --repo "$T/buildbox" --no-start --no-fetch)" 0 "seed $t in buildbox, not started"
+done
+: > "$T/nw.log"
+# the walk runs over buildbox (--repo): without a fetch, this checkout's list holds no branch seeded there
+check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_VSCODE_CLI="$T/code2" CODE2_STATUS="$T/status" CODE2_LOG="$T/nw.log" PICKUP_NO_START=1 P seeds --mine --open --repo "$T/buildbox" --no-fetch)" 0 \
+  "seeds --mine --open with a \`code\` CLI that opens no window"
+has "$T/out" "seed nwb · " "…both buildbox seeds are rows"
+has "$T/out" "showed no window earlier in this run: not tried again" "…a later row on the same folder is not tried again"
+check "$(grep '^-n ' "$T/nw.log" | sort | uniq -d | wc -l | tr -d ' ')" 0 "…and no folder was given \`code -n\` twice, so none waited twice"
+for t in nwa nwb; do
+  git -C "$T/buildbox" branch -D -q "claude/$HN/$TODAY-$t" 2>/dev/null; git -C "$T/buildbox" push -q origin --delete "claude/$HN/$TODAY-$t" 2>/dev/null
+done
 
 echo "seeds started elsewhere — a WIP: PR, nothing committed (docs/record/branch-reaping-2026-10-04.md E3)"
 cp "$PICKUP_PRS" "$T/prs.saved"
