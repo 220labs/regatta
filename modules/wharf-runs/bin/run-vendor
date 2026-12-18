@@ -490,11 +490,12 @@ MERGE_LEFT = "merge-run-left"
 
 # queue-no-eat S14 on the owner's D2 (2026-12-15: "If we have a better way to merge, it should apply to all builders"):
 # every merge run is judged, on every road and for every builder, by another model than the resolver's. The resolver's
-# CLI -> its judges, in order (a None model is that CLI's own); the pairing's rules: vendorlib.merge_judge_for
+# CLI -> its judges, cross-vendor first, then distinct models on its own CLI (a None model is that CLI's own).
+# Two same-CLI choices keep a resolver using either model from judging itself; rules: vendorlib.merge_judge_for.
 MERGE_JUDGES = {
     "claude": (("claude", remedy.JUDGE_MODEL),),
-    "codex": (("antigravity", None),),
-    "antigravity": (("codex", None),),
+    "codex": (("antigravity", None), ("codex", "gpt-6.1-terra"), ("codex", None)),
+    "antigravity": (("codex", None), ("antigravity", "gemini-4-carbon-high"), ("antigravity", None)),
 }
 # the launcher's own check of the staged merge: its longest run, and the least worth starting it with
 MERGE_CHECK_MAX = int(os.environ.get("VENDOR_MERGE_CHECK_MAX", "2400"))

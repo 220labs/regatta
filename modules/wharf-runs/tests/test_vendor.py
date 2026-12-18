@@ -806,7 +806,8 @@ if a == ['login','status']:
                 time.sleep(.05)
     sys.exit(0)
 if a == ['debug','models','--bundled']:
-    print(json.dumps({'models':[{'slug':'gpt-6.1-sol','supported_reasoning_levels':[{'effort':'high'},{'effort':'xhigh'}]}]})); sys.exit(0)
+    print(json.dumps({'models':[{'slug':m,'supported_reasoning_levels':[{'effort':'high'},{'effort':'xhigh'}]}
+                               for m in ('gpt-6.1-sol','gpt-6.1-terra')]})); sys.exit(0)
 assert a.pop(0)=='exec', a
 flags={}; conf=[]; disabled=[]
 while a and a[0].startswith('-') and a[0]!='-':
@@ -820,7 +821,6 @@ while a and a[0].startswith('-') and a[0]!='-':
         else: flags[x]=val
     else: raise AssertionError('unknown real CLI flag '+x)
 assert flags.get('--json') and flags.get('--approve-for-me')
-assert flags.get('-m')=='gpt-6.1-sol'
 assert 'default_permissions="regatta-fence"' in conf
 assert any(x.startswith('permissions.regatta-fence.filesystem=') for x in conf)
 assert 'mcp_servers={}' in conf and 'apps' in disabled and 'plugins' in disabled
@@ -848,12 +848,13 @@ elif 'perform that review' in prompt or 'fresh verifier' in prompt or 'You refor
 else:
     assert 'permissions.regatta-fence.extends=":workspace"' in conf, conf
 if 'You are its merge turn' in prompt: mode='merge'
+assert flags.get('-m') in (('gpt-6.1-sol','gpt-6.1-terra') if mode=='judge' else ('gpt-6.1-sol',))
 if mode=='resume' and 'are not yet read' in prompt: mode='continue'   # vendor-foreground's one continuation
 wt=pathlib.Path(flags['-C']); f=wt/'f.py'
 if os.environ.get('CHECKPOINT_STUB') and mode in ('build','continue'):
     exec(compile(pathlib.Path(os.environ['CHECKPOINT_STUB']).read_text(), 'checkpoint-stub', 'exec'))
 effort=next((x.split('=',1)[1].strip('"') for x in conf if x.startswith('model_reasoning_effort=')),None)
-with open(os.environ['AUDIT'],'a') as out: out.write(json.dumps({'mode':mode,'prompt':prompt,'effort':effort,
+with open(os.environ['AUDIT'],'a') as out: out.write(json.dumps({'mode':mode,'prompt':prompt,'effort':effort,'model':flags['-m'],
     'relay':os.environ.get('KEEL_CHROME',''),'chrome':os.environ.get('CHROME',''),
     'render_dir':os.environ.get('REGATTA_RENDER_DIR',''),'tmpdir':os.environ.get('TMPDIR',''),
     'head':subprocess.check_output(['git','-C',str(wt),'rev-parse','HEAD'],text=True).strip()})+'\n')
@@ -6012,18 +6013,37 @@ sys.exit(m.main())
         # a Claude row: dispatch's Claude merge run (Sonnet), whatever the build's CLI, judged by Opus
         for cli in ("claude", "codex", "antigravity"):
             self.assertEqual(j(cli, None, False, features=set()), ("claude", "claude-opus-5-5", None), cli)
-        # a builder row: its own CLI resolves, the other vendor's judges, never a Claude (vendor builders are Claude-free)
+        # Two-vendor rows still prefer the other vendor's CLI.
         self.assertEqual(j("codex", None, True, features=both), ("antigravity", v.model_for("antigravity"), None))
         self.assertEqual(j("antigravity", None, True, features=both), ("codex", v.model_for("codex"), None))
-        # no other model this host declares, or the judge's model the resolver's own: no judge, so the merge holds
-        for cli, model, features in (("codex", None, {"codex"}), ("antigravity", None, {"agy"}),
-                                     ("codex", v.model_for("antigravity"), both)):
-            jcli, jmodel, why = j(cli, model, True, features=features)
-            self.assertEqual((jcli, jmodel), (None, None), (cli, features))
+        # One-vendor rows use another model on that CLI, including when the resolver uses the first fallback.
+        for cli, model, want in (("codex", None, "gpt-6.1-terra"), ("codex", "gpt-6.1-terra", v.MODEL),
+                                 ("antigravity", None, "gemini-4-carbon-high"),
+                                 ("antigravity", "gemini-4-carbon-high", v.model_for("antigravity")),
+                                 ("antigravity", "gemini-4-carbon-medium", v.model_for("antigravity"))):
+            with self.subTest(cli=cli, model=model):
+                features = {v.CLIS[cli]}
+                self.assertEqual(j(cli, model, True, features=features), (cli, want, None))
+                with patch.object(v, "features_here", return_value=features):
+                    self.assertEqual(v.merge_judge_for(cli, model, True, launcher.MERGE_JUDGES,
+                                                      launcher.MERGE_MODEL), (cli, want, None))
+        # With no declared CLI a merge still holds, and no builder row's table includes Claude.
+        for cli in v.CLIS:
+            jcli, jmodel, why = j(cli, None, True, features=set())
+            self.assertEqual((jcli, jmodel), (None, None), cli)
             self.assertIn("the merge holds", why)
         self.assertEqual(set(launcher.MERGE_JUDGES), {"claude", *v.CLIS}, "a row per resolver the launcher may meet")
-        self.assertTrue(all(jc != r for r, judges in launcher.MERGE_JUDGES.items() for jc, _ in judges if r != "claude"))
         self.assertTrue(all(jc != "claude" for r in v.CLIS for jc, _ in launcher.MERGE_JUDGES[r]))
+
+    def test_the_merge_judge_never_uses_the_resolvers_model_or_claude_on_a_builder(self):
+        for cli, model, judge_model in (("codex", v.MODEL, v.MODEL),
+                                         ("antigravity", "gemini-4-neon-xhigh", "gemini-4-neon-high")):
+            with self.subTest(cli=cli):
+                judges = {cli: (("claude", "claude-opus-5-5"), (cli, judge_model))}
+                jcli, jmodel, why = v.merge_judge_for(cli, model, True, judges, "claude-sonnet-5-5",
+                                                     features={v.CLIS[cli], "claude"})
+                self.assertEqual((jcli, jmodel), (None, None))
+                self.assertIn("the merge holds", why)
 
     def builder_judge_holds(self):
         # a judge that does not pass holds the merge: undone, parked as a merge hold, and the tip's one merge run spent
@@ -6052,26 +6072,34 @@ sys.exit(m.main())
         self.assertEqual([c["mode"] for c in VendorTests.calls(self)], ["merge"])
         self.assertEqual(len(judged.read_text().splitlines()), 1)
 
-    def builder_no_judge_holds(self):
-        # this host declares no other vendor (the fixture's features name the build's CLI alone) and no stand-in
-        # answers: no model may judge the builder's merge, so no merge turn is paid for and the build holds
-        VendorTests.module_conflict(self)
-        before = v.git(self.wt, "rev-parse", "HEAD")
+    def builder_same_cli_judge(self):
+        # No stand-in judge: selection reads the one-vendor features and the real adapter runs read-only on
+        # another model. The fixture CLI validates its flags, wall and verdict, without a live model call.
+        tip = VendorTests.module_conflict(self)
+        cli = "antigravity" if isinstance(self, AntigravityTests) else "codex"
+        model = "gemini-4-carbon-high" if cli == "antigravity" else "gpt-6.1-terra"
+        self.assertEqual(v.features_here(), {v.CLIS[cli]})
         r = self.launch(CLEAN_REVIEWS="1", VENDOR_MERGE_RUN="", VENDOR_CHECK=self.only_check, MERGE_TURN="resolve",
                         VENDOR_MERGE_JUDGE="")
         s = json.loads(self.record.read_text())
-        self.assertEqual((r.returncode, s["outcome"], s.get("hold_code")), (1, "held", "merge"), r.stdout + r.stderr)
-        self.assertIn("may judge a merge on this row: the merge holds", s["end_reason"])
-        self.assertFalse(self.audit.exists() and [c for c in VendorTests.calls(self) if c["mode"] == "merge"],
-                         "no merge turn")
-        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before)
+        self.assertEqual((r.returncode, s["outcome"]), (0, "clean"), r.stdout + r.stderr)
+        [row] = json.loads((self.repo / ".git/claude/merge-runs.json").read_text())
+        self.assertEqual((row["outcome"], row["check"], row["judge"]["cli"], row["judge"]["model"], row["judge"]["verdict"]),
+                         ("merged", "passed", cli, model, "pass"))
+        calls = VendorTests.calls(self)
+        self.assertEqual([c["mode"] for c in calls][:3], ["merge", "judge", "build"])
+        self.assertEqual([c["model"] for c in calls if c["mode"] == "judge"], [model])
+        self.assertNotEqual(calls[0]["model"], model)
+        self.assertEqual((self.wt / "modules/m/x.py").read_text(), "branch side\nmain side\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "merge-base", "--is-ancestor", tip, "HEAD").returncode, 0)
         self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+        self.assertFalse(Path(os.environ["CLAUDE_AUDIT"]).exists(), "a builder never runs Claude")
 
     def test_a_builder_rows_merge_its_judge_fails_holds_with_no_second_run(self):
         VendorTests.builder_judge_holds(self)
 
-    def test_a_builder_rows_merge_no_other_model_may_judge_holds(self):
-        VendorTests.builder_no_judge_holds(self)
+    def test_a_one_vendor_rows_merge_is_judged_by_another_model_on_its_own_cli(self):
+        VendorTests.builder_same_cli_judge(self)
 
     def test_a_merge_run_its_judge_fails_is_held_and_spent(self):
         self.conflict_on_main("g.py")
@@ -9434,8 +9462,8 @@ class AntigravityTests(unittest.TestCase):
     def test_a_builder_rows_merge_its_judge_fails_holds_with_no_second_run(self):
         VendorTests.builder_judge_holds(self)
 
-    def test_a_builder_rows_merge_no_other_model_may_judge_holds(self):
-        VendorTests.builder_no_judge_holds(self)
+    def test_a_one_vendor_rows_merge_is_judged_by_another_model_on_its_own_cli(self):
+        VendorTests.builder_same_cli_judge(self)
 
     def both_declared(self):
         p = Path(os.environ['REGATTA_CONFIG']) / 'wharf-runs/features'

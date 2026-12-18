@@ -574,18 +574,23 @@ def merge_check(wt, files, seconds, out):
 # (D4-A, bin/remedy.py's judge), on every road and for every builder, by another model than the resolver's, on a CLI
 # the row may run. A Claude row's resolver is run-vendor's MERGE_MODEL (Sonnet), judged by Opus; a builder row is
 # walled off from the Claude logins (Argon D1-B, "vendor builders run Claude-free"), so its resolver, the build's own
-# CLI, is judged by the other vendor's, where this host declares it (`wharf-runs/features`, as reviewer_cli's
-# cross-vendor review). Where none may judge, the merge holds: never an unjudged merge.
+# CLI, is judged by the other vendor's where this host declares it (`wharf-runs/features`), else another model on
+# its own CLI. Where none may judge, the merge holds: never an unjudged merge.
 def merge_judge_for(cli, model, vendor_road, judges, merge_model, features=None):
     """(judge CLI, judge model, None) for a merge run of CLI's MODEL, or (None, None, why none may judge it). JUDGES maps
     a resolver's CLI to its judges (run-vendor's MERGE_JUDGES; a None model is that CLI's own). Off the vendor road the
     resolver is a Claude merge run (MERGE_MODEL) whatever the build's CLI; on it, the build's own CLI and MODEL, and a
-    judge must be another vendor this host declares (FEATURES, else features_here())."""
+    judge must use a CLI this host declares (FEATURES, else features_here()), never Claude. A different Gemini
+    effort suffix alone is still the resolver's model."""
     resolver = cli if vendor_road else "claude"
     rmodel = (model or model_for(cli)) if vendor_road else merge_model
     for jcli, jmodel in judges.get(resolver, ()):
         jmodel = jmodel or model_for(jcli)
         if jmodel == rmodel:
+            continue
+        if vendor_road and resolver == jcli == "antigravity" and (
+                re.sub(r"-(?:low|medium|high|xhigh)$", "", jmodel) ==
+                re.sub(r"-(?:low|medium|high|xhigh)$", "", rmodel)):
             continue
         if vendor_road:
             if jcli == "claude":

@@ -828,8 +828,9 @@ tip (`.git/claude/merge-runs.json`). Its resolver is a Claude merge run (`claude
 --start`) or, on a builder row, one turn of the build's own CLI. The launcher, never the resolver, proves the
 worktree's state, runs the conflicted modules' suites through `check --only`, then asks a judge of another model to
 read main's, the branch's and the merge's diffs against the merge base (`bin/remedy.py`, queue-no-eat S14, D4-A of
-`docs/queue-no-eat-2026-11-16.md`): Opus over the Claude merge run, the other vendor's CLI over a builder's, never a
-Claude on a builder row (run-vendor's `MERGE_JUDGES`). Only a `pass` with both sides kept is committed; a failed
+`docs/queue-no-eat-2026-11-16.md`): Opus over the Claude merge run; on a builder row, the other vendor's CLI first
+where declared, else another model on the builder's own CLI, never Claude (run-vendor's `MERGE_JUDGES`). A change
+of Gemini effort alone is no different model. Only a `pass` with both sides kept is committed; a failed
 check, `fail` or `unsure` holds and the step parks in `merge-conflict` with S11's dry-merge wake. Where no other model
 may judge, the merge holds; a judge that gave no result is the host's failure, and the tip's run is not spent. A
 person's merge state (a merge already open, a merge run left alive) parks as `merge-left`.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- vendor-merge-judge (2026-12-17): a one-vendor builder row judges merges on its own CLI with another model.
+  Cross-vendor judges remain first where declared; the resolver's model (including Gemini effort variants) and
+  Claude on builder rows remain excluded. Both vendor launchers cover successful same-CLI judged merges.
+
 - raise-skips-spawn-gate (2026-12-13): `dispatch BRANCH --priority high|force` given alone raises a queued build in
   place (`dispatch-queue raise --builds`: its priority, the --priority its args carry and the carried mark, nothing
   else), so the confidential spawn gate, which judges what a run is handed, no longer refuses a raise that hands it
