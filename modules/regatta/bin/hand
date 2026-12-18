@@ -1,0 +1,584 @@
+#!/usr/bin/env python3
+"""hand — a step a session hands the owner to run, watched: the session learns when it started and how it ended.
+
+  hand new [--title TEXT] [--quiet]   (a session) the step's script on stdin, stored under the core's log dir;
+                                      prints the step's id and the one line to hand the owner
+  hand ID SUM                         (the owner, in a terminal) shows the step, runs it in the folder it was made
+                                      in, records its start and its end: the exit code, how long, the output's
+                                      last lines; SUM is the script's digest the line carries, and a script that
+                                      no longer matches it is refused
+  hand wait ID [--for start|end] [--timeout SECONDS]
+                                      (the session, in the background) ends on that event: 0 started / ended
+                                      with exit 0, 1 ended otherwise, 3 nothing in time; a run that happened
+                                      before the watch counts, once
+  hand status ID                      the step's title, its runs and its last output
+  hand list                           the newest steps on this host
+
+Why (the owner, 2026-12-18): "give these kinds of pastes in a way that you know when it's pasted and when
+it's done. similar to the secrets paste UX. so we go back and forth easier, no extra words." A session
+handing a loop or a multi-line paste writes it with `hand new`, hands the owner the line it prints (the
+tool's absolute path, quoted only where it holds a space, the id and the step's digest: one line, safe in zsh
+with `interactivecomments` off), starts `hand
+wait ID` in the background and goes on; the owner types nothing back. The owner's rule (2026-12-13, after
+secrets paste): a tool for the owner's hand records that it ran, with safe status, and the agent watches.
+
+The run is the owner's hand: an agent's, a vendor's or an unattended shell is refused, as `secrets paste`
+refuses them (one actor per step: a session never runs what it handed). A value from the vault never goes
+through here — that is `secrets paste`'s road; `--quiet` keeps no output for a step whose output should
+stay on the owner's screen alone.
+
+The line carries a digest of what the run uses (the script, its folder, `--quiet`), so the step's files
+changing between the hand-over and the paste refuse the run: the line in the chat is the copy they cannot
+change. It guards the step's files, not the tool: a process that can rewrite those as the user can rewrite
+`hand` itself. The step lives in the handing user's log dir: on a host where sessions run as another user than the
+owner's terminal, the owner's `hand` finds no step and says so (a shared folder for both users is not built).
+
+Files, per step, in <log dir>/hand/ (0700; files 0600): ID.sh the script, ID.json its title, options and folder,
+ID.jsonl one line per event (started, ended, told), ID.RUN.out the last output lines of each run,
+ID.watch.PID one per live `hand wait` (`hand status` says whether one is alive). The reply that hands the
+line still ends on the owner's mark (🛑: the owner's move); the watch only spares the owner typing back that it
+ran. A background job the step starts (`cmd &`) writes to the step's own pty, which closes when the run
+ends: a job meant to outlive the step redirects its own output (`cmd >log 2>&1 &`). A step not touched for 30
+days is removed at the next `hand new`. Stdlib only. Overrides, for the tests: HAND_DIR, HAND_LINE (the tool path the line names).
+"""
+import collections
+import hashlib
+import json
+import os
+import re
+import secrets as rnd
+import select
+import shlex
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))  # cq: path-load the core's own hooks folder, as bin/cost does
+import common  # noqa: E402
+
+DIR = Path(os.environ.get("HAND_DIR") or common.LOG_DIR / "hand").expanduser()
+ID = re.compile(r"[a-z0-9]{6,16}")
+TAIL = 60
+KEEP_DAYS = 30
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
+# The markers of an agent's shell, as secrets paste reads them (Claude Code, Codex, Antigravity, Gemini).
+AGENT_MARKERS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ATTENDED", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_CI",
+                 "AGY_SESSION_ID", "AGY_CLI", "GEMINI_SESSION_ID", "GEMINI_CLI", "GEMINI_CLI_HOME")
+
+
+def say(msg):
+    print(f"hand: {msg}", file=sys.stderr)
+
+
+def paths(sid):
+    return {k: DIR / f"{sid}.{k}" for k in ("sh", "json", "jsonl")}
+
+
+def out_file(sid, run):
+    return DIR / f"{sid}.{run}.out"   # per run: a watch reporting an older run prints that run's lines, never a later one's
+
+
+def digest(script, cwd, quiet):
+    """Over everything the run takes from the step's files: the script, the folder, whether output is kept."""
+    return hashlib.sha256(json.dumps([script, cwd, bool(quiet)]).encode()).hexdigest()[:12]
+
+
+def watch_file(sid, pid):
+    return DIR / f"{sid}.watch.{pid}"   # one per watch: two watches on a step (start, end) never drop each other's
+
+
+def private_write(path, text, append=False):
+    DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(DIR, 0o700)
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
+    with os.fdopen(os.open(path, flags, 0o600), "a" if append else "w") as fh:
+        fh.write(text)
+
+
+def event(sid, **rec):
+    rec = dict(rec, at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), t=time.time())
+    try:
+        private_write(paths(sid)["jsonl"], json.dumps(rec, sort_keys=True) + "\n", append=True)
+    except OSError as e:   # a lost record never stops the owner's step; said, so the owner can tell the session
+        say(f"the status record could not be written ({e.strerror}): the session watching will not see this run")
+
+
+def events(sid):
+    try:
+        lines = paths(sid)["jsonl"].read_text().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            out.append(e)
+    return out
+
+
+def meta(sid):
+    try:
+        m = json.loads(paths(sid)["json"].read_text())
+        return m if isinstance(m, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def known(sid):
+    if not ID.fullmatch(sid or ""):
+        say(f"{sid!r} is no step id (6 to 16 lower-case letters or digits)")
+        return False
+    if not paths(sid)["sh"].is_file():
+        say(f"no step {sid} on this host ({DIR}): the session that handed it made it elsewhere, or it was never made")
+        return False
+    return True
+
+
+def line_path():
+    """The tool path the handed line names: the core's `hand` as `common.tool` finds it (the checkout holding this
+    file: a session hands lines from the main checkout's tools), else this file as it resolves."""
+    if os.environ.get("HAND_LINE"):
+        return os.environ["HAND_LINE"]
+    p = common.tool("hand")
+    return str(p if p else Path(__file__).resolve())
+
+
+# ---- the session's side ----
+
+def prune():
+    """Steps not touched for KEEP_DAYS go, all their files: a script and its output lines are kept no longer than
+    the step can matter."""
+    cut = time.time() - KEEP_DAYS * 86400
+    try:
+        old = [f.name[:-3] for f in DIR.glob("*.sh") if max(f.stat().st_mtime, _mtime(DIR / (f.name[:-3] + ".jsonl"))) < cut]
+    except OSError:
+        return
+    for sid in old:
+        if ID.fullmatch(sid):
+            for f in DIR.glob(sid + ".*"):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+
+
+def _mtime(path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0
+
+
+def cmd_new(args):
+    title, quiet = "", False
+    while args:
+        a = args.pop(0)
+        if a == "--title" and args:
+            title = args.pop(0)
+        elif a == "--quiet":
+            quiet = True
+        else:
+            say("usage: hand new [--title TEXT] [--quiet] < script")
+            return 2
+    if sys.stdin.isatty():
+        say("the step's script comes on stdin (a heredoc): nothing read")
+        return 2
+    script = sys.stdin.read()
+    if not script.strip():
+        say("the script on stdin is empty")
+        return 2
+    prune()
+    sid = "".join(rnd.choice("abcdefghijkmnpqrstuvwxyz23456789") for _ in range(6))
+    while paths(sid)["sh"].exists():
+        sid = "".join(rnd.choice("abcdefghijkmnpqrstuvwxyz23456789") for _ in range(6))
+    p = paths(sid)
+    script = script if script.endswith("\n") else script + "\n"
+    private_write(p["sh"], script)
+    private_write(p["json"], json.dumps({"title": title, "quiet": quiet, "made": time.time(), "cwd": os.getcwd(),
+                                         "host": common.host_name()}, sort_keys=True) + "\n")
+    print(f"id: {sid}")
+    tool = shlex.quote(line_path())   # a core path with a space stays one word when the owner pastes the line
+    print(f"line: {tool} {sid} {digest(script, os.getcwd(), quiet)}")
+    print(f"watch: {tool} wait {sid}")
+    return 0
+
+
+def watching(sid):
+    """True while a `hand wait` on this step is alive."""
+    for f in DIR.glob(f"{sid}.watch.*"):
+        try:
+            os.kill(int(f.name.rsplit(".", 1)[1]), 0)
+            return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def describe(e):
+    if e.get("event") == "declined":
+        return f"{e.get('at')} the owner's paste ran nothing — {e.get('why')}"
+    if e.get("event") == "started":
+        return f"{e.get('at')} run {e.get('run')}: started"
+    if e.get("event") == "ended":
+        return (f"{e.get('at')} run {e.get('run')}: ended — {e.get('outcome')}, exit {e.get('exit')}, "
+                f"{e.get('seconds')} s, {e.get('lines')} output lines")
+    return f"{e.get('at')} {e.get('event')}"
+
+
+def tail_text(sid, run=None):
+    """The kept lines of that run, else of the newest ended run."""
+    if run is None:
+        ends = [e for e in events(sid) if e.get("event") == "ended"]
+        run = ends[-1].get("run") if ends else None
+    try:
+        return out_file(sid, run).read_text() if run else ""
+    except OSError:
+        return ""
+
+
+def cmd_wait(args):
+    if not args:
+        say("usage: hand wait ID [--for start|end] [--timeout SECONDS]")
+        return 2
+    sid, rest, want, timeout = args[0], args[1:], "end", 7200
+    while rest:
+        a = rest.pop(0)
+        if a == "--for" and rest and rest[0] in ("start", "end"):
+            want = rest.pop(0)
+        elif a == "--timeout" and rest and rest[0].isdigit():
+            timeout = int(rest.pop(0))
+        else:
+            say("usage: hand wait ID [--for start|end] [--timeout SECONDS]")
+            return 2
+    if not known(sid):
+        return 2
+    kind = "started" if want == "start" else "ended"
+    mine = watch_file(sid, os.getpid())
+
+    def drop(*_):
+        try:
+            mine.unlink()
+        except OSError:
+            pass
+
+    def leave(signum, _frame):
+        drop()
+        sys.exit(128 + signum)
+    # The handlers go in before the file is written: a TERM or HUP in between would leave a watch that names a pid
+    # the system may give another process.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, leave)
+    private_write(mine, f"{want}\n")
+    try:
+        end = time.time() + timeout
+        # A local file read every second: nothing remote is reached, so a poll is the honest wait here.
+        while time.time() < end:
+            recs = events(sid)
+            told = {(e.get("run"), e.get("for")) for e in recs if e.get("event") == "told"}
+            for e in recs:
+                if e.get("event") in (kind, "declined") and (e.get("run"), want) not in told:
+                    event(sid, event="told", run=e.get("run"), **{"for": want})
+                    print(describe(e), flush=True)
+                    if e.get("event") == "declined":
+                        return 1
+                    if kind == "started":
+                        return 0
+                    out = tail_text(sid, e.get("run"))
+                    if out:
+                        print(f"-- last output lines (of {e.get('lines')}):\n{out}", end="" if out.endswith("\n") else "\n")
+                    return 0 if e.get("exit") == 0 else 1
+            time.sleep(1)
+        print(f"hand: step {sid} — no {kind} run within {timeout} s (the owner has not pasted the line, or ran it as "
+              f"another user or on another host)")
+        return 3
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        drop()
+
+
+def cmd_status(args):
+    if len(args) != 1 or not known(args[0]):
+        return 2
+    sid = args[0]
+    m = meta(sid)
+    print(f"step {sid}: {m.get('title') or '(no title)'}" + (" (quiet)" if m.get("quiet") else "")
+          + (" — watched now" if watching(sid) else ""))
+    recs = [e for e in events(sid) if e.get("event") in ("started", "ended")]
+    for e in recs:
+        print("  " + describe(e))
+    if not recs:
+        print("  not run yet")
+    out = tail_text(sid)
+    if out:
+        print(f"-- last output lines:\n{out}", end="" if out.endswith("\n") else "\n")
+    return 0
+
+
+def cmd_list(_args):
+    try:
+        steps = sorted(DIR.glob("*.sh"), key=lambda q: q.stat().st_mtime, reverse=True)[:20]
+    except OSError:
+        steps = []
+    if not steps:
+        print(f"no steps on this host ({DIR})")
+        return 0
+    for s in steps:
+        sid = s.stem
+        ends = [e for e in events(sid) if e.get("event") == "ended"]
+        state = (f"exit {ends[-1].get('exit')} at {ends[-1].get('at')}" if ends else
+                 "running" if any(e.get("event") == "started" for e in events(sid)) else "not run")
+        print(f"{sid}  {state:<34} {meta(sid).get('title') or ''}")
+    return 0
+
+
+# ---- the owner's side ----
+
+def owner_terminal():
+    marker = common.unattended_caller()
+    if marker:
+        return f"an unattended run ({marker}): the step is the owner's, in a terminal"
+    for name in AGENT_MARKERS:
+        if os.environ.get(name):
+            return f"an agent's shell ({name} is set): the step is the owner's — hand the line, never run it"
+    try:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return "no terminal (a pipe or a job): the owner runs the line in a terminal window"
+    except (OSError, ValueError, AttributeError):
+        return "no terminal: the owner runs the line in a terminal window"
+    return None
+
+
+def ask(question):
+    try:
+        return input(question).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def decline(sid, why, rc):
+    """The owner pasted the line and nothing ran: recorded, so the watch wakes now rather than at its timeout. A
+    refused caller (an agent, no terminal) is never recorded: that try is not the owner's paste."""
+    event(sid, event="declined", run=f"declined-{time.time():.3f}", why=why)
+    return rc
+
+
+def cmd_run(sid, sum_):
+    if not known(sid):
+        return 2
+    why = owner_terminal()
+    if why:
+        say(f"refused — {why}")   # no record: a refused try is never the owner's run
+        return 2
+    p, m = paths(sid), meta(sid)
+    script = p["sh"].read_text()
+    have = digest(script, m.get("cwd"), m.get("quiet"))
+    if have != sum_:
+        say(f"refused — step {sid} is not the one handed (its digest is {have}, the line says {sum_}): its script "
+            f"or options changed after the hand-over; ask the session for a new line")
+        return decline(sid, "refused: the step's files changed after the hand-over", 2)
+    where = m.get("cwd") if isinstance(m.get("cwd"), str) and os.path.isdir(m.get("cwd")) else None
+    recs = [e for e in events(sid) if e.get("event") in ("started", "ended")]
+    print(f"── hand step {sid}: {m.get('title') or '(no title)'}" + (f"  (in {where})" if where else ""))
+    print(script, end="")
+    print("──")
+    if m.get("cwd") and not where:
+        say(f"the folder it was made in is gone ({m.get('cwd')}): not run")
+        return decline(sid, "refused: the folder it was made in is gone", 2)
+    ended = {e.get("run") for e in recs if e.get("event") == "ended"}
+    open_runs = [e for e in recs if e.get("event") == "started" and e.get("run") not in ended]
+    if open_runs:
+        if not ask(f"a run started {open_runs[-1].get('at')} has no end yet (still running, or its window died); "
+                   f"run another? [y/N] "):
+            print("not run")
+            return 0   # no decline: the watch stays on the run still going, whose end is what it waits for
+    elif ended:
+        last = [e for e in recs if e.get("event") == "ended"][-1]
+        if not ask(f"ran already ({last.get('at')}, exit {last.get('exit')}); run again? [y/N] "):
+            print("not run again")
+            return decline(sid, "the owner answered no to running it again", 0)
+    run = f"{int(time.time())}-{os.getpid()}"
+    hung = []
+
+    def on_hangup(signum, _frame):
+        # The owner's window closed (HUP) or the run was killed (TERM): end it as an interrupt, so the record still
+        # gets its end. The first is final: a closed window sends two HUPs (the shell's and the kernel's).
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            signal.signal(sig, signal.SIG_IGN)
+        hung.append("hangup" if signum == signal.SIGHUP else "terminated")
+        raise KeyboardInterrupt
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, on_hangup)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    t0, out, code, outcome = time.time(), Output(not m.get("quiet")), None, "ran"
+    proc = master = None
+    try:
+        event(sid, event="started", run=run)   # inside: a hangup from here on still leaves the run its end
+        # bash, whatever the owner's shell: the session wrote the script for bash. stdin stays the terminal, so a
+        # step that asks still can; stdout and stderr are a pty of their own, so a prompt with no newline shows at
+        # once, a program sees a terminal (line-buffered, its colour and progress on), and the last lines are kept.
+        master, slave = pty_pair()
+        # From the text checked above, never the file again: a rewrite after the check cannot slip in. On a pipe,
+        # never in argv, where any user on the host could read it for the run's length (`ps`, /proc/PID/cmdline).
+        rfd, wfd = os.pipe()
+        proc = subprocess.Popen(["bash", f"/dev/fd/{rfd}"], stdout=slave, stderr=slave, cwd=where, pass_fds=(rfd,))
+        os.close(slave)
+        os.close(rfd)
+        threading.Thread(target=feed, args=(wfd, script.encode()), daemon=True).start()
+        code = pump(master, proc, out)
+    except KeyboardInterrupt:
+        outcome = hung[0] if hung else "interrupted"
+        if proc is not None:
+            try:
+                proc.wait(timeout=5)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                proc.kill()
+                proc.wait()
+            code = proc.returncode
+    except OSError as e:
+        outcome, code = "not-started", None
+        say(f"the step could not start: {e.strerror}")
+    finally:
+        if master is not None:
+            try:
+                os.close(master)
+            except OSError:
+                pass
+    secs = round(time.time() - t0, 1)
+    held = {signal.SIGHUP, signal.SIGINT, signal.SIGTERM}
+    signal.pthread_sigmask(signal.SIG_BLOCK, held)   # nothing may cut the end record short once the run is over
+    try:
+        private_write(out_file(sid, run), out.tail())
+    except OSError:
+        pass
+    event(sid, event="ended", run=run, outcome=outcome, exit=code, seconds=secs, lines=out.lines)
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, signal.SIG_IGN)   # a signal held above is dropped, not raised, as it is unblocked
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, held)
+    try:
+        print(f"── hand step {sid}: {outcome}, exit {code}, {secs} s" +
+              (" — the session that handed it is watching" if watching(sid) else
+               " — recorded; the session reads it with `hand status`"))
+    except OSError:   # a closed window: the record above is what counts
+        pass
+    return code if isinstance(code, int) and code >= 0 else 1
+
+
+def feed(fd, data):
+    try:
+        while data:
+            data = data[os.write(fd, data):]
+    except OSError:   # bash ended before reading it all (an `exit` early in the step)
+        pass
+    finally:
+        os.close(fd)
+
+
+def kept(raw):
+    """A line as the watcher reads it: the last state of a line redrawn with \\r (a progress bar), no colour codes,
+    at most 400 characters."""
+    text = ANSI.sub("", raw.decode("utf-8", "replace")).rstrip("\r").rsplit("\r", 1)[-1]
+    return (text if len(text) <= 400 else text[:399] + "…") + "\n"
+
+
+class Output:
+    """The step's output: copied to the owner's screen as it comes, its lines counted, the last TAIL kept."""
+
+    def __init__(self, keep):
+        self.keep, self.lines, self.part, self.buf = keep, 0, b"", collections.deque(maxlen=TAIL)
+
+    def add(self, chunk):
+        try:
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+        except OSError:   # the window is gone; the record still counts the lines
+            pass
+        *done, self.part = (self.part + chunk).split(b"\n")
+        self.part = self.part[-65536:]
+        self.lines += len(done)
+        if self.keep:
+            self.buf.extend(kept(x) for x in done)
+
+    def tail(self):
+        if self.part:   # a last line with no newline counts once, at the end
+            self.lines += 1
+            if self.keep:
+                self.buf.append(kept(self.part))
+            self.part = b""
+        return "".join(self.buf)
+
+
+def pty_pair():
+    """A pty for the step's output, sized as the owner's window where that reads."""
+    import pty
+    import termios
+    master, slave = pty.openpty()
+    try:
+        import fcntl
+        attrs = termios.tcgetattr(slave)   # raw output: the owner's own terminal turns \n into \r\n once, not twice
+        attrs[1] &= ~termios.OPOST
+        termios.tcsetattr(slave, termios.TCSANOW, attrs)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, fcntl.ioctl(sys.stdout.fileno(), termios.TIOCGWINSZ, b"\0" * 8))
+    except (OSError, ImportError, termios.error):
+        pass
+    return master, slave
+
+
+def pump(master, proc, out, drain=2.0):
+    """Copy the step's output until bash exits, then what is still buffered for at most `drain` seconds: a
+    background child the step left holding the pty (`cmd &`, `ssh -f`) never keeps the run open."""
+    ended = None
+    while True:
+        # Polled before the select, every pass: a child that writes often never hides bash's end, and bash's last
+        # output, written before it exits, is read by this pass's select or a later one, never skipped.
+        if ended is None and proc.poll() is not None:
+            ended = time.time()
+        ready, _, _ = select.select([master], [], [], 0.1)
+        if ready:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:   # EIO on Linux once no process holds the other end
+                chunk = b""
+            if not chunk:
+                break
+            out.add(chunk)
+            if ended is None or time.time() - ended < drain:
+                continue
+            break
+        if ended is not None:
+            break   # bash is gone and nothing came within the last tick
+    return proc.wait()
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.split("\n\nWhy")[0])
+        return 0 if argv else 2
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "new":
+        return cmd_new(rest)
+    if cmd == "wait":
+        return cmd_wait(rest)
+    if cmd == "status":
+        return cmd_status(rest)
+    if cmd == "list":
+        return cmd_list(rest)
+    if cmd == "run" and len(rest) == 2:
+        return cmd_run(*rest)
+    if len(argv) == 2 and ID.fullmatch(cmd):
+        return cmd_run(cmd, rest[0])
+    if len(argv) == 1 and ID.fullmatch(cmd):
+        say("the line names the step and its digest (hand ID SUM): paste the whole line the session handed")
+        return 2
+    say("usage: hand new | hand ID SUM | hand wait ID | hand status ID | hand list")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -3221,6 +3221,9 @@ else
   echo "  skip no AGENTS.md here (the public twin)"
 fi
 
+echo "hand: a step handed to the owner, run under a pty and watched (tests/hand.py)"
+mkdir -p "$T/hand-case" && python3 "$M/tests/hand.py" "$M/bin/hand" "$T/hand-case" || fails=$((fails+1))
+
 echo "the council's fence: tests/fence.sh (its own scratch HOME)"
 bash "$M/tests/fence.sh" || fails=$((fails+1))
 

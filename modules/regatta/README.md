@@ -16,6 +16,7 @@ dependency by bare name.
 | `bin/jev` | the client for TypeSafe's Jev, the gate's classifier |
 | `bin/cost` | a model cost as list and effective, `$1.33 ($0.02 effective)`; `cost lint <doc>` |
 | `bin/secrets` | each repo's `.env` against its `.env.example`, in a shared folder |
+| `bin/hand` | a step a session hands the owner, watched: `hand new` stores the script and prints one line to hand (an absolute path, an id and the script's digest), the owner pastes it in a terminal, and `hand wait ID` in the background wakes the session on its start and its end (exit, last output lines), so the owner types nothing back; the road for any loop or multi-line paste (a vault value stays on `secrets paste`) |
 | `bin/regatta` | `root`, `has <module>`, `which <tool>`, `check`, `shim <path>`, and `regatta <name>` for a tool kept off PATH |
 | `libexec/flare`, `/regatta:flare` | a bug report, an idea or a question, filed as an issue on the fleet's private repo, or on Regatta's public repo on a yes to it, with the evidence attached (below) |
 | `libexec/attribution` | `regatta attribution add\|list`: count a session, or the sessions under a folder, to a project in every report of time or cost (below) |

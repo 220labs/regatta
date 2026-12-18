@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `bin/hand`: a step a session hands the owner, watched (the owner, 2026-12-18: "you know when it's pasted and when
+  it's done … no extra words"). `hand new` stores the step's script (0700 folder, 0600 files under the log dir) and prints
+  the one line to hand, the tool's path, the id and the script's digest; `hand ID SUM` is the owner's run in a terminal
+  (an agent's, a vendor's, an unattended or a terminal-less caller refused, unrecorded; a script that no longer matches
+  the digest refused), which shows the step, runs it with bash in the folder it was made in, its output on a pty of its
+  own (a prompt with no newline shows, programs see a terminal), and records its start and its end (exit, seconds, the
+  last 60 output lines per run, none with `--quiet`), a closed window recorded as `hangup`, a background child never
+  holding the run open, a run with no end asking before another; `hand wait ID [--for start|end]` wakes the session on
+  either, a run before the watch counting once; `hand status`, `hand list`. The reply that hands the line still ends on
+  🛑: the watch spares the owner typing back, not the move. Cases: `tests/hand.py`.
+
 - `login_road.environment` sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` for Antigravity rows on the file road (Linux,
   secondary homes, Mac non-builder homes, and Mac builder homes that hold a sign-in file) so `agy` quota probes and
   token refreshes stay on file storage and never recreate the `gemini`/`antigravity` item in a Mac user's login
