@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- force-standing (2026-12-18): two wider force grants beside the one-run mark, which works as before. A message
+  whose every asking force mention takes several items next ("force them all", "force both", "use the force on all
+  of them", "force the fixes") writes the mark with a `multi` line: it passes as a one-run mark does and stays
+  unspent until its turn ends or a revoke is typed (read from the transcript; MARK_AGE
+  bounds it only where none reads), so the turn may force each item; a many word typed mid-turn is heard from the transcript alike. A message sent between turns that is exactly
+  "use the force" (only VS Code's open-file block and the browser client's block cut; a selection beside it is one
+  run) writes `force/<session>.standing` and no one-run mark; `force_refusal` honours it with no age and nothing
+  spends it, until the owner revokes it, erring to revoke ("stop the force", quoted too, or any force mention
+  with a refusing or ending word within three words), by the hook or, typed mid-turn, from the transcript. The hook
+  tells the session which grant it wrote; force's refusal names both; `dispatch`'s spend goes through
+  `dispatch-queue force-spend`; "quit" joins the refusing words. Cases in `test_priority.sh` and `test_dispatch.sh`.
+
 - rc-refresh-log (2026-12-18): the detached Antigravity refresh (`dispatch-rc refresh`, started by `refresh_soon`)
   no longer runs on DEVNULL: its stdout and stderr append to `~/.local/state/wharf-runs/ag-refresh.log` (0600,
   `DISPATCH_AG_LOG`; moved to `.1` past 256 KiB), with a line as each starts and, from the verb, a line per probe

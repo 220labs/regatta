@@ -10154,7 +10154,7 @@ fi
 # (c) the owner's force word typed mid-turn (a queued_command in the transcript), heard by a dispatch later in that
 # turn though the hook's mark is older than MARK_AGE; spent once used; a turn that ended since hears nothing
 "${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null
-for t in c1 c2 c3 c4 c5; do
+for t in c1 c2 c3 c4 c5 c6 c7 c8 c9; do
   (cd "$RZR" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$RZR" --branch "$RZB-$t" --cwd "$RZR" "${QC[@]}") > /dev/null
 done
 # the transcript is found from the caller's own session record (an ancestor's, here this shell's), never from a variable
@@ -10163,12 +10163,13 @@ echo "{\"pid\":$$,\"sessionId\":\"rz-sess\"}" > "$RZS/$$.json"
 cat > "$T/rz-turn.py" <<'PY'
 import json, sys, time
 ago, stop = int(sys.argv[2]), sys.argv[3]
+said = sys.argv[4] if len(sys.argv) > 4 else "queue them as high, and the next step as force"
 def ts(s):
     return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - s))
 rows = [{"type": "user", "origin": {"kind": "human"}, "timestamp": ts(ago + 60), "message": {"content": "build the ship's steps"}},
         {"type": "assistant", "timestamp": ts(ago + 30), "message": {"content": [{"type": "text", "text": "on it"}]}},
         {"type": "attachment", "timestamp": ts(ago), "attachment": {"type": "queued_command", "commandMode": "prompt",
-         "origin": {"kind": "human"}, "prompt": [{"type": "text", "text": "queue them as high, and the next step as force"}]}},
+         "origin": {"kind": "human"}, "prompt": [{"type": "text", "text": said}]}},
         {"type": "assistant", "timestamp": ts(ago - 10), "message": {"content": [{"type": "text", "text": "queuing"}]}}]
 if stop in ("ended", "blocked"):
     rows.append({"type": "system", "subtype": "stop_hook_summary", "timestamp": ts(ago - 20),
@@ -10224,6 +10225,53 @@ done
 rm -f "$RZFM"/rz-sess*
 python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 2700 quoted
 rzforce c4; check "$?:$(rzf "$RZB-c4" priority)" "0:force" "  a tool's answer quoting the interrupt marker ends no turn: raised"
+# force-standing's landing review: a many word typed mid-turn is never spent within its turn; a "stop the force"
+# typed mid-turn (no hook ran) ends the standing grant; a multi mark is spent in a turn a notification started
+rm -f "$RZFM"/rz-sess*
+python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 2700 none "force them all"
+rzforce c6; r1="$?:$(rzf "$RZB-c6" priority)"; rzforce c7; r2="$?:$(rzf "$RZB-c7" priority)"
+check "$r1 $r2" "0:force 0:force" "  \"force them all\" typed mid-turn: each item forced, the word never spent in its turn"
+rm -f "$RZFM"/rz-sess*
+: > "$RZFM/rz-sess.standing"; touch -t "$(dateat $(( $(date +%s) - 50 * 60 )) +%Y%m%d%H%M.%S)" "$RZFM/rz-sess.standing"
+python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 2700 none "ok, stop the force"
+rzforce c8; check "$?:$(rzf "$RZB-c8" priority):$([ -f "$RZFM/rz-sess.standing" ] && echo standing || echo gone)" "2:normal:gone" \
+  "  a standing grant, then \"stop the force\" typed mid-turn: refused, the grant removed"
+rm -f "$RZFM"/rz-sess*
+printf '/\nmulti\n' > "$RZFM/rz-sess"
+python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 600 notif "force them all"
+# round 3: a mid-turn owner message that asks no force leaves a fresh multi mark's turn open
+for t in c10 c11; do
+  (cd "$RZR" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$RZR" --branch "$RZB-$t" --cwd "$RZR" "${QC[@]}") > /dev/null
+done
+rm -f "$RZFM"/rz-sess*
+python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 600 none "also check CI on s3"
+printf '/\nmulti\n' > "$RZFM/rz-sess"
+touch -t "$(dateat $(( $(date +%s) - 700 )) +%Y%m%d%H%M.%S)" "$RZFM/rz-sess"   # the mark before the rows after it
+rzforce c10; r1="$?:$(rzf "$RZB-c10" priority)"; rzforce c11; r2="$?:$(rzf "$RZB-c11" priority)"
+check "$r1 $r2" "0:force 0:force" "  a fresh multi mark, then a mid-turn \"also check CI\": each item still forced"
+for t in c12 c13; do
+  (cd "$RZR" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$RZR" --branch "$RZB-$t" --cwd "$RZR" "${QC[@]}") > /dev/null
+done
+rm -f "$RZFM"/rz-sess*
+python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 600 none "actually, just force s4"
+printf '/\nmulti\n' > "$RZFM/rz-sess"
+touch -t "$(dateat $(( $(date +%s) - 700 )) +%Y%m%d%H%M.%S)" "$RZFM/rz-sess"
+rzforce c12; r1="$?:$(rzf "$RZB-c12" priority)"; rzforce c13; r2="$?:$(rzf "$RZB-c13" priority)"
+check "$r1 $r2" "0:force 0:force" "  a multi mark, then a mid-turn one-item \"just force s4\": the grant stays (round 4)"
+# round 4: a stop typed mid-turn in a turn that has ended ends the standing grant, never a newer word's mark
+(cd "$RZR" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$RZR" --branch "$RZB-c14" --cwd "$RZR" "${QC[@]}") > /dev/null
+rm -f "$RZFM"/rz-sess*
+: > "$RZFM/rz-sess.standing"; touch -t "$(dateat $(( $(date +%s) - 3000 )) +%Y%m%d%H%M.%S)" "$RZFM/rz-sess.standing"
+python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 2500 ended "stop the force"
+printf '/\n' > "$RZFM/rz-sess"
+rzforce c14; check "$?:$(rzf "$RZB-c14" priority):$([ -f "$RZFM/rz-sess.standing" ] && echo standing || echo gone)" "0:force:gone" \
+  "  an old mid-turn stop, then \"force s4\" typed between turns: the grant gone, the new one-run mark passes"
+rm -f "$RZFM"/rz-sess*
+printf '/\nmulti\n' > "$RZFM/rz-sess"
+touch -t "$(dateat $(( $(date +%s) - 700 )) +%Y%m%d%H%M.%S)" "$RZFM/rz-sess"   # the mark before the rows after it
+python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 600 notif "force them all"
+rzforce c9; check "$?:$(rzf "$RZB-c9" priority):$([ -f "$RZFM/rz-sess" ] && echo kept || echo spent)" "0:force:spent" \
+  "  a fresh multi mark in a turn a notification started: one run, as a plain mark, then spent"
 rm -f "$RZFM"/rz-sess* "$RZT/rz-sess.jsonl" "$RZS/$$.json"
 python3 "$T/rz-turn.py" "$RZC/projects/-x/rz-sess.jsonl" 2700 none
 rzforce c5; check "$?:$(rzf "$RZB-c5" priority)" "2:normal" "  a transcript under CLAUDE_CONFIG_DIR with no session record naming it: refused"

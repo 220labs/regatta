@@ -14478,8 +14478,24 @@ def force_refusal():
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
     f = force_dir() / sid
     try:
+        # the standing grant (force_mark's exact "use the force"): no age, never spent, until "stop the force" —
+        # the hook's word, or one typed mid-turn that no hook heard (read back from the transcript, then removed)
+        st = force_dir() / (sid + ".standing")
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid) and st.is_file():
+            stopped = stop_said_since(sid, st.stat().st_mtime)
+            if stopped is None:
+                return None
+            st.unlink()
+            # the stop ends what came before it, never a newer word ("force s4" typed after it; round 4): a mark
+            # older than the stop goes, then the ordinary checks judge what is left
+            try:
+                if f.stat().st_mtime < stopped:
+                    f.unlink()
+            except OSError:
+                pass
         # the owner's words of this turn: a mark older than MARK_AGE is a turn long gone (a turn started by a
-        # notification clears nothing; S4's second review)
+        # notification clears nothing; S4's second review). A multi mark passes as a one-run mark does; spend_force
+        # alone judges whether it stays unspent (its turn still open: round 3, "the current enablement as now")
         if re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid) and f.is_file() and time.time() - f.stat().st_mtime < MARK_AGE:
             return None
     except OSError:
@@ -14487,7 +14503,8 @@ def force_refusal():
     if force_said_this_turn(sid):
         return None
     return ("--priority force is the owner's word: it needs the owner's own message this turn asking for \"force\", "
-            "in any wording (\"use the force\", \"force it\"; the force mark), and this session has none — dispatch "
+            "in any wording (\"force it\", \"force them all\"; the force mark; a message of just \"use the force\", sent "
+            "between turns, grants it until \"stop the force\"), and this session has none — dispatch "
             "it high, or ask the owner")
 
 
@@ -14597,19 +14614,10 @@ def force_said_this_turn(sid):
     dispatch's spend_mark), or the hook's rule not loading, is no word."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid or ""):
         return False
-    p = _transcript_of(sid)
-    if not p:
+    got = _transcript_tail(sid)
+    if not got:
         return False
-    try:
-        fm = common.load_source("force_mark_rule", Path(__file__).resolve().parent.parent / "hooks" / "force_mark.py")
-        with p.open("rb") as fh:
-            fh.seek(0, os.SEEK_END)
-            fh.seek(max(0, fh.tell() - FORCE_TAIL))
-            # rows split on the newline byte alone: str.splitlines() also breaks a row at a raw U+2028 or U+0085, which
-            # Claude Code's JSON writer leaves unescaped, and a broken row is skipped (round 1's review)
-            lines = [b.decode("utf-8", "replace") for b in fh.read().split(b"\n")]
-    except (OSError, ImportError, SyntaxError, ValueError):   # a word that cannot be read is no word: force refused
-        return False
+    fm, lines = got
     try:
         spent = (force_dir() / (sid + ".spent")).stat().st_mtime
     except OSError:
@@ -14631,16 +14639,114 @@ def force_said_this_turn(sid):
                 return False   # a frame that started a turn (a hail delivered as the prompt): no owner typed it (round 2)
             continue   # a frame queued inside the turn: the owner's newest message is further back
         t = _row_time(e)
-        return (t is not None and t > spent and time.time() - t < FORCE_TURN_MAX
-                and bool(fm.says_force({"prompt": text})))
+        # a word that takes several items (force_mark's many grant) is never spent within its turn
+        return (t is not None and time.time() - t < FORCE_TURN_MAX and bool(fm.says_force({"prompt": text}))
+                and (t > spent or bool(fm.says_force_many({"prompt": text}))))
     return False
+
+
+def _transcript_tail(sid):
+    """(force_mark's module, the transcript tail's rows as text) for session SID, or None when either cannot be read."""
+    p = _transcript_of(sid)
+    if not p:
+        return None
+    try:
+        fm = common.load_source("force_mark_rule", Path(__file__).resolve().parent.parent / "hooks" / "force_mark.py")
+        with p.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - FORCE_TAIL))
+            # rows split on the newline byte alone: str.splitlines() also breaks a row at a raw U+2028 or U+0085, which
+            # Claude Code's JSON writer leaves unescaped, and a broken row is skipped (round 1's review)
+            return fm, [b.decode("utf-8", "replace") for b in fh.read().split(b"\n")]
+    except (OSError, ImportError, SyntaxError, ValueError):   # a word that cannot be read is no word
+        return None
+
+
+def turn_open_since(sid, since):
+    """Whether the turn a multi mark written at SINCE belongs to goes on: no turn ended or began since (_turn_end, a
+    frame that started a turn) and no owner message since revokes force (force_mark's refuses_force, erring to
+    revoke). A mid-turn message that asks no force leaves it open (round 3: "also check CI" mid-turn kept no run).
+    A tail that cannot be read is open: MARK_AGE bounds the mark then, as before."""
+    got = _transcript_tail(sid)
+    if not got:
+        return True
+    fm, lines = got
+    for line in reversed(lines):
+        try:
+            e = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(e, dict) or e.get("isSidechain"):
+            continue
+        t = _row_time(e)
+        if t is not None and t <= since:
+            return True    # rows run oldest first: the mark's own prompt and what came before
+        if _turn_end(e):
+            return False
+        text = _owner_words_of(e)
+        if text is None:
+            continue
+        if fm.not_owners(text):
+            if e.get("type") == "user":
+                return False   # a frame that started a turn
+            continue
+        if fm.refuses_force({"prompt": text}):
+            return False
+        # a one-item force ask typed mid-turn ("also force s5") adds to the grant, never narrows it (round 4)
+    return True
+
+
+def stop_said_since(sid, since):
+    """The time of the newest owner's message after SINCE that says "stop the force" (force_mark's standing() rule), or
+    None: a message typed
+    mid-turn fires no UserPromptSubmit, so the hook never removed the standing grant (the landing review). No
+    transcript reads as no stop: only the owner's next revoke typed between turns ends it then."""
+    got = _transcript_tail(sid)
+    if not got:
+        return None
+    fm, lines = got
+    for line in reversed(lines):
+        try:
+            e = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(e, dict) or e.get("isSidechain"):
+            continue
+        text = _owner_words_of(e)
+        t = _row_time(e)
+        if text is None or t is None or fm.not_owners(text):
+            continue
+        if t <= since:
+            return None   # rows run oldest first: everything further back predates the grant
+        if fm.standing({"prompt": text}) == "stop":
+            return t
+    return None
+
+
+def _multi(f):
+    """Whether force mark F carries force_mark's `multi` line (a line of its own after the cwd, as grep -x reads)."""
+    try:
+        return "multi" in f.read_text(errors="replace").splitlines()[1:]
+    except (OSError, ValueError):
+        return False
 
 
 def spend_force():
     """The force mark spent once a force put or schedule landed: one phrase, one run, however it was heard (the hook's
-    mark removed, and the spent stamp that force_said_this_turn reads the transcript's word against)."""
+    mark removed, and the spent stamp that force_said_this_turn reads the transcript's word against). A mark with
+    force_mark's `multi` line (the owner's word took several items) is not spent: it covers the turn. dispatch's
+    spend_mark spends through this one (`dispatch-queue force-spend`)."""
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
     if re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid):
+        f = force_dir() / sid
+        # a multi line covers the turn while the mark is this turn's age and, where the transcript reads, the
+        # word's turn still goes on (a notification's later turn ends it; the landing review)
+        try:
+            fresh = time.time() - f.stat().st_mtime < MARK_AGE
+        except OSError:
+            fresh = False
+        if fresh and _multi(f) and turn_open_since(sid, f.stat().st_mtime):
+            return
         try:
             (force_dir() / sid).unlink()
         except OSError:
@@ -24084,6 +24190,14 @@ def cmd_caller_prio(a, ctx):
     return 0
 
 
+def cmd_force_spend(a, ctx):
+    """Spend the caller's force mark by spend_force's one rule (dispatch's spend_mark calls it after a force road lands);
+    an unattended caller spends nothing, as it was refused force before any road."""
+    if not session_unattended():
+        spend_force()
+    return 0
+
+
 def cmd_force_ok(a, ctx):
     """Exit 0 when this caller may have --priority force (force_refusal), else 2 with why: dispatch asks it
     before any road, so the one rule judges a run now, a one-shot and a peer's alike."""
@@ -24553,6 +24667,7 @@ def main(argv=None):
     cl.add_argument("--json", action="store_true")
     ctxargs(sub.add_parser("caller-prio"))
     ctxargs(sub.add_parser("force-ok"))
+    ctxargs(sub.add_parser("force-spend"))
     sub.add_parser("floor")
     sub.add_parser("claim-floor")
     sub.add_parser("reserve-ttl")
@@ -24755,6 +24870,8 @@ def main(argv=None):
             return cmd_cap(a, a)
         if a.verb == "force-ok":
             return cmd_force_ok(a, a)
+        if a.verb == "force-spend":
+            return cmd_force_spend(a, a)
         if a.verb == "floor":
             return cmd_floor(a, a)
         if a.verb == "claim-floor":

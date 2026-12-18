@@ -320,7 +320,11 @@
 #               asking for force, in any wording since 2026-10-30), spent once the dispatch that uses it lands — or typed outside any
 #               session (no claude among dispatch's ancestors: dispatch-queue force-ok). A mark gone or past its age
 #               is read back from the session's transcript: its newest owner message, typed mid-turn too, asking for
-#               force while its turn goes on and unspent (dispatch-queue force_said_this_turn).
+#               force while its turn goes on and unspent (dispatch-queue force_said_this_turn). Wider grants
+#               (2026-12-18): a word taking several items ("force them all") marks `multi`, passing unspent
+#               while its turn goes on, so the turn may force each; the exact message "use the force", sent
+#               between turns, is a standing grant (force at the session's discretion) until the owner revokes
+#               it ("stop the force"; hooks/force_mark.py's refuses_force).
 #               An unattended caller never raises: a --next inherits its own run's rank from its record
 #               (the record whose claude is an ancestor of this dispatch, never a session id), force as
 #               high; a --priority high it names passes only when that record is high, force never.
@@ -2356,8 +2360,11 @@ fi
 # for an unattended caller, whose force is refused before any road
 spend_mark() {
   [ "$prio" = force ] && [ -z "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}" ] || return 0
-  # the spent stamp beside it: dispatch-queue's force_said_this_turn reads the transcript's word against it
-  case "${CLAUDE_CODE_SESSION_ID:-}" in ''|*[!A-Za-z0-9_-]*) ;; *) rm -f "$cache/force/$CLAUDE_CODE_SESSION_ID"
+  # one rule with the queue's puts (dispatch-queue's spend_force: the mark removed, the spent stamp written, a multi
+  # mark of this turn kept); where that does not run, the plain one-run spend as before
+  case "${CLAUDE_CODE_SESSION_ID:-}" in ''|*[!A-Za-z0-9_-]*) ;; *)
+    python3 "$QG" force-spend 2>/dev/null && return 0
+    rm -f "$cache/force/$CLAUDE_CODE_SESSION_ID"
     mkdir -p "$cache/force" 2>/dev/null && : > "$cache/force/$CLAUDE_CODE_SESSION_ID.spent";; esac
   return 0
 }
