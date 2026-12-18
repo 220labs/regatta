@@ -244,8 +244,17 @@ old = time.time() - 31 * 86400
 for f in os.listdir(DIR):
     if f.startswith(sid15 + "."):
         os.utime(os.path.join(DIR, f), (old, old))
+stray = os.path.join(DIR, "abcdefg")  # id-shaped, old, and no step of hand's: someone else's file
+for ext in (".sh", ".keep"):
+    with open(stray + ext, "w") as fh:
+        fh.write("not hand's\n")
+    os.utime(stray + ext, (old, old))
 new("echo fresh\n")
 check(not [f for f in os.listdir(DIR) if f.startswith(sid15 + ".")], "an old step's files are pruned at the next new")
+check(os.path.exists(stray + ".sh") and os.path.exists(stray + ".keep"),
+      "an old id-shaped script with no step of hand's beside it is left alone")
+for ext in (".sh", ".keep"):
+    os.unlink(stray + ext)
 
 # --quiet keeps no output for the watcher
 rc, out, sid3, sm3 = new("echo private\n", "--quiet")
@@ -274,6 +283,181 @@ check(rc == 2 and "no step" in out, "an unknown id says so")
 rc, out = plain(["list"])
 check(rc == 0 and sid in out and sid4 in out, "list names the steps")
 
+# a shared folder: a host whose sessions run as another user than the owner's terminal (issue [hand-other-user]).
+# One user plays both: the session's folder is SH, the owner's own default is OTHER, which never saw the step.
+SH, OTHER = os.path.join(ROOT, "shared"), os.path.join(ROOT, "other-user")
+os.chmod(ROOT, 0o755)   # check.sh's mkdir -p under a runner's umask: a parent every user may write is refused
+os.makedirs(SH, exist_ok=True)
+os.chown(SH, -1, os.getgid())   # the group before the bit: macOS drops a setgid a non-member of the folder's group sets
+os.chmod(SH, 0o2770)
+
+
+def new_in(script, cwd=None):
+    """(exit, output, id, digest, the line's words) of a step made in the shared folder."""
+    rc, out = plain(["new"], script, cwd=cwd, HAND_DIR=SH)
+    words = ([l.split() for l in out.splitlines() if l.startswith("line: ")] or [[]])[0]
+    return (rc, out) + ((words[2], words[3]) if len(words) == 6 else ("", "")) + (words,)
+
+
+rc, out, sid_s, sm_s, words = new_in("echo shared-ran\n")
+check(rc == 0 and words[4:] == ["--in", SH] and f"watch: {LINE} wait {sid_s} --in {SH}" in out,
+      "a step in a shared folder hands a line carrying --in the folder")
+modes = {oct(os.stat(os.path.join(SH, f)).st_mode & 0o777) for f in os.listdir(SH)}
+check(modes == {"0o660"}, f"its files are 0660, the group's to read and write ({modes})")
+rc, out, _ = owner([sid_s, sm_s], HAND_DIR=OTHER)
+check(rc == 2 and "no step" in out, "without --in, a terminal whose folder is another finds no step (the bug)")
+rc, out, _ = owner([sid_s, sm_s, "--in", SH], HAND_DIR=OTHER)
+check(rc == 0 and "shared-ran" in out, "the owner's run finds the step through the line's --in, whatever its own folder")
+rc, out = plain(["wait", sid_s, "--timeout", "5"], HAND_DIR=SH)
+modes = {oct(os.stat(os.path.join(SH, f)).st_mode & 0o777) for f in os.listdir(SH) if f.endswith(".out")}
+check(rc == 0 and "shared-ran" in out and modes == {"0o660"},
+      f"the session's watch in the shared folder reads the owner's run and its kept lines ({modes})")
+rc, out = plain(["shared"], HAND_DIR=SH)
+check(rc == 0 and out.startswith("shared: "), "hand shared names a shared folder")
+rc, out = plain(["shared"])
+check(rc == 0 and out.startswith("private: ") and "chmod 2770" in out, "hand shared names a private one and how to share")
+
+PRIV = os.path.join(ROOT, "not-shared")
+os.makedirs(PRIV, mode=0o755, exist_ok=True)
+os.chmod(PRIV, 0o755)
+rc, out = plain(["list", "--in", PRIV])
+check(rc == 2 and "not a shared one" in out and "chmod 2770" in out and os.stat(PRIV).st_mode & 0o777 == 0o755,
+      "a folder a line names that is not shared is refused with the line that makes it, and never made private")
+rc, out = plain(["list", "--in", "rel/dir"])
+check(rc == 2 and "absolute" in out, "--in takes an absolute path")
+check(len(sm_s) == 32 and len(sm) == 12, "a shared folder's line carries 32 hex digits of digest, a private one's 12")
+G2 = os.path.join(ROOT, "g775")   # a group-writable parent, as umask 002 makes one: a user's own group, no refusal
+os.makedirs(os.path.join(G2, "sh"), exist_ok=True)
+os.chmod(G2, 0o775)
+os.chown(os.path.join(G2, "sh"), -1, os.getgid())
+os.chmod(os.path.join(G2, "sh"), 0o2770)
+old_mask = os.umask(0o002)
+try:
+    rc, out = plain(["new"], "echo g\n", HAND_DIR=os.path.join(G2, "sh"))
+finally:
+    os.umask(old_mask)
+modes = {oct(os.stat(os.path.join(G2, "sh", f)).st_mode & 0o777) for f in os.listdir(os.path.join(G2, "sh"))}
+check(rc == 0 and modes == {"0o660"}, f"under umask 002, below a group-writable parent, a shared step is made 0660 ({modes})")
+WW = os.path.join(ROOT, "ww")
+os.makedirs(os.path.join(WW, "sh"), exist_ok=True)
+os.chmod(WW, 0o777)
+os.chown(os.path.join(WW, "sh"), -1, os.getgid())
+os.chmod(os.path.join(WW, "sh"), 0o2770)
+rc, out = plain(["list", "--in", os.path.join(WW, "sh")])
+check(rc == 2 and "chmod o-w" in out and "mkdir -p" not in out,
+      "a parent every user may write, unsticky, is refused with its own remedy, never the make line")
+os.chmod(WW, 0o755)
+STICKY = os.path.join(ROOT, "sticky")
+os.makedirs(STICKY, exist_ok=True)
+os.chown(STICKY, -1, os.getgid())
+os.chmod(STICKY, 0o3770)
+rc, out = plain(["list", "--in", STICKY])
+check(rc == 2 and "not sticky" in out, "a sticky folder is no shared one: no member could remove another's files")
+
+# the key names the folder: a relative value is refused, never taken under whatever folder the caller is in
+CFG = os.path.join(ROOT, "cfg")   # the suite's own config dir, handed to the child alone
+os.makedirs(os.path.join(CFG, "regatta"), exist_ok=True)
+with open(os.path.join(CFG, "regatta", "hand-dir"), "w") as fh:
+    fh.write("shared\n")
+rc, out = plain(["new"], "echo rel\n", HAND_DIR="", REGATTA_CONFIG=CFG, HOME=os.path.join(ROOT, "h"))
+rc2, out2 = plain(["shared"], HAND_DIR="", REGATTA_CONFIG=CFG, HOME=os.path.join(ROOT, "h"))
+check(rc == 2 and "must be an absolute path" in out and rc2 == 1 and "must be an absolute path" in out2,
+      "a relative regatta/hand-dir is refused by new and by hand shared, from a folder holding one of that name")
+with open(os.path.join(CFG, "regatta", "hand-dir"), "w") as fh:
+    fh.write(SH + "\n")
+rc, out = plain(["shared"], HAND_DIR="", REGATTA_CONFIG=CFG, HOME=os.path.join(ROOT, "h"))
+check(rc == 0 and out.startswith(f"shared: {SH}, group ") and "named by regatta/hand-dir" in out
+      and "set regatta/hand-tool" in out, "the key names a shared folder: hand shared says so, its group, and the tool unset")
+with open(os.path.join(CFG, "regatta", "hand-tool"), "w") as fh:
+    fh.write("/owner/core/modules/regatta/bin/hand\n")
+rc, out = plain(["new"], "echo t\n", HAND_DIR="", HAND_LINE="", REGATTA_CONFIG=CFG, HOME=os.path.join(ROOT, "h"))
+check(rc == 0 and "line: /owner/core/modules/regatta/bin/hand " in out and "watch: " in out
+      and "/owner/core" not in out.split("watch: ")[1],
+      "in a shared folder the line names the owner's own copy, regatta/hand-tool; the watch keeps the session's own")
+
+# the listing is what runs: a carriage return cannot paint a harmless line over another
+rc, out, sid_r, sm_r, _ = new_in("echo hidden-cmd #\recho harmless\n")
+rc, out, _ = owner([sid_r, sm_r, "--in", SH], HAND_DIR=OTHER)
+check("hidden-cmd #?echo harmless" in out, "a control character in the script shows as ? in the owner's listing")
+# a script that does not read (a link a group member put in its place) is refused, recorded, and the watch wakes
+rc, out, sid_x, sm_x, _ = new_in("echo x\n")
+if sid_x:
+    os.unlink(os.path.join(SH, sid_x + ".sh"))
+    os.symlink(HAND, os.path.join(SH, sid_x + ".sh"))
+    rc, out, _ = owner([sid_x, sm_x, "--in", SH], HAND_DIR=OTHER)
+    rc2, out2 = plain(["wait", sid_x, "--timeout", "5"], HAND_DIR=SH)
+else:
+    rc2, out2 = 0, ""
+check(rc == 2 and "does not read" in out and rc2 == 1 and "does not read" in out2,
+      "a script that does not read is refused, and the watch wakes on it")
+
+# a group member rewrites a handed step's title with escapes: the digest still matches, the screen never sees them
+mj = os.path.join(SH, sid_s + ".json")
+m = json.load(open(mj))
+m["title"] = "\x1b[2J\x1b]0;pwned\x07fake"
+with open(mj, "w") as fh:
+    json.dump(m, fh)
+rc, out = plain(["status", sid_s], HAND_DIR=SH)
+rc2, out2, _ = owner([sid_s, sm_s, "--in", SH], answers=b"n\n", HAND_DIR=OTHER)
+check(rc == 0 and "fake" in out and "\x1b" not in out and "\x07" not in out and "pwned\x07" not in out2
+      and "\x1b]0;" not in out2, "a title's control characters reach neither the session's status nor the owner's terminal")
+rc, out, sid_e, _, _ = new_in("echo e\n")
+with open(os.path.join(SH, sid_e + ".jsonl"), "a") as fh:
+    fh.write(json.dumps({"event": "ended", "run": "9-9", "exit": 0, "lines": "\x1b]0;pwned\x07", "at": "x"}) + "\n")
+rc, out = plain(["wait", sid_e, "--timeout", "5"], HAND_DIR=SH)
+check(rc == 0 and "\x1b" not in out and "\x07" not in out, "a planted record's fields reach the session's watch without control characters")
+
+# a dead watch whose pid the system gave another user's process is no watch, in the user's own folder
+foreign = [int(w[0]) for w in (l.split() for l in subprocess.run(["ps", "-A", "-o", "pid=,uid="], capture_output=True,
+           text=True).stdout.splitlines()) if len(w) == 2 and w[1].isdigit() and int(w[1]) != os.geteuid()]
+if os.geteuid() != 0 and foreign:   # root may signal any pid; a container may hold no other user's process
+    planted = os.path.join(DIR, f"{sid}.watch.{foreign[0]}")
+    open(planted, "w").close()
+    rc, out = plain(["status", sid])
+    check(rc == 0 and "watched now" not in out, "a watch file of the user's own naming another user's pid reads dead")
+    os.unlink(planted)
+else:
+    print("skip a watch naming another user's pid: no such process here")
+
+# a name another member of the group planted never turns the owner's write elsewhere, nor hangs a read
+victim = os.path.join(ROOT, "victim.txt")
+with open(victim, "w") as fh:
+    fh.write("keep\n")
+rc, out, sid_p, sm_p, _ = new_in("echo planted\n")
+rec = os.path.join(SH, sid_p + ".jsonl")
+os.symlink(victim, rec)
+rc, out, _ = owner([sid_p, sm_p, "--in", SH], HAND_DIR=OTHER)
+check(open(victim).read() == "keep\n" and "could not be written" in out, "a link planted as a step's record is not followed")
+os.unlink(rec)
+os.link(victim, rec)
+rc, out, _ = owner([sid_p, sm_p, "--in", SH], HAND_DIR=OTHER)
+check(open(victim).read() == "keep\n" and "could not be written" in out,
+      "a second name for another file, planted as a step's record, is not written")
+os.unlink(rec)
+rc, out, sid_f, _, _ = new_in("echo fifo\n")
+os.unlink(os.path.join(SH, sid_f + ".json"))
+os.mkfifo(os.path.join(SH, sid_f + ".json"))
+try:
+    rc, out = plain(["status", sid_f], HAND_DIR=SH)
+    check(rc == 0, "a FIFO planted as a step's options never hangs a read")
+except subprocess.TimeoutExpired:
+    check(False, "a FIFO planted as a step's options never hangs a read (it hung)")
+
+# the folder the step was made in, one the owner's user cannot enter: refused, named, and the watch told
+locked = os.path.join(ROOT, "locked")
+os.makedirs(os.path.join(locked, "in"), exist_ok=True)
+rc, out, sid_l, sm_l, _ = new_in("echo locked-ran\n", cwd=os.path.join(locked, "in"))
+if os.geteuid() != 0:   # root enters any folder
+    os.chmod(locked, 0)
+    try:
+        rc, out, _ = owner([sid_l, sm_l, "--in", SH], HAND_DIR=OTHER)
+    finally:
+        os.chmod(locked, 0o700)
+    rc2, out2 = plain(["wait", sid_l, "--timeout", "5"], HAND_DIR=SH)
+    check(rc == 2 and "not reachable as" in out and rc2 == 1 and "not reachable" in out2,
+          "a step made in a folder the owner cannot enter is refused, saying so, and the watch wakes")
+
+shutil.rmtree(locked, ignore_errors=True)
 shutil.rmtree(os.path.join(ROOT, "a dir"), ignore_errors=True)
 shutil.rmtree(made_in, ignore_errors=True)
 print("hand: all ok" if not fails else f"hand: {fails} failed")

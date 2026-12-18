@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `bin/hand`: a step made where sessions run as another user than the owner's terminal is found (logbook issue
+  [hand-other-user]). `regatta/hand-dir` names a shared folder (its group both users', 2770, files 0660); a step made there
+  hands a line carrying `--in <folder>`, so the owner's run reads the session's folder whatever its own config says, and the
+  session's watch wakes. Every step file opens without following a link and refuses a FIFO or a second name, so a name
+  another group member planted cannot turn the owner's write elsewhere; a folder the key names that is not shared is
+  refused, never made private; a step made in a folder the owner cannot enter says so; a watch another user runs reads
+  as alive. `hand shared` says where steps go and prints the line that makes a shared folder. In a shared folder the line
+  names the owner's own copy (`regatta/hand-tool`) and carries a 32-hex digest; the owner's run refuses a copy of `hand`
+  another user owns, shows every field read from a step's files (the script's listing too) with its control characters as
+  `?`, and records a script that does not read, so the watch wakes. A sticky folder, one under a parent others may write,
+  one this user cannot use and a relative or unreadable key are refused. A `\r` in a script no longer breaks its digest
+  (no newline translation). Cases: `tests/hand.py`, one user playing both; no run with two real users yet.
 - `bin/hand`: a step a session hands the owner, watched (the owner, 2026-12-18: "you know when it's pasted and when
   it's done … no extra words"). `hand new` stores the step's script (0700 folder, 0600 files under the log dir) and prints
   the one line to hand, the tool's path, the id and the script's digest; `hand ID SUM` is the owner's run in a terminal

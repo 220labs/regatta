@@ -13,6 +13,8 @@
                                       before the watch counts, once
   hand status ID                      the step's title, its runs and its last output
   hand list                           the newest steps on this host
+  hand shared                         where steps go, and whether another user's terminal can run them
+  --in DIR                            (any verb) the steps' folder: the line carries it when the folder is shared
 
 Why (the owner, 2026-12-18): "give these kinds of pastes in a way that you know when it's pasted and when
 it's done. similar to the secrets paste UX. so we go back and forth easier, no extra words." A session
@@ -30,18 +32,42 @@ stay on the owner's screen alone.
 The line carries a digest of what the run uses (the script, its folder, `--quiet`), so the step's files
 changing between the hand-over and the paste refuse the run: the line in the chat is the copy they cannot
 change. It guards the step's files, not the tool: a process that can rewrite those as the user can rewrite
-`hand` itself. The step lives in the handing user's log dir: on a host where sessions run as another user than the
-owner's terminal, the owner's `hand` finds no step and says so (a shared folder for both users is not built).
+`hand` itself. In a shared folder another member of its group can rewrite them too, and read what the digest is
+taken over, so there the line carries 32 hex digits (128 bits) where a private folder's carries 12: a second
+script to the same digest is out of reach in the hours a line may wait for its paste.
 
-Files, per step, in <log dir>/hand/ (0700; files 0600): ID.sh the script, ID.json its title, options and folder,
+Where steps live. By default in the handing user's log dir (<log dir>/hand/, 0700; files 0600), which only that
+user reaches. On a host where sessions run as another user than the owner's terminal, the config key
+`regatta/hand-dir` (each user's) names a shared folder: group-owned by a group both users are in, mode 2770
+(setgid: a new file takes the folder's group on Linux too; no one else), its files 0660. A step made there hands a
+line carrying `--in <folder>`, so the owner's `hand` reads the same folder whatever its own config says. A folder
+the key names that is not so is refused, never made private (that would hide the step again); `hand shared` says
+which and prints the line that makes it. The group's other members could rewrite a step's files; the digest on the
+line refuses a changed script, every field read back from a step's files is printed with its control characters
+shown as `?` (a title cannot clear or retitle the owner's terminal), and every file is opened without following a
+link, refused when it is no plain file or has a second name (a hard link to a file of the owner's), so a planted
+name cannot turn the owner's run into a write elsewhere. A sticky folder, one under a parent every user may write
+without the sticky bit (the folder could be swapped for a link), and one this user cannot use are refused too;
+the folder's group is best one made for the two users (staff or everyone admits every login: `hand shared` warns).
+The line names the owner's own copy of hand, `regatta/hand-tool` in the session user's config: the session's own
+copy is code its user can rewrite, and the owner's paste would run it as the owner. That key is the guard. An
+unaltered copy of another user's refuses the owner's run (recorded, so the watch wakes), which finds a host without
+the key at its first paste; a rewritten copy would not refuse. The `watch:` line keeps the session's own copy.
+The folder a step was made in must be one the owner's user reaches too: a session in a home only it can enter
+makes the step from a folder both reach, or the run refuses, naming it.
+
+Files, per step: ID.sh the script, ID.json its title, options and folder,
 ID.jsonl one line per event (started, ended, told), ID.RUN.out the last output lines of each run,
 ID.watch.PID one per live `hand wait` (`hand status` says whether one is alive). The reply that hands the
 line still ends on the owner's mark (🛑: the owner's move); the watch only spares the owner typing back that it
 ran. A background job the step starts (`cmd &`) writes to the step's own pty, which closes when the run
 ends: a job meant to outlive the step redirects its own output (`cmd >log 2>&1 &`). A step not touched for 30
-days is removed at the next `hand new`. Stdlib only. Overrides, for the tests: HAND_DIR, HAND_LINE (the tool path the line names).
+days is removed at the next `hand new`. Stdlib only. Overrides, for the tests: HAND_DIR (the folder, before the key),
+HAND_LINE (the tool path the line names).
 """
 import collections
+import errno
+import getpass
 import hashlib
 import json
 import os
@@ -50,6 +76,7 @@ import secrets as rnd
 import select
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -59,7 +86,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))  # cq: path-load the core's own hooks folder, as bin/cost does
 import common  # noqa: E402
 
-DIR = Path(os.environ.get("HAND_DIR") or common.LOG_DIR / "hand").expanduser()
+def _folder():
+    """(the steps' folder, what named it): HAND_DIR, else the key, else the log dir's own (None: the private one)."""
+    if os.environ.get("HAND_DIR"):
+        return Path(os.environ["HAND_DIR"]).expanduser(), None
+    lines, why = common.config_read("regatta/hand-dir")
+    if why:   # a key that is there and does not read is refused (folder_problem), never read as no key: private
+        return Path(f"<regatta/hand-dir does not read: {why}>"), "regatta/hand-dir"   # would hide the step again
+    conf = (lines or [""])[0].strip()
+    if conf:   # a relative value is kept as written and refused (folder_problem): dropped, the step would hide again
+        return Path(conf).expanduser(), "regatta/hand-dir"
+    return common.LOG_DIR / "hand", None
+
+
+DIR, NAMED_BY = _folder()   # main() moves them to a line's `--in`
+SHARED = False   # main() sets it: DIR is a shared folder (shared_why)
 ID = re.compile(r"[a-z0-9]{6,16}")
 TAIL = 60
 KEEP_DAYS = 30
@@ -81,34 +122,130 @@ def out_file(sid, run):
     return DIR / f"{sid}.{run}.out"   # per run: a watch reporting an older run prints that run's lines, never a later one's
 
 
-def digest(script, cwd, quiet):
-    """Over everything the run takes from the step's files: the script, the folder, whether output is kept."""
-    return hashlib.sha256(json.dumps([script, cwd, bool(quiet)]).encode()).hexdigest()[:12]
+def digest(script, cwd, quiet, n=None):
+    """Over everything the run takes from the step's files: the script, the folder, whether output is kept; 32 hex
+    digits in a shared folder, whose other members can read the inputs, 12 in a private one."""
+    return hashlib.sha256(json.dumps([script, cwd, bool(quiet)]).encode()).hexdigest()[:n or (32 if SHARED else 12)]
+
+
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]")   # bidi too
+
+
+def shown(v):
+    """A value read from a step's files, fit for the terminal: a group member may have written it, so no control
+    character (an escape that clears, retitles or moves the cursor) reaches the screen; newlines and tabs stay."""
+    return CONTROL.sub("?", str(v).encode("utf-8", "replace").decode("utf-8"))   # a byte not UTF-8 shows as ? too
 
 
 def watch_file(sid, pid):
     return DIR / f"{sid}.watch.{pid}"   # one per watch: two watches on a step (start, end) never drop each other's
 
 
-def private_write(path, text, append=False):
-    DIR.mkdir(parents=True, exist_ok=True)
-    os.chmod(DIR, 0o700)
-    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
-    with os.fdopen(os.open(path, flags, 0o600), "a" if append else "w") as fh:
+SHARED_BITS = 0o2070   # setgid and the group's rwx; no bit for others
+
+
+def shared_why(d):
+    """None when D is a shared folder (a real folder, setgid, its group reads and writes, others nothing), else why
+    not."""
+    try:
+        st = os.lstat(d)
+    except OSError as e:
+        return f"{d} is not there ({e.strerror})"
+    if not stat.S_ISDIR(st.st_mode):
+        return f"{d} is no folder (a link or a file)"
+    mode = stat.S_IMODE(st.st_mode)
+    if mode & SHARED_BITS != SHARED_BITS or mode & 0o007 or mode & stat.S_ISVTX:
+        # sticky: no member could remove another's file, so prune and a rewrite of the other user's record fail
+        return f"{d} is mode {mode:o}, not 2770 (setgid, its group reads and writes, no one else, not sticky)"
+    try:
+        up = os.stat(Path(d).parent)
+    except OSError as e:
+        return f"{d}'s parent does not read ({e.strerror})"
+    # every user may write it, unsticky: one could swap the folder for a link between this check and a write. A
+    # group-writable parent is common under umask 002 (a user's own group) and is not refused.
+    if up.st_mode & 0o002 and not up.st_mode & stat.S_ISVTX:
+        return (f"{d}'s parent is writable by every user without the sticky bit: the folder could be swapped for a "
+                f"link between this check and a write; `chmod o-w {shlex.quote(str(Path(d).parent))}`")
+    if not os.access(d, os.R_OK | os.W_OK | os.X_OK):
+        return (f"{d} is group {group_name(st.st_gid)}, not one of {getpass.getuser()}'s groups (or this shell "
+                f"started before the user joined it): add the user to that group, then open a new terminal")
+    return None
+
+
+def group_name(gid):
+    try:
+        import grp   # POSIX only; this tool runs on the Macs and Linux nodes
+        return grp.getgrgid(gid).gr_name
+    except (ImportError, KeyError):
+        return str(gid)
+
+
+def make_line(d):
+    # chgrp before chmod: macOS drops a setgid bit its caller sets on a folder whose group the caller is not in.
+    q = shlex.quote(str(d))
+    return f"mkdir -p {q} && chgrp <a group both users are in> {q} && chmod 2770 {q}"
+
+
+def folder_problem():
+    """Why this run cannot use DIR, or None: a folder the key or a line names must be a shared one, as made."""
+    if NAMED_BY and str(DIR).startswith("<"):
+        return str(DIR)[1:-1]
+    if NAMED_BY and not DIR.is_absolute():
+        return f"{NAMED_BY} must be an absolute path: {DIR}"
+    if NAMED_BY and not SHARED:
+        why = shared_why(DIR)
+        fix = "" if "parent" in why or "groups" in why else f"; make it with `{make_line(DIR)}`"   # its own remedy
+        return f"the steps' folder {NAMED_BY} names is not a shared one: {why}{fix}"
+    return None
+
+
+def _open(path, flags, mode=0o600, write=False):
+    """An fd on PATH, never through a link (O_NOFOLLOW), never blocked on a FIFO (O_NONBLOCK, then refused): a name
+    another member of a shared folder's group planted cannot make this user's write land elsewhere."""
+    fd, kept = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode), False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise OSError(errno.EPERM, f"{path.name} is no plain file of its own (a FIFO, a device or a second name)")
+        os.set_blocking(fd, True)
+        kept = True
+        return fd
+    finally:
+        if not kept:
+            os.close(fd)
+
+
+def write_file(path, text, append=False):
+    if not SHARED:
+        DIR.mkdir(parents=True, exist_ok=True)
+        os.chmod(DIR, 0o700)
+    # Never O_TRUNC at the open: a second name for another file would be emptied before _open could refuse it.
+    fd = _open(path, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else 0), 0o660 if SHARED else 0o600, True)
+    # utf-8 and no newline translation on both sides: the digest is over the very characters handed, a \r included
+    with os.fdopen(fd, "a" if append else "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+        if not append:
+            fh.truncate(0)
+        if SHARED and os.fstat(fd).st_uid == os.geteuid():
+            os.fchmod(fd, 0o660)   # the umask took the group's write: the other user appends its events here
         fh.write(text)
+
+
+def read_file(path):
+    with os.fdopen(_open(path, os.O_RDONLY), encoding="utf-8", errors="surrogateescape", newline="") as fh:
+        return fh.read()
 
 
 def event(sid, **rec):
     rec = dict(rec, at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), t=time.time())
     try:
-        private_write(paths(sid)["jsonl"], json.dumps(rec, sort_keys=True) + "\n", append=True)
+        write_file(paths(sid)["jsonl"], json.dumps(rec, sort_keys=True) + "\n", append=True)
     except OSError as e:   # a lost record never stops the owner's step; said, so the owner can tell the session
         say(f"the status record could not be written ({e.strerror}): the session watching will not see this run")
 
 
 def events(sid):
     try:
-        lines = paths(sid)["jsonl"].read_text().splitlines()
+        lines = read_file(paths(sid)["jsonl"]).splitlines()
     except OSError:
         return []
     out = []
@@ -124,7 +261,7 @@ def events(sid):
 
 def meta(sid):
     try:
-        m = json.loads(paths(sid)["json"].read_text())
+        m = json.loads(read_file(paths(sid)["json"]))
         return m if isinstance(m, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -134,15 +271,34 @@ def known(sid):
     if not ID.fullmatch(sid or ""):
         say(f"{sid!r} is no step id (6 to 16 lower-case letters or digits)")
         return False
-    if not paths(sid)["sh"].is_file():
-        say(f"no step {sid} on this host ({DIR}): the session that handed it made it elsewhere, or it was never made")
+    try:
+        os.lstat(paths(sid)["sh"])
+        there = True   # any entry: one that is no plain file is refused by the read, recorded, so the watch wakes
+    except FileNotFoundError:
+        there = False
+    except OSError as e:
+        say(f"the steps' folder {DIR} does not read as {getpass.getuser()} ({e.strerror}): `hand shared` says why")
+        return False
+    if not there:
+        say(f"no step {sid} on this host ({DIR}): the session that handed it made it elsewhere (another host, or "
+            f"another user's folder: `hand shared` says how steps reach another user), or it was never made")
         return False
     return True
 
 
 def line_path():
     """The tool path the handed line names: the core's `hand` as `common.tool` finds it (the checkout holding this
-    file: a session hands lines from the main checkout's tools), else this file as it resolves."""
+    file: a session hands lines from the main checkout's tools), else this file as it resolves. In a shared folder,
+    `regatta/hand-tool` first: the owner's own copy. The session's copy is one its user may rewrite, and the owner's
+    paste would run it as the owner, digest check and all: the key is the guard."""
+    mine = common.config_line("regatta/hand-tool").strip() if SHARED else ""
+    if mine and os.path.isabs(mine) and not os.environ.get("HAND_LINE"):
+        return mine
+    return own_path()
+
+
+def own_path():
+    """This user's own copy, as an allow rule names it: the `watch:` line's, which the session runs itself."""
     if os.environ.get("HAND_LINE"):
         return os.environ["HAND_LINE"]
     p = common.tool("hand")
@@ -153,14 +309,15 @@ def line_path():
 
 def prune():
     """Steps not touched for KEEP_DAYS go, all their files: a script and its output lines are kept no longer than
-    the step can matter."""
+    the step can matter. Only a step hand made goes: its <id>.json holds hand's own keys. `--in` may name any
+    group folder of mode 2770, and an id-shaped script there that is no step is someone else's file."""
     cut = time.time() - KEEP_DAYS * 86400
     try:
         old = [f.name[:-3] for f in DIR.glob("*.sh") if max(f.stat().st_mtime, _mtime(DIR / (f.name[:-3] + ".jsonl"))) < cut]
     except OSError:
         return
     for sid in old:
-        if ID.fullmatch(sid):
+        if ID.fullmatch(sid) and {"made", "cwd"} <= set(meta(sid)):
             for f in DIR.glob(sid + ".*"):
                 try:
                     f.unlink()
@@ -195,17 +352,26 @@ def cmd_new(args):
         return 2
     prune()
     sid = "".join(rnd.choice("abcdefghijkmnpqrstuvwxyz23456789") for _ in range(6))
-    while paths(sid)["sh"].exists():
+    while os.path.lexists(paths(sid)["sh"]):
         sid = "".join(rnd.choice("abcdefghijkmnpqrstuvwxyz23456789") for _ in range(6))
     p = paths(sid)
     script = script if script.endswith("\n") else script + "\n"
-    private_write(p["sh"], script)
-    private_write(p["json"], json.dumps({"title": title, "quiet": quiet, "made": time.time(), "cwd": os.getcwd(),
-                                         "host": common.host_name()}, sort_keys=True) + "\n")
+    try:
+        write_file(p["sh"], script)
+        write_file(p["json"], json.dumps({"title": title, "quiet": quiet, "made": time.time(), "cwd": os.getcwd(),
+                                             "host": common.host_name()}, sort_keys=True) + "\n")
+    except OSError as e:
+        say(f"the step could not be written in {DIR} ({e.strerror}): `hand shared` says why")
+        return 2
     print(f"id: {sid}")
     tool = shlex.quote(line_path())   # a core path with a space stays one word when the owner pastes the line
-    print(f"line: {tool} {sid} {digest(script, os.getcwd(), quiet)}")
-    print(f"watch: {tool} wait {sid}")
+    # A shared folder rides on the line: the owner's user reads its own config, which may name none or another.
+    where = f" --in {shlex.quote(str(DIR))}" if SHARED else ""
+    print(f"line: {tool} {sid} {digest(script, os.getcwd(), quiet)}{where}")
+    print(f"watch: {shlex.quote(own_path())} wait {sid}{where}")
+    if SHARED and line_path() == own_path() and not os.environ.get("HAND_LINE"):
+        say("note: regatta/hand-tool is unset, so the line names this user's copy, which another user's run refuses; "
+            "set it to the owner's copy (`hand shared`)")
     return 0
 
 
@@ -215,12 +381,23 @@ def watching(sid):
         try:
             os.kill(int(f.name.rsplit(".", 1)[1]), 0)
             return True
+        except PermissionError:   # alive and another user's: the session's watch, read from the owner's run; a file of
+            try:                  # this user's own naming another user's pid is a dead watch whose pid was reused
+                if f.lstat().st_uid != os.geteuid():
+                    return True
+            except OSError:
+                pass
+            continue
         except (OSError, ValueError):
             continue
     return False
 
 
 def describe(e):
+    return shown(_describe(e))
+
+
+def _describe(e):
     if e.get("event") == "declined":
         return f"{e.get('at')} the owner's paste ran nothing — {e.get('why')}"
     if e.get("event") == "started":
@@ -237,7 +414,7 @@ def tail_text(sid, run=None):
         ends = [e for e in events(sid) if e.get("event") == "ended"]
         run = ends[-1].get("run") if ends else None
     try:
-        return out_file(sid, run).read_text() if run else ""
+        return shown(read_file(out_file(sid, run))) if run else ""
     except OSError:
         return ""
 
@@ -274,7 +451,11 @@ def cmd_wait(args):
     # the system may give another process.
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, leave)
-    private_write(mine, f"{want}\n")
+    try:
+        write_file(mine, f"{want}\n")
+    except OSError as e:
+        say(f"the watch could not be recorded in {DIR} ({e.strerror}): `hand shared` says why")
+        return 2
     try:
         end = time.time() + timeout
         # A local file read every second: nothing remote is reached, so a poll is the honest wait here.
@@ -291,7 +472,7 @@ def cmd_wait(args):
                         return 0
                     out = tail_text(sid, e.get("run"))
                     if out:
-                        print(f"-- last output lines (of {e.get('lines')}):\n{out}", end="" if out.endswith("\n") else "\n")
+                        print(f"-- last output lines (of {shown(e.get('lines'))}):\n{out}", end="" if out.endswith("\n") else "\n")
                     return 0 if e.get("exit") == 0 else 1
             time.sleep(1)
         print(f"hand: step {sid} — no {kind} run within {timeout} s (the owner has not pasted the line, or ran it as "
@@ -308,7 +489,7 @@ def cmd_status(args):
         return 2
     sid = args[0]
     m = meta(sid)
-    print(f"step {sid}: {m.get('title') or '(no title)'}" + (" (quiet)" if m.get("quiet") else "")
+    print(f"step {sid}: {shown(m.get('title') or '(no title)')}" + (" (quiet)" if m.get("quiet") else "")
           + (" — watched now" if watching(sid) else ""))
     recs = [e for e in events(sid) if e.get("event") in ("started", "ended")]
     for e in recs:
@@ -334,7 +515,31 @@ def cmd_list(_args):
         ends = [e for e in events(sid) if e.get("event") == "ended"]
         state = (f"exit {ends[-1].get('exit')} at {ends[-1].get('at')}" if ends else
                  "running" if any(e.get("event") == "started" for e in events(sid)) else "not run")
-        print(f"{sid}  {state:<34} {meta(sid).get('title') or ''}")
+        print(f"{sid}  {shown(state):<34} {shown(meta(sid).get('title') or '')}")
+    return 0
+
+
+def cmd_shared(_args):
+    """Where steps go and whether another user's terminal can run them: 0 when the folder serves, 1 when the key or a
+    line names one that is not shared."""
+    if SHARED:
+        gname = group_name(os.stat(DIR).st_gid)
+        print(f"shared: {DIR}, group {gname}" + (f" (named by {NAMED_BY})" if NAMED_BY else "")
+              + " — each line carries it as `--in`, so a terminal of any user in its group runs the step")
+        tool = common.config_line("regatta/hand-tool").strip()
+        print(f"  the line names {line_path()}" + ("" if tool and os.path.isabs(tool) else
+              f" — regatta/hand-tool must be an absolute path: {tool}" if tool else
+              " — set regatta/hand-tool to the owner's own copy, or the owner's run refuses this user's"))
+        if gname in ("staff", "everyone", "users"):
+            print(f"  note: every login on this host is in {gname}, and any member can rewrite a step's files; a group "
+                  f"made for the two users is narrower")
+        return 0
+    if NAMED_BY:
+        print(f"FAIL {folder_problem()}")
+        return 1
+    print(f"private: {DIR} — only {getpass.getuser()} reaches it. Where sessions run as another user than the owner's "
+          f"terminal: `mkdir -p <folder> && chgrp <a group both users are in> <folder> && chmod 2770 <folder>`, then that folder's path in the config key regatta/hand-dir of both "
+          f"users")
     return 0
 
 
@@ -355,11 +560,42 @@ def owner_terminal():
     return None
 
 
+def foreign_copy():
+    """Why this copy of hand is not the owner's to run, or None: one another (non-root) user owns, with the core it
+    loads, is code that user can rewrite, and the paste would run it as the owner."""
+    me = os.geteuid()
+    for f in (Path(__file__).resolve(), Path(common.__file__).resolve()):
+        try:
+            uid = f.stat().st_uid
+        except OSError:
+            continue
+        if uid not in (me, 0):
+            return (f"{f} is another user's copy (uid {uid}): the line must name your own hand — the session's user "
+                    f"sets regatta/hand-tool to your copy's path")
+    return None
+
+
 def ask(question):
     try:
         return input(question).strip().lower() in ("y", "yes")
     except EOFError:
         return False
+
+
+def reach(cwd):
+    """(the folder to run in, None) or (None, why not): a folder another user made the step in may be one this user
+    cannot enter (a home only that user opens), which reads apart from one that is gone."""
+    if not isinstance(cwd, str) or not cwd:
+        return None, None
+    shut = f"is not reachable as {getpass.getuser()}: the session makes the step from a folder both users reach"
+    try:
+        if not stat.S_ISDIR(os.stat(cwd).st_mode):
+            return None, "is gone"
+    except PermissionError:
+        return None, shut
+    except OSError:
+        return None, "is gone"
+    return (cwd, None) if os.access(cwd, os.X_OK) else (None, shut)
 
 
 def decline(sid, why, rc):
@@ -376,31 +612,39 @@ def cmd_run(sid, sum_):
     if why:
         say(f"refused — {why}")   # no record: a refused try is never the owner's run
         return 2
+    why = foreign_copy()
+    if why:   # the owner's paste, in a terminal, that ran nothing: recorded, so the watch wakes
+        say(f"refused — {why}")
+        return decline(sid, f"refused: {why}", 2)
     p, m = paths(sid), meta(sid)
-    script = p["sh"].read_text()
-    have = digest(script, m.get("cwd"), m.get("quiet"))
+    try:
+        script = read_file(p["sh"])
+    except OSError as e:
+        say(f"step {sid}'s script does not read: {e.strerror}")
+        return decline(sid, f"refused: the step's script does not read ({e.strerror})", 2)
+    have = digest(script, m.get("cwd"), m.get("quiet"), 32 if SHARED else len(sum_) if len(sum_) in (12, 32) else 12)
     if have != sum_:
         say(f"refused — step {sid} is not the one handed (its digest is {have}, the line says {sum_}): its script "
             f"or options changed after the hand-over; ask the session for a new line")
         return decline(sid, "refused: the step's files changed after the hand-over", 2)
-    where = m.get("cwd") if isinstance(m.get("cwd"), str) and os.path.isdir(m.get("cwd")) else None
+    where, gone = reach(m.get("cwd"))
     recs = [e for e in events(sid) if e.get("event") in ("started", "ended")]
-    print(f"── hand step {sid}: {m.get('title') or '(no title)'}" + (f"  (in {where})" if where else ""))
-    print(script, end="")
+    print(f"── hand step {sid}: {shown(m.get('title') or '(no title)')}" + (f"  (in {where})" if where else ""))
+    print(shown(script), end="")   # what the owner reads is what runs: a \r or an escape cannot hide a line
     print("──")
-    if m.get("cwd") and not where:
-        say(f"the folder it was made in is gone ({m.get('cwd')}): not run")
-        return decline(sid, "refused: the folder it was made in is gone", 2)
+    if gone:
+        say(f"the folder it was made in {gone} ({m.get('cwd')}): not run")
+        return decline(sid, f"refused: the folder it was made in {gone}", 2)
     ended = {e.get("run") for e in recs if e.get("event") == "ended"}
     open_runs = [e for e in recs if e.get("event") == "started" and e.get("run") not in ended]
     if open_runs:
-        if not ask(f"a run started {open_runs[-1].get('at')} has no end yet (still running, or its window died); "
+        if not ask(f"a run started {shown(open_runs[-1].get('at'))} has no end yet (still running, or its window died); "
                    f"run another? [y/N] "):
             print("not run")
             return 0   # no decline: the watch stays on the run still going, whose end is what it waits for
     elif ended:
         last = [e for e in recs if e.get("event") == "ended"][-1]
-        if not ask(f"ran already ({last.get('at')}, exit {last.get('exit')}); run again? [y/N] "):
+        if not ask(f"ran already ({shown(last.get('at'))}, exit {shown(last.get('exit'))}); run again? [y/N] "):
             print("not run again")
             return decline(sid, "the owner answered no to running it again", 0)
     run = f"{int(time.time())}-{os.getpid()}"
@@ -430,7 +674,7 @@ def cmd_run(sid, sum_):
         proc = subprocess.Popen(["bash", f"/dev/fd/{rfd}"], stdout=slave, stderr=slave, cwd=where, pass_fds=(rfd,))
         os.close(slave)
         os.close(rfd)
-        threading.Thread(target=feed, args=(wfd, script.encode()), daemon=True).start()
+        threading.Thread(target=feed, args=(wfd, script.encode("utf-8", "surrogateescape")), daemon=True).start()
         code = pump(master, proc, out)
     except KeyboardInterrupt:
         outcome = hung[0] if hung else "interrupted"
@@ -450,11 +694,16 @@ def cmd_run(sid, sum_):
                 os.close(master)
             except OSError:
                 pass
-    secs = round(time.time() - t0, 1)
+    record_end(sid, run, out, outcome, code, round(time.time() - t0, 1))
+    return code if isinstance(code, int) and code >= 0 else 1
+
+
+def record_end(sid, run, out, outcome, code, secs):
+    """The run's end: its kept lines and its `ended` event, written with the owner's signals held, then one line."""
     held = {signal.SIGHUP, signal.SIGINT, signal.SIGTERM}
     signal.pthread_sigmask(signal.SIG_BLOCK, held)   # nothing may cut the end record short once the run is over
     try:
-        private_write(out_file(sid, run), out.tail())
+        write_file(out_file(sid, run), out.tail())
     except OSError:
         pass
     event(sid, event="ended", run=run, outcome=outcome, exit=code, seconds=secs, lines=out.lines)
@@ -467,7 +716,6 @@ def cmd_run(sid, sum_):
                " — recorded; the session reads it with `hand status`"))
     except OSError:   # a closed window: the record above is what counts
         pass
-    return code if isinstance(code, int) and code >= 0 else 1
 
 
 def feed(fd, data):
@@ -560,7 +808,27 @@ def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__.split("\n\nWhy")[0])
         return 0 if argv else 2
+    global DIR, NAMED_BY, SHARED
+    argv = list(argv)
+    at = [i for i, a in enumerate(argv) if a == "--in" and (i == 0 or argv[i - 1] != "--title")]
+    if at:   # the steps' folder a handed line names: it beats this user's own key
+        i = at[0]
+        if i + 1 >= len(argv) or not os.path.isabs(argv[i + 1]):
+            say("--in takes the steps' folder, an absolute path")
+            return 2
+        DIR, NAMED_BY = Path(argv[i + 1]), "--in"
+        del argv[i:i + 2]
+        if not argv:
+            say("usage: hand new | hand ID SUM | hand wait ID | hand status ID | hand list | hand shared")
+            return 2
+    SHARED = DIR.is_absolute() and shared_why(DIR) is None
     cmd, rest = argv[0], argv[1:]
+    if cmd == "shared":
+        return cmd_shared(rest)
+    problem = folder_problem()
+    if problem:
+        say(problem)
+        return 2
     if cmd == "new":
         return cmd_new(rest)
     if cmd == "wait":
@@ -576,7 +844,7 @@ def main(argv):
     if len(argv) == 1 and ID.fullmatch(cmd):
         say("the line names the step and its digest (hand ID SUM): paste the whole line the session handed")
         return 2
-    say("usage: hand new | hand ID SUM | hand wait ID | hand status ID | hand list")
+    say("usage: hand new | hand ID SUM | hand wait ID | hand status ID | hand list | hand shared")
     return 2
 
 
