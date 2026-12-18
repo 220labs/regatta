@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- backlog-flow S2 (2026-12-18): dispatch's filing line in the build loop's prompt says a small defect in a file the
+  branch changed is fixed in the round's own fix commit, never filed, and names each filed issue as
+  `next: desk — issue [<key>] checked: todo-md file → filed`, never an `ask?`. The fix-here clause holds only while a
+  round can still take the fix, else the defect is filed; where filing is off, unfixed findings go under their own
+  `Not filed (filing off here):` list, never a carried heading.
 - rubric-holds (2026-12-18): the native review rubric no longer makes an ordinary review declare INCOMPLETE. A trap
   file the repo does not have, a build intent nobody supplied, and a file over 2,000 lines read by its changed hunks
   with their enclosing functions are no missing read; a verifier marks a candidate whose cited file is gone or
