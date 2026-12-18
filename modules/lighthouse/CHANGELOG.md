@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- account-tokens: `--check` and `--dry-run` print a builder row (a fleet-ssh `<host>-agy` or `-gpt` line, or a legacy `-antigravity` or `-codex` one) whose host
+  matches no node folder under `wharf-runs/nodes/` as `owed` (`!!`, exit 1), naming `wharf-runs/nodes/<name>/{ssh,logins}` as the
+  fix, where it was a quiet `--` skip: that builder never got the walk's first login, so its own walk could not switch to it
+  (agy-node-fence-silent). A builder on this Mac or a `wharf-runs/ssh` peer is no orphan; a deliver pass stays a skip that
+  names the folder. builder-host's agy-logins step and `health` read the builder's own homes, not the Mac's node folders, so
+  they do not see this skip (not changed).
 - pr-desk (`ops prs`): the opt-out is broader: any label starting `no-agent`, or `no-agent` starting a word anywhere in the description (never inside one: `nano-agent`, `--no-agent`),
   so `no-agent`, `no-agents`, `no-agent-review` and `no-agent-reviews` all hold; the reply's footer now suggests `no-agent`.
   Its twin `needs-agent` (a label starting it, or the word in the description) asks for a round on each head of the

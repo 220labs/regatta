@@ -875,6 +875,52 @@ for line in sys.stdin:
             self.assertEqual(self.tokens.resolve_local_home(claude)[:3], (str(self.base / "claude-n"), None, False))
         self.assertFalse(road.signin_path("antigravity", walk_home).exists())
 
+    def test_a_builder_with_no_node_folder_is_owed_on_check_not_a_quiet_skip(self):
+        # agy-node-fence-silent (2026-12-18): a fleet-ssh builder whose host no node folder names took no login and
+        # printed `--`, so the node's agy builder never held the walk's first login. --check and --dry-run owe the folder.
+        config = self.config
+        (config / "regatta").mkdir()
+        (config / "wharf-runs").mkdir()
+        (config / "wharf-runs/ssh").write_text("buildbox:buildbox-owner\n")
+        (config / "regatta/fleet-ssh").write_text("farm-agy:antigravity@farm-agent\n"
+                                                 "buildbox-agy:antigravity@buildbox-owner\n"
+                                                 "laptop-agy:antigravity@localhost\n")
+        targets = {x[0]: x for x in self.tokens.discover_targets()}
+        row = self.rows[0]
+
+        def judge(name, **mode):
+            args = SimpleNamespace(**dict(dict(check=False, dry_run=False, host=None, label=None), **mode))
+            with patch.object(self.tokens, "resolve_local_home", return_value=(None, "no home here", False, False)), \
+                    patch.object(self.tokens, "resolve_secret", return_value=(self.signin(), time.time(), "vault")), \
+                    patch.object(self.tokens, "run_remote", return_value=dict(ok=True, status="ok", why="there")) as remote:
+                out, bad = self.tokens.process_row(row, [targets[name]], args)
+            return out, bad, remote
+
+        for mode in ({"check": True}, {"dry_run": True}):
+            with self.subTest(mode=mode):
+                out, bad, remote = judge("farm-agy", **mode)
+                remote.assert_not_called()
+                self.assertEqual((out[0]["status"], bad), ("owed", True), out)
+                self.assertIn("wharf-runs/nodes/farm/ssh", out[0]["why"])
+                self.assertIn("wharf-runs/nodes/farm/logins", out[0]["why"])
+        # a deliver pass keeps its quiet skip (a fleet-wide run must not fail on a stale line), now naming the folder
+        out, bad, _ = judge("farm-agy")
+        self.assertEqual((out[0]["status"], bad), ("skipped", False), out)
+        self.assertIn("wharf-runs/nodes/farm/{ssh,logins}", out[0]["why"])
+        # this Mac's and a listed peer's builders are no orphans: nothing owed, the remote is asked
+        for name in ("laptop-agy", "buildbox-agy"):
+            with self.subTest(host=name):
+                out, bad, remote = judge(name, check=True)
+                self.assertNotEqual(out[0]["status"], "owed", out)
+        # with its node's folder made the builder is fenced to that node's logins, not owed
+        (config / "wharf-runs/nodes/farm").mkdir(parents=True)
+        (config / "wharf-runs/nodes/farm/ssh").write_text("farm-agent\n")
+        (config / "wharf-runs/nodes/farm/logins").write_text(self.rows[0]["label"] + "\n")
+        targets = {x[0]: x for x in self.tokens.discover_targets()}
+        out, bad, remote = judge("farm-agy", check=True)
+        self.assertNotEqual(out[0]["status"], "owed", out)
+        remote.assert_called_once()
+
     def test_write_keeps_its_modes_under_a_narrow_umask(self):
         """A sign-in is 0600 and the homes write() makes are 0700 whatever the umask (round 2: 0400 under 0277, the
         per-login parents 0775 under a node's 002)."""

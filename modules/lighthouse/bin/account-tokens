@@ -1260,6 +1260,13 @@ def process_row(r, targets, args):
                            (loc_home, loc_why, loc_hard, orca_prof), skipped)
 
 
+def builder_node(tname, tkind):
+    """The node folder a builder row's host would be named by: its host less its builder suffix (`-gpt`, `-agy`, or a
+    legacy `-codex`, `-antigravity`: the core's table, split as discover_targets splits a row)."""
+    base, vendor = login_road.split_builder_row(tname)
+    return base if vendor == tkind[len("builder-"):] else tname
+
+
 def process_targets(r, targets, args, tok, want_sha, mint_ts, src_desc, local_state, skipped):
     """Deliver one prepared row to its eligible targets, retaining deliberate exclusion results."""
     label, provider = r["label"], r.get("provider", "claude")
@@ -1274,6 +1281,18 @@ def process_targets(r, targets, args, tok, want_sha, mint_ts, src_desc, local_st
             # routing only on a node's own user (node-up's walk row); the node's builder user holds the sign-in
             out.append({"label": label, "host": tname, "status": "skipped", "why": ROUTING_ONLY_WHY})
             continue
+        if tkind.startswith("builder-") and isinstance(tfence, Unmatched) and (args.check or args.dry_run) \
+                and not (args.host and args.label):
+            # a builder no node's folder names is owed its node folder, never a quiet skip: its agy home never gets the
+            # walk's first login, and the builder's own walk cannot switch to it (agy-node-fence-silent, 2026-12-18);
+            # a deliver pass stays a skip (its fleet-wide run must not fail on a stale line), `--host --label` a fail
+            node = builder_node(tname, tkind)
+            out.append({"label": label, "host": tname, "status": "owed",
+                        "why": f"no node's folder, alias or name matches its host: make wharf-runs/nodes/{node}/ssh "
+                               f"(the node's ssh alias) and wharf-runs/nodes/{node}/logins (the labels it takes, "
+                               f"{label} among them), then deliver"})
+            bad = True
+            continue
         if (tkind == "node" or tkind.startswith("builder-")) and tfence is not None and label not in tfence:
             fail_here = bool(args.host and args.label)
             st = "fail" if fail_here else "skipped"
@@ -1282,7 +1301,8 @@ def process_targets(r, targets, args, tok, want_sha, mint_ts, src_desc, local_st
                         "why": f"{label + ' is ' if fail_here else ''}not in "
                                + (f"wharf-runs/nodes/{tname}/logins" if tkind == "node"
                                   else "its node's logins fence" if not isinstance(tfence, Unmatched)
-                                  else "any node's logins fence (no node's folder, alias or name matches its host)")})
+                                  else "any node's logins fence (no node's folder, alias or name matches its host; "
+                                       f"wharf-runs/nodes/{builder_node(tname, tkind)}/{{ssh,logins}} would)")})
             continue
         held = builder_held(label, tname, tkind, args)
         if held:
