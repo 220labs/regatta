@@ -8622,7 +8622,7 @@ First step description.
             t.join()
             jlog = Path(jenv.get("DISPATCH_LOG") or self.log)
             text = r.stdout + r.stderr + (jlog.read_text() if jlog.exists() else "")
-            self.assertIn("queued again: vendor build waits: run_vendor refused this worktree for now", text)
+            self.assertIn("queued again: vendor build waits: another session holds this worktree", text)
             self.assertNotIn("FAILED", text)
             entries = self.queued_entries(qhome)
             self.assertEqual([e["state"] for e in entries], ["queued"], text)
@@ -15498,6 +15498,120 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
                                                           at=int(e.get("not_before") or 30) + 1, job="next"))
                 self.assertTrue(changed, result)
                 self.assertEqual(e["history"][-1]["why"], why)
+
+    def test_for_now_preflight_carries_the_printed_cause(self):
+        for why in ("another vendor launcher holds this worktree", "the scope registry does not read"):
+            with self.subTest(why=why):
+                r = self.fire("peer note\nrun_vendor: refused for now: " + why, preflight_rc=4)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("REFUSED:wait:vendor-for-now:", r.stdout)
+                self.assertIn("vendor build waits: " + why + "\n", r.stdout)
+                self.assertNotIn("vendor build waits: peer note", r.stdout)
+        r = self.fire("", preflight_rc=4)
+        self.assertIn("vendor build waits: run_vendor pre-flight exited 4 without a refusal reason", r.stdout)
+
+    def test_for_now_start_carries_the_recorded_cause_and_keeps_limit_skips(self):
+        source = (B / "dispatch").read_text()
+        road = source.split('  # run-vendor\'s own refusal before any turn,', 1)[1].split('  queue_ended vendor', 1)[0]
+        road = road[road.index('  if [ "$vrc" = 4 ]; then'):]
+        for why, kind in (("another vendor launcher holds this worktree", self.rv.ForNow),
+                          ("the scope registry does not read", v.Refused)):
+            with self.subTest(why=why), tempfile.TemporaryDirectory(dir=T) as tmp:
+                state = Path(tmp) / "state.json"
+                state.write_text(json.dumps({"session": "for-now-start"}))
+                argv = ["run-vendor", tmp, "--cli", "codex", "--record", str(state)]
+                with patch.object(sys, "argv", argv), patch.object(self.rv.signal, "signal"), \
+                        patch.object(self.rv, "run", side_effect=kind(why)):
+                    self.assertEqual(self.rv.main(), 4)
+                self.assertEqual(json.loads(state.read_text())["end_reason"], "vendor start refused: " + why)
+                setup = r'''
+vrc=4; state=$STATE; self_host=laptop
+base_back() { :; }
+set_fail_class() { printf 'CLASS:%s:%s\n' "$1" "$2"; }
+queue_refused() { printf 'REFUSED:%s\n%s\n' "${2:-}" "$1"; }
+'''
+                script = setup + "fire() {\n" + road + "}\nfire\n"
+                def fire():
+                    return subprocess.run(["bash", "-c", script], env=dict(os.environ, STATE=str(state)),
+                                          capture_output=True, text=True, timeout=15)
+                r = fire()
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("CLASS:wait:vendor-for-now", r.stdout)
+                self.assertIn("vendor build waits: " + why + "\n", r.stdout)
+                state.write_text(json.dumps({"ended": 1, "outcome": "limit", "limit": "week ceiling"}))
+                r = fire()
+                self.assertIn("CLASS:wait:vendor-limit\nREFUSED:skip", r.stdout)
+                self.assertIn("week ceiling", r.stdout)
+                state.write_text(json.dumps({"ended": 1, "end_reason": "vendor start refused"}))
+                self.assertIn("exited 4 without a recorded refusal reason", fire().stdout)
+
+    def test_third_identical_for_now_is_a_host_failure_with_an_hour_skip(self):
+        self.for_now_replay(["vendor build waits: another vendor launcher holds this worktree"] * 3)
+
+    def test_long_for_now_reasons_normalize_before_shortening(self):
+        why = "vendor build waits: does not read " + ("one  " * 80)
+        self.for_now_replay([why, why, " ".join(why.split())])
+        # An equal display prefix is not proof that the full causes match.
+        self.for_now_replay([why + "first", why + "first", why + "second"], repeated=False)
+
+    def test_scrubbed_for_now_reasons_still_escalate_without_conflating_causes(self):
+        why = "vendor build waits: the scope registry does not read"
+        self.for_now_replay([why] * 3, registry=({}, True))
+        self.for_now_replay([why, why, why + " now"], registry=({}, True), repeated=False)
+
+    def for_now_replay(self, reasons, *, registry=({}, False), repeated=True):
+        q = self.q
+        for pin in (None, "laptop"):
+            with self.subTest(pin=pin), patch.object(q.common, "read_registry", return_value=registry):
+                e = dict(id="entry", job_id="job", step=1, lease_n=0, state="queued", repo="shop",
+                         branch="claude/laptop/for-now", host=pin, prefer="laptop", history=[])
+                args = SimpleNamespace(cls="wait", code="vendor-for-now", skip_hour=False,
+                                       host_failure=False)
+                for n, why in enumerate(reasons, 1):
+                    args.why = why
+                    at = n * 4000
+                    e.update(state="claimed", claimed_by="laptop", claimed_at=at - 10, lease_n=n)
+                    with patch.object(q, "now", return_value=at), patch.object(q, "records", return_value=[]), \
+                            patch.object(q, "branch_live_here", return_value=False):
+                        op, _ = q._refused_settle_op(args, "shop--for-now", e, "laptop", {})
+                    changed, result = q.apply_op({"shop--for-now": e}, json.loads(json.dumps(op)))
+                    self.assertEqual((changed, result), (True, "queued"))
+                    self.assertEqual(op["why"], q.hold_mod().park_why(why, "vendor-for-now", limit=300))
+                    self.assertEqual(e["history"][-1]["why"], op["why"])
+                    self.assertRegex(e["history"][-1]["why_id"], r"^[0-9a-f]{64}$")
+                    self.assertEqual(e["history"][-1]["cls"], "host" if n == 3 and repeated else "wait")
+                    self.assertEqual(len(q.step_counted(e)), 1 if n == 3 and repeated else 0)
+                    if registry[1]:
+                        self.assertNotIn(why, json.dumps(e["history"]))
+                if not repeated:
+                    self.assertFalse(e.get("host_fails"))
+                    continue
+                self.assertEqual(e["host_fails"], 1)
+                self.assertEqual(e["failed_on"], {"laptop": at})
+                self.assertTrue(q.refusal_active(e, "laptop", at + 3599))
+                self.assertFalse(q.refusal_active(e, "laptop", at + 3601))
+                self.assertFalse(q.refusal_active(e, "buildbox", at + 1))
+                self.assertFalse(e.get("not_before"))
+
+    def test_for_now_streak_is_per_row_and_resets_on_a_different_end_or_step(self):
+        q = self.q
+        why = "vendor build waits: the scope registry does not read"
+        row = dict(host="laptop", cls="wait", code="vendor-for-now", why=why)
+        e = {"history": [dict(row, i=0), dict(row, i=1)]}
+        self.assertTrue(q.vendor_for_now_repeated(e, "laptop", why))
+        self.assertFalse(q.vendor_for_now_repeated(e, "buildbox", why))
+        self.assertFalse(q.vendor_for_now_repeated(e, "laptop", why + " now"))
+        e["history"].append(dict(row, host="buildbox", i=2, why="a different row"))
+        self.assertTrue(q.vendor_for_now_repeated(e, "laptop", why))
+        e["step_since"] = 1
+        self.assertFalse(q.vendor_for_now_repeated(e, "laptop", why))
+        e.pop("step_since")
+        for end in (dict(row, why="different cause"), dict(row, code="vendor-limit")):
+            e["history"].append(dict(end, i=3))
+            self.assertFalse(q.vendor_for_now_repeated(e, "laptop", why))
+            e["history"].pop()
+        with patch.object(q.hold_mod(), "leaks", return_value="private"):
+            self.assertFalse(q.vendor_for_now_repeated(e, "laptop", why))
 
     def test_history_reason_is_bounded_and_scrubbed_on_replayed_ops_too(self):
         q = self.q

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- vendor-for-now-blind (2026-12-18): dispatch carries run-vendor's printed pre-flight refusal or recorded start
+  refusal into the queue's reason. A third identical for-now refusal on the same builder row in the current
+  step settles as a host failure with an hour skip, including pinned entries, so peers can take the work and
+  repeated faults spend the step's host budget. Another cause or step resets the streak; other rows do not.
+  Reasons normalize before shortening, and attempts keep a digest of the full cause so scrubbed reasons
+  still escalate without conflating different causes that share a displayed prefix.
+
 - vendor-merge-judge (2026-12-17): a one-vendor builder row judges merges on its own CLI with another model.
   Cross-vendor judges remain first where declared; the resolver's model (including Gemini effort variants) and
   Claude on builder rows remain excluded. Both vendor launchers cover successful same-CLI judged merges.

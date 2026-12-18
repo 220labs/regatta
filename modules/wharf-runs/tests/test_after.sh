@@ -582,7 +582,18 @@ git -C "$T/wtb" reset -q --hard "$merged"
 # run_vendor's refusal for now (vrc=4, run-vendor's own, before any turn): its stand-in run-vendor passes the pre-flight
 # and refuses the run; the rest of the road stubbed
 mkdir -p "$T/vh/bin"
-printf 'import sys\nsys.exit(0 if "--preflight" in sys.argv else 4)\n' > "$T/vh/bin/run-vendor"
+cat > "$T/vh/bin/run-vendor" <<'PY'
+import json, sys
+if "--preflight" in sys.argv:
+    sys.exit(0)
+path = sys.argv[sys.argv.index("--record") + 1]
+with open(path) as f:
+    state = json.load(f)
+state.update(ended=1, end_reason="vendor start refused: another session holds this worktree")
+with open(path, "w") as f:
+    json.dump(state, f)
+sys.exit(4)
+PY
 printf 'print(0)\n' > "$T/vh/bin/dispatch-rc"
 eval "$(sed -n '/^run_vendor() {/,/^}/p' "$B/dispatch")"
 ( bmvars; base_merge; echo "merged=$bm_tip"; here="$T/vh"
@@ -596,7 +607,7 @@ eval "$(sed -n '/^run_vendor() {/,/^}/p' "$B/dispatch")"
   run_vendor; echo "past run_vendor" ) > "$T/out" 2>&1
 has "$T/out" "== base merge: merged origin/main into $BR-base" "run_vendor's refusal for now (vrc=4):"
 has "$T/out" "== base merge: taken back, no run started on it ($BR-base at ${merged:0:10} again)" "  the merge taken back before the queue's word"
-has "$T/out" "FAILED: run_vendor refused this worktree for now" "  and the refusal said"
+has "$T/out" "FAILED: another session holds this worktree" "  and the refusal cause said"
 check "$(git -C "$T/wtb" rev-parse HEAD)" "$merged" "  the tip went back"
 git -C "$T/wtb" reset -q --hard "$merged"
 # run_rc's never-started block, twice (dispatch-rc NEVER_STARTED): each try takes the merge as its screen starts

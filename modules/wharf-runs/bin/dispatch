@@ -6382,6 +6382,8 @@ run_vendor() {
   fi
   if [ "$vrc" = 4 ]; then
     # a refusal a wait fixes (a registry mid-write, a login pick that timed out, a live launcher): the cap's words
+    why="${why#run_vendor: refused for now: }"
+    [ -n "$why" ] || why="run_vendor pre-flight exited 4 without a refusal reason"
     set_fail_class wait vendor-for-now
     queue_refused "vendor build waits: $why" \
       || echo "FAILED: $why; the next step waits for a run to end"
@@ -6458,9 +6460,15 @@ run_vendor() {
         || echo "FAILED: its login met a usage limit before any turn ($vlim); the next step waits for a run to end"
       exit 1
     fi
+    why=$(python3 -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+why = str(s.get("end_reason") or "")
+prefix = "vendor start refused: "
+print(" ".join((why[len(prefix):] if why.startswith(prefix) else why).split()))' "$state" 2>/dev/null) || why=""
+    case "$why" in ""|"refused for now"|"vendor start refused") why="run_vendor exited 4 without a recorded refusal reason";; esac
     set_fail_class wait vendor-for-now
-    queue_refused "vendor build waits: run_vendor refused this worktree for now" \
-      || echo "FAILED: run_vendor refused this worktree for now (see above); the next step waits for a run to end"
+    queue_refused "vendor build waits: $why" \
+      || echo "FAILED: $why; the next step waits for a run to end"
     exit 1
   fi
   queue_ended vendor

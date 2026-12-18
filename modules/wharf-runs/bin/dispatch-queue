@@ -4055,8 +4055,7 @@ def settle_op(k, e, cond, outcome=None, cls=None, code=None, why=None, at=None, 
         # here, where the op is written, so a replay on another host reads the same: one holding a credential shape
         # or a confidential scope's name is its code alone
         fallback = str(code or outcome or "parked")[:120]
-        one = " ".join(str(why).split())
-        op["why"] = fallback if one and hold_mod().leaks(one) else str(why)[:300]
+        op["why"] = hold_mod().park_why(why, fallback, limit=300)
         if outcome not in ("built", "launched", "landed", "cancelled", "ended"):
             # the sentence a park of this settle keeps (a spent budget's, a job's refusal, an answer's wait)
             op["park_why"] = hold_mod().park_why(op["why"], fallback)
@@ -6284,6 +6283,8 @@ def _attempt(cur, op, outcome, cls, code, t):
         # Keep the cause on the attempt, not just the moves log or last_refusal (which the next claim replaces).
         # Most callers use settle_op's scrubbed words; replayed and older ops must obey the same privacy rule.
         a["why"] = hold_mod().park_why(op["why"], str(code or outcome or "failed")[:120], limit=300)
+    if code == "vendor-for-now" and re.fullmatch(r"[0-9a-f]{64}", str(op.get("why_id") or "")):
+        a["why_id"] = op["why_id"]   # the full cause's digest survives display scrubbing and shortening
     arm = (cur.get("env") or {}).get("DISPATCH_ARM") if isinstance(cur.get("env"), dict) else None
     if arm:
         a["arm"] = str(arm)[:40]
@@ -21336,6 +21337,22 @@ def _refuse_op(a, k, h, cond):
             "keep_on": h if branch_live_here(k, records()) else None}
 
 
+def vendor_for_now_identity(why):
+    """An opaque identity of the whole normalized cause, independent of its scrubbed display text."""
+    return hashlib.sha256(" ".join(str(why).split()).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def vendor_for_now_repeated(e, h, why):
+    """Two identical refusals on this row in the current step make the next a host fault. Other rows do not
+    reset its streak; a different cause or end on this row does. Older readable attempts can match by display."""
+    why_id = vendor_for_now_identity(why)
+    shown = hold_mod().park_why(why, "vendor-for-now", limit=300)
+    previous = [a for a in step_attempts(e) if a.get("host") == h][-2:]
+    return len(previous) == 2 and all(a.get("code") == "vendor-for-now" and
+                                      (a["why_id"] == why_id if a.get("why_id") else
+                                       shown != "vendor-for-now" and a.get("why") == shown) for a in previous)
+
+
 def _refused_settle_op(a, k, e, h, cond):
     """Build S4 ledger settle op for a fire-path refusal, keeping start-held and unskipped prefer release semantics."""
     t = now()
@@ -21343,6 +21360,11 @@ def _refused_settle_op(a, k, e, h, cond):
     cls = getattr(a, "cls", None) or ""
     code = getattr(a, "code", None) or ""
     ws = _whole(getattr(a, "wait_s", 0))
+    repeated = cls == "wait" and code == "vendor-for-now" and vendor_for_now_repeated(e, h, why_text)
+    if repeated:
+        cls = "host"
+    skip_hour = a.skip_hour or repeated
+    host_failure = a.host_failure or repeated
     if not cls:
         if "refused for good" in why_text:
             cls, code = "job", code or "refused-for-good"
@@ -21355,7 +21377,9 @@ def _refused_settle_op(a, k, e, h, cond):
         else:
             cls, code = "unknown", code or "refused"
     until = None
-    if ws > 0:
+    if repeated:
+        until = 0   # the explicit hour skip below, pinned here too; no fleet backoff or longer host skip
+    elif ws > 0:
         until = t + ws
     elif getattr(a, "start_held", False):
         until = 0
@@ -21374,20 +21398,20 @@ def _refused_settle_op(a, k, e, h, cond):
         if is_wip_hold(why_text):
             # as the refuse op stores it: the claim holds it from now on, and the listing shows it (round 1)
             fields.update(wip_step=True, wip_hold=why_text, wip_unjudged=None)
-        skip_until = cooldown_end(a.why, t, getattr(a, "refused_at", None)) if not a.host_failure else None
+        skip_until = cooldown_end(a.why, t, getattr(a, "refused_at", None)) if not host_failure else None
         if cls == "arm" and (a.skip_hour or skip_until) and until is None:
             # this host's login refused it (no login here, no room on this host's login): the host skip says it,
             # and no fleet backoff holds the hosts that have the login (the second landing review)
             until = 0
         if cls not in ("job", "unfinished") and not e.get("host") and h and _low(e.get("prefer")) == h and not e.get("prefer_off"):
-            if getattr(a, "start_held", False) or (not a.skip_hour and not skip_until):
+            if getattr(a, "start_held", False) or (not skip_hour and not skip_until):
                 fields["prefer_off"] = t
                 fields["prefer_why"] = ("refused on %s: %s" % (h, why_text))[:120]
         # a refusal with its skip (a login past its limits) skips this host even where the entry is pinned here, or
         # its only host re-claims it at every sweep until the login resets (S3's landing review, item 4; the narrow
         # round); a plain wait skips no host the entry prefers, released or not, as the old refuse op did
         prefers_here = not e.get("host") and _low(e.get("prefer")) == h
-        if (cls in ("arm", "wait") and (a.skip_hour or skip_until)) or (host_wait and not prefers_here):
+        if repeated or (cls in ("arm", "wait") and (skip_hour or skip_until)) or (host_wait and not prefers_here):
             rb = dict(e.get("refused_by") or {})
             ru = dict(_as_dict(e.get("refused_until")))
             rb[h] = t
@@ -21396,12 +21420,14 @@ def _refused_settle_op(a, k, e, h, cond):
                 ru[h] = skip_until
             fields["refused_by"] = rb
             fields["refused_until"] = ru
-        if a.host_failure:
+        if host_failure:
             fo = dict(e.get("failed_on") or {}) if isinstance(e.get("failed_on"), dict) else {}
             fo[h] = t
             fields["failed_on"] = fo
             fields["host_fails"] = int(_num(e.get("host_fails"))) + 1
     op = settle_op(k, e, cond, "failed", cls, code, why_text, at=t, until=until, fields=fields)
+    if code == "vendor-for-now":
+        op["why_id"] = vendor_for_now_identity(why_text)
     if keep_on:
         op["keep_on"] = keep_on
     if getattr(a, "contended", False):
