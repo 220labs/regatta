@@ -90,7 +90,6 @@ NOT_LAID = 5         # a lay that left nothing on the yard: its own exit, never 
 FORCED = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_UNATTENDED")
 BLUEPRINT_DIR = "docs/blueprints"
 ENDED_RE = re.compile(r"(^|: )ended: ")
-TOPIC_RE = re.compile(r"^(?!.*-raw$)[a-z0-9][a-z0-9-]{2,39}$")   # bin/pickup's TOPIC_RE
 BRIEF_LINES, BRIEF_CHARS = 60, 4000   # bin/pickup's caps on a seed's brief (brief_caps); test_helm.sh holds them alike
 
 
@@ -721,10 +720,11 @@ def destination(bl, repo, want=None):
     return key, scope, yard, alias
 
 
-def topic_of(text):
+def topic_of(text, topic_re):
+    """A topic from the task's first five words, or None when it does not fit TOPIC_RE (a backup's name among them)."""
     words = re.findall(r"[a-z0-9]+", text.lower())
     t = "-".join(words[:5])[:40].strip("-")
-    return t if TOPIC_RE.match(t) else None
+    return t if topic_re.match(t) else None
 
 
 BRIEF = """# {topic} — sent with helm send from {host}, {date}
@@ -823,8 +823,15 @@ def from_text(a, root, scope_want=None):
     require_step_peer(bl)
     key = bl.repo_key(str(root))
     scope = destination(bl, key or str(root), scope_want)[1]
-    topic = a.topic or topic_of(a.text)
-    if not topic or not TOPIC_RE.match(topic):
+    # pickup's TOPIC_RE, read through blueprintlib (wharf-runs' lib/topicname.py), never a copy of it here: the copy
+    # had kept only -raw, so a send could seed a topic ending -prerebase that `pickup seeds` then skips (logbook #3040)
+    topic_re = bl.SEED_TOPIC_RE
+    topic = a.topic or topic_of(a.text, topic_re)
+    backup = getattr(getattr(bl, "topicname", None), "BACKUP_NAME", None)   # a blueprintlib from before it: TOPIC_RE's line
+    if topic and backup and backup.search(topic):
+        raise Refused("seed topic %r ends as a backup branch's name does (-raw, -prerebase, -pre-reset, -local-pre-reset "
+                      "or -stale-<sha>): `pickup seeds` would skip it — pick another --topic" % topic)
+    if not topic or not topic_re.match(topic):
         raise Refused("no seed topic from the text: --topic, 3–40 characters of a-z, 0-9 and -")
     if a.tier and a.tier not in bl.TIERS:
         raise Refused("--tier is one of %s" % ", ".join(bl.TIERS))

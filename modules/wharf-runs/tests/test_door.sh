@@ -108,6 +108,36 @@ hasnt "$T/out" "door:" "  no door"
 check "$(S seed delta --file "$T/brief.md" --no-start --repo "$OUT")" 0 "into an open repo from outside: a plain seed"
 has "$T/out" "seeded claude/laptop/$TODAY-delta in demo — docs/handoff/" "  with the tool's own words"
 
+echo "a backup's name as the topic (logbook #3040): one pattern, pickup's, in every reader"
+nlog=$(ls "$DOORLOGS" | wc -l | tr -d ' ')
+check "$(door seed "$STAND" seed foo-prerebase --file "$T/brief.md" --no-start --repo "$IN")" 75 \
+  "the door takes no seed topic pickup refuses (-prerebase): not its shape, so the tool's own road judges it"
+check "$(S seed foo-prerebase --file "$T/brief.md" --no-start --repo "$IN")" 1 "  pickup seed foo-prerebase into the scope: refused"
+has "$T/err" "may not end as a backup branch's name does" "  in pickup's own words, never a door's child summary"
+check "$(ls "$DOORLOGS" | wc -l | tr -d ' ') $(git -C "$IN" for-each-ref refs/heads | grep -c prerebase)" "$nlog 0" "  no door log, no branch"
+check "$(python3 - "$B" <<'PY'
+import sys
+from pathlib import Path
+b = Path(sys.argv[1])
+sys.path.insert(0, str(b))
+import door, blueprintlib, topicname   # door puts lib/ on the path, blueprintlib finds it itself
+out = [door.TOPIC_RE is topicname.TOPIC_RE, blueprintlib.SEED_TOPIC_RE is topicname.TOPIC_RE]
+backups = ["foo-raw", "foo-prerebase", "foo-pre-reset", "foo-local-pre-reset-2", "foo-stale-abcdef0"]
+out.append(not any(r.match(t) for r in (door.TOPIC_RE, blueprintlib.SEED_TOPIC_RE) for t in backups))
+out.append(all(r.match("foo-fix") for r in (door.TOPIC_RE, blueprintlib.SEED_TOPIC_RE)))
+probs = []
+blueprintlib._check_step({"id": "foo-prerebase", "provider": "claude-code"}, 0, probs)
+out.append(any("backup's name" in x for x in probs))
+# no reader keeps a copy of its own: pickup and tidy import lib/topicname.py too, and none of the four compiles the shape
+# (helm's sendlib reads it through blueprintlib: helm's test_helm.sh holds that)
+for f in ("bin/pickup", "bin/door.py", "bin/blueprintlib.py", "libexec/tidy"):
+    src = (b.parent / f).read_text()
+    out.append("{2,39}" not in src and "topicname" in src)
+print(" ".join(str(x) for x in out))
+PY
+)" "True True True True True True True True True" \
+  "door, blueprintlib (its step check too), pickup and tidy read lib/topicname.py: no copy left to drift"
+
 echo "dispatch --next through the door"
 D="$P/../dispatch-stand-in"
 printf '#!/bin/sh\necho "args: $*"\necho "env: sid=${CLAUDE_CODE_SESSION_ID:-none} skipper=${DISPATCH_SKIPPER:-none} manager=${DISPATCH_MANAGER:-none} ship=${DISPATCH_SHIP:-none}"\necho "CANARY a log tail from inside the node"\necho "started: claude is running %s (opus high) in screen run-x; log /x"\nexit 0\n' "$BR" > "$D"

@@ -4722,6 +4722,21 @@ has "$out" "over pickup's cap of 60 lines or 4,000 characters, so no ship was la
 has "$out" "put the design in docs/ on a branch, and send a short --text that points at it" "  and where the design goes"
 check "$([ -e "$S7/pickup-stub.brief" ] && echo called || echo none)" "none" "  pickup was never run"
 check "$(gt "$SR" branch --list '*too-long-brief*' | wc -l | tr -d ' ')/$(calls | grep -c too-long-brief)" "0/0" "  no branch seeded, nothing reached the yard"
+echo "  --text with a backup's name as its topic (logbook #3040): refused before anything is seeded"
+rm -f "$S7/pickup-stub.brief"
+out=$(HELM_PICKUP="$S7/pickup-stub" "$LX/helm" send --text "a task" --topic foo-prerebase --repo "$SR" 2>&1); check "$?" "2" "--topic foo-prerebase: exit 2"
+has "$out" "ends as a backup branch's name does" "  says why: \`pickup seeds\` would skip it"
+check "$([ -e "$S7/pickup-stub.brief" ] && echo called || echo none)/$(gt "$SR" branch --list '*foo-prerebase*' | wc -l | tr -d ' ')/$(calls | grep -c foo-prerebase)" \
+  "none/0/0" "  pickup never run, no branch seeded, nothing reached the yard"
+check "$(python3 - "$B" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import sendlib
+bl = sendlib.blueprintlib()
+print("TOPIC_RE" in vars(sendlib), bl.SEED_TOPIC_RE is bl.topicname.TOPIC_RE,
+      sendlib.topic_of("foo prerebase", bl.SEED_TOPIC_RE), sendlib.topic_of("fix the frobnicator", bl.SEED_TOPIC_RE))
+PY
+)" "False True None fix-the-frobnicator" "  sendlib keeps no copy: pickup's pattern through blueprintlib, a topic from the text included"
 check "$(python3 - "$B" "$(peer pickup)" <<'PY'
 import re, sys
 sys.path.insert(0, sys.argv[1])

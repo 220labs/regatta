@@ -107,6 +107,7 @@ MOD = LIBEXEC.parent
 BIN = MOD / "bin"
 sys.path.insert(0, str(MOD / "lib"))
 import core_path  # noqa: E402
+import topicname  # noqa: E402 — pickup's TOPIC_RE, one file for every reader
 
 core_path.require()
 import common  # noqa: E402
@@ -1420,7 +1421,7 @@ def collect_prs(repos, holds, here, wh_verdict, wh_line, now_ep, fence=None):
     return c1, c2, c3, meta, open_prs_by_repo, held_pr_nums
 
 
-FIX_TOPIC_RE = re.compile(r"^(?!.*-raw$)[a-z0-9][a-z0-9-]{2,39}$")   # pickup's TOPIC_RE
+FIX_TOPIC_RE = topicname.TOPIC_RE   # pickup's own (lib/topicname.py): a fix seed's topic pickup would refuse never fits
 
 
 def fit_fix_topic(topic):

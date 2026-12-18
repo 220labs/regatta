@@ -71,10 +71,10 @@ try:   # no core, or one whose config fails its import: not the door's, and the 
     import common  # noqa: E402
 except ImportError:
     common = None
+from topicname import TOPIC_RE  # noqa: E402 — pickup's own, backup names refused (lib/topicname.py)
 
 DOOR_ENV = "REGATTA_DOOR"
 NOT_MINE = 75
-TOPIC_RE = re.compile(r"^(?!.*-raw$)[a-z0-9][a-z0-9-]{2,39}$")   # pickup's TOPIC_RE
 BRANCH_RE = re.compile(r"^claude/[A-Za-z0-9._/-]+$")
 # the shapes, as the guard's door_ok reads them: each flag once, nothing else
 SHAPES = {"seed": {"--file": True, "--repo": True, "--no-start": False},

@@ -70,10 +70,17 @@ import hashlib
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
+try:   # bin/pickup's TOPIC_RE, one file for every reader (lib/topicname.py). Loaded by path from helm's sendlib,
+    import topicname   # this module finds its lib/ appended, never first, so it shadows none of the loader's own
+except ImportError:
+    sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
+    import topicname
+
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-SEED_TOPIC_RE = re.compile(r"^(?!.*-raw$)[a-z0-9][a-z0-9-]{2,39}$")   # bin/pickup's TOPIC_RE
+SEED_TOPIC_RE = topicname.TOPIC_RE   # a backup's name refused too: `pickup seeds` skips one by name alone
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ITEM_RE = re.compile(r"^D\d+$")   # bin/memo's parse finds D-items only: a Q2 could never resolve
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\[\]-]*$")
@@ -425,7 +432,8 @@ def _check_step(s, i, problems, hosts=None, yards=None, yard_problems=None):
                 # a seeded session ends by its own `helm report --status done`; Orca never completes its Task
                 problems.append("%s: a claude-code step ends by its own launch, not a done_when" % where)
         if p == "claude-code" and sid and not SEED_TOPIC_RE.match(sid):
-            problems.append("%s: a claude-code step's id is its seed topic: 3–40 of a-z, 0-9 and -, not -raw (bin/pickup)" % where)
+            problems.append("%s: a claude-code step's id is its seed topic: 3–40 of a-z, 0-9 and -, never ending as a backup's "
+                            "name does (-raw, -prerebase, -pre-reset, -local-pre-reset, -stale-<sha>; bin/pickup)" % where)
         for k in ("owns", "live"):
             if k in s and not _str_list(s[k]):
                 problems.append("%s: %s is a list of paths or systems" % (where, k))
