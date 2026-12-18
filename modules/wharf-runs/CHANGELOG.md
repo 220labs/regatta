@@ -6406,6 +6406,11 @@
   force mark, nor a waiting `--start` raised by another; `REGATTA_UNATTENDED` is read beside `CLAUDE_UNATTENDED` at
   autofinish-run's four other marker sites. Cases: `tests/test_dispatch.sh`, `tests/test_priority.sh`,
   `tests/test_autofinish_run.sh`.
+- relay-lost-on-curate (2026-12-18): `build-review`'s answer judge (`answer_source`, behind `answer`, the Cap park
+  and keel's stop docs) takes the owner's chat or GitHub pick in `ask answer`'s relay shape, `Relayed from <owner>
+  (<owner>, chat|GitHub, <date>): …`, as the owner's whichever commit carries it, so a finish's history rewrite no
+  longer turns it into no answer. The test is helm's `asklib.owner_relay_line` (the owner's name from `regatta/owner`)
+  through keel's `owner_relay`; any other name, route or shape is judged by its commit as before.
 
 ## 0.2.0 — 2026-10-20
 

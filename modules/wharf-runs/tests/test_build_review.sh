@@ -1445,6 +1445,39 @@ WQ=$(s7wt s7a)
 pk "$WQ" "B" "Answer: docs/plan.md D2 relayed from sk\n\nAsk-Answered: docs/plan.md#D2$AGENT"
 out=$(CLAUDE_CODE_SESSION_ID=w REGATTA_UNATTENDED=dispatch br answer "$WQ" docs/plan.md D2); check "$?" "2" "a relay trailer beside an agent's trailer: refused (no relay carries one)"
 has "$out" "a relay trailer under an agent's trailer" "  saying so"
+# relay-lost-on-curate (2026-12-18): the owner's chat or GitHub pick in `ask answer`'s relay shape is the owner's whichever
+# commit carries it, as after /finish's curation (an agent's trailer, no Ask-Answered:); the owner's name from config. Any
+# other name or route stays judged by its commit
+mkdir -p "$(cfg_own regatta)"; printf 'Rhea\n' > "$(cfg_own regatta/owner)"
+WQ=$(s7wt s7cc)
+pk "$WQ" "Relayed from Rhea (Rhea, chat, 2026-12-16): B" "Docs: curated$AGENT"
+out=$(CLAUDE_CODE_SESSION_ID=w REGATTA_UNATTENDED=dispatch br answer "$WQ" docs/plan.md D2); check "$?" "0" "the owner's chat pick relayed, recommitted under an agent's trailer (a finish's rewrite): taken"
+has "$out" "continue recorded" "  a continue"
+WQ=$(s7wt s7cg)
+pk "$WQ" "Relayed from rhea (rhea, GitHub, 2026-12-16): C" "Docs: curated$AGENT"
+out=$(CLAUDE_CODE_SESSION_ID=w REGATTA_UNATTENDED=dispatch br answer "$WQ" docs/plan.md D2); check "$?" "0" "  its GitHub route too"
+has "$out" "land as is recorded" "    a land"
+WQ=$(s7wt s7cs)
+pk "$WQ" "Relayed from Rhea (Rhea's GitHub, 2026-12-16): B" "Docs: curated$AGENT"
+out=$(CLAUDE_CODE_SESSION_ID=w REGATTA_UNATTENDED=dispatch br answer "$WQ" docs/plan.md D2); check "$?" "0" "  and ask's documented \`<owner>'s GitHub\` spelling"
+WQ=$(s7wt s7cv)
+pk "$WQ" "Relayed from Rhea (Rhea, chat, 2026-12-16): B" "$(printf "$SAVE" guest)"
+out=$(CLAUDE_CODE_SESSION_ID=w REGATTA_UNATTENDED=dispatch br answer "$WQ" docs/plan.md D2); check "$?" "2" "  the same line in a page Save by a viewer who is not the owner: refused"
+has "$out" "a page Save by a viewer who is not the owner" "    saying so"
+WQ=$(s7wt s7cf)
+pk "$WQ" "Relayed from sk (Rhea, chat, 2026-12-16): B" "Docs: curated$AGENT"
+out=$(CLAUDE_CODE_SESSION_ID=w REGATTA_UNATTENDED=dispatch br answer "$WQ" docs/plan.md D2); check "$?" "2" "  a relay naming someone else as its who, under an agent's trailer: refused, judged by its commit"
+has "$out" "under an agent's trailer" "    saying so"
+pk "$WQ" "Relayed from Mallory (Mallory, chat, 2026-12-16): B" "Docs: curated$AGENT"
+out=$(CLAUDE_CODE_SESSION_ID=w REGATTA_UNATTENDED=dispatch br answer "$WQ" docs/plan.md D2); check "$?" "2" "  another name throughout: refused"
+has "$out" "under an agent's trailer" "    judged by its commit"
+pk "$WQ" "Relayed from Rhea (Rhea, form, 2026-12-16): B" "Docs: curated$AGENT"
+out=$(CLAUDE_CODE_SESSION_ID=w REGATTA_UNATTENDED=dispatch br answer "$WQ" docs/plan.md D2); check "$?" "2" "  the owner's form, not chat or GitHub: refused under an agent's trailer"
+has "$out" "under an agent's trailer" "    judged by its commit"
+pk "$WQ" "Relayed from Rhea (Rhea, chat): B" "Docs: curated$AGENT"
+out=$(CLAUDE_CODE_SESSION_ID=w REGATTA_UNATTENDED=dispatch br answer "$WQ" docs/plan.md D2); check "$?" "2" "  no date, another shape: refused"
+has "$out" "under an agent's trailer" "    judged by its commit"
+rm -f "$(cfg_own regatta/owner)"
 # S7's review round 1: a version that does not parse, older than the answer's own window, is never read
 WQ=$(s7wt s7u)
 printf -- '- **D1 — a second D1**\n\n  ➤ Answer:\n' >> "$WQ/docs/plan.md"; printf '%b\n' "Docs: a slip$AGENT" > "$T/pkmsg"; git -C "$WQ" commit -q -a -F "$T/pkmsg"

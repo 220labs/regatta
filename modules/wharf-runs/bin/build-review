@@ -460,7 +460,9 @@ of this worktree that ended diverging on that hit is stamped. A pick is taken on
 (the doc's first-parent history, read no further back than the version before the answer, a merge followed into the side that
 holds the answer and a move to the doc's old path) where that commit is the owner's by keel's `owners_commit` (no agent
 trailer; a page Save whose viewers are all the owner) or helm's `bin/ask apply` relay, its `Ask-Answered: <doc>#D<n>`
-trailer naming this doc and item, with no agent trailer beside it; a builder's own commit of a pick, a relay of another
+trailer naming this doc and item, with no agent trailer beside it, or, whatever commit carries it, the owner's chat or GitHub pick in `ask answer`'s
+relay shape (keel's owner_relay: a finish's rewrite moves it under an agent's trailer); a builder's own commit of any
+other pick, a relay of another
 item, a merge that wrote it or a version in that window that does not parse reads as no answer, exit 2 (rabbit-holes
 S7, D9-A; `continue --answer` is held to it too); so is a letter whose option no longer reads as `redesign` wrote it
 (A split, B continue, C land). Exit 3 when no hit stands, 4 when it stands with no item
@@ -4998,12 +5000,21 @@ def answer_source(wt, rel, branch, hit, it, ref="HEAD"):
     """None when the Redesign? item's answer may be taken, else why it reads as no answer (rabbit-holes S7, D9-A): the
     commit that wrote it is the owner's by keel's own owners_commit (no agent trailer; a page Save whose viewers are all
     the owner), or helm's `bin/ask apply` relay, its `Ask-Answered: <doc>#D<n>` trailer naming this doc and this item
-    (as the doc's path and the item's id stood at that commit) and no agent's trailer beside it. A builder's own commit
-    of a pick is neither, so a builder never releases its own stop. REF: the commit whose history is read (stands'
+    (as the doc's path and the item's id stood at that commit) and no agent's trailer beside it; or, whatever commit
+    wrote it bar a page Save by another viewer, the owner's chat or GitHub pick in `ask answer`'s relay shape (keel's
+    owner_relay). A builder's own commit of any other pick is none of these, so it releases no stop; that relay line is
+    believed on its text, whoever commits it (the owner's trade, 2026-12-18). REF: the commit whose history is read (stands'
     read of a branch from its refs, no worktree of it)."""
     sha, parents, body, iid, wrel = answer_writer(wt, rel, branch, hit, fold(it.get("answer")), ref=ref)
     if sha is None:
         return iid
+    # the owner's chat or GitHub pick in `ask answer`'s relay shape is the owner's whichever commit carries it: /finish's
+    # curation recommits it under an agent's trailer and drops `Ask-Answered:` (relay-lost-on-curate, 2026-12-18). Any
+    # other shape, or another name, is still judged by its commit below. getattr: an older keel has no owner_relay
+    # other: a page Save by a viewer who is not the owner stays refused, whatever its text (the landing review)
+    owner_relay = getattr(keel(), "owner_relay", None)
+    if owner_relay and owner_relay(fold(it.get("answer"))) and not keel().plumbed_by_other(body):
+        return None
     lines = ASK_ANSWERED_LINE_RE.findall(body)
     named = [m.groups() for m in (ASK_ANSWERED_RE.match(l) for l in lines) if m]
     agent = bool(keel().AGENT_TRAILER_RE.search(body))
@@ -5149,7 +5160,7 @@ def answer(wt, branch, session, doc=None, item=None, want=None):
         print("build-review: %s %s" % (rel, why), file=sys.stderr)
         return 2
     # who wrote the pick (rabbit-holes S7, D9-A): the stop waits for the owner's word, so a builder's own commit of a
-    # pick, or a relay of another item, is no answer; exit 2 as an unanswered question
+    # pick, or a relay of another item, is no answer (bar the owner's relay line, answer_source); exit 2 as unanswered
     why = answer_source(wt, rel, branch, hit, it)
     if why:
         print("build-review: %s %s" % (rel, why), file=sys.stderr)
@@ -7337,7 +7348,7 @@ def parked(wt, branch, session="", repo=None, vendor=False):
             rel, it["id"], letter if cls == "letter" else cls), file=sys.stderr)
         return 2
     # who wrote the pick, as the Redesign? road asks (answer_source): a fix round past the cap is a person's word, so
-    # a builder's own commit of a pick is no answer (round 2's verifier)
+    # a builder's own commit of a pick is no answer (round 2's verifier; bar the owner's relay line, answer_source)
     iid, title = it["id"], it.get("title")
     taken = park_taken(wt, branch, rel, iid, kind, bool(session))
     if not taken:

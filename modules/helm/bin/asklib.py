@@ -928,6 +928,21 @@ def said_by_owner(line):
     return bool(who and owner_viewer(who))
 
 
+def owner_relay_line(line):
+    """Whether line is the owner's own pick relayed from chat or GitHub in the shape `ask answer --from <owner> --source
+    "<owner>, chat"` (or its documented `"<owner>'s GitHub"`) writes: `Relayed from <owner> (<owner>, chat, <date>):
+    <answer>`. Such a line is the owner's whichever commit carries it, so a finish's history rewrite, which moves it
+    under an agent's trailer, leaves it answered (relay-lost-on-curate: the commit judge, build-review's answer_source,
+    read it as no answer and asked the owner to pick again). Kept to that shape on purpose: another `who`, another route
+    (the form, a signed tab or board), the name in the source alone, or a missing date is False, and such an answer
+    stays judged by its commit as before. The trade, the owner's word of 2026-12-18: the line is believed on its text,
+    so a builder that types it by hand is believed too, though `ask answer` refuses an owner route from an unattended
+    caller (owner_route_refusal); the commit no longer proves who chose."""
+    own = re.escape(owner())
+    return bool(re.match(r"^Relayed from %s \(%s(?:,|'s|\u2019s) (?:chat|github), \d{4}-\d{2}-\d{2}\): \S" % (own, own),
+                         " ".join(str(line or "").split()), re.I))
+
+
 _BEFORE_H2 = {"standing_manager": "standing_skipper", "manager_dir": "skipper_dir",
               "peer_manager": "peer_skipper", "manager_state": "skipper_state"}
 

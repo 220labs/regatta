@@ -1955,6 +1955,13 @@ assert asklib.said_by_owner("Relayed from skipper (%s, board, 2026-11-22): A" % 
 assert asklib.said_by_owner("Relayed from skipper (skipper, 2026-11-22): A") is False
 assert asklib.said_by_owner("Relayed from Sam (Sam, board (signed), 2026-11-22): A") is True
 assert asklib.said_by_owner("A — plain") is None
+# owner_relay_line (relay-lost-on-curate): the owner's chat or GitHub pick in `ask answer`'s exact shape, nothing wider
+assert asklib.owner_relay_line("Relayed from %s (%s, chat, 2026-12-16): C" % (_own, _own))
+assert asklib.owner_relay_line("Relayed from %s (%s, GitHub, 2026-12-16): C" % (_own, _own))
+assert asklib.owner_relay_line("Relayed from %s (%s's GitHub, 2026-12-16): C" % (_own, _own))   # ask's documented spelling
+assert not asklib.owner_relay_line("Relayed from skipper (%s, chat, 2026-12-16): C" % _own)   # another who
+assert not asklib.owner_relay_line("Relayed from %s (%s, form, 2026-12-16): C" % (_own, _own))   # another route
+assert not asklib.owner_relay_line("Relayed from %s (%s, chat): C" % (_own, _own)) and not asklib.owner_relay_line("C")
 assert asklib.typed_board_source("skipper, board") and asklib.typed_board_source("Sam , Board ") and not asklib.typed_board_source("Sam, board (signed)")
 _cfg = Path(os.environ["REGATTA_CONFIG"]).resolve()
 assert str(_cfg).startswith(str(work.resolve().parent)), _cfg   # the suite's own config dir, never a caller's

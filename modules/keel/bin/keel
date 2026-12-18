@@ -438,6 +438,15 @@ def taken_answer(ans):
     return fn is not None and fn(ans or "") is False
 
 
+def owner_relay(ans):
+    """Whether an answer is the owner's chat or GitHub pick in `ask answer`'s relay shape (asklib's owner_relay_line),
+    which counts as the owner's whichever commit carries it after a rewrite (relay-lost-on-curate). False without helm's
+    asklib, or with an older one that lacks the test: the answer is then judged by its commit, as before."""
+    lib = _asklib()
+    fn = getattr(lib, "owner_relay_line", None) if lib is not None else None
+    return bool(fn and fn(ans or "") is True)
+
+
 def relayed_take(ans):
     """A `Relayed from …` answer (helm's RELAYED_ANSWER) somebody other than the owner gave: taken_answer's relay half,
     never keel yolo's or a chat tap's line. Without helm's asklib a relay reads as the owner's (taken_answer)."""
