@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `limit`: a change to a host's owner row no longer misses its builder rows silently (limit-builder-rows). After a
+  `set` or `unset`, each builder row (`<host>-gpt`, `<host>-agy`, or a legacy `-codex`, `-antigravity` row the fleet has not moved yet: the core's builder row table, bar claude's reserved `-cc`)
+  that reads another word-valued (not numeric: a cap differs per row on purpose) value for the same key and word is named on stderr with its value, its last change (when, by whom,
+  old → new, why) and the command that aligns it; `--with-builders` writes the same change to those rows in the same
+  call, each with the same `--why`, and says a builder row the registry knows with no road from here (exit 3). `get` and
+  `list --on H` show H's builder rows beside it. Why: the `wharf-runs/start-floor` of a host and its builder rows was set
+  to force on 2026-11-14 and the owner row alone lifted on 2026-11-23, so that host's agy and Codex builders refused
+  every build below force for 25 days. Cases: `tests/limit.sh`, "builder rows".
 - `bin/hand`: a step made where sessions run as another user than the owner's terminal is found (logbook issue
   [hand-other-user]). `regatta/hand-dir` names a shared folder (its group both users', 2770, files 0660); a step made there
   hands a line carrying `--in <folder>`, so the owner's run reads the session's folder whatever its own config says, and the

@@ -906,6 +906,92 @@ out=$("$L" limit set --why t run-cap peer-b:4 2>&1); rc=$?
 check "$rc:$(printf '%s\n' "$out" | grep -c 'predates this key and reads no value for it')" "3:1" "a peer whose limits file predates a newly added key says it reads no value for it, not refused (nor that it reads the config)"
 rm -f "$T/peer-b/home"; rm_own "$T/peer-b/live" "$T/old-pair" "$C/live/lighthouse" "$H"
 
+echo "limit: builder rows (limit-builder-rows)"
+# host-a's builder users are rows of their own, host-a-gpt and host-a-agy, each with its own config dir; a key
+# set on the owner row alone left them as they were (wharf-runs/start-floor, 2026-11-14 to 12-09)
+mkdir -p "$T/cx/wharf-runs" "$T/ag/wharf-runs" "$T/cx-home" "$T/ag-home"
+cat > "$T/ssh-rows" <<'EOF'
+#!/bin/sh
+while [ "$1" = -o ]; do shift 2; done
+[ "$1" = -- ] && shift
+alias="$1"; shift
+case "$alias" in
+  alias-cx) HOME="$T_ROWS/cx-home" REGATTA_CONFIG="$T_ROWS/cx" exec /bin/sh -c "$1" ;;
+  alias-ag) HOME="$T_ROWS/ag-home" REGATTA_CONFIG="$T_ROWS/ag" exec /bin/sh -c "$1" ;;
+  *) echo "ssh: connect to host $alias port 22: Connection refused" >&2; exit 255 ;;
+esac
+EOF
+chmod +x "$T/ssh-rows"
+SAVED_SSH="$REGATTA_SSH"; export REGATTA_SSH="$T/ssh-rows" T_ROWS="$T"
+printf 'host-a-gpt:alias-cx\nhost-a-agy:alias-ag\n' > "$C/wharf-runs/ssh"
+rm_own "$C/live/wharf-runs"
+floor() { cat "$1/live/wharf-runs/start-floor" 2>/dev/null | tr '\n' ' ' || echo none; }
+nofloor() { [ -e "$1/live/wharf-runs/start-floor" ] && echo there || echo none; }
+out=$("$L" limit set start-floor '*:force' --on host-a --with-builders --why 'seed: force on the row and its builders' 2>&1); rc=$?
+check "$rc:$(floor "$C")$(floor "$T/cx")$(floor "$T/ag")" "0:*:force *:force *:force " "--with-builders writes the owner row and both builder rows, each its own live layer"
+check "$(printf '%s\n' "$out" | grep -c 'still reads')" 0 "  the rows agree: no warning"
+check "$(cat "$T/cx-home/.local/state/regatta/limits.jsonl" "$T/ag-home/.local/state/regatta/limits.jsonl" | grep -c 'seed: force on the row and its builders')" 2 "  each row's history holds the same --why"
+out=$("$L" limit set start-floor '*:low' --on host-a --why 'lift the floor' 2>&1); rc=$?
+check "$rc:$(floor "$C")$(floor "$T/cx")$(floor "$T/ag")" "0:*:low *:force *:force " "an owner row set alone: the builder rows keep their value"
+check "$(printf '%s\n' "$out" | grep -c '^regatta limit: builder row host-a-\(gpt\|agy\) still reads force for wharf-runs/start-floor for \*, not low as host-a does now')" 2 \
+  "  one line per builder row: its value, and the owner row's"
+check "$(printf '%s\n' "$out" | grep 'builder row host-a-gpt still reads' | grep -c 'last changed .* ago) by host-a, no session: low → force — seed: force on the row and its builders; to align it: ')" 1 \
+  "  with its last change: when, by whom, old → new and why"
+cmd=$(printf '%s\n' "$out" | sed -n 's/.*to align it: //p' | grep -- '--on host-a-gpt')
+check "$cmd" "regatta limit set wharf-runs/start-floor '*:low' --on host-a-gpt --why 'align builder row host-a-gpt with host-a'" "  and the command that aligns it"
+# the printed command, run as printed (the core's shim stands in for `regatta`)
+out=$(eval "\"\$L\" ${cmd}" 2>&1); rc=$?
+check "$rc:$(floor "$T/cx")$(floor "$T/ag")" "0:*:low *:force " "the printed command runs, and the row reads the owner row's value"
+check "$(printf '%s\n' "$out" | grep -c 'still reads')" 0 "  setting a builder row asks nothing of its own builder rows"
+out=$("$L" limit set start-floor '*:low' --on host-a --why 'again' 2>&1)
+check "$(printf '%s\n' "$out" | grep -c 'builder row host-a-agy still reads force')" 1 "a set that changes nothing still names the row left behind"
+check "$(printf '%s\n' "$out" | grep -c 'builder row host-a-gpt')" 0 "  and not the one that agrees"
+out=$("$L" limit set start-floor '*:normal' --on host-a --with-builders --why 'all three' 2>&1); rc=$?
+check "$rc:$(floor "$C")$(floor "$T/cx")$(floor "$T/ag"):$(printf '%s\n' "$out" | grep -c 'still reads')" "0:*:normal *:normal *:normal :0" \
+  "--with-builders over rows that disagreed brings them to the value: no warning"
+out=$("$L" limit set start-floor '*:high' --on host-a-gpt --why 'a builder row alone' 2>&1)
+check "$(printf '%s\n' "$out" | grep -c 'still reads')" 0 "a builder row set on its own warns of nothing: it has no builder rows"
+# an unset on the owner row, a builder row still holding a live line: the aligning command is an unset
+out=$("$L" limit unset start-floor '*' --on host-a --why 'back to the config' 2>&1); rc=$?
+check "$rc:$(nofloor "$C")" "0:none" "unset on the owner row"
+check "$(printf '%s\n' "$out" | grep -c 'builder row host-a-gpt still reads high for wharf-runs/start-floor for \*, not low as host-a does now')" 1 \
+  "  the builder row left on high is named against the config's low"
+check "$(printf '%s\n' "$out" | sed -n 's/.*to align it: //p' | grep -c "^regatta limit unset wharf-runs/start-floor '\*' --on host-a-\(gpt\|agy\) --why ")" 2 \
+  "  and the command is an unset, the owner row holding no live line"
+printf '*:force\n' > "$C/live/wharf-runs/start-floor"
+out=$("$L" limit unset start-floor '*' --on host-a --with-builders --why 'all three back' 2>&1); rc=$?
+check "$rc:$(nofloor "$C")$(nofloor "$T/cx")$(nofloor "$T/ag"):$(printf '%s\n' "$out" | grep -c 'still reads')" "0:nonenonenone:0" "unset --with-builders takes the value from each row"
+# a word of a provider key: antigravity's own floor, and a read of the rows
+"$L" limit set start-floor 'agy:high' --on host-a --with-builders --why 'one provider' > /dev/null 2>&1
+check "$(floor "$T/cx")" "antigravity:high " "a provider key's word goes to the builder rows as its own line, the alias normalized"
+check "$("$L" limit get start-floor --on host-a 2>/dev/null | awk '{print $2}' | tr '\n' ' ')" "host-a host-a-gpt host-a-agy " \
+  "get --on host-a shows the owner row and each builder row"
+check "$("$L" limit get start-floor --on host-a-gpt 2>/dev/null | awk '{print $2}' | tr '\n' ' ')" "host-a-gpt " "  a builder row asked for by name: itself only"
+check "$("$L" limit list --on host-a 2>/dev/null | grep -c '^wharf-runs/start-floor .*host-a-agy')" 1 "  list --on shows them too"
+"$L" limit unset start-floor antigravity --on host-a --with-builders --why 'clean up' > /dev/null 2>&1
+# a host key: each builder row's own line
+"$L" limit set run-cap 4 --on host-a --with-builders --why 'caps' > /dev/null 2>&1
+check "$(cat "$T/cx/live/wharf-runs/run-cap" "$T/ag/live/wharf-runs/run-cap" | tr '\n' ' ')" "host-a-gpt:4 host-a-agy:4 " "a host key: each builder row gets a line of its own name"
+# a number differs per row on purpose: a cap set on the owner row warns of nothing, a floor (a word) still does
+out=$("$L" limit set run-cap 6 --on host-a --why 'owner cap' 2>&1)
+check "$(printf '%s\n' "$out" | grep -c 'still reads'):$(cat "$T/cx/live/wharf-runs/run-cap")" "0:host-a-gpt:4" "a run-cap set on the owner row: no warning, the builder row's cap kept"
+"$L" limit set start-floor '*:force' --on host-a --with-builders --why 'seed' > /dev/null 2>&1
+out=$("$L" limit set start-floor '*:low' --on host-a --why 'lift' 2>&1)
+check "$(printf '%s\n' "$out" | grep -c 'still reads force for wharf-runs/start-floor')" 2 "  a start-floor set on the owner row still names both builder rows"
+"$L" limit unset start-floor '*' --on host-a --with-builders --why 'tidy' > /dev/null 2>&1
+"$L" limit unset run-cap --on host-a --with-builders --why 'caps off' > /dev/null 2>&1
+# a builder row the registry knows with no road from here: said, exit 3, the others written
+printf 'host-a-gpt:alias-cx\n' > "$C/wharf-runs/ssh"
+mkdir -p "$C/lighthouse"; printf 'host-a\nhost-a-agy\n' > "$C/lighthouse/hosts"
+out=$("$L" limit set start-floor '*:force' --on host-a --with-builders --why 'one row has no road' 2>&1); rc=$?
+check "$rc:$(floor "$C")$(floor "$T/cx")" "3:*:force *:force " "a builder row with no road: the others are written, exit 3"
+check "$(printf '%s\n' "$out" | grep -c 'no road to builder row host-a-agy')" 1 "  and the row is named"
+"$L" limit unset start-floor '*' --on host-a --with-builders --why 'tidy' > /dev/null 2>&1
+check "$("$L" limit get start-floor --on host-a 2>&1 | grep -c 'builder row host-a-agy has no road from here')" 1 "get says a builder row it cannot read"
+check "$("$L" limit set --with-builders --why x check-timeout 5 --repo . 2>&1 | grep -c 'goes with a host')" 1 "--with-builders on a repository limit is refused"
+rm_own "$C/lighthouse/hosts" "$C/live/wharf-runs" "$T/cx" "$T/ag" "$T/cx-home" "$T/ag-home" "$T/ssh-rows"
+printf 'peer-b:alias-b\npeer-c:alias-c\n' > "$C/wharf-runs/ssh"; export REGATTA_SSH="$SAVED_SSH"
+
 python3 "$M/tests/limit_groups.py" "$M" "$T"
 check "$?" 0 "group directives, bands, project values and flat preset writes"
 
