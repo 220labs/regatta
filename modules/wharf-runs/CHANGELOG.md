@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- builder-key-hint (2026-12-18): Mac builder-host's missing sink-key hints resolve the owner's shared `.env`
+  links and name the per-host sibling when present, falling back to the original shared path. Both make and
+  check use the same hint; file contents and stdin key ingestion are unchanged.
+
 - backlog-flow S2 (2026-12-18): dispatch's filing line in the build loop's prompt says a small defect in a file the
   branch changed is fixed in the round's own fix commit, never filed, and names each filed issue as
   `next: desk — issue [<key>] checked: todo-md file → filed`, never an `ask?`. The fix-here clause holds only while a
