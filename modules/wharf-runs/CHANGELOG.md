@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- seeds-skip-backups (2026-12-18, logbook #3014): `pickup seeds` no longer lists a backup branch as a seed
+  (names ending `-raw`, `-prerebase`, `-pre-reset`, `-local-pre-reset` or `-stale-<sha>`, each with an optional
+  `-N`): a copy of a seed's tip passes the seed test, so `seeds --open` tried a tab on each. Within one run a
+  `code -n` that showed no window is not tried again for the same folder, so later rows no longer wait
+  `PICKUP_VSCODE_WAIT` (20 s) each. Case in `test_pickup.sh`.
 - covers-lines-dropped (2026-12-18): run-vendor's prepare keeps a build's `Covers:`, `Duplicate:` and `Left:` lines
   in its curated message, in the key form `Covers: issue [<key>]` the publish gate's message scan passes
   (`vendor_claims`, a ref's key read from the brief), and the lander's size cap (`fix_riders`) counts a key-form

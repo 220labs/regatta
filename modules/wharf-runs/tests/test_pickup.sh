@@ -1383,6 +1383,16 @@ has "$T/out" "prompt=%2Fpickup%20%27claude%2F$HN%2F$TODAY-phi%27%20--fresh" "…
 check "$(P seeds --mine --no-fetch)" 0 "seeds --mine from a session that seeded nothing"
 has "$T/out" "no seed waiting from this session" "…says so"
 
+echo "backup branches are no seeds (seeds-skip-backups): a copy of a seed's tip passes the seed test, its name does not"
+for sfx in -raw -prerebase -pre-reset -local-pre-reset -local-pre-reset-2 -stale-8ed35c6; do git -C "$R" branch "$SN$sfx" "$SN"; done
+check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_NO_START=1 P seeds --mine --open --no-fetch)" 0 "seeds --mine --open with a backup of omega beside it"
+has "$T/out" "seed omega · $SN in demo" "…the real seed is still listed"
+hasnt "$T/out" "$SN-" "…no backup of it is, whatever its suffix"
+hasnt "$T/out" "$SN-prerebase" "…not the -prerebase one"
+check "$(CLAUDE_CODE_SESSION_ID=$Q P seeds --mine --no-fetch)" 0 "seeds --mine, no --open"
+hasnt "$T/out" "$SN-" "…lists no backup either"
+for sfx in -raw -prerebase -pre-reset -local-pre-reset -local-pre-reset-2 -stale-8ed35c6; do git -C "$R" branch -D -q "$SN$sfx"; done
+
 echo "seeds started elsewhere — a WIP: PR, nothing committed (docs/record/branch-reaping-2026-10-04.md E3)"
 cp "$PICKUP_PRS" "$T/prs.saved"
 python3 - "$PICKUP_PRS" "claude/$HN/$TODAY-phi" <<'PY'

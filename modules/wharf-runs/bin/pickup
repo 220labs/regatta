@@ -2084,6 +2084,9 @@ except ValueError:
     WINDOW_WAIT = 20
 
 
+_NO_WINDOW = set()   # what `code -n` was given and showed no window for, in this run
+
+
 def vscode_target(root, notes, dry, me=None, exact=False):
     return _vscode_target(root, notes, dry, me, exact)[0]
 
@@ -2129,9 +2132,15 @@ def _vscode_target(root, notes, dry, me=None, exact=False):
         return "<its id once open>", opened_first
     # -n: with window.openFoldersInNewWindow off, a bare `code <dir>` swaps the focused window's
     # folder — possibly the window of the session running this (review 2026-10-14)
+    # a walk (`seeds --open`) asks once per row: a folder whose `code -n` showed no window a moment ago gets none
+    # again, and the row says so at once instead of waiting WINDOW_WAIT s more (seeds-skip-backups)
+    if str(what) in _NO_WINDOW:
+        notes.append(f"⚠ `code -n {what}` showed no window earlier in this run: not tried again")
+        return None, None
     r = run([cli, "-n", str(what)])
     window = None if r.returncode else poll_window(root, exact or not ws)
     if not window:
+        _NO_WINDOW.add(str(what))
         notes.append(f"⚠ `code -n {what}` " + (f"failed ({short(r.stderr, 100)})" if r.returncode else
                      f"opened no window whose id could be read in {WINDOW_WAIT} s"))
         return None, None
@@ -5468,6 +5477,13 @@ def cmd_restamp(root, me, args, repo_given):
     print(f"restamped {rpath} on {name}: the {len(delta.splitlines())} line(s) added to {brief} leaving {scope} are "
           f"{said}; {state}" + "".join(f"\n  {n}" for n in notes))
 
+# What /finish and the rescue roads name a branch they keep a copy on: <branch>-raw (finish step 8),
+# -prerebase, -pre-reset / -local-pre-reset[-N] (autofinish-run's settle) and -stale-<head7> (a stale
+# copy of another host's put). A copy of a seed's tip passes every structural test for a seed (all its
+# commits are `Seed:` ones, the brief in its diff), so the name is the only thing that tells it apart.
+BACKUP_NAME = re.compile(r"-(?:raw|prerebase|pre-reset|local-pre-reset|stale-[0-9a-f]{7,40})(?:-\d+)?$")
+
+
 def cmd_seeds(roots, me, args):
     """Seeds no session has started (no session linked, no worktree). --mine: those this
     session seeded. --open: D2 (c) — /finish opens a tab for each, as `seed` did."""
@@ -5480,6 +5496,8 @@ def cmd_seeds(roots, me, args):
             s = b["seed"]
             if b["status"] != "open" or not s or b["sessions"] or b["worktree"] or seed_started(b):
                 continue  # started elsewhere: /finish must not open a second tab for it
+            if BACKUP_NAME.search(b["name"]):
+                continue  # a copy a finish or a rescue kept of a seed's tip: no work to start (seeds-skip-backups)
             if args.mine and f"/{me['id'][:8]} " not in (s["by"] or ""):
                 continue
             found += 1
