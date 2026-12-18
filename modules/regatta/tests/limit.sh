@@ -991,6 +991,24 @@ check "$rc:$(printf '%s\n' "$out" | grep -c 'builder row')" "0:0" "a helm key se
 "$L" limit unset helm/adopt --on host-a --why 'tidy' > /dev/null 2>&1
 "$L" limit unset start-floor '*' --on host-a --with-builders --why 'tidy' > /dev/null 2>&1
 "$L" limit unset run-cap --on host-a --with-builders --why 'caps off' > /dev/null 2>&1
+# a row whose fleet name and own name differ (builder-short-names mid-move, logbook #3041): the fleet's ssh line names
+# host-a-gpt while the builder's readers take host-a-codex from its wharf-runs/host, so a host key's line is written,
+# read back and compared under host-a-codex, the line the builder reads
+printf 'host-a-codex\n' > "$T/cx/wharf-runs/host"
+out=$("$L" limit set claim-floor high --on host-a --with-builders --why 'mid-move' 2>&1); rc=$?
+check "$rc:$(cat "$T/cx/live/wharf-runs/claim-floor" | tr '\n' ' ')$(cat "$T/ag/live/wharf-runs/claim-floor" | tr '\n' ' ')" \
+  "0:host-a-codex:high host-a-agy:high " "a host key --with-builders: the renamed row's line under the name its wharf-runs/host gives"
+check "$(printf '%s\n' "$out" | grep -c 'builder row host-a-gpt reads its host lines as host-a-codex (its wharf-runs/host): written under that name')" 1 \
+  "  the two names said"
+out=$("$L" limit set claim-floor low --on host-a --why 'owner alone' 2>&1)
+check "$(printf '%s\n' "$out" | grep -c 'builder row host-a-gpt still reads high for wharf-runs/claim-floor, not low as host-a does now')" 1 \
+  "  the drift check compares the line the builder reads, not one under its fleet name (none: the default, low)"
+cmd=$(printf '%s\n' "$out" | sed -n 's/.*to align it: //p' | grep -- '--on host-a-gpt')
+out=$(eval "\"\$L\" ${cmd}" 2>&1); rc=$?
+check "$rc:$(cat "$T/cx/live/wharf-runs/claim-floor" | tr '\n' ' ')" "0:host-a-codex:low " "  its align command, run as printed, lands on that line too"
+"$L" limit unset claim-floor --on host-a --with-builders --why 'tidy' > /dev/null 2>&1
+check "$(cat "$T/cx/live/wharf-runs/claim-floor" 2>/dev/null | wc -l | tr -d ' ')" 0 "  and an unset --with-builders takes it away"
+rm -f "$T/cx/wharf-runs/host"
 # a builder row the registry knows with no road from here: said, exit 3, the others written
 printf 'host-a-gpt:alias-cx\n' > "$C/wharf-runs/ssh"
 mkdir -p "$C/lighthouse"; printf 'host-a\nhost-a-agy\n' > "$C/lighthouse/hosts"

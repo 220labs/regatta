@@ -1337,11 +1337,18 @@ def lock_here():
     return fh
 
 
+def reader_of(spec: dict, h: str, w: "str | None") -> str:
+    """The name host H's reader looks a line up by, for plan word W: a host key's W where it names one (a builder row's
+    own name may differ from the fleet's, reader_names), else H."""
+    return w if spec["shape"] == "host" and w not in (None, "*") else h
+
+
 def value_for(spec, h, w, layer, base):
     """What host H's reader takes for word W (None for a plain key) from LAYER over BASE: a login key's own line,
-    else its `*:` line, else none; any other key as effective() reads it."""
+    else its `*:` line, else none; any other key as effective() reads it. A host key's W is the name the reader looks
+    its line up by: H's own, or a builder row's `wharf-runs/host` where it differs (reader_names)."""
     if spec["shape"] not in WORD_SHAPES:
-        return effective(spec, h, layer, base)[0]
+        return effective(spec, reader_of(spec, h, w), layer, base)[0]
     ents = common.config_entries(target_merge(spec, layer, base) or [])
     for want in (w, "*"):
         for x, v in ents:
@@ -1488,8 +1495,8 @@ def verify(key, spec, plan, fl, done):
         if h in done and line is not None:
             by.setdefault(h, []).append((w, line))
     for h, items in by.items():
-        try:
-            ans = reads(h, fl[h], [(key, spec, w if spec["shape"] in WORD_SHAPES else None) for w, _ in items])
+        try:   # a host key's reader is asked as the name its line was written under (a builder row's own, reader_names)
+            ans = reads(reader_of(spec, h, items[0][0]), fl[h], [(key, spec, w if spec["shape"] in WORD_SHAPES else None) for w, _ in items])
         except OSError as e:
             print("regatta limit: %s on %s: written, but its reader could not be asked (%s)" % (key, h, e),
                   file=sys.stderr)
@@ -1526,6 +1533,42 @@ def add_builders(spec, fl, plan):
             held.add((b, wb))
             out.append((b, wb, "%s:%s" % (b, word_of(line)[1]) if line is not None and spec["shape"] == "host" else line))
     return out, gone
+
+
+HOST_KEY = "wharf-runs/host"   # a builder user's own row name, which builder-host make writes and host_name() reads first
+
+
+def own_name(got: dict, h: str) -> str:
+    """The name a host's readers take as their own from read_host_keys' answer GOT: its `wharf-runs/host`, else H."""
+    layer, base = got.get(HOST_KEY) or (None, None)
+    return norm_host((base or layer or [""])[0]) or h
+
+
+def reader_names(spec: dict, fl: dict, plan: list) -> list:
+    """PLAN with each builder row's host-key line under the name its reader looks it up by. A host key's line is
+    `<host>:<value>` and a builder user's readers (dispatch, the queue's claim, headroom, the drain) take their host
+    from its own `wharf-runs/host`, not from the fleet's ssh line: while a row is renamed (builder-short-names) the
+    two can differ, and a line written under the fleet's name was one the builder never read (logbook #3041). One
+    read of that key per builder row; a row it cannot reach keeps the fleet's name, and apply says it unreached. A
+    rename is said on stderr. Any other shape, an owner row and a `*:` line pass as they are."""
+    if spec["shape"] != "host":
+        return plan
+    out, names = [], {}
+    for h, w, line in plan:
+        if w == h and is_builder_row(h):
+            if h not in names:
+                try:
+                    names[h] = own_name(read_host_keys(h, fl[h], [HOST_KEY]), h)
+                except OSError:
+                    names[h] = h
+                if names[h] != h:
+                    say("regatta limit: builder row %s reads its host lines as %s (its wharf-runs/host): written "
+                        "under that name" % (h, names[h]))
+            w = names[h]
+            if line is not None:
+                line = "%s:%s" % (w, word_of(line)[1])
+        out.append((h, w, line))
+    return out
 
 
 def has_line(spec, layer, w):
@@ -1575,12 +1618,14 @@ def builder_drift(key, spec, fl, plan, done):
         # above, before any builder row is read over ssh (the landing review)
         ov = value_for(spec, h, w, layer, base)
         for b in builders:
-            wb = b if spec["shape"] == "host" else w
             try:
-                bl, bb = read_host(b, fl[b], key)
+                # a host key's line is looked up by the builder's own name, read in the same ssh (reader_names)
+                got = read_host_keys(b, fl[b], [key, HOST_KEY] if spec["shape"] == "host" else [key])
             except OSError as e:
                 say("regatta limit: %s on builder row %s of %s not read (%s): it may differ" % (key, b, h, e))
                 continue
+            bl, bb = got[key]
+            wb = own_name(got, b) if spec["shape"] == "host" else w
             bv = value_for(spec, b, wb, bl, bb)
             if canon(bv) == canon(ov):
                 continue
@@ -1604,9 +1649,10 @@ def cmd_set(a, tab):
     gone = []
     if a.with_builders:
         plan, gone = add_builders(spec, fl, plan)
+    plan = reader_names(spec, fl, plan)
     refused = []
     for h, w, line in plan:
-        why = trial(key, spec, h, line)
+        why = trial(key, spec, reader_of(spec, h, w), line)
         if why:
             refused.append("%s on %s: %s" % (line, h, why))
     if refused:
@@ -1681,6 +1727,7 @@ def cmd_unset(a, tab):
     gone = []
     if a.with_builders:
         plan, gone = add_builders(spec, fl, plan)
+    plan = reader_names(spec, fl, plan)
     held, skip, overrode = guard(key, spec, fl, plan, "unset", a.over)
     if held:
         return held
@@ -1719,9 +1766,9 @@ def cmd_preset(a: argparse.Namespace, tab: dict) -> int:
         arg = argparse.Namespace(**vars(a))
         arg.values = ["%s:%s" % (a.project or "*", value) if spec["shape"] == "project" else value]
         arg.quiet_all = n > 0   # `--all is …` once per preset, not once per key
-        plan = plan_set(arg, key, spec, fl)
-        for h, _, line in plan:
-            why = trial(key, spec, h, line)
+        plan = reader_names(spec, fl, plan_set(arg, key, spec, fl))
+        for h, w, line in plan:
+            why = trial(key, spec, reader_of(spec, h, w), line)
             if why:
                 raise Usage("preset %s: %s on %s: %s; nothing written" % (a.name, key, h, why))
         # Keep only entries whose own source needs changing, before the history guard judges them: a kept entry
