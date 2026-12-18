@@ -72,13 +72,13 @@ try:
     def branch(topic):
         return "claude/h/2026-11-28-" + topic
 
-    def wt(topic, change):
-        """A worktree on `topic`'s branch, CHANGE(path) applied and committed."""
+    def wt(topic, change, subject="work: "):
+        """A worktree on `topic`'s branch, CHANGE(path) applied and committed (SUBJECT, then the topic)."""
         w = repo / ".claude" / "worktrees" / topic
         git(repo, "worktree", "add", "-q", str(w), "-b", branch(topic), "main")
         change(w)
         git(w, "add", "-A")
-        git(w, "commit", "-qm", "work: " + topic)
+        git(w, "commit", "-qm", subject + topic)
         return w
 
     def add_line(rel, text="two\n"):
@@ -158,7 +158,7 @@ try:
     print("the size cap grows by one fix's cap for each rider the fix names fixed (the issue loop's S23)")
     reg(work={"repos": [R], "ops_mode": "yolo"})
 
-    def riders(topic, lines, *names, carried=None, key=True, curate=False, ref="example/logbook"):
+    def riders(topic, lines, *names, carried=None, key=True, curate=False, ref="example/logbook", keyform=False):
         """A fix of LINES inserted lines whose commit message names NAMES on `Covers:` lines, its seed brief carrying
         CARRIED (NAMES by default; None writes no brief) on `Rider:` lines; with CURATE, squashed as /finish curates it,
         the brief dropped and kept on `<branch>-raw` alone."""
@@ -166,7 +166,8 @@ try:
         tag = (lambda n: " [k%d]" % n) if key else (lambda n: "")
         brief = "docs/handoff/2026-11-28-%s.md" % topic
         w = wt(topic, lambda w: write(w, brief, "Task: Fix example/logbook#1\n" + "".join(
-            "Rider: %s#%d%s\n" % (ref, n, tag(n)) for n in carried)) if carried != () else write(w, "docs/a.md", "seed\n"))
+            "Rider: %s#%d%s\n" % (ref, n, tag(n)) for n in carried)) if carried != () else write(w, "docs/a.md", "seed\n"),
+               subject="Seed: ")
         (w / "src/x.py").open("a").write("y\n" * lines)
         git(w, "commit", "-qam", "fix: the parser\n\n" + "".join("Covers: %s#%d%s\n" % (ref, n, tag(n)) for n in names))
         if curate:
@@ -175,7 +176,7 @@ try:
             git(w, "rm", "-q", "--cached", brief)
             (w / brief).unlink()
             git(w, "commit", "-qm", "fix: the parser, curated\n\n" + "".join(
-                "Covers: %s#%d%s\n" % (ref, n, tag(n)) for n in names))
+                ("Covers: issue [k%d]\n" % n) if keyform else ("Covers: %s#%d%s\n" % (ref, n, tag(n))) for n in names))
         return w
 
     def capped(w, cap, label):
@@ -201,6 +202,32 @@ try:
         check(af.handed_held(R, str(keyless), MAIN), None, "a keyless rider's `Covers:` line, the Rider line's text, counts")
         curated = riders("bl-bug-50-curated", af.FIX_MAX_INSERTED + 50, 51, curate=True)
         check(af.handed_held(R, str(curated), MAIN), None, "a curated fix: its brief read from the `-raw` backup")
+        kf = riders("bl-bug-52-keyform", af.FIX_MAX_INSERTED + 50, 53, curate=True, keyform=True)
+        check(af.handed_held(R, str(kf), MAIN), None,
+              "  a curated commit's key-form `Covers: issue [<key>]` counts through the brief's Rider line of that key")
+        rnd = riders("bl-bug-57-round", af.FIX_MAX_INSERTED + 50, 58, curate=True, keyform=True)
+        write(rnd, "docs/handoff/2026-11-29-bl-bug-57-round.md", "# round\n\n## Fix round 2026-11-29\n")
+        git(rnd, "add", "-A")
+        git(rnd, "commit", "-qm", "Docs: the fix round's brief")
+        check(af.handed_held(R, str(rnd), MAIN), None,
+              "  a later fix round's brief (no Rider: line) leaves the seed's riders read from `-raw`")
+        rst = riders("bl-bug-60-restore", af.FIX_MAX_INSERTED + 50, 61, carried=(62,))
+        rb = "docs/handoff/2026-11-28-bl-bug-60-restore.md"
+        git(rst, "rm", "-q", rb)
+        git(rst, "commit", "-qm", "Docs: the brief, removed by a preparation")
+        write(rst, rb, "Task: Fix example/logbook#1\nRider: example/logbook#61 [k61]\n")
+        git(rst, "add", "-A")
+        git(rst, "commit", "-qm", "Docs: the brief as the builder left it, restored")
+        capped(rst, "%d)" % af.FIX_MAX_INSERTED, "  a later re-add of the seed's own path is not the seed: its Rider grows nothing")
+        rp = riders("bl-bug-63-reprep", af.FIX_MAX_INSERTED + 50, 64, carried=(65,), curate=True, keyform=True)
+        git(rp, "branch", "-f", branch("bl-bug-63-reprep") + "-raw", "HEAD")   # a re-preparation: -raw holds no seed add
+        write(rp, "docs/handoff/2026-11-28-bl-bug-63-reprep.md", "Task: Fix example/logbook#1\nRider: example/logbook#64 [k64]\n")
+        git(rp, "add", "-A")
+        git(rp, "commit", "-qm", "Docs: restore the dispatch brief for a stopped build")
+        git(rp, "branch", "-f", branch("bl-bug-63-reprep") + "-raw", "HEAD")
+        capped(rp, "%d)" % af.FIX_MAX_INSERTED, "  a restored brief is no seed: a Rider line the builder added grows nothing")
+        unk = riders("bl-bug-54-keyunknown", af.FIX_MAX_INSERTED + 50, 55, carried=(56,), curate=True, keyform=True)
+        capped(unk, "%d)" % af.FIX_MAX_INSERTED, "  a key no Rider line of its brief names grows nothing")
         af.fix_logbook = lambda: None
         starts(af.handed_held(R, str(one), MAIN), "a fix over the size cap", "  the logbook key unread: it grows nothing")
         af.fix_logbook = lambda: "example/logbook"
@@ -349,6 +376,28 @@ try:
     check(rvm.build_verb(shim, vb), "fix", "a vendor build of a brief with an Issue: line is named fix-")
     vb.write_text("Task: Build S6\n")
     check(rvm.build_verb(shim, vb), "build", "  and any other brief build-")
+    # covers-lines-dropped: prepare's message keeps the build's bug lines in the key form the publish scan passes
+    vbrief = "Task: Fix o/log#5\nIssue: o/log#5 [lead-key]\nRider: o/log#6 [rider-a]\nRider: o/log#7 [rider-b]\n" \
+             "Rider: o/log#8 [rider-c]\nRider: o/log#9\n"
+    newest = "x\n\nLeft: o/log#8 — still broken after the round\nCovers: o/log#6 [rider-a] (half: Linux fails)\n"
+    oldest = ("y\n\nCovers: o/log#6 [rider-a]\nDuplicate: o/log#7 of o/log#5\nCovers: o/log#8 [rider-c]\n"
+              "Covers: o/log#9\n  Covers: o/log#2 [indented]\n")
+    got = sorted(rvm.vendor_claims([newest, oldest], vbrief))
+    check(got, ["Duplicate: issue [rider-b] of issue [lead-key]", "Left: issue [rider-c] — still broken after the round"],
+          "prepare keeps a build's bug lines in key form, each bug's newest word, keys read from the brief; a "
+          "qualified newest line decides its bug and keeps nothing, a keyless bug and an indented line are dropped")
+    check(rvm.vendor_claims(["z\n\nLeft: o/log#9 [left-k] — needs its own fix\n"]),
+          ["Left: issue [left-k] — needs its own fix"], "  a Left line keeps its why")
+    check(rvm.vendor_claims(["n\n\nLeft: o/log#8 [rc] — broke\n", "o\n\nCovers: o/log#8 [rider-c]\n"], vbrief),
+          ["Left: issue [rider-c] — broke"], "  a mistyped key on a newer line still names its ref's bug, by the brief's key")
+    check(rvm.vendor_claims(["n\n\nLeft: o/log#9 — regression\n", "o\n\nCovers: issue [k9]\n"], ""),
+          [], "  with no brief, a newer keyless word drops an older line whose key no ref places (fails closed)")
+    check(rvm.vendor_claims(["n\n\nLeft: o/log#9 — regression\n", "o\n\nCovers: issue [k9]\n"], "Rider: o/log#9 [k9]\n"),
+          ["Left: issue [k9] — regression"], "  with the brief, the newer keyless Left takes the older Covers back")
+    check(rvm.vendor_claims(["n\n\nLeft: o/log#9 — regression\n", "o\n\nCovers: o/log#9\n"], ""),
+          [], "  a newer line with no key anywhere decides its bug and keeps nothing")
+    check(rvm.vendor_claims(["n\n\nLeft: o/log#6, o/log#7 — both out of scope\n", "o\n\nCovers: o/log#7 [rider-b]\n"], vbrief),
+          ["Left: issue [rider-a], o/log#7 — both out of scope"], "  a Left naming two bugs takes back both")
     check(rw.why("demo", "", probe=True)["kind"], "probe", "a probe")
     check(rw.why("t", "Issue: " + "x\x07" * 150)["ref"], "x" * 150, "a ref drops control characters")
     check(len(rw.why("t", "Task: " + "y" * 500)["ref"]), rw.REF_MAX, "  and is cut to REF_MAX")

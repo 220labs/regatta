@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- covers-lines-dropped (2026-12-18): run-vendor's prepare keeps a build's `Covers:`, `Duplicate:` and `Left:` lines
+  in its curated message, in the key form `Covers: issue [<key>]` the publish gate's message scan passes
+  (`vendor_claims`, a ref's key read from the brief), and the lander's size cap (`fix_riders`) counts a key-form
+  `Covers:` line through the seed brief's `Rider:` line of that key, reading the seed's own brief (the first add by a
+  `Seed:` commit, from `<branch>-raw` first; a restored brief is no seed). dispatch's prepare prompt asks a Claude build for the key form.
 - landing-conflicts S1 (2026-12-16): `check --ci --ci-no-merge` now starts on a head behind `origin/main` unless
   GitHub reads the PR `DIRTY`, instead of refusing every moved main at the start. When the open PR already holds the
   local head, `check_ci.py` reads `mergeable_state` (retrying `UNKNOWN` twice as the ready road does) and fails with

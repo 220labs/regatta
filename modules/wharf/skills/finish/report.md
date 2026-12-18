@@ -71,9 +71,10 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 10, every r
      forward. A seed this session made in another repo (the conversation shows it): `--repo
      ~/projects/<repo>` instead, which prints its start line and opens nothing
    - commits from another session (`Claude-Session:` ≠ this one), if any
-   - a fix branch (topic `bl-bug-<n>`) whose brief carried `Rider:` lines (the issue loop's S23): every `Covers:`,
-     `Duplicate:` and `Left:` line its commits name (`git log main..<branch>-raw`), each at column 0 as written;
-     the desk closes each bug the merged body names `Covers:` or `Duplicate:` on the fix's proof
+   - a fix branch (topic `bl-bug-<n>`) whose brief carried `Rider:` lines (the issue loop's S23): which riders it
+     fixed, left or found duplicate, in words. The body's `Covers:`, `Duplicate:` and `Left:` lines are `pr ready`'s
+     (from the commits, `-raw`'s and the seed brief); the desk closes each bug the merged body names `Covers:` or
+     `Duplicate:` on the fix's proof (covers-lines-dropped)
    - what this branch **carries**: run `pr carried`; when it prints a `Carries:` line,
      read `<this skill's base directory>/carried.md` now, in full, and follow it (here and after step 11.4's `pr merge`)
    - what **shipped**: one line per branch this `/finish` launches (and any other plain

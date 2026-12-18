@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- covers-lines-dropped (2026-12-18): `pr ready` writes a fix's bug lines into the body it readies itself
+  (`claim_lines`): every `Covers:`, `Duplicate:` and `Left:` line of the report and the commits of HEAD and
+  `<branch>-raw` (its `Left:` lines and keys only), the key form `Covers: issue [<key>]` resolved by the seed
+  brief's `Issue:`/`Rider:` lines; each bug once, its newest word, only in the exact shape `ops land` reads, and
+  only on a fix branch (`bl-bug-`). The finish skill's curated commits
+  and dispatch's prepare prompt keep the key form, which the publish gate's message scan passes.
 - landing-conflicts S1 (2026-12-16): `/finish`'s `launch.md` now notes that `check --ci --ci-no-merge` starts on a
   moved main unless GitHub reads the PR `DIRTY`, when it fails with `FAILED main moved;` and asks for a rebase. `check.md` says an `ABSENT` line at 11.2's check is a script
   main added after the rebase, never run on the patch before it lands: the report names it as unrun.

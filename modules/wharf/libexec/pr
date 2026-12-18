@@ -5,7 +5,9 @@
   pr ready [--title T] [--body-file F] [--hold] [--drops-ok]
                                   /finish step 11: rename the hook's `WIP: …` PR to T (default:
                                   the branch's first commit subject), replace its body with F
-                                  (default: the branch's commit log), and take it out of draft;
+                                  (default: the branch's commit log) plus the bug lines a fix
+                                  names (`Covers:`, `Duplicate:`, `Left:`: claim_lines()),
+                                  and take it out of draft;
                                   opens the PR if the hook could not. Prints the URL. --hold
                                   labels it `hold` before it leaves draft, and keeps the label:
                                   a `/finish --yolo` launch outside a `merge: auto` repo stops
@@ -454,6 +456,157 @@ def accept_prepared_strays(branch, tip):
     except Exception as ex:
         sys.exit(f"pr: prepared tip not accepted: {ex}")
     print(f"strays: accepted local prepared tip {tip}")
+
+
+# covers-lines-dropped (issue [covers-lines-dropped]): the bugs a fix names at column 0 — `Covers:`, `Duplicate:`,
+# `Left:` — are read by lighthouse's `ops land` from the merged pull request's body alone (ops_land's NAMED_LINE,
+# first line per bug wins), and a curated commit cannot carry them in their ref form: helloworld's message scan
+# refuses a cross-repo ref (`<owner>/<repo>#<n>`), so finish step 9 and run-vendor's prepare both drop them, and the
+# report that replaces the body forgot them on every landing of 2026-12-16..18. So `pr ready` writes them into a fix
+# branch's body itself (topic `bl-bug-`, autofinish's fix_branch: only a fix has riders the desk closes). Each bug's
+# newest word wins, across kinds (a later `Left:` takes back an earlier `Covers:`, and every bug a line names is
+# decided by it): the report, then HEAD's commits, then `<branch>-raw`'s (git log, newest first), -raw for keys and
+# `Left:` lines only; never the PR's old body, whose claim a later curation may have dropped. Only a line in the exact
+# shape the desk reads counts — the ref form, or the key form a curated or prepared commit keeps (`Covers: issue
+# [<key>]`, `Duplicate: issue [<key>] of issue [<lead key>]`, `Left: issue [<key>] — <why>`), resolved by the seed
+# brief's `Issue:`/`Rider:` lines; a prose line that merely starts `Covers:` names nothing and hides nothing.
+_REF = r"([\w.-]+/[\w.-]+)#([1-9]\d*)"
+_KEY = r"\[([\w-]{1,24})\]"
+CLAIM_REF = re.compile(r"^(Covers|Duplicate):[ \t]*" + _REF + r"(?:[ \t]*" + _KEY + r")?"
+                       r"(?:[ \t]+of[ \t]+" + _REF + r")?[ \t]*$")
+LEFT_REF = re.compile(r"^Left:[ \t]*" + _REF + r"(?:[ \t]*" + _KEY + r")?(?![\w#])(.*)$")
+CLAIM_KEY = re.compile(r"^(Covers|Duplicate):[ \t]*issue[ \t]*" + _KEY + r"(?:[ \t]+of[ \t]+issue[ \t]*" + _KEY
+                       + r")?[ \t]*$")
+LEFT_KEY = re.compile(r"^Left:[ \t]*issue[ \t]*" + _KEY + r"(.*)$")
+# any column-0 claim line naming a ref or a key, in any shape: it decides its bug though only an exact one is written
+CLAIM_ANY = re.compile(r"^(?:Covers|Duplicate|Left):[ \t]*(?:" + _REF + r"|issue[ \t]*" + _KEY + r")"
+                       r"(?:[ \t]*" + _KEY + r")?")
+BRIEF_REF = re.compile(r"^(Issue|Rider):[ \t]*" + _REF + r"(?:[ \t]*" + _KEY + r")?[ \t]*$", re.M)
+TOPIC_RE = re.compile(r"^claude/[^/]+/\d{4}-\d{2}-\d{2}-(.+)$")
+
+
+def seed_brief(up, branch):
+    """The text of BRANCH's own seed brief (`docs/handoff/<date>-<topic>.md`, the first of the topic added in history,
+    whatever date its name holds), when it carries an `Issue:` or `Rider:` line, read from the commit of UP..HEAD or
+    UP..`<branch>-raw` that added it (curation drops the brief, its backup keeps it); else the validated preparation's intent or a brief it
+    carries (build-review's `prepared_intent`, `prepared_carried`: a prepared build landing where no `-raw` of it
+    exists, or a re-preparation from a fix round's brief); "" where none reads."""
+    m = TOPIC_RE.match(branch or "")
+    if m:
+        rule = re.compile(r"docs/handoff/\d{4}-\d{2}-\d{2}-" + re.escape(m.group(1)) + r"\.md")
+        for ref in (f"refs/heads/{branch}-raw", "HEAD"):   # -raw first: it keeps the history curation squashed
+            if ref != "HEAD" and not git("rev-parse", "-q", "--verify", f"{ref}^{{commit}}"):
+                continue
+            found, sha = {}, None
+            # only a `Seed:` commit's add (branches.SEED_SUBJECT): build-review's `Docs: restore …` commits add the
+            # brief as the builder left it, and after a re-preparation that may be the oldest add -raw still holds
+            for line in git("log", "--reverse", "--diff-filter=A", "--format=@%H %s", "--name-only", f"{up}..{ref}",
+                            "--", "docs/handoff/").splitlines():
+                if line.startswith("@"):
+                    sha, _, subject = line[1:].partition(" ")
+                    sha = sha if subject.startswith("Seed: ") else None
+                elif sha and rule.fullmatch(line.strip()) and line.strip() not in found:
+                    found[line.strip()] = sha   # oldest first: each path's first add, never a later restore of it
+            if found:   # the seed's add is the oldest in history: a brief a build adds later never stands for it
+                path = list(found)[0]
+                text = git("show", f"{found[path]}:{path}")
+                if BRIEF_REF.search(text or ""):
+                    return text
+    try:   # resolving keys only: ops land still closes no bug its lead's marker comment does not list
+        tool = common.tool("build-review")
+        br = common.load_source("pr_claims_review", str(tool)) if tool else None
+        got = br.prepared_intent(Path.cwd()) if br else None
+        texts = ([str(got[1] or "")] if got else []) + [str(t or "") for _rel, t in (br.prepared_carried(Path.cwd())
+                                                                                    if br else [])]
+    except Exception:  # noqa: BLE001  # cq: broad-except an unread preparation resolves no key, never a failed ready
+        return ""
+    return next((t for t in texts if BRIEF_REF.search(t)), "")
+
+
+def claim_lines(up, branch, report=""):
+    """The column-0 lines the ready body must carry for the bugs this branch names, in the ref form `ops land` reads,
+    one per bug, its newest word (the comment above). A bug is one ref, or one key where no source maps the key to
+    its ref; a newest word that does not resolve still decides its bug (it fails closed: the older line stays off,
+    the bug open). Returns (lines, unresolved keys)."""
+    texts = [(report, False), (git("log", "--format=%B", f"{up}..HEAD"), False)]
+    if git("rev-parse", "-q", "--verify", f"refs/heads/{branch}-raw^{{commit}}"):
+        # -raw keeps what curation squashed, so it maps keys and keeps `Left:` lines; never a `Covers:` or
+        # `Duplicate:` the curated history does not restate: a claim a later round took back for a bug with no key
+        # has no form a curated message can carry, and -raw's older claim would close it (round-5 review)
+        texts.append((git("log", "--format=%B", f"{up}..refs/heads/{branch}-raw"), True))
+    parsed = []
+    for line, raw in ((l, raw) for text, raw in texts for l in text.splitlines()):
+        line = line.rstrip()
+        m, left = CLAIM_REF.match(line), LEFT_REF.match(line)
+        k = None if (m or left) else (CLAIM_KEY.match(line) or LEFT_KEY.match(line))
+        if m or left or k:
+            parsed.append((line, m, left, k, raw))
+        elif CLAIM_ANY.match(line):   # a qualified or malformed claim: decides its bug, writes nothing
+            parsed.append((line, None, None, CLAIM_ANY.match(line), raw))
+    keys = {}
+    for _line, m, left, _k, _raw in parsed:   # a ref-form line that carries its key maps it
+        hit = m or left
+        if hit and hit.group(4 if m else 3):
+            keys.setdefault(hit.group(4 if m else 3), "%s#%s" % (hit.group(2 if m else 1), hit.group(3 if m else 2)))
+    if any(k and (k.re is not CLAIM_ANY or k.group(3) or k.group(4)) for *_x, k, _raw in parsed):   # only when a key needs it
+        for _kind, slug, n, key in BRIEF_REF.findall(seed_brief(up, branch)):
+            if key:
+                keys[key] = f"{slug}#{n}"
+    out, seen, unresolved = [], set(), []
+    for line, m, left, k, raw in parsed:
+        # every bug a line names is decided by it, those its free text names too (`Left: a#6, a#7 — …`)
+        named = {f"{a}#{b}".casefold() for a, b in re.findall(_REF, line)}
+        for key in re.findall(_KEY, line):
+            named |= {"key:" + key} | ({keys[key].casefold()} if key in keys else set())
+        if k is not None and k.re is CLAIM_ANY:
+            ref = f"{k.group(1)}#{k.group(2)}".casefold() if k.group(1) else None
+            key = k.group(3) or k.group(4)
+            ref = ref or (keys[key].casefold() if key in keys else None)
+            if not ref and key not in unresolved:
+                unresolved.append(key)   # its bug unknown: fail closed, as an exact line's would
+            seen |= {x for x in (ref, "key:" + key if key else None) if x} | named
+            continue
+        if m:
+            ident, key = f"{m.group(2)}#{m.group(3)}".casefold(), m.group(4)
+        elif left:
+            ident, key = f"{left.group(1)}#{left.group(2)}".casefold(), left.group(3)
+        else:
+            key = k.group(1) if line.startswith("Left:") else k.group(2)
+            ident = keys[key].casefold() if key in keys else "key:" + key
+            of = None if line.startswith("Left:") else k.group(3)
+            if key not in keys or (of and of not in keys):
+                unresolved += [x for x in (key, of) if x and x not in keys and x not in unresolved]
+                line = None   # undecodable: decides its bug, writes nothing
+            elif line.startswith("Left:"):
+                line = f"Left: {keys[key]} [{key}]{k.group(2).rstrip()}"
+            else:
+                line = f"{k.group(1)}: {keys[key]} [{key}]" + (f" of {keys[of]}" if of else "")
+        aliases = {ident, "key:" + key if key else ident}
+        decided = bool(aliases & seen)
+        seen |= aliases | named   # a skipped line still decides every name it carries
+        if line and not decided and not (raw and not line.startswith("Left:")):
+            out.append(line)
+    # a key no source maps leaves its bug unknown, so an older line naming the same bug by ref could be written:
+    # with any unresolved key, write nothing at all (it fails closed, the bugs stay open)
+    return ([] if unresolved else out), unresolved
+
+
+def with_claims(body, up, branch, report=True):
+    """BODY with this branch's claim_lines() at column 0, as their own paragraph, and no other claim line of the
+    report's left above it (`ops land` reads the first line per bug). REPORT False: BODY is the commit log, oldest
+    first, already read newest first from git, so it is no source of its own."""
+    m = TOPIC_RE.match(branch or "")
+    if not (m and m.group(1).startswith("bl-bug-")):
+        return body   # only a fix branch has riders the desk closes (autofinish's fix_branch); any other body as written
+    lines, unresolved = claim_lines(up, branch, body if report else "")
+    if unresolved:
+        print("pr: no seed brief line names issue key(s) %s — those claims stay off the body"
+              % ", ".join(unresolved), file=sys.stderr)
+    shaped = (CLAIM_REF, LEFT_REF, CLAIM_KEY, LEFT_KEY)
+    kept = [l for l in body.splitlines() if not any(p.match(l.rstrip()) for p in shaped)]
+    if not lines and len(kept) == len(body.splitlines()):
+        return body
+    return "\n".join(kept).rstrip() + ("\n\n" + "\n".join(lines) if lines else "")
 
 
 def strays(up, branch):
@@ -3814,6 +3967,7 @@ def main():
             print(f"pr: this launch is held ({held_launch()}) — readied with the `hold` label", file=sys.stderr)
         if not title:
             title = git("log", "--reverse", "--format=%s", rng).splitlines()[0]
+        from_file = body is not None
         if body is None:
             body = git("log", "--reverse", "--format=%s%n%n%b", rng)
         # never the hold mark: a curated body carrying it would let a later `pr ready` take off a
@@ -3823,7 +3977,8 @@ def main():
         keel_no = getattr(common, "KEEL_NO_NOTE", None)   # an older core (installed plugins, unpinned) lacks it
         if keel_no:
             body = body.replace(keel_no, "")
-        body = body.rstrip()
+        # the bugs this fix covers, in the form `ops land` and GitHub read at merge (covers-lines-dropped, above)
+        body = with_claims(body, up, branch, report=from_file).rstrip()
         body += f"\n\n---\nFrom `{common.host_name()}`, curated by `/finish`."
         # the keel's no stays on the PR once written: a later `pr ready` (a re-landing) carries it, never strips it
         if keel_no and (keel_said_no() or (pr and keel_no in (pr.get("body") or ""))):

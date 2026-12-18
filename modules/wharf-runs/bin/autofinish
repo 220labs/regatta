@@ -695,11 +695,14 @@ def board_keys_change(repo, wt, main):
 # one FIX_MAX_INSERTED for each, as its commits' `Covers: <ref>[ [<key>]]` lines name them (fix_riders), counting only
 # refs on the logbook (helm/logbook-repo) that its own seed brief's `Rider:` lines carried — the brief the starter
 # wrote, read from the branch's history (or the `<branch>-raw` backup /finish's curation keeps) — and at most helm's
-# bug-group-max of them, read by lighthouse's one reader. A line a commit writes alone grows nothing.
+# bug-group-max of them, read by lighthouse's one reader. A line a commit writes alone grows nothing. A curated or
+# prepared commit cannot carry the ref (the publish gate's message scan refuses one), so it keeps the key form
+# `Covers: issue [<key>]` (covers-lines-dropped), counted through the brief's `Rider:` line that names that key.
 FIX_TOPIC = "bl-bug-"
 FIX_MAX_INSERTED = 100
 FIXES_LINE = re.compile(r"^Covers:[ \t]*([\w.-]+/[\w.-]+)#([1-9]\d*)(?:[ \t]*\[[\w-]{1,24}\])?[ \t]*$", re.M)
-RIDER_LINE = re.compile(r"^Rider:[ \t]*([\w.-]+/[\w.-]+)#([1-9]\d*)(?:[ \t]*\[[\w-]{1,24}\])?[ \t]*$", re.M)
+FIXES_KEY = re.compile(r"^Covers:[ \t]*issue[ \t]*\[([\w-]{1,24})\][ \t]*$", re.M)
+RIDER_LINE = re.compile(r"^Rider:[ \t]*([\w.-]+/[\w.-]+)#([1-9]\d*)(?:[ \t]*\[([\w-]{1,24})\])?[ \t]*$", re.M)
 
 
 def fix_group_max():
@@ -726,28 +729,35 @@ def fix_logbook():
 
 
 def fix_brief_riders(wt, base, tip, branch):
-    """{(slug folded, n)} the `Rider:` lines of fix BRANCH's own seed brief name (`docs/handoff/<date>-<topic>.md`, the
-    newest by name as pickup's rule picks it), read from a commit of BASE..TIP that added it, else of BASE..`<branch>-raw`
-    (curation drops the brief, its backup keeps it); an empty set where neither reads."""
+    """{(slug folded, n): key or ""} the `Rider:` lines of fix BRANCH's own seed brief name (`docs/handoff/<date>-<topic>.md`, the
+    first of the topic added in history, whatever date its name holds), read from the commit of BASE..`<branch>-raw` that
+    added it (curation drops the brief, its backup keeps it), else of BASE..TIP; an empty dict where neither reads."""
     bm = BRANCH_RE.match(branch or "")
     if not bm:
-        return set()
+        return {}
     rule = re.compile(r"docs/handoff/\d{4}-\d{2}-\d{2}-" + re.escape(bm.group("topic")) + r"\.md")
-    for ref in (tip, f"refs/heads/{branch}-raw"):
+    for ref in (f"refs/heads/{branch}-raw", tip):   # -raw first: it keeps the history curation squashed, seed's add too
         if ref != tip and git(wt, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}") is None:
             continue
-        log = git(wt, "log", "--diff-filter=A", "--format=@%H", "--name-only", f"{base}..{ref}", "--", "docs/handoff/")
+        # only a `Seed:` commit's add (branches.SEED_SUBJECT): build-review's `Docs: restore …` commits add the brief
+        # as the builder left it, and after a re-preparation that may be the oldest add -raw still holds (the landing
+        # review): a Rider: line the builder added would grow its own cap
+        log = git(wt, "log", "--reverse", "--diff-filter=A", "--format=@%H %s", "--name-only", f"{base}..{ref}", "--",
+                  "docs/handoff/")
         found, sha = {}, None
         for line in (log or "").splitlines():
             if line.startswith("@"):
-                sha = line[1:]
-            elif rule.fullmatch(line.strip()) and line.strip() not in found:
-                found[line.strip()] = sha   # git log lists the newest commit first
-        if found:
-            path = max(found)
+                sha, _, subject = line[1:].partition(" ")
+                sha = sha if subject.startswith("Seed: ") else None
+            elif sha and rule.fullmatch(line.strip()) and line.strip() not in found:
+                found[line.strip()] = sha   # oldest first: each path's first add, never a later restore of it
+        if found:   # the seed's add is the oldest in history: a brief a build adds later, whatever its date, never counts
+            path = list(found)[0]
             text = git(wt, "show", f"{found[path]}:{path}")
-            return {(sl.casefold(), int(n)) for sl, n in RIDER_LINE.findall(text or "")}
-    return set()
+            return {(sl.casefold(), int(n)): key for sl, n, key in RIDER_LINE.findall(text or "")}
+    # never the preparation's saved intent: it is the brief as the builder left it, and a Rider: line a build added
+    # must not grow its own cap (the landing review); where neither ref holds the seed's add, the cap holds
+    return {}
 
 
 def fix_riders(wt, base, tip, branch):
@@ -759,12 +769,14 @@ def fix_riders(wt, base, tip, branch):
     slug = fix_logbook()
     if not slug:
         return 0
-    carried = {x for x in fix_brief_riders(wt, base, tip, branch) if x[0] == slug}
+    carried = {x: k for x, k in fix_brief_riders(wt, base, tip, branch).items() if x[0] == slug}
     log = git(wt, "log", "--format=%B", f"{base}..{tip}") if carried else None
     if log is None:
         return 0
-    refs = {(sl.casefold(), int(n)) for sl, n in FIXES_LINE.findall(log)
-            if not (m and int(n) == int(m.group(1)))} & carried
+    by_key = {k: x for x, k in carried.items() if k}
+    named = {(sl.casefold(), int(n)) for sl, n in FIXES_LINE.findall(log)} | {
+        by_key[k] for k in FIXES_KEY.findall(log) if k in by_key}
+    refs = {x for x in named if not (m and x[1] == int(m.group(1)))} & set(carried)
     return min(len(refs), fix_group_max())
 
 

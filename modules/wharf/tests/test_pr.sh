@@ -859,4 +859,89 @@ CLAUDE_CODE_SESSION_ID=vs-2 PR_CURATED=1 PR_HEAD="$VHEAD" run "$T/v-ok.out" merg
 has "$T/v-ok.out" "MERGE CALLED" "merge --verdict merges an ended unheld launch at the matching head"
 rm -f "$VGD/claude/autofinish.json"
 
+# covers-lines-dropped: pr ready writes the bugs a fix names into the body `ops land` reads at merge, from the commits
+# (the ref form -raw keeps, the key form a curated commit keeps) resolved by the seed brief; each bug's newest word,
+# in the exact shape the desk reads. Its own repo, so the stray fixture above stays as it is.
+R_KEEP=$R; R="$T/covers"; O2="$T/covers.git"; export BUILD_REVIEW_LOG="$T/build-review.jsonl"
+git init -q --bare -b main "$O2"; git clone -q "$O2" "$R" 2>/dev/null
+echo base > "$R/base.md"; g add -A; g commit -qm base; g push -q origin main
+CB=claude/t/2026-12-18-bl-bug-5-fix
+g checkout -q -b "$CB"; mkdir -p "$R/docs/handoff"
+printf '%s\n' "Task: Fix o/log#5" "Issue: o/log#5 [lead-key]" "Rider: o/log#6 [rider-a]" "Rider: o/log#7 [rider-b]" \
+  "Rider: o/log#8 [rider-c]" "Rider: o/log#9 [rider-d]" > "$R/docs/handoff/2026-12-18-bl-bug-5-fix.md"
+g add -A; g commit -qm "Seed: bl-bug-5-fix"
+echo fix > "$R/fix.md"; g add -A
+g commit -qm "x: the fix" -m "$(printf 'Covers: o/log#6 [rider-a]\nCovers: o/log#8 [rider-c]\nLeft: o/log#9 [rider-d] — another defect')"
+# a review round on a later day: its brief carries no Rider: line, and takes back rider-c
+printf '%s\n' "# round" "## Fix round 2026-12-19" > "$R/docs/handoff/2026-12-19-bl-bug-5-fix.md"
+echo round >> "$R/fix.md"; g add -A; g commit -qm "x: round" -m "Left: o/log#8 [rider-c] — the round found it still broken"
+g branch -f "$CB-raw" HEAD
+g reset -q --soft origin/main; g rm -rq --cached docs/handoff; rm -r "$R/docs/handoff"
+g commit -qm "x: the fix, curated" -m "$(printf 'Covers: issue [rider-a]\nDuplicate: issue [rider-b] of issue [lead-key]')"
+printf 'Report.\n' > "$T/covers-report.md"
+printf 'Report.\n\nCovers: o/log#6 — the parser'"'"'s off-by-one\n' > "$T/prose-report.md"
+run "$T/cov.out" ready --title t --body-file "$T/covers-report.md"
+has "$T/cov.out" "|Covers: o/log#6 [rider-a]|" "pr ready writes a rider the build fixed into the body, in the ref form ops land reads"
+check "$(grep '^BODY' "$T/cov.out" | grep -o 'Covers: o/log#6 \[' | wc -l | tr -d ' ')" 1 "  once, though -raw and the curated commit both name it"
+has "$T/cov.out" "|Duplicate: o/log#7 [rider-b] of o/log#5|" "  a curated key-form Duplicate, its of-target resolved by the brief"
+has "$T/cov.out" "|Left: o/log#8 [rider-c] — the round found it still broken|" "  a later Left: takes back an earlier Covers:"
+lacks "$T/cov.out" "Covers: o/log#8" "  and the earlier Covers: is gone from the body"
+has "$T/cov.out" "|Left: o/log#9 [rider-d] — another defect|" "  the Left line -raw keeps"
+lacks "$T/cov.out" "Closes" "  no GitHub closing keyword: the desk closes on its proof"
+printf 'Report.\n\nLeft: o/log#6 [rider-a] — not this one\nCovers: o/log#6 [rider-a]\n' > "$T/two-report.md"
+run "$T/two.out" ready --title t --body-file "$T/two-report.md"
+check "$(grep '^BODY' "$T/two.out" | grep -o 'o/log#6 \[rider-a\]' | wc -l | tr -d ' ')" 1 "a report naming one bug twice: one line for it on the body"
+has "$T/two.out" "|Left: o/log#6 [rider-a] — not this one|" "  its first, the report's newest word"
+run "$T/log.out" ready --title t
+lacks "$T/log.out" "Covers: o/log#8" "with no --body-file the commit log is the body, and git's newest-first order still decides"
+# a second landing: -raw re-pointed at the curated history, no brief on any ref, the newest word an unresolved Left
+SB=claude/t/2026-12-18-bl-bug-11-again
+g checkout -q -b "$SB" origin/main; echo a > "$R/a.md"; g add -A
+g commit -qm "x: first curation" -m "Covers: o/log#12 [rider-z]"
+echo b >> "$R/a.md"; g add -A; g commit -qm "x: round, curated" -m "Left: issue [rider-z] — still broken"
+g branch -f "$SB-raw" HEAD
+printf 'Report.\n' > "$T/plain-report.md"; run "$T/again.out" ready --title t --body-file "$T/plain-report.md"
+lacks "$T/again.out" "Covers: o/log#12" "an older Covers: is not written when the newest word for its key is a Left: no brief resolves"
+has "$T/again.out" "|Left: o/log#12 [rider-z] — still broken|" "  the older line's own ref and key resolve that Left: instead"
+NB=claude/t/2026-12-18-bl-bug-13-nokey
+g checkout -q -b "$NB" origin/main; echo n > "$R/n.md"; g add -A
+g commit -qm "x: build" -m "Covers: o/log#14"; echo m >> "$R/n.md"; g add -A
+g commit -qm "x: curated" -m "Left: issue [no-such] — regressed"
+run "$T/nokey.out" ready --title t --body-file "$T/plain-report.md"
+has "$T/nokey.out" "no seed brief line names issue key(s) no-such" "a key no source maps is said"
+lacks "$T/nokey.out" "Covers: o/log#14" "  and no claim is written at all: the older keyless line may be its bug (fails closed)"
+printf 'Report.\n\nCovers: o/log#6 [rider-a] (half: Linux still fails)\n' > "$T/half-report.md"
+git -C "$R" checkout -q "$CB"
+run "$T/half.out" ready --title t --body-file "$T/half-report.md"
+lacks "$T/half.out" "|Covers: o/log#6 [rider-a]|" "a qualified newest claim decides its bug: the older clean Covers is not written"
+printf 'Report.\n\nLeft: o/log#8 [rider-c], o/log#7 — both out of scope\n' > "$T/both-report.md"
+run "$T/both.out" ready --title t --body-file "$T/both-report.md"
+lacks "$T/both.out" "|Duplicate: o/log#7" "a Left naming two bugs takes back both: the older Duplicate of the second is not written"
+KB=claude/t/2026-12-18-bl-bug-17-keyless
+g checkout -q -b "$KB" origin/main; mkdir -p "$R/docs/handoff"
+printf '%s\n' "Issue: o/log#17 [kl-lead]" "Rider: o/log#6 [rider-a]" "Rider: o/log#9" > "$R/docs/handoff/2026-12-18-bl-bug-17-keyless.md"
+g add -A; g commit -qm "Seed: bl-bug-17-keyless"; echo k > "$R/k.md"; g add -A
+g commit -qm "x: build" -m "$(printf 'Covers: o/log#6 [rider-a]\nCovers: o/log#9')"
+echo l >> "$R/k.md"; g add -A; g commit -qm "x: round, reverts the #9 part"
+g branch -f "$KB-raw" HEAD; g reset -q --soft origin/main; g rm -rq --cached docs/handoff; rm -r "$R/docs/handoff"
+g commit -qm "x: curated" -m "Covers: issue [rider-a]"
+run "$T/keyless.out" ready --title t --body-file "$T/plain-report.md"
+has "$T/keyless.out" "|Covers: o/log#6 [rider-a]|" "a curated fix: the claim its commit restates is written"
+lacks "$T/keyless.out" "Covers: o/log#9" "  a Covers only -raw names is not: a keyless rider a round took back stays open"
+QB=claude/t/2026-12-18-bl-bug-15-qual
+g checkout -q -b "$QB" origin/main; echo q > "$R/q.md"; g add -A; g commit -qm "x: build" -m "Covers: o/log#16"
+echo r >> "$R/q.md"; g add -A; g commit -qm "x: curated" -m "Covers: issue [nobody] — half fixed"
+run "$T/qual.out" ready --title t --body-file "$T/plain-report.md"
+lacks "$T/qual.out" "Covers: o/log#16" "a qualified key-form newest word whose key no source maps: no claim written (fails closed)"
+HB=claude/t/2026-12-18-plain
+g checkout -q -b "$HB" origin/main; echo f > "$R/f.md"; g add -A; g commit -qm "x: plain"
+run "$T/plain.out" ready --title t --body-file "$T/prose-report.md"
+has "$T/plain.out" "|Covers: o/log#6 — the parser's off-by-one|" "a branch with no claims: the report's prose line that starts Covers: stays as prose"
+lacks "$T/plain.out" "no seed brief" "  and nothing is said"
+printf 'Report.\n\nLeft: issue [deny-check] — needs the owner\n' > "$T/plainkey-report.md"
+run "$T/plainkey.out" ready --title t --body-file "$T/plainkey-report.md"
+has "$T/plainkey.out" "|Left: issue [deny-check] — needs the owner|" "a branch that is no fix keeps a key-form line of its report as written"
+lacks "$T/plainkey.out" "no seed brief" "  and says nothing"
+R=$R_KEEP
+
 [ $fails -eq 0 ] && echo "test_pr: all passed" || { echo "test_pr: $fails failed"; exit 1; }

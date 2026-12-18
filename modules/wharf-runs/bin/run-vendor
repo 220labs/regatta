@@ -227,6 +227,82 @@ VENDORS = {"codex": ("Codex", "noreply@openai.com"), "antigravity": ("Antigravit
 _VENDORS = []
 
 
+# covers-lines-dropped: a fix build names the bugs it fixed at column 0 of its commits (`Covers: <ref> [<key>]`,
+# `Duplicate: <ref> of <lead ref>`, `Left: <ref> — why`, backlog_start's brief). The prepared commit lands as it is,
+# and the publish gate's message scan refuses the ref, so prepare keeps each in its key form (`Covers: issue [<key>]`,
+# `Duplicate: issue [<key>] of issue [<lead key>]`, `Left: issue [<key>] — why`), which the scan passes; a ref's key
+# comes from the line or from the brief's `Issue:`/`Rider:` line naming that ref. wharf's `pr ready` resolves the keys
+# by the same brief into the body `ops land` reads. Only the exact shapes the desk reads count, each bug's newest line
+# wins (a later `Left:` takes back an earlier `Covers:`), and a bug with no key anywhere cannot be kept.
+_VREF = r"([\w.-]+/[\w.-]+#[1-9]\d*)"
+_VKEY = r"\[([\w-]{1,24})\]"
+VCLAIM = re.compile(r"^(Covers|Duplicate):[ \t]*(?:" + _VREF + r"(?:[ \t]*" + _VKEY + r")?|issue[ \t]*" + _VKEY + r")"
+                    r"(?:[ \t]+of[ \t]+(?:" + _VREF + r"|issue[ \t]*" + _VKEY + r"))?[ \t]*$")
+VLEFT = re.compile(r"^Left:[ \t]*(?:" + _VREF + r"(?:[ \t]*" + _VKEY + r")?|issue[ \t]*" + _VKEY + r")(?![\w#])(.*)$")
+VANY = re.compile(r"^(?:Covers|Duplicate|Left):[ \t]*(?:" + _VREF + r"|issue[ \t]*" + _VKEY + r")(?:[ \t]*" + _VKEY + r")?")
+VBRIEF = re.compile(r"^(?:Issue|Rider):[ \t]*" + _VREF + r"[ \t]*" + _VKEY + r"[ \t]*$", re.M)
+
+
+def vendor_claims(bodies, brief=""):
+    """The key-form claim lines of BODIES (commit message bodies, newest first, as git log gives them), one per bug,
+    its newest word. A bug is its ref, the brief's key for it (BRIEF may hold several briefs' text) before a key typed
+    on the line; a newest line with no key anywhere still decides its bug and keeps nothing (fails closed)."""
+    by_ref = {}
+    for r, k in VBRIEF.findall(brief or ""):
+        by_ref.setdefault(r.casefold(), k)
+    for b in bodies:   # a ref-form line that carries its key maps it too
+        for line in b.splitlines():
+            m, left = VCLAIM.match(line.rstrip()), VLEFT.match(line.rstrip())
+            ref, k = (m.group(2), m.group(3)) if m else (left.group(1), left.group(2)) if left else (None, None)
+            if ref and k:
+                by_ref.setdefault(ref.casefold(), k)
+    to_ref = {k: r for r, k in by_ref.items()}
+
+    def bug(ref, *typed):
+        ref = ref.casefold() if ref else None
+        key = (by_ref.get(ref) if ref else None) or next((t for t in typed if t), None)
+        return (ref or to_ref.get(key) or "key:%s" % key), key
+
+    got, decided, blind = [], set(), False
+    for b in bodies:
+        for line in b.splitlines():
+            line = line.rstrip()
+            m, left = VCLAIM.match(line), VLEFT.match(line)
+            # every bug a claim line names is decided by it, those its free text names too (`Left: a#6, a#7 — …`)
+            refs = [r.casefold() for r in re.findall(_VREF, line)] if (m or left or VANY.match(line)) else []
+            ks = re.findall(_VKEY, line) if refs or m or left or VANY.match(line) else []
+            named = set(refs) | {"key:%s" % by_ref[r] for r in refs if r in by_ref} \
+                | {"key:%s" % k for k in ks} | {to_ref[k] for k in ks if k in to_ref}
+            if not (m or left):
+                q = VANY.match(line)   # a qualified or malformed claim: decides its bug, keeps nothing
+                if q:
+                    ref = q.group(1).casefold() if q.group(1) else None
+                    k = (by_ref.get(ref) if ref else None) or q.group(2) or q.group(3)
+                    decided |= {ref or to_ref.get(k) or "key:%s" % k} | ({"key:%s" % k} if k else set()) | named
+                    blind = blind or not k
+                continue
+            if m:
+                ident, k = bug(m.group(2), m.group(3), m.group(4))
+                has_of = bool(m.group(5) or m.group(6))
+                of = bug(m.group(5), m.group(6))[1] if has_of else None
+                text = None if not k or (has_of and not of) else "%s: issue [%s]%s" % (
+                    m.group(1), k, " of issue [%s]" % of if of else "")
+            elif left:
+                ident, k = bug(left.group(1), left.group(2), left.group(3))
+                text = "Left: issue [%s]%s" % (k, left.group(4).rstrip()) if k else None
+            else:
+                continue
+            names = {ident} | ({"key:%s" % k} if k else set())
+            seen_before = bool(names & decided)
+            decided |= names | named   # a skipped line still decides every name it carries
+            if text and not seen_before:
+                got.append((ident, text))
+            elif not seen_before and not text:
+                blind = True   # a newest word with no key: an older line keyed apart may be the same bug
+    # with such a word, an older kept line whose key no ref places could be that bug: keep only placed ones (fail closed)
+    return [t for ident, t in got if not (blind and ident.startswith("key:"))]
+
+
 def vendor_identity(cli):
     """(name, noreply address) for CLI's Co-Authored-By trailer, from lighthouse's vendor_hook.py when present."""
     if cli == "claude":
@@ -2543,13 +2619,14 @@ def run(a):
             # newest first, as git log gives them (reversed into the body below). A re-preparation's history holds the
             # earlier curated commit (its subject this one's, or the preparation's own tip): its `- ` lines are that
             # build's subjects, carried rather than dropped (the landing review's S3)
-            done = []
+            done, bodies = [], []
             curated = (state.get("preparation") or {}).get("tip")
             for rec in v.git(wt, "log", "--no-merges", "--format=%H%x00%s%x00%b%x1e", "origin/" + main + "..HEAD").split("\x1e"):
                 sha, _, rest = rec.strip("\n").partition("\x00")
                 s_, _, b_ = rest.partition("\x00")
                 if not sha:
                     continue
+                bodies.append(b_)
                 if s_ == subject or sha == curated:
                     done += [l[2:].strip() for l in reversed(b_.splitlines()) if l.startswith("- ") and l[2:].strip()]
                 elif (s_.strip() and s_ != "Docs: remove the completed build brief"
@@ -2574,8 +2651,10 @@ def run(a):
                     return False
             task = task if task and passes(task) else ""
             done = [l for l in done if passes("- " + l)]
+            claims = [l for l in vendor_claims(bodies, "\n".join(
+                (intent, (state.get("preparation") or {}).get("intent") or ""))) if passes(l)]
             body = "\n\n".join(x for x in ((task or "The brief's task, built and reviewed by the vendor launcher."),
-                                           "\n".join("- " + l for l in reversed(done))) if x)
+                                           "\n".join("- " + l for l in reversed(done)), "\n".join(claims)) if x)
             message.write_text("%s\n\n%s\n\nCo-Authored-By: %s <%s>\n" % (subject, body, name, addr))
             args = ["prepare", str(wt), "--base", "origin/" + main, "--message-file", str(message)]
             # An explicitly rewritten next brief stays on the branch for --next.
