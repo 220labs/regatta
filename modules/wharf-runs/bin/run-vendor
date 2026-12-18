@@ -2929,6 +2929,19 @@ def run(a):
                 prompt += "\n\n" + state["note"]
             if state.get("vendor_retry_why"):
                 prompt += "\n\nVendor retry after failed run: " + state["vendor_retry_why"]
+            if (resuming and limit_resume and not finish_only
+                    and json.loads(br_call("lane", str(wt)))["build_loop"]):
+                # A resume after a limit asks a cross-vendor reviewer first: the fire's pre-flight reads the builder's
+                # CLI alone, so a reviewer still spent would cost a builder turn and a check on every claim before the
+                # review met the same limit (the landing review of reviewer-limit-parks). Stopping here is a limit
+                # before any turn: exit 4, dispatch's limit skip, the build kept. Only where a review follows: a
+                # finish-only brief or the docs lane never calls the reviewer, and a docs resume whose turn adds code
+                # meets the review's own limit after that one turn, as on main.
+                rcli = v.reviewer_cli(a.cli)
+                if rcli != a.cli:
+                    rwhy = v.preflight(rcli, v.model_for(rcli), "high", wt, review=True)
+                    if vendorreview.spent(rwhy):
+                        raise v.LimitStop(rwhy)
             build_turn(prompt)
             if v.git(wt, "rev-parse", "HEAD") == base_tip and not resuming and not restored:
                 raise v.Refused("the builder committed nothing: " + (state.get("last_answer") or "")[-300:])

@@ -139,6 +139,12 @@ def effort_lines(efforts):
     return ["%s: %s planned, %s run" % (role, e["planned"], e["run"]) for role, e in efforts.items()]
 
 
+def spent(why):
+    """A reviewer pre-flight refusal that is a spent usage limit: agy's LimitsSpent marker, the words the build's
+    pre-flight and dispatch read too. A Codex reviewer's refused login pick carries no such marker and still holds."""
+    return (why or "").startswith("agy pre-flight: " + v.agybuild.PREFLIGHT_LIMIT)
+
+
 def review(wt, cli, out, base="origin/main", origin="", model=None, effort="high",
            on_pid=None, on_usage=None, timeout=7200, narrow=None, intent=""):
     wt, out = Path(wt).resolve(), Path(out).resolve()
@@ -146,7 +152,10 @@ def review(wt, cli, out, base="origin/main", origin="", model=None, effort="high
     v.fence(wt, cli, origin, paths=True)
     why = v.preflight(cli, model, effort, wt, review=True)
     if why:
-        # a declared reviewer that is not ready holds the loop (README): the build is done, never a vendor failure
+        # A reviewer at its ceiling waits with the build kept, as a build turn's own limit does.
+        if spent(why):
+            raise v.LimitStop(why)
+        # Every other not-ready reviewer holds the loop: the build is done, never a vendor failure.
         raise v.Held(why if why.startswith("held") else "held: declared %s reviewer not ready: %s" % (cli, why))
     with v.vendor_home(cli, wt) as home:
         return _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout, home, narrow, intent)

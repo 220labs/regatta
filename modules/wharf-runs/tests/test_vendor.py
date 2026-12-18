@@ -4091,6 +4091,115 @@ sys.exit(m.main())
                      "429 Too Many Requests"):
             self.assertIsNone(v.limit_words(said), "a disk, a billing account or a per-minute rate is no spent plan: " + said)
 
+    def reviewer_preflight_end(self, why):
+        launcher = v.common.load_source("vendor_fixture_reviewer_preflight", B / "run-vendor")
+        preflight = v.preflight
+
+        def refused(cli, *args, **kwargs):
+            if kwargs.get("review"):
+                self.assertEqual(cli, "antigravity")
+                self.assertNotEqual(v.git(self.wt, "show", "HEAD:f.py"), "start")
+                return why
+            return preflight(cli, *args, **kwargs)
+
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=90)
+        with patch.object(v, "preflight", side_effect=refused), \
+                patch.object(v, "reviewer_cli", return_value="antigravity"):
+            self.assertEqual(launcher.run(args), 1)
+        state = self.state()
+        self.assertTrue(state["built"])
+        self.assertEqual([c["mode"] for c in self.calls()], ["build"], "no reviewer turn starts")
+        return state
+
+    def test_a_reviewer_preflight_usage_limit_requeues_the_committed_build_without_a_park(self):
+        why = "agy pre-flight: usage limit: own login: the weekly ceiling (fixture)"
+        state = self.reviewer_preflight_end(why)
+        self.assertEqual((state["outcome"], state["limit"]), ("limit", why))
+        self.assertNotIn("hold_code", state)
+        self.assertFalse(state["retry_vendor"], "a limit spends no failure retry")
+        q = v.common.load_source("vendor_fixture_reviewer_limit_queue", B / "dispatch-queue")
+        entry = dict(id="entry", session=state["session"], state="running", repo=str(self.repo),
+                     branch="claude/laptop/build", running_on="laptop", claimed_by="laptop", claimed_at=10,
+                     job_id="reviewer-limit-job", step=1, lease_n=1, args=[], env={}, needs=["codex"])
+        with patch.object(q, "free_fields", return_value={"running_on": None, "freed_at": int(time.time())}):
+            op = q.vendor_end_op("shop/build", entry, state, str(self.repo), "laptop", "fleet:shop/build")
+        self.assertEqual(q.apply_op({"shop/build": entry}, op), (True, "queued"))
+        self.assertEqual(entry["state"], "queued")
+        self.assertNotIn("park", entry)
+        self.assertIs(entry["vendor_limit_built"], True)
+        self.assertNotIn("vendor_retries", entry)
+        self.assertEqual(entry["history"][-1]["cls"], "wait")
+        self.assertEqual(q.step_counted(entry), [])
+        self.assertFalse(q.refusal_active(entry, "buildbox", int(time.time())), "a peer can resume the build")
+        self.assertFalse(q.bad_args(entry))
+
+    def test_a_reviewer_preflight_non_limit_refusal_still_holds(self):
+        why = "agy is not installed"
+        state = self.reviewer_preflight_end(why)
+        self.assertEqual(state["outcome"], "held")
+        self.assertIn("held: declared antigravity reviewer not ready: " + why, state["end_reason"])
+        self.assertNotIn("limit", state)
+        import vendorreview
+        for why in ("held: owner's fence", "agy pre-flight: own login: limits unknown (fixture)",
+                    "agy pre-flight: config unreadable"):
+            with self.subTest(why=why), patch.object(v, "preflight", return_value=why):
+                with self.assertRaises(v.Held) as cm:
+                    vendorreview.review(self.wt, "antigravity", self.root / "refused-review")
+                self.assertIs(type(cm.exception), v.Held)
+                expected = why if why.startswith("held") else "held: declared antigravity reviewer not ready: " + why
+                self.assertEqual(str(cm.exception), expected)
+
+    def limit_resume_with_reviewer(self, why, path="f.py", **env):
+        # reviewer-limit-parks' landing review: a resume after a limit asks the cross-vendor reviewer before its build
+        # turn, so a reviewer still spent costs no builder turn and no check on every claim
+        self.small_seed()
+        (self.wt / path).write_text("built\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", path).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "build").returncode, 0)
+        d = self.state(); d.update(vendor_limit_built="1"); self.record.write_text(json.dumps(d))
+        launcher = v.common.load_source("vendor_fixture_limit_resume_reviewer", B / "run-vendor")
+        preflight = v.preflight
+        asked = []
+
+        def refused(cli, *args, **kwargs):
+            if kwargs.get("review"):
+                asked.append((cli, self.audit.exists()))
+                return why
+            return preflight(cli, *args, **kwargs)
+
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=90)
+        with patch.object(v, "preflight", side_effect=refused), \
+                patch.object(v, "reviewer_cli", return_value="antigravity"), patch.dict(os.environ, env):
+            code = launcher.run(args)
+        return code, asked
+
+    def test_a_limit_resume_whose_reviewer_is_still_spent_stops_before_any_turn(self):
+        why = "agy pre-flight: usage limit: own login: the weekly ceiling (fixture)"
+        code, asked = self.limit_resume_with_reviewer(why)
+        state = self.state()
+        self.assertEqual(code, 4, "a limit before any turn is dispatch's refusal for now")
+        self.assertEqual(asked[:1], [("antigravity", False)], "the reviewer is asked before any turn")
+        self.assertFalse(self.audit.exists(), "no resume build turn and no review turn")
+        self.assertEqual((state["outcome"], state["limit"]), ("limit", why))
+        self.assertNotIn("hold_code", state)
+
+    def test_a_limit_resume_whose_reviewer_is_ready_runs_its_build_turn(self):
+        code, asked = self.limit_resume_with_reviewer("")
+        self.assertEqual(asked[:1], [("antigravity", False)], "the reviewer is asked before any turn")
+        self.assertEqual([c["mode"] for c in self.calls()][:1], ["build"], "a ready reviewer lets the resume run")
+
+    def test_a_docs_lane_limit_resume_never_asks_the_reviewer_it_will_not_call(self):
+        # the narrow round of reviewer-limit-parks' landing: the docs lane runs no review, so a spent reviewer is
+        # no reason to wait; the resume runs its turn and ends as on main
+        code, asked = self.limit_resume_with_reviewer("agy pre-flight: usage limit: own login: (fixture)",
+                                                      path="docs/notes.md", DOCS_BUILD="1")
+        state = self.state()
+        self.assertEqual(asked, [], "no reviewer pre-flight on the docs lane")
+        self.assertEqual([c["mode"] for c in self.calls()][:1], ["build"])
+        self.assertNotEqual(state["outcome"], "limit")
+
     def test_the_class_not_the_text_decides_a_hold(self):
         # git's rejection names the branch: a word in it must not make a failure a hold
         self.assertEqual(cmd("git","-C",self.wt,"branch","-m","claude/laptop/vendor-fence-held-fix").returncode,0)

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- reviewer-limit-parks (2026-12-18): an Antigravity reviewer's pre-flight usage limit requeues the committed build
+  through the existing limit wait, keeping its work and resume flag without parking for a person; the resume asks a
+  cross-vendor reviewer first and stops before any turn while it is still spent. Other reviewer refusals, a Codex
+  reviewer's refused login pick among them, still hold.
+
 - force-standing (2026-12-18): two wider force grants beside the one-run mark, which works as before. A message
   whose every asking force mention takes several items next ("force them all", "force both", "use the force on all
   of them", "force the fixes") writes the mark with a `multi` line: it passes as a one-run mark does and stays
