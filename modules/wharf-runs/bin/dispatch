@@ -1748,9 +1748,15 @@ arm_apply() {
   fi
   if [ -n "$why" ]; then
     # arm_redraw's words: `arm`'s exit 3 (ARM_DEAD, the owner's switch or fence read whole) or 4 (ARM_OWED, the
-    # owner's weight of 0, or on a builder row the switch read ended or absent, handed to the owner's host); a "could
-    # not tell" (exit 1, an unreadable key or registry, a crash) and every other drop keep the draw-stands road
-    case "$arm_rc" in 3) arm_drop_why="$why"; arm_drop_kind=dead;; 4) arm_drop_why="$why"; arm_drop_kind=owed;; esac
+    # owner's weight of 0, or on a builder row the switch read ended or absent or a malformed value the owner wrote,
+    # handed to the owner's host) or 5 (ARM_UNREAD, a builder row's own key or registry copy that does not read: its
+    # broken config, not a vendor arm fault, so the draw is kept and this row's host breaker blamed, leaving healthy
+    # rows free to fire it). A "could not tell" (exit 1: a crash, an invalid word, a verdict off a builder row) and
+    # every other drop keep the draw-stands road.
+    case "$arm_rc" in
+      3) arm_drop_why="$why"; arm_drop_kind=dead;; 4) arm_drop_why="$why"; arm_drop_kind=owed;;
+      5) arm_drop_why="$why"; arm_drop_kind=host;;
+    esac
     [ -z "$own" ] || { arm_drop_why="$why"; arm_drop_kind=dead; }
     echo "== builder coin: $arm_word dropped — $why; $model $effort"; arm_word=""; arm_json=""; arm_step=""; return 0
   fi
@@ -6155,8 +6161,9 @@ record_dispatched() {
 # as no coin runs for it; `owed` (4: the owner's weight of 0, or on a builder row, whose keys are copies, the switch
 # ended or absent, a 0 or a firm fence) keeps its word, marked for the dispatch host's sweep to judge on the owner's
 # own keys (dispatch-queue's owed_redraw_op), never Claude by itself under draw-override `none` (buildercoin's
-# OVERRIDE_KEY). A word whose window ended is no death: `arm` re-dates it. An exit 1 ("could not tell") keeps the
-# draw-stands road. Nothing is drawn here. Exits: the entry handed back, or a wait the cap's words say.
+# OVERRIDE_KEY). A word whose window ended is no death: `arm` re-dates it. An exit 5 (a builder row's own copy that
+# does not read) takes the host-failure road in run_vendor; other drops keep the draw-stands road. Nothing is drawn here.
+# Exits: the entry handed back, or a wait the cap's words say.
 arm_redraw() {
   if [ "$arm_drop_kind" = owed ]; then
     echo "== builder coin: $arm_dead cannot fire here ($arm_drop_why) — back to the fleet, its re-draw owed to the dispatch host's sweep"
@@ -6222,8 +6229,19 @@ run_vendor() {
       || echo "FAILED: owner fence could not say ($why); the next step waits for a run to end"
     exit 1
   fi
+  # No vendor ran: unreadable builder config belongs to this row's host breaker. Keep vendor-preflight's
+  # not-run code and the queued arm, so a healthy row can fire it without inheriting an arm strike. Only a claimed
+  # entry whose fire that drop cancelled (arm_dead): a typed harness's own pre-flight verdict keeps its road, a one-shot
+  # keeps the draw-stands road's enqueue, and draw-override `claude` keeps its Opus fallback below. Class host spends a
+  # host attempt of the step's budget: with no other row able to fire it, the entry meets the host-failure cap.
+  if [ "$vrc" = 3 ] && [ -z "${vendor_cancel_why:-}" ] && [ "${arm_drop_kind:-}" = host ] && [ -n "${arm_dead:-}" ] \
+      && [ -n "$fromq" ] && [ "$(python3 "$here/bin/buildercoin.py" override 2>/dev/null)" != claude ]; then
+    host_fail "builder coin pre-flight could not tell on $self_host ($arm_drop_why); not running" vendor-preflight
+    exit 1
+  fi
   # a claimed entry whose drawn arm is dead or owes a re-draw goes back before the draw-stands road (arm_redraw)
-  if [ "$vrc" = 3 ] && [ -z "${vendor_cancel_why:-}" ] && [ -n "${arm_dead:-}" ] && [ -n "$fromq" ]; then arm_redraw; fi
+  if [ "$vrc" = 3 ] && [ -z "${vendor_cancel_why:-}" ] && [ -n "${arm_dead:-}" ] && [ -n "$fromq" ] \
+      && [ "${arm_drop_kind:-}" != host ]; then arm_redraw; fi
   # These are branch-state reads, not broken vendor arms. Only the Claude build prompt acts on them;
   # keeping the vendor draw would send the same branch around the fleet for ever. Match run-vendor's words for a
   # real answer only (hit exit 0, parked exit 0, or 2 with its stands line), on its pre-flight fallback exit. A judge
@@ -8187,7 +8205,7 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   arm_apply   # the builder rotation's arm, on the brief as it fires (tier_run reset the pair to the given-or-default)
   if [ "$vendor_fire" = 1 ] && ! vendor_pending; then
     harness="$vendor_kind"; vendor_cancelled=1   # a disabled arm still returns to the fleet; no Claude in the builder home
-    # the dead word itself (arm_redraw: `arm`'s exit 3 or 4 alone): a claimed entry goes back without a strike
+    # the dropped word itself: dead/owed goes through arm_redraw; an unread builder config is a host failure
     [ -n "$arm_drop_why" ] && arm_dead="$arm_was"
   fi
   [ "$dry" = 1 ] || stored_vendor   # S7's call 1: answers waiting here turn a vendor build to the Claude road

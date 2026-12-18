@@ -8084,7 +8084,25 @@ First step description.
         # word goes back dead, never the draw-stands road's strike at every claim (the landing review of 2026-12-15)
         self.dead_at_fire(principal=True)
 
-    def dead_at_fire(self, principal=False):
+    # A builder row's own copy that does not read is its host's fault (ARM_UNREAD); a value that reads but is malformed
+    # came from the owner unchanged, so every in-sync row says it too: owed to the dispatch host, never a host strike
+    def test_claimed_vendor_word_with_unreadable_builder_rotation_blames_host_not_arm(self):
+        self.dead_at_fire(bad_config="rotation-unread")
+
+    def test_claimed_vendor_word_with_unreadable_builder_odds_blames_host_not_arm(self):
+        self.dead_at_fire(bad_config="odds")
+
+    def test_claimed_vendor_word_with_malformed_builder_rotation_is_owed_not_a_host_strike(self):
+        self.dead_at_fire(bad_config="rotation")
+
+    def test_claimed_vendor_word_with_non_boolean_rotation_is_owed_not_a_host_strike(self):
+        self.dead_at_fire(bad_config="registry")
+
+    def test_claimed_vendor_word_with_unreadable_builder_rotation_under_claude_override_keeps_opus_fallback(self):
+        # draw-override `claude` brings back dispatch's pre-flight fallback: the host road never stands in its way
+        self.dead_at_fire(bad_config="rotation-unread", override=True)
+
+    def dead_at_fire(self, principal=False, bad_config="", override=False):
         # the logbook's disabled-arm-strikes (2026-12-14): a claimed entry drawn to a vendor word that can no longer fire
         # was handed back as `arm` / vendor-preflight with its word kept ("the draw stands"), 46 times, each a strike on
         # its builder's arm breaker. Now: a fence since the draw, on this builder row, is owed to the dispatch host
@@ -8121,7 +8139,38 @@ First step description.
             jenv = dict(env); jenv.update(job.get("EnvironmentVariables") or {})
             jenv.update(DISPATCH_LAUNCHCTL=env["DISPATCH_LAUNCHCTL"])
             argv = [str(B / "dispatch") if x.endswith("/bin/dispatch") else x for x in job["ProgramArguments"]]
-            if principal:
+            if bad_config:
+                # The claim was valid; only this builder's copied config broke before its fire.
+                if bad_config == "rotation":
+                    (cfg / "builder-rotation").write_text("until not-a-date\n")
+                    fence = "builder rotation off: "
+                elif bad_config == "rotation-unread":
+                    rot = cfg / "builder-rotation"
+                    kept = rot.read_bytes() if rot.is_file() else None
+                    rot.unlink(missing_ok=True)
+                    if kept is not None:
+                        self.addCleanup(rot.write_bytes, kept)
+                    rot.mkdir()   # an unreadable key, even under a privileged test user
+                    self.addCleanup(rot.rmdir)
+                    fence = "builder rotation off: "
+                elif bad_config == "odds":
+                    odds = cfg / "builder-odds"
+                    # a slice's earlier case may leave its odds file: put it back after this case's folder
+                    kept = odds.read_bytes() if odds.is_file() else None
+                    odds.unlink(missing_ok=True)
+                    if kept is not None:
+                        self.addCleanup(odds.write_bytes, kept)
+                    odds.mkdir()   # an unreadable key, even under a privileged test user
+                    self.addCleanup(odds.rmdir)
+                    fence = "builder odds: "
+                else:
+                    Path(os.environ["CLAUDE_REPOS_JSON"]).write_text(json.dumps(
+                        {"repos": {}, "scopes": {"open": {"repos": ["*"], "rotation": "yes"}}}))
+                    fence = "fenced: "
+                if override:
+                    (cfg / "draw-override").write_text("claude\n")
+                    self.addCleanup((cfg / "draw-override").unlink, missing_ok=True)
+            elif principal:
                 # the brief turned principal after the put (a ship step raised): it leaves the coin at fire
                 fence = "the brief as it fires is not on the coin (tier principal-worker)"
                 self.brief.write_text("Tier: principal-worker\nBuild it.\n")
@@ -8134,16 +8183,50 @@ First step description.
             jlog = Path(jenv.get("DISPATCH_LOG") or self.log)
             text = r.stdout + r.stderr + (jlog.read_text() if jlog.exists() else "")
             self.assertIn("dropped — " + fence, text)
+            if override:
+                self.assertIn("fallback to Opus before any vendor turn", text)
+                self.assertNotIn("builder coin pre-flight could not tell", text)
+                self.assertNotIn("the draw stands", text)
+                e = self.queued_entries(qhome)[0]
+                self.assertFalse([x for x in e["history"] if x.get("cls") in ("arm", "host")], json.dumps(e))
+                self.assertFalse(self.audit.exists(), "no vendor turn")
+                return
+            if bad_config in ("rotation-unread", "odds"):
+                self.assertEqual(r.returncode, 1, text)
+                self.assertIn("queued again: builder coin pre-flight could not tell on laptop", text)
+                self.assertNotIn("the draw stands", text)
+                e = self.queued_entries(qhome)[0]
+                self.assertEqual(e["state"], "queued", json.dumps(e))
+                self.assertEqual(e["env"].get("DISPATCH_ARM"), dead, json.dumps(e))
+                self.assertNotIn("redraw_owed", e, json.dumps(e))
+                last = e["history"][-1]
+                self.assertEqual((last["outcome"], last["cls"], last["code"]),
+                                 ("failed", "host", "vendor-preflight"), json.dumps(e))
+                self.assertFalse([x for x in e["history"] if x.get("cls") == "arm"], json.dumps(e))
+                health = cmd(sys.executable, B / "dispatch-queue", "health", "--json", "--store", "fleet", env=env)
+                self.assertEqual(health.returncode, 0, health.stdout + health.stderr)
+                breakers = json.loads(health.stdout)["stores"]["fleet"]["breakers"]
+                for host in ("laptop", "*"):
+                    b = next((b for b in breakers if b["host"] == host and b["kind"] == "arm:codex"),
+                             {"state": "closed", "ring": []})   # an absent breaker is closed, with no strikes
+                    self.assertEqual(b["state"], "closed", json.dumps(b))
+                    self.assertEqual(b["ring"], [], json.dumps(b))
+                self.assertTrue(any(b["host"] == "laptop" and any(x["cls"] == "host" for x in b["ring"])
+                                    for b in breakers), health.stdout)
+                self.assertFalse(self.audit.exists(), "no vendor turn")
+                self.assertFalse(Path(os.environ["CLAUDE_AUDIT"]).exists(), "no Claude fallback")
+                return
             if not principal:
                 # this fixture is a builder row, whose registry is a copy: its firm fence is owed to the dispatch
                 # host's sweep, judged there on the owner's own registry; the word kept, marked, no strike
-                self.assertIn("builder coin: %s cannot fire here (%s) — back to the fleet, its re-draw owed"
-                              % (dead, fence), text)
+                self.assertIn("builder coin: %s cannot fire here (%s" % (dead, fence), text)
+                self.assertIn("— back to the fleet, its re-draw owed", text)
+                self.assertNotIn("builder coin pre-flight could not tell", text)
                 self.assertNotIn("the draw stands", text)
                 e = self.queued_entries(qhome)[0]
                 self.assertEqual((e["env"].get("DISPATCH_ARM"), e.get("redraw_owed")), (dead, dead), json.dumps(e))
                 self.assertEqual(e["history"][-1]["code"], "arm-redrawn", json.dumps(e))
-                self.assertFalse([x for x in e["history"] if x.get("cls") == "arm"], json.dumps(e))
+                self.assertFalse([x for x in e["history"] if x.get("cls") in ("arm", "host")], json.dumps(e))
                 return
             self.assertIn("builder coin: %s is dead here (%s) — back to the fleet with no arm, today's builder"
                           % (dead, fence), text)
@@ -14894,6 +14977,48 @@ class BuilderPreflightBudgetTests(unittest.TestCase):
 
 class DispatchPreflightTests(unittest.TestCase):
     """The real fire path's pre-flight routing, then the queue's same-job fallback and breaker fold."""
+    def test_an_arm_parse_failure_is_not_a_builder_config_fault(self):
+        unread = cmd(sys.executable, B / "buildercoin.py", "arm", "gpt-big:3:2099-99-99:0")
+        self.assertEqual((unread.returncode, unread.stdout), (1, ""), unread.stderr)
+        source = (B / "dispatch").read_text()
+        apply = "arm_apply() {" + source.split("arm_apply() {", 1)[1].split("# arm_row:", 1)[0]
+        setup = ('arm_word=gpt-big:3:2099-01-01:0; on_coin=1; start=0; probe=0; gpt_size=\n'
+                 'model_given=0; effort_given=0; model=opus; effort=high; repo=/fixture; rotates=\n'
+                 'arm_keep_gpt() { :; }\n'
+                 'python3() { printf "%s" "$VERDICT"; return "$RC"; }\n')
+        # only `arm`'s exit says the class: 5 (a builder row's own copy) is the host road, 4 owed, 1 the draw stands
+        for verdict, rc, kind in ((unread.stdout, 1, ""), ("builder rotation off: says x", 1, ""),
+                                  ("builder rotation off: unreadable", 5, "host"), ("fenced: not true or false", 4, "owed")):
+            with self.subTest(verdict=verdict, rc=rc):
+                env = dict(os.environ, VERDICT=verdict, RC=str(rc))
+                r = subprocess.run(["bash", "-c", setup + apply + '\narm_apply\nprintf "DROP:%s\\n" "${arm_drop_kind:-}"\n'],
+                                   env=env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(r.stdout.splitlines()[-1], "DROP:" + kind)
+
+    def test_arm_splits_a_builder_rows_could_not_tell_by_whose_input_it_is(self):
+        # buildercoin's side: on a builder row (`only` or `builder-source`) its own copy that does not read is
+        # ARM_UNREAD (5), a malformed value the owner wrote ARM_OWED (4); off a builder row both stay 1
+        word = "gpt-big:3:2099-01-01:0"
+        for marker in ("only", "builder-source", None):
+            for bad, want in (("unread", 5 if marker else 1), ("malformed", 4 if marker else 1),
+                              ("not-utf8", 4 if marker else 1)):
+                with self.subTest(marker=marker, bad=bad):
+                    cfg = Path(tempfile.mkdtemp(dir=T)); (cfg / "wharf-runs").mkdir()
+                    if marker:
+                        (cfg / "wharf-runs" / marker).write_text("codex\n")
+                    rot = cfg / "wharf-runs/builder-rotation"
+                    if bad == "unread":
+                        rot.mkdir()
+                    elif bad == "not-utf8":
+                        rot.write_bytes(b"until 2099-01-01 # caf\xe9\n")   # the owner's bytes, copied raw
+                    else:
+                        rot.write_text("until not-a-date\n")
+                    r = cmd(sys.executable, B / "buildercoin.py", "arm", word, "--repo", str(cfg),
+                            env=dict(os.environ, REGATTA_CONFIG=str(cfg)))
+                    self.assertEqual(r.returncode, want, r.stdout + r.stderr)
+                    self.assertTrue(r.stdout.startswith("builder rotation off: "), r.stdout)
+
     @classmethod
     def setUpClass(cls):
         cls.rv = v.common.load_source("arm_trip_vendor", B / "run-vendor")

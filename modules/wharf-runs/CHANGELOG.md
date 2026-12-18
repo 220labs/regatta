@@ -156,6 +156,18 @@
 - `builder-host` delegates `agy_login_held` to `common.builder_tenancy_refusal` and picks each label's enabled
   Antigravity row before judging confinement or hold status, resolving held-row mismatches and parked-first rows.
 
+- builder-config-strikes (2026-12-16): a builder row whose own rotation key, odds or registry copy cannot be read at
+  fire returns its claimed vendor entry as a host failure (`vendor-preflight`), keeping the draw for another row that
+  can fire it. `buildercoin.py arm --repo` says so with its own exit, 5 (ARM_UNREAD), on a builder row alone: the row's
+  copy counts against its host breaker and spends a host attempt of the step's budget, with no arm strike or vendor
+  turn; where no other row can fire it, the entry meets the host-failure cap. A value that reads but is malformed (an
+  `until` line, a `rotation` that is no bool, odds that do not parse) came from the owner unchanged and reaches every
+  in-sync row, so on a builder row it is owed (exit 4) to the dispatch host's re-draw instead, never a strike on a
+  healthy row (the landing review). Off a builder row both stay exit 1, the draw-stands road. A one-shot, a typed
+  harness and draw-override `claude` keep their earlier roads; dead and owed arms keep theirs. Cases cover an
+  unreadable rotation key and odds (the host road, queue history and both arm breaker rings), a malformed rotation line
+  and a non-boolean registry rotation (owed), and `arm`'s exits on and off a builder row.
+
 - head-moved-own-push (2026-12-15): a landing whose own push after its ready merged before its session ended keeps
   that head as its own. `record()` counted the head the session ended on only while origin's branch still held it
   (`pushed`), and the merge had already deleted the branch, so the finished word carried no `--heads` and the queue's
