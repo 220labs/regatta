@@ -41,6 +41,22 @@
   the judge read it is filed by the next drain. `/todo`, `/finish`, `/evacuate` and `/embark` cite the key a
   `seen again` line names.
 
+- rebase-gap-hook (2026-12-15): `checkpoint.py` judges a linked `claude/*` worktree mid-rebase
+  (`rebase-merge/head-name`, `rebase-apply/head-name`) or mid-cherry-pick (`CHERRY_PICK_HEAD` or `sequencer/`
+  with `@{-1}` naming a `claude/*` branch no other checkout holds now, attached, rebasing or bisecting)
+  as that branch under the same lock, owner and `/move` rules as when attached,
+  so `git add`, `git checkout --ours/--theirs`, `git rebase --continue|--abort|--skip` and
+  `git cherry-pick --continue|--abort` pass from a session rooted at the primary checkout; a detached HEAD with
+  no operation in progress and the primary checkout keep their existing verdicts. `whitelisted()` also folds
+  newlines inside quotes the whole command closes before checking `FORBIDDEN_IN_SHAPE_RE`, so a multi-line `-m`
+  in `git -C <wt> commit` (or `cd <wt> && git commit`) is judged by `<wt>`; a newline beside an `&&` is
+  stripped with its part as before, and one the whole-command fold leaves inside a part (unquoted, or
+  behind a quote opened across `&&`) or a newline in the `-C` path itself falls back to the baseline, and
+  a command the fold refuses (any unquoted `#`, an unclosed quote, `${…}`, `$[…]`, `$'…'`, `$"…"`, a
+  backslash-newline inside double quotes) is judged as before the fold, part by part. With both
+  `rebase-apply` and `rebase-merge` present the hook reads `rebase-apply` alone, as git does (an `applying` there
+  is an am session, no branch), and a rebased branch another checkout holds reads as stale metadata, no branch;
+  sibling metadata that cannot be read reads as no branch, so a moved worktree's and a lock's denials stand.
 - issue-loop S23: `/finish` keeps a fix branch's `Covers:`, `Duplicate:` and `Left:` lines in its curated commit
   messages and its report (the pull request's body), where the lander's size cap and the desk read them.
 - landing-ci-reds (2026-12-15): `pr rerun-red <N> --head <sha>`, a landing's one rerun of a CI red on its own tip.

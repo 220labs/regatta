@@ -3638,4 +3638,375 @@ PY
   export CLAUDE_HOOK_NO_BRANCH_LOG=1
 fi
 
+echo "linked claude/* worktree mid-rebase, mid-cherry-pick, and multi-line git -C commit -m"
+# Helper: run PreToolUse Bash as session A or B, passing the command verbatim (newlines, quotes, $, backticks).
+d5s() { jq -nc --arg id "sess$1-0000" --arg c "$3" --arg cmd "$2" \
+  '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$cmd},session_id:$id,cwd:$c}' \
+  | python3 "$HOOK" | jq -r '.hookSpecificOutput.permissionDecision // "allow"' 2>/dev/null | grep . || echo allow; }
+
+RG="$T/rb-gap"; mkdir -p "$RG/.claude"
+git -C "$RG" init -q -b main && printf '.claude/worktrees/\n' > "$RG/.gitignore" \
+  && printf '{"checkpoint": true, "main": "main"}\n' > "$RG/.claude/workflow.json" \
+  && printf 'base\n' > "$RG/f.txt" && printf 'gbase\n' > "$RG/g.txt" \
+  && git -C "$RG" add -A && git -C "$RG" commit -qm base
+# Two commits on main: first touches g.txt (clean pick), second conflicts on f.txt
+printf 'gmain\n' > "$RG/g.txt" && git -C "$RG" commit -qam "main-clean"
+printf 'main-side\n' > "$RG/f.txt" && git -C "$RG" commit -qam "main-conflict"
+
+# 1. Linked claude/* worktree mid-rebase (merge backend: rebase-merge/head-name)
+WT_RB="$RG/.claude/worktrees/rb"
+git -C "$RG" worktree add -q "$WT_RB" -b claude/test-rb main~2
+printf 'branch-side\n' > "$WT_RB/f.txt" && git -C "$WT_RB" commit -qam "branch-change"
+git -C "$WT_RB" rebase main >/dev/null 2>&1 || true
+GD_RB=$(git -C "$WT_RB" rev-parse --absolute-git-dir)
+ok "setup: linked claude/* worktree is detached mid-rebase on a conflict" \
+  '[ -z "$(git -C "$WT_RB" symbolic-ref --quiet --short HEAD)" ] && [ -f "$GD_RB/rebase-merge/head-name" ]'
+for cmd in "git -C $WT_RB add f.txt" "git -C $WT_RB checkout --ours f.txt" "git -C $WT_RB checkout --theirs f.txt" \
+           "git -C $WT_RB rebase --continue" "git -C $WT_RB rebase --abort" "git -C $WT_RB rebase --skip" \
+           "cd $WT_RB && git add f.txt && git rebase --continue"; do
+  ok "  mid-rebase in linked claude/* worktree, from primary — allowed: ${cmd//$T/\$T}" \
+    '[ "$(d5s A "$cmd" "$RG")" = allow ]'
+done
+ok "  claiming mid-rebase records the claude/* branch in owner.json, not empty string" \
+  'jq -e ".session==\"sessA-0000\" and .branch==\"claude/test-rb\"" "$GD_RB/claude/owner.json" >/dev/null'
+ok "  another session is denied by the lock mid-rebase (Bash and Edit)" \
+  '[ "$(d5s B "git -C $WT_RB add f.txt" "$RG")" = deny ] && [ "$(d5s B "git -C $WT_RB rebase --abort" "$RG")" = deny ] \
+   && [ "$(fw B Edit "$WT_RB/f.txt" "$RG")" = deny ]'
+ok "  owning session can Edit mid-rebase from primary and from worktree, keeping owner branch" \
+  '[ "$(fw A Edit "$WT_RB/f.txt" "$RG")" = allow ] && [ "$(fw A Edit "$WT_RB/f.txt" "$WT_RB")" = allow ] \
+   && jq -e ".branch==\"claude/test-rb\"" "$GD_RB/claude/owner.json" >/dev/null'
+# Stop and UserPromptSubmit mid-rebase keep owner.json branch, skip false branch-change warnings, and name topic on /move
+ev A Stop "" "$WT_RB" >/dev/null
+ok "  Stop mid-rebase preserves claude/* branch in owner.json and lock_reason names it" \
+  'jq -e ".session==\"sessA-0000\" and .branch==\"claude/test-rb\"" "$GD_RB/claude/owner.json" >/dev/null \
+   && toolreason B Edit "{\"file_path\":\"$WT_RB/f.txt\"}" "$WT_RB" | grep -qF "claude/test-rb"'
+ups_mid=$(ev A UserPromptSubmit "still resolving" "$WT_RB")
+ok "  UserPromptSubmit mid-rebase does not warn that branch changed under this session" \
+  '! echo "$ups_mid" | grep -qF "branch changed under this session"'
+printf '{"to":"cloud","session":"sess-other","at":%s,"pending":false}\n' "$(date +%s)" > "$GD_RB/claude/teleported.json"
+ups_moved=$(ev A UserPromptSubmit "moved mid-rebase" "$WT_RB")
+ok "  a /move marker still denies writes mid-rebase and names the branch topic in PreToolUse and UserPromptSubmit" \
+  '[ "$(d5s A "git -C $WT_RB rebase --abort" "$RG")" = deny ] \
+   && toolreason A Bash "{\"command\":\"git -C $WT_RB rebase --abort\"}" "$RG" | grep -qF "test-rb" \
+   && echo "$ups_moved" | grep -qF "test-rb"'
+rm -f "$GD_RB/claude/teleported.json"
+# Re-claim before abort (UserPromptSubmit with teleported.json released owner.json) and verify post-abort prompt
+fw A Edit "$WT_RB/f.txt" "$WT_RB" >/dev/null
+git -C "$WT_RB" rebase --abort
+ups_after=$(ev A UserPromptSubmit "after abort" "$WT_RB")
+ok "  UserPromptSubmit after rebase --abort does not warn that branch changed under this session" \
+  '! echo "$ups_after" | grep -qF "branch changed under this session"'
+
+# 2. Linked claude/* worktree mid-rebase (--apply backend: rebase-apply/head-name)
+git -C "$WT_RB" rebase --apply main >/dev/null 2>&1 || true
+ok "  mid-rebase (--apply backend, rebase-apply/head-name): resolve verbs allowed" \
+  '[ -f "$GD_RB/rebase-apply/head-name" ] && [ "$(d5s A "git -C $WT_RB add f.txt" "$RG")" = allow ] \
+   && [ "$(d5s A "git -C $WT_RB rebase --continue" "$RG")" = allow ] && [ "$(d5s A "git -C $WT_RB rebase --abort" "$RG")" = allow ]'
+git -C "$WT_RB" rebase --abort
+# 2b. Both rebase-merge and rebase-apply present: git reads rebase-apply first, and so does the hook
+git -C "$WT_RB" rebase main >/dev/null 2>&1 || true
+cp -R "$GD_RB/rebase-merge" "$GD_RB/rebase-apply" && printf 'refs/heads/main\n' > "$GD_RB/rebase-apply/head-name"
+ok "  rebase-apply naming main beside rebase-merge naming claude/*: judged as git reads it, denied from primary" \
+  '[ "$(d5s A "git -C $WT_RB rebase --abort" "$RG")" = deny ] && [ "$(d5s A "git -C $WT_RB add f.txt" "$RG")" = deny ]'
+rm -rf "$GD_RB/rebase-apply"
+# 2c. An am stop inside a paused rebase: git reads rebase-apply/ alone (`applying`, no branch), so the
+# stale rebase-merge/head-name naming claude/* must not make the worktree read as that branch
+mkdir -p "$GD_RB/rebase-apply" && : > "$GD_RB/rebase-apply/applying"
+ok "  am session (rebase-apply/applying) beside a stale rebase-merge naming claude/*: denied from primary" \
+  '[ "$(d5s A "git -C $WT_RB am --continue" "$RG")" = deny ] && [ "$(d5s A "git -C $WT_RB add f.txt" "$RG")" = deny ]'
+rm -rf "$GD_RB/rebase-apply"
+# 2d. A rebased branch another checkout holds (HEAD on it) reads as stale metadata: no branch
+WT_HOLD="$RG/.claude/worktrees/hold"
+git -C "$RG" worktree add -q --detach "$WT_HOLD" main
+GD_HOLD=$(git -C "$WT_HOLD" rev-parse --absolute-git-dir)
+printf 'ref: refs/heads/claude/test-rb\n' > "$GD_HOLD/HEAD"
+ok "  mid-rebase head-name naming a claude/* branch another checkout holds: denied from primary" \
+  '[ "$(d5s A "git -C $WT_RB add f.txt" "$RG")" = deny ] && [ "$(d5s A "git -C $WT_RB rebase --abort" "$RG")" = deny ]'
+git -C "$RG" rev-parse main > "$GD_HOLD/HEAD" && git -C "$RG" worktree remove --force "$WT_HOLD"
+git -C "$WT_RB" rebase --abort
+
+# 3. Linked worktree rebasing a non-claude branch or detached HEAD: stays denied from primary
+WT_FEAT="$RG/.claude/worktrees/feat"
+git -C "$RG" worktree add -q "$WT_FEAT" -b feature-rb main~2
+printf 'feat-side\n' > "$WT_FEAT/f.txt" && git -C "$WT_FEAT" commit -qam "feat-change"
+git -C "$WT_FEAT" rebase main >/dev/null 2>&1 || true
+ok "  mid-rebase of a non-claude/* branch in a linked worktree stays denied from primary" \
+  '[ "$(d5s A "git -C $WT_FEAT add f.txt" "$RG")" = deny ] && [ "$(d5s A "git -C $WT_FEAT rebase --abort" "$RG")" = deny ]'
+git -C "$WT_FEAT" rebase --abort
+git -C "$WT_RB" checkout -q --detach
+git -C "$WT_RB" rebase main >/dev/null 2>&1 || true
+ok "  mid-rebase started from detached HEAD (head-name=detached HEAD) stays denied from primary" \
+  '[ "$(d5s A "git -C $WT_RB add f.txt" "$RG")" = deny ] && [ "$(d5s A "git -C $WT_RB rebase --abort" "$RG")" = deny ]'
+git -C "$WT_RB" rebase --abort
+git -C "$WT_RB" checkout -q claude/test-rb
+
+# 4. Primary checkout mid-rebase: stays denied in every case
+RG_PRI="$T/rb-pri"; mkdir -p "$RG_PRI/.claude"
+git -C "$RG_PRI" init -q -b main && printf '.claude/worktrees/\n' > "$RG_PRI/.gitignore" \
+  && printf '{"checkpoint": true, "main": "main"}\n' > "$RG_PRI/.claude/workflow.json" \
+  && printf 'base\n' > "$RG_PRI/f.txt" && git -C "$RG_PRI" add -A && git -C "$RG_PRI" commit -qm base
+git -C "$RG_PRI" branch other
+printf 'main-side\n' > "$RG_PRI/f.txt" && git -C "$RG_PRI" commit -qam "main-side"
+git -C "$RG_PRI" worktree add -q "$RG_PRI/.claude/worktrees/wt" -b claude/test-pri other
+WT_PRI="$RG_PRI/.claude/worktrees/wt"
+printf 'other-side\n' > "$WT_PRI/f.txt" && git -C "$WT_PRI" commit -qam "other-side"
+git -C "$RG_PRI" rebase claude/test-pri >/dev/null 2>&1 || true
+for cmd in "git add f.txt" "git checkout --ours f.txt" "git rebase --continue" "git rebase --abort"; do
+  ok "  primary checkout mid-rebase stays denied (cwd=primary): $cmd" \
+    '[ "$(d5s A "$cmd" "$RG_PRI")" = deny ]'
+done
+ok "  primary checkout mid-rebase stays denied via git -C from worktree and Edit" \
+  '[ "$(d5s A "git -C $RG_PRI add f.txt" "$WT_PRI")" = deny ] && [ "$(d5s A "git -C $RG_PRI rebase --abort" "$WT_PRI")" = deny ] \
+   && [ "$(fw A Edit "$RG_PRI/f.txt" "$WT_PRI")" = deny ]'
+# Even if primary's rebase-merge/head-name names a claude/* branch, primary is never a linked worktree
+printf 'refs/heads/claude/test-pri\n' > "$RG_PRI/.git/rebase-merge/head-name"
+ok "  primary checkout stays denied even when rebase-merge/head-name names claude/*" \
+  '[ "$(d5s A "git -C $RG_PRI add f.txt" "$WT_PRI")" = deny ] && [ "$(d5s A "git rebase --abort" "$RG_PRI")" = deny ]'
+printf 'refs/heads/main\n' > "$RG_PRI/.git/rebase-merge/head-name"
+git -C "$RG_PRI" rebase --abort
+
+# 5. Cherry-pick: attached claude/*, detached claude/* (CHERRY_PICK_HEAD and sequencer/), non-claude, primary
+WT_CP="$RG/.claude/worktrees/cp"
+git -C "$RG" worktree add -q "$WT_CP" -b claude/test-cp main~2
+printf 'cp-branch\n' > "$WT_CP/f.txt" && git -C "$WT_CP" commit -qam "cp-branch"
+GD_CP=$(git -C "$WT_CP" rev-parse --absolute-git-dir)
+# 5a. Attached cherry-pick on claude/*
+git -C "$WT_CP" cherry-pick main >/dev/null 2>&1 || true
+ok "  attached cherry-pick in linked claude/* worktree: add/checkout/continue/abort allowed, other session denied" \
+  '[ "$(d5s A "git -C $WT_CP add f.txt" "$RG")" = allow ] && [ "$(d5s A "git -C $WT_CP checkout --ours f.txt" "$RG")" = allow ] \
+   && [ "$(d5s A "git -C $WT_CP cherry-pick --continue" "$RG")" = allow ] && [ "$(d5s A "git -C $WT_CP cherry-pick --abort" "$RG")" = allow ] \
+   && [ "$(d5s B "git -C $WT_CP cherry-pick --abort" "$RG")" = deny ]'
+git -C "$WT_CP" cherry-pick --abort
+rm -f "$GD_CP/claude/owner.json"
+# 5b. Detached multi-commit cherry-pick from claude/* (sequencer/ + CHERRY_PICK_HEAD, and sequencer/ alone)
+git -C "$WT_CP" checkout -q --detach
+git -C "$WT_CP" cherry-pick main~1 main >/dev/null 2>&1 || true
+ok "  detached multi-commit cherry-pick from claude/* (sequencer/ + CHERRY_PICK_HEAD): allowed and claims branch" \
+  '[ -z "$(git -C "$WT_CP" symbolic-ref --quiet --short HEAD)" ] && [ -d "$GD_CP/sequencer" ] \
+   && [ "$(d5s A "git -C $WT_CP add f.txt" "$RG")" = allow ] && [ "$(d5s A "git -C $WT_CP checkout --ours f.txt" "$RG")" = allow ] \
+   && [ "$(d5s A "git -C $WT_CP cherry-pick --continue" "$RG")" = allow ] && [ "$(d5s A "git -C $WT_CP cherry-pick --abort" "$RG")" = allow ] \
+   && jq -e ".session==\"sessA-0000\" and .branch==\"claude/test-cp\"" "$GD_CP/claude/owner.json" >/dev/null \
+   && [ "$(d5s B "git -C $WT_CP cherry-pick --abort" "$RG")" = deny ]'
+mv "$GD_CP/CHERRY_PICK_HEAD" "$GD_CP/CHERRY_PICK_HEAD.bak"
+ok "  paused sequencer/ without CHERRY_PICK_HEAD still resolves claude/* from @{-1}" \
+  '[ "$(d5s A "git -C $WT_CP cherry-pick --continue" "$RG")" = allow ] && [ "$(d5s A "git -C $WT_CP cherry-pick --abort" "$RG")" = allow ]'
+mv "$GD_CP/CHERRY_PICK_HEAD.bak" "$GD_CP/CHERRY_PICK_HEAD"
+git -C "$WT_CP" cherry-pick --abort
+# 5c. Detached single-commit cherry-pick from claude/* (CHERRY_PICK_HEAD only, no sequencer/)
+git -C "$WT_CP" cherry-pick main >/dev/null 2>&1 || true
+ok "  detached single-commit cherry-pick from claude/* (CHERRY_PICK_HEAD only): allowed" \
+  '[ -f "$GD_CP/CHERRY_PICK_HEAD" ] && [ ! -d "$GD_CP/sequencer" ] \
+   && [ "$(d5s A "git -C $WT_CP add f.txt" "$RG")" = allow ] && [ "$(d5s A "git -C $WT_CP cherry-pick --abort" "$RG")" = allow ]'
+git -C "$WT_CP" cherry-pick --abort
+# 5c'. Detached cherry-pick whose @{-1} branch a sibling worktree checked out since: not that branch
+git -C "$RG" worktree add -q "$RG/.claude/worktrees/cp2" claude/test-cp && rm -f "$GD_CP/claude/owner.json"
+git -C "$WT_CP" cherry-pick main >/dev/null 2>&1 || true
+ok "  detached cherry-pick whose last branch a sibling holds now stays denied from primary, branch not claimed" \
+  '[ -f "$GD_CP/CHERRY_PICK_HEAD" ] && [ "$(git -C "$WT_CP" rev-parse --symbolic-full-name @{-1})" = refs/heads/claude/test-cp ] \
+   && [ "$(d5s A "git -C $WT_CP add f.txt" "$RG")" = deny ] \
+   && ! jq -e ".branch==\"claude/test-cp\"" "$GD_CP/claude/owner.json" >/dev/null 2>&1'
+git -C "$WT_CP" cherry-pick --abort
+# the same while the sibling is rebasing that branch (detached there, still held by git)
+git -C "$RG/.claude/worktrees/cp2" checkout -q claude/test-cp && rm -f "$GD_CP/claude/owner.json"
+git -C "$RG/.claude/worktrees/cp2" rebase main >/dev/null 2>&1 || true
+git -C "$WT_CP" cherry-pick main >/dev/null 2>&1 || true
+ok "  detached cherry-pick whose last branch a sibling is rebasing stays denied from primary, branch not claimed" \
+  '[ -z "$(git -C "$RG/.claude/worktrees/cp2" symbolic-ref --quiet HEAD)" ] && [ -f "$GD_CP/CHERRY_PICK_HEAD" ] \
+   && [ "$(d5s A "git -C $WT_CP add f.txt" "$RG")" = deny ] \
+   && ! jq -e ".branch==\"claude/test-cp\"" "$GD_CP/claude/owner.json" >/dev/null 2>&1'
+git -C "$WT_CP" cherry-pick --abort
+git -C "$RG/.claude/worktrees/cp2" rebase --abort
+git -C "$RG/.claude/worktrees/cp2" checkout -q --detach
+# 5d. Detached HEAD with NO operation in progress: keeps today's verdict (denied from primary)
+ok "  detached HEAD with no operation in progress stays denied from primary" \
+  '[ -z "$(git -C "$WT_CP" symbolic-ref --quiet --short HEAD)" ] \
+   && [ "$(d5s A "git -C $WT_CP add f.txt" "$RG")" = deny ] && [ "$(d5s A "git -C $WT_CP commit -m x" "$RG")" = deny ]'
+# A revert sequencer is not a cherry-pick: stays denied from primary
+mkdir -p "$GD_CP/sequencer" && printf 'revert %s main-conflict\n' "$(git -C "$RG" rev-parse main)" > "$GD_CP/sequencer/todo"
+ok "  detached revert sequencer is not treated as a cherry-pick" \
+  '[ "$(d5s A "git -C $WT_CP add f.txt" "$RG")" = deny ]'
+rm -rf "$GD_CP/sequencer"
+git -C "$WT_CP" checkout -q claude/test-cp
+# 5e. Detached cherry-pick from a fresh --detach worktree (no claude/* last branch): stays denied from primary
+WT_DET="$RG/.claude/worktrees/det"
+git -C "$RG" worktree add -q --detach "$WT_DET" main~2
+printf 'det-side\n' > "$WT_DET/f.txt" && git -C "$WT_DET" commit -qam "det-side"
+git -C "$WT_DET" cherry-pick main >/dev/null 2>&1 || true
+ok "  detached cherry-pick with no claude/* prior branch stays denied from primary" \
+  '[ "$(d5s A "git -C $WT_DET add f.txt" "$RG")" = deny ] && [ "$(d5s A "git -C $WT_DET cherry-pick --abort" "$RG")" = deny ]'
+git -C "$WT_DET" cherry-pick --abort
+# 5f. Primary checkout mid-cherry-pick (attached on main): stays denied
+git -C "$RG_PRI" cherry-pick claude/test-pri >/dev/null 2>&1 || true
+ok "  primary checkout mid-cherry-pick stays denied" \
+  '[ "$(d5s A "git add f.txt" "$RG_PRI")" = deny ] && [ "$(d5s A "git cherry-pick --continue" "$RG_PRI")" = deny ] \
+   && [ "$(d5s A "git cherry-pick --abort" "$RG_PRI")" = deny ]'
+git -C "$RG_PRI" cherry-pick --abort
+
+# 6. Multi-line -m commit via git -C (and cd && git)
+WT_ML="$RG/.claude/worktrees/ml"
+git -C "$RG" worktree add -q "$WT_ML" -b claude/test-ml main
+ml_dq=$(printf 'git -C %s commit -m "wharf: fix gap\n\nKeep primary rules as they are.\n\nCo-Authored-By: Test <t@t>"' "$WT_ML")
+ml_sq=$(printf "git -C %s commit -m 'wharf: fix gap\n\nSingle-quoted body line.'" "$WT_ML")
+ml_cd=$(printf 'cd %s && git commit -m "wharf: fix gap\n\nVia cd shape."' "$WT_ML")
+ml_sq_param=$(printf "git -C %s commit -m 'literal \${x}\nline2'" "$WT_ML")
+ml_dq_esc_param=$(printf 'git -C %s commit -m "escaped \\${x}\nline2"' "$WT_ML")
+ok "  multi-line -m commit via git -C (double-quoted, single-quoted, literal/escaped \${x}) and cd: allowed from primary" \
+  '[ "$(d5s A "$ml_dq" "$RG")" = allow ] && [ "$(d5s A "$ml_sq" "$RG")" = allow ] && [ "$(d5s A "$ml_cd" "$RG")" = allow ] \
+   && [ "$(d5s A "$ml_sq_param" "$RG")" = allow ] && [ "$(d5s A "$ml_dq_esc_param" "$RG")" = allow ]'
+ok "  multi-line -m commit into another session's locked worktree: denied by lock" \
+  '[ "$(d5s B "$ml_dq" "$RG")" = deny ]'
+ml_pri=$(printf 'git -C %s commit -m "Summary\n\nOnto primary main"' "$RG")
+ok "  multi-line -m commit via git -C targeting primary main from a worktree: denied (D8)" \
+  '[ "$(d5s A "$ml_pri" "$WT_ML")" = deny ]'
+# Bypass shapes with newlines must stay denied on primary
+ml_two=$(printf 'git -C %s commit -m "ok"\ngit commit -m "sneaky"' "$WT_ML")
+ml_unclosed=$(printf 'git -C %s commit -m "ok\ngit commit -m sneaky' "$WT_ML")
+ml_subst=$(printf 'git -C %s commit -m "line1\n$(date)"' "$WT_ML")
+ml_bt=$(printf 'git -C %s commit -m "line1\n`date`"' "$WT_ML")
+ml_hash=$(printf "git -C %s commit -m \"ok\" # '\ngit commit -m sneaky" "$WT_ML")
+ml_esc=$(printf 'git -C %s commit -m "ok\\\\"\ngit commit -m sneaky' "$WT_ML")
+ml_sqesc=$(printf "git -C %s commit -m 'ok\\\\'\ngit commit -m sneaky" "$WT_ML")
+ml_ansic=$(printf "git -C %s commit -m \$'line1\nline2'" "$WT_ML")
+ml_param1=$(printf 'git -C %s commit --allow-empty -m "${x:-\047a"b\047}"\necho PWNED > %s/f.txt # \047' "$WT_ML" "$RG")
+ml_param2=$(printf 'git -C %s commit --allow-empty -m "${x:-"a\047b"}"\ng""it commit --allow-empty -m SNEAKY # \047' "$WT_ML")
+ml_cont1=$(printf 'git -C %s commit --allow-empty -m "ok$\\\n(echo PWNED > %s/f.txt)"' "$WT_ML" "$RG")
+ml_cont2=$(printf 'cd %s && git commit -m ok && git "--work-\\\ntree=%s" commit --allow-empty -m x' "$WT_ML" "$RG")
+ml_cont3=$(printf 'git -C %s commit --allow-empty -m "msg $\\\n(g\\\nit commit --allow-empty -m sneaky)"' "$WT_ML")
+ml_midhash=$(printf 'cd %s && git commit --allow-empty -m ok && git --exec-path=x#"\n" -C %s commit --allow-empty -m " status y#"' "$WT_ML" "$RG")
+# a quote or a comment carried across the `&&` split: the fold is judged on the whole command
+ml_xsq=$(printf 'cd %s && git commit --allow-empty -m "a && git status \047"\ng""it -C %s commit --allow-empty -m PWNED_A\047' "$WT_ML" "$RG")
+ml_xdq=$(printf 'cd %s && git commit --allow-empty -m "a && git status "\ng""it -C %s commit --allow-empty -m PWNED_B #"' "$WT_ML" "$RG")
+ml_xhash=$(printf 'cd %s && git commit --allow-empty -m x # && git status "\ng\047\047it -C %s commit --allow-empty -m PWNED_C #"' "$WT_ML" "$RG")
+ml_xsq2=$(printf 'cd %s && git commit --allow-empty -m \047a && git commit -m \047\ng""it -C %s commit --allow-empty -m PWNED_CR\n\047 && git status \047' "$WT_ML" "$RG")
+ml_arith1=$(printf 'git -C %s commit --allow-empty -m "$[ \047a"b\047 ]"\ng""it -C %s commit --allow-empty -m PWNED_ARITH\047' "$WT_ML" "$RG")
+ml_arith2=$(printf 'cd %s && git commit --allow-empty -m "$[ "a\047b" ]"\ng""it -C %s commit --allow-empty -m PWNED_ARITH2\047' "$WT_ML" "$RG")
+ml_eschash=$(printf 'cd %s && git commit --allow-empty -m a\\ #\047 &&\ngit commit --allow-empty -m \047\necho PWNED > %s/f.txt\n#\047' "$WT_ML" "$RG")
+ml_vthash=$(printf 'cd %s && git commit --allow-empty -m a\v#\047 &&\ngit commit --allow-empty -m \047\necho PWNED > %s/f.txt\n#\047' "$WT_ML" "$RG")
+mlbad() { bad=$2; ok "  multi-line bypass stays denied on primary: $1" '[ "$(d5s A "$bad" "$RG")" = deny ]'; }
+mlbad "two commands" "$ml_two";            mlbad "unclosed quote" "$ml_unclosed"
+mlbad "\$( substitution" "$ml_subst";      mlbad "backticks" "$ml_bt"
+mlbad "# comment" "$ml_hash";              mlbad "escaped closing quote" "$ml_esc"
+mlbad "backslash in single quotes" "$ml_sqesc"; mlbad "\$'...' quoting" "$ml_ansic"
+mlbad "\${...} nesting ' in \"" "$ml_param1"; mlbad "\${...} nesting \" in \"" "$ml_param2"
+mlbad "\\-newline splitting \$(" "$ml_cont1"; mlbad "\\-newline splitting --work-tree" "$ml_cont2"
+mlbad "\\-newline splitting g-it" "$ml_cont3"; mlbad "mid-word # in a later part" "$ml_midhash"
+mlbad "' carried across &&" "$ml_xsq";      mlbad "\" carried across &&" "$ml_xdq"
+mlbad "# comment carried across &&" "$ml_xhash"; mlbad "single quotes carried across &&" "$ml_xsq2"
+mlbad "\$[...] nesting ' in \"" "$ml_arith1"; mlbad "\$[...] nesting \" in \" (cd shape)" "$ml_arith2"
+mlbad "# after an escaped blank, carried across &&" "$ml_eschash"; mlbad "# after a \\v, carried across &&" "$ml_vthash"
+# a newline inside the -C path itself: the folded path names another folder than git's
+git -C "$RG" worktree add -q "$RG/.claude/worktrees/a b" -b claude/test-ab main
+ln -s "$RG" "$RG/.claude/worktrees/a
+b"
+ml_cnl=$(printf 'git -C "%s/.claude/worktrees/a\nb" commit --allow-empty -m x' "$RG")
+ml_csp=$(printf 'git -C "%s/.claude/worktrees/a b" commit --allow-empty -m "x\ny"' "$RG")
+ok "  a quoted -C path holding a newline (a link to primary) stays denied; the folder with a space is allowed" \
+  '[ "$(d5s A "$ml_cnl" "$RG")" = deny ] && [ "$(d5s A "$ml_csp" "$RG")" = allow ]'
+ml_cnlm=$(printf 'git -C "%s/.claude/worktrees/a\nb" commit --allow-empty -m "%s/.claude/worktrees/a b"' "$RG" "$RG")
+ok "  the same -C path with the folded path repeated as a -m value stays denied" \
+  '[ "$(d5s A "$ml_cnlm" "$RG")" = deny ]'
+# a newline beside `&&` is stripped with its part, as before the fold: D8 and the lock still judge by X
+ml_and_pri=$(printf 'cd %s &&\ngit commit --allow-empty -m x' "$RG")
+ml_and_wt=$(printf 'cd %s &&\ngit commit --allow-empty -m x' "$WT_ML")
+ok "  cd <primary> &&<newline>git commit from a worktree session: denied (D8)" \
+  '[ "$(d5s A "$ml_and_pri" "$WT_ML")" = deny ]'
+ok "  cd <wt> &&<newline>git commit: allowed for its owner from primary, denied by the lock for another session" \
+  '[ "$(d5s A "$ml_and_wt" "$RG")" = allow ] && [ "$(d5s B "$ml_and_wt" "$RG")" = deny ]'
+# a command the fold refuses (here a `#`) is judged as before the fold, so D8 and the lock keep their denies
+ml_and_prih=$(printf 'cd %s &&\ngit commit --allow-empty -m x # note' "$RG")
+printf -v ml_prit 'git -C %s commit --allow-empty -m x # note\n' "$RG"
+ml_and_wth=$(printf 'cd %s &&\ngit commit --allow-empty -m ok # note' "$WT_ML")
+ok "  cd <primary> &&<newline>git commit … # note, and git -C <primary> … # note<newline>, from a worktree: denied (D8)" \
+  '[ "$(d5s A "$ml_and_prih" "$WT_ML")" = deny ] && [ "$(d5s A "$ml_prit" "$WT_ML")" = deny ]'
+ok "  cd <wt> &&<newline>git commit … # note: allowed for its owner from primary, denied by the lock for another" \
+  '[ "$(d5s A "$ml_and_wth" "$RG")" = allow ] && [ "$(d5s B "$ml_and_wth" "$RG")" = deny ]'
+# Keep trailing newlines verbatim: $(printf ...) would strip the newline this group exercises.
+ok "  setup: the git -C comment case actually ends with a newline" \
+  '[[ "$ml_prit" = *$'\''\n'\'' ]]'
+for ml_tail in '"ok" # note' 'fix#12' '"${x:-PARAM}"' "\$'ANSI'"; do
+  for ml_layout in and trailing cdir; do
+    case "$ml_layout" in
+      and) ml_fmt='cd %s &&\ngit commit --allow-empty -m %s' ;;
+      trailing) ml_fmt='cd %s && git commit --allow-empty -m %s\n' ;;
+      cdir) ml_fmt='git -C %s commit --allow-empty -m %s\n' ;;
+    esac
+    printf -v ml_target_pri "$ml_fmt" "$RG" "$ml_tail"
+    printf -v ml_target_wt "$ml_fmt" "$WT_ML" "$ml_tail"
+    ok "  refused fold ($ml_layout, $ml_tail): primary target denied from a worktree" \
+      '[ "$(d5s A "$ml_target_pri" "$WT_ML")" = deny ]'
+    ok "  refused fold ($ml_layout, $ml_tail): worktree target allowed for owner, denied by lock for another" \
+      '[ "$(d5s A "$ml_target_wt" "$RG")" = allow ] && [ "$(d5s B "$ml_target_wt" "$WT_RB")" = deny ]'
+  done
+done
+
+# 7. Timeout in is_linked_worktree / op_branch must never fail open on Edit/Write
+git -C "$RG_PRI" checkout -q --detach
+git -C "$WT_RB" checkout -q --detach
+printf '{"to":"cloud","session":"sess-other","at":%s,"pending":false}\n' "$(date +%s)" > "$GD_RB/claude/teleported.json"
+cat > "$T/rb_timeout.py" <<'PY'
+import io, json, subprocess, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import checkpoint
+
+pri, wt_rb, wt_ml = sys.argv[2], sys.argv[3], sys.argv[4]
+orig_run = checkpoint.CarryContext.run
+call_n = {"n": 0}
+
+def slow_primary(self, *args):
+    if "--git-common-dir" in args:
+        raise subprocess.TimeoutExpired(["git", *args], 10)
+    return orig_run(self, *args)
+
+def slow_op_branch(self, *args):
+    if "--git-common-dir" in args:
+        call_n["n"] += 1
+        if call_n["n"] >= 2:  # 1st call is Target.common (workflow lookup); 2nd is is_linked_worktree
+            raise subprocess.TimeoutExpired(["git", *args], 10)
+    return orig_run(self, *args)
+
+def call(cwd, path, runner):
+    payload = json.dumps({
+        "hook_event_name": "PreToolUse", "tool_name": "Edit",
+        "tool_input": {"file_path": path}, "session_id": "sessA-0000", "cwd": cwd,
+    })
+    buf = io.StringIO()
+    with patch.object(checkpoint.CarryContext, "run", runner), \
+         patch.object(sys, "stdin", io.StringIO(payload)), \
+         patch.object(sys, "stdout", buf):
+        checkpoint.main()
+    out = buf.getvalue().strip()
+    return json.loads(out).get("hookSpecificOutput", {}).get("permissionDecision", "allow") if out else "allow"
+
+d1 = call(pri, pri + "/f.txt", slow_primary)
+d2 = call(wt_ml, wt_rb + "/f.txt", slow_op_branch)
+assert d1 == "deny", f"detached primary Edit failed open on timeout: {d1}"
+assert d2 == "deny", f"moved detached worktree cross-Edit failed open on timeout: {d2}"
+assert checkpoint.whitelisted(f'git "--work-\\\ntree={pri}" -C {wt_ml} commit --allow-empty -m x', pri) is None
+print("timeout_ok")
+# A cherry-pick consults sibling metadata before formatting the moved target denial.
+target = checkpoint.CarryContext(wt_rb)
+pick = target.gitdir / "CHERRY_PICK_HEAD"
+sibling = checkpoint.CarryContext(wt_ml).gitdir / "BISECT_START"
+assert not pick.exists() and not sibling.exists()
+try:
+    pick.write_text(target.run("rev-parse", "HEAD") + "\n")
+    sibling.write_text("other-branch\n")
+    assert checkpoint.CarryContext(wt_rb).op_branch == "claude/test-rb"
+    assert call(wt_ml, wt_rb + "/f.txt", orig_run) == "deny"
+    sibling.write_bytes(b"\xff")
+    assert checkpoint.CarryContext(wt_rb).op_branch == ""
+    assert call(wt_ml, wt_rb + "/f.txt", orig_run) == "deny", "moved target Edit failed open on undecodable sibling metadata"
+finally:
+    pick.unlink(missing_ok=True)
+    sibling.unlink(missing_ok=True)
+print("decode_ok")
+PY
+rb_errors=$(python3 -B "$T/rb_timeout.py" "$MOD/hooks" "$RG_PRI" "$WT_RB" "$WT_ML" 2>&1)
+ok "  git timeout and undecodable sibling metadata never fail open on detached primary or moved worktree Edit" \
+  '[ "$rb_errors" = "$(printf '\''timeout_ok\ndecode_ok'\'')" ]'
+rm -f "$GD_RB/claude/teleported.json"
+git -C "$WT_RB" checkout -q claude/test-rb
+git -C "$RG_PRI" checkout -q main
+
 echo; [ $fails -eq 0 ] && echo "all passed" || { echo "$fails FAILED"; exit 1; }

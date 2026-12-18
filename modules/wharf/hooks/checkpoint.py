@@ -1027,6 +1027,36 @@ APPLIERS = {"apply", "am"}  # git verbs that turn a piped diff into content
 NOT_APPLYING = {"--check", "--dry-run", "--stat", "--numstat", "--summary"}  # …unless they only look
 
 
+def _claude_ref_name(ref: str) -> str:
+    """`claude/...` from a full `refs/heads/claude/...` ref name, or '' for anything else."""
+    if not ref or not ref.startswith("refs/heads/claude/"):
+        return ""
+    name = ref[len("refs/heads/"):]
+    if len(name) <= len("claude/") or any(ch.isspace() for ch in name) or ".." in name:
+        return ""
+    return name
+
+
+def _has_cherry_pick(gitdir: Path) -> bool:
+    """True when `gitdir` holds a cherry-pick in progress: single-commit CHERRY_PICK_HEAD, or a
+    paused multi-commit `sequencer/` that is not a revert."""
+    try:
+        if (gitdir / "CHERRY_PICK_HEAD").is_file():
+            return True
+        seq = gitdir / "sequencer"
+        if not seq.is_dir() or (gitdir / "REVERT_HEAD").exists():
+            return False
+        todo = seq / "todo"
+        if todo.is_file():
+            lines = [ln.strip() for ln in todo.read_text().splitlines()
+                     if ln.strip() and not ln.strip().startswith("#")]
+            if lines and all(ln.startswith("revert ") for ln in lines):
+                return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 class CarryContext:
     """One checkout the command acts in: the session's cwd, or the target of a leading `cd`
     or `git -C`. Lazy — most commands never need a git call."""
@@ -1035,6 +1065,7 @@ class CarryContext:
         self.root = Path(root)
         self._branch, self._gitdir, self._top, self._wts = branch, gitdir, None, None
         self._main = main
+        self._linked, self._op_branch = None, None
 
     @property
     def main(self):
@@ -1057,6 +1088,99 @@ class CarryContext:
         return self._gitdir
 
     @property
+    def is_linked_worktree(self) -> bool:
+        """True when this checkout is a linked worktree (its git dir differs from the repo's
+        common git dir), never the primary checkout."""
+        if self._linked is None:
+            try:
+                c = self.run("rev-parse", "--path-format=absolute", "--git-common-dir")
+                gd = str(self._gitdir) if self._gitdir is not None else self.run("rev-parse", "--absolute-git-dir")
+                self._linked = bool(c and gd) and Path(gd).resolve() != Path(c).resolve()
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                self._linked = False
+        return self._linked
+
+    @property
+    def op_branch(self) -> str:
+        """The claude/* branch a detached linked worktree is rebasing or cherry-picking, or ''.
+
+        Git detaches HEAD during a rebase and records `refs/heads/<branch>` in
+        `rebase-merge/head-name` or `rebase-apply/head-name`; a cherry-pick on a detached worktree
+        leaves `CHERRY_PICK_HEAD` or `sequencer/` while `@{-1}` names the branch it detached from.
+        The primary checkout and a detached HEAD with no operation in progress always answer ''."""
+        if self._op_branch is None:
+            self._op_branch = self._read_op_branch()
+        return self._op_branch
+
+    def _read_op_branch(self) -> str:
+        try:
+            if self.branch or not self.is_linked_worktree:
+                return ""
+            gd = self.gitdir
+            # git's own reading (wt_status_check_rebase): once rebase-apply/ exists it is the only
+            # directory read, an `applying` there is an am session with no branch, and a
+            # rebase-merge/ beside it is stale; a stale head-name never names the branch.
+            apply_dir, merge_dir = gd / "rebase-apply", gd / "rebase-merge"
+            head_file = None
+            if apply_dir.is_dir():
+                if (apply_dir / "applying").exists():
+                    return ""
+                head_file = apply_dir / "head-name"
+            elif merge_dir.is_dir():
+                head_file = merge_dir / "head-name"
+            if head_file is not None:
+                try:
+                    head = head_file.read_text().strip()
+                except FileNotFoundError:
+                    return ""
+                except (OSError, ValueError):
+                    return ""
+                name = _claude_ref_name(head)
+                # git holds a branch it is rebasing: another checkout holding it means stale metadata
+                if name and self._held_elsewhere(name):
+                    return ""
+                return name
+            if _has_cherry_pick(gd):
+                ref = self.run("rev-parse", "--verify", "--quiet", "--symbolic-full-name", "@{-1}")
+                name = _claude_ref_name(ref)
+                # git does not hold a branch a worktree detached from: another worktree may have it now
+                if name and self._held_elsewhere(name):
+                    return ""
+                return name
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return ""
+        return ""
+
+    def _held_elsewhere(self, name: str) -> bool:
+        """True when a checkout other than this one holds `name` as git counts it for a second
+        checkout (HEAD on it, a rebase of it, a bisect from it), or when the common dir cannot be
+        read; any other read error raises, and `_read_op_branch` answers '' for it."""
+        c = self.run("rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not c:
+            return True
+        common, mine, ref = Path(c), self.gitdir.resolve(), f"refs/heads/{name}"
+        wts = common / "worktrees"
+        dirs = [common] + (sorted(d for d in wts.iterdir() if d.is_dir()) if wts.is_dir() else [])
+        held = (("HEAD", {f"ref: {ref}"}), ("rebase-merge/head-name", {ref}),
+                ("rebase-apply/head-name", {ref}), ("BISECT_START", {name, ref}))
+        for d in dirs:
+            if d.resolve() == mine:
+                continue
+            for rel, says in held:
+                try:
+                    if (d / rel).read_text().strip() in says:
+                        return True
+                except FileNotFoundError:
+                    continue
+        return False
+
+    @property
+    def effective_branch(self) -> str:
+        """Attached HEAD branch, else the claude/* branch of an in-progress rebase/cherry-pick
+        in a linked worktree."""
+        return self.branch or self.op_branch
+
+    @property
     def toplevel(self):
         if self._top is None:
             top = self.run("rev-parse", "--show-toplevel")
@@ -1065,7 +1189,8 @@ class CarryContext:
 
     @property
     def own(self):
-        return {self.branch, f"origin/{self.branch}"}
+        b = self.effective_branch
+        return {b, f"origin/{b}"}
 
     def worktrees(self):
         """[(path, branch)] of the repo's worktrees, deepest path first — they live under the
@@ -1526,7 +1651,7 @@ def is_write(tool, tool_input, toplevel, branch, merging):
 # `cd <X> && git <verb> <args>` (one or more such git steps, or one live-script step) or
 # `git -C <X> <verb> <args>`, where X is a literal existing path — a claude/* worktree of an
 # opted-in repo whose lock is free or ours, or an un-opted / no-workflow repo — and no part
-# holds a separator, an expansion, a heredoc, a git-dir override, `-c`, or a second `git`.
+# holds a separator (a newline inside closed quotes is text, not one), an expansion, a heredoc, a git-dir override, `-c`, or a second `git`.
 # Only then is the write judged against X (its lock claimed, carries recorded there).
 # Since D8 (same day) X may also be an opted-in checkout on its main, which makes the shape
 # DENY what the baseline allowed from a worktree (`cd <primary> && git commit`); launching there
@@ -1542,7 +1667,9 @@ FLOOR_RE = re.compile(GIT_PREFIX + r"(commit|switch|checkout|reset|merge|rebase|
 PULL_FF_RE = re.compile(GIT_PREFIX + r"pull\b[^;&|\n]*--ff-only")  # --ff-only on the pull's own args
 STEP_END_RE = re.compile(r"[;&|\n]")  # where one git step's own arguments end, for PULL_FF_RE
 # Nothing of this may appear in a whitelisted command's parts (split on `&&`): separators, an
-# expansion, a heredoc, a git-dir override, `-c`. Anything so shaped is the baseline's.
+# expansion, a heredoc, a git-dir override, `-c`. Anything so shaped is the baseline's. A newline
+# inside quotes the whole command closes (a multi-line `-m`) is folded to a space first
+# (`_fold_shape_quoted_newlines`); any other newline is still a separator.
 FORBIDDEN_IN_SHAPE_RE = re.compile(r"[;|&\n`]|\$\(|<<|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|--git-dir|--work-tree|\s-c\s")
 GIT_WORD_RE = re.compile(r"\bgit\b")
 # Deleting a claude/* branch, or any worktree, is never an agent's act (the owner's D1, 2026-09-25):
@@ -1750,22 +1877,101 @@ def push_marker(pdir):
     return m, None
 
 
+def _fold_shape_quoted_newlines(text: str) -> "str | None":
+    """Replace literal newlines inside properly closed single- or double-quoted strings with spaces,
+    returning None on an unclosed quote, double-quoted backslash-newline line continuation,
+    parameter expansion (`${...}`) or arithmetic (`$[...]`) outside single quotes, ANSI-C/locale
+    quoting (`$'...'`, `$"..."`), or any unquoted `#` (an escaped blank or a `\\v` before it makes
+    bash read a word where a comment looks likely). The output keeps the input's length. Unquoted
+    newlines stay as `\\n` so FORBIDDEN_IN_SHAPE_RE still rejects multi-command lines."""
+    out = []
+    i, n, quote = 0, len(text), None
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+                out.append(ch)
+            elif ch == "\n":
+                out.append(" ")
+            else:
+                out.append(ch)
+        elif quote == '"':
+            if ch == "\\" and i + 1 < n:
+                if text[i + 1] == "\n":
+                    return None  # line continuation can split $( or --work-tree across lines
+                out.append(ch)
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == "$" and i + 1 < n and text[i + 1] in ("{", "["):
+                return None  # ${...} and $[...] nest quotes and desync flat quote tracking
+            if ch == '"':
+                quote = None
+                out.append(ch)
+            elif ch == "\n":
+                out.append(" ")
+            else:
+                out.append(ch)
+        else:
+            if ch == "\\" and i + 1 < n and text[i + 1] != "\n":
+                out.append(ch)
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == "$" and i + 1 < n and text[i + 1] in ("{", "[", "'", '"'):
+                return None  # ${...}, $[...], $'...' or $"..." has its own quoting/escape rules
+            if ch in ("'", '"'):
+                quote = ch
+                out.append(ch)
+            elif ch == "#":
+                return None  # whether bash starts a comment here depends on word state the fold does not keep
+            else:
+                out.append(ch)
+        i += 1
+    if quote is not None:
+        return None
+    return "".join(out)
+
+
 def whitelisted(command, cwd):
     """(Target X, [(verb, the step's text)]) when the WHOLE command is one of the two D4
     shapes — `cd <X> && git <verb> <args> [&& git <verb> <args> …]` or `git -C <X> <verb>
-    <args>` — with X a literal, existing path that is a claude/* worktree of an opted-in repo,
-    an un-opted / no-workflow repo, or an opted-in checkout on its main. None for anything
-    else: that is the baseline's.
+    <args>` — with X a literal, existing path that is a claude/* worktree of an opted-in repo
+    (attached, or a linked worktree mid-rebase or mid-cherry-pick on one), an un-opted /
+    no-workflow repo, or an opted-in checkout on its main. None for anything else: that is the
+    baseline's.
 
     The last kind is the owner's D8 (2026-09-25), the shape's deny side: from a worktree, `cd
     <primary> && git commit` was judged by the session's own checkout and allowed. Judged by X,
     it is a write on X's main — denied, bar launching (a merge, `pull --ff-only`, resolving a
     merge in progress). `pushd`, `(cd …)` and `GIT_DIR=` stay the baseline's, as before."""
+    fold = "\n" in command
+    if fold:
+        # Bash carries quote and comment state across the `&&` split below, so the fold is judged on
+        # the whole command first. The fold keeps the text's length, so its `&&` split lines up with
+        # the raw parts: a newline it leaves inside a part (unquoted) is a separator, while one
+        # beside an `&&` is stripped with the part, as before the fold. A command the fold refuses
+        # (a `#`, `${`, an unclosed quote…) is judged as before the fold: its raw parts, where any
+        # newline left inside a part is a separator, so D8 and the lock keep every deny they had.
+        whole = _fold_shape_quoted_newlines(command.strip())
+        if whole is None:
+            fold = False
+        elif any("\n" in q.strip() for q in whole.split("&&")):
+            return None
     parts = [p.strip() for p in command.strip().split("&&")]
-    if any(not p or FORBIDDEN_IN_SHAPE_RE.search(p) for p in parts):
-        return None
+    checked_parts = []
+    for p in parts:
+        if not p:
+            return None
+        checked = _fold_shape_quoted_newlines(p) if fold and "\n" in p else p
+        if checked is None or FORBIDDEN_IN_SHAPE_RE.search(checked):
+            return None
+        checked_parts.append(checked)
     steps = []
     if parts[0].startswith("cd "):
+        if "\n" in parts[0]:
+            return None
         try:
             cd_words = shlex.split(parts[0])
         except ValueError:
@@ -1773,8 +1979,8 @@ def whitelisted(command, cwd):
         if len(cd_words) != 2 or len(parts) < 2:
             return None
         xpath = cd_words[1]
-        for p in parts[1:]:
-            words = tokenize(p)
+        for p, cp in zip(parts[1:], checked_parts[1:]):
+            words = tokenize(cp)
             if not words:
                 return None
             if words[0] != "git" or len(GIT_WORD_RE.findall(p)) != 1:
@@ -1784,12 +1990,14 @@ def whitelisted(command, cwd):
                 return None
             steps.append((verb, p))
     elif parts[0].startswith("git ") and len(parts) == 1:
-        p = parts[0]
+        p, cp = parts[0], checked_parts[0]
         if len(GIT_WORD_RE.findall(p)) != 1:
             return None
-        verb, args, cdirs = git_verb(tokenize(p))
+        verb, args, cdirs = git_verb(tokenize(cp))
         if len(cdirs) != 1 or verb is None:
             return None
+        if "\n" in p and git_verb(tokenize(p))[2] != cdirs:
+            return None  # a newline inside the -C path itself: the folded path is not the folder git runs in
         xpath, steps = cdirs[0], [(verb, p)]
     else:
         return None
@@ -1802,7 +2010,7 @@ def whitelisted(command, cwd):
     if xdir is None:
         return None
     x = Target(xdir)
-    if x.workflow is not None and not (x.branch.startswith("claude/") or x.branch == x.main
+    if x.workflow is not None and not (x.effective_branch.startswith("claude/") or x.branch == x.main
                                        or (not x.branch and detached_primary(x.toplevel))):
         return None  # an opted-in checkout on some other branch (detached, a person's own): the baseline's
     return x, steps
@@ -1826,7 +2034,7 @@ def decide(target, verb, session, step="", via=None):
         return "deny", pinned_reason(target.toplevel, target.main, via)
     went = target.moved
     if went:
-        return "deny", common.moved_reason(went, target.branch)
+        return "deny", common.moved_reason(went, target.effective_branch)
     if target.locked_out(session):
         return "deny", lock_reason(target.owner, target.toplevel, target.main, target.state)
     return "allow", None
@@ -2546,7 +2754,7 @@ def judge_bash(command, cwd, session):
             tops.add(str(t.toplevel))
             went = t.moved
             if went:
-                return deny(common.moved_reason(went, t.branch))
+                return deny(common.moved_reason(went, t.effective_branch))
             if t.locked_out(session):
                 return deny(lock_reason(t.owner, t.toplevel, t.main, t.state)
                             + f"\n(this command runs inline code, which can write anything: `{inline[:80]}`)")
@@ -2566,12 +2774,12 @@ def judge_bash(command, cwd, session):
     target._branch, note = adopt_spawned(target.toplevel, target.branch, target.main, quiet=True)
     if note:
         notes.append(note)
-    claim(target.state, session, target.branch)
+    claim(target.state, session, target.effective_branch)
     if (shape and not _cd_with_option(command)) or not _any_cd(command):
         # with a cd judge_bash's shape did not read (`cd X; git commit`, `cd X && git commit && echo`, and its
         # `cd -P dir`/`cd -- dir`), the target is the folder left: the recorder above follows the cd and records
         # the step where it runs (the second landing review, 2026-11-26)
-        record_branch_session(target.state, target.toplevel, target.branch, session)
+        record_branch_session(target.state, target.toplevel, target.effective_branch, session)
     if owner and owner.get("session") != session:
         notes.append(f"🔒 took over {target.toplevel} from {took_from(owner)}")
     if shape:
@@ -2667,9 +2875,9 @@ def _record_git_step(verb, args, g_raw, session):
             return
         # record only: a spawned worktree-* is adopted by judge_bash's own adopt/claim (or its own session),
         # never here, or that adopt then reads a renamed branch under its cached name
-        if t.branch.startswith("claude/"):
+        if t.effective_branch.startswith("claude/"):
             t.state.mkdir(parents=True, exist_ok=True)
-            record_branch_session(t.state, _top_arg_for(t, g_raw), t.branch, session)
+            record_branch_session(t.state, _top_arg_for(t, g_raw), t.effective_branch, session)
 
 
 def record_bash_branch_sessions(command, cwd, session):
@@ -2878,17 +3086,17 @@ def handle_file_write(tool_input, cwd, session):
         return deny(pinned_reason(target.toplevel, target.main, via=cwd, workflow=target.workflow))
     went = target.moved
     if went:
-        return deny(common.moved_reason(went, target.branch))
+        return deny(common.moved_reason(went, target.effective_branch))
     if target.locked_out(session):
         return deny(lock_reason(target.owner, target.toplevel, target.main, target.state))
-    if not target.branch.startswith("claude/"):
+    if not target.effective_branch.startswith("claude/"):
         return None  # a person's own branch, or another session's spawned worktree-*: not ours to lock
     owner = target.owner
     target.state.mkdir(parents=True, exist_ok=True)
-    claim(target.state, session, target.branch)
+    claim(target.state, session, target.effective_branch)
     try:
         raw_dir = _raw_step_dir(".", os.path.dirname(os.path.expanduser(path)))
-        record_branch_session(target.state, _top_arg_for(target, raw_dir), target.branch, session)
+        record_branch_session(target.state, _top_arg_for(target, raw_dir), target.effective_branch, session)
     except Exception:  # cq: broad-except broad-silent a recording never changes the verdict
         pass
     remember_claim(session_target, target, session)
@@ -4816,7 +5024,8 @@ def main():
         if branch == MAIN and in_place(workflow, toplevel, ti.get("file_path") or ti.get("notebook_path")):
             return  # a record written in place (the dream's dreams/, the log): no lock, no checkpoint
         if went:
-            print(json.dumps(deny(common.moved_reason(went, branch)), ensure_ascii=False))
+            eff_branch = branch or Target(toplevel, branch=branch, gitdir=state.parent).op_branch
+            print(json.dumps(deny(common.moved_reason(went, eff_branch)), ensure_ascii=False))
         elif locked_out:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -4831,8 +5040,9 @@ def main():
         else:
             taking_over = owner and owner.get("session") != session
             branch, note = adopt_spawned(toplevel, branch, MAIN, quiet=True)
-            claim(state, session, branch)
-            record_branch_session(state, toplevel, branch, session)
+            eff_branch = branch or Target(toplevel, branch=branch, gitdir=state.parent).op_branch
+            claim(state, session, eff_branch)
+            record_branch_session(state, toplevel, eff_branch, session)
             notes = ([note] if note else []) + (
                 [f"🔒 took over this checkout from {took_from(owner)}"] if taking_over else [])
             if notes:
@@ -4840,6 +5050,7 @@ def main():
         return
 
     if event == "SessionEnd":
+        # the attached branch on purpose, never eff_branch: a mid-rebase HEAD is no proof of the branch's tip
         if owner and owner.get("session") == session:
             if branch.startswith("claude/") and not locked_out and not went:
                 record_branch_session(state, toplevel, branch, session)
@@ -4876,6 +5087,7 @@ def main():
     adopted = None
     if dirty and not busy and not locked_out and not went and event == "Stop":  # a write no PreToolUse saw (`echo >`)
         branch, adopted = adopt_spawned(toplevel, branch, MAIN)
+    eff_branch = branch or Target(toplevel, branch=branch, gitdir=state.parent).op_branch
     can_commit = branch.startswith("claude/") and not busy and dirty and not locked_out and not went
     mine = owner and owner.get("session") == session
     if went and mine:
@@ -4917,7 +5129,7 @@ def main():
         except Exception as exc:  # a note is never worth the prompt
             af_running, af_note, af_context = False, f"⚠ autofinish note failed: {exc}", None
         if went:  # every prompt, so a tab still open on the old machine says where the work went (R4)
-            why = common.moved_reason(went, branch)
+            why = common.moved_reason(went, eff_branch)
             notes.append(why)
             context = why + " Tell the user, and don't work around it: no edits, commits or deploys in this checkout."
         elif locked_out:
@@ -4927,11 +5139,11 @@ def main():
                 notes.append(f"🔒 read-only here — session {owner['session'][:8]} owns this checkout "
                              f"({owner.get('branch')}). Writes will be refused; use a worktree.")
             context = lock_reason(owner, toplevel, state=state)
-        elif mine and owner.get("branch") != branch:
+        elif mine and owner.get("branch") != eff_branch:
             notes.append(f"⚠ branch changed under this session: it was on {owner.get('branch')}, "
-                         f"checkout is now on {branch or 'a detached HEAD'}")
+                         f"checkout is now on {eff_branch or 'a detached HEAD'}")
             context = (f"The checked-out branch changed between turns: was {owner.get('branch')}, "
-                       f"now {branch}. Something outside this session switched it. Confirm with "
+                       f"now {eff_branch}. Something outside this session switched it. Confirm with "
                        f"the user which branch this work belongs on before writing anything.")
         if branch.startswith("claude/") and not locked_out and not went:
             spent = landed(state, branch, ask=False)  # the kept yes only: no lookup per prompt
@@ -5057,9 +5269,9 @@ def main():
                 notes.append(f"⚠ changes made but NOT checkpointed — branch '{branch}' is neither "
                              f"main nor claude/*. Switch to main or a claude/* branch to go on.")
         if mine:
-            claim(state, session, branch)  # the turn's own branch changes are legitimate
-            if branch.startswith("claude/") and not locked_out and not went:
-                record_branch_session(state, toplevel, branch, session)
+            claim(state, session, eff_branch)  # the turn's own branch changes are legitimate
+            if eff_branch.startswith("claude/") and not locked_out and not went:
+                record_branch_session(state, toplevel, eff_branch, session)
         af_declared = af_now = af_live = False
         if branch.startswith("claude/") and not locked_out and not went:
             try:  # the launcher's idle clock, and the reply it judges (autofinish section above)
