@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- pr-desk (`ops prs`): the opt-out is broader: any label starting `no-agent`, or `no-agent` starting a word anywhere in the description (never inside one: `nano-agent`, `--no-agent`),
+  so `no-agent`, `no-agents`, `no-agent-review` and `no-agent-reviews` all hold; the reply's footer now suggests `no-agent`.
+  Its twin `needs-agent` (a label starting it, or the word in the description) asks for a round on each head of the
+  pull request, our own included, and is never settled as met late; `no-agent` wins where both stand. Taking either
+  label off rounds nothing on our own heads (one not yet answered included); someone else's new words still round. A
+  record keeps the head its fingerprint was hashed at (`fp_sha`) apart from the head the desk last read.
+
 - `tests/login_road.py` verifies with a stateful stub `security` and stub `agy` that repeated macOS quota probes on
   non-builder native and secondary homes force file token storage and leave no `gemini`/`antigravity` item in the
   login keychain while keeping the shadow check and builder-keychain road intact (issue [agy-probe-reshadows]).

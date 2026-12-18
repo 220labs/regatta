@@ -7,14 +7,18 @@ What it does, each pass of the desk's 10-minute job (after `ops land`), and on `
             incoming ones on our repos (`user:<owner>`), ones we sent or were asked on elsewhere (`involves:<login>`,
             `author:<login>`), any qualifier search takes. No file: the pass is off and says nothing. A repo a
             confidential scope holds is never watched, on its own yard too, nor any repo of an owner whose listed
-            repos all are (an employer's org: its unlisted repos too). A pull request labelled `no-agent-review`, or with the word in
-            its description, is left alone (read as answered; the owner's `--round` or go still rounds), and every
-            reply's footer says so.
+            repos all are (an employer's org: its unlisted repos too). A pull request with a label starting `no-agent`, or
+            the word anywhere in its description, is left alone (read as answered; the owner's `--round` or go still
+            rounds), and every reply's footer says so. Its twin `needs-agent` (a label starting it, or the word) asks
+            for one: its head counts as activity whoever wrote it, ours included, and a query that finds it late
+            still rounds it; `no-agent` wins where both stand.
   notice    a pull request whose activity by someone else changed since its last round: a comment, a review or a
             review comment by a login that is not ours (the registry's machine account, the owner's `helm/mention`
-            login, `self`) and not a bot, or a new head commit on a pull request whose author is not ours. Our own
-            activity never starts a round, so the desk's own replies cannot loop (the registry must name the machine
-            account and `gh` must be signed in as one of ours, or the pass refuses).
+            login, `self`) and not a bot, or a new head commit on a pull request whose author is not ours or that asks
+            for an agent (`needs-agent`: our own pushes then count, at most one round per `cooldown_min`, and taking
+            the label off rounds nothing). Our own words never start a round, so the desk's own replies cannot loop
+            (the registry must name the machine account and `gh` must be signed in as one of ours, or the pass
+            refuses).
             The first pass after the state file is made records what it sees and starts
             nothing (a baseline): `ops prs --round URL` takes one now, and leaves the baseline to the next pass.
             A pull request met later is judged from the first whole read of the queries that found it (a query added
@@ -67,7 +71,11 @@ SITE = "lighthouse.pr-triage"
 MARK = "<!-- ops-desk: pr %s -->"
 NO_YARD = ""                  # the host the fence is asked for: none, so a confidential scope fences on its own
                               # yard too (the owner, 2026-12-15: "outside of confidential scopes")
-OPT_OUT = "no-agent-review"   # a label, or the word in the description: the desk leaves the pull request alone
+OPT_OUT = "no-agent"   # a label starting with it, or the word in the description: the desk leaves the pull request
+                       # alone; broad on purpose (the owner, 2026-12-15: "no-agent and no-agents and catch the old
+                       # no-agent-review as well, make it broader"), so `no-agents`, `no-agent-review(s)` hold too
+NEEDS = "needs-agent"   # its twin, the same broad match (the owner, 2026-12-16: "a broad needs-agent.* just like
+                        # no agent"): the pull request asks for a round on every head, ours included
 FOOTER = ("<sub>An agent wrote this review. To turn agent reviews off on this pull request, add the label `%s` "
           "or put `%s` in its description.</sub>" % (OPT_OUT, OPT_OUT))
 ROUND_TIMEOUT = 900       # s one round's claude -p may take: a pass holds the desk's job while it runs
@@ -209,12 +217,18 @@ def thread(comments, reviews, rcomments):
     return sorted(out, key=lambda e: e[0])
 
 
-def fingerprint(pr, entries, us):
+def fingerprint(pr, entries, us, head=None):
     """The activity a round answers, hashed, or None when there is none: entries by others (not ours, not bots), and
-    the head commit of a pull request whose author is not ours. Our own words never move it."""
+    the head commit of a pull request whose author is not ours, or that asks for an agent (`needs-agent`). Our own
+    words never move it; the desk's fix goes on a branch from main, never the pull request's head, so no loop.
+    `head` True or False counts the head or leaves it out whatever the rule says, a sha counts that head
+    (head_dropped, settled)."""
     author, _ = login_of(pr)
     theirs = [(t, who, kind) for t, who, bot, kind, _, _ in entries if who not in us and not bot]
-    head = ((pr.get("head") or {}).get("sha") or "") if author not in us else ""
+    if head is None:
+        head = author not in us or wants_agent(pr)
+    if not isinstance(head, str):
+        head = ((pr.get("head") or {}).get("sha") or "") if head else ""
     if not theirs and not head:
         return None
     return hashlib.sha256(json.dumps([head, theirs]).encode()).hexdigest()[:16]
@@ -662,21 +676,77 @@ def walled_owners(o, reg, host, by_slug):
     return {own for own, fs in fenced.items() if all(fs)}
 
 
+def says(pr, word):
+    """A label of the pull request starts `word`, or `word` starts a word anywhere in its description (any case):
+    `no-agents` and `no-agent-review` hold, while `nano-agent` or a `--no-agent` flag does not."""
+    labels = [str(x.get("name") or "").lower() for x in (pr.get("labels") or []) if isinstance(x, dict)]
+    body = str(pr.get("body") or "").lower()
+    return any(x.startswith(word) for x in labels) or bool(re.search(r"(?<![a-z0-9-])" + re.escape(word), body))
+
+
 def opted_out(pr):
-    """The pull request asks for no agent review: the label OPT_OUT, or the word in its description."""
-    labels = {str(x.get("name") or "").lower() for x in (pr.get("labels") or []) if isinstance(x, dict)}
-    return OPT_OUT in labels or OPT_OUT in str(pr.get("body") or "").lower()
+    """The pull request asks for no agent review (OPT_OUT)."""
+    return says(pr, OPT_OUT)
+
+
+def wants_agent(pr):
+    """The pull request asks for an agent (NEEDS) and does not also opt out."""
+    return says(pr, NEEDS) and not opted_out(pr)
+
+
+def head_dropped(pr, entries, us, rec, fp):
+    """True when the activity moved only because the head stopped counting (`needs-agent` taken off our own pull
+    request): the record holds its head and today's thread as answered, so a label change alone is no activity, and
+    neither is any push of ours (one made while the label stood whose round failed or waited included: label off
+    means stop). Adding the label still is (the record then holds no head, and the head counts now); a new word by
+    someone else still is (the thread no longer matches the record). The head is the one the record's fingerprint was
+    hashed at (`fp_sha`, record_fp), never `sha`, the head the desk last read."""
+    was = rec.get("fp_sha") or rec.get("sha") or ""
+    return bool(was) and rec.get("fp") is not None and fp != rec["fp"] \
+        and fp == fingerprint(pr, entries, us, head=False) and rec["fp"] == fingerprint(pr, entries, us, head=was)
+
+
+def record_fp(rec, fp, sha, read=True):
+    """Record `fp` with the head it was hashed at (`fp_sha`, which head_dropped reads): today's `sha` for a new one;
+    a fingerprint the record already holds keeps its own head (judged_fp hands back the record's own when only the
+    head dropped out, and it was hashed at that older head). A record from before `fp_sha` takes its `sha`, the head
+    its fingerprint was last written with, so `read` (the desk read `sha`: `rec["sha"]` moves) comes after it;
+    take_round moves `rec["sha"]` itself once its writes are done."""
+    if fp is None or fp != rec.get("fp"):
+        rec["fp_sha"] = sha
+    elif not rec.get("fp_sha"):
+        rec["fp_sha"] = rec.get("sha") or sha
+    rec["fp"] = fp
+    if read:
+        rec["sha"] = sha
 
 
 def left_alone(pr, rec, fp, sha, go, only):
     """True when the pull request opted out and nothing overrides it (the owner's --round, a go not yet spent). It is
-    read as answered, so taking the opt-out away later rounds only on what comes after it; a kept reply is dropped."""
+    read as answered, so taking the opt-out away later rounds only on what comes after it; a kept reply is dropped.
+    `fp` is the one to record: with the head counted when the pull request also asks for an agent (settled)."""
     if only or (go and go[0] != rec.get("go_spent")) or not opted_out(pr):
         return False
-    rec["fp"], rec["sha"] = fp, sha
+    record_fp(rec, fp, sha)
     for k in ("would", "pending"):
         rec.pop(k, None)
     return True
+
+
+def judged_fp(pr, entries, us, rec, only):
+    """The fingerprint a pass judges the pull request by: its own, or the record's where the head term only dropped
+    out (head_dropped). The record then stays as it is: no round, a kept reply still posts, and putting the label
+    back on the same head rounds nothing either. The owner's --round judges by it too: it rounds and posts anyway,
+    and recording its own head-less fingerprint there would make the label put back round again."""
+    fp = fingerprint(pr, entries, us)
+    return rec["fp"] if head_dropped(pr, entries, us, rec, fp) else fp
+
+
+def settled(pr, entries, us, rec, fp, sha, go, only):
+    """True when the pull request is left alone (left_alone). An opted-out one that also asks for an agent records its
+    head as answered, so taking `no-agent` off later rounds only a newer head."""
+    answered = fingerprint(pr, entries, us, head=True) if says(pr, NEEDS) else fp
+    return left_alone(pr, rec, answered, sha, go, only)
 
 
 def pass_ready(o, say):
@@ -753,11 +823,11 @@ def prs(o, now=None, dry=False, only=None, say=print):
         except o.Refused as e:
             say("ops prs: %s did not read — %s" % (url, e))
             continue
-        fp = fingerprint(pr, entries, us)
+        fp = judged_fp(pr, entries, us, rec, only)
         sha = (pr.get("head") or {}).get("sha") or ""
         rec["updated"] = item.get("updated_at") or pr.get("updated_at")
         trust = trusted(cfg, us, pr, slug)   # judged now: a kept reply posts with today's trust, never its round's
-        if left_alone(pr, rec, fp, sha, go, only):
+        if settled(pr, entries, us, rec, fp, sha, go, only):
             continue
         # the owner's --round, or a go not yet spent, answers the same activity: its round drops the kept reply once
         # it has paid for an answer (take_round), so a held or failed round leaves it owed, never posted twice
@@ -765,7 +835,7 @@ def prs(o, now=None, dry=False, only=None, say=print):
         if live and isinstance(rec.get("pending"), dict) and not replaced:
             post_pending(o, url, slug, n, entries, fp, us, machine, rec, trust, say)
         if baseline:
-            rec["fp"], rec["sha"] = fp, sha
+            record_fp(rec, fp, sha)
             if go:
                 rec["go_spent"] = go[0]   # an assignment from before the desk watched is no go
             rec.pop("would", None)
@@ -826,11 +896,12 @@ def note_seen(rec, qs, queries, baseline, now, only):
 
 def met_late(rec, pr, entries, us, go, baseline, fp, sha):
     """A new record met late (off the pages before) with nothing said since its query's first read and no go since the
-    baseline: recorded as answered, no round. True when it was."""
+    baseline: recorded as answered, no round. True when it was. One that asks for an agent is never settled so: the
+    ask is the activity (an old pull request labelled `needs-agent` today is first found today)."""
     since = rec.get("since") or baseline
-    if not pr_before(pr, since) or newer_outside(entries, us, since) or (go and go[1] > iso(baseline)):
+    if wants_agent(pr) or not pr_before(pr, since) or newer_outside(entries, us, since) or (go and go[1] > iso(baseline)):
         return False
-    rec["fp"], rec["sha"] = fp, sha
+    record_fp(rec, fp, sha)
     if go:
         rec["go_spent"] = go[0]
     rec.pop("would", None)
@@ -976,7 +1047,8 @@ def take_round(o, cfg, who, url, seen, trust, rec, now, say, save=lambda: None, 
         drop_pending(o, url, fp, rec, "the owner's --round answers it" if only else "the owner's go round answers it",
                      say)
     last_sha = rec.get("sha")
-    rec["fp"], rec["summary"] = fp, ans["summary"][:300]
+    record_fp(rec, fp, sha, read=False)
+    rec["summary"] = ans["summary"][:300]
     if go:
         rec["go_spent"] = go[0]   # the round that read the go spends it, whatever it decides
     save()
