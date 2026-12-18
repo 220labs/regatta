@@ -32,6 +32,8 @@
   file keep the builder keychain road, and `fence.env_holders` exempts `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` alongside
   `FD_NAMES` so file-road `agy` runs never block concurrent macOS council arms.
 
+- The core owns builder row suffixes: `gpt` (Codex), `agy` (Antigravity) and reserved `cc` (Claude Code). Row readers and delivery exclusions also accept legacy `codex` and `antigravity` suffixes. The table is `login_road`'s, which imports no config; `common` re-exports it.
+
 - Required checks with no run or status stay pending as unreported. The merge wait names check-linux's
   GitHub Actions road and asks for full CI (`--ci --ci-full`), explaining a held PR's skip without promising automerge.
 

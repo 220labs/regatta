@@ -109,7 +109,7 @@ ROW_SKEW_S = 300   # a sampler's clock this far ahead of ours still reads fresh
 
 
 HOST_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")   # message_peers' rule for a name only a fleet row vouches for
-BUILDER_SUFFIXES = ("-codex", "-antigravity")
+BUILDER_SUFFIXES = common.BUILDER_SUFFIXES
 
 
 def _fresh(row, now):
@@ -269,7 +269,8 @@ def candidates(repo, me):
             # there, an agy draw would stand and its build be claimed and held for a person (the build review)
             mine = (me or "").strip().lower()
             local = (here() or "").strip().lower()
-            order = [h for h in order if not h.endswith("-antigravity") or (h == mine and mine == local)]
+            order = [h for h in order
+                     if common.split_builder_row(h)[1] != "antigravity" or (h == mine and mine == local)]
     elif not deciding:   # clone hosts narrow the fleet's order, as before
         allowed = {h.lower() for h in order}
         fleet = [h for h in fleet_hosts(me) if h.lower() in allowed]
@@ -286,7 +287,7 @@ def builder_takes(key, reg):
     """Whether the open-repo rule's core half gives KEY to a builder (open_scope_repos for a builder row, berths unset
     by the caller's order), less the vault's repo; a registry that does not read gives none."""
     try:
-        if key not in common.open_scope_repos(reg, "berth-codex"):
+        if key not in common.open_scope_repos(reg, common.builder_row("berth", "codex")):
             return False
     except (TypeError, ValueError, AttributeError):
         return False

@@ -540,7 +540,7 @@ def peers():
                 user, target = user.strip().lower(), target.strip()
                 if not (h and sep and target and user in ("antigravity", "codex")):
                     continue
-                if _loopback_target(target) and h.lower() not in (self_host + "-antigravity", self_host + "-codex"):
+                if _loopback_target(target) and h.lower() not in _owned(self_host):
                     continue
                 out.setdefault(h, a)
     out.pop(helmlib.host(), None)
@@ -1530,7 +1530,7 @@ INFO_NOTE = "launches (info): "   # judge_launches' notes that say what was read
 def _owned(host):
     """The names this host's own records may carry (stalls_tick's _owned_hosts: a vendor seat's suffix)."""
     h = str(host or "").lower()
-    return {h, h + "-antigravity", h + "-codex"} if h else set()
+    return {h, *(h + s for s in helmlib._common().BUILDER_SUFFIXES)} if h else set()
 
 
 def repo_yards(repo):
@@ -2070,10 +2070,8 @@ def _card_owner(entry, yards):
     ys = {y.lower() for y in yards}
     if h in ys:
         return h
-    for suf in ("-antigravity", "-codex"):
-        if h.endswith(suf) and h[:-len(suf)] in ys:
-            return h[:-len(suf)]
-    return None
+    base, vendor = helmlib._common().split_builder_row(h)
+    return base if vendor and base in ys else None
 
 
 def _one_line(text):

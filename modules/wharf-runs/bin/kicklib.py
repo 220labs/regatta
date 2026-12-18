@@ -150,7 +150,7 @@ def ssh_alias(peer):
 
 def builder_parent(peer):
     """Only node-up's builder row shape, never a guessed login or an arbitrary host suffix."""
-    parent, _, vendor = peer.rpartition("-")
+    parent, vendor = common.split_builder_row(peer)
     return parent if vendor in BUILDERS and parent.endswith("-agent") and host_ok(parent) else None
 
 
@@ -268,11 +268,13 @@ BUILDER_RECEIVER = r'''
 import json, os, sys
 from pathlib import Path
 cfg = Path.home() / ".config" / "regatta"
-row, owner, feature = sys.argv[1:4]
+rows, owner, feature = sys.argv[1:4]
 try:
     if not os.path.lexists(cfg / "wharf-runs/host"):
         sys.exit(3)
-    assert (cfg / "wharf-runs/host").read_text().strip().lower() == row
+    row = (cfg / "wharf-runs/host").read_text().strip().lower()
+    assert row in rows.split(",")
+    print("builder row: " + row, flush=True)   # first, so a refusal below is logged under the row it met
     assert (cfg / "wharf-runs/only").read_text().split() == [feature]
     assert json.loads((cfg / "wharf-runs/builder-source").read_text())["owner"] == owner
     core = Path((cfg / "home").read_text().splitlines()[0])
@@ -282,6 +284,20 @@ except (OSError, ValueError, KeyError, IndexError, TypeError, AssertionError):
 dispatch = core / "modules/wharf-runs/bin/dispatch"
 os.execv(str(dispatch), [str(dispatch)] + sys.argv[4:])
 '''
+
+
+def builder_kick_rows(me, vendor):
+    """The rows builder VENDOR on this node may stand under, as node-up's step 9 keeps them (its builder_rows_of): the
+    core's table rows of ME (`<me>-gpt`, the legacy `<me>-codex`) and each row the node user's own fleet-ssh binds to
+    `VENDOR@localhost` (make's custom --host names), so the receiver takes a builder kept under such a row. Never
+    anything the builder's own files say: the receiver checks the builder's key against this list."""
+    spec = common.BUILDER_ROWS[vendor]
+    rows = [me + s for s in (spec["suffix"], *spec["legacy"])]
+    for row, alias in common.config_entries(common.config_lines("regatta/fleet-ssh") or []):
+        if row and alias == vendor + "@localhost" and re.fullmatch(r"[a-z0-9][a-z0-9._-]*", row) \
+                and row not in rows:
+            rows.append(row)
+    return rows
 
 
 def kick_builders(me, pl):
@@ -301,17 +317,24 @@ def kick_builders(me, pl):
     out = {}
 
     def one(vendor, feature, user):
-        row = "%s-%s" % (me, vendor)
+        row = common.builder_row(me, vendor)
+        rows = ",".join(builder_kick_rows(me, vendor))
         env = ["HOME=" + user.pw_dir, "USER=" + vendor, "LOGNAME=" + vendor,
                "PATH=/usr/local/bin:/usr/bin:/bin"]
         cmd = [sudo, "-n", "-u", vendor, "-H", "/usr/bin/env", "-i"] + env + [
-            "/usr/bin/python3", "-c", BUILDER_RECEIVER, row, owner, feature] + receiver_args(pl)
+            "/usr/bin/python3", "-c", BUILDER_RECEIVER, rows, owner, feature] + receiver_args(pl)
         try:
             r = subprocess.run(cmd, cwd="/", stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
             if r.returncode == 3:   # no host row made for this account
                 return
             ok = r.returncode == 0
-            why = ((r.stdout if ok else r.stderr).strip().splitlines() or ["exit %d" % r.returncode])[-1][:200]
+            actual = next((line[len("builder row: "):] for line in r.stdout.splitlines()
+                           if line.startswith("builder row: ")), None)
+            if actual in rows.split(","):
+                row = actual
+            said = [line for line in (r.stdout if ok else r.stderr).strip().splitlines()
+                    if not line.startswith("builder row: ")]
+            why = (said or ["exit %d" % r.returncode])[-1][:200]
         except (OSError, subprocess.TimeoutExpired) as x:
             ok, why = False, type(x).__name__
         out[row] = ok

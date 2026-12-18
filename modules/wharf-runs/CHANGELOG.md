@@ -19,6 +19,21 @@
 - `autofinish-run` carries its caller's session through `dispatch --start --why-session` into the run's
   `why.session`, separately from the new finish session. Local starts and local or peer queue claims keep this
   reporting provenance, which grants no permission; old callers keep their existing record shape.
+- builder-short-names (2026-12-18, fix round): a node builder kept under a row the node user's fleet-ssh binds to
+  `<vendor>@localhost` is served as a table row is: the node's kick sends that row to the builder's receiver, so the
+  kick no longer exits 2 there, and node-up's `own_rows` lists it, so a timer pass's `--config` puts its features
+  line back. Cases for Codex and Antigravity in each binding form.
+
+- builder-short-names (2026-12-18, landing review): builder-host keeps a builder's own host key only when it is this
+  host's table row for that vendor (either generation) or one the owner's fleet-ssh binds to it; any other row reads
+  as unread, so a plain make refuses it and check shows the drift. Unread, check, repos and a dry run show the row the
+  owner's config gives (a fleet-ssh binding, then a table row its run-cap or features name) before the new default,
+  and say so in an `owed` line.
+
+- builder-short-names (2026-12-18): node builder cleanup drops fleet-SSH comments and compares complete alias values
+  before treating a row as locally owned. Commented bindings and aliases with extra words leave unrelated rows'
+  vendor features intact; regressions cover Codex and Antigravity against the core's binding parser.
+
 - vendor-merge-judge (2026-12-17): a one-vendor builder row judges merges on its own CLI with another model.
   Cross-vendor judges remain first where declared; the resolver's model (including Gemini effort variants) and
   Claude on builder rows remain excluded. Both vendor launchers cover successful same-CLI judged merges.
@@ -35,6 +50,12 @@
   message, typed mid-turn included, asking for force while its turn goes on (a Stop its hooks let end, an API error, an interrupt or a turn no owner typed ends it), not
   older than 6 h and not spent (`force/<session>.spent`, written beside the mark's removal), so a long turn no longer
   loses the word at the mark's 30 minutes. test_dispatch.sh's last section holds the cases.
+
+- builder-short-names (2026-12-17): shared-slot regressions cover run-cap and features naming opposite
+  generations of a builder row, for both vendors in both directions, through discovery and claim reservations.
+  Successful starts under custom local peer rows reset reservation grace. A node whose builder account is absent
+  withdraws the vendor feature from short, legacy and locally bound rows. Rename guidance reads spaced run-cap
+  colons and every fleet-SSH binding using those keys' actual tokenizers, while features retain line-based parsing.
 
 - answered-park-vendor (2026-12-16): a validated Cap park answer A allows a vendor build, whose task is the brief's
   Build fix round section and whose session records the answer as taken. B, C, unanswered and unread answers
@@ -114,6 +135,17 @@
   template bytes under any other hook name or in the worktree's own git dir, template bytes written in the turn's
   working tree, and a template newer on `origin/main` than the checkout still hold it. An unchanged digest whose
   managed hook only lost a hard link no longer holds.
+
+- Short-name review fixes: shared-slot reservations and the peer cap name a peer's row through one reader
+  (`dispatch-rc`'s `peer_row`: fleet-SSH binding, then the table's row the run-cap or features name), and a start
+  under either suffix generation settles the slot; a failed or foreign builder-row probe on a node withdraws the
+  builder's own feature and its node grants; `yard-node up` on the shared guest sends the login road too. Rename
+  guidance reads run-cap words as dispatch folds them and prints `dispatch-queue retire OLD --why …`; an unreadable
+  row refuses only a real make without `--host`. Past the review's cap: the reservations take the row the features name
+  first (the row their feature gate reads), the rename road compares rows as `host_name()` folds them, and node-up
+  reads a fleet-ssh binding split one word per line and names a foreign builder row in its FAIL.
+
+- Builder rows use the core suffix table (`-gpt`, `-agy`, reserved `-cc`), with legacy suffixes still accepted by placement, lane switches and kicks. A plain builder-host make and node-up keep an installed row; an explicit rename names the old/new rows and outstanding owner entries, including retirement.
 
 - vendor-cap-next-check (2026-12-16): a vendor cap releases its recorded next only when the capped session put it
   between the loop's end and park's receipt, using the same judge as Claude. Vendor receipts now keep the loop end

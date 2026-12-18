@@ -259,6 +259,16 @@ A reader asks `common.attribution(session, cwd, root=None)`: the project, or `No
 file once per process; a line that is no row is skipped with one warning on stderr. `crew-report`'s
 weekly report uses it; a new reader of per-project time or cost goes through it, never its own copy.
 
+## Builder row names
+
+`common.BUILDER_ROWS` maps vendor keys to fleet row suffixes: `codex` → `-gpt`, `antigravity` → `-agy`,
+and `claude` → reserved `-cc`. `builder_row(base, vendor)` makes a new name; `split_builder_row(row)` returns
+`(base, vendor)` and accepts `-codex` and `-antigravity` too. `BUILDER_SUFFIXES` lists all accepted suffixes.
+Hyphenated suffixes are reserved: `buildbox-codex` is a builder row, while `codex` and `mycodex` are plain hosts
+(the split returns vendor `None`). Exactly one suffix is removed. Vendor keys, feature names and Unix users keep
+their names. The table is defined in `hooks/login_road.py`, which imports no config, so `account-tokens` and
+node setup's bundle (sent before the receiver has a core checkout) read it without `common`.
+
 ## Session names
 
 A session a launcher starts is named `<verb>-<topic>`, so a list of runs reads as a list of jobs:

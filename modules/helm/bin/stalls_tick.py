@@ -1115,10 +1115,7 @@ def follow_up(mem, res, t, write, mode_now):
 
 
 def _owned_hosts(host):
-    if not host:
-        return set()
-    h = host.lower()
-    return {h, h + "-antigravity", h + "-codex"}
+    return stalls._owned(host)
 
 
 def acted_elsewhere(res):

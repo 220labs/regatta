@@ -463,7 +463,7 @@ has "$T/fences.out" "passed" "aliases avoid discovery; canonical identity and ea
 # shipped source. A separate install holds the real core; ssh gets no PYTHONPATH or sender cwd.
 # The peer has an open registry, so only --sender-fenced can carry a sender's fence.
 mkdir -p "$T/peer-install/modules/regatta/hooks" "$T/peer-config" "$T/peer-empty-config"
-cp "$B/../../regatta/hooks/common.py" "$T/peer-install/modules/regatta/hooks/common.py"
+cp "$B/../../regatta/hooks/common.py" "$B/../../regatta/hooks/login_road.py" "$T/peer-install/modules/regatta/hooks/"
 printf '%s\n' "$T/peer-install" > "$T/peer-config/home"
 cat > "$T/node-ssh" <<'PY'
 #!/usr/bin/env python3

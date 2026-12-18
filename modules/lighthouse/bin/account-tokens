@@ -795,14 +795,15 @@ def discover_targets(local_only=False, want_host=None):
                 resolved = False
             vendor = user if at and user in login_road.VENDORS and user != "claude" else None
             if sep and host and not vendor and not host.startswith("#") and \
-                    any(host.endswith("-" + v) for v in login_road.VENDORS if v != "claude"):
+                    login_road.split_builder_row(host)[1] in ("codex", "antigravity"):
                 print(f"account-tokens: skipped {host}: its alias names no vendor user (fleet-ssh `{host}: <vendor>@<host>`)",
                       file=sys.stderr)
             if sep and vendor and host and not host.startswith("#") and host.lower() not in seen:
                 seen.add(host.lower())
                 # a builder user on a node meets that node's login fence: named `<node>-<vendor>`, or reached through
                 # the node's alias or host (the build review's item 1); its own config dir holds no fence to read
-                base = host[:-len("-" + vendor)].lower() if host.endswith("-" + vendor) else host.lower()
+                base, row_vendor = login_road.split_builder_row(host.lower())
+                base = base if row_vendor == vendor else host.lower()
                 fence = node_fences.get(base, node_fences.get(far.lower()))
                 if fence is None:
                     # where it is, from the line's own host part: a HostName ssh resolves (a tunnel's localhost, a

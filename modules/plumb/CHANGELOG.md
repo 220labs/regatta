@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Day-report joins short builder row names (`-gpt`, `-agy`, reserved `-cc`) to their base hosts alongside legacy names, using the core table.
+
 - `day-report` (S20 landing review 2): the TODO drain's FETCH_HEAD proof compares URLs as git writes them
   (no `user@`, no trailing `/` or `.git`), so an ssh or insteadOf origin vouches for a quiet repo's main again.
 - `day-report` (S20 review): launching-session fence dependencies survive exclusions and missing owner usage;

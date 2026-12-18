@@ -153,7 +153,7 @@ A token-capable row may keep its own OAuth sign-in on selected hosts by adding
 full OAuth on that host for Remote Control while delivering its setup-token elsewhere.
 Names match without case: this host's name (as `account-tokens` names it, or as `account` does,
 a Mac's LocalHostName), a peer's name in `wharf-runs/ssh`, or a node's folder name, configured
-`name` or `<name>-agent` guest identity; a builder user `<host>-<vendor>` matches by its own
+`name` or `<name>-agent` guest identity; a builder user `<host>-gpt` / `<host>-agy` (`<host>-cc` reserved for a Claude Code builder; the legacy `-codex` / `-antigravity` still read) matches by its own
 name or its host's, since a host's exclusion covers every login on it. The core's login table shares
 that rule between delivery and diagnostics. `yard-node up` saves all three identities in the
 node's `wharf-runs/node/token-host-names` key. An older guest can resolve them from a local

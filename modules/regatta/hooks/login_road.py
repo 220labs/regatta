@@ -27,6 +27,35 @@ VENDORS = {
 }
 
 
+# A builder's fleet row is `<host><suffix>`: new rows take `suffix`, readers take `legacy` too while the fleet moves
+# (the owner, 2026-12-15). Vendor keys, features and Unix users keep their own names: only the row suffix changes.
+# Here, beside the login facts, as this file imports no config: account-tokens and node-up's bundle read it without
+# the core's common, which re-exports it for every other reader.
+BUILDER_ROWS = {
+    "codex": {"suffix": "-gpt", "legacy": ("-codex",)},
+    "antigravity": {"suffix": "-agy", "legacy": ("-antigravity",)},
+    "claude": {"suffix": "-cc", "legacy": ()},
+}
+BUILDER_SUFFIXES = tuple(s for row in BUILDER_ROWS.values() for s in (row["suffix"], *row["legacy"]))
+
+
+def split_builder_row(row: str) -> tuple:
+    """(base, vendor), with vendor None for a plain host. Hyphenated suffixes are reserved:
+    `box-codex` is a builder; `codex` and `mycodex` are plain hosts. Strip exactly one suffix.
+    Reads both generations; preserves the base's spelling.
+    """
+    for vendor, spec in BUILDER_ROWS.items():
+        for suffix in (spec["suffix"], *spec["legacy"]):
+            if row.lower().endswith(suffix) and len(row) > len(suffix):
+                return row[:-len(suffix)], vendor
+    return row, None
+
+
+def builder_row(base: str, vendor: str) -> str:
+    """A new builder row. Vendor keys, features and Unix users keep their own names."""
+    return base + BUILDER_ROWS[vendor]["suffix"]
+
+
 def facts(provider):
     return VENDORS["antigravity" if provider == "agy" else provider]
 
@@ -96,8 +125,8 @@ def token_host_skipped(row: dict, config: Path, host: str, kind: str = "local") 
         # a builder user (`<host>-<vendor>`) is on its host: a host's exclusion covers every login on it, and the
         # vendor's sign-in on a node is the builder's, never the node target's (the build review). Its host is a
         # node by any of the node's names, as account-tokens' fence lookup reads it, or a Mac by its own.
-        suffix = "-" + kind[len("builder-"):]
-        base = (host[:-len(suffix)] if host.lower().endswith(suffix.lower()) else host).lower()
+        base, vendor = split_builder_row(host.lower())
+        base = base if vendor == kind[len("builder-"):] else host.lower()
         names = token_inventory_names(config, base) or {base, base + "-agent"}
         return bool(base) and bool(skip & names)
     node = Path(config) / "wharf-runs/node"

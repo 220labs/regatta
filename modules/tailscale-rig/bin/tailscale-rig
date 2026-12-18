@@ -29,7 +29,7 @@ Credentials in the secrets file (one OAuth client per job, never printed):
 Test seams: TAILSCALE_RIG_API (loopback-only override of https://api.tailscale.com/api/v2),
 TAILSCALE_RIG_CLI (override path/name of the tailscale binary), TAILSCALE_RIG_MACOS_CLI
 (override of the macOS app binary fallback), TAILSCALE_RIG_CLI_TIMEOUT (CLI timeout in seconds).
-Python 3.9+, standard library only.
+Python 3.9+, the standard library and the regatta core (its builder row table).
 """
 from __future__ import annotations
 
@@ -51,6 +51,11 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load find the shared core locator
+import find_core  # noqa: E402
+find_core.require()
+import common  # noqa: E402
+
 EXIT_OK = 0
 EXIT_REFUSED = 2
 EXIT_UNPROVED = 3
@@ -61,7 +66,6 @@ DEFAULT_API = "https://api.tailscale.com/api/v2"
 DEFAULT_MACOS_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 TAILNET_TIMEOUT = 30.0
 DEFAULT_CLI_TIMEOUT = 30.0
-BUILDER_SUFFIXES = ("-codex", "-antigravity")
 SOON_DAYS = 14
 
 JOBS: dict[str, dict[str, object]] = {
@@ -450,10 +454,7 @@ def device_names(d: dict[str, object]) -> tuple[str, str]:
 
 
 def builder_base(name: str) -> str:
-    for suf in BUILDER_SUFFIXES:
-        if name.endswith(suf) and len(name) > len(suf):
-            return name[:-len(suf)]
-    return name
+    return common.split_builder_row(name)[0]
 
 
 def cli_timeout() -> float:

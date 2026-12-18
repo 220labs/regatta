@@ -3067,7 +3067,7 @@ SWITCH_FILE = "switches.json"
 DRAIN_FILE = "drain.json"
 LANES = ("builds", "finishes")
 LANE_WORD = {"builds": "build", "finishes": "finish"}
-BUILDER_SUFFIXES = ("-codex", "-antigravity")   # builder-host's rows, `<host>-VENDOR` (its VENDORS)
+BUILDER_SUFFIXES = common.BUILDER_SUFFIXES
 ROW_REFRESH = SWEEP - 60  # a claim's sample puts an unchanged row once its copy is this old; the sweep's own sample
                           # puts it whatever it says (put's refresh), so a quiet host's row is about one sweep old at
                           # most (G1: under 15 min; 144 puts a day a host, the design's 432 for three)
@@ -10828,10 +10828,8 @@ _SWITCH = {}
 
 def switch_base(h):
     """The host a builder row H belongs to (`skiff-codex` → `skiff`), or None for a host that is no builder row."""
-    for suf in BUILDER_SUFFIXES:
-        if h.endswith(suf) and len(h) > len(suf):
-            return h[:-len(suf)]
-    return None
+    base, vendor = common.split_builder_row(h)
+    return base if vendor else None
 
 
 def switch_rows(raw):
@@ -13080,8 +13078,8 @@ def start_job(ctx, store, key, e, label):
 
 # ---- a slot kept for a slot-share peer (agy-claim-stall, 2026-12-07) ---------------------------------------------
 #
-# A builder user on this Mac (`<host>-antigravity`, `<host>-codex`) shares the Mac's run cap with the owner (busy()'s
-# peer_slots). The owner's claim judged only what it could take itself: an entry needing a feature it lacks was
+# A builder user on this Mac (`<host>-gpt`, `<host>-agy`, or a legacy `<host>-codex`, `<host>-antigravity`) shares
+# the Mac's run cap with the owner (busy()'s peer_slots). The owner's claim judged only what it could take itself: an entry needing a feature it lacks was
 # skipped, never a rank stop, so each slot an owner run freed went to the owner's next Claude entry, ranked behind the
 # builders' entries, at once (its watcher claims at the run's end; a builder only sweeps). On 2026-12-06 every builder
 # row read its shared cap full with no run of its own, and no agy lane claimed for over eight hours while 26 `needs agy`
@@ -13099,11 +13097,22 @@ PEER_GAP = SWEEP + 60    # s: passes keeping a slot further apart than this star
 PEER_HOLDS = "peer-holds.json"   # under cache(): {row: {"since": epoch, "kept_at": epoch, "lapsed": epoch | absent}}
 
 
+def peer_names(row, h):
+    """ROW and, for a builder row of this host H, its sibling of the other suffix generation (`h-codex`, `h-gpt`):
+    a builder still claiming under its old row while the owner's lines name both mid-move starts the slot share_peers
+    keeps under either."""
+    base, vendor = common.split_builder_row(row)
+    if not vendor or base != h:
+        return [row]
+    spec = common.BUILDER_ROWS[vendor]
+    return list(dict.fromkeys([row] + [h + suffix for suffix in (spec["suffix"], *spec["legacy"])]))
+
+
 def share_peers(h):
     """{row: publication} of the slot share's other users on this Mac that may claim now: their own folder and file
-    (dispatch-rc's read_peer), a publication under PEER_FRESH and its own slots under its cap. A row is `<h>-<user>`
-    (builder-host's `<host>-VENDOR`; a builder made with another --host name gets no slot kept, as before). None on a
-    builder (its `only` line) and wherever no share is configured."""
+    (dispatch-rc's read_peer), a publication under PEER_FRESH and its own slots under its cap. dispatch-rc's
+    peer_row names its row: the owner's fleet-ssh binding, else the table's current or legacy row the features name (the
+    row peer_taker judges), then the run-cap's. Each user keeps at most one slot. None on a builder (its `only` line) or without a share."""
     m = rc_mod()
     d = m.slot_share()
     if not d or any(only_here()):
@@ -13113,6 +13122,7 @@ def share_peers(h):
     except OSError:
         return {}
     out, me = {}, m._me()
+    feats = features()
     for name in names:
         if name == me or name.startswith("."):
             continue
@@ -13123,7 +13133,7 @@ def share_peers(h):
         cap, slots = data.get("cap"), data.get("slots")
         if not m.fresh(data) or (type(cap) is int and type(slots) is int and slots >= cap):
             continue
-        out[row_name("%s-%s" % (h, name))] = data
+        out[row_name(m.peer_row(name, h, feats))] = data
     return out
 
 
@@ -13401,8 +13411,10 @@ def _claim(ctx, out=None):
             if "%s:%s" % (s.name, k) in reclaimed:
                 continue
             cb = e.get("claimed_by")
-            if isinstance(cb, str) and cb.lower() != h and cb.lower().startswith(h + "-") and peer_started(e):
-                peer_started_at[cb.lower()] = max(peer_started_at.get(cb.lower(), 0), _num(e.get("claimed_at")))
+            if isinstance(cb, str) and cb.lower() != h and peer_started(e) \
+                    and (cb.lower().startswith(h + "-") or cb.lower() in peers_here()):
+                for p in peer_names(cb.lower(), h):
+                    peer_started_at[p] = max(peer_started_at.get(p, 0), _num(e.get("claimed_at")))
             why_not = claimable(e, h, fleet=open_fleet(s), floor=floors, scope=scope_of_store(s), health=s_health)
             # the open fleet's entries alone: a node-local folder or a scope's store is no store a builder user reads
             if why_not and e.get("state") == "queued" and why_not.startswith(h + " ") and " lacks " in why_not \

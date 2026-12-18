@@ -131,7 +131,10 @@ class LoginRoad(unittest.TestCase):
         nd.mkdir(parents=True)
         (nd / "name").write_text("node-name\n")
         # a builder user is on its host: the host's exclusion covers it, by the node's folder or name or a Mac's name
-        for host, kind, want in (("yard-antigravity", "builder-antigravity", True),
+        for host, kind, want in (("yard-agy", "builder-antigravity", True),
+                                 ("node-name-gpt", "builder-codex", True),
+                                 ("studio-gpt", "builder-codex", True),
+                                 ("yard-antigravity", "builder-antigravity", True),
                                  ("node-name-codex", "builder-codex", True),
                                  ("studio-codex", "builder-codex", True),
                                  ("other-codex", "builder-codex", False),
@@ -783,14 +786,14 @@ for line in sys.stdin:
         self.assertEqual((out[0]["status"], bad), ("skipped", False), out)
         # a builder line whose spelling misses its node takes no login; one on this Mac or a peer Mac stays unfenced,
         # and on a node a builder on this host meets the node's own fence (the build review's fix round)
-        (config / "regatta/fleet-ssh").write_text("nodebox-agy:antigravity@nodebox-agent2\n"
+        (config / "regatta/fleet-ssh").write_text("nodebox-custom:antigravity@nodebox-agent2\n"
                                                  "laptop-antigravity:antigravity@localhost\n"
                                                  "buildbox-antigravity:antigravity@buildbox-owner\n")
         fences = {x[0]: x[3] for x in self.tokens.discover_targets()}
-        self.assertEqual(fences["nodebox-agy"], frozenset())
+        self.assertEqual(fences["nodebox-custom"], frozenset())
         self.assertIsNone(fences["laptop-antigravity"])
         self.assertIsNone(fences["buildbox-antigravity"])
-        stray = [x for x in self.tokens.discover_targets() if x[0] == "nodebox-agy"]
+        stray = [x for x in self.tokens.discover_targets() if x[0] == "nodebox-custom"]
         with patch.object(self.tokens, "resolve_local_home", return_value=(None, "no home here", False, False)), \
                 patch.object(self.tokens, "resolve_secret", return_value=(self.signin(), time.time(), "vault")), \
                 patch.object(self.tokens, "run_remote") as remote:
@@ -821,7 +824,7 @@ for line in sys.stdin:
                 patch.object(self.tokens, "this_host", return_value="farbox"):
             got = {x[0]: x[3] for x in self.tokens.discover_targets()}
         self.assertIsNone(got["farbox-codex"])
-        (config / "regatta/fleet-ssh").write_text("nodebox-agy:antigravity@nodebox-agent2\n"
+        (config / "regatta/fleet-ssh").write_text("nodebox-custom:antigravity@nodebox-agent2\n"
                                                  "laptop-antigravity:antigravity@localhost\n"
                                                  "buildbox-antigravity:antigravity@buildbox-owner\n")
         (config / "wharf-runs/node").mkdir(parents=True, exist_ok=True)

@@ -810,7 +810,7 @@ def confidential_takes(reg, key, projects_dir=None):
 
 
 def open_scope_repos(reg, host, projects_dir=None, guarded=None):
-    """The repo keys a builder host HOST (`<host>-codex`, `<host>-antigravity`) takes, sorted: every registry key a scope
+    """The repo keys a builder host HOST (`<host>-gpt`, `<host>-agy`) takes, sorted: every registry key a scope
     not marked confidential lists (scope_members: listed keys, and globs over the registry's keys), bar a key any
     confidential scope takes (each judged alone by scope_of_repo, so an open umbrella hides none), one with no GitHub
     remote, one the guarded list names (GUARDED, case-folded names; default this process's guarded_names: the vendor
@@ -3468,6 +3468,26 @@ def cloned_repos(coding=None):
     return [projects / name for name in names if (projects / name / ".git").exists()]
 
 
+def _login_road():
+    """login_road.py beside this file, under a private name: a caller's own `login_road` stays its own."""
+    import importlib.util
+    path = Path(__file__).with_name("login_road.py")
+    spec = importlib.util.spec_from_file_location("regatta_login_road", str(path))
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)  # cq: path-load the core's login facts and builder row table, beside this file
+    except OSError as e:   # a partial core is a missing one to every `except ImportError` guard
+        raise ImportError("regatta core incomplete: %s does not read (%s)" % (path, e.strerror or e)) from None
+    return mod
+
+
+# the builder row table (`<host>-gpt`, `-agy`, `-cc`; the legacy `-codex`, `-antigravity` read too): login_road's, which
+# imports no config, so account-tokens and node-up's bundle read the same table without this module
+_ROAD = _login_road()
+BUILDER_ROWS, BUILDER_SUFFIXES = _ROAD.BUILDER_ROWS, _ROAD.BUILDER_SUFFIXES
+split_builder_row, builder_row = _ROAD.split_builder_row, _ROAD.builder_row
+
+
 def host_name():
     """Lower-case short host name, `laptop` / `studio`. macOS's LocalHostName is the stable
     one (the DHCP-assigned name can change under a session); anything else falls back to the
@@ -3476,7 +3496,7 @@ def host_name():
     global _host
     if _host:
         return _host
-    # a builder host's row (`<host>-<vendor>`, the Argon arm's S2): its config dir's `wharf-runs/host`, which
+    # a builder host's row (`<host>-gpt` / `<host>-agy` / `<host>-cc`, the Argon arm's S2): its config dir's `wharf-runs/host`, which
     # builder-host make writes, so a launchd job's run names the row its sweep claimed as. No key, the Mac's name.
     key = re.sub(r"[^a-z0-9-]", "-", (config_line("wharf-runs/host") or "").strip().lower()).strip("-")
     if key:

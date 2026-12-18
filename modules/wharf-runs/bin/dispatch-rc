@@ -2609,18 +2609,33 @@ def _ps_uid_start(pid):
         return None, ""
 
 
+def peer_row(name, host=None, feats=None):
+    """The fleet row of local user NAME on HOST (default this host), from the owner's config alone: its
+    `<row>:NAME@localhost` fleet-ssh binding (make's custom --host names); for a builder user (a key of the core's
+    builder row table) one of its current and legacy rows (`<host>-gpt`, `<host>-codex`); any other user
+    `<host>-NAME`. Of a builder's rows, given FEATS (a {row: features} map: dispatch-queue's share_peers, whose
+    reservation peer_taker judges by that row's feature line) the one the features name first, then the one the
+    owner's run-cap names, then the current one; peer_cap gives none and takes the run-cap's row first. The two differ
+    only mid-move, when the owner's lines name different generations."""
+    host = host or os.environ.get("DISPATCH_HOST") or common.host_name()
+    for row, alias in common.config_entries(common.config_lines("regatta/fleet-ssh") or []):
+        if row and alias == name + "@localhost":
+            return row
+    spec = common.BUILDER_ROWS.get(name)
+    if spec is None:
+        return host + "-" + name
+    rows = [host + suffix for suffix in (spec["suffix"], *spec["legacy"])]
+    caps = common.config_lines("wharf-runs/run-cap") or []
+    return (next((r for r in rows if r in (feats or {})), None)
+            or next((r for r in rows if parse_run_cap(r, caps)[1] is not None), rows[0]))
+
+
 def peer_cap(name):
-    """The owner's cap for this local user: its fleet-ssh binding supports make's custom --host names."""
+    """The owner's cap for this local user, under the row peer_row names."""
     if common is None or common.config_line("wharf-runs/only"):
         return PEER_MAX
-    host = (os.environ.get("DISPATCH_HOST") or common.host_name()) + "-" + name
-    for line in common.config_lines("regatta/fleet-ssh") or []:
-        h, colon, alias = line.partition(":")
-        if colon and h.strip() and alias.strip() == name + "@localhost":
-            host = h.strip()
-            break
     # Only the owner's config selects the row; a peer's published host or cap cannot hide its runs.
-    return run_cap(host, default=run_cap())
+    return run_cap(peer_row(name), default=run_cap())
 
 
 def peer_runs(d, name):

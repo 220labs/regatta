@@ -947,7 +947,8 @@ def run_tests(root_str: str) -> None:
 
         fake_repo = root / "fake-regatta"
         (fake_repo / "modules" / "regatta" / "hooks").mkdir(parents=True)
-        shutil.copy2(REPO / "modules" / "regatta" / "hooks" / "common.py", fake_repo / "modules" / "regatta" / "hooks" / "common.py")
+        for core_file in ("common.py", "login_road.py"):   # common loads login_road, beside it, at import
+            shutil.copy2(REPO / "modules" / "regatta" / "hooks" / core_file, fake_repo / "modules" / "regatta" / "hooks" / core_file)
         shutil.copytree(REPO / "modules" / "gmail-rig" / "bin", fake_repo / "modules" / "gmail-rig" / "bin")
         shutil.copytree(REPO / "modules" / "gmail-rig" / "lib", fake_repo / "modules" / "gmail-rig" / "lib")
         fake_bin = fake_repo / "modules" / "gmail-rig" / "bin" / "gmail-rig"
