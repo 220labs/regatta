@@ -11986,6 +11986,13 @@ class PublishLockTests(unittest.TestCase):
                          'limits unknown')
         self.assertEqual(self.rc._sanitize_antigravity_why('limits unknown; limits unknown (Orca unreadable: x)'),
                          'limits unknown')
+        # "would not start:" passes an errno name or an exception type's alone (_ag_cause's only words), never a plain
+        # word another writer put there (the landing review)
+        for cause in ('ENOENT', 'E2BIG', 'FileNotFoundError', 'OSError'):
+            why = 'limits unknown (owner account check would not start: %s)' % cause
+            self.assertEqual(self.rc._sanitize_antigravity_why(why), why)
+        self.assertEqual(self.rc._sanitize_antigravity_why('limits unknown (owner account check would not start: secret)'),
+                         'limits unknown')
 
     def test_the_detached_refresh_writes_its_log_not_devnull(self):
         # rc-refresh-log (2026-12-18): refresh_soon started `dispatch-rc refresh` with stdout and stderr on DEVNULL, so a
@@ -12020,6 +12027,26 @@ class PublishLockTests(unittest.TestCase):
             self.rc.refresh_soon()
         self.assertEqual([kw['stderr'] for kw in started], [subprocess.DEVNULL])
         self.assertIn("the Antigravity refresh's log does not open", err.getvalue())
+
+    def test_a_log_that_takes_no_line_still_starts_the_refresh(self):
+        # the "refresh started" line has a guard of its own: a log that opens but takes no write (ENOSPC, EIO) still lets
+        # the child start, as on DEVNULL before rc-refresh-log (the landing review)
+        log = self.root / 'state' / 'ag-refresh.log'
+        log.parent.mkdir(exist_ok=True)
+        self.publish_block(self.rc.AG_REFRESH + 5)
+        real, started = os.write, []
+
+        def write(fd, data):
+            if b'refresh started' in data:
+                raise OSError(errno.ENOSPC, 'No space left on device')
+            return real(fd, data)
+        with patch.dict(os.environ, {'DISPATCH_AG_LOG': str(log)}), \
+                patch.object(self.rc.os, 'write', side_effect=write), \
+                patch.object(self.rc.subprocess, 'Popen', side_effect=lambda argv, **kw: started.append(kw)), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.rc.refresh_soon()
+        self.assertEqual(len(started), 1, err.getvalue())
+        self.assertNotIn('did not start', err.getvalue())
 
     def test_the_sweep_ticker_refreshes_during_a_long_sweep(self):
         loader = importlib.machinery.SourceFileLoader('queue_agtend', str(B / 'dispatch-queue'))

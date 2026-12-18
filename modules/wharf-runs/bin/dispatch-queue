@@ -9713,12 +9713,13 @@ def start_topic(e):
     return re.sub(r"-{2,}", "-", re.sub(r"[^A-Za-z0-9-]", "-", "finish · %s" % tp)).strip("-").lower()
 
 
-def busy(launchctl, repo="", topic="", except_qid=None, own_only=False, except_worker=None, publish=True):
+def busy(launchctl, repo="", topic="", except_qid=None, own_only=False, except_worker=None, publish=True, cap=None):
     """Slots held here, REPO's TOPIC's runs not counted (a claim of a live run's --next does not count the
     run it waits for: the review's item 7), nor EXCEPT_QID's reservation. EXCEPT_WORKER excludes only
     that vendor worker's busy slot in the fresh snapshot (a resume can reuse it). OWN_ONLY leaves the slot
     share's peers out (own-cap). PUBLISH False counts the slot share's peers without republishing this user's
-    own runs (peer_slots; poll_tend's minute room check, poll-always D1-A)."""
+    own runs (peer_slots; poll_tend's minute room check, poll-always D1-A). CAP is the cap the count is judged against
+    (a cap_for's base, the claim pass's ctx.cap): on a builder its slack is that cap's (dispatch-rc's peer_slack)."""
     m = rc_mod()
     every = m.live(None, None, False)
     runs = [st for _, st in every if not m.parked(st)]
@@ -9727,7 +9728,7 @@ def busy(launchctl, repo="", topic="", except_qid=None, own_only=False, except_w
     # a builder user's runs and the owner's share one Mac's cap (peer_slots: `wharf-runs/slot-share`; the Argon arm's S2);
     # on a builder the others' runs count only past the room its own cap leaves (builder-room: dispatch-rc's peer_slack)
     h = len(held(launchctl, except_qid, runs))
-    peers = 0 if own_only else m.peer_slots([st for _, st in every], h, publish=publish)
+    peers = 0 if own_only else m.peer_slots([st for _, st in every], h, publish=publish, cap=cap)
     vendors = m.vendor_slots(except_worker=except_worker) if except_worker else m.vendor_slots()
     return n + vendors + peers + h
 
@@ -12381,7 +12382,7 @@ def claim_hold_here(e, h, ctx, entries=None):
     landing = any(isinstance(o, dict) and o.get("state") == "queued" and o.get("kind") == FINISH
                   for o in (entries or {}).values())
     cap = cap_for(ctx.cap, pri, e.get("kind"), landing=landing)
-    n = busy(ctx.launchctl, publish=False)
+    n = busy(ctx.launchctl, publish=False, cap=ctx.cap)
     if n >= cap:
         return "no room: %d of %d busy" % (n, cap)
     oc = rc.own_cap(h)
@@ -13368,7 +13369,7 @@ def _claim(ctx, out=None):
         later): the after test reads origin, and judging it on a full host bought nothing (the S9 review)."""
         if not unlocked:
             try:
-                unlocked.append(busy(ctx.launchctl))
+                unlocked.append(busy(ctx.launchctl, cap=ctx.cap))
             except Exception:   # could not count: judge it, the locked count decides
                 unlocked.append(None)
         return unlocked[0] is None or unlocked[0] < cap_for(ctx.cap, e.get("priority"), kind=e.get("kind"), landing=landing)
@@ -13586,12 +13587,19 @@ def _claim(ctx, out=None):
             landings.remove(qid)
 
     bound_held = [None]   # on a builder user, the bound the last cap reason named ("own" or "machine"), for no-room
+    bound_owed = [None]   # cap_why's arguments under the start lock: its bound is counted once the lock is dropped
 
-    def cap_why(n, kept_qid=None, land_qid=None, cap=None):
+    def cap_why(n, kept_qid=None, land_qid=None, cap=None, later=False):
         extra = []
         # builder-room: a builder's reason says which bound held, its own runs or its Mac's total (CAP: the one the
-        # entry met, force's slot over included; this host's cap where the pass no longer knows it)
-        bound = builder_bound(ctx.launchctl, ctx.cap if cap is None else cap)
+        # entry met, force's slot over included; this host's cap where the pass no longer knows it). LATER, under the
+        # start lock: the words wait for bound_owed's read after start_unlock, as builder_bound counts every run record
+        # and peer pid again, and the lock is budgeted at a second or two (claim-start-room)
+        bound = None
+        if later:
+            bound_owed[0] = (n, kept_qid, land_qid, cap)
+        else:
+            bound = builder_bound(ctx.launchctl, ctx.cap if cap is None else cap)
         bound_held[0] = bound[0] if bound else None
         if bound:
             extra.append(bound[1])
@@ -13705,7 +13713,7 @@ def _claim(ctx, out=None):
                 ctx.no_room = why
                 drop_landing(qid)
                 continue
-            n = busy(ctx.launchctl, rp, start_topic(e))
+            n = busy(ctx.launchctl, rp, start_topic(e), cap=ctx.cap)
             own_cap = rc_mod().own_cap(h)
             if own_cap is not None:
                 own_n = busy(ctx.launchctl, rp, start_topic(e), own_only=True)
@@ -13776,7 +13784,8 @@ def _claim(ctx, out=None):
                 if n < raw_cap and landings:
                     narrowed = True
                     landing_slot = landing_slot or landings[0]
-                    ctx.no_room = cap_why(n, kept_qid=qid if kept else None, land_qid=landing_slot, cap=eff_cap)
+                    ctx.no_room = cap_why(n, kept_qid=qid if kept else None, land_qid=landing_slot, cap=eff_cap,
+                                          later=True)
                     build_full = n
                     own_stop = own_stop or own
                 else:
@@ -13784,7 +13793,7 @@ def _claim(ctx, out=None):
                     # whose build run still has a record reads as own, so `full` set only by the rest let the entries
                     # behind such a landing pass it (queue-rank). An own entry's n leaves its own run out: the host's whole
                     # count is taken after the loop, outside the start lock (own_stop)
-                    ctx.no_room = cap_why(n, kept_qid=qid if kept else None, cap=eff_cap)
+                    ctx.no_room = cap_why(n, kept_qid=qid if kept else None, cap=eff_cap, later=True)
                     full = n
                     own_stop = own
                 continue
@@ -13799,6 +13808,9 @@ def _claim(ctx, out=None):
             _reswrite(qid, tag, res)
         finally:
             start_unlock(lock)
+            if bound_owed[0] is not None:   # the cap reason's bound, counted outside the lock (cap_why's LATER)
+                owed, bound_owed[0] = bound_owed[0], None
+                ctx.no_room = cap_why(owed[0], kept_qid=owed[1], land_qid=owed[2], cap=owed[3])
         # the job's label rides in the claim, one CAS round: the claimer's sweep asks launchd about it. The
         # claim holds only for the entry looked at (its id: a put that replaced it meanwhile has other flags
         # and pin), and only once the home took it — a claim parked in the outbox while another host's
@@ -13928,7 +13940,7 @@ def _claim(ctx, out=None):
         landing_slot = landings[0] if landings and full is None else None
         if not landing_slot:
             try:
-                total = busy(ctx.launchctl)
+                total = busy(ctx.launchctl, cap=ctx.cap)
             except Exception:
                 total = full if full is not None else build_full
             if full is not None:
@@ -13949,7 +13961,7 @@ def _claim(ctx, out=None):
     if own_stop and not (ctx.no_room or "").startswith(("the own run cap (", "wharf-runs/own-cap ")):
         # an own-cap reason stays as said: the machine total is not what holds the entry (own-cap's landing review)
         try:
-            total = busy(ctx.launchctl)
+            total = busy(ctx.launchctl, cap=ctx.cap)
             if full is not None or not landing_slot:
                 full = total
                 ctx.no_room = peer_why(ctx.no_room, full) or cap_why(full)
@@ -22716,7 +22728,7 @@ def poll_tend(ctx, own=False, closed=False):
         cap = (min(ctx.cap, rc.run_cap()) if ctx.cap else rc.run_cap()) if rc.builder_refusal() else rc.shared_cap(ctx.cap)
         # publish=False: an idle claiming host runs this every minute, and must not rewrite runs.json each minute;
         # the sweep and the claims publish (D1-A). No publication probes account limits: only dispatch-rc's refresh
-        want = (claiming or watching) and not closed and fleet_closed() is None and busy(ctx.launchctl, publish=False) < cap
+        want = (claiming or watching) and not closed and fleet_closed() is None and busy(ctx.launchctl, publish=False, cap=cap) < cap
         if want and own and loaded:
             # OWN: the poll's own pass, whose job is loaded (it runs in it): no plist rebuilt (an rc-hosts start) and
             # no job_load each minute, whose bootout on a plist that drifted would end this very pass (the review)

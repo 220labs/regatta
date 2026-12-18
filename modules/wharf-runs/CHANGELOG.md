@@ -17,7 +17,8 @@
   builder whose row is 2 logged `no-room` (`busy 5, cap 2`) nine times in four hours with 37 agy steps waiting, and
   `wharf-runs/own-cap` reserved builder room no builder could take. dispatch-rc's `peer_slots` counts the other users'
   runs on a builder only past the room its cap leaves (`peer_slack`), so busy(), `dispatch-rc live`, `dispatch --slots`
-  and harness's room judge both bounds with no cap value changed; force keeps one slot over either bound. A builder's
+  and harness's room judge both bounds with no cap value changed, the slack taken from the cap each count is judged
+  against; force keeps one run over its row, the Mac's total, or both at once, never a second. A builder's
   run-cap refusal (the claim's `no-room`, with `bound: own|machine`, and dispatch's start, through `dispatch-rc
   cap-bound`) and the queue's `takers:` line name the bound that held. The owner keeps a slot for a live peer under its
   own published cap whatever the Mac holds, its own count stopping at its cap less the slots kept (agy-claim-stall's

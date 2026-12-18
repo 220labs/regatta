@@ -1983,7 +1983,10 @@ def shared_cap(cap):
 # one slot over, harness's room, `dispatch --slots` and the hosts row) judges both without knowing there are two: the
 # other users' runs count against a builder's cap only past the room its cap leaves on the Mac (peer_slack). With C the
 # builder's cap (shared_cap), M the Mac's total, O its own count and P the others', O + max(0, P - (M - C)) < C exactly
-# when O < C and O + P < M; force's C + 1 is one over either bound, never both.
+# when O < C and O + P < M; force's C + 1 is one run over its row, the Mac's total, or both at once when the others fill
+# exactly the room the row leaves; never a second run over either. The C in the slack is the C the caller compares
+# against (its cap, shared_cap's lower of it, the row and the total): a slack from another cap breaks the equivalence,
+# over-claiming where the row was lowered under the pass's cap and under-claiming under a DISPATCH_MAX_RUNS below the row.
 
 def builder_total():
     """The Mac's total a builder user meets (its owner's freshly published cap), or None off a builder and wherever the
@@ -2000,16 +2003,20 @@ def builder_total():
     return total if type(total) is int and total > 0 else None
 
 
-def peer_slack():
+def peer_slack(cap=None):
     """The room on this Mac a builder's cap leaves to the other users' runs before they count against it: the Mac's
-    total less the builder's cap (shared_cap's lower of its row and that total); 0 off a builder, where every peer counts."""
+    total less the builder's cap; 0 off a builder, where every peer counts. CAP is the cap the caller judges against
+    (the claim pass's, a cap_for's base), None dispatch's (DISPATCH_MAX_RUNS, else the row, as its max_runs); either
+    is taken through shared_cap's own lower of it, the row and the total, so the slack and the compared cap are one."""
     total = builder_total()
     if total is None:
         return 0
     try:
-        return max(0, total - min(run_cap(), total))
+        row = run_cap()
+        c = min(int(cap if cap is not None else (os.environ.get("DISPATCH_MAX_RUNS") or row)), row, total)
     except (OSError, ValueError, TypeError):
-        return 0   # a row that does not read: the whole Mac counted, as before builder-room
+        return 0   # a cap that does not read: the whole Mac counted, as before builder-room
+    return max(0, total - c) if c > 0 else 0   # a cap of 0 claims nothing: no slack would let force's slot past the Mac
 
 
 def bound_words(own, cap, total, total_cap):
@@ -2019,6 +2026,24 @@ def bound_words(own, cap, total, total_cap):
     if own >= cap:
         return "own", "its own runs hold it: %d of %d" % (own, cap)
     return "machine", "the Mac's total holds it: %d of %d busy, %d its own" % (total, total_cap, own)
+
+
+def cap_bound(repo, topic, reserved, cap):
+    """The `cap-bound` verb: dispatch's run-cap refusal on a builder, which bound held (bound_words), its own runs counted
+    as own-room counts them (RESERVED the queue's claims); None off a builder or where a count does not read (the
+    refusal keeps its plain words)."""
+    total_cap = builder_total()
+    if total_cap is None:
+        return None
+    out, sys.stdout = sys.stdout, sys.stderr   # say() from a count must not join the words
+    try:
+        own = (counted(live(repo, topic, False, os.environ.get("DISPATCH_MERGE_FOR") or None))
+               + vendor_slots() + int(reserved))
+        return bound_words(own, int(cap), own + peer_slots(publish=False, whole=True), total_cap)[1]
+    except (OSError, ValueError, TypeError):
+        return None
+    finally:
+        sys.stdout = out
 
 
 # every phrase account's judge() writes for an Antigravity row, labels and paths aside: main's soft/hard ceilings
@@ -2042,7 +2067,7 @@ _AGY_DRAIN_WHY = (
 # limits unknown" with nothing to say whether they timed out, exited or never started.
 _AG_CHECK = "limits unknown (owner account check %s)"
 _AG_CHECK_CAUSES = (r"owner account check (?:not started: the refresh's budget was spent|timed out after \d+ s|"
-                    r"would not start: [A-Za-z0-9_]+|printed unreadable output|was killed by signal \d+|exited \d+|"
+                    r"would not start: (?:E[A-Z0-9]+|[A-Za-z]*Error)|printed unreadable output|was killed by signal \d+|exited \d+|"
                     r"printed nothing|listed no row)")
 _AGY_SAFE_WHY_RE = re.compile(
     r"^(?:"
@@ -2730,7 +2755,10 @@ def refresh_soon():
             log = _ag_log_fd()   # its stdout and stderr: the log above, never DEVNULL while it opens
             try:
                 if log is not None:
-                    os.write(log, ("%s refresh started (from pid %d)\n" % (_ag_stamp(), os.getpid())).encode())
+                    try:   # a log that takes no line (ENOSPC, EIO) still lets the refresh start, as on DEVNULL
+                        os.write(log, ("%s refresh started (from pid %d)\n" % (_ag_stamp(), os.getpid())).encode())
+                    except OSError:
+                        pass
                 child = subprocess.Popen([sys.executable, os.path.abspath(__file__), "refresh"],
                                          stdin=subprocess.DEVNULL,
                                          stdout=subprocess.DEVNULL if log is None else log,
@@ -2911,11 +2939,12 @@ def peer_runs(d, name):
     return min(PEER_MAX, peer_cap(name), n + extra)
 
 
-def peer_slots(runs=None, held=None, publish=True, whole=False):
+def peer_slots(runs=None, held=None, publish=True, whole=False, cap=None):
     """The slots the other users' runs hold on this Mac (peer_runs, each other user's folder in the share), this
     user's own published first (publish_slots, from RUNS when the caller has them). On a builder user only those past
     peer_slack count, unless WHOLE (the no-room reason's Mac total): its cap bounds its own runs, the Mac's total every
-    user's (builder-room, the section above builder_total). No share counts 0, as does a
+    user's (builder-room, the section above builder_total); CAP is the cap the count is judged against (peer_slack's).
+    No share counts 0, as does a
     peer whose file does not read, said once on stderr: the cap is against load, and a count that cannot read never
     stops a run (as vendor_slots). PUBLISH False reads the peers only: the pending poll's minute room check
     (dispatch-queue's poll_tend), which must not rewrite runs.json each idle minute (poll-always's D1-A; no
@@ -2943,7 +2972,7 @@ def peer_slots(runs=None, held=None, publish=True, whole=False):
             continue
         except Exception as e:   # noqa: BLE001 — one peer's file never stops the count
             say_once("dispatch-rc: %s's runs in %s did not read (%s): not counted" % (name, d, type(e).__name__))
-    return n if whole else max(0, n - peer_slack())
+    return n if whole else max(0, n - peer_slack(cap))
 
 
 def say_once(line):
@@ -5537,21 +5566,9 @@ if __name__ == "__main__":
         print(cap if cap is not None else "none")
         sys.exit(0)
     if verb == "cap-bound" and len(sys.argv) == 6:
-        # dispatch's run-cap refusal on a builder: which bound held (bound_words), counted as own-room counts its own;
-        # nothing off a builder or where a count does not read (the refusal keeps its plain words)
-        total_cap = builder_total()
-        if total_cap is not None:
-            out, sys.stdout = sys.stdout, sys.stderr
-            try:
-                own = (counted(live(sys.argv[2], sys.argv[3], False, os.environ.get("DISPATCH_MERGE_FOR") or None))
-                       + vendor_slots() + int(sys.argv[4]))
-                words = bound_words(own, int(sys.argv[5]), own + peer_slots(publish=False, whole=True), total_cap)[1]
-            except (OSError, ValueError, TypeError):
-                words = None
-            finally:
-                sys.stdout = out
-            if words:
-                print(words)
+        words = cap_bound(*sys.argv[2:6])
+        if words:
+            print(words)
         sys.exit(0)
     if verb == "own-room" and len(sys.argv) == 5:
         # dispatch supplies the same reservation count (bar its own claim) used in its total count.
