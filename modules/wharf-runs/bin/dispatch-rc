@@ -2757,7 +2757,7 @@ def refresh_soon():
                 if log is not None:
                     try:   # a log that takes no line (ENOSPC, EIO) still lets the refresh start, as on DEVNULL
                         os.write(log, ("%s refresh started (from pid %d)\n" % (_ag_stamp(), os.getpid())).encode())
-                    except OSError:
+                    except OSError:  # cq: silent-handler the child's own lines still go to the log, or nowhere
                         pass
                 child = subprocess.Popen([sys.executable, os.path.abspath(__file__), "refresh"],
                                          stdin=subprocess.DEVNULL,
