@@ -38,7 +38,9 @@ parallel, then one merged list.
   Pass `--base <ref>` when the branch is not against `main`.
 - **Check every finding against the code before fixing it**: the merge sorts, it does not
   judge (D5). A `/code-review` finding carries no evidence line, and the skill raised about
-  2.4 false findings a run on the bench. Fix every real S1, S2 and `WRONG` now; real edges
+  2.4 false findings a run on the bench. Fix every real S1, S2 and `WRONG` now, and fix here first a real edge of
+  size xs or s in a file this branch changed, in the same fix commit (fix here first, then file: 82% of
+  review-filed bugs named a file their own branch changed; backlog-flow R1-R2, 2026-12-18); real edges
   left unfixed are routed through `todo-md route <this worktree>`: on `issues <dest>`, exit 0, write
   confirmed class A and B defects as one JSON list in the scratchpad, each object carrying `finding`, `where`,
   `found` naming this branch and the landing review, `class` `A|B`, `size` `xs|s|m|l`, `auto` `yes` or
@@ -48,8 +50,10 @@ parallel, then one merged list.
   most `wharf/bug-file-max` quiet issues for the loop, class A first, and lists the rest one line each in one
   comment on its first, an `outbox` receipt counting as recorded and class C, class D and refuted items never
   filed; on `todo <why>`, exit 1, no `TODO.md` line, as before this road. Name them in the step 10 report,
-  citing `issue [<key>]` (or its `outbox <op>` receipt) where filed (after a `seen again` line, cite the key it
-  names: the open bug the finding went onto as a comment); the rest (refuted, `OK-BUT`) are listed
+  each as `next: desk — issue [<key>] checked: todo-md file → filed` (or its `outbox <op>` receipt) where filed
+  (after a `seen again` line, cite the key it names: the open bug the finding went onto as a comment), and where
+  filing is off under their own **Not filed (filing off here):** list, never the carried one, which takes only an
+  item something moves (issue loop S4 keeps them off `TODO.md`); the rest (refuted, `OK-BUT`) are listed
   there as not real, and anything left unresolved is an open item for step 4.
 - **Unattended, with an S1, S2, S? or `WRONG` item in the merged list**, the landing fixes what it can and
   lands: read `<this skill's base directory>/review-loop.md` now, in full, and follow it — its loop and cap, a split's carried

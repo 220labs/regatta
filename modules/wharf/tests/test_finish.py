@@ -89,13 +89,15 @@ class FinishReport(unittest.TestCase):
                           CLOSING_LINE=note, **{"merged | readied, automerge running": "readied, automerge running"})
         elif shape == "stopped":
             values.update(OUTCOME="⚠ step 1 — review findings remain.",
-                          OPEN_ITEMS="- Review findings (docs/review.md, Findings). checked: review report → one remains.",
+                          OPEN_ITEMS="- Review findings (docs/review.md, Findings). next: watch — the lander's fix round "
+                                     "checked: review report → one remains.",
                           CLOSING_LINE="⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the lander's road: fix round 1 of 3")
         elif shape == "refused":
             launcher = ROOT / "modules/wharf-runs/bin/autofinish-run"
             values.update(DO_THIS_NOW_BLOCK=f"**Do this now**\n\n```bash\n{launcher} {self.worktree}\n```\n",
                           OUTCOME="⚠ step 4 — deployment held; the machine road is unavailable. Retry after the answer is committed.",
-                          OPEN_ITEMS="- Deployment hold (docs/review.md, Owner action). not checked: needs the owner's decision — ask?",
+                          OPEN_ITEMS="- Deployment hold (docs/review.md, Owner action). next: owner — D1 in "
+                                     "[review](/abs/docs/review.md#L1) not checked: needs the owner's decision",
                           CLOSING_LINE="🛑 SAM, THIS SESSION IS WAITING FOR YOU — settle the recorded deployment hold.")
         template = self.template
         if shape in ("stopped", "refused"):  # nothing launched: the Shipped line is omitted
@@ -223,15 +225,51 @@ class FinishReport(unittest.TestCase):
 
     def test_each_owed_item_still_needs_its_check(self):
         reply = self.render("stopped").replace("checked: review report → one remains.", "")
-        self.assert_blocked(reply, "owed item(s) without a check")
+        self.assert_blocked(reply, "owed or carried item(s) without a next: home")
         # Preflight always checks; the real hook keeps its original one-block limit.
         self.assertEqual(self.stop(reply, active=True).stdout, "")
+
+    def test_a_carried_item_that_asks_is_refused(self):
+        """backlog-flow S2 (docs/backlog-flow-2026-12-18.md R5-R6): the old `not checked: <why> — ask?` form blocks, and
+        so does an item with its check and no next:; only an owner's item may go unchecked."""
+        refused = self.render("refused")
+        self.assert_blocked(refused.replace("needs the owner's decision", "needs the owner's decision — ask?"),
+                            "do it, check it, or give it a home")
+        self.assert_blocked(self.render("stopped").replace("next: watch — the lander's fix round ", ""),
+                            "no next: - Review findings")
+        self.assert_blocked(refused.replace("next: owner — D1 in [review](/abs/docs/review.md#L1)",
+                                            "next: fleet — claude/host/2026-12-18-hold"), "may not go unchecked")
+
+    def test_a_filing_off_repo_names_its_edges_outside_the_carried_list(self):
+        """Where `todo-md route` says todo, a review edge left unfixed has no issue to cite: review.md names it under
+        its own Not filed list, which the carried-item rule never judges, so the report passes (code review of round
+        1); the same edge carried as `next: desk` with no filing is refused."""
+        edge = "- review edge: the retry reads a stale row (modules/x.py:12), class B, below the bar."
+        merged = self.render("merged")
+        self.assert_clean(merged.replace("**Open items carried forward:**",
+                                         "**Not filed (filing off here):**\n" + edge + "\n\n**Open items carried forward:**"))
+        self.assert_blocked(merged.replace("**Open items carried forward:**\nNone.",
+                                           "**Open items carried forward:**\n" + edge.replace(
+                                               ", below the bar.", ". next: desk — below the bar checked: todo-md "
+                                               "route → todo")), "next: desk names nothing that moves it")
+
+    def test_an_unreadable_switch_is_said_never_could_not_check(self):
+        """A `keel/owed-next` that reads as neither on nor off is the rule's default, on, said on stderr: the preflight
+        still judges (exit 0 clean, 3 findings), never exit 2 (round 1's review of backlog-flow S2)."""
+        (Path(self.env["REGATTA_CONFIG"]) / "keel").mkdir()
+        (Path(self.env["REGATTA_CONFIG"]) / "keel/owed-next").write_text("maybe\n")
+        clean = self.preflight_reply(self.render("stopped"))
+        self.assertEqual((clean.returncode, clean.stdout), (0, ""), clean.stderr)
+        self.assertIn("keel/owed-next reads 'maybe', neither on nor off: on, the default", clean.stderr)
+        asks = self.preflight_reply(self.render("stopped").replace("one remains.", "one remains — ask?"))
+        self.assertEqual(asks.returncode, 3, asks.stderr)
+        self.assertIn("do it, check it, or give it a home", json.loads(asks.stdout)["reason"])
 
     def test_earlier_turn_message_is_still_owed(self):
         self.entries.append(dict(type="assistant", message=dict(content=[dict(
             type="text", text="**Still owed by you:**\n- Earlier item.")])))
         self.write_transcript()
-        self.assert_blocked(self.render("merged"), "owed item(s) without a check")
+        self.assert_blocked(self.render("merged"), "owed or carried item(s) without a next: home")
 
     def test_launched_report_still_needs_its_fixed_ending(self):
         self.assert_blocked(self.render("merged").rsplit("\n", 2)[0] + "\n", "ends with one of its closing lines")

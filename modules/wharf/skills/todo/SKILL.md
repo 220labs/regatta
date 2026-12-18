@@ -15,6 +15,11 @@ for learnings — those go in `docs/`, the project's `CLAUDE.md`, or `/promote`.
 start of any session the owner opens with "pick up", "continue" or "what's left". A project with
 no `TODO.md` gets one on the first `add`, and `.gitattributes` gets the line `TODO.md merge=union`.
 
+**Fix here first, then file** (backlog-flow R4, 2026-12-18): a small defect met in a file of a repo this session holds
+a worktree in is fixed there, in this session; only what is left is routed. A session's last message carries each
+routed item with its `next:` (finish's `report.md`), never an `ask?`; a `**Physical:**`, `**the owner:**` or `**Decide:**`
+item kept here is carried as `next: owner — TODO.md [<id>]`.
+
 **Where a follow-up goes: `todo-md route`** (the issue loop's S2 and S4). Ask `todo-md route <repo>` first
 (run by its main-checkout module path from `regatta which todo-md`, as "Where the tools are" says, never a
 worktree's copy). Exit 0 prints `issues <owner/name>`: a confirmed defect (class A, met in normal use, or

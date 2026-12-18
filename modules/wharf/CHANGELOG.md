@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- backlog-flow S2 (2026-12-18): `/finish`'s report, open-items and review words prescribe the `next:` form keel's
+  Stop hook now checks (fleet, desk, watch or owner, with what moves it; only an owner's item unchecked; never
+  `— ask?`), and "fix here first, then file": a small defect in a file the branch changed is fixed in it, in the
+  round's own fix commit (`review.md`, `review-loop.md`, `open-items.md`, `/todo`, `/evacuate`); a seed is carried as
+  `next: fleet — <its branch>`; an owner's physical, GUI or third party's step (finish's `live.md`, /todo's
+  `**Physical:**` items) is carried as `next: owner — TODO.md [<id>]`. A defect is fixed here only while a round can
+  still take it, else filed; a review edge left unfixed where filing is off goes under its own **Not filed** list,
+  never the carried one (issue loop S4 keeps it off `TODO.md`). `test_finish.py` renders the template's stopped and refused items in the new form
+  and adds the refusals.
 - covers-lines-dropped (2026-12-18): `pr ready` writes a fix's bug lines into the body it readies itself
   (`claim_lines`): every `Covers:`, `Duplicate:` and `Left:` line of the report and the commits of HEAD and
   `<branch>-raw` (its `Left:` lines and keys only), the key form `Covers: issue [<key>]` resolved by the seed

@@ -14,8 +14,8 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 10, every r
 
    `<DO_THIS_NOW_BLOCK>` is empty unless the owner owes a command; then it is the heading
    and fenced command at the top, including the external-finish line for a ⚠ owner stop.
-   `<OPEN_ITEMS>` is `None.` or one bullet per recorded item, each with its own
-   `checked: <how> → <result>` or `not checked: <why> — ask?`. `<CLOSING_LINE>` is verbatim
+   `<OPEN_ITEMS>` is `None.` or one bullet per recorded item, each naming its `next:` (below) and its own
+   `checked: <how> → <result>`; only a `next: owner` item may say `not checked: <why>`. `<CLOSING_LINE>` is verbatim
    from "The closing line", with the matching mark, and is last. The **Shipped** line is
    omitted when nothing launched; `<SHIP_EMOJI>` is three or four ship emoji, picked
    at random from 🚢 ⛵ 🛳️ ⛴️ 🛥️ 🚤 🛶 ⚓ — the owner's celebration of a launch; vary the pick, never the same three twice in a row. Fill the outcome and evidence from the report obligations
@@ -54,21 +54,37 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 10, every r
    - a principal build (step 1's `principal:` line): read `<this skill's base directory>/principal.md` now, in full,
      and follow its step 10 part
    - learnings captured (file → one line each), and anything proposed via `/promote` / `/share`
-   - manual steps still owed by the owner, and open items carried forward — each with where it is
-     recorded (`TODO.md [<id>]`, `issue [<key>]` or its `outbox` receipt, a doc section, or a seed
-     branch) **and** `checked: <how> → <result>` or `not checked: <why> — ask?` — or "No open
-     items". The owner routinely does these without saying so, or in another running session, on
+   - manual steps still owed by the owner, and open items carried forward — or "No open items". First, a small
+     defect in a file this branch changed is fixed here when a round can still take it, otherwise filed as review.md
+     routes it (fix here first, then file; backlog-flow R1, R4),
+     and work the session can do is done. Each item left names who moves it next, with the thing that moves it
+     (backlog-flow R5-R6, the owner 2026-12-18: "You're leaving too many leftovers from your builds"):
+     - `next: fleet — <a seeded or queued claude/* branch, or its queue id>`: a run that needs no one (one seed a session, the seeds line below)
+     - `next: desk — issue [<key>]` (or its `outbox` receipt): a filed bug the fixer takes
+     - `next: watch — <what already watches it>`: a queued `claude/*` run, `hand wait <id>`, `sheep wait`, the lander or
+       automerge, the lookout, a nightly or scheduled check, a job's label
+     - `next: owner — D<n> in <its doc's link> | hand <id> | TODO.md [<id>]`: a `Reversible: no` choice, money, the
+       owner's terminal (`hand`), or, as a `TODO.md [<id>]` item, a step no terminal or doc carries (physical, GUI, a
+       third party)
+
+     Each also says `checked: <how> → <result>`; only a `next: owner` item may say `not checked: <why>` (a state only
+     the owner sees). Never `— ask?`: an item the session can do is done, one it can check is checked (238 asks in 14
+     days, 2026-12-18). The owner routinely does these without saying so, or in another running session, on
      another branch, in another shape (four wrong items in one recap, 2026-10-02): check the
      outcome, not the route. The cheap probe is `owed '<path, KEY@file.json,
      branch or command>'`, which reads only what changed after this session first asked (an
-     item carried in from `TODO.md` or an earlier session: add `--since <when it was recorded>`);
-     an expensive check is a question to the owner, never an assumption. The Stop hook blocks the list without it.
+     item carried in from `TODO.md` or an earlier session: add `--since <when it was recorded>`). A `TODO.md [<id>]`
+     or doc section names where an item is written, never what moves it, bar an owner's step no terminal or doc carries.
+     A review edge left unfixed where filing is off (`todo-md route` says `todo`) is no carried item: it is named
+     under its own **Not filed (filing off here):** list, as review.md says. The Stop hook blocks an item without its
+     `next:` and check, and any `ask?` (`keel/owed-next` off: only the check).
    - **seeds** (the owner's D2 c, 2026-09-29): `pickup seeds --mine
      --open --no-fetch` (Bash timeout 600000: dispatch confirms each start, up to about 4 min a
      seed) starts each seed this session made in this repo that no session has started and
      dispatch has not already sent off — through dispatch, on the other Mac, where the repo takes it;
      else a pre-filled tab, and prints each; paste its lines under open items carried
-     forward. A seed this session made in another repo (the conversation shows it): `--repo
+     forward, each as `next: fleet — <its branch>`. Reversible work that earns its own run goes into one seed a
+     session (backlog-flow R7), never an item asking the owner. A seed this session made in another repo (the conversation shows it): `--repo
      ~/projects/<repo>` instead, which prints its start line and opens nothing
    - commits from another session (`Claude-Session:` ≠ this one), if any
    - a fix branch (topic `bl-bug-<n>`) whose brief carried `Rider:` lines (the issue loop's S23): which riders it

@@ -82,7 +82,8 @@ One of:
 
 - **CLOSE** — everything that helps others is on `main`, live matches, leftovers recorded
   (`TODO.md`, `issue [<key>]` or outbox receipts, seeds). Print the `TODO.md` list verbatim and
-  any `issue [<key>]` (or outbox receipt) filed this turn.
+  any `issue [<key>]` (or outbox receipt) filed this turn; an item listed as owed or carried names its `next:`,
+  never an `ask?` (finish's `report.md`; the Stop hook blocks it, backlog-flow S2).
 - **LEAVE OPEN** — mid-task with context that would be expensive to rebuild from the repo
   alone. Say exactly what that context is; if it can be written down in ten lines, write it
   down and CLOSE instead.

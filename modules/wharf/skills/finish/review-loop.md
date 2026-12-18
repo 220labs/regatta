@@ -78,10 +78,11 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 1 under `--
      green and its review read the tip, or once a round's confirmed findings all sat below the bar
      (`wharf-runs/build-review-bar`, by default a confirmed S1 or S2 on a code path, docs and `tests/` left
      out) and their fixes touch only the paths those findings name, none on `autofinish_exclude` (the round's
-     line says so: fix those in passing or record the unfixed ones as review.md ("Check every
+     line says so: fix those in passing, in the round's own fix commit, which adds no round (fix here first, then
+     file; backlog-flow R2), or record the unfixed ones as review.md ("Check every
      finding") routes a real edge left unfixed — `todo-md route`, then `todo-md file … --loop finish:<branch>`
-     with the JSON keys it names, or no `TODO.md` line — and name them in the step 10 report, then the clean
-     end), and one past
+     with the JSON keys it names, or no `TODO.md` line — and name them in the step 10 report as review.md says:
+     filed, `next: desk` items; filing off, the **Not filed** list, then the clean end), and one past
      the cap (exit 3). Any other fix committed after a round's review is reviewed by one more round before a
      clean end, as in the build; at the cap only a tests-only move (a check fix) still ends clean.
   6. **The narrow round** (review-narrow-round, the owner's pick of 2026-11-08): at the cap, where `build-review`

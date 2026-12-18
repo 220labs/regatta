@@ -12,7 +12,8 @@ If the contract names a `live:` system:
 - The live system's error log shows nothing new from what this branch deployed.
 - Anything this session set to a deliberately wrong value for a test is restored.
 - Surfaces that can't be deployed (UI-only config) that the branch touched: list each
-  manual step still owed to the owner.
+  manual step still owed to the owner, each as `next: owner — TODO.md [<id>]` (`/todo add`, a `**the owner:**` or
+  `**Physical:**` item; report.md), or `hand <id>` where a command does it.
 
 ## Step 11.4
 
