@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `day-report` (S20 landing review 2): the TODO drain's FETCH_HEAD proof compares URLs as git writes them
+  (no `user@`, no trailing `/` or `.git`), so an ssh or insteadOf origin vouches for a quiet repo's main again.
 - `day-report` (S20 review): launching-session fence dependencies survive exclusions and missing owner usage;
   historical issue fixes query their PR repositories through the existing fence without adding daily session rows.
   A finish with no recorded end uses its recorded `max_h` (16 hours by default), with the report's one-hour grace.
@@ -11,8 +13,8 @@
   origin's, as well as its branch and tracked commit. Cases use the real session → run → merge order and cover
   rider and duplicate proof collection and marks-only tokens.
 - `day-report`'s landing review (S20): the word `typed` in a finish record is no person by itself (a session
-  may launch `autofinish-run --by typed`), so a typed landing reads only through the owner's vouched `/finish`
-  session spanning the merge; ops' rider (`Closed on proof with …`) and duplicate closes take their lead PR's road;
+  may launch `autofinish-run --by typed`), so a typed landing reads only through its launching session (the fix
+  round's join above); ops' rider (`Closed on proof with …`) and duplicate closes take their lead PR's road;
   a task run whose reason merely quotes an issue is no fix evidence; the TODO drain trusts FETCH_HEAD only where it
   fetched main to the ref's own sha, reads move records from main's tip, and says once per repo where a landing did
   not read (no GitHub remote included); a token made only of `._-+` no longer hides a row.
@@ -86,7 +88,7 @@
   branch cannot change a fix's landing road.
   A finish that stopped (its closing line waits, or it ended before the merge) proves no landing; the board's
   passkey land reads typed, autofinish-run's default `override` (a skipper's or the sweep's launch too) unplaced, and a
-  typed `/finish` counts only where one of its own spans covers the merge. A build that lost its claim keeps the
+  typed `/finish` counts only through the launch join above. A build that lost its claim keeps the
   owner's hand off its branch, as does a launcher's record-less session on it, or one the fence blanks on a host
   never read; a builder login's records (`<host>-codex`) vouch for that login alone. Only the
   owner's login (`helm/mention`) is the owner's hand; a closer's proof is its writer's own form (the queue's sweep,
