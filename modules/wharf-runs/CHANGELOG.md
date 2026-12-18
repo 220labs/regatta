@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- raise-skips-spawn-gate (2026-12-13): `dispatch BRANCH --priority high|force` given alone raises a queued build in
+  place (`dispatch-queue raise --builds`: its priority, the --priority its args carry and the carried mark, nothing
+  else), so the confidential spawn gate, which judges what a run is handed, no longer refuses a raise that hands it
+  nothing (the gate now runs after the raise, on the put road only when nothing waits). With no `--repo`, the raise
+  takes the repo the queue's entry names (`--repo-default`, as cancel reads it back: a confidential scope's own
+  entry alone, several repos refused naming them all, a sibling's fleet entry named and left to the put road), never
+  the default repo, and only where the default repo holds no ref of the branch (one it holds is its own step, put as
+  ever). A queued build whose brief names a predecessor or a need its entry lacks (an `After:` or `needs:` line edited
+  since the put) is no plain raise: the put road re-puts it with them. The force mark is also heard from the session's transcript (`force_said_this_turn`): the owner's newest
+  message, typed mid-turn included, asking for force while its turn goes on (a Stop its hooks let end, an API error, an interrupt or a turn no owner typed ends it), not
+  older than 6 h and not spent (`force/<session>.spent`, written beside the mark's removal), so a long turn no longer
+  loses the word at the mark's 30 minutes. test_dispatch.sh's last section holds the cases.
+
 - answered-park-vendor (2026-12-16): a validated Cap park answer A allows a vendor build, whose task is the brief's
   Build fix round section and whose session records the answer as taken. B, C, unanswered and unread answers
   retain the Claude road; preflight records no take. Park helpers keep the launcher and answer reader within

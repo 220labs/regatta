@@ -9967,4 +9967,201 @@ if [ -n "$_s4_wl_set" ]; then export HELLOWORLD_WORDLIST="$_s4_wl"; else unset H
 if [ -n "$_s4_afdir_set" ]; then export AUTOFINISH_STATE_DIR="$_s4_afdir"; else unset AUTOFINISH_STATE_DIR; fi
 "${QGIT[@]}" update-ref -d refs/regatta/hosts 2>/dev/null || :
 fi
+# ---- raise-skips-spawn-gate (2026-12-13; the owner: "confidential judge shouldn't judge priority changes"): a plain
+# --priority raise of a queued entry moves its rank alone, so no spawn gate judges it; with no --repo it takes the repo
+# the queue's entry names; and the owner's force word typed mid-turn is heard later in that turn (the transcript)
+if part_on 4; then
+echo "raise-skips-spawn-gate: a plain raise of a queued entry, its repo read back, a mid-turn force"
+qreset
+RZR="$PJ/rzq"; git init -q -b main "$RZR"
+(cd "$RZR" && git config user.email t@t && git config user.name t && echo x > f && git add f && git commit -qm init)
+printf '{"repos": {"rzq": {}}, "scopes": {"qz-rz": {"repos": ["rzq"], "confidential": true}}}\n' > "$T/rz-reg.json"
+RZB=claude/laptop/2026-12-13-rz-step   # committed nowhere: no seed commit any gate could judge
+RZO=claude/laptop/2026-12-13-rz-open
+cat > "$T/rz-entry.py" <<'PY'
+import json, sys
+d = json.load(sys.stdin)
+for e in d.get("entries") or []:
+    if e.get("branch") == sys.argv[1]:
+        print(json.dumps({k: v for k, v in sorted(e.items()) if k not in ("rank", "age", "waited", "eta")}, sort_keys=True))
+PY
+rzq() { (cd "$RZR" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" list --json "${QC[@]}") | python3 "$T/rz-entry.py" "$1"; }
+rzf() { rzq "$1" | python3 -c 'import json, sys
+d = json.loads(sys.stdin.read() or "{}")
+print(" ".join(str(d.get(k)) for k in sys.argv[1:]))' "${@:2}"; }
+# the scope's own step, queued from inside it, and an open repo's, queued from outside
+(cd "$RZR" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$RZR" --branch "$RZB" --cwd "$RZR" --arg=--note "--arg=its own note" "${QC[@]}") > /dev/null
+(cd "$T/repo" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$T/repo" --branch "$RZO" --cwd "$T/repo" "${QC[@]}") > /dev/null
+check "$(rzf "$RZB" state priority) / $(rzf "$RZO" state priority)" "queued normal / queued normal" "two queued builds, neither with a seed commit"
+before=$(rzq "$RZB")
+# (a) from inside the scope, the scope's own queued step raised: no seed commit, only its rank moves
+(cd "$RZR" && env -u DISPATCH_LABEL CLAUDE_REPOS_JSON="$T/rz-reg.json" DISPATCH_MAX_RUNS=0 "$B/dispatch" "$RZB" --repo "$RZR" --priority high) > "$T/out" 2>&1
+check "$?" "0" "(a) a plain --priority high on the scope's queued step, from inside the scope: 0"
+has "$T/out" "to high (was normal): a queued build" "  raised in place"
+has "$T/out" "raised in place, its brief and note untouched" "  saying so"
+hasnt "$T/out" "no seed commit" "  no spawn gate judged it"
+after=$(rzq "$RZB")
+check "$(python3 -c 'import json, sys
+a, b = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+print(" ".join(sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))))' "$before" "$after")" "args priority" \
+  "  only its priority moved (the args carry it): id, place, note and the rest as they were"
+check "$(rzf "$RZB" priority)" "high" "  at high"
+has "$(rzq "$RZB" > "$T/rz.json"; echo "$T/rz.json")" '"its own note"' "  its note kept"
+# (a) an open repo's queued step raised from inside a confidential scope: no seed commit, never the gate's refusal
+(cd "$RZR" && env -u DISPATCH_LABEL CLAUDE_REPOS_JSON="$T/rz-reg.json" DISPATCH_MAX_RUNS=0 "$B/dispatch" "$RZO" --repo "$T/repo" --priority high) > "$T/out" 2>&1
+check "$?:$(rzf "$RZO" priority)" "0:high" "(a) an open repo's queued step raised from inside the scope: 0, high (the gate judges no raise)"
+hasnt "$T/out" "no review that vouches" "  never the spawn gate's refusal"
+# not a plain raise: a --note rides beside it, so the put road and its gate stand as they were
+(cd "$RZR" && env -u DISPATCH_LABEL CLAUDE_REPOS_JSON="$T/rz-reg.json" DISPATCH_MAX_RUNS=0 "$B/dispatch" "$RZO" --repo "$T/repo" --priority force --note "more words") > "$T/out" 2>&1
+check "$?" "2" "a raise with a --note from inside the scope: the put road, refused by its gate as before"
+has "$T/out" "confidential" "  in the gate's words"
+check "$(rzf "$RZO" priority)" "high" "  and nothing raised"
+# nothing to raise (no entry of the branch): the put road's gate judges, as before
+(cd "$RZR" && env -u DISPATCH_LABEL CLAUDE_REPOS_JSON="$T/rz-reg.json" DISPATCH_MAX_RUNS=0 "$B/dispatch" claude/laptop/2026-12-13-rz-none --repo "$T/repo" --priority high) > "$T/out" 2>&1
+check "$?" "2" "a raise of a branch nothing queues, from inside the scope: the put road's gate refuses it, as before"
+has "$T/out" "no seed commit to judge here" "  in the gate's words"
+# (b) no --repo: the repo the queue's entry names, never the default (the primary)
+"${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null
+(cd "$RZR" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$RZR" --branch "$RZB" --cwd "$RZR" "${QC[@]}") > /dev/null
+(cd "$RZR" && env -u DISPATCH_LABEL CLAUDE_REPOS_JSON="$T/rz-reg.json" DISPATCH_MAX_RUNS=0 "$B/dispatch" "$RZB" --priority high) > "$T/out" 2>&1
+check "$?:$(rzf "$RZB" priority repo)" "0:high rzq" "(b) a raise with no --repo: the entry's own repo raised"
+has "$T/out" "its entry is rzq's" "  naming the repo it read back"
+hasnt "$T/out" "no seed commit" "  never judged against the default repo"
+check "$( (cd "$RZR" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" list --json "${QC[@]}") | python3 -c 'import json, sys
+print(len([e for e in json.load(sys.stdin)["entries"] if e.get("branch") == sys.argv[1]]))' "$RZB")" "1" "  one entry of the branch, none put for the default repo"
+# the same branch name queued in two repos: nothing raised, both named
+(cd "$T/repo" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$T/repo" --branch "$RZB" --cwd "$T/repo" "${QC[@]}") > /dev/null
+(cd "$RZR" && env -u DISPATCH_LABEL CLAUDE_REPOS_JSON="$T/rz-reg.json" DISPATCH_MAX_RUNS=0 "$B/dispatch" "$RZB" --priority high) > "$T/out" 2>&1
+check "$?" "2" "(b) one branch name queued in two repos, no --repo: refused"
+has "$T/out" "in 2 repos" "  naming both"
+# round 1's review: a fleet entry of another repo (a sibling's paired branch) is named, never raised by a no-repo raise
+"${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null
+(cd "$T/repo" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$T/repo" --branch "$RZO" --cwd "$T/repo" "${QC[@]}") > /dev/null
+(cd "$T/repo" && env -u DISPATCH_LABEL CLAUDE_REPOS_JSON="$T/rz-reg.json" DISPATCH_MAX_RUNS=0 "$B/dispatch" "$RZO" --priority high --dry-run) > "$T/out" 2>&1
+check "$(rzf "$RZO" priority)" "normal" "(b) a no-repo raise meeting another repo's fleet entry: not raised"
+has "$T/out" "is no confidential scope's own" "  named, with the --repo that raises it"
+hasnt "$T/out" "would raise" "  and the caller's own road goes on (round 2: a dry raise says would raise)"
+# a flag a raise would drop (--harness claude sets no value of its own) takes the put road, never a raise in place
+(cd "$RZR" && env -u DISPATCH_LABEL CLAUDE_REPOS_JSON="$T/rz-reg.json" DISPATCH_MAX_RUNS=0 "$B/dispatch" "$RZO" --repo "$T/repo" --priority high --harness claude --dry-run) > "$T/out" 2>&1
+check "$?" "2" "--harness claude beside --priority: the put road and its gate, never a raise in place"
+has "$T/out" "no seed commit to judge here" "  the gate judged it (from inside the scope, an open repo, no seed)"
+hasnt "$T/out" "would raise" "  no raise tried"
+check "$(rzf "$RZO" priority)" "normal" "  and the entry not raised"
+# the landing review: a brief whose After: or needs: line names what the queued entry lacks (edited since the put) is
+# no plain raise: exit 3, and dispatch's put road re-puts the entry with them
+"${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null
+RZA=claude/laptop/2026-12-13-rz-aft
+git -C "$T/repo" branch -q -f "$RZA" main
+(cd "$T/repo" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$T/repo" --branch "$RZA" --cwd "$T/repo" "${QC[@]}") > /dev/null
+(cd "$T/repo" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" raise --repo "$T/repo" --branch "$RZA" --priority high --builds --after claude/laptop/2026-12-13-rz-pre "${QC[@]}") > "$T/out" 2>&1
+check "$?:$(rzf "$RZA" priority)" "3:normal" "a raise whose brief names a predecessor the entry lacks: 3, not raised"
+has "$T/out" "lacks what its brief names now (claude/laptop/2026-12-13-rz-pre)" "  naming it"
+(cd "$T/repo" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" raise --repo "$T/repo" --branch "$RZA" --priority high --builds --needs gpu "${QC[@]}") > "$T/out" 2>&1
+check "$?:$(rzf "$RZA" priority)" "3:normal" "  a need the entry lacks: 3, not raised"
+has "$T/out" "needs gpu" "    naming it"
+(cd "$T/repo" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" raise --repo "$T/repo" --branch "$RZA" --priority high --builds --after "$RZA" "${QC[@]}") > "$T/out" 2>&1
+check "$?:$(rzf "$RZA" priority)" "0:high" "  the branch itself named, as a brief may: no lack, raised"
+# dispatch reads the brief's After: line and hands it to the raise
+"${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null
+(cd "$T/repo" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$T/repo" --branch "$RZA" --cwd "$T/repo" "${QC[@]}") > /dev/null
+git -C "$T/repo" checkout -q "$RZA"; mkdir -p "$T/repo/docs/handoff"
+printf '# rz-aft\nAfter: claude/laptop/2026-12-13-rz-pre\n' > "$T/repo/docs/handoff/2026-12-13-rz-aft.md"
+git -C "$T/repo" add docs/handoff/2026-12-13-rz-aft.md; git -C "$T/repo" commit -qm "seed rz-aft"; git -C "$T/repo" checkout -q main
+(cd "$T/repo" && env -u DISPATCH_LABEL CLAUDE_REPOS_JSON="$T/rz-reg.json" DISPATCH_MAX_RUNS=0 "$B/dispatch" "$RZA" --repo "$T/repo" --priority high --dry-run) > "$T/out" 2>&1
+has "$T/out" "lacks what its brief names now" "dispatch's plain raise of a step whose brief gained an After: line: no raise in place"
+hasnt "$T/out" "would raise" "  never raised past it"
+check "$(rzf "$RZA" priority)" "normal" "  the entry not raised"
+# the landing review: no --repo, and the default repo holds the branch: its own step, whose put goes on, never a
+# same-named confidential entry raised in its place. The default is the suite's own checkout, never written: a claude/*
+# ref it already holds is borrowed, and a clone with none (a CI checkout) says so
+RZP="$(cd "$(git -C "$B" rev-parse --path-format=absolute --git-common-dir)/.." && pwd -P)"
+RZH=$(git -C "$RZP" for-each-ref --count=1 --format='%(refname)' 'refs/heads/claude/' 'refs/remotes/origin/claude/' | sed -E 's#^refs/(heads|remotes/origin)/##')
+if [ -n "$RZH" ]; then
+  "${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null
+  (cd "$RZR" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$RZR" --branch "$RZH" --cwd "$RZR" "${QC[@]}") > /dev/null
+  (cd "$T/repo" && env -u DISPATCH_LABEL CLAUDE_REPOS_JSON="$T/rz-reg.json" DISPATCH_MAX_RUNS=0 "$B/dispatch" "$RZH" --priority high --dry-run) > "$T/out" 2>&1
+  hasnt "$T/out" "its entry is rzq's" "a no-repo raise where the default repo holds the branch: no read-back of the scope's entry"
+  check "$(rzf "$RZH" priority)" "normal" "  the scope's entry not raised"
+else
+  echo "  note the default checkout holds no claude/* ref: its no-read-back case runs on a Mac's clone"
+fi
+# (c) the owner's force word typed mid-turn (a queued_command in the transcript), heard by a dispatch later in that
+# turn though the hook's mark is older than MARK_AGE; spent once used; a turn that ended since hears nothing
+"${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null
+for t in c1 c2 c3 c4 c5; do
+  (cd "$RZR" && CLAUDE_REPOS_JSON="$T/rz-reg.json" python3 "$QB" enqueue --repo "$RZR" --branch "$RZB-$t" --cwd "$RZR" "${QC[@]}") > /dev/null
+done
+# the transcript is found from the caller's own session record (an ancestor's, here this shell's), never from a variable
+RZC="$T/rz-login"; RZT="$HA/.claude/projects/-rz"; RZS="$HA/.claude/sessions"; mkdir -p "$RZT" "$RZS" "$RZC/projects/-x"
+echo "{\"pid\":$$,\"sessionId\":\"rz-sess\"}" > "$RZS/$$.json"
+cat > "$T/rz-turn.py" <<'PY'
+import json, sys, time
+ago, stop = int(sys.argv[2]), sys.argv[3]
+def ts(s):
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - s))
+rows = [{"type": "user", "origin": {"kind": "human"}, "timestamp": ts(ago + 60), "message": {"content": "build the ship's steps"}},
+        {"type": "assistant", "timestamp": ts(ago + 30), "message": {"content": [{"type": "text", "text": "on it"}]}},
+        {"type": "attachment", "timestamp": ts(ago), "attachment": {"type": "queued_command", "commandMode": "prompt",
+         "origin": {"kind": "human"}, "prompt": [{"type": "text", "text": "queue them as high, and the next step as force"}]}},
+        {"type": "assistant", "timestamp": ts(ago - 10), "message": {"content": [{"type": "text", "text": "queuing"}]}}]
+if stop in ("ended", "blocked"):
+    rows.append({"type": "system", "subtype": "stop_hook_summary", "timestamp": ts(ago - 20),
+                 "hookErrors": ["fix the closing line"] if stop == "blocked" else []})
+elif stop == "synthetic":   # an API error's reply: no Stop runs after it
+    rows.append({"type": "assistant", "timestamp": ts(ago - 20), "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "API Error"}]}})
+elif stop == "interrupt":
+    rows.append({"type": "user", "timestamp": ts(ago - 20), "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}})
+elif stop == "notif":       # a later turn a task notification started
+    rows.append({"type": "user", "timestamp": ts(ago - 20), "origin": {"kind": "task-notification"}, "message": {"content": "<task-notification>done</task-notification>"}})
+elif stop == "peer":        # a turn a peer's message started: written meta, origin peer
+    rows.append({"type": "user", "isMeta": True, "timestamp": ts(ago - 20), "origin": {"kind": "peer"}, "message": {"content": "a peer says"}})
+elif stop == "hail":        # a hail delivered as a turn's prompt: origin human, a frame
+    rows.append({"type": "user", "timestamp": ts(ago - 20), "origin": {"kind": "human"}, "message": {"content": "HAIL report from s2 \u2014 docs/x.md"}})
+elif stop == "quoted":      # a tool's answer quoting the interrupt marker (a grep of this code): no interrupt
+    rows.append({"type": "user", "timestamp": ts(ago - 20), "message": {"content": [{"type": "tool_result",
+                 "content": "INTERRUPTED = \"[Request interrupted by user\""}]}})
+elif stop == "veto":        # a newer mid-turn owner message that refuses, holding a raw U+2028
+    rows.append({"type": "attachment", "timestamp": ts(ago - 20), "attachment": {"type": "queued_command", "commandMode": "prompt",
+                 "origin": {"kind": "human"}, "prompt": [{"type": "text", "text": "no wait, don't use force\u2028at all"}]}})
+rows.append({"type": "user", "timestamp": ts(5), "message": {"content": [{"type": "tool_result", "content": "ok"}]}})
+with open(sys.argv[1], "w", encoding="utf-8") as f:   # unescaped, as Claude Code writes U+2028
+    f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+PY
+RZFM="$HA/Library/Caches/run-seed/force"; mkdir -p "$RZFM"; rm -f "$RZFM"/rz-sess*
+rzforce() { (cd "$RZR" && env -u DISPATCH_LABEL CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=rz-sess CLAUDE_CONFIG_DIR="$RZC" CLAUDE_REPOS_JSON="$T/rz-reg.json" DISPATCH_MAX_RUNS=0 "$B/dispatch" "$RZB-$1" --repo "$RZR" --priority force) > "$T/out" 2>&1; }
+# the hook's own rule reads the brief's words as an ask: a mark, from that message alone
+printf '{"session_id": "rz-sess", "prompt": "queue them as high, and the next step as force", "cwd": "/"}' | python3 "$B/../hooks/force_mark.py"
+check "$([ -f "$RZFM/rz-sess" ] && echo marked || echo none)" "marked" "(c) the owner's mid-turn words mark the session (the hook's rule)"
+touch -t "$(dateat $(( $(date +%s) - 45 * 60 )) +%Y%m%d%H%M.%S)" "$RZFM/rz-sess"   # older than MARK_AGE: a long turn
+python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 2700 none
+rzforce c1; check "$?:$(rzf "$RZB-c1" priority)" "0:force" "(c) force 45 minutes into the turn the owner asked in: raised to force"
+check "$([ -f "$RZFM/rz-sess" ] && echo kept || echo spent)/$([ -f "$RZFM/rz-sess.spent" ] && echo stamped || echo none)" "spent/stamped" "  the mark spent, and the spent stamp written"
+rzforce c2; check "$?:$(rzf "$RZB-c2" priority)" "2:normal" "  one phrase, one run: a second force in that turn refused"
+has "$T/out" "this session has none" "  in force's words"
+rm -f "$RZFM"/rz-sess*
+python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 2700 ended
+rzforce c3; check "$?:$(rzf "$RZB-c3" priority)" "2:normal" "  a turn that ended since the owner's words (a Stop let through): refused"
+python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 2700 blocked
+rzforce c3; check "$?:$(rzf "$RZB-c3" priority)" "0:force" "  a Stop its hook sent back is the same turn: raised"
+rm -f "$RZFM"/rz-sess*
+python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" $(( 7 * 3600 )) none
+rzforce c4; check "$?:$(rzf "$RZB-c4" priority)" "2:normal" "  words older than FORCE_TURN_MAX: refused"
+# round 1's review: a turn that ended with no Stop summary (an API error, an interrupt) or a turn no owner typed (a
+# notification's) ends the word's turn; a newer owner message that refuses, broken by a raw U+2028, still refuses
+for end in synthetic interrupt notif veto peer hail; do
+  rm -f "$RZFM"/rz-sess*
+  python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 2700 "$end"
+  rzforce c4; check "$?:$(rzf "$RZB-c4" priority)" "2:normal" "  after the owner's words, $end: refused"
+done
+# the landing review: a quoted marker in a tool's answer ends no turn; a transcript planted where CLAUDE_CONFIG_DIR
+# points, with no session record naming it, is no owner's word
+rm -f "$RZFM"/rz-sess*
+python3 "$T/rz-turn.py" "$RZT/rz-sess.jsonl" 2700 quoted
+rzforce c4; check "$?:$(rzf "$RZB-c4" priority)" "0:force" "  a tool's answer quoting the interrupt marker ends no turn: raised"
+rm -f "$RZFM"/rz-sess* "$RZT/rz-sess.jsonl" "$RZS/$$.json"
+python3 "$T/rz-turn.py" "$RZC/projects/-x/rz-sess.jsonl" 2700 none
+rzforce c5; check "$?:$(rzf "$RZB-c5" priority)" "2:normal" "  a transcript under CLAUDE_CONFIG_DIR with no session record naming it: refused"
+rm -f "$RZFM"/rz-sess*
+qreset
+fi
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; printf 'FAILED assertion: %s\n' "${failed[@]+"${failed[@]}"}"; exit 1; }

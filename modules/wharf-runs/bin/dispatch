@@ -315,7 +315,9 @@
 #               swap and rate kept). Who may: an attended session high on its own judgement; force only on
 #               the owner's words — the session's force mark (hooks/force_mark.py: the owner's typed message
 #               asking for force, in any wording since 2026-10-30), spent once the dispatch that uses it lands — or typed outside any
-#               session (no claude among dispatch's ancestors: dispatch-queue force-ok).
+#               session (no claude among dispatch's ancestors: dispatch-queue force-ok). A mark gone or past its age
+#               is read back from the session's transcript: its newest owner message, typed mid-turn too, asking for
+#               force while its turn goes on and unspent (dispatch-queue force_said_this_turn).
 #               An unattended caller never raises: a --next inherits its own run's rank from its record
 #               (the record whose claude is an ancestor of this dispatch, never a session id), force as
 #               high; a --priority high it names passes only when that record is high, force never.
@@ -326,7 +328,11 @@
 #               on the kind of task"): a finish is a queue entry like a build (finish-as-task), ranked as
 #               one and ahead of a build of the same priority; BRANCH --priority high|force on a branch whose
 #               finish waits in the queue raises that entry in place (dispatch-queue raise), from any host,
-#               never a second entry or a build beside it.
+#               never a second entry or a build beside it. Given alone (no other flag), it raises a queued
+#               build in place too: its rank moves and nothing else, so no spawn gate judges it, and with no
+#               --repo it takes the repo of a confidential scope's own entry of the branch, as cancel reads it
+#               back (raise-skips-spawn-gate; the owner, 2026-12-13:
+#               "confidential judge shouldn't judge priority changes"). Nothing waiting: the put road, gated.
 #   --queue     the entries this Mac could run, or every one (--all); --json for a reader, whose rule is that
 #               an unreadable queue counts as an entry (dispatch-queue has: exit 4).
 #               --moves: the queue's moves log instead, every host's (dispatch-queue moves; queue-no-eat S1).
@@ -1107,6 +1113,8 @@ host_pin_why="${DISPATCH_HOST_PIN_WHY:-}"; unset DISPATCH_HOST_PIN_WHY
 # which of dispatch's own hops set DISPATCH_HOST_PIN (below, after the arguments): `peer`, the ssh hand-off's line; `lander`,
 # autofinish-run's fix round. Read once and unset, so no child carries it
 pin_hop="${DISPATCH_HOP:-}"; unset DISPATCH_HOP
+# a sender's typed --repo on the ssh line (its own primary sends none): the raise reads back no other repo here
+raise_exact="${DISPATCH_RAISE_EXACT:-}"; unset DISPATCH_RAISE_EXACT
 # the queue claim's word that the put which forced this build's login was attended (dispatch-queue's force_attended,
 # start_job): read once and unset, so no child carries it; forced_pin trusts it only under a queue job's claim
 force_attended_in="${DISPATCH_FORCE_ATTENDED:-}"; unset DISPATCH_FORCE_ATTENDED
@@ -1843,7 +1851,8 @@ fi
 # ASK_EXEMPT_RE), for no wait fixes a missing review. A run whose branch carries a review takes its origin
 # from it, so a --next or a re-dispatch of a spawn carries it with no flag. The run starts unconfined
 # (outward D5 is A, not E: a sandbox inward would cost it the ssh its own --next pushes over). A cancel is no
-# start, and is not judged. The target is the repo its git names (the core's scope_resolver target): a
+# start, and is not judged; nor is a plain raise (BRANCH --priority high|force alone: its rank alone moves,
+# raise-skips-spawn-gate), which judges the put only when nothing waits. The target is the repo its git names (the core's scope_resolver target): a
 # worktree or a clone of an open repo inside a node's folder is refused, final. One registry read judges
 # the verdict: the origin's scope comes back with it, never from a second read a torn write could empty.
 # Whose directory is the caller's: this shell's (or the one its one-shot recorded), and the session's own
@@ -2181,15 +2190,46 @@ sys.stdout.write("".join("%s=%s\0" % (k, v) for k, v in sorted(env.items())
     *) resume_out "the resume was not queued (exit $rc: ${rwhy:-no word}) — refused for now$([ -n "$answer" ] && echo "; the answer is in the store, and a retry reads it kept"). $rwait" 4;;
   esac
 fi
-if [ "$cancel" = 0 ]; then
+# A raise (force-any, below): BRANCH --priority high|force with no start, probe, cancel or --next, from no fired job or
+# claim, where a queue home is. RAISE_EXTRA says the caller gave another flag beside it, which a raise would drop: a
+# waiting finish refuses it, and a queued build takes the put road (a re-put with --replace, --note… is no plain
+# raise). Read before the spawn gate, so `$origin` is only what the caller typed (spawn_judge fills it from a review)
+raise_on=""; raise_extra=""
+if [ "$prio_given" = 1 ] && { [ "$prio" = force ] || [ "$prio" = high ]; } && [ "$start$probe$cancel$next" = 0000 ] \
+   && [ -z "$fromq" ] && [ -z "${DISPATCH_LABEL:-}" ] && queue_on; then
+  raise_on=1
+  # A sender's defaulted "now" on the ssh line (DISPATCH_AT_DEFAULT, its peer road) is no --at the caller gave:
+  # without it a peer's raise always refused (force-any's fix-round review)
+  atx="$at"; [ "${DISPATCH_AT_DEFAULT:-}" = 1 ] && atx=""
+  [ -n "$atx$on$note$needs$harness$account$bg$waitwhy$origin$fallback$rqwhy" ] && raise_extra=1
+  # --on here, --pin here and --on auto clear $on and set these alone (the round-5 review)
+  [ "$mode_given$replace$person$model_given$effort_given$yolo$headless$ifroom$force$on_here$on_auto$hardpin" = 000000000000 ] || raise_extra=1
+  # --harness claude sets harness_seen alone, and --skipper is the put's: a raise would drop either (round 1's review).
+  # --wip-caller is no caller's flag but the ssh road's own marker, which every attended peer leg carries
+  [ "$harness_seen$be_skipper" = 00 ] || raise_extra=1
+  # an --after the brief's `After:` line names is the branch's own, not the caller's (a peer gets them typed on
+  # its ssh line and reads the same brief): only one it does not name is a flag (the second fix-round review)
+  # spelled apart from the roads' loop, which test_after counts as the roads --after rides
+  for b in "${afters[@]-}"; do
+    [ -n "$b" ] || continue
+    case " ${brief_named[*]-} " in *" $b "*) ;; *) raise_extra=1;; esac
+  done
+fi
+spawn_gate_now() {
   # a fired one-shot this host cannot judge yet (a torn registry, a marker or a branch not read here) is
   # handed back on the fire path (spawn_held, below), where queue_refused is defined: spawn_refuse would
   # boot out its own plist and lose the run (the third landing review, item 4)
-  spawn_held=""
   if ! spawn_verdict; then
     if [ "$spawn_final" = 0 ] && [ "$fired" = 1 ] && [ -z "$fromq" ] && [ "$dry" = 0 ]; then spawn_held="$spawn_why"
     else spawn_refuse "$spawn_why"; fi
   fi
+}
+spawn_held=""; spawn_later=""
+if [ "$cancel" = 0 ]; then
+  # A plain raise hands the run nothing new — no brief, note or prompt — so the confidential spawn gate has nothing to
+  # judge (raise-skips-spawn-gate; the owner, 2026-12-13: "confidential judge shouldn't judge priority changes"): it
+  # waits until the queue says nothing of the branch waits to be raised, and then judges the put as ever
+  if [ -n "$raise_on" ] && [ -z "$raise_extra" ]; then spawn_later=1; else spawn_gate_now; fi
 fi
 # The mode (header, --mode): a fired job's plist carries it as DISPATCH_MODE; a --next from a run keeps
 # its run's (the session's DISPATCH_MODE), bar yolo, which is per step as --yolo always was. --yolo is
@@ -2271,51 +2311,71 @@ fi
 # for an unattended caller, whose force is refused before any road
 spend_mark() {
   [ "$prio" = force ] && [ -z "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}" ] || return 0
-  case "${CLAUDE_CODE_SESSION_ID:-}" in ''|*[!A-Za-z0-9_-]*) ;; *) rm -f "$cache/force/$CLAUDE_CODE_SESSION_ID";; esac
+  # the spent stamp beside it: dispatch-queue's force_said_this_turn reads the transcript's word against it
+  case "${CLAUDE_CODE_SESSION_ID:-}" in ''|*[!A-Za-z0-9_-]*) ;; *) rm -f "$cache/force/$CLAUDE_CODE_SESSION_ID"
+    mkdir -p "$cache/force" 2>/dev/null && : > "$cache/force/$CLAUDE_CODE_SESSION_ID.spent";; esac
   return 0
 }
 # force-any (the brief's item 3): BRANCH --priority high|force on a branch whose finish waits in the queue raises
 # that entry in place — the finish in hand, never a build queued beside it (finish-as-task: one fleet entry, raised
 # from any host). Past the rank checks above, which dispatch-queue's raise asks again (it is on the Bash PATH);
-# before any road. Exit 3 from it: no finish of the branch is queued, the road goes on
-if [ "$prio_given" = 1 ] && { [ "$prio" = force ] || [ "$prio" = high ]; } && [ "$start$probe$cancel$next" = 0000 ] \
-   && [ -z "$fromq" ] && [ -z "${DISPATCH_LABEL:-}" ] && queue_on; then
+# before any road. A plain raise (no other flag: RAISE_EXTRA, above) raises a queued build in place too (--builds:
+# its rank alone moves, so no spawn gate judges it), and with no --repo it takes the repo of a confidential scope's
+# own entry (--repo-default), never the primary's name (raise-skips-spawn-gate). Exit 3 from it: nothing of the branch waits
+# to be raised, and the road goes on, the spawn gate judging its put first
+if [ -n "$raise_on" ]; then
   # A raise takes no other flag: a build's --at, --on, --mode, --replace, --note, --needs, --after, model or
   # effort would be dropped without a word (the landing review), so with one given, a waiting finish refuses
-  # A sender's defaulted "now" on the ssh line (DISPATCH_AT_DEFAULT, its peer road) is no --at the caller gave:
-  # without it a peer's raise always refused (force-any's fix-round review)
-  extra=""; atx="$at"; [ "${DISPATCH_AT_DEFAULT:-}" = 1 ] && atx=""
-  [ -n "$atx$on$note$needs$harness$account$bg$waitwhy$origin$fallback$rqwhy" ] && extra=1
-  # --on here, --pin here and --on auto clear $on and set these alone (the round-5 review)
-  [ "$mode_given$replace$person$model_given$effort_given$yolo$headless$ifroom$force$on_here$on_auto$hardpin" = 000000000000 ] || extra=1
-  # an --after the brief's `After:` line names is the branch's own, not the caller's (a peer gets them typed on
-  # its ssh line and reads the same brief): only one it does not name is a flag (the second fix-round review)
-  # spelled apart from the roads' loop, which test_after counts as the roads --after rides
-  for b in "${afters[@]-}"; do
-    [ -n "$b" ] || continue
-    case " ${brief_named[*]-} " in *" $b "*) ;; *) extra=1;; esac
-  done
   rerr=$(mktemp "${TMPDIR:-/tmp}/dispatch-raise.XXXXXX")
-  out=$(python3 "$Q" raise --repo "$repo" --branch "$branch" --priority "$prio" $([ "$dry" = 1 ] || [ -n "$extra" ] && echo --dry-run) "${qctx[@]}" 2>"$rerr"); rc=$?
+  # --builds only for a plain raise, and never on a peer leg whose sender typed its host (DISPATCH_HOST_PIN or _PREFER):
+  # an in-place raise would drop that host, where the put road carries it (round 1's review). --repo-default only for a
+  # plain raise with no repo typed here or by the sender (DISPATCH_RAISE_EXACT): a put's flags never meet another
+  # repo's entry of the same name
+  rbuilds=""; [ -z "$raise_extra" ] && [ "${DISPATCH_HOST_PIN:-}${DISPATCH_HOST_PREFER:-}" = "" ] && rbuilds=1
+  # a brief's needs: line that does not read is refused on the put road below, never raised past (the landing review)
+  case "$brief_needs" in '!'*) rbuilds="";; esac
+  # the brief's predecessors and needs as read now: a queued build whose entry lacks one is no plain raise, and the put
+  # road re-puts it with them (the landing review: an `After:` line edited since the put was raised past, unread)
+  rwant=(); if [ -n "$rbuilds" ]; then
+    for b in "${afters[@]-}"; do [ -n "$b" ] && rwant+=(--after "$b"); done
+    [ -n "$brief_needs" ] && rwant+=(--needs "$brief_needs")
+  fi
+  # the read-back of another repo's entry only where the default repo holds no ref of the branch: one it holds is its
+  # own step, whose put goes on, never a same-named entry elsewhere raised in its place (the landing review)
+  rdef=""; [ -z "$repo_given$raise_extra$raise_exact" ] \
+    && ! git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1 \
+    && ! git -C "$repo" rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null 2>&1 && rdef=1
+  out=$(python3 "$Q" raise --repo "$repo" --branch "$branch" --priority "$prio" $([ "$dry" = 1 ] || [ -n "$raise_extra" ] && echo --dry-run) \
+        $([ -n "$rbuilds" ] && echo --builds) $([ -n "$rdef" ] && echo --repo-default) ${rwant[@]+"${rwant[@]}"} "${qctx[@]}" 2>"$rerr"); rc=$?
   err=$(cat "$rerr" 2>/dev/null); rm -f "$rerr"
   case "$rc" in
-    3) ;;
-    0) if [ -n "$extra" ]; then
+    3) [ -z "$err" ] || printf '%s\n' "$err" >&2;;   # a read-back that raised nothing says why (another repo's entry)
+    0) if [ -n "$raise_extra" ]; then
          echo "dispatch: $branch's finish waits in the queue: --priority raises it in place and takes no other flag (--at, --on, --mode, --yolo, --replace, --person, --note, --needs, --after, --model, --effort, --account, --background, --wait, --origin, --fallback, --headless, --if-room, --force); give --priority alone, or cancel the finish first" >&2; exit 2
        fi
+       [ -z "$err" ] || printf '%s\n' "$err" >&2   # the repo read back (--repo-default), said once
        printf '%s\n' "$out"; [ "$dry" = 1 ] && exit 0
        case "$out" in
+         raised*"a queued build")
+                  echo "dispatch: $branch waits in the queue: raised in place, its brief and note untouched (dispatch --queue)"
+                  python3 "$Q" claim "${qctx[@]}";;
          raised*) echo "dispatch: $branch's finish waits in the queue: raised in place, no build queued (dispatch --queue)"
                   # force's slot over the cap may be free now: a claim at this host's cap (raise claims nothing itself)
                   python3 "$Q" claim "${qctx[@]}";;
+         *"a queued build is never lowered"*)
+                  echo "dispatch: $branch waits in the queue at its rank (dispatch --queue)";;
+         *"moved meanwhile"*)
+                  # a claim or a newer put took the entry between the read and the write: nothing raised (round 1)
+                  echo "dispatch: $branch's queue entry moved while it was raised, so nothing was raised — dispatch --queue says where it is now; raise it again if it still waits — end with the WAITING line — the next step waits for a run to end" >&2; exit 2;;
          *) echo "dispatch: $branch's finish waits in the queue at its rank: no build queued (dispatch --queue)";;
        esac
        # no spend_mark here: raise spends the mark when it raises, and a "kept" used none (the review)
        exit 0;;
-    *) out="${err:-$out}"; [ -n "$out" ] || out="the queue could not say whether a finish of $branch waits (dispatch-queue raise exit $rc): nothing queued — a build put now could replace it"
+    *) out="${err:-$out}"; [ -n "$out" ] || out="the queue could not say whether a finish or queued build of $branch waits (dispatch-queue raise exit $rc): nothing queued — a build put now could replace it"
        echo "dispatch: $out" >&2; exit 2;;
   esac
 fi
+[ -z "$spawn_later" ] || spawn_gate_now
 # github-optional S4 (docs/github-optional-2026-10-24.md): the repo's forge as the core's forge() reads it, on the repo's
 # own main. On `none` there is no remote, so no other host holds the repo: a put runs here, pinned (`--on here` forced,
 # a peer's name refused), with no --after, typed or the brief's (it waits on origin's main); nothing is pushed or
@@ -5116,7 +5176,9 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     atd=""; [ "$at_default" = 1 ] && [ "$next" = 0 ] && atd="DISPATCH_AT_DEFAULT=1 "   # the raise block's: no --at given
     # the child link (header): the parent and the id linked here once the peer takes it; a peer's older checkout reads neither
     lenv=""; [ -n "$parent" ] && lenv="DISPATCH_PARENT=$parent ${csid:+DISPATCH_SID=$csid }"
-    cmd="${skenv# }${skenv:+ }${lenv}${pinv}${atd}DISPATCH_ARM=${arm_word:--} ${arm_step:+DISPATCH_ARM_STEP=$arm_step }DISPATCH_DEPTH=$d0 $rbin $(printf '%q' "$branch") --at $at"
+    # the raise's read-back: a typed --repo of the primary, which the line below sends as no --repo (another repo's goes as --repo)
+    rex=""; [ -n "$repo_given" ] && [ "$repo" = "$primary" ] && rex="DISPATCH_RAISE_EXACT=1 "
+    cmd="${skenv# }${skenv:+ }${lenv}${pinv}${atd}${rex}DISPATCH_ARM=${arm_word:--} ${arm_step:+DISPATCH_ARM_STEP=$arm_step }DISPATCH_DEPTH=$d0 $rbin $(printf '%q' "$branch") --at $at"
     # only the flags given: the peer's fire-time read of the brief's Tier: line decides the rest (tier_run)
     [ "$model_given" = 1 ] && cmd="$cmd --model $(printf '%q' "$model")"
     [ "$effort_given" = 1 ] && cmd="$cmd --effort $(printf '%q' "$effort")"
@@ -5192,8 +5254,9 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
       # the peer's dispatch only raised a finish waiting there (force-any): no build was sent, so no dispatched
       # record or yield here — the mark alone is spent, as the raise used it (the landing review)
       # the peer's raise spends no mark of this Mac's session: this one, once the peer said it raised
-      praised=""; grep -q "finish waits in the queue" "$pout" 2>/dev/null && praised=1
-      pr_up=""; grep -q "finish waits in the queue: raised in place" "$pout" 2>/dev/null && pr_up=1; rm -f "$pout"
+      # a queued build raised in place there (raise-skips-spawn-gate) is a raise too: no run put, the mark spent once
+      praised=""; grep -q -e "finish waits in the queue" -e "waits in the queue: raised in place" -e "waits in the queue at its rank" "$pout" 2>/dev/null && praised=1
+      pr_up=""; grep -q "waits in the queue: raised in place" "$pout" 2>/dev/null && pr_up=1; rm -f "$pout"
       if [ -n "$praised" ]; then
         # a raise sends no run: the mark this put made is taken back (round 2's review)
         [ -n "$own_lock_wt" ] && { own_lock_st="$(git -C "$own_lock_wt" rev-parse --absolute-git-dir 2>/dev/null)/claude"; own_lock_back "$on only raised a finish waiting there, no run was put"; }

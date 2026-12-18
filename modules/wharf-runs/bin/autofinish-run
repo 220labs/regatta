@@ -9914,7 +9914,7 @@ def spend_force():
     """The caller's force mark spent (dispatch-queue's spend_force, the one home of where it lives)."""
     try:
         load_bin("dispatch-queue").spend_force()
-    except Exception:  # noqa: BLE001 — a mark left behind ages out at MARK_AGE; never worth the start
+    except Exception:  # noqa: BLE001 — a mark left behind ages out at MARK_AGE, the transcript's word at its turn's end; never worth the start
         traceback.print_exc()
 
 

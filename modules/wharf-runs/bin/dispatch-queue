@@ -45,10 +45,13 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            the put says why): dispatch's pin_queued asks it, so a pin to
                                            another host whose put lands in a node-local queue keeps the
                                            one-shot road there
-    dispatch-queue raise --repo R --branch B --priority high|force [--dry-run] CTX
+    dispatch-queue raise --repo R --branch B --priority high|force [--dry-run] [--builds] [--repo-default] CTX
                                            raise B's queued finish in place (never a second entry, never
-                                           lowered): exit 0 raised or kept, 3 no finish of B queued. The caller
-                                           claims next (dispatch --claim: its cap, not a default's)
+                                           lowered), and with --builds its queued build (a finish first):
+                                           exit 0 raised or kept, 3 none queued, 2 B in several repos (with
+                                           --repo-default: R is dispatch's default, and a confidential scope's
+                                           own entry of B elsewhere is the one raised). The caller claims next
+                                           (dispatch --claim: its cap, not a default's)
     dispatch-queue finished QID --session S --outcome O [--gate G] [--pr N]
                                            a finish run's outcome, from autofinish-run's record() on the host
                                            that ran it: written into the entry's tombstone; a run that never
@@ -435,6 +438,7 @@ import copy
 from contextlib import contextmanager, suppress
 import datetime as dt
 import fcntl
+import glob
 import hashlib
 from functools import lru_cache
 import importlib.machinery
@@ -502,6 +506,8 @@ PREFER_GRACE = SWEEP
 LOW_AGE = 2 * 3600       # a `low` entry older than this ranks as normal
 FLOOR = 5                # a force entry's memory floor, % free: headroom --floor (D2-A); dispatch asks `floor`
 MARK_AGE = 30 * 60       # a force mark older than this is not this turn's words
+FORCE_TURN_MAX = 6 * 3600   # the owner's force word read back from the transcript: a turn longer than this is none
+FORCE_TAIL = 32 << 20       # the transcript's tail read for it (bytes): a turn that wrote more is judged as ended
 TRIES = 3
 PUT_TRIES = 3            # S14: a put the home refuses, tried this many times before it is said not queued (exit 6)
 PUT_PAUSE = 5            # seconds before the first retry, twice that before the second; DISPATCH_QUEUE_PUT_PAUSE in the suites
@@ -14244,17 +14250,170 @@ def force_refusal():
             return None
     except OSError:
         pass
+    if force_said_this_turn(sid):
+        return None
     return ("--priority force is the owner's word: it needs the owner's own message this turn asking for \"force\", "
             "in any wording (\"use the force\", \"force it\"; the force mark), and this session has none — dispatch "
             "it high, or ask the owner")
 
 
+def _transcript_of(sid):
+    """This session's own transcript on this host, or None. Found from the caller's session record, never from
+    CLAUDE_CONFIG_DIR (the landing review of raise-skips-spawn-gate: a folder it named, holding one planted row, granted
+    force). A guard against accident, not intent, as the mark's HOME-based folder is: registry_dirs still follows the
+    login list ACCOUNTS_FILE or REGATTA_CONFIG names, so a session that plants a registry there on purpose is not
+    stopped here (the second landing review). An ancestor's record `<pid>.json` in a session registry (dispatch-rc's registry_dirs:
+    the home folder's .claude, every login's, every Orca profile's) must name SID, and the transcript is the one
+    `projects/*/<SID>.jsonl` under those registries' login folders; none, or more than one, is no transcript."""
+    try:
+        dirs = rc_mod().registry_dirs()
+    except Exception:  # noqa: BLE001  # cq: broad-except fails closed: no registry, no owner's word
+        return None
+    def names_sid(pid):
+        for d in dirs:
+            try:
+                with open(os.path.join(d, "%d.json" % pid), encoding="utf-8") as f:
+                    if _as_dict(json.load(f)).get("sessionId") == sid:
+                        return True
+            except (OSError, ValueError):
+                continue
+        return False
+    if not any(names_sid(p) for p in ancestors()):
+        return None
+    roots = {os.path.dirname(d.rstrip("/")) for d in dirs} | {str(Path.home() / ".claude")}
+    hits = set()
+    for r in roots:
+        try:
+            hits |= {os.path.realpath(h) for h in glob.glob(os.path.join(r, "projects", "*", "%s.jsonl" % sid))}
+        except OSError:
+            continue
+    return Path(hits.pop()) if len(hits) == 1 else None
+
+
+def _owner_words_of(e):
+    """The text the owner typed in transcript row E, or None: a prompt typed between turns (a user row whose origin is
+    human, no meta line, no subagent's, no compaction's summary, no tool result) or during one (a `queued_command`
+    attachment, origin human: Claude Code's mid-turn message), as helm's charterlib.message_texts reads them."""
+    if not isinstance(e, dict):
+        return None
+    att = _as_dict(e.get("attachment"))
+    if att.get("type") == "queued_command" and _as_dict(att.get("origin")).get("kind") == "human":
+        c = att.get("prompt")
+    elif (e.get("type") == "user" and not e.get("isMeta") and not e.get("isSidechain") and not e.get("isCompactSummary")
+          and e.get("toolUseResult") is None and _as_dict(e.get("origin")).get("kind") == "human"):
+        c = _as_dict(e.get("message")).get("content")
+    else:
+        return None
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c):
+        return "\n".join(x["text"] for x in c if isinstance(x, dict) and x.get("type") == "text" and isinstance(x.get("text"), str))
+    return None
+
+
+def _row_time(e):
+    """A transcript row's `timestamp` (ISO, UTC) as epoch seconds, or None."""
+    try:
+        return dt.datetime.strptime(str(e.get("timestamp") or "")[:19], "%Y-%m-%dT%H:%M:%S").replace(
+            tzinfo=dt.timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+INTERRUPTED = "[Request interrupted by user"   # Claude Code's own row when the person stops a turn (Esc)
+
+
+def _turn_end(e):
+    """Whether transcript row E (no subagent's) ends or starts a turn that is not the owner's word's: a Stop its hooks
+    let end (a `stop_hook_summary` with no hook error: a Stop hook that blocks sends the model back into the same turn),
+    an API error's reply (an assistant row of model `<synthetic>`, after which no Stop runs), an interrupt, or a turn
+    no owner typed (a top-level user row that is no tool result and whose origin is not human: a task notification, a
+    peer's message). Round 1's review: a turn that ended on an error or an interrupt wrote no summary, so a later
+    notification's turn read the owner's older force as its own. Errs to an end: a row it cannot place is one."""
+    t = e.get("type")
+    if t == "system":
+        return e.get("subtype") == "stop_hook_summary" and not e.get("hookErrors")
+    if t == "assistant":
+        return _as_dict(e.get("message")).get("model") == "<synthetic>"
+    if t != "user" or e.get("isCompactSummary"):
+        return False
+    c = _as_dict(e.get("message")).get("content")
+    parts = [c] if isinstance(c, str) else [x for x in c if isinstance(x, dict)] if isinstance(c, list) else []
+    texts = [p if isinstance(p, str) else str(p.get("text") or p.get("content") or "") for p in parts]
+    if any(isinstance(p, dict) and p.get("type") == "tool_result" for p in parts):
+        return False   # a tool's answer inside the turn, a quoted interrupt marker included (the landing review)
+    if any(x.lstrip().startswith(INTERRUPTED) for x in texts):
+        return True    # Claude Code's own row, written beside the tool's answer, never inside it
+    kind = _as_dict(e.get("origin")).get("kind")
+    if e.get("isMeta"):
+        # a meta row inside a turn (a skill's text, a caveat) carries no origin; one that starts a turn does: a peer's
+        # message is written meta with origin peer (round 2's review: it ended nothing)
+        return bool(kind) and kind != "human"
+    return kind != "human"
+
+
+def force_said_this_turn(sid):
+    """Whether the owner's newest message in this session's transcript asks for force (hooks/force_mark.py's own rule:
+    its frame and quote cuts, its vetoes), its turn still going and its word not spent: the force mark heard from the
+    record where the hook's mark is gone or older than MARK_AGE (raise-skips-spawn-gate, 2026-12-13: the owner's "queue
+    them as high, and the next step as force", typed mid-turn, was refused later in that same long turn). Its turn ends
+    at any row _turn_end names (a Stop let through, an API error, an interrupt, a turn no owner typed), so a turn a
+    notification started later finds the word's turn ended. Fails closed: no
+    transcript, no owner message in its tail, one older than FORCE_TURN_MAX or than the spent stamp (spend_force's,
+    dispatch's spend_mark), or the hook's rule not loading, is no word."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid or ""):
+        return False
+    p = _transcript_of(sid)
+    if not p:
+        return False
+    try:
+        fm = common.load_source("force_mark_rule", Path(__file__).resolve().parent.parent / "hooks" / "force_mark.py")
+        with p.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - FORCE_TAIL))
+            # rows split on the newline byte alone: str.splitlines() also breaks a row at a raw U+2028 or U+0085, which
+            # Claude Code's JSON writer leaves unescaped, and a broken row is skipped (round 1's review)
+            lines = [b.decode("utf-8", "replace") for b in fh.read().split(b"\n")]
+    except (OSError, ImportError, SyntaxError, ValueError):   # a word that cannot be read is no word: force refused
+        return False
+    try:
+        spent = (force_dir() / (sid + ".spent")).stat().st_mtime
+    except OSError:
+        spent = 0
+    for line in reversed(lines):
+        try:
+            e = json.loads(line)
+        except (ValueError, RecursionError):   # a torn row, or one nested past the limit: no row
+            continue
+        if not isinstance(e, dict) or e.get("isSidechain"):
+            continue
+        if _turn_end(e):
+            return False   # a turn ended or began since: any word further back is not this turn's
+        text = _owner_words_of(e)
+        if text is None:
+            continue   # no one's typing
+        if fm.not_owners(text):
+            if e.get("type") == "user":
+                return False   # a frame that started a turn (a hail delivered as the prompt): no owner typed it (round 2)
+            continue   # a frame queued inside the turn: the owner's newest message is further back
+        t = _row_time(e)
+        return (t is not None and t > spent and time.time() - t < FORCE_TURN_MAX
+                and bool(fm.says_force({"prompt": text})))
+    return False
+
+
 def spend_force():
-    """The force mark spent once a force put or schedule landed: one phrase, one run."""
+    """The force mark spent once a force put or schedule landed: one phrase, one run, however it was heard (the hook's
+    mark removed, and the spent stamp that force_said_this_turn reads the transcript's word against)."""
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
     if re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid):
         try:
             (force_dir() / sid).unlink()
+        except OSError:
+            pass
+        try:
+            force_dir().mkdir(parents=True, exist_ok=True)
+            (force_dir() / (sid + ".spent")).touch()
         except OSError:
             pass
 
@@ -22544,20 +22703,72 @@ def cmd_raise(a, ctx):
     claims next — force's slot over the cap may be free now — through dispatch, which holds this host's cap. Judged
     as enqueue judges a priority (force on force-ok's rule; an unattended caller never raises), and force spends the
     session's mark once the raise landed. Exit 3 when no finish of the branch is queued or live (the caller goes its
-    own way: dispatch queues a build). One line: `raised QID to P (was Q)`, `kept QID at Q`."""
+    own way: dispatch queues a build). One line: `raised QID to P (was Q)`, `kept QID at Q`.
+    --builds (raise-skips-spawn-gate, the owner 2026-12-13: "confidential judge shouldn't judge priority changes"): a
+    queued build of the branch is raised in place too — its priority, its args' --priority and its carried mark, nothing
+    else (no id, place, note, brief or host changes), so dispatch's plain raise hands the run nothing new and needs no
+    spawn gate; its line ends `: a queued build`. A build claimed or running is no raise (exit 3: dispatch's own road).
+    --repo-default: REPO is dispatch's default (the primary), not the caller's word; where it holds no entry of the
+    branch (none not done), the one repo whose entry the stores hold is the one meant, read back as cancel reads it:
+    several repos are refused by name (exit 2), and only a confidential scope's own entry is raised so (scope_own_hit),
+    never a fleet, spawn or confined entry of another repo, which is a sibling's paired branch (one name in two repos,
+    by design): it is named and the caller's put goes on (exit 3), as does a read-back a torn store or registry left
+    unsure (round 1's review)."""
     repo = str(Path(a.repo).resolve())
     for s in stores():
         if isinstance(s, Fleet):
             flush(s)
-    # a ledger finish done or parked is no finish waiting (queue-no-eat S3's landing review): exit 3, and the build's put
-    # goes on — a new job over a done one, and over a parked one enqueue's own answer (`busy parked`, or --person)
-    hit = next(((s, k, e) for s, k, e, _ in find(repo, a.branch) if e.get("kind") == FINISH and e.get("state") != "ended"
-                and not (ledger(e) and ledger_state(e) in (DONE, PARKED))), None)
+
+    def waiting(e):
+        # a ledger finish done or parked is no finish waiting (queue-no-eat S3's landing review): exit 3, and the build's
+        # put goes on — a new job over a done one, and over a parked one enqueue's own answer (`busy parked`, or --person)
+        if e.get("kind") == FINISH:
+            return e.get("state") != "ended" and not (ledger(e) and ledger_state(e) in (DONE, PARKED))
+        return getattr(a, "builds", False) and e.get("state") == "queued"
+
+    live = [(s, k, e) for s, k, e, _ in find(repo, a.branch) if not entry_done(e)]
+    hits = [h for h in live if waiting(h[2])]
+    if not live and getattr(a, "repo_default", False):
+        torn = []
+        others = [(s, k, e) for s, k, e, _ in branch_elsewhere(a.branch, torn)]
+        if torn:
+            # a store or the registry unread may hold the branch in another repo: no "one repo" verdict on part of
+            # the stores, and the put road judges its own tear (round 1's review: a refusal here lacked the cap's words)
+            print("no entry of %s in %s, and the queue's read-back of another repo's did not read (%s): no raise" % (
+                a.branch, repo_word(repo), "; ".join("%s: %s" % (getattr(s, "name", s), why) for s, why in torn)), file=sys.stderr)
+            return 3
+        repos = sorted({str(e.get("repo") or "?") for _, _, e in others})
+        at = after_fence_reader()
+        if len(repos) > 1 and not any(scope_own_hit(s, e, at) for s, _, e in others):
+            # several repos, none a confidential scope's own entry: nothing this read-back would raise, so the put road
+            # goes on as before this road (the landing review: siblings in two repos refused a put main made)
+            print("no entry of %s in %s; its entries in %d repos (%s) are no confidential scope's own: no raise" % (
+                a.branch, repo_word(repo), len(repos), ", ".join(repos)), file=sys.stderr)
+            return 3
+        if len(repos) > 1:
+            # a carve-out from the cap's waiting words (traps-dispatch): no wait settles it, a --repo does, as cancel's
+            # "queued in N repos" refusal
+            print("%s waits in the queue in %d repos (%s) and no --repo was given — nothing raised: dispatch %s "
+                  "--priority %s --repo <one of them>" % (a.branch, len(repos), ", ".join(repos), a.branch, a.priority))
+            return 2
+        if others and not all(scope_own_hit(s, e, at) for s, _, e in others):
+            print("no entry of %s in %s; %s's entry is no confidential scope's own (a sibling's, a spawn or a confined "
+                  "put): no raise — dispatch %s --priority %s --repo <it> raises that one" % (
+                      a.branch, repo_word(repo), repos[0], a.branch, a.priority), file=sys.stderr)
+            return 3
+        found = [h for h in others if waiting(h[2])]
+        if found:
+            print("no entry of %s in %s; its entry is %s's" % (a.branch, repo_word(repo), repos[0]), file=sys.stderr)
+            repo, hits = str(repo_path(repos[0])), found
+    # a finish first: it is the branch's landing, and a build of the same branch in another store is its own entry
+    hit = next((h for h in hits if h[2].get("kind") == FINISH), None) or next(iter(hits), None)
     if not hit:
-        print("no finish of %s queued" % a.branch)
+        print("no %s of %s queued" % ("finish or queued build" if getattr(a, "builds", False) else "finish", a.branch))
         return 3
     s, k, cur = hit
     qid = "%s:%s" % (s.name, k)
+    if cur.get("kind") != FINISH:
+        return raise_build(a, s, k, cur, qid, repo)
     if cur.get("state") != "queued":
         # live: its run is starting or going, the finish in hand — never a build or a second start beside it
         print("kept %s at %s (it is %s on %s)" % (qid, cur.get("priority") or "normal", cur.get("state"), cur.get("running_on") or "?"))
@@ -22582,6 +22793,69 @@ def cmd_raise(a, ctx):
     event("raised", key=qid, host=host_name(), entry_kind=FINISH, priority=a.priority, was=was)
     print("raised %s to %s (was %s)" % (qid, a.priority, was))
     return 0
+
+
+def raise_build(a, s, k, cur, qid, repo):
+    """cmd_raise's --builds half: CUR, a queued build in store S, raised to --priority in place, judged as a finish's
+    raise is (raise_refusal; force spends the mark once it landed), never lowered. Only the rank moves — its priority,
+    the --priority its args carry (what the fired run's record and its --next inherit), its rank where it keeps one, and
+    the carried mark (the caller's word now) — so nothing a gate would judge reaches the run."""
+    lack = raise_lacks(a, cur, repo)
+    if lack:
+        # the brief names a predecessor or a need the entry lacks (an After: or needs: line edited since the put): no
+        # plain raise, exit 3, and dispatch's put road re-puts the entry with them, its gate judging (the landing review)
+        print("%s's queued build lacks what its brief names now (%s): no raise in place, the put road re-puts it" % (
+            a.branch, ", ".join(lack)), file=sys.stderr)
+        return 3
+    why = raise_refusal([], {}, a.priority, repo, a.branch)
+    if why:
+        raise Refused("dispatch-queue raise: %s — the next step waits for a run to end" % why)
+    was = cur.get("priority") or "normal"
+    if RANKS.get(was, 2) <= RANKS[a.priority]:
+        print("kept %s at %s (asked %s: a queued build is never lowered by a raise)" % (qid, was, a.priority))
+        return 0
+    if a.dry_run:
+        print("would raise %s to %s (was %s): a queued build" % (qid, a.priority, was))
+        return 0
+    fields = {"priority": a.priority, "args": _rank_args(cur.get("args"), a.priority), CARRIED: None}
+    if "rank" in cur:
+        fields["rank"] = RANKS[a.priority]
+    r = s.do([{"op": "set", "key": k, "cond": {"id": cur.get("id"), "state": "queued"}, "fields": fields}],
+             "build %s raised to %s" % (k, a.priority))[0]
+    if r != "set":
+        print("kept %s at %s (it moved meanwhile: %s)" % (qid, was, r))
+        return 0
+    if a.priority == "force" and not caller_unattended():
+        spend_force()
+    event("raised", key=qid, host=host_name(), entry_kind="build", priority=a.priority, was=was)
+    print("raised %s to %s (was %s): a queued build" % (qid, a.priority, was))
+    return 0
+
+
+def raise_lacks(a, cur, repo):
+    """What --after and --needs (the brief's, as dispatch read them now) name that the queued build CUR lacks: each
+    predecessor its `after` holds no record of (spelled as enqueue spells one: a bare branch in REPO, REPO:BRANCH in
+    another) and each need its `needs` lacks, as words; [] when it holds them all. A word that does not read is
+    itself lacking, so the put road judges it as ever."""
+    lm = landed_mod()
+    have = {(str(r.get("repo") or ""), str(r.get("branch") or "")) for r in (cur.get("after") or []) if isinstance(r, dict)}
+    lack = []
+    for w in dict.fromkeys(getattr(a, "after", None) or []):
+        pw = lm.after_word(w)
+        if not pw:
+            lack.append(w)
+            continue
+        rw, b = pw
+        prepo = str(Path(lm.after_repo(w, repo)).resolve()) if rw else repo
+        rw = "" if prepo == repo else repo_word(prepo)
+        if not rw and b == a.branch:
+            continue
+        if (rw, b) not in have:
+            lack.append(w)
+    got = set(n for n in (cur.get("needs") or []) if isinstance(n, str))
+    lack += ["needs %s" % n for n in sorted({n.strip().lower() for n in (getattr(a, "needs", "") or "").split(",")
+                                              if n.strip()}) if n not in got]
+    return lack
 
 
 NOTHING_RAN = ("never-started",)   # with gate refused (common.REFUSED_GATES): dispatch refused before any session.
@@ -23799,6 +24073,10 @@ def main(argv=None):
     lr.add_argument("--branch", required=True)
     lr.add_argument("--priority", choices=("high", "force"), required=True)
     lr.add_argument("--dry-run", action="store_true")
+    lr.add_argument("--builds", action="store_true")         # a queued build is raised in place too (dispatch's plain raise)
+    lr.add_argument("--repo-default", action="store_true")   # --repo is dispatch's default, not the caller's word
+    lr.add_argument("--after", action="append")   # the brief's predecessors as read now (--builds: none the entry lacks)
+    lr.add_argument("--needs", default="")        # and its needs, a,b
     fd = sub.add_parser("finished")
     ctxargs(fd)
     fd.add_argument("qid")
