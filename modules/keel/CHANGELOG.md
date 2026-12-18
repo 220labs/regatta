@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- backlog-flow S2 (docs/backlog-flow-2026-12-18.md R5-R6; the owner, 2026-12-18: "You're leaving too many leftovers
+  from your builds"): paste-paths' carried-item rule. Every item under an owed or carried heading names `next:` fleet
+  (a seeded or queued `claude/*` branch, or its queue id), desk (`issue [<key>]`, its outbox receipt, or a bug by
+  number), watch (a closed set: a queued run, `hand wait`, `sheep wait`, the lander, automerge, the lookout, a nightly
+  or scheduled check, a job label) or owner (D<n> beside a linked doc, a `hand` id in hand's mint alphabet, or
+  `TODO.md [<id>]` for a physical, GUI or third party's step), with `checked: <how> → <result>`; only `next: owner`
+  may say `not checked:`, and `ask?` (any case) in an item fails `--check-reply` and `--stop-hook` (238
+  `not checked … — ask?` items in 14 days on one host). The finding names the four homes. The switch's own note on
+  stderr never makes the preflight exit 2. Only an item that is "None" or "Nothing" alone is skipped, after the
+  `ask?` test, and an outbox receipt the item says was dropped, never sent, is no desk home. The
+  new limit `keel/owed-next` (keel's first `limits` file, default on, read only for a reply holding an owed list;
+  `paste-paths --limit` is its trial read) set off restores the old rule word for word. Self-test: the prototype's
+  twelve cases, a hand id, an outbox receipt and an `ask?` beside a good `next:`; `tests/paste-paths.sh` the hook, the
+  switch off and its reader.
 - The owner's `B - <words>` picks B, its words a condition, where a judge reads the words as going ahead with B
   (keel-letter-condition; the owner, 2026-12-13: "letter-and-note: A"). A word-list reader was pulled before landing:
   three review rounds each found refusals it read as picks ("B - but I'm against the idea", "B - put it on hold") and

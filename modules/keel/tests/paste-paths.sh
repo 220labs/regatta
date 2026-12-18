@@ -248,11 +248,24 @@ tr_ "$T/t3x.jsonl" $'Pushed; the PR is WIP.\n\n✅ SAM, THIS SESSION IS DONE —
 check "$(sh_ "$T/t3x.jsonl" | grep -c 'is not one of the fixed closing lines')" 1 "  while a line in neither word is held"
 check "$(grep -c 'IT LANDS BY ITSELF\.' "$0") $(grep -c 'IT LAUNCHES BY ITSELF\.' "$0")" "1 1" "rename guard: the old declared line's fixture keeps its land word (IT LANDS / IT LAUNCHES BY ITSELF)"
 
-# owed-lists (docs/record/owed-check-2026-10-02.md): every item says how it was checked
+# owed-lists (docs/record/owed-check-2026-10-02.md): every item says how it was checked; since backlog-flow S2
+# (docs/backlog-flow-2026-12-18.md) it names its `next:` too, and `ask?` blocks; `keel/owed-next` off is the old rule
 tr_ "$T/t4.jsonl" $'Done.\n\n**Still owed by you:**\n- Delete the key from settings.json.\n- Paste prompt 2.'
-check "$(sh_ "$T/t4.jsonl" | grep -c 'owed item(s) without a check')" 1 "stop: an owed-list with unchecked items blocks"
+check "$(sh_ "$T/t4.jsonl" | grep -c 'owed or carried item(s) without a next: home')" 1 "stop: an owed-list with unhomed items blocks"
 tr_ "$T/t5.jsonl" $'**Still owed by you:**\n- Delete the key. checked: absent in settings.json\n- Paste prompt 2. not checked: needs the other transcript — ask?'
-check "$(sh_ "$T/t5.jsonl" | wc -c | tr -d ' ')" 0 "stop: every item checked passes"
+out=$(sh_ "$T/t5.jsonl")
+check "$(printf '%s' "$out" | grep -c 'asks Sam (do it, check it, or give it a home): - Paste prompt 2')" 1 "stop: a checked item with no next: and an \`ask?\` item block, the ask named"
+check "$(printf '%s' "$out" | grep -c 'next: fleet .*next: desk .*next: watch .*next: owner')" 1 "  and the finding names the four homes"
+tr_ "$T/t5n.jsonl" $'**Open items carried forward:**\n- Delete the key. next: fleet — claude/host/2026-12-18-drop-key checked: pickup seeds --mine → started\n- Paste prompt 2. next: owner — hand k7mq2x not checked: only your terminal reaches it'
+check "$(sh_ "$T/t5n.jsonl" | wc -c | tr -d ' ')" 0 "stop: every item with its next: and its check passes"
+tr_ "$T/t5p.jsonl" $'**Still owed by you:**\n- Press the hub\'s pairing button. next: owner — TODO.md '$'[hub-pairing] not checked: physical'   # split: todo-md's lint reads this file
+check "$(sh_ "$T/t5p.jsonl" | wc -c | tr -d ' ')" 0 "stop: a physical step owed to the owner is homed as next: owner — its TODO.md item (round 1's review)"
+mkdir -p "$(cfg_own keel)" && printf '%s\n' '# the owner' off > "$(cfg_own keel/owed-next)"
+check "$(sh_ "$T/t5.jsonl" | wc -c | tr -d ' ')" 0 "stop: keel/owed-next off restores the old rule: every item checked, an ask included, passes"
+check "$(sh_ "$T/t4.jsonl" | grep -c 'owed item(s) without a check')" 1 "  and an unchecked item still blocks, in the old words"
+check "$(cd "$B/.." && python3 bin/paste-paths --limit keel/owed-next)" off "  paste-paths --limit reads it as the hook does (regatta limit's trial read)"
+rm -f "$(cfg_own keel/owed-next)"
+check "$(cd "$B/.." && python3 bin/paste-paths --limit keel/owed-next)" on "  and unset, on: the default"
 tr_ "$T/t6.jsonl" $'The owed list should name its checks.\nNothing carried forward.\n```text\nStill owed:\n- inside a fence\n```'
 check "$(sh_ "$T/t6.jsonl" | wc -c | tr -d ' ')" 0 "stop: prose about owed lists, and a fenced one, pass"
 

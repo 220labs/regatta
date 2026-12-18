@@ -8,6 +8,8 @@
                                      a previous block; exit 0 clean, 3 findings (Stop JSON), any other
                                      non-zero (2: unreadable input or a check's diagnostic) could not check.
                                      Defaults: $CLAUDE_CODE_SESSION_ID, its transcript by id, the cwd
+  paste-paths --limit [keel/owed-next] the carried-item rule's switch as the hook reads it: on or off
+                                      (`regatta limit`'s trial read; a value that reads as neither is on, said)
   paste-paths --stop-hook             Stop hook (stdin JSON): the turn's last reply — paste blocks,
                                       a shell command backticked in the closing line or a line
                                       holding "your step" or "Do this now" that no fenced
@@ -15,8 +17,10 @@
                                       bare PR numbers (#N, repo#N) and PR links with no
                                       summary, vscode:// links, relative or
                                       file:// file links (absolute only), links to a local
-                                      .html page (publish it as a space), owed-lists
-                                      whose items say no "checked:", a reply asking D-items (a
+                                      .html page (publish it as a space), owed or carried
+                                      items naming no `next:` (fleet, desk, watch or owner) with
+                                      what moves it, no "checked:", or an `ask?` (keel/owed-next
+                                      off: only no "checked:"), a reply asking D-items (a
                                       D-list, or a WAITING line naming them) without its doc's
                                       hand-over line (`keel line`) or with no doc at all,
                                       a closing line that is not last,
@@ -1431,7 +1435,7 @@ CASES = [  # (block line, offends?)
     ("sh scripts/test.py 'unfinished", True),
 ]
 
-OWED_CASES = [  # (reply, unchecked items)
+OWED_CASES = [  # (reply, unchecked items): owed_unchecked, the rule `keel/owed-next` off restores
     ("**Still owed by you:**\n- Delete the key.\n- Paste prompt 2.", 2),
     ("**Still owed by you:**\n- Delete the key. checked: key absent in settings.json\n- Paste. not checked: costly — ask?", 0),
     ("Carried forward, all recorded in the doc:\n\n1. The key paste.\n   checked: test -e says missing\n2. .env.example waits.", 1),
@@ -1445,6 +1449,73 @@ OWED_CASES = [  # (reply, unchecked items)
     ("**Still owed by you:**\n- Delete the key.\n  - checked: grep says present, still owed", 0),
     ("No open items carried forward.\n\n- Shipped A\n- Shipped B", 0),
     ("What changed:\n- Carried forward the fix to main\n- Added two tests.", 0),
+]
+
+# (reply, findings): owed_unhomed, the carried-item rule (docs/backlog-flow-2026-12-18.md S2). The prototype's twelve
+# (docs/backlog-flow-2026-12-18/owed_grammar.py), a hand id of hand's own alphabet and a host-free branch; the last of
+# them is the shape of the 2026-12-18 report the design starts from: five carried items, each `— ask?`.
+NEXT_CASES = [
+    ("## Open items carried forward\n- the cache key rename. next: fleet — claude/host/2026-12-18-left-cache-key "
+     "checked: pickup seeds --mine → started", 0),
+    ("## Open items carried forward\n- the retry reads a stale row. next: desk — issue [retry-stale-row] "
+     "checked: todo-md file → filed, live", 0),
+    ("## Open items carried forward\n- main's nightly must pass on the merge. next: watch — the desk's ops land, on "
+     "main's scheduled check checked: gh run list → queued", 0),
+    ("**Still owed by you:**\n- the limit write. next: owner — hand k7mq2x not checked: only your terminal may "
+     "write it", 0),
+    ("**Still owed by you:**\n- which host keeps the key. next: owner — D2 in [key-host](/abs/docs/key-host-2026-12-18.md#L40) "
+     "checked: keel status → open", 0),
+    ("## Open items carried forward\n- None.", 0),
+    ("## Open items carried forward\n- the cache key rename. not checked: costly — ask?", 1),
+    ("## Open items carried forward\n- the cache key rename. checked: grep → still there", 1),
+    ("## Open items carried forward\n- the cache key rename. next: fleet — later not checked: no time", 1),
+    ("## Open items carried forward\n- a probe after the deploy. next: watch — the lander not checked: it has not run", 1),
+    ("**Still owed by you:**\n- pick a host. next: owner — your call checked: n/a", 1),
+    ("## Open items carried forward\n"
+     "- the limit write. not checked: only you may write a limit — ask?\n"
+     "- which of two queue shapes. not checked: your choice — ask?\n"
+     "- the stale worktree's lock. not checked: did not look — ask?\n"
+     "- the doc's step status. not checked: not re-read — ask?\n"
+     "- the second host's config. not checked: needs ssh — ask?", 5),
+    # a hand id as hand prints it, backticked, on a continuation line; a word after "hand" is no id
+    ("**Open items carried forward:**\n- the vault's folder limit.\n  next: owner — hand `m3pz8wqa` not checked: "
+     "your terminal alone reaches the vault", 0),
+    ("**Open items carried forward:**\n- the vault's folder limit. next: owner — hand it over not checked: yours", 1),
+    # `ask?` fails even beside a well-formed next:, and a desk item takes the outbox receipt of a filing not yet sent
+    ("## Open items carried forward\n- the rename. next: fleet — claude/host/2026-12-18-rename checked: seeded — ask?", 1),
+    ("## Open items carried forward\n- the stale row. next: desk — outbox bug-0123456789abcdef0123 checked: todo-md "
+     "file → in the outbox", 0),
+    # round 1's review: a physical, GUI or third party's step is an owner's TODO.md item, each way
+    # (the citation split in two strings: todo-md's lint reads this file, and the id is no item of this repo's TODO.md)
+    ("**Still owed by you:**\n- press the hub's pairing button. next: owner — TODO.md " "[hub-pairing] not checked: "
+     "physical, only you can", 0),
+    ("**Still owed by you:**\n- press the hub's pairing button. next: owner — the hub, in the hall not checked: "
+     "physical", 1),
+    # an empty home, a watcher from no set, a check with no result
+    ("## Open items carried forward\n- the nightly. next: watch — checked: gh run list → queued", 1),
+    ("## Open items carried forward\n- the hub. next: watch — you, at the hub checked: n/a → fine", 1),
+    ("## Open items carried forward\n- main's check. next: watch — sheep wait on the doc checked: keel sheep wait → armed",
+     0),
+    ("## Open items carried forward\n- the pull. next: watch — hand wait k7mq2x checked: hand status k7mq2x → waiting", 0),
+    ("## Open items carried forward\n- the job. next: watch — dev.example.watch-job checked: launchctl list → loaded", 0),
+    ("## Open items carried forward\n- the rename. next: fleet — claude/host/2026-12-18-rename checked: seeded", 1),
+    # the grammar's edges: a word is no hand id; a bug by number; `Ask?`; "not checked" inside a result
+    ("**Still owed by you:**\n- the deploy. next: owner — hand deploy not checked: yours", 1),
+    ("## Open items carried forward\n- the stale row. next: desk — [issue 412](https://github.com/o/r/issues/412) "
+     "checked: todo-md file → seen again on it", 0),
+    ("## Open items carried forward\n- the stale row. next: desk — o/r#412 checked: todo-md file → seen again", 0),
+    ("## Open items carried forward\n- the rename. not checked: Ask?", 1),
+    ("## Open items carried forward\n- the rename. next: fleet — claude/host/2026-12-18-rename checked: dispatch "
+     "--queue → queued; its second host not checked", 0),
+    # the code review of round 1: an item that opens with "None" or "Nothing" is still an item; a dropped filing is none
+    ("## Open items carried forward\n- Nothing else, but should I drop the key — ask?", 1),
+    ("## Open items carried forward\n- None of the retries are covered; not checked: no time", 1),
+    ("## Open items carried forward\n- None", 0),
+    ("## Open items carried forward\n- a. next: desk — outbox bug-0123456789abcdef0123 checked: todo-md file → dropped, "
+     "never sent", 1),
+    # filing off (`todo-md route` says todo): an unfixed finding is a TODO.md item, carried as the owner's
+    ("## Open items carried forward\n- the stale row, below the bar. next: owner — TODO.md " "[stale-row] checked: "
+     "todo-md route → todo, filing off here; /todo add → added", 0),
 ]
 
 
@@ -2771,7 +2842,14 @@ def self_test() -> int:
         got = len(owed_unchecked(reply))
         mark = "ok  " if got == want else "FAIL"
         bad += got != want
-        print(f"{mark}  owed: {want} unchecked in {reply.splitlines()[0][:50]!r}")
+        print(f"{mark}  owed (keel/owed-next off): {want} unchecked in {reply.splitlines()[0][:50]!r}")
+    for reply, want in NEXT_CASES:
+        got = owed_unhomed(reply)
+        mark = "ok  " if len(got) == want else "FAIL"
+        bad += len(got) != want
+        print(f"{mark}  owed: {want} without a next: home in {reply.splitlines()[-1][:60]!r}")
+        if len(got) != want:
+            print(f"      got {got!r}")
     import tempfile
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -2830,7 +2908,7 @@ def self_test() -> int:
     ptr_bad, ptr_total = closing_pointer_runs()
     move_bad, move_total = move_ask_runs()
     bad += ptr_bad + move_bad
-    total += (len(CASES) + 1 + len(OWED_CASES) + len(FIRST_BLOCK_CASES) + len(FIRST_BLOCK_COMMAND_CASES) + len(chosen)
+    total += (len(CASES) + 1 + len(OWED_CASES) + len(NEXT_CASES) + len(FIRST_BLOCK_CASES) + len(FIRST_BLOCK_COMMAND_CASES) + len(chosen)
               + ptr_total + move_total)
     print(f"{total - bad} of {total} pass")
     return 1 if bad else 0
@@ -2985,14 +3063,14 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
-def owed_unchecked(text: str) -> list[str]:
-    """Items under an owed heading that carry neither `checked:` nor `not checked`.
+def owed_items(text: str) -> list[str]:
+    """The items under each owed or carried heading, a continuation or sub-bullet joined to its item.
 
     A heading takes the list after it only when it reads as a heading: it starts with # or,
     stars and spaces stripped, ends with a colon (15 of 17 real ones, review 2026-10-02).
     Otherwise — "- **Still owed by you:** clear the dock" — the line is its own item, and
     "none" / "nothing" after the colon is no item at all."""
-    lines, bad, i = text.splitlines(), [], 0
+    lines, out, i = text.splitlines(), [], 0
     while i < len(lines):
         line = lines[i][:200]
         low = line.lower()
@@ -3019,8 +3097,135 @@ def owed_unchecked(text: str) -> list[str]:
             rest = head.split(":", 1)[1].strip(" *") if ":" in head else ""
             if rest and not NOTHING.match(rest):
                 items = [head]
-        bad += [it.strip()[:60] for it in items if not OWED_OK.search(it)]
+        out += items
+    return out
+
+
+def owed_unchecked(text: str) -> list[str]:
+    """Items under an owed heading that carry neither `checked:` nor `not checked`: the rule before
+    `keel/owed-next`, and the rule again where that key is off."""
+    return [it.strip()[:60] for it in owed_items(text) if not OWED_OK.search(it)]
+
+
+# The carried-item rule (docs/backlog-flow-2026-12-18.md R5-R6, S2; the owner, 2026-12-18: "You're leaving too many
+# leftovers from your builds"). The rule above passed any item that said `not checked`, so `not checked: <why> — ask?`
+# parked reversible work on the owner: 238 such items in 14 days on one host. Now each item names who moves it next,
+# from a closed set, with the thing that moves it, and only an owner's item may go unchecked:
+#   next: fleet — a seeded or queued claude/* branch, or its queue id     a run that needs no one
+#   next: desk  — issue [<key>] (or its outbox receipt)                   the fixer takes a filed bug
+#   next: watch — the job, lander or wait already on it                   something already watching
+#   next: owner — D<n> in a linked doc, or a `hand` id                    a real decision, or a watched hand step
+# `ask?` in an item is always a finding: an item the session can do is done, one it can check is checked. Form, not
+# truth, as the hook's other list rules are. `keel/owed-next` off restores owed_unchecked (the S2 switch).
+OWED_NEXT_KEY = "keel/owed-next"
+OWED_NOTE = "paste-paths: %s " % OWED_NEXT_KEY   # how the switch's note opens on stderr
+# the home must name something: a `checked:` straight after the dash is no home (round 1's review: an empty watch passed)
+OWED_NEXT = re.compile(r"\bnext:\s*`?(fleet|desk|watch|owner)`?\s*[—–-]+\s*(?!(?:not\s+)?checked\b)(\S.*?)"
+                       r"(?=\s+(?:not\s+)?checked:|$)", re.I | re.S)
+# a hand id as hand mints it (modules/regatta/bin/hand: six of `abcdefghijkmnpqrstuvwxyz23456789`, read back as
+# `[a-z0-9]{6,16}`): no l, o, 0 or 1, so "hand deploy" is no id (round 1's review), though a word may still pass
+HAND_ID = r"`?[a-km-np-z2-9]{6,16}\b"
+QUEUED = (r"\bclaude/[\w.-]+/\d{4}-\d\d-\d\d-[\w.-]+|\bfleet:[\w.-]+--[\w.-]+"
+          r"|\b(?:local|scope)=[\w.-]+:[\w.-]+")
+OWED_PROOF = {
+    "fleet": re.compile(QUEUED),
+    # a bug cited by number (todo-md's seen-again line on a keyless bug: "cite it by number"); `issue [<key>]` and the
+    # outbox receipt are the later-work rule's own ISSUE_HOME and OUTBOX_HOME, read beside it
+    "desk": re.compile(r"\b[\w.-]+/[\w.-]+#\d+\b|/issues/\d+\b"),
+    # a closed set of watchers, the ones the skills tell a session to name: a queued run, `hand wait`, `sheep wait`,
+    # the lander and its merge, the lookout, a nightly or scheduled check, a job's label (reverse-DNS or a unit)
+    "watch": re.compile(QUEUED + r"|\bhand (?:wait|status) " + HAND_ID + r"|\bsheep wait\b|\blander\b|\bautomerge\b"
+                        r"|\bautofinish(?:-run)?\b|\blookout\b|\b(?:nightly|scheduled)\b"
+                        r"|\b[a-z][\w-]*\.[a-z][\w-]*\.[a-z][\w.-]*\b|\b[\w.@-]+\.(?:service|timer)\b", re.I),
+    # an owner's step: a D-item beside its doc's link, a `hand` step, or a `TODO.md [<id>]` item for a step no terminal
+    # or doc carries (physical, GUI, a third party; round 1's review: those had no home and every one blocked)
+    "owner": re.compile(r"\bD\d+\b.*\]\(/|\bD\d+\b.*https?://|\bhand " + HAND_ID
+                        + r"|\bTODO\.md`?\s*\[[^\]\s]+\](?!\()"),
+}
+# only an item that is the word alone: "- Nothing else, but … — ask?" is an item (the code review of round 1)
+OWED_NONE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(?:none|nothing|no open items)\W*$", re.I)
+# todo-md prints a filing it gave up on after its receipt, so the item is read whole, never the home alone
+OWED_DROPPED = re.compile(r"\bdropped,\s+never\s+sent\b", re.I)
+OWED_ASK = re.compile(r"\bask\?", re.I)
+# the labels, never the words inside a result ("its second host not checked" is part of a check)
+OWED_UNCHECKED = re.compile(r"\bnot checked:", re.I)
+OWED_CHECKED = re.compile(r"\bchecked:\s*\S.*?(?:→|->)\s*\S", re.I | re.S)
+
+
+def owed_next_on() -> bool:
+    """`keel/owed-next`: on (the default, the carried-item rule) or off (owed_unchecked, the rule before it). A value
+    that reads as neither is on, said on stderr; no core to read it from is on, unsaid."""
+    word, note = owed_next_word()
+    if note:
+        print(OWED_NOTE + note[len(OWED_NEXT_KEY) + 1:], file=sys.stderr)
+    return word == "on"
+
+
+def owed_next_word() -> tuple[str, str]:
+    """(word, note): the key's word as owed_next_on reads it, and what it said about a value it could not read."""
+    try:
+        rows, why = _common().config_read(OWED_NEXT_KEY)
+    except Exception as err:  # cq: broad-except a core that does not load is the default, said
+        return "on", f"{OWED_NEXT_KEY} not read ({type(err).__name__}): on, the default"
+    if why:
+        return "on", f"{OWED_NEXT_KEY} not read ({why}): on, the default"
+    # the first word of a line that is no note: the overlay writes one word a line, and a `#` or `(` note may stand first
+    word = next((r.split()[0].lower() for r in rows or [] if r.split() and not r.startswith(("#", "("))), "")
+    if word in ("on", "off"):
+        return word, ""
+    return "on", (f"{OWED_NEXT_KEY} reads {word!r}, neither on nor off: on, the default" if word else "")
+
+
+def owed_unhomed(text: str) -> list[str]:
+    """One finding per owed or carried item that breaks the carried-item rule: an `ask?`, no `next:` from the four,
+    a `next:` naming nothing that moves it, `not checked` off an owner's item, or no `checked:` at all."""
+    bad = []
+    for it in owed_items(text):
+        short = it.strip()[:60]
+        if OWED_ASK.search(it):
+            bad.append("asks the owner (do it, check it, or give it a home): " + short)
+            continue
+        if OWED_NONE.match(it):
+            continue
+        m = OWED_NEXT.search(it)
+        if not m:
+            bad.append("no next: " + short)
+            continue
+        kind, what = m.group(1).lower(), m.group(2)
+        homes = (OWED_PROOF[kind], ISSUE_HOME, OUTBOX_HOME) if kind == "desk" else (OWED_PROOF[kind],)
+        if not any(h.search(what) for h in homes) or (kind == "desk" and OWED_DROPPED.search(it)):
+            bad.append(f"next: {kind} names nothing that moves it: " + short)
+        elif OWED_UNCHECKED.search(it):
+            if kind != "owner":
+                bad.append(f"next: {kind} may not go unchecked: " + short)
+        elif not OWED_CHECKED.search(it):
+            bad.append("no checked: <how> → <result>: " + short)
     return bad
+
+
+def owed_finding(unfenced: str) -> str:
+    """The Stop hook's one finding on the reply's owed and carried lists, or "": the carried-item rule, or with
+    `keel/owed-next` off the rule before it, word for word."""
+    if not owed_items(unfenced):
+        return ""   # the key is read only for a reply that holds a list: a config read is file I/O on every Stop
+    probe = f"python3 {_cmd('owed')} '<marker>'"
+    if owed_next_on():
+        owed = owed_unhomed(unfenced)
+        if not owed:
+            return ""
+        return (f"{len(owed)} owed or carried item(s) without a next: home — each names who moves it, "
+                "`next: fleet — <its seeded or queued claude/* branch>`, `next: desk — issue [<key>]`, "
+                "`next: watch — <the lander, a hand or sheep wait, a scheduled check or job label already on it>` or "
+                "`next: owner — D<n> in <its doc's link> | hand <id> | TODO.md [<id>]` (that last for a physical, GUI "
+                "or third party's step), with `checked: <how> → <result>`; only next: owner may say `not checked: <why>`, "
+                f"and no item asks: do it, check it, or give it one of the four (skills/finish step 10; the cheap "
+                f"probe is {probe}): " + " | ".join(owed[:3]) + (" …" if len(owed) > 3 else ""))
+    owed = owed_unchecked(unfenced)
+    if not owed:
+        return ""
+    return (f'{len(owed)} owed item(s) without a check — each needs "checked: <how> → '
+            f'<result>" or "not checked: <why> — ask?" (skills/finish step 10; the cheap probe is '
+            f"{probe}): " + " | ".join(owed[:3]) + (" …" if len(owed) > 3 else ""))
 
 
 # Later work kept in chat (the owner, 2026-11-02: "What exactly do you mean by 'notes for later' in a
@@ -4720,12 +4925,9 @@ def stop_findings(text: str, last=None) -> list[str]:
         # one entry for every paste line: block_reason keeps found[:6], and the closing finding comes later
         found.append(" | ".join(parts) + (f" … and {more} more paste line(s)" if more > 0 else ""))
     unfenced = "\n".join(l for l, keep in _outside_fences(text) if keep)
-    owed = owed_unchecked(unfenced)
+    owed = owed_finding(unfenced)
     if owed:
-        found.append(f'{len(owed)} owed item(s) without a check — each needs "checked: <how> → '
-                     f'<result>" or "not checked: <why> — ask?" (skills/finish step 10; the cheap probe is '
-                     f"python3 {_cmd('owed')} '<marker>'): " + " | ".join(owed[:3])
-                     + (" …" if len(owed) > 3 else ""))
+        found.append(owed)
     later = later_unhomed(unfenced)
     if later:
         found.append("later work with no home (" + " | ".join(later[:3]) + "): put each item in TODO.md "
@@ -5183,8 +5385,12 @@ def check_reply(argv: list[str]) -> int:
                     cwd=args.cwd, session_id=args.session_id, stop_hook_active=False)
         with contextlib.redirect_stderr(io.StringIO()) as errors:
             rc = stop_hook(data, checking=True)
-        if errors.getvalue():
-            print(errors.getvalue(), end="", file=sys.stderr)
+        said = errors.getvalue()
+        if said:
+            print(said, end="", file=sys.stderr)
+        # the switch's own note (a `keel/owed-next` that reads as neither on nor off, or will not read) is said, never a
+        # check that could not run: the rule ran on its default (round 1's review: it made every preflight exit 2)
+        if any(not line.startswith(OWED_NOTE) for line in said.splitlines()):
             return 2  # a check that could not run is no clean preflight
         return rc
     except Exception as err:  # cq: broad-except any crash is "could not check" (2), never exit 1, which reads as findings
@@ -5244,6 +5450,20 @@ def main(argv: list[str]) -> int:
         return self_test()
     if argv[0] == "--check-reply":
         return check_reply(argv[1:])
+    if argv[0] == "--limit":
+        if argv[1:] not in ([], [OWED_NEXT_KEY]):
+            print(f"paste-paths --limit: no limit {' '.join(argv[1:])!r} (it reads {OWED_NEXT_KEY})", file=sys.stderr)
+            return 2
+        try:
+            _common()
+        except Exception as err:  # cq: broad-except a core that does not load: could not tell, never the default
+            print(f"paste-paths --limit: stopped on {type(err).__name__}: {err}", file=sys.stderr)
+            return 4
+        word, note = owed_next_word()
+        if note:
+            print(f"paste-paths: {note}", file=sys.stderr)
+        print(word)
+        return 0
     if argv == ["--stop-hook"]:
         try:
             return stop_hook()
