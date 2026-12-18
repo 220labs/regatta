@@ -1007,6 +1007,15 @@ check "$rc:$(printf '%s\n' "$out" | grep -c '^wharf-runs/start-floor  *host-a  '
 check "$(printf '%s\n' "$out" | grep -c 'builder row host-a-agy: not read')" 1 "  the unreachable row is a note"
 "$L" limit get start-floor --on host-a-agy > /dev/null 2>&1
 check "$?" 3 "  the same row named by the caller still exits 3"
+# a row the fleet has not moved yet (builder-short-names: readers take -codex and -antigravity while it moves row by
+# row) is found as its vendor's row; a builder user bound under both names is read and written once, by the new one
+printf 'host-a-codex:alias-cx\nhost-a-agy:alias-ag\nhost-a-antigravity:alias-ag\n' > "$C/wharf-runs/ssh"
+check "$("$L" limit get start-floor --on host-a 2>/dev/null | awk '{print $2}' | tr '\n' ' ')" "host-a host-a-codex host-a-agy " \
+  "a legacy -codex row is read beside its owner row, and an agy builder under both names once, by its new name"
+out=$("$L" limit set start-floor '*:force' --on host-a --with-builders --why 'legacy rows' 2>&1); rc=$?
+check "$rc:$(floor "$T/cx")$(floor "$T/ag")" "0:*:force *:force " "  --with-builders writes the legacy row too"
+check "$(grep -c 'legacy rows' "$T/ag-home/.local/state/regatta/limits.jsonl")" 1 "  and the builder under both names once"
+"$L" limit unset start-floor '*' --on host-a --with-builders --why 'tidy' > /dev/null 2>&1
 check "$("$L" limit set --with-builders --why x check-timeout 5 --repo . 2>&1 | grep -c 'goes with a host')" 1 "--with-builders on a repository limit is refused"
 rm_own "$C/lighthouse/hosts" "$C/live/wharf-runs" "$T/cx" "$T/ag" "$T/cx-home" "$T/ag-home" "$T/ssh-rows"
 printf 'peer-b:alias-b\npeer-c:alias-c\n' > "$C/wharf-runs/ssh"; export REGATTA_SSH="$SAVED_SSH"
