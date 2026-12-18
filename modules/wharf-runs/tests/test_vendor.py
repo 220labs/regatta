@@ -11922,6 +11922,105 @@ class PublishLockTests(unittest.TestCase):
             self.assertIn('limits unknown', ag['repos'][k]['why'])
             self.assertFalse(ag['fence']['repos'][k]['eligible'], k)
 
+    def failing_account(self, mode):
+        """The account stand-in, rewritten to fail as MODE says (rc-refresh-log, 2026-12-18): `exit` writes a line on
+        stderr and exits 1; `slow` writes one and sleeps past the read timeout a case sets; `ok` answers as setUp's."""
+        acct = Path(os.environ['HARNESS_ACCOUNT'])
+        acct.write_text(
+            '#!/usr/bin/env python3\nimport json,pathlib,sys,time\n'
+            'a=sys.argv[1:]\n'
+            'pathlib.Path(%r).open("a").write(" ".join(a)+"\\n")\n'
+            'mode=%r\n'
+            'if mode=="exit": print("account: a private-looking reason in owner-words", file=sys.stderr); sys.exit(1)\n'
+            'if mode=="slow": print("account: still reading", file=sys.stderr, flush=True); time.sleep(5)\n'
+            'row={"label":a[1],"provider":"antigravity","eligible":True,"why":"week 10%% < 90%% (week ceiling)","limits":{},"login":%r}\n'
+            'if "--repo" in a: row["fence"]={"eligible":True,"why":"allowed"}\n'
+            'print(json.dumps([row]))\n' % (str(self.calls), mode,
+                                           __import__('login_road').identity_ref('agy-main', 'test@example.invalid')))
+
+    def test_an_account_call_that_left_no_reading_publishes_how_and_logs_its_stderr(self):
+        # rc-refresh-log (2026-12-18): an owner's background refresh published "limits unknown; limits unknown" and
+        # 53 fences "owner routing verdict unavailable" while a hand run came out eligible, and nothing said whether
+        # its account calls exited, timed out or never started. Each now publishes how in fixed words, which the
+        # builder side keeps (the sanitizer); the stderr line goes to AG_NOTES (the refresh's log) alone
+        cases = (
+            ('exit', {}, 'limits unknown (owner account check exited 1)',
+             'owner routing verdict unavailable (owner account check exited 1)',
+             ['label agy-main: owner account check exited 1: account: a private-looking reason',
+              '2 repo reads: owner account check exited 1; the first said, agy-main ']),
+            ('slow', {'_AG_READ_TIMEOUT': 1}, 'limits unknown (owner account check timed out after 1 s)',
+             'owner routing verdict unavailable (owner account check timed out after 1 s)',
+             ['label agy-main: owner account check timed out after 1 s: account: still reading',
+              '2 repo reads: owner account check timed out after 1 s; the first said, agy-main ']),
+            # a budget spent inside the label's probe: no per-repo read starts, and each says so
+            ('ok', {'AG_PROBE_BUDGET': self.rc._AG_READ_TIMEOUT},
+             "limits unknown (owner account check not started: the refresh's budget was spent)",
+             "owner routing verdict unavailable (owner account check not started: the refresh's budget was spent)",
+             ["2 repo reads: owner account check not started: the refresh's budget was spent"]),
+        )
+        for mode, knobs, why, fence_why, notes in cases:
+            with self.subTest(mode=mode):
+                self.failing_account(mode)
+                with contextlib.ExitStack() as stack:
+                    for k, val in knobs.items():
+                        stack.enter_context(patch.object(self.rc, k, val))
+                    ag = self.rc._publish_antigravity(str(self.mine))
+                self.assertFalse(ag['eligible'], ag)
+                self.assertEqual(ag['why'], why)
+                for k in ('regatta', 'two'):
+                    self.assertEqual(ag['repos'][k]['why'], why, ag['repos'])
+                    self.assertEqual(ag['fence']['repos'][k]['why'], fence_why, ag['fence'])
+                    self.assertFalse(ag['fence']['repos'][k]['eligible'])
+                # the published words pass the builder side's sanitizer whole, and carry no stderr, path or label
+                self.assertEqual(self.rc._sanitize_antigravity_why(why), why)
+                self.assertEqual(self.rc._sanitize_antigravity_why(why + '; ' + why), why + '; ' + why)
+                for private in ('private-looking', 'owner-words', 'still reading', 'agy-main'):
+                    self.assertNotIn(private, json.dumps(ag))
+                said = '\n'.join(self.rc.AG_NOTES)
+                self.assertTrue(self.rc.AG_NOTES[0].startswith('antigravity probe: not eligible: ' + why), said)
+                self.assertIn('under claude-host: ', self.rc.AG_NOTES[0])
+                for want in notes:
+                    self.assertIn(want, said)
+        # a free-text unknown still collapses, joined or not: only the fixed words pass
+        self.assertEqual(self.rc._sanitize_antigravity_why('limits unknown (owner account check exited 1: owner-words)'),
+                         'limits unknown')
+        self.assertEqual(self.rc._sanitize_antigravity_why('limits unknown; limits unknown (Orca unreadable: x)'),
+                         'limits unknown')
+
+    def test_the_detached_refresh_writes_its_log_not_devnull(self):
+        # rc-refresh-log (2026-12-18): refresh_soon started `dispatch-rc refresh` with stdout and stderr on DEVNULL, so a
+        # failing background refresh left no trace. A real child, the real verb: its probe's lines land in the log
+        self.failing_account('exit')
+        log = self.root / 'state' / 'ag-refresh.log'
+        log.parent.mkdir()
+        log.write_text('x' * (self.rc.AG_LOG_MAX + 1))   # past the cap: moved to .1 before the child appends
+        lc = self.root / 'launchctl'
+        lc.write_text('#!/bin/sh\nexit 0\n')
+        lc.chmod(0o755)
+        self.publish_block(self.rc.AG_REFRESH + 5)
+        with patch.dict(os.environ, {'DISPATCH_AG_LOG': str(log), 'DISPATCH_RC_VENDORS': '0',
+                                     'DISPATCH_LAUNCHCTL': str(lc), 'REGATTA_CLAUDE_HOST': '1'}):
+            child = self.rc.refresh_soon()
+            self.assertIsNotNone(child, 'a due block starts one')
+            self.assertEqual(child.wait(120), 0)
+        text = log.read_text()
+        self.assertEqual((log.parent / 'ag-refresh.log.1').stat().st_size, self.rc.AG_LOG_MAX + 1)
+        self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
+        self.assertRegex(text, r'^\S+ refresh started \(from pid %d\)\n' % os.getpid())
+        self.assertIn(' antigravity probe: not eligible: limits unknown (owner account check exited 1) in ', text)
+        self.assertIn('under claude-host: yes', text)
+        self.assertIn('label agy-main: owner account check exited 1: account: a private-looking reason', text)
+        self.assertEqual(self.runs()['antigravity']['why'], 'limits unknown (owner account check exited 1)')
+        # a log that will not open: the refresh still starts, on DEVNULL, and says so once
+        started = []
+        self.publish_block(self.rc.AG_REFRESH + 5)
+        with patch.dict(os.environ, {'DISPATCH_AG_LOG': str(self.root / 'state' / 'ag-refresh.log.1' / 'no')}), \
+                patch.object(self.rc.subprocess, 'Popen', side_effect=lambda argv, **kw: started.append(kw)), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.rc.refresh_soon()
+        self.assertEqual([kw['stderr'] for kw in started], [subprocess.DEVNULL])
+        self.assertIn("the Antigravity refresh's log does not open", err.getvalue())
+
     def test_the_sweep_ticker_refreshes_during_a_long_sweep(self):
         loader = importlib.machinery.SourceFileLoader('queue_agtend', str(B / 'dispatch-queue'))
         q = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -15264,7 +15363,9 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
 
     def test_an_owner_who_could_not_say_waits_on_both_preflight_roads(self):
         reasons = ['owner routing verdict unavailable', "owner's fence: owner routing verdict unavailable",
-                   'limits unknown', 'limits unknown (owner account check refused)']
+                   'limits unknown', 'limits unknown (owner account check refused)',
+                   # the publication's own causes since rc-refresh-log (dispatch-rc's _ag_cause)
+                   "owner's fence: owner routing verdict unavailable (owner account check timed out after 25 s)"]
         reasons += ["owner's fence: limits unknown" + tail for tail in (
             '', ' (scope registry unreadable)', ' (worktree repo key unknown)',
             ' (owner publication missing or stale)', ' (no owner slot-share Antigravity publication)',

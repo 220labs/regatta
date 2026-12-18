@@ -112,7 +112,9 @@
                                as an owner: probe the Antigravity login's limits and routing verdicts and republish
                                them, once the published block is AG_REFRESH old (--force: now); every count, the
                                sweep's start and its ticker, a watcher's start and `publish` start it detached,
-                               outside every lock
+                               outside every lock, its stdout and stderr appended to
+                               ~/.local/state/wharf-runs/ag-refresh.log (DISPATCH_AG_LOG): a line per probe and
+                               one per account call that failed, with its first stderr line
     dispatch-rc trusted REPO [--config-dir DIR]   exit 0 if REPO's workspace trust is accepted in DIR
                                (default ~/.claude; rc-hosts' trusted(), work-account E5) and its
                                external-imports dialog answered there (either answer; regatta#1047):
@@ -165,6 +167,7 @@ ignored: not live, not counted, shown as gone.
 import calendar
 import contextlib
 import datetime
+import errno
 import fcntl
 import glob
 import hashlib
@@ -2033,6 +2036,14 @@ _AGY_DRAIN_WHY = (
     + r"; [\d.]+ for a (?:build|landing) and [\d.]+ committed "
     r"\(\d+ live runs? on it here(?:, \d+ in the fleet)?\) fit"
 )
+# What one owner `account limits` call that left no reading publishes (_ag_cause, rc-refresh-log, 2026-12-18): fixed
+# words for how it failed, never its stderr, which goes to the refresh's own log (ag_log_path). Until then every such call
+# published "limits unknown", so an owner whose 2 label probes and 106 per-repo reads all failed read "limits unknown;
+# limits unknown" with nothing to say whether they timed out, exited or never started.
+_AG_CHECK = "limits unknown (owner account check %s)"
+_AG_CHECK_CAUSES = (r"owner account check (?:not started: the refresh's budget was spent|timed out after \d+ s|"
+                    r"would not start: [A-Za-z0-9_]+|printed unreadable output|was killed by signal \d+|exited \d+|"
+                    r"printed nothing|listed no row)")
 _AGY_SAFE_WHY_RE = re.compile(
     r"^(?:"
     r"week [\d.]+% (?:(?:<|≥) [\d.]+% \((?:" + _AGY_WEEK_WHY + "|" + _AGY_DRAIN_WHY + r")\)"
@@ -2048,9 +2059,11 @@ _AGY_SAFE_WHY_RE = re.compile(
     r"|extra usage on: work here may bill past the plan \(account pick --allow-overage, attended only\)"
     r"|limits unknown(?: \((?:no probe answered, none cached|no window figures|"
     r"no Orca antigravity reading cached|no antigravity card in Orca|"
-    r"Orca listed no agent's reading: headless or not ready)\))?"
+    r"Orca listed no agent's reading: headless or not ready|" + _AG_CHECK_CAUSES + r")\))?"
     r")$"
 )
+# a joined list of unknowns, one a label (_publish_antigravity's top `why`): kept whole only when every part is one
+_AGY_UNKNOWN_RE = re.compile(r"limits unknown(?: \(" + _AG_CHECK_CAUSES + r"\))?")
 _AGY_LEND_BAR_RE = re.compile(
     r"^(week [\d.]+% ≥ [\d.]+% )\(lend bar(?:, budgets\.json)?: past it, .+? work only\)(; resets [A-Za-z0-9 ?:+-]+)$"
 )
@@ -2089,6 +2102,8 @@ def _sanitize_antigravity_why(why):
     if ("cannot be read outside claude-host" in s or "has no valid .logins.json.last" in s
             or s.startswith("logins.json ")):
         return "limits unknown (owner logins metadata unreadable)"
+    if "; " in s and all(_AGY_UNKNOWN_RE.fullmatch(part) for part in s.split("; ")):
+        return s
     if s.startswith("limits unknown"):
         return "limits unknown"
     return "limits unknown (owner account check refused)"
@@ -2106,8 +2121,13 @@ def _limits_repo(acct, label, key, env, memo):
             r = subprocess.run([acct, "limits", label, "--repo", str(common.PROJECTS / key), "--cached", "--json"],
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=_AG_READ_TIMEOUT, env=env)
             memo[k] = (r.returncode, r.stdout)
+            err = r.stderr
         except (OSError, ValueError, subprocess.TimeoutExpired) as e:
             memo[k] = e
+            err = _ag_err(e)
+        line = _first_line(err)
+        if line:   # for the refresh's log only (_ag_noted), never the published block
+            memo.setdefault(_AG_ERR, {})[k] = line
     if isinstance(memo[k], BaseException):
         raise memo[k]
     return memo[k]
@@ -2123,6 +2143,44 @@ def _limits_repo(acct, label, key, env, memo):
 # than holding the whole block past SLOT_FRESH. No lock is held but the refresher's own `.antigravity.lock`.
 AG_POOL = 8
 _AG_READ_TIMEOUT = 25   # _limits_repo's and the label probe's own subprocess timeout
+_AG_ERR = "stderr"      # MEMO's {(label, key): the first line a read wrote on stderr}, beside its (label, key) reads
+
+
+def _first_line(err):
+    """The first non-blank line of a call's stderr (str, bytes or None), clipped, or ""."""
+    if isinstance(err, bytes):
+        err = err.decode("utf-8", "replace")
+    for line in (err or "").splitlines():
+        if line.strip():
+            return line.strip()[:200]
+    return ""
+
+
+def _ag_err(e):
+    """What an `account limits` call that raised E left on stderr: a timeout's partial output, an OSError's text."""
+    if isinstance(e, subprocess.TimeoutExpired):
+        return e.stderr
+    return str(e) if isinstance(e, OSError) else ""
+
+
+def _ag_cause(res):
+    """The fixed words (_AG_CHECK_CAUSES) for how one `account limits` call left no reading: RES is the OSError,
+    ValueError or TimeoutExpired it raised (one of 0 s: a read the refresh's deadline never started, _prefetch_repos),
+    or its (returncode, stdout) or CompletedProcess. Words only, never the call's own stderr: runs.json is 0o644 in a
+    shared folder (_sanitize_antigravity_why); the stderr goes to the refresh's log (_ag_noted)."""
+    if isinstance(res, subprocess.TimeoutExpired):
+        return ("timed out after %d s" % round(res.timeout)) if res.timeout else \
+            "not started: the refresh's budget was spent"
+    if isinstance(res, OSError):
+        return "would not start: %s" % (errno.errorcode.get(res.errno) or type(res).__name__)
+    if isinstance(res, ValueError):
+        return "printed unreadable output"
+    code, out = (res.returncode, res.stdout) if isinstance(res, subprocess.CompletedProcess) else res
+    if code < 0:
+        return "was killed by signal %d" % -code
+    if code:
+        return "exited %d" % code
+    return "listed no row" if (out or "").strip() else "printed nothing"
 
 
 def _ag_deadline(started):
@@ -2235,11 +2293,15 @@ def _antigravity_fences(acct, labels, keys, now_s, memo=None, env=None, rules=No
     import login_road
     memo = {} if memo is None else memo
     repos = {k: {"eligible": False, "why": "owner routing verdict unavailable"} for k in keys}
+    causes = {}   # key → how its last read failed as a call (_ag_cause), said beside "unavailable" below
     for label in labels:
         for key in keys:
             try:
                 code, out = _limits_repo(acct, label, key, env, memo)
-                rows = json.loads(out) if code == 0 else None
+                if code != 0 or not (out or "").strip():
+                    causes[key] = _ag_cause((code, out))
+                    continue
+                rows = json.loads(out)
                 row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else {}
                 fence = row.get("fence") if row.get("provider") == "antigravity" and row.get("label") == label else None
                 if isinstance(fence, dict) and type(fence.get("eligible")) is bool:
@@ -2254,9 +2316,68 @@ def _antigravity_fences(acct, labels, keys, now_s, memo=None, env=None, rules=No
                     elif not repos[key]["eligible"]:
                         repos[key]["why"] = ("expected login identity unavailable" if fence["eligible"] else
                                              _sanitize_antigravity_why(fence.get("why")))
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                pass
+            except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+                causes[key] = _ag_cause(e)
+    # a verdict no row gave because its call failed says how (rc-refresh-log): dispatch's owner_unsure and the
+    # builder's hold read the leading words, which stay
+    for key, cause in causes.items():
+        if repos[key]["why"] == "owner routing verdict unavailable":
+            repos[key]["why"] = "owner routing verdict unavailable (owner account check %s)" % cause
     return {"at": now_s, "repos": repos}
+
+
+AG_NOTES = []   # this process's last probe, as the refresh's log keeps it (_ag_noted; the `refresh` verb says them)
+
+
+def _ag_noted(block, labels, keys, probed, memo, t0):
+    """BLOCK as it is, once AG_NOTES says what the refresh's log keeps of the probe that made it (rc-refresh-log,
+    2026-12-18): a line of its verdict, its seconds, the load and whether claude-host is this process's responsible
+    process (under it the account calls open the owner's Drive-backed config links, 20 s a link at most, outside it
+    they read the local copies: account's local_first), then each label probe that left no reading, with the first
+    line it wrote on stderr or the row's own reason where the sanitizer cut it, and the per-repo reads that failed,
+    by cause, with one's stderr line. Labels and those lines are the owner's own, in the owner's own log, never in
+    BLOCK, which is 0o644 in a shared folder."""
+    try:
+        load = "%.1f" % os.getloadavg()[0]
+    except OSError:
+        load = "?"
+    ask = getattr(common, "claude_host", None)   # never raises: an SPI it cannot ask reads False
+    host = ("yes" if ask() else "no") if callable(ask) else "unknown (an older core)"
+    lines = ["antigravity probe: %s in %.1f s at load %s, under claude-host: %s; %d label probes, %d repo reads" % (
+        "eligible" if block.get("eligible") else "not eligible: %s" % block.get("why"), time.monotonic() - t0, load,
+        host, len(probed), sum(1 for k in memo if k != _AG_ERR))]
+    for label, r in probed.items():
+        if isinstance(r, BaseException) or r.returncode != 0 or not (r.stdout or "").strip():
+            line = _first_line(_ag_err(r) if isinstance(r, BaseException) else r.stderr)
+            lines.append("  label %s: owner account check %s%s" % (label, _ag_cause(r), ": " + line if line else ""))
+            continue
+        try:
+            arr = json.loads(r.stdout)
+        except ValueError as e:
+            lines.append("  label %s: owner account check %s" % (label, _ag_cause(e)))
+            continue
+        row = arr[0] if isinstance(arr, list) and arr and isinstance(arr[0], dict) else None
+        if row is None:
+            lines.append("  label %s: owner account check %s" % (label, _ag_cause((0, r.stdout))))
+            continue
+        said = row.get("why")
+        if isinstance(said, str) and said and _sanitize_antigravity_why(said) != said:
+            lines.append("  label %s: account said: %s" % (label, said[:300]))
+    errs = memo.get(_AG_ERR) or {}
+    by_cause = {}
+    for label in labels:
+        for key in keys:
+            res = memo.get((label, key))
+            if res is None or not (isinstance(res, BaseException) or res[0] != 0 or not (res[1] or "").strip()):
+                continue
+            seen = by_cause.setdefault(_ag_cause(res), [0, ""])
+            seen[0] += 1
+            if not seen[1] and errs.get((label, key)):
+                seen[1] = "%s %s: %s" % (label, key, errs[(label, key)])
+    for cause, (n, sample) in by_cause.items():
+        lines.append("  %d repo reads: owner account check %s%s" % (n, cause, "; the first said, " + sample if sample else ""))
+    AG_NOTES[:] = lines
+    return block
 
 
 def _publish_antigravity(mine):
@@ -2336,6 +2457,7 @@ def _publish_antigravity(mine):
                 "why": "limits unknown (owner scope registry unreadable)", "repos": {}}
     probe_env = dict(os.environ, ACCOUNT_PROBE_TIMEOUT="8", ACCOUNT_PROBE_TRIES="1", ACCOUNT_ORCA_TIMEOUT="8")
     memo = {}
+    t0 = time.monotonic()
     deadline = _ag_deadline(time.monotonic())   # the reads' pool (above): `at` stays now_s, stamped as the probe starts
     prev = None
     try:
@@ -2353,9 +2475,10 @@ def _publish_antigravity(mine):
             repos_out[k] = {"eligible": False,
                             "why": _sanitize_antigravity_why(pr.get("why")) if pr else prev_why}
         _prefetch_repos(acct, labels, open_keys, probe_env, memo, deadline)
-        return {"at": now_s, "probed_at": prev["probed_at"], "eligible": False,
-                "probe_ok": False, "why": prev_why, "repos": repos_out,
-                "fence": _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env, bar_rules)}
+        return _ag_noted({"at": now_s, "probed_at": prev["probed_at"], "eligible": False,
+                          "probe_ok": False, "why": prev_why, "repos": repos_out,
+                          "fence": _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env, bar_rules)},
+                         labels, open_keys, {}, memo, t0)
     whys = []
     probe_ok = False
     repos_out = {k: {"eligible": False, "why": "limits unknown"} for k in open_keys}
@@ -2370,15 +2493,16 @@ def _publish_antigravity(mine):
             if isinstance(r, BaseException):
                 raise r
             arr = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            whys.append("limits unknown")
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            whys.append(_AG_CHECK % _ag_cause(e))
             for k in open_keys:
-                repo_whys[k].append("limits unknown")
+                repo_whys[k].append(whys[-1])
             continue
         row_o = arr[0] if isinstance(arr, list) and arr and isinstance(arr[0], dict) else None
+        # a row's own why as account wrote it; a call that gave no row, how it failed (an exit, nothing printed)
         base_why = _sanitize_antigravity_why(
             (row_o or {}).get("why") if isinstance(row_o, dict) and row_o.get("why")
-            else ("limits unknown (owner account check refused)" if r.returncode != 0 else "limits unknown")
+            else (_AG_CHECK % _ag_cause(r) if r.returncode != 0 or row_o is None else "limits unknown")
         )
         if not isinstance(row_o, dict) or not isinstance(row_o.get("limits"), dict):
             whys.append(base_why)
@@ -2393,13 +2517,13 @@ def _publish_antigravity(mine):
             try:
                 code_k, out_k = _limits_repo(acct, label, k, probe_env, memo)
                 arr_k = json.loads(out_k) if code_k == 0 and out_k.strip() else None
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                repo_whys[k].append("limits unknown")
+            except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+                repo_whys[k].append(_AG_CHECK % _ag_cause(e))
                 continue
             ro_k = arr_k[0] if isinstance(arr_k, list) and arr_k and isinstance(arr_k[0], dict) else None
             why_k = _sanitize_antigravity_why(
                 (ro_k or {}).get("why") if isinstance(ro_k, dict) and ro_k.get("why")
-                else ("limits unknown (owner account check refused)" if code_k != 0 else "limits unknown")
+                else (_AG_CHECK % _ag_cause((code_k, out_k)) if code_k != 0 or ro_k is None else "limits unknown")
             )
             if row_o.get("eligible") is True and isinstance(ro_k, dict) and ro_k.get("eligible") is True:
                 repos_out[k] = {"eligible": True, "why": why_k}
@@ -2414,11 +2538,11 @@ def _publish_antigravity(mine):
     fence = _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env, bar_rules)
     if any(v.get("eligible") is True for v in repos_out.values()):
         ok_why = next((v["why"] for v in repos_out.values() if v.get("eligible") is True and v.get("why")), "eligible")
-        return {"at": now_s, "probed_at": now_s, "eligible": True, "probe_ok": True, "why": ok_why, "repos": repos_out,
-                "fence": fence}
+        return _ag_noted({"at": now_s, "probed_at": now_s, "eligible": True, "probe_ok": True, "why": ok_why,
+                          "repos": repos_out, "fence": fence}, labels, open_keys, probed, memo, t0)
     top_why = "; ".join(whys) if whys else ("no non-fenced open repos configured" if not open_keys else "limits unknown")
-    return {"at": now_s, "probed_at": now_s, "eligible": False, "probe_ok": probe_ok, "why": top_why, "repos": repos_out,
-            "fence": fence}
+    return _ag_noted({"at": now_s, "probed_at": now_s, "eligible": False, "probe_ok": probe_ok, "why": top_why,
+                      "repos": repos_out, "fence": fence}, labels, open_keys, probed, memo, t0)
 
 
 # ---- the publication's two locks (publish-lock-convoy, 2026-11-25) ------------------------------------------------
@@ -2536,6 +2660,48 @@ def ag_due(mine, now=None):
     return False
 
 
+# The detached refresh's own log (rc-refresh-log, 2026-12-18). refresh_soon started it with stdout and stderr on
+# DEVNULL, so on an owner Mac where all its account calls failed (2 label probes, 106 per-repo reads: "limits unknown;
+# limits unknown", 53 fences "unavailable", an 8-hour agy breaker) it left no trace, while the same computation by hand
+# came out eligible. Both now append here, in this user's own state dir, 0600: a line as each refresh starts, a line
+# per probe and one per failed call or cause (_ag_noted, said by the `refresh` verb), and any traceback. Past AG_LOG_MAX
+# it moves to `.1`, under a lock held for the move alone (orca-claude's log; skipped, never waited for, when held): a
+# probe every AG_REFRESH at most writes about 100 KB a day, so the two files hold a few days.
+AG_LOG_MAX = 256 * 1024
+
+
+def ag_log_path():
+    """The detached refresh's log: DISPATCH_AG_LOG, else ag-refresh.log in this user's .local/state/wharf-runs."""
+    return os.environ.get("DISPATCH_AG_LOG") or os.path.join(HOME, ".local", "state", "wharf-runs", "ag-refresh.log")
+
+
+def _ag_log_fd():
+    """An append fd on ag_log_path() for a detached refresh's stdout and stderr (moved to `.1` first when past
+    AG_LOG_MAX), or None when it will not open: the refresh then runs on DEVNULL, said once."""
+    path = ag_log_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            if os.path.getsize(path) > AG_LOG_MAX:
+                lk = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                try:   # the size read again once held: two starters at once would each move it, the second over the first
+                    if _flock_within(lk, 0) and os.path.getsize(path) > AG_LOG_MAX:
+                        os.replace(path, path + ".1")
+                finally:
+                    os.close(lk)
+        except OSError:
+            pass   # no log yet, or a move that failed: append to what is there
+        return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError as e:
+        say_once("dispatch-rc: the Antigravity refresh's log does not open (%s: %s); it runs without one"
+                 % (type(e).__name__, e))
+        return None
+
+
+def _ag_stamp():
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
 _REFRESH_MUTEX = threading.Lock()   # a sweep's ticker thread and its main thread's counts both call refresh_soon
 _REFRESH_CHILD = []                 # the refresh this process started last, while it may still run
 
@@ -2561,9 +2727,18 @@ def refresh_soon():
                     return None   # a refresh is probing now: another child would only carry and publish again
             finally:
                 os.close(fd)   # released before the child takes it
-            child = subprocess.Popen([sys.executable, os.path.abspath(__file__), "refresh"], stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                                     cwd=mine)
+            log = _ag_log_fd()   # its stdout and stderr: the log above, never DEVNULL while it opens
+            try:
+                if log is not None:
+                    os.write(log, ("%s refresh started (from pid %d)\n" % (_ag_stamp(), os.getpid())).encode())
+                child = subprocess.Popen([sys.executable, os.path.abspath(__file__), "refresh"],
+                                         stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL if log is None else log,
+                                         stderr=subprocess.DEVNULL if log is None else log,
+                                         start_new_session=True, cwd=mine)
+            finally:
+                if log is not None:
+                    os.close(log)   # the child holds its own copy
             if callable(getattr(child, "poll", None)):
                 _REFRESH_CHILD.append(child)
             return child
@@ -5402,6 +5577,9 @@ if __name__ == "__main__":
         # the owner's Antigravity block probed and published, when due (--force: whatever its age); refresh_soon's child
         force = "--force" in sys.argv
         publish_slots(refresh=True if force else "due")
+        # what its probe found, on stderr: refresh_soon's child has it in its log (ag_log_path), a person's run on the terminal
+        for line in AG_NOTES:
+            print("%s %s" % (_ag_stamp(), line), file=sys.stderr, flush=True)
         if force and _ag_publisher() and not AG_PROBED:
             # --force promises "now": a probe still going on past UNLOCKED_WAIT, or no lock to take, is said, never a
             # silent carry of the old block (the landing review, round 2)

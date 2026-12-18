@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- rc-refresh-log (2026-12-18): the detached Antigravity refresh (`dispatch-rc refresh`, started by `refresh_soon`)
+  no longer runs on DEVNULL: its stdout and stderr append to `~/.local/state/wharf-runs/ag-refresh.log` (0600,
+  `DISPATCH_AG_LOG`; moved to `.1` past 256 KiB), with a line as each starts and, from the verb, a line per probe
+  (verdict, seconds, load, whether claude-host is its responsible process) plus each failed label probe and the
+  failed per-repo reads by cause, with the first line the call wrote on stderr. An `account limits` call that left
+  no reading now publishes how in fixed words instead of a bare "limits unknown": `limits unknown (owner account
+  check exited N | timed out after N s | not started: the refresh's budget was spent | would not start: ERRNO |
+  printed nothing | printed unreadable output | listed no row)`, and a fence "owner routing verdict unavailable
+  (owner account check …)"; the sanitizer keeps those words (and a joined list of them), never stderr.
 - builder-room (2026-12-18): a builder user's row bounds its own runs and reservations, and its Mac's total (its
   owner's published cap) bounds every user's runs together, so a builder claims while its own count is under its row
   and the Mac's under the total. Until now it counted its whole Mac against its row: on a laptop at 5 of 7 owner runs a
