@@ -4,7 +4,7 @@
 
 - account-tokens: `--check` and `--dry-run` print a builder row (a fleet-ssh `<host>-agy` or `-gpt` line, or a legacy `-antigravity` or `-codex` one) whose host
   matches no node folder under `wharf-runs/nodes/` as `owed` (`!!`, exit 1), naming `wharf-runs/nodes/<name>/{ssh,logins}` as the
-  fix, where it was a quiet `--` skip: that builder never got the walk's first login, so its own walk could not switch to it
+  fix (`<name>` the row's host less its builder suffix and `-agent`, as yard-node names the folder: `newbox` for `newbox-agent-agy`), where it was a quiet `--` skip: that builder never got the walk's first login, so its own walk could not switch to it
   (agy-node-fence-silent). A builder on this Mac or a `wharf-runs/ssh` peer is no orphan; a deliver pass stays a skip that
   names the folder. builder-host's agy-logins step and `health` read the builder's own homes, not the Mac's node folders, so
   they do not see this skip (not changed).

@@ -1262,9 +1262,13 @@ def process_row(r, targets, args):
 
 def builder_node(tname, tkind):
     """The node folder a builder row's host would be named by: its host less its builder suffix (`-gpt`, `-agy`, or a
-    legacy `-codex`, `-antigravity`: the core's table, split as discover_targets splits a row)."""
+    legacy `-codex`, `-antigravity`: the core's table, split as discover_targets splits a row) and then a `-agent` one.
+    A node's builder rows are `<node>-agent-gpt` and `<node>-agent-agy` while its folder is `<node>`, its ssh
+    `<node>-agent` (yard-node up's own naming): a hint naming `<node>-agent/` would start a second folder for one
+    machine (the landing review)."""
     base, vendor = login_road.split_builder_row(tname)
-    return base if vendor == tkind[len("builder-"):] else tname
+    node = base if vendor == tkind[len("builder-"):] else tname
+    return node[:-len("-agent")] if node.lower().endswith("-agent") and len(node) > len("-agent") else node
 
 
 def process_targets(r, targets, args, tok, want_sha, mint_ts, src_desc, local_state, skipped):

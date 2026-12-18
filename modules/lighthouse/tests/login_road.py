@@ -877,12 +877,13 @@ for line in sys.stdin:
 
     def test_a_builder_with_no_node_folder_is_owed_on_check_not_a_quiet_skip(self):
         # agy-node-fence-silent (2026-12-18): a fleet-ssh builder whose host no node folder names took no login and
-        # printed `--`, so the node's agy builder never held the walk's first login. --check and --dry-run owe the folder.
+        # printed `--`, so the node's agy builder never held the walk's first login. --check and --dry-run owe the folder,
+        # named as yard-node names it: `farm` for the row `farm-agent-agy` (its ssh `farm-agent`), never `farm-agent`
         config = self.config
         (config / "regatta").mkdir()
         (config / "wharf-runs").mkdir()
         (config / "wharf-runs/ssh").write_text("buildbox:buildbox-owner\n")
-        (config / "regatta/fleet-ssh").write_text("farm-agy:antigravity@farm-agent\n"
+        (config / "regatta/fleet-ssh").write_text("farm-agent-agy:antigravity@farm-agent\n"
                                                  "buildbox-agy:antigravity@buildbox-owner\n"
                                                  "laptop-agy:antigravity@localhost\n")
         targets = {x[0]: x for x in self.tokens.discover_targets()}
@@ -898,13 +899,13 @@ for line in sys.stdin:
 
         for mode in ({"check": True}, {"dry_run": True}):
             with self.subTest(mode=mode):
-                out, bad, remote = judge("farm-agy", **mode)
+                out, bad, remote = judge("farm-agent-agy", **mode)
                 remote.assert_not_called()
                 self.assertEqual((out[0]["status"], bad), ("owed", True), out)
                 self.assertIn("wharf-runs/nodes/farm/ssh", out[0]["why"])
                 self.assertIn("wharf-runs/nodes/farm/logins", out[0]["why"])
         # a deliver pass keeps its quiet skip (a fleet-wide run must not fail on a stale line), now naming the folder
-        out, bad, _ = judge("farm-agy")
+        out, bad, _ = judge("farm-agent-agy")
         self.assertEqual((out[0]["status"], bad), ("skipped", False), out)
         self.assertIn("wharf-runs/nodes/farm/{ssh,logins}", out[0]["why"])
         # this Mac's and a listed peer's builders are no orphans: nothing owed, the remote is asked
@@ -917,7 +918,7 @@ for line in sys.stdin:
         (config / "wharf-runs/nodes/farm/ssh").write_text("farm-agent\n")
         (config / "wharf-runs/nodes/farm/logins").write_text(self.rows[0]["label"] + "\n")
         targets = {x[0]: x for x in self.tokens.discover_targets()}
-        out, bad, remote = judge("farm-agy", check=True)
+        out, bad, remote = judge("farm-agent-agy", check=True)
         self.assertNotEqual(out[0]["status"], "owed", out)
         remote.assert_called_once()
 
