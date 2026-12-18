@@ -14,7 +14,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import ops_land  # noqa: E402
 
-os.environ["USAGE_DATA"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-such-usage-data")
+os.environ["USAGE_DATA"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-such-usage-dir")
 fails = 0
 LOG, TARGET, LANDED = "ex/log", "ex/demo", "a" * 40
 T0 = 1_765_000_000
