@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
@@ -101,6 +102,11 @@ try:
     check(False, True, "a log count past any fleet raises")
 except ValueError as e:
     check("line 1" in str(e), True, "a log count past any fleet raises ValueError naming its line")
+try:
+    bm.parse_log(["01:00:00 read  busy: nodes %s, off-GCP 0+0 of 0+0 | queued >=45s: heavy 0 light 0" % ("9" * 5000)])
+    check(False, True, "a log count past int()'s digit limit raises")
+except ValueError as e:
+    check("line 1" in str(e), True, "a log count past int()'s 4,300-digit limit still names its line")
 
 print("-- measure")
 m = bm.measure(ticks)
@@ -150,6 +156,14 @@ check(undone["starts"], 0, "a dmax past the log: nothing starts")
 check(undone["unserved_runner_min"] > 0 and undone["wait_max_min"] > 0, True,
       "…and the work left undone counts, as unserved and in the waits")
 check(bm.replay(steady, ROSTER, bm.Rule())["unserved_runner_min"] < 1, True, "a served load leaves next to nothing unserved")
+drop = [bm.Tick(60 * i, 60 if i < 10 else 4) for i in range(120)]
+sixteen = [bm.Vm("vm-%d" % i, 0.08 + 0.001 * i, 8) for i in range(16)]
+check(bm.replay(drop, sixteen, bm.Rule(kind="peak", fall=False, min_up=0, gap=0, pat=1))["starts"], 12,
+      "the peak rule counts as busy the runners serving the backlog, not this tick's demand (14 starts when it read demand)")
+t0 = time.time()
+short = bm.replay([bm.Tick(60 * i, 100) for i in range(20000)], [bm.Vm("vm-x", 0.08, 8)], bm.Rule())
+check(time.time() - t0 < 3, True, "a roster short of demand over 20,000 minutes replays in linear time (it took 7 s summing the queue)")
+check(short["unserved_runner_min"] > 1e6, True, "…and its growing backlog still counts as unserved")
 try:
     bm.roster_from_burst([])
     check(False, True, "a burst.json that is no object raises")

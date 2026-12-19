@@ -52,6 +52,10 @@ The rules:
 Both: at most `max_start` VMs a round, a VM drains only after `min_up` s up, the dearest a runner first, one a tick,
 none while a VM boots, nor while a job is queued (`age`) or has waited 45 s (`peak`, the count the live rule read). A start takes the cheapest a runner, an 8-runner VM first when 8 cover
 the round's opening shortfall; the order is set once a round, as the live rule did before it re-read it after each start (not modelled).
+Neither live start order is modelled either: the peak era started the cheapest two 8-runner VMs first while fewer than
+two VMs were up (FIRST8=2), and the age rule fits the shortfall (FIT=75: a VM whose three quarters fit it, cheapest
+first, re-read after each start). So at a shortfall of 9 to 11 runners the model starts a 16 where both live orders
+started an 8.
 """
 from __future__ import annotations
 
@@ -128,7 +132,7 @@ def parse_log(lines: Iterable[str]) -> list[Tick]:
     prev = None
     for n, line in enumerate(lines, 1):
         m = READ_RE.match(line) or WANT_RE.match(line)
-        if m and any(int(x) > MAX_COUNT for x in m.groups()[3:]):
+        if m and any(len(x) > 7 or int(x) > MAX_COUNT for x in m.groups()[3:]):   # a long group never reaches int()
             raise ValueError(f"line {n} counts past {MAX_COUNT}: {line[:80]!r}")
         m = READ_RE.match(line)
         if m:
@@ -396,6 +400,7 @@ def replay(ticks: list[Tick], roster: list[Vm], rule: Rule) -> dict:
     last_start = last_drain = -1e9
     runs = 0
     prev_unserved = 0.0
+    backlog = 0.0                                                      # the queue's runner-minutes, kept as it moves
     t = float(ticks[0].t) if ticks else 0.0
     t0 = t
     gcap = gap_cap(ticks)
@@ -411,16 +416,18 @@ def replay(ticks: list[Tick], roster: list[Vm], rule: Rule) -> dict:
         g = tk.demand
         if g:
             queue.append([t, g * dt])
-        room = cap * dt
+            backlog += g * dt
+        room = room0 = cap * dt
         while queue and room > 0:
             a = min(room, queue[0][1])
             room -= a
             queue[0][1] -= a
+            backlog -= a
             worked += a
             waits.append((max(0.0, (t - queue[0][0]) / 60), a))
             if queue[0][1] <= 1e-9:
                 queue.popleft()
-        backlog = sum(x for _, x in queue)
+        backlog = max(0.0, backlog) if queue else 0.0     # no float drift past an empty queue
         age = (t - queue[0][0]) / 60 if queue else 0.0
         hist.append((t, g))
         while hist[0][0] < t - rule.window * 60:
@@ -431,7 +438,7 @@ def replay(ticks: list[Tick], roster: list[Vm], rule: Rule) -> dict:
             falling = rule.fall and unserved < prev_unserved
             prev_unserved = unserved
             up = unserved > 0.5 and runs >= rule.pat and not falling and t - last_start >= rule.gap
-            short = backlog / rule.job_min - cap_boot - min(g, cap) // 3
+            short = backlog / rule.job_min - cap_boot - ((room0 - room) / dt) // 3   # busy: the runners serving this tick
             target = max(x for _, x in hist)
             may_drain = unserved <= 0.5 and not booting
         else:
