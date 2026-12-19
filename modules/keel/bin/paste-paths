@@ -1489,6 +1489,9 @@ NEXT_CASES = [
     # (the citation split in two strings: todo-md's lint reads this file, and the id is no item of this repo's TODO.md)
     ("**Still owed by you:**\n- press the hub's pairing button. next: owner — TODO.md " "[hub-pairing] not checked: "
      "physical, only you can", 0),
+    # round 4's review: a backticked citation followed by a link is a link, never an owner home
+    ("**Still owed by you:**\n- press the hub's pairing button. next: owner — TODO.md `" "[hub-pairing]`(http://a) "
+     "not checked: physical", 1),
     ("**Still owed by you:**\n- press the hub's pairing button. next: owner — the hub, in the hall not checked: "
      "physical", 1),
     # an empty home, a watcher from no set, a check with no result
@@ -3171,7 +3174,7 @@ OWED_PROOF = {
     # an owner's step: a D-item beside its doc's link, a `hand` step, or a `TODO.md [<id>]` item for a step no terminal
     # or doc carries (physical, GUI, a third party; round 1's review: those had no home and every one blocked)
     "owner": re.compile(r"\bD\d+\b.*\]\(/|\bD\d+\b.*https?://|\bhand " + HAND_ID
-                        + r"|\bTODO\.md`?\s*`?\[[^\]\s]+\]`?(?!\()"),
+                        + r"|\bTODO\.md`?\s*`?\[[^\]\s]+\](?!`?\()"),
 }
 # only an item that is the word alone: "- Nothing else, but … — ask?" is an item (the code review of round 1)
 OWED_NONE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(?:none|nothing|no open items)\W*$", re.I)
