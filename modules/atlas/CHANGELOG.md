@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- pr-ready-empty-range (2026-12-18): `knowledge-commit --in` reads `pr ready`'s exit 3 (the branch's pull request
+  merged already, GitHub's word) as merged: it says so and pulls the primary as after its own merge, where a rerun
+  after the PR's automerge workflow had landed it said "NOT merged — … with its PR open". tests/atlas.sh has the
+  case.
 - `docs-index skip_set` accepts a path limit of regular files (a gitlink answers as not held), batching branch blob reads and ignoring copies already
   in main's history before checking ancestry and diffs. `banner` uses it for its record; `move`,
   `due` and `skips` retain their full-set walk. Regression cases compare the original answers,

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- pr-ready-empty-range (2026-12-18): `pr ready` on a branch holding nothing origin's base lacks no longer dies on
+  an IndexError reading the PR title from an empty log. It stops before anything is written with one line: exit 3
+  (ALREADY_MERGED) naming the branch's merged pull request where GitHub has one (common.landed_pr), else exit 1
+  saying none is found. A knowledge-commit rerun met it after the PR's automerge workflow had merged the branch.
+  tests/test_pr.sh has both cases.
 - runner-work-tmpfs (2026-12-18): a `wharf/ci-runner-host-limits` line may end `,work=<n>g|m` (256m at least, below
   the line's memory); `ci-provider` then writes the runner's quadlet unit with
   `Tmpfs=/runner/actions-runner/_work:rw,exec,nosuid,nodev,size=<n>,mode=1777`, so the job work dir lives in RAM

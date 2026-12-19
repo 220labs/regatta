@@ -69,6 +69,9 @@ if os.environ.get("PR_NONE"):
 _tool = pr.common.tool
 pr.common.tool = lambda name, *a, **k: (os.environ.get("PR_AFR") or None) if name == "autofinish-run" else _tool(name, *a, **k)
 pr.common.find_pr = lambda slug, name, tok=None: (dict(pull) if pull else None)
+if os.environ.get("PR_LANDED"):   # GitHub's merged pull request from this branch (common.landed_pr), none open
+    pr.common.landed_pr = lambda slug, name, tok=None, base=None, timeout=5: (
+        print("LANDED ASKED", slug, name, base) or {"number": 9, "html_url": "u9", "merged_at": "t"})
 pr.common.edit_pr = lambda slug, n, tok=None, **f: (print("EDITED") or ("body" in f and print("BODY", f["body"].replace("\n", "|"))) or dict(pull, **f))
 if not (os.environ.get("PR_CI_HOLD") or os.environ.get("PR_OWNER_HOLD")):
     pr.common.ready_pr = lambda p, tok=None: print("READIED") or True
@@ -942,6 +945,20 @@ printf 'Report.\n\nLeft: issue [deny-check] — needs the owner\n' > "$T/plainke
 run "$T/plainkey.out" ready --title t --body-file "$T/plainkey-report.md"
 has "$T/plainkey.out" "|Left: issue [deny-check] — needs the owner|" "a branch that is no fix keeps a key-form line of its report as written"
 lacks "$T/plainkey.out" "no seed brief" "  and says nothing"
+# a branch holding nothing origin's base lacks (logbook #1588: its PR's automerge merged it between two knowledge-commit
+# runs, and the rerun's rebase dropped every commit): one line and a non-zero exit, never the title read's IndexError
+EB=claude/t/2026-12-18-merged
+g checkout -q -b "$EB" origin/main
+PR_NONE=1 PR_LANDED=1 run "$T/empty-merged.out" ready
+has "$T/empty-merged.out" "EXIT 3" "pr ready on a branch already on origin/main whose PR merged: exit 3"
+has "$T/empty-merged.out" "pr: $EB holds nothing origin/main lacks — already merged as #9 (u9)" "  one line naming the merged PR"
+has "$T/empty-merged.out" "LANDED ASKED o/r $EB main" "  asked of GitHub for this branch into its base"
+lacks "$T/empty-merged.out" "Traceback" "  no traceback"
+lacks "$T/empty-merged.out" "READIED" "  and nothing readied"
+PR_NONE=1 run "$T/empty-none.out" ready --title t
+has "$T/empty-none.out" "EXIT 1 pr: $EB holds nothing origin/main lacks — nothing to ready, and GitHub names no merged pull request from it" \
+  "  none merged: exit 1, saying so"
+lacks "$T/empty-none.out" "Traceback" "  no traceback"
 R=$R_KEEP
 
 [ $fails -eq 0 ] && echo "test_pr: all passed" || { echo "test_pr: $fails failed"; exit 1; }

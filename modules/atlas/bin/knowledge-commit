@@ -643,14 +643,24 @@ PY
       { git -C "$wt" log --reverse --format='%s%n%n%b' "$base..HEAD"; printf '\n## Review before launching\n\n'; cat "$review"; } > "$bf"
       body=(--body-file "$bf")
     fi
-    if (cd "$wt" && "$pr" ready "${body[@]+"${body[@]}"}" >&2) && (cd "$wt" && "$pr" merge); then
+    pull_merged() {
       # Fetch, discard the owner's answers on the primary that this branch carried, fast-forward.
       # Without wharf's carried.py (G20), a plain fast-forward to what merged.
       if [ -n "$carried" ]; then python3 "$carried" "$repo" --pull
       elif [ "$(git -C "$repo" symbolic-ref --quiet --short HEAD || true)" != main ]; then
         echo "$(basename "$repo"): merged; the primary is not on main, so it was left alone — pull it by hand" >&2
       else git -C "$repo" pull -q --ff-only origin main || echo "$(basename "$repo"): merged; the primary did not fast-forward — pull it by hand" >&2; fi
-      launched
+    }
+    ready=0; (cd "$wt" && "$pr" ready "${body[@]+"${body[@]}"}" >&2) || ready=$?
+    if [ $ready = 3 ]; then
+      # pr ready's ALREADY_MERGED: the branch holds nothing origin/main lacks and GitHub names its merged pull request.
+      # A rerun after the PR's automerge workflow merged it meets this once the rebase drops every commit (logbook
+      # #1588), and the PR is merged, never "open": say so from GitHub's word and pull as after our own merge.
+      echo "$(basename "$repo"): merged — $b's pull request merged already (pr ready names it above); nothing left to launch"
+      pull_merged; launched
+    fi
+    if [ $ready = 0 ] && (cd "$wt" && "$pr" merge); then
+      pull_merged; launched
     fi
     echo "$(basename "$repo"): NOT merged — $b is pushed with its PR open; rerun the same line (the review still counts), or /finish" >&2; exit 1
   fi

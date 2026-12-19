@@ -8,7 +8,9 @@
                                   (default: the branch's commit log) plus the bug lines a fix
                                   names (`Covers:`, `Duplicate:`, `Left:`: claim_lines()),
                                   and take it out of draft;
-                                  opens the PR if the hook could not. Prints the URL. --hold
+                                  opens the PR if the hook could not. Prints the URL. A branch
+                                  holding nothing origin's base lacks exits 3 naming its merged
+                                  PR (already_on_base), else 1, before anything is written. --hold
                                   labels it `hold` before it leaves draft, and keeps the label:
                                   a `/finish --yolo` launch outside a `merge: auto` repo stops
                                   at a ready PR, which automerge would otherwise launch (E12);
@@ -3769,6 +3771,25 @@ def clear_ci_asked(slug, pr, tok, had=False):
               file=sys.stderr)
 
 
+ALREADY_MERGED = 3   # `pr ready`: the branch holds nothing the base lacks, and its pull request merged
+
+
+def already_on_base(slug: str, branch: str, tok: str, base: str, up: str) -> None:
+    """`pr ready` on a branch that holds nothing UP lacks: one line and a non-zero exit, before the title read whose
+    `[0]` of an empty log raised IndexError (logbook #1588: the PR's automerge workflow merged it between two
+    knowledge-commit runs, the rerun's rebase dropped every commit, and `pr ready` met a range with nothing in it).
+    ALREADY_MERGED where GitHub names the branch's merged pull request (common.landed_pr: none open, one merged into
+    BASE), so a caller can say merged; 1 where none is found."""
+    landed = getattr(common, "landed_pr", None)   # an older core (installed plugins, unpinned) lacks it
+    got = landed(slug, branch, tok, base=base) if landed else None
+    if got:
+        print(f"pr: {branch} holds nothing {up} lacks — already merged as #{got.get('number')} "
+              f"({got.get('html_url') or 'no url'})", file=sys.stderr)
+        sys.exit(ALREADY_MERGED)
+    sys.exit(f"pr: {branch} holds nothing {up} lacks — nothing to ready, and GitHub names no merged pull request "
+             f"from it")
+
+
 def main():
     args = sys.argv[1:]
     cmd = args[0] if args else "status"
@@ -3956,6 +3977,8 @@ def main():
         git("fetch", "-q", "origin", base)
         up = f"origin/{base}" if git("rev-parse", "-q", "--verify", f"origin/{base}") else base
         rng = f"{up}..HEAD"
+        if not git("rev-list", "-n", "1", rng):
+            already_on_base(slug, branch, tok, base, up)
         # before the PR leaves draft: here a ready PR is a launched one (automerge.yml); /finish
         # step 9 runs `pr strays` before the push too
         refuse_strays(up, branch, "readied", args)

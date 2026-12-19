@@ -143,6 +143,18 @@ grep -q "^pr ready" "$RAN" && grep -q "^pr merge" "$RAN"; check $? 0 "  pr ready
 grep -q "^carried $L --pull" "$RAN"; check $? 0 "  then carried.py --pull on the primary"
 git -C "$T/origin.git" rev-parse -q --verify "refs/heads/$(git -C "$wt2" symbolic-ref --short HEAD)" >/dev/null; check $? 0 "  the branch was pushed to origin"
 echo "$out" | grep -q "wharf is not installed"; check $? 1 "  and no word of a local launch"
+echo "G20: a rerun whose pull request merged already (logbook #1588): merged, never NOT merged"
+cp "$S/modules/wharf/bin/pr" "$T/pr-kept"
+printf '#!/usr/bin/env bash\necho "pr $*" >> %s\n[ "$1" = ready ] && { echo "pr: the branch holds nothing origin/main lacks — already merged as #9 (u9)" >&2; exit 3; }\nexit 0\n' \
+  "$RAN" > "$S/modules/wharf/bin/pr"
+wt3=$("$KC" mylayer --open merged-already 2>/dev/null); echo d > "$wt3/docs/d.md"; : > "$RAN"
+out=$("$KC" mylayer --in "$wt3" -m "Docs: d" 2>&1); rc=$?
+check "$rc" 0 "pr ready names the merged pull request (its exit 3): exit 0"
+echo "$out" | grep -q "merged — claude/.*'s pull request merged already (pr ready names it above)"; check $? 0 "  said merged"
+echo "$out" | grep -q "NOT merged"; check $? 1 "  never NOT merged with its PR open"
+grep -q "^pr merge" "$RAN"; check $? 1 "  no pr merge asked"
+grep -q "^carried $L --pull" "$RAN"; check $? 0 "  and the primary pulled, as after its own merge"
+cp "$T/pr-kept" "$S/modules/wharf/bin/pr"
 
 echo "G21: a checkpoint's commit never launches under its own line"
 subj() { git -C "$T/origin.git" log -1 --format=%s "refs/heads/$(git -C "$1" symbolic-ref --short HEAD)" 2>/dev/null; }
