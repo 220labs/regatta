@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""burst-model — how busy the cloud CI runners are, and what an autoscaling rule would make them (lib/burst_model.py
+holds the model and its calibration; the first run's record: the ci-autoscale record of 2026-12-16, "A model of
+runner utilization", once it lands).
+
+    burst-model measure (LOG | --demand TSV) [--json]
+                     utilization as the autoscaler's log saw it: busy over paid runners, the share of paid minutes at
+                     each tenth of busy, by hour of day, and how bursty the cloud's demand was (a demand TSV carries
+                     no busy or paid: the burstiness and the ceiling alone)
+    burst-model jobs --repo OWNER/NAME --workflow NAME [--runs 15] [--labels REGEX] [--save TSV] [--json]
+                     how long the workflow's suite jobs ran and waited in the queue, over its last green runs
+                     (`gh api`, reads only); the mean run time is the replay's --job-min
+    burst-model replay (LOG | --demand TSV) [--roster TSV | --burst-config FILE] [rule flags] [--json]
+                     one rule played against the logged demand: cost a day, utilization, waits, starts, flip-flops
+    burst-model frontier (LOG | --demand TSV) [--roster TSV | --burst-config FILE] [--dmax 3,5,8,10,15,20]
+                     the `peak` rule beside the `age` rule at each --dmax, and the perfect-foresight ceiling
+
+LOG is the stand-in autoscaler's log (its `read` and `want` lines). --demand TSV is any other source:
+`epoch_seconds<TAB>cloud demand in runners`, a line a tick. The roster is `name<TAB>usd_per_hour<TAB>runners` a VM
+(--roster), or lighthouse/burst.json's `vms` (--burst-config, default the config dir's when --roster is absent).
+
+Rule flags (lib/burst_model.py's Rule): --rule age|peak, --dmax MIN, --window MIN, --min-up S, --max-start N, --gap S,
+--pat N, --fall | --no-fall, --job-min MIN, --boot S, --drain S, --strict-drain. A flag left out takes the rule's own
+setting: Rule's defaults for `age`, PEAK_THEN over them for `peak` (the rule as it ran), in replay and frontier alike.
+
+Reads only: no cloud call, no GitHub write. Exit 0 done, 2 a usage error or an unreadable input.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load lighthouse's lib holds the model, as in every lighthouse tool
+import burst_model as bm  # noqa: E402
+
+
+def _die(msg: str) -> None:
+    print(f"burst-model: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def _read(path: str) -> list[str]:
+    try:
+        return Path(path).read_text().splitlines()
+    except (OSError, UnicodeDecodeError) as e:
+        _die(f"cannot read {path}: {e}")
+    return []
+
+
+def _ticks(args: argparse.Namespace, replayed: bool = False) -> list:
+    """The input's ticks; `replayed` (replay, frontier) also proves `replay`'s one-minute grid stays bounded, so
+    epoch ms or ns exit 2 named here rather than hang inside the replay."""
+    try:
+        if args.demand:
+            ticks = bm.parse_demand(_read(args.demand))
+        elif args.log:
+            ticks = bm.parse_log(_read(args.log))
+        else:
+            _die("name a LOG or --demand TSV")
+        if replayed and len(ticks) >= 2:
+            bm.resample(ticks)          # the bound only: replay resamples again, a dense series returned as it is
+    except ValueError as e:
+        _die(f"{args.demand or args.log}: {e}")
+    if len(ticks) < 2:
+        _die(f"{args.demand or args.log}: fewer than two ticks read")
+    return ticks
+
+
+def _roster(args: argparse.Namespace) -> list:
+    conf = args.roster
+    if args.roster:
+        try:
+            roster = bm.parse_roster(_read(args.roster))
+        except ValueError as e:
+            _die(f"{args.roster}: {e}")
+    else:
+        # Built here alone, so a REGATTA_CONFIG or home that cannot expand never stops a --roster replay. A
+        # settings.json or launchd env may pass REGATTA_CONFIG with its `~` unexpanded, as the core's CONFIG knows.
+        try:
+            conf = args.burst_config or str(Path(os.environ.get('REGATTA_CONFIG') or Path.home() / '.config' /
+                                                 'regatta').expanduser() / 'lighthouse' / 'burst.json')
+        except (RuntimeError, KeyError) as e:          # an unknown ~user, or no home for this uid
+            _die(f"no roster: give --roster TSV or --burst-config (REGATTA_CONFIG or home unreadable: {e})")
+        try:
+            roster = bm.roster_from_burst(json.loads(Path(conf).read_text()))
+        except (OSError, ValueError, RecursionError) as e:     # RecursionError: JSON nested past Python's limit
+            _die(f"no roster: give --roster TSV, or a readable --burst-config ({conf}: {e})")
+    if not roster:
+        _die(f"{conf}: the roster lists no VM")
+    return roster
+
+
+RULE_FLAGS = ('window', 'min_up', 'max_start', 'gap', 'pat', 'fall', 'job_min', 'boot', 'drain')
+
+
+def _rule(args: argparse.Namespace, kind: str | None = None, **over: object) -> bm.Rule:
+    """The rule a row replays: the kind's own settings (PEAK_THEN for peak), then every flag the caller typed."""
+    kind = kind or args.rule
+    r = bm.Rule(kind=kind, dmax=args.dmax_one, strict_drain=args.strict_drain)
+    if kind == 'peak':
+        r = dataclasses.replace(r, **bm.PEAK_THEN)
+    typed = {k: getattr(args, k) for k in RULE_FLAGS if getattr(args, k) is not None}
+    for k in ('window', 'job_min', 'max_start', 'pat'):          # a division or a count: above 0
+        if k in typed and not 0 < typed[k] < math.inf:         # nan and inf are refused too
+            _die(f"--{k.replace('_', '-')} must be a number above 0")
+    for k in ('min_up', 'gap', 'boot', 'drain'):                 # seconds: 0 is fine
+        if k in typed and typed[k] < 0:
+            _die(f"--{k.replace('_', '-')} must not be below 0")
+    if not 0 < args.dmax_one < math.inf:
+        _die("--dmax must be a number above 0")
+    return dataclasses.replace(r, **typed, **over)
+
+
+def _row(label: str, r: dict) -> str:
+    left = f"  UNSERVED {r['unserved_runner_min']:.0f} runner-min" if r['unserved_runner_min'] >= 0.5 else ""
+    return (f"{label:34s} ${r['usd_per_day']:6.2f}/day  busy {r['utilization']:4.0%}  wait mean {r['wait_mean_min']:4.1f}"
+            f" p95 {r['wait_p95_min']:4.1f} max {r['wait_max_min']:5.1f} min  starts {r['starts']:4d}"
+            f"  flip-flops {r['flip_flops']:3d}{left}")
+
+
+def cmd_measure(args: argparse.Namespace) -> None:
+    ticks = _ticks(args)
+    if args.demand:     # a demand series has no busy or paid: its burstiness and the ceiling alone
+        m = {'span_h': bm.measure(ticks)['span_h'], 'demand_shares': bm.demand_shares(ticks),
+             'ceiling_8': bm.ceiling(ticks)}
+        if args.json:
+            print(json.dumps(m, indent=1, sort_keys=True))
+            return
+        print(f"{m['span_h']:.1f} h of demand (a demand series carries no busy or paid runners: no utilization)")
+        print("cloud demand, share of ticks:  " + "  ".join(f"{k}+ {v:.0%}" for k, v in m['demand_shares'].items()))
+        print(f"ceiling with perfect foresight, 8-runner steps, no boot: {m['ceiling_8']:.0%}")
+        return
+    if all(tk.paid is None for tk in ticks):     # no want line joined a read line: no paid count, so no utilization
+        _die(f"{args.log}: no read line has a want line after it (measure needs the stand-in's read and want lines)")
+    m = bm.measure(ticks)
+    m['demand_shares'] = bm.demand_shares(ticks)
+    m['ceiling_8'] = bm.ceiling(ticks)
+    if args.json:
+        print(json.dumps(m, indent=1, sort_keys=True))
+        return
+    print(f"{m['span_h']:.1f} h: busy {m['utilization']:.0%} ({m['worked_runner_h']:.0f} runner-h worked of "
+          f"{m['paid_runner_h']:.0f} paid)")
+    print("paid minutes by busy:  " + "  ".join(f"{10 * i}%+ {d:.0%}" for i, d in enumerate(m['deciles'])))
+    print("by hour (busy/paid runners):  " + "  ".join(
+        f"{h:02d} {v['utilization']:.0%}/{v['paid_runners']:.0f}" for h, v in m['by_hour'].items()))
+    print("cloud demand, share of ticks:  " + "  ".join(f"{k}+ {v:.0%}" for k, v in m['demand_shares'].items()))
+    print(f"ceiling with perfect foresight, 8-runner steps, no boot: {m['ceiling_8']:.0%}")
+
+
+def cmd_jobs(args: argparse.Namespace) -> None:
+    def gh(*a: str) -> str:
+        try:
+            p = subprocess.run(['gh', *a], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            _die(f"gh {' '.join(a[:3])}: {e}")
+        if p.returncode:
+            _die(f"gh {' '.join(a[:3])}: {p.stderr.strip()[:300]}")
+        return p.stdout
+    try:
+        lab = re.compile(args.labels)
+    except re.error as e:
+        _die(f"--labels is not a regular expression: {e}")
+    if args.runs < 1:
+        _die("--runs must be a number above 0")
+    if args.save:     # a bad path fails before the gh calls, never as a traceback after them
+        real = os.path.realpath(args.save)     # the path the write reaches: a dangling link's target
+        made = not os.path.exists(real)
+        try:
+            open(real, 'a').close()
+            if made:          # a probe only: a later exit 2 (gh fails, no job matches) leaves no empty file
+                os.unlink(real)
+        except OSError as e:
+            _die(f"--save {args.save}: {e}")
+    runs = json.loads(gh('run', 'list', '--repo', args.repo, '--workflow', args.workflow, '--status', 'success',
+                         '--limit', str(args.runs), '--json', 'databaseId'))
+    rows = []
+    for r in runs:
+        page = json.loads(gh('api', f"repos/{args.repo}/actions/runs/{r['databaseId']}/jobs?per_page=100"))
+        jobs = page['jobs']
+        if page.get('total_count', 0) > len(jobs):     # one page is read: a larger run would be a silent sample
+            _die(f"run {r['databaseId']} has {page['total_count']} jobs, past one page of 100")
+        for j in jobs:
+            if j.get('conclusion') not in ('success', 'failure') or not lab.search(','.join(j.get('labels', []))):
+                continue
+            rows.append((bm.iso_seconds(j['completed_at']) - bm.iso_seconds(j['started_at']),
+                         bm.iso_seconds(j['started_at']) - bm.iso_seconds(j['created_at'])))
+    if not rows:
+        _die("no job matched (--labels, --workflow?)")
+    if args.save:
+        try:
+            Path(args.save).write_text(''.join(f"{a}\t{b}\n" for a, b in rows))
+        except OSError as e:
+            _die(f"--save {args.save}: {e}")
+    s = bm.job_stats(rows)
+    if args.json:
+        print(json.dumps(s, indent=1, sort_keys=True))
+        return
+    print(f"{s['jobs']} jobs on {len(runs)} runs: run {s['run_mean_min']:.1f} min mean, {s['run_median_min']:.1f} median,"
+          f" {s['run_p90_min']:.1f} p90; queue wait {s['wait_mean_min']:.1f} mean, {s['wait_median_min']:.1f} median,"
+          f" {s['wait_p90_min']:.1f} p90, {s['wait_max_min']:.1f} max")
+
+
+def cmd_replay(args: argparse.Namespace) -> None:
+    r = bm.replay(_ticks(args, replayed=True), _roster(args), _rule(args))
+    print(json.dumps(r, indent=1, sort_keys=True) if args.json else _row(f"{args.rule} rule", r))
+
+
+def cmd_frontier(args: argparse.Namespace) -> None:
+    ticks, roster = _ticks(args, replayed=True), _roster(args)
+    try:
+        dmaxes = [float(x) for x in args.dmax.split(',') if x]
+    except ValueError:
+        _die(f"--dmax takes minutes separated by commas, got {args.dmax}")
+    if not dmaxes or not all(0 < d < math.inf for d in dmaxes):     # nan and inf too
+        _die(f"--dmax takes finite minutes above 0, got {args.dmax}")
+    rows = [('peak: window peak, patience', bm.replay(ticks, roster, _rule(args, 'peak')))]
+    rows += [(f"age: oldest job {d:g} min", bm.replay(ticks, roster, _rule(args, 'age', dmax=d))) for d in dmaxes]
+    if args.json:
+        print(json.dumps({'rows': [dict(r, label=label) for label, r in rows], 'ceiling_8': bm.ceiling(ticks)},
+                         indent=1, sort_keys=True))
+        return
+    print(f"{rows[0][1]['span_h']:.1f} h replayed on {len(roster)} VMs ({sum(v.runners for v in roster)} runners)")
+    for label, r in rows:
+        print(_row(label, r))
+    print(f"ceiling with perfect foresight, 8-runner steps, no boot: {bm.ceiling(ticks):.0%}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(prog='burst-model', description=__doc__.split('\n')[0])
+    sub = p.add_subparsers(dest='cmd', required=True)
+    m = sub.add_parser('measure')
+    m.add_argument('log', nargs='?')
+    m.add_argument('--demand')
+    m.add_argument('--json', action='store_true')
+    j = sub.add_parser('jobs')
+    j.add_argument('--repo', required=True)
+    j.add_argument('--workflow', required=True)
+    j.add_argument('--runs', type=int, default=15)
+    j.add_argument('--labels', default=r'linux-(share|light|heavy)')
+    j.add_argument('--save')
+    j.add_argument('--json', action='store_true')
+    for name in ('replay', 'frontier'):
+        r = sub.add_parser(name)
+        r.add_argument('log', nargs='?')
+        r.add_argument('--demand')
+        r.add_argument('--roster')
+        r.add_argument('--burst-config')
+        r.add_argument('--json', action='store_true')
+        d = bm.Rule()
+        r.add_argument('--rule', choices=('age', 'peak'), default='age')
+        if name == 'frontier':
+            r.add_argument('--dmax', default='3,5,8,10,15,20')
+            r.set_defaults(dmax_one=d.dmax)
+        else:
+            r.add_argument('--dmax', dest='dmax_one', type=float, default=d.dmax)
+        # None: the rule's own setting (_rule), so `--rule peak` takes the peak rule's settings as it ran
+        r.add_argument('--window', type=float)
+        r.add_argument('--min-up', type=int)
+        r.add_argument('--max-start', type=int)
+        r.add_argument('--gap', type=int)
+        r.add_argument('--pat', type=int)
+        r.add_argument('--fall', action=argparse.BooleanOptionalAction)
+        r.add_argument('--job-min', type=float)
+        r.add_argument('--boot', type=int)
+        r.add_argument('--drain', type=int)
+        r.add_argument('--strict-drain', action='store_true')
+    args = p.parse_args(argv)
+    {'measure': cmd_measure, 'jobs': cmd_jobs, 'replay': cmd_replay, 'frontier': cmd_frontier}[args.cmd](args)
+
+
+if __name__ == '__main__':
+    main()
