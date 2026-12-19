@@ -1544,29 +1544,40 @@ def own_name(got: dict, h: str) -> str:
     return norm_host((base or layer or [""])[0]) or h
 
 
-def reader_names(spec: dict, fl: dict, plan: list) -> list:
+def reader_names(spec: dict, fl: dict, plan: list, key: str = None) -> list:
     """PLAN with each builder row's host-key line under the name its reader looks it up by. A host key's line is
     `<host>:<value>` and a builder user's readers (dispatch, the queue's claim, headroom, the drain) take their host
     from its own `wharf-runs/host`, not from the fleet's ssh line: while a row is renamed (builder-short-names) the
     two can differ, and a line written under the fleet's name was one the builder never read (logbook #3041). One
     read of that key per builder row; a row it cannot reach keeps the fleet's name, and apply says it unreached. A
-    rename is said on stderr. Any other shape, an owner row and a `*:` line pass as they are."""
+    rename is said on stderr. Any other shape, an owner row and a `*:` line pass as they are.
+    With KEY, a line under the fleet's name that an older limit wrote into a renamed row's layer is taken away in
+    the same write (an item (row, fleet name, None)): left, it would become what the builder reads once the rename
+    completes and its wharf-runs/host turns to the fleet's name (the landing review, 2026-12-18)."""
     if spec["shape"] != "host":
         return plan
-    out, names = [], {}
+    out, names, stale = [], {}, {}
     for h, w, line in plan:
         if w == h and is_builder_row(h):
             if h not in names:
                 try:
-                    names[h] = own_name(read_host_keys(h, fl[h], [HOST_KEY]), h)
+                    got = read_host_keys(h, fl[h], [HOST_KEY] + ([key] if key else []))
+                    names[h] = own_name(got, h)
+                    stale[h] = bool(key) and names[h] != h and has_line(spec, (got.get(key) or (None, None))[0], h)
                 except OSError:
-                    names[h] = h
+                    names[h], stale[h] = h, False
                 if names[h] != h:
                     say("regatta limit: builder row %s reads its host lines as %s (its wharf-runs/host): written "
                         "under that name" % (h, names[h]))
             w = names[h]
             if line is not None:
                 line = "%s:%s" % (w, word_of(line)[1])
+            out.append((h, w, line))
+            if stale.pop(h, False):   # once per row: its fleet-name line goes in the same write
+                say("regatta limit: builder row %s holds a line under its fleet name %s, which it does not read "
+                    "today: taken away" % (h, h))
+                out.append((h, h, None))
+            continue
         out.append((h, w, line))
     return out
 
@@ -1649,9 +1660,11 @@ def cmd_set(a, tab):
     gone = []
     if a.with_builders:
         plan, gone = add_builders(spec, fl, plan)
-    plan = reader_names(spec, fl, plan)
+    plan = reader_names(spec, fl, plan, key)
     refused = []
     for h, w, line in plan:
+        if line is None:   # a renamed row's fleet-name line taken away (reader_names): no value to try
+            continue
         why = trial(key, spec, reader_of(spec, h, w), line)
         if why:
             refused.append("%s on %s: %s" % (line, h, why))
@@ -1727,7 +1740,7 @@ def cmd_unset(a, tab):
     gone = []
     if a.with_builders:
         plan, gone = add_builders(spec, fl, plan)
-    plan = reader_names(spec, fl, plan)
+    plan = reader_names(spec, fl, plan, key)
     held, skip, overrode = guard(key, spec, fl, plan, "unset", a.over)
     if held:
         return held
