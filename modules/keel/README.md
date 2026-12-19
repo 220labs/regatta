@@ -198,6 +198,7 @@ keel reads its own keys and three of its peers', each without loading the core w
 | `regatta/owner` | the name answers, notes and replies are signed with (`**<owner>, <date>:**`, `Taken in chat (<owner>, …)`) and messages address | `keel`, `paste-paths`, `doc_answers` | `Owner` signs; messages say "the owner" |
 | `regatta/laptop` | the terminal host where absolute paste inputs can be checked (`REGATTA_LAPTOP` overrides it) | `paste-paths` | core's neutral `laptop` default |
 | `regatta/guarded` | the repos whose sessions never leave the Mac, beside `transcripts` | `sheep_gate`, so `sheep`, `keel sheep`, helm | only `transcripts`; where the overlay is installed, the gate drops every event |
+| `keel/owed-next` | on/off, the carried-item rule: each owed or carried item names its `next:` home (off: the older rule, every item `checked:` or `not checked:`) | `paste-paths` | on |
 | `lighthouse/vaults` | the vault folders whose `_secrets` never leaves | `sheep_gate`, `owed` | any `_secrets` folder |
 | `atlas/layer`, `atlas/vault` | the two knowledge repos (first item: the name) | `keel` (knowledge-commit's hint; the layer's `rules/` never mirrored) | no repo gets either |
 | `keel/machines` | `<host>:<board name>` per line, sessionpipe's name for each Mac | `sheep` | the host name itself |

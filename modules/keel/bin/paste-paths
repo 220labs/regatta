@@ -1516,6 +1516,26 @@ NEXT_CASES = [
     # filing off (`todo-md route` says todo): an unfixed finding is a TODO.md item, carried as the owner's
     ("## Open items carried forward\n- the stale row, below the bar. next: owner — TODO.md " "[stale-row] checked: "
      "todo-md route → todo, filing off here; /todo add → added", 0),
+    # round 3's review: a launchd label whose middle segment starts with a digit (synthetic: no org named), and the
+    # spellings a correct item takes that the first form refused; `watch — CI` names nothing specific and stays refused
+    ("## Open items carried forward\n- the job. next: watch — dev.0lab.queue-poll checked: launchctl list → loaded", 0),
+    ("## Open items carried forward\n- the job. next: watch — dev.0lab.queue-poll.v2 checked: launchctl list → loaded", 0),
+    ("## Open items carried forward\n- the build. next: watch — v1.2.3 checked: gh release view → pending", 1),
+    ("## Open items carried forward\n- the doc. next: watch — docs/x.md checked: git log → pending", 1),
+    ("## Open items carried forward\n- the stale row. next: desk — issue [ab] checked: todo-md file ⇒ filed", 0),
+    ("## Open items carried forward\n- the stale row. next: desk — issue [ab] checked: todo-md file => filed", 0),
+    ("## Open items carried forward\n- the rename. **next:** fleet — claude/host/2026-12-18-rename checked: seeds → started", 0),
+    ("## Open items carried forward\n- the rename. next: fleet: claude/host/2026-12-18-rename checked: seeds → started", 0),
+    ("## Open items carried forward\n- the hub. next: owner — TODO.md `" "[hub-pairing]` not checked: physical", 0),
+    ("## Open items carried forward\n- the hub. next: owner — `TODO.md " "[hub-pairing]` not checked: physical", 0),
+    ("## Open items carried forward\n- the landing. next: watch — CI checked: gh pr checks → pending", 1),
+]
+
+# (reply, what the one finding says): a finding's words, where the count alone would not show them
+NEXT_MSG_CASES = [
+    # an owner's `not checked` with no colon: the message asks for the colon, not for `checked:`
+    ("## Open items carried forward\n- the hub. next: owner — TODO.md " "[hub-pairing] not checked — physical",
+     "not checked: <why>"),
 ]
 
 
@@ -2850,6 +2870,14 @@ def self_test() -> int:
         print(f"{mark}  owed: {want} without a next: home in {reply.splitlines()[-1][:60]!r}")
         if len(got) != want:
             print(f"      got {got!r}")
+    for reply, words in NEXT_MSG_CASES:
+        got = owed_unhomed(reply)
+        ok = len(got) == 1 and words in got[0]
+        mark = "ok  " if ok else "FAIL"
+        bad += not ok
+        print(f"{mark}  owed: the finding says {words!r}")
+        if not ok:
+            print(f"      got {got!r}")
     import tempfile
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -2908,7 +2936,7 @@ def self_test() -> int:
     ptr_bad, ptr_total = closing_pointer_runs()
     move_bad, move_total = move_ask_runs()
     bad += ptr_bad + move_bad
-    total += (len(CASES) + 1 + len(OWED_CASES) + len(NEXT_CASES) + len(FIRST_BLOCK_CASES) + len(FIRST_BLOCK_COMMAND_CASES) + len(chosen)
+    total += (len(CASES) + 1 + len(OWED_CASES) + len(NEXT_CASES) + len(NEXT_MSG_CASES) + len(FIRST_BLOCK_CASES) + len(FIRST_BLOCK_COMMAND_CASES) + len(chosen)
               + ptr_total + move_total)
     print(f"{total - bad} of {total} pass")
     return 1 if bad else 0
@@ -3114,13 +3142,14 @@ def owed_unchecked(text: str) -> list[str]:
 #   next: fleet — a seeded or queued claude/* branch, or its queue id     a run that needs no one
 #   next: desk  — issue [<key>] (or its outbox receipt)                   the fixer takes a filed bug
 #   next: watch — the job, lander or wait already on it                   something already watching
-#   next: owner — D<n> in a linked doc, or a `hand` id                    a real decision, or a watched hand step
+#   next: owner — D<n> in a linked doc, a `hand` id, or TODO.md [<id>]   a real decision, a watched hand step,
+#                                                                         or a physical, GUI or third party's step
 # `ask?` in an item is always a finding: an item the session can do is done, one it can check is checked. Form, not
 # truth, as the hook's other list rules are. `keel/owed-next` off restores owed_unchecked (the S2 switch).
 OWED_NEXT_KEY = "keel/owed-next"
 OWED_NOTE = "paste-paths: %s " % OWED_NEXT_KEY   # how the switch's note opens on stderr
 # the home must name something: a `checked:` straight after the dash is no home (round 1's review: an empty watch passed)
-OWED_NEXT = re.compile(r"\bnext:\s*`?(fleet|desk|watch|owner)`?\s*[—–-]+\s*(?!(?:not\s+)?checked\b)(\S.*?)"
+OWED_NEXT = re.compile(r"\bnext:(?:\*\*)?\s*`?(fleet|desk|watch|owner)`?\s*(?::|[—–-]+)\s*(?!(?:not\s+)?checked\b)(\S.*?)"
                        r"(?=\s+(?:not\s+)?checked:|$)", re.I | re.S)
 # a hand id as hand mints it (modules/regatta/bin/hand: six of `abcdefghijkmnpqrstuvwxyz23456789`, read back as
 # `[a-z0-9]{6,16}`): no l, o, 0 or 1, so "hand deploy" is no id (round 1's review), though a word may still pass
@@ -3133,14 +3162,16 @@ OWED_PROOF = {
     # outbox receipt are the later-work rule's own ISSUE_HOME and OUTBOX_HOME, read beside it
     "desk": re.compile(r"\b[\w.-]+/[\w.-]+#\d+\b|/issues/\d+\b"),
     # a closed set of watchers, the ones the skills tell a session to name: a queued run, `hand wait`, `sheep wait`,
-    # the lander and its merge, the lookout, a nightly or scheduled check, a job's label (reverse-DNS or a unit)
+    # the lander and its merge, the lookout, a nightly or scheduled check, a job's label (reverse-DNS or a unit). A
+    # label's middle segments may start with a digit (the fleet's own launchd labels do: round 3's review), its first
+    # and last may not, so a version ("v1.2.3") and a file name ("docs/x.md") stay no label
     "watch": re.compile(QUEUED + r"|\bhand (?:wait|status) " + HAND_ID + r"|\bsheep wait\b|\blander\b|\bautomerge\b"
                         r"|\bautofinish(?:-run)?\b|\blookout\b|\b(?:nightly|scheduled)\b"
-                        r"|\b[a-z][\w-]*\.[a-z][\w-]*\.[a-z][\w.-]*\b|\b[\w.@-]+\.(?:service|timer)\b", re.I),
+                        r"|\b[a-z][\w-]*(?:\.[a-z0-9][\w-]*)+\.[a-z][\w.-]*\b|\b[\w.@-]+\.(?:service|timer)\b", re.I),
     # an owner's step: a D-item beside its doc's link, a `hand` step, or a `TODO.md [<id>]` item for a step no terminal
     # or doc carries (physical, GUI, a third party; round 1's review: those had no home and every one blocked)
     "owner": re.compile(r"\bD\d+\b.*\]\(/|\bD\d+\b.*https?://|\bhand " + HAND_ID
-                        + r"|\bTODO\.md`?\s*\[[^\]\s]+\](?!\()"),
+                        + r"|\bTODO\.md`?\s*`?\[[^\]\s]+\]`?(?!\()"),
 }
 # only an item that is the word alone: "- Nothing else, but … — ask?" is an item (the code review of round 1)
 OWED_NONE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(?:none|nothing|no open items)\W*$", re.I)
@@ -3149,12 +3180,14 @@ OWED_DROPPED = re.compile(r"\bdropped,\s+never\s+sent\b", re.I)
 OWED_ASK = re.compile(r"\bask\?", re.I)
 # the labels, never the words inside a result ("its second host not checked" is part of a check)
 OWED_UNCHECKED = re.compile(r"\bnot checked:", re.I)
-OWED_CHECKED = re.compile(r"\bchecked:\s*\S.*?(?:→|->)\s*\S", re.I | re.S)
+OWED_CHECKED = re.compile(r"\bchecked:\s*\S.*?(?:→|->|⇒|=>)\s*\S", re.I | re.S)
+# `not checked` without its colon, on an owner's item: the message asks for the colon, not for `checked:`
+OWED_UNCOLONED = re.compile(r"\bnot checked\b(?!:)", re.I)
 
 
 def owed_next_on() -> bool:
     """`keel/owed-next`: on (the default, the carried-item rule) or off (owed_unchecked, the rule before it). A value
-    that reads as neither is on, said on stderr; no core to read it from is on, unsaid."""
+    that reads as neither is on, said on stderr; no core to read it from is on, said."""
     word, note = owed_next_word()
     if note:
         print(OWED_NOTE + note[len(OWED_NEXT_KEY) + 1:], file=sys.stderr)
@@ -3199,7 +3232,10 @@ def owed_unhomed(text: str) -> list[str]:
             if kind != "owner":
                 bad.append(f"next: {kind} may not go unchecked: " + short)
         elif not OWED_CHECKED.search(it):
-            bad.append("no checked: <how> → <result>: " + short)
+            if kind == "owner" and OWED_UNCOLONED.search(it):
+                bad.append("no colon, `not checked: <why>`: " + short)
+            else:
+                bad.append("no checked: <how> → <result>: " + short)
     return bad
 
 

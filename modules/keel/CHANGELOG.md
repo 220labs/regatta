@@ -15,7 +15,9 @@
   new limit `keel/owed-next` (keel's first `limits` file, default on, read only for a reply holding an owed list;
   `paste-paths --limit` is its trial read) set off restores the old rule word for word. Self-test: the prototype's
   twelve cases, a hand id, an outbox receipt and an `ask?` beside a good `next:`; `tests/paste-paths.sh` the hook, the
-  switch off and its reader.
+  switch off and its reader. Round 3: a job label's middle segment may start with a digit (the fleet's launchd labels
+  do), `⇒` and `=>` read as the arrow, `**next:**`, `next: fleet: <branch>` and a backticked ``TODO.md `[id]` `` pass,
+  and an owner's `not checked` without its colon is told to add the colon.
 - The owner's `B - <words>` picks B, its words a condition, where a judge reads the words as going ahead with B
   (keel-letter-condition; the owner, 2026-12-13: "letter-and-note: A"). A word-list reader was pulled before landing:
   three review rounds each found refusals it read as picks ("B - but I'm against the idea", "B - put it on hold") and
