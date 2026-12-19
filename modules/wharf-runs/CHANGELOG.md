@@ -73,8 +73,9 @@
   `README.md`, and `test_check_ci.sh`.
 - noop-build-split S1 (2026-12-18): a fresh vendor turn that returns without moving HEAD holds once as `no-commit`,
   with no automatic retry or wake. Its bounded answer excerpt is fenced before clipping and kept out of hold
-  classification. Supervisor and sweep settlement preserve the hold for ledger and legacy jobs. A refused
-  continuation and an unreadable resume keep main's limit and retry roads.
+  classification. Supervisor and sweep settlement preserve the hold for ledger and legacy jobs. A continuation
+  the limits stopped takes the limit road (main failed and retried it); any other refused continuation and an
+  unreadable resume keep main's retry road.
 
 - vendor-for-now-blind (2026-12-18): dispatch carries run-vendor's printed pre-flight refusal or recorded start
   refusal into the queue's reason. A third identical for-now refusal on the same builder row in the current
