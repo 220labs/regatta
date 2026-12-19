@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- rubric-holds (2026-12-18): the native review rubric no longer makes an ordinary review declare INCOMPLETE. A trap
+  file the repo does not have, a build intent nobody supplied, and a file over 2,000 lines read by its changed hunks
+  with their enclosing functions are no missing read; a verifier marks a candidate whose cited file is gone or
+  unreadable UNVERIFIABLE for that item instead of holding the round. A declaration's hold reason has its control
+  characters replaced, since it rides on run-vendor's `end --why` command line, where a NUL raised ValueError and
+  skipped the end handling (the finish review of review-vendors S1).
 - reviewer-limit-parks (2026-12-18): an Antigravity reviewer's pre-flight usage limit requeues the committed build
   through the existing limit wait, keeping its work and resume flag without parking for a person; the resume asks a
   cross-vendor reviewer first and stops before any turn while it is still spent. Other reviewer refusals, a Codex

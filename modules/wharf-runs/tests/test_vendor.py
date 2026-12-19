@@ -2173,6 +2173,23 @@ class TurnNameTests(unittest.TestCase):
             self.assertNotIn('The one write', text)
         self.assertIn('failure_scenario', vendorreview.role_prompt('code_review'))
         self.assertIn('Try to disprove', vendorreview.role_prompt('verifier'))
+        # a read the rubric cannot owe is no INCOMPLETE: a repo with no trap files, no supplied intent, a file too
+        # big to read whole, a candidate citing a deleted file (finish review of review-vendors S1, 2026-12-18)
+        for role in ('reviewer', 'code_review', 'verifier'):
+            text = vendorreview.role_prompt(role)
+            self.assertIn('a trap file the repo does not have is no missing read', text)
+            self.assertIn('where one is supplied', text)
+            self.assertIn('none supplied is no missing read', text)
+            self.assertIn('over 2,000 lines', text)
+        self.assertIn('UNVERIFIABLE for that item, never INCOMPLETE', vendorreview.role_prompt('verifier'))
+
+    def test_complete_hold_reason_carries_no_control_characters(self):
+        import vendorreview
+        with self.assertRaises(vendorreview.v.Held) as held:
+            vendorreview.complete('NO_FINDINGS\n\nINCOMPLETE: g.py has a\x00b\x1b bytes\x7f')
+        reason = str(held.exception)
+        self.assertFalse(any(ord(c) < 32 or ord(c) == 127 for c in reason), reason)
+        self.assertIn('g.py has a b bytes', reason)
         self.assertIn('INCOMPLETE:', vendorreview.REFORMAT)
 
     def test_complete_holds_trailing_and_formatted_incomplete_as_other(self):
