@@ -716,7 +716,10 @@ echo "rebuilt localhost/$ctr$kept: the job after the next takes it"
 # Its cores and memory are capped (free CI S6): PodmanArgs' --cpus and --memory, from the live limit
 # wharf/ci-runner-limits (runner_limits), which need the cpu and memory controllers delegated to the login's
 # user@.service (the yard node's runner berth writes that drop-in; Ubuntu 24.04's systemd delegates cpu, memory and
-# pids already, from recollection); swap no more than the memory, so the cap is the job's whole footprint
+# pids already, from recollection); swap no more than the memory, so the cap is the job's whole footprint.
+# %(tmpfs)s is empty, or, where the host's wharf/ci-runner-host-limits line ends `,work=<n>`, a Tmpfs= line
+# (RUNNER_WORK_TMPFS) that puts the job work dir in RAM (the owner, 2026-12-18: a 10 GB boot disk, the node's unused
+# RAM for the checkout): it counts against --memory, and a stop empties it. Without one, the unit is as it was
 RUNNER_UNIT = """\
 # ci-provider's, for %(slug)s's runner %(name)s: a rootless container, a fresh one for every job
 [Unit]
@@ -729,7 +732,7 @@ Exec=run
 Volume=%(ctr)s-state:/state:ro
 DropCapability=ALL
 NoNewPrivileges=true
-PodmanArgs=--cpus=%(cpus)s --memory=%(memory)s --memory-swap=%(memory)s
+PodmanArgs=--cpus=%(cpus)s --memory=%(memory)s --memory-swap=%(memory)s%(tmpfs)s
 
 [Service]
 Restart=always
@@ -742,6 +745,12 @@ TimeoutStartSec=300
 [Install]
 WantedBy=default.target
 """
+# The job work dir in RAM: the runner is configured `--work _work` from /runner/actions-runner (RUNNER_ENTRY). exec,
+# as podman's tmpfs default is noexec and Actions writes and runs each step's script under _work/_temp; mode 1777, as
+# the mount is made before the entry runs as the runner user. Quadlet's Tmpfs= key needs podman 4.5 or later (4.4's
+# generator refuses the whole unit as an unsupported key); the nodes run 4.9
+RUNNER_WORK_DIR = "/runner/actions-runner/_work"
+RUNNER_WORK_TMPFS = "\nTmpfs=" + RUNNER_WORK_DIR + ":rw,exec,nosuid,nodev,size=%s,mode=1777"
 # --runner check's cases (free CI S6), run by python3 in a container of the runner's image with the unit's own
 # options: what a job sees and reaches. argv: the unit's cores and memory, then `host:port` targets the host side
 # lists, none of which a job may reach (the host's own listeners, on each of its addresses, and the metadata
@@ -797,11 +806,29 @@ def lines(f):
         return open(f).read().splitlines()
     except OSError:
         return None
-mi = lines("/proc/self/mountinfo")
+# RUNNER_CHECK_MOUNTINFO: a test's stand-in, as RUNNER_CHECK_STATUS is; the container's own otherwise
+mi = lines(os.environ.get("RUNNER_CHECK_MOUNTINFO") or "/proc/self/mountinfo")
 # a kernel tree whole (/proc, /proc/sys…), never a path that only starts so (/devel, /sysroot: a host's bind mount)
 kern = ("/proc", "/sys", "/dev")
-host = [m for m in (l.split()[4] for l in mi or [])
-        if m not in own and not (m in kern or m.startswith(tuple(k + "/" for k in kern)))]
+# the job work dir, where a host policy's `work=` keeps it in RAM (RUNNER_WORK_DIR, the unit's Tmpfs=): the shell
+# passes the size the unit declares for it, in KiB, as RUNNER_CHECK_WORK, and only then is a tmpfs there the
+# container's own: its root `/` (a fresh one, no host folder) and its super options reading that size (tmpfs prints
+# 4g as size=4194304k). No Tmpfs= in the unit: any mount there is the host's, as before work= existed; so is a bind of
+# a host tmpfs's root (-v /dev/shm:…) whose size is not the declared one, and a mount of the host's disk
+work = "/runner/actions-runner/_work"
+work_kib = os.environ.get("RUNNER_CHECK_WORK", "")
+# (mount point, root, fstype, super options): root is field 4; the fstype the word after the ` - ` that ends the
+# optional fields, then the source, then the super options (proc(5))
+def mount(l):
+    w = l.split()
+    sep = w.index("-", 6) if "-" in w[6:] else len(w)
+    return w[4], w[3], (w[sep + 1] if sep + 1 < len(w) else ""), (w[sep + 3] if sep + 3 < len(w) else "")
+def own_work(m, root, fs, sopts):
+    return (m == work and fs == "tmpfs" and root == "/" and work_kib.isdigit()
+            and "size=%sk" % work_kib in sopts.split(","))
+host = [m for m, root, fs, sopts in (mount(l) for l in mi or [])
+        if m not in own and not own_work(m, root, fs, sopts)
+        and not (m in kern or m.startswith(tuple(k + "/" for k in kern)))]
 case(mi is not None and not host, "no mount but the registration's volume", ", ".join(host) or "mountinfo unread")
 # a socket is made at run time, so where a run puts one: an engine's, an agent's, a forwarded one, four levels down
 # at most (/run/user/<uid>/podman/podman.sock; every mount is the case above's). A link is passed by, its target
@@ -1147,13 +1174,14 @@ def bake_pins(repo):
     return " ".join(w for w in words if not w.endswith("="))
 
 
-def linux_files(s, name, limits, repo=None):
+def linux_files(s, name, limits, repo=None, work=None):
     """(Containerfile, entry, unit, rebuild script) for a Linux runner's install, passed to the host in argv: none secret.
     limits: (cpus, memory), runner_limits' pair, already fitted to the host (fit_limits); repo: the runner's checkout,
-    whose check.yml pins the CLI the image bakes."""
+    whose check.yml pins the CLI the image bakes; work: the job work dir's tmpfs size (runner_work), or None."""
     ctr = runner_container(name)
     return (RUNNER_CONTAINERFILE % dict(baked_tools(repo), base=RUNNER_IMAGE_BASE), RUNNER_ENTRY,
-            RUNNER_UNIT % {"slug": s, "name": name, "ctr": ctr, "cpus": limits[0], "memory": limits[1]},
+            RUNNER_UNIT % {"slug": s, "name": name, "ctr": ctr, "cpus": limits[0], "memory": limits[1],
+                           "tmpfs": RUNNER_WORK_TMPFS % work if work else ""},
             RUNNER_REBUILD)
 
 
@@ -1188,9 +1216,9 @@ def runner_limits():
     return m.group(1), m.group(2)
 
 
-def runner_policy(host: str) -> tuple[tuple[str, str], object]:
-    """Resolve one host's container limits and optional unit ceiling together, before any writes.
-    Host policies are base config only; no CLI flag or live-limit adapter can grant an exception."""
+def host_policy(host: str) -> object:
+    """One host's wharf/ci-runner-host-limits line, parsed (units, cpus, memory, work or None), or None where the
+    host is unlisted; a malformed file refuses whichever host is asked."""
     path = common.CONFIG / "wharf" / HOST_LIMITS_KEY
     if path.is_symlink() and not path.exists():
         raise Refusal("%s is an unreadable link" % path)
@@ -1198,8 +1226,27 @@ def runner_policy(host: str) -> tuple[tuple[str, str], object]:
         policies = runner_add.parse_host_limits(config_key(HOST_LIMITS_KEY) or [])
     except ValueError as exc:
         raise Refusal("%s: %s" % (path, exc)) from exc
-    policy = policies.get(host)
+    return policies.get(host)
+
+
+def runner_policy(host: str) -> tuple[tuple[str, str], object]:
+    """Resolve one host's container limits and optional unit ceiling together, before any writes.
+    Host policies are base config only; no CLI flag or live-limit adapter can grant an exception."""
+    policy = host_policy(host)
     return ((policy[1], policy[2]), policy[0]) if policy else (runner_limits(), None)
+
+
+def runner_work(host: str) -> object:
+    """The size of the tmpfs the host's runners keep the job work dir in (its policy line's `work=`), or None: no
+    global default, so an unlisted host, or a line without it, keeps the work dir on disk."""
+    policy = host_policy(host)
+    return policy[3] if policy else None
+
+
+def work_said(work: object) -> str:
+    """How an install says where the job work dir lives: '' on disk, else its tmpfs and what that costs."""
+    return ("" if not work else ", the job work dir (%s) a %s tmpfs in RAM, inside that memory cap and emptied at "
+            "every stop" % (RUNNER_WORK_DIR, work))
 
 
 def fit_limits(limits, host_cpus):
@@ -3440,7 +3487,8 @@ status)
   ;;
 check)
   # S6's cases in a container of the runner's image with the unit's own options, read from its [Container] keys
-  # (its volume, capabilities, no new privileges, network and PodmanArgs: the cores and memory), never the check's own,
+  # (its volume, capabilities, no new privileges, network, PodmanArgs: the cores and memory, and the work dir's
+  # tmpfs where the host's policy puts it in RAM), never the check's own,
   # and a key the check cannot replay refused: $10 is the cases' python. The targets a
   # job must not reach: each TCP listener of the host's on each of its addresses but loopback (the container's 127
   # is its own, and slirp4netns keeps the host's out), and the metadata service; the one it must, github.com:443.
@@ -3468,6 +3516,16 @@ check)
       NoNewPrivileges) case $v in true|yes|1|on) opts="$opts --security-opt=no-new-privileges" ;; esac ;;
       Network) opts="$opts --network=$v" ;;
       PodmanArgs) opts="$opts $v" ;;
+      Tmpfs) opts="$opts --tmpfs $v"
+        # the work dir's declared size, in KiB, for the mount case (RUNNER_CHECK_WORK): a tmpfs there of any other
+        # size, or one with no Tmpfs= behind it, stays the host's
+        case $v in
+          /runner/actions-runner/_work:*size=*)
+            ws=${v##*size=} ws=${ws%%,*} wn=${ws%[gm]}
+            case $wn in ''|*[!0-9]*) ;; *)
+              case $ws in *g) opts="$opts -e RUNNER_CHECK_WORK=$((wn * 1048576))" ;; *m) opts="$opts -e RUNNER_CHECK_WORK=$((wn * 1024))" ;; esac ;;
+            esac ;;
+        esac ;;
       *) echo "$qdir/$ctr.container sets $k, which --runner check cannot replay: nothing judged" >&2; exit 9 ;;
     esac
   done < "$qdir/$ctr.container"
@@ -3986,7 +4044,8 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
         if dry:
             print("would: over ssh in %s, run python3 in a container of localhost/%s with the unit %s.service's own "
                   "options (its --cpus and --memory, the state volume read-only, no capability, no new privileges): "
-                  "no /home, no mount but the volume, no socket, no gh or claude config, cpu.max and memory.max the "
+                  "no /home, no mount but the volume (and the work dir's tmpfs), no socket, no gh or claude config, cpu.max "
+                  "and memory.max the "
                   "unit's cap, none of the host's listeners on any of its addresses nor 169.254.169.254:80 reached, "
                   "github.com:443 reached; and the bake: Node 22, the claude CLI and the quality tools at this repo's "
                   "pins, a checkout seed at most %d days behind origin/main, every lockfile installed from the image's "
@@ -4048,6 +4107,7 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
         return
     if verb == "install":
         limits, unit_cap = runner_policy(host) if linux else (None, None)
+        work = runner_work(host) if linux else None
         refuse_forks(s, "a runner on the runner Mac")
         # another Mac than the keys' logs in as whoever --host says, never the key's user
         warn_writers(s, runner_user(given_host))
@@ -4079,10 +4139,11 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
                       "container of it, the token on its stdin, into the volume %s-state; then the quadlet "
                       "unit %s.service, a rootless container a job (the listener's --once), no host mount, socket or "
                       "credential, in the login's app.slice at CPUWeight=20 beside the sessions' 100, Nice=10, "
-                      "capped at --cpus %s --memory %s (%s, at most the host's cores); its weekly rebuild, the user "
+                      "capped at --cpus %s --memory %s (%s, at most the host's cores)%s; its weekly rebuild, the user "
                       "timer %s-rebuild.timer; start; one runner on the host; then wait for it online on GitHub"
                       % (s, where, builds, ctr, RUNNER_IMAGE_BASE, name, ",".join(own_labels(labels)), ctr, ctr,
-                         limits[0], limits[1], "wharf/" + (HOST_LIMITS_KEY if unit_cap is not None else LIMITS_KEY), ctr))
+                         limits[0], limits[1], "wharf/" + (HOST_LIMITS_KEY if unit_cap is not None else LIMITS_KEY),
+                         work_said(work), ctr))
                 if unit_cap is not None:
                     print("  host runner limit: %d units; installed memory plus new caps must fit RAM less 2 GB; "
                           "recorded parent hosts keep R6" % unit_cap)
@@ -4134,7 +4195,9 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
             cpus, memory, note = fit_limits(limits, probe.cpus)
             if note:
                 print("  " + note)
-            files = linux_files(s, name, (cpus, memory), repo)
+            if work:
+                print("  capped at --cpus %s --memory %s%s" % (cpus, memory, work_said(work)))
+            files = linux_files(s, name, (cpus, memory), repo, work=work)
         mint = not done
         if linux and done:
             # the volume's registration is only local state: a runner GitHub deleted (offline too long) reads
@@ -4293,13 +4356,16 @@ def _pick_add_instances(base: str, probe: Probe, count: int, repository_names=()
     return chosen
 
 
-def _install_linux_unit(repo: str, s: str, t: object, limits: tuple, probe: Probe) -> None:
-    """Build image, mint one registration token, install unit, and wait for it online on GitHub."""
+def _install_linux_unit(repo: str, s: str, t: object, limits: tuple, probe: Probe, work: object = None) -> None:
+    """Build image, mint one registration token, install unit, and wait for it online on GitHub.
+    work: the job work dir's tmpfs size (runner_work), or None to keep it on disk."""
     cpus, memory, note = fit_limits(limits, probe.cpus)
     if note:
         print("  " + note)
+    if work:
+        print("  capped at --cpus %s --memory %s%s" % (cpus, memory, work_said(work)))
     asset = runner_asset(probe.arch, probe.system)
-    files = linux_files(s, t.name, (cpus, memory), repo)
+    files = linux_files(s, t.name, (cpus, memory), repo, work=work)
     ship_seed(repo, s, t)
     rc = ssh_runner("install", s, t, runner_token(s, "registration"), asset=asset, files=files)
     if rc:
@@ -4564,6 +4630,7 @@ def add_on_host(repo: str, s: str, host: str, count: int, dry: bool,
     """Add `count` Linux runners within host capacity, printing labels without altering existing ones."""
     host = runner_host(host)
     limits, unit_cap = runner_policy(host)
+    work = runner_work(host)
     slots_path = str(common.CONFIG / "wharf" / "linux-runner-slots")
     table = _validate_add_caps_and_labels(host, labels, name)
     if _check_trust:
@@ -4579,6 +4646,8 @@ def add_on_host(repo: str, s: str, host: str, count: int, dry: bool,
         print("would: read the complete repository runner inventory and select unused runner names")
         print("would: add %d runner instance(s) on %s (repo %s, labels: %s), printing each new runner's "
               "labels and leaving existing runners untouched" % (count, host, s, ", ".join(preview_labels)))
+        if work:
+            print("would: cap each at --cpus %s --memory %s%s" % (limits[0], limits[1], work_said(work)))
         print(LINUX_ROUTE % s)
         return
     probe = configured(s, Target(host, ["self-hosted", "Linux"], name=name or host))
@@ -4607,7 +4676,7 @@ def add_on_host(repo: str, s: str, host: str, count: int, dry: bool,
         for k, inst_name, inst_labels in plan:
             t_inst = Target(host, inst_labels, base, k)
             t_inst.slots = new_slots
-            _install_linux_unit(repo, s, t_inst, limits, probe)
+            _install_linux_unit(repo, s, t_inst, limits, probe, work=work)
             installed, top = installed + 1, max(top, k)
             print("  added %s on %s (instance %d, labels: %s)" % (inst_name, host, k, ", ".join(inst_labels)))
     finally:

@@ -157,7 +157,7 @@ check` names a missing one where an overlay is installed.
 | `wharf/linux-runner-slots` | `<ssh alias>:<N>` lines, the alias as `--host` or `wharf/ci-runner-ssh` gives it: a dedicated Linux runner host (no sessions beside it) that may hold N runners, `--instance 2..N` and other repos' runners beside them | `ci-provider --runner install` / `--runner add` (reads/raises up to R6 physical cores and RAM less 2 GB); `ci-provider --overflow tick` on the desk host (how many of an overflow host's runners may be up) | one runner a Linux host |
 | `wharf/ci-runner-overflow` | `<ssh alias>` lines, the alias as `--host` gives it: a Linux runner host whose runners are overflow, kept stopped until the primaries cannot take the Linux share (Overflow runners, below); every host it does not name is a primary | `ci-provider --overflow`, `--runner status` (each host's role) | no overflow host: every runner a primary, and a tick moves nothing |
 | `wharf/ci-runner-limits` | a Linux runner's container cap, one line `cpus=<cores>,memory=<n>g` (a live limit: `regatta limit set ci-runner-limits … --all --why …`; free CI S6) | `ci-provider --runner install` on a Linux host (the unit's `--cpus` and `--memory`, fitted to the host's cores), `--runner limits` (prints it) | `cpus=3,memory=12g`; a value it cannot read refuses, never the default |
-| `wharf/ci-runner-host-limits` | Owner-written host policies: `<runner SSH alias>:units=<N>,cpus=<cores>,memory=<n>g` (or `m`, at least 512m), one per line | Linux install, add, provisioning and recommendations; CPU and memory replace the global container cap for that exact alias, units replace its physical-core ceiling | R6 and the global container cap unchanged for an unlisted host; malformed or duplicate lines refuse |
+| `wharf/ci-runner-host-limits` | Owner-written host policies: `<runner SSH alias>:units=<N>,cpus=<cores>,memory=<n>g` (or `m`, at least 512m), optionally ending `,work=<n>g` (or `m`, at least 256m and below the memory), one per line | Linux install, add, provisioning and recommendations; CPU and memory replace the global container cap for that exact alias, units replace its physical-core ceiling; `work=` puts each runner's job work dir in a tmpfs of that size, inside the memory cap | R6 and the global container cap unchanged for an unlisted host; malformed or duplicate lines refuse |
 | `wharf/ci-lima-balloon-sha256` | SHA-256 digests of approved balloon `limactl` builds, one per line; the discovered binary must match at the probe and at use | `ci-provider --runner add --new mac` | use the pinned release, verified against its retained release archive |
 | `wharf/ci-runner-hosts.json` | Saved admin inventory endpoints by runner SSH alias: `{"<runner alias>": {"kind": "linux", "host": "<admin alias>", "user": "ci"}}`; `kind: "lima"` also requires the verified absolute `limactl` path and uses `host` as the Mac parent | provisioning writes it; additions, installations and recommendations read it | read through the runner alias; older isolated hosts need an admin mapping before adding or reinstalling |
 | `wharf/transcript-mirror` | the hosts whose transcripts this host pulls, one ssh destination per line (an alias the ssh config answers; `user@` allowed); this host's own name (any case, any domain) is skipped; list the other hosts only, by an alias the host's name is | `tend` (its first step) and `tend --mirror` | no mirror, and no line |
@@ -224,6 +224,22 @@ Changing this file resizes no existing runner: install or reinstall writes the n
 memory and swap caps. Reinstall larger old units with the smaller cap first when their installed
 memory leaves too little room for additions. Dry runs print the effective caps and ceiling;
 they retain their existing plan-only behavior and perform no hardware capacity probe.
+
+A line may end `,work=<n>g` (or `m`), for example `buildbox:units=2,cpus=8,memory=28g,work=16g`: each runner's
+job work dir (`/runner/actions-runner/_work`: the checkout, each step's scripts and `RUNNER_TEMP`) then lives in a tmpfs of that
+size, the unit's `Tmpfs=` line, so a node's boot disk holds the system and each runner's image and build context
+(one image per unit, two while a weekly rebuild waits for its job), and the node's RAM, paid for and idle, holds the
+checkout and the steps' files. The tmpfs counts against the container's memory cap, so `work` must be at least 256m
+and below the line's memory, leaving the job's processes the rest; a job that fills it fails with no space left, as a
+full disk would, and one whose files and processes together pass the memory cap is killed as out of memory.
+A stop or restart empties it, which the runner, a fresh container for every job, never relied on keeping.
+A line without `work=`, and an unlisted host, keep the work dir on disk: there is no default.
+Like the caps, it reaches a runner at its next install; `--runner check` runs its cases with the same tmpfs, and its
+mount case takes a tmpfs at the work dir as the container's own only when the unit's `Tmpfs=` declares it and the
+mount reads that size; any other mount there, a host tmpfs's root bound there included, still fails. What a step
+writes outside the work dir (`/tmp`, the runner user's home `/runner`) and the runner's `_diag` logs stay in the
+container's writable layer, on disk, until the container exits. Quadlet's `Tmpfs=` key needs podman 4.5 or later
+(4.4's generator refuses the unit); the nodes run 4.9.
 
 Guest provisioning loads cifence through its own `cifence.service`, which replaces only the `inet cifence`
 table. It never loads or reloads the host's `/etc/nftables.conf`: Ubuntu's starts with `flush ruleset`, which

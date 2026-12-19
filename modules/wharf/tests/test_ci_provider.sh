@@ -4339,7 +4339,8 @@ case "$1" in
             inspect) [ -d "$D/vol/${@: -1}" ] && echo "$D/vol/${@: -1}" ;; exists) [ -d "$D/vol/$3" ] ;; esac ;;
   run) shift; vol= ent=
     while [ $# -gt 0 ]; do case "$1" in --rm|-i) shift ;; -v) vol=$2; shift 2 ;; --entrypoint) ent=$2; shift 2 ;;
-      --cap-drop=*|--cap-add=*|--security-opt=*|--network=*|--cpus=*|--memory=*|--memory-swap=*) echo "$1" >> "$D/runopts"; shift ;; *) break ;; esac; done
+      --cap-drop=*|--cap-add=*|--security-opt=*|--network=*|--cpus=*|--memory=*|--memory-swap=*) echo "$1" >> "$D/runopts"; shift ;;
+      --tmpfs|-e) echo "$1 $2" >> "$D/runopts"; shift 2 ;; *) break ;; esac; done
     img="$D/img/$(key "$1")"; shift
     [ -d "$img" ] || { echo "fake podman: no image" >&2; exit 125; }
     # --runner check's cases (free CI S6): their argv kept, their output and exit what the case wrote
@@ -5126,6 +5127,17 @@ awk '{ print } /^NoNewPrivileges=/ { print "Mount=type=bind,source=/home,destina
 FAKE_SYSTEM=Linux "$CP" "$R" --runner check $LX > "$T/out" 2>&1; check "$?" "2" "a unit with a key the check cannot replay: refused"
 grep -q "sets Mount, which --runner check cannot replay" "$T/out"; check "$?" "0" "…naming it"
 check "$(wc -c < "$T/ssh/checkargs" | tr -d ' ')" "0" "…and no container run"
+# a host policy's `,work=` writes a Tmpfs= key (the job work dir in RAM): replayed as podman's --tmpfs, exec and all
+awk '{ print } /^PodmanArgs=/ { print "Tmpfs=/runner/actions-runner/_work:rw,exec,nosuid,nodev,size=4g,mode=1777" }' "$T/unit.keep" > "$UNITS/ci-runner-lnx1.container"; : > "$T/ssh/runopts"
+FAKE_SYSTEM=Linux "$CP" "$R" --runner check $LX > "$T/out" 2>&1; check "$?" "0" "a unit with its job work dir in RAM (Tmpfs=)"
+check "$(tr '\n' ' ' < "$T/ssh/runopts")" "--cap-drop=ALL --security-opt=no-new-privileges --cpus=3 --memory=12g --memory-swap=12g --tmpfs /runner/actions-runner/_work:rw,exec,nosuid,nodev,size=4g,mode=1777 -e RUNNER_CHECK_WORK=4194304 " \
+  "…checked with the same tmpfs, as podman's --tmpfs, its size in KiB passed to the mount case"
+awk '{ print } /^PodmanArgs=/ { print "Tmpfs=/runner/actions-runner/_work:rw,exec,nosuid,nodev,size=512m,mode=1777" }' "$T/unit.keep" > "$UNITS/ci-runner-lnx1.container"; : > "$T/ssh/runopts"
+FAKE_SYSTEM=Linux "$CP" "$R" --runner check $LX > "$T/out" 2>&1; check "$?" "0" "a unit with a 512m work dir in RAM"
+grep -qx -- '-e RUNNER_CHECK_WORK=524288' "$T/ssh/runopts"; check "$?" "0" "…its size passed as 524288 KiB"
+awk '{ print } /^PodmanArgs=/ { print "Tmpfs=/runner/scratch:rw,size=4g" }' "$T/unit.keep" > "$UNITS/ci-runner-lnx1.container"; : > "$T/ssh/runopts"
+FAKE_SYSTEM=Linux "$CP" "$R" --runner check $LX > "$T/out" 2>&1; check "$?" "0" "a unit with a tmpfs elsewhere"
+grep -q -- '^-e ' "$T/ssh/runopts"; check "$?" "1" "…passes no work size: only the work dir's Tmpfs= declares one"
 cp "$T/unit.keep" "$UNITS/ci-runner-lnx1.container"
 echo 8 > "$T/ssh/checkrc"; printf 'FAIL none of the host'"'"'s 4 listeners and addresses, nor the metadata service, reached: 198.51.100.7:7400\n' > "$T/ssh/checkout"
 FAKE_SYSTEM=Linux "$CP" "$R" --runner check $LX > "$T/out" 2>&1; check "$?" "2" "a failed case: exit 2"
@@ -5270,6 +5282,31 @@ print("listing:", [l.replace(cg, "CG") for l in r.stdout.splitlines() if "no /ho
 for n in ("eintr", "closed"):
     r = run("a home that does not list (%s)" % n, ["3", "12g", "--"], dict(env, RUNNER_CHECK_HOME=os.path.join(cg, n)), pre)
     print("home %s:" % n, [l for l in r.stdout.splitlines() if "no /home" in l])
+# the mounts (RUNNER_CHECK_MOUNTINFO, a rootless container's own set): a host policy's `work=` puts a tmpfs at the job
+# work dir, which is the container's own when the unit declares it (RUNNER_CHECK_WORK, its size in KiB) and the
+# mount reads that size; a bind of the host's disk there, a host tmpfs's root bound there, or a tmpfs anywhere else,
+# is not
+mi = os.path.join(cg, "mountinfo")
+base = ("1028 1000 0:60 / / rw,relatime - overlay overlay rw,lowerdir=/l,upperdir=/u,workdir=/w\n"
+        "1029 1028 0:62 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n"
+        "1030 1028 0:63 / /dev rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755\n"
+        "1031 1028 253:1 /vol/state /state ro,relatime master:1 - ext4 /dev/vda1 rw\n")
+fresh = "1041 1028 0:69 / /runner/actions-runner/_work rw,nosuid,nodev,relatime - tmpfs tmpfs rw,size=4194304k,mode=1777\n"
+shm = "1041 1028 0:26 / /runner/actions-runner/_work rw,nosuid,nodev - tmpfs shm rw,size=8126536k\n"
+for what, extra, kib in (("tmpfs at work", fresh, "4194304"),
+                         ("tmpfs at work, none declared", fresh, None),
+                         ("tmpfs at work, another size", fresh, "524288"),
+                         ("host shm root at work", shm, None),
+                         ("host shm root at work, a size declared", shm, "4194304"),
+                         ("bind at work", "1041 1028 253:1 /home/ci/w /runner/actions-runner/_work rw,relatime - ext4 /dev/vda1 rw\n", "4194304"),
+                         ("tmpfs elsewhere", "1041 1028 0:69 / /runner/scratch rw,nosuid,nodev,relatime - tmpfs tmpfs rw,size=4194304k\n", "4194304")):
+    open(mi, "w").write(base + extra)
+    e = dict(env, RUNNER_CHECK_MOUNTINFO=mi)
+    e.pop("RUNNER_CHECK_WORK", None)
+    if kib:
+        e["RUNNER_CHECK_WORK"] = kib
+    r = run("mounts: " + what, ["3", "12g", "--"], e)
+    print("mounts %s:" % what, [l for l in r.stdout.splitlines() if "no mount but" in l])
 if broke:   # again, last: the failure printout is the output's tail, and a first run's report would sit above it
     print("\n".join(broke))
 sys.exit(3 if broke else 0)
@@ -5294,6 +5331,16 @@ grep -qxF "listing: [\"ok   no /home: no login's files\", \"ok   no socket: no c
 grep -qxF "home eintr: [\"FAIL no /home: no login's files: it does not list (Interrupted system call)\"]" "$T/out"; check "$?" "0" \
   "…a /home that does not list fails its case, saying why (an unread /home may hold a login's files)"
 grep -qxF "home closed: [\"FAIL no /home: no login's files: it does not list (Permission denied)\"]" "$T/out"; check "$?" "0" "…a refused one too"
+grep -qxF "mounts tmpfs at work: [\"ok   no mount but the registration's volume\"]" "$T/out"; check "$?" "0" \
+  "…a tmpfs at the job work dir (a host policy's work=) is the container's own mount"
+for w in "tmpfs at work, none declared" "tmpfs at work, another size" "host shm root at work" "host shm root at work, a size declared"; do
+  grep -qxF "mounts $w: [\"FAIL no mount but the registration's volume: /runner/actions-runner/_work\"]" "$T/out"; check "$?" "0" \
+    "…$w: the host's, as on main before work= (a host tmpfs's root bound there reads root /)"
+done
+grep -qxF "mounts bind at work: [\"FAIL no mount but the registration's volume: /runner/actions-runner/_work\"]" "$T/out"; check "$?" "0" \
+  "…a bind of the host's disk at the work dir is still the host's"
+grep -qxF "mounts tmpfs elsewhere: [\"FAIL no mount but the registration's volume: /runner/scratch\"]" "$T/out"; check "$?" "0" \
+  "…and a tmpfs at any other path too"
 # the bake's cases (ci-cache, 2026-12-02), over a stand-in of the image's folder (RUNNER_CHECK_BAKE): Node, the CLI and
 # the quality tools at the pins the caller names, a seed judged against the caller's origin/main, each lockfile on the
 # seed's main installed by the image's npm with the network refused
@@ -7062,13 +7109,26 @@ PY
   check "$rc" "2" "without host policy: R6 still refuses past physical cores"
   grep -qF '3 runner units exceed its 1 physical core(s)' "$T/out"; check "$?" "0" "…unchanged R6 refusal"
   check "$(grep -c 'registration-token' "$T/gh/calls")" "0" "…no token minted on refusal"
-  for bad in 'box-a:units=0,cpus=2,memory=1g' 'box-a:units=12,cpus=0,memory=1g' 'box-a:units=12,cpus=2,memory=511m'; do
+  for bad in 'box-a:units=0,cpus=2,memory=1g' 'box-a:units=12,cpus=0,memory=1g' 'box-a:units=12,cpus=2,memory=511m' \
+      'box-a:units=12,cpus=2,memory=1g,work=1g' 'box-a:units=12,cpus=2,memory=1g,work=255m' 'box-a:units=12,cpus=2,memory=1g,work=1G'; do
     printf '%s\n' "$bad" > "$(cfg_own wharf/ci-runner-host-limits)"
     rc=0; PATH="$AD/bin:$PATH" "$CP" "$R" --runner install --host box-a --name box-a --labels self-hosted,Linux --instance 3 > "$T/out" 2>&1 || rc=$?
     check "$rc" "2" "malformed host policy refuses install: $bad"
     grep -qF 'ci-runner-host-limits:' "$T/out"; check "$?" "0" "…names malformed policy"
   done
   check "$(grep -c 'registration-token' "$T/gh/calls")" "0" "…malformed policies mint nothing"
+  # 9. A policy ending `,work=` keeps the job work dir in a tmpfs of that size: one Tmpfs= line in the unit, said at install
+  printf 'box-a:units=12,cpus=2,memory=1g,work=512m\n' > "$(cfg_own wharf/ci-runner-host-limits)"
+  rc=0; PATH="$AD/bin:$PATH" "$CP" "$R" --runner install --host box-a --name box-a --labels self-hosted,Linux --instance 3 --dry-run > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "host policy with work=: dry-run passes"
+  grep -qF "capped at --cpus 2 --memory 1g (wharf/ci-runner-host-limits, at most the host's cores), the job work dir (/runner/actions-runner/_work) a 512m tmpfs in RAM" "$T/out"
+  check "$?" "0" "…naming the work dir's tmpfs beside the caps"
+  rc=0; FAKE_NPROC=12 FAKE_PHYS_CORES=1 FAKE_RAM_BYTES=25232932864 \
+    PATH="$AD/bin:$PATH" python3 "$AD/runadd.py" "$CP" "$AD/fake-linux.tar.gz" "$R" --runner install --host box-a --name box-a --labels self-hosted,Linux --instance 3 > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "host policy with work=: instance 3 installs"
+  grep -qxF 'Tmpfs=/runner/actions-runner/_work:rw,exec,nosuid,nodev,size=512m,mode=1777' "$UNITS/ci-runner-box-a-3.container"
+  check "$?" "0" "…its quadlet keeps the job work dir in a 512m tmpfs"
+  check "$(grep -c '^Tmpfs=' "$UNITS/ci-runner-box-a-2.container")" "0" "…one installed under a policy without work= has none"
   rm -f "$(cfg_own wharf/ci-runner-host-limits)"
 
   unset T_GH_RUNNERS AD_LOG AD_DL AD_MACBIN AD_LINBIN AD_GHOME AD_GETC AD_MACHOME AD_USER_SYSTEMCTL REGATTA_SSH_CONFIG REGATTA_CI_SSH_KEY

@@ -40,8 +40,11 @@ def format_gb(n: object) -> str:
     return f"{int(val)} GB" if abs(val - round(val)) < 0.05 else f"{val:.1f} GB"
 
 
-def parse_host_limits(lines: list[str]) -> dict[str, tuple[int, str, str]]:
-    """Strict host policies: an explicit unit ceiling and per-container CPU/memory caps."""
+def parse_host_limits(lines: list[str]) -> dict[str, tuple[int, str, str, str | None]]:
+    """Strict host policies: an explicit unit ceiling, per-container CPU/memory caps and, where the line ends
+    `,work=<n>g|m`, the size of the tmpfs the job work dir lives in (None without: the work dir stays on disk).
+    The tmpfs is charged to the container's memory cgroup, so it must sit below the line's memory and leave the
+    job's processes room; 256m at least."""
     policies = {}
     for raw in lines:
         line = raw.strip()
@@ -49,14 +52,18 @@ def parse_host_limits(lines: list[str]) -> dict[str, tuple[int, str, str]]:
             continue
         host, _, value = line.partition(":")
         units, _, limits = value.partition(",")
+        work = re.fullmatch(r"(.*),work=([1-9][0-9]{0,6}[mg])", limits)
+        if work:
+            limits, work = work[1], work[2]
         match = RUNNER_LIMITS_LINE.fullmatch(limits)
         if (not SAFE_ALIAS_RE.fullmatch(host) or not re.fullmatch(r"units=[1-9][0-9]{0,3}", units)
-                or not match or float(match[1]) <= 0 or parse_mem_bytes(match[2]) < 512 * MB):
-            raise ValueError("want `<host>:units=<1-9999>,cpus=<cores>,memory=<n>g|m` "
-                             "(512m at least), got %r" % line)
+                or not match or float(match[1]) <= 0 or parse_mem_bytes(match[2]) < 512 * MB
+                or (work and not 256 * MB <= parse_mem_bytes(work) < parse_mem_bytes(match[2]))):
+            raise ValueError("want `<host>:units=<1-9999>,cpus=<cores>,memory=<n>g|m[,work=<n>g|m]` "
+                             "(memory 512m at least; work 256m at least and below memory), got %r" % line)
         if host in policies:
             raise ValueError("duplicate host %r" % host)
-        policies[host] = (int(units[6:]), match[1], match[2])
+        policies[host] = (int(units[6:]), match[1], match[2], work or None)
     return policies
 
 

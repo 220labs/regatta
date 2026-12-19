@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- runner-work-tmpfs (2026-12-18): a `wharf/ci-runner-host-limits` line may end `,work=<n>g|m` (256m at least, below
+  the line's memory); `ci-provider` then writes the runner's quadlet unit with
+  `Tmpfs=/runner/actions-runner/_work:rw,exec,nosuid,nodev,size=<n>,mode=1777`, so the job work dir lives in RAM
+  inside the container's memory cap and a node's boot disk can shrink. Install and add say the size beside the caps,
+  and `--runner check` replays the key as `--tmpfs`. A line without it, and an unlisted host, write the unit as before.
 - backlog-flow S2 (2026-12-18): `/finish`'s report, open-items and review words prescribe the `next:` form keel's
   Stop hook now checks (fleet, desk, watch or owner, with what moves it; only an owner's item unchecked; never
   `— ask?`), and "fix here first, then file": a small defect in a file the branch changed is fixed in it, in the

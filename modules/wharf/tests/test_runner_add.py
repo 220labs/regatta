@@ -80,6 +80,42 @@ class RunnerAdd(unittest.TestCase):
         self.host_limits.unlink()
         self.assertEqual(self.cp.runner_policy("buildbox"), (("3", "12g"), None))
 
+    def test_host_policy_work_dir_in_ram_only_where_listed(self):
+        # `,work=` puts the job work dir in a tmpfs of that size; the caps and ceiling read as without it, and a host
+        # with no `work=` (or no line) keeps the work dir on disk: there is no global default
+        self.host_limits.write_text("buildbox:units=12,cpus=2.5,memory=4g,work=3g\n"
+                                    "laptop-ci:units=2,cpus=1,memory=1g\nedge-ci:units=1,cpus=1,memory=1g,work=256m\n")
+        self.assertEqual(self.cp.runner_policy("buildbox"), (("2.5", "4g"), 12))
+        self.assertEqual(self.cp.runner_work("buildbox"), "3g")
+        self.assertEqual(self.cp.runner_work("edge-ci"), "256m")
+        self.assertIsNone(self.cp.runner_work("laptop-ci"))
+        self.assertIsNone(self.cp.runner_work("unlisted"))
+        self.host_limits.unlink()
+        self.assertIsNone(self.cp.runner_work("buildbox"))
+        plain = self.cp.linux_files("acme/demo", "buildbox", ("2.5", "4g"))[2]
+        ram = self.cp.linux_files("acme/demo", "buildbox", ("2.5", "4g"), work="3g")[2]
+        self.assertNotIn("Tmpfs", plain)
+        self.assertIn("--memory-swap=4g\n\n[Service]", plain)
+        # the one line, in [Container] right after the caps, and nothing else changed
+        self.assertEqual(ram, plain.replace(
+            "--memory-swap=4g\n", "--memory-swap=4g\n"
+            "Tmpfs=/runner/actions-runner/_work:rw,exec,nosuid,nodev,size=3g,mode=1777\n"))
+
+    def test_host_policy_work_dir_bounds_fail_closed(self):
+        good = "buildbox:units=12,cpus=3,memory=1g"
+        for work in ("1g", "1024m", "2g", "255m", "0m", "1G", "", "512", "512m,extra=1"):
+            with self.subTest(work=work):
+                self.host_limits.write_text(good + ",work=" + work)
+                with self.assertRaisesRegex(self.cp.Refusal, "ci-runner-host-limits.*work 256m at least and below"):
+                    self.cp.runner_work("buildbox")
+                with self.assertRaisesRegex(self.cp.Refusal, "ci-runner-host-limits"):
+                    self.cp.runner_policy("unlisted")
+        self.host_limits.write_text(good.replace(",cpus=3", ",work=512m,cpus=3"))
+        with self.assertRaisesRegex(self.cp.Refusal, "ci-runner-host-limits"):
+            self.cp.runner_policy("buildbox")
+        self.host_limits.write_text(good + ",work=1023m")
+        self.assertEqual(self.cp.runner_work("buildbox"), "1023m")
+
     def test_malformed_host_policies_fail_closed(self):
         good = "buildbox:units=12,cpus=3,memory=1g"
         bad_lines = ["buildbox", "*:units=12,cpus=3,memory=1g", good + ",extra=1", good + "\n" + good,
