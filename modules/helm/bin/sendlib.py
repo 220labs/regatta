@@ -721,10 +721,11 @@ def destination(bl, repo, want=None):
 
 
 def topic_of(text, topic_re):
-    """A topic from the task's first five words, or None when it does not fit TOPIC_RE (a backup's name among them)."""
+    """A topic from the task's first five words, or None when it does not fit TOPIC_RE (a backup's name among them);
+    with TOPIC_RE None, the words as they are, unjudged (send's backup check names that cause first)."""
     words = re.findall(r"[a-z0-9]+", text.lower())
     t = "-".join(words[:5])[:40].strip("-")
-    return t if topic_re.match(t) else None
+    return t if topic_re is None or topic_re.match(t) else None
 
 
 BRIEF = """# {topic} — sent with helm send from {host}, {date}
@@ -826,7 +827,7 @@ def from_text(a, root, scope_want=None):
     # pickup's TOPIC_RE, read through blueprintlib (wharf-runs' lib/topicname.py), never a copy of it here: the copy
     # had kept only -raw, so a send could seed a topic ending -prerebase that `pickup seeds` then skips (logbook #3040)
     topic_re = bl.SEED_TOPIC_RE
-    topic = a.topic or topic_of(a.text, topic_re)
+    topic = a.topic or topic_of(a.text, None)   # judged below: a topic the text gives that ends as a backup's is said so
     backup = getattr(getattr(bl, "topicname", None), "BACKUP_NAME", None)   # a blueprintlib from before it: TOPIC_RE's line
     if topic and backup and backup.search(topic):
         raise Refused("seed topic %r ends as a backup branch's name does (-raw, -prerebase, -pre-reset, -local-pre-reset "

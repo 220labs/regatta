@@ -4728,6 +4728,8 @@ out=$(HELM_PICKUP="$S7/pickup-stub" "$LX/helm" send --text "a task" --topic foo-
 has "$out" "ends as a backup branch's name does" "  says why: \`pickup seeds\` would skip it"
 check "$([ -e "$S7/pickup-stub.brief" ] && echo called || echo none)/$(gt "$SR" branch --list '*foo-prerebase*' | wc -l | tr -d ' ')/$(calls | grep -c foo-prerebase)" \
   "none/0/0" "  pickup never run, no branch seeded, nothing reached the yard"
+out=$(HELM_PICKUP="$S7/pickup-stub" "$LX/helm" send --text "fix pickup prerebase" --repo "$SR" 2>&1); check "$?" "2" "  a topic the text gives (fix-pickup-prerebase): exit 2"
+has "$out" "seed topic 'fix-pickup-prerebase' ends as a backup branch's name does" "  naming that cause, never the shape's"
 check "$(python3 - "$B" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
