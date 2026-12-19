@@ -10,6 +10,7 @@ Every held, capped or spent vendor end carries one code of a closed table, and e
     ci          CI gave no verdict inside the build's wait        wake `ci`: a sweep reads the tip's CI and queues it again
     cap         the review loop hit its round cap                 vendor-cap-park's fix round, then the owner
     ask         the builder asked a person (a D-item, a relay)    the owner
+    no-commit   a fresh build turn returned with HEAD unchanged   the owner (no retry, no wake; noop-build-split S1)
     other       anything else                                     the owner
 
 run-vendor records the code where it ends (`hold_code`, from the exception's class where it has one, else the end's
@@ -25,7 +26,7 @@ import re
 import sys
 from pathlib import Path
 
-CODES = ("merge", "sandbox", "scope-word", "ci", "cap", "ask", "other")
+CODES = ("merge", "sandbox", "scope-word", "ci", "cap", "ask", "no-commit", "other")
 # what follows each code (the design's System): `remedy` is S3's remedy run (dispatch-queue's remedy_op), `preflight`
 # its pre-flight fallback (run-vendor's branch_fence), so a `scope-word` hold that still arises parks for the owner
 ROWS = {
@@ -35,6 +36,7 @@ ROWS = {
     "ci": {"road": "wake", "wake": "ci"},
     "cap": {"road": "owner", "wake": None},
     "ask": {"road": "owner", "wake": None},
+    "no-commit": {"road": "owner", "wake": None},
     "other": {"road": "owner", "wake": None},
 }
 # the wakes a sweep proves (R8): a park naming one files no card until it stays unproved past WAKE_BOUND
@@ -69,6 +71,8 @@ WORDS = (
                        r"is answered: a Claude run acts on it")),
     ("merge", re.compile(r"does not merge cleanly|could not merge main|\bmerge run\b|a merge is already open|"
                          r"unsupported submodule conflict|prepared base kept moving|merge of \S+ conflict")),
+    # "committed nothing" reads the failures noop-build-split S1 leaves on main's road (a refused continuation, an
+    # unreadable resume) and records written before it: a no-commit hold carries its own code
     ("sandbox", re.compile(r"^builder held:|the builder committed nothing|the check could not (?:run|judge)")),
 )
 
@@ -78,6 +82,8 @@ def code_of(outcome, words, said=None):
     code its launcher recorded (`hold_code`); one off the table is no word. Never raises; `other` when nothing
     reads."""
     text = str(words or "")
+    if said == "no-commit":
+        text = text.partition("; answer: ")[0]   # quoted builder text is evidence, never classification
     if SCOPE_WORD_RE.search(text):
         return "scope-word"
     if said in CODES:

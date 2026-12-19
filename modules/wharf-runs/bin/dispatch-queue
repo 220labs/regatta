@@ -5018,7 +5018,9 @@ def remedy_turn(k, e, rec, repo, h, qid, cond, fields, why, code, recovery, retr
     move said. (None, RETRY) where no remedy applies: the end goes on as before."""
     if not hold_mod().REMEDY_READY:
         # the road lands switched off (D5-B): every end goes on exactly as on main, a held one parking and a failed one
-        # ("the builder committed nothing") keeping its budgeted retry on its arm (round 1 of the fix round's review)
+        # ("the builder committed nothing": a pre-S1 record, a refused continuation, an unread resume) keeping its
+        # budgeted retry on its arm (round 1 of the fix round's review); a fresh no-commit turn holds `no-commit` since
+        # noop-build-split S1
         return None, retry
     rem = remedy_op(k, e, rec, repo, h, qid, cond, fields, why, code, recovery)
     if rem:
@@ -5268,7 +5270,7 @@ def vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retire
     fields.update(dict.fromkeys(VENDOR_WAIT_FIELDS))   # the next claim's wait starts afresh
     fields.update(state="queued", session="", started=None, requeued_from=h, requeued_at=t, vendor_limit_at=t)
     # sticky: a stop after the build turn committed (a review or fix turn met the limit) makes the next run a resume,
-    # as a failure retry over a built branch is, or a builder that rightly adds nothing fails "committed nothing" (the
+    # as a failure retry over a built branch is, or a builder that rightly adds nothing holds `no-commit` (the
     # S5 landing review); a later limit stop whose run built nothing keeps an earlier stop's build
     fields["vendor_limit_built"] = bool(rec.get("built") or e.get("vendor_limit_built")
                                         or e.get("vendor_retry_built") or e.get("vendor_pending_built"))
@@ -21729,12 +21731,13 @@ def _branch_word_ended(s, k, e, off, rec, a, repo, h, vendor_next):
                                                           or _as_dict(op.get("park")).get("wake") == "answer")
     # S11: a lifetime cut's record too, read from the record: its hold (a snapshot or a retirement owed) is no settle
     cut_settled = op and rec.get("failure_class") == "unfinished" and rec.get("failure_code") == "vendor-lifetime-cap"
+    no_commit_settled = op and rec.get("outcome") == "held" and rec.get("hold_code") == "no-commit"
     if op and ledger(e) and rec.get("outcome") == "clean" and (
             getattr(a, "outcome", None) == "built" or getattr(a, "finish_spec", None)):
         op = build_ended_op(k, e, {"session": a.session}, a, repo, h, "%s:%s" % (s.name, k),
                             int(_num(rec.get("ended"))) or now(),
                             fields=op.get("fields"))
-    elif op and ledger(e) and not (cap_settled or cut_settled) and ((getattr(a, "cls", None) and getattr(a, "park", False))
+    elif op and ledger(e) and not (cap_settled or cut_settled or no_commit_settled) and ((getattr(a, "cls", None) and getattr(a, "park", False))
                                or (rec.get("outcome") == "clean" and getattr(a, "outcome", None))):
         # a clean record with no word of its own (an older supervisor's `ended --vendor-record`) keeps
         # vendor_end_op's settle, never a counted failure (S4's landing review). A word with no why (the cap

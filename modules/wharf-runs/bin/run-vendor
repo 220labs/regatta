@@ -28,6 +28,7 @@ from pathlib import Path
 import vendorlib as v
 import holdcode
 import vendorreview
+import vendorhandover
 import planmerge
 import remedy   # queue-no-eat S14: the merge run's judge (D4-A)
 import common  # vendorlib's: already imported there, with the core's hooks on the path
@@ -1944,15 +1945,6 @@ VENDOR_NEXT = {"held": "resolve the hold and dispatch again",
                "pending": "wait not confirmed: no matching queue entry; inspect the check and dispatch again"}
 
 
-def built_past_fork(wt, base):
-    """Whether the branch's net change since its fork from BASE holds a path outside the seed's (a brief, a
-    blueprint): the build a retry resumes. Unreadable reads as not built, so the committed-nothing gate stays."""
-    with contextlib.suppress(v.Refused, OSError, subprocess.TimeoutExpired):
-        return bool(v.git(wt, "diff", "--name-only", base + "...HEAD", "--", ".",
-                          ":(exclude)docs/handoff", ":(exclude)docs/blueprints").strip())
-    return False
-
-
 def report_fence(state, cli, origin):
     """Recheck scope before a PR read, without inspecting an ended worktree."""
     why, fields = v.buildercoin.rotation_gate(state["repo"])
@@ -2402,7 +2394,8 @@ def run(a):
                 raise held
 
         def build_turn(prompt):
-            result = model_turn(prompt)
+            """The prompted turn, and its continuation's refusal (None when none was refused)."""
+            result, before = model_turn(prompt), None
             # a turn that ended on its own background work: continued once, in this conversation (vendor-foreground;
             # FOREGROUND's header). Keyed by the prompted turn, one per round's prompt, never by `rounds`, which the
             # docs lane's reset repeats. Its work is committed and pushed first, as a finished turn's is, and a
@@ -2453,7 +2446,7 @@ def run(a):
                         # main; a vendor or limits refusal before the cap judges the first turn
                         if isinstance(ex, subprocess.TimeoutExpired) or deadline - time.monotonic() <= 0:
                             raise
-                        state["turn_pid"] = None
+                        state["turn_pid"], before = None, ex
                         state["continued"][key]["failed"] = str(ex)[:300]
                         # what the cut continuation half-wrote is never committed as the first turn's work: main never
                         # commits a failed turn's edits (round 2's second review). Back to the head pushed after the
@@ -2480,6 +2473,7 @@ def run(a):
             commit_dirty()
             push()
             checkpoints.completed()
+            return before
 
         def merge_turn(prompt, seconds, started=None):
             """merge_run's runner on a builder row (D1-B): one fresh turn of the build's own CLI and model on the open
@@ -2905,7 +2899,7 @@ def run(a):
             # the branch, and the loop goes on from its check, which now reads CI's verdict (green: its review; red: its
             # fix round)
             wake_resume = bool(state.get("vendor_wake"))
-            resuming = (retry_resume or limit_resume or pending_resume or wake_resume) and built_past_fork(wt, "origin/" + main)
+            resuming = (retry_resume or limit_resume or pending_resume or wake_resume) and vendorhandover.built_past_fork(wt, "origin/" + main)
             if resuming and retry_resume:
                 prompt += ("\n\nThe build is already on this branch: the run before committed it and failed later, in "
                            "its check and review loop. Read what the branch holds, finish what the brief still asks and "
@@ -2942,9 +2936,9 @@ def run(a):
                     rwhy = v.preflight(rcli, v.model_for(rcli), "high", wt, review=True)
                     if vendorreview.spent(rwhy):
                         raise v.LimitStop(rwhy)
-            build_turn(prompt)
+            refused = build_turn(prompt)
             if v.git(wt, "rev-parse", "HEAD") == base_tip and not resuming and not restored:
-                raise v.Refused("the builder committed nothing: " + (state.get("last_answer") or "")[-300:])
+                raise vendorhandover.no_commit(state.get("last_answer"), refused, unread=resuming is None)
             n = 0
             diverged = False   # an exit 5 ended the record diverging itself: no end after the loop
             # The configured cap can change while a check, review or fix turn runs. A pass with no review (finish
@@ -3000,7 +2994,6 @@ def run(a):
                                 outcome, why = "held", "docs-only check repair left unresolved review findings"
                                 break
                         elif not finish_only:
-                            import vendorhandover
                             state["docs_lane"] = vendorhandover.docs_lane(wt, v.git(wt, "rev-parse", "HEAD"))
                             state["review_mode"] = "docs_only"
                         outcome, why, exit_code = "clean", "check clean; the review is /finish's", 0

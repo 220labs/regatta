@@ -4,6 +4,7 @@ The queue transports data only. No path supplied by the builder is a write
 destination, and importing evidence never grants review credit by itself.
 """
 import fcntl
+import contextlib
 import json
 import os
 import re
@@ -12,11 +13,42 @@ import sys
 import tempfile
 from pathlib import Path
 
+import holdcode
+
 HERE = Path(__file__).resolve().parent
 # the hand-over's queue put: `fresh` alone may wait 45 s on the hosts clone's lock and 30 s on its fetch
 ENQUEUE_TIMEOUT = 300
 MAX_BYTES = 2 * 1024 * 1024
 FINISH_ONLY_RE = re.compile(r"(?mi)^[ \t*>_-]*review[*_]*:[*_ \t]*finish only")
+
+
+def no_commit(answer, refused=None, unread=False):
+    """What a fresh turn that left HEAD unchanged raises (noop-build-split S1). A turn that ran to its end needs
+    inspection, never a retry: `no-commit`, its answer quoted whole-scanned. Two ends are no such turn and keep main's
+    roads: REFUSED, a continuation the limits or the vendor refused (a LimitStop keeps the limit road, any other
+    fails and retries), and UNREAD, a resume whose built_past_fork could not read the branch (fails and retries)."""
+    import vendorlib as v
+    if isinstance(refused, v.LimitStop):
+        return refused
+    if refused is not None:   # a plain Held too (a stale limits reading, a fence change): main's failure, retried
+        return v.Refused("the builder committed nothing; its continuation was refused: " + str(refused)[:300])
+    if unread:
+        return v.Refused("the builder committed nothing, and the branch's build could not be read for a resume")
+    excerpt = holdcode.park_why(answer, "[withheld]", limit=120) if str(answer or "").strip() else "[none]"
+    held = v.Held('the builder committed nothing; answer: "%s"' % excerpt)
+    held.code = "no-commit"
+    return held
+
+
+def built_past_fork(wt, base):
+    """Whether the branch's net change since its fork from BASE holds a path outside the seed's (a brief, a
+    blueprint): the build a retry resumes. Unreadable is None (falsy: the turn is told nothing), which no_commit
+    reads as a failure to retry, never a no-commit hold."""
+    import vendorlib as v
+    with contextlib.suppress(v.Refused, OSError, subprocess.TimeoutExpired):
+        return bool(v.git(wt, "diff", "--name-only", base + "...HEAD", "--", ".",
+                          ":(exclude)docs/handoff", ":(exclude)docs/blueprints").strip())
+    return None
 
 
 def _load_source(name, path):

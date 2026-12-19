@@ -2590,6 +2590,74 @@ class VendorEndTests(unittest.TestCase):
         with patch.object(self.q, "free_fields", return_value={"running_on": None, "freed_at": 20}):
             return self.q.vendor_end_op("shop/build", e, rec, "/unused", "laptop", "fleet:shop/build")
 
+    def test_no_commit_hold_survives_supervisor_and_sweep_without_requeue(self):
+        for supervisor in (False, True):
+            for ledger in (False, True):
+                with self.subTest(supervisor=supervisor, ledger=ledger):
+                    root = Path(tempfile.mkdtemp(dir=T))
+                    e = dict(self.entry(), repo=str(root))
+                    if ledger:
+                        e.update(job_id="no-commit-job", step=1, lease_n=1, history=[])
+                    entries = {"shop/build": e}
+                    rec = self.record(repo=str(root), outcome="held", hold_code="no-commit",
+                                      failure_class="unfinished", retry_vendor=False, retry_claude=False,
+                                      end_reason='the builder committed nothing; answer: "holds a confidential scope name"')
+                    if supervisor:
+                        path = root / "vendor.json"
+                        path.write_text(json.dumps(rec))
+                        store = SimpleNamespace(name="fixture", offline=False, view=lambda: (entries, False),
+                            do=lambda batch, message: [self.q.apply_op(entries, x)[1] for x in batch])
+                        with patch.object(self.q, "stores", return_value=[]), patch.object(self.q, "_HOST", None), \
+                                patch.object(self.q, "host_name", return_value="laptop"), \
+                                patch.object(self.q, "find", return_value=[(store, "shop/build", e, False)]), \
+                                patch.object(self.q, "park_card"), contextlib.redirect_stdout(io.StringIO()):
+                            self.assertEqual(self.q.main(["ended", "--repo", str(root), "--branch", e["branch"],
+                                "--session", "first", "--vendor-record", str(path),
+                                "--outcome", "failed", "--cls", "unknown", "--park"]), 0)
+                    else:
+                        self.sweep_dead_vendor(entries, rec, at=rec["ended"] + self.q.SWEEP)
+                    self.assertEqual(e["outcome"], "held")
+                    self.assertNotIn("vendor_retries", e)
+                    if ledger:
+                        self.assertEqual(e["state"], self.q.PARKED)
+                        self.assertEqual((e["history"][-1]["code"], e["history"][-1]["cls"]),
+                                         ("no-commit", "unfinished"))
+                        self.assertIsNone(e["park"]["wake"])
+                    else:
+                        self.assertEqual(e["state"], "ended")
+
+    def test_no_commit_excerpt_scans_whole_answer_before_clipping(self):
+        hand = self.runner.vendorhandover
+        self.assertEqual(hand.holdcode.ROWS["no-commit"], {"road": "owner", "wake": None})
+        with patch.object(hand.holdcode, "_credentials", return_value=[]), \
+                patch.object(v.common, "read_registry", return_value=({"scopes": {
+                    "qz-sealed": {"confidential": True}}}, False)):
+            self.assertIn('[withheld]', str(hand.no_commit("x" * 300 + "qz-sealed")))
+            self.assertIn('answer: "first second"', str(hand.no_commit("first\nsecond")))
+        for answer, creds, registry in (("x" * 300 + " api_" + "key=synthetic-value", ["shape"], ({}, False)),
+                                        ("safe", None, ({}, False)), ("safe", [], (None, True))):
+            with patch.object(hand.holdcode, "_credentials", return_value=creds), \
+                    patch.object(v.common, "read_registry", return_value=registry):
+                self.assertIn('[withheld]', str(hand.no_commit(answer)))
+        # The queue fences the whole end reason itself, the quoted answer included, under the real credential scan.
+        leaky = 'the builder committed nothing; answer: "' + "x" * 130 + " sk-" + "x" * 24 + '"'
+        with patch.object(v.common, "read_registry", return_value=({"scopes": {}}, False)):
+            self.assertEqual(self.q.vendor_hold_words(self.record(outcome="held", hold_code="no-commit",
+                                                                  end_reason=leaky)), ("no-commit", "no-commit"))
+            self.assertIn('answer: "[none]"', str(hand.no_commit("  \n ")))   # nothing said is no redaction
+
+    def test_no_commit_keeps_mains_roads_for_a_refused_continuation_and_an_unread_resume(self):
+        hand = self.runner.vendorhandover
+        refused = v.LimitStop("usage limit")
+        self.assertIs(hand.no_commit("Running the suites now", refused), refused)   # the limit road, never a hold
+        fenced = hand.no_commit("Running the suites now", v.Held("owner's fence: limits unknown"))
+        self.assertNotIsInstance(fenced, v.Held)   # a plain Held continuation refusal fails and retries, as on main
+        self.assertEqual(hand.holdcode.code_of("failed", str(fenced)), "sandbox")
+        unread = hand.no_commit("Nothing left to add.", unread=True)
+        self.assertIsInstance(unread, v.Refused)
+        self.assertNotIsInstance(unread, v.Held)   # fails and retries, as main did
+        self.assertIsNone(hand.built_past_fork(Path(tempfile.mkdtemp(dir=T)), "origin/main"))   # no repo: unread
+
     def test_a_pinned_entrys_retry_keeps_its_pin_through_the_real_free(self):
         # node-builder-fixes' fault 4 (a pinned vendor build's retry lost its host, pin and needs): the retry is the
         # entry itself, freed by the real free_fields, which judges no typed or login pin
@@ -2829,7 +2897,7 @@ class VendorEndTests(unittest.TestCase):
                 self.assertEqual(current["state"], "waiting")
 
     def sweep_dead_vendor(self, entries, rec, rescued=(), cards=None, *, at=100):
-        store = SimpleNamespace(name='fixture', offline=False, entries=lambda: entries,
+        store = SimpleNamespace(name='fixture', offline=False, entries=lambda: entries, view=lambda: (entries, False),
             do=lambda ops, message: [self.q.apply_op(entries, op)[1] for op in ops])
         ctx = SimpleNamespace(launchctl='fixture')
         values = dict(primary_ff_soon=None, drop_leaks=None, vendor_tend=rescued if hasattr(rescued, 'why') else set(rescued),
@@ -4627,7 +4695,7 @@ sys.exit(m.main())
         self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "step one").returncode, 0)
         d = self.state(); d.update(vendor_retry_why="agy turn timed out"); self.record.write_text(json.dumps(d))
         r = self.launch(NO_COMMIT="1", BUILD_ANSWER="Nothing left to add.")
-        s = self.state(); self.assertEqual(s["outcome"], "failed", r.stdout + r.stderr)
+        s = self.state(); self.assert_no_commit_hold(r, s)
         self.assertIn("committed nothing", s["end_reason"])
         self.assertFalse(s["built"])
         self.assertNotIn("The build is already on this branch", self.calls()[0]["prompt"])
@@ -4636,16 +4704,42 @@ sys.exit(m.main())
         self.small_seed()
         d = self.state(); d.update(vendor_retry_why="agy turn timed out"); self.record.write_text(json.dumps(d))
         r = self.launch(NO_COMMIT="1", BUILD_ANSWER="I cannot do this.")
-        s = self.state(); self.assertEqual(s["outcome"], "failed", r.stdout + r.stderr)
+        s = self.state(); self.assert_no_commit_hold(r, s)
         self.assertIn("committed nothing", s["end_reason"])
         self.assertNotIn("The build is already on this branch", self.calls()[0]["prompt"])
 
-    def test_a_turn_that_commits_nothing_is_a_failure(self):
-        r=self.launch(NO_COMMIT="1",BUILD_ANSWER="I cannot do this.")
-        s=self.state(); self.assertEqual(s["outcome"],"failed",r.stdout+r.stderr)
-        self.assertIn("committed nothing",s["end_reason"]); self.assertTrue(s["retry_vendor"])
+    def assert_no_commit_hold(self, result, state):
+        self.assertEqual((result.returncode, state["outcome"], state["hold_code"], state["failure_class"]),
+                         (1, "held", "no-commit", "unfinished"), result.stdout + result.stderr)
+        self.assertFalse(state["retry_vendor"] or state["retry_claude"] or state["built"])
+        self.assertEqual(state["rounds"], 0)
+        self.assertEqual([c["mode"] for c in self.calls()], ["build"])
+
+    def test_a_turn_that_commits_nothing_is_held(self):
+        answer = "No further changes are required; holds a confidential scope name"
+        r=self.launch(NO_COMMIT="1",BUILD_ANSWER=answer)
+        s=self.state(); self.assert_no_commit_hold(r, s)
+        self.assertEqual(s["last_answer"], answer)
+        self.assertIn('answer: "' + answer + '"', s["end_reason"])
         self.assertEqual(s["launcher_commits"],0)
-        self.assertEqual([c["mode"] for c in self.calls()],["build"])
+
+    def test_a_refused_continuation_over_no_commit_fails_and_retries(self):
+        # the first turn ended on its own work and committed nothing; its continuation the vendor refused is main's
+        # failure, retried on its arm, never a no-commit hold (noop-build-split S1's build review)
+        r = self.launch(NO_COMMIT="1", WAIT_ANSWER=self.OWN_WAIT, FAIL_CONTINUE="1")
+        s = self.state()
+        self.assertEqual((r.returncode, s["outcome"]), (1, "failed"), r.stdout + r.stderr)
+        self.assertNotEqual(s.get("hold_code"), "no-commit")
+        self.assertTrue(s["retry_vendor"])
+        self.assertIn("failed", s["continued"]["1"])
+
+    def test_no_commit_sensitive_answer_is_withheld(self):
+        answer = "x" * 300 + " sk-" + "x" * 24
+        r = self.launch(NO_COMMIT="1", BUILD_ANSWER=answer)
+        s = self.state(); self.assert_no_commit_hold(r, s)
+        self.assertEqual(s["last_answer"], answer)
+        self.assertIn('answer: "[withheld]"', s["end_reason"])
+        self.assertNotIn("sk-", s["end_reason"])
 
     def test_uncommitted_turn_is_committed_by_the_launcher(self):
         (self.wt/".gitignore").write_text("ignored.tmp\n")
