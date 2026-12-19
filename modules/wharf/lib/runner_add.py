@@ -43,8 +43,8 @@ def format_gb(n: object) -> str:
 def parse_host_limits(lines: list[str]) -> dict[str, tuple[int, str, str, str | None]]:
     """Strict host policies: an explicit unit ceiling, per-container CPU/memory caps and, where the line ends
     `,work=<n>g|m`, the size of the tmpfs the job work dir lives in (None without: the work dir stays on disk).
-    The tmpfs is charged to the container's memory cgroup, so it must sit below the line's memory and leave the
-    job's processes room; 256m at least."""
+    The tmpfs is charged to the container's memory cgroup, so it must sit below the line's memory (the rest is the
+    job's processes'); 256m at least."""
     policies = {}
     for raw in lines:
         line = raw.strip()

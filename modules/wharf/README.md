@@ -236,10 +236,12 @@ A stop or restart empties it, which the runner, a fresh container for every job,
 A line without `work=`, and an unlisted host, keep the work dir on disk: there is no default.
 Like the caps, it reaches a runner at its next install; `--runner check` runs its cases with the same tmpfs, and its
 mount case takes a tmpfs at the work dir as the container's own only when the unit's `Tmpfs=` declares it and the
-mount reads that size; any other mount there, a host tmpfs's root bound there included, still fails. What a step
+mount reads that size; any other mount there (a disk, or a host tmpfs of another size; podman refuses a
+second mount at the `Tmpfs=` destination) still fails. What a step
 writes outside the work dir (`/tmp`, the runner user's home `/runner`) and the runner's `_diag` logs stay in the
 container's writable layer, on disk, until the container exits. Quadlet's `Tmpfs=` key needs podman 4.5 or later
-(4.4's generator refuses the unit); the nodes run 4.9.
+(4.4's generator refuses the unit), so install and add refuse `work=` on a host whose podman is older, before any
+token; the nodes run 4.9.
 
 Guest provisioning loads cifence through its own `cifence.service`, which replaces only the `inet cifence`
 table. It never loads or reloads the host's `/etc/nftables.conf`: Ubuntu's starts with `flush ruleset`, which

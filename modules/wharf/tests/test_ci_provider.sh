@@ -4319,7 +4319,7 @@ D="$FAKE_SSH"
 echo "podman $*" >> "$D/podman"
 key() { printf '%s' "$1" | tr '/:' '__'; }
 case "$1" in
-  --version) [ -e "$D/nopodman" ] && exit 127; echo "podman version 4.9.3" ;;
+  --version) [ -e "$D/nopodman" ] && exit 127; echo "podman version $(cat "$D/podmanver" 2>/dev/null || echo 4.9.3)" ;;
   unshare) [ -e "$D/nopodman" ] && exit 127; [ -e "$D/nouserns" ] && exit 1
     if [ "$2" = test ]; then shift; exec "$@"; fi
     echo "         0       1000          1"
@@ -7129,6 +7129,15 @@ PY
   grep -qxF 'Tmpfs=/runner/actions-runner/_work:rw,exec,nosuid,nodev,size=512m,mode=1777' "$UNITS/ci-runner-box-a-3.container"
   check "$?" "0" "…its quadlet keeps the job work dir in a 512m tmpfs"
   check "$(grep -c '^Tmpfs=' "$UNITS/ci-runner-box-a-2.container")" "0" "…one installed under a policy without work= has none"
+  # a podman below 4.5 has no Tmpfs= key (its generator drops the unit): work= refused there before a token
+  echo 4.4.1 > "$T/ssh/podmanver"; : > "$T/gh/calls"
+  rc=0; FAKE_NPROC=12 FAKE_PHYS_CORES=1 FAKE_RAM_BYTES=25232932864 \
+    PATH="$AD/bin:$PATH" python3 "$AD/runadd.py" "$CP" "$AD/fake-linux.tar.gz" "$R" --runner install --host box-a --name box-a --labels self-hosted,Linux --instance 4 > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "host policy with work= on podman 4.4: refused"
+  grep -qF "box-a's podman is below 4.5, and its policy's work=512m" "$T/out"; check "$?" "0" "…naming the podman floor and the policy's work="
+  check "$(grep -c 'registration-token' "$T/gh/calls")" "0" "…before any token"
+  check "$(test -f "$UNITS/ci-runner-box-a-4.container" && echo written || echo none)" "none" "…and no unit written"
+  rm -f "$T/ssh/podmanver"
   rm -f "$(cfg_own wharf/ci-runner-host-limits)"
 
   unset T_GH_RUNNERS AD_LOG AD_DL AD_MACBIN AD_LINBIN AD_GHOME AD_GETC AD_MACHOME AD_USER_SYSTEMCTL REGATTA_SSH_CONFIG REGATTA_CI_SSH_KEY

@@ -746,9 +746,11 @@ TimeoutStartSec=300
 WantedBy=default.target
 """
 # The job work dir in RAM: the runner is configured `--work _work` from /runner/actions-runner (RUNNER_ENTRY). exec,
-# as podman's tmpfs default is noexec and Actions writes and runs each step's script under _work/_temp; mode 1777, as
+# as podman's tmpfs default is noexec and a job execs the checkout's own tools by path (a suite's bin/ scripts
+# through their #!) and whatever the tool cache _work/_tool installs; mode 1777, as
 # the mount is made before the entry runs as the runner user. Quadlet's Tmpfs= key needs podman 4.5 or later (4.4's
-# generator refuses the whole unit as an unsupported key); the nodes run 4.9
+# generator refuses the whole unit as an unsupported key: install and add refuse work= there, need_tmpfs); the nodes
+# run 4.9
 RUNNER_WORK_DIR = "/runner/actions-runner/_work"
 RUNNER_WORK_TMPFS = "\nTmpfs=" + RUNNER_WORK_DIR + ":rw,exec,nosuid,nodev,size=%s,mode=1777"
 # --runner check's cases (free CI S6), run by python3 in a container of the runner's image with the unit's own
@@ -3082,6 +3084,12 @@ sha_ok() {   # by what the host has, never its name: a Mac's shasum, and a Linux
 # id alone the image's runner user cannot exist); a rootless network helper; linger, so the unit runs with no
 # login; the user instance. Read as the effect (the namespace's maps) where there is one
 idmap() { m=$(podman unshare cat "/proc/self/$1" 2>/dev/null || true); printf '%s\n' "$m" | grep -c . || true; }
+# a podman below 4.5, whose quadlet generator refuses the whole unit for its Tmpfs= key (the job work dir in RAM, a
+# host policy's work=): false where podman is absent (lacks names that) or its version does not read
+podman_old() {
+  podman --version 2>/dev/null | awk '{ n = split($NF, v, "."); if (n >= 2 && v[1] ~ /^[0-9]+$/ && v[2] ~ /^[0-9]+$/ &&
+    (v[1] + 0 < 4 || (v[1] + 0 == 4 && v[2] + 0 < 5))) old = 1 } END { exit !old }'
+}
 lacks() {
   [ "$system" = Linux ] || return 0
   if ! podman --version >/dev/null 2>&1; then echo "lacks podman"
@@ -3415,6 +3423,7 @@ probe)
   if [ -n "${noimage:-}" ]; then echo noimage; fi
   lacks
   mac_lacks
+  if [ "$system" = Linux ] && podman_old; then echo podman_old; fi
   ;;
 install)
   if [ "$system" = Linux ]; then linux_install; exit 0; fi
@@ -3738,7 +3747,8 @@ class Probe:
 
     def __init__(self, done, arch, system, other, lacks=(), noimage=False, room=False, held=False,
                  pending=False, own=None, cpus=None, phys_cpus=None, mem_bytes=None, units=0,
-                 unit_names=(), repo_instances=(), mac_guest=False, units_read=True):
+                 unit_names=(), repo_instances=(), mac_guest=False, units_read=True, podman_old=False):
+        self.podman_old = podman_old   # a Linux host's podman below 4.5: no Tmpfs= key, so no work= (need_tmpfs)
         self.units_read = units_read   # False: a Linux login's unit count unread, so no R6 verdict rests on it
         self.mac_guest = mac_guest   # a VM on a Mac: R6 needs its Mac parent's capacity too
         self.done, self.arch, self.system, self.other, self.lacks = done, arch, system, other, list(lacks)
@@ -3802,7 +3812,7 @@ def configured(s, t):
                  own=next((l[4:] for l in lines[1:] if l.startswith("own ")), None), cpus=cpus,
                  phys_cpus=phys_cpus, mem_bytes=mem_bytes, units=units or 0, unit_names=unit_names,
                  mac_guest="mac_guest" in lines[1:],
-                 repo_instances=tuple(repo_instances), units_read=units_read)
+                 repo_instances=tuple(repo_instances), units_read=units_read, podman_old="podman_old" in lines[1:])
 
 
 def mac_lacks(probe, host):
@@ -3817,6 +3827,16 @@ def mac_lacks(probe, host):
 # What wharf's bin/runner-user gives a Linux node's runner login, as root, in one run; the rest of LACKS stays a
 # step of the owner's, named in full (node-runner-user, 2026-11-05: the hand-made sudo script became that one line)
 RUNNER_USER_GIVES = ("podman", "uidmap", "subuids", "network", "linger", "user-systemd")
+
+
+def need_tmpfs(probe, host, work):
+    """A host policy's work= on a Linux host whose podman is below 4.5, refused before a token: its quadlet generator
+    drops a unit with a Tmpfs= key, so a fresh install would register a runner with no unit and a reinstall over an
+    active one would report success while the next reload loses it (the landing review, 2026-12-18)."""
+    if work and probe.system == "Linux" and probe.podman_old:
+        raise Refusal("%s's podman is below 4.5, and its policy's work=%s keeps the job work dir in a tmpfs that "
+                      "quadlet's Tmpfs= key declares, a key podman 4.5 added: upgrade podman there, or drop work= "
+                      "from its wharf/ci-runner-host-limits line; nothing minted" % (host, work))
 
 
 def refuse_lacks(probe, host):
@@ -4044,7 +4064,7 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
         if dry:
             print("would: over ssh in %s, run python3 in a container of localhost/%s with the unit %s.service's own "
                   "options (its --cpus and --memory, the state volume read-only, no capability, no new privileges): "
-                  "no /home, no mount but the volume (and the work dir's tmpfs), no socket, no gh or claude config, cpu.max "
+                  "no /home, no mount but the volume (and a work dir tmpfs where the unit's Tmpfs= declares one), no socket, no gh or claude config, cpu.max "
                   "and memory.max the "
                   "unit's cap, none of the host's listeners on any of its addresses nor 169.254.169.254:80 reached, "
                   "github.com:443 reached; and the bake: Node 22, the claude CLI and the quality tools at this repo's "
@@ -4183,6 +4203,7 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
             raise Refusal("%s holds a runner already (%s): %s, so a suite never starves its sessions; "
                           "nothing minted" % (host, other, cap))
         refuse_lacks(probe, host)
+        need_tmpfs(probe, host, work)
         for line in mac_lacks(probe, host):
             print("  ⚠ " + line)
         if linux:
@@ -4655,6 +4676,7 @@ def add_on_host(repo: str, s: str, host: str, count: int, dry: bool,
         raise Refusal("%s is %s, not Linux: `--runner add --host` installs rootless Linux containers only"
                       % (host, probe.system))
     refuse_lacks(probe, host)
+    need_tmpfs(probe, host, work)
     inventory = check_runner_capacity(host, probe, count, limits[1], inventory_host=_inventory_host, unit_cap=unit_cap)
     target_units = len(inventory["runners"]) + count
     runners, error = runners_of(s, complete=True)
