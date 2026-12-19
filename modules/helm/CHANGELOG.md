@@ -4,8 +4,8 @@
 
 - topic-re-mirrors-backup (2026-12-18): `helm send --text` judges its topic by pickup's own pattern, read through
   wharf-runs' blueprintlib (`lib/topicname.py`), never a copy: sendlib's had kept refusing only `-raw`, so a send could
-  seed a topic ending `-prerebase` that `pickup seeds` skips. A backup-named `--topic` is refused, saying why, before
-  anything is seeded. tests/test_helm.sh has the case.
+  seed a topic ending `-prerebase` that `pickup seeds` skips. A backup-named topic, given by `--topic` or taken from
+  the text, is refused, saying why, before anything is seeded. tests/test_helm.sh has the cases.
 - queue-issues S3: `helm issues pass` writes each job's queue lines as one comment per pass under its San Francisco
   day's issue, keeping each moves file's cursor and index order (a cross-host claim after its put) and skipping
   guarded repos, checked against one validated scope registry snapshot. Queue text links and mentions nothing: Markdown

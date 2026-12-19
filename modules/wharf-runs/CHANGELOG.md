@@ -3,11 +3,13 @@
 ## Unreleased
 
 - topic-re-mirrors-backup (2026-12-18): pickup's seed-topic pattern lives in one file, `lib/topicname.py`
-  (BACKUP_SUFFIX, BACKUP_NAME, TOPIC_RE), which pickup, `bin/door.py`, `bin/blueprintlib.py` (SEED_TOPIC_RE) and
-  `libexec/tidy` (FIX_TOPIC_RE) import. The three copies had kept refusing only `-raw` after pickup's grew the backup
-  suffixes (-prerebase, -pre-reset, -local-pre-reset, -stale-<sha>), so the door admitted a backup-named seed and a
-  blueprint's claude-code step could carry one that `pickup seeds` then skips by name. tests/test_door.sh: the door
-  leaves `foo-prerebase` to pickup's own refusal, and no reader keeps a copy.
+  (BACKUP_SUFFIX, BACKUP_NAME, TOPIC_RE, and SHAPE_RE, the shape alone), which pickup, `bin/blueprintlib.py`
+  (SEED_TOPIC_RE) and `libexec/tidy` (FIX_TOPIC_RE) import. Their copies had kept refusing only `-raw` after pickup's
+  grew the backup suffixes (-prerebase, -pre-reset, -local-pre-reset, -stale-<sha>), so a blueprint's claude-code
+  step could carry a topic that `pickup seeds` then skips by name. `bin/door.py` reads SHAPE_RE, as wide as the fence
+  guard's door shape: a backup-named seed the guard passes as the door goes through it, and pickup refuses it inside
+  the node, the caller seeing the door's phrase (refused on pickup's open road instead, it fetched in the scope's repo
+  and its words reached the outside caller). tests/test_door.sh has both, and no reader keeps a copy.
 - builder-key-hint (2026-12-18): Mac builder-host's missing sink-key hints resolve the owner's shared `.env`
   links and name the per-host sibling when present, falling back to the original shared path. Both make and
   check use the same hint; file contents and stdin key ingestion are unchanged.

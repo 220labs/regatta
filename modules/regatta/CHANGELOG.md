@@ -7,7 +7,9 @@
   the two can differ, and `set`/`unset` (`--with-builders`, a builder row named by `--on`, a preset) wrote a line the
   builder never read, while the drift check compared the wrong line. Each builder row's `wharf-runs/host` is read
   first (in the drift check, in the same ssh as the key's layers); a differing name is said on stderr, and the trial,
-  the read-back and the drift compare ask the reader under it. tests/limit.sh has the case.
+  the read-back and the drift compare ask the reader under it. A line an older `limit` left under the fleet name is
+  taken away in the same `set` or `unset`, said on stderr (a preset leaves it): left, it would become what the
+  builder reads once the rename completes. tests/limit.sh has the case.
 - `limit`: a change to a host's owner row no longer misses its builder rows silently (limit-builder-rows). After a
   `set` or `unset`, each builder row (`<host>-gpt`, `<host>-agy`, or a legacy `-codex`, `-antigravity` row the fleet has not moved yet: the core's builder row table, bar claude's reserved `-cc`)
   that reads another value for the same key and word is named on stderr with its value, its last change (when, by whom,
