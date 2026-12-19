@@ -3382,9 +3382,11 @@ has "$T/out" "started: claude is running $NB (opus high) in screen run-repo-step
 check "$([ -f "$O" ] && echo kept || echo gone)" "gone" "  this session's lock freed"
 check "$(git --git-dir="$T/origin.git" rev-parse $NB)" "$(git -C "$W" rev-parse HEAD)" "  the branch on origin at this commit"
 has "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.[0-9]*.plist)" "<string>$NB</string>" "  scheduled through launchd"
+PRE2=$(git -C "$W" rev-parse HEAD)
 echo y > "$W/work"; git -C "$W" add work; git -C "$W" commit -qm "step 2 work"
 nx > "$T/out" 2>&1; check "$?" "2" "work committed after the brief: refused, the next run would redo this step"
 has "$T/out" "work was committed after docs/handoff/2026-10-04-step.md (work)" "  naming what came after"
+git -C "$W" reset -q --hard "$PRE2"   # leave the shared step worktree clean for later parts in a whole-file run
 "$B/dispatch" $NB --repo "$T/repo" --next --at "$FUT 04:10" 2>/dev/null; check "$?" "2" "--next with --at is refused"
 git -C "$T/repo" update-ref refs/heads/claude/laptop/2026-10-04-bare main
 "$B/dispatch" claude/laptop/2026-10-04-bare --repo "$T/repo" --next 2>"$T/out"; check "$?" "2" "--next without a committed brief is refused"
@@ -5858,7 +5860,7 @@ check "$(qget repo--demo state claimed_by)" "claimed laptop" "  past it, another
 qreset
 fi
 NB=claude/laptop/2026-10-04-step
-# a fresh brief, committed last: the suite's earlier --next cases left work after the old one
+# a fresh brief for the queue-on --next cases
 if part_on 1; then
 rm -f "$W/scratch"; echo "# step 3 brief" > "$W/docs/handoff/2026-10-04-step.md"
 git -C "$W" add docs; git -C "$W" commit -qm "step 3 brief"; own sess-A
