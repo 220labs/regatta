@@ -71,7 +71,9 @@ try:   # no core, or one whose config fails its import: not the door's, and the 
     import common  # noqa: E402
 except ImportError:
     common = None
-from topicname import TOPIC_RE  # noqa: E402 — pickup's own, backup names refused (lib/topicname.py)
+# The shape alone, never pickup's backup refusal: the guard passes a backup-named topic as the door, so the door must
+# take it too and let pickup refuse it inside the node (lib/topicname.py says why).
+from topicname import SHAPE_RE as TOPIC_RE  # noqa: E402
 
 DOOR_ENV = "REGATTA_DOOR"
 NOT_MINE = 75
@@ -182,6 +184,7 @@ def refuse(why):
 SEED_WHY = [("is already open as", "the topic is open there already: pick another"),
             ("is not on the worktree workflow", "the repo is not on the worktree workflow"),
             ("a seed topic is", "the topic's shape: 3–40 characters of a-z, 0-9 and -"),
+            ("may not end as a backup branch's name", "the topic ends as a backup branch's name does (-raw, -prerebase, -pre-reset, -stale-…): pick another"),
             ("as written — nothing to seed", "the same brief is on its main already"),
             ("no local main", "the repo has no local main"),
             ("seed: git ", "a git step failed"),

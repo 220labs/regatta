@@ -110,20 +110,21 @@ has "$T/out" "seeded claude/laptop/$TODAY-delta in demo — docs/handoff/" "  wi
 
 echo "a backup's name as the topic (logbook #3040): one pattern, pickup's, in every reader"
 nlog=$(ls "$DOORLOGS" | wc -l | tr -d ' ')
-check "$(door seed "$STAND" seed foo-prerebase --file "$T/brief.md" --no-start --repo "$IN")" 75 \
-  "the door takes no seed topic pickup refuses (-prerebase): not its shape, so the tool's own road judges it"
-check "$(S seed foo-prerebase --file "$T/brief.md" --no-start --repo "$IN")" 1 "  pickup seed foo-prerebase into the scope: refused"
-has "$T/err" "may not end as a backup branch's name does" "  in pickup's own words, never a door's child summary"
-check "$(ls "$DOORLOGS" | wc -l | tr -d ' ') $(git -C "$IN" for-each-ref refs/heads | grep -c prerebase)" "$nlog 0" "  no door log, no branch"
+check "$(S seed foo-prerebase --file "$T/brief.md" --no-start --repo "$IN")" 1 \
+  "pickup seed foo-prerebase into the scope from outside: the door takes the guard's shape, pickup refuses it inside the node"
+has "$T/err" "the topic ends as a backup branch's name does" "  saying why in the door's own words"
+hasnt "$T/err" "may not end as a backup branch's name does" "  never the tool's"
+check "$(ls "$DOORLOGS" | wc -l | tr -d ' ') $(git -C "$IN" for-each-ref refs/heads | grep -c prerebase)" "$((nlog + 1)) 0" "  its words kept in a door log, no branch"
 check "$(python3 - "$B" <<'PY'
 import sys
 from pathlib import Path
 b = Path(sys.argv[1])
 sys.path.insert(0, str(b))
 import door, blueprintlib, topicname   # door puts lib/ on the path, blueprintlib finds it itself
-out = [door.TOPIC_RE is topicname.TOPIC_RE, blueprintlib.SEED_TOPIC_RE is topicname.TOPIC_RE]
+# the door reads the shape alone, as wide as the guard, so pickup refuses a backup inside the node
+out = [door.TOPIC_RE is topicname.SHAPE_RE, blueprintlib.SEED_TOPIC_RE is topicname.TOPIC_RE]
 backups = ["foo-raw", "foo-prerebase", "foo-pre-reset", "foo-local-pre-reset-2", "foo-stale-abcdef0"]
-out.append(not any(r.match(t) for r in (door.TOPIC_RE, blueprintlib.SEED_TOPIC_RE) for t in backups))
+out.append(not any(blueprintlib.SEED_TOPIC_RE.match(t) for t in backups) and all(door.TOPIC_RE.match(t) for t in backups))
 out.append(all(r.match("foo-fix") for r in (door.TOPIC_RE, blueprintlib.SEED_TOPIC_RE)))
 probs = []
 blueprintlib._check_step({"id": "foo-prerebase", "provider": "claude-code"}, 0, probs)

@@ -13,4 +13,9 @@ import re
 
 BACKUP_SUFFIX = r"-(?:raw|prerebase|pre-reset|local-pre-reset|stale-[0-9a-f]{7,40})(?:-\d+)?$"
 BACKUP_NAME = re.compile(BACKUP_SUFFIX)
-TOPIC_RE = re.compile(r"^(?!.*%s)[a-z0-9][a-z0-9-]{2,39}$" % BACKUP_SUFFIX)   # 3–40 characters of a-z, 0-9 and -
+TOPIC_SHAPE = r"[a-z0-9][a-z0-9-]{2,39}"   # 3–40 characters of a-z, 0-9 and -
+# The shape alone, backups not refused: door.py's parse reads it, so the door stays at least as wide as the fence
+# guard's DOOR_SHAPES and a backup-named topic the guard lets through is refused by pickup inside the node, never on
+# pickup's open road for an outside caller (the landing review, 2026-12-18).
+SHAPE_RE = re.compile(r"^%s$" % TOPIC_SHAPE)
+TOPIC_RE = re.compile(r"^(?!.*%s)%s$" % (BACKUP_SUFFIX, TOPIC_SHAPE))
