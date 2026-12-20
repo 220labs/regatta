@@ -5166,8 +5166,8 @@ sys.exit(m.main())
         self.assertIn("## Build fix round", self.brief.read_text())
         calls = [json.loads(x) for x in (self.root / "park-dispatch.calls").read_text().splitlines()]
         args = ["claude/laptop/build", "--next", "--repo", str(self.repo)]
-        if not isinstance(self, AntigravityTests):
-            args += ["--harness", "codex"]
+        # A vendor cap keeps its harness: run-vendor's "antigravity" is dispatch's agy
+        args += ["--harness", "agy" if isinstance(self, AntigravityTests) else "codex"]
         self.assertEqual(calls, [[args, "-", state["session"]]])
         self.assertEqual(r.stdout.splitlines()[-1], state["cap_park"]["line"])
 

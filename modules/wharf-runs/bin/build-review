@@ -7413,8 +7413,10 @@ def park(wt, d, branch, repo, session, dry=False):
             # No builder coin: vendor fix rounds keep their harness; Claude and principal briefs run Claude.
             # A Cap park answer stays on its separate Claude road.
             args = [disp, branch, "--next", "--repo", repo]
-            agent = os.environ.get("REGATTA_BUILD_AGENT")
-            if agent in ("agy", "codex"):
+            # run-vendor exports REGATTA_BUILD_AGENT as the vendor's cli name ("antigravity"), while dispatch's
+            # --harness spells that arm "agy": an unmapped name never matched, and an agy cap's fix round ran on Claude
+            agent = {"agy": "agy", "antigravity": "agy", "codex": "codex"}.get(os.environ.get("REGATTA_BUILD_AGENT"))
+            if agent:
                 bl = _load_source("park_blueprintlib", str(HERE / "blueprintlib.py"))
                 tier = bl.brief_tier(text)
                 if not bl.principal(tier) and tier != bl.TIER_UNCLEAR:

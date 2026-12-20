@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- agy-fix-round-harness (2026-12-20): `build-review park`'s fix round keeps an Antigravity build on agy. run-vendor exports
+  `REGATTA_BUILD_AGENT=antigravity` (the cli name), park compared it with `agy`, so no `--harness` was passed and, with
+  `DISPATCH_ARM=-`, the fix round ran on Claude (bl-bug-3026, bl-bug-3122, bl-bug-2986 and gates-read-not-names all
+  ended at a vendor cap this way). `antigravity` (and `agy`) now map to `--harness agy`, `codex` to `--harness codex`,
+  tier conditions as before. `test_build_review.sh`'s antigravity case expects the harness, its principal-architect row
+  meets the principal gate with `antigravity`, and `test_vendor.py`'s Antigravity round-cap case expects `--harness agy`.
 - evolve-attended-ci-checks (2026-12-19): attended checks with declared CI refuse untargeted `--local`, `--full`
   and `--fresh` runs unless `--local-why TEXT` explains the local run. The flag selects local execution and logs a
   nonblank, single-line reason to stdout and the summary; such a run keeps its CI coverage metadata, and

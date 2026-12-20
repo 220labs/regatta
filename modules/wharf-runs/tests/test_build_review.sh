@@ -4204,17 +4204,19 @@ out=$(ASK_RC=1 CLAUDE_CODE_SESSION_ID=pk4 br park "$PW"); check "$?" "0" "a rela
 last=$(printf '%s\n' "$out" | tail -1)
 has "$last" "D2 in docs/handoff/2026-11-20-capdemo.md: the build review's cap park" "  its own WAITING line names the item and the doc"
 check "$(kind "$last")" "waiting" "  a closing line dispatch-rc ends the run on"
-# A vendor cap keeps its harness without drawing a builder coin; principal briefs still need Claude.
+# A vendor cap keeps its harness without drawing a builder coin (antigravity, run-vendor's cli name, as dispatch's agy);
+# principal briefs still need Claude.
 # Every row owns its branch and session so its park cannot reuse another row's receipt.
 for park_case in codex agy empty claude unknown antigravity padded principal-worker principal-architect principal-unclear; do
   park_agent="$park_case"; park_tier=worker; park_harness=
   case "$park_case" in
     codex|agy) park_harness=" --harness $park_case" ;;
+    antigravity) park_harness=" --harness agy" ;;   # run-vendor's REGATTA_BUILD_AGENT is the cli name; dispatch says agy
     empty) park_agent= ;;
     unknown) park_agent=other ;;
     padded) park_agent='codex ' ;;
     principal-worker) park_agent=codex; park_tier=principal-worker ;;
-    principal-architect) park_agent=agy; park_tier=Principal-architect ;;
+    principal-architect) park_agent=antigravity; park_tier=Principal-architect ;;   # the live word meets the principal gate
     principal-unclear) park_agent=codex; park_tier=principal ;;
   esac
   pkrepo "capharness-$park_case"
