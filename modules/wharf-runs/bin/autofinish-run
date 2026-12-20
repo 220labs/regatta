@@ -4099,7 +4099,7 @@ def landing(t, by, rule):
 # the module tools /finish names ("Where the tools are"), each with the verb where only one is meant
 FINISH_TOOLS = ("wharf-runs/bin/pickup", "wharf-runs/bin/check", "wharf-runs/bin/autofinish-run",
                 "wharf-runs/bin/rc-hosts", "keel/bin/keel", "keel/bin/paste-paths", "keel/bin/owed",
-                "atlas/bin/knowledge-commit", "wharf/libexec/pr", "wharf/bin/review-gate",
+                "atlas/bin/knowledge-commit", "wharf/libexec/pr", "wharf/libexec/pr rerun-red", "wharf/bin/review-gate",
                 "wharf-runs/bin/build-review covers", "wharf-runs/bin/main_red.py compare",
                 # the landing's own review loop (landing-fixes-in-run): its rounds and end, by the finish phase alone,
                 # never the build's record, which `covers` reads (build-review refuses a --phase given twice)
@@ -4114,7 +4114,8 @@ FINISH_TOOLS = ("wharf-runs/bin/pickup", "wharf-runs/bin/check", "wharf-runs/bin
                 # the cap's end (review-economy S2): its verdict, by the finish phase (`cap`'s prefix rule also matches it,
                 # and a build phase's call writes nothing: no cap action there)
                 "wharf-runs/bin/build-review cap-action * --phase finish",
-                "wharf/hooks/carried.py", "regatta/bin/regatta which", "helloworld/bin/helloworld check",
+                "wharf/hooks/carried.py", "regatta/bin/regatta which", "regatta/bin/regatta pr rerun-red",
+                "helloworld/bin/helloworld check",
                 # G4's pending board feedback in the landing's own worktree, as a dispatched run applies it at its start
                 "helm/bin/ask apply")
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- evolve-pr-rerun-owner (2026-12-20): `autofinish-run`'s `FINISH_TOOLS` now explicitly includes `wharf/libexec/pr
+  rerun-red` and `regatta/bin/regatta pr rerun-red`, so unattended landings pre-approve `/finish`'s one automatic CI
+  rerun under both `libexec/pr` and C1's `regatta pr` spellings without widening merge, close or stuck permissions.
+  `tests/test_autofinish_run.sh` has the case.
 - arm-no-row (2026-12-18): dispatch drops fresh and carried vendor arms when no builder row of that vendor
   carries the repo under the queue's berth rule (`dispatch-queue fresh --carry-only`). The sweep returns stranded
   legacy, resumed and owed vendor entries to Claude once, recording the reason in the queue's moves history and

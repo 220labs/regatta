@@ -260,11 +260,19 @@ for hold in (None, "ask"):
         if a in ("--allow", "--undeny"):
             print("%s %s %s" % (hold or "-", a, cmd[i + 1]))
 PY
-for r in "~/rg/modules/wharf/libexec/pr*" "python3 ~/rg/modules/keel/bin/keel*" "$HOME/rg/modules/wharf-runs/bin/check*" \
+for r in "~/rg/modules/wharf/libexec/pr*" "~/rg/modules/wharf/libexec/pr rerun-red*" \
+         "python3 $HOME/rg/modules/wharf/libexec/pr rerun-red*" \
+         "~/rg/modules/regatta/bin/regatta pr rerun-red*" \
+         "python3 $HOME/rg/modules/regatta/bin/regatta pr rerun-red*" \
+         "python3 ~/rg/modules/keel/bin/keel*" "$HOME/rg/modules/wharf-runs/bin/check*" \
          "python3 $HOME/rg/modules/wharf/hooks/carried.py*" "~/rg/modules/regatta/bin/regatta which*" \
          "~/rg/modules/wharf-runs/bin/build-review covers*" "$HOME/rg/modules/helm/bin/ask apply*"; do
   has "$T/rules" "- --allow Bash($r)" "  allowed in the regatta main checkout: $r"
 done
+has "$T/rules" "ask --allow Bash(~/rg/modules/wharf/libexec/pr rerun-red*)" "  held landings keep pr rerun-red allowed too"
+has "$T/rules" "ask --allow Bash(~/rg/modules/regatta/bin/regatta pr rerun-red*)" "  and regatta pr rerun-red on held landings"
+check "$(grep -c -F -- 'regatta/bin/regatta*' "$T/rules") $(grep -c -F -- 'regatta/bin/regatta pr*' "$T/rules")" "0 0" \
+  "  regatta pr is pre-approved for rerun-red alone, never whole (no merge, close or stuck)"
 check "$(grep -c -F -- 'build-review*' "$T/rules") $(grep -c -E -- 'build-review (round|end)\*' "$T/rules")" "0 0" "  build-review by its covers verb, never a build's round or end (TODO.md [second-review] D1-B)"
 for r in "~/rg/modules/wharf-runs/bin/build-review round * --phase finish*" "$HOME/rg/modules/wharf-runs/bin/build-review end * --phase finish*" \
          "~/rg/modules/wharf-runs/bin/build-review picks*" "~/rg/modules/wharf-runs/bin/build-review narrow*" \
