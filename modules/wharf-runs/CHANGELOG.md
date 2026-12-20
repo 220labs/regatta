@@ -82,6 +82,11 @@
   Missing/malformed limits preserve legacy behavior. Planning cases cover both formats, unknowns,
   invalid pairs, exact boundaries, project/live precedence and the architects' shared instructions.
 
+- token-login-first-row (2026-12-19): `yard-node up --node <node> --label <dir>=<label>` takes an existing login dir
+  that holds no credential (the default login dir included, and the settings files an earlier `up` wrote) when
+  account-tokens' `--vault-check` says the vault holds a token it can deliver to that node; it writes the walk row
+  `owed-token` and prints `owed login … — account-tokens deliver --label <label> --host <node>`. Once deliver writes
+  the token, the next `up` reads the dir signed in by the walk row's label and clears the mark.
 - review-reach (2026-12-19): the native review rubric owes reads in the build's own repository alone. A file outside
   it that the reviewer's sandbox refuses (another checkout the repo's code loads at run time) and a commit, branch or
   link the build intent cites that the clone does not hold (one a force push orphaned) are no missing read: the
