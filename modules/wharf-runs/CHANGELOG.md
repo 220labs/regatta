@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- park-land-on-green (2026-12-19, the owner's yes): `build-review park` gains a third road. A Claude build's loop that
+  ended at its cap with its last round's real findings all fixed (`left` an int 0) and its check green, no UNVERIFIABLE
+  S1 open and no armed hit on the round ref, lands instead of dispatching a fix round or asking a Cap park D-item: a
+  `land … by=park` trailer on the round ref (restarting the park budget and ending the step's count, its push best
+  effort as a Redesign? answer's is), `landed` on the record (gate's cap hold lifted), and the run marks the brief's
+  steps done and ends on the hand-over line, as on land as is. It comes ahead of the ceiling and the progress test.
+  The last round's fixes are unreviewed: /finish's review reads them, as covers vouches only for a clean loop. PR 1196
+  sat parked with 0 left and a green check because its park count failed to push. `--dry` says `would land: …`;
+  dispatch's build prompt names the road. A vendor's cap is unchanged (run-vendor has no hand-over after park).
+  `test_build_review.sh` and `test_dispatch.sh` cases.
 - evolve-pr-rerun-owner (2026-12-20): `autofinish-run`'s `FINISH_TOOLS` now explicitly includes `wharf/libexec/pr
   rerun-red` and `regatta/bin/regatta pr rerun-red`, so unattended landings pre-approve `/finish`'s one automatic CI
   rerun under both `libexec/pr` and C1's `regatta pr` spellings without widening merge, close or stuck permissions.

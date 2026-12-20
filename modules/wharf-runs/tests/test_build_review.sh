@@ -4230,6 +4230,59 @@ for park_case in codex agy empty claude unknown antigravity padded principal-wor
   check "$(js "$(git -C "$PHW" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["parked"]["road"]')" "fix-round" \
     "  $park_case: a fix round was dispatched"
 done
+# The land road (park-land-on-green, the owner 2026-12-19): a capped loop whose last round left no real finding with its
+# check green goes to its landing, with no fix round and no question (PR 1196 sat parked with 0 left and a green check)
+pkland() {   # NAME SESSION FIXED CHECK: a worktree whose one round found 2 real, fixed FIXED, then the cap's end
+  pkrepo "$1"
+  CLAUDE_CODE_SESSION_ID="$2" br round "$T/wt-$1" --verdicts "$(vf 2)" --fixed "$3" --check "$4" >/dev/null
+  CLAUDE_CODE_SESSION_ID="$2" br end "$T/wt-$1" --outcome cap >/dev/null; }
+pkcalls() { printf '%s %s' "$(cat "$PK/dispatch.calls" 2>/dev/null | wc -l | tr -d ' ')" "$(cat "$PK/ask.calls" 2>/dev/null | wc -l | tr -d ' ')"; }
+pkland capland pl1 2 green; WL="$T/wt-capland"; BL=claude/laptop/2026-11-20-capland; RL="$(git -C "$WL" rev-parse --absolute-git-dir)/claude/build-review.json"
+c0=$(pkcalls); h0=$(git -C "$WL" rev-parse HEAD); b0=$(cat "$WL/docs/handoff/2026-11-20-capland.md")
+out=$(CLAUDE_CODE_SESSION_ID=pl1 br gate "$WL" --session pl1); check "$?" "1" "a capped loop with nothing left, before its park: gate still refuses the cap"
+out=$(CLAUDE_CODE_SESSION_ID=pl1 br park "$WL" --dry); check "$?" "0" "nothing left, check green: --dry exits 0"
+has "$out" "would land: the capped loop's last round (1) left no real finding and its check was green" "  naming the land road"
+out=$(CLAUDE_CODE_SESSION_ID=pl1 br park "$WL"); check "$?" "0" "nothing left, check green: the park exits 0"
+check "$(pkcalls)" "$c0" "  no fix round dispatched and no D-item relayed"
+check "$(git -C "$WL" rev-parse HEAD)" "$h0" "  no commit on the branch"
+check "$(cat "$WL/docs/handoff/2026-11-20-capland.md")" "$b0" "  the brief unchanged: no Build fix round section, no Cap park item"
+check "$(git -C "$WL" log -1 --format=%B "refs/build-review/$BL" | grep '^Build-review:')" "Build-review: land session=pl1 by=park" "  a land on the round ref: the park budget restarts and the step's count ends"
+check "$(js "$RL" 'd["parked"]["road"], d["landed"] == d["ended"]')" "('land', True)" "  the record keeps the land road and its landed end"
+has "$out" "build-review: parked (land) at " "  saying the road"
+last=$(printf '%s\n' "$out" | tail -1)
+has "$last" "mark the brief's steps done and end on the hand-over line" "  its last line: land as is's move, the hand-over line after the steps"
+check "$(kind "$last")" "None" "  no closing line of its own: the run ends on the hand-over line"
+out=$(CLAUDE_CODE_SESSION_ID=pl1 br gate "$WL" --session pl1); check "$?" "0" "  gate passes the landed cap, so the run's hand-over reads as a clean loop's"
+out=$(CLAUDE_CODE_SESSION_ID=pl1 br park "$WL"); check "$?" "0" "  a second park of the landed loop: exit 0"
+has "$out" "mark the brief's steps done and end on the hand-over line" "    printing the same line"
+check "$(git -C "$WL" log --format=%B "refs/build-review/$BL" | grep -c '^Build-review: land ')" "1" "    and no second land"
+# a red check, a real finding left, an unread count, a vendor's cap or an armed hit: today's roads, unchanged
+pkland caplandred plr 2 red; c0=$(pkcalls)
+out=$(CLAUDE_CODE_SESSION_ID=plr br park "$T/wt-caplandred"); check "$?" "0" "nothing left, check red: exit 0"
+check "$(pkcalls)" "$(( ${c0% *} + 1 )) ${c0#* }" "  a fix round dispatched, as before"
+check "$(js "$(git -C "$T/wt-caplandred" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["parked"]["road"], "landed" in d')" "('fix-round', False)" "  never the land road"
+pkland caplandleft pll 1 green; c0=$(pkcalls)
+out=$(CLAUDE_CODE_SESSION_ID=pll br park "$T/wt-caplandleft"); check "$?" "0" "one real finding left, check green: exit 0"
+check "$(js "$(git -C "$T/wt-caplandleft" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["parked"]["road"]')" "fix-round" "  a fix round, as before"
+pkland caplandnone pln 2 green; c0=$(pkcalls); RN="$(git -C "$T/wt-caplandnone" rev-parse --absolute-git-dir)/claude/build-review.json"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["rounds"][-1].pop("left"); json.dump(d, open(sys.argv[1], "w"))' "$RN"
+out=$(CLAUDE_CODE_SESSION_ID=pln br park "$T/wt-caplandnone" --dry); has "$out" "would dispatch a fix round" "a last round whose left does not read: --dry names the fix round"
+out=$(CLAUDE_CODE_SESSION_ID=pln br park "$T/wt-caplandnone"); check "$?" "0" "  and the park exits 0"
+check "$(pkcalls) $(js "$RN" 'd["parked"]["road"]')" "$(( ${c0% *} + 1 )) ${c0#* } fix-round" "  dispatching a fix round, never landing"
+pkrepo caplandvendor; WLV="$T/wt-caplandvendor"
+REGATTA_BUILD_AGENT=codex CLAUDE_CODE_SESSION_ID=plv br round "$WLV" --verdicts "$(vf 2)" --fixed 2 --check green >/dev/null
+REGATTA_BUILD_AGENT=codex CLAUDE_CODE_SESSION_ID=plv br end "$WLV" --outcome cap >/dev/null
+out=$(REGATTA_BUILD_AGENT=codex CLAUDE_CODE_SESSION_ID=plv br park "$WLV"); check "$?" "0" "a vendor's cap with nothing left: exit 0"
+check "$(js "$(git -C "$WLV" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["parked"]["road"]')" "fix-round" "  its fix round, as before: run-vendor has no hand-over after park"
+pkland caplandarmed pla 2 green; WLA="$T/wt-caplandarmed"; BLA=claude/laptop/2026-11-20-caplandarmed
+# an armed hit no answer followed, as another host's round would leave it: a land would answer it as the owner's
+tip=$(git -C "$WLA" rev-parse "refs/build-review/$BLA")
+hit=$(printf 'Review round 2\n\nBuild-review: round 2 session=other source=build found=1 armed=A\n' | git -C "$WLA" commit-tree "$(git -C "$WLA" hash-object -w -t tree /dev/null)" -p "$tip")
+git -C "$WLA" update-ref "refs/build-review/$BLA" "$hit"
+has "$(git -C "$WLA" log -1 --format=%B "refs/build-review/$BLA")" "armed=A" "an armed hit written on the round ref"
+out=$(CLAUDE_CODE_SESSION_ID=pla br park "$WLA" --dry); check "$?" "0" "an armed hit on the round ref: --dry exits 0"
+lacks "$out" "would land" "  and never lands past the owner's open question"
+has "$out" "would dispatch a fix round" "  taking the fix round as before"
 # Progress is measured between final reviews of capped loops, not within one loop, from left, or as a sum.
 pkrepo capprogress; WP="$T/wt-capprogress"; BP=claude/laptop/2026-11-20-capprogress
 capped_count() {   # WORKTREE SESSION FOUND FIXED
@@ -4239,14 +4292,14 @@ CLAUDE_CODE_SESSION_ID=pp1 br round "$WP" --verdicts "$(vf 8)" --fixed 0 --check
 capped_count "$WP" pp1 6 5; CLAUDE_CODE_SESSION_ID=pp1 br park "$WP" >/dev/null
 n0=$(wc -l < "$PK/dispatch.calls" | tr -d ' '); a0=$(wc -l < "$PK/ask.calls" | tr -d ' ')
 CLAUDE_CODE_SESSION_ID=pp2 br round "$WP" --verdicts "$(vf 7)" --fixed 0 --check green >/dev/null
-capped_count "$WP" pp2 4 4
+capped_count "$WP" pp2 4 3
 out=$(CLAUDE_CODE_SESSION_ID=pp2 br park "$WP"); check "$?" "0" "a second capped loop with fewer real findings: exit 0"
 check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 )) $(( $(wc -l < "$PK/ask.calls" | tr -d ' ') - a0 ))" "1 0" \
-  "  6 to 4 confirmed findings dispatches, although the previous loop left only 1"
+  "  6 to 4 confirmed findings dispatches, although both loops left 1"
 has "$(cat "$WP/docs/handoff/2026-11-20-capprogress.md")" "fix round 2 of 3" "  the new brief names the round and ceiling"
-capped_count "$WP" pp3 2 2; CLAUDE_CODE_SESSION_ID=pp3 br park "$WP" >/dev/null
+capped_count "$WP" pp3 2 1; CLAUDE_CODE_SESSION_ID=pp3 br park "$WP" >/dev/null
 check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 ))" "2" "  4 to 2 dispatches the third fix round"
-capped_count "$WP" pp4 1 1
+capped_count "$WP" pp4 1 0
 out=$(CLAUDE_CODE_SESSION_ID=pp4 br park "$WP"); check "$?" "0" "at the ceiling, even with progress: exit 0"
 check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 )) $(( $(wc -l < "$PK/ask.calls" | tr -d ' ') - a0 ))" "2 1" \
   "  the fourth round asks instead of dispatching"
@@ -4255,7 +4308,7 @@ check "$(git -C "$WP" log --format=%B "refs/build-review/$BP" | grep -c '^Build-
 pkrepo capmore; WM="$T/wt-capmore"
 capped_count "$WM" pm1 2 0; CLAUDE_CODE_SESSION_ID=pm1 br park "$WM" >/dev/null
 n0=$(wc -l < "$PK/dispatch.calls" | tr -d ' '); a0=$(wc -l < "$PK/ask.calls" | tr -d ' ')
-capped_count "$WM" pm2 3 3; CLAUDE_CODE_SESSION_ID=pm2 br park "$WM" >/dev/null
+capped_count "$WM" pm2 3 2; CLAUDE_CODE_SESSION_ID=pm2 br park "$WM" >/dev/null
 check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 )) $(( $(wc -l < "$PK/ask.calls" | tr -d ' ') - a0 ))" "0 1" \
   "more confirmed findings asks, even when fewer are left"
 has "$(cat "$WM/docs/handoff/2026-11-20-capmore.md")" "no progress: the capped loops' real findings did not fall (previous=2, last=3)" "  the increased counts are in the item"

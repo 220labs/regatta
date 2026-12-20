@@ -315,7 +315,15 @@ The cap's park (build-cap-park, 2026-11-20: tidy-pass S2's build ended its loop 
 `parked` and sat idle until the 60-minute reaper ended it; nothing dispatched a fix round and nothing reached the owner, so
 a coordinating session stamped the step by hand and the landing review found 5 real defects; S1 and S5 of the same chain
 parked so too). `park <worktree>` is what a dispatched build runs after `end --outcome cap` (dispatch's build prompt),
-from the session that ended it, on a committed tree. The first fix round (`PARK_ROUNDS`, 1) runs without a comparison;
+from the session that ended it, on a committed tree. Where the loop's last round left no real finding (`left` an int 0)
+with its check green, no UNVERIFIABLE S1 open and no armed hit on the round ref, on a Claude build (park-land-on-green,
+the owner 2026-12-19: PR 1196 sat parked with 0 left and a green check, its D-item stopping the lander), it lands
+instead, ahead of the ceiling and the progress test: a `land … by=park` trailer on the round ref (best-effort push, as a
+Redesign? answer's land as is) restarts the budget and ends the step's count, the record's `landed` lifts gate's cap
+hold, and it prints `parked (land)` and the move, the same as land as is: mark the brief's steps done and end on the
+hand-over line. The last round's fixes are unreviewed; /finish's own review reads them (covers vouches only for a loop
+that ended clean). A vendor build keeps the roads below: run-vendor has no hand-over after park, and the queue parks
+its cap for a person. The first fix round (`PARK_ROUNDS`, 1) runs without a comparison;
 further rounds run only while the last capped loop's final `found` count fell from the previous loop's, up to
 `PARK_CEILING`, 3. Each `end --outcome cap` records that loop's final count and identity as a `cap` trailer on the
 round ref, including a cap whose park only asks; interrupted rounds supply no comparison count.
@@ -1958,7 +1966,8 @@ def rounds_on_branch(wt, d, branch):
             step_at = i + 1
         if t["kind"] in RESTARTS:
             start = i + 1
-            since = "the %s at %s" % ({"clean": "last step's clean end", "land": "last step's land as is",
+            since = "the %s at %s" % ({"clean": "last step's clean end", "land": "last step's land as is" if
+                                       t.get("by") != "park" else "last step's cap park land",
                                        "split": "last step's land and split"}.get(t["kind"], "continue"), t["sha"][:9])
     rounds = [{"found": t["found"] if isinstance(t.get("found"), int) else 0,
                "added": t.get("added") if isinstance(t.get("added"), int) else None,
@@ -7190,14 +7199,70 @@ def park_handover(p):
         return 1, "stop doc: no course — handover failed (%s)" % type(e).__name__, ""
 
 
+def park_lands(wt, d, branch, last):
+    """Why the capped loop goes to its landing (park's land road), else None for park's other roads: the loop's last
+    round left no real finding (`left` an int 0, never an unread count) with its check green and no S1 its verifier
+    called UNVERIFIABLE, the build is Claude's (a vendor's run ends `cap` whatever park does, and its queue settle parks
+    a cap for a person: run-vendor has no hand-over after park), and no armed hit stands on the round ref, which the
+    `land` trailer would answer as the owner's land as is (ANSWERS_HIT). Read after parks_since synced the ref."""
+    if not isinstance(last, dict) or type(last.get("left")) is not int or last["left"] != 0 \
+            or last.get("check") != "green" or last.get("open_s1"):
+        return None
+    agent = (os.environ.get("REGATTA_BUILD_AGENT") or "").strip()
+    if d.get("agent") in VENDORS or agent in VENDORS + ("agy",):
+        return None
+    ts = local_trailers(wt, branch)
+    if ts is None or armed_since_continue(ts):
+        return None
+    return "the capped loop's last round (%d) left no real finding and its check was green" % (
+        last.get("round") or len(d.get("rounds") or []))
+
+
+# the land road's instruction (park_land): the same move as a Redesign? answered "land as is" (answer_road's line)
+PARK_LAND_DO = ("mark the brief's steps done and end on the hand-over line, no further round (/finish's own review "
+                "reads the last round's fixes: covers will not vouch for a loop that ended cap)")
+
+
+def park_land(d, wt, branch, session, why):
+    """park's land road: the capped loop goes to its landing as a Redesign? answered "land as is" does (answer_road),
+    with no fix round and no question. A `land` trailer on the round ref restarts the park budget and ends the step's
+    count (RESTARTS, STEP_ENDS), and the record's `landed` equal to its end lifts gate's cap hold, so the run's hand-over
+    reads as any clean loop's and dispatch starts its landing. Its push is best effort, as the answer's is: a count
+    that did not reach origin is what parked PR 1196 (2 rounds, 0 left, check green) for the owner. The last round's
+    fixes are unreviewed, and /finish reads them: covers vouches only for a loop that ended clean. Exit 0 landed, 2 when
+    the record did not save (the trailer stands: a second park lands again), None when the trailer was not written
+    (nothing recorded: park takes its other roads)."""
+    sha, werr = append(wt, branch, "Review loop: land after the cap, no real finding left",
+                       "land session=%s by=park" % (session or "?"))
+    if not sha:
+        print("build-review: the land was not recorded on the round ref (%s): the park takes its other roads" % (
+            werr or "no ref"), file=sys.stderr)
+        return None
+    line = "build-review: land: %s; %s" % (why, PARK_LAND_DO)
+    d["landed"] = d.get("ended")
+    d["parked"] = {"road": "land", "line": line, "at": int(time.time())}
+    try:
+        save(where(wt, "build")[0], d)
+    except OSError as err:
+        print("build-review: not parked: the land is on the round ref at %s, and the record did not save (%s), so "
+              "gate still reads the cap; park again" % (sha[:9], err), file=sys.stderr)
+        return 2
+    print("build-review: parked (land) at %s: no fix round and no question" % sha[:9])
+    print(line)
+    return 0
+
+
 def park(wt, d, branch, repo, session, dry=False):
     """`park`: a build loop that ended at its cap gets a next move with no person in the loop (build-cap-park,
-    2026-11-20). The first PARK_ROUNDS fix rounds, then progressing loops up to PARK_CEILING (counted as `park` trailers
+    2026-11-20). Where the loop's last round left no real finding and its check was green (park_lands), it lands
+    (park_land: the branch goes to its landing, whose /finish review reads the last round's fixes). Else the first
+    PARK_ROUNDS fix rounds, then progressing loops up to PARK_CEILING (counted as `park` trailers
     since park_start), append a `## Build fix round` section holding the last round's
     findings to the branch's brief, commits it, records the park and runs `dispatch <branch> --next`; else, or when
     that cannot start, it writes the park as a D-item under the section, commits it with an `Ask:` trailer (ask poll's
-    board card) and relays it (helm's `bin/ask relay`). Either way it prints the line the run ends on, never an idle
-    session the reaper ends. Exit 0 with a line to end on, 2 refused (nothing written)."""
+    board card) and relays it (helm's `bin/ask relay`). Every road prints the line the run ends on (on the land road,
+    what to do before the hand-over line), never an idle session the reaper ends. Exit 0 with a line to end on, 2
+    refused (nothing written)."""
     if not d or d.get("branch") != branch or d.get("session", "") != session:
         print("build-review: park follows this session's own build loop, ended at its cap: this worktree's record is "
               "another session's or none", file=sys.stderr)
@@ -7219,21 +7284,33 @@ def park(wt, d, branch, repo, session, dry=False):
     last = (d.get("rounds") or [None])[-1]
     topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
     n, why_ask = parks_since(wt, branch, session, d.get("phase") or "build")
-    if n is not None and session and session_parked(wt, branch, session):
+    counted = bool(n is not None and session and session_parked(wt, branch, session))
+    if counted:
         # this session counted a park already, and its record never said so (a save that failed, a call cut during the
         # dispatch, a refusal after the count): whether that round was dispatched is not on record, as the trailer is
         # written before dispatch, so no second round and an ask, as a count it cannot trust always asks (round 2's
         # verifier: a second round; the narrow round's: a claimed round that never ran, and no ask)
         why_ask = ("an earlier park of this session counted fix round %d, and whether it was dispatched is not on record "
                    "(dispatch --queue says whether it is queued)" % n)
+    # the land road (park-land-on-green, the owner 2026-12-19): ahead of the ceiling and the progress test, which judge
+    # whether another fix round is worth a dispatch, a question nothing is left to ask. Never on a count it cannot read
+    # (n None) or one this session spent unrecorded (that round may be queued against this same branch)
+    land = park_lands(wt, d, branch, last) if n is not None and not counted else None
     p, text = park_brief(wt, branch)
     existed = p.is_file()
     top = Path(git(wt, "rev-parse", "--show-toplevel") or wt)
     rel = p.relative_to(top).as_posix()
     if dry:
-        print("would %s: %s" % ("ask" if why_ask else "dispatch a fix round", why_ask or "fix round %d of %d, its "
-                                "section in %s" % ((n or 0) + 1, PARK_CEILING, rel)))
+        if land:
+            print("would land: %s; the branch goes to its landing, whose own review reads the last round's fixes" % land)
+        else:
+            print("would %s: %s" % ("ask" if why_ask else "dispatch a fix round", why_ask or "fix round %d of %d, its "
+                                    "section in %s" % ((n or 0) + 1, PARK_CEILING, rel)))
         return 0
+    if land:
+        rc = park_land(d, wt, branch, session, land)
+        if rc is not None:
+            return rc
     stood = "Stood-By: build-review park, %s session %s" % (os.environ.get("REGATTA_BUILD_AGENT") or "claude",
                                                              session or "?")
     vouch_tried, vouched = False, None
@@ -8994,9 +9071,10 @@ def main(argv):
         print(d["pr_block"])
     if a.outcome == "cap" and phase == "build":
         # a capped build hands on its next move itself (build-cap-park): never an idle end the reaper finds
-        print("next: commit what is left, then build-review park %s — it dispatches a fix round on this branch (the first, then more "
-              "while the final confirmed count falls, up to %d), or relays the park as a D-item, and prints the line "
-              "to end on" % (a.worktree, PARK_CEILING))
+        print("next: commit what is left, then build-review park %s — it hands the branch to its landing where the last "
+              "round left no real finding with its check green, else dispatches a fix round on this branch (the first, "
+              "then more while the final confirmed count falls, up to %d), or relays the park as a D-item, and prints "
+              "the line to end on" % (a.worktree, PARK_CEILING))
     return 0
 
 
