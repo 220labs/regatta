@@ -3,7 +3,7 @@
 Part of the finish skill (`SKILL.md` beside this file). Read at step 1 (and again for 11.2's check, the Without-GitHub road's and a fix's) when the check's summary is anything but plain passes: a red (exit 1), a red CI line, no verdict (`INTERRUPTED … by no room`, `PENDING`), an `ABSENT` or `UNRUN` line, a `not run on this host` line, a killed script, a publish gate refusing `no private word list`, or a failure the local road reruns.
 
 Local suites use the scoped line and pass memory
-under `CHECK_SLOTS`; `--only <script>…` reruns named failures locally, and `--full --fresh`
+under `CHECK_SLOTS`; `--only <script>…` reruns named failures locally, and `--full --fresh` (attended with declared CI: plus `--local-why`)
 reruns the whole line for changes outside what scope or memory can see. A killed script (`rc=137`, `rc=143`, `INTERRUPTED`) is rerun with `--only`.
 
 **A red CI line** (`rc=… CI <name>` red, or `FAILED` naming a CI context; landing-ci-reds, 2026-12-15: 69 landings

@@ -18,7 +18,8 @@ still asks coverage again and, when it says no, runs the review on that tip.
 1. **Check through the PR's CI on the tip that will land.** `check <this worktree>` now defaults
    to CI where a PR workflow, required checks and gh answer outside every confidential scope.
    An existing required green on this exact tree counts as `PASSED <when> CI`, including with
-   `--local`. For the CI road, apply the review-gate instructions below at step 11.2, after
+   `--local` where that road is open (unattended, or a repo declaring no CI); an attended `--local-why` run never
+   takes the CI green, so where one may stand, run plain `check <this worktree>` first. For the CI road, apply the review-gate instructions below at step 11.2, after
    curation and rebase: start the CI wait, then plan/spawn/merge the review in parallel with it.
    The run `pr merge` and automerge wait on is that same run. No check or review of the raw tip
    is needed just to repeat it after curation. Step 4 can proceed with these two gates pending;
@@ -32,6 +33,10 @@ still asks coverage again and, when it says no, runs the review on that tip.
    `local.md`'s step 2 (`--verify`, else `--full`) is this check: start no other here.
    Local suites use the scoped line and pass memory under `CHECK_SLOTS`; `--full --fresh` reruns the whole
    line for changes outside what scope or memory can see.
+   **Attended, in a repo that declares CI** (`.github/ci/share.sh` or `.github/ci/line`), check refuses an untargeted
+   local run (`--local`, `--full`, `--fresh`) without a reason: every local form on this page and in `local.md`,
+   `check.md` and `review-loop.md` then adds `--local-why "<the road: confidential | offline /finish --local |
+   live: state | no CI verdict>"`; `--only` and `--verify` need none. Unattended runs keep the plain forms.
    `SKIP` and `PASSED` count as passing.
    A prose `check:` is run by hand. The check-owned list of commands with private inputs runs
    here beside CI without a slot, including the publish gate `helloworld check . --ref HEAD`;

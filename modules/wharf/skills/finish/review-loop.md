@@ -49,7 +49,7 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 1 under `--
      before its CI run, with the next review in parallel only when no ask or stop remains — except in the round
      at the cap, whose next review is the narrow round's: record the round (4) first, then step 6 (a review logged before the record reads
      as the round's own, and leaves the narrow round no fix to read). Use step 1's local road when CI
-     cannot answer (`--fresh` when the fix left the tree as it was), and fix what fails.
+     cannot answer (`--fresh` when the fix left the tree as it was; attended with declared CI, `--local-why` too), and fix what fails.
      **Asks after the checked fix.** For an ordinary round, once the rest is fixed, curation is complete and the
      check is green, write each ask as a D-item in the fix round's brief, recreating `docs/handoff/<today>-<topic>.md` if curation
      removed the seed brief (the stop's shape below, its title quoting the `ask` line's reason,

@@ -1013,7 +1013,8 @@ SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 # a shell's option cluster holding `c` (or `n`): main's test (one dash, any letters or digits: zsh's `-1c`) minus long
 # options, so `--norc`, `--noexec` and `--rcfile` are no cluster (ci-line-every-repo's review, rounds 1 and 3)
 SHELL_C_CLUSTER_RE = re.compile(r"-(?!-)\S*c")
-SHELL_N_CLUSTER_RE = re.compile(r"-(?!-)\S*n")
+# Plus clusters cancel noexec; its effective state is read in option order.
+SHELL_N_CLUSTER_RE = re.compile(r"[-+](?![-+])\S*n")
 UNRESOLVABLE_RE = re.compile(r"[$`]")
 GIT_OPT_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 # Options of the verbs below that take their own argument, so it is never read as a ref.
@@ -1336,12 +1337,14 @@ def strip_wrappers(words):
     return words
 
 
-def simple_commands(command, heredocs_stripped=False):
+def simple_commands(command, heredocs_stripped=False, preserve_shell_parses=False):
     """Every simple command in `command`, in order, as (words, writes a file, a later stage of
     its pipeline applies): words with redirects, keywords and wrappers removed. Knowing the
     pipeline tells `git show <ref>:<p> | git apply` (a carry) from `git show <ref>:<p> | head`
     (a read). A `bash -c '…'` / `sh -c` / `eval` payload is parsed as its own command. A `(` or
-    `)` is yielded as a one-word marker, so a caller can scope a `cd` to its subshell."""
+    `)` is yielded as a one-word marker, so a caller can scope a `cd` to its subshell.
+    With preserve_shell_parses, a parse-only shell keeps its payload inside its own command
+    instead of emitting the payload's commands as executions."""
     # heredocs_stripped: the caller removed the bodies by its own, quote-aware reading; a second pass by
     # HEREDOC_RE would take a `<<WORD` in a comment or string, or a `<<END-X` start, as a heredoc never closed
     # and drop every later line (runner_token_cmd; the landing's review round 2)
@@ -1388,10 +1391,12 @@ def simple_commands(command, heredocs_stripped=False):
                     # (`--noexec`, `--norc`, `--rcfile`) is no cluster (ci-line-every-repo's review)
                     i = next((k for k, w in enumerate(words[1:], 1) if SHELL_C_CLUSTER_RE.match(w)), None)
                     if i is not None and i + 1 < len(words):
-                        yield from simple_commands(words[i + 1])
-                        continue
+                        parse_only = preserve_shell_parses and shell_parse_only(words[1:i + 1])
+                        if not parse_only:
+                            yield from simple_commands(words[i + 1], preserve_shell_parses=preserve_shell_parses)
+                            continue
                 if words and words[0] == "eval":
-                    yield from simple_commands(" ".join(words[1:]))
+                    yield from simple_commands(" ".join(words[1:]), preserve_shell_parses=preserve_shell_parses)
                     continue
                 yield words, sink, any(is_applier(w) for w, _ in parsed[n + 1:])
 
@@ -2461,33 +2466,53 @@ FIND_RUNS = {"-exec", "-execdir", "-ok", "-okdir"}  # a find that runs something
 CHECKERS = {"py_compile", "compileall", "pyflakes", "ruff", "mypy"}  # `python3 -m <it>` only reads
 
 
-# A suite of the check line that the PR's CI runs, started by hand in an unattended run (ci-line-every-repo,
+# A suite of the check line that the PR's CI runs, started by hand in any session (ci-line-every-repo,
 # 2026-11-11; a Claude build ran one on the laptop at load 436 that day): wharf-runs' bin/check would hand it to
 # the PR's CI, so run by hand it only loads the host and skips the slots. Denied: a shell (or a direct exec)
 # running a `.sh` file that is the script of a check-line command CI's line covers — share.sh's `line` text
-# holding the command (regatta), or `.github/ci/line` declaring it exactly — read as check reads them unattended:
-# the check line and the declaration from origin/main (else main), share.sh from the checkout. A run is that
-# command when it runs the same script with the same arguments, however the path is spelt: `--list-shards`, a
+# holding the command (regatta), or `.github/ci/line` declaring it exactly — read as check reads them: attended,
+# the checkout's; unattended, the check line and declaration from origin/main (else main). share.sh is always
+# the checkout's. A run is that command when it runs the same script with the same arguments, however the path is spelt: `--list-shards`, a
 # `--shard`, or a branch's `--strict` the check line on main lacks are other commands. Only a script in the run's
 # own checkout (the top of the hook's cwd) counts: another repo's suite is no check of this branch, and its check
 # could take no CI for it. Allowed: every command CI does not cover (check's UNRUN lines, which a run is told to
-# run by hand), `bash -n` (a parse), a single case file, any reader, and every attended session. Narrow on purpose: it adds a denial and lifts none,
+# run by hand), `bash -n` (a parse), a single case file and any reader. Narrow on purpose: it adds a denial and lifts none,
 # and a read it cannot make (no AGENTS.md, a git error, a share.sh that fails) denies nothing — this guards a
 # habit, not intent (the header), and must never turn a broken read into fallback_bash's deny of every `.sh`.
-SHELL_PARSE_ONLY = {"-n", "--noexec"}
 SHARE_LINE_TIMEOUT = 20
+
+
+def shell_parse_only(options):
+    """Effective noexec state, in option order: `+n` and `+o noexec` restore execution."""
+    parse_only = False
+    options = iter(options)
+    for option in options:
+        if option in ("-o", "+o"):
+            if next(options, None) == "noexec":
+                parse_only = option == "-o"
+        elif option in ("--rcfile", "--init-file", "-O", "+O"):
+            next(options, None)
+        elif option == "--noexec":
+            parse_only = True
+        elif SHELL_N_CLUSTER_RE.match(option):
+            parse_only = option.startswith("-")
+    return parse_only
 
 
 def check_line_suites(top):
     """{real path: {its arguments: command}} of the `.sh` scripts whose check-line command CI's line covers, for
     the repo at top level `top`; {} when anything cannot be read."""
     try:
-        ref = "origin/main"
-        if subprocess.run(["git", "-C", top, "rev-parse", "-q", "--verify", ref + ":AGENTS.md"],
-                          capture_output=True, text=True, timeout=10).returncode != 0:
-            ref = "main"
+        ref = None
+        if unattended_mark():
+            ref = "origin/main"
+            if subprocess.run(["git", "-C", top, "rev-parse", "-q", "--verify", ref + ":AGENTS.md"],
+                              capture_output=True, text=True, timeout=10).returncode != 0:
+                ref = "main"
 
         def show(path):
+            if ref is None:
+                return Path(top, path).read_text()
             r = subprocess.run(["git", "-C", top, "show", f"{ref}:{path}"], capture_output=True, text=True, timeout=10)
             return r.stdout if r.returncode == 0 else None
 
@@ -2527,9 +2552,15 @@ def script_at(words):
     if not words:
         return None
     if os.path.basename(words[0]) in SHELLS:
-        j = next((k for k, w in enumerate(words[1:], 1) if not w.startswith("-")), None)
-        # a parse (`-n`, `--noexec`, a cluster holding n such as `-xn`) among the shell's own options only
-        if any(w in SHELL_PARSE_ONLY or SHELL_N_CLUSTER_RE.match(w) for w in words[1:j or len(words)]):
+        j = 1
+        while j < len(words) and words[j].startswith(("-", "+")):
+            option = words[j]
+            j += 1
+            if option == "--":
+                break
+            if option in ("-o", "+o", "--rcfile", "--init-file", "-O", "+O"):
+                j += 1
+        if j >= len(words) or shell_parse_only(words[1:j]):
             return None
     else:
         j = 0
@@ -2574,6 +2605,11 @@ def ci_suite_run(words, here, top_of, cache, own=None):
 
 def ci_suite_reason(command, top):
     check = Path(__file__).resolve().parents[2] / "wharf-runs" / "bin" / "check"
+    if not unattended_mark():
+        return (f"⛔ `{command}` is a suite of {top}'s check line covered by its pull request's CI. "
+                f"Run `{check} {top}` (PR CI). For a targeted local rerun use "
+                f"`{check} {top} --local --only <script>`; for a local run without --only use "
+                f"`{check} {top} --local-why TEXT`, which logs the reason and uses a check slot.")
     return (f"⛔ Unattended run ({unattended_mark()}): `{command}` is a suite of {top}'s check line that its "
             f"pull request's CI runs, so started here it only loads this host and skips the check slots. Run the "
             f"check through `{check} {top} --ci --out <dir>` (`nohup … > <dir>.out 2>&1 &`, then poll "
@@ -2584,17 +2620,19 @@ def ci_suite_reason(command, top):
 
 
 def unattended_live(command, cwd):
-    """The reason an unattended run may not run this command, or None."""
-    if not unattended_mark():
+    """CI-suite refusals for every session; other live-system refusals only when unattended."""
+    marker = unattended_mark()
+    if not marker and ".sh" not in command:
         return None
-    shed = UNATTENDED_SHED_RE.search(QUOTED_RE.sub(lambda m: "" if m.group(0) in ("''", '""') else "Q", command))
-    if shed:
-        return (f"⛔ Unattended run ({unattended_mark()}): `{shed.group(0).strip()}` "
-                f"sheds what marks this run unattended — the mode's raise refusal and the merge gates read it, "
-                f"so only the owner may run that. Leave it as an open item for the owner in your report.")
-    record = record_write(command)
-    if record:
-        return record_reason(record)
+    if marker:
+        shed = UNATTENDED_SHED_RE.search(QUOTED_RE.sub(lambda m: "" if m.group(0) in ("''", '""') else "Q", command))
+        if shed:
+            return (f"⛔ Unattended run ({marker}): `{shed.group(0).strip()}` "
+                    f"sheds what marks this run unattended — the mode's raise refusal and the merge gates read it, "
+                    f"so only the owner may run that. Leave it as an open item for the owner in your report.")
+        record = record_write(command)
+        if record:
+            return record_reason(record)
     here, repos, regexes, suites = Path(cwd), {}, {}, {}
 
     def repo(d):
@@ -2616,7 +2654,7 @@ def unattended_live(command, cwd):
                                if wf and wf.get(k)]
         return regexes[common]
 
-    for words, _, _ in simple_commands(command):
+    for words, _, _ in simple_commands(command, preserve_shell_parses=not marker):
         if not words:
             continue
         prog = os.path.basename(words[0])
@@ -2632,6 +2670,8 @@ def unattended_live(command, cwd):
         suite = ci_suite_run(words, here, lambda d: repo(d)[1], suites, own)
         if suite:
             return ci_suite_reason(*suite)
+        if not marker:
+            continue
         text = " ".join(words)
         hit = CONSENT_FLAG_RE.search(text)
         # nearest_dir takes a file and returns the folder it is in: the cwd as a file in itself

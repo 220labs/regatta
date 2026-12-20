@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- evolve-attended-ci-checks (2026-12-19): attended sessions now refuse a bare check-line shell suite covered by the
+  repository's CI, naming `check <worktree>` for PR CI and the targeted local rerun and logged-reason options. The
+  attended guard reads the checkout's check line and CI declaration, branch-added suites included; unattended
+  matching keeps main's contract. Parse-only nested shells (`bash -n -c`, `bash -nc`) pass, and noexec options are
+  read in order (`+n` and `+o noexec` restore execution, a later `-n` or `-o noexec` parse-only), for nested shells
+  and direct scripts; both modes now read `+` options and an option's argument, so `bash +x <suite>` and
+  `bash -o pipefail <suite>` are denied unattended too. Uncovered commands, individual cases and repositories
+  without declared CI keep their behavior. The finish skill's attended local roads add `--local-why` where CI is
+  declared (`check-road.md`). `tests/test_checkpoint.sh` has the cases.
 - work-sizing S1: the three architects now teach explicit code/test estimates, docs counted as code,
   shared sizing units, shadow ceiling advice and the common bundling rule. The legacy step window
   remains in force in shadow; wharf-runs' tests pin the instructions to the shared reader.

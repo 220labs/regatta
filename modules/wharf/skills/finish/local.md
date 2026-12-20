@@ -10,7 +10,7 @@ GitHub is the whole check line passed for the exact tree that lands:
 1. `git rebase main` on `none`; `git fetch -q origin && git rebase origin/main` on `git`.
 2. `check <this worktree> --verify` — `VERIFIED` when the whole line passed for this commit's tree
    (this is step 1's check on this road: never a second run of `check-road.md`'s `check`); otherwise run
-   `check <this worktree> --full` (unattended.md's nohup form when unattended) and verify again. A
+   `check <this worktree> --full` (unattended.md's nohup form when unattended; attended with declared CI, add `--local-why`) and verify again. A
    failure is a failed check: fix on the branch, back to step 5. Beside it, step 1's review gate (`check-road.md`'s
    review part: `review.md`, or `covered.md`) on the rebased tip, before the merge.
 3. On `git`, push the branch exactly as step 11.2 does (its named lease, `--force-with-lease=refs/heads/<branch>:<tip>`,

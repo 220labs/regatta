@@ -62,7 +62,7 @@ vault.md says how — read `<this skill's base directory>/vault.md` now, in full
        here without slots. CI or review red: fix in this run, commit, rebase and repeat this
        step until both pass. A CI red in a case this branch does not reach, or no verdict, is check.md's first (its
        one `pr rerun-red`, its bounded wait) — never a stop at once, never a fix for a red the branch did not cause. Do not push another tip between this green and `pr ready`.
-       Step 1's local cases use `check <this worktree> --local` instead. Carry their results
+       Step 1's local cases use `check <this worktree> --local` instead (attended with declared CI: `--local-why`, check-road.md). Carry their results
        and this final summary into the report; include the measured Mac slots held before
        and after this landing (CI uses zero; do not invent an unobserved baseline).
     3. `pr ready --body-file <report>` (`--hold` in this `/finish`'s arguments: `pr ready --hold --body-file <report>`, then no 11.4) — renames the PR from `WIP: …`

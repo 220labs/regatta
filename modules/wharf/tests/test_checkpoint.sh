@@ -60,7 +60,7 @@ export MEMO_STATE_DIR="$T/memo-state" MEMO_SHEEP_STATE="$T/memo-sheep"
 export SPACESHEEP_CONFIG_DIR="$T/ss-config"
 # Nor its unattended mark: run by a dispatch session, every "attended" case would be judged
 # unattended and fail (four did, 2026-10-05). The unattended cases set it per call.
-unset CLAUDE_UNATTENDED REGATTA_UNATTENDED
+unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
 # Nor the launcher: every SessionEnd below would leave a detached bin/autofinish behind, judging
 # these throwaway repos into the real dated log. The autofinish cases lift it, against a stub.
 export CLAUDE_HOOK_NO_AUTOFINISH=1
@@ -2001,7 +2001,7 @@ ok "unattended: any --live-ok or --estate-ok is denied — nobody gave that yes"
 ok "unattended: ordinary work (tests, git status) is allowed" \
   '[ "$(ut "bash scripts/test.sh && git status")" = allow ]'
 
-echo "an unattended run starts no check-line suite the PR's CI runs (ci-line-every-repo)"
+echo "sessions start no check-line suite the PR's CI runs by hand (ci-line-every-repo)"
 # a repo whose .github/ci/line declares two of its check line's three commands; origin/main holds it
 C="$T/ciline"; mkdir -p "$C/.claude" "$C/tests" "$C/tools" "$C/.github/ci" && git -C "$C" init -q -b main \
   && printf '{"checkpoint": true, "main": "main"}' > "$C/.claude/workflow.json" \
@@ -2013,6 +2013,7 @@ C="$T/ciline"; mkdir -p "$C/.claude" "$C/tests" "$C/tools" "$C/.github/ci" && gi
 C=$(cd "$C" && pwd -P); CW="$C/.claude/worktrees/c"
 git -C "$C" worktree add -q "$CW" -b claude/test-ciline main
 ct() { CLAUDE_UNATTENDED=dispatch tool A Bash "$(jq -nc --arg c "$1" '{command:$c}')" "$CW"; }
+catt() { tool A Bash "$(jq -nc --arg c "$1" '{command:$c}')" "$CW"; }
 ok "unattended: a suite CI's declared line runs, started by hand, is denied" '[ "$(ct "bash tests/check.sh")" = deny ]'
 ok "  by any spelling: a direct exec, an absolute path, after a cd, under timeout or nohup, in bash -c" \
   '[ "$(ct "./tools/lint.sh")" = deny ] && [ "$(ct "bash $CW/tests/check.sh")" = deny ] && [ "$(ct "cd tests && bash check.sh")" = deny ] && [ "$(ct "timeout 600 bash -x tests/check.sh")" = deny ] && [ "$(ct "nohup bash tests/check.sh > o 2>&1 &")" = deny ] && [ "$(ct "bash -c \"bash tests/check.sh\"")" = deny ]'
@@ -2021,13 +2022,41 @@ ok "  and the reason says to run it through check --ci" \
 ok "unattended: a check-line command CI does not run (check's UNRUN line) is allowed" '[ "$(ct "bash tests/other.sh")" = allow ]'
 ok "unattended: a single case file, a parse and a read are allowed" \
   '[ "$(ct "bash tests/test_one.sh")" = allow ] && [ "$(ct "bash -n tests/check.sh")" = allow ] && [ "$(ct "cat tests/check.sh")" = allow ]'
-ok "attended: the same suite is allowed" '[ "$(tool A Bash "{\"command\":\"bash tests/check.sh\"}" "$CW")" = allow ]'
+ok "attended: the same suite is denied" '[ "$(catt "bash tests/check.sh")" = deny ]'
+ok "  attended spellings: direct exec, absolute path, cd, timeout and a nested shell are denied too" \
+  '[ "$(catt "./tools/lint.sh")" = deny ] && [ "$(catt "bash $CW/tests/check.sh")" = deny ] && [ "$(catt "cd tests && bash check.sh")" = deny ] && [ "$(catt "timeout 600 bash tests/check.sh")" = deny ] && [ "$(catt "bash -c \"bash tests/check.sh\"")" = deny ]'
+ok "  the attended reason names check for PR CI, the targeted rerun and a logged local reason" \
+  'r=$(toolreason A Bash "{\"command\":\"bash tests/check.sh\"}" "$CW") && echo "$r" | grep -q "bin/check $CW\` (PR CI)" && echo "$r" | grep -qF -- "--local --only" && echo "$r" | grep -qF -- "--local-why"'
+ok "attended: targeted local check and a local check with a reason are allowed through the hook" \
+  '[ "$(catt "modules/wharf-runs/bin/check . --local --only tests/check.sh")" = allow ] && [ "$(catt "modules/wharf-runs/bin/check . --local-why reproduce")" = allow ]'
+ok "attended: an uncovered command, a single case, a parse and different suite arguments stay allowed" \
+  '[ "$(catt "bash tests/other.sh")" = allow ] && [ "$(catt "bash tests/test_one.sh")" = allow ] && [ "$(catt "bash -n tests/check.sh")" = allow ] && [ "$(catt "bash tests/check.sh --list-shards")" = allow ]'
+ok "attended: bash -n -c only parses its nested suite command, allowed" \
+  '[ "$(catt "bash -n -c \"bash tests/check.sh\"")" = allow ]'
+ok "attended: bash -nc only parses its nested suite command, allowed" \
+  '[ "$(catt "bash -nc \"bash tests/check.sh\"")" = allow ]'
+ok "attended: +n cancels noexec and the nested suite executes, denied" \
+  '[ "$(catt "bash -n +n -c \"bash tests/check.sh\"")" = deny ]'
+ok "attended: +o noexec cancels noexec and the nested suite executes, denied" \
+  '[ "$(catt "bash -n +o noexec -c \"bash tests/check.sh\"")" = deny ]'
+ok "attended: later options can restore parse-only mode for nested shells" \
+  '[ "$(catt "bash -n +n -nc \"bash tests/check.sh\"")" = allow ] && [ "$(catt "bash -n +o noexec -o noexec -c \"bash tests/check.sh\"")" = allow ]'
+ok "attended: named noexec also keeps a nested shell parse-only" \
+  '[ "$(catt "bash -o noexec -c \"bash tests/check.sh\"")" = allow ]'
+ok "attended: direct suites follow noexec cancellation in option order too" \
+  '[ "$(catt "bash -n +n tests/check.sh")" = deny ] && [ "$(catt "bash -n +o noexec tests/check.sh")" = deny ] && [ "$(catt "bash -n +n -n tests/check.sh")" = allow ] && [ "$(catt "bash -o noexec tests/check.sh")" = allow ]'
+ok "attended: a suite executing after a parse-only shell is still denied" \
+  '[ "$(catt "bash -nc \"bash tests/check.sh\"; bash tests/check.sh")" = deny ]'
+ok "attended: a positional -n after the command string does not make it parse-only" \
+  '[ "$(catt "bash -c \"bash tests/check.sh\" -n")" = deny ]'
 ok "unattended: the same script with other arguments is another command (a branch's --strict, a --list-shards), allowed" \
   '[ "$(ct "bash tests/check.sh --strict")" = allow ] && [ "$(ct "bash tests/check.sh --list-shards")" = allow ]'
 ok "unattended: a long option holding a c is no -c cluster: bash --noexec is a parse, allowed" \
   '[ "$(ct "bash --noexec tests/check.sh")" = allow ] && [ "$(ct "bash --norc tests/check.sh")" = deny ]'
 ok "  and a cluster holding n (bash -xn) is a parse too, while the script's own -n is an argument" \
   '[ "$(ct "bash -xn tests/check.sh")" = allow ] && [ "$(ct "bash tests/check.sh -n")" = allow ]'
+ok "  a + option and an option's argument are read past: bash +x and bash -o pipefail still run the suite, denied" \
+  '[ "$(ct "bash +x tests/check.sh")" = deny ] && [ "$(ct "bash -o pipefail tests/check.sh")" = deny ]'
 ok "  a digit cluster too (zsh -1n), and a lint that names a script is no run of it" \
   '[ "$(ct "zsh -1n tests/check.sh")" = allow ] && [ "$(cd "$MOD/hooks" && python3 -c "import checkpoint as c; print(c.script_at([\"shellcheck\", \"x.sh\"]), c.script_at([\"bash\", \"-x\", \"x.sh\"]))")" = "None 2" ]'
 ok "unattended: under 2>&1, a pipe to tee or 2>/dev/null the suite is still the suite" \
@@ -2037,14 +2066,36 @@ ok "unattended: another repo's suite is no check of this run's branch, allowed" 
 printf 'bash tests/other.sh\n' >> "$CW/.github/ci/line"
 ok "unattended: the branch's own declaration widens nothing (origin/main's is read, as check reads it)" \
   '[ "$(ct "bash tests/other.sh")" = allow ]'
-git -C "$CW" checkout -q -- .github/ci/line
+ok "attended: the checkout's CI declaration covers its newly declared suite" \
+  '[ "$(catt "bash tests/other.sh")" = deny ]'
+printf 'true\n' > "$CW/tests/added.sh"
+printf '%s\n' '- check: `bash tests/check.sh && bash tests/other.sh && ./tools/lint.sh && bash tests/added.sh`' > "$CW/AGENTS.md"
+printf 'bash tests/added.sh\n' >> "$CW/.github/ci/line"
+ok "attended: a suite added to the checkout's contract and CI is denied; unattended still reads main" \
+  '[ "$(catt "bash tests/added.sh")" = deny ] && [ "$(ct "bash tests/added.sh")" = allow ] && [ "$(catt "bash tests/check.sh")" = deny ]'
+git -C "$CW" checkout -q -- AGENTS.md .github/ci/line
+rm -f "$CW/tests/added.sh"
 printf '[ "$1" = line ] && echo "{ [ ! -f x ] || bash tests/other.sh; }"\n' > "$CW/.github/ci/share.sh"
 ok "unattended: with a share.sh its line is CI's: what it holds is denied, the declaration is not read" \
   '[ "$(ct "bash tests/other.sh")" = deny ] && [ "$(ct "bash tests/check.sh")" = allow ]'
+ok "attended: share.sh's coverage is read too" \
+  '[ "$(catt "bash tests/other.sh")" = deny ] && [ "$(catt "bash tests/check.sh")" = allow ]'
 printf 'exit 1\n' > "$CW/.github/ci/share.sh"
 ok "unattended: a share.sh that fails denies nothing (never fallback_bash's deny of every .sh)" \
   '[ "$(ct "bash tests/other.sh")" = allow ] && [ "$(ct "bash tests/check.sh")" = allow ]'
+ok "attended: a failed CI coverage read also denies nothing" '[ "$(catt "bash tests/check.sh")" = allow ]'
 rm -f "$CW/.github/ci/share.sh"
+NC="$T/no-ci-suites"
+git clone -q --no-hardlinks "$C" "$NC"
+git -C "$NC" rm -q .github/ci/line && git -C "$NC" commit -qm 'no CI declaration'
+git -C "$NC" update-ref refs/remotes/origin/main HEAD
+git -C "$NC" checkout -qb claude/test-no-ci-suites
+ok "a repo with no declared CI keeps bare suites allowed in attended and unattended sessions" \
+  '[ "$(tool A Bash "{\"command\":\"bash tests/check.sh\"}" "$NC")" = allow ] && [ "$(CLAUDE_UNATTENDED=dispatch tool A Bash "{\"command\":\"bash tests/check.sh\"}" "$NC")" = allow ]'
+mkdir -p "$NC/.github/ci"
+printf 'bash tests/check.sh\n' > "$NC/.github/ci/line"
+ok "attended: a checkout adding CI to a repo whose main has none is covered; unattended is unchanged" \
+  '[ "$(tool A Bash "{\"command\":\"bash tests/check.sh\"}" "$NC")" = deny ] && [ "$(CLAUDE_UNATTENDED=dispatch tool A Bash "{\"command\":\"bash tests/check.sh\"}" "$NC")" = allow ]'
 shed=$(cd "$MOD/hooks" && CLAUDE_UNATTENDED=dispatch python3 - <<'PYSHED'
 import importlib.util as u
 s = u.spec_from_file_location("cp_shed", "checkpoint.py"); m = u.module_from_spec(s); s.loader.exec_module(m)
