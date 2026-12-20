@@ -5,8 +5,14 @@
 - `trim collect` makes up to three attempts per PR search page on GitHub 5xx responses,
   with 1- and 2-second backoffs, before leaving the collection unanswered.
 
+- `landing-report` links merged PRs' runs through commit-list and push-activity heads, with one Actions
+  search per distinct SHA. Cursor paging rejects repeated activity ids or cursors; reused refs, fork PRs,
+  missing or partial activity and capped commit lists remain explicit coverage counts. Ref-reuse exclusion applies
+  only between base-repository PRs, so a fork's runs survive a same-named base branch. Head sources retain
+  their stated sides and clocks without inferring visits; G1–G4 remain unknown.
+
 - `landing-report OWNER/REPO --since ISO --until ISO [--json]` reports merged PR facts (PRs into the default
-  branch GitHub states) and explicitly linked retained Actions attempts. Missing fields, tied timestamps and linkage gaps stay visible; G1–G4 remain
+  branch GitHub states) and their retained Actions attempts. Missing fields, tied timestamps and coverage gaps stay visible; G1–G4 remain
   unknown until replay and direct replacement evidence are added. REST paging rejects repeated run IDs,
   including partial page overlaps, before reporting counts. Each rerun attempt is read from its own endpoint,
   attempts created after `--until` count as `after_until`, and no completion clock is reported (runs carry none).

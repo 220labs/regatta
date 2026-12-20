@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Observe merged PRs into the default branch and explicitly linked retained Actions runs; infer no head history.
+"""Observe merged PRs into the default branch and retained Actions runs on their heads; infer no head history.
 landing-report OWNER/REPO --since ISO --until ISO [--json]
 Times require offsets; both window boundaries are inclusive. GitHub reads only.
 """
+from __future__ import annotations
+
 import argparse
 import collections
 from collections.abc import Iterator
@@ -11,7 +13,7 @@ import json
 import re
 import subprocess
 import sys
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 
 def run(argv: list[str]) -> bytes:
@@ -77,59 +79,121 @@ class GitHub:
             seen.add(cursor)
         raise RuntimeError("GitHub pagination exceeded its bound")
 
-    def pages(self, endpoint: str, key: str, **params: str) -> Iterator[dict]:
+    def pages(self, endpoint: str, key: str | None, **params: str) -> Iterator[dict]:
         seen = set()
         for page in range(1, 10000):
             data = self.api(f"repos/{self.slug}/{endpoint}?" + urlencode(dict(params, per_page=100, page=page)))
             if key == "workflow_runs" and data["total_count"] >= 1000:
-                raise RuntimeError("Actions search reaches its 1000-run cap; narrow the reporting window")
-            for row in data[key]:
-                if row["id"] in seen:
+                raise RuntimeError("Actions head search reaches its 1000-run cap")
+            rows = data[key] if key else data
+            for row in rows:
+                identity = row["id"] if key else row["sha"]
+                if identity in seen:
                     raise RuntimeError("GitHub pagination repeated an identity")
-                seen.add(row["id"])
+                seen.add(identity)
                 yield row
-            if len(data[key]) < 100:
+            if len(rows) < 100:
                 return
         raise RuntimeError("GitHub pagination exceeded its bound")
+
+    def activity(self, ref: str) -> Iterator[dict]:
+        cursor, cursors, seen = None, set(), set()
+        for _ in range(10000):
+            params = dict(ref="refs/heads/" + ref, per_page=100)
+            if cursor:
+                params["after"] = cursor
+            raw = run(["gh", "api", f"repos/{self.slug}/activity?" + urlencode(params), "--include"])
+            header, body = re.split(br"\r?\n\r?\n", raw, maxsplit=1)
+            rows = json.loads(body)
+            if not isinstance(rows, list):
+                raise RuntimeError("GitHub activity returned no list")
+            for row in rows:
+                if row["id"] in seen:
+                    raise RuntimeError("GitHub activity pagination repeated an identity")
+                seen.add(row["id"])
+                yield row
+            links = re.findall(br'^link:\s*(.+)', header, re.I | re.M)
+            nexts = re.findall(r'<([^>]+)>;\s*rel="next"', b",".join(links).decode())
+            if not nexts:
+                return
+            cursor = parse_qs(urlsplit(nexts[0]).query).get("after", [None])[0]
+            if not cursor or cursor in cursors:
+                raise RuntimeError("GitHub activity pagination did not advance")
+            cursors.add(cursor)
+        raise RuntimeError("GitHub activity pagination exceeded its bound")
 
     def pulls(self, until: str) -> Iterator[dict]:
         # Creation order is immutable; changing merge/update state cannot move the cursor.
         body = '''pullRequests(first:100,after:CURSOR,baseRefName:%s,orderBy:{field:CREATED_AT,direction:ASC}){
-          pageInfo{hasNextPage endCursor} nodes{number createdAt mergedAt headRefOid mergeCommit{oid}}}''' % json.dumps(self.base())
+          pageInfo{hasNextPage endCursor} nodes{number createdAt mergedAt closedAt headRefOid headRefName
+          isCrossRepository commits{totalCount} mergeCommit{oid}}}''' % json.dumps(self.base())
         for p in self.connection(body, "pullRequests"):
             if moment(p["createdAt"]) > moment(until):
                 return
-            if p["mergedAt"] and moment(p["mergedAt"]) <= moment(until):
-                yield p
-
-    def linked(self, row: dict) -> set[int]:
-        return {p["number"] for p in row.get("pull_requests") or []
-                if urlsplit(p.get("url") or "").path.lower().endswith(
-                    f"/repos/{self.slug}/pulls/{p['number']}".lower())}
+            yield p
 
 
 # A workflow-run object carries no completion clock (probed 2026-12-18), so none is collected.
-FIELDS = ("id", "run_attempt", "head_sha", "event", "status", "conclusion",
+FIELDS = ("id", "run_attempt", "head_sha", "head_branch", "event", "status", "conclusion",
           "created_at", "run_started_at")
 CLOCKS = ("created_at", "run_started_at")
-REASONS = ("missing_linkage", "no_linked_runs", "missing_merge_commit", "missing_observed_head",
+REASONS = ("no_linked_runs", "missing_merge_commit", "missing_observed_head", "commits_capped",
+           "missing_push_activity", "partial_push_activity", "cross_repository", "other_event",
+           "other_head_ref", "other_head_sha", "before_open", "shared_head_ref",
            "after_until", *("missing_" + k for k in FIELDS), *("tied_" + k for k in CLOCKS))
 
 
+def heads(api: GitHub, p: dict, unknown: collections.Counter) -> dict:
+    got = {c["sha"]: [] for c in api.pages(f"pulls/{p['number']}/commits", None)}
+    unknown["commits_capped"] += p["commits"]["totalCount"] > 250
+    if p["isCrossRepository"]:
+        unknown["cross_repository"] += 1
+    else:
+        rows = [a for a in api.activity(p["headRefName"]) if a["activity_type"] in ("push", "force_push", "branch_creation")
+                and moment(a["timestamp"]) <= moment(p["mergedAt"])]
+        unknown["missing_push_activity"] += not rows
+        if rows:
+            oldest = min(moment(a["timestamp"]) for a in rows)
+            unknown["partial_push_activity"] += oldest > moment(p["createdAt"]) or not any(
+                a["activity_type"] == "branch_creation" and moment(a["timestamp"]) == oldest for a in rows)
+        for a in rows:
+            for side in ("before", "after"):
+                sha = a[side]
+                if sha and sha.strip("0"):
+                    got.setdefault(sha, []).append({"activity_type": a["activity_type"], "side": side,
+                                                   "timestamp": a["timestamp"]})
+    return {sha: sources or [{"activity_type": "commits", "timestamp": None}] for sha, sources in got.items()}
+
+
+def attach(r: dict, p: dict, others: list[dict], until: str, unknown: collections.Counter) -> None:
+    reason = next(("missing_" + k for k in ("created_at", "event", "head_branch", "head_sha") if not r.get(k)), None)
+    if not reason:
+        when = moment(r["created_at"])
+        reason = ("other_event" if r["event"] != "pull_request" else
+                  "other_head_ref" if r["head_branch"] != p["headRefName"] else
+                  "other_head_sha" if r["head_sha"] not in p["heads"] else
+                  "before_open" if when < moment(p["createdAt"]) else
+                  "shared_head_ref" if not p["isCrossRepository"] and any(
+                      q["number"] != p["number"] and not q["isCrossRepository"]
+                      and q["headRefName"] == p["headRefName"] and moment(q["createdAt"]) > moment(p["createdAt"])
+                      and moment(q["createdAt"]) <= when <= moment(q["closedAt"] or until) for q in others) else None)
+    if reason:
+        unknown[reason] += 1
+    else:
+        p["runs"].append({k: r.get(k) for k in FIELDS})
+
+
 def observe(api: GitHub, since: str, until: str) -> dict:
-    pulls = [{**p, "runs": []} for p in api.pulls(until) if moment(p["mergedAt"]) >= moment(since)]
-    selected = {p["number"]: p for p in pulls}
-    unknown, listed = collections.Counter(dict.fromkeys(REASONS, 0)), 0
-    if pulls:
-        start = min((p["createdAt"] for p in pulls), key=moment)
-        for row in api.pages("actions/runs", "workflow_runs", created=start + ".." + until,
-                             exclude_pull_requests="false"):
-            listed += 1
-            numbers = api.linked(row)
-            if not numbers:
-                unknown["missing_linkage"] += 1
-            if not numbers.intersection(selected):
-                continue
+    all_pulls = list(api.pulls(until))
+    pulls = [{**p, "runs": []} for p in all_pulls if p["mergedAt"] and moment(since) <= moment(p["mergedAt"]) <= moment(until)]
+    unknown, head_pulls, head_runs = collections.Counter(dict.fromkeys(REASONS, 0)), {}, 0
+    for p in pulls:
+        p["heads"] = heads(api, p, unknown)
+        for sha in p["heads"]:
+            head_pulls.setdefault(sha, []).append(p)
+    for sha, members in head_pulls.items():
+        for row in api.pages("actions/runs", "workflow_runs", head_sha=sha):
+            head_runs += 1
             # A rerun's list row mixes attempt 1's created_at with the newest attempt's other fields,
             # so every attempt of a rerun, the newest included, is read from its own endpoint.
             last = row.get("run_attempt") or 1
@@ -139,11 +203,8 @@ def observe(api: GitHub, since: str, until: str) -> dict:
                 if r.get("created_at") and moment(r["created_at"]) > moment(until):
                     unknown["after_until"] += 1
                     continue
-                linked = api.linked(r)
-                if not linked:
-                    unknown["missing_linkage"] += 1
-                for number in linked.intersection(selected):
-                    selected[number]["runs"].append({k: r.get(k) for k in FIELDS})
+                for p in members:
+                    attach(r, p, all_pulls, until, unknown)
     for p in pulls:
         unknown["no_linked_runs"] += not p["runs"]
         unknown["missing_merge_commit"] += not p["mergeCommit"]
@@ -154,13 +215,14 @@ def observe(api: GitHub, since: str, until: str) -> dict:
             times = collections.Counter(moment(r[key]) for r in p["runs"] if r[key])
             unknown["tied_" + key] += sum(n for n in times.values() if n > 1)
     return {"base": api.base(), "since": since, "until": until, "landings": len(pulls), "pulls": pulls,
-            "listed_runs": listed, "unknown_counts": dict(unknown),
+            "heads_read": len(head_pulls), "head_runs": head_runs, "unknown_counts": dict(unknown),
             **{g: {"value": "unknown", "reason": "Replay and direct replacement evidence await S7–S10"}
                for g in ("G1", "G2", "G3", "G4")},
             "limits": ["headRefOid is observed now, not the head at merge.",
                        "A run head_sha identifies what it checked, never a push or visit time.",
-                       "Only explicit PR links count; deleted and unlinked runs leave coverage unknown.",
-                       "Run searches span selected PR creation through until; later observations are outside coverage.",
+                       "Run reads cover each PR's commit and activity heads from its createdAt through until.",
+                       "Missing activity, capped commits and deleted runs leave head coverage unknown.",
+                       "Head sources are observations, never an inferred order, visit or replacement.",
                        "Runs carry no completion time; updated_at is not one, so none is reported.",
                        "Attempts created after until are counted as after_until, never reported.",
                        "Tied counts count observations sharing a timestamp within a PR, not chronology."]}
