@@ -10293,4 +10293,108 @@ rzforce c5; check "$?:$(rzf "$RZB-c5" priority)" "2:normal" "  a transcript unde
 rm -f "$RZFM"/rz-sess*
 qreset
 fi
+if part_on 4; then
+echo "arm-no-row: fresh and carried words, through the real need block and queue_args"
+cat > "$T/arm-no-row.py" <<'PY'
+import json, os, subprocess, sys
+from pathlib import Path
+
+b, t = map(Path, sys.argv[1:])
+cfg = t / "no-row-cfg"
+(cfg / "wharf-runs").mkdir(parents=True)
+(cfg / "home").write_text(str(b.parents[2]) + "\n")
+(cfg / "wharf-runs/features").write_text("laptop:fixture\nbuildbox-codex:codex\nbuildbox-antigravity:agy\n")
+registry = t / "no-row-reg.json"
+rk = str((t / "repo").resolve())   # the key fresh judges by (repo_word of the real path: /private/var on a Mac)
+fleet = t / "no-row-fleet.git"
+subprocess.run(["git", "init", "-q", "--bare", str(fleet)], check=True, timeout=20)
+(cfg / "wharf-runs/queue-repo").write_text(str(fleet) + "\n")
+for host, feature in (("laptop", "fixture"), ("buildbox-codex", "codex"), ("buildbox-antigravity", "agy")):
+    row_file = t / "no-row-host.json"
+    row_file.write_text(json.dumps({"host": host, "at": 0, "features": [feature], "load": {}, "mem": {},
+                                    "limits": {}, "headroom": {}, "slots": {}, "runs": []}))
+    subprocess.run([sys.executable, str(b / "dispatch-queue"), "hosts", "put", "--file", str(row_file), "--refresh"],
+                   env=dict(os.environ, REGATTA_CONFIG=str(cfg), DISPATCH_HOST=host),
+                   check=True, capture_output=True, timeout=30)
+source = (b / "dispatch").read_text()
+functions = ""
+for name in ("builder_pin_row", "arm_repo_missing", "queue_args"):
+    functions += name + "() {" + source.split(name + "() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+start = 'if [ -z "$arm_word" ] && [ "$arm_none" = 0 ] && [ "$on_coin" = 1 ]'
+block = start + source.split(start, 1)[1].split("# Drawn vendor arms", 1)[0]
+setup = r'''
+here=$BIN/..; Q=$BIN/dispatch-queue; repo=$REPO; branch=claude/laptop/2026-12-18-no-row
+arm_word=$CARRIED; arm_step=kept:prior; arm_none=0; on_coin=1; rotates=worker
+model_given=0; effort_given=0; model=; effort=; model_why=; start=0; probe=0; cancel=0; fired=${FIRED:-0}; fromq=; harness=${HARNESS:-}
+hardpin=0; next=0; step_new=0; on=; qpin_peer=${QPIN:-}; self_host=laptop; origin_marker=; origin_held=; coin_force=; coin_roads=
+needs=$NEEDS; harness_need=; account=; account_hard=0; account_why=; force=0; note=; headless=0; yolo=0; ifroom=0
+mode_given=0; mode=; bg=; prio=normal; prio_given=0; afters=(); depth=0; SKIPPER_ENV=; parent=; csid=
+queue_on() { return "${NO_QUEUE:-0}"; }
+rm_job() { echo "rm_job $1" >&2; }; LC=true; DOM=gui/0
+arm_keep_gpt() { return 0; }
+python3() {
+  if [ "$1" = "$here/bin/buildercoin.py" ]; then
+    case "$2" in
+      draw) printf '%s\n%s\n' "$WORD" new;;
+      need) printf '%s\n' "$VENDOR";;
+      *) return 98;;
+    esac
+  else command python3 "$@"; fi
+}
+'''
+for vendor, word, row in (("agy", "neon-high:6:2099-01-01:0", "buildbox-antigravity"),
+                           ("codex", "gpt-big:3:2099-01-01:0", "buildbox-codex")):
+    for carried in (False, True):
+        for state in ("absent", "carries", "unread"):
+            registry.write_text("{" if state == "unread" else json.dumps({
+                "repos": {rk: {"hosts": ["laptop"] + ([row] if state == "carries" else [])}},
+                "scopes": {"shop": {"repos": [rk]}}}))
+            env = dict(os.environ, REGATTA_CONFIG=str(cfg), CLAUDE_REPOS_JSON=str(registry), BIN=str(b),
+                       REPO=str(t / "repo"), WORD=word, VENDOR=vendor, CARRIED=word if carried else "",
+                       NEEDS=vendor + ",fixture" if carried else "fixture", DISPATCH_HOST="laptop", FIRED="0", NO_QUEUE="0")
+            r = subprocess.run(["bash", "-c", functions + setup + block +
+                                '\nqueue_args\nprintf "%s\\0" "${qa[@]}"'], env=env, capture_output=True)
+            assert r.returncode == 0, r.stderr
+            args = r.stdout.decode().rstrip("\0").split("\0")
+            if state == "absent":
+                assert not any("DISPATCH_ARM" in a or a == "--arg=" + vendor for a in args), args
+                assert "--arg=fixture" in args and "--arg=--harness" not in args, args
+                assert b"no builder row carries this repo" in r.stderr, r.stderr
+            else:
+                assert "DISPATCH_ARM=" + word in args and any(vendor in a for a in args), args
+            print("  ok   %s %s word: %s, actual queue_args checked" % (vendor, "carried" if carried else "fresh", state))
+    env.update(FIRED="1", NO_QUEUE="1", CARRIED=word, NEEDS="fixture")
+    r = subprocess.run(["bash", "-c", functions + setup + block +
+                        '\nqueue_args\nprintf "%s\\0" "${qa[@]}"'], env=env, capture_output=True)
+    args = r.stdout.decode().rstrip("\0").split("\0")
+    assert r.returncode == 0 and "DISPATCH_ARM=" + word in args, (r.stderr, args)
+    assert "--arg=fixture" in args and not any(vendor in a for a in args if a.startswith("--arg=")), args
+    print("  ok   fired %s one-shot without a queue keeps its pre-flight fallback, adding no vendor need" % vendor)
+    registry.write_text(json.dumps({"repos": {rk: {"hosts": ["laptop"]}}, "scopes": {"shop": {"repos": [rk]}}}))
+    other = "buildbox-codex" if vendor == "agy" else "buildbox-antigravity"
+    env.update(FIRED="0", NO_QUEUE="0", CARRIED=word, NEEDS=vendor + ",fixture", QPIN=other)
+    r = subprocess.run(["bash", "-c", functions + setup + block +
+                        '\nqueue_args\nprintf "%s\\0" "${qa[@]}"'], env=env, capture_output=True)
+    assert r.returncode == 2 and b"refused for good, its dispatch is pinned to " + other.encode() in r.stderr \
+        and not r.stdout, (r.returncode, r.stderr, r.stdout)
+    print("  ok   an arm for %s that no row carries, hard-pinned to a builder row, is refused for good, never put" % vendor)
+    env.update(FIRED="1", DISPATCH_LABEL="org.example.claude.no-row")
+    r = subprocess.run(["bash", "-c", functions + setup + block +
+                        '\nqueue_args\nprintf "%s\\0" "${qa[@]}"'], env=env, capture_output=True)
+    assert r.returncode == 2 and b"rm_job org.example.claude.no-row" in r.stderr and not r.stdout, \
+        (r.returncode, r.stderr, r.stdout)
+    print("  ok   a fired %s one-shot refused for good there removes its own job first" % vendor)
+    env.pop("DISPATCH_LABEL")
+    env.update(FIRED="0", QPIN="", HARNESS=vendor)
+    r = subprocess.run(["bash", "-c", functions + setup + block +
+                        '\nqueue_args\nprintf "%s\\0" "${qa[@]}"'], env=env, capture_output=True)
+    args = r.stdout.decode().rstrip("\0").split("\0")
+    assert r.returncode == 0 and "DISPATCH_ARM=" + word in args and any(vendor in a for a in args), (r.stderr, args)
+    print("  ok   a --harness %s run keeps its word and need: the no-carrier road leaves it main's" % vendor)
+    env.pop("QPIN"); env.pop("HARNESS")
+PY
+python3 "$T/arm-no-row.py" "$B" "$T" > "$T/arm-no-row.out" 2>&1
+check "$?" "0" "arm-no-row: no vendor need without a carrying row; stale and unread rules keep their waits"
+cat "$T/arm-no-row.out"
+fi
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; printf 'FAILED assertion: %s\n' "${failed[@]+"${failed[@]}"}"; exit 1; }

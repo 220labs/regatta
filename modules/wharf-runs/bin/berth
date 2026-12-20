@@ -297,16 +297,99 @@ def builder_takes(key, reg):
     return not other_tenant_holds(key, vault)
 
 
+def builder_takes_read(key, reg, antigravity=False):
+    """builder_takes three ways (with ANTIGRAVITY, antigravity_takes too): True or False where the rule read every
+    input, None where it failed closed instead (a tenancy or accounts file that does not read, yard-node that will not
+    load, more than one owner tenant, a vault or owner-tenant key that exists and does not read, an antigravity
+    confinement of nothing: antigravity_confinement's `[]` is a shape that did not read or every row parked, both a
+    wait, never a verdict; so is an antigravity bar a parked login or a confinement label that does not read makes).
+    A fail-closed False keeps builders off a candidate list, but it is no proof that the rule
+    keeps them off a repo for good (arm-no-row's landing review: the sweep turned entries on it)."""
+    held = _tenancy()
+    if held["tenants"] is False or (antigravity and (held["agy"] is False or held["agy"] == [])):
+        return None
+    # config_line reads an unread key as an absent one: no vault makes every tenant another's, a false bar
+    lines, why = common.config_read("lighthouse/vault")
+    keys = ["lighthouse/vault"] + (["wharf-runs/node/owner-tenant"] if sys.platform.startswith("linux") else [])
+    for name in keys:
+        got, unread = (lines, why) if name == "lighthouse/vault" else common.config_read(name)
+        # a key that does not read, a dangling link included (config_read gives it as absent), is unread, never unset
+        if unread or (got is None and os.path.lexists(common.CONFIG / name)):
+            return None
+    vault = ((lines or [""])[0] or "").strip().strip("/")
+    if other_tenant_read(key, vault) is None:
+        return None
+    if not builder_takes(key, reg):
+        return False
+    if not antigravity or antigravity_takes(key):
+        return True
+    # antigravity's False is a verdict only where every confinement label read, and where a parked login narrowed it,
+    # only where the rows' whole confinement, that login counted, leaves KEY out as well; otherwise it fails closed
+    # or waits on the login
+    whole = held.get("agy_all")
+    if not held.get("agy_reads"):
+        return None
+    if whole != held["agy"] and (whole is None or (isinstance(whole, list) and common.confinement_holds(key, whole))):
+        return None
+    return False
+
+
+def _unparked(accounts: object) -> object:
+    """ACCOUNTS with every antigravity row's `enabled` forced on (a copy; any other shape as it is)."""
+    rows = accounts.get("accounts") if isinstance(accounts, dict) else None
+    if not isinstance(rows, list):
+        return accounts
+    return dict(accounts, accounts=[dict(r, enabled=True) if isinstance(r, dict) and r.get("provider") == "antigravity"
+                                    else r for r in rows])
+
+
+def _confinement_reads(tenants: object) -> bool:
+    """Whether every `confined`/`confine` label of TENANTS reads: a non-empty list of entries the core's _confine_key
+    reads, and the same entries wherever two tenants (or both fields) name it. antigravity_confinement narrows a label
+    that does not to nothing, failing closed for candidates; such a narrowing is no proof of absence."""
+    if not isinstance(tenants, dict):
+        return tenants is None
+    per = {}
+    for t in tenants.values():
+        if not isinstance(t, dict):
+            continue
+        for field in ("confined", "confine"):
+            c = t.get(field)
+            if c is None:
+                continue
+            if not isinstance(c, dict):
+                return False
+            for label, v in c.items():
+                if not isinstance(label, str):
+                    continue
+                if not isinstance(v, list) or not v:
+                    return False
+                keys = [common._confine_key(x) for x in v]
+                if None in keys:
+                    return False
+                keys = list(dict.fromkeys(keys))
+                if per.setdefault(label, keys) != keys:
+                    return False
+    return True
+
+
 def other_tenant_holds(key: str, vault: str) -> bool:
+    """other_tenant_read, failing closed: a tenancy that does not read holds everything."""
+    held = other_tenant_read(key, vault)
+    return True if held is None else held
+
+
+def other_tenant_read(key: str, vault: str):
     """Whether a tenant other than the owner's may hold KEY, as builder-host's _open_repos drops such a repo from every
     builder's queue-repos and clones (berth-builder-tenancy, 2026-12-15: berth offered the builder rows for a repo
     another tenant holds, so a put with a vendor need passed eligibility, every builder's fleet_fence refused its claim,
     and the entry waited queued for good). The owner's tenant holds VAULT (on a node also the one
-    `wharf-runs/node/owner-tenant` names); no vault key makes every tenant another's, and a tenancy that does not read,
-    or names more than one owner tenant, holds everything (fails closed, as builder-host's own list holds nothing)."""
+    `wharf-runs/node/owner-tenant` names); no vault key makes every tenant another's. None where it does not read: a
+    tenancy that does not read, or names more than one owner tenant (other_tenant_holds fails closed on it, as
+    builder-host's own list holds nothing)."""
     tenants = _tenancy()["tenants"]
     if tenants is False:
-        return True
+        return None
     if not tenants:
         return False
     try:
@@ -319,10 +402,10 @@ def other_tenant_holds(key: str, vault: str) -> bool:
             if re.fullmatch(r"tenant-[0-9a-f]{8}", named) and isinstance(tenants.get(named), dict):
                 owners = sorted(set(owners) | {named})
         if len(owners) > 1 or owners == ["agy-routing"]:
-            return True
+            return None
         return not y.untenanted(key, y.tenant_entries_of({n: t for n, t in tenants.items() if n not in owners}))
-    except Exception:   # noqa: BLE001  # cq: broad-except yard-node's NodeError, a module that will not load: fail closed
-        return True
+    except Exception:   # noqa: BLE001  # cq: broad-except yard-node's NodeError, a module that will not load: unread
+        return None
 
 
 _YARD = []
@@ -379,9 +462,13 @@ def _tenancy() -> dict:
             if os.path.lexists(base / "accounts.json"):
                 accounts = json.loads((base / "accounts.json").read_text(encoding="utf-8"))
             agy = False if tenants is False else common.antigravity_confinement(accounts, tenants)
+            # the same rule with every antigravity row on: a parked login narrows the routing for now, a wait, so a
+            # verdict of absence stands only where the rows' whole confinement leaves the key out too
+            agy_all = False if tenants is False else common.antigravity_confinement(_unparked(accounts), tenants)
         except (OSError, ValueError):
-            agy = False
-        _AGY_HELD.append({"tenants": tenants, "agy": agy})
+            agy = agy_all = False
+        _AGY_HELD.append({"tenants": tenants, "agy": agy, "agy_all": agy_all,
+                          "agy_reads": tenants is not False and _confinement_reads(tenants)})
     return _AGY_HELD[0]
 
 

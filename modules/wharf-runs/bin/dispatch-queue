@@ -3765,15 +3765,121 @@ def drain_tend():
 VENDOR_FRESH = 2 * SWEEP   # s: a builder host's row this young reads as up at a draw (its sweep re-puts it each SWEEP)
 
 
+VENDOR_KINDS = {"codex": "codex", AGY_NEED: "antigravity"}   # a vendor need -> its builder rows' kind (split_builder_row)
+INHERITED_SOURCE = "no berths: every fleet host"   # berth.candidates' source for a repo no hosts or berths bound
+
+
+def inherited_builder_bar(repo, needs, why):
+    """Whether berth's own static rule keeps every builder row that could meet NEEDS off REPO, a repo whose fleet is
+    inherited (no `hosts`, no berths): candidates offers builder rows only where builder_takes holds, and an
+    Antigravity row only where antigravity_takes does too. Both read the registry and the tenancy alone, never the
+    cached hosts ref, so the verdict needs no inventory to be complete. False where it does not read, a rule that
+    failed closed (an unread tenancy or accounts file, yard-node that will not load) included: berth's
+    builder_takes_read tells that from a rule that read."""
+    kinds = {VENDOR_KINDS[n] for n in needs if n in VENDOR_KINDS}
+    if not kinds or why.get("source") != INHERITED_SOURCE or why.get("hosts") is not None or not _BERTH:
+        return False
+    key = why.get("repo")
+    if not key or key == "regatta":   # berth offers regatta to every builder
+        return False
+    reg, torn = common.read_registry()
+    if torn or reg is None:   # no registry file here says nothing of the builder rows' own copies: no bar
+        return False
+    try:
+        return _BERTH[0].builder_takes_read(key, reg or {}, "antigravity" in kinds) is False
+    except Exception:  # noqa: BLE001  # cq: broad-except a rule that will not judge proves no absence (unknown)
+        return False
+
+
+def builder_repo_hosts(repo, needs):
+    """Static vendor carry verdict, using claimable's berth rule and declared features.
+    Local declarations prove presence only: builder logins carry partial inventories.
+    Absence needs a bound on who may take the repo: explicit repo hosts or scope berths, or, for an inherited fleet,
+    berth's own static rule keeping every builder row of the vendor off it (inherited_builder_bar). Then the cached
+    inventory must hold readable features for every row and a row for every declared host. An inherited fleet the
+    rule leaves builders on stays unknown: cached candidates cannot prove it complete.
+    None means unknown, [] means no carrier.
+    Freshness, room, switches, pins and other needs do not change the carry rule.
+    """
+    feats = features()
+    if getattr(feats, "unreadable", None):
+        return None
+    out = []
+    for h, names in feats.items():
+        if not set(needs).issubset(names):
+            continue
+        cands, why = berth_candidates(repo, h)
+        if why.get("unreadable"):
+            return None
+        if h in cands:
+            out.append(h)
+    if out:
+        return sorted(out)
+    configured, bad = common.config_read("lighthouse/hosts")
+    candidates, why = berth_candidates(repo, host_name())
+    if bad or why.get("unreadable"):
+        return None
+    policies = [names for names in (why.get("hosts"), why.get("berths")) if isinstance(names, list)]
+    barred = not policies and inherited_builder_bar(repo, needs, why)
+    if not policies and not barred:
+        return None   # unbounded: no inventory read can prove absence, so none is paid for (a sweep reads this per entry)
+    rows = hosts_rows_cached()
+    if not rows:
+        return None
+    inventory = {}
+    for row in rows.values():
+        if not isinstance(row, dict) or not isinstance(row.get("host"), str):
+            return None
+        names = row.get("features")
+        if not isinstance(names, list) or any(not isinstance(n, str) for n in names):
+            return None
+        inventory[row["host"].lower()] = set(names)
+    known = set(feats) | set(candidates) | {h.lower() for h in configured or []}
+    # candidates may omit a custom peer whose own berth judgement admits it.
+    known.update(h.lower() for names in policies for h in names if isinstance(h, str))
+    if not known.issubset(inventory):
+        return None
+    vendor_kinds = {VENDOR_KINDS[n] for n in needs if n in VENDOR_KINDS}
+    for h, names in inventory.items():
+        kind = common.split_builder_row(h)[1]
+        carries = set(needs).issubset(names)
+        if barred and kind:
+            continue   # the rule keeps this builder row off the repo, whatever its own berth judgement of itself says
+        if not carries and kind not in vendor_kinds:
+            continue
+        cands, why = berth_candidates(repo, h)
+        if why.get("unreadable"):
+            return None
+        if h not in cands:
+            if barred and carries:
+                # a plain host declaring the need that candidates leave out of a barred inherited fleet: its row aged
+                # past berth's freshness bound, or it is no peer here, never proof it would not claim once back
+                return None
+            continue
+        if not carries:
+            # an admitted row of the need's vendor whose feature is off (builder-host takes it off on a failed check):
+            # a carrier away for now, never proof of none (arm-no-row's landing review)
+            return None
+        out.append(h)
+    return sorted(out)
+
+
 def cmd_fresh(a, ctx):
     """`fresh --repo R --needs N[,M]`: the builder hosts a vendor arm's draw may count on (S3 of
     docs/argon-builder-arm-2026-11-03.md, buildercoin.py's builder_host): every host whose `wharf-runs/features` line here
     names each need and that eligibility lets take R (its berths and clone hosts), whose row on refs/regatta/hosts was
     sampled VENDOR_FRESH ago or less. One JSON line {hosts, why}; exit 0 with a host, 3 with none (why says), 4 when the
-    ref does not read. A home that is down reads its last fetched copy, whose rows then age out, as `hosts get` does."""
+    ref does not read. A home that is down reads its last fetched copy, whose rows then age out, as `hosts get` does.
+    --carry-only reads the static carry rule instead, with no freshness, pin or availability filter."""
     needs = sorted({n.strip().lower() for n in (a.needs or "").split(",") if n.strip()})
     if not needs or any(not NEED_RE.fullmatch(n) for n in needs):
         raise Refused("dispatch-queue fresh: --needs takes lower-case feature names, a,b", 2)
+    if getattr(a, "carry_only", False):
+        hosts = builder_repo_hosts(repo_word(os.path.realpath(a.repo)), needs)
+        why = "the vendor carry rule does not read" if hosts is None else \
+            "no builder row carrying this repo declares %s" % ",".join(needs) if not hosts else None
+        print(json.dumps({"hosts": hosts or [], "why": why}, sort_keys=True))
+        return 4 if hosts is None else 0 if hosts else 3
     url = home()
     if not url:
         print(json.dumps({"hosts": [], "why": "no queue home here (wharf-runs/queue-repo), so no hosts ref"}))
@@ -19023,7 +19129,7 @@ def _sweep(a, ctx, vendor_rescued=()):
             rd = redraw_op(qid, k, e, t) if st == "queued" else None
             if rd:
                 ops.append(dict(rd, qid=qid))
-                e = dict(e, **{f: v for f, v in rd["fields"].items() if v is not None})
+                e = {f: v for f, v in dict(e, **rd["fields"]).items() if v is not None}
             # this host's claim floor too, so a step only a floored host may take (its node-local queue, a repo berthed
             # there alone) gets its card; never inside eligibility(), whose enqueue verdicts and held-here gate judge
             # a probe with no priority (claim-floor's build review)
@@ -20294,13 +20400,19 @@ def takers_bit(s, e, h, memo, health=None):
     return takers_line(e, s, h, *memo[0], seen=memo[1], health=health) if memo[0] else None
 
 
+_ROWS_AT = {}   # hosts_rows_cached's last read, by the cached ref's sha
+
+
 def hosts_rows_cached():
     """{row name: row} of this host's last fetched copy of the hosts ref, no fetch (a listing's advisory read); {} when
     none reads."""
     try:
         hs = Hosts(home()) if home() else None
         sha = hs.cached() if hs else ""
-        return hs.rows(sha) if sha else {}
+        if sha and sha not in _ROWS_AT:
+            _ROWS_AT.clear()   # one snapshot held: a sweep asks per queued vendor entry, one cat-file per row each time
+            _ROWS_AT[sha] = hs.rows(sha)
+        return dict(_ROWS_AT[sha]) if sha else {}
     except (Unreachable, Torn, OSError):
         return {}
 
@@ -20915,7 +21027,12 @@ def redraw_op(qid, k, e, t):
     hold clear stamps: that op is returned instead, no re-draw). An entry still held — by a predecessor, or to this
     host's worktree (`pinned_why`) — waits for that, not for a host, and is left; so is one whose run already started
     (a requeue's `requeued_from`): the design's rule, a failure once Argon started is Argon's, never an Opus success; and
-    one pinned to a host (`host`), which waits for it. The op's cond repeats those guards, so an outbox replay keeps them."""
+    one pinned to a host (`host`), which waits for it. The op's cond repeats those guards, so an outbox replay keeps them.
+    The no-carrier turn (vendor_no_row_op) comes before those guards: where no builder row can run the arm at all, a
+    started, owed or host-placed entry is turned too, since no wait brings it a carrier."""
+    no_row = vendor_no_row_op(k, e, t)
+    if no_row:
+        return no_row
     env0 = e.get("env")
     if not isinstance(env0, dict):
         return None   # an entry is data any host may put: one whose env is no mapping is never re-drawn, nor crashes the sweep
@@ -21940,7 +22057,7 @@ def vendor_fallback_fields(e):
     # The arm's added feature goes, and codex/agy with it even where the caller typed it: only a vendor builder row
     # has that feature, and it has no Claude login, so a Claude fallback that kept it would never run (dispatch's
     # Claude fallbacks drop it the same way).
-    drop = {e.get("arm_need"), "codex", AGY_NEED}
+    drop = {n for n in (e.get("arm_need"), "codex", AGY_NEED) if isinstance(n, str)}
     needs = [n for n in e.get("needs") or [] if n not in drop]
     if [n for n in needs if n != KEEP_NEED]:
         # the ledger's keep is the queue's own need, never a dispatch flag (bad_args)
@@ -21957,6 +22074,70 @@ def vendor_fallback_fields(e):
             # the fallback's own stamp, which a claim keeps (a claim restamps event_at): helm's stuck judge reads the
             # newest hand-back by it, a fallback being no refusal (stalls' _refused_last)
             "fallback_at": now()}
+
+
+def vendor_no_row_op(k, e, t):
+    """Recover a queued vendor road no builder carries, including resumed/owed entries.
+    This is a routing correction, independent of draw-override and retry budgets.
+    The set's why enters the queue's moves history once; it spends no attempt.
+    Judged on the owner's own keys, as owed_redraw_op is: never on a builder row (its registry and features are
+    copies, refreshed only at the owner's next publication) and, where `wharf-runs/dispatch-host` is set, on that
+    host alone, so a stale copy never retires an arm the owner's fresh registry admits.
+    """
+    if e.get("state") != "queued" or e.get("kind") == FINISH or e.get("running_on"):
+        return None
+    # an entry pinned to a builder row (typed, by login, or held by its worktree's work) keeps its wait: turned, it
+    # stays pinned where no Claude run starts
+    if common.split_builder_row(str(e.get("host") or ""))[1]:
+        return None
+    env = e.get("env") if e.get("env") is not None else {}
+    if (not isinstance(env, dict) or not isinstance(e.get("needs"), list)
+            or any(not isinstance(n, str) for n in e["needs"])):
+        return None
+    if "DISPATCH_ARM" in env and not isinstance(env["DISPATCH_ARM"], str):
+        return None
+    vendors = set(e["needs"]) & {"codex", AGY_NEED}
+    if not vendors and not env.get("DISPATCH_ARM"):
+        return None   # no vendor road to judge: the coin is never loaded for a plain Claude entry
+    if only_here() != (None, None):
+        return None
+    # config_line reads an unread key (bytes that are no text, a dangling link) as unset: every host would judge
+    lines, unread = common.config_read("wharf-runs/dispatch-host")
+    if unread or (lines is None and os.path.lexists(common.CONFIG / "wharf-runs/dispatch-host")):
+        return None
+    dh = ((lines or [""])[0] or "").strip().lower()
+    if dh and dh != host_name():
+        return None
+    try:
+        c = coin_mod()
+        if c.builder_row():
+            return None
+        need = c.need_of(env["DISPATCH_ARM"]) if env.get("DISPATCH_ARM") else None
+        if need:
+            vendors.add(need)
+        missing = [n for n in sorted(vendors) if builder_repo_hosts(e.get("repo") or "", [n]) == []]
+        if not missing:
+            return None
+        why = "no builder row carries this repo for %s; returned to Claude without a vendor arm" % ",".join(missing)
+        fields = vendor_fallback_fields(e)
+    except Exception as x:  # noqa: BLE001  # cq: broad-except a coin that will not load turns nothing; the sweep goes on
+        event("redraw-error", key=k, why="%s: %s" % (type(x).__name__, x))
+        return None
+    fields["env"].pop("DISPATCH_ARM", None)
+    fields["env"].pop("DISPATCH_ARM_STEP", None)
+    if fields.get("model_why"):   # a typed vendor run's Opus pin: its reason is this turn's, no pre-flight ran
+        args = fields["args"]
+        for i in range(len(args) - 1):
+            if args[i] == "--model-why":
+                args[i + 1] = "vendor fallback: " + why
+        fields["model_why"] = "vendor fallback: " + why
+    fields.update(redraw_owed=None, redraw_owed_at=None, redraw_brief=None, nohost_since=None,
+                  redrawn_at=t, redrawn_from=env.get("DISPATCH_ARM"), redraw_why=why,
+                  refused_by={}, refused_until={}, **VENDOR_RETRY_CLEAR)
+    fields.update({f: None for f in e if f.startswith("inelig_")})
+    return {"op": "set", "key": k, "why": why, "fields": fields,
+            "cond": {f: e.get(f) for f in ("id", "state", "running_on", "env", "args", "needs", "host",
+                                          "redraw_owed", "history", "lease_n")}}
 
 
 def vendor_fallback_op(k, e, cond, why):
@@ -25744,6 +25925,7 @@ def main(argv=None):
     fr.add_argument("--repo", required=True)
     fr.add_argument("--needs", required=True)
     fr.add_argument("--pin", default="")
+    fr.add_argument("--carry-only", action="store_true", help="static repo carry rule only; no freshness or room probe")
     u = sub.add_parser("unreserve")
     ctxargs(u)
     u.add_argument("qid")

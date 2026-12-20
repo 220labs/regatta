@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- arm-no-row (2026-12-18): dispatch drops fresh and carried vendor arms when no builder row of that vendor
+  carries the repo under the queue's berth rule (`dispatch-queue fresh --carry-only`). The sweep returns stranded
+  legacy, resumed and owed vendor entries to Claude once, recording the reason in the queue's moves history and
+  clearing old stall marks. Temporary builder unavailability keeps its wait; placement constraints and retry budgets
+  stay intact. A local feature file can prove a carrier but never fleet-wide absence: absence needs a bound, explicit
+  repo hosts or scope berths (custom hosts of that policy included) or, for a repo whose fleet is inherited, berth's
+  own rule keeping the vendor's builder rows off it (berth's `builder_takes_read`, which tells a rule that failed
+  closed on an unread tenancy or accounts file from one that read: the first proves nothing, and so does an
+  Antigravity bar a parked login or a confinement label that does not read makes, a vault key that is a dangling
+  link, or a registry file that is not there), plus a cached fleet
+  inventory with readable features for every known host (a plain host declaring the need that berth's candidates
+  leave out, its row past the freshness bound, reads unknown); else carry reads unknown and the arm stands, with no
+  inventory read paid. An admitted builder row of the vendor whose feature is off for now (builder-host takes it off
+  on a failed check) reads unknown too, never absence. Only the dispatch host's sweep turns an entry (never a builder row, whose registry is a copy, and nowhere
+  while the `wharf-runs/dispatch-host` key does not read),
+  a coin that will not load turns nothing and stops no sweep, a typed vendor run's Opus pin names the turn as its
+  reason, and a dispatch hard-pinned to a builder row is refused for good rather than put as a Claude entry there
+  (a fired one-shot removing its own job first; a `--harness` run keeps main's road), while a queued entry pinned to one
+  (typed, by login, or held by its worktree's work) keeps its wait and is never turned.
+  Malformed `arm_need` and arm values are skipped, so the sweep still reaches valid queued work.
+
 - landing-workflow-scope (2026-12-19): a host whose GitHub token lacks the `workflow` scope no longer claims a build
   or landing whose branch changes `.github/workflows` (a node's landing ran whole and stopped at G11 on GitHub's
   "refusing to allow an OAuth App to create or update workflow … without `workflow` scope", then parked). A new code

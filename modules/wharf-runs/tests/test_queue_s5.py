@@ -57,6 +57,12 @@ QL = q.logdir() / "queue.jsonl"
 fails = []
 
 
+def both_spellings(spec):
+    """A registry's repos keyed by REPO as written and as resolved: a direct call judges the first, an entry and
+    `fresh` the real path (/private/var on a Mac, where $T sits under /var)."""
+    return {REPO: spec, str(Path(REPO).resolve()): spec}
+
+
 def ok(truth, why):
     print(("  ok   " if truth else "  FAIL ") + why)
     if not truth:
@@ -101,11 +107,27 @@ def fleet():
     return q.Fleet(URL)
 
 
-def seed_hosts(at=10000, names=("laptop", "buildbox", "worker2")):
+@contextlib.contextmanager
+def dispatch_host(h):
+    """The fixture names buildbox the dispatch host, and the no-carrier turn judges there alone: name H instead."""
+    path = q.common.CONFIG / "wharf-runs/dispatch-host"
+    old = path.read_bytes() if path.exists() else None
+    path.write_text(h + "\n")
+    try:
+        yield
+    finally:
+        if old is None:
+            path.unlink()
+        else:
+            path.write_bytes(old)
+
+
+def seed_hosts(at=10000, names=("laptop", "buildbox", "worker2"), features=None):
     hs = q.Hosts(URL)
     for h in names:
         hs.put(h, {"at": at, "host": h, "protocol": q.LEDGER_PROTOCOL, "load": {}, "mem": {},
-                   "limits": {}, "headroom": {"room": True}, "slots": {"busy": 0, "cap": 3}, "runs": []},
+                   "limits": {}, "headroom": {"room": True}, "slots": {"busy": 0, "cap": 3}, "runs": [],
+                   **({"features": features[h]} if features is not None else {})},
                refresh=False)
 
 
@@ -836,6 +858,422 @@ def test_fenced_start_with_no_record():
        "a finish's late `ended` after its own folded outcome is not judged a moved lease")
 
 
+def test_vendor_repo_carry():
+    print("arm-no-row: static carry verdict and sweep recovery, including resumed and owed entries")
+    reset()
+    feat_path = q.common.CONFIG / "wharf-runs/features"
+    old_features = feat_path.read_bytes() if feat_path.exists() else None
+    registry = T / "no-row-registry.json"
+    rk = str(Path(REPO).resolve())   # entries and `fresh` judge the real path (/private/var on a Mac)
+    registry.write_text(json.dumps({"repos": {rk: {"hosts": ["laptop", "buildbox-codex"]}},
+                                    "scopes": {"shop": {"repos": [rk]}}}))
+    feat_path.write_text("laptop:keep\nbuildbox-codex:codex\nbuildbox-antigravity:agy\n")
+    inventory = {"laptop": ["keep"], "buildbox-codex": ["codex"], "buildbox-antigravity": ["agy"]}
+    seed_hosts(names=tuple(inventory), features=inventory)
+    try:
+        with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(registry), DISPATCH_HOST="worker2"), dispatch_host("worker2"):
+            ok(q.builder_repo_hosts(rk, ["agy"]) == [], "a vendor row carrying another repo is no carrier")
+            ok(q.builder_repo_hosts(rk, ["codex"]) == ["buildbox-codex"],
+               "the other vendor's explicit clone host carries the repo, with no fresh row required")
+            rc, out, err = cli("fresh", "--repo", REPO, "--needs", "agy", "--carry-only")
+            ok(rc == 3 and json.loads(out)["hosts"] == [], "the real carry-only CLI reports no agy carrier")
+            for name, word, extra in (("no-row-draw", "neon-high:6:2099-01-01:0", {}),
+                                      ("no-row-resume", "neon-high:6:2099-01-01:0",
+                                       {"requeued_from": "laptop", "vendor_retry_built": True}),
+                                      ("no-row-owed", "neon-high:6:2099-01-01:0",
+                                       {"redraw_owed": "neon-high:6:2099-01-01:0"}),
+                                      ("no-row-legacy", None, {})):
+                subprocess.run(["git", "-C", REPO, "branch", branch(name)], check=True, stdin=subprocess.DEVNULL)
+                rc, out, err = enqueue(name)
+                assert rc == 0, (rc, out, err)
+                e = entry(name)
+                fields = dict(extra, needs=["agy", q.KEEP_NEED], arm_need="agy",
+                              args=["--needs", "agy", "--priority", "high"], priority="high",
+                              env={"DISPATCH_ARM": word, "DISPATCH_ARM_STEP": "kept:prior"},
+                              prefer="laptop", nohost_since=1, inelig_laptop=1, inelig_why_laptop="laptop lacks agy")
+                if word is None:
+                    fields.update(env=None, args=["--needs", "agy", "--priority", "high", "--harness", "agy"])
+                fleet().do([{"op": "set", "key": e["key"], "fields": fields}], "old vendor put", defer=False)
+            rc, out, err = cli("sweep", *CTX, "--cap", "0", host="laptop", at=10005)
+            assert rc == 0, (rc, out, err)
+            ok(all(entry(n)["needs"] == ["agy", q.KEEP_NEED] and entry(n).get("arm_need") == "agy"
+                   for n in ("no-row-draw", "no-row-resume", "no-row-owed", "no-row-legacy")),
+               "a sweep off the dispatch host turns nothing: its registry may be an older copy")
+            rc, out, err = cli("sweep", *CTX, "--cap", "0", host="worker2", at=10010)
+            assert rc == 0, (rc, out, err)
+            for name in ("no-row-draw", "no-row-resume", "no-row-owed", "no-row-legacy"):
+                e = entry(name)
+                ok(e["state"] == "queued" and e["needs"] == [q.KEEP_NEED]
+                   and e["args"][:2] == ["--priority", "high"] and "--harness" not in e["args"] and not e["env"]
+                   and not e.get("arm_need") and not e.get("redraw_owed") and not e.get("vendor_retry_built")
+                   and e.get("nohost_since", 10010) >= 10010 and not e.get("inelig_laptop")
+                   and e["priority"] == "high" and e["prefer"] == "laptop" and not q.bad_args(e),
+                   "%s returns to a valid undrawn Claude road, preserving rank and preference" % name)
+            legacy = entry("no-row-legacy")
+            why = "vendor fallback: no builder row carries this repo for agy"
+            ok(str(legacy.get("model_why")).startswith(why)
+               and legacy["args"][legacy["args"].index("--model-why") + 1] == legacy["model_why"],
+               "a typed vendor run's Opus pin names the no-carrier turn, never a pre-flight that did not run")
+            store = fleet()
+            moves = q.ref_moves(store, store.fetch())
+            # The ref owns the move history; recovery must be recorded exactly once per entry.
+            ok(sum("no builder row carries this repo" in m.get("why", "") for m in moves) == 4,
+               "one moves-history reason per repaired entry")
+            rc, out, err = cli("sweep", *CTX, "--cap", "0", host="worker2", at=10020)
+            assert rc == 0, (rc, out, err)
+            moves = q.ref_moves(store, store.fetch())
+            ok(sum("no builder row carries this repo" in m.get("why", "") for m in moves) == 4,
+               "a second sweep never repeats the turn")
+            e = entry("no-row-draw")
+            e.update(needs=["codex"], env={"DISPATCH_ARM": "gpt-big:3:2099-01-01:0"})
+            ok(q.vendor_no_row_op(e["key"], e, 10030) is None,
+               "a carried repo with a stale or busy vendor keeps its arm without draw-override")
+            e.update(needs=["agy"], env={"DISPATCH_ARM": "neon-high:6:2099-01-01:0"})
+            op = q.vendor_no_row_op(e["key"], e, 10030)
+            raced = dict(e, state="claimed", lease_n=e.get("lease_n", 0) + 1)
+            ok(q.apply_op({e["key"]: raced}, op)[1] == "moved", "a claim racing recovery keeps its vendor lease")
+            e.update(host="laptop", pin_kind="typed", pinned_why="physical device")
+            op = q.vendor_no_row_op(e["key"], e, 10030)
+            ok("host" not in op["fields"] and "pin_kind" not in op["fields"], "recovery grants no placement change")
+            with patch.object(q, "coin_mod", side_effect=SyntaxError("buildercoin.py will not load")):
+                ok(q.vendor_no_row_op(e["key"], e, 10030) is None
+                   and q.redraw_op("fleet:" + e["key"], e["key"], dict(e, needs=[], env={}), 10030) is None,
+                   "a coin that will not load turns nothing and stops no sweep, a plain entry never loading it")
+            only = q.common.CONFIG / "wharf-runs/only"
+            only.write_text("codex\n")
+            try:
+                ok(q.vendor_no_row_op(e["key"], e, 10030) is None, "a builder row never turns an entry: its keys are copies")
+            finally:
+                only.unlink()
+            # an admitted row of the need's vendor whose feature is off (builder-host took it off on a failed check)
+            registry.write_text(json.dumps({"repos": {rk: {"hosts": ["laptop", "buildbox-antigravity"]}},
+                                            "scopes": {"shop": {"repos": [rk]}}}))
+            feat_path.write_text("laptop:keep\nbuildbox-codex:codex\n")
+            off = {h: {"host": h, "features": fs, "at": 10030} for h, fs in
+                   (("laptop", ["keep"]), ("buildbox-codex", ["codex"]), ("buildbox-antigravity", []),
+                    ("worker2", []))}
+            with patch.object(q, "hosts_rows_cached", return_value=off):
+                ok(q.builder_repo_hosts(rk, ["agy"]) is None and q.vendor_no_row_op(e["key"], e, 10030) is None,
+                   "an admitted vendor row with its feature off is a carrier away for now, never proof of none")
+                gone = dict(off, **{"buildbox-antigravity": dict(off["buildbox-antigravity"], features=["agy"])})
+                registry.write_text(json.dumps({"repos": {rk: {"hosts": ["laptop"]}}, "scopes": {"shop": {"repos": [rk]}}}))
+                with patch.object(q, "hosts_rows_cached", return_value=gone):
+                    ok(q.builder_repo_hosts(rk, ["agy"]) == [], "a vendor row the bound leaves out still proves none")
+            registry.write_text("{")
+            ok(q.vendor_no_row_op(e["key"], e, 10030) is None, "an unread registry proves no missing carrier")
+    finally:
+        if old_features is None:
+            feat_path.unlink()
+        else:
+            feat_path.write_bytes(old_features)
+
+
+def test_inherited_partial_inventory():
+    print("arm-no-row fix round: cached candidates cannot prove an inherited fleet complete")
+    reset()
+    feat_path = q.common.CONFIG / "wharf-runs/features"
+    old_features = feat_path.read_bytes() if feat_path.exists() else None
+    registry = T / "inherited-inventory-registry.json"
+    key = q.common.repo_key(REPO)
+    registry.write_text(json.dumps({"repos": {key: {"github": "example/shop"}},
+                                    "scopes": {"shop": {"repos": [key]}}}))
+    try:
+        for own, peer, need, word in (("buildbox-codex", "buildbox-antigravity", "agy", "neon-high:6:2099-01-01:0"),
+                                      ("buildbox-antigravity", "buildbox-codex", "codex", "gpt-big:3:2099-01-01:0")):
+            feat_path.write_text(own + ":" + ("codex" if need == "agy" else "agy") + "\n")
+            e = {"id": own, "state": "queued", "repo": REPO, "needs": [need], "arm_need": need,
+                 "env": {"DISPATCH_ARM": word}, "args": ["--needs", need]}
+            with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(registry), DISPATCH_HOST=own), dispatch_host(own):
+                q.berth_candidates(REPO, own)  # load the real berth parser
+                berth = q._BERTH[0]
+                ok(not q.common.config_lines("lighthouse/hosts"), "no independent fleet roster is configured")
+                for present in (False, True):
+                    names = {"laptop": [], "buildbox": [], own: ["codex" if need == "agy" else "agy"]}
+                    if present:
+                        names[peer] = [need]
+                    rows = {h: {"host": h, "features": fs, "at": berth.time.time(),
+                                "builder": h.endswith(berth.BUILDER_SUFFIXES)} for h, fs in names.items()}
+                    response = subprocess.CompletedProcess([], 0, json.dumps({"rows": rows, "retired": {}}), "")
+                    # Feed the real cached-response parser, rather than patching its candidates or fleet list.
+                    with patch.object(q, "hosts_rows_cached", return_value=rows), \
+                            patch.object(berth, "subprocess", types.SimpleNamespace(run=lambda *a, **kw: response)), \
+                            patch.object(berth, "_REF_HOSTS", {}), patch.object(berth, "_REF_HELD", {}):
+                        candidates, why = q.berth_candidates(REPO, own)
+                        ok((peer in candidates) == present and why["hosts"] is None and why["berths"] is None,
+                           "%s: the cached peer alone determines inherited membership (%s)" % (own, present))
+                        ok(q.builder_repo_hosts(REPO, [need]) is None,
+                           "%s: a rule that leaves builders on an inherited fleet proves no absence (%s)" % (own, present))
+                        ok(q.vendor_no_row_op("key", e, 10010) is None,
+                           "%s: recovery preserves the inherited peer's arm and need (%s)" % (own, present))
+                        with patch.object(q, "hosts_rows_cached", side_effect=AssertionError("read")):
+                            ok(q.builder_repo_hosts(REPO, [need]) is None,
+                               "%s: an unbounded verdict reads no cached inventory (a sweep asks per entry)" % own)
+                        # the issue's shape: berth's own rule keeps the vendor's builder rows off this open repo
+                        rule = ("antigravity_takes", lambda key: False) if need == "agy" else \
+                            ("builder_takes", lambda key, reg: False)
+                        with patch.object(berth, *rule):
+                            got = q.builder_repo_hosts(REPO, [need])
+                            ok(got == [], "%s: the rule's bar proves no carrier, its own vendor's rows never "
+                               "carrying the repo however the cache holds them (%s: %s)" % (own, present, got))
+                            op = q.vendor_no_row_op("key", e, 10010)
+                            ok(op is not None and op["fields"]["needs"] == [] and "DISPATCH_ARM" not in op["fields"]["env"],
+                               "%s: the sweep turns the barred repo's entry to Claude (%s)" % (own, present))
+                            # a pin to a builder row keeps its wait (typed, by login, or held by the worktree's work, no
+                            # kind): turned, no Claude run could start there
+                            for kind, held_why in (("typed", None), ("login", None), ("", "diverged work: 2 commits")):
+                                pinned = dict(e, host=peer, pin_kind=kind, pinned_why=held_why)
+                                ok(q.vendor_no_row_op("key", pinned, 10010) is None,
+                                   "%s: a %s pin to builder row %s is never turned (%s)"
+                                   % (own, kind or "held", peer, present))
+                            # a plain host declaring the need that candidates leave out (a row past berth's freshness
+                            # bound) may claim once back: unknown, never no carrier
+                            stale = dict(rows, oldbox={"host": "oldbox", "features": [need], "at": 0, "builder": False})
+                            with patch.object(q, "hosts_rows_cached", return_value=stale):
+                                ok(q.builder_repo_hosts(REPO, [need]) is None,
+                                   "%s: a plain carrier candidates leave out proves no absence (%s)" % (own, present))
+                            # a dispatch-host key that does not read is no unset key: every host would judge
+                            dh = q.common.CONFIG / "wharf-runs/dispatch-host"
+                            kept = dh.read_bytes()
+                            for shape, write in (("is not UTF-8", lambda: dh.write_bytes(b"\xff\xfe\n")),
+                                                 ("is a dangling link", lambda: dh.symlink_to(T / "no-such-host-key"))):
+                                dh.unlink()
+                                write()
+                                try:
+                                    ok(q.vendor_no_row_op("key", e, 10010) is None,
+                                       "%s: a dispatch-host key that %s turns nothing (%s)" % (own, shape, present))
+                                finally:
+                                    dh.unlink()
+                                    dh.write_bytes(kept)
+                            with patch.object(q, "hosts_rows_cached", return_value={}):
+                                ok(q.builder_repo_hosts(REPO, [need]) is None,
+                                   "%s: the bar with no cached inventory is still unknown (a plain host may carry)" % own)
+                        # a rule that failed closed on an unread tenancy file is no bar (arm-no-row's landing review)
+                        tenants = q.common.CONFIG / "lighthouse/tenants.json"
+                        tenants.parent.mkdir(parents=True, exist_ok=True)
+                        tenants.write_text("{")
+                        try:
+                            with patch.object(berth, "_AGY_HELD", []):
+                                ok(berth.builder_takes(q.common.repo_key(REPO), q.common.read_registry()[0]) is False
+                                   and q.builder_repo_hosts(REPO, [need]) is None
+                                   and q.vendor_no_row_op("key", e, 10010) is None,
+                                   "%s: an unread tenancy keeps builders off candidates, yet proves no absence (%s)"
+                                   % (own, present))
+                        finally:
+                            tenants.unlink()
+                        # a confinement of nothing (a shape that did not read, or every row parked) and a vault key
+                        # that does not read are fail-closed answers too, never a bar (the landing's narrow round)
+                        vault = q.common.CONFIG / "lighthouse/vault"
+                        for shape, write in ((need == "agy" and "a confined that is no object",
+                                              lambda: tenants.write_text(json.dumps({"t-a": {"confined": "oops"}}))),
+                                             ("a vault key that is not UTF-8", lambda: vault.write_bytes(b"\xff\xfe\n")),
+                                             # a tenant holding the repo beside the vault: read as no vault, it is
+                                             # another's, the bar
+                                             ("a vault key that is a dangling link",
+                                              lambda: (tenants.write_text(json.dumps({"tenant-aaaaaaaa": {"repos": [
+                                                  "vaultrepo", q.common.repo_key(REPO)]}})),
+                                                  vault.symlink_to(T / "no-such-vault")))):
+                            if not shape:
+                                continue
+                            write()
+                            try:
+                                with patch.object(berth, "_AGY_HELD", []):
+                                    ok(q.builder_repo_hosts(REPO, [need]) is None
+                                       and q.vendor_no_row_op("key", e, 10010) is None,
+                                       "%s: %s proves no absence (%s)" % (own, shape, present))
+                            finally:
+                                for f in (tenants, vault):
+                                    if os.path.lexists(f):
+                                        f.unlink()
+                        # no registry file on the dispatch host says nothing of the builder rows' copies: no bar
+                        with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(T / "no-such-registry.json")):
+                            ok(q.builder_repo_hosts(REPO, [need]) is None
+                               and q.vendor_no_row_op("key", e, 10010) is None,
+                               "%s: a registry file that is not there proves no absence (%s)" % (own, present))
+                        if need == "agy":
+                            # a parked login, or a confinement label that does not read, narrows the routing for
+                            # now: a wait, never a bar; with every login on and every label read, the bar stands
+                            accounts = q.common.CONFIG / "lighthouse/accounts.json"
+                            old_accounts = accounts.read_bytes() if accounts.exists() else None
+                            agy_rows = [{"label": "agy-1", "provider": "antigravity"},
+                                        {"label": "agy-2", "provider": "antigravity"}]
+                            rk = q.common.repo_key(REPO)
+                            for shape, rows_, confined, want in (
+                                    ("one login parked", [agy_rows[0], dict(agy_rows[1], enabled=False)],
+                                     {"agy-1": ["elsewhere"]}, None),
+                                    ("a label that is no list", agy_rows, {"agy-1": ["elsewhere"], "agy-2": "oops"}, None),
+                                    ("a label with an absolute entry", agy_rows,
+                                     {"agy-1": ["elsewhere"], "agy-2": ["/abs"]}, None),
+                                    ("every login on, every label read", agy_rows,
+                                     {"agy-1": ["elsewhere"], "agy-2": ["elsewhere"]}, False)):
+                                accounts.write_text(json.dumps({"accounts": rows_}))
+                                tenants.write_text(json.dumps({"t-a": {"confined": confined}}))
+                                try:
+                                    with patch.object(berth, "_AGY_HELD", []):
+                                        got = berth.builder_takes_read(rk, q.common.read_registry()[0], True)
+                                        ok(got is want and (want is False or (
+                                            q.builder_repo_hosts(REPO, [need]) is None
+                                            and q.vendor_no_row_op("key", e, 10010) is None)),
+                                           "%s: %s reads %s (%s)" % (own, shape, want, present))
+                                finally:
+                                    tenants.unlink()
+                                    if old_accounts is None:
+                                        accounts.unlink()
+                                    else:
+                                        accounts.write_bytes(old_accounts)
+                        with patch.object(berth, *rule):
+                            if present:
+                                plain = dict(rows, laptop=dict(rows["laptop"], features=[need]))
+                                with patch.object(q, "hosts_rows_cached", return_value=plain):
+                                    ok(q.builder_repo_hosts(REPO, [need]) == ["laptop"],
+                                       "%s: a plain host declaring the need still carries the barred repo" % own)
+    finally:
+        if old_features is None:
+            feat_path.unlink()
+        else:
+            feat_path.write_bytes(old_features)
+
+
+def test_custom_host_inventory():
+    print("arm-no-row review: an explicit custom builder needs its own inventory row")
+    reset()
+    feat_path = q.common.CONFIG / "wharf-runs/features"
+    old_features = feat_path.read_bytes() if feat_path.exists() else None
+    registry = T / "custom-host-registry.json"
+    registry.write_text(json.dumps({"repos": both_spellings({"hosts": ["laptop", "Vendorbox"]}), "scopes": {}}))
+    feat_path.write_text("laptop:keep\n")
+    seed_hosts(names=("laptop",), features={"laptop": ["keep"]})
+    e = {"id": "custom-host", "state": "queued", "repo": REPO, "needs": ["codex"], "arm_need": "codex",
+         "env": {"DISPATCH_ARM": "gpt-big:3:2099-01-01:0"}, "args": ["--needs", "codex"]}
+    try:
+        with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(registry), DISPATCH_HOST="laptop"), dispatch_host("laptop"):
+            candidates, why = q.berth_candidates(REPO, "laptop")
+            ok(candidates == ["laptop"] and "Vendorbox" in why["hosts"],
+               "the real berth parser filters out the explicitly allowed custom peer")
+            ok("vendorbox" in q.berth_candidates(REPO, "vendorbox")[0],
+               "the custom host's own berth judgement admits it")
+            rows = {"laptop": {"host": "laptop", "features": ["keep"]}}
+            with patch.object(q, "hosts_rows_cached", return_value=rows):
+                ok(q.builder_repo_hosts(REPO, ["codex"]) is None,
+                   "a missing explicit custom-host row makes absence unknown")
+                ok(q.redraw_op("fleet:custom-host", "custom-host", e, 10010) is None,
+                   "recovery preserves the arm and need while the custom host's row is missing")
+                rows["vendorbox"] = {"host": "vendorbox", "features": ["codex"]}
+                ok(q.builder_repo_hosts(REPO, ["codex"]) == ["vendorbox"]
+                   and q.vendor_no_row_op("custom-host", e, 10010) is None,
+                   "the cached custom-host row proves carry and preserves its vendor arm")
+                rows["vendorbox"]["features"] = []
+                ok(q.builder_repo_hosts(REPO, ["codex"]) == []
+                   and q.vendor_no_row_op("custom-host", e, 10010) is not None,
+                   "complete explicit-policy coverage still permits proven no-carrier recovery")
+    finally:
+        if old_features is None:
+            feat_path.unlink()
+        else:
+            feat_path.write_bytes(old_features)
+
+
+def test_malformed_arm_need():
+    print("arm-no-row review: malformed arm_need cannot abort recovery or the sweep's claim pass")
+    reset()
+    feat_path = q.common.CONFIG / "wharf-runs/features"
+    old_features = feat_path.read_bytes() if feat_path.exists() else None
+    registry = T / "malformed-need-registry.json"
+    registry.write_text(json.dumps({"repos": both_spellings({"hosts": ["laptop"]}), "scopes": {}}))
+    feat_path.write_text("laptop:keep\n")
+    seed_hosts(names=("laptop",), features={"laptop": ["keep"]})
+    try:
+        with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(registry)), dispatch_host("laptop"):
+            for name, more in (("malformed-arm-need", ()), ("valid-beside-bad-need", ("--priority", "high"))):
+                subprocess.run(["git", "-C", REPO, "branch", branch(name)], check=True, stdin=subprocess.DEVNULL)
+                rc, out, err = enqueue(name, *more)
+                assert rc == 0, (rc, out, err)
+            cur = entry("malformed-arm-need")
+            fields = {"arm_need": ["agy"], "needs": ["agy", q.KEEP_NEED], "args": ["--needs", "agy"],
+                      "env": {"DISPATCH_ARM": "neon-high:6:2099-01-01:0"}}
+            fleet().do([{"op": "set", "key": cur["key"], "fields": fields}], "malformed arm need", defer=False)
+            malformed = entry("malformed-arm-need")
+            op = q.redraw_op("fleet:" + cur["key"], cur["key"], malformed, 10010)
+            ok(op is not None and op["fields"]["arm_need"] is None and op["fields"]["needs"] == [q.KEEP_NEED],
+               "real redraw safely recovers an orphan whose arm_need is a list")
+            rc, out, err = cli("sweep", *CTX, "--cap", "1", at=10010)
+            ok(rc == 0 and entry("valid-beside-bad-need")["state"] == "claimed",
+               "the real sweep reaches and claims valid queued work beside the malformed entry (%s %s %s)"
+               % (rc, out, err))
+            got = entry("malformed-arm-need")
+            ok(got["state"] == "queued" and got["needs"] == [q.KEEP_NEED] and not got.get("arm_need")
+               and not got.get("env") and not q.bad_args(got),
+               "the same sweep leaves the recovered orphan on a valid Claude road (%s)"
+               % {f: got.get(f) for f in ("state", "needs", "arm_need", "env")})
+    finally:
+        if old_features is None:
+            feat_path.unlink()
+        else:
+            feat_path.write_bytes(old_features)
+
+
+def test_partial_inventory_and_malformed_arms():
+    print("arm-no-row review: builder inventories and malformed arms cannot remove peer arms or stop the sweep")
+    reset()
+    feat_path = q.common.CONFIG / "wharf-runs/features"
+    old_features = feat_path.read_bytes() if feat_path.exists() else None
+    registry = T / "partial-inventory-registry.json"
+    inventory = {"laptop": ["keep"], "buildbox-codex": ["codex"], "buildbox-antigravity": ["agy"]}
+    seed_hosts(names=tuple(inventory), features=inventory)
+    try:
+        for own, peer, need, word in (("buildbox-codex", "buildbox-antigravity", "agy", "neon-high:6:2099-01-01:0"),
+                                      ("buildbox-antigravity", "buildbox-codex", "codex", "gpt-big:3:2099-01-01:0")):
+            feat_path.write_text(own + ":" + inventory[own][0] + "\n")
+            registry.write_text(json.dumps({"repos": both_spellings({"hosts": [peer]}), "scopes": {}}))
+            e = {"id": own, "state": "queued", "repo": REPO, "needs": [need], "arm_need": need,
+                 "env": {"DISPATCH_ARM": word}, "args": ["--needs", need]}
+            with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(registry)), dispatch_host(own):
+                ok(dict(q.features()) == {own: set(inventory[own])}, "the builder's real parser reads its own row only")
+                with patch.object(q, "hosts_rows_cached", return_value={}):
+                    ok(q.builder_repo_hosts(REPO, [need]) is None and q.vendor_no_row_op("key", e, 10010) is None,
+                       "%s: no cached inventory means unknown, preserving the omitted peer's arm" % own)
+                incomplete = {h: {"host": h, "features": fs} for h, fs in inventory.items() if h != peer}
+                with patch.object(q, "hosts_rows_cached", return_value=incomplete):
+                    ok(q.builder_repo_hosts(REPO, [need]) is None,
+                       "a cached inventory missing an allowed peer cannot prove absence")
+                ok(q.builder_repo_hosts(REPO, [need]) == [peer] and q.vendor_no_row_op("key", e, 10010) is None,
+                   "%s: the fleet snapshot supplies the omitted peer's feature declaration" % own)
+                s = fleet()
+                s.do([{"op": "put", "key": own, "entry": dict(e, key=own, branch=branch(own), queued_at=10000,
+                                                              put_at=10000, priority="normal")}], "old peer build", defer=False)
+                rc, out, err = cli("sweep", *CTX, "--cap", "0", host=own, at=10010)
+                assert rc == 0, (rc, out, err)
+                got = s.entries()[own]
+                ok(got["env"]["DISPATCH_ARM"] == word and got["needs"] == [need],
+                   "%s: a real builder sweep preserves its peer-vendor build" % own)
+        reset()
+        feat_path.write_text("laptop:keep\n")
+        with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(registry)), dispatch_host("laptop"):
+            registry.write_text(json.dumps({"repos": both_spellings({"hosts": ["laptop"]}), "scopes": {}}))
+            for name, arm in (("malformed-list", [1]), ("malformed-number", 7), ("valid-beside-malformed", "")):
+                rc, out, err = enqueue(name)
+                assert rc == 0, (rc, out, err)
+                if arm:
+                    cur = entry(name)
+                    op = {"op": "set", "key": cur["key"], "fields": {"env": {"DISPATCH_ARM": arm}}}
+                    fleet().do([op], "malformed older entry", defer=False)
+                    malformed = entry(name)
+                    ok(q.redraw_op("fleet:" + cur["key"], cur["key"], malformed, 10010) is None,
+                       "%s: recovery skips the malformed arm before decoding it" % name)
+            rc, out, err = cli("sweep", *CTX, "--cap", "1", at=10010)
+            ok(rc == 0 and entry("valid-beside-malformed")["state"] == "claimed",
+               "the real sweep skips both malformed entries and reaches its claim pass (%s %s)" % (out, err))
+    finally:
+        if old_features is None:
+            feat_path.unlink()
+        else:
+            feat_path.write_bytes(old_features)
+
+
+test_custom_host_inventory()
+test_malformed_arm_need()
+test_inherited_partial_inventory()
+test_partial_inventory_and_malformed_arms()
+test_vendor_repo_carry()
 test_r7_and_takeover()
 test_fixture_races()
 test_stale_info_start_retry_and_reserve_ttl()
