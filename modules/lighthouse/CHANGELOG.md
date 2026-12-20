@@ -5,6 +5,11 @@
 - pr-desk (`ops prs`): `--round` on our own pull request records the fingerprint at the head it rounded (`head=True`, as
   `settled()` does for an opted-out one), so putting `needs-agent` back on that head after an owner `--round` at a new
   head runs no second round or post while a stranger's new word still rounds (issue [pr-desk-round-newhead]).
+- account-tokens' `--vault-check` (token-login-first-row, 2026-12-19): a read-only probe, allowed unattended, that
+  says whether a token row's vault secret reads and would pass every judge `deliver` makes before its ssh
+  (`token_skip_hosts`, the node and builder logins fences, builder tenancy, one shared `target_refusal`), with no ssh,
+  no write and a 12-character digest prefix, never the token; `yard-node up` asks it before admitting an empty login
+  dir. On a yard node a fixed-home row now takes the node walk row's `home` before the Mac row's own.
 - reef's third sail, `ci=<floor>-<ceiling>` in a host's `lighthouse/reef` line (reef-ci-runners, 2026-12-01): how many
   of the repo's CI runners a Linux runner host has started, judged on the host's whole load (one fewer while hot, one
   more while cold and a unit is left to start, one change a host every 19 min, in a turn where run and check take no

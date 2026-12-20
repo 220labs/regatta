@@ -6750,6 +6750,65 @@ has "$T/out" "seat-orca@peerbox: ok — ~/.claude-orca-prof/.oauth-token (mode 0
 has "$T/out" "seat-orca@box-a: ok — ~/.claude-orca-node/.oauth-token (mode 0600" "…check names fenced node's delivered file"
 check "$(OAT --dry-run --label seat-orca)" 0 "dry-run after delivery reports ok on every delivered host"
 hasnt "$T/out" "would-deliver" "…nothing left owed"
+# --vault-check: verifies vault readiness without SSH or writes; allowed unattended; node walk home overrides fixed row home
+check "$(OAT --vault-check --label seat-orca --host box-a --json)" 0 "--vault-check succeeds for deliverable token on node"
+has "$T/out" '"status": "ok"' "…vault-check reports ok status"
+hasnt "$T/out" "$TOKVAL" "…vault-check never prints the token"
+check "$(CLAUDE_UNATTENDED=1 OAT --vault-check --label seat-orca --host box-a --json)" 0 "…vault-check allowed under CLAUDE_UNATTENDED=1"
+cp "$T/accounts.orca-tok.json" "$T/accounts.orca-tok.json.vcbak"
+cp "$T/node-fenced/.config/regatta/lighthouse/.accounts.json.node" "$T/node-fenced/.config/regatta/lighthouse/.accounts.json.node.vcbak"
+python3 - "$T/accounts.orca-tok.json" "$T/node-fenced/.config/regatta/lighthouse/.accounts.json.node" <<'PY'
+import json, sys
+p_acc, p_node = sys.argv[1], sys.argv[2]
+d = json.load(open(p_acc))
+tok_sec = next(x["token_secret"] for x in d["accounts"] if x["label"] == "seat-orca")
+d["accounts"].extend([
+    {"label": "vc-miss", "provider": "claude", "home": "~/.claude-vcmiss", "token_secret": "NOTOK", "enabled": True},
+    {"label": "vc-park", "provider": "claude", "home": "~/.claude-vcpark", "token_secret": tok_sec, "enabled": False},
+    {"label": "vc-skip", "provider": "claude", "home": "~/.claude-vcskip", "token_secret": tok_sec, "enabled": True, "token_skip_hosts": ["box-a"]},
+    {"label": "vc-nodealias", "provider": "claude", "home": "~/.claude-vcalias", "token_secret": tok_sec, "enabled": True, "token_skip_hosts": ["box-a", "laptop"]},
+    {"label": "vc-walk", "provider": "claude", "home": "~/.claude-vc-mac", "token_secret": tok_sec, "enabled": True},
+    {"label": "vc-fence", "provider": "claude", "home": "~/.claude-vcfence", "token_secret": tok_sec, "enabled": True},
+])
+json.dump(d, open(p_acc, "w"))
+nw = json.load(open(p_node))
+nw["accounts"].append({"label": "vc-walk", "provider": "claude", "home": "~/.claude-vc-node"})
+json.dump(nw, open(p_node, "w"))
+PY
+check "$(OAT --vault-check --label seat-orca --host nonexistent --json)" 1 "--vault-check refuses unknown --host"
+has "$T/out" "unknown --host" "…vault-check reports unknown --host error"
+check "$(OAT --vault-check --label seat-orca --host "   " --json)" 1 "--vault-check refuses whitespace-only --host"
+check "$(OAT --vault-check --label vc-miss --host box-a --json)" 1 "--vault-check refuses missing vault secret"
+has "$T/out" "NOTOK" "…vault-check names missing secret"
+check "$(OAT --vault-check --label vc-park --host box-a --json)" 1 "--vault-check refuses disabled row"
+has "$T/out" "parked" "…vault-check names parked row"
+check "$(OAT --vault-check --label vc-skip --host box-a --json)" 1 "--vault-check refuses host listed in token_skip_hosts"
+has "$T/out" "token_skip_hosts" "…vault-check names token_skip_hosts"
+# a label off the node folder's logins file: deliver refuses it before any ssh, so --vault-check must too, or yard-node
+# up writes an owed-token row and prints a deliver line that then fails (the landing review, 2026-12-20)
+check "$(OAT --vault-check --label vc-fence --host box-a --json)" 1 "--vault-check refuses a label off the node's logins fence"
+has "$T/out" "vc-fence is not in wharf-runs/nodes/box-a/logins" "…naming deliver's own fence reason"
+check "$(OAT --dry-run --label vc-fence --host box-a --json)" 1 "…the same label deliver's dry run refuses alike"
+echo custombox > "$(cfg_own wharf-runs/nodes/box-a/name)"
+check "$(OAT --vault-check --label vc-nodealias --host custombox --json)" 1 "--vault-check resolves configured node name against token_skip_hosts"
+has "$T/out" "token_skip_hosts" "…matched node folder in token_skip_hosts via custombox"
+check "$(OAT --vault-check --label vc-nodealias --host agent@box-a-ssh --json)" 1 "--vault-check resolves node ssh alias against token_skip_hosts"
+has "$T/out" "token_skip_hosts" "…matched node folder in token_skip_hosts via ssh alias"
+check "$(OAT --vault-check --label vc-nodealias --local --json)" 1 "--vault-check --local evaluates local_names against token_skip_hosts"
+has "$T/out" "token_skip_hosts" "…matched local host in token_skip_hosts"
+rm -f "$(cfg_own wharf-runs/nodes/box-a/name)"
+cp "$(cfg_own wharf-runs/nodes/box-a/logins)" "$T/boxa-logins.vcbak"
+cp "$T/node-fenced/.config/regatta/wharf-runs/node/logins" "$T/nodefenced-logins.vcbak"
+printf 'vc-walk\n' >> "$(cfg_own wharf-runs/nodes/box-a/logins)"
+printf 'vc-walk\n' >> "$T/node-fenced/.config/regatta/wharf-runs/node/logins"
+mkdir -p "$T/node-fenced/.claude-vc-node"
+check "$(OAT --label vc-walk --host box-a)" 0 "deliver uses node walk home over Mac fixed-home row"
+check "$(cat "$T/node-fenced/.claude-vc-node/.oauth-token")" "$TOKVAL" "…delivered .oauth-token to node walk home"
+mv "$T/boxa-logins.vcbak" "$(cfg_own wharf-runs/nodes/box-a/logins)"
+mv "$T/nodefenced-logins.vcbak" "$T/node-fenced/.config/regatta/wharf-runs/node/logins"
+mv "$T/accounts.orca-tok.json.vcbak" "$T/accounts.orca-tok.json"
+mv "$T/node-fenced/.config/regatta/lighthouse/.accounts.json.node.vcbak" "$T/node-fenced/.config/regatta/lighthouse/.accounts.json.node"
+rm -rf "$T/node-fenced/.claude-vc-node"
 # After delivery, pick and core's token_login_env use the Orca profile's .oauth-token
 rm -f "$ORCA_LOC/usage-probe.json"
 check "$(ACCOUNT_LOGINS="$T/orca-tok-logins.json" OAK pick --json) $(tok_field "['account']") $(tok_field "['token_file']")" \

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """account-tokens — deliver vendor sign-ins from the vault's _secrets to each host's home.
 
-    account-tokens [deliver] [--label LABEL] [--host HOST | --local] [--check | --dry-run] [--json]
+    account-tokens [deliver] [--label LABEL] [--host HOST | --local] [--check | --dry-run | --vault-check] [--json]
 
 Reads enabled rows in `lighthouse/accounts.json` that name `"token_secret"`, resolves their vault
 copy inside `_secrets` (`SECRETS_DIR`, else `<config>/regatta/secrets`), and writes the vendor's
@@ -10,7 +10,9 @@ vendor builders. Claude preserves its mint mtime; Antigravity accepts a complete
 Codex ChatGPT logins stay per host because refresh rotates the bundle: vault fan-out refuses.
 For a `"via": "orca"` row (no `home` in the shared registry), each Mac resolves the Orca profile home its
 own `account` synced into `.claude/account-orca.json` (never guessed, never `mkdir`'d or passed to
-`account add`), and each fenced node resolves the label's `home` from its own walk.
+`account add`), and each fenced node resolves the label's `home` from its own walk; on a node a fixed-home row
+takes its walk row's `home` too, before the Mac row's own. `--vault-check` reads the vault and makes every judge
+deliver makes before its ssh (no ssh, no write), for `yard-node up`'s first-time token road.
 Never prints or logs a secret value. Refuses live writes in an unattended session.
 Optional `token_skip_hosts` lists host names where this row keeps its own OAuth sign-in: those
 targets are skipped in every mode, before reading their homes or resolving the vault copy.
@@ -516,31 +518,39 @@ if kind == "node" and not login_facts["onboard"]:
                       "why": "routing only on a node's own user: its builder holds this login"}))
     sys.exit(0)
 
+def node_walk_home(require):
+    walk_p = CFG / "lighthouse" / "accounts.json"
+    kept_p = CFG / "lighthouse" / ".accounts.json.node"
+    if walk_p.is_symlink() and kept_p.is_file():
+        walk_p = kept_p
+    miss_st = "owed" if mode in ("check", "dry-run") else "fail"
+    if not walk_p.is_file():
+        if require:
+            fail(f"the node's walk ({tilde(walk_p)}) is missing — {signin_first(provider)}run `yard-node up --node <node> --label <dir>={label}` to write its login row", status=miss_st)
+        return None
+    try:
+        wdoc = json.loads(walk_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        fail(f"the node's walk ({tilde(walk_p)}) does not read ({e})")
+    wrows = wdoc.get("accounts") if isinstance(wdoc, dict) else None
+    if not isinstance(wrows, list):
+        fail(f"the node's walk ({tilde(walk_p)}) does not read")
+    wrow = next((x for x in wrows if isinstance(x, dict) and x.get("label") == label
+                 and x.get("provider", "claude") == provider), None)
+    wh = wrow.get("home") if isinstance(wrow, dict) and wrow.get("via") != "orca" else None
+    if not isinstance(wh, str) or not wh.strip():
+        if require:
+            fail(f"the node's walk ({tilde(walk_p)}) has no home for {label} — {signin_first(provider)}run `yard-node up --node <node> --label <dir>={label}` to write its login row",
+                 status=miss_st)
+        return None
+    return wh.strip()
+
+
 orca_profile = False
 if via == "orca":
     # a node takes a via-orca row's home from its own walk; this Mac's Orca profile otherwise
     if kind == "node":
-        walk_p = CFG / "lighthouse" / "accounts.json"
-        kept_p = CFG / "lighthouse" / ".accounts.json.node"
-        if walk_p.is_symlink() and kept_p.is_file():
-            walk_p = kept_p
-        miss_st = "owed" if mode in ("check", "dry-run") else "fail"
-        if not walk_p.is_file():
-            fail(f"the node's walk ({tilde(walk_p)}) is missing — {signin_first(provider)}run `yard-node up --node <node> --label <dir>={label}` to write its login row", status=miss_st)
-        try:
-            wdoc = json.loads(walk_p.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
-            fail(f"the node's walk ({tilde(walk_p)}) does not read ({e})")
-        wrows = wdoc.get("accounts") if isinstance(wdoc, dict) else None
-        if not isinstance(wrows, list):
-            fail(f"the node's walk ({tilde(walk_p)}) does not read")
-        wrow = next((x for x in wrows if isinstance(x, dict) and x.get("label") == label
-                     and x.get("provider", "claude") == provider), None)
-        wh = wrow.get("home") if isinstance(wrow, dict) and wrow.get("via") != "orca" else None
-        if not isinstance(wh, str) or not wh.strip():
-            fail(f"the node's walk ({tilde(walk_p)}) has no home for {label} — {signin_first(provider)}run `yard-node up --node <node> --label <dir>={label}` to write its login row",
-                 status=miss_st)
-        rel_home = wh.strip()
+        rel_home = node_walk_home(require=True)
     else:
         orca_f = HOME / ".claude" / "account-orca.json"
         if orca_f.is_symlink() or orca_f.exists():
@@ -561,6 +571,9 @@ if via == "orca":
             fail(f"{tilde(orca_f)}'s entry for {label} does not read")
         rel_home = ent["home"].strip()
         orca_profile = True
+elif kind == "node":
+    # a node's own walk may name a different home than the Mac's fixed row (`yard-node up --label <dir>=<label>`)
+    rel_home = node_walk_home(require=False) or rel_home
 
 if not rel_home:
     fail("row has no home")
@@ -812,10 +825,10 @@ def discover_targets(local_only=False, want_host=None):
                 targets.append((host, "builder-" + vendor, alias.strip(), fence))
                 if base in ephemeral_keys or far.lower() in ephemeral_keys:
                     ephemeral_builders.add(host.lower())
-    if want_host:
+    if want_host is not None:
         w = want_host.strip().lower()
-        targets = [t for t in targets if t[0].lower() == w or (t[2] and t[2].lower() == w)
-                   or (t[1] == "node" and node_names.get(t[0].lower()) == w)]
+        targets = [t for t in targets if w and (t[0].lower() == w or (t[2] and t[2].lower() == w)
+                   or (t[1] == "node" and node_names.get(t[0].lower()) == w))]
         if not targets:
             raise ValueError(f"unknown --host {want_host!r} (not this host, in wharf-runs/ssh, or under wharf-runs/nodes/)")
     else:   # an ephemeral guest (yard-node launch --node) is no standing peer: delivered to only where --host names it;
@@ -924,18 +937,15 @@ def resolve_local_home(r):
             # the node's own user keeps this vendor's walk-row home routing-only, as the node target and the far
             # agent skip it: its builder user holds the sign-in (the build review's fix round)
             return None, ROUTING_ONLY_WHY, "routing", False
-    if r.get("via") != "orca":
-        raw = r.get("home")
-        if not isinstance(raw, str) or not raw.strip():
-            return None, "row has no home", True, False
-        return raw.strip(), None, False, False
-    if local_node:
+    def _local_node_walk_home(require):
         walk_p = CONFIG / "lighthouse" / "accounts.json"
         kept_p = CONFIG / "lighthouse" / ".accounts.json.node"
         if walk_p.is_symlink() and kept_p.is_file():
             walk_p = kept_p
         if not walk_p.is_file():
-            return None, f"the node's walk ({tilde_home(walk_p)}) is missing — {login_road.signin_first(r.get('provider', 'claude'))}run `yard-node up --node <node> --label <dir>={label}` to write its login row", "owed", False
+            if require:
+                return None, f"the node's walk ({tilde_home(walk_p)}) is missing — {login_road.signin_first(r.get('provider', 'claude'))}run `yard-node up --node <node> --label <dir>={label}` to write its login row", "owed", False
+            return None, None, False, False
         try:
             wdoc = json.loads(walk_p.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
@@ -947,8 +957,24 @@ def resolve_local_home(r):
                      and x.get("provider", "claude") == r.get("provider", "claude")), None)
         wh = wrow.get("home") if isinstance(wrow, dict) and wrow.get("via") != "orca" else None
         if not isinstance(wh, str) or not wh.strip():
-            return None, f"the node's walk ({tilde_home(walk_p)}) has no home for {label} — {login_road.signin_first(r.get('provider', 'claude'))}run `yard-node up --node <node> --label <dir>={label}` to write its login row", "owed", False
+            if require:
+                return None, f"the node's walk ({tilde_home(walk_p)}) has no home for {label} — {login_road.signin_first(r.get('provider', 'claude'))}run `yard-node up --node <node> --label <dir>={label}` to write its login row", "owed", False
+            return None, None, False, False
         return wh.strip(), None, False, False
+
+    if r.get("via") != "orca":
+        if local_node:
+            wh, w_why, w_hard, w_orca = _local_node_walk_home(require=False)
+            if w_why:
+                return None, w_why, w_hard, w_orca
+            if wh:
+                return wh, None, False, False
+        raw = r.get("home")
+        if not isinstance(raw, str) or not raw.strip():
+            return None, "row has no home", True, False
+        return raw.strip(), None, False, False
+    if local_node:
+        return _local_node_walk_home(require=True)
     orca_f = Path(os.environ.get("ACCOUNT_ORCA_FILE") or HOME / ".claude" / "account-orca.json").expanduser()
     if orca_f.is_symlink() or orca_f.exists():
         try:
@@ -1271,6 +1297,39 @@ def builder_node(tname, tkind):
     return node[:-len("-agent")] if node.lower().endswith("-agent") and len(node) > len("-agent") else node
 
 
+def target_refusal(label, provider, target, args):
+    """The row deliver's pre-ssh judges give LABEL at TARGET before any ssh (routing only, the unmatched builder, the
+    node or builder logins fence, builder tenancy), with whether it fails the run; (None, False) where none refuses.
+    One function for process_targets and --vault-check, so `yard-node up` is never told a deliver will work that
+    deliver then refuses (the landing review, 2026-12-20)."""
+    tname, tkind, _talias, tfence = target
+    if tkind == "node" and not login_road.facts(provider)["onboard"]:
+        # routing only on a node's own user (node-up's walk row); the node's builder user holds the sign-in
+        return {"label": label, "host": tname, "status": "skipped", "why": ROUTING_ONLY_WHY}, False
+    if tkind.startswith("builder-") and isinstance(tfence, Unmatched) and (args.check or args.dry_run) \
+            and not (args.host and args.label):
+        # a builder no node's folder names is owed its node folder, never a quiet skip: its agy home never gets the
+        # walk's first login, and the builder's own walk cannot switch to it (agy-node-fence-silent, 2026-12-18);
+        # a deliver pass stays a skip (its fleet-wide run must not fail on a stale line), `--host --label` a fail
+        node = builder_node(tname, tkind)
+        return {"label": label, "host": tname, "status": "owed",
+                "why": f"no node's folder, alias or name matches its host: make wharf-runs/nodes/{node}/ssh "
+                       f"(the node's ssh alias) and wharf-runs/nodes/{node}/logins (the labels it takes, "
+                       f"{label} among them), then deliver"}, True
+    if (tkind == "node" or tkind.startswith("builder-")) and tfence is not None and label not in tfence:
+        fail_here = bool(args.host and args.label)
+        return {"label": label, "host": tname, "status": "fail" if fail_here else "skipped",
+                "why": f"{label + ' is ' if fail_here else ''}not in "
+                       + (f"wharf-runs/nodes/{tname}/logins" if tkind == "node"
+                          else "its node's logins fence" if not isinstance(tfence, Unmatched)
+                          else "any node's logins fence (no node's folder, alias or name matches its host; "
+                               f"wharf-runs/nodes/{builder_node(tname, tkind)}/{{ssh,logins}} would)")}, fail_here
+    held = builder_held(label, tname, tkind, args)
+    if held:
+        return held, held["status"] == "fail"
+    return None, False
+
+
 def process_targets(r, targets, args, tok, want_sha, mint_ts, src_desc, local_state, skipped):
     """Deliver one prepared row to its eligible targets, retaining deliberate exclusion results."""
     label, provider = r["label"], r.get("provider", "claude")
@@ -1278,40 +1337,14 @@ def process_targets(r, targets, args, tok, want_sha, mint_ts, src_desc, local_st
     out, bad = list(skipped), False
     rmode = "check" if args.check else ("dry-run" if args.dry_run else "deliver")
 
-    for tname, tkind, talias, tfence in targets:
+    for target in targets:
+        tname, tkind, talias, tfence = target
         if tkind.startswith("builder-") and tkind != "builder-" + provider:
             continue
-        if tkind == "node" and not login_road.facts(provider)["onboard"]:
-            # routing only on a node's own user (node-up's walk row); the node's builder user holds the sign-in
-            out.append({"label": label, "host": tname, "status": "skipped", "why": ROUTING_ONLY_WHY})
-            continue
-        if tkind.startswith("builder-") and isinstance(tfence, Unmatched) and (args.check or args.dry_run) \
-                and not (args.host and args.label):
-            # a builder no node's folder names is owed its node folder, never a quiet skip: its agy home never gets the
-            # walk's first login, and the builder's own walk cannot switch to it (agy-node-fence-silent, 2026-12-18);
-            # a deliver pass stays a skip (its fleet-wide run must not fail on a stale line), `--host --label` a fail
-            node = builder_node(tname, tkind)
-            out.append({"label": label, "host": tname, "status": "owed",
-                        "why": f"no node's folder, alias or name matches its host: make wharf-runs/nodes/{node}/ssh "
-                               f"(the node's ssh alias) and wharf-runs/nodes/{node}/logins (the labels it takes, "
-                               f"{label} among them), then deliver"})
-            bad = True
-            continue
-        if (tkind == "node" or tkind.startswith("builder-")) and tfence is not None and label not in tfence:
-            fail_here = bool(args.host and args.label)
-            st = "fail" if fail_here else "skipped"
-            bad = bad or fail_here
-            out.append({"label": label, "host": tname, "status": st,
-                        "why": f"{label + ' is ' if fail_here else ''}not in "
-                               + (f"wharf-runs/nodes/{tname}/logins" if tkind == "node"
-                                  else "its node's logins fence" if not isinstance(tfence, Unmatched)
-                                  else "any node's logins fence (no node's folder, alias or name matches its host; "
-                                       f"wharf-runs/nodes/{builder_node(tname, tkind)}/{{ssh,logins}} would)")})
-            continue
-        held = builder_held(label, tname, tkind, args)
-        if held:
-            bad = bad or held["status"] == "fail"
-            out.append(held)
+        refused, rbad = target_refusal(label, provider, target, args)
+        if refused:
+            bad = bad or rbad
+            out.append(refused)
             continue
         if tkind == "local":
             item, mint_ts, lbad = process_local_target(
@@ -1358,6 +1391,85 @@ def process_targets(r, targets, args, tok, want_sha, mint_ts, src_desc, local_st
     return out, bad
 
 
+def check_vault_rows(rows, targets=None, args=None):
+    """Verify each token_secret row resolves from the vault and passes every judge deliver makes before its ssh for
+    TARGETS (token_skip_hosts, then target_refusal); no SSH, no writes, no token printed (a 12-character digest prefix)."""
+    results, bad = [], False
+    default_host = targets[0][0] if targets and len(targets) == 1 else "-"
+    for r in rows:
+        label = r["label"]
+        provider = r.get("provider", "claude")
+        if r.get("enabled") is False:
+            results.append({"label": label, "host": default_host, "status": "fail", "why": "login is parked"})
+            bad = True
+            continue
+        if provider not in login_road.VENDORS:
+            results.append({"label": label, "host": default_host, "status": "fail", "why": "unknown login provider"})
+            bad = True
+            continue
+        if not login_road.facts(provider)["deliver"]:
+            results.append({"label": label, "host": default_host, "status": "fail",
+                            "why": "Codex ChatGPT sign-in stays per host: refresh rotation forbids vault fan-out; sign in on each host"})
+            bad = True
+            continue
+        if r.get("via") != "orca" and (not isinstance(r.get("home"), str) or not r["home"].strip()):
+            results.append({"label": label, "host": default_host, "status": "fail", "why": "row has no home"})
+            bad = True
+            continue
+        host_label, kept = default_host, []
+        try:
+            if targets:
+                kept, skipped = token_targets(r, targets)
+                if skipped and not kept:
+                    results.append({"label": label, "host": skipped[0]["host"], "status": "fail",
+                                    "why": skipped[0]["why"]})
+                    bad = True
+                    continue
+                if not kept:
+                    results.append({"label": label, "host": default_host, "status": "fail",
+                                    "why": f"{provider} login is not delivered to {targets[0][1]}"})
+                    bad = True
+                    continue
+                if len(kept) == 1:
+                    host_label = kept[0][0]
+            else:
+                login_road.token_skip_hosts(r)
+        except ValueError as e:
+            results.append({"label": label, "host": default_host, "status": "fail", "why": str(e)})
+            bad = True
+            continue
+        try:
+            email = row_email(r)
+        except LoginsUnreadable as e:
+            if login_road.facts(provider).get("identity"):
+                results.append({"label": label, "host": host_label, "status": "fail",
+                                "why": f"the row's expected login does not read ({e}); nothing delivered"})
+                bad = True
+                continue
+            email = None
+        try:
+            tok, _, src_desc = resolve_secret(label, r.get("token_secret"), provider)
+            expected_login(provider, tok, email)
+        except ValueError as e:
+            results.append({"label": label, "host": host_label, "status": "fail", "why": str(e)})
+            bad = True
+            continue
+        # deliver's pre-ssh judges last, so a vault reason names itself first; a kept target every judge refuses,
+        # or one judge failing the run, fails the check as deliver would fail it
+        judged = [target_refusal(label, provider, t, args) for t in kept
+                  if not (t[1].startswith("builder-") and t[1] != "builder-" + provider)] if args else []
+        refused = [ref for ref, _b in judged if ref]
+        if judged and (any(b for _r, b in judged) or len(refused) == len(judged)):
+            first = next((ref for ref, b in judged if b), refused[0])
+            results.append({"label": label, "host": first["host"], "status": "fail", "why": first["why"]})
+            bad = True
+            continue
+        results.append({"label": label, "host": host_label, "provider": provider, "status": "ok",
+                        "source": src_desc, "sha256_prefix": token_digest(tok)[:12],
+                        "why": f"vault holds {src_desc}"})
+    return results, bad
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="account-tokens", description=__doc__.splitlines()[0])
     ap.add_argument("verb", nargs="?", default="deliver", choices=("deliver",))
@@ -1368,15 +1480,19 @@ def main(argv=None):
     mgrp = ap.add_mutually_exclusive_group()
     mgrp.add_argument("--check", action="store_true", help="verify vault secrets and target .oauth-token files without writing")
     mgrp.add_argument("--dry-run", action="store_true", help="report what would be delivered without writing")
+    mgrp.add_argument("--vault-check", action="store_true", help="verify vault secrets can be delivered without contacting hosts")
     ap.add_argument("--json", action="store_true", help="emit machine-readable summary (never secret values)")
     args = ap.parse_args(argv)
 
-    if not (args.check or args.dry_run) and unattended():
-        print(f"account-tokens: refused in an unattended session ({unattended()}) — use --check or --dry-run", file=sys.stderr)
+    if not (args.check or args.dry_run or args.vault_check) and unattended():
+        print(f"account-tokens: refused in an unattended session ({unattended()}) — use --check, --dry-run or --vault-check", file=sys.stderr)
         return 2
     try:
         rows = load_token_rows(args.label)
-        targets = discover_targets(local_only=args.local_only, want_host=args.host)
+        if args.vault_check and args.host is None and not args.local_only:
+            targets = None
+        else:
+            targets = discover_targets(local_only=args.local_only, want_host=args.host)
     except ValueError as e:
         if args.json:
             print(json.dumps({"ok": False, "error": str(e), "results": []}))
@@ -1389,6 +1505,19 @@ def main(argv=None):
         else:
             print(f"account-tokens: no enabled login row in {REGISTRY} declares token_secret")
         return 0
+
+    if args.vault_check:
+        results, bad = check_vault_rows(rows, targets=targets, args=args)
+        if args.json:
+            payload = {"ok": not bad, "results": results}
+            if bad and len(results) == 1:
+                payload["error"] = results[0]["why"]
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            for item in results:
+                mark = "!!" if item["status"] in ("fail", "owed") else "ok"
+                print(f"{mark} {item['label']}@{item['host']}: {item['status']} — {item['why']}")
+        return 1 if bad else 0
 
     results, bad = [], False
     for r in rows:
