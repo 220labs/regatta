@@ -1178,8 +1178,9 @@ def serve(root, port, idle=2 * 3600, token=None):
 
 # ---------------------------------------------------------------------------- the overview
 
-def _today(t):
-    return bool(t) and dt.date.fromtimestamp(float(t)) == dt.date.today()
+def _today(t, now=None):
+    ref = dt.date.fromtimestamp(float(now)) if now is not None else dt.date.today()
+    return bool(t) and dt.date.fromtimestamp(float(t)) == ref
 
 
 def ask_label(title):
@@ -1291,7 +1292,7 @@ def charter_names(st):
     return ["%s@%s" % (str(r.get("session") or "?")[:8], r.get("host") or "?") for r in live]
 
 
-def plan_cards(st, fired=None):
+def plan_cards(st, fired=None, now=None):
     cards = []
     fired = {} if fired is None else fired
     plan = st.get("topic") or st["id"]
@@ -1306,7 +1307,7 @@ def plan_cards(st, fired=None):
             if t["blockers"] and col.startswith("Needs"):
                 col = "Blocked"
         elif s in helmlib.DONE:
-            col = "Done today" if _today(t.get("updated")) else None
+            col = "Done today" if _today(t.get("updated"), now=now) else None
         elif s in ("relayed", "parked"):
             col = "Parked / Relayed"
         elif s == "waiting":
@@ -2270,10 +2271,13 @@ def pr_cards(states, live=()):
     return out, len(idle - set(carded))
 
 
-def done_cards(states, root=None):
+def done_cards(states, root=None, now=None):
     """Done today (board-cleanup S1: the column was always empty): each PR merged today in a repo this
     Mac has cloned, and each `launched` line dated today in a repo's autofinished log whose PR is not
-    carded already. A guarded repo's are left out, as held_cards leaves them."""
+    carded already. A guarded repo's are left out, as held_cards leaves them. `now` is read once, so both sources
+    judge the same day when a render crosses midnight (the board's render passes its own clock)."""
+    if now is None:
+        now = time.time()
     out, seen, still_open, urls = [], set(), set(), set()   # urls: two clones of one GitHub repo list the same PR under two names
     for name, tops in sorted(helmlib.repo_tops().items()):
         if helmlib.guarded(name):
@@ -2283,7 +2287,7 @@ def done_cards(states, root=None):
                 if str(p.get("state") or "").upper() == "OPEN":
                     still_open.add((name, str(p["number"])))
                 t = helmlib._iso_ts(p.get("mergedAt")) if str(p.get("state") or "").upper() == "MERGED" else None
-                if t and _today(t):
+                if t and _today(t, now=now):
                     seen.add((name, str(p["number"])))
                     if p.get("url") in urls:
                         continue
@@ -2305,7 +2309,7 @@ def done_cards(states, root=None):
                 continue
             pr = re.search(r"#(\d+)\b", e["detail"] or "")
             # a PR readied for the owner's tap (the other Mac's launch) is not done while it is open
-            if not _today(ts) or (pr and ((short, pr.group(1)) in seen or (short, pr.group(1)) in still_open)):
+            if not _today(ts, now=now) or (pr and ((short, pr.group(1)) in seen or (short, pr.group(1)) in still_open)):
                 continue
             if pr:
                 seen.add((short, pr.group(1)))
@@ -3437,7 +3441,7 @@ def _ship_private(pub_cards, raw, at, into):
     plan_cards makes from the same ship before public(), under that tag. Paired by position, which public() keeps
     (it masks text, never drops a task or an ask); a ship whose two lists differ is left untagged."""
     try:
-        priv = plan_cards(plan_view(raw, at, public=False))
+        priv = plan_cards(plan_view(raw, at, public=False), now=at)
     except Exception:  # noqa: BLE001 — a ship that will not read twice is left to its placeholders
         return pub_cards
     if len(priv) != len(pub_cards) or any(a.get("kind") != b.get("kind") for a, b in zip(pub_cards, priv)):
@@ -3495,11 +3499,11 @@ def overview_state(scope_take=None):
             if helmlib.adopted_fenced(raw_plan):
                 continue   # ships-default R7: confidential adopted ships stay off the shared board
             ended = (raw_plan.get("adopted") or {}).get("ended") if isinstance(raw_plan.get("adopted"), dict) else None
-            if isinstance(ended, (int, float)) and not isinstance(ended, bool) and not _today(ended):
+            if isinstance(ended, (int, float)) and not isinstance(ended, bool) and not _today(ended, now=at):
                 continue   # an ended adoption rolls off the shared board the day after
             st = st if st is not None else helmlib.state(pid, at)
             ship_docs.update(st.get("docs") or [])
-            if all(t["status"] in helmlib.ENDED and not _today(t.get("updated")) for t in st["tasks"]) and st["tasks"]:
+            if all(t["status"] in helmlib.ENDED and not _today(t.get("updated"), now=at) for t in st["tasks"]) and st["tasks"]:
                 continue  # a finished plan rolls off the board the day after
         except (FileNotFoundError, ValueError):
             continue
@@ -3531,8 +3535,8 @@ def overview_state(scope_take=None):
             st["charter_names"] = names
         # S6's rung names ride on every ship's question cards (plan_cards' FIRED); _ship_private's private copy, read
         # for the scope's own document, is built without them
-        ship = ((lambda st, raw=raw: _ship_private(plan_cards(st, fired), raw, at, private)) if scope_take is not None
-                else (lambda st: plan_cards(st, fired)))
+        ship = ((lambda st, raw=raw: _ship_private(plan_cards(st, fired, now=at), raw, at, private)) if scope_take is not None
+                else (lambda st: plan_cards(st, fired, now=at)))
         if st.get("standing_asks"):
             standing += ship(st)
             standing_ids.add(st["id"])
@@ -3599,7 +3603,7 @@ def overview_state(scope_take=None):
     board_phase("pr cards")
     pr, wip_idle = pr_cards(prs, live)
     cards += [c for c in pr if c.get("url") not in held_urls]
-    cards += done_cards(prs)
+    cards += done_cards(prs, now=at)
     # case-folded: an older row's link is built from the config's spelling, the intake's is GitHub's html_url
     main_issues = {c["github"].casefold() for c in main_cards if c.get("github")}
     cards += [c for c in intake_cards(intake_doc) if str(c.get("url") or "").casefold() not in main_issues]
@@ -3639,7 +3643,7 @@ def overview_state(scope_take=None):
         c.pop("doc_title", None)
     board_phase("header")
     cols = [{"name": n, "cards": [c for c in cards if c["column"] == n]} for n in board_columns()]
-    today_cost = sum(t.get("cost") or 0 for st in states + skippers for t in st["tasks"] if _today(t.get("updated")))
+    today_cost = sum(t.get("cost") or 0 for st in states + skippers for t in st["tasks"] if _today(t.get("updated"), now=at))
     ops = ops_row(ops_doc)
     try:   # the board prints effective prices only ($0.07e, S3): the week's list-to-effective ratio, None when unread
         ratio = helmlib._common().cost_ratio()[0]

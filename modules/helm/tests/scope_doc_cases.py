@@ -138,7 +138,7 @@ for kind in ("task", "stall"):
 # a ship's task named by a relative key reaches the judge whole through _ship_private, not as its card's last part
 _pv, _pc = h.plan_view, h.plan_cards
 h.plan_view = lambda raw, at, public=False: raw
-h.plan_cards = lambda st, *a: [{"kind": "task", "task": "t1", "repo": "kestrel-app"}]
+h.plan_cards = lambda st, *a, **k: [{"kind": "task", "task": "t1", "repo": "kestrel-app"}]
 into = {}
 try:
     h._ship_private([{"kind": "task", "repo": "kestrel-app"}], {"id": "p1", "repo": "kestrel-app",

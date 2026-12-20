@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `helm_render.done_cards(states, root=None, now=None)` and `_today(t, now=None)` take an explicit clock (`now`,
+  defaulting once per `done_cards` call to `time.time()`), so a run crossing midnight reads both PR merges and
+  `autofinished` launches against one day; `test_helm.sh`'s board-cleanup "Done today" fixture pins a noon clock and
+  adds a 23:59 / post-midnight case. `overview_state` passes its render clock (`at`) to `done_cards` and to the
+  roll-off and today's-cost reads, and to `plan_cards(st, fired=None, now=None)` for a task card's Done today, so one
+  render judges one day.
 - Reports and `host()` edges (reviews 23-24): the one Reports child is always under the current key. Its pid file
   names its key, and a pass that finds a live child under an older one (07:00's new window, another fence) kills its
   group before it builds inline or starts its own, once `ps` shows that leader is the pid file's own supervisor (a

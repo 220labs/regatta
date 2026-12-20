@@ -1494,6 +1494,18 @@ print(all(s in helmlib.STATUSES and s in helmlib.ENDED for s in ("landed", "laun
       plan.STEP_OF["landed"], plan.STEP_OF["launched"])
 PY
 )" "True [] ['a', 'b'] done done" "  both words in STATUSES and ENDED, neither blocks c, both cards Done today, both a done step"
+  check "$(python3 - "$B" <<'PY'
+import datetime as dt, sys
+sys.path.insert(0, sys.argv[1])
+import helmlib, helm_render
+helmlib.load_plan = lambda pid: {"id": pid, "tasks": {"a": {}}}
+late = dt.datetime(2026, 3, 4, 23, 59).timestamp()
+helmlib.events = lambda pid: [{"task": "a", "status": "launched", "t": late}]
+st = helmlib.state("clock")
+done = lambda now: [c["title"] for c in helm_render.plan_cards(st, now=now) if c["column"] == "Done today"]
+print(done(late + 30), done(late + 120))
+PY
+)" "['a'] []" "  plan_cards judges Done today by the render's clock: a 23:59 task is today at 23:59, gone just past midnight"
   echo "overview (B6)"
   ov=$("$HM" $BOARD --json)
   check "$(echo "$ov" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['columns'][0]['name'], len(d['columns']))")" "Needs Sam 7" "seven columns (Intake last, lighthouse-ops S4), Needs Sam first"
@@ -6869,8 +6881,9 @@ git -C "$G" checkout -q -b claude/g/landed; echo v2 > "$G/f.txt"; git -C "$G" co
 git -C "$G" checkout -q -b claude/g/live main; echo mine > "$G/g.txt"; git -C "$G" add g.txt; git -C "$G" commit -qm live
 git -C "$G" checkout -q main; echo v2 > "$G/f.txt"; git -C "$G" commit -qam "v2 landed by another branch"
 mkdir -p "$BC/projects/alpha/.git/claude"
-NOWISO=$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))')
-OLDISO=$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).isoformat(timespec="seconds"))')
+BC_NOON=$(python3 -c 'import datetime as dt; print(int(dt.datetime(2026, 6, 15, 12, 0).timestamp()))')
+NOWISO=$(python3 -c 'import datetime as dt, sys; print(dt.datetime.fromtimestamp(int(sys.argv[1]), dt.timezone.utc).isoformat(timespec="seconds"))' "$BC_NOON")
+OLDISO=$(python3 -c 'import datetime as dt, sys; print(dt.datetime.fromtimestamp(int(sys.argv[1]) - 2 * 86400, dt.timezone.utc).isoformat(timespec="seconds"))' "$BC_NOON")
 printf '%s launched claude/a/t #6\n%s launched claude/a/l #9\n%s launched claude/a/m #11\n%s launched claude/a/y #4\n%s stopped claude/a/s held held (x): y\n' \
   "$NOWISO" "$NOWISO" "$NOWISO" "$OLDISO" "$NOWISO" > "$BC/projects/alpha/.git/claude/autofinished"
 printf '#!/usr/bin/env python3\nimport json\nprint(json.dumps({"armed": True, "cards": [{"doc": "alpha@claude/x:docs/a.md", "items": ["D1"], "card": "merged one"}, {"doc": "beta@claude/x:docs/b.md", "items": ["D1"], "card": "live one"}]}))\n' > "$BC/keel"
@@ -6883,13 +6896,15 @@ root = sys.argv[2]
 top = lambda n: os.path.join(root, n)
 helmlib.repo_tops = lambda: {n: [helmlib.Path(top(n))] for n in ("alpha", "beta", "gamma")}
 now = time.time()
+done_now = float(os.environ["BC_NOW"])
 iso = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat().replace("+00:00", "Z")
+iso_off = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat(timespec="seconds")
 states = {top("alpha"): [
     {"number": 9, "state": "OPEN", "headRefName": "claude/w2", "title": "WIP: idle", "url": "u/a9"},
     {"number": 8, "state": "OPEN", "headRefName": "claude/w1", "title": "held by a session", "isDraft": True, "url": "u/a8"},
     {"number": 7, "state": "OPEN", "headRefName": "claude/o", "title": "ready", "url": "u/a7", "updatedAt": iso(now)},
-    {"number": 6, "state": "MERGED", "headRefName": "claude/a/t", "title": "landed today", "url": "u/a6", "mergedAt": iso(now - 60)},
-    {"number": 5, "state": "MERGED", "headRefName": "claude/a/y", "title": "landed before", "url": "u/a5", "mergedAt": iso(now - 3 * 86400)},
+    {"number": 6, "state": "MERGED", "headRefName": "claude/a/t", "title": "landed today", "url": "u/a6", "mergedAt": iso(done_now - 60)},
+    {"number": 5, "state": "MERGED", "headRefName": "claude/a/y", "title": "landed before", "url": "u/a5", "mergedAt": iso(done_now - 3 * 86400)},
     {"number": 3, "state": "CLOSED", "headRefName": "claude/c", "title": "closed", "url": "u/a3", "closedAt": iso(now - 86400)},
     {"number": 2, "state": "MERGED", "headRefName": "claude/x", "title": "merged", "url": "u/a2", "headRefOid": "a" * 40,
      "mergedAt": "2026-01-01T00:00:00Z"}],
@@ -6931,14 +6946,36 @@ elif case == "prs":
     cards, idle = r.pr_cards(states, {("alpha", "claude/w1"), ("beta", "claude/w2")})
     print([(c["repo"], c["title"], c["column"]) for c in cards], idle)
 elif case == "done":
-    print([(c["repo"], c["title"], c["column"]) for c in r.done_cards(states, root)])
+    print([(c["repo"], c["title"], c["column"]) for c in r.done_cards(states, root, now=done_now)])
+elif case == "done_midnight":
+    at_2359 = dt.datetime(2026, 6, 15, 23, 59, 30).timestamp()
+    at_0000 = at_2359 + 60
+    mroot = os.path.join(os.path.dirname(root), "midnight")
+    mgit = os.path.join(mroot, "alpha", ".git", "claude")
+    os.makedirs(mgit, exist_ok=True)
+    with open(os.path.join(mgit, "autofinished"), "w") as f:
+        f.write("%s launched claude/a/t #6\n%s launched claude/a/m #11\n%s launched claude/a/y #4\n" %
+                (iso_off(at_2359), iso_off(at_2359), iso_off(at_2359 - 2 * 86400)))
+    mtop = os.path.join(mroot, "alpha")
+    helmlib.repo_tops = lambda: {"alpha": [helmlib.Path(mtop)]}
+    st_late = {mtop: [
+        {"number": 6, "state": "MERGED", "headRefName": "claude/a/t", "title": "landed today", "url": "u/a6", "mergedAt": iso(at_2359 - 60)},
+        {"number": 5, "state": "MERGED", "headRefName": "claude/a/y", "title": "landed before", "url": "u/a5", "mergedAt": iso(at_2359 - 3 * 86400)},
+    ]}
+    st_after = {mtop: [
+        {"number": 6, "state": "MERGED", "headRefName": "claude/a/t", "title": "landed today", "url": "u/a6", "mergedAt": iso(at_0000 - 20)},
+    ]}
+    got_late = [(c["repo"], c["title"], c["column"]) for c in r.done_cards(st_late, mroot, now=at_2359)]
+    got_next = [(c["repo"], c["title"], c["column"]) for c in r.done_cards(st_late, mroot, now=at_0000)]
+    got_after = [(c["repo"], c["title"], c["column"]) for c in r.done_cards(st_after, mroot, now=at_0000)]
+    print(got_late, got_next, got_after)
 elif case == "lookout":
     print([(c["repo"], c["ref"]) for c in r.lookout_cards(states)])
 elif case == "topic":
     print(r.session_topic({"branch": "claude/laptop/2026-10-25-board-cleanup"}), r.session_topic({"cwd": "/p/r/.claude/worktrees/tidy"}),
           r.session_topic({"session_id": "0123456789"}))
 PY
-BCP() { PLAN_NO_MEMO=1 PLAN_NO_PEER=1 ASK_CACHE_DIR="$BC/askcache" PLAN_KEEL="$BC/keel" python3 "$BC/bc.py" "$B" "$BC/projects" "$1" 2>&1; }
+BCP() { BC_NOW="$BC_NOON" PLAN_NO_MEMO=1 PLAN_NO_PEER=1 ASK_CACHE_DIR="$BC/askcache" PLAN_KEEL="$BC/keel" python3 "$BC/bc.py" "$B" "$BC/projects" "$1" 2>&1; }
 check "$(BCP state)" "merged None closed None None None merged" \
   "(repo, branch): alpha's claude/x merged, beta's open of the same name live; closed; open; no PR; a tip that moved past a merged PR is live, the PR's own head is not"
 check "$(BCP stalls)" "['beta claude/x', 'alpha claude/o', 'gamma claude/g/empty', 'gamma claude/g/live'] 4 2 10 9 1" \
@@ -6949,6 +6986,8 @@ check "$(BCP prs)" "[('alpha', '#8 held by a session', 'Running'), ('alpha', '#7
   "PR cards: every open PR; a WIP one held by a session (alpha's, not beta's of another branch) Running, the idle one a count; none merged or closed"
 check "$(BCP done)" "[('alpha', '#6 landed today', 'Done today'), ('alpha', 'claude/a/m launched as #11', 'Done today')]" \
   "Done today: today's merge, and a launched line of today whose PR is not carded; neither an older merge or launch, a stop, nor a launch whose PR is still open (#9, readied for a tap)"
+check "$(BCP done_midnight)" "[('alpha', '#6 landed today', 'Done today'), ('alpha', 'claude/a/m launched as #11', 'Done today')] [] [('alpha', '#6 landed today', 'Done today')]" \
+  "Done today pinned at 23:59: today's merge and launch still pass against a pinned clock, both drop once the clock crosses midnight to 00:00, and a post-midnight merge counts on the new day"
 check "$(BCP lookout)" "[('beta', 'claude/x')]" "lookout cards: one on a merged branch drops off; the same branch name in another repo stays"
 hdr=$("$HM" $BOARD --json | python3 -c 'import json,sys; h=json.load(sys.stdin)["header"]; print(sorted(k for k in h if k.startswith(("stalls_", "wip"))))')
 check "$hdr" "['stalls_aged', 'stalls_error', 'stalls_landed', 'stalls_note', 'stalls_notes', 'stalls_old', 'stalls_oldest', 'wip_idle']" "the header counts what the board leaves off"
