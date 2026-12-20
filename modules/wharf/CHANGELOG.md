@@ -189,6 +189,22 @@
 - `test_checkpoint` uses a short synthetic home in its pure-text overrule case, so a long temporary path
   cannot truncate the diagnostic before the mark name and fail the reason assertion. The hook is unchanged.
 
+- ci-ask-pin: `pr ask-ci` and `pr merge --board`'s pending-check ask now pin `ci-asked` to the asked head SHA in the
+  PR body (`<!-- ci-asked: <sha> -->`), leaving owner text and unmarked holds unclaimed, skipping body rewrites when
+  already pinned to `HEAD` (trailing newline or CRLF included), and bouncing `ci-asked` when an older head's pin is
+  replaced on a head already on origin (leaving an ask already pinned to `HEAD` undisturbed); `pr ready` strips any
+  pin line from curated bodies before `with_claims`. `check-linux.yml`'s `labels_held_unasked` reads live labels and
+  body from `/pulls/$PR` (failing open on unread/malformed replies and unpinned `ci-asked`) and skips held pushes
+  whose body pin names another head with `waits=true` (leaving the asked head's run uncancelled, gated on
+  `pin_asker_on_base` for 3 h on `origin/$BASE`); unheld PRs and carrying rebases/merges keep today's road.
+  A bounce takes `ci-asked` off before it writes the pin, so a failure partway never leaves HEAD's pin under a
+  label that fired nothing. An unasked synchronize the pin skips still reaches the carry, so a rebase, a merge-main
+  or a doc-only checkpoint waits on the asked head's run or keeps its green as under S13 (never a share or a
+  round), and a `labeled` event for `ci-asked` itself is an ask whatever pin the body still holds (a hand re-add
+  after a hand removal). The pin helpers read lines as the trigger's jq does (split on `\n`, one trailing `\r`
+  dropped) and return a body holding no pin unchanged, so `pr ready` never rewrites a curated report's separators.
+  Regressions in `test_ci_provider.sh` (`--check-linux`) and `test_pr.sh`.
+
 - todo-md-stream: `todo-md lint --base` and `check-id` read TODO.md's history line by line instead of holding it whole.
   This repo's had grown to 2.5 GB in memory, so a CI runner with less killed the lint (exit 137, no output) and the
   core's suite went red on branches that never touched the list.

@@ -48,9 +48,9 @@ vault.md says how — read `<this skill's base directory>/vault.md` now, in full
        A PR ready before this push (a re-landing), or one carrying a `hold` or `lander-hold` label:
        read `<this skill's base directory>/holds.md` now, in full, and follow it before pushing.
        Before pushing, on every landing (not only a re-landing), run `pr ask-ci --full` (through the token):
-       it takes off the `ci-round` label a build's rounds left, then adds `ci-asked` without touching `hold` or
-       the body, so the held PR's push runs `check-linux`'s full road, never a round (a quiet no-op when no open
-       PR exists yet; `check --ci` and `pr ready` remove `ci-asked` afterward).
+       it takes off the `ci-round` label a build's rounds left, then adds `ci-asked` pinned to `HEAD` without
+       touching `hold`, so the held PR's push runs `check-linux`'s full road, never a round (a quiet no-op when no
+       open PR exists yet; `check --ci` and `pr ready` remove `ci-asked` and its pin afterward).
 
        After the push, `check <this worktree> --ci --ci-full --ci-no-merge --out <dir>` on this curated,
        rebased tip, using step 1's background/polling instructions. Then apply step 1's review

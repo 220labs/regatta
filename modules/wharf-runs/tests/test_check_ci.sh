@@ -150,7 +150,8 @@ def pull(sha=remote_head, **extra):
 query = 'head=example%3Aclaude%2Ftest%2Fcheck-ci&state=STATE&base=main&per_page=100&page=1'
 if a == ['rest', 'repos/example/checks/pulls?' + query.replace('STATE', 'open')]:
     if d.get('offline'): sys.exit(1)
-    body = d.get('body', 'curated by `/finish`' if d.get('ready') else '<!-- wharf-runs check --ci -->')
+    # listed_body: the list read's copy when a case makes it older than the live body (a stale dict)
+    body = d.get('listed_body', d.get('body', 'curated by `/finish`' if d.get('ready') else '<!-- wharf-runs check --ci -->'))
     emit([pull(body=body)] if d.get('pr') else [])
 elif a == ['rest', 'repos/example/checks/pulls?' + query.replace('STATE', 'closed')]:
     emit([pull(merged_at='2026-12-01T00:00:00Z')] if d.get('landed') else [])
@@ -172,12 +173,20 @@ elif a in (['pr', 'edit', '17', '--add-label', 'ci-round'], ['pr', 'edit', '17',
     if d.get('round_label_refused'): sys.exit(1)
     labels = [l for l in d.get('labels', []) if l.get('name') != 'ci-round'] + ([dict(name='ci-round')] if a[3] == '--add-label' else [])
     d.update(labels=labels); save()
-elif a == ['pr', 'edit', '17', '--add-label', 'ci-asked']:
+elif a[:5] == ['pr', 'edit', '17', '--add-label', 'ci-asked']:
+    if len(a) != 5:
+        if len(a) != 7 or a[5] != '--body-file' or not Path(a[6]).is_file(): invalid()
+        if d.get('body_refused'): sys.exit(1)
     if d.get('ask_refused'): sys.exit(1)
+    if len(a) == 7: d['body'] = Path(a[6]).read_text().strip()
     labels = [l for l in d.get('labels', []) if l.get('name') != 'ci-asked'] + [dict(name='ci-asked')]
     d.update(asked=True, labels=labels); save()
-elif a == ['pr', 'edit', '17', '--remove-label', 'ci-asked']:
+elif a[:5] == ['pr', 'edit', '17', '--remove-label', 'ci-asked']:
+    if len(a) != 5:
+        if len(a) != 7 or a[5] != '--body-file' or not Path(a[6]).is_file(): invalid()
+        if d.get('body_refused'): sys.exit(1)
     if d.get('unask_refused'): sys.exit(1)
+    if len(a) == 7: d['body'] = Path(a[6]).read_text().strip()
     labels = [l for l in d.get('labels', []) if l.get('name') != 'ci-asked']
     d.update(asked=False, labels=labels); save()
 elif a == ['pr', 'ready', '17']:
@@ -195,6 +204,17 @@ elif a[:2] == ['pr', 'create']:
     if d.get('create_label_refused'):
         d.update(pr=True, draft=True, held=False, body=body, labels=[]); save(); sys.exit(1)
     d.update(pr=True, draft=True, held=True, asked=True, body=body, labels=[dict(name='hold'), dict(name='ci-asked')]); save()
+elif a == ['pr', 'view', '17', '--json', 'body,headRefOid,labels']:
+    # ask_ci's live read before it writes the pin
+    if d.get('live_view_refused'): sys.exit(1)
+    emit(dict(body=d.get('body', 'curated by `/finish`' if d.get('ready') else '<!-- wharf-runs check --ci -->'),
+              headRefOid=d.get('live_head', remote_head), labels=d.get('labels', [])))
+elif a == ['pr', 'view', '17', '--json', 'body']:
+    if d.get('body_view_refused'): sys.exit(1)
+    body = d.get('unask_body')
+    if body is None:
+        body = d.get('body', 'curated by `/finish`' if d.get('ready') else '<!-- wharf-runs check --ci -->')
+    emit(dict(body=body))
 elif a == ['rest', 'repos/example/checks/pulls/17']:
     if d.get('head_view_refused'): sys.exit(1)
     d['merge_views'] = d.get('merge_views', 0) + 1
@@ -207,7 +227,7 @@ elif a == ['rest', 'repos/example/checks/pulls/17']:
         d['main_moved'] = True
     save()
     moved = d.get('moved') or (d.get('moved_after') and d['views'] >= 2)
-    emit(pull(sha='other-head' if moved else remote_head, mergeable_state=merge_state))
+    emit(pull(sha=d.get('live_head', 'other-head') if moved else remote_head, mergeable_state=merge_state))
 elif a == ['rest', 'checks']:
     if d.get('kill_helper') and d.get('pushed'):
         # an outside kill of the helper (the low-memory killer) once the head is pushed: its caller is the helper
@@ -878,7 +898,7 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         old = self.g('rev-parse', 'HEAD')
         self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True)
         m = self.ci_module()
-        def timed_out(ci_self, pr):
+        def timed_out(ci_self, pr, head=None, **kw):
             raise m.Timeout('command could not answer: gh pr edit (timed out)')
         buf = []
         with patch.object(m.CI, 'ask_ci', timed_out), \
@@ -4224,6 +4244,134 @@ First step description.
         self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in ev))
         self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev))
 
+    def test_ci_ask_pin_writes_onto_the_live_body_never_a_stale_copy(self):
+        # ci-ask-pin's landing review: the PR dict check() read may be as old as a whole wait (a DIRTY retake); the
+        # pin is written onto a live read, so an edit made since (the board's hold, helm's asks, a hand edit) stays
+        self.set_state(pr=True, labels=[dict(name='hold')],
+                       body='Owner edit.\n\n<!-- wharf-runs check --ci -->',
+                       listed_body='<!-- wharf-runs check --ci -->')
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'view', '17', '--json', 'body,headRefOid,labels'] for e in ev), ev)
+        add = next(e for e in ev if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'])
+        self.assertIn('--body-file', add)
+        self.assertIn('Owner edit.', json.loads(self.state.read_text())['body'])
+        # an unreadable live view is no ask: nothing is written from the stale copy and no push runs
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, labels=[dict(name='hold')], live_view_refused=True)
+        self.run_check()
+        ev = self.events()
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in ev), ev)
+        self.assertFalse(any(e[:2] == ['git', 'push'] for e in ev), ev)
+
+    def test_ci_ask_pin_live_head_decides_the_bounce_and_never_the_wait(self):
+        # ci-ask-pin's narrow round: the live read's head chooses the bounce (a head pushed after find_pr), but the
+        # caller's dict keeps the head check() judged, so its wait still fails "CI head moved" on a push from elsewhere
+        from unittest.mock import patch
+        m = self.ci_module()
+        a, anc, x = self.g('rev-parse', 'HEAD'), self.g('rev-parse', 'origin/main'), 'b' * 40
+        for live_head, bounced in ((anc, False), (a, True)):
+            with self.subTest(live_head='anc' if not bounced else 'head'):
+                self.out.mkdir(parents=True, exist_ok=True)
+                ci = m.CI(self.wt, self.out, 5, False)
+                ci.slug = 'example/checks'
+                calls = []
+                pr = dict(number=17, headRefOid=anc if bounced else a, body='old', labels=[])
+                live = dict(body='Owner text.\n\n<!-- ci-asked: %s -->' % ('c' * 40), headRefOid=live_head,
+                            labels=[dict(name='hold'), dict(name='ci-asked')])
+                with patch.object(ci, 'data', return_value=live), \
+                        patch.object(ci, 'gh', side_effect=lambda *args, **kw: calls.append(list(args)) or ''):
+                    ci.ask_ci(pr, a)
+                self.assertEqual(pr['headRefOid'], anc if bounced else a)   # never the live read's head
+                self.assertIn('Owner text.', pr['body'])
+                self.assertEqual(m.ask_pin(pr['body']), a)
+                edits = [c for c in calls if c[:2] == ['pr', 'edit']]
+                if bounced:
+                    self.assertEqual(edits[0], ['pr', 'edit', '17', '--remove-label', 'ci-asked'])
+                    self.assertEqual(edits[1][:5], ['pr', 'edit', '17', '--add-label', 'ci-asked'])
+                    self.assertIn('--body-file', edits[1])
+                else:
+                    self.assertEqual(len(edits), 1, edits)
+                    self.assertEqual(edits[0][:5], ['pr', 'edit', '17', '--add-label', 'ci-asked'])
+        # End-to-end lander-hold road: find_pr read HEAD A, then a push from elsewhere moved the PR to X before
+        # ask_ci's live read. wait() still judges A and fails "CI head moved" (never reporting X's green as A's),
+        # and ask_ci does not overwrite X's ask pin when no push follows.
+        self.tearDown(); self.doCleanups(); self.setUp()
+        head_a = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, ready=True, pre_green=True, pending_once=True,
+                       labels=[dict(name='lander-hold'), dict(name='ci-asked')],
+                       pr_head=head_a, live_head=x, moved=True,
+                       body='curated by `/finish`\n\n<!-- ci-asked: %s -->\n' % x)
+        p = self.run_check()
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('CI head moved', p.stdout)
+        ev = self.events()
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'view', '17', '--json', 'body,headRefOid,labels'] for e in ev), ev)
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in ev), ev)
+        self.assertEqual(m.ask_pin(json.loads(self.state.read_text())['body']), x)
+        # Stale non-fast-forward check(): PR is already at head X (not an ancestor of local HEAD) with X's pin;
+        # ask_ci refuses before any gh pr edit or push, keeping X's live pin intact.
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, labels=[dict(name='hold'), dict(name='ci-asked')],
+                       pr_head=x, live_head=x,
+                       body='<!-- wharf-runs check --ci -->\n\n<!-- ci-asked: %s -->\n' % x)
+        rc, _ = self.run_main(m, minutes='1')
+        self.assertEqual(rc, 75)
+        self.assertEqual((self.out / 'ci-unavailable').read_text().strip(),
+                         "PR head %s is not in this branch's history: the push cannot fast-forward" % x[:12])
+        ev = self.events()
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in ev), ev)
+        self.assertFalse(any(e[:2] == ['git', 'push'] for e in ev), ev)
+        self.assertEqual(m.ask_pin(json.loads(self.state.read_text())['body']), x)
+        # Moved-PR retake() curated rebase: PR moved from remote to X before ask_ci; ask_ci refuses before any
+        # gh pr edit, retake() undoes the rebase, and X's live pin stays intact.
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.advance_main()
+        old = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold'), dict(name='ci-asked')],
+                       dirty=True, pr_head=old, live_head=x,
+                       body='curated by `/finish`\n\n<!-- ci-asked: %s -->\n' % x)
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc, _ = self.run_main(m, minutes='1')
+        said = buf.getvalue()
+        self.assertEqual(rc, 75)
+        moved = "the PR's head is %s, no longer %s (no push was tried)" % (x[:12], old[:12])
+        self.assertEqual((self.out / 'ci-unavailable').read_text().strip(), moved)
+        # the refusal names itself, never "a label … did not land": no label write was tried
+        self.assertIn('check: %s; the rebase is undone' % moved, said)
+        self.assertNotIn('a label on the PR did not land', said)
+        self.assertEqual(self.g('rev-parse', 'HEAD'), old)
+        ev = self.events()
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in ev), ev)
+        self.assertFalse(any(e[:2] == ['git', 'push'] for e in ev), ev)
+        self.assertEqual(m.ask_pin(json.loads(self.state.read_text())['body']), x)
+        # Moved-PR retake() non-curated merge: PR moved to X before ask_ci; ask_ci refuses before any gh pr edit
+        # or push, keeping X's live pin intact.
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.advance_main()
+        old = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, ready=False, labels=[dict(name='hold'), dict(name='ci-asked')],
+                       pr_head=old, live_head=x,
+                       body='<!-- wharf-runs check --ci -->\n\n<!-- ci-asked: %s -->\n' % x)
+        self.out.mkdir(exist_ok=True)
+        ci = m.CI(self.wt, self.out, 5, True)
+        ci.slug, ci.local_head = 'example/checks', old
+        pr = dict(number=17, isDraft=False, headRefOid=old,
+                  body='<!-- wharf-runs check --ci -->\n\n<!-- ci-asked: %s -->\n' % x,
+                  labels=[dict(name='hold'), dict(name='ci-asked')])
+        with patch.dict(os.environ, self.env, clear=True):
+            with self.assertRaises(m.Unavailable) as ctx:
+                ci.retake(pr, old, ['mac-tests'], 'PR #17 reads DIRTY')
+        self.assertIsInstance(ctx.exception, m.HeadMoved)
+        self.assertEqual(str(ctx.exception), "PR head %s is not in this branch's history: the push cannot fast-forward" % x[:12])
+        ev = self.events()
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in ev), ev)
+        self.assertFalse(any(e[:2] == ['git', 'push'] for e in ev), ev)
+        self.assertEqual(m.ask_pin(json.loads(self.state.read_text())['body']), x)
+
     def test_ci_asked_stays_on_wait_timeout_and_retake_asks_before_lease_push(self):
         # wait() raising on timeout leaves ci-asked on (pr ready cleans it later)
         self.set_state(pr=True, labels=[dict(name='hold')], no_checks=True)
@@ -4328,6 +4476,163 @@ First step description.
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn('CI head moved', p.stdout)
         self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in self.events()))
+
+    def test_ci_asked_pin_helpers_and_lifecycle(self):
+        # ci-ask-pin: pure body-pin helpers handle CRLF, multiple pins, inline prose, and clean stripping
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('check_ci', B / 'check_ci.py')
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        sha_a, sha_b = 'a' * 40, 'b' * 40
+        self.assertIsNone(m.ask_pin(''))
+        self.assertIsNone(m.ask_pin('prose mentioning `<!-- ci-asked: %s -->` inline' % sha_a))
+        self.assertEqual(m.ask_pin('Intro\r\n\r\n<!-- ci-asked: %s -->\r\n' % sha_a), sha_a)
+        self.assertEqual(m.ask_pin('<!-- ci-asked: %s -->\n\n<!-- ci-asked: %s -->' % (sha_a, sha_b)), sha_b)
+        pinned = m.set_ask_pin('Owner note\n\n<!-- wharf-runs check --ci -->', sha_a)
+        self.assertEqual(m.ask_pin(pinned), sha_a)
+        repinned = m.set_ask_pin(pinned, sha_b)
+        self.assertEqual(m.ask_pin(repinned), sha_b)
+        self.assertNotIn(sha_a, repinned)
+        self.assertEqual(m.strip_ask_pin(repinned), 'Owner note\n\n<!-- wharf-runs check --ci -->')
+        self.assertEqual(m.strip_ask_pin('Top\n\n<!-- ci-asked: %s -->\n\nBottom' % sha_a), 'Top\n\nBottom')
+        # a body holding no pin comes back byte for byte (pr ready strips every curated report): CRLF, a form
+        # feed, U+2028 and leading blank lines are the owner's text, never rewritten
+        odd = '\n\nReport\u2028line\x0cnext\r\nend  \n'
+        self.assertEqual(m.strip_ask_pin(odd), odd)
+        self.assertEqual(m.strip_ask_pin(None), '')
+        # the trigger's jq grammar: split on "\n", one trailing "\r" dropped, so a body ending in a lone "\r" pins
+        self.assertEqual(m.ask_pin('x\n<!-- ci-asked: %s -->\r' % sha_a), sha_a)
+        self.assertEqual(m.strip_ask_pin('x\n\n<!-- ci-asked: %s -->\r' % sha_a), 'x')
+        self.assertIsNone(m.ask_pin('x\r<!-- ci-asked: %s -->' % sha_a))
+        # pr's copy of the helpers is this one, word for word (wharf's `pr ask-ci` and `pr ready` read the same pins)
+        def helpers(path):
+            text = Path(path).read_text()
+            return text[text.index('def _pin_of('):text.index('def set_ask_pin(')]
+        self.assertEqual(helpers(B / 'check_ci.py'), helpers(B.parents[1] / 'wharf' / 'libexec' / 'pr'))
+        # Normal ask writes the pin to the PR body before push, and unask strips it on verdict while keeping owner text
+        head = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, labels=[dict(name='hold')],
+                       body='Owner text.\n\n<!-- wharf-runs check --ci -->', no_checks=True)
+        p = self.local('--ci-wait', '0')
+        self.assertIn('no CI verdict within --ci-wait', p.stdout)
+        state = json.loads(self.state.read_text())
+        self.assertEqual(m.ask_pin(state['body']), head)
+        self.assertIn('Owner text.', state['body'])
+        # Created-draft road embeds the head pin directly in the created PR body and strips it after green
+        self.tearDown(); self.doCleanups(); self.setUp()
+        head = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=False, no_checks=True)
+        p = self.local('--ci-wait', '0')
+        self.assertIn('no CI verdict within --ci-wait', p.stdout)
+        state = json.loads(self.state.read_text())
+        self.assertEqual(m.ask_pin(state['body']), head)
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=False)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        state = json.loads(self.state.read_text())
+        self.assertIsNone(m.ask_pin(state['body']))
+        self.assertIn('<!-- wharf-runs check --ci -->', state['body'])
+
+    def test_ci_asked_pin_reask_bounce_and_concurrent_ask_protection(self):
+        # Held PR with stale ask pinned to head A, checkpoint head B already on origin: asking for B repins to B
+        # and bounces ci-asked (remove + add) so GitHub fires `labeled` even though git push is a no-op
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('check_ci', B / 'check_ci.py')
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        head_b = self.g('rev-parse', 'HEAD')
+        head_a = 'a' * 40
+        self.set_state(pr=True, labels=[dict(name='hold'), dict(name='ci-asked')], pr_head=head_b,
+                       body='Owner text.\n\n<!-- wharf-runs check --ci -->\n\n<!-- ci-asked: %s -->' % head_a)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        # the label comes off alone, then the pin goes with the add (a failure partway never leaves HEAD's pin
+        # under a label that fired nothing)
+        rem_i = next(i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'])
+        self.assertNotIn('--body-file', ev[rem_i])
+        add_i = next(i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'])
+        self.assertIn('--body-file', ev[add_i])
+        push_i = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'])
+        self.assertLess(rem_i, add_i)
+        self.assertLess(add_i, push_i)
+        state = json.loads(self.state.read_text())
+        self.assertNotIn('ci-asked', [l['name'] for l in state.get('labels', [])])
+        self.assertIsNone(m.ask_pin(state['body']))
+        self.assertIn('Owner text.', state['body'])
+        # Stale ask pinned to head A, new head B NOT yet on origin (pr_head != head_b): repins without bouncing label
+        self.tearDown(); self.doCleanups(); self.setUp()
+        head_a = self.g('rev-parse', 'origin/main')
+        head_b = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, labels=[dict(name='hold'), dict(name='ci-asked')], initial_head=head_a,
+                       body='<!-- wharf-runs check --ci -->\n\n<!-- ci-asked: %s -->' % head_a)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        push_i = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'])
+        pre_push_rem = [e for e in ev[:push_i] if e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked']]
+        pre_push_add = [e for e in ev[:push_i] if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] and '--body-file' in e]
+        self.assertEqual(pre_push_rem, [])
+        self.assertEqual(len(pre_push_add), 1)
+        # Already ci-asked and already pinned to HEAD (e.g. build-review's preparation_ask or rerun after --ci-pending):
+        # never bounces ci-asked (would cancel HEAD's own in-flight run), and still cleans up after wait() finishes
+        for case, labels, ready, tail in (
+            ('hold', [dict(name='hold'), dict(name='ci-asked')], False, ''),
+            ('hold-crlf', [dict(name='hold'), dict(name='ci-asked')], False, '\r\n'),
+            ('lander-hold', [dict(name='lander-hold'), dict(name='ci-asked')], True, '\n'),
+        ):
+            with self.subTest(already_pinned=case):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                head_b = self.g('rev-parse', 'HEAD')
+                base_body = 'curated by `/finish`' if ready else '<!-- wharf-runs check --ci -->'
+                self.set_state(pr=True, ready=ready, pre_green=ready, pending_once=ready,
+                               labels=labels, pr_head=head_b,
+                               body=base_body + '\n\n<!-- ci-asked: %s -->' % head_b + tail)
+                p = self.run_check()
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                ev = self.events()
+                add_ask = [e for e in ev if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked']]
+                rem_ask = [e for e in ev if e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked']]
+                self.assertEqual(add_ask, [], ev)
+                self.assertEqual(len(rem_ask), 1, ev)
+                state = json.loads(self.state.read_text())
+                self.assertNotIn('ci-asked', [l['name'] for l in state.get('labels', [])])
+                self.assertIsNone(m.ask_pin(state['body']))
+        # Concurrent newer ask on another head before unask_ci runs: unask_ci leaves the newer head's ask intact
+        self.tearDown(); self.doCleanups(); self.setUp()
+        head_c = 'c' * 40
+        self.set_state(pr=True, labels=[dict(name='hold')],
+                       unask_body='<!-- wharf-runs check --ci -->\n\n<!-- ci-asked: %s -->' % head_c)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in self.events()))
+        self.assertIn('ci-asked', [l['name'] for l in json.loads(self.state.read_text()).get('labels', [])])
+        # Unreadable body view during unask_ci: keeps verdict and fails open without stripping ci-asked
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, labels=[dict(name='hold')], body_view_refused=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('DONE 2/2', p.stdout)
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in self.events()))
+        # Green reuse with ci-asked pinned to a DIFFERENT head: has_asked is False, never strips the other head's ask
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, pre_green=True, ready=True,
+                       labels=[dict(name='hold'), dict(name='ci-asked')],
+                       body='curated by `/finish`\n\n<!-- ci-asked: %s -->' % head_c)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in self.events()))
+        # Green reuse with ci-asked pinned to THIS head: clears both ci-asked and the pin
+        self.tearDown(); self.doCleanups(); self.setUp()
+        head = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, pre_green=True, ready=True,
+                       labels=[dict(name='hold'), dict(name='ci-asked')],
+                       body='curated by `/finish`\n\n<!-- ci-asked: %s -->' % head)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] and '--body-file' in e for e in self.events()))
+        state = json.loads(self.state.read_text())
+        self.assertEqual([l['name'] for l in state.get('labels', [])], ['hold'])
+        self.assertIsNone(m.ask_pin(state['body']))
 
 suite = (unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:], module=sys.modules[__name__])
          if len(sys.argv) > 1 else unittest.defaultTestLoader.loadTestsFromTestCase(CheckCI))

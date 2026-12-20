@@ -3651,7 +3651,7 @@ def preparation_hold(wt, branch):
 
 
 def preparation_ask(wt, branch):
-    """Label an open non-draft PR `ci-asked` right before preparation force-pushes, so synchronize carries/runs CI."""
+    """Label an open non-draft PR `ci-asked` pinned to HEAD right before preparation force-pushes, so synchronize carries/runs CI."""
     from urllib.parse import quote
     common = core()
     slug = common.repo_slug(git(wt, "remote", "get-url", "origin") or "")
@@ -3667,7 +3667,13 @@ def preparation_ask(wt, branch):
     pr = prs[0]
     if not isinstance(pr, dict) or pr.get("draft"):
         return
-    if any(isinstance(l, dict) and l.get("name") == "ci-asked" for l in pr.get("labels") or []):
+    head = (git(wt, "rev-parse", "HEAD") or "").strip()
+    pr_head = ((pr.get("head") or {}).get("sha") or "").strip()
+    has_label = any(isinstance(l, dict) and l.get("name") == "ci-asked" for l in pr.get("labels") or [])
+    # the trigger's line grammar (check-linux.yml's jq): split on "\n", one trailing "\r" dropped
+    pins = [m.group(1) for m in (re.fullmatch(r"<!-- ci-asked: ([0-9a-f]{40,64}) -->", ln[:-1] if ln.endswith("\r") else ln)
+                                 for ln in str(pr.get("body") or "").split("\n")) if m]
+    if has_label and head and pins and pins[-1] == head and pr_head != head:
         return
     tool = common.tool("pr")
     if not tool:

@@ -3297,7 +3297,7 @@ PY
   mkdir -p "$W/bin3"
   cat > "$W/bin3/curl" <<'PY'
 #!/usr/bin/env python3
-import os, sys
+import json, os, sys
 a = sys.argv[1:]
 url = next(x for x in a if x.startswith("https://"))
 post = "-X" in a and a[a.index("-X") + 1] == "POST"
@@ -3307,12 +3307,24 @@ if post:
     ans, code = "{}", "201"
 elif "/labels" in url:
     ans, code = os.environ.get("LABELS_JSON", "[]"), os.environ.get("LABELS_CODE", "200")
-elif "/pulls/" in url and os.environ.get("PULL_JSON"):
-    ans, code = os.environ["PULL_JSON"], "200"
+elif "/pulls/" in url:
+    code = os.environ.get("LABELS_CODE", "200")
+    if "PR_JSON" in os.environ:
+        ans = os.environ["PR_JSON"]
+    elif os.environ.get("PULL_JSON"):
+        ans, code = os.environ["PULL_JSON"], "200"
+    elif code != "200":
+        ans = os.environ.get("LABELS_JSON", "[]")
+    else:
+        labels = json.loads(os.environ.get("LABELS_JSON", "[]"))
+        body = None if os.environ.get("BODY_NULL") else os.environ.get("BODY_TEXT", "")
+        ans = json.dumps({"labels": labels, "body": body})
 elif "/actions/runs/" in url:
     ans, code = os.environ.get("RUN_JSON", '{"status":"completed","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","path":".github/workflows/check-linux.yml","pull_requests":[{"number":7}]}'), "200"
 else:
-    ans, code = os.environ.get("STATUS_JSON", '{"statuses":[]}'), "200"
+    smap = json.loads(os.environ["STATUS_MAP"]) if os.environ.get("STATUS_MAP") else {}
+    hit = next((v for k, v in smap.items() if k in url), None)
+    ans, code = (json.dumps(hit) if hit is not None else os.environ.get("STATUS_JSON", '{"statuses":[]}')), "200"
 if "-o" in a:
     open(a[a.index("-o") + 1], "w").write(ans)
 else:
@@ -3419,6 +3431,118 @@ PY
   check "$(grep -c 'road=actions' "$W/ghout")" "0" "…and starts no suite"
   cp "$W/share.keep" "$W/co/.github/ci/share.sh"
   rm -f "$W/co/.github/ci/round.py"
+  # ci-ask-pin: pin ci-asked to the asked head in the PR body, gated on pin_asker_on_base (3 h grace on both askers)
+  PIN_CHECK_BLOB="$(printf 'CI_ASKED = "ci-asked"\nCI_ASKED_PIN = "<!-- ci-asked: %%s -->"\n' | git -C "$W/co" hash-object -w --stdin)"
+  PIN_PR_BLOB="$(printf 'import os, sys\nCI_ASKED_PIN = "<!-- ci-asked: %%s -->"\nif os.environ.get("NO_CARRY"):\n    print("RUN its lines differ"); sys.exit(1)\nprint("CARRY same patch")\n' | git -C "$W/co" hash-object -w --stdin)"
+  GIT_INDEX_FILE="$W/pinidx" git -C "$W/co" read-tree "$ASK_MAIN"
+  GIT_INDEX_FILE="$W/pinidx" git -C "$W/co" update-index --add --cacheinfo "100644,$PIN_CHECK_BLOB,modules/wharf-runs/bin/check_ci.py"
+  PIN_HALF_MAIN="$(GIT_COMMITTER_DATE="@$(( $(date +%s) - 20000 )) +0000" git -C "$W/co" -c user.name=t -c user.email=t@t commit-tree "$(GIT_INDEX_FILE="$W/pinidx" git -C "$W/co" write-tree)" -p "$ASK_MAIN" -m pin-half)"
+  GIT_INDEX_FILE="$W/pinidx" git -C "$W/co" update-index --add --cacheinfo "100644,$PIN_PR_BLOB,modules/wharf/libexec/pr"
+  PIN_MAIN="$(GIT_COMMITTER_DATE="@$(( $(date +%s) - 20000 )) +0000" git -C "$W/co" -c user.name=t -c user.email=t@t commit-tree "$(GIT_INDEX_FILE="$W/pinidx" git -C "$W/co" write-tree)" -p "$ASK_MAIN" -m pin-asker)"
+  HEAD_A="$BEFORE_SHA"
+  PIN_A="WIP\n\n<!-- ci-asked: $HEAD_A -->"
+  PIN_B="WIP\n\n<!-- ci-asked: $HEAD_SHA -->"
+  # rollout grace: base lacks CI_ASKED_PIN -> fails open even when body pin mismatches
+  git -C "$W/co" update-ref refs/remotes/origin/main "$ASK_MAIN"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_A")")" \
+    "0" "ci-ask-pin: base has no pinned asker yet -> pin mismatch fails open"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…runs as before"
+  grep -q 'has not carried a pinned asker for 3 h yet: runs as before' "$W/out"; check "$?" "0" "…saying why"
+  # base has pin only in check_ci.py (missing in pr) -> still fails open
+  git -C "$W/co" update-ref refs/remotes/origin/main "$PIN_HALF_MAIN"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_A")")" \
+    "0" "ci-ask-pin: base carries pin only in check_ci.py (missing in pr) -> fails open"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…runs until both askers are on base"
+  # base carries both pinned askers, newer than ASKER_GRACE_S -> fails open
+  git -C "$W/co" update-ref refs/remotes/origin/main "$PIN_MAIN"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_A")" ASKER_GRACE_S=99999999)" \
+    "0" "ci-ask-pin: pinned askers newer than grace on base -> fails open"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…runs as before"
+  # revert + recent re-land restarts the 3 h grace
+  PIN_REVERT="$(GIT_COMMITTER_DATE="@$(( $(date +%s) - 10000 )) +0000" git -C "$W/co" -c user.name=t -c user.email=t@t commit-tree "$(git -C "$W/co" rev-parse "$ASK_MAIN^{tree}")" -p "$PIN_MAIN" -m revert-pin)"
+  PIN_RELAND="$(GIT_COMMITTER_DATE="@$(date +%s) +0000" git -C "$W/co" -c user.name=t -c user.email=t@t commit-tree "$(git -C "$W/co" rev-parse "$PIN_MAIN^{tree}")" -p "$PIN_REVERT" -m reland-pin)"
+  git -C "$W/co" update-ref refs/remotes/origin/main "$PIN_RELAND"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_A")")" \
+    "0" "ci-ask-pin: reverted and re-landed pinned asker restarts 3 h grace"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…runs as before instead of taking pre-revert timestamp"
+  # aged pinned askers on base: checkpoint push B while ask is pinned to A skips and leaves A's run going
+  git -C "$W/co" update-ref refs/remotes/origin/main "$PIN_MAIN"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_A")")" \
+    "0" "ci-ask-pin synchronize: held PR asked for A, push of B (no ask for B) skips"
+  check "$(cat "$W/calls")" "" "…posts no status on B"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…outputs waits=true (no suites, no supersede: A's run keeps going)"
+  grep -q "check-linux: skipped — held, ask is pinned to ${HEAD_A:0:12}, not ${HEAD_SHA:0:12}" "$W/out"; check "$?" "0" "…naming both pinned and pushed heads"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"lander-hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_A")")" \
+    "0" "ci-ask-pin synchronize: lander-hold with ask pinned to A skips B too"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…outputs waits=true"
+  # asking for B (re-pinned to B, labeled event on already-pushed B) runs B and supersedes A (no waits=true)
+  check "$(step3 labeled LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_B")")" \
+    "0" "ci-ask-pin labeled: asking for already-pushed B runs B"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…starts B's suites without waits=true so supersede cancels A"
+  # synchronize when ask is pinned to B runs B (including CRLF body from GitHub UI and two pins where B is last)
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf 'WIP\r\n\r\n<!-- ci-asked: %s -->\r\n' "$HEAD_SHA")")" \
+    "0" "ci-ask-pin synchronize: pinned to B with CRLF body runs B"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…starts B's suites"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf '<!-- ci-asked: %s -->\n\n<!-- ci-asked: %s -->' "$HEAD_A" "$HEAD_SHA")")" \
+    "0" "ci-ask-pin synchronize: newest pin (last line) wins"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…runs B when B is the newest pin"
+  # queued labeled event on old head A after pin moved to B skips with waits=true
+  check "$(step3 labeled SHA="$HEAD_A" LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_B")")" \
+    "0" "ci-ask-pin labeled: stale labeled on A after pin moved to B skips"
+  check "$(cat "$W/calls")" "" "…posts no status"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…outputs waits=true"
+  # held PR with unpinned ci-asked (null body, empty body, or inline prose) fails open
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_NULL=1)" \
+    "0" "ci-ask-pin synchronize: null PR body with ci-asked fails open"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…runs as before"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="inline \`<!-- ci-asked: $HEAD_A -->\` prose")" \
+    "0" "ci-ask-pin synchronize: inline prose pin is ignored (unpinned ask fails open)"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…runs as before"
+  # malformed PR JSON fails open
+  check "$(step3 synchronize PR_JSON='{"message":"not a pr"}')" \
+    "0" "ci-ask-pin synchronize: malformed /pulls JSON without labels array fails open"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…runs as before"
+  # unheld (landing) PR behaves exactly as today even with a stale body pin to A
+  check "$(step3 synchronize LABELS_JSON='[]' BODY_TEXT="$(printf "$PIN_A")")" \
+    "0" "ci-ask-pin synchronize: unheld PR with stale pin to A behaves as today"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…starts B's suites without waits=true"
+  # rebase/merge-main whose patch carries keeps today's wait-and-take-verdict road on a held PR asked for B
+  CARRY_MAP="$(python3 -c 'import json, sys; a, root, r41 = sys.argv[1:4]; print(json.dumps({
+    "/commits/" + a + "/status": {"statuses": [{"context": "ci/circleci: check-linux", "state": "pending", "target_url": r41, "description": "the Linux suites run on GitHub Actions; its gather forwards"}]},
+    "/commits/" + root + "/status": {"statuses": [{"context": "ci/circleci: check-linux", "state": "pending", "target_url": r41, "description": "the Linux suites run on GitHub Actions; its gather forwards"}]}
+  }))' "$HEAD_A" "$ROOT" "$R41")"
+  rm -rf "$W/tmp/carry-judge"; git -C "$W/co" worktree prune
+  check "$(step3 synchronize BEFORE="$HEAD_A" LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_B")" \
+    STATUS_MAP="$CARRY_MAP" RUN_JSON='{"status":"in_progress","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","path":".github/workflows/check-linux.yml","pull_requests":[{"number":7}]}')" \
+    "0" "ci-ask-pin synchronize: held PR rebase/merge-main asked for B whose patch carries from live A waits on A"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…outputs waits=true so A's run keeps going and gather forwards its verdict"
+  grep -q '"description":"run1waitsonrun41(aaaaaaaa):' "$W/calls"; check "$?" "0" "…posts pending waiting on run 41"
+  # the same carrying push nobody asked for (the pin still names A): it still waits on A's run, as under S13
+  rm -rf "$W/tmp/carry-judge"; git -C "$W/co" worktree prune
+  check "$(step3 synchronize BEFORE="$HEAD_A" LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_A")" \
+    STATUS_MAP="$CARRY_MAP" RUN_JSON='{"status":"in_progress","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","path":".github/workflows/check-linux.yml","pull_requests":[{"number":7}]}')" \
+    "0" "ci-ask-pin synchronize: an unasked push (pin on A) whose patch carries from live A waits on A"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…outputs waits=true, no suites"
+  grep -q '"description":"run1waitsonrun41(aaaaaaaa):' "$W/calls"; check "$?" "0" "…posts pending waiting on run 41"
+  grep -q 'only a carry from' "$W/out"; check "$?" "0" "…saying the pinned skip only lets the carry act"
+  # an unasked push whose patch does not carry: the pinned skip, no share, nothing posted
+  rm -rf "$W/tmp/carry-judge"; git -C "$W/co" worktree prune
+  check "$(step3 synchronize BEFORE="$HEAD_A" NO_CARRY=1 LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_A")" \
+    STATUS_MAP="$CARRY_MAP" RUN_JSON='{"status":"in_progress","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","path":".github/workflows/check-linux.yml","pull_requests":[{"number":7}]}')" \
+    "0" "ci-ask-pin synchronize: an unasked push (pin on A) that carries nothing skips"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…outputs waits=true (no suites, no supersede: A's run keeps going)"
+  check "$(cat "$W/calls")" "" "…posts no status on B"
+  grep -q "check-linux: skipped — held, ask is pinned to ${HEAD_A:0:12}, not ${HEAD_SHA:0:12}" "$W/out"; check "$?" "0" "…naming both heads"
+  # `ci-asked` added is an ask whatever pin the body holds: a hand re-add after a hand removal left pin A runs B
+  check "$(step3 labeled LABEL=ci-asked LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_A")")" \
+    "0" "ci-ask-pin labeled: ci-asked added with a stale pin on A runs B"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…starts B's suites"
+  # …and a queued one for a head the branch moved past still steps aside
+  check "$(step3 labeled LABEL=ci-asked SHA="$HEAD_A" LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' BODY_TEXT="$(printf "$PIN_B")")" \
+    "0" "ci-ask-pin labeled: ci-asked added, queued for old head A, steps aside"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…outputs waits=true"
+  grep -q 'its own run judges it' "$W/out"; check "$?" "0" "…for the branch's newer head"
+  git -C "$W/co" update-ref refs/remotes/origin/main "$ASK_MAIN"
 else
   echo "  skip the twin has no check-linux.yml"
 fi
@@ -3635,6 +3759,11 @@ PY
   check "$(gather cancelled bbb2)" "0" "cancelled, superseded by a head that runs its own share"
   check "$(on)" "" "…posts nothing, as before"
   unset HEAD_TARGET
+  # ci-ask-pin: unasked checkpoint head B has no check-linux status; A's uncancelled run still posts A's verdict on A alone
+  HEAD_TARGET="" check "$(HEAD_STATE="" HEAD_TARGET="" gather success bbb2)" "0" "ci-ask-pin gather: green on A after unasked checkpoint push B (no status on B)"
+  check "$(on)" "aaa1:success " "…posts A's green on A and nothing on unasked B"
+  check "$(HEAD_STATE="" HEAD_TARGET="" gather failure bbb2)" "0" "ci-ask-pin gather: red on A after unasked checkpoint push B (no status on B)"
+  check "$(on)" "aaa1:failure " "…posts A's red on A and nothing on unasked B"
   check "$(gather success refused)" "0" "the PR will not read after a green"
   check "$(on)" "aaa1:success " "…the green stands on this run's head"
   grep -q "no head that waits on this run is told" "$G/out"; check "$?" "0" "…saying no waiting head was told"

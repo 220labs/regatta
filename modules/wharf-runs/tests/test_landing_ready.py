@@ -2133,12 +2133,23 @@ class LandingReadyTests(unittest.TestCase):
         common = SimpleNamespace(repo_slug=lambda remote: "o/r", token=lambda: "x",
                                  tool=lambda name: pr_stub if name == "pr" else None,
                                  api=lambda *a, **k: (200, [{"draft": True, "labels": []}]))
+        head = br.git(self.wt, "rev-parse", "HEAD").strip()
+        other = "0" * 40
         with patch.object(br, "core", return_value=common):
             br.preparation_ask(self.wt, self.branch)
             self.assertFalse((self.t / "pr.calls").exists(), "draft PR needs no pr ask-ci")
-            common.api = lambda *a, **k: (200, [{"draft": False, "labels": [{"name": "hold"}, {"name": "ci-asked"}]}])
+            common.api = lambda *a, **k: (200, [{"draft": False, "head": {"sha": other},
+                                                 "body": "<!-- ci-asked: %s -->" % head,
+                                                 "labels": [{"name": "hold"}, {"name": "ci-asked"}]}])
             br.preparation_ask(self.wt, self.branch)
-            self.assertFalse((self.t / "pr.calls").exists(), "already ci-asked PR needs no second call")
+            self.assertFalse((self.t / "pr.calls").exists(), "PR already ci-asked for HEAD needs no second call")
+            common.api = lambda *a, **k: (200, [{"draft": False, "head": {"sha": other},
+                                                 "body": "<!-- ci-asked: %s -->" % other,
+                                                 "labels": [{"name": "hold"}, {"name": "ci-asked"}]}])
+            br.preparation_ask(self.wt, self.branch)
+            self.assertEqual((self.t / "pr.calls").read_text().strip(), "ask-ci",
+                             "stale pin for an older head still calls pr ask-ci to repin to HEAD")
+            (self.t / "pr.calls").unlink()
             common.api = lambda *a, **k: (200, [{"draft": False, "labels": [{"name": "hold"}]}])
             br.preparation_ask(self.wt, self.branch)
         self.assertEqual((self.t / "pr.calls").read_text().strip(), "ask-ci")

@@ -971,6 +971,25 @@
   `message` is not an object no longer fails the session's status: a user row reads as an empty prompt, an assistant
   row is skipped, as dispatch-rc's limit reader reads them.
 
+- ci-ask-pin: `check_ci.py` pins `ci-asked` to the asked head SHA in the PR body (`<!-- ci-asked: <sha> -->`) on
+  existing-PR pushes, created drafts, `lander-hold` waits, and DIRTY retakes, so a later checkpoint push on a held
+  WIP PR skips the Linux share and leaves the asked run going. Asking for an already-pushed head whose `ci-asked`
+  was pinned to an older head updates the pin and bounces the label so `labeled` wakes the trigger (while an ask
+  already pinned to `HEAD` leaves its in-flight run undisturbed); `hold()` preserves existing labels in memory;
+  `unask_ci` re-reads the live PR body and removes `ci-asked` and its pin only when no newer head superseded it;
+  `has_asked` (reuse / existing red) claims cleanup only for an unpinned ask or one pinned to that head.
+  `build-review`'s `preparation_ask` now calls `pr ask-ci` whenever `ci-asked` is not already pinned to `HEAD`.
+  `ask_ci` writes the pin onto a live read of the PR (body, labels, head), never the copy `check()` read before a
+  wait, so an edit made meanwhile (the board's hold) stays; it keeps the live head local to the bounce test (leaving
+  the caller's head for `wait()`, skipping writes on a `lander-hold` wait when the PR has already moved, and refusing
+  before any PR edit on pushing roads when the live head proves the upcoming lease or fast-forward push cannot land),
+  skips rewriting a body already pinned to `HEAD` (trailing newline or CRLF included), and a bounce takes the label
+  off alone before the pin goes with the add. The live read goes through `patient()` like every other PR read, a
+  refusal on a moved head names itself (`HeadMoved`: the head it found, never "a label … did not land"), and the pin
+  helpers share pr's line grammar (the trigger's jq: split on `\n`, one trailing `\r` dropped; a body with no pin
+  comes back unchanged), as does `preparation_ask`'s read. Regressions in `test_check_ci.sh` and
+  `test_landing_ready.py`.
+
 - `landed.py`'s walk of main reads one `git log` a branch instead of a tree a commit (up to 300 processes a branch:
   280 s to 17 s over 40 branches, the same answers), and a hit is still proved on the commit's own tree. The Claude
   adapter's `keep(seconds)` lets one pass over many sessions share one read of the registry, the live runs and the

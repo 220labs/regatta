@@ -30,9 +30,10 @@
                                   marker and ownership note), so `pr ready` releases it; an
                                   owner's unmarked hold is kept and nothing claimed. /finish
                                   step 11.2, before it pushes onto a PR already ready.
-  pr ask-ci [--full]              label this branch's PR `ci-asked` without touching `hold` or
-                                  the body (ci-linux-scope S5 / ci-solid S13), so a held PR's
-                                  push runs check-linux; quiet no-op when no open PR exists yet.
+  pr ask-ci [--full]              label this branch's PR `ci-asked` pinned to `HEAD` in its body
+                                  without touching `hold` (ci-linux-scope S5 / ci-solid S13 /
+                                  ci-ask-pin), so a held PR's push runs check-linux only for the
+                                  asked head; quiet no-op when no open PR exists yet.
                                   --full (/finish's) first takes `ci-round` off: a full run.
   pr strays [--local]             the same check alone, offline — /finish step 9, before the push:
                                   exit 1 with the list, else `strays: none`
@@ -3049,10 +3050,9 @@ def board_merge(args, slug, tok, pr, branch, base):
             # a held head no check asked for never gets check-linux (the trigger skips it, ci-linux-scope S5), so a
             # pending read there would refuse every press: ask only when check-linux is required, pending, and unposted
             if (linux_pend is not None and held_label(pr)
-                    and not any(isinstance(l, dict) and l.get("name") == ci_asked_label()["name"]
-                                for l in pr.get("labels") or [])
+                    and not asked_for_head(pr, head)
                     and common.commit_status(slug, head, LINUX_CONTEXT, tok) is None):
-                lbl, st = add_ci_asked(slug, pr, tok)
+                lbl, st = add_ci_asked(slug, pr, tok, head=head)
                 if st == 200:
                     sys.exit(f"pr: NOT merged — {linux_pend}: CI on a held head runs only when asked, so `{lbl['name']}` "
                              "asks it now: press land again once it passes")
@@ -3746,6 +3746,55 @@ def rollback_line(primary, base, before, after, head=None):
            f"window: {skip}")
     return f"rollback: none — origin/{base} gained {len(merges)} merge commit(s) from {before[:8]} to {after[:8]}; {how}"
 
+CI_ASKED_PIN = "<!-- ci-asked: %s -->"
+CI_ASKED_PIN_LINE_RE = re.compile(r"<!-- ci-asked: ([0-9a-f]{40,64}) -->")
+
+
+def _pin_of(line: str) -> "str | None":
+    """The sha a body line pins, read as check-linux.yml's jq reads it: split on "\n", one trailing "\r" dropped."""
+    m = CI_ASKED_PIN_LINE_RE.fullmatch(line[:-1] if line.endswith("\r") else line)
+    return m.group(1) if m else None
+
+
+def ask_pin(body: object) -> "str | None":
+    """The newest pinned head SHA in a PR body's `<!-- ci-asked: <sha> -->` line, or None."""
+    pins = [p for p in map(_pin_of, str(body or "").split("\n")) if p]
+    return pins[-1] if pins else None
+
+
+def strip_ask_pin(body: object) -> str:
+    """Return BODY with standalone `<!-- ci-asked: <sha> -->` lines removed; a body holding none is returned as it is."""
+    lines = str(body or "").split("\n")
+    if not any(map(_pin_of, lines)):
+        return str(body or "")
+    kept = []
+    for ln in lines:
+        if _pin_of(ln):
+            while kept and not kept[-1].strip():
+                kept.pop()
+            continue
+        kept.append(ln)
+    while kept and not kept[0].strip():
+        kept.pop(0)
+    return "\n".join(kept).rstrip()
+
+
+def set_ask_pin(body: object, head: str) -> str:
+    """Return BODY with any old `<!-- ci-asked: ... -->` line replaced by one pinning HEAD."""
+    cleaned = strip_ask_pin(body)
+    pin = CI_ASKED_PIN % head
+    return (cleaned + "\n\n" + pin) if cleaned else pin
+
+
+def asked_for_head(pr: dict, head: str) -> bool:
+    """True when PR carries `ci-asked` and its body pin is either absent (legacy/manual) or HEAD."""
+    name = ci_asked_label()["name"]
+    if not any(isinstance(l, dict) and l.get("name") == name for l in pr.get("labels") or []):
+        return False
+    pin = ask_pin(pr.get("body"))
+    return not pin or pin == head
+
+
 def ci_asked_label():
     """The `ci-asked` label dict; fallback keeps an older core working."""
     return getattr(common, "CI_ASKED", {"name": "ci-asked", "color": "0E8A16",
@@ -3753,9 +3802,10 @@ def ci_asked_label():
 
 
 def cmd_ask_ci(args, slug, pr, branch, tok):
-    """Add `ci-asked` to this branch's open PR without touching `hold` or the body (ci-linux-scope S5). `--full`
-    (/finish's, before its push) first takes `ci-round` off, so that push runs check-linux's full road, never a
-    round (ci-churn S1's review: the label a build's rounds left would make the landing's own push a round)."""
+    """Add `ci-asked` pinned to HEAD on this branch's open PR without touching `hold` (ci-linux-scope S5 /
+    ci-ask-pin). `--full` (/finish's, before its push) first takes `ci-round` off, so that push runs check-linux's
+    full road, never a round (ci-churn S1's review: the label a build's rounds left would make the landing's own push
+    a round)."""
     if args[1:] not in ([], ["--full"]):
         sys.exit("pr ask-ci: the one option is --full")
     if not pr:
@@ -3765,16 +3815,35 @@ def cmd_ask_ci(args, slug, pr, branch, tok):
         st, _ = common.api("DELETE", f"/repos/{slug}/issues/{pr['number']}/labels/ci-round", tok=tok)
         if st not in (200, 204, 404):   # 404: the label was not on the PR
             sys.exit(f"pr ask-ci: {pr['html_url']} kept `ci-round` (HTTP {st}): its push would be a round")
-    lbl, st = add_ci_asked(slug, pr, tok)
+    head = git("rev-parse", "HEAD")
+    lbl, st = add_ci_asked(slug, pr, tok, head=head)
     if st != 200:
         sys.exit(f"pr ask-ci: {pr['html_url']} could not be labelled `{lbl['name']}` (HTTP {st})")
-    print(f"pr ask-ci: #{pr['number']} labelled `{lbl['name']}` — CI runs on the next push")
+    print(f"pr ask-ci: #{pr['number']} labelled `{lbl['name']}` for {head[:12]} — CI runs on this head")
 
 
-def add_ci_asked(slug, pr, tok):
-    """Label the PR `ci-asked` through the token; (the label, the HTTP status of the add)."""
+def add_ci_asked(slug, pr, tok, head=None):
+    """Pin `ci-asked` to HEAD in the PR body and label the PR through the token; (the label, HTTP status)."""
     lbl = ci_asked_label()
+    original = pr.get("body") or ""
+    prev_pin = ask_pin(original)
     common.api("POST", f"/repos/{slug}/labels", lbl, tok=tok)   # 201 made, 422 already there
+    had_label = any(isinstance(l, dict) and l.get("name") == lbl["name"] for l in pr.get("labels") or [])
+    pr_head = ((pr.get("head") or {}).get("sha") or "")
+    # If ci-asked was pinned to an older head while HEAD is already on origin, bounce the label so `labeled` wakes the
+    # trigger; an ask already pinned to HEAD leaves its in-flight run undisturbed. The label comes off before the pin
+    # is written: a failure partway then leaves either no label (the next ask's add fires `labeled`) or the old pin
+    # (the next ask bounces again), never HEAD's pin under a label that fired nothing.
+    if had_label and head and pr_head == head and prev_pin and prev_pin != head:
+        dst, _ = common.api("DELETE", f"/repos/{slug}/issues/{pr['number']}/labels/{lbl['name']}", tok=tok)
+        if dst not in (200, 204, 404):
+            return lbl, dst
+    if head and prev_pin != head and re.fullmatch(r"[0-9a-f]{40,64}", str(head)):
+        new_body = set_ask_pin(original, head)
+        if new_body != original:
+            if not common.edit_pr(slug, pr["number"], tok, body=new_body):
+                return lbl, 0
+            pr["body"] = new_body
     st, _ = common.api("POST", f"/repos/{slug}/issues/{pr['number']}/labels", {"labels": [lbl["name"]]}, tok=tok)
     return lbl, st
 
@@ -4019,8 +4088,9 @@ def main():
         keel_no = getattr(common, "KEEL_NO_NOTE", None)   # an older core (installed plugins, unpinned) lacks it
         if keel_no:
             body = body.replace(keel_no, "")
-        # the bugs this fix covers, in the form `ops land` and GitHub read at merge (covers-lines-dropped, above)
-        body = with_claims(body, up, branch, report=from_file).rstrip()
+        # the bugs this fix covers, in the form `ops land` and GitHub read at merge (covers-lines-dropped, above);
+        # a ci-asked pin line goes first: a landed body keeps none
+        body = with_claims(strip_ask_pin(body), up, branch, report=from_file).rstrip()
         body += f"\n\n---\nFrom `{common.host_name()}`, curated by `/finish`."
         # the keel's no stays on the PR once written: a later `pr ready` (a re-landing) carries it, never strips it
         if keel_no and (keel_said_no() or (pr and keel_no in (pr.get("body") or ""))):

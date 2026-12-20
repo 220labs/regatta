@@ -63,6 +63,8 @@ if os.environ.get("PR_LANDER"):   # stuck-ships S5: the lander's own hold on a r
     pull.update(labels=pull.get("labels", []) + [{"name": "lander-hold"}], draft=False)
 if os.environ.get("PR_ASKED"):   # ci-linux-scope S5: ci-asked label already on the PR
     pull.update(labels=pull.get("labels", []) + [{"name": "ci-asked"}])
+if os.environ.get("PR_ASK_PIN"):   # ci-ask-pin: pinned head SHA in the PR body
+    pull["body"] = (pull.get("body") or "") + ("\n\n" if pull.get("body") else "") + "<!-- ci-asked: " + os.environ["PR_ASK_PIN"] + " -->" + os.environ.get("PR_BODY_END", "")
 if os.environ.get("PR_NONE"):
     pull = None
 # autofinish-run (pr ready's `lander readied`): a stand-in that records its argv, or none at all
@@ -95,7 +97,9 @@ if os.environ.get("PR_BOARD_CHECK"):   # a required check not green on the head:
 CARRY = sys.argv[2] == "carried"  # `pr carried`: say which PR number the flag gave; every other verb carries nothing
 pr.carried = lambda *a, **k: ["CARRIED %s" % k.get("launched_via")] if CARRY else []
 pr.common.api = lambda m, path, *a, **k: (print("API", m, path) or (
-    (502, None) if os.environ.get("PR_LANDER_STUCK") and m == "DELETE" and path.endswith("/lander-hold") else (200, {})))
+    (502, None) if ((os.environ.get("PR_LANDER_STUCK") and m == "DELETE" and path.endswith("/lander-hold"))
+                    or (os.environ.get("PR_ASK_DELETE_FAIL") and m == "DELETE" and path.endswith("/ci-asked")))
+    else (200, {})))
 if os.environ.get("PR_BOARD_CHECKS"):   # per-context check-runs/status answers for real common.check_state + commit_status
     import json as _json, urllib.parse as _up
     _mc = _json.loads(os.environ["PR_BOARD_CHECKS"])
@@ -272,24 +276,52 @@ lacks "$T/hold-again.out" "EDITED" "pr hold on its own hold writes no second not
 has "$T/hold-again.out" "held for build CI" "  and says it is held"
 run "$T/hold-opt.out" hold --x
 has "$T/hold-opt.out" "pr hold: no options" "pr hold takes no options"
-# pr ask-ci and pr ready's ci-asked removal order (ci-linux-scope S5 / ci-solid S13)
+# pr ask-ci and pr ready's ci-asked removal order (ci-linux-scope S5 / ci-solid S13 / ci-ask-pin)
+ASK_HEAD=$(g rev-parse HEAD)
 PR_OWNER_HOLD=1 PR_LABELED=1 run "$T/ask-ci.out" ask-ci
+has "$T/ask-ci.out" "BODY Owner hold.||<!-- wharf-runs check --ci -->||<!-- ci-asked: $ASK_HEAD -->" "pr ask-ci pins HEAD in the PR body while keeping owner text"
+lacks "$T/ask-ci.out" "CI_HOLD_NOTE" "  leaving an owner's unmarked hold unclaimed"
+lacks "$T/ask-ci.out" "build CI added" "  never adding a tool hold note"
 has "$T/ask-ci.out" "API POST /repos/o/r/labels" "pr ask-ci ensures the ci-asked label exists"
 has "$T/ask-ci.out" "API POST /repos/o/r/issues/7/labels" "  and labels the PR ci-asked through the token"
-has "$T/ask-ci.out" "labelled \`ci-asked\`" "  reporting it"
-lacks "$T/ask-ci.out" "EDITED" "  leaving an owner's unmarked hold and body untouched"
+has "$T/ask-ci.out" "labelled \`ci-asked\` for ${ASK_HEAD:0:12}" "  reporting the pinned head"
 lacks "$T/ask-ci.out" "labels/ci-round" "  and a plain ask (a round's) leaves ci-round as it is"
 PR_OWNER_HOLD=1 PR_LABELED=1 run "$T/ask-full.out" ask-ci --full
 has "$T/ask-full.out" "API DELETE /repos/o/r/issues/7/labels/ci-round" "pr ask-ci --full (/finish's) takes ci-round off (ci-churn S1)"
 d="$(grep -n 'labels/ci-round' "$T/ask-full.out" | head -1 | cut -d: -f1)"; a="$(grep -n 'issues/7/labels$' "$T/ask-full.out" | head -1 | cut -d: -f1)"
 if [ -n "$d" ] && [ -n "$a" ] && [ "$d" -lt "$a" ]; then echo "  ok   before it adds ci-asked, so the landing's push runs the full road"
 else echo "  FAIL before it adds ci-asked (ci-round at ${d:-none}, ci-asked at ${a:-none})"; fails=$((fails+1)); fi
+# already ci-asked for an older head, with HEAD already on origin: repins body and bounces ci-asked
+OLD_PIN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+PR_OWNER_HOLD=1 PR_LABELED=1 PR_ASKED=1 PR_ASK_PIN=$OLD_PIN PR_HEAD=$ASK_HEAD run "$T/ask-ci-bounce.out" ask-ci
+has "$T/ask-ci-bounce.out" "<!-- ci-asked: $ASK_HEAD -->" "pr ask-ci replaces a stale ask pin with HEAD"
+lacks "$T/ask-ci-bounce.out" "$OLD_PIN" "  removing the old pin"
+has "$T/ask-ci-bounce.out" "API DELETE /repos/o/r/issues/7/labels/ci-asked" "  bouncing ci-asked when HEAD is already on origin"
+check "$(python3 -c 'import sys; t=open(sys.argv[1]).read(); print(t.index("DELETE /repos/o/r/issues/7/labels/ci-asked") < t.index("EDITED") < t.index("POST /repos/o/r/issues/7/labels"))' "$T/ask-ci-bounce.out")" \
+  "True" "  taking ci-asked off before writing the pin, and re-POSTing it after"
+PR_OWNER_HOLD=1 PR_LABELED=1 PR_ASKED=1 PR_ASK_PIN=$OLD_PIN PR_HEAD=$ASK_HEAD PR_ASK_DELETE_FAIL=1 run "$T/ask-ci-bounce-fail.out" ask-ci
+has "$T/ask-ci-bounce-fail.out" "could not be labelled \`ci-asked\` (HTTP 502)" "pr ask-ci fails cleanly when bouncing DELETE fails"
+lacks "$T/ask-ci-bounce-fail.out" "API POST /repos/o/r/issues/7/labels" "  without falsely re-POSTing after a failed bounce"
+lacks "$T/ask-ci-bounce-fail.out" "EDITED" "  and leaves the old pin, so the next ask bounces again (never HEAD's pin under a label that fired nothing)"
+# already ci-asked and already pinned to HEAD on origin: leaves in-flight run undisturbed (no bounce, no edit)
+PR_OWNER_HOLD=1 PR_LABELED=1 PR_ASKED=1 PR_ASK_PIN=$ASK_HEAD PR_HEAD=$ASK_HEAD run "$T/ask-ci-same.out" ask-ci
+lacks "$T/ask-ci-same.out" "EDITED" "pr ask-ci when already pinned to HEAD does not rewrite the body"
+lacks "$T/ask-ci-same.out" "API DELETE /repos/o/r/issues/7/labels/ci-asked" "  and never bounces ci-asked (keeps in-flight run)"
+PR_OWNER_HOLD=1 PR_LABELED=1 PR_ASKED=1 PR_ASK_PIN=$ASK_HEAD PR_BODY_END=$'\r\n' PR_HEAD=$ASK_HEAD run "$T/ask-ci-same-crlf.out" ask-ci
+lacks "$T/ask-ci-same-crlf.out" "EDITED" "  and a trailing CRLF on an already-pinned body still avoids rewriting it"
+lacks "$T/ask-ci-same-crlf.out" "API DELETE /repos/o/r/issues/7/labels/ci-asked" "  without bouncing ci-asked"
+# already ci-asked for an older head, with a new HEAD not yet pushed: repins body without bouncing
+PR_OWNER_HOLD=1 PR_LABELED=1 PR_ASKED=1 PR_ASK_PIN=$OLD_PIN PR_HEAD=$OLD_PIN run "$T/ask-ci-nobounce.out" ask-ci
+has "$T/ask-ci-nobounce.out" "<!-- ci-asked: $ASK_HEAD -->" "pr ask-ci before a push repins to HEAD"
+lacks "$T/ask-ci-nobounce.out" "API DELETE /repos/o/r/issues/7/labels/ci-asked" "  without bouncing ci-asked when a push follows"
 PR_NONE=1 run "$T/ask-none.out" ask-ci
 has "$T/ask-none.out" "no open pull request for claude/t/topic — nothing to ask" "pr ask-ci with no open PR is a quiet no-op"
 lacks "$T/ask-none.out" "EXIT" "  exiting 0"
 run "$T/ask-opt.out" ask-ci --x
 has "$T/ask-opt.out" "pr ask-ci: the one option is --full" "pr ask-ci refuses unknown options"
-PR_CI_HOLD=1 PR_LABELED=1 PR_ASKED=1 run "$T/ready-ask.out" ready --title t --body-file /dev/null
+printf 'Curated report.\n\n<!-- ci-asked: %s -->\n' "$ASK_HEAD" > "$T/ready-pin-body.md"
+PR_CI_HOLD=1 PR_LABELED=1 PR_ASKED=1 run "$T/ready-ask.out" ready --title t --body-file "$T/ready-pin-body.md"
+lacks "$T/ready-ask.out" "<!-- ci-asked:" "pr ready strips any ci-asked pin from the curated body"
 has "$T/ready-ask.out" "API DELETE /repos/o/r/issues/7/labels/ci-asked" "pr ready removes ci-asked"
 has "$T/ready-ask.out" "API DELETE /repos/o/r/issues/7/labels/hold" "  and releases build CI's hold"
 check "$(python3 -c 'import sys; t=open(sys.argv[1]).read(); print(t.index("labels/ci-asked") < t.index("labels/hold"))' "$T/ready-ask.out")" \
@@ -302,9 +334,9 @@ if [ -f "$CR" ]; then
   check "$(python3 - "$B/pr" "$CR" <<'PY2'
 import re, sys
 mark = lambda f, n: re.search(n + r' = "([^"]+)"', open(f).read()).group(1)
-print(mark(sys.argv[1], "CI_MARK") == mark(sys.argv[2], "MARK"))
+print(mark(sys.argv[1], "CI_MARK") == mark(sys.argv[2], "MARK"), mark(sys.argv[1], "CI_ASKED_PIN") == mark(sys.argv[2], "CI_ASKED_PIN"))
 PY2
-)" "True" "pr's CI_MARK is check_ci.py's MARK"
+)" "True True" "pr's CI_MARK and CI_ASKED_PIN match check_ci.py"
 fi
 PR_HEAD=$(g rev-parse HEAD) run "$T/good-merge.out" merge
 has "$T/good-merge.out" "MERGE CALLED" "  and pr merge merges it"
@@ -801,6 +833,11 @@ PY
   PR_LABELED=1 PR_ASKED=1 PR_BOARD_CHECKS='{"check":"pending","ci/circleci: check-linux":"absent"}' brun "$T/b-ci-asked.out" "$BCFG" "$BHEAD" "$T/board/ci-pending.json"
   lacks "$T/b-ci-asked.out" "API POST /repos/o/r/issues/7/labels" "  already asked: not asked again"
   has "$T/b-ci-asked.out" "press land again once it passes" "  the plain refusal"
+  PR_LABELED=1 PR_ASKED=1 PR_ASK_PIN=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb PR_BOARD_CHECKS='{"check":"pending","ci/circleci: check-linux":"absent"}' brun "$T/b-ci-stale-pin.out" "$BCFG" "$BHEAD" "$T/board/ci-pending.json"
+  has "$T/b-ci-stale-pin.out" "<!-- ci-asked: $BHEAD -->" "  stale pin for an older head: repins to this head"
+  has "$T/b-ci-stale-pin.out" "API DELETE /repos/o/r/issues/7/labels/ci-asked" "  bounces ci-asked through the token"
+  has "$T/b-ci-stale-pin.out" "API POST /repos/o/r/issues/7/labels" "  re-adding ci-asked for this head"
+  has "$T/b-ci-stale-pin.out" "asks it now: press land again once it passes" "  telling the owner it asked now"
   PR_LABELED=1 PR_BOARD_CHECKS='{"check":"pending","ci/circleci: check-linux":"failure"}' brun "$T/b-ci-fail.out" "$BCFG" "$BHEAD" "$T/board/ci-pending.json"
   lacks "$T/b-ci-fail.out" "API POST /repos/o/r/issues/7/labels" "  check pending beside check-linux failure: never asks ci-asked"
   has "$T/b-ci-fail.out" "a rerun of that check or a new head" "  entering the failure refusal branch"
@@ -891,6 +928,12 @@ has "$T/cov.out" "|Left: o/log#8 [rider-c] — the round found it still broken|"
 lacks "$T/cov.out" "Covers: o/log#8" "  and the earlier Covers: is gone from the body"
 has "$T/cov.out" "|Left: o/log#9 [rider-d] — another defect|" "  the Left line -raw keeps"
 lacks "$T/cov.out" "Closes" "  no GitHub closing keyword: the desk closes on its proof"
+printf 'Report.\n\nCovers: o/log#6 [rider-a]\n\n<!-- ci-asked: %s -->\n' "$ASK_HEAD" > "$T/covers-pin-report.md"
+run "$T/cov-pin.out" ready --title t --body-file "$T/covers-pin-report.md"
+lacks "$T/cov-pin.out" "<!-- ci-asked:" "pr ready on a fix branch strips the ci-asked pin before with_claims"
+has "$T/cov-pin.out" "|Covers: o/log#6 [rider-a]|" "  while keeping its resolved Covers claim"
+has "$T/cov-pin.out" "|Duplicate: o/log#7 [rider-b] of o/log#5|" "  and its Duplicate claim"
+has "$T/cov-pin.out" "|Left: o/log#8 [rider-c] — the round found it still broken|" "  and its Left claim"
 printf 'Report.\n\nLeft: o/log#6 [rider-a] — not this one\nCovers: o/log#6 [rider-a]\n' > "$T/two-report.md"
 run "$T/two.out" ready --title t --body-file "$T/two-report.md"
 check "$(grep '^BODY' "$T/two.out" | grep -o 'o/log#6 \[rider-a\]' | wc -l | tr -d ' ')" 1 "a report naming one bug twice: one line for it on the body"
