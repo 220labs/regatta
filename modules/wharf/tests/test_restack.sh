@@ -41,7 +41,7 @@ def api(method, path, body=None, tok=None, timeout=15):
     if method == "GET" and re.fullmatch(r"/repos/o/r/branches/[^/]+", path):   # the branch's own read: hidden too
         return 404, None
     if method == "GET" and path == "/user":
-        return 200, {"login": "me"}
+        return 200, {"login": os.environ.get("PR_WHO") or "me"}
     m = re.match(r"/repos/o/r/commits/(\w+)/(check-runs|status)", path)
     if method == "GET" and m:
         checks = load("checks.json", {})   # sha -> check run status ("in_progress", "failure"), else all green
@@ -917,6 +917,34 @@ has "$T/rf3.out" "**pr rerun-red:** the required check" "  the PR's comment name
 has "$T/rf3.out" "reopened: a check of ${TIP:0:12}" "  only the run it asked is waited on"
 has "$T/rf3.out" "EXIT 0" "  exit 0"
 rm -f "$T/checks.json" "$T/statuses.json"
+
+echo "== rerun-red and restack on a machine-account host: owner_account admits the owner's PRs and keeps strangers out"
+fresh ro
+branch claude/t/ro; printf '\n- [beta] **Beta** — b.\n' >> "$R/TODO.md"; printf 'x = 4\n' > "$R/code.py"
+git -C "$R" commit -qam "x"; ship claude/t/ro
+TIP=$(tip claude/t/ro); pull 42 claude/t/ro "$TIP" true blocked acct-owner hold
+printf '["check"]' > "$T/contexts.json"
+printf '{"%s": {"conclusion": "failure", "started": "2999-01-01T00:00:00Z", "created": "2999-01-01T00:00:00Z", "run": 203}}' "$TIP" > "$T/checks.json"
+printf '{"machine_account": "acct-bot"}\n' > "$T/ro-reg.json"
+PR_WHO=acct-bot CLAUDE_REPOS_JSON="$T/ro-reg.json" prrun "$T/ro1.out" rerun-red 42 --head "$TIP"
+lacks "$T/ro1.out" "RERUN" "machine host without owner_account: owner-opened PR refused"
+has "$T/ro1.out" "opened by acct-owner, not this token's login, the machine account or the owner account: left alone" "  says why"
+has "$T/ro1.out" "EXIT 1" "  exit 1"
+printf '{"machine_account": "acct-bot", "owner_account": "acct-owner"}\n' > "$T/ro-reg.json"
+PR_WHO=acct-bot CLAUDE_REPOS_JSON="$T/ro-reg.json" prrun "$T/ro2.out" rerun-red 42 --head "$TIP"
+has "$T/ro2.out" "RERUN 203" "machine host with owner_account: owner-opened PR rerun"
+has "$T/ro2.out" "EXIT 0" "  exit 0"
+pull 43 claude/t/ro "$TIP" true blocked acct-stranger hold
+PR_WHO=acct-bot CLAUDE_REPOS_JSON="$T/ro-reg.json" prrun "$T/ro3.out" rerun-red 43 --head "$TIP"
+lacks "$T/ro3.out" "RERUN" "machine host with owner_account: stranger's PR still refused"
+has "$T/ro3.out" "opened by acct-stranger, not this token's login" "  names the stranger"
+has "$T/ro3.out" "EXIT 1" "  exit 1"
+rm -f "$T/checks.json" "$T/contexts.json"
+git -C "$W" pull -q; printf '\n- [delta] **Delta** — d.\n' >> "$W/TODO.md"; main_commit "TODO: delta"
+pull 44 claude/t/ro "$TIP" false dirty acct-owner
+PR_WHO=acct-bot CLAUDE_REPOS_JSON="$T/ro-reg.json" prrun "$T/ro4.out" restack 44
+has "$T/ro4.out" "restacked — pushed ${TIP:0:8}" "machine host with owner_account: pr restack rebases owner-opened DIRTY PR"
+has "$T/ro4.out" "EXIT 0" "  exit 0"
 unset PR_RERUN_POLL
 
 echo "== the carry refuses a hand-resolved conflict and a moved line whose lines are the same"

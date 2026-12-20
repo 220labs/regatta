@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- evolve-pr-rerun-owner (2026-12-20): `pr`'s `own_logins()` now reads an optional explicit `owner_account` key from
+  `repos.json` beside `machine_account` (stripped of whitespace and a leading `@`, matched case-insensitively, never
+  inferred), so machine-account hosts may run `pr rerun-red` and `pr restack` on owner-opened `claude/*` PRs while
+  still refusing outside collaborators and failing closed when `owner_account` is absent. Documented in `README.md`;
+  `tests/test_pr.sh` and `tests/test_restack.sh` have the cases.
+
 - review-spend D1-B (2026-12-19): a gated path (`autofinish_exclude`, `in_place`) no longer forces both reviewers to
   `xhigh` at any size. The top tier holds on the floor set (a judge's own file, a leak gate, `.claude/workflow.json`),
   under `review_xhigh`, and where the lane or the list did not read; elsewhere a gated diff takes the same work-sizing

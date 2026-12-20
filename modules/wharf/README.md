@@ -65,7 +65,11 @@ plumb's `usage-report` and `tier_check`, lighthouse's `claude-settings` and `tru
 wharf-runs' `rc-hosts`, wharf-runs' `harness` (council's Codex arm, its sibling checkout's first), atlas's `knowledge-commit`. `repos` reads a CircleCI repo through this
 module's own `ci-provider`, its sibling in `bin/`, loaded directly (missing or broken, its CI line
 says `ci-provider unloadable`). The registry is the core's `repos_json()`:
-`$CLAUDE_REPOS_JSON`, else `wharf/repos.json` in the regatta config dir.
+`$CLAUDE_REPOS_JSON`, else `wharf/repos.json` in the regatta config dir. Its optional top-level
+`machine_account` names the fleet's machine GitHub login, and `owner_account` names the owner's
+GitHub login so machine-account hosts recognize owner-opened `claude/*` PRs in `pr restack` and
+`pr rerun-red` without admitting outside collaborators (absent, only the token's own login and
+`machine_account` qualify).
 
 `repos --accept` accepts pending invitations only for registered repos, sent by the repo's owner,
 when this host's token belongs to the registry's `machine_account`. It runs without cloning or
@@ -91,7 +95,8 @@ back after its marker posted, or provider refusal or timeout after a winning cla
 mid-run PR changes, git stalls, and any failed API read or pre-marker write; `1` for uncaught errors only.
 
 `regatta pr rerun-red <N> --head <sha>` is a landing's one rerun of a CI red on its own tip: the failed jobs of each
-Actions run behind a red required check rerun once a run, sharing `pr restack`'s marks, on a draft or held PR too
+Actions run behind a red required check rerun once a run, sharing `pr restack`'s marks and `own_logins` check (the
+token's own login, `machine_account`, and `owner_account` when set in `repos.json`), on a draft or held PR too
 (nothing is pushed, labelled or merged), then waited on until GitHub shows the run reopened. A run that saw a base
 main has since moved past is never rerun, nor a CircleCI one. `/finish` asks it before calling a CI red failed
 (its `check.md`); a red that comes back after the rerun stands.

@@ -111,8 +111,9 @@
                                   main has not moved past gets its failed jobs rerun, once a run.
                                   Otherwise its finding goes on the PR as a comment, once per tip.
                                   Only a PR opened by the token's own login or the registry's
-                                  machine_account (another login's PR, and one labelled `hold`, is left
-                                  alone, unsaid), and a DIRTY one only once the base's required checks
+                                  machine_account or owner_account (another login's PR, and one labelled
+                                  `hold`, is left alone, unsaid), and a DIRTY one only once the base's
+                                  required checks
                                   passed on its head, or none ever ran there (a push would cancel a running one;
                                   GitHub runs none on a PR that conflicts). --all: every such open, ready claude/* PR of
                                   this repo (the autofinish sweep's call, armed). Never merges, never
@@ -1867,22 +1868,40 @@ def set_settle(wt, lm, path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _norm_login(raw: object) -> str:
+    s = raw.strip().lstrip("@").strip() if isinstance(raw, str) else ""
+    return s if s and not any(c.isspace() for c in s) else ""
+
+
 def own_logins(tok):
-    """The logins whose PRs a restack may push: the token's own and the registry's `machine_account` (the other
-    Mac's agents). A collaborator's claude/* PR is theirs to rebase (round 2's review: a shared repo's sweep would
-    force-push it from the owner's token). None when GitHub cannot say who the token is."""
+    """The logins whose PRs a restack or rerun-red may act on: the token's own and the registry's
+    `machine_account` (the other Mac's and nodes' agents) and `owner_account` (the owner's PRs on a
+    machine-account host). Never inferred: a collaborator's claude/* PR is theirs to rebase (round 2's
+    review: a shared repo's sweep would force-push it from the owner's token). None when GitHub cannot
+    say who the token is."""
     st, me = common.api("GET", "/user", tok=tok)
-    if st != 200 or not isinstance(me, dict) or not me.get("login"):
+    me_login = _norm_login(me.get("login")) if st == 200 and isinstance(me, dict) else ""
+    if not me_login:
         return None
-    out = {me["login"]}
+    out = {me_login}
     reg = common.repos_json()
     try:
-        machine = json.loads(reg.read_text()).get("machine_account") if reg else None
-    except (OSError, ValueError, AttributeError):
-        machine = None
-    if isinstance(machine, str) and machine:
-        out.add(machine)
+        data = json.loads(reg.read_text(encoding="utf-8")) if reg else None
+    except (OSError, ValueError, AttributeError, RecursionError):
+        data = None
+    if isinstance(data, dict):
+        for key in ("machine_account", "owner_account"):
+            acct = _norm_login(data.get(key))
+            if acct:
+                out.add(acct)
     return out
+
+
+def _own_author(p: dict, logins: set) -> "tuple[str, bool]":
+    user = p.get("user")
+    author = user.get("login") if isinstance(user, dict) and isinstance(user.get("login"), str) else ""
+    norm = _norm_login(author)
+    return author, bool(norm and norm.lower() in {x.lower() for x in logins if isinstance(x, str)})
 
 
 def checks_settled(slug, sha, base, tok):
@@ -2117,9 +2136,9 @@ def restack_one(slug, tok, n, base, primary, dry=False, logins=None):
     logins = own_logins(tok) if logins is None else logins
     if logins is None:
         return 2, f"#{n}: not now — GitHub could not say whose token this is"
-    author = (p.get("user") or {}).get("login") or ""
-    if author not in logins:
-        return 1, f"#{n} {ref}: opened by {author or 'an unknown login'}, not this token's login or the machine account: left alone"
+    author, allowed = _own_author(p, logins)
+    if not allowed:
+        return 1, f"#{n} {ref}: opened by {author or 'an unknown login'}, not this token's login, the machine account or the owner account: left alone"
     contexts = common.required_contexts(slug, base, tok) or ["check"]
     red = red_checks(slug, sha, contexts, tok)
     if red is None:
@@ -2198,7 +2217,7 @@ def restack(args, slug, tok, base):
             ref = (p.get("head") or {}).get("ref") or ""
             if not ref.startswith("claude/") or p.get("draft") or ((p.get("base") or {}).get("ref")) != base or held(p):
                 continue   # a held PR is the owner's to review: never rewritten, never logged each tick
-            if ((p.get("user") or {}).get("login") or "") not in logins:
+            if not _own_author(p, logins)[1]:
                 continue   # a collaborator's PR: never judged, never logged each tick
             code, line = restack_one(slug, tok, p["number"], base, primary, dry, logins=logins)
             if "nothing to do" not in line:   # the sweep's log holds what happened, not every clean PR
@@ -2278,9 +2297,9 @@ def rerun_red_one(slug: str, tok: str, n: int, base: str, primary: str, head: "s
     logins = own_logins(tok)
     if logins is None:
         return 2, f"#{n} {ref}: not now — GitHub could not say whose token this is"
-    author = (p.get("user") or {}).get("login") or ""
-    if author not in logins:
-        return 1, f"#{n} {ref}: opened by {author or 'an unknown login'}, not this token's login or the machine account: left alone"
+    author, allowed = _own_author(p, logins)
+    if not allowed:
+        return 1, f"#{n} {ref}: opened by {author or 'an unknown login'}, not this token's login, the machine account or the owner account: left alone"
     contexts = landing_contexts(slug, base, primary, tok)
     red = red_checks(slug, sha, contexts, tok, strict=True)
     if red is None:

@@ -961,4 +961,144 @@ has "$T/empty-none.out" "EXIT 1 pr: $EB holds nothing origin/main lacks — noth
 lacks "$T/empty-none.out" "Traceback" "  no traceback"
 R=$R_KEEP
 
+# evolve-pr-rerun-owner: on a machine-account host (/user is machine_account), own_logins admits an owner-opened PR
+# only when repos.json explicitly sets owner_account (never inferred from slug); strangers stay refused.
+OR="$T/owner-repo"; OO="$T/owner-origin.git"
+git init -q --bare -b main "$OO"; git clone -q "$OO" "$OR" 2>/dev/null
+echo base > "$OR/a.txt"; git -C "$OR" add -A; git -C "$OR" commit -qm base; git -C "$OR" push -q origin main
+git -C "$OR" checkout -q -b claude/t/owner-pr
+echo change > "$OR/a.txt"; git -C "$OR" commit -qam change; git -C "$OR" push -q origin claude/t/owner-pr
+OTIP=$(git -C "$OR" rev-parse HEAD)
+cat > "$T/owner_cases.py" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys
+pr_path, repo, tip, reg_file = sys.argv[1:5]
+os.environ["CLAUDE_REPOS_JSON"] = reg_file
+os.environ["PR_RERUN_POLL"] = "0"
+loader = importlib.machinery.SourceFileLoader("pr_owner", pr_path)
+spec = importlib.util.spec_from_loader("pr_owner", loader)
+pr = importlib.util.module_from_spec(spec)
+assert spec and spec.loader
+spec.loader.exec_module(pr)
+
+reruns = []
+comments = {}
+attempts = {}
+pulls = {}
+
+def set_reg(obj):
+    with open(reg_file, "w", encoding="utf-8") as fh:
+        if isinstance(obj, str):
+            fh.write(obj)
+        else:
+            json.dump(obj, fh)
+
+def mk_pull(num, author, draft=True, state="blocked"):
+    pulls[num] = {
+        "number": num,
+        "state": "open",
+        "user": {"login": author} if author is not None else None,
+        "draft": draft,
+        "mergeable_state": state,
+        "head": {"ref": "claude/t/owner-pr", "sha": tip, "repo": {"full_name": "acct-owner/r"}},
+        "base": {"ref": "main"},
+        "labels": [{"name": "hold"}] if draft else [],
+    }
+
+run_for_pr = {51: "301", 52: "302", 53: "303"}
+active_pr = [51]
+
+def fake_api(method, path, body=None, tok=None, timeout=15):
+    if method == "GET" and path == "/user":
+        return 200, {"login": "acct-bot"}
+    if method == "GET" and path.startswith("/repos/acct-owner/r/pulls/"):
+        n = int(path.rsplit("/", 1)[1])
+        active_pr[0] = n
+        return (200, pulls[n]) if n in pulls else (404, None)
+    if method == "GET" and path.endswith("/protection/required_status_checks"):
+        return 200, {"contexts": ["check"]}
+    if method == "GET" and "/check-runs?" in path:
+        rid = run_for_pr[active_pr[0]]
+        return 200, {"check_runs": [{
+            "name": "check",
+            "status": "completed",
+            "conclusion": "failure",
+            "started_at": "2999-01-01T00:00:00Z",
+            "details_url": f"https://github.com/acct-owner/r/actions/runs/{rid}/job/1",
+        }]}
+    if method == "GET" and "/actions/runs/" in path:
+        rid = path.rsplit("/", 1)[1]
+        return 200, {
+            "id": int(rid),
+            "created_at": "2999-01-01T00:00:00Z",
+            "status": "completed",
+            "conclusion": "failure",
+            "run_attempt": attempts.get(rid, 1),
+        }
+    if method == "POST" and path.endswith("/rerun-failed-jobs"):
+        rid = path.split("/actions/runs/", 1)[1].split("/", 1)[0]
+        reruns.append(rid)
+        attempts[rid] = attempts.get(rid, 1) + 1
+        return 201, {}
+    if "/issues/" in path and "/comments" in path:
+        n = int(path.split("/issues/", 1)[1].split("/", 1)[0])
+        if method == "GET":
+            if "page=" in path and not path.endswith("page=1"):
+                return 200, []
+            return 200, [{"id": i + 1, "body": b} for i, b in enumerate(comments.get(n, []))]
+        if method == "POST":
+            lst = comments.setdefault(n, [])
+            lst.append((body or {}).get("body", ""))
+            return 201, {"id": len(lst)}
+    return 404, None
+
+pr.common.api = fake_api
+
+# 1. Without owner_account: never inferred from acct-owner/r; owner-opened PR refused in rerun_red_one and restack_one
+set_reg({"machine_account": "acct-bot", "repos": {}})
+assert pr.own_logins("t") == {"acct-bot"}, pr.own_logins("t")
+mk_pull(51, "acct-owner", draft=True, state="blocked")
+rc1, ln1 = pr.rerun_red_one("acct-owner/r", "t", 51, "main", repo, head=tip)
+assert rc1 == 1 and "opened by acct-owner, not this token's login, the machine account or the owner account: left alone" in ln1, (rc1, ln1)
+mk_pull(52, "acct-owner", draft=False, state="blocked")
+rc2, ln2 = pr.restack_one("acct-owner/r", "t", 52, "main", repo)
+assert rc2 == 1 and "opened by acct-owner, not this token's login, the machine account or the owner account: left alone" in ln2, (rc2, ln2)
+assert reruns == [], reruns
+
+# 2. Blank, non-string, multi-word or torn owner_account values stay closed
+for bad in ({"machine_account": "acct-bot", "owner_account": ""},
+            {"machine_account": "acct-bot", "owner_account": "  @  "},
+            {"machine_account": "acct-bot", "owner_account": "acct-owner extra"},
+            {"machine_account": "acct-bot", "owner_account": ["acct-owner"]},
+            {"machine_account": "acct-bot", "owner_account": None},
+            "{torn json"):
+    set_reg(bad)
+    assert pr.own_logins("t") == {"acct-bot"}, (bad, pr.own_logins("t"))
+
+# 3. With owner_account set: owner-opened PR allowed (case-insensitively, @ trimmed) in rerun_red_one and restack_one
+set_reg({"machine_account": "acct-bot", "owner_account": " @acct-owner ", "repos": {}})
+assert pr.own_logins("t") == {"acct-bot", "acct-owner"}, pr.own_logins("t")
+mk_pull(51, "Acct-Owner", draft=True, state="blocked")
+rc3, ln3 = pr.rerun_red_one("acct-owner/r", "t", 51, "main", repo, head=tip)
+assert rc3 == 0 and "rerun — the failed jobs of run 301" in ln3, (rc3, ln3)
+mk_pull(52, "acct-owner", draft=False, state="blocked")
+rc4, ln4 = pr.restack_one("acct-owner/r", "t", 52, "main", repo)
+assert rc4 == 0 and "rerun — the failed jobs of run 302" in ln4, (rc4, ln4)
+assert reruns == ["301", "302"], reruns
+
+# 4. Outside collaborator / stranger (and missing user) refused even with owner_account set
+mk_pull(53, "acct-stranger", draft=True, state="blocked")
+rc5, ln5 = pr.rerun_red_one("acct-owner/r", "t", 53, "main", repo, head=tip)
+assert rc5 == 1 and "opened by acct-stranger, not this token's login, the machine account or the owner account: left alone" in ln5, (rc5, ln5)
+mk_pull(53, "acct-stranger", draft=False, state="blocked")
+rc6, ln6 = pr.restack_one("acct-owner/r", "t", 53, "main", repo)
+assert rc6 == 1 and "opened by acct-stranger, not this token's login, the machine account or the owner account: left alone" in ln6, (rc6, ln6)
+mk_pull(53, None, draft=True, state="blocked")
+rc7, ln7 = pr.rerun_red_one("acct-owner/r", "t", 53, "main", repo, head=tip)
+assert rc7 == 1 and "opened by an unknown login" in ln7, (rc7, ln7)
+assert reruns == ["301", "302"], reruns
+print("owner_account ok")
+PY
+check "$(python3 "$T/owner_cases.py" "$B/pr" "$OR" "$OTIP" "$T/owner-repos.json" 2>&1)" "owner_account ok" \
+  "machine-account token: owner PR refused without owner_account, allowed with it, stranger refused"
+
 [ $fails -eq 0 ] && echo "test_pr: all passed" || { echo "test_pr: $fails failed"; exit 1; }
