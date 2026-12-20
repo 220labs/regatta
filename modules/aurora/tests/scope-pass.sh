@@ -3,7 +3,7 @@
 # HOME, config dir, registry and vault, every name made up. `node` is confidential (anchor
 # node-knowledge, repo `sec`, its word list naming PLUMWORD), `pub` open (anchor pub-knowledge, repo
 # `open`), `bare` an anchor with no `records` (none needed: a pull request lands the dream), `np` one
-# whose in_place lacks dreams/, `ghost` an anchor not cloned. where says what
+# whose in_place lacks dreams/, `ne` one that has dreams/ but not evolve/ (evolve where refuses it), `sealq` its confidential twin, `ghost` an anchor not cloned. where says what
 # the pass reads and when it may not run; check holds a confidential scope's repos, paths and words;
 # record (Evolve S2) puts the dream on the anchor's records branch, pushed with a ready pull request
 # (SCOPE_PASS_PR stands in for GitHub), and the draft — its heading made
@@ -16,7 +16,7 @@ _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_S
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 S="$D/bin/scope-pass"; W="$D/bin/weekly-run"
-T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+T="$(mktemp -d)" && [ -n "$T" ] && T="$(cd "$T" && pwd -P)" || exit 2
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT; [ -n "${KEEP:-}" ] && echo "scratch $T"
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ATLAS[A-Za-z0-9_]*\)=.*/\1/p; s/^\(WEEKLY[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
@@ -41,9 +41,11 @@ newrepo() {  # newrepo <dir> <in_place json or ""> [records json] — a git repo
   git -C "$1" add -A; git -C "$1" commit -q --allow-empty -m init
 }
 newrepo "$V" '["inbox/", "dreams/", "log.md"]'
-newrepo "$P/node-knowledge" '["memory/", "dreams/"]' '["dreams/"]'
+newrepo "$P/node-knowledge" '["memory/", "dreams/", "evolve/"]' '["dreams/"]'
 newrepo "$P/pub-knowledge" ""
-newrepo "$P/bare-anchor" '["memory/", "dreams/"]'
+newrepo "$P/bare-anchor" '["memory/", "dreams/", "evolve/"]'
+newrepo "$P/ne-knowledge" '["memory/", "dreams/"]'
+newrepo "$P/sealq-knowledge" '["memory/", "dreams/"]'
 newrepo "$P/nw-knowledge" '["dreams/"]' '["dreams/"]'
 newrepo "$P/np-knowledge" '["memory/"]' '["dreams/"]'
 host=$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$D/../regatta/hooks")
@@ -56,14 +58,17 @@ unrecord() {  # unrecord <anchor> — today's records branch gone, here and on i
 mkdir -p "$P/node-knowledge/memory/sec" "$P/node-knowledge/dreams" "$P/pub-knowledge/dreams" "$V/memory/open"
 printf '# the node'"'"'s own names; `node` too, which the scope'"'"'s own name overrides\nPLUMWORD\nnode\nPlum Orchard\nre:TKT-[0-9]+  # every ticket id\n\n' > "$P/node-knowledge/.claude/words.txt"
 git -C "$P/node-knowledge" add -A; git -C "$P/node-knowledge" commit -qm words
+printf 'SEALWORD\n' > "$P/sealq-knowledge/.claude/words.txt"; git -C "$P/sealq-knowledge" add -A; git -C "$P/sealq-knowledge" commit -qm words
 cat > "$CLAUDE_REPOS_JSON" <<'EOF'
-{"repos": {"node-knowledge": {}, "sec": {}, "pub-knowledge": {}, "open": {}, "bare-anchor": {}, "ghost-knowledge": {}, "nw-knowledge": {}, "np-knowledge": {}},
+{"repos": {"node-knowledge": {}, "sec": {}, "pub-knowledge": {}, "open": {}, "bare-anchor": {}, "ghost-knowledge": {}, "nw-knowledge": {}, "np-knowledge": {}, "ne-knowledge": {}, "sealq-knowledge": {}},
  "scopes": {"node": {"file": "n", "repos": ["node-knowledge", "sec"], "confidential": true},
             "pub": {"file": "p", "repos": ["pub-knowledge", "open"]},
             "bare": {"file": "b", "repos": ["bare-anchor"]},
             "ghost": {"file": "g", "repos": ["ghost-knowledge"]},
             "nw": {"file": "w", "repos": ["nw-knowledge"], "confidential": true},
             "np": {"file": "q", "repos": ["np-knowledge"]},
+            "ne": {"file": "e", "repos": ["ne-knowledge"]},
+            "sealq": {"file": "z", "repos": ["sealq-knowledge"], "confidential": true},
             "globby": {"file": "x", "repos": ["sec*"], "confidential": true},
             "seat": {"file": "s", "repos": ["node-knowledge"], "confidential": true, "login": "seat-login"}}}
 EOF
@@ -100,6 +105,7 @@ check "$(wh pub confidential) $(wh pub memory) $(wh pub words) $(wh pub login)" 
 check "$(wh pub ready)" "yes" "  no workflow.json in the anchor: nothing denies the record"
 "$S" where bare >/dev/null 2>&1; check "$? $(wh bare ready)" "0 yes" "an anchor with no records list: ready (a pull request lands the dream, not autofinish)"
 "$S" where np >/dev/null 2>&1; check "$? $(wh np ready | grep -c 'dreams/ is not in np-knowledge.s in_place')" "1 1" "an anchor whose in_place lacks dreams/: not ready (the session's draft would be denied in the checkout)"
+"$S" where ne >/dev/null 2>&1; check "$? $(wh ne ready)" "0 yes" "an anchor with dreams/ but not evolve/: scope-pass's own rule passes it (evolve's refusal is weekly-run's to ask)"
 check "$(wh np ready | grep -c 'add "dreams/" to its "in_place" list on a claude/\* branch')" 1 "  naming the exact edit, not only a command that reports ok on an existing anchor"
 check "$(wh node records-branch)" "$rb" "  the records branch: claude/<host>/<day>-scope-pass, no term of the scope"
 check "$(wh ghost ready | grep -c 'not cloned here')" 1 "an anchor not cloned here: not ready"
@@ -619,6 +625,28 @@ echo "CONFIG=\${CLAUDE_CONFIG_DIR:-default} SECTIONS=\$sections PWD=\$PWD" >> "$
 true
 EOF
 chmod +x "$T/fake-claude"
+# evolve where's refusal, asked by weekly-run after the proof loop: no session, one bulletin line
+out=$("$W" aurora --scope ne --dry-run); check "$? $(echo "$out" | grep -c "evolve refuses it: not ready — evolve/ not in the anchor's in_place")" "0 1" "weekly-run --dry-run on a scope evolve refuses: says so, from evolve where"
+sl0=$(wc -l 2>/dev/null < "$T/sessions.log" || echo 0)
+WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope ne > /dev/null 2>&1; rc=$?
+check "$rc $(grep -c "^FAILED scope ne .*(evolve where ne says why) (evolve/ not in the anchor's in_place" "$T/logs/$day-aurora-ne.log")" "1 1" "weekly-run on a scope evolve refuses: exit 1, FAILED naming evolve's reason"
+check "$(wc -l 2>/dev/null < "$T/sessions.log" || echo 0)" "$sl0" "  no session started"
+check "$(grep -c "weekly-run aurora --scope ne $day: not ready (evolve where ne says why)\. Log: " "$V/bulletin.md")" 1 "  one bulletin line, a pointer: evolve's reason stays in the log"
+WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope sealq > /dev/null 2>&1; rc=$?
+check "$rc $(grep -c "^FAILED scope sealq .*evolve/ not in the anchor's in_place" "$T/logs/$day-aurora-sealq.log")" "1 1" "a confidential scope evolve refuses: exit 1, its reason in the log"
+check "$(grep -c "weekly-run aurora --scope sealq $day: not ready (evolve where sealq says why)" "$V/bulletin.md") $(grep -c 'sealq-knowledge' "$V/bulletin.md")" "1 0" \
+  "  its bulletin line a pointer that never names the anchor (evolve's reason holds its workflow.json path)"
+# a recorded day ranks above evolve's refusal: proof's WAITING ends the run before evolve where is asked
+git init -q --bare "$T/ne-origin.git"; git -C "$P/ne-knowledge" remote add origin "$T/ne-origin.git"
+mkdir -p "$P/ne-knowledge/dreams"; dream ne "$day"; inbox ne "$day" "A line for upstream"
+"$S" record ne > /dev/null 2>&1; check "$?" 0 "  ne's day recorded (its pull request ready)"
+b0=$(wc -l < "$V/bulletin.md"); rm -f "$T/logs/$day-aurora-ne.log"
+WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope ne > /dev/null 2>&1; rc=$?
+check "$rc $(grep -c 'already, before this run' "$T/logs/$day-aurora-ne.log") $(grep -c '^FAILED scope ne' "$T/logs/$day-aurora-ne.log")" "0 1 0" \
+  "  weekly-run on that day: exit 0, its proof, no evolve refusal"
+check "$(wc -l < "$V/bulletin.md") $(wc -l 2>/dev/null < "$T/sessions.log" || echo 0)" "$b0 $sl0" "  no bulletin line, no session"
+unrecord "$P/ne-knowledge"; git -C "$T/ne-origin.git" update-ref -d "refs/heads/$rb"
+git -C "$V" rm -q inbox/upstream/ne.md; : > "$V/log.md"; git -C "$V" commit -qam "undo ne's day"
 for r in node pub; do unrecord "$P/$r-knowledge"; done
 git -C "$V" rm -q inbox/upstream/node.md inbox/upstream/pub.md; : > "$V/log.md"; git -C "$V" commit -qam "undo today"
 rm -f "$lg"
@@ -716,7 +744,7 @@ check "$(grep -c 'SECTIONS=dream --scope seat' "$T/sessions.log")" 0 "  no sessi
 printf '#!/bin/sh\necho "{\\"skipped\\": [[\\"seat-login\\", \\"week at 99%%\\"]]}"\nexit 3\n' > "$T/acct"; chmod +x "$T/acct"
 WEEKLY_ACCOUNT="$T/acct" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1; check $? 1 "its login has no room: exit 1"
 grep -q "^FAILED scope seat $day: its login seat-login cannot run it now (seat-login: week at 99%)" "$lg"; check $? 0 "  saying why, never another seat"
-check "$(grep -c "Aurora's scope pass did not run" "$V/bulletin.md")" 2 "  one bulletin line each refusal"
+check "$(grep "Aurora's scope pass did not run" "$V/bulletin.md" | grep -c -- '--scope seat ')" 2 "  one bulletin line each refusal"
 check "$(grep -c 'week at 99' "$V/bulletin.md")" 0 "  account's reasons in the log alone (they can name the anchor)"
 printf '#!/bin/sh\necho "{\\"account\\": \\"primary\\", \\"env\\": {\\"CLAUDE_CONFIG_DIR\\": \\"%s/other-dir\\"}}"\n' "$T" > "$T/acct"; chmod +x "$T/acct"
 WEEKLY_ACCOUNT="$T/acct" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1; check $? 1 "account pick answers another login: exit 1"

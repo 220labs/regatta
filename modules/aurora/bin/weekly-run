@@ -649,6 +649,19 @@ plan() {
 words_stop() {   # words_stop <rc> <out>: scope-pass's exit 2 for the word list, not a torn read
   [ "$1" = 2 ] && case "$2" in *words.txt*) true ;; *) false ;; esac
 }
+# ev_refusal: true, with $ev_why, when `evolve where` refuses the scope. The pass runs `evolve where` in its
+# first minute and stops on its `ready no` (sections/evolve-scope.md, step 0), and evolve asks more of the
+# anchor than scope-pass does (evolve/ in its in_place, or the vault's for a scope that keeps evolve records
+# there): a scope scope-pass called ready started a session that recorded nothing (2026-12-19). Asked here,
+# by its own verb, never imported into scope-pass: scope-pass is a leak gate, and evolve is off
+# autofinish_leaks. Asked after scope_run's proof loop, so a LEAKED or a landed day still stands over it.
+ev_refusal() {
+  local o
+  o=$(CLAUDE_CODE_SESSION_ID= "$MOD/bin/evolve" where "$scope" --day "$day" 2>&1) && return 1
+  ev_why=$(sed -n 's/^ready no — //p' <<<"$o" | head -1)
+  [ -n "$ev_why" ] || ev_why="evolve where $scope could not say: $(printf '%s\n' "$o" | tail -1)"
+  return 0
+}
 # --scope --dry-run: the pass's steps; runs and records nothing.
 scope_plan() {
   echo "aurora --scope $scope $day — one scope's pass (dry run: nothing runs, nothing is recorded)"
@@ -660,6 +673,8 @@ scope_plan() {
     4) echo "  LEAKED on the vault's main: a real run stops at its proof, no session" ;;
     *) if words_stop "$prc" "$pout" || [ -n "$sp_words" ]; then
          echo "  its word list cannot judge (scope-pass proof $scope says why): a real run stops at its proof, no session"
+       elif ev_refusal; then
+         echo "  evolve refuses it: not ready — $ev_why; a real run stops there, no session"
        fi ;;
   esac
   if [ "$sp_login" = none ] || [ -z "$sp_login" ]; then echo "  1 login   the one this run starts on (the scope names none)"
@@ -1104,14 +1119,15 @@ branches_check() {
   fi
 }
 
-# A scope's pass (knowledge-layers S5). The login first: a scope whose registry entry names one runs
+# A scope's pass (knowledge-layers S5). First a day already recorded or LEAKED (scope-pass proof), then
+# evolve where's refusal, then the login: a scope whose registry entry names one runs
 # there alone, through lighthouse's `account pick --repo <anchor>` (it picks that row or none, exit 3);
 # a confidential scope that cannot prove its seat — no account tool, no registry, no answer — does
 # not run, never on another seat. Then one session, the backstop record, and the proof. A bulletin
 # line names the scope and the log, never a repo of it: the bulletin is read by every session, and
-# account's reasons can name the anchor's key, so they go to the log alone.
+# account's and evolve's reasons can name the anchor (its key, its workflow.json path), so they go to the log alone.
 # WEEKLY_ACCOUNT replaces the account command for the suite.
-scope_refused() {  # $1: why the pass did not start, $2: account's detail, for the log alone
+scope_refused() {  # $1: why the pass did not start, $2: account's or evolve's detail, for the log alone
   echo "FAILED scope $scope $day: $1${2:+ ($2)}"
   post "Aurora's scope pass did not run" "weekly-run aurora --scope $scope $day: $1. Log: $log"
 }
@@ -1185,8 +1201,11 @@ scope_run() {
   # a leak on the vault's main needs the owner before any more text goes out; the node's word list
   # cannot judge the vault's current inbox file (a re: line refused, or one past the scan's clock on it:
   # scope-pass exit 2 naming words.txt): proof cannot tell whether that file leaks, and a new pass would
-  # write over it, so none runs; any other exit 2 (a torn registry) still runs the pass
+  # write over it, so none runs; any other exit 2 (a torn read) goes on to evolve where, which refuses a
+  # registry it cannot read. Evolve's reason can name the anchor (its workflow.json path, a confidential
+  # scope's repo): the bulletin gets a pointer, the FAILED line in the log the reason.
   [ "${rc:-}" = 4 ] || words_stop "${rc:-}" "${out:-}" || {
+  ev_refusal && { scope_refused "not ready (evolve where $scope says why)" "$ev_why"; return 1; }
   scope_account || return 1
   # Evolve S5: a quiet week is earned at zero tokens before any session starts (the scope-pass component's quiet
   # receipt); exit 3 wrote the quiet receipt, which proof cannot see, so it is the pass landed. Exit 0 (not

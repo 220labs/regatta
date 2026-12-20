@@ -7,6 +7,11 @@
   file past it naming the cap and its source, and the shadow synthesiser stops at it; the schema keeps only the
   ceiling of 20, so a wider scope's recorded file still reads back. The bar for a finding is unchanged.
 
+- `weekly-run aurora --scope` asks `evolve where SCOPE` after its proof loop and before any session, so a scope
+  evolve refuses (dreams/ in the anchor's in_place, evolve/ not) starts no pass; a landed, WAITING or LEAKED day still
+  ranks above it. The bulletin line is a pointer (`not ready (evolve where SCOPE says why)`); evolve's reason, which
+  can name a confidential anchor's path, goes to the log's FAILED line alone.
+
 - finish-spine-5k: embark's and the charts pass's reviewer writes its report to the path its brief names and hands
   back one line; the path is removed before each spawn, and a hand-back whose first line says the write failed and that carries the report is written there; else a non-empty file stands; else, the file missing or empty, a hand-back holding a report is written there; else the review is run again with no path and its final message written there unless it too is an error, empty or one line.
 
