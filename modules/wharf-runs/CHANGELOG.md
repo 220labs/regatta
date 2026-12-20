@@ -146,6 +146,9 @@
   guard's door shape: a backup-named seed the guard passes as the door goes through it, and pickup refuses it inside
   the node, the caller seeing the door's phrase (refused on pickup's open road instead, it fetched in the scope's repo
   and its words reached the outside caller). tests/test_door.sh has both, and no reader keeps a copy.
+- `test_dispatch.sh` prints the captured command output when the `--next` login-inheritance assertion
+  fails, preserving its exit code so an intermittent CI refusal includes its reason in the job log.
+
 - builder-key-hint (2026-12-18): Mac builder-host's missing sink-key hints resolve the owner's shared `.env`
   links and name the per-host sibling when present, falling back to the original shared path. Both make and
   check use the same hint; file contents and stdin key ingestion are unchanged.

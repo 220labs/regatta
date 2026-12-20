@@ -3226,7 +3226,9 @@ has "$T/out" "NOT STARTED on buildbox" "  saying where"
 own sess-A
 rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
 : > "$T/acct.calls"
-FIRE=" " STUB_WHICH=acct-c DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; check "$?" "0" "--next from a session on acct-c…"
+next_rc=0
+FIRE=" " STUB_WHICH=acct-c DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1 || { next_rc=$?; cat "$T/out"; }
+check "$next_rc" "0" "--next from a session on acct-c…"
 grep -l "<string>--account</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "1" "  …inherits no login: the fire-time walk picks"
 check "$(grep -c 'account which' "$T/acct.calls")" "0" "  …never asks account which"
 own sess-A
