@@ -306,12 +306,13 @@ echo "$TR" > "$(cfg_own aurora/trim-repos)"
 cat > "$T/stub-trim" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >> "$T/trim-calls"
-case "\$1" in collect) rc=\${STUB_TRIM_COLLECT:-0} ;; verdict) rc=\${STUB_TRIM_VERDICT:-0} ;; advise) rc=\${STUB_TRIM_ADVISE:-0} ;; *) rc=0 ;; esac
+case "\$1" in collect) rc=\${STUB_TRIM_COLLECT:-0} ;; report) rc=\${STUB_TRIM_REPORT:-0} ;; verdict) rc=\${STUB_TRIM_VERDICT:-0} ;; advise) rc=\${STUB_TRIM_ADVISE:-0} ;; *) rc=0 ;; esac
 case "\$1" in
-  collect) [ -n "\${STUB_TRIM_SLEEP:-}" ] && sleep "\$STUB_TRIM_SLEEP"
+  collect) cat "$T/logs/aurora-trim-tried" > "$T/trim-stamp-at-start" 2>/dev/null || true
+           [ -n "\${STUB_TRIM_SLEEP:-}" ] && sleep "\$STUB_TRIM_SLEEP"
            [ "\$rc" = 3 ] && [ -n "\${STUB_TRIM_TORN:-}" ] && { echo "trim collect: refused — the repo registry cannot be read (a torn write?): nothing collected, nothing written" >&2; exit 3; }
            [ "\$rc" = 3 ] && { echo "trim collect: refused — scope vault is confidential: its rows never leave it" >&2; exit 3; }
-           [ "\$rc" = 4 ] && { echo "trim collect: could not tell — GitHub did not answer the PR search (status 0)" >&2; exit 4; }
+           [ "\$rc" = 4 ] && { echo "trim collect: could not tell — GitHub did not answer the PR search (status 502)" >&2; exit 4; }
            echo "trim collect: 0 rows ({})" ;;
   verdict) if [ "\$rc" = 3 ]; then echo "trim verdict: wrote $T/verdict.json — refused — floor breached by 1 outcome(s): harbor#5"
            else echo "trim verdict: wrote $T/verdict.json — builder sonnet:high no move"; fi ;;
@@ -399,7 +400,7 @@ STUB_ASKS_RC=3 asksnight; check $? 0 "a crash (exit 3): the night still exits 0"
 grep -q "^FAILED asks $day: asks run exit 3: asks: boom$" "$lg"; check $? 0 "  one FAILED line naming the exit and the last line"
 check "$(posts "asks step failed")" "$((a0 + 1))" "  one bulletin post"
 
-trimnight() { rm -f "$lg" "$T/trim-calls"; AURORA_SECTIONS="trim dream" WEEKLY_TRIM="$T/stub-trim" WEEKLY_CLAUDE=true "$W" aurora "$V"; }
+trimnight() { rm -f "$lg" "$T/trim-calls" "$T/logs/aurora-trim-tried"; AURORA_SECTIONS="trim dream" WEEKLY_TRIM="$T/stub-trim" WEEKLY_CLAUDE=true "$W" aurora "$V"; }
 p0=$(posts "trim step failed")
 trimnight; check $? 0 "a night with trim: exit 0"
 check "$(cut -d' ' -f1 "$T/trim-calls" | tr '\n' ' ')" "collect report verdict advise " "  collect, then report, then verdict, then advise"
@@ -409,15 +410,18 @@ grep -q "^ADVISE harbor coding $day: trim: align build-review-rounds — reads 2
 grep -qE -- "^collect .*--night --timeout [0-9]+$" "$T/trim-calls"; check $? 0 "  the collect is bounded by what is left of the step's cap, not trim's own default"
 grep -q -- "^report .*--write" "$T/trim-calls" && grep -q -- "^verdict .*--write" "$T/trim-calls"; check $? 0 "  report and verdict written (--write)"
 grep -q "^TRIM harbor coding $day: builder sonnet:high no move$" "$lg"; check $? 0 "  the verdict's state in the log"
-check "$(cat "$T/logs/aurora-trim-tried")" "$day" "  its attempt recorded"
+check "$(cat "$T/trim-stamp-at-start")" "" "  no success stamp before collect starts"
+check "$(cat "$T/logs/aurora-trim-tried")" "$day" "  its success recorded"
 awk '/^== dream in /{d=NR} /^== trim at /{t=NR} /^LAUNCHED .*dreams/{l=NR} END{exit !(d && t && l && d < t && t < l)}' "$lg" < /dev/null; check $? 0 "  after the dream's session, before its proof, which still lands"
 STUB_TRIM_COLLECT=3 trimnight; check $? 0 "a refusal (exit 3): the night still exits 0"
 check "$(cut -d' ' -f1 "$T/trim-calls" | tr '\n' ' ')" "collect " "  nothing reported or judged after it"
 grep -q "^REFUSED trim coding $day: trim's fence (a confidential scope's repo)$" "$lg"; check $? 0 "  one REFUSED line with its reason, the fence's alone"
 check "$(grep -c '^FAILED trim' "$lg")$(posts "trim step failed")" "0$p0" "  never a FAILED line, never a bulletin post"
+check "$(cat "$T/logs/aurora-trim-tried")" "$day" "  a deliberate fence no-op completes the week"
 grep -q "^LAUNCHED .*dreams/$day.md" "$lg"; check $? 0 "  and the dream still runs"
 STUB_TRIM_VERDICT=3 trimnight
 grep -q "^TRIM harbor coding $day: refused — floor breached" "$lg" && ! grep -q '^FAILED trim' "$lg"; check $? 0 "the verdict's own exit 3 (a floor breach) is its state, refused kept, not a failure"
+check "$(cat "$T/logs/aurora-trim-tried")" "$day" "  a filed floor breach completes the week"
 ! grep -q "vault is confidential\|harbor" <(grep '^REFUSED trim' "$lg"); check $? 0 "  a REFUSED line names neither the scope nor the repo (embark-memo quotes the log)"
 STUB_TRIM_ADVISE=3 trimnight
 grep -q "^REFUSED trim coding $day: trim's fence (a confidential scope's repo)$" "$lg" && ! grep -q '^FAILED trim\|^ADVISE' "$lg" \
@@ -428,6 +432,36 @@ STUB_TRIM_COLLECT=4 trimnight
 grep -q "^FAILED trim $day: trim collect in harbor (coding) exit 4: .*GitHub did not answer" "$lg"; check $? 0 "could not tell (exit 4): the step fails, saying why"
 check "$(posts "trim step failed")" "$((p0 + 1))" "  and posts one bulletin line (so the refusal's none above is a real none)"
 grep -q "^LAUNCHED .*dreams/$day.md" "$lg"; check $? 0 "  and the dream still runs"
+check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  failed collect leaves no success stamp"
+out=$(AURORA_TODAY=2026-10-19 AURORA_HOUR=21 WEEKLY_TRIM="$T/stub-trim" "$W" aurora "$V" --dry-run)
+echo "$out" | grep -qE '^  7 trim +due '; check $? 0 "  the following night still plans trim"
+trimnight
+check "$(cat "$T/logs/aurora-trim-tried")" "$day" "  a successful retry records completion"
+# A later vertical succeeding must not hide the earlier one's failure.
+cp "$TR/trim/coding.json" "$TR/trim/later.json"
+cat > "$T/mixed-trim" <<STUB
+#!/usr/bin/env bash
+case "\$*" in *"--vertical coding"*) exit 4 ;; esac
+exec "$T/stub-trim" "\$@"
+STUB
+chmod +x "$T/mixed-trim"
+rm -f "$T/logs/aurora-trim-tried" "$T/trim-calls"
+AURORA_SECTIONS=trim WEEKLY_TRIM="$T/mixed-trim" "$W" aurora "$V"
+check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  a later successful vertical cannot stamp over a failed one"
+grep -q -- '^advise .*--vertical later ' "$T/trim-calls"; check $? 0 "  the later vertical still completes"
+rm -f "$TR/trim/later.json"
+for verb in REPORT VERDICT ADVISE; do
+  case "$verb" in REPORT) STUB_TRIM_REPORT=1 trimnight ;; VERDICT) STUB_TRIM_VERDICT=1 trimnight ;; ADVISE) STUB_TRIM_ADVISE=1 trimnight ;; esac
+  check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  $verb failed: no success stamp"
+done
+# A failed new week preserves the last completed week's stamp.
+echo 2026-10-11 > "$T/logs/aurora-trim-tried"
+AURORA_SECTIONS=trim STUB_TRIM_COLLECT=4 WEEKLY_TRIM="$T/stub-trim" "$W" aurora "$V"
+check "$(cat "$T/logs/aurora-trim-tried")" 2026-10-11 "  an older completion stamp survives a failed new night"
+: > "$(cfg_own aurora/trim-repos)"
+trimnight
+check "$(cat "$T/logs/aurora-trim-tried")" "$day" "  an explicitly empty repo list deliberately completes the week"
+printf '%s\n' "$TR" > "$(cfg_own aurora/trim-repos)"
 
 # A torn registry is not the fence: every repo would refuse. Said as torn, failed and posted, the step stopped.
 echo '{"repos": {"harbor": ' > "$T/torn-repos.json"
@@ -435,6 +469,7 @@ p1=$(posts "trim step failed")
 CLAUDE_REPOS_JSON="$T/torn-repos.json" STUB_TRIM_COLLECT=3 trimnight; check $? 0 "a torn registry: the night still exits 0"
 grep -q "^FAILED trim $day: the repo registry cannot be read (a torn write?)" "$lg" && ! grep -q '^REFUSED trim' "$lg"; check $? 0 "  FAILED, said as torn, never the fence's REFUSED"
 check "$(posts "trim step failed")" "$((p1 + 1))" "  one bulletin line"
+check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  a torn registry leaves trim due"
 STUB_TRIM_COLLECT=3 STUB_TRIM_TORN=1 trimnight
 grep -q "^FAILED trim $day: the repo registry cannot be read" "$lg"; check $? 0 "  trim's own word for it counts too (torn while it read, whole again after)"
 # The cap: trim's calls share WEEKLY_CAP, so a stalled GitHub page fails the step, never holds the night.
@@ -442,6 +477,7 @@ t0=$SECONDS
 WEEKLY_CAP=3 WEEKLY_CAP_GRACE=1 STUB_TRIM_SLEEP=60 trimnight; check $? 0 "a collect that hangs: the night exits 0"
 check "$([ $((SECONDS - t0)) -lt 30 ] && echo bounded || echo "$((SECONDS - t0)) s")" bounded "  killed at the cap, not after the stall"
 grep -q "^FAILED trim $day: trim collect in harbor (coding) killed at the step's .*cap (WEEKLY_CAP)" "$lg"; check $? 0 "  FAILED, naming the cap"
+check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  a capped collect leaves trim due"
 check "$(cut -d' ' -f1 "$T/trim-calls" | tr '\n' ' ')" "collect " "  nothing reported or judged after it"
 grep -q "^LAUNCHED .*dreams/$day.md" "$lg"; check $? 0 "  and the dream still lands"
 # A dropped repo's verdict leaves the daily report: renamed verdict.retired.json; a tuned one stays.
@@ -455,6 +491,7 @@ mkdir "$(cfg_own aurora/trim-repos.d)" && mv "$(cfg_own aurora/trim-repos)" "$(c
   && mv "$(cfg_own aurora/trim-repos.d)" "$(cfg_own aurora/trim-repos)"
 trimnight
 check "$(ls "$NV/gone/coding" | tr '\n' ' ')" "verdict.json " "an unreadable key (a folder here): no repo tuned, and nothing retired"
+check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  an unreadable repo list is no deliberate no-op"
 rmdir "$(cfg_own aurora/trim-repos)"; mv "$(cfg_own aurora/trim-repos.keep)" "$(cfg_own aurora/trim-repos)"
 trimnight
 check "$(ls "$NV/gone/coding" | tr '\n' ' ')" "verdict.retired.json " "a verdict of a repo the night no longer tunes: retired"
@@ -474,6 +511,7 @@ printf '%s\n%s\n' "$TR" "$T/unmounted" > "$(cfg_own aurora/trim-repos)"
 rm -f "$NV/gone/coding/verdict.retired.json"; echo '{"key": "gone", "vertical": "coding"}' > "$NV/gone/coding/verdict.json"
 trimnight
 check "$(ls "$NV/gone/coding" | tr '\n' ' ')" "verdict.json " "  a listed repo missing tonight: nothing retired"
+check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  a partial repo list leaves trim due"
 printf '%s\n' "$TR" > "$(cfg_own aurora/trim-repos)"
 rm_own "$NV/gone" "$NV/harbor"
 # A dotfile in trim/ (an AppleDouble copy) is no vertical: a repo holding only one is not tuned.

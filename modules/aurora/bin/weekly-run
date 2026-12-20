@@ -590,7 +590,7 @@ due() {
   # section sees its PR. Its proof is the PR (or, live, the launch), so "tried" is the whole gate.
   # branches: the same week, tried once (docs/record/branch-reaping-2026-10-04.md E10). A week
   # with nothing to judge writes no file, so its proof is the log.md line (branches_check).
-  # trim: the same week, tried once, where some repo has a vertical file (trim_repos) and plumb's trim is
+  # trim: the same week, once successful (a failed night retries), where some repo has a vertical file (trim_repos) and plumb's trim is
   # installed (absent, the night would only fail the step each week); zero tokens.
   # asks: the same week, tried once, where plumb's asks is installed (evolve S1: the owner's asks as the loop's miss
   # signal, ids and counts in plumb's state dir; about $1 list of gate calls and no session); after the dream, so a
@@ -696,7 +696,6 @@ elif [ "$job" = aurora ]; then
   case " $sections " in *" dream "*) echo "$day" > "$tried_file" ;; esac
   case " $sections " in *" charts "*) echo "$day" > "$charts_tried" ;; esac
   case " $sections " in *" branches "*) echo "$day" > "$branches_tried" ;; esac
-  case " $sections " in *" trim "*) echo "$day" > "$trim_tried" ;; esac
   case " $sections " in *" asks "*) echo "$day" > "$asks_tried" ;; esac
 elif [ -n "$dry" ]; then
   echo "$job: no steps but its one session (--dry-run plans Aurora's night)"; exit 0
@@ -960,7 +959,7 @@ classify_step() {
 # vertical the night no longer tunes is retired (TRIM_PY's `retire`). WEEKLY_TRIM replaces the command and
 # WEEKLY_SLEEP the wait's sleep, for the suite.
 trim_step() {
-  local r f vt name out rc c line cmd=() pairs=() w target wait short t0 left n list
+  local r f vt name out rc c line cmd=() pairs=() w target wait short t0 left n list failed=
   echo "== trim at $(date)"
   if [ -z "${WEEKLY_TRIM:-}${TRIM}" ]; then step_failed trim "plumb's trim is not installed (regatta which trim)"; return; fi
   if [ -n "${WEEKLY_TRIM:-}" ]; then read -ra cmd <<<"$WEEKLY_TRIM"; else cmd=("$TRIM"); fi
@@ -1012,17 +1011,17 @@ trim_step() {
       fi
       [ $rc = 124 ] && { step_failed trim "trim collect in $name ($vt) $out"; return; }
       printf '%s\n' "$out"
-      [ $rc = 0 ] || { step_failed trim "trim collect in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)"; continue; }
+      [ $rc = 0 ] || { failed=1; step_failed trim "trim collect in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)"; continue; }
       tcall report --repo "$r" --vertical "$vt" --night --write
       [ $rc = 124 ] && { step_failed trim "trim report in $name ($vt) $out"; return; }
       printf '%s\n' "$out"
-      [ $rc = 0 ] || { step_failed trim "trim report in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)"; continue; }
+      [ $rc = 0 ] || { failed=1; step_failed trim "trim report in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)"; continue; }
       tcall verdict --repo "$r" --vertical "$vt" --night --write
       [ $rc = 124 ] && { step_failed trim "trim verdict in $name ($vt) $out"; return; }
       printf '%s\n' "$out"
       case $rc in
         0|3) echo "TRIM $name $vt $day: $(printf '%s\n' "$out" | sed -n 's/^trim verdict: wrote .*verdict\.json — //p' | tail -1)" ;;
-        *)   step_failed trim "trim verdict in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)" ;;
+        *)   failed=1; step_failed trim "trim verdict in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)" ;;
       esac
       # the advice (overhead-roi S9): at most `max` lines, set by nobody; its one owner line goes into this log as
       # ADVISE, which embark-memo quotes into the memo, and its run into the advice ledger the board's card reads
@@ -1040,6 +1039,7 @@ trim_step() {
         case "$line" in "trim: no dial to move"*|"trim: the overhead group's values were not read"*|"") ;;
           *) echo "ADVISE $name $vt $day: $line" ;; esac
       else
+        failed=1
         step_failed trim "trim advise in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)"
       fi
     done
@@ -1047,8 +1047,10 @@ trim_step() {
   # never on a list that did not read whole: an unreadable key tunes no repo, and an unmounted one is
   # missing only tonight; either would retire verdicts still wanted
   [ "${list%%$'\n'*}" = ok ] || return 0
-  n=$(python3 -c "$TRIM_PY" "$HOOKS" retire ${pairs[@]+"${pairs[@]}"})
+  n=$(python3 -c "$TRIM_PY" "$HOOKS" retire ${pairs[@]+"${pairs[@]}"}) || { step_failed trim "could not retire the night's old verdicts"; return; }
   [ "${n:-0}" -gt 0 ] && echo "RETIRED trim $day: $n verdict(s) of a repo or vertical the night no longer tunes (verdict.retired.json beside each)"
+  # A fence refusal or an explicitly empty list is a deliberate no-op; any failure leaves the week due.
+  [ -n "$failed" ] || echo "$day" > "$trim_tried"
   true
 }
 

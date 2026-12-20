@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `weekly-run` records trim's weekly completion only after success or a deliberate no-op.
+  Failed calls, timeouts and unreadable repo lists leave trim due for the next night;
+  one successful vertical cannot hide another's failure.
+
 - Evolve's findings cap is per scope: a profile's `findings_max` (1–20, default 5) sets how many findings one pass
   may propose. `evolve open` states it (text, JSON and the manifest), `evolve validate` and the record gate refuse a
   file past it naming the cap and its source, and the shadow synthesiser stops at it; the schema keeps only the
