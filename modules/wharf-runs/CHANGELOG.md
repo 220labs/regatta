@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- landing-workflow-scope (2026-12-19): a host whose GitHub token lacks the `workflow` scope no longer claims a build
+  or landing whose branch changes `.github/workflows` (a node's landing ran whole and stopped at G11 on GitHub's
+  "refusing to allow an OAuth App to create or update workflow … without `workflow` scope", then parked). A new code
+  need, `workflow-scope` (CODE_NEEDS, never a features line): eligibility reads the branch on this host (a finish at
+  its tip, fetched once when missing and only by a host lacking the scope; a build at its branch as the clone last
+  fetched it) against main, three dots, and only then asks `gh auth status --json hosts` once per process, for a
+  repo git pushes with gh's token alone; only a listed scope set without `workflow` holds work. The cheap read stays
+  off the network (`GIT_NO_LAZY_FETCH`, a partial clone unread); a host lacking the scope re-judges against
+  origin's main now, once per tip. `--needs workflow-scope` types it. A landing GitHub still refuses says
+  `finished --fault workflow-scope` (autofinish-run's `host_fault`, from the stop's lines or a push's answer in
+  git's shape, where the tree changes a workflow file), and `finish_result` records the host (`wf_refused`) and
+  queues it again, that host skipped, instead of parking it; a pinned one parks. `test_queue_ledger.py` and
+  `test_autofinish_run.sh` cases.
 - review-reach (2026-12-19): the native review rubric owes reads in the build's own repository alone. A file outside
   it that the reviewer's sandbox refuses (another checkout the repo's code loads at run time) and a commit, branch or
   link the build intent cites that the clone does not hold (one a force push orphaned) are no missing read: the

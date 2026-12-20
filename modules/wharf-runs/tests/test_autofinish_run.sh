@@ -1966,6 +1966,83 @@ with patch.object(af, "RECORD", "reput-record.tmp"), \
     af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
               0, 0, None, [], end_tip="b" * 40)
     assert "--heads" not in word.call_args.args, word.call_args.args
+# landing-workflow-scope: a G11 stop GitHub refused for the token's want of the workflow scope is the host's fault,
+# said to the queue as `finished --fault workflow-scope` (it queues the entry again elsewhere); any other stop is not
+REFUSED = ("remote: refusing to allow an OAuth App to create or update workflow `.github/workflows/check.yml` "
+           "without `workflow` scope")
+wf_tx = os.path.join(t.common, "claude", "wf-transcript.jsonl")
+
+
+def wf_transcript(rows):
+    with open(wf_tx, "w") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+
+
+def wf_turn(tid, cmd, body, side=False):
+    use = {"isSidechain": side, "message": {"content": [{"type": "tool_use", "name": "Bash", "id": tid,
+                                                         "input": {"command": cmd}}]}}
+    res = {"isSidechain": side, "message": {"content": [{"type": "tool_result", "tool_use_id": tid,
+                                                         "content": [{"type": "text", "text": body}]}]}}
+    return [use, res]
+
+
+with patch.object(af, "transcript", return_value=wf_tx), patch.object(af, "tree_changes_workflow", return_value=True):
+    wf_transcript(wf_turn("p1", "git push --force-with-lease=refs/heads/b:%s -u origin b" % ("a" * 40),
+                          "To github.com:o/r.git\n ! [remote rejected] b -> b (" + REFUSED + ")"))
+    assert af.push_refused_workflow("s") is True
+    assert af.host_fault(t, "s", "stopped", "G11", ["⚠ step 11 — the push was refused"]) == "workflow-scope"
+    assert af.host_fault(t, "s", "stopped", "G1", ["⚠ step 1"]) is None          # only a push or merge stop (G11)
+    assert af.host_fault(t, "s", "launched", None, []) is None
+    # the words in a diff or a log the session printed are no push's answer; a subagent's push is not the session's
+    wf_transcript(wf_turn("d1", "git diff origin/main", "+# " + REFUSED)
+                  + wf_turn("p2", "git push -u origin b", REFUSED, side=True))
+    assert af.push_refused_workflow("s") is False
+    assert af.host_fault(t, "s", "stopped", "G11", ["⚠ step 11 — rebase conflict"]) is None
+    # a command that only names the words (a grep of a diff) is no push, though its output carries the refusal's lines
+    wf_transcript(wf_turn("g1", "git -C /wt diff origin/main...HEAD | grep -n -e push -e scope",
+                          " ! [remote rejected] b -> b (" + REFUSED + ")"))
+    assert af.push_refused_workflow("s") is False
+    # a push whose answer only quotes the words in prose, not in git's shape, is no refusal either
+    wf_transcript(wf_turn("p3", "git -C /wt push -u origin b", "Everything up-to-date\n+# " + REFUSED))
+    assert af.push_refused_workflow("s") is False
+    wf_transcript(wf_turn("p4", "git -C /wt push -u origin b", "To github.com:o/r.git\n ! [remote rejected] b -> b ("
+                          + REFUSED + ")"))
+    assert af.push_refused_workflow("s") is True
+    # the stop's own lines quoting GitHub's reply say it too (the incident's stop said it in prose)
+    assert af.host_fault(t, "s", "stopped", "G11", ["⚠ step 11 — the push was refused. GitHub's exact reply: "
+                                                 "`refusing to allow an OAuth App to create or update workflow "
+                                                 "check.yml without workflow scope`"]) == "workflow-scope"
+    assert af.host_fault(t, "s", "stopped", "G11", ["refusing to allow a Personal Access Token to create or update "
+                                                 "workflow x"]) == "workflow-scope"
+with patch.object(af, "transcript", return_value=wf_tx), patch.object(af, "tree_changes_workflow", return_value=False):
+    # a tree that changes no workflow file met no such refusal, whatever its stop quotes (G11 covers rebase and merge)
+    assert af.host_fault(t, "s", "stopped", "G11", ["⚠ step 11 — " + REFUSED]) is None
+with patch.object(af, "transcript", return_value=os.path.join(t.common, "claude", "no-such-transcript.jsonl")):
+    assert af.push_refused_workflow("s") is False
+os.remove(wf_tx)
+with patch.object(af, "RECORD", "reput-record.tmp"), \
+        patch.object(af, "comment", return_value=(None, "")), \
+        patch.object(af, "landing_fields", return_value={}), patch.object(af, "push_refused_workflow", return_value=False), \
+        patch.object(af, "tree_changes_workflow", return_value=True), \
+        patch.object(af, "automerge_at_end", return_value=None), \
+        patch.object(af, "rotation_row", return_value=None), patch.object(af, "log"), \
+        patch.object(af, "write_state"), \
+        patch.object(af, "queue_word", return_value=(0, "queued", "")) as word:
+    for said, want in ((["⚠ step 11 — push refused: " + REFUSED], ["--fault", "workflow-scope"]),
+                       (["⚠ step 11 — rebase conflict"], [])):
+        with patch.object(af, "read_outcome", return_value=("stopped", None, "G11", said)):
+            af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3), 0, 0, None, [],
+                      end_tip=t.tip)
+        args = list(word.call_args.args)
+        got = args[args.index("--fault"):args.index("--fault") + 2] if "--fault" in args else []
+        assert got == want and args[args.index("--gate") + 1] == "G11", (said, args)
+    # a held landing's G11 is "held" by then: the owner's tap, never a host's fault
+    with patch.object(af, "read_outcome", return_value=("stopped", None, "G11", ["⚠ step 11 — " + REFUSED])):
+        af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3, hold="ladder"),
+                  0, 0, None, [], end_tip=t.tip)
+    assert "--fault" not in word.call_args.args, word.call_args.args
+print("workflow-scope host fault")
 os.remove(os.path.join(t.common, "claude", "reput-record.tmp"))
 if ready_before is None:
     os.remove(ready_path)
@@ -2263,6 +2340,7 @@ has "$T/out" "pushed-snapshot" "  an up-to-date push uses the owned HEAD snapsho
 has "$T/out" "fleet-held" "  held here (pending answers, uncommitted work, no verdict): the limit put keeps this host first"
 has "$T/out" "limit-chain-unpinned" "  a ready-PR chain relaunch after a limit stop: pinned here only while a login here has room"
 has "$T/out" "chain-lineage" "  the chain cap counts a stop's lineage: a relaunch on its curated tip keeps the earlier count"
+has "$T/out" "workflow-scope host fault" "  a G11 stop GitHub refused for the token's workflow scope says --fault workflow-scope, read from the stop or the push's answer; no other stop does"
 has "$T/out" "skip-unrelated-kept" "  inferred resets expire only the stopped login's exclusions, keeping unrelated exclusions through a claim"
 for w in "a login stop" "a weekly-model limit" "a WAITING line quoting it" "a G4 stop" "a lander start" "the gate off" "origin unread" "a run that went on" "another session's end" "the opt-out"; do
   has "$T/out" "none: $w" "  nothing started for $w"

@@ -16,7 +16,10 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            line on stdout: key, qid, store, result, rank, claimed
                                            --needs: features a claiming host's `wharf-runs/features` line must name; a
                                            need no host that may take the repo meets exits 3 and is never queued.
-                                           `<host>-store` is built in: that host alone meets it, with no line
+                                           `<host>-store` is built in: that host alone meets it, with no line;
+                                           so is `workflow-scope`, which a host whose GitHub token lacks that
+                                           scope never meets, and which a branch changing .github/workflows
+                                           needs untyped (workflow_refusal)
                                            --after: the claim skips it until B2 is proved on origin/<main> (S9)
                                            --pin: only HOST claims it (S12: kept for what needs that host: a
                                            live system only it reaches); a build pinned to another host than
@@ -56,10 +59,11 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            --repo-default: R is dispatch's default, and a confidential scope's
                                            own entry of B elsewhere is the one raised). The caller claims next
                                            (dispatch --claim: its cap, not a default's)
-    dispatch-queue finished QID --session S --outcome O [--gate G] [--pr N]
+    dispatch-queue finished QID --session S --outcome O [--gate G] [--pr N] [--fault workflow-scope]
                                            a finish run's outcome, from autofinish-run's record() on the host
                                            that ran it: written into the entry's tombstone; a run that never
-                                           started takes the tombstone away (the tip may start again)
+                                           started takes the tombstone away (the tip may start again); a stop
+                                           --fault names as the host's own is queued again for another host
     dispatch-queue claim [--event-at T] [--exit-claim] CTX
                                            claim and start what this host has room for, best first; T is
                                            when the slot freed (the watcher's word), for G3's event_at;
@@ -616,7 +620,16 @@ BUILTIN_NEEDS = {FINISH_NEED, KEEP_NEED, LANDINGS_NEED}
 # the veto (HEALTH_VETO in the core's log dir, lighthouse's health_faults.py), never the owner's features line or a limit.
 MACOS_NEED = "macos"
 HOST_CONFIG_NEED = "host-config"
-CODE_NEEDS = (KEEP_NEED, LANDINGS_NEED, MACOS_NEED, HOST_CONFIG_NEED)   # met by the code's own judgement, never a line
+# `workflow-scope` (landing-workflow-scope, 2026-12-19): GitHub refuses a push that creates, changes or deletes a file
+# under WORKFLOW_PATH from an OAuth or classic token without its `workflow` scope, so a host whose token lacks it can
+# run neither the build nor the landing of a branch that changes one (a node's landing was refused at G11 after a whole
+# finish run). The need is the entry's when typed (`--needs workflow-scope`) and the claiming host's own reading of the
+# branch otherwise (workflow_refusal): no put road stamps it, so every entry, queued before this landed too, is judged
+# alike. This host judges itself, never a features line: met unless `gh auth status` lists this host's token's scopes
+# and `workflow` is not among them (workflow_scope_said).
+WORKFLOW_NEED = "workflow-scope"
+WORKFLOW_PATH = ".github/workflows"
+CODE_NEEDS = (KEEP_NEED, LANDINGS_NEED, MACOS_NEED, HOST_CONFIG_NEED, WORKFLOW_NEED)   # met by the code's own judgement, never a line
 HEALTH_VETO = "health-features.json"
 # host-store (2026-11-30): host H meets `H-store` with no features line, and no other host does. A run whose data or model
 # store never leaves one host needs that host's own feature: a preference lapses at the host's cap, a need never does, so
@@ -667,6 +680,8 @@ def builtin_met(n, h):
         return not (h == host_name() and any(only_here()))   # an `only` host meets no need built in (fleet_closed)
     if n == MACOS_NEED:
         return code_needs_met(n, h)
+    if n == WORKFLOW_NEED:
+        return True   # judged with the entry's repo, whose origin says which credential pushes (workflow_refusal)
     if n == HOST_CONFIG_NEED:
         return True   # live state (health's veto): claimable() judges it for this host, never eligibility (enqueue)
     if n not in BUILTIN_NEEDS:
@@ -6060,7 +6075,7 @@ def ledger_park(cur, t, reason, cls, code, by, wake=None, why=None):
 def ledger_restart(cur, person):
     """A park cleared or a step begun: its waits go, and a person's word (or a new step) starts the budget again."""
     for f in ("park", "not_before", "nohost_since", "continue", "refused_by", "refused_until", "failed_on", "host_fails",
-              "outcome", "died_n", "gate", "ended_at", "end_why", "vendor_snapshot", "vendor_snapshot_completion",
+              "wf_refused", "outcome", "died_n", "gate", "ended_at", "end_why", "vendor_snapshot", "vendor_snapshot_completion",
               "head", "heads", "pr", "launched_at", "finish_session", "finish_result_session", "line", "ran_on",
               *VENDOR_WAIT_FIELDS):   # the next run owns its end
         cur.pop(f, None)
@@ -9940,16 +9955,17 @@ def outbox_keep(fleet, p, op, why):
         event("outbox-keep-card-failed", file=p.name, why="%s: %s" % (type(x).__name__, x))
 
 
-def git_in(wt, *args, timeout=60, ceiling=None):
+def git_in(wt, *args, timeout=60, ceiling=None, env_add=None):
     """git in a run's worktree, for the requeue: (exit, stdout stripped); 124 on a timeout, 127 with no git. CEILING
     stops git's search for a repository at that folder (GIT_CEILING_DIRECTORIES), so a torn nested repo never reads
-    its parent's."""
+    its parent's. ENV_ADD: more variables for this call (workflow_change's GIT_NO_LAZY_FETCH)."""
     try:
         # the user's own git identity and config (a Requeue: commit is the user's, as a checkpoint is), never
         # _env()'s queue author; only what a hook or a worktree left set is dropped, as _env() drops it
         env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_PREFIX")}
         if ceiling:
             env["GIT_CEILING_DIRECTORIES"] = str(ceiling)
+        env.update(env_add or {})
         r = subprocess.run(["git", "-C", str(wt)] + list(args), capture_output=True, text=True, timeout=timeout,
                            env=dict(env, LC_ALL="C", GIT_TERMINAL_PROMPT="0"))
     except subprocess.TimeoutExpired:
@@ -11846,6 +11862,11 @@ def eligibility(e, h, feats=None):
         why_code = code_need_refusal(MACOS_NEED, h)
         if why_code:
             return why_code
+    # GitHub's refusal a run of E met on host H, on the entry (finish_result), holds H for any reader; this host's own
+    # token is read only by this host: a peer is judged by its own claim
+    why_code = workflow_refused_on(e, h) or (workflow_refusal(e, needs, h) if h == host_name() else None)
+    if why_code:
+        return why_code
     if needs:
         feats = features() if feats is None else feats
         veto = finish_feature_refusal(h, feats) if FINISH_NEED in needs else None
@@ -12024,7 +12045,9 @@ def takers_line(e, s, h, feats, rows, sw, t, seen=None, health=None):
     hold = entry_hold(e, t, health=health)
     if hold:
         return "takers: each held: %s" % hold
-    key = json.dumps([e.get("repo"), e.get("host"), e.get("needs"), e.get("kind"), e.get("arm_need"), s.name, h],
+    # the branch and tip too: this host's verdict reads the branch's workflow change (workflow_refusal)
+    key = json.dumps([e.get("repo"), e.get("host"), e.get("needs"), e.get("kind"), e.get("arm_need"), s.name, h,
+                      e.get("branch"), e.get("tip"), e.get("wf_refused")],
                      sort_keys=True, default=str)
     got = (seen or {}).get(key)
     if got is None:
@@ -12150,16 +12173,196 @@ def code_needs_met(n, h):
     return h != host_name() or code_need_refusal(n, h) is None
 
 
-def code_need_refusal(n, h):
-    """Why this host does not meet code need N, or None."""
+def code_need_refusal(n, h, repo=None):
+    """Why this host does not meet code need N, or None. WORKFLOW_NEED is judged for REPO's pushes alone."""
     if n == MACOS_NEED:
         return None if sys.platform == "darwin" else "the repo's check needs macos; %s is not running macOS" % h
+    if n == WORKFLOW_NEED:
+        said = workflow_scope_said() if repo and gh_pushes(repo) else None
+        return None if said is None else "%s's GitHub token lacks the workflow scope (it has %s): GitHub refuses its " \
+            "push of %s changes" % (h, said, WORKFLOW_PATH)
     veto = health_veto()
     if veto is None:
         return "health's veto (%s) does not read: no work whose check needs %s" % (HEALTH_VETO, n)
     if n in veto[0]:
         return "health withholds %s on %s while its check is red: %s" % (n, h, ", ".join(veto[1]) or "a fault")
     return None
+
+
+_WF_SCOPE = []   # this process's one reading of the token's scopes (workflow_scope_said)
+_WF_CHANGE = {}  # (repo, tip) -> True, False or None: a branch's workflow change as this clone read it, no network
+_WF_FRESH = {}   # (repo, tip) -> the same, judged once against origin's main now, a missing finish tip fetched once
+_WF_REPO = {}    # repo -> {"push": gh pushes it, "partial": a partial clone, "main": origin's main sha or None}
+WF_GIT_ENV = {"GIT_NO_LAZY_FETCH": "1"}   # a partial clone's read fetches nothing behind its back (git 2.44+)
+
+
+def workflow_scope_said():
+    """The scopes this host's gh token lists, as text, when they leave out `workflow`; None otherwise. Only GitHub's
+    own word holds work: `gh auth status --json hosts` (gh 2.105 and 2.108 print it alike) for github.com's active
+    login, asked only for a repo git pushes with that token (gh_pushes). A gh that is missing, older than `--json`,
+    signed out or offline, and a token that lists no scopes (a fine-grained or app token, whose workflow permission gh
+    does not say), all read None: met, so a probe that cannot read never holds a host's work, and a push GitHub refuses
+    after all comes back as this host's fault (finish_result's FINISH_FAULTS). Read once per process."""
+    if not _WF_SCOPE:
+        said = None
+        try:
+            r = subprocess.run(["gh", "auth", "status", "--hostname", "github.com", "--active", "--json", "hosts"],
+                               capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                               env=dict(os.environ, GH_PROMPT_DISABLED="1", NO_COLOR="1"))
+            rows = (json.loads(r.stdout or "{}").get("hosts") or {}).get("github.com") or []
+            row = next((x for x in rows if isinstance(x, dict) and x.get("active")), None) if isinstance(rows, list) else None
+            if row and row.get("state") == "success" and isinstance(row.get("scopes"), str):
+                # each scope bare, a quoted display form too ("'repo', 'gist'")
+                scopes = [x.strip().strip("'\"") for x in row["scopes"].split(",")]
+                scopes = [x for x in scopes if x]
+                if scopes and "workflow" not in scopes:
+                    said = ", ".join(scopes)
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+            said = None   # gh did not run or did not say: no word of GitHub's, nothing held
+        _WF_SCOPE.append(said)
+    return _WF_SCOPE[0]
+
+
+GH_HTTPS_RE = re.compile(r"https://([^@/\s]+@)?github\.com/")
+
+
+def _wf_repo(repo):
+    """REPO's facts for the workflow judge, read once per process: whether git pushes its origin with gh's token (an
+    https://github.com/ push URL whose credential helper, as git resolves it for that URL, is `gh auth git-credential`,
+    as yard-node-clone's `gh auth setup-git` writes it), and whether it is a partial clone (a node's sparse clone is
+    blobless). An ssh origin or another store's helper (a keychain holding a PAT) pushes with a token gh does not
+    describe: gh's scopes say nothing of it, and nothing is held."""
+    got = _WF_REPO.get(repo)
+    if got is None:
+        def g(*args):
+            return git_in(repo, *args, timeout=10, ceiling=os.path.dirname(os.path.realpath(repo)))
+        rc, url = g("remote", "get-url", "--push", "origin")
+        push = False
+        if rc == 0 and GH_HTTPS_RE.match(url.strip()):
+            rc, helper = g("config", "--get-urlmatch", "credential.helper", "https://github.com")
+            push = rc == 0 and "gh auth git-credential" in helper
+        rc1, pc = g("config", "--get", "extensions.partialClone")
+        rc2, pr = g("config", "--bool", "--get", "remote.origin.promisor")
+        got = _WF_REPO[repo] = {"push": push, "partial": (rc1 == 0 and bool(pc)) or (rc2 == 0 and pr == "true")}
+    return got
+
+
+def gh_pushes(repo):
+    """True when git here pushes REPO's origin with gh's token (_wf_repo)."""
+    return _wf_repo(repo)["push"]
+
+
+def _wf_origin_main(repo, g):
+    """Origin's main sha now (`ls-remote`, the repo's own main by workflow.json), its objects fetched when this clone
+    lacks them; None when origin did not answer. Once per repo per process: a clone's origin/main may predate the
+    branch's fork point, and then main's own workflow commits read as the branch's (the landing review)."""
+    info = _wf_repo(repo)
+    if "main" not in info:
+        main = _main_of_clone(repo)
+        sha = None
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", main):
+            rc, out = g("ls-remote", "origin", "refs/heads/" + main)
+            cand = (out.split() or [""])[0] if rc == 0 else ""
+            if SHA_RE.fullmatch(cand):
+                if g("cat-file", "-e", cand + "^{commit}")[0]:
+                    g("fetch", "-q", "--no-tags", "--refmap=", "--no-write-fetch-head", "origin", "refs/heads/" + main,
+                      timeout=60)
+                sha = cand if not g("cat-file", "-e", cand + "^{commit}")[0] else None
+        info["main"] = sha
+    return info["main"]
+
+
+def workflow_change(e, fetch=False):
+    """Whether E's branch changes a file under WORKFLOW_PATH against main: True, False, or None when this clone cannot
+    say. A finish is judged at its tip (the commit its landing pushes), a build at its branch as this clone last
+    fetched it (origin's, else a local branch of that name): a build whose branch this clone has never seen changes
+    nothing yet, and one that changes a workflow file in its own run meets GitHub's refusal at its push. Without FETCH
+    nothing reaches the network: the base is the clone's own main, every read runs with WF_GIT_ENV, and a partial
+    clone reads None (an older git fetches a missing object lazily whatever the variable says). FETCH, asked only by a
+    host whose token lacks the scope: judged once per tip per process against origin's main now (_wf_origin_main),
+    a finish tip missing here fetched once (objects only: no ref and no FETCH_HEAD written, the requeue's own fetch).
+    Three dots: the branch's own change since it left main, never main's later commits."""
+    repo = str(repo_path(e.get("repo") or "/nonexistent"))
+    if not (Path(repo) / ".git").exists():
+        return False   # no clone here: claimable says so, and there is nothing to read
+    got = _CHECK_NEEDS.get(repo)
+    if got and got[2] is not None:
+        return False   # the checkout's git did not answer this pass (repo_check_needs): no second wait, nothing held
+    branch = e.get("branch") or ""
+
+    def g(*args, timeout=30):
+        # anchored to this repo's own .git, as repo_check_needs reads it
+        return git_in(repo, *args, timeout=timeout, ceiling=os.path.dirname(os.path.realpath(repo)), env_add=WF_GIT_ENV)
+    tip = str(e.get("tip") or "") if e.get("kind") == FINISH else ""
+    if e.get("kind") == FINISH and not SHA_RE.fullmatch(tip):
+        return False   # finish_bad refuses such an entry before any run
+    if not tip:
+        if not BRANCH_OK.fullmatch(branch):
+            return False
+        for ref in ("refs/remotes/origin/" + branch, "refs/heads/" + branch):
+            rc, sha = g("rev-parse", "--verify", "--quiet", ref + "^{commit}")
+            if rc == 0 and SHA_RE.fullmatch(sha):
+                tip = sha
+                break
+        if not tip:
+            return False
+    key, cache = (repo, tip), (_WF_FRESH if fetch else _WF_CHANGE)
+    if key in cache:
+        return cache[key]
+    if not fetch and _wf_repo(repo)["partial"]:
+        cache[key] = None   # a partial clone's presence read may fetch: the fetch road judges, for a host lacking it
+        return None
+    base = _wf_origin_main(repo, g) if fetch else None
+    for ref in () if base else ("origin/" + _main_of_clone(repo), "main"):
+        rc, sha = g("rev-parse", "--verify", "--quiet", ref + "^{commit}")
+        if rc == 0 and SHA_RE.fullmatch(sha):
+            base = sha
+            break
+    if base is None:
+        cache[key] = False   # no main here to judge against
+        return False
+    rc, _ = g("cat-file", "-e", tip + "^{commit}")
+    if rc and fetch and e.get("kind") == FINISH and BRANCH_OK.fullmatch(branch):
+        g("fetch", "-q", "--no-tags", "--refmap=", "--no-write-fetch-head", "origin", "refs/heads/" + branch, timeout=60)
+        rc, _ = g("cat-file", "-e", tip + "^{commit}")
+    if rc:
+        cache[key] = None
+        return None
+    rc, out = g("diff", "--name-only", "--no-renames", base + "..." + tip, "--", WORKFLOW_PATH)
+    cache[key] = None if rc else bool(out)
+    return cache[key]
+
+
+def workflow_refused_on(e, h):
+    """Why E may not run on H because GitHub already refused a run of it there for the token's scope (`wf_refused`,
+    finish_result's record of a host fault), or None: a host whose gh could not say so (a token that lists no
+    scopes, a keychain's PAT) is kept from a second whole run of the same landing."""
+    refused = e.get("wf_refused")
+    if isinstance(refused, list) and _low(h) in [_low(x) for x in refused]:
+        return "GitHub refused %s's push of %s changes for this entry: its token lacks the workflow scope" % (
+            h, WORKFLOW_PATH)
+    return None
+
+
+def workflow_refusal(e, needs, h):
+    """Why this host (H) may not take E for its token's want of the workflow scope, or None: E needs WORKFLOW_NEED by
+    its own word, or its branch changes a workflow file (workflow_change). Judged in eligibility, as macos: a token's
+    scopes are this host's config, and the sweep's inelig_ word names the reason, so a peer whose token may push the
+    workflow files takes the run. The local read goes first, so a host whose token has the scope asks gh nothing for
+    a branch that changes none; the fetch road (origin's main now, a missing tip fetched) runs only on a host whose
+    token lacks it, once per tip per process. Unread to the end, it holds nothing: the landing's own push is the
+    judge, and its refusal re-queues the entry as this host's fault (finish_result)."""
+    typed = WORKFLOW_NEED in needs
+    changes = True if typed else workflow_change(e)
+    if changes is False:
+        return None
+    repo = str(repo_path(e.get("repo") or "/nonexistent"))
+    why = code_need_refusal(WORKFLOW_NEED, h, repo=repo)
+    if not why:
+        return None
+    if not typed and not workflow_change(e, fetch=True):
+        return None
+    return why
 
 def entry_account(e):
     """The named login (preference or constraint), including entries put before it had its own field."""
@@ -23988,6 +24191,9 @@ def raise_lacks(a, cur, repo):
     return lack
 
 
+# A finish's stop that is its host's, never the branch's: autofinish-run names it in `finished --fault` (its
+# host_fault()), and finish_result queues the entry again for another host rather than parking it
+FINISH_FAULTS = (WORKFLOW_NEED,)
 NOTHING_RAN = ("never-started",)   # with gate refused (common.REFUSED_GATES): dispatch refused before any session.
 # A session that started and never replied (never-started at never-started) holds its tip, as autofinish-run's own
 # same-tip rule holds it: a logged-out claude would fail the same way on the next host
@@ -24084,6 +24290,23 @@ def finish_result(entries, k, cur, op):
         word.update(outcome="failed", cls="host", code="never-started")
         # A missing first reply is no launch, whatever gate the waiter printed.
         fields.update(outcome=None, gate=None, line=None)
+    elif out == "stopped" and op.get("fault") in FINISH_FAULTS:
+        # the host's own fault, read by its run from GitHub's words (autofinish-run's host_fault). The host goes on
+        # the entry (wf_refused, which eligibility reads for any reader: workflow_refused_on), so no host GitHub
+        # refused runs it again, whatever its gh says. A pinned entry has no other host: parked for the lander as
+        # main parks a stop, the fault named. Otherwise queued again with this host skipped (HOSTISH, under the
+        # step's budget) and no stop left for a same-tip rule to read as this tip having run; where no host is left,
+        # it waits queued under an inelig_ word naming the token, which the sweep's unclaimed card shows
+        ran = _low(c.get("running_on"))
+        refused = [x for x in (c.get("wf_refused") or []) if isinstance(x, str)]
+        fields["wf_refused"] = sorted(set(refused) | ({ran} if ran and ran != "-" else set()))
+        if c.get("host"):
+            word["finish_stop"] = True
+            word["park"] = {"reason": "%s (GitHub refused %s's push: its token lacks the workflow scope)" % (
+                word["why"], c.get("running_on")), "cls": "unfinished", "wake": "lander"}
+        else:
+            word.update(outcome="failed", cls="host", code=op["fault"])
+            fields.update(outcome=None, gate=None, line=None)
     else:
         if out == "died":
             word.update(cls="host", code="died")
@@ -24435,6 +24658,8 @@ def cmd_finished(a, ctx):
               "line": a.line, "at": now(), "cond": {"id": e.get("id")}}
         if a.outcome in common.LAUNCHED_OUTCOMES and not a.pr:
             op["main_proof"] = finish_main_proof(e, h)
+        if getattr(a, "fault", "") in FINISH_FAULTS:
+            op["fault"] = a.fault   # the host's own fault (FINISH_FAULTS): finish_result queues it for another host
     elif a.outcome in NOTHING_RAN and a.gate in ("refused", "not-launched"):
         op = {"op": "remove", "key": k, "cond": cond,
               "why": "finish never started (%s)" % a.gate}
@@ -25251,6 +25476,7 @@ def main(argv=None):
     fd.add_argument("--job-id")
     fd.add_argument("--lease-n", type=int)
     fd.add_argument("--line", default="")
+    fd.add_argument("--fault", default="", help="a stop that is this host's own (FINISH_FAULTS): workflow-scope")
     w = sub.add_parser("watch")
     ctxargs(w)
     w.add_argument("qid")

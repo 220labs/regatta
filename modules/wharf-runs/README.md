@@ -309,6 +309,22 @@ while the host's own check (`bootstrap.sh --check`) is red for a host-state faul
 the repos whose check reads the host's config skip a host red for its own state; nothing here writes the
 owner's `wharf-runs/features` line or a live limit. A peer is judged by its own claim.
 
+`workflow-scope` is the third such need: GitHub refuses a push that creates, changes or deletes a file under
+`.github/workflows` from a token without its `workflow` scope, so a host whose token lacks it can run neither the
+build nor the landing of a branch that changes one. No put stamps it: the claiming host reads the branch itself
+(a finish at its tip, fetched once if missing; a build at its branch as the clone last fetched it) against main,
+three dots, and only when that read finds a workflow change, or the entry typed `--needs workflow-scope`, asks
+`gh auth status --json hosts` for its token's scopes, and only for a repo git pushes with gh's token (an https
+github.com origin whose credential helper is `gh auth git-credential`; an ssh origin or a keychain's token is not
+judged). That first read never reaches the network (a partial clone reads unread); a host lacking the scope judges
+the branch again against origin's main now, its missing tip fetched once per process. Only GitHub's own word holds
+work: a gh that is missing, too old, signed out or offline, or a token that lists no scopes, meets the need. Judged
+in eligibility, as `macos`, so the sweep's `inelig_` word names it. A landing GitHub refuses after all (a token gh
+could not describe) stops at G11 as before; autofinish-run reads GitHub's refusal from the stop or from a push's
+answer in git's shape, only where the tree changes a workflow file, and says `finished --fault workflow-scope`. The
+queue records the host on the entry (`wf_refused`, which keeps it from the entry for every reader) and puts the
+entry back for another host; a pinned entry parks for the lander as any other stop does.
+
 `check --main-red` compares a landing's red with main's on this host. Root `TODO.md` and `CHANGELOG.md`, and prose
 under `docs/` (`.md`, `.markdown`, `.txt`, `.rst`), never count towards failing-suite ownership. A missing-key line
 from `secrets check` (`KEY missing — in .env.example, not in the file (…)`) is host state even where the branch

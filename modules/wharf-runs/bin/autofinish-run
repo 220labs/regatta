@@ -865,6 +865,18 @@ REVIEW_RE = re.compile(r"\breview", re.I)
 # a ref update in `git push`'s report: ` + 1a2b3c4...5d6e7f8 <src> -> <dst> (forced update)`, `   a..b  <src> -> <dst>`
 UP_TO_DATE = "up-to-date"   # push_sent(): the last push found origin already at the branch's tip
 PUSH_LINE_RE = re.compile(r"^\s*[+ ]?\s*[0-9a-f]{7,40}\.\.\.?([0-9a-f]{7,40})\s+\S+\s+->\s+(\S+)")
+# GitHub's refusal of a push that creates, changes or deletes a workflow file from a token without the scope ("refusing
+# to allow an OAuth App to create or update workflow `<path>` without `workflow` scope"; a personal token's and an
+# app's read alike): the host's token, never the branch (landing-workflow-scope, 2026-12-19: a node's landing stopped
+# at G11 with it and parked). Named to the queue as the host's own fault (host_fault(), dispatch-queue's FINISH_FAULTS),
+# which queues the entry again for another host and records this one on it (wf_refused), so its claim keeps it away
+WORKFLOW_REFUSED_RE = re.compile(r"refusing to allow an? [A-Za-z ]{1,40}? to create or update workflow")
+# the refusal as git prints GitHub's answer to a push: a `remote:` line or a rejected ref's reason, never the words in a
+# diff or a log a push's output happens to quote (the landing review: a grep's hit read as a refusal)
+WORKFLOW_REFUSED_LINE_RE = re.compile(r"(?m)^\s*(?:remote:|! \[remote rejected\]).*" + WORKFLOW_REFUSED_RE.pattern)
+# git's own push subcommand at the command's start (`git [-C dir] push …`): the checkpoint hook lets a push stand alone
+GIT_PUSH_CMD_RE = re.compile(r"\s*git(?:\s+-[Cc]\s+\S+)*\s+push\b")
+WORKFLOW_FAULT = "workflow-scope"   # dispatch-queue's WORKFLOW_NEED and FINISH_FAULTS
 
 # The finisher rotation (the header): the arms in coin order, 0 the pin. Full ids: an alias floats
 # (the builders bench's harness rules). Opus `medium` is today's finisher spelled out, so both arms
@@ -4398,6 +4410,62 @@ def push_sent(sid, branch):
     return sent
 
 
+def push_refused_workflow(sid):
+    """True when a `git [-C dir] push` of the session's own (never a subagent's) answered with GitHub's workflow-scope
+    refusal in git's shape (WORKFLOW_REFUSED_LINE_RE), read from that push's result in the transcript: a diff, a grep or
+    a log the session printed that quotes the words is no push's answer."""
+    pushes = set()
+    try:
+        with open(transcript(sid), errors="replace") as f:
+            for line in f:
+                if '"tool_' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if rec.get("isSidechain"):
+                    continue
+                for c in (rec.get("message") or {}).get("content") or []:
+                    if not isinstance(c, dict):
+                        continue
+                    if c.get("type") == "tool_use" and c.get("name") == "Bash":
+                        if GIT_PUSH_CMD_RE.match(str((c.get("input") or {}).get("command") or "")):
+                            pushes.add(c.get("id"))
+                    elif c.get("type") == "tool_result" and c.get("tool_use_id") in pushes:
+                        body = c.get("content")
+                        if isinstance(body, list):
+                            body = "\n".join(str(b.get("text") or "") for b in body if isinstance(b, dict))
+                        if WORKFLOW_REFUSED_LINE_RE.search(str(body or "")):
+                            return True
+    except (OSError, TypeError):
+        return False
+    return False
+
+
+def tree_changes_workflow(t):
+    """True when the landing's tree changes a file under .github/workflows against origin's main, which step 11's
+    rebase fetched last: GitHub refuses no push for the workflow scope that changes none. False when git cannot say:
+    no fault is named on a guess."""
+    rc, out, _ = quiet_git(t.path, "diff", "--name-only", "--no-renames", "origin/%s...HEAD" % main_of(t), "--",
+                           ".github/workflows", timeout=30)
+    return rc == 0 and bool(out.strip())
+
+
+def host_fault(t, sid, outcome, gate, lines):
+    """The queue's word for a stop that is this host's own, never the branch's, or None: a G11 stop whose push GitHub
+    refused for the token's want of the workflow scope, said in the stop's own lines (the session quotes GitHub's
+    reply) or in a push's answer in its transcript (push_refused_workflow), and only where the landing's tree changes
+    a workflow file (tree_changes_workflow): G11 covers a rebase conflict and a refused merge too, and a stop line that
+    quotes this repo's own text about the refusal is no refusal. A held landing's G11 reads "held" by the time record()
+    asks: the owner's tap lands it, never a host's fault."""
+    if outcome != "stopped" or gate != "G11":
+        return None
+    if not (any(WORKFLOW_REFUSED_RE.search(str(ln)) for ln in lines or []) or push_refused_workflow(sid)):
+        return None
+    return WORKFLOW_FAULT if tree_changes_workflow(t) else None
+
+
 def remote_heads(t, *names):
     """{name: sha} of origin's branches by `ls-remote`, at this moment; None when origin did not answer."""
     rc, out, _ = quiet_git(t.primary, "ls-remote", "origin", *("refs/heads/" + n for n in names), timeout=30)
@@ -5145,7 +5213,7 @@ def record(t, st, log_from, rc, why, notes, *, end_tip=None):
         os.makedirs(os.path.join(t.common, "claude"), exist_ok=True)
         with open(os.path.join(t.common, "claude", RECORD), "a") as f:
             f.write(line + "\n")
-    finished_word(st, outcome, gate, pr, line if gate not in REFUSED_GATES else None)
+    finished_word(st, outcome, gate, pr, line if gate not in REFUSED_GATES else None, fault=host_fault(t, sid, outcome, gate, lines))
     try:
         fenced = rotation_row(t, st, outcome, gate, pr) if gate not in REFUSED_GATES else None
     except Exception as e:  # noqa: BLE001 — a lost row is said, never a lost record
@@ -5350,9 +5418,10 @@ def queue_word(*argv):
     return r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
-def finished_word(st, outcome, gate, pr, line=None):
+def finished_word(st, outcome, gate, pr, line=None, fault=None):
     """A claimed finish's outcome into its queue entry (dispatch-queue finished): the tombstone that keeps its tip
-    from a second run on any host, or, for a start that never ran, the entry gone so the tip may start again."""
+    from a second run on any host, or, for a start that never ran, the entry gone so the tip may start again. FAULT
+    (host_fault) names a stop as this host's own: the queue hands the entry to another host instead."""
     if not st.get("queue"):
         return
     rc, out, err = queue_word("finished", st["queue"], "--session", st["session"], "--outcome", str(outcome),
@@ -5360,7 +5429,8 @@ def finished_word(st, outcome, gate, pr, line=None):
                               "--head", str(st.get("ready_head") or ""),
                               *(["--heads", ",".join(st["ready_heads"])] if st.get("ready_heads") else []),
                               *(["--job-id", st["queue_job_id"], "--lease-n", str(st["queue_lease_n"])]
-                                if st.get("queue_job_id") else []), *(["--line", line[:500]] if line else []))
+                                if st.get("queue_job_id") else []), *(["--line", line[:500]] if line else []),
+                              *(["--fault", fault] if fault else []))
     if rc:
         print("autofinish-run: the queue did not take %s's outcome (exit %d: %s)" % (st["queue"], rc, (err or out)[-200:]))
 

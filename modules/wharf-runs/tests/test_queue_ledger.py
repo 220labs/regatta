@@ -2768,5 +2768,273 @@ for verb in ("unpark", "cancel"):
     ok(told == (2, q.PARKED) and "confidential scope" in err.getvalue(), verb + " --why is refused there (%s)" % (told,))
     ok(rc == 0 and entry(k)["state"] != q.PARKED, "  and answers without one (%s)" % rc)
 
+print("  landing-workflow-scope: a host whose token cannot push workflow files takes no branch that changes one")
+WR, WO, WC = T / "wf-repo", T / "wf-origin.git", T / "wf-clone"
+
+
+def wg(*args, cwd=WR):
+    return subprocess.run(["git", "-C", str(cwd)] + list(args), capture_output=True, text=True, check=True,
+                          stdin=subprocess.DEVNULL).stdout.strip()
+
+
+subprocess.run(["git", "init", "-q", "--bare", str(WO)], check=True)
+subprocess.run(["git", "init", "-q", "-b", "main", str(WR)], check=True)
+wg("config", "user.name", "Fixture")
+wg("config", "user.email", "t@t")
+(WR / "a.txt").write_text("a\n")
+wg("add", ".")
+wg("commit", "-qm", "base")
+wg("remote", "add", "origin", str(WO))
+wg("push", "-q", "origin", "main")
+wg("checkout", "-qb", branch("wf-ci"))
+(WR / ".github/workflows").mkdir(parents=True)
+(WR / ".github/workflows/check.yml").write_text("on: push\n")
+wg("add", ".")
+wg("commit", "-qm", "ci")
+CI_TIP = wg("rev-parse", "HEAD")
+wg("push", "-q", "origin", branch("wf-ci"))
+wg("checkout", "-q", "main")
+wg("checkout", "-qb", branch("wf-doc"))
+(WR / "b.txt").write_text("b\n")
+wg("add", ".")
+wg("commit", "-qm", "doc")
+DOC_TIP = wg("rev-parse", "HEAD")
+wg("push", "-q", "origin", branch("wf-doc"))
+wg("checkout", "-q", "main")
+# main moves on with a workflow file of its own: three dots read the branch's change alone, never main's
+(WR / ".github/workflows").mkdir(parents=True, exist_ok=True)
+(WR / ".github/workflows/main.yml").write_text("on: push\n")
+wg("add", ".")
+wg("commit", "-qm", "main's own workflow")
+wg("push", "-q", "origin", "main")
+wg("fetch", "-q", "origin")
+subprocess.run(["git", "clone", "-q", "--no-local", "--single-branch", "-b", "main", str(WO), str(WC)], check=True,
+               capture_output=True)   # a node's clone: main only, the finish tip not here (--no-local: a
+# path clone would hard-link every object, the tip's too)
+GHB = T / "wf-bin"
+GHB.mkdir()
+GH_LOG = T / "wf-gh.log"
+(GHB / "gh").write_text('#!/bin/sh\necho "$*" >> "%s"\nprintf "%%s\\n" "$WF_GH_OUT"\n' % GH_LOG)
+(GHB / "gh").chmod(0o755)
+
+
+def gh_says(scopes, state="success", active=True):
+    return json.dumps({"hosts": {"github.com": [{"state": state, "active": active, "host": "github.com",
+                                                 "login": "acct-a", "scopes": scopes}]}})
+
+
+def fin(topic, tip, repo=WR):
+    return dict(job(topic, kind="finish", tip=tip, branch=branch(topic.split("@")[0]), finish={"by": "lander"}),
+                repo=str(repo))
+
+
+def wf_case(out):
+    """A fresh process's reading: the scope probe and the change cache, both once per process."""
+    q._WF_SCOPE.clear()
+    q._WF_CHANGE.clear()
+    q._WF_FRESH.clear()
+    q._WF_REPO.clear()
+    q._CHECK_NEEDS.clear()
+    GH_LOG.unlink() if GH_LOG.exists() else None
+    os.environ["WF_GH_OUT"] = out
+
+
+def gh_asked():
+    return GH_LOG.read_text().count("auth status") if GH_LOG.exists() else 0
+
+
+with patch.dict(os.environ, {"PATH": str(GHB) + os.pathsep + os.environ.get("PATH", "")}), \
+        patch.object(q, "host_name", return_value="laptop"), patch.object(q, "gh_pushes", return_value=True), \
+        patch.object(q, "berth_candidates", return_value=(["laptop", "buildbox"], {})):
+    wf_case(gh_says("gist, read:org, repo"))
+    ok(q.workflow_change(fin("wf-ci", CI_TIP)) is True and q.workflow_change(fin("wf-doc", DOC_TIP)) is False,
+       "a finish tip that adds a workflow file changes one; a branch of docs changes none, though main added one since")
+    ok(q.workflow_change(job("wf-ci", repo=str(WR))) is True and q.workflow_change(job("wf-new", repo=str(WR))) is False,
+       "a build is read at its branch as the clone fetched it; a branch the clone never saw changes nothing yet")
+    ok(gh_asked() == 0, "  the reads ask gh nothing")
+    why = q.eligibility(fin("wf-ci", CI_TIP), "laptop", {})
+    ok(bool(why) and "lacks the workflow scope" in why and "gist, read:org, repo" in why and gh_asked() == 1,
+       "a host whose token lists no workflow scope may not take that landing, saying why (%s)" % why)
+    ok(len(q.inelig_text(why)) <= q.INELIG_WHY_MAX and q.inelig_text(why).startswith("laptop's GitHub token"),
+       "  its reason fits the sweep's inelig_ word")
+    ok(q.eligibility(fin("wf-ci", CI_TIP), "buildbox", {}) is None,
+       "  a peer is judged by its own claim, never by this host's token")
+    ok(q.eligibility(fin("wf-doc", DOC_TIP), "laptop", {}) is None, "  a landing that changes no workflow file stays its")
+    ok(q.eligibility(job("wf-ci", repo=str(WR)), "laptop", {}) is not None, "  nor the build of a branch that changes one")
+    ok(q.eligibility(job("wf-new", repo=str(WR), needs=["keep", q.WORKFLOW_NEED]), "laptop", {}) is not None,
+       "  a typed --needs workflow-scope holds it too, before the branch exists")
+    ok(gh_asked() == 1, "  gh asked once for the process (%d)" % gh_asked())
+
+    wf_case(gh_says("gist, read:org, repo, workflow"))
+    ok(q.eligibility(fin("wf-ci", CI_TIP), "laptop", {}) is None
+       and q.eligibility(job("wf-new", repo=str(WR), needs=["keep", q.WORKFLOW_NEED]), "laptop", {}) is None,
+       "a token with the workflow scope takes both, the typed need met")
+    wf_case(gh_says("gist, read:org, repo, workflow"))
+    q.eligibility(fin("wf-doc", DOC_TIP), "laptop", {})
+    ok(gh_asked() == 0, "a branch that changes no workflow file asks gh nothing")
+    for out, what in ((gh_says(""), "a token that lists no scopes (fine-grained)"),
+                      (gh_says("repo", state="error"), "a login gh cannot use"),
+                      (gh_says("repo", active=False), "no active login"),
+                      ("not json", "gh's words that do not parse"),
+                      ("", "a gh that says nothing")):
+        wf_case(out)
+        ok(q.eligibility(fin("wf-ci", CI_TIP), "laptop", {}) is None, "only GitHub's own word holds work: %s holds none" % what)
+
+    wf_case(gh_says("repo"))
+    e = fin("wf-ci", CI_TIP, repo=WC)
+    ok(q.workflow_change(e) is None, "a tip the clone lacks is unread without a fetch")
+    ok(q.workflow_change(e, fetch=True) is True, "  and read once fetched")
+    refs = wg("for-each-ref", "--format=%(refname)", cwd=WC).split()
+    ok(("refs/remotes/origin/" + branch("wf-ci")) not in refs and not (WC / ".git/FETCH_HEAD").exists(),
+       "  the fetch writes no ref and no FETCH_HEAD (%s)" % refs)
+    shutil.rmtree(own(T / "wf-clone2"), ignore_errors=True)
+    subprocess.run(["git", "clone", "-q", "--no-local", "--single-branch", "-b", "main", str(WO), str(T / "wf-clone2")], check=True,
+                   capture_output=True)
+    wf_case(gh_says("repo"))
+    ok(bool(q.eligibility(fin("wf-ci", CI_TIP, repo=T / "wf-clone2"), "laptop", {})),
+       "a host whose token lacks the scope fetches a missing landing tip, and refuses it")
+    shutil.rmtree(own(T / "wf-clone3"), ignore_errors=True)
+    subprocess.run(["git", "clone", "-q", "--no-local", "--single-branch", "-b", "main", str(WO), str(T / "wf-clone3")], check=True,
+                   capture_output=True)
+    wf_case(gh_says("repo, workflow"))
+    ok(q.eligibility(fin("wf-ci", CI_TIP, repo=T / "wf-clone3"), "laptop", {}) is None,
+       "a host whose token has the scope takes a tip it lacks")
+    ok(subprocess.run(["git", "-C", str(T / "wf-clone3"), "cat-file", "-e", CI_TIP + "^{commit}"],
+                      capture_output=True).returncode != 0, "  its clone still lacks the tip: nothing was fetched")
+    gone = dict(fin("wf-gone", "b" * 40, repo=WC))
+    wf_case(gh_says("repo"))
+    ok(q.eligibility(gone, "laptop", {}) is None, "a tip origin cannot give either holds nothing: its push is the judge")
+    real_git_in, fetches = q.git_in, []
+
+    def counting_git_in(wt, *args, **kw):
+        if args and args[0] == "fetch":
+            fetches.append(args)
+        return real_git_in(wt, *args, **kw)
+    wf_case(gh_says("repo"))
+    with patch.object(q, "git_in", counting_git_in):
+        for _ in range(3):
+            q.eligibility(gone, "laptop", {})
+    ok(len([f for f in fetches if "refs/heads/" + branch("wf-gone") in f]) == 1,
+       "  and it is fetched once for the process, however often eligibility asks (%d)" % len(fetches))
+
+    # a clone whose origin/main predates the branch's fork point: main's own workflow commit is no change of the branch
+    shutil.rmtree(own(T / "wf-stale"), ignore_errors=True)
+    wg("checkout", "-q", "main")
+    wg("checkout", "-qb", branch("wf-late"))
+    (WR / "c.txt").write_text("c\n")
+    wg("add", ".")
+    wg("commit", "-qm", "late doc")
+    LATE_TIP = wg("rev-parse", "HEAD")
+    wg("push", "-q", "origin", branch("wf-late"))
+    wg("checkout", "-q", "main")
+    subprocess.run(["git", "clone", "-q", "--no-local", str(WO), str(T / "wf-stale")], check=True, capture_output=True)
+    BASE0 = wg("rev-list", "--max-parents=0", "main")
+    wg("update-ref", "refs/remotes/origin/main", BASE0, cwd=T / "wf-stale")   # the clone saw main before its workflow file
+    late = fin("wf-late", LATE_TIP, repo=T / "wf-stale")
+    wf_case(gh_says("repo"))
+    ok(q.workflow_change(late) is True, "a stale origin/main reads main's workflow commit as the branch's (the cheap read)")
+    ok(q.eligibility(late, "laptop", {}) is None,
+       "  a host lacking the scope judges it again against origin's main now, and takes the branch of docs")
+
+    # a partial clone: the cheap read fetches nothing behind its back, on any host
+    shutil.rmtree(own(T / "wf-partial"), ignore_errors=True)
+    subprocess.run(["git", "-C", str(WO), "config", "uploadpack.allowFilter", "true"], check=True)
+    subprocess.run(["git", "clone", "-q", "--no-local", "--filter=blob:none", "--single-branch", "-b", "main", str(WO),
+                    str(T / "wf-partial")], check=True, capture_output=True)
+    wf_case(gh_says("repo, workflow"))
+    ok(q.workflow_change(fin("wf-ci", CI_TIP, repo=T / "wf-partial")) is None
+       and q.eligibility(fin("wf-ci", CI_TIP, repo=T / "wf-partial"), "laptop", {}) is None,
+       "a partial clone's tip reads unread without the network, and a host with the scope takes it")
+    ok(subprocess.run(["git", "-C", str(T / "wf-partial"), "cat-file", "-e", CI_TIP + "^{commit}"],
+                      capture_output=True, env=dict(os.environ, GIT_NO_LAZY_FETCH="1")).returncode != 0,
+       "  and its clone still lacks the tip: nothing was fetched lazily")
+
+    # a checkout whose git did not answer this pass (repo_check_needs) is not asked again
+    wf_case(gh_says("repo"))
+    q._CHECK_NEEDS[str(WR)] = ([], "git did not answer", 10 ** 12)
+    ok(q.workflow_change(fin("wf-ci", CI_TIP)) is False and q.eligibility(fin("wf-ci", CI_TIP), "laptop", {}) is None,
+       "a checkout whose git did not answer this pass reads no change: no second wait, nothing held")
+    q._CHECK_NEEDS.clear()
+
+    wf_case(gh_says("'gist', 'read:org', 'repo'"))
+    ok(bool(q.eligibility(fin("wf-ci", CI_TIP), "laptop", {})), "scopes in their quoted display form read as scopes")
+    wf_case(gh_says("'repo', 'workflow'"))
+    ok(q.eligibility(fin("wf-ci", CI_TIP), "laptop", {}) is None, "  workflow among them, quoted, is the scope")
+
+    # GitHub's refusal on the entry holds that host for any reader, whatever its gh says
+    wf_case(gh_says(""))
+    ok(bool(q.eligibility(dict(fin("wf-ci", CI_TIP), wf_refused=["laptop"]), "laptop", {}))
+       and q.eligibility(dict(fin("wf-ci", CI_TIP), wf_refused=["laptop"]), "buildbox", {}) is None,
+       "a host GitHub refused a run of this entry on is held from it; another host is not")
+os.environ.pop("WF_GH_OUT", None)
+
+print("  landing-workflow-scope: gh's token is judged only where git pushes with it")
+for name, url, helper, want in (("wf-gh", "https://github.com/acct-a/wf.git", "!gh auth git-credential", True),
+                                ("wf-ssh", "ssh://github.com/acct-a/wf.git", "!gh auth git-credential", False),
+                                ("wf-keychain", "https://github.com/acct-a/wf.git", "osxkeychain", False),
+                                ("wf-nohelper", "https://github.com/acct-a/wf.git", "", False)):
+    d = T / name
+    shutil.rmtree(own(d), ignore_errors=True)
+    subprocess.run(["git", "init", "-q", str(d)], check=True)
+    subprocess.run(["git", "-C", str(d), "remote", "add", "origin", url], check=True)
+    if helper:
+        subprocess.run(["git", "-C", str(d), "config", "credential.https://github.com.helper", helper], check=True)
+    q._WF_REPO.clear()
+    with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}):
+        ok(q.gh_pushes(str(d)) is want, "%s: git pushes with gh's token: %s" % (name, want))
+q._WF_REPO.clear()
+
+print("  landing-workflow-scope: a landing GitHub refused for the token's scope goes back to the queue, its host skipped")
+E, k = claimed("wf-g11", kind="finish", tip=SHA)
+r = finished(E, k, outcome="stopped", gate="G11", pr="", head="", fault=q.WORKFLOW_NEED, line="⚠ step 11 — push refused")
+last = E[k]["history"][-1]
+ok(r == (True, "queued") and E[k]["state"] == "queued" and "laptop" in E[k].get("refused_by", {})
+   and last.get("cls") == "host" and last.get("code") == q.WORKFLOW_NEED,
+   "a workflow-scope stop is the host's: queued again, this host skipped (%s, %s)" % (r, last))
+ok(not any(E[k].get(f) for f in ("outcome", "gate", "line", "park")),
+   "  no stop left on the entry for a same-tip rule to read (%s)" % {f: E[k].get(f) for f in ("outcome", "gate", "line")})
+ok(q.refusal_active(E[k], "laptop", 400) and not q.refusal_active(E[k], "buildbox", 400),
+   "  the host that failed it skips it for a while; another host does not")
+ok(E[k].get("wf_refused") == ["laptop"] and q.workflow_refused_on(E[k], "laptop")
+   and not q.workflow_refused_on(E[k], "buildbox"),
+   "  and GitHub's refusal is on the entry, holding that host past its skip (%s)" % E[k].get("wf_refused"))
+E, k = claimed("wf-g11-pin", kind="finish", tip=SHA)
+E[k]["host"] = "laptop"   # pinned to the host that ran it
+r = finished(E, k, outcome="stopped", gate="G11", pr="", head="", fault=q.WORKFLOW_NEED, line="⚠ step 11 — push refused")
+ok(r == (True, "parked") and E[k]["park"]["code"] == "G11" and "workflow scope" in E[k]["park"]["reason"]
+   and E[k].get("gate") == "G11",
+   "a pinned landing has no other host: parked for the lander, as main parks it, the fault named (%s)" % (r,))
+for fault, what in (("", "no fault"), ("bogus", "a fault the queue does not know")):
+    E, k = claimed("wf-g11-" + (fault or "none"), kind="finish", tip=SHA)
+    r = finished(E, k, outcome="stopped", gate="G11", pr="", head="", fault=fault)
+    ok(r == (True, "parked") and E[k]["park"]["code"] == "G11", "a G11 stop with %s parks for the lander, as before" % what)
+E, k = claimed("wf-launch", kind="finish", tip=SHA)
+ok(finished(E, k, fault=q.WORKFLOW_NEED) == (True, "landing"), "a fault word beside a launch changes nothing")
+
+
+class _WfStore:
+    """cmd_finished's store, enough of it: the view, and the ops it is handed."""
+    offline = False
+
+    def __init__(self, e):
+        self.e, self.ops = e, []
+
+    def view(self):
+        return {self.e["key"]: self.e}, None
+
+    def do(self, ops, msg):
+        self.ops.extend(ops)
+        return ["queued"]
+
+
+st_ = _WfStore(dict(job("wf-cli", kind="finish", tip=SHA, state="running", session="sess-run", lease_n=1)))
+with patch.object(q, "split_qid", return_value=(st_, st_.e["key"])), patch.object(q, "event"), \
+        contextlib.redirect_stdout(io.StringIO()):
+    for fault in (q.WORKFLOW_NEED, "bogus"):
+        q.cmd_finished(argparse.Namespace(qid="fleet:" + st_.e["key"], session="sess-run", outcome="stopped", gate="G11",
+                                          pr="", head="", heads="", job_id=None, lease_n=None, line="", fault=fault), None)
+ok([o.get("fault") for o in st_.ops] == [q.WORKFLOW_NEED, None],
+   "`finished --fault` carries a known fault into the op, and no other word (%s)" % [o.get("fault") for o in st_.ops])
+
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)
