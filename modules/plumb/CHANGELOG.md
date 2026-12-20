@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `trim collect` makes up to three attempts per PR search page on GitHub 5xx responses,
+  with 1- and 2-second backoffs, before leaving the collection unanswered.
+
 - `landing-report OWNER/REPO --since ISO --until ISO [--json]` reports merged PR facts (PRs into the default
   branch GitHub states) and explicitly linked retained Actions attempts. Missing fields, tied timestamps and linkage gaps stay visible; G1–G4 remain
   unknown until replay and direct replacement evidence are added. REST paging rejects repeated run IDs,
