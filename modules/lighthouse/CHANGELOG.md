@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- pr-desk (`ops prs`): `--round` on our own pull request records the fingerprint at the head it rounded (`head=True`, as
+  `settled()` does for an opted-out one), so putting `needs-agent` back on that head after an owner `--round` at a new
+  head runs no second round or post while a stranger's new word still rounds (issue [pr-desk-round-newhead]).
 - reef's third sail, `ci=<floor>-<ceiling>` in a host's `lighthouse/reef` line (reef-ci-runners, 2026-12-01): how many
   of the repo's CI runners a Linux runner host has started, judged on the host's whole load (one fewer while hot, one
   more while cold and a unit is left to start, one change a host every 19 min, in a turn where run and check take no

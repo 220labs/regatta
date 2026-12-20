@@ -733,11 +733,11 @@ def left_alone(pr, rec, fp, sha, go, only):
     return True
 
 
-def judged_fp(pr, entries, us, rec, only):
+def judged_fp(pr, entries, us, rec):
     """The fingerprint a pass judges the pull request by: its own, or the record's where the head term only dropped
     out (head_dropped). The record then stays as it is: no round, a kept reply still posts, and putting the label
-    back on the same head rounds nothing either. The owner's --round judges by it too: it rounds and posts anyway,
-    and recording its own head-less fingerprint there would make the label put back round again."""
+    back on the same head rounds nothing either. The owner's --round on our own pull request records the head it
+    rounded (head=True, in take_round), so putting the label back on that head rounds nothing either."""
     fp = fingerprint(pr, entries, us)
     return rec["fp"] if head_dropped(pr, entries, us, rec, fp) else fp
 
@@ -823,7 +823,7 @@ def prs(o, now=None, dry=False, only=None, say=print):
         except o.Refused as e:
             say("ops prs: %s did not read — %s" % (url, e))
             continue
-        fp = judged_fp(pr, entries, us, rec, only)
+        fp = judged_fp(pr, entries, us, rec)
         sha = (pr.get("head") or {}).get("sha") or ""
         rec["updated"] = item.get("updated_at") or pr.get("updated_at")
         trust = trusted(cfg, us, pr, slug)   # judged now: a kept reply posts with today's trust, never its round's
@@ -1043,17 +1043,19 @@ def take_round(o, cfg, who, url, seen, trust, rec, now, say, save=lambda: None, 
             log(o, url=url, act="round-gave-up", fp=fp, tries=tries, why=why)
         return True
     rec.pop("fail", None)
+    recorded = fingerprint(pr, entries, us, head=True) if only and ours_pr else fp
     if isinstance(rec.get("pending"), dict):   # paid for: this round's answer replaces the kept reply
-        drop_pending(o, url, fp, rec, "the owner's --round answers it" if only else "the owner's go round answers it",
+        drop_pending(o, url, recorded, rec, "the owner's --round answers it" if only else "the owner's go round answers it",
                      say)
     last_sha = rec.get("sha")
-    record_fp(rec, fp, sha, read=False)
+    record_fp(rec, recorded, sha, read=False)
     rec["summary"] = ans["summary"][:300]
     if go:
         rec["go_spent"] = go[0]   # the round that read the go spends it, whatever it decides
     save()
     # a go's round answers the same activity as the round before it: its own marker, or its reply would read as posted
-    did, note, mark, posting = [], "", (fp or ("manual-%d" % now)) + ("-go%s" % go[0] if go else ""), False
+    mark_base = recorded if fp is not None else None
+    did, note, mark, posting = [], "", (mark_base or ("manual-%d" % now)) + ("-go%s" % go[0] if go else ""), False
     try:
         if ans["fix_wanted"]:
             act, note = want_fix(o, cfg, reg, us, key, (slug, n, pr, entries, ours_pr), ans, trust, rec, go,
@@ -1073,11 +1075,11 @@ def take_round(o, cfg, who, url, seen, trust, rec, now, say, save=lambda: None, 
                 rec["pending"] = {"fp": fp, "mark": mark, "reply": ans["reply"], "event": ans["event"], "sha": sha,
                                   "ours_pr": ours_pr, "note": note, "n": 0, "at": now}
                 rec["updated"] = None
-            log(o, url=url, act="post-failed", fp=fp, why=str(e)[:200])
+            log(o, url=url, act="post-failed", fp=recorded, why=str(e)[:200])
     rec["sha"] = sha
     save()
     say("ops prs: %s — %s%s" % (url, ans["summary"][:160], (" [" + "; ".join(did) + "]") if did else ""))
-    log(o, url=url, act="round", fp=fp, did=did, trust=trust, cost_usd=round(cost, 4))
+    log(o, url=url, act="round", fp=recorded, did=did, trust=trust, cost_usd=round(cost, 4))
     return True
 
 
