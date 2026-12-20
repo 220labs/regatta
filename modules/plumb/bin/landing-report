@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Observe merged PRs into the default branch and explicitly linked retained Actions runs; infer no head history.
+landing-report OWNER/REPO --since ISO --until ISO [--json]
+Times require offsets; both window boundaries are inclusive. GitHub reads only.
+"""
+import argparse
+import collections
+from collections.abc import Iterator
+import datetime as dt
+import json
+import re
+import subprocess
+import sys
+from urllib.parse import urlencode, urlsplit
+
+
+def run(argv: list[str]) -> bytes:
+    r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    if r.returncode:
+        raise RuntimeError(r.stderr.decode(errors="replace")[:300] or f"command exited {r.returncode}")
+    return r.stdout
+
+
+def moment(value: str) -> dt.datetime:
+    t = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError("times must include a UTC offset")
+    try:
+        return t.astimezone(dt.timezone.utc)
+    except OverflowError:
+        # argparse turns only ValueError into a usage error; an edge-of-range bound is one too.
+        raise ValueError("time out of range") from None
+
+
+def timestamp(value: str) -> str:
+    return moment(value).isoformat().replace("+00:00", "Z")
+
+
+class GitHub:
+    def __init__(self, slug: str) -> None:
+        self.slug = slug
+        self._base: str | None = None
+
+    def api(self, endpoint: str, **fields: str) -> dict:
+        args = ["gh", "api", endpoint]
+        for key, value in fields.items():
+            args += ["-f", f"{key}={value}"]
+        data = json.loads(run(args))
+        if isinstance(data, dict) and (data.get("errors") or data.get("message")):
+            raise RuntimeError("GitHub returned errors")
+        return data
+
+    def repository(self, body: str) -> dict:
+        query = 'query{repository(owner:%s,name:%s){%s}}' % (*map(json.dumps, self.slug.split("/")), body)
+        return self.api("graphql", query=query)["data"]["repository"]
+
+    def base(self) -> str:
+        # Landings are PRs into the default branch, read from GitHub: a repo whose base is not `main`
+        # would otherwise read as a quiet window (0 landings, exit 0) rather than as unread.
+        if self._base is None:
+            ref = self.repository("defaultBranchRef{name}")["defaultBranchRef"]
+            if not ref or not ref.get("name"):
+                raise RuntimeError("the repository states no default branch")
+            self._base = ref["name"]
+        return self._base
+
+    def connection(self, body: str, key: str) -> Iterator[dict]:
+        cursor, seen = None, set()
+        for _ in range(10000):
+            page = self.repository(body.replace("CURSOR", json.dumps(cursor)))[key]
+            yield from page["nodes"]
+            if not page["pageInfo"]["hasNextPage"]:
+                return
+            cursor = page["pageInfo"]["endCursor"]
+            if not cursor or cursor in seen:
+                raise RuntimeError("GitHub pagination did not advance")
+            seen.add(cursor)
+        raise RuntimeError("GitHub pagination exceeded its bound")
+
+    def pages(self, endpoint: str, key: str, **params: str) -> Iterator[dict]:
+        seen = set()
+        for page in range(1, 10000):
+            data = self.api(f"repos/{self.slug}/{endpoint}?" + urlencode(dict(params, per_page=100, page=page)))
+            if key == "workflow_runs" and data["total_count"] >= 1000:
+                raise RuntimeError("Actions search reaches its 1000-run cap; narrow the reporting window")
+            for row in data[key]:
+                if row["id"] in seen:
+                    raise RuntimeError("GitHub pagination repeated an identity")
+                seen.add(row["id"])
+                yield row
+            if len(data[key]) < 100:
+                return
+        raise RuntimeError("GitHub pagination exceeded its bound")
+
+    def pulls(self, until: str) -> Iterator[dict]:
+        # Creation order is immutable; changing merge/update state cannot move the cursor.
+        body = '''pullRequests(first:100,after:CURSOR,baseRefName:%s,orderBy:{field:CREATED_AT,direction:ASC}){
+          pageInfo{hasNextPage endCursor} nodes{number createdAt mergedAt headRefOid mergeCommit{oid}}}''' % json.dumps(self.base())
+        for p in self.connection(body, "pullRequests"):
+            if moment(p["createdAt"]) > moment(until):
+                return
+            if p["mergedAt"] and moment(p["mergedAt"]) <= moment(until):
+                yield p
+
+    def linked(self, row: dict) -> set[int]:
+        return {p["number"] for p in row.get("pull_requests") or []
+                if urlsplit(p.get("url") or "").path.lower().endswith(
+                    f"/repos/{self.slug}/pulls/{p['number']}".lower())}
+
+
+# A workflow-run object carries no completion clock (probed 2026-12-18), so none is collected.
+FIELDS = ("id", "run_attempt", "head_sha", "event", "status", "conclusion",
+          "created_at", "run_started_at")
+CLOCKS = ("created_at", "run_started_at")
+REASONS = ("missing_linkage", "no_linked_runs", "missing_merge_commit", "missing_observed_head",
+           "after_until", *("missing_" + k for k in FIELDS), *("tied_" + k for k in CLOCKS))
+
+
+def observe(api: GitHub, since: str, until: str) -> dict:
+    pulls = [{**p, "runs": []} for p in api.pulls(until) if moment(p["mergedAt"]) >= moment(since)]
+    selected = {p["number"]: p for p in pulls}
+    unknown, listed = collections.Counter(dict.fromkeys(REASONS, 0)), 0
+    if pulls:
+        start = min((p["createdAt"] for p in pulls), key=moment)
+        for row in api.pages("actions/runs", "workflow_runs", created=start + ".." + until,
+                             exclude_pull_requests="false"):
+            listed += 1
+            numbers = api.linked(row)
+            if not numbers:
+                unknown["missing_linkage"] += 1
+            if not numbers.intersection(selected):
+                continue
+            # A rerun's list row mixes attempt 1's created_at with the newest attempt's other fields,
+            # so every attempt of a rerun, the newest included, is read from its own endpoint.
+            last = row.get("run_attempt") or 1
+            for attempt in range(1, last + 1):
+                r = row if last == 1 else api.api(
+                    f"repos/{api.slug}/actions/runs/{row['id']}/attempts/{attempt}")
+                if r.get("created_at") and moment(r["created_at"]) > moment(until):
+                    unknown["after_until"] += 1
+                    continue
+                linked = api.linked(r)
+                if not linked:
+                    unknown["missing_linkage"] += 1
+                for number in linked.intersection(selected):
+                    selected[number]["runs"].append({k: r.get(k) for k in FIELDS})
+    for p in pulls:
+        unknown["no_linked_runs"] += not p["runs"]
+        unknown["missing_merge_commit"] += not p["mergeCommit"]
+        unknown["missing_observed_head"] += not p["headRefOid"]
+        for key in FIELDS:
+            unknown["missing_" + key] += sum(r[key] is None for r in p["runs"])
+        for key in CLOCKS:
+            times = collections.Counter(moment(r[key]) for r in p["runs"] if r[key])
+            unknown["tied_" + key] += sum(n for n in times.values() if n > 1)
+    return {"base": api.base(), "since": since, "until": until, "landings": len(pulls), "pulls": pulls,
+            "listed_runs": listed, "unknown_counts": dict(unknown),
+            **{g: {"value": "unknown", "reason": "Replay and direct replacement evidence await S7–S10"}
+               for g in ("G1", "G2", "G3", "G4")},
+            "limits": ["headRefOid is observed now, not the head at merge.",
+                       "A run head_sha identifies what it checked, never a push or visit time.",
+                       "Only explicit PR links count; deleted and unlinked runs leave coverage unknown.",
+                       "Run searches span selected PR creation through until; later observations are outside coverage.",
+                       "Runs carry no completion time; updated_at is not one, so none is reported.",
+                       "Attempts created after until are counted as after_until, never reported.",
+                       "Tied counts count observations sharing a timestamp within a PR, not chronology."]}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("slug")
+    parser.add_argument("--since", required=True, type=timestamp)
+    parser.add_argument("--until", required=True, type=timestamp)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    try:
+        if moment(args.since) > moment(args.until) or not re.fullmatch(r"[\w.-]+/[\w.-]+", args.slug):
+            raise ValueError("use OWNER/REPO and since <= until")
+        result = observe(GitHub(args.slug), args.since, args.until)
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            print(f"{args.since} .. {args.until} · {result['landings']} landings into {result['base']}")
+            for key, value in result.items():
+                print(f"{key}: {json.dumps(value)}")
+        return 0
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as e:
+        print(f"landing-report: unread: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

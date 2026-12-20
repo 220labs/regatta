@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { BOARD_EMPTY } from '../regatta';
 
 const ROOT = path.join(__dirname, '..', '..');
 const read = (p: string) => fs.readFileSync(path.join(ROOT, p), 'utf8');
@@ -21,7 +22,7 @@ test('every src module is packaged: .vscodeignore lists its out/*.js', () => {
 test('the contract: id, version, kind, container', () => {
   assert.equal(`${pkg.publisher}.${pkg.name}`, '220labs.regatta');
   assert.equal(pkg.displayName, 'regatta');
-  assert.equal(pkg.version, '0.1.0');
+  assert.equal(pkg.version, '0.1.1');
   assert.deepEqual(pkg.extensionKind, ['workspace']);
   assert.deepEqual(
     pkg.contributes.viewsContainers.activitybar.map((c: { id: string }) => c.id),
@@ -61,8 +62,23 @@ test('every context key the code sets is regatta.*, and every one the manifest r
   const set = new Set([...code.matchAll(/ctx\('([^']+)'/g)].map((m) => m[1]));
   for (const k of set) assert.match(k, /^regatta\./);
   const manifest = JSON.stringify(pkg.contributes);
-  const read_ = new Set([...manifest.matchAll(/\b(regatta\.(?:helm|navigator|found|status|boardStatus|meetingsStatus))\b/g)].map((m) => m[1]));
+  const read_ = new Set([...manifest.matchAll(/\b(regatta\.(?:helm|navigator|found|status|boardStatus|boardUrl|meetingsStatus))\b/g)].map((m) => m[1]));
   for (const k of read_) assert.ok(set.has(k), `${k} is read in package.json but never set`);
+});
+
+test('the published-board action shows only when helm answers and a board URL is known', () => {
+  const title = pkg.contributes.menus['view/title'].find((m: { command: string }) => m.command === 'regatta.board.openPublished');
+  assert.ok(title, 'regatta.board.openPublished has a view/title entry');
+  assert.equal(title.when, 'view == regatta.board && regatta.helm && regatta.boardUrl');
+  const palette = pkg.contributes.menus.commandPalette.find((m: { command: string }) => m.command === 'regatta.board.openPublished');
+  assert.ok(palette, 'regatta.board.openPublished has a commandPalette entry');
+  assert.equal(palette.when, 'regatta.helm && regatta.boardUrl');
+});
+
+test("the board's empty welcome says what the view's message says beside the link row", () => {
+  const w = pkg.contributes.viewsWelcome.find((v: { when: string }) => v.when === "regatta.boardStatus == 'empty'");
+  assert.ok(w, 'an empty-board welcome');
+  assert.equal(w.contents, BOARD_EMPTY);
 });
 
 test('the walkthrough the Add command opens exists', () => {

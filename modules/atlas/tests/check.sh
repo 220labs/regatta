@@ -6,7 +6,7 @@
 set -u
 D="$(cd "$(dirname "$0")" && pwd)"
 rc=0
-for s in docs-index routine atlas knowledge-home; do
+for s in docs-index routine atlas knowledge-home layer-check; do
   echo "== $s"
   bash "$D/$s.sh" || rc=1
 done

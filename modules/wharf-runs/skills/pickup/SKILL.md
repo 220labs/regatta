@@ -37,8 +37,11 @@ session id in the description is exact.
   description = `PR #N · last here <when> · "<session title>"`. With more than four
   plausible, print the whole list first, numbered as above, so "Other: 6" works. Then stop.
 - **None fits** → `pickup list --all` (the other repos in `repos.json`), the `not open`
-  line (pickable by name; `open` refuses only a launched one), and the repo's `TODO.md` —
-  `/evacuate` leaves unfinished work there. Still nothing: say so, show the list, stop.
+  line (pickable by name; `open` refuses only a launched one), the repo's `TODO.md`
+  (`/evacuate` leaves non-defect leftovers there), and, where `<todo-md> route <repo>`
+  (`<todo-md>` from `regatta which todo-md`) prints `issues <dest>` (exit 0), `<dest>`'s open
+  `bug` issues for `<repo>` (`Repo: <key>`, or title `<repo>: …`, cited `issue [<key>]`).
+  Still nothing: say so, show the list, stop.
 
 ## 2. Before handing it over
 
@@ -122,8 +125,9 @@ TERMINAL.` (`→ window`: from a terminal, a plain shell, or when the notes say 
 
 ## Never
 
-- Seed from here: a follow-up this pickup turns up is `/todo handoff`, in the session that
-  works on it.
+- Seed from here: a follow-up this pickup turns up goes through `/todo`, in the session that
+  works on it (`/todo handoff` when it earns its own session, else `todo-md route`: `todo-md file`
+  for a confirmed defect where filing is on, `TODO.md` otherwise).
 - Reopen a session that is running: two processes on one transcript interleave their writes.
   `open` refuses; do not route around it with `claude --resume`.
 - `claude --resume` a session `open` stopped on (exit 3) to skip the choice: the choice is

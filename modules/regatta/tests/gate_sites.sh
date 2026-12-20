@@ -6,6 +6,7 @@
 # empty config dir with every GATE_* variable cleared, so only the table beside the gate answers. An `off` row is a
 # row. Reads the tree; writes only a scratch folder. check.sh runs it, as it runs classes.sh.
 #   bash modules/regatta/tests/gate_sites.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
 set -u
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
@@ -13,7 +14,8 @@ W="$M/tests/gate_sites.py"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails+1)); fi; }
+# local check(): prints multi-line got/want on failure (kept as variant of suite.sh)
+check() { broke check "$@" && { fails=$((fails+1)); return; }; if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails+1)); fi; }
 walk() { python3 -I "$W" "$@" 2>&1; }
 
 echo "the walk, on a made-up tree"
@@ -52,6 +54,14 @@ from importlib.machinery import SourceFileLoader
 gate = SourceFileLoader("gate", "x").load_module()
 ROW = ("loader.tuple", 1)
 PY
+cat > "$F/modules/b/hooks/coreload.py" <<'PY'
+gate = common.load_source("gate", os.path.join(CORE_HOOKS, "..", "bin", "gate"))
+ROW = ("core.tuple", 1)
+PY
+cat > "$F/modules/b/hooks/corefb.py" <<'PY'
+gate = _core_load("gate", os.path.join(CORE_HOOKS, "..", "bin", "gate"))
+ROW = ("corefb.tuple", 1)
+PY
 cat > "$F/modules/b/hooks/pathload.py" <<'PY'
 G = P / "bin" / "gate"
 ROW = ("path.tuple", 1)
@@ -66,7 +76,7 @@ resolve("tests.site")
 PY
 printf '#!/bin/sh\necho gate.resolve\\(\\"shell.site\\"\\)\n' > "$F/modules/a/bin/script"
 printf 'resolve("gate.itself")\n' > "$F/modules/regatta/bin/gate"
-check "$(walk scan "$F" | cut -f1 | tr '\n' ' ')" "bare.site const.site dq.site gen.site loader.tuple path.tuple review.site shadow.site sq.site tool.tuple tuple.site wrap.site " \
+check "$(walk scan "$F" | cut -f1 | tr '\n' ' ')" "bare.site const.site core.tuple corefb.tuple dq.site gen.site loader.tuple path.tuple review.site shadow.site sq.site tool.tuple tuple.site wrap.site " \
   "calls (either quote, attribute or bare), constants, and tuples where the gate is loaded, sorted: no comment, docstring, f-string, string, example, file name, tests, shell script or the gate itself"
 check "$(walk scan "$F" | grep -c 'lib.tuple')" 0 "  a tuple in a file that does not load the gate is no site"
 check "$(walk scan "$F" | grep '^dq.site' | cut -f2)" "modules/a/bin/tool:9" "  a site is reported at its call line"

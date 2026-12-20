@@ -50,7 +50,7 @@ MACHINE_STARTS = (
     ("dispatch", r"You are an unattended session started by dispatch on "),   # wharf-runs' dispatch, a run's brief
     ("dispatch", r"reply with the single word ok\s*$"),                       # dispatch --probe's whole prompt
     ("dispatch-rc", r"dispatch-rc watcher: your last turn ended on an API error \("),   # its NUDGE_FRAME
-    ("hail", r"HAIL (event|report|ask) from [^\n]{1,120}? — "),               # hail's frame (KINDS)
+    ("hail", r"HAIL (event|report|ask|moved) from [^\n]{1,120}? — "),         # hail's frame (KINDS)
     ("clock", r"Run this one command with the Bash tool, in the foreground, and do nothing else; "),   # PROMPT_HEAD
     ("autofinish", r"/finish\s+[^-\s]\S*\s+--unattended\b"),                  # autofinish-run's finish_prompt: a branch first
     ("pickup", r"/pickup\s+'[^'\s]+'"),                                      # a pickup tab's prefill: the quoted branch

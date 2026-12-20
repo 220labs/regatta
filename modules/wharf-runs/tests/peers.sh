@@ -4,11 +4,11 @@
 # lighthouse's account, plumb's tier_check and helm are all absent. Scratch paths only.
 #   bash modules/wharf-runs/tests/peers.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 M="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has()   { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:300}]"; fails=$((fails+1));; esac; }
+has()   { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:300}]"; fails=$((fails+1));; esac; }
 mkdir -p "$T/tree/.claude-plugin" "$T/tree/modules" "$T/cfg" "$T/claude" "$T/home"; : > "$T/tree/.claude-plugin/marketplace.json"
 cp -R "$M/../regatta" "$T/tree/modules/regatta"; cp -R "$M/../wharf" "$T/tree/modules/wharf"; cp -R "$M" "$T/tree/modules/wharf-runs"
 R="$T/tree/modules/wharf-runs"
@@ -31,12 +31,88 @@ try:
 except m.Stop as e:
     print(e)')" "--account claude-x: no account tool here (lighthouse is not installed) — nothing was opened" \
       "  --account LABEL without it: refused, said so"
+check "$(load pickup 'import sys, types
+name = "claude/laptop/2026-01-01-old-peer"
+b = types.SimpleNamespace(local="tip", remote=None, tips=["tip"])
+writes = []
+older = types.SimpleNamespace(
+    collect=lambda root: {name: b}, target=lambda root, main: "main",
+    out=lambda *args: "base", prove=lambda *args: None, probably=lambda *args: None,
+    carried=lambda *args: "old carrier hint", archive=lambda *args: writes.append(args))
+sys.modules["branches"] = older
+for label, call in (("review", lambda: m.review_lines("/fixture", "main", name)),
+                    ("archive", lambda: m.cmd_archive("/fixture", "main", name, True))):
+    try:
+        call()
+    except m.Stop as e:
+        print(label, e.code, str(e))
+print("writes", len(writes))
+older.carried_hint = lambda *args: "shared carrier hint"
+print("current peer", m.carried_hint("/fixture", name, b, "main"))')" \
+      "review 1 wharf's branches helper predates shared archive hints — update the wharf plugin
+archive 1 wharf's branches helper predates shared archive hints — update the wharf plugin
+writes 0
+current peer shared carrier hint" \
+      "pickup with older wharf: review and archive stop cleanly before writes; a current peer delegates"
 check "$(load autofinish-run 'import os; os.environ.pop("CLAUDE_CONFIG_DIR", None); print(m.ACCOUNT, m.account_pick(type("T", (), {"primary": "/x"})()))')" \
       "None (None, None, 'no account tool (lighthouse not installed) — the login this run was started with')" \
       "G12: autofinish-run with no account tool keeps the login it was started with"
 check "$(load autofinish 'print(m.memo_status("/tmp", "x.md"), m.account("pick")[0])')" "None None" \
       "  autofinish: no keel, no D-list verdict; no account, no pick — neither raises"
 check "$(load autofinish 'print(m.default_week())')" "(False, None)" "  …and no tier_check: the week reads as not tight"
+check "$(load autofinish 'print(m._read_landing_mode("claude/x/2026-11-01-a", mode_hint="yolo"), m._read_landing_mode("claude/x/2026-11-01-a"))')" \
+      "('yolo', \"the run's mode hint\", False) ('default', 'the default', False)" \
+      "  …and no helm: _read_landing_mode keeps mode_hint or default, never unreadable"
+
+check "$(load build-review 'import contextlib, io, os, subprocess
+from pathlib import Path
+from unittest.mock import patch
+root = Path(os.environ["HOME"]).parent
+repo = root / "park-repo"
+repo.mkdir()
+ident = root / "park-gitconfig"
+ident.write_text("[user]\nname = test\nemail = test" + chr(64) + "example.invalid\n")
+os.environ["GIT_CONFIG_GLOBAL"] = str(ident)
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+def g(*args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+g("init", "-q", "-b", "main")
+branch = "claude/laptop/2026-12-14-park"
+g("checkout", "-q", "-b", branch)
+brief = repo / "docs/handoff/2026-12-14-park.md"
+brief.parent.mkdir(parents=True)
+brief.write_text("# Build park\n\nTask: repair the change.\n")
+g("add", ".")
+g("commit", "-qm", "brief")
+calls = root / "park-dispatch.calls"
+dispatch = root / "park-dispatch"
+dispatch.write_text("#!/bin/sh\nprintf started >> " + str(calls) + "\n")
+dispatch.chmod(0o755)
+def record(session):
+    return dict(branch=branch, session=session, ended="today", outcome="cap", rounds=[])
+out, err = io.StringIO(), io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+        patch.object(m, "parks_since", return_value=(0, None)), \
+        patch.object(m, "session_parked", return_value=False), \
+        patch.object(m, "append", return_value=("park-sha", None)), \
+        patch.object(m, "park_tool", return_value=str(dispatch)):
+    d = record("first")
+    assert m.park(str(repo), d, branch, "demo", "first") == 0
+assert d["parked"]["road"] == "fix-round", out.getvalue() + err.getvalue()
+assert calls.read_text() == "started"
+assert "## Build fix round" in brief.read_text()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+        patch.object(m, "parks_since", return_value=(m.PARK_ROUNDS, None)):
+    d = record("second")
+    assert m.park(str(repo), d, branch, "demo", "second") == 0
+assert d["parked"]["road"] == "ask"
+assert "stop doc: no course" in err.getvalue(), err.getvalue()
+assert "no D-item written" in err.getvalue(), err.getvalue()
+assert calls.read_text() == "started"
+assert "➤ Answer:" not in brief.read_text()
+print("fix round dispatched once; absent Keel explicitly holds owner question")')" \
+      "fix round dispatched once; absent Keel explicitly holds owner question" \
+      "build-review park without keel dispatches an ordinary round and reports the missing owner-question peer"
 
 echo "G22: dispatch with no helm — its lookup (the prompt case is test_dispatch.sh's)"
 mkdir -p "$T/stub"; printf '#!/bin/sh\necho "$*" >> "%s/claude.calls"\n' "$T" > "$T/stub/claude"; chmod +x "$T/stub/claude"
@@ -49,6 +125,8 @@ for t in autofinish autofinish-run pickup wharf; do
   out=$(E python3 "$T/alone/modules/wharf-runs/bin/$t" --help 2>&1); rc=$?
   check "$rc $(printf '%s' "$out" | grep -c Traceback)" "2 0" "$t without the core: exit 2, no traceback"
 done
+out=$(E python3 "$T/alone/modules/wharf-runs/libexec/tidy" --help 2>&1); rc=$?
+check "$rc $(printf '%s' "$out" | grep -c Traceback)" "2 0" "tidy without the core: exit 2, no traceback"
 out=$(E bash "$T/alone/modules/wharf-runs/bin/dispatch" --status 2>&1); rc=$?
 check "$rc" "2" "dispatch without the core: exit 2"
 has "$out" "the regatta core is missing" "  saying so"

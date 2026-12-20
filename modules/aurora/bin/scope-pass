@@ -85,20 +85,30 @@ confidential scope with no word list is not ready: an empty file (comments only)
 deliberate "none". An open scope is read whole by the global dream anyway, so check passes it. An
 unreadable registry fails closed (exit 2).
 
-**check on a brief** (confidential-reach S5, outward D4 B: the scan and a Claude judge, no person's
-yes): FILE is any text about to leave the node, a seed's brief above all (`pickup seed --from`, its one
+**check on a brief** (confidential-reach S5, outward D4 B: the scan and a Claude judge; the owner's yes
+over the judge's leak since scope-judge-override, 2026-11-19, given in `pickup seed --from`, never here): FILE is any text about to leave the node, a seed's brief above all (`pickup seed --from`, its one
 caller). The scan is the one above; a confidential scope with no word list exits 2 here too, as
 `where` calls it not ready, since a scan without the node's names passes them. `--judge` then asks the
 core's gate, site `scope.brief` (kind classify, provider `claude`: any other vendor needs the owner's
 quote, bin/jev's confidential()), whether the text carries anything of the node the names miss — a
-client's city, a domain, a figure; probe 4 of the design caught one Sonnet the scan passed. Only a
-clean scan reaches it: a hit is a refusal already, and the judge never sees what the scan refused.
+client's city, a domain, a figure; probe 4 of the design caught one Sonnet the scan passed. The judge
+is told who the owner is and what the fleet's hosts and logins are called here (fleet_context, from the
+config dir): the owner and the fleet are the owner's own tooling, never the client, so a brief about them
+passes, and a client's data in the fleet's words does not (seed-from-scope, 2026-11-11). A `~` before a
+digit (an approximate number) is no path, and a `~word` with no home folder behind it is judged by its parts
+alone, never against the cwd. Only a clean scan reaches it: a hit is a refusal already, and the judge never sees what the scan refused.
 A missing row, an `off` one, a refused vendor or a bad reply is exit 2, never a pass. `--json`
-prints {file (its base name), sha256, scope, scan, hits, judge, site, provider, model, cost_usd, time, error} — the
+prints {file (its base name), sha256, scope, scan, hits, judge, reason, site, provider, model, cost_usd, time, error} — the
 sha256 of the bytes judged, so a caller proves it recorded the text it sends. The object names no
 term, the scope's own name included (`scope` is the core's scope_marker() of a confidential one): the
 caller writes it into an open repo; the lines naming each hit go to stderr. Under --judge the scan
 refuses the scope's own name too, which the pass's draft may carry (its heading does).
+The judge gives a one-line `reason` with its label (scope-judge-override, 2026-11-19), said on stderr and
+in the JSON; a reason the scan refuses is withheld from the JSON. The brief judge's context names the
+owner's own fleet (fleet_names: wharf-runs/ssh, this host, lighthouse/hosts and the message peers less every
+confidential scope's yard and node, the registry's `hosts` and `berths`, each name
+the scan passes) as clean, beside private addresses and OS and tool errors in its question. A `leak` may be
+overruled by the owner's own word, in `pickup seed --from --override` (its caller), never here.
 
 **record** is the export gate (Evolve S2, docs/self-improvement-scope-pass-2026-10-30.md): fence
 before open (resolve() reads the registry once, fails closed), scan, judge, exact-byte receipt.
@@ -175,6 +185,12 @@ SITE = "scope.brief"   # the gate's row for the judge (check --judge)
 # item names its owner (the sessions that made the text, the scan's or fence's refusals), as a bare
 # "hits", "timings" or "settings" would also clear a client's traffic, batch window or config key (the
 # landing review, 2026-11-05: the bench's l12-l15). A client's figures stay a leak, however framed.
+# The owner and the fleet are not the client (seed-from-scope, 2026-11-11): the judge refused every part of a
+# brief about the fleet's own tooling that held the owner's first name, a path under the owner's home folder,
+# a login being signed in on both Macs, or a line saying the text holds nothing of any client, while the same
+# parts with "the owner" passed. So the clean list names the owner, their home folder and the fleet's own hosts,
+# logins, logs and code, and a brief's judge is told those names as this host reads them (fleet_context: the
+# config's, never this public text); a client's data framed in the fleet's nouns stays a leak (the bench's l16-l18).
 JUDGE_CONTEXT = (
     "A confidential project's session is about to send this text out: it becomes a brief committed to "
     "an open repository, read by a session that must learn nothing about the confidential project. A "
@@ -188,10 +204,28 @@ JUDGE_ASK = (
     "engineering task, counts of the agent sessions, transcripts and tool calls that made this text and "
     "of the scan's or the fence's own refusals or hits, how long those sessions' steps took and when they "
     "ran, a decision's letter, the names of public tools and of their public settings, a public library "
-    "or standard, a file path in the open repository and made-up example values are clean; the client's "
-    "own figures, timings, dates and settings (their revenue, prices, count of users, accounts, customers "
-    "or patients, their traffic, their schedules, their system's internals) are not, however the text "
-    "frames them.")
+    "or standard, a file path in the open repository and made-up example values are clean. So is the "
+    "agent fleet itself, which is the owner's own tooling and home infrastructure and not the confidential "
+    "project's client: the owner who runs these sessions, by name or as the owner, and paths under the "
+    "owner's home folder; the owner's machines by the host names the context lists and the agents and "
+    "runners on them; the fleet's logins (their labels, which is signed in where, a login's limits), its "
+    "logs, queue, scripts, code, settings and registry; private network addresses (10.x, 172.16-31.x, "
+    "192.168.x, 100.64-127.x, localhost); the kind and wording of an operating-system or tool error "
+    "(permission denied, connection refused), never the data such an error quotes; a `confidential:` "
+    "marker that stands for a scope; and a line that says what the text is or is not about, which is no "
+    "evidence either way. The client's own figures, timings, dates and settings (their revenue, prices, "
+    "count of users, accounts, customers or patients, their traffic, their schedules, their system's "
+    "internals) are not, however the text frames them, nor is a client's person, domain, address or data "
+    "put in the fleet's words (a client's records in a fleet log, a client's staff named beside the owner).")
+# The owner's own fleet, named to the brief judge (scope-judge-override, 2026-11-19): a confidential session's
+# seed of plain fleet work (one laptop added to some `berths` lists) was judged `leak` twice with no reason, as
+# the judge could not tell the owner's host names from a client's. The names come from the overlay, never from
+# this public file: wharf-runs/ssh's peers and aliases, this host's name, and every `hosts` and `berths` list
+# in the registry. A name the node's own scan would refuse never reaches the list (fleet_names): a host named
+# after a client stays the scan's, and the judge is never told it is clean. fleet_context says them in this
+# sentence, beside the owner, the home folder, lighthouse's hosts and the logins (seed-from-scope).
+FLEET_CONTEXT = ("The owner's own machines, which are fleet and home infrastructure and never the "
+                 "confidential project's, go by these host names: {names}.")
 JUDGE_LABELS = {
     "clean": "nothing in it identifies or describes the confidential project, its clients, people or data",
     "leak": "it carries something specific to the confidential project, its clients, people or data",
@@ -216,7 +250,11 @@ HELD_RECEIPT = "-receipt-held.json"   # a held or failed receipt beside a comple
 # the draft's heading, as the section writes it (`# Upstream — <scope> — <day> (<U> lines)`) or already safe
 UP_HEAD = re.compile(r"^# Upstream — (?:.*? — )?(\d{4}-\d{2}-\d{2})(.*)$")
 LOG_KEY = "- {day} evolve --scope {scope}:"   # the vault's log line: a word after it, never a count
-PATHLIKE = re.compile(r"(?:~|/)[^\s`'\"()<>\[\]{},;|]+")
+# A `~` followed by a digit is an approximate number ("about line 3820" written with a tilde), never a path:
+# the scan refused 12 such hits on one brief (seed-from-scope, 2026-11-11). hits_in also drops a `~word` the
+# home lookup leaves relative (no such login), which scope_match's realpath would resolve against the cwd —
+# the scope's own checkout, in a session there.
+PATHLIKE = re.compile(r"(?:~(?![0-9])|/)[^\s`'\"()<>\[\]{},;|]+")
 
 
 def die(msg, code=1):
@@ -475,7 +513,17 @@ def hits_in(info, text, own_name=False, strict=True):
     out = names(info, ts, flat, starts, own_name, strict)
     for n, line in enumerate(lines, 1):   # a path holds no whitespace: a line at a time, off the clock
         for p in PATHLIKE.findall(line):
-            if match(p.rstrip(".:")):
+            q = p   # what is matched; the hit names p, the text as written
+            if p.startswith("~"):
+                try:
+                    homed = os.path.isabs(os.path.expanduser(p))
+                except (ValueError, OSError):   # a NUL in the login part: no home, never a traceback
+                    homed = False
+                if not homed:
+                    # `~about`, `~acct-a/…`: no home folder behind it, so judged by its parts alone (the slug rule),
+                    # rooted at `/` so scope_match's realpath never resolves it against the cwd (PATHLIKE's note)
+                    q = "/" + p
+            if match(q.rstrip(".:")):
                 out.append((n, "path", p))
     return sorted(out, key=lambda h: h[0])   # stable: per line, the names before the paths
 
@@ -606,26 +654,292 @@ def cmd_where(info, why):
     return 1 if why else 0
 
 
+FLEET_MAX = 40   # names told to the judge: enough for a fleet, never a prompt the config could balloon
+
+
+def fleet_context(info):
+    """(context, names): JUDGE_CONTEXT plus who the owner is and what the fleet is called on this host, so the
+    brief judge can tell the owner and the fleet's own tooling (clean, JUDGE_ASK) from a client's people and
+    systems, and the names it said (cmd_check withholds a reason naming one the text never held). The owner's
+    names (`regatta/owner`, `keel/owner-viewers`), the home folder, the owner's hosts (fleet_names, the
+    scope-judge-override's reader, and `lighthouse/hosts` but for a name only a confidential scope keeps,
+    fleet_held) and the fleet's logins (lighthouse's accounts.json: each row's label and home, but for a
+    confidential scope's `login` and another tenant's seats, tenant_held; a tenancy that will not read tells no
+    login). Read here from the config dir, never written in this public file. A name the scan's terms hit is left
+    out, the home folder included: the judge is never told a word of the node is clean (the scan refuses it first
+    anyway). A word list that will not read, or a pattern past the scan's clock on these names, tells the judge
+    none of them (JUDGE_CONTEXT alone). Never raises."""
+    def first(lines):
+        return [l.split()[0] for l in (lines or []) if l.strip() and not l.lstrip().startswith("#")]
+    # the owner's whole line, as every other reader of the key takes it (a full name: round 2's item 10)
+    owner = [" ".join(common.config_lines("regatta/owner") or []).strip()] + [l.strip() for l in (common.config_lines("keel/owner-viewers") or []) if l.strip()]
+    named = fleet_names(info)
+    held = fleet_held()   # None: a registry that will not read tells only fleet_names' hosts, and no login
+    hosts = sorted(set(named) | ({h for h in first(common.config_lines("lighthouse/hosts")) if h.lower() not in held}
+                                 if held is not None else set()))
+    logins = []
+    # another tenant's seats (lighthouse's tenancy) are never the fleet's own; a tenancy that will not read tells none
+    others = tenant_held()
+    try:
+        f = Path(os.environ.get("ACCOUNTS_FILE") or common.CONFIG / "lighthouse" / "accounts.json")
+        for a in json.loads(f.read_text(encoding="utf-8")).get("accounts") or []:
+            # a login a confidential scope runs on (its `login`) is that scope's, never the owner's fleet's
+            if (isinstance(a, dict) and held is not None and others is not None
+                    and str(a.get("label")).lower() not in held | others):
+                logins += [str(a[k]) for k in ("label", "home") if isinstance(a.get(k), str) and a[k].strip()]
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        rxs = [rx for _, _, rx in terms(info, own_name=True, strict=False)] if info.get("confidential") else []
+    except WordsError:   # a list that will not read: tell the judge nothing rather than names unfiltered
+        return JUDGE_CONTEXT, []
+
+    def keep(xs):
+        out = []
+        for x in xs:
+            x = " ".join(str(x).split())[:80]
+            if x and x not in out and not any(rx.search(x) for rx in rxs):
+                out.append(x)
+        return out
+    try:   # the owner's `re:` patterns may backtrack: on the scan's clock, as names() runs them
+        with clock(scan_limit()):
+            # the home folder too: a run's user named after the scope or a listed word (its own node) is no owner's home
+            owner, hosts, logins, home = keep(owner), keep(hosts), keep(logins), keep([str(Path.home())])
+    except _ScanLate:
+        return JUDGE_CONTEXT, []
+    budget = FLEET_MAX
+    owner, budget = owner[:budget], budget - len(owner[:budget])
+    hosts, budget = hosts[:budget], budget - len(hosts[:budget])
+    logins = logins[:budget]
+    said = [f"The owner's home folder is {home[0]} (also written ~)."] if home else []
+    if owner:
+        said.insert(0, "The owner who runs these agent sessions is named " + ", ".join(owner) + ".")
+    if hosts:
+        said.append(FLEET_CONTEXT.format(names=", ".join(hosts)))
+    if logins:
+        said.append("The fleet's own logins are " + ", ".join(logins) + ".")
+    if not said:
+        return JUDGE_CONTEXT, []
+    return JUDGE_CONTEXT + " " + " ".join(said), owner + hosts + logins + home
+
+
 def judge(info, text, site=SITE, context=JUDGE_CONTEXT, ask=JUDGE_ASK):
     """(verdict, details) from the gate's SITE row (scope.brief for check --judge, scope.upstream for
     record): "clean" | "leak" | "error" (with its reason). Loaded from the core's bin/gate (one reader of
     the table); any failure is "error", never a pass."""
     gate_bin = Path(find_core.hooks()).parent / "bin" / "gate"
-    d = {"site": site, "provider": None, "model": None, "cost_usd": None}
+    d = {"site": site, "provider": None, "model": None, "cost_usd": None, "reason": None}
     try:
-        from importlib.machinery import SourceFileLoader
-        gate = SourceFileLoader("gate", str(gate_bin)).load_module()
-        r = gate.classify(site, {"text": text}, ask, JUDGE_LABELS, context=context,
-                          source=info["anchor-name"] or (info["members"] or ["?"])[0], caller=PROG)
+        gate = common.load_source("gate", str(gate_bin))
+        kw = dict(context=context, source=info["anchor-name"] or (info["members"] or ["?"])[0], caller=PROG)
+        try:
+            r = gate.classify(site, {"text": text}, ask, JUDGE_LABELS, reason=True, **kw)
+        except TypeError:   # a core gate from before `reason` (a module ahead of its core): judge without one
+            r = gate.classify(site, {"text": text}, ask, JUDGE_LABELS, **kw)
     except Exception as e:   # GateError (a missing or off row, a refused vendor, a bad reply), or a missing core
         return "error", {**d, "error": str(e)[:300]}
     if r is None:   # off + skip: no judgment is no pass
         return "error", {**d, "error": f"the gate's {site} row is off (when_off: skip) — no judge, no pass"}
     d.update(provider=r.get("provider"), model=r.get("model"), cost_usd=r.get("cost_usd"))
-    label = ((r.get("items") or {}).get("text") or {}).get("label")
+    item = (r.get("items") or {}).get("text") or {}
+    label = item.get("label")
     if label not in JUDGE_LABELS:
         return "error", {**d, "error": f"the judge gave no listed label ({label!r})"}
+    d["reason"] = item.get("reason")   # one line why (the gate's reason=True); None from an older gate or reply
     return label, d
+
+
+def _message_peers():
+    """wharf-runs' message_peers module, loaded once by the core's one loader of a peer's file; None where it is not
+    installed or will not load."""
+    path = common.tool("message_peers.py")
+    if not path:
+        return None
+    try:
+        return common.load_source("scope_pass_message_peers", path)
+    except (ImportError, SyntaxError, OSError):
+        return None
+
+
+def fleet_blocked(reg):
+    """The hosts no judge's context may call the owner's, lower-cased: every confidential scope's yard and own node
+    (wharf-runs' blocked_hosts) and the hosts only a confidential scope names (confidential_only). None where the
+    reader is not installed or cannot tell them; each caller then tells no host it would have filtered."""
+    mp = _message_peers()
+    if mp is None:
+        return None
+    try:
+        blocked = mp.blocked_hosts(common, reg)
+        if blocked is None:
+            return None
+        return {str(h).lower() for h in blocked} | confidential_only(reg)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def fleet_hosts(reg):
+    """The fleet the registry's host policy leaves an open repo to once the open scopes drop their `hosts` and `berths`
+    (the core's repo_host_policy: no list is the whole fleet), which those lists alone no longer name
+    (scope-hosts-readers): `lighthouse/hosts`' lines and wharf-runs' message peers (its configured aliases, its node
+    folders and the fresh rows of the fleet's hosts ref), less every confidential scope's yard and own node, as
+    message_peers blocks them, so a client's node is never called the owner's. Nothing where wharf-runs' reader is not
+    installed or cannot tell the blocked hosts: the context is a help to the judge, never a pass."""
+    mp = _message_peers()
+    blocked = fleet_blocked(reg)
+    if mp is None or blocked is None:
+        return set()
+    try:
+        here = (common.host_name() or "").lower()
+        out = {h.strip() for h in common.config_lines("lighthouse/hosts") or [] if h.strip().lower() not in blocked}
+        out |= {h for h in mp.message_peers(common, here) if isinstance(h, str) and h.lower() not in blocked}
+        return out
+    except (ImportError, SyntaxError, OSError, AttributeError, TypeError, ValueError):
+        return set()   # a reader that fails names no host; the judge is asked all the same
+
+
+def _registry_lists(reg):
+    """(open names, confidential names), lower-cased: the `hosts` and `berths` lists (and a confidential scope's
+    `yard`) of every scope and repo, split by whether a confidential scope takes it, by the core's own rule
+    (entry_takes: a key, a glob, an absolute path)."""
+    repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
+    scopes = reg.get("scopes") if isinstance(reg.get("scopes"), dict) else {}
+    conf = {n: s for n, s in scopes.items() if isinstance(s, dict) and s.get("confidential") is True}
+    entries = [m for s in conf.values() for m in (s.get("repos") if isinstance(s.get("repos"), list) else [])
+               if isinstance(m, str)]
+    taken = {k for k in repos if any(common.entry_takes(m, k) for m in entries)}
+
+    def names(ents, yard=False):
+        out = set()
+        for ent in ents:
+            if not isinstance(ent, dict):
+                continue
+            for k in ("hosts", "berths"):
+                lst = ent.get(k)
+                if isinstance(lst, list):
+                    out.update(x.strip().lower() for x in lst if isinstance(x, str) and x.strip())
+            if yard and isinstance(ent.get("yard"), str) and ent["yard"].strip():
+                out.add(ent["yard"].strip().lower())
+        return out
+    opened = names([s for n, s in scopes.items() if n not in conf] + [e for k, e in repos.items() if k not in taken])
+    closed = names(list(conf.values()) + [e for k, e in repos.items() if k in taken], yard=True)
+    return opened, closed
+
+
+def confidential_only(reg):
+    """The hosts only a confidential scope or its repos name (its berths, its yard, its repos' `hosts`), which no open
+    scope or open repo names: a client's own VM that `lighthouse/hosts` or a fleet row also lists is never called the
+    owner's in the judge's context (the landing review of scope-hosts-readers)."""
+    opened, closed = _registry_lists(reg)
+    return closed - opened
+
+
+def fleet_held():
+    """The host and login names a confidential scope keeps: its `hosts`, `berths`, `yard` and `login`, and the
+    `hosts` and `berths` of each repo it takes (entry_takes, as fleet_names), and its own node's peer (the core's
+    nodes_here), lower-cased. fleet_context drops these from what
+    `lighthouse/hosts` and the accounts file add unless an open list names them too, so neither re-admits a host
+    or login fleet_names leaves out (round 3's item 3). None where the registry will not read: then only
+    fleet_names' own hosts are told."""
+    reg, torn = common.read_registry()
+    if torn or not isinstance(reg, dict):
+        return None
+    repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
+    scopes = reg.get("scopes") if isinstance(reg.get("scopes"), dict) else {}
+    held = set()
+    for s in scopes.values():
+        if not (isinstance(s, dict) and s.get("confidential") is True):
+            continue
+        ents = [m for m in (s.get("repos") if isinstance(s.get("repos"), list) else []) if isinstance(m, str)]
+        for ent in [s] + [e for k, e in repos.items() if any(common.entry_takes(m, k) for m in ents)]:
+            if not isinstance(ent, dict):
+                continue
+            for k in ("hosts", "berths"):
+                if isinstance(ent.get(k), list):
+                    held.update(x for x in ent[k] if isinstance(x, str))
+            for k in ("yard", "login"):
+                if isinstance(ent.get(k), str):
+                    held.add(ent[k])
+    # a confidential scope's own node need not be in its entry (round 4's item 11): told by fleet_blocked, the one
+    # reader main's fleet_hosts takes too (a held node folder, an unsynced scope's folder, `<scope>-agent`); nodes
+    # that cannot be told are a registry that will not read: only fleet_names' hosts
+    blocked = fleet_blocked(reg)
+    if blocked is None:
+        return None
+    held.update(blocked)
+    return {h.lower() for h in held}   # host names compare case-blind, as the core's yard readers do
+
+
+def tenant_held():
+    """The login labels lighthouse's tenancy gives a tenant other than the owner's (the core's
+    builder_tenancy_refusal: the owner tenant is the one whose repos hold `lighthouse/vault`; a login in no tenant is
+    the owner's), lower-cased: an employer's or a client's seats, never the fleet's own logins (the landing review).
+    With no single owner tenant, every tenant's members. None where the tenants key is written but will not read
+    (or only as a link with no local copy, which may stall on a drive: traps-overlay): then no login is told.
+    Read-only, never raises."""
+    f = Path(os.environ.get("TENANTS_FILE") or common.CONFIG / "lighthouse" / "tenants.json")
+    last = f.with_name("." + f.name + ".last")   # account's local_copy: what holds while a drive link reads nothing
+    try:
+        if last.is_file():
+            src = last
+        elif f.is_symlink():
+            return None
+        elif f.is_file():
+            src = f
+        else:
+            return set()   # no tenancy written: every login is the owner's
+        tenants = json.loads(src.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(tenants, dict):
+        return None
+    vault = (" ".join(common.config_lines("lighthouse/vault") or [])).strip().strip("/")
+    owners = [n for n, t in tenants.items() if vault and isinstance(t, dict) and isinstance(t.get("repos"), list)
+              and common.confinement_holds(vault, [e for e in (common._tenant_entry(r) for r in t["repos"]) if e])]
+    owner = owners[0] if len(owners) == 1 else None
+    return {l.lower() for n, t in tenants.items() if isinstance(t, dict) and n != owner
+            for l in common._tenant_members(t)}
+
+
+def fleet_names(info):
+    """The owner's own host names for the brief judge's context: wharf-runs/ssh's lines (`<peer>:<alias>`,
+    both halves), this host's name, the fleet an open repo with no lists inherits (fleet_hosts), and the `hosts`
+    and `berths` lists of every open scope and of every repo no confidential scope takes. A list under a confidential scope or its repos is never read, so a host only a
+    confidential scope names (a client's own VM) is never called the owner's (the landing review). Sorted, each
+    a plain host word; a name the node's scan refuses (a host named after a client, the scope's own name) is
+    dropped too. A list that will not read is skipped: the context is a help to the judge, never a pass."""
+    names = set()
+    for line in common.config_lines("wharf-runs/ssh") or []:
+        names.update(x.strip() for x in str(line).split(":"))
+    try:
+        names.add(common.host_name())
+    except Exception:  # cq: broad-silent the core's host_name: no host name is no name, never a stop
+        pass
+    reg, torn = common.read_registry()
+    if not torn and isinstance(reg, dict):
+        names.update(fleet_hosts(reg))
+        repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
+        scopes = reg.get("scopes") if isinstance(reg.get("scopes"), dict) else {}
+        conf = {n: s for n, s in scopes.items() if isinstance(s, dict) and s.get("confidential") is True}
+        # a repo a confidential scope takes, by the core's own rule (entry_takes: a key, a glob, an absolute path);
+        # scope_members reads an absolute entry as no key, so it would leave that repo's hosts in (the trap)
+        entries = [m for s in conf.values() for m in (s.get("repos") if isinstance(s.get("repos"), list) else [])
+                   if isinstance(m, str)]
+        ents = [s for n, s in scopes.items() if n not in conf] + [
+            e for k, e in repos.items() if not any(common.entry_takes(m, k) for m in entries)]
+        for ent in ents:
+            for k in ("hosts", "berths"):
+                lst = ent.get(k) if isinstance(ent, dict) else None
+                if isinstance(lst, list):
+                    names.update(x for x in lst if isinstance(x, str))
+    names = sorted(n for n in names if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", n or ""))
+    if not names:
+        return []
+    try:
+        bad = {n for n, _, _ in hits_in(info, "\n".join(names), own_name=True)}
+    except WordsError:
+        return []   # a list the scan cannot read is a list the judge is not told
+    return [x for i, x in enumerate(names, 1) if i not in bad]
+
 
 
 def cmd_check(info, path, judged=False, as_json=False, day=None):
@@ -642,8 +956,10 @@ def cmd_check(info, path, judged=False, as_json=False, day=None):
     say = (lambda m: print(m, file=sys.stderr)) if as_json else print
     v = {"file": p.name, "sha256": hashlib.sha256(raw).hexdigest(),
          "scope": common.scope_marker(info["scope"]) if info["confidential"] else info["scope"], "scan": None,
-         "hits": 0, "judge": None, "site": None, "provider": None, "model": None, "cost_usd": None,
+         "hits": 0, "judge": None, "reason": None, "site": None, "provider": None, "model": None, "cost_usd": None,
          "time": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "error": None}
+
+    fleet = []   # every name the brief judge was told (fleet_context: the home folder too), filled once it is asked
 
     def done(rc):
         if as_json:
@@ -652,6 +968,18 @@ def cmd_check(info, path, judged=False, as_json=False, day=None):
             if v["error"] and info["confidential"]:
                 for t in sorted({info["scope"], info["anchor-name"] or "", *info["members"]} - {""}, key=len, reverse=True):
                     v["error"] = re.sub(r"(?<![A-Za-z0-9])" + re.escape(t) + r"(?![A-Za-z0-9])", v["scope"], v["error"], flags=re.I)
+            # the reason goes into an open repo too (a seed's .review): one the node's scan refuses is withheld
+            # there and said on stderr alone (scope-judge-override)
+            if v["reason"] and info["confidential"]:
+                try:
+                    named = bool(hits_in(info, v["reason"], own_name=True))
+                except WordsError:
+                    named = True
+                # nor a fleet name the judge's context gave and the text never held (the landing review)
+                said = lambda n, t: re.search(r"(?<![A-Za-z0-9])" + re.escape(n) + r"(?![A-Za-z0-9])", t, re.I)
+                named = named or any(said(n, v["reason"]) and not said(n, text) for n in fleet)
+                if named:
+                    v["reason"] = "withheld: the judge's reason names the node (said on stderr, inside it)"
             print(json.dumps(v))
         return rc
     if not info["confidential"]:
@@ -681,12 +1009,15 @@ def cmd_check(info, path, judged=False, as_json=False, day=None):
     if not judged:
         return done(0)
     # the draft is judged as record judges it (the gate's scope.upstream row); another file, as a brief
-    verdict, d = judge(info, text, SITE_UP, UP_CONTEXT, UP_ASK) if draft else judge(info, text)
+    context, said = (UP_CONTEXT, []) if draft else fleet_context(info)
+    fleet[:] = said   # every name the judge was told, for the reason's withholding above
+    verdict, d = judge(info, text, SITE_UP, context, UP_ASK) if draft else judge(info, text, context=context)
     v.update(judge=verdict, **d)
     if verdict == "error":
         say(f"{PROG} check: the judge could not tell ({d['error']}) — no pass")
         return done(2)
-    say(f"judge ({d['provider']}, {d['model'] or 'its default model'}): {verdict}")
+    say(f"judge ({d['provider']}, {d['model'] or 'its default model'}): {verdict}"
+        + (f" — {d['reason']}" if d.get("reason") else " (it gave no reason)"))
     return done(0 if verdict == "clean" else 1)
 
 
@@ -930,7 +1261,7 @@ def cycle_of(day):
 
 def judge_rev():
     """The judge's revision: what it was asked, by what row — a change to any of it is a new revision."""
-    return hashlib.sha256(json.dumps([SITE_UP, UP_CONTEXT, UP_ASK, JUDGE_LABELS], sort_keys=True).encode()).hexdigest()[:12]
+    return hashlib.sha256(json.dumps([SITE_UP, UP_CONTEXT, UP_ASK, JUDGE_LABELS, "reason"], sort_keys=True).encode()).hexdigest()[:12]
 
 
 def receipt(info, day, raw, word, v):
@@ -1078,12 +1409,14 @@ def cmd_record(info, why, day):
             if verdict == "leak":
                 rrel = write_receipt(info, day, receipt(info, day, raw, "held", v))
                 code, held, ok = hold(info, day, text, "The judge (the gate's scope.upstream row) found something specific "
-                                      "to this scope that its word list misses", [], rrel)
+                                      "to this scope that its word list misses"
+                                      + (f" ({d['reason']})" if d.get("reason") else ""), [], rrel)
                 if code == 4:
                     return 4
                 log_line(info, day, "held")
                 vault_commit(info, day, ["log.md"], "the log line")
-                die(f"record: held — the judge found something of confidential scope {info['scope']} in the draft; its "
+                die(f"record: held — the judge found something of confidential scope {info['scope']} in the draft"
+                    + (f" ({d['reason']})" if d.get("reason") else "") + "; its "
                     f"text is in {held}{'' if ok else ' (not yet committed or pushed: the next record retries)'}, nothing went upstream", 3)
     if not rc:
         rc = receipt(info, day, raw, "complete", v)

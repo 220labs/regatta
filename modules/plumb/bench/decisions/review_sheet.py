@@ -64,7 +64,7 @@ def main():
         n += 1
         repo = its[0]["repo"]
         out.append("- **D%d — %s** (%s, %s): %d unanswered of its D-items." % (
-            n, os.path.basename(f), repo, its[0]["doc_date"], len(its)))
+            n, os.path.basename(f), repo, its[0]["doc_date"] or "undated", len(its)))
         for i in its:
             rec = (i["recommendation"] or "").replace("\n", " ")
             # the id in backticks: a bare `- D3 — …` would read as a D-item of this sheet to bin/memo

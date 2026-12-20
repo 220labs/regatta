@@ -57,6 +57,8 @@
     var contact = $$('table.eintake tbody tr').filter(function (r) { return /contact/.test(r.textContent); });
     read('a contact is a kind and a number: the repo its last part, "stranger", no owner, nothing more', contact.length === 2 && contact.every(function (r) { return /inbox #9[35]/.test(r.textContent) && /stranger/.test(r.textContent) && !/acct-owner/.test(r.textContent) && r.textContent.length < 80; }));
     read('no NaN, undefined or null on the page; no path, address or home folder', !/\bNaN\b|\bundefined\b|\bnull\b/.test(main.textContent) && !/\/Users|\/home\/|~\/|<home>|https?:/.test(main.textContent));
+    var pinChip = $$('table.equeue .rt.hard').filter(function (el) { return /^--pin /.test(el.textContent); })[0];
+    read('the --pin chip carries pin_why on its tooltip', !!pinChip && /live key on host-a/.test(pinChip.getAttribute('title') || ''), pinChip ? pinChip.getAttribute('title') : 'none');
     // contrast: the Engine room's own text pairs, ≥ 4.5:1 in this theme
     var pairs = $$('.eroom .src, .eroom .rt.soft, .eroom .rt.need, .eroom .rt.held, .eroom .qwhy, .eroom .hrole, .eroom .host .note, .eroom .stale span, .eroom .kpi .ks').filter(shown);
     var low = pairs.filter(function (el) { return cr(getComputedStyle(el).color, bgOf(el)) < 4.5; });
@@ -70,18 +72,24 @@
     // the page's reads, then its moves
     if (road === 'token') {
       click($('table.equeue [data-verb^="e:unpin"]'));
-      read('token road: Unpin asks first, naming a typed --pin no login holds', /typed --pin/.test(txt('.econfirm')) && /no login holds it/.test(txt('.econfirm')), txt('.econfirm'));
+      read('token road: Unpin asks first, naming the host pin, its pin_why and the retained login constraint', /host pin/.test(txt('.econfirm')) && /live key on host-a/.test(txt('.econfirm')) && /named login constraint stays/.test(txt('.econfirm')), txt('.econfirm'));
       key('Escape');
       read('esc closes the confirm', !$('.econfirm'));
-      click($('table.equeue [data-verb^="e:pin"]'));
-      read('token road: Pin asks first, saying a typed pin its --next inherits', /typed --pin/.test(txt('.econfirm')) && /--next inherits the pin/.test(txt('.econfirm')), txt('.econfirm'));
+      var pinRow = $('table.equeue [data-verb^="e:pin"]'), pinQ = pinRow ? pinRow.getAttribute('data-verb').split(':').slice(3).join(':') : '';
+      click(pinRow);
+      read('token road: Pin asks first, saying a typed pin (pinned from the board) its --next inherits', /typed --pin \(pinned from the board\)/.test(txt('.econfirm')) && /--next inherits the pin/.test(txt('.econfirm')), txt('.econfirm'));
       click($('.econfirm [data-verb^="e:ok"]'));
-      read('confirmed, the envelope is recorded on the page and said not sent', /recorded on this page, not sent/.test(txt('table.equeue')) && /not sent/.test(txt('#toast')), txt('#toast'));
+      read('confirmed, the envelope is sent to helm act and its receipt stands where Pin stood (S5)', /sent: the local server runs it/.test(txt('table.equeue')) && !!pinQ && !$$('table.equeue [data-verb^="e:pin:"]').some(function (b) { return b.getAttribute('data-verb').split(':').slice(3).join(':') === pinQ; }), txt('table.equeue .rcpt'));
+      click($('#main .eroom [data-verb^="e:limits"]'));
+      read('token road: Limits opens the host\'s sheet, each field as its row read it, Save and Close', !!$('.esheet') && $$('.esheet input[data-lim]').length >= 3 && $$('.esheet input[data-lim]').every(function (i) { return i.value === i.getAttribute('data-was'); }) && !!$('.esheet [data-verb^="e:sheetsave"]'), txt('.esheet'));
+      key('Escape');
     } else {
       var k = $$('#main .eroom [data-verb^="e:kick"]').filter(function (b) { return !b.disabled; })[0];
       click(k);
-      read('a press records its envelope here and says not sent (S3 has no executor)', /recorded on this page, not sent/.test(main.textContent) && /not sent/.test(txt('#toast')), txt('#toast'));
+      read('a press is sent to helm act and its receipt stands where Kick stood (S5)', /sent: its host runs it at its next drain/.test(main.textContent), txt('.eroom .rcpt'));
     }
+    click($('.ecats [data-esec="hosts"]'));
+    read('the Hosts tab draws the two charts: each host\'s load from its history, and the usage log unread here (the fixture has none), never zero', !!$('#e-charts') && $$('#e-charts svg.echart path').length >= 3 && /the usage log did not read/.test(txt('#e-charts')), txt('#e-charts .gh'));
     click($('.ecats [data-esec="queue"]'));
     read('the Queue tab shows the queue alone: no capacity row, no hosts', !!$('#e-queue') && !$('#e-hosts') && !$('.ekpis') && $('.ecats .cat.on').dataset.esec === 'queue');
     click($('.ecats [data-esec="all"]'));

@@ -78,42 +78,88 @@ REVIEW = ("What did you spend attention on this week, against what you planned?"
           "Which recurring manual thing could a session or a routine do?")
 
 
-def git(repo, *args):
+class SourceReadError(Exception):
+    """A source could not be read; this is never evidence of an empty list."""
+
+
+def git(repo, *args, required=False, ok=(0,)):
     try:
-        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
+        if required:
+            raise SourceReadError("git %s failed: %s" % (args[0], type(exc).__name__)) from exc
         return None
+    if required and (r.returncode not in ok or (r.returncode and (r.stderr or "").strip())):
+        raise SourceReadError("git %s failed (exit %d)" % (args[0], r.returncode))
     return r.stdout if r.returncode == 0 else None
 
 
 class Source:
-    """A repo read as origin/main, else main, else its working tree (the module docstring says why)."""
+    """A repo read as origin/main, else main, else its working tree (the module docstring says why).
+    committed_only pins the first available commit for both names and reads, with checkout fallback
+    only when neither committed ref exists."""
 
-    def __init__(self, root, fetch=False):
+    def __init__(self, root, fetch=False, committed_only=False):
         self.root = Path(root)
+        self.strict = committed_only
         self.refs = []
-        if git(self.root, "rev-parse", "--git-dir") is not None:
+        if committed_only:
+            try:
+                os.listdir(self.root)
+            except OSError as exc:
+                raise SourceReadError("cannot list %s" % self.root) from exc
+        if git(self.root, "rev-parse", "--git-dir", required=committed_only) is not None:
             if fetch:
-                git(self.root, "fetch", "-q", "origin", "main")
-            self.refs = [r for r in ("origin/main", "main") if git(self.root, "rev-parse", "-q", "--verify", r + "^{commit}")]
+                git(self.root, "fetch", "-q", "origin", "main", required=committed_only)
+            for r in ("origin/main", "main"):
+                sha = git(self.root, "rev-parse", "-q", "--verify", r + "^{commit}",
+                          required=committed_only, ok=(0, 1))
+                if sha:
+                    self.refs.append(sha.strip() if committed_only else r)
+                    if committed_only:
+                        break
+        self.committed_only = committed_only and bool(self.refs)
 
     def names(self, rel):
+        if self.committed_only:
+            # Listing from the root succeeds with no matches when the folder is absent;
+            # unlike <ref>:<folder>, a failed command therefore cannot mean "no folder".
+            listed = git(self.root, "ls-tree", "-r", "--name-only", self.refs[0], "--", rel + "/", required=True)
+            return sorted(Path(n).name for n in listed.splitlines() if Path(n).parent == Path(rel))
         out = set()
         for r in self.refs:
             out |= {Path(n).name for n in (git(self.root, "ls-tree", "--name-only", "%s:%s" % (r, rel)) or "").split("\n") if n}
         d = self.root / rel
-        if d.is_dir():
-            out |= {p.name for p in d.iterdir()}
+        if not self.strict:
+            # main's reading: a folder that is not one (absent, a file, a link loop) lists as empty
+            if d.is_dir():
+                out |= {p.name for p in d.iterdir()}
+            return sorted(out)
+        try:
+            present = bool(d.lstat())
+        except FileNotFoundError:
+            present = False
+        except OSError as exc:
+            raise SourceReadError("cannot list %s" % d) from exc
+        if present:
+            try:
+                out |= {p.name for p in d.iterdir()}
+            except OSError as exc:
+                raise SourceReadError("cannot list %s" % d) from exc
         return sorted(out)
 
     def read(self, rel):
         for r in self.refs:
-            t = git(self.root, "show", "%s:%s" % (r, rel))
+            t = git(self.root, "show", "%s:%s" % (r, rel), required=self.committed_only)
             if t is not None:
                 return t
+        if self.committed_only:
+            return None
         try:
             return (self.root / rel).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError) as exc:
+            if self.strict:
+                raise SourceReadError("cannot read %s" % (self.root / rel)) from exc
             return None
 
 
@@ -279,7 +325,7 @@ def dream_items(dream, dream_lines, vault, base, public=True, names=()):
     items, left = [], []
     for m, i, j in blocks(dream_lines, DREAM_ITEM):
         text = absolute_links("\n".join(dream_lines[i:j]), base)
-        n, kind, title = m.group(1), m.group(2), m.group(3)
+        n, kind = m.group(1), m.group(2)
         if public and vault_only(text, vault, names):
             # no title: a title can name the venture (TODO.md's embark-on-helm item as of 2026-11-02, its (2))
             left.append("- The dream's D%s (%s) — answered in the vault: [dreams/%s#L%d](%s#L%d)" % (
@@ -312,30 +358,75 @@ def dream_items(dream, dream_lines, vault, base, public=True, names=()):
     return items, left
 
 
+def answer_sets_aside(lines, k):
+    """A P row is set aside only when the `➤ Answer:` right under it says so. No fallback on the row's
+    text: a row judged pick up or wait may quote classify's "set aside — archive would refuse" fact
+    (drop-set-aside's landing review, 2026-11-12)."""
+    v = re.match(r"^\s+➤ Answer:\s*(.*)$", lines[k + 1]) if k + 1 < len(lines) else None
+    ans = v.group(1).strip() if v else None
+    return ans, bool(ans is not None and re.match(r"^set aside\b", ans, re.I))
+
+
+def set_aside_count(text):
+    """How many branches the branches file set aside (`## Set aside — archive would refuse`, or a
+    row marked set aside) — listed apart, never put to the owner as an item."""
+    if not text:
+        return 0
+    lines = text.split("\n")
+    sa_ranges = [r for title, r in sections(lines).items() if title.lower().startswith("set aside")]
+    in_sa = lambda k: any(s <= k < e for s, e in sa_ranges)  # noqa: E731
+    seen = set()
+    for k, l in enumerate(lines):
+        if in_sa(k):
+            # only the template's row shape counts: "none", "(none)", a note or a sub-bullet is no branch
+            m = re.match(r"^(?:[-*]\s+|P\d+\.\s+)(\S+)\s+·\s+`([^`]+)`", l)
+            if m:
+                seen.add((m.group(1), m.group(2)))
+            continue
+        m = re.match(r"^(?:P\d+\.\s+|[-*]\s+)(\S+)\s+·\s+`([^`]+)`\s+—\s+C\d\b", l)
+        if m and answer_sets_aside(lines, k)[1]:
+            seen.add((m.group(1), m.group(2)))
+    return len(seen)
+
+
+def set_aside_line(count, path, prefix=""):
+    return "%s%d branch%s set aside — archive would refuse (listed in [%s](%s), not put here as an item)." % (
+        prefix, count, "" if count == 1 else "es", Path(path).name, path)
+
+
 def branches_item(text, n, path, drop=None, dropped=None):
     """The branches file as one D-item: a table per class, every branch in it. DROP, a test on a row's
     lines, leaves a row out (regatta's view: a row about a venture), counted in DROPPED; the item stays,
-    so its other rows are answered where /embark reads (the S2 landing's third review)."""
+    so its other rows are answered where /embark reads (the S2 landing's third review). Set-aside rows
+    (`## Set aside — archive would refuse`, or marked set aside) never reach the item; their count is
+    stated in one line."""
     lines = text.split("\n")
+    sa_ranges = [r for title, r in sections(lines).items() if title.lower().startswith("set aside")]
     rows = []
     for k, l in enumerate(lines):
+        if any(s <= k < e for s, e in sa_ranges):
+            continue
         # `— C3 carried: why` (new this week), or `— C6 abandoned; facts` (a verdict carried from last week)
         m = re.match(r"^P(\d+)\. (\S+) · `([^`]+)` — (C\d) ([^:;]+?)[:;] (.*)$", l)
         if not m:
             continue
-        v = re.match(r"^\s+➤ Answer:\s*(.*)$", lines[k + 1]) if k + 1 < len(lines) else None
-        if drop and drop(l + "\n" + (lines[k + 1] if v else "")):
+        ans, aside = answer_sets_aside(lines, k)
+        if aside:
+            continue
+        if drop and drop(l + "\n" + (lines[k + 1] if ans is not None else "")):
             if dropped is not None:
                 dropped.append("P" + m.group(1))
             continue
         rows.append({"p": m.group(1), "repo": m.group(2), "branch": m.group(3), "cls": m.group(4),
-                     "label": m.group(5), "why": m.group(6).replace("|", "\\|"), "verdict": (v.group(1).strip() if v else "") or "—"})
+                     "label": m.group(5), "why": m.group(6).replace("|", "\\|"), "verdict": ans or "—"})
     if not rows:
         return None
     left = ("  %d row%s about a venture or the vault (%s) %s left out here: the vault's copy of this memo has %s, and "
             "its answer to this item decides %s; an answer here covers the rows listed."
             % (len(dropped), "" if len(dropped) == 1 else "s", ", ".join(dropped), "is" if len(dropped) == 1 else "are",
                "it" if len(dropped) == 1 else "them", "that row" if len(dropped) == 1 else "those rows")) if dropped else ""
+    sa = set_aside_count(text)
+    aside = set_aside_line(sa, path, "  ") if sa else ""
     bset = set(re.findall(r"^- \S+ · `([^`]+)` · .*\(P\d+\)\s*$", text, re.M))
     tally = collections.Counter(r["verdict"].split()[0] for r in rows)  # "resume (/pickup x)" counts as resume
     out = ["- **D%d — The branches file's verdicts: %d branches, %s**" % (
@@ -345,7 +436,7 @@ def branches_item(text, n, path, drop=None, dropped=None):
         "  archive is the owner's, never an agent's); **resume** becomes a `/todo handoff` in its repo, which",
         "  `/pickup` starts fresh; **wait** does nothing this week. A **B** in the last column: the branch is",
         "  on the file's \"B would have archived\" list (probably landed; the night archives only what is",
-        "  proved superseded). Source: [%s](%s)." % (Path(path).name, path), ""] + ([left, ""] if left else [])
+        "  proved superseded). Source: [%s](%s)." % (Path(path).name, path), ""] + ([aside, ""] if aside else []) + ([left, ""] if left else [])
     by = collections.OrderedDict()
     for r in sorted(rows, key=lambda r: (r["cls"], r["repo"], r["branch"])):
         by.setdefault((r["cls"], r["label"]), []).append(r)
@@ -492,6 +583,7 @@ def main(argv=None):
     ap.add_argument("--projects", default=str(Path.home() / "projects"))
     ap.add_argument("--keel-embark", help="`keel embark --json` output, read from a file")
     ap.add_argument("--fetch", action="store_true", help="git fetch the vault and the layer first")
+    ap.add_argument("--set-aside-count", action="store_true", help="only count the newest branches file's set-aside rows")
     ap.add_argument("--out")
     ap.add_argument("--meta", help="also write {dream, items} as JSON here (weekly-run's embark-latest.json)")
     ap.add_argument("--audience", choices=("regatta", "vault"), default="regatta",
@@ -499,6 +591,19 @@ def main(argv=None):
     ap.add_argument("--vault-out", help="also write the vault's whole view here, first")
     a = ap.parse_args(argv)
 
+    if a.set_aside_count:
+        try:
+            vault = Source(a.vault, a.fetch, committed_only=True)
+            names = [n for n in vault.names("dreams") if re.fullmatch(r"\d{4}-\d{2}-\d{2}-branches\.md", n)
+                     and n[:10] <= a.date]
+            text = vault.read("dreams/" + names[-1]) if names else ""
+            if text is None:
+                raise SourceReadError("cannot read the branches file")
+        except SourceReadError as exc:
+            print("embark-memo: cannot count set-aside branches: %s" % exc, file=sys.stderr)
+            return 1
+        print(set_aside_count(text))
+        return 0
     vault = Source(a.vault, a.fetch)
     dreams = [n for n in vault.names("dreams") if DATE_MD.match(n)]
     if a.dream:
@@ -547,9 +652,14 @@ def main(argv=None):
         others.append((n, "a sextant PROPOSE item", s))
         n += 1
     logs = [dday + "-aurora.log"] + ([epath.stem + "-sextant.log"] if epath else [])
-    dry = None
+    dry, advice = None, []
     try:
-        dry = re.findall(r"^DRY (https?://\S+)", (Path(a.logs) / logs[0]).read_text(errors="replace"), re.M) if a.logs else None
+        night = (Path(a.logs) / logs[0]).read_text(errors="replace") if a.logs else ""
+        dry = re.findall(r"^DRY (https?://\S+)", night, re.M) if a.logs else None
+        # trim's advice (overhead-roi S9): weekly-run's ADVISE line, one a tuned repo and vertical, the one line the
+        # owner gets; a confidential scope's repo is never advised, so never in the log
+        advice = [x for x in re.findall(r"^ADVISE (\S+) (\S+) \S+: (trim: .+)$", night, re.M)
+                  if not x[2].startswith(("trim: no dial to move", "trim: the overhead group's values were not read"))]
     except OSError:
         pass
     citem = charts_item(n, dry[-1], Path(a.logs) / logs[0]) if dry else None
@@ -668,10 +778,26 @@ def main(argv=None):
                 out += ["%d line%s about a venture or the vault %s left out here: %s has %s." % (
                     dropped[0], "" if dropped[0] == 1 else "s", "is" if dropped[0] == 1 else "are",
                     vault_ref, "it" if dropped[0] == 1 else "them"), ""]
+        if advice:
+            every = ["- %s (%s): %s" % x for x in advice]
+            lines = [l for l in every if not (public and vault_only(l, a.vault, names))]
+            left = len(every) - len(lines)
+            if lines or left:
+                out += ["## trim advises — the night's line, a repo each", ""] + lines + ([
+                    "", "Say `take trim <n> of <date>` (the line names both, and the host to take it on) to an attended session in that repo "
+                    "(`trim advise --take <n> --run <date>`, which sets the value with its evidence as the why); "
+                    "`trim advise --filed` there prints every line and what it considered. Nothing is set until then."]
+                    if lines else []) + ([
+                    "", "%d trim line%s about a venture or the vault %s left out here: %s has %s." % (
+                        left, "" if left == 1 else "s", "is" if left == 1 else "are", vault_ref,
+                        "it" if left == 1 else "them")] if left else []) + [""]
         out += ["## What the sweep cannot take", ""] + counts + [""]
         out += ["## Decisions", ""]
         if legend:
             out += ["Legend: " + "; ".join(legend) + ".", ""]
+        sa = set_aside_count(btext) if btext else 0
+        if sa and not any(what == "the branches file" for _, what, _ in kept):
+            out += [set_aside_line(sa, bpath), ""]
         every = items + [text for _, _, text in kept]
         if not every:
             out += ["Nothing to decide this week: the dream holds no D-items, and nothing else asks.", ""]

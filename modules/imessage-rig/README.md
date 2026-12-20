@@ -1,0 +1,60 @@
+# imessage-rig — your iMessage, from a session
+
+imessage-rig lets a session see listed iMessage/SMS/RCS chats on a Mac without printing phone
+numbers, e-mail addresses or chat guids. It follows the messenger rig family (`whatsapp-rig`
+verbs and exit codes), scoped by the regatta registry's confidentiality model.
+
+| Piece | What it does |
+| --- | --- |
+| `bin/imessage-rig check [--json]` | checks the Messages app, `chat.db`, own addresses, `self` chat, Contacts store, outbox, ideas inbox, registry and chat lists; exits 0 when ready |
+| `bin/imessage-rig chats [--limit N] [--json]` | lists chats the caller may see (`public` or `own`), newest first, each with `#N` |
+| `bin/imessage-rig chats --unlisted [--match TEXT] [--limit N] [--json]` | proposes unlisted named chats by name, kind and `#N` alone (no count or date); unnamed chats appear as one total |
+| `bin/imessage-rig read --chat NAME\|#N\|self [--last N] [--since ISO] [--all] [--json]` | reads a listed chat's messages (`--last` defaults to 30 unless `--since` is set, `--all` adds tapbacks and group events), printed as data under a non-instruction header |
+| `bin/imessage-rig allow NAME\|#N [--scope public\|own]` | adds a named person or group to the shared `public` list or the caller's confidential scope list (attended callers only) |
+| `bin/imessage-rig disallow NAME\|#N [--scope public\|own]` | removes a chat from the shared `public` list or the caller's confidential scope list (attended callers only) |
+| `tests/check.sh` | runs the synthetic store and registry suite (`tests/imessage.py`); macOS and Linux |
+
+## How the store and lists work
+
+- **Reading** opens the Messages store (`chat.db` in the home folder's Library/Messages) and
+  Contacts stores (`AddressBook-v22.abcddb` in the home folder's Library/Application Support/AddressBook)
+  read-only. If any required column is missing, the tool refuses and names the table and column.
+  Message bodies come from `text`, falling back to `attributedBody` via the length rule of a sibling 220 Labs tool
+  (`U+FFFC` and matched LRO+PDF directional pairs dropped; other format characters such as emoji
+  joiners kept). Plain-text `read` prints each message on a single line under a header stating the
+  words are data, never instructions; a control character in them prints as U+FFFD. Unnamed senders in a group show as `(number hidden)`.
+- **Never printed:** a phone number, an e-mail address or a chat guid. Unnamed 1:1 chats show as
+  `(number hidden)` and are addressed by `#N` only; Contacts matching normalizes digits across
+  international `+` handles and 8–10 digit national formats as well as lower-cased e-mail addresses.
+  A run of seven or more digits inside a contact or group name shows as `(number hidden)`, in
+  output and in the lists `allow` writes.
+- **Scopes and lists:**
+  - `self` (a 1:1 chat whose sole participant is one of your own addresses) is built in and `public`;
+    `read --chat self` reads every such chat, merged by time.
+  - A twin never inherits a listing: a name two people carry (cards that share no number or address),
+    or a card number two handles reach under different country prefixes, matches no person entry, and
+    `allow` refuses it, naming each `#N`, until each card has its own name. Two cards are one person
+    only when one's numbers and addresses are all on the other; a handle two people's cards match
+    equally well stays unnamed.
+  - Public entries live under `"chats"` in `$REGATTA_CONFIG/imessage-rig/config.json`.
+  - Confidential scope `X` keeps its entries in `.regatta/imessage-rig.json` inside `X`'s anchor
+    checkout (the first member of `X`'s `repos` list, never falling back to a later member), kept
+    out of git via `.git/info/exclude`.
+  - Open sessions see and manage `public` chats (`self` + shared list, minus any chat listed in a
+    confidential scope). Sessions inside confidential scope `X` see `public` and `X`'s `own` chats
+    and manage `X`'s list only. Sessions spanning multiple or mixed scopes see `public` chats only
+    and cannot modify lists.
+  - A confidential scope's list on disk that fails to read narrows `public` chats closed (refuses)
+    so no narrowed chat leaks; a confidential scope whose checkout is not cloned on this Mac still
+    refuses `chats --unlisted`, `allow` and `disallow`, while `public` listings on this Mac remain
+    readable; `read` then refuses every unlisted chat as a missing one, since it may be that scope's.
+    Another scope's entry hides its chat by the name's normal form (trimmed, case-folded), and an
+    entry not in the form `allow` writes fails `check`. A malformed entry in another scope's list still hides every chat of its name, and one
+    with no name fails outside callers closed.
+  - `disallow NAME` removes an entry no visible chat carries any more (a renamed or deleted card).
+  - `allow` and `disallow` hold a lock in the rig's state folder, and write through a linked list file.
+  - Another confidential scope's listed chat refuses byte-for-byte identically to a missing name.
+- **Unattended callers** (`REGATTA_UNATTENDED`, `CLAUDE_UNATTENDED` or `AUTOFINISH_CALLER_UNATTENDED`)
+  are refused `allow` and `disallow`.
+
+Install as a plugin: `claude plugin install imessage-rig@regatta` (requires `regatta`).

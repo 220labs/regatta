@@ -69,22 +69,27 @@ Then add this line as the last item of `AGENTS.md`'s session contract, below `op
 ```markdown
 - autofinish: all — a branch launches by itself through `/finish`, every gate run, by the start
   rules in `bin/autofinish`'s header (wharf-runs; A records, B small, E any text diff, L a
-  deployed branch at once, D a design doc that stood); never a binary, and never a branch
-  touching this repo's `in_place` or `autofinish_exclude`, which launches by `/finish` or
-  `/autofinish`. `autofinish --dry-run <repo>` says what would start
+  deployed branch at once, D a design doc that stood); never a binary. A branch touching this
+  repo's `in_place` or `autofinish_exclude` lands by the same roads, its review at the top tier
+  (`review-gate`). `autofinish --dry-run <repo>` says what would start
   today. Why: `docs/autofinish-everything-2026-10-11.md` in the knowledge layer.
 ```
 
-It matches the keys step 4 writes. A new repo with a real check starts at `"all"` (the owner,
-2026-10-11: "autofinish everything"; since 2026-10-14 for new repos), with `docs/` and `TODO.md`
-as its records. **Without one** — step 2's "None yet", `{{COMMAND}}` still in the contract — it
-starts at `"records"`, and the line above reads `- autofinish: records until the check exists
-(its TODO.md's `[check]` item), then all — …`: nothing would check a code branch, and on the laptop `bin/pr merge`
-runs with the owner's admin token, which passes the required CI check by (the owner, 2026-10-14: "secure it
-through tests on CI" holds only where there are tests). The [check] item raises it to `"all"`; a repo narrows it with `"records"` or `"small"`, or adds `autofinish_exclude` for files
-a branch must never change unwatched (autofinish-everything-2026-10-11, D1-A). The exclude
-starts with `.claude/workflow.json` itself, so no unwatched branch can widen the next one's
-rules (`GATES` holds it for the layer, the vault lists it). The line points at
+It matches the keys step 4 writes. **Every new repo starts at `"all"`**, with `docs/` and
+`TODO.md` as its records (the owner, 2026-10-11: "autofinish everything"; since 2026-10-14 for new
+repos; and since 2026-10-31 a repo without a check too — "we should have autofinish:all by default,
+I'm not really doing much between build and finish steps"). Without a check — step 2's "None yet",
+`{{COMMAND}}` still in the contract — the line above is unchanged, and nothing lands unproved
+anyway: the template's `check.yml` runs `{{COMMAND}}` and fails on purpose, step 4 makes `main`
+require that `check`, and `pr merge` waits for main's required checks on the PR's head before it
+merges, an admin token included (wharf's `libexec/pr`, `required_contexts`), as automerge does. So
+until its TODO.md's `[check]` item fills the check, every launch stops at a ready PR whose `check` is red; say so in the
+step 6 report. Until step 4's protection holds (a machine-account Mac: the owner applies it on
+the laptop), a merge has no check to wait for — which is why that path removes `automerge.yml`
+too. A repo narrows it with `"records"` or `"small"`, or adds `autofinish_exclude` for files
+whose every change gets the top-tier review (autofinish-everything-2026-10-11, D1-A; since the
+owner's word of 2026-12-05 no road holds them for a typed `/finish`). The exclude starts with
+`.claude/workflow.json` itself, so a branch that widens the next one's rules meets that review. The line points at
 the rules instead of restating them: a copy in every repo's `AGENTS.md` goes stale with the
 next rule (rule L launched the day this default did). A shared repo starts at `"all"` too: the safety
 is its CI, not a slower launch (the owner's D2-B there, on the first shared repo).
@@ -101,12 +106,11 @@ writes them into each clone, untracked, at the first session start after it laun
 The checkpoint hook denies writes on `main` from the moment `.claude/workflow.json` exists,
 so the file is created inside the same Bash call that commits:
 
-`AF` is `all`, or `records` when step 2 gave no check (step 3):
+`autofinish` is `all` in every repo, a check or none (step 3):
 
 ```bash
-AF=all
 cd <path> && { [ -d .git ] || git init -q -b main; } \
-  && printf '{\n  "checkpoint": true,\n  "main": "main",\n  "autofinish": "%s",\n  "records": ["docs/", "TODO.md"],\n  "autofinish_exclude": [".claude/workflow.json"]\n}\n' "$AF" > .claude/workflow.json \
+  && printf '{\n  "checkpoint": true,\n  "main": "main",\n  "autofinish": "all",\n  "records": ["docs/", "TODO.md"],\n  "autofinish_exclude": [".claude/workflow.json"]\n}\n' > .claude/workflow.json \
   && git add -A && git commit -q -m "Project: provisioned from wharf's templates/code" \
   && git log --oneline -1
 ```
@@ -128,18 +132,20 @@ wrong owner, so it prints the line to run on the laptop — put that line in the
 An employer's project passes `--owner <org>` (2026-10-18): the repo is made
 in that org, laptop-only, the machine account uninvited, and its registration is reviewed.
 
-Then bring **both Macs** up to the registry — every project gets the same settings on each
+Then bring **each host the new entry names or inherits** up to the registry — every project gets the same settings on each
 (the owner, 2026-10-07): each other Mac accepts the invitation, each Mac clones the repo, trusts it in
 every Claude Code login, and runs a Remote Control host for it (`<name> · <host>` on each;
-`"rc": false` in its `repos.json` entry opts out). This Mac first, then each other one `wharf/hosts`
-names, over the ssh alias `wharf-runs/ssh` gives it:
+`"rc": false` in its `repos.json` entry opts out). This Mac first, then each other one of the entry's `hosts`
+(none in an open scope: its scope's berths, or the fleet, take it) that the ssh alias `wharf-runs/ssh` names; a Linux node
+takes the clone through its own clone plan (wharf-runs' `yard-node`) and runs no Remote Control host:
 
 ```bash
 repos --clone
 ssh <alias> 'git -C <its layer checkout> pull -q --ff-only && <its repos> --clone'
 ```
 
-The first line runs once `github-repo` has said `registered`; the other Mac's pull brings that line
+The first line runs once `github-repo` has said `registered` (a registration that grows a scope's list prints
+knowledge-commit's review step instead: run it, then this); the other Mac's pull brings that line
 over. Read each output for the new repo: `cloned` (the other Mac), `trust … trusted`, and
 `missing <name> · … → writing and loading` then `running`. A clone that says "Repository not
 found" means the invitation was not accepted — `bin/repos --github` on the laptop says which
@@ -152,6 +158,11 @@ without it), `main` protected with `.github/main-protection.json`'s required `ch
 protection and settings read back, and `allow_auto_merge` only once protection holds. Its
 `ci settings set: …` line goes in the report, and a `⚠` line names what GitHub refused or what
 it would not apply (a `main-protection.json` context no job in `check.yml` has, say).
+Every repo's `main` is protected, with or without CI (2026-11-17): where `main-protection.json`'s
+required `check` cannot apply, `github-repo` gives `main` the baseline instead (a pull request
+required, no force-push, no deletion), and never overwrites protection that exists; a `⚠` line
+says what GitHub refused (an org's private repo on GitHub Free answers 403), and `repos --github`
+reports any repo whose `main` is still unprotected.
 They are the owner's (the machine account is no admin), which is why github-repo stops
 there. On a machine-account Mac, `git rm` `.github/workflows/automerge.yml` before step 4's commit anyway:
 an automerge with no required check merges a ready PR at once, unchecked (gh's

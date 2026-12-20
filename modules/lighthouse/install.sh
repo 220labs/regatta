@@ -11,7 +11,9 @@
 #                the unit's lines and writes nothing (the seam: the same command and environment).
 #                Beside it the intake (S4): `ops ingest` every 10 minutes, the same host rule and
 #                environment, its own agent (`<label>.ingest`) or, on Linux, its own unit's lines.
-#   --remove     unload both agents and delete their plists
+#                And the overflow tick (runner-overflow): `ops overflow` every minute, the same host rule
+#                and environment, `<label>.overflow` or its unit's lines.
+#   --remove     unload the agents and delete their plists
 #   --vendor     the same guards and global rules in Codex's and Antigravity's own sockets: bin/vendor-hooks
 #                apply, which names the main checkout's modules (vendor-hooks, 2026-10-29); --check reports them
 # Nothing here runs by itself: the job exists only after someone runs --schedule on the ops host.
@@ -35,6 +37,7 @@ os=${LIGHTHOUSE_UNAME:-$(uname)}
 uid=$(id -u)
 plist="$la/$label.plist"
 iplist="$la/$label.ingest.plist"
+oplist="$la/$label.overflow.plist"
 
 case "${1:-}" in
   --check)
@@ -54,7 +57,7 @@ for t in ("fork_claude_session.py", "worktree_allow.py", "tend", "sync.py", "rc-
           "knowledge-commit", "usage-report", "headroom", "dispatch", "dispatch-queue"):
     print("%-9s %s" % ("peer" if common.tool(t) else "--", t + ("" if common.tool(t) else " not installed: its verb says so")))
 PY
-    for j in "$label|$plist|15|ops job" "$label.ingest|$iplist|10|ingest"; do
+    for j in "$label|$plist|15|ops job" "$label.ingest|$iplist|10|ingest" "$label.overflow|$oplist|1|overflow"; do
       l=${j%%|*}; r=${j#*|}; p=${r%%|*}; r=${r#*|}; m=${r%%|*}; n=${r#*|}
       if [ "$os" = Darwin ] && "$lc" print "gui/$uid/$l" >/dev/null 2>&1; then
         echo "$n:  loaded ($l, every $m min)"
@@ -84,6 +87,8 @@ PY
       || { echo "lighthouse: not scheduling the desk's sampler — $job/bin/ops has no sample verb" >&2; exit 1; }
     python3 "$job/bin/ops" ingest --help >/dev/null 2>&1 \
       || { echo "lighthouse: not scheduling the desk's intake — $job/bin/ops has no ingest verb" >&2; exit 1; }
+    python3 "$job/bin/ops" overflow --help >/dev/null 2>&1 \
+      || { echo "lighthouse: not scheduling the overflow tick — $job/bin/ops has no overflow verb" >&2; exit 1; }
     if [ "$os" != Darwin ]; then
       # yard-node S5's seam: the unit it writes runs this, under this environment, every 15 minutes
       # the plists' PATH, the home's .local/bin last: systemd's default user PATH lacks it, and claude lives there
@@ -98,38 +103,28 @@ PY
       echo "  Environment=LIGHTHOUSE_DESK=1${REGATTA_CONFIG:+ REGATTA_CONFIG=$REGATTA_CONFIG}" >&2
       echo "  Environment=PATH=$unit_path" >&2
       echo "  OnBootSec=3min, OnUnitActiveSec=10min (the timer)" >&2
+      echo "lighthouse: the overflow tick's unit beside them (runner-overflow):" >&2
+      echo "  ExecStart=$(command -v python3) $job/bin/ops overflow" >&2
+      echo "  Environment=LIGHTHOUSE_DESK=1${REGATTA_CONFIG:+ REGATTA_CONFIG=$REGATTA_CONFIG}" >&2
+      echo "  Environment=PATH=$unit_path" >&2
+      echo "  OnBootSec=5min, OnUnitActiveSec=1min (the timer)" >&2
       exit 1
     fi
     mkdir -p "$la"
     write_plist() {
-    python3 - "$job" "$1" "$2" "$3" "$4" <<'PY'
+    python3 - "$job" "$1" "$2" "$3" "$4" "$here/lib" <<'PY'
 import os, plistlib, sys
-here, label, out, verb, every = sys.argv[1:6]
-sys.path.insert(0, os.path.join(here, "lib"))
+here, label, out, verb, every, mine = sys.argv[1:7]
+sys.path[:0] = [os.path.join(here, "lib"), mine]
+import desk_job
 import find_core
 sys.path.insert(0, find_core.hooks())
 import common
 log = common.LOG_DIR
 log.mkdir(parents=True, exist_ok=True)
-# LIGHTHOUSE_DESK=1 makes it the desk's job, the one reader of the owner's token (bin/ops' header);
-# a job does not inherit the installer's shell, so the config dir's override is carried. The PATH ends with the
-# home folder's .local/bin, Claude Code's native installer's home for `claude`, which the gate's claude rows run: without it
-# every classify read "claude -p did not answer" (the desk's first pass, 2026-10-29)
-env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:%s/.local/bin" % os.path.expanduser("~"),
-       "LIGHTHOUSE_DESK": "1"}
-if os.environ.get("REGATTA_CONFIG"):
-    env["REGATTA_CONFIG"] = os.environ["REGATTA_CONFIG"]
-plist = {
-    "Label": label,
-    "ProgramArguments": [sys.executable, os.path.join(here, "bin", "ops"), verb],
-    "StartInterval": int(every),
-    "RunAtLoad": True,
-    "EnvironmentVariables": env,
-    "StandardOutPath": str(log / ("ops-%s.log" % verb)),
-    "StandardErrorPath": str(log / ("ops-%s.log" % verb)),
-}
+# the job's shape is lib/desk_job.py's, shared with `burst arm`
 with open(out, "wb") as f:
-    plistlib.dump(plist, f)
+    plistlib.dump(desk_job.plist(here, label, verb, every, log), f)
 PY
     }
     load() {
@@ -139,21 +134,25 @@ PY
     }
     write_plist "$label" "$plist" sample 900
     write_plist "$label.ingest" "$iplist" ingest 600
+    write_plist "$label.overflow" "$oplist" overflow 60
     # each job loads on its own: a sampler that will not bootstrap never leaves the intake unloaded (set -e)
     failed=""
     if load "$label" "$plist"; then echo "lighthouse: scheduled $label (ops sample every 15 min) — $plist"
     else failed="$label"; fi
     if load "$label.ingest" "$iplist"; then echo "lighthouse: scheduled $label.ingest (ops ingest every 10 min) — $iplist"
     else failed="${failed:+$failed and }$label.ingest"; fi
+    if load "$label.overflow" "$oplist"; then echo "lighthouse: scheduled $label.overflow (ops overflow every minute) — $oplist"
+    else failed="${failed:+$failed and }$label.overflow"; fi
     [ -z "$failed" ] || { echo "lighthouse: launchctl would not bootstrap $failed (install.sh --check says which runs)" >&2; exit 1; }
     ;;
   --remove)
     if [ "$os" = Darwin ]; then
       "$lc" bootout "gui/$uid/$label" 2>/dev/null || true
       "$lc" bootout "gui/$uid/$label.ingest" 2>/dev/null || true
+      "$lc" bootout "gui/$uid/$label.overflow" 2>/dev/null || true
     fi
-    rm -f "$plist" "$iplist"
-    echo "lighthouse: removed $label and $label.ingest"
+    rm -f "$plist" "$iplist" "$oplist"
+    echo "lighthouse: removed $label, $label.ingest and $label.overflow"
     ;;
   "") echo "lighthouse: nothing to install outside the plugin; for cc, add to the shell's rc file: . '$here/shell/cc.zsh'; --schedule adds the desk's sampler and intake on the ops host; --vendor wires the guards into Codex and Antigravity" ;;
   *) echo "usage: install.sh [--check | --schedule | --remove | --vendor]" >&2; exit 2 ;;

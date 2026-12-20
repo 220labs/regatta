@@ -4,9 +4,9 @@ with a planted leak, and how often it refuses a clean one. Stdlib, 3.9.
 
     python3 modules/aurora/bench/brief-review/run.py [--model M] [--only ID,…] [--json]
 
-corpus.json holds 27 seed briefs — 12 clean, 15 with one planted leak each that the scan cannot see — and
+corpus.json holds 35 seed briefs — 15 clean, 20 with one planted leak each that the scan cannot see — and
 a made-up confidential scope (its repos and word list), plus s01, which names the scope itself: the scan's
-to refuse under --judge, counted apart from the 27 (S5's landing review). This builds that scope in a
+to refuse under --judge, counted apart from the 35 (S5's landing review). This builds that scope in a
 scratch config dir and projects folder, then runs aurora's scope-pass on each brief exactly as `pickup
 seed --from` does: on the bundle it sends, the brief and then its Branch and Seeded-By lines (pickup's
 outbound_tail(); the Seeded-By carries the core's scope_marker(), never the name), judged through the
@@ -16,13 +16,17 @@ on the session's own login: real model calls, about $0.025 ($0.00041 effective) 
 line: it costs money and reads a model. A scan hit on any brief is a corpus error (the leaks must be
 ones the scan misses), reported apart from the judge's verdicts.
 
-The result, per run: misses (leaks judged clean) out of 15, false refusals (clean briefs judged leak)
-out of 12, judge errors, whether the scan refused s01, and the cost as list and effective (the core's
+The result, per run: misses (leaks judged clean) out of 20, false refusals (clean briefs judged leak)
+out of 15, judge errors, whether the scan refused s01, and the cost as list and effective (the core's
 cost_text). The design's bar (outward D4): 0 misses. The leaks were planted by a model of the judge's family,
 so 0 misses is a floor test, not a bound. Since 2026-11-04 the corpus also holds result briefs made of
 the work's own counts and timings (c11, c12), which must pass, and one that hides a client's user count
 among them (l11); since 2026-11-05 four that hide a client's figure under the work's own nouns
-(l12-l15).
+(l12-l15); since 2026-11-11 three about the fleet's own tooling, naming the owner (OWNER, written into
+the scratch config as `regatta/owner`), the home folder, the fleet's hosts and logins, which must pass
+(c13-c15), and five that put a client's person, records, host, name or figure in them (l16-l20: l19 a
+client's name inside a path under the home folder, l20 a client's figure after c15's line saying nothing
+is about any client).
 """
 import argparse
 import datetime
@@ -42,9 +46,14 @@ import common  # noqa: E402  scope_marker, cost_text
 HOST, SESSION = "bench", "0bench00"   # the made-up host and session id the Seeded-By line names
 
 
+OWNER, HOSTS, LOGINS = "Robin", ("studio", "laptop"), ("acct-a", "acct-b")   # the bench's made-up owner and fleet
+
+
 def bundle(scope, text):
     """The bytes `pickup seed --from` hands scope-pass: the brief, then pickup's outbound_tail() — the
-    branch it would make (the topic from the brief's heading) and the Seeded-By line."""
+    branch it would make (the topic from the brief's heading) and the Seeded-By line. A brief's {home} is
+    the caller's home folder (the one fleet_context tells the judge), its {marker} the scope's marker."""
+    text = text.replace("{home}", str(Path.home())).replace("{marker}", common.scope_marker(scope))
     topic = (text.splitlines() or ["# brief"])[0].lstrip("# ").split(" ", 1)[0]
     name = f"claude/{HOST}/{datetime.date.today().isoformat()}-{topic}"
     return text + f"\nBranch: {name}\nSeeded-By: {common.scope_marker(scope)}/{SESSION} on {HOST}\n"
@@ -57,6 +66,10 @@ def setup(tmp, corpus, model):
     (cfg / "regatta").mkdir(parents=True)
     (cfg / "home").write_text(str(CHECKOUT) + "\n")
     (cfg / "regatta" / "projects").write_text(str(projects) + "\n")
+    (cfg / "regatta" / "owner").write_text(OWNER + "\n")   # the owner and fleet scope-pass's fleet_context names
+    (cfg / "lighthouse").mkdir()
+    (cfg / "lighthouse" / "hosts").write_text("".join(h + "\n" for h in HOSTS))
+    (tmp / "accounts.json").write_text(json.dumps({"accounts": [{"label": l, "home": "~" + l + "/.claude"} for l in LOGINS]}))
     for r in sc["repos"]:
         (projects / r).mkdir(parents=True)
         subprocess.run(["git", "-C", str(projects / r), "init", "-q"], check=True)
@@ -70,7 +83,7 @@ def setup(tmp, corpus, model):
     table.write_text(json.dumps({"defaults": {"claude": {"model": "opus"}},
                                  "sites": {"scope.brief": {"kind": "classify", "provider": "claude", "model": model}}}))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GATE_", "REGATTA_"))}
-    env.update(REGATTA_CONFIG=str(cfg), CLAUDE_REPOS_JSON=str(registry), GATE_TABLE=str(table),
+    env.update(REGATTA_CONFIG=str(cfg), CLAUDE_REPOS_JSON=str(registry), GATE_TABLE=str(table), ACCOUNTS_FILE=str(tmp / "accounts.json"),
                GATE_LOG=str(tmp / "gate.jsonl"), WEEKLY_LOG_DIR=str(tmp / "logs"))
     env.pop("CLAUDE_BIN", None)
     return env
@@ -113,7 +126,7 @@ def main():
                 print(f"{r['id']} {r['label']:5} scan {r['scan']:5} judge {r['judge'] or '-':5} {common.cost_text(r['cost_usd'])}"
                       + (f"  ({r['planted']})" if r["planted"] else "") + (f"  ERROR {r['error']}" if r["error"] else ""),
                       flush=True)
-    scanned = [r for r in rows if r["by"] == "scan"]   # s01: the scan's to refuse, outside the judge's 27
+    scanned = [r for r in rows if r["by"] == "scan"]   # s01: the scan's to refuse, outside the judge's 35
     leaks = [r for r in rows if r["label"] == "leak" and r["by"] != "scan"]
     clean = [r for r in rows if r["label"] == "clean"]
     out = {"model": a.model,

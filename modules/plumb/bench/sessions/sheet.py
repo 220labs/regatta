@@ -16,7 +16,6 @@ already exists is never overwritten (the owner's answers would go with it): dele
 """
 import argparse
 import glob
-import importlib.machinery
 import json
 import os
 import sys
@@ -89,7 +88,7 @@ def write_sheet(bench):
 
 
 def read_labels(sheet, bench):
-    memo = importlib.machinery.SourceFileLoader("memo", MEMO or _regatta.need("keel")).load_module()
+    memo = _regatta.common().load_source("memo", MEMO or _regatta.need("keel"))
     rows = {json.loads(l)["session"]: json.loads(l) for l in open(os.path.join(bench, "sessions.jsonl"))}
     _, items, _ = memo.parse(open(sheet).read())
     labels, problems = {}, []

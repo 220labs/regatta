@@ -3,6 +3,11 @@
 
     cost 1.33 [0.40 …] [--provider P]   # each amount as list and effective, one per line
     cost ratio [--json]                 # each provider's ratio, its week or measured date, how it was made
+    cost tokens [--provider google|openai] [--model M] [--at YYYY-MM-DD] --input N --output N [--cache N]
+                                        # per model (--model: gemini-4-neon-high, the typed agy build's default, or
+                                        # gpt-6.1-sol): wharf-runs/<argon|carbon|neon|hydrogen>-price, wharf-runs/openai-price,
+                                        # else settings/prices.json's row for the day --at names (today by default);
+                                        # a key that does not parse, a model no row names, a day none covers: tokens only
     cost lint <doc.md>…                 # amounts a doc shows without their effective cost, and
                                         # effective figures on real money
 
@@ -41,6 +46,29 @@ def money(x, spec):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "tokens":
+        ap = argparse.ArgumentParser(prog="cost tokens")
+        ap.add_argument("--provider", default="google")
+        ap.add_argument("--model", help="gemini-4-neon-high for google, gpt-6.1-sol for openai by default")
+        ap.add_argument("--at", help="the day the tokens were spent, YYYY-MM-DD (today by default): Google's rows are dated")
+        ap.add_argument("--input", type=int, required=True)
+        ap.add_argument("--output", type=int, required=True)
+        ap.add_argument("--cache", type=int, default=0, help="cache-read tokens, counted apart from input")
+        a = ap.parse_args(argv[1:])
+        n_in, n_out, n_cache = a.input, a.output, a.cache
+        if min(n_in, n_out, n_cache) < 0:
+            ap.error("token counts must be nonnegative")
+        if a.at is not None and (len(a.at) != 10 or common.price_day(a.at) is None):
+            ap.error(f"--at {a.at!r} is no YYYY-MM-DD day")
+        # each vendor's own shape (common.token_cost): agy counts cache reads apart from input, Codex inside it
+        usage = ({"input_tokens": n_in + n_cache, "output_tokens": n_out, "cached_input_tokens": n_cache}
+                 if a.provider.lower() == "openai" else
+                 {"input_tokens": n_in, "output_tokens": n_out, "cache_read_tokens": n_cache})
+        model = a.model or {"google": "gemini-4-neon-high", "openai": "gpt-6.1-sol"}.get(a.provider.lower())
+        amount = common.token_cost(usage, a.provider, model, a.at)
+        # effective at the bag the tokens are bought through (codex, agy-gemini), never the provider's bare name
+        print(common.cost_text(amount, common.price_ratio_key(a.provider)) if amount is not None else "tokens only")
+        return 0
     if argv and argv[0] == "ratio":
         ap = argparse.ArgumentParser(prog="cost ratio")
         ap.add_argument("--json", action="store_true")
@@ -62,8 +90,14 @@ def main(argv=None):
         if r is None:
             print(f"{common.ratio_note()} — usage-report ratio --write makes one")
         else:
+            # How many weeks the ratio rests on, where the entry lists them: a plan that just started (Ultra
+            # from 2026-11-02) prices on one or two weeks until usage-report's four are on it.
+            ws = e.get("weeks")  # a hand edit may leave any shape: a non-list reads as no weeks, never a traceback
+            weeks = [w for w in (ws if isinstance(ws, list) else []) if isinstance(w, dict) and isinstance(w.get("monday"), str)]
+            span = (f", {len(weeks)} week{'s' if len(weeks) != 1 else ''} from {min(w['monday'] for w in weeks)}"
+                    if weeks else "")
             print(f"{common.ratio_note()} ({e.get('plan', '?')} {money(e.get('plan_usd_week'), '.2f')} a week over "
-                  f"{money(e.get('list_usd_week'), ',.0f')} of list spend){tail}")
+                  f"{money(e.get('list_usd_week'), ',.0f')} of list spend{span}){tail}")
         if not tail:
             for k, v in others.items():
                 print(f"{k}: list × {v['ratio']}, measured {v.get('measured', '?')} ({v.get('plan', '?')} "

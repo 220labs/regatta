@@ -1,0 +1,905 @@
+#!/usr/bin/env python3
+"""drive-limits — every confidential repo's folder in the data share on Google Drive, limited to the
+drive's Managers, and the record `publish --data` asks before it copies one there.
+
+    drive-limits [status]             the login, each confidential repo and its folder's record; exit 1
+                                      while one is not verified on this host
+    drive-limits login --client FILE  a login of its own, kept in the login Keychain (FILE: a Desktop OAuth
+                                      client's JSON, `installed`); optional, as gcloud's login serves (below)
+    drive-limits apply [--scope NAME | --repo KEY [--create]] [--dry-run]
+                                      for each confidential repo (or NAME's, or KEY): find its folder, set
+                                      Limit access, read it back, record it; a repo with no folder yet is
+                                      recorded `absent` and none is made, unless --create (publish's road)
+    drive-limits check [--live]       exit 1, naming each confidential repo with no verified record here;
+                                      --live reads each recorded folder on Drive again (a record whose folder
+                                      no longer reads limited is dropped)
+    drive-limits ensure               the session-start road (wharf's sync.py, detached): nothing when no
+                                      Drive destination is configured here or every repo is verified; else
+                                      `apply`. Writes the note below, naming no repo. Reads the config dir's
+                                      registry only: refused (exit 2) under CLAUDE_REPOS_JSON
+    drive-limits note                 the last `ensure`'s note, once per distinct text (sync.py prints it)
+
+Why (the owner, 2026-11-20): the data share is a shared drive collaborators belong to, and a folder in
+it inherits every member. A confidential scope (the registry's `"confidential": true`, the core's
+`confidential_scopes()`) is a node nothing outside it reads, so its repos' folders there are set to
+Drive's Limit access (`inheritedPermissionsDisabled: true`): the drive's Managers keep it, every other
+member sees its name and nothing in it. Enforced rather than checked: `scopes set --confidential` runs
+`apply` for the scope, each Mac's session start runs `ensure` once the confidential set grows, and
+`publish --data` of a confidential repo's file first runs `apply --repo KEY --create` unless this host's
+record says its folder was read back limited, and copies only once it does (publish's docstring).
+
+A folder is made only by that first publish (the owner, 2026-11-20): a limited folder's name stays
+visible to every member, so a folder made the moment a scope turns confidential would show the name of
+every confidential repo, published or not. `apply` and `ensure` limit the folders that exist and record
+a missing one as `absent`, which is settled; `check --live` looks for it again.
+
+Where a repo's folder is: `<data share>/<registry key>` — the key is the repo's path under the
+projects folder, which is where publish puts its files (`<share>/<repo>/<path>`). The data share's
+name is the config dir's `lighthouse/shares` (`data:<name>`, else `data`); the shared drive is the
+one of that name (two of one name: refused). Intermediate folders a nested key needs are created
+plain (they inherit); only the repo's own folder is limited.
+
+Limited means, read back from Drive: `inheritedPermissionsDisabled` is true, and every permission on
+the folder is either a Manager's (`organizer`) or a member's `view: "metadata"` (the name, not the
+contents). A direct share to anyone else, or a link, fails the read: the folder is then not recorded
+and the line names who holds it. Items inside a limited folder that were shared on their own are not
+walked (a new folder has none).
+
+The record, per macOS user: `<publish's state>/drive-limits.json` — {"share", "drive", "folders": {key:
+{"id", "verified"}}, "absent": {key: when}}. publish trusts only `folders`. The record and the login are
+the user's (its home and its login Keychain): a second user that publishes (a runner login) needs its
+own login (gcloud's sign-in, or `login`), and until then its `publish --data` of a confidential repo holds the Drive copy.
+
+The login, scope `drive` (the narrow `drive.file` cannot change a folder Drive for Desktop made), from
+the first of two sources:
+- a login of its own in the login Keychain, when `login --client` made one: an OAuth client of the
+  owner's (a Desktop client, audience Internal), the installed-app flow (a loopback server on
+  127.0.0.1, PKCE S256, a checked state, offline access), a consent with the scope unticked refused;
+  the client and refresh token are kept under service `regatta-drive-limits`, written through
+  `security -i` on stdin as hex, never in a process's arguments. Off macOS no Keychain, so none,
+  unless DRIVE_LIMITS_TOKEN_FILE names a file (the tests, where gcloud is then never asked unless
+  DRIVE_LIMITS_GCLOUD names a stand-in: a suite on a Mac whose gcloud is signed in reaches no real Drive).
+- else gcloud's own login (`gcloud auth print-access-token`, its active account), signed in once with
+  `gcloud auth login --enable-gdrive-access`, which adds Drive to it; a token without the `drive` scope
+  is refused (read back from Google's tokeninfo). The owner's road since 2026-11-21: no gcloud command
+  makes a Desktop OAuth client (its one OAuth-client command, IAP's, shut down on 2026-03-19), and gcloud
+  is signed in anyway. Its cost: when the Workspace asks gcloud to sign in again (it did on 2026-11-20;
+  Google Cloud's session length is the likely cause, not read), this login lapses with it, and a repo's
+  first copy (or one whose folder `check --live` dropped) holds until gcloud is signed in again; that
+  publish says so, and a session start only while a folder is unverified and not absent. A gcloud that
+  fails for another reason (offline) is a plain failure, exit 1, not a missing login.
+
+Exit: 0 done (or nothing to do), 1 a folder not verified, 2 usage or a registry that does not read
+(nothing judged), 4 no login on this host (or it no longer refreshes). `apply` takes a lock beside the
+record, so two at once never make two folders; two hosts at once may, and the next read then refuses
+the name as ambiguous (two folders of one name), which is the safe side.
+
+Environment (the tests): PUBLISH_STATE, PUBLISH_DRIVE, REGATTA_CONFIG, CLAUDE_REPOS_JSON,
+DRIVE_LIMITS_API, DRIVE_LIMITS_TOKEN_URL, DRIVE_LIMITS_AUTH_URL, DRIVE_LIMITS_TOKEN_FILE,
+DRIVE_LIMITS_TOKENINFO_URL, DRIVE_LIMITS_GCLOUD (gcloud's path; empty: not used),
+DRIVE_LIMITS_OAUTH_BROWSER (a command given the consent URL, which answers the loopback itself),
+DRIVE_LIMITS_LOGIN_WAIT. Stdlib, Python 3.9.
+"""
+import base64
+import datetime as dt
+import fcntl
+import hashlib
+import html
+import http.client
+import json
+import os
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import find_core  # noqa: E402
+
+HOME = Path.home()
+CONFIG = Path(os.environ.get("REGATTA_CONFIG") or HOME / ".config" / "regatta").expanduser()
+STATE = Path(os.environ.get("PUBLISH_STATE") or HOME / ".local" / "state" / "publish")
+RECORD = STATE / "drive-limits.json"
+NOTE = STATE / "drive-limits.note"
+LOCK = STATE / "drive-limits.lock"
+API = (os.environ.get("DRIVE_LIMITS_API") or "https://www.googleapis.com/drive/v3").rstrip("/")
+TOKEN_URL = os.environ.get("DRIVE_LIMITS_TOKEN_URL") or "https://oauth2.googleapis.com/token"
+AUTH_URL = os.environ.get("DRIVE_LIMITS_AUTH_URL") or "https://accounts.google.com/o/oauth2/v2/auth"
+TOKENINFO_URL = os.environ.get("DRIVE_LIMITS_TOKENINFO_URL") or "https://oauth2.googleapis.com/tokeninfo"
+GCLOUD_WAIT_S = 30
+GCLOUD_LOGIN = "gcloud auth login --enable-gdrive-access"
+# gcloud's words for a login it lacks or must renew (its store.py's refresh errors, "no credentialed accounts")
+LOGIN_WORDS = ("reauthentication", "refreshing", "auth login", "active account", "credentialed account")
+SCOPE = "https://www.googleapis.com/auth/drive"
+FOLDER = "application/vnd.google-apps.folder"
+KEYCHAIN_SERVICE = "regatta-drive-limits"
+KEYCHAIN_ACCOUNT = "oauth"
+LOGIN_WAIT_S = 300
+KEYCHAIN_WAIT_S = 20   # a locked Keychain's unlock prompt would hold publish and every ensure behind the lock
+NO_LOGIN = 4
+
+
+class Fail(RuntimeError):
+    """One folder (or the whole call) could not be judged or changed; the text says why."""
+
+
+class NoLogin(Fail):
+    pass
+
+
+class Unjudged(Fail):
+    """The registry does not read, or names no such scope: nothing judged (exit 2)."""
+
+
+def now():
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def config_lines(name):
+    try:
+        return [l.strip() for l in (CONFIG / name).read_text(encoding="utf-8-sig").splitlines() if l.strip()]
+    except (OSError, UnicodeDecodeError):
+        return []
+
+
+def share_name():
+    """The data share's name, as publish reads it (`lighthouse/shares`, `data:<name>`)."""
+    return dict(l.split(":", 1) for l in config_lines("lighthouse/shares") if ":" in l).get("data", "data")
+
+
+def drive_configured():
+    """Whether this host publishes to Drive at all: publish's `drive` destination (PUBLISH_DRIVE, or the
+    config dir's lighthouse/drive key, a link or a file). A host without one never copies to Drive, so
+    there is nothing here to enforce (a Linux node; the public twin's users). publish's own rule
+    (`config_path`): a link or a folder, else a file whose first line names the path; an empty file is none."""
+    if os.environ.get("PUBLISH_DRIVE"):
+        return True
+    p = CONFIG / "lighthouse" / "drive"
+    try:
+        # the link first, judged by an lstat: is_dir() would stat into the Drive mount, which a hook's
+        # detached ensure must never do outside claude-host (AGENTS.md's Drive-link trap)
+        if p.is_symlink() or p.is_dir():
+            return True
+    except OSError:
+        return True   # a stat privacy controls refuse: publish reads it as the configured folder too
+    return bool(config_lines("lighthouse/drive"))
+
+
+# ----------------------------------------------------------------------------- the registry
+
+def confidential_repos(only=None):
+    """{key: scope} for every repo a confidential scope lists (or scope ONLY's), keys as publish's paths.
+    Raises Fail on a registry that does not read: a torn file reads as no scopes, which is open."""
+    return confidential_read(only)[0]
+
+
+def confidential_read(only=None):
+    """(confidential_repos' {key: scope}, {name: scope} of the confidential scopes), from one registry
+    read: publish's gate judges a path by the scopes' own rule (entry_takes), since a glob over a repo the
+    registry does not list yet names no key here (AGENTS.md's registry trap)."""
+    sys.path.insert(0, find_core.hooks())
+    import common  # noqa: E402
+    reg, torn = common.read_registry()
+    if torn:
+        raise Unjudged(f"the registry {common.repos_json()} does not read: nothing judged")
+    if reg is None:
+        return {}, {}
+    repos = reg.get("repos") or {}
+    conf = common.confidential_scopes(reg=reg)
+    if only is not None and only not in conf:
+        raise Unjudged(f"no confidential scope {only} in {common.repos_json()}")
+    out = {}
+    for name, sc in conf.items():
+        if only is not None and name != only:
+            continue
+        for key in common.scope_members(sc, repos):
+            if key.startswith("/"):
+                key = common.repo_key(key) or key   # an entry by path under the projects folder is its repo
+            if key.startswith("/") or ".." in key.split("/") or not key.strip("/"):
+                continue   # a path outside the projects folder has no place in the share: publish refuses its files
+            out.setdefault(key.strip("/"), name)
+        # A glob is matched against the registry's keys alone by scope_members, so a repo it takes that the
+        # registry does not list, or any under an entry by path, would never be limited: read the disk too.
+        globs = [m for m in (sc.get("repos") if isinstance(sc.get("repos"), list) else [])
+                 if isinstance(m, str) and any(ch in m for ch in "*?[")]
+        for key in disk_taken(common, globs):
+            out.setdefault(key, name)
+    return out, conf
+
+
+def disk_taken(common, globs):
+    """The folders under the projects folder that GLOBS take by the core's rule (entry_takes, whose `*` crosses
+    `/`, so the walk goes to every depth), shortest first as publish's gate judges them: a folder taken is not
+    walked into, nor a checkout (it holds `.git`), a link (never followed: it may point into the Drive mount,
+    which a session-start child must not stat) or `.claude`. A folder or entry that does not read is skipped
+    alone, never the walk: one stale entry must not drop every folder after it from the confidential set."""
+    if not globs:
+        return []
+    found, top = [], [(common.PROJECTS, "")]
+    while top:
+        nxt = []
+        for d, rel in top:
+            try:
+                with os.scandir(d) as it:
+                    entries = sorted(it, key=lambda e: e.name)
+            except OSError:
+                continue
+            for e in entries:
+                try:
+                    if e.name in (".git", ".claude") or e.is_symlink() or not e.is_dir(follow_symlinks=False):
+                        continue
+                    k = f"{rel}/{e.name}" if rel else e.name
+                    # the key alone: entry_takes matches an absolute glob against PROJECTS/<key> itself, while
+                    # a relative glob matched against the absolute path would take every folder (`*proj*`)
+                    if any(common.entry_takes(m, k) for m in globs):
+                        found.append(k)
+                    elif not os.path.lexists(os.path.join(e.path, ".git")):
+                        nxt.append((Path(e.path), k))
+                except OSError:
+                    continue
+        top = nxt
+    return found
+
+
+def repo_arg(given):
+    """A typed --repo as the key confidential_read would name it: a path under the projects folder made
+    relative, a trailing `/` dropped. Raises Unjudged on one with no place in the share (outside the projects
+    folder, an empty, `.` or `..` part): enforce splits a key on `/`, and `client-new/` made an open folder
+    with a limited nameless child under it."""
+    sys.path.insert(0, find_core.hooks())
+    import common  # noqa: E402
+    key = (common.repo_key(given) or given) if given.startswith("/") else given
+    if not key.startswith("/"):
+        key = key.rstrip("/")
+    if key.startswith("/") or any(p in ("", ".", "..") for p in key.split("/")):
+        raise Unjudged(f"--repo {given}: not a repo key under the projects folder")
+    return key
+
+
+def scope_taking(key, conf):
+    """The confidential scope (of CONF) whose entries take KEY by the core's own rule, or None: a repo a glob
+    takes need not be on disk yet when its first publish names it."""
+    sys.path.insert(0, find_core.hooks())
+    import common  # noqa: E402
+    for name, sc in conf.items():
+        for m in sc.get("repos") if isinstance(sc.get("repos"), list) else []:
+            if common.entry_takes(m, key):
+                return name
+    return None
+
+
+# ----------------------------------------------------------------------------- the record
+
+def record_load():
+    try:
+        d = json.loads(RECORD.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def record_save(d):
+    STATE.mkdir(parents=True, exist_ok=True)
+    tmp = RECORD.with_name(f".{RECORD.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, RECORD)
+
+
+def verified(rec, key, share):
+    """Whether REC (the record) holds KEY as read back limited, in the data share SHARE."""
+    f = ((rec.get("folders") or {}) if rec.get("share") == share else {}).get(key)
+    return isinstance(f, dict) and bool(f.get("id")) and bool(f.get("verified"))
+
+
+def settled(rec, key, share):
+    """Verified limited, or read as having no folder (nothing there to leak; publish's first copy makes it)."""
+    return verified(rec, key, share) or (rec.get("share") == share and key in (rec.get("absent") or {}))
+
+
+def unsettled(keys, rec=None, share=None):
+    rec = record_load() if rec is None else rec
+    share = share_name() if share is None else share
+    return [k for k in sorted(keys) if not settled(rec, k, share)]
+
+
+# ----------------------------------------------------------------------------- the login
+
+def token_load():
+    """The stored login, {client_id, client_secret, refresh_token, scopes, saved}, or None. The login
+    Keychain (exit 44 is "none"), or DRIVE_LIMITS_TOKEN_FILE for the tests; off macOS, none."""
+    f = os.environ.get("DRIVE_LIMITS_TOKEN_FILE")
+    if f:
+        try:
+            d = json.loads(Path(f).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            d = None
+    elif sys.platform != "darwin":
+        return None
+    else:
+        try:
+            r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE,
+                                "-a", KEYCHAIN_ACCOUNT, "-w"], capture_output=True, text=True,
+                               timeout=KEYCHAIN_WAIT_S)
+        except subprocess.TimeoutExpired:
+            raise NoLogin(f"the login Keychain did not answer in {KEYCHAIN_WAIT_S} s: locked, asking to unlock?")
+        if r.returncode == 44:
+            return None
+        if r.returncode != 0:                       # a locked Keychain is not a missing login
+            raise NoLogin(f"the login Keychain refused ({r.returncode}): locked? {r.stderr.strip()[-120:]}".rstrip())
+        try:
+            d = json.loads(r.stdout.strip())
+        except ValueError:
+            d = None
+    return d if isinstance(d, dict) and d.get("refresh_token") else None
+
+
+def token_save(d):
+    raw = json.dumps(d, sort_keys=True)
+    f = os.environ.get("DRIVE_LIMITS_TOKEN_FILE")
+    if f:
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(raw + "\n")
+    elif sys.platform != "darwin":
+        raise Fail("no Keychain off macOS: this host keeps no Drive login")
+    else:
+        line = (f"add-generic-password -U -s {KEYCHAIN_SERVICE} -a {KEYCHAIN_ACCOUNT} "
+                f"-X {raw.encode('utf-8').hex()}\n")
+        try:
+            subprocess.run(["/usr/bin/security", "-i"], input=line, capture_output=True, text=True,
+                           timeout=KEYCHAIN_WAIT_S)
+        except subprocess.TimeoutExpired:
+            raise Fail(f"the login Keychain did not answer in {KEYCHAIN_WAIT_S} s: unlock it and log in again")
+    back = token_load()
+    if not back or back.get("refresh_token") != d["refresh_token"]:
+        raise Fail("the login was not kept: the Keychain did not give the token back (locked?)")
+
+
+def http_json(method, url, token=None, body=None, form=None, timeout=30):
+    """(status, JSON answer or {}). A 429 or 5xx is tried once more after 2 s, except a POST that is not a
+    token refresh: a folder Google made but answered 5xx for would be made twice. Tokens travel in
+    headers and bodies only."""
+    headers, data = {"Accept": "application/json"}, None
+    if form is not None:
+        data, headers["Content-Type"] = urllib.parse.urlencode(form).encode(), "application/x-www-form-urlencoded"
+    elif body is not None:
+        data, headers["Content-Type"] = json.dumps(body).encode("utf-8"), "application/json"
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    for attempt in (0, 1):
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                status, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read()
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            raise Fail(f"{method} {url.split('?')[0]}: {e!r}")
+        again = method != "POST" or (form or {}).get("grant_type") == "refresh_token"
+        if attempt == 0 and again and (status == 429 or status >= 500):
+            time.sleep(2)
+            continue
+        break
+    try:
+        out = json.loads(raw.decode("utf-8") or "{}")
+    except ValueError:
+        out = {}
+    return status, out if isinstance(out, dict) else {}
+
+
+def api_error(out):
+    e = out.get("error")
+    return (e.get("message") or "") if isinstance(e, dict) else str(e or "")
+
+
+def gcloud_bin():
+    """gcloud's path, or None. A session start's PATH may lack Homebrew's, so its two homes are tried."""
+    v = os.environ.get("DRIVE_LIMITS_GCLOUD")
+    if v is not None:
+        return v or None
+    if os.environ.get("DRIVE_LIMITS_TOKEN_FILE"):   # the tests' Keychain: gcloud only where a case names a stand-in
+        return None
+    return shutil.which("gcloud") or next(
+        (p for p in ("/opt/homebrew/bin/gcloud", "/usr/local/bin/gcloud") if os.access(p, os.X_OK)), None)
+
+
+def gcloud_token():
+    """(access token, account) from gcloud's own login, or None where gcloud is not installed. Raises
+    NoLogin when gcloud gives none (no account, or a sign-in the Workspace asks for again: gcloud never
+    prompts with no terminal) or its token lacks the Drive scope."""
+    g = gcloud_bin()
+    if not g:
+        return None
+    try:
+        r = subprocess.run([g, "auth", "print-access-token"], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=GCLOUD_WAIT_S)
+    except subprocess.TimeoutExpired:
+        raise NoLogin(f"gcloud gave no token in {GCLOUD_WAIT_S} s: {GCLOUD_LOGIN}")
+    except OSError as e:
+        raise NoLogin(f"gcloud did not run ({e.strerror or e}): {GCLOUD_LOGIN}")
+    out = r.stdout.strip().splitlines()
+    if r.returncode != 0 or not out:
+        why = next((ln.strip() for ln in r.stderr.splitlines() if ln.startswith("ERROR:")), "") or \
+            (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1].strip()
+        if any(w in r.stderr.lower() for w in LOGIN_WORDS) or not r.stderr.strip():
+            raise NoLogin(f"gcloud gave no token ({why[:160]}): {GCLOUD_LOGIN}")
+        raise Fail(f"gcloud gave no token ({why[:160]})")   # offline, a broken install: not a sign-in to ask for
+    tok = out[-1].strip()
+    st, info = http_json("POST", TOKENINFO_URL, form={"access_token": tok})
+    if st == 429 or st >= 500:
+        raise Fail(f"Google's tokeninfo answered HTTP {st}: try again later")
+    if st != 200:
+        raise NoLogin(f"gcloud's token does not read (HTTP {st}): {GCLOUD_LOGIN}")
+    who = str(info.get("email") or "gcloud's account")
+    if SCOPE not in str(info.get("scope") or "").split():
+        raise NoLogin(f"gcloud's login ({who}) has no Drive access: {GCLOUD_LOGIN}")
+    return tok, who
+
+
+def access_token():
+    store = token_load()
+    if not store:
+        got = gcloud_token()
+        if got:
+            return got[0]
+        raise NoLogin(f"no Drive login on this host: install gcloud and {GCLOUD_LOGIN}")
+    st, out = http_json("POST", TOKEN_URL, form={
+        "client_id": store.get("client_id") or "", "client_secret": store.get("client_secret") or "",
+        "refresh_token": store["refresh_token"], "grant_type": "refresh_token"})
+    if st == 429 or st >= 500:   # Google busy: the login may be fine
+        raise Fail(f"Drive's token endpoint answered HTTP {st}: try again later")
+    if st != 200 or not out.get("access_token"):
+        raise NoLogin(f"the Drive login no longer refreshes (HTTP {st} {out.get('error') or ''}".rstrip()
+                      + "): drive-limits login --client <the OAuth client's JSON> again, or remove "
+                      f"it from the Keychain (service {KEYCHAIN_SERVICE}) to use gcloud's")
+    return out["access_token"]
+
+
+def b64url(raw):
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def login(client_file, say=print):
+    """The installed-app consent once (navigate's calendar login, the same flow): the client's JSON is
+    read here, the agent never sees it; the client is kept beside its refresh token, which works only
+    with the client that minted it."""
+    try:
+        c = json.loads(Path(client_file).expanduser().read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Fail(f"{client_file}: {e}")
+    inst = c.get("installed") if isinstance(c, dict) else None
+    if not isinstance(inst, dict) or not inst.get("client_id") or not inst.get("client_secret"):
+        raise Fail(f"{client_file}: not a Desktop client's JSON (no `installed` with client_id and client_secret)")
+    cid, sec = inst["client_id"], inst["client_secret"]
+    if not os.environ.get("DRIVE_LIMITS_TOKEN_FILE") and sys.platform != "darwin":
+        # before the consent: token_save would refuse only after the owner granted it
+        raise Fail("no Keychain off macOS: this host keeps no Drive login")
+    verifier, state, got, stray = secrets.token_urlsafe(64), secrets.token_urlsafe(24), {}, []
+
+    class Answer(BaseHTTPRequestHandler):
+        def do_GET(self):
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            if not ("code" in q or "error" in q):
+                self.send_response(404)
+                self.end_headers()
+                return
+            if q.get("state", [""])[0] != state:
+                stray.append(1)   # another attempt's tab: not ours, and not the end of this one
+                text = "This answer belongs to another login attempt; finish the consent in the tab this one opened."
+            else:
+                if "error" in q:
+                    got["error"] = f"Google said {q['error'][0]}"
+                else:
+                    got["code"] = q["code"][0]
+                text = ("drive-limits can set folder limits now: this tab can close." if "code" in got
+                        else "The Drive login failed: " + got["error"] + ".")
+            body = f"<!doctype html><meta charset=utf-8><title>drive-limits</title><p>{html.escape(text)}</p>".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    Answer.timeout = 5
+    srv = HTTPServer(("127.0.0.1", 0), Answer)
+    srv.timeout = 1
+    redirect = f"http://127.0.0.1:{srv.server_port}"
+    url = AUTH_URL + "?" + urllib.parse.urlencode({
+        "client_id": cid, "redirect_uri": redirect, "response_type": "code", "scope": SCOPE,
+        "code_challenge": b64url(hashlib.sha256(verifier.encode("ascii")).digest()),
+        "code_challenge_method": "S256", "access_type": "offline", "prompt": "consent", "state": state})
+    browser = os.environ.get("DRIVE_LIMITS_OAUTH_BROWSER")
+    say("Google asks in the browser: sign in as a Manager of the data share's drive and allow Drive")
+    say("no browser? open this on this host (its answer comes back to 127.0.0.1): " + url)
+    try:
+        try:
+            proc = subprocess.Popen((shlex.split(browser) if browser else ["open"]) + [url],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:   # no `open` off macOS: the URL above is printed, and the wait still takes its answer
+            proc = None
+        end = time.time() + float(os.environ.get("DRIVE_LIMITS_LOGIN_WAIT") or LOGIN_WAIT_S)
+        while not got and time.time() < end:
+            srv.handle_request()
+        if proc:
+            proc.poll()
+    finally:
+        srv.server_close()
+    if stray:
+        say(f"{len(stray)} answer(s) for another login attempt were ignored")
+    if "code" not in got:
+        raise Fail(got.get("error") or "no answer from the browser in time: drive-limits login again")
+    st, out = http_json("POST", TOKEN_URL, form={
+        "code": got["code"], "client_id": cid, "client_secret": sec, "redirect_uri": redirect,
+        "grant_type": "authorization_code", "code_verifier": verifier})
+    if st != 200 or not out.get("refresh_token"):
+        raise Fail(f"the code exchange failed: HTTP {st} {out.get('error') or ''}".rstrip())
+    granted = sorted(set((out.get("scope") or "").split()))
+    if SCOPE not in granted:                     # Google's consent lets a scope be unticked
+        raise Fail("Google did not grant Drive: drive-limits login again and allow it")
+    token_save({"client_id": cid, "client_secret": sec, "refresh_token": out["refresh_token"],
+                "scopes": granted, "saved": now()})
+    say("logged in: the refresh token is in the " + ("token file" if os.environ.get("DRIVE_LIMITS_TOKEN_FILE")
+                                                     else f"login Keychain ({KEYCHAIN_SERVICE})"))
+
+
+# ----------------------------------------------------------------------------- Drive
+
+class Drive:
+    def __init__(self, bearer, share):
+        self.bearer, self.share = bearer, share
+        self.id = self.drive_id()
+
+    def get(self, path, **q):
+        st, out = http_json("GET", API + path + "?" + urllib.parse.urlencode(q), self.bearer)
+        if st != 200:
+            raise Fail(f"Drive answered HTTP {st} to GET {path}: {api_error(out)}".rstrip(": "))
+        return out
+
+    def send(self, method, path, body, **q):
+        st, out = http_json(method, API + path + "?" + urllib.parse.urlencode(q), self.bearer, body)
+        if st != 200:
+            raise Fail(f"Drive answered HTTP {st} to {method} {path}: {api_error(out)}".rstrip(": "))
+        return out
+
+    def pages(self, path, field, **q):
+        out, tok = [], None
+        while True:
+            page = self.get(path, **q, **({"pageToken": tok} if tok else {}))
+            out += page.get(field) or []
+            tok = page.get("nextPageToken")
+            if not tok:
+                return out
+
+    def drive_id(self):
+        hits = [d for d in self.pages("/drives", "drives", pageSize=100, fields="nextPageToken,drives(id,name)")
+                if d.get("name") == self.share]
+        if len(hits) != 1:
+            raise Fail(f"{len(hits)} drives this login sees are named {self.share}: " + ("none this login can see" if not hits
+                                                                                 else "which one is meant?"))
+        return hits[0]["id"]
+
+    def child(self, parent, name):
+        """The folder NAME in PARENT, its id, or None; two of that name refuses (which would publish see?)."""
+        esc = name.replace("\\", "\\\\").replace("'", "\\'")
+        hits = self.pages("/files", "files", corpora="drive", driveId=self.id, includeItemsFromAllDrives="true",
+                          supportsAllDrives="true", pageSize=10, fields="nextPageToken,files(id,name)",
+                          q=f"name = '{esc}' and '{parent}' in parents and mimeType = '{FOLDER}' and trashed = false")
+        hits = [h for h in hits if h.get("name") == name]
+        if len(hits) > 1:
+            raise Fail(f"two folders named {name} in one parent: settle it by hand in Drive")
+        return hits[0]["id"] if hits else None
+
+    def mkdir(self, parent, name):
+        return self.send("POST", "/files", {"name": name, "mimeType": FOLDER, "parents": [parent]},
+                         supportsAllDrives="true", fields="id")["id"]
+
+    def limit(self, fid):
+        self.send("PATCH", f"/files/{fid}", {"inheritedPermissionsDisabled": True},
+                  supportsAllDrives="true", fields="id,inheritedPermissionsDisabled")
+
+    def readers(self, fid):
+        """(limited, the permissions that reach the contents beyond the Managers)."""
+        f = self.get(f"/files/{fid}", supportsAllDrives="true", fields="id,trashed,inheritedPermissionsDisabled")
+        perms = self.pages(f"/files/{fid}/permissions", "permissions", supportsAllDrives="true", pageSize=100,
+                           fields="nextPageToken,permissions(id,type,role,emailAddress,domain,view)")
+        wide = [p for p in perms if p.get("role") != "organizer" and p.get("view") != "metadata"]
+        return f.get("inheritedPermissionsDisabled") is True and not f.get("trashed"), wide
+
+
+def who(p):
+    return f"{p.get('type')} {p.get('emailAddress') or p.get('domain') or ''} as {p.get('role')}".replace("  ", " ")
+
+
+def judge(drive, key, fid):
+    """Raise Fail unless folder FID reads limited, with no reader of its contents beyond the Managers."""
+    limited, wide = drive.readers(fid)
+    if not limited:
+        raise Fail(f"{key}: the folder still inherits the drive's members")
+    if wide:
+        raise Fail(f"{key}: limited, but {len(wide)} more can read it: " + "; ".join(who(p) for p in wide)
+                   + " — remove those shares in Drive")
+
+
+ABSENT = "absent"
+
+
+def find(drive, key):
+    """KEY's folder id, or None when a folder on its path is missing."""
+    parent = drive.id
+    for part in key.split("/"):
+        parent = drive.child(parent, part)
+        if parent is None:
+            return None
+    return parent
+
+
+def enforce(drive, key, dry, say, create=False):
+    """Find KEY's folder (made, with any folder above it, only when CREATE: publish's first copy), limit it,
+    read it back. → the folder's id, ABSENT when it is missing and CREATE is off, None on a dry run that
+    would make it."""
+    parent, parts = drive.id, key.split("/")
+    for i, part in enumerate(parts):
+        fid = drive.child(parent, part)
+        if fid is None and not create:
+            say(f"· {drive.share}/{key} has no folder yet: its first publish --data makes and limits it")
+            return ABSENT
+        if fid is None:
+            if dry:
+                say(f"would create {'/'.join(parts[:i + 1])}" + (" and limit it" if i == len(parts) - 1 else ""))
+                return None
+            fid = drive.mkdir(parent, part)
+            say(f"created {drive.share}/{'/'.join(parts[:i + 1])}")
+        parent = fid
+    limited, _ = drive.readers(parent)
+    if not limited:
+        if dry:
+            say(f"would limit {drive.share}/{key}")
+            return parent
+        drive.limit(parent)
+        say(f"limited {drive.share}/{key}")
+    judge(drive, key, parent)
+    return parent
+
+
+# ----------------------------------------------------------------------------- commands
+
+def apply(only=None, dry=False, say=print, keys=None, create=False):
+    """Limit each confidential repo's existing folder (or ONLY's, or KEYS'), and record what it read: a folder
+    verified limited, or none there (`absent`, which is settled: nothing to leak until a publish makes it).
+    CREATE (publish's first copy of a repo, `apply --repo KEY --create`) makes a missing one. → (exit code,
+    keys left unverified)."""
+    if not drive_configured():
+        say("no Drive destination on this host (lighthouse/drive): nothing publishes to Drive here, nothing to limit")
+        return 0, []
+    keys = confidential_repos(only) if keys is None else keys
+    if not keys:
+        say("no confidential repo" + (f" in {only}" if only else "") + ": nothing to limit")
+        return 0, []
+    share = share_name()
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(LOCK, "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        drive = Drive(access_token(), share)
+        rec = record_load()
+        if rec.get("share") != share or rec.get("drive") != drive.id:
+            rec = {"share": share, "drive": drive.id, "folders": {}}
+        rec.setdefault("folders", {})
+        rec.setdefault("absent", {})
+        bad = []
+        for key in sorted(keys):
+            try:
+                fid = enforce(drive, key, dry, say, create=create)
+            except NoLogin:
+                raise
+            except Fail as e:
+                bad.append(key)
+                rec["folders"].pop(key, None)
+                rec["absent"].pop(key, None)
+                say(f"✗ {e}")
+                continue
+            if dry or not fid:
+                continue
+            if fid == ABSENT:
+                rec["folders"].pop(key, None)
+                rec["absent"][key] = now()
+                continue
+            rec["absent"].pop(key, None)
+            rec["folders"][key] = {"id": fid, "verified": now()}
+            say(f"✓ {share}/{key} is limited to the drive's Managers")
+        if not dry:
+            record_save(rec)
+    return (1 if bad else 0), bad
+
+
+def check(live=False, say=print):
+    if not drive_configured():
+        say("no Drive destination on this host (lighthouse/drive): nothing publishes to Drive here, nothing to check")
+        return 0
+    keys = confidential_repos()
+    rec = record_load()
+    share = share_name()
+    if live and keys:
+        STATE.mkdir(parents=True, exist_ok=True)
+        with open(LOCK, "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            rec = record_load()
+            drive = Drive(access_token(), share)
+            if rec.get("share") != share or rec.get("drive") != drive.id:
+                # a share made again under the same name: nothing read in the old one stands
+                rec = {"share": share, "drive": drive.id, "folders": {}, "absent": {}}
+            rec.setdefault("folders", {})
+            rec.setdefault("absent", {})
+            for key in sorted(keys):
+                try:
+                    # publish copies by path: the folder at <share>/<key> now, not the id once recorded
+                    fid = find(drive, key)
+                    old = (rec["folders"].get(key) or {}).get("id")
+                    moved = bool(old) and fid != old
+                    if moved:
+                        rec["folders"].pop(key, None)
+                    if moved and fid is None:
+                        say(f"✗ {share}/{key}: the folder verified limited is no longer at that path (moved, renamed "
+                            "or deleted) — drive-limits apply")
+                        continue
+                    if fid is None:
+                        if key in rec["folders"] or key in rec["absent"]:
+                            rec["absent"][key] = now()
+                        continue   # still absent
+                    try:
+                        judge(drive, key, fid)
+                    except Fail:
+                        if moved:
+                            say(f"✗ {share}/{key}: the folder at that path is no longer the one verified limited "
+                                "(made again, or another moved there)")
+                        raise
+                    rec["absent"].pop(key, None)
+                    rec["folders"][key] = {"id": fid, "verified": now()}
+                    if moved:
+                        say(f"re-verified {share}/{key}: the folder at that path is a new one, read back limited")
+                except Fail as e:
+                    rec["folders"].pop(key, None)
+                    rec["absent"].pop(key, None)
+                    say(f"✗ {e}")
+            record_save(rec)
+    left = unsettled(keys, rec, share)
+    for k in left:
+        say(f"✗ {share}/{k} ({keys[k]}): not verified limited on this host — drive-limits apply")
+    absent = [k for k in sorted(keys) if k not in left and not verified(rec, k, share)]
+    if not left:
+        say(f"every confidential repo's folder in {share} is verified limited here, or not made yet "
+            f"({len(keys) - len(absent)} limited, {len(absent)} not made)")
+    return 1 if left else 0
+
+
+def write_note(text):
+    STATE.mkdir(parents=True, exist_ok=True)
+    tmp = NOTE.with_name(f".{NOTE.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, NOTE)
+
+
+def ensure(say=print):
+    """The session-start road. Names no repo in its note: an open session's start reads it."""
+    if not drive_configured():
+        write_note("")
+        return 0
+    if os.environ.get("CLAUDE_REPOS_JSON"):
+        # the unattended road reads the config dir's own registry only: a suite's or a worktree's copy
+        # beside a live login would make its fixture folders on the real drive (`apply` takes one on purpose)
+        print("drive-limits ensure: CLAUDE_REPOS_JSON is set; ensure reads the config dir's registry only "
+              "(drive-limits apply takes another)", file=sys.stderr)
+        return 2
+    keys = confidential_repos()
+    left = unsettled(keys)
+    if not left:
+        write_note("")
+        return 0
+    try:
+        rc, bad = apply(keys={k: keys[k] for k in left}, say=say)
+    except NoLogin as e:
+        write_note(f"⚠ Drive limits: {len(left)} confidential folder(s) not verified limited on this host, so "
+                   f"publish --data holds their Drive copies here — {e}\n")
+        return NO_LOGIN
+    except Fail:
+        write_note(f"⚠ Drive limits: {len(left)} confidential folder(s) not verified limited on this host: "
+                   "Drive or its login did not answer — drive-limits apply says more\n")
+        return 1
+    write_note("" if not bad else f"⚠ Drive limits: {len(bad)} confidential folder(s) could not be limited — "
+                                  "drive-limits apply says which and why\n")
+    return rc
+
+
+def note():
+    """The last ensure's note, once per distinct text."""
+    said = NOTE.with_name(NOTE.name + ".said")
+    try:
+        text = NOTE.read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    try:
+        before = said.read_text(encoding="utf-8")
+    except OSError:
+        before = ""
+    if text != before:
+        tmp = said.with_name(f".{said.name}.{os.getpid()}.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, said)
+        sys.stdout.write(text)
+    return 0
+
+
+def status():
+    try:
+        store = token_load()
+        if store:
+            login_line = f"login: its own, saved {store.get('saved')}"
+        else:
+            got = gcloud_token()
+            login_line = f"login: gcloud's ({got[1]})" if got else "login: none on this host"
+    except Fail as e:
+        login_line = f"login: {e}"
+    print(login_line)
+    print(f"Drive destination here: {'yes' if drive_configured() else 'no (nothing publishes to Drive)'}")
+    return check()
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    cmd = argv[0] if argv else "status"
+    rest = argv[1:]
+    try:
+        if cmd == "status" and not rest:
+            return status()
+        if cmd == "login" and len(rest) == 2 and rest[0] == "--client":
+            login(rest[1])
+            return 0
+        if cmd == "apply":
+            vals, bad = {}, False
+            for flag in ("--scope", "--repo"):
+                if flag in rest:
+                    i = rest.index(flag)
+                    v = rest[i + 1] if i + 1 < len(rest) else ""
+                    bad = bad or not v or v.startswith("-") or rest.count(flag) > 1
+                    vals[flag] = v
+            taken = {rest.index(f) + 1 for f in vals}
+            stray = [x for j, x in enumerate(rest) if x not in ("--scope", "--repo", "--dry-run", "--create") and j not in taken]
+            if bad or stray or len(vals) > 1 or ("--create" in rest and "--repo" not in vals):
+                print("drive-limits apply [--scope NAME | --repo KEY [--create]] [--dry-run]", file=sys.stderr)
+                return 2
+            keys = None
+            if "--repo" in vals:
+                key = repo_arg(vals["--repo"])
+                conf = confidential_repos()
+                name = conf.get(key) or scope_taking(key, confidential_read()[1])
+                if not name:
+                    raise Unjudged(f"{key} is no confidential scope's repo")
+                keys = {key: name}
+            return apply(vals.get("--scope"), dry="--dry-run" in rest, keys=keys, create="--create" in rest)[0]
+        if cmd == "check" and rest in ([], ["--live"]):
+            return check(live=bool(rest))
+        if cmd == "ensure" and not rest:
+            return ensure()
+        if cmd == "note" and not rest:
+            return note()
+    except NoLogin as e:
+        print(f"drive-limits: {e}", file=sys.stderr)
+        return NO_LOGIN
+    except Fail as e:
+        print(f"drive-limits: {e}", file=sys.stderr)
+        return 2 if isinstance(e, Unjudged) else 1
+    print(__doc__.split("\n\n")[1], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

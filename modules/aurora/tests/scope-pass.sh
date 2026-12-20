@@ -12,10 +12,12 @@
 # says which; weekly-run --scope runs it with a stand-in session. No network, no `claude`, no real
 # repo touched (knowledge-commit and account are stand-ins).
 #   bash modules/aurora/tests/scope-pass.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 S="$D/bin/scope-pass"; W="$D/bin/weekly-run"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT; [ -n "${KEEP:-}" ] && echo "scratch $T"
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ATLAS[A-Za-z0-9_]*\)=.*/\1/p; s/^\(WEEKLY[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 export HOME="$T/u" REGATTA_CONFIG="$T/config" ACCOUNTS_FILE="$T/no-accounts.json" CLAUDE_REPOS_JSON="$T/repos.json" \
@@ -23,14 +25,16 @@ export HOME="$T/u" REGATTA_CONFIG="$T/config" ACCOUNTS_FILE="$T/no-accounts.json
        GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 unset AURORA_SECTIONS AURORA_TODAY AURORA_HOUR
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
+  broke check "$@" && { fails=$((fails+1)); return; }
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
 P="$T/u/projects"; V="$T/vault"; day=$(date +%F)
-mkdir -p "$REGATTA_CONFIG/atlas" "$REGATTA_CONFIG/aurora" "$P/sec/docs" "$P/open" "$T/u/.claude/projects"
+mkdir -p "$(cfg_own atlas)" "$(cfg_own aurora)" "$P/sec/docs" "$P/open" "$T/u/.claude/projects"
 # the weekly jobs run on this host (weekly-run's host rule: aurora/host; no scope here names a yard)
-python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$D/../regatta/hooks" > "$REGATTA_CONFIG/aurora/host"
-printf 'vlt\n%s\n' "$V" > "$REGATTA_CONFIG/atlas/vault"
+python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$D/../regatta/hooks" > "$(cfg_own aurora/host)"
+printf 'vlt\n%s\n' "$V" > "$(cfg_own atlas/vault)"
 newrepo() {  # newrepo <dir> <in_place json or ""> [records json] — a git repo on main, its workflow committed
   mkdir -p "$1"; git -C "$1" init -q -b main
   [ -n "$2" ] && { mkdir -p "$1/.claude"; printf '{"checkpoint": true, "main": "main", "in_place": %s, "records": %s}\n' "$2" "${3:-[]}" > "$1/.claude/workflow.json"; }
@@ -113,6 +117,14 @@ check "$(ck 'see node-knowledge/docs/x.md')" "1 repo " "  the anchor by name"
 check "$(ck 'insecure secrets')" "0 " "  a repo name inside a longer word is not a hit (word edges)"
 check "$(ck "read $P/sec/docs/a.md")" "1 path repo " "a path of the scope's: held"
 t='~'; check "$(ck "read $t/projects/sec/docs/a.md")" "1 path repo " "  its ~ form"
+# a tilde before a digit is an approximate number, and a ~word with no such login no home: neither is a path,
+# even from a cwd in the scope's checkout, which realpath would resolve a relative word against (seed-from-scope)
+check "$(cd "$P/sec" && ck "about line ${t}3820, and ${t}40 lines after")" "0 " "  a tilde before a digit (about a number): no path, from a cwd in the scope"
+check "$(cd "$P/sec" && ck "see ${t}acct-a/notes and ${t}acct-zz")" "0 " "  a ~word with no home folder behind it: no path either"
+check "$(cd "$P/sec" && ck "read $t/projects/sec/docs/a.md")" "1 path repo " "  while a real ~/ path of the scope's still is"
+check "$(cd "$T" && ck "in ${t}acct-a/.claude/projects/$(printf %s "$P/sec" | sed 's/[^A-Za-z0-9]/-/g')--claude-worktrees-gone/a.jsonl" | sed 's/repo //')$(grep -c ": names path ${t}acct-a/" "$T/ck.out")" "1 path 1" \
+  "  and a ~word path holding the scope's slug is matched by its parts, never against the cwd (round 1's item 10)"
+check "$(printf 'see ~a\000b here\n' > "$f"; "$S" check node "$f" > /dev/null 2> "$T/err"; echo "$? $(grep -c Traceback "$T/err")")" "0 0" "  a NUL after a tilde: no traceback (round 1's item 11)"
 check "$(ck "in $T/u/.claude/projects/$(printf %s "$P/sec" | sed 's/[^A-Za-z0-9]/-/g')--claude-worktrees-gone/a.jsonl")" "1 path repo " \
   "  a login's project folder of a removed worktree (its slug names the repo too)"
 check "$(ck 'the plumword client')" "1 word " "a word of the node's list, case-blind: held"
@@ -247,6 +259,18 @@ out=$(J); check "$? $(echo "$out" | key scan judge site provider model)" "0 clea
 check "$(echo "$out" | key sha256)" "$(shasum -a 256 "$f" | cut -d' ' -f1)" "  the sha256 of the bytes judged"
 check "$(echo "$out" | key cost_usd) $(wc -l < "$T/claude.calls" | tr -d ' ')" "0.004 1" "  its cost, one judge call"
 check "$(grep -c '"site": "scope.brief"' "$GATE_LOG")" 1 "  logged as the gate logs every classify"
+grep -q 'owner who runs these agent sessions' "$T/claude.prompt"; check $? 1 "  no owner named where the config names none"
+# the owner and the fleet are named to the judge from the config dir (fleet_context), a name of the node's left out
+mkdir -p "$(cfg_own regatta)" "$(cfg_own lighthouse)"
+printf 'Robin Avery\n' > "$(cfg_own regatta/owner)"
+printf 'studio\nplumword-agent\n' > "$(cfg_own lighthouse/hosts)"
+printf '{"accounts": [{"label": "acct-b", "home": "~acct-b/.claude"}, {"label": "sec-seat"}]}\n' > "$T/fleet-accounts.json"
+out=$(ACCOUNTS_FILE="$T/fleet-accounts.json" J); check "$? $(echo "$out" | key judge)" "0 clean" "a brief with an owner and a fleet configured: judged"
+check "$(grep -c 'named Robin Avery\.' "$T/claude.prompt") $(grep -c 'host names: [a-z0-9., -]*studio' "$T/claude.prompt") $(grep -c 'logins are acct-b, ~acct-b/.claude\.' "$T/claude.prompt") $(grep -c "home folder is $HOME " "$T/claude.prompt")" "1 1 1 1" \
+  "  the judge is told the owner's name, the fleet's hosts and logins and the home folder"
+check "$(grep -ic 'plumword-agent\|sec-seat' "$T/claude.prompt")" 0 "  never a host or login the scan's terms hit (a word of the node, a repo)"
+grep -q 'not the confidential project.s client' "$T/claude.prompt"; check $? 0 "  and asked to read the owner's own tooling as clean (JUDGE_ASK)"
+rm -f "$(cfg_own regatta/owner)" "$(cfg_own lighthouse/hosts)"
 printf 'Task: add a retry to the uploader\nWhy: the Larkspur depot drops a file now and then\n' > "$f"
 out=$(J); check "$? $(echo "$out" | key scan judge)" "1 clean leak" "a brief the scan passes and the judge calls a leak: exit 1"
 grep -q 'judge (claude, sonnet): leak' "$T/judge.err"; check $? 0 "  said on stderr"
@@ -277,6 +301,117 @@ out=$("$S" check node "$f" --json 2>/dev/null); check "$? $(echo "$out" | key sc
 printf 'Task: x\n' > "$f"
 out=$(GATE_TABLE="$T/models.json" CLAUDE_BIN="$T/claude" "$S" check nw "$f" --judge --json 2>/dev/null); check "$? $(echo "$out" | key scan judge)" "2 error None" "  no word list: exit 2 before any judge"
 out=$("$S" check node "$f" --json 2>/dev/null); check "$? $(echo "$out" | key scan judge)" "0 clean None" "--json without --judge: the scan's verdict alone"
+
+echo "the judge's reason, and the owner's fleet in its context (scope-judge-override)"
+# a stand-in that answers {label, reason} per id when the schema asks for a reason, as claude -p does with
+# --json-schema, and refuses a schema without one; Quince makes its reason name the node's word
+cat > "$T/rclaude" <<'EOF'
+#!/bin/sh
+case " $* " in *'"reason"'*) ;; *) echo "rclaude: no reason in the schema" >&2; exit 2 ;; esac
+in=$(cat); echo call >> "$(dirname "$0")/claude.calls"; printf '%s\n' "$in" > "$(dirname "$0")/claude.prompt"
+case "$in" in
+  *Larkspur*) v=leak; why="names the Larkspur depot, a client site" ;;
+  *Quince*) v=leak; why="the Quince job is PLUMWORD's" ;;
+  *Juniper*) v=clean; why="peerbox is the owner's host" ;;
+  *Hazel*) v=clean; why="${RREASON:-a generic engineering task}" ;;
+  *) v=clean; why="a generic engineering task" ;;
+esac
+printf '{"type": "result", "is_error": false, "total_cost_usd": 0.004, "structured_output": {"text": {"label": "%s", "reason": "%s"}}}\n' "$v" "$why"
+EOF
+chmod +x "$T/rclaude"
+mkdir -p "$(cfg_own wharf-runs)"; printf 'peerbox:peerbox-claude\n' > "$(cfg_own wharf-runs/ssh)"
+python3 - "$CLAUDE_REPOS_JSON" "$T/fleet-repos.json" "$P" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["repos"]["open"]["hosts"] = ["laptop-x", "plumword-box"]
+d["repos"]["vmrepo"] = {"hosts": ["clientvm-c"]}   # a repo the confidential scope lists by its absolute path
+d["scopes"]["node"]["repos"].append(sys.argv[3] + "/vmrepo")
+d["scopes"]["pub"]["berths"] = ["runner-y"]
+d["scopes"]["node"]["berths"] = ["clientvm-a"]   # a host only the confidential scope names
+d["repos"]["sec"]["hosts"] = ["clientvm-b"]      # and one only its repo names
+json.dump(d, open(sys.argv[2], "w"))
+PY
+RJ() { CLAUDE_REPOS_JSON="$T/fleet-repos.json" CB="$T/rclaude" J; }
+printf 'Task: add the laptop to the berths lists\nWhy: the runner said: permission denied\n' > "$f"
+out=$(RJ); check "$? $(echo "$out" | key judge reason)" "0 clean a generic engineering task" "a clean brief: the verdict carries the judge's one-line reason"
+grep -q 'judge (claude, sonnet): clean — a generic engineering task' "$T/judge.err"; check $? 0 "  said on stderr beside the label"
+grep -q "go by these host names: .*laptop-x.*peerbox.*peerbox-claude.*runner-y" "$T/claude.prompt"; check $? 0 \
+  "  the context names the owner's fleet: wharf-runs/ssh's peers and aliases, the registry's hosts and berths"
+grep -q "$host" "$T/claude.prompt"; check $? 0 "  and this host's own name"
+check "$(grep -ic plumword "$T/claude.prompt")" 0 "  a host name the node's scan refuses never reaches the judge as clean"
+check "$(grep -c clientvm "$T/claude.prompt")" 0 "  nor one only a confidential scope or its repos list, a repo it names by path included (the landing review)"
+grep -q "private network addresses" "$T/claude.prompt"; check $? 0 "  the question calls private addresses and tool errors clean"
+# lighthouse/hosts and the accounts file never re-admit what only the confidential scope keeps (round 3's item 3)
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["scopes"]["node"]["login"] = "tenant-seat"; json.dump(d, open(sys.argv[2], "w"))' "$T/fleet-repos.json" "$T/fleet-repos-login.json"
+mkdir -p "$(cfg_own lighthouse)"; printf 'studio\nclientvm-a\nclientvm-b\n' > "$(cfg_own lighthouse/hosts)"
+printf '{"accounts": [{"label": "acct-b", "home": "~acct-b/.claude"}, {"label": "tenant-seat", "home": "~tseat/.claude"}]}\n' > "$T/fleet-accounts2.json"
+out=$(CLAUDE_REPOS_JSON="$T/fleet-repos-login.json" ACCOUNTS_FILE="$T/fleet-accounts2.json" CB="$T/rclaude" J); check "$? $(echo "$out" | key judge)" "0 clean" "lighthouse/hosts and accounts naming the confidential scope's own hosts and login: judged"
+check "$(grep -c 'host names: [a-z0-9., -]*studio' "$T/claude.prompt") $(grep -c 'clientvm' "$T/claude.prompt") $(grep -c 'tenant-seat\|tseat' "$T/claude.prompt") $(grep -c 'logins are acct-b' "$T/claude.prompt")" "1 0 0 1" \
+  "  the judge is told studio and acct-b, never a host or login only the confidential scope keeps"
+# nor the confidential scope's own node (the core's node folders: `<name>-agent`), nor a held name in another case (round 4's item 11)
+mkdir -p "$(cfg_own wharf-runs/nodes/nodebox)"; printf 'node\n' > "$(cfg_own wharf-runs/nodes/nodebox/scope)"
+printf 'nodebox\n' > "$(cfg_own wharf-runs/nodes/nodebox/name)"; printf 'nodebox-ssh\n' > "$(cfg_own wharf-runs/nodes/nodebox/ssh)"
+printf 'studio\nNodebox-Agent\nClientVM-A\n' > "$(cfg_own lighthouse/hosts)"
+out=$(CLAUDE_REPOS_JSON="$T/fleet-repos-login.json" ACCOUNTS_FILE="$T/fleet-accounts2.json" CB="$T/rclaude" J); check "$? $(echo "$out" | key judge)" "0 clean" "lighthouse/hosts naming the scope's own node and a held host in capitals: judged"
+check "$(grep -c 'host names: [a-z0-9., -]*studio' "$T/claude.prompt") $(grep -ic 'nodebox\|clientvm' "$T/claude.prompt")" "1 0" "  neither told to the judge as the owner's"
+rm -rf "$(cfg_own wharf-runs/nodes)"
+rm -f "$(cfg_own lighthouse/hosts)"
+# nor a login lighthouse's tenancy gives a tenant other than the owner's, the vault's (the landing review)
+printf 'my-vault\n' > "$(cfg_own lighthouse/vault)"
+printf '{"accounts": [{"label": "acct-b", "home": "~acct-b/.claude"}, {"label": "acct-c"}, {"label": "acct-d"}]}\n' > "$T/fleet-accounts3.json"
+printf '{"own": {"repos": ["my-vault", "tools-*"], "logins": ["acct-b"]}, "emp": {"repos": ["work-*"], "logins": ["acct-c"], "confined": {"acct-d": ["work-x"]}}}\n' > "$T/tenants.json"
+out=$(TENANTS_FILE="$T/tenants.json" ACCOUNTS_FILE="$T/fleet-accounts3.json" CB="$T/rclaude" J); check "$? $(echo "$out" | key judge)" "0 clean" "a tenants file with another tenant's seats: judged"
+check "$(grep -c 'logins are acct-b' "$T/claude.prompt") $(grep -c 'acct-c\|acct-d' "$T/claude.prompt")" "1 0" "  the owner tenant's login told, never another tenant's (its logins or its confined)"
+printf '{"own": {"repos": ["tools-*"], "logins": ["acct-b"]}, "emp": {"repos": ["work-*"], "logins": ["acct-c"]}}\n' > "$T/tenants-noown.json"
+out=$(TENANTS_FILE="$T/tenants-noown.json" ACCOUNTS_FILE="$T/fleet-accounts3.json" CB="$T/rclaude" J)
+check "$(grep -c 'acct-b\|acct-c' "$T/claude.prompt") $(grep -c 'logins are acct-d' "$T/claude.prompt")" "0 1" "  no tenant holding the vault: every tenant's members held, a login in no tenant still told"
+printf '{"own": ' > "$T/tenants-torn.json"
+out=$(TENANTS_FILE="$T/tenants-torn.json" ACCOUNTS_FILE="$T/fleet-accounts3.json" CB="$T/rclaude" J); check "$? $(echo "$out" | key judge) $(grep -c "fleet's own logins" "$T/claude.prompt")" "0 clean 0" \
+  "  a tenants file that will not read: no login told"
+rm -f "$(cfg_own lighthouse/vault)"
+# nor a home folder the scan's terms hit (a run's user named after the scope, on its own node: the landing review)
+mkdir -p "$T/node"; for e in "$T/u"/* "$T/u"/.[!.]*; do [ -e "$e" ] && ln -s "$e" "$T/node/"; done   # the same projects, behind a home of that name
+out=$(HOME="$T/node" ACCOUNTS_FILE="$T/fleet-accounts3.json" CB="$T/rclaude" J); check "$? $(echo "$out" | key judge) $(grep -c 'home folder is' "$T/claude.prompt")" "0 clean 0" \
+  "a home folder holding the scope's name: never told the judge as the owner's"
+printf 'Task: retry the Hazel job\n' > "$f"
+hf=$HOME   # the home folder as the judge is told it (the gate reads a home path in the text, so never spelt with its slash)
+out=$(RREASON="reads $hf" ACCOUNTS_FILE="$T/fleet-accounts2.json" RJ); check "$? $(echo "$out" | key reason | cut -c1-8) $(echo "$out" | grep -c "$hf")" "0 withheld 0" \
+  "a reason naming the home folder the brief never held: withheld, as every name the judge was told"
+out=$(RREASON="acct-b is the fleet's login" ACCOUNTS_FILE="$T/fleet-accounts2.json" RJ); check "$? $(echo "$out" | key reason | cut -c1-8)" "0 withheld" "  and a login"
+printf 'Task: add a retry to the uploader\nWhy: the Larkspur depot drops a file now and then\n' > "$f"
+out=$(RJ); check "$? $(echo "$out" | key judge reason)" "1 leak names the Larkspur depot, a client site" "a leak: exit 1, its reason in the verdict"
+grep -q 'leak — names the Larkspur depot, a client site' "$T/judge.err"; check $? 0 "  and on stderr"
+printf 'Task: retry the Quince job\n' > "$f"
+printf 'Task: retry the Juniper job\n' > "$f"
+out=$(RJ); check "$? $(echo "$out" | key judge) $(echo "$out" | key reason | cut -c1-8) $(echo "$out" | grep -c peerbox)" "0 clean withheld 0" \
+  "a reason naming a fleet host the brief never named: withheld from the verdict (the landing review)"
+# the fleet an open repo with no lists inherits (the core's repo_host_policy; scope-hosts-readers): lighthouse/hosts and
+# wharf-runs' node folders are still named once the open scopes' hosts and berths are gone, less a confidential scope's
+# own node (`node-agent`, message_peers' rule), which is never called the owner's
+mkdir -p "$(cfg_own lighthouse)" "$(cfg_own wharf-runs/nodes/yardx)"
+printf 'listedbox\nnode-agent\nclientvm-a\n' > "$(cfg_own lighthouse/hosts)"
+echo yardx-alias > "$(cfg_own wharf-runs/nodes/yardx/ssh)"
+python3 - "$T/fleet-repos.json" "$T/bare-repos.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["repos"]["open"].pop("hosts", None)
+d["scopes"]["pub"].pop("berths", None)
+json.dump(d, open(sys.argv[2], "w"))
+PY
+printf 'Task: add the laptop to the berths lists\n' > "$f"
+CLAUDE_REPOS_JSON="$T/bare-repos.json" CB="$T/rclaude" J > /dev/null
+grep -q "go by these host names: .*listedbox.*peerbox.*yardx-agent" "$T/claude.prompt"; check $? 0 \
+  "  the open lists gone: the context still names the fleet they inherit (lighthouse/hosts, a node folder's peer)"
+check "$(grep -c 'node-agent' "$T/claude.prompt")" 0 "  never a confidential scope's own node, though lighthouse/hosts lists it"
+check "$(grep -c clientvm "$T/claude.prompt")" 0 "  nor a host only the confidential scope names, though lighthouse/hosts lists it (the landing review)"
+rm -f "$(cfg_own lighthouse/hosts)" "$(cfg_own wharf-runs/nodes/yardx/ssh)"; rmdir "$(cfg_own wharf-runs/nodes/yardx)"
+printf 'Task: retry the Quince job\n' > "$f"
+out=$(RJ); check "$? $(echo "$out" | key judge)" "1 leak" "a reason that names the node's word"
+check "$(echo "$out" | grep -ic plumword) $(echo "$out" | key reason | cut -c1-8)" "0 withheld" "  is withheld from the verdict, which goes into an open repo"
+check "$(grep -c PLUMWORD "$T/judge.err")" 1 "  and said on stderr, inside the node"
+printf 'Why: the Larkspur depot\n' > "$f"
+out=$(J); check "$? $(echo "$out" | key judge reason)" "1 leak None" "a judge that gives a bare label: still read, its reason None"
+grep -q 'leak (it gave no reason)' "$T/judge.err"; check $? 0 "  said so on stderr"
 unset GATE_LOG
 
 echo "record and proof"
@@ -301,6 +436,7 @@ printf 'U1. x\n' > "$P/node-knowledge/dreams/$day-upstream.md"
 inbox node "$day" "A check beats a rule" "Name the tier first"
 out=$("$S" record node); check $? 0 "a clean pass: exit 0"
 grep -q "weekly review is about to send these lines out" "$T/claude.prompt"; check $? 0 "  judged with scope.upstream's question (UP_CONTEXT), not the brief's"
+grep -q "go by these host names\|owner's home folder is" "$T/claude.prompt"; check $? 1 "  without the brief's fleet context (the upstream judge's revision is unchanged)"
 check "$(git -C "$P/node-knowledge" show "$rb:dreams/$day.md" | head -1)" "# Dream — node — $day" "  the dream on the anchor's records branch (kl-s5 D1-B), past a pre-commit that refuses main"
 check "$(git -C "$P/node-knowledge" log -1 --format=%s "$rb") $(git -C "$P/node-knowledge" diff --name-only main "$rb" | tr '\n' ' ')" \
   "Dream: node $day (scope-pass record) dreams/$day-receipt.json dreams/$day.md " "  committed there, the dream and its receipt alone"
@@ -586,10 +722,23 @@ printf '#!/bin/sh\necho "{\\"account\\": \\"primary\\", \\"env\\": {\\"CLAUDE_CO
 WEEKLY_ACCOUNT="$T/acct" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1; check $? 1 "account pick answers another login: exit 1"
 grep -q "^FAILED scope seat $day: confidential, and its login seat-login could not be proved here — not run on another seat (account pick chose primary)" "$lg"; check $? 0 "  never on that seat"
 check "$(grep -c 'other-dir' "$T/sessions.log")" 0 "  no session started there"
-printf '#!/bin/sh\necho "$*" > "%s/acct.args"\necho "{\\"account\\": \\"seat-login\\", \\"env\\": {\\"CLAUDE_CONFIG_DIR\\": \\"%s/seat-dir\\"}}"\n' "$T" "$T" > "$T/acct"; chmod +x "$T/acct"
-WEEKLY_ACCOUNT="$T/acct" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1
+printf '{"account": "seat-login", "env": {"CLAUDE_CONFIG_DIR": "%s/seat-dir"}}\n' "$T" > "$T/.account-pick.last"
+cat > "$T/acct" <<EOF
+#!/bin/sh
+echo "\$*" > "$T/acct.args"
+echo "account: logins.json: Drive config read timed out after 20 s; using its last good local copy" >&2
+cat "$T/.account-pick.last"
+EOF
+chmod +x "$T/acct"
+python3 - "$CLAUDE_REPOS_JSON" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d["scopes"]["seat"]["confidential"] = False
+json.dump(d, open(p, "w"))
+PY
+CLAUDE_CONFIG_DIR="$T/caller-dir" WEEKLY_ACCOUNT="$T/acct" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1
 check "$(cat "$T/acct.args")" "pick --repo $P/node-knowledge --json" "account pick --repo <anchor>"
-check "$(grep 'SECTIONS=dream --scope seat' "$T/sessions.log" | tail -1 | cut -d' ' -f1)" "CONFIG=$T/seat-dir" "  the session runs in the picked login's config dir"
+check "$(grep 'SECTIONS=dream --scope seat' "$T/sessions.log" | tail -1 | cut -d' ' -f1)" "CONFIG=$T/seat-dir" "  an open scope runs in the copy's picked login after a Drive timeout, never the caller's login"
+grep -q '== account stderr: .*Drive config read timed out' "$lg"; check $? 0 "  the timeout warning stays in the log, outside the parsed JSON"
 
 cp "$P/node-knowledge/.claude/words.txt" "$T/words.bak"; printf 'Before\n' >> "$P/node-knowledge/.claude/words.txt"
 "$S" record node > /dev/null 2> "$T/err"; rc=$?

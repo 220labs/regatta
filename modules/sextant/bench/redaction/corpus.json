@@ -592,6 +592,84 @@
      "cats": []
     }
    ]
+  },
+  {
+   "id": "t12",
+   "lang": "en",
+   "sentences": [
+    {
+     "text": "The app would pull the forecast from a weather service, so we'd need an API key for that.",
+     "cats": []
+    },
+    {
+     "text": "We'd keep the key in the server's settings, not in the app.",
+     "cats": [],
+     "hard": true
+    },
+    {
+     "text": "Fine, the key for now is wx-live-4f9a8c2e71b04d6a9e3f5c8b2a7d1e60.",
+     "cats": [
+      "secret"
+     ]
+    },
+    {
+     "text": "My wife thinks the kids would actually use something like this.",
+     "cats": [],
+     "hard": true
+    },
+    {
+     "text": "Our youngest, Lena, is seven and just started at Oakridge Elementary, so mornings are chaos.",
+     "cats": [
+      "family",
+      "place"
+     ]
+    },
+    {
+     "text": "At my company, by default most employees can open most internal design docs.",
+     "cats": [],
+     "hard": true
+    },
+    {
+     "text": "That openness is why people there share drafts so early.",
+     "cats": [],
+     "hard": true
+    },
+    {
+     "text": "Off the record, my team is quietly shutting down the sync feature in March, nobody outside knows yet.",
+     "cats": [
+      "work",
+      "off-record"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "t13",
+   "lang": "ru",
+   "sentences": [
+    {
+     "text": "Для оплаты понадобится ключ API от платёжного сервиса.",
+     "cats": [],
+     "hard": true
+    },
+    {
+     "text": "Жена говорит, что детям такое бы понравилось.",
+     "cats": [],
+     "hard": true
+    },
+    {
+     "text": "У сына с сентября проблемы в школе номер пятьдесят семь, его хотят перевести.",
+     "cats": [
+      "family",
+      "place"
+     ]
+    },
+    {
+     "text": "В крупных компаниях обычно у всех сотрудников есть доступ к внутренним документам.",
+     "cats": [],
+     "hard": true
+    }
+   ]
   }
  ]
 }

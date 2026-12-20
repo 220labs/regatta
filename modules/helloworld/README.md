@@ -23,6 +23,15 @@ replayed one by one (one squash commit only as the fallback), with a privacy sca
 private word list lives outside every repo: `$HELLOWORLD_WORDLIST`, else `$OPENSOURCE_WORDLIST`,
 else `helloworld/wordlist.txt` in the regatta config dir (`$REGATTA_CONFIG`, else `.config/regatta`
 in the home folder), else the old default `.config/opensource/wordlist.txt` in the home folder.
+A repo's own private words — a house's or a tool's, which would hit falsely in another twin and so
+never join the shared list — go in its `.helloworld/words` (literal words, one per line, `#`
+comments allowed; read from the reviewed ref, never published). They join the shared list in every
+scan: the tree, each replayed commit's tree and message (the reviewed ref's file for all of them), a
+PR's title, body and branch, the public history, `check-message --range` and `--repo`, and every
+masked line. Matching is case-blind, as the shared list's: `Gadgetry` finds `gadgetry` and
+`GADGETRY`; an entry under 5 characters only between non-letters. Once the file was in a ref's
+history, a ref without it, or with no entry in it, is refused (exit 2), naming the file; a repo
+whose history never held one scans as before.
 How the scan works, line by line: the tool's header. Every pattern has a planted case in
 `tests/helloworld.sh`. `publish --pr` pushes from a clone guarded by the wharf module's pre-push
 hook (`templates/code/git-hooks/pre-push`, found through the core); without wharf it refuses.
@@ -32,8 +41,9 @@ hook (`templates/code/git-hooks/pre-push`, found through the core); without whar
 | Verb | Who | What reaches the public repo |
 | --- | --- | --- |
 | `check <repo> [--ref R]` | any session | nothing: build, scan, diff-stat against the public main, the dry replay, and how many commits wait for a publish |
+| `check <repo> --ref HEAD [--base B \| --whole]` | a branch's check line | nothing: scans only the published files added or changed since the merge base with B (the primary branch on origin by default, else the local one; a newly allowlisted file counts), with no dry replay; the public history only where `identities` or `remote` changed; `messages` read as the replay reads it, its reviewed subjects scanned where the branch changes it. A change to the repo's words, exemptions, `CREDITS.yaml`, the gate's own code or the shared word list (since the fork), a base it cannot read, or HEAD on main itself scans the whole tree (still no replay). `--whole` is the plain check. `publish` still scans everything |
 | `publish --pr <repo> [-m TITLE] [--topic T] [--note TEXT] [--squash]` | an agent (the usual route) | a `claude/publish/<date>-<topic>` branch and a PR, the replayed commits on it; **the owner's merge is the publish**; auto-merge off |
-| `check-message --subject S [--body-file F]`, `--message-file F` | any session, at the private commit's making | nothing: one message scanned as the replay would scan it; exit 1 when the replay would refuse its subject or drop its body |
+| `check-message --subject S [--body-file F]`, `--message-file F` `[--repo R]` | any session, at the private commit's making | nothing: one message scanned as the replay would scan it (with `--repo`, that repo's `.helloworld/words` too); exit 1 when the replay would refuse its subject or drop its body |
 | `check-message --range A..B [--repo R]` | wharf's `/finish`, on the curated branch before its push | nothing: every commit of the range scanned so, checkpoints and commits changing no published file skipped (as the replay skips them), each finding under its commit; nothing to scan without `.helloworld/` |
 | `publish <repo>` | the owner, in their own terminal (refuses `CLAUDECODE` and a non-terminal stdin) | the public `main`, after the repo's name is typed back; the first publish, and any later one the owner prefers |
 | `nightly [<repo>…] [--dry-run] [--wait MIN]` | launchd, nightly (`install.sh --schedule`); `--dry-run` any session | `publish --pr` of each repo, then, where its `.helloworld/nightly` says `on-green`, the merge once the twin PR and the private main's named checks are green; a held night files an issue on the logbook |
@@ -42,7 +52,7 @@ hook (`templates/code/git-hooks/pre-push`, found through the core); without whar
 possible. We'll squash as a fallback, but will try to avoid it."). The base is the newest private
 commit whose allowlisted tree is the public main's. Each commit after it goes up as one public
 commit: its allowlisted tree, its subject and body less every `Co-Authored-By`, `Signed-off-by` and
-`Claude-Session` line and the workflow's `Deployed:` and `Stood-By:` (by key, any case or value), the publishing identity, its own dates at
+`Claude-Session` line and the workflow's `Deployed:`, `Stood-By:` and `Marked-By:` (by key, any case or value), the publishing identity, its own dates at
 `+0000`, the gate's `Signed-off-by`. Each is scanned on its own: its own allowlist and credits, the
 reviewed ref's exemptions (2026-10-21: an exemption is text that goes public with the ref anyway, in
 the one file it names, so a string exempted today no longer folds every commit since it arrived
@@ -71,7 +81,8 @@ rebase merge rewrites the public ones, the trees stay), each fold with the commi
 and why, every finding at `file:line`, each reviewed subject beside the one it replaced, the
 exemptions' exact strings. Inside an agent's shell it is written masked, as it prints. Every clean
 `check` ends on the backlog (the design's G3): `pending: N commit(s) not yet public (C would go up,
-F fold into them)`, "publish soon" above 5, never in the exit code.
+F fold into them)`, "publish soon" above 5, never in the exit code. A branch's check (`--ref HEAD` or `--base`, without `--whole`)
+prints no backlog: the nightly's dry run and a plain `check` show it.
 
 Publishing goes through a PR (the owner, 2026-10-09: "publishing through a PR is the right way, PRs
 from myself can eventually auto-merge after checks, but we can keep it off for now"). Everything a PR
@@ -139,6 +150,12 @@ loaded, `--remove` unloads it). The dry run judges the gate, the config and the 
 it prints, for the reader to judge. Its log is
 `helloworld/nightly.log` in the core's log dir.
 
+## Without GitHub
+
+`check <repo> --ref HEAD` needs no remote at all. On a private repo whose forge is `none`, `check`
+at its default ref and `publish` refuse in one line naming it. `publish` pushes to any git remote;
+`publish --pr` needs the public twin on GitHub, where it opens the pull request, and says so.
+
 ## What the gate cannot see — and which human check covers it
 
 The scan reads text, in the files it is given, at the moment it runs. These it cannot see:
@@ -189,7 +206,9 @@ the first commit), or that commit is a finding. Such a commit can only go by a h
 the owner's and owes a post-mortem (below).
 
 **Exit codes.** `check` exits 0 clean and 1 with findings. When the public repo cannot be reached it
-exits 2 (a history that was not read is not a clean one), or 1 if the tree also has findings.
+exits 2 (a history that was not read is not a clean one), or 1 if the tree also has findings. A branch's
+check (`--ref HEAD` without `--whole`) reads the history only when it scans the whole tree or the branch
+changes `identities` or `remote`; otherwise it never reaches the public repo.
 `publish` and `publish --pr` refuse (2) when the public repo cannot be reached.
 
 **Time zones are a warning only** (the owner's call, 2026-10-10). Any author, committer or tagger offset other

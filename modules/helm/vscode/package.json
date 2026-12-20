@@ -2,7 +2,7 @@
   "name": "regatta",
   "displayName": "regatta",
   "description": "Regatta's helm board and the navigator's meetings in a VS Code sidebar: what waits on you, in the order you act on it. Needs the regatta CLI.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "220labs",
   "license": "MIT",
   "repository": {
@@ -118,6 +118,12 @@
         "category": "Regatta"
       },
       {
+        "command": "regatta.board.openPublished",
+        "title": "Board on spacesheep",
+        "category": "Regatta",
+        "icon": "$(link-external)"
+      },
+      {
         "command": "regatta.board.refresh",
         "title": "Refresh the Board",
         "category": "Regatta",
@@ -179,9 +185,14 @@
     "menus": {
       "view/title": [
         {
+          "command": "regatta.board.openPublished",
+          "when": "view == regatta.board && regatta.helm && regatta.boardUrl",
+          "group": "navigation@1"
+        },
+        {
           "command": "regatta.board.refresh",
           "when": "view == regatta.board && regatta.helm",
-          "group": "navigation"
+          "group": "navigation@2"
         },
         {
           "command": "regatta.meetings.refresh",
@@ -235,6 +246,10 @@
         {
           "command": "regatta.add",
           "when": "!regatta.found"
+        },
+        {
+          "command": "regatta.board.openPublished",
+          "when": "regatta.helm && regatta.boardUrl"
         },
         {
           "command": "regatta.board.refresh",

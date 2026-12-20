@@ -10,6 +10,8 @@ method.
     bench drive plan.json --work DIR --out results.jsonl --self <the caller's session id>
     bench ledger results.jsonl --self <id>
     bench table results.jsonl --ratio <effective ÷ list>
+    bench void-check RUN_DIR                   # the void gate (../voidgate.py): exit 0 pass, 3 void
+    bench score-doc RUN_DIR --doc PATH         # the owner's scoring items for a run's blinded pairs, gate first
 
 - **One run is one verb.** `run` takes a task and an arm and appends one JSON line; `drive` and any
   continuous bench call it. The row: hidden cases passed of the hidden total (all, some, none),
@@ -37,6 +39,10 @@ method.
   line naming why and exits 0; an in-flight run finishes and writes its row. Run by hand from a
   shell with neither a session nor `--until`, the session stop is off, as before. An account tool
   that cannot answer is logged once, and the ledger's `--stop` still decides.
+
+- **The void gate** (`../voidgate.py`, bench/README.md) judges a run's folder before anything of it reaches the owner:
+  `table` prints nothing for a void run, `score-doc` writes no item; each leaves `VOID.md` beside the rows (`VOID.<stem>.md` for a rows file not named `results.jsonl`) and exits 3.
+  Its record format is in the module's header: this bench's rows and plan read as they are (an arm is a protocol).
 
 What it does not measure: review findings (no model grades the build), and anything a hidden test
 does not reach. A verdict inside the spread of an arm's own repeats is "no measured difference".

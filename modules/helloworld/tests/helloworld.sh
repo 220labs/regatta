@@ -5,6 +5,7 @@
 # publish's positive cases run under a pseudo-terminal (answer.py below; never tty.py, which
 # shadows the stdlib module pty imports) with CLAUDECODE unset: the tool refuses an agent's shell
 # and a stdin that is not a terminal, and these cases prove the path behind both refusals works.
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
@@ -12,12 +13,14 @@ T=$(mktemp -d); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
 # are scratch, so no real word list, installed module or guard is read; the pre-push guard is
 # wharf's own template (G30), found beside this module.
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(HELLOWORLD[A-Za-z0-9_]*\)=.*/\1/p; s/^\(OPENSOURCE[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+unset CLAUDE_UNATTENDED   # the other unattended marker, which the loop above never names (AGENTS.md's trap: a suite that tests attended behaviour)
 export REGATTA_CONFIG="$T/config" CLAUDE_CONFIG_DIR="$T/cc"
 mkdir -p "$T/config" "$T/cc"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; sed 's/^/         | /' "$T/out" | head -20; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
-lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+# local check(): dumps up to 20 lines of $T/out on failure (kept as variant of suite.sh)
+check() { broke check "$@" && { fails=$((fails+1)); return; }; if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; sed 's/^/         | /' "$T/out" | head -20; fails=$((fails+1)); fi; }
+has()   { broke has "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
+lacks() { broke lacks "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 export HELLOWORLD_WORDLIST="$T/words.txt"
 # The planted credentials, each assembled at run time: written whole in this file, a real-looking
@@ -325,7 +328,8 @@ has "$T/out" "names no file" "  and said"
 HELLOWORLD_WORDLIST="$T/none.txt" python3 "$B/helloworld" check "$R" > "$T/out" 2>&1
 check "$?" 2 "no private word list: refused, nothing scanned"
 has "$T/out" "no private word list" "  and said"
-git init -q -b main "$T/plain"; git -C "$T/plain" commit -q --allow-empty -m x
+git init -q -b main "$T/plain" && git -C "$T/plain" -c user.name="Film Maker" -c user.email=maker@example.org \
+  -c commit.gpgsign=false commit -q --allow-empty -m x || exit 1
 python3 "$B/helloworld" check "$T/plain" --ref main > "$T/out" 2>&1
 check "$?" 2 "a repo without .helloworld/: refused"
 has "$T/out" "has not opted in" "  and said"
@@ -738,6 +742,35 @@ git -C "$R" checkout -q -B ghscript main; mkdir -p "$R/.github/workflows"; print
 echo .github/workflows/land.yml >> "$R/.helloworld/allowlist.txt"; git -C "$R" add -A; git -C "$R" commit -qm ghscript
 git -C "$R" push -q -f origin ghscript:main 2>/dev/null
 check "$(prun)" 2 "a workflow that merges through github-script's pulls.merge: refused"
+# The bare word on a whole-line comment or in a runs-on expression runs nothing (check.yml's automerge lane held every
+# nightly from 2026-11-09 to 2026-12-02); every shape main refused by content still refuses.
+cat > "$T/merges.py" <<'PY'
+import importlib.machinery as m, importlib.util as u, sys
+sp = u.spec_from_loader("helloworld", m.SourceFileLoader("helloworld", sys.argv[1]))
+mod = u.module_from_spec(sp); sp.loader.exec_module(mod)
+cases = [
+    ("# judged on the automerge lane\non: pull_request\n", False),
+    ("jobs:\n  c:\n    runs-on: ${{ fromJSON(vars.CI_RUNS_ON_AUTOMERGE || '\"ubuntu-latest\"') }}\n", False),
+    ("    run: make check  # the auto-merge lane's carry\n", True),
+    ("      run: \"echo build #1 && ./scripts/automerge.sh\"\n", True),
+    ("      run: |\n        echo \"step #1\"; ./scripts/automerge.sh\n", True),
+    ("    - {name: \"Merge #1\", uses: pascalgn/automerge-action@v0}\n", True),
+    ("      run: |\n        echo \"${{ format('PR #{0}', github.event.number) }}\"\n    - uses: pascalgn/automerge-action@v0\n    - run: echo ${{ github.sha }}\n", True),
+    ("    if: ${{ contains(github.event.pull_request.labels.*.name, 'automerge') }}\n", True),
+    ("    run: ${{ vars.AUTOMERGE_CMD }}\n", True),
+    ("    run: echo ${{ oops\n    - uses: pascalgn/automerge-action@v0\n    - run: echo ${{ github.sha }}\n", True),
+    ("    run: gh pr merge --auto --rebase\n", True),
+    ("    run: gh pr merge --squash\n", True),
+    ("    with: {script: \"github.rest.pulls.merge({})\"}\n", True),
+    ("    run: curl -X PUT $API/pulls/7/merge\n", True),
+    ("    # gh pr merge --auto, kept for later\n", True),
+    ("    run: ./scripts/automerge.sh\n", True),
+    ("    - uses: pascalgn/automerge-action@v0\n", True),
+    ("    run: echo ${{ github.sha }} && ./auto-merge.sh\n", True),
+]
+print(" ".join("ok" if mod.merges_itself(t) == want else f"FAIL[{t.strip()}]" for t, want in cases))
+PY
+check "$(python3 "$T/merges.py" "$B/helloworld")" "ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok" "the bare word on a comment line or a runs-on expression passes; every merge shape main refused still refuses"
 git -C "$R" push -q -f origin main:main 2>/dev/null; git -C "$R" checkout -q main
 check "$(pubrefs)" "$before" "after every refusal, the public repo is unchanged"
 check "$([ -e "$T/gh.args" ] && echo opened || echo none)" none "  and no PR was opened"
@@ -1153,8 +1186,8 @@ for v in github.com/acme/tool/issues/4 github.com/acme/tool/commit/abc github.co
 done
 printf 'Tool: faster\n\nWhy: it was slow.\n\n# On branch claude/MyLaptop/x\n# ------------------------ >8 ------------------------\nOZ diff\n' > "$T/msg"
 check "$(cm --message-file "$T/msg")" 0 "a commit-msg hook's file: git's comment block and the diff below the scissors are cut"
-printf 'Tool: faster\n\nDeployed: on MyLaptop\nStood-By: autofinish\n' > "$T/msg"
-check "$(cm --message-file "$T/msg")" 0 "Deployed: and Stood-By: are dropped with the trailers"
+printf 'Tool: faster\n\nDeployed: on MyLaptop\nStood-By: on MyLaptop\nMarked-By: on MyLaptop\n' > "$T/msg"
+check "$(cm --message-file "$T/msg")" 0 "Deployed:, Stood-By: and Marked-By: are dropped with the trailers"
 check "$(cm --message-file "$T/nothing-here")" 2 "a file it cannot read: exit 2, not a finding"
 check "$(cm --subject 'Tool: x' --message-file "$T/msg")" 2 "--subject with --message-file: refused, not one ignored"
 
@@ -1236,6 +1269,14 @@ check "$(git -C "$PUB2" log -1 --format=%s "$SQ")" "Publish $(proposed | cut -d/
 has "$T/gh.body" "squashed: no private commit has the public main's tree" "  the body says why"
 python3 "$B/helloworld" publish "$R2" --squash > "$T/out" 2>&1
 check "$?" 2 "--squash without --pr: a usage error"
+
+echo "without GitHub (github-optional S3): a private repo whose forge is none"
+git clone -q "$R" "$T/r0"; git -C "$T/r0" remote remove origin
+python3 "$B/helloworld" check "$T/r0" > "$T/out" 2>&1; check "$?" 2 "check at its default ref, no origin: refused"
+has "$T/out" "this repo's forge is \`none\`: there is no origin/main to build from. \`check <repo> --ref HEAD\`" "  in one line naming --ref HEAD"
+check "$(grep -c . "$T/out")" 1 "  one line only"
+python3 "$B/helloworld" check "$T/r0" --ref HEAD > "$T/out" 2>&1
+lacks "$T/out" "forge is" "check --ref HEAD: the forge never comes up"
 
 echo "the scan cache: per blob, the same findings as without it (twin-nightly)"
 # A third scratch pair: published once, then a span that changes a file (a leak), keeps it (a
@@ -1352,8 +1393,14 @@ case "\$*" in
     printf '{"state": "%s", "headRefOid": "%s", "statusCheckRollup": [%s]}\n' "\$st" "\${FAKE_HEAD:-\$(tip)}" "\$roll"; exit 0 ;;
   "pr merge"*) [ -n "\${FAKE_MERGE_FAIL:-}" ] && { echo "GraphQL: Protected branch rules not configured for this branch" >&2; exit 1; }
     git -C "$PUB3" update-ref refs/heads/main "\$(tip)"; touch "$T/ngh.merged"; exit 0 ;;
-  "issue list"*) echo '[]'; exit 0 ;;
+  "issue list"*) [ -f "$T/ngh.open" ] && cat "$T/ngh.open" || echo '[]'; exit 0 ;;
   "issue create"*) while [ \$# -gt 0 ]; do [ "\$1" = --body-file ] && cp "\$2" "$T/issue.body"; shift; done; echo https://github.com/acme/logbook/issues/3; exit 0 ;;
+  "issue close"*) [ -n "\${FAKE_CLOSE_FAIL:-}" ] && { echo "gh: HTTP 502" >&2; exit 1; }
+    num=\$3; python3 -c 'import json,sys
+p,n=sys.argv[1],int(sys.argv[2])
+try: d=json.load(open(p))
+except Exception: d=[]
+json.dump([i for i in d if i.get("number")!=n], open(p,"w"))' "$T/ngh.open" "\$num"; exit 0 ;;
 esac
 echo "fake gh: no answer for \$*" >&2; exit 1
 EOF
@@ -1461,6 +1508,26 @@ nclean
 check "$(night)" 0 "the next night with nothing new: quiet"
 has "$T/out" "nothing to publish: the twin's main has this tree" "  one line"
 check "$(cat "$T/ngh.log" 2>/dev/null | grep -c '^pr create')" 0 "  no PR"
+# issue loop S13: held night closes at the next published night (merged on green or up-to-date twin), never on mode: pr alone
+echo '[{"number": 3, "title": "helloworld nightly: acme/night held", "url": "https://github.com/acme/logbook/issues/3"}]' > "$T/ngh.open"
+nclean; setmode "mode: pr"
+printf 'print(1)  # /Users/someone\n' >> "$R3/tool.py"; rc3 "Tool: advance for mode pr"; up3
+check "$(night)" 0 "held night still open on mode: pr (PR proposed, not yet published)"
+check "$(cat "$T/ngh.log" 2>/dev/null | grep -c '^issue close')" 0 "  issue close not called"
+nclean; setmode "mode: on-green" "main-check: ci/circleci: linux"
+check "$(night)" 0 "next published night: closes the held night issue"
+has "$T/out" "closed held night: https://github.com/acme/logbook/issues/3" "  names the closed issue"
+check "$(cat "$T/ngh.log" 2>/dev/null | grep -c '^issue close')" 1 "  closed once"
+nclean
+check "$(night)" 0 "subsequent clean night with nothing open: idempotent"
+check "$(cat "$T/ngh.log" 2>/dev/null | grep -c '^issue close')" 0 "  0 extra closes"
+echo '[{"number": 4, "title": "helloworld nightly: acme/night held", "url": "https://github.com/acme/logbook/issues/4"},
+       {"number": 5, "title": "helloworld nightly: '"$(basename "$R3")"' held", "url": "https://github.com/acme/logbook/issues/5"}]' > "$T/ngh.open"
+nclean
+check "$(night)" 0 "an up-to-date twin (state none) closes held night issues under both twin name and repo basename"
+has "$T/out" "closed held night: https://github.com/acme/logbook/issues/4" "  closed twin-named issue"
+has "$T/out" "closed held night: https://github.com/acme/logbook/issues/5" "  closed basename-named issue (from nightly_at failure)"
+rm -f "$T/ngh.open"
 printf 'print(1)  # /Users/someone\nprint(4)  # Harbourview\n' > "$R3/tool.py"; rc3 "Tool: a second leak"; up3
 nclean
 check "$(night)" 1 "the gate refuses the publish: held"
@@ -1512,6 +1579,98 @@ print(mod.masked("at Alphabet Soupkitchen, mail maker@example.org", mod.words_re
       "at Al…, mail ma…" "the logbook's mask: overlapping words cut as one, an address too"
 rm -r "$T/config/helloworld"
 
+echo "a repo's own words: .helloworld/words, beside the shared list (a house repo's open-source design, S2)"
+# A third scratch pair, its public main made by hand with the private tree's files (the replay's base).
+# The planted words are made up, one long and one in a key's shape; neither is on the shared list.
+RW="$T/rw"; PUBW="$T/rw-public.git"
+git init -q --bare -b main "$T/rw-origin.git"; git init -q --bare -b main "$PUBW"
+git init -q -b main "$RW"; git -C "$RW" config user.name "Film Maker"; git -C "$RW" config user.email maker@example.org
+git -C "$RW" config commit.gpgsign false; git -C "$RW" remote add origin "$T/rw-origin.git"
+mkdir -p "$RW/.helloworld"; printf '# Rig\n' > "$RW/README.md"; printf 'print(1)\n' > "$RW/rig.py"
+printf 'README.md\nrig.py\n' > "$RW/.helloworld/allowlist.txt"; echo "$PUBW" > "$RW/.helloworld/remote"
+rcw() { git -C "$RW" add -A; git -C "$RW" commit -q -m "$1" ${2:+-m "$2"}; }
+rcw "Docs: the first README"; git -C "$RW" push -q origin main
+chkw() { env -u CLAUDECODE python3 "$B/helloworld" check "$RW" "$@" > "$T/out" 2>&1; echo $?; }
+check "$(chkw)" 0 "a repo whose history never held .helloworld/words: checked as before"
+lacks "$T/out" ".helloworld/words" "  and the file is not named"
+git clone -q "$PUBW" "$T/rw-gh" 2>/dev/null; git -C "$T/rw-gh" config user.name "Film Maker"; git -C "$T/rw-gh" config user.email maker@example.org
+cp "$RW/README.md" "$RW/rig.py" "$T/rw-gh/"; git -C "$T/rw-gh" add -A; git -C "$T/rw-gh" commit -qm "Docs: the first README"
+git -C "$T/rw-gh" push -q origin main
+printf '%s\n' "# the rig's own" gadgetry "zib_lamp  # the lamp's key" > "$RW/.helloworld/words"; rcw "Rig: its own words"
+git -C "$RW" push -q origin main
+check "$(chkw)" 0 "with the file: a clean tree passes"
+has "$T/out" ".helloworld/words (2 words, from origin/main)" "  the file named and counted, its words never printed"
+has "$T/out" "word list $T/words.txt ($(grep -cv '^#' "$T/words.txt") words" "  the shared list counted alone"
+brw() { git -C "$RW" checkout -q -B "$1" main; }
+brw rw-tree; printf "print('GADGETRY')\nprint('Zib_Lamp')\n" >> "$RW/rig.py"; rcw "Rig: prints"; git -C "$RW" checkout -q main
+check "$(chkw --ref rw-tree)" 1 "a word of the file in a published file: refused"
+has "$T/out" "rig.py:2: private word — GADGETRY" "  case-blind: GADGETRY for gadgetry"
+has "$T/out" "rig.py:3: private word — Zib_Lamp" "  and Zib_Lamp for zib_lamp"
+check "$(CLAUDECODE=1 python3 "$B/helloworld" check "$RW" --ref rw-tree > "$T/out" 2>&1; echo $?)" 1 "  inside an agent's shell"
+lacks "$T/out" "GADGETRY" "  the repo's words print masked, as the shared list's"
+brw rw-msg; printf 'print(2)\n' > "$RW/rig.py"; rcw "Rig: the gadgetry knob"
+printf 'print(3)\n' > "$RW/rig.py"; rcw "Rig: prints three" "Tested with zib_lamp on."; git -C "$RW" checkout -q main
+check "$(chkw --ref rw-msg)" 0 "words in commit messages: the tree is clean, check's exit is the tree's"
+has "$T/out" "subject has a private word — gadgetry" "  the replay refuses the subject"
+has "$T/out" "→ Rig: prints three [its body has findings: the subject goes alone]" "  and drops the body"
+cmw() { env -u CLAUDECODE python3 "$B/helloworld" check-message "$@" > "$T/out" 2>&1; echo $?; }
+check "$(cmw --range main..rw-msg --repo "$RW")" 1 "check-message --range: the file's words in a subject and a body"
+has "$T/out" "subject: private word — gadgetry (the replay refuses this subject)" "  the subject"
+has "$T/out" "body:1: private word — zib_lamp (the replay drops this body)" "  the body"
+check "$(cmw --subject 'Rig: the Gadgetry knob' --repo "$RW")" 1 "check-message --subject --repo: the file's words too"
+check "$(cmw --subject 'Rig: the Gadgetry knob')" 0 "  without --repo no repo is read: the shared list alone"
+check "$(NOLIST env -u CLAUDECODE python3 "$B/helloworld" check-message --range main..rw-msg --repo "$RW" > "$T/out" 2>&1; echo $?)" 1 \
+      "no shared list on the Mac: the file's words still refuse"
+has "$T/out" "patterns only: no word list here, bar .helloworld/words" "  and the last line says so, in the words /finish reads"
+lacks "$T/out" "the word-list part is skipped" "  the skip line names only the shared list"
+brw rw-early; git -C "$RW" reset -q --hard main~1; printf 'print(4)\n' > "$RW/rig.py"; rcw "Rig: the gadgetry dial"
+check "$(cmw --range main..rw-early --repo "$RW")" 1 "a branch forked before main had the file: the range's base gives its words"
+has "$T/out" "subject: private word — gadgetry" "  the subject meets main's file"
+git -C "$RW" checkout -q main
+brw rw-gone; git -C "$RW" rm -q .helloworld/words; rcw "Rig: words gone"; git -C "$RW" checkout -q main
+check "$(chkw --ref rw-gone)" 2 "the file deleted after the history held it: refused, a setup error"
+has "$T/out" ".helloworld/words is missing at $(git -C "$RW" rev-parse --short=7 rw-gone)" "  naming the file"
+has "$T/out" "this repo's history had it" "  and why it is owed"
+git -C "$RW" checkout -q rw-gone
+check "$(cmw --range main..rw-gone --repo "$RW")" 2 "  check-message --range at a HEAD without it refuses too"
+has "$T/out" ".helloworld/words is missing at" "  naming the file"
+mkdir -p "$RW/sub"
+check "$(cmw --range main..rw-gone --repo "$RW/sub")" 2 "  and from a subfolder of the checkout"
+check "$(cmw --subject 'Rig: x' --repo "$RW/sub")" 2 "  one message with --repo a subfolder: the same refusal"
+git -C "$RW" checkout -q main
+brw rw-ours; git -C "$RW" reset -q --hard main~1; git -C "$RW" merge -q -s ours main -m "Merge main, keeping ours"
+printf "print('gadgetry')\n" >> "$RW/rig.py"; rcw "Rig: after the merge"; git -C "$RW" checkout -q main
+check "$(chkw --ref rw-ours)" 2 "the file dropped by a merge that kept the side without it: refused"
+has "$T/out" ".helloworld/words is missing at" "  naming the file"
+git clone -q --depth 1 --branch rw-gone "file://$RW" "$T/rw-shallow" 2>/dev/null
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$T/rw-shallow" --ref HEAD > "$T/out" 2>&1; echo $?)" 2 \
+      "a shallow clone without the file: refused, it cannot read the history"
+has "$T/out" "a shallow clone cannot tell" "  and says why"
+brw rw-empty; printf '# none yet\n\n' > "$RW/.helloworld/words"; rcw "Rig: words emptied"; git -C "$RW" checkout -q main
+check "$(chkw --ref rw-empty)" 2 "the file with no entry: refused"
+has "$T/out" "the private word list .helloworld/words is empty" "  naming the file"
+brw rw-hash; printf 'gad#getry\n' > "$RW/.helloworld/words"; rcw "Rig: a hash"; git -C "$RW" checkout -q main
+check "$(chkw --ref rw-hash)" 2 "an entry with '#' inside: refused, as the shared list's"
+check "$(GIT_LITERAL_PATHSPECS=1 chkw --ref rw-gone)" 2 "  GIT_LITERAL_PATHSPECS=1 in the caller's shell: the deletion still refused"
+for b in rw-gone rw-empty; do
+  git -C "$RW" checkout -q -B "$b-fix" "$b"; git -C "$RW" show main:.helloworld/words > "$RW/.helloworld/words"; rcw "Rig: words back"
+  check "$(cmw --range "$b..HEAD" --repo "$RW")" 0 "a branch restoring the file over a base without it ($b): the base never refuses"
+  has "$T/out" "note: the range's base adds no words" "  said in one line"
+done
+git -C "$RW" checkout -q main
+git -C "$RW" push -q -f origin rw-gone:main
+check "$(env -u CLAUDECODE python3 "$B/helloworld" publish --pr "$RW" > "$T/out" 2>&1; echo $?)" 2 "publish --pr at a main without the file: refused before anything is pushed"
+has "$T/out" ".helloworld/words is missing at" "  naming the file"
+check "$(git -C "$PUBW" for-each-ref | grep -c publish)" 0 "  no branch on the public repo"
+brw rw-night; git -C "$RW" rm -q .helloworld/words; printf 'mode: pr\n' > "$RW/.helloworld/nightly"; rcw "Rig: nightly, words gone"
+git -C "$RW" checkout -q main; git -C "$RW" push -q -f origin rw-night:main
+check "$(night --dry-run "$RW")" 1 "the nightly at a main without the file: held"
+has "$T/out" "held: its own word list: .helloworld/words is missing at" "  naming the file"
+git -C "$RW" push -q -f origin main:main
+git -C "$T/rw-gh" tag -a v1 -m "The zib_lamp build"; git -C "$T/rw-gh" push -q origin v1
+check "$(chkw)" 1 "the public history: a tag's message with a word of the file, refused"
+has "$T/out" "tag message:1: private word — zib_lamp" "  the history scan reads the file's words"
+
 # git's stdin is a temporary file, never `input=`: communicate()'s pipe hung a cat-file --batch for
 # hours on macOS 12 (2026-10-27). Structural, so a revert fails on every Mac, not only the one that hung.
 stdinunit() { python3 -c '
@@ -1536,5 +1695,102 @@ except mod.Refused as e:
     print("refused" if "temporary file" in str(e) else e)' "$B/helloworld" "$R" "$T/no-such-tmp"; }
 check "$(stdinunit | head -1)" "True True True" "git's input goes as a file, never input=: a batch, a str, no call with input"
 check "$(stdinunit | tail -1)" "refused" "  a temp dir that is gone: Refused (exit 2), not a traceback"
+
+echo "check --base: a branch's check scans only the published files it adds or changes (2026-12-14)"
+# main holds a finding already (a word added to the list since it landed): only the whole tree meets it.
+D="$T/delta"; git init -q -b main "$D"
+git -C "$D" config user.name "Film Maker"; git -C "$D" config user.email maker@example.org; git -C "$D" config commit.gpgsign false
+mkdir -p "$D/.helloworld" "$D/docs"
+printf 'Harbourview, the old line\n' > "$D/old.md"; printf 'clean\n' > "$D/a.md"
+printf 'Harbourview, kept private\n' > "$D/docs/later.md"
+printf 'people:\n  - {name: "Zed Quill"}\n' > "$D/CREDITS.yaml"
+printf 'a.md\nold.md\nCREDITS.yaml\n' > "$D/.helloworld/allowlist.txt"; echo "$PUB" > "$D/.helloworld/remote"
+git -C "$D" add -A; git -C "$D" commit -qm base
+dchk() { env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref "$1" --base main > "$T/out" 2>&1; echo $?; }
+# dbranch <name> <file> <line>: main plus one line appended to <file>, nothing else
+dbranch() {
+  git -C "$D" checkout -q -B "$1" main; printf '%s\n' "$3" >> "$D/$2"
+  git -C "$D" add -A; git -C "$D" commit -qm "$1"; git -C "$D" checkout -q main
+}
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref main > "$T/out" 2>&1; echo $?)" 1 "the whole tree: main's own finding is met"
+dbranch docs docs/notes.md "Harbourview, in an unpublished file"
+check "$(dchk docs)" 0 "a change to unpublished files alone: clean, main's old finding not met"
+has "$T/out" "delta: 0 of 3 published files added or changed since main" "  says how many it scanned"
+lacks "$T/out" "old.md" "  old.md, unchanged, is not scanned"
+dbranch pubok a.md "a plain new line"
+check "$(dchk pubok)" 0 "a clean change to a published file passes"
+has "$T/out" "delta: 1 of 3" "  that one file scanned"
+dbranch pubbad a.md "on MyLaptop"
+check "$(dchk pubbad)" 1 "a private word in a changed published file: refused"
+has "$T/out" "a.md" "  named in its file"
+lacks "$T/out" "old.md" "  and main's old finding still not met"
+dbranch credited a.md "With Zed Quill."
+check "$(dchk credited)" 0 "CREDITS.yaml rides along: a credited name in a changed file passes"
+dbranch newly .helloworld/allowlist.txt "docs/later.md"
+check "$(dchk newly)" 1 "a file newly allowlisted goes public for the first time: scanned, refused"
+has "$T/out" "docs/later.md" "  named"
+dbranch words .helloworld/words "Quokka"
+check "$(dchk words)" 1 "the repo's words changed: the whole tree is scanned (main's finding met)"
+has "$T/out" "delta: .helloworld/words changed: the whole tree is scanned" "  and says why"
+dbranch exempt .helloworld/exemptions.txt "old.md:Harbourview"
+check "$(dchk exempt)" 0 "the exemptions changed: the whole tree, which the new exemption clears"
+has "$T/out" "delta: .helloworld/exemptions.txt changed" "  says why"
+dbranch credits CREDITS.yaml "  - {name: \"Ana Bell\"}"
+check "$(dchk credits)" 1 "CREDITS.yaml changed: the whole tree is scanned"
+has "$T/out" "delta: CREDITS.yaml changed" "  says why"
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref docs --base nosuch > "$T/out" 2>&1; echo $?)" 1 \
+  "a base that is not here: the whole tree, never a pass by default"
+has "$T/out" "delta: no commit nosuch here: the whole tree is scanned" "  says why"
+lacks "$T/out" "pending:" "  and no dry replay, even scanning the whole tree"
+git -C "$D" checkout -q -B uncredit main; grep -vxF CREDITS.yaml "$D/.helloworld/allowlist.txt" > "$T/al"
+cp "$T/al" "$D/.helloworld/allowlist.txt"; git -C "$D" commit -qam uncredit; git -C "$D" checkout -q main
+check "$(dchk uncredit)" 1 "CREDITS.yaml taken off the allowlist: consent withdrawn, the whole tree is scanned"
+has "$T/out" "delta: CREDITS.yaml changed" "  says why"
+git -C "$D" checkout -q -B nocredits main; cp "$T/al" "$D/.helloworld/allowlist.txt"; git -C "$D" rm -q CREDITS.yaml
+git -C "$D" commit -qam nocredits; git -C "$D" checkout -q main
+check "$(dchk nocredits)" 1 "CREDITS.yaml deleted: the whole tree too"
+git -C "$D" checkout -q -B orphan main; printf 'old.md:Harbourview\n' > "$D/.helloworld/exemptions.txt"
+git -C "$D" add -A; git -C "$D" commit -qm ex
+git -C "$D" checkout -q -B orphan2 orphan; grep -vxF old.md "$D/.helloworld/allowlist.txt" > "$T/al"
+cp "$T/al" "$D/.helloworld/allowlist.txt"; git -C "$D" commit -qam unpublish; git -C "$D" checkout -q main
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref orphan2 --base orphan > "$T/out" 2>&1; echo $?)" 1 \
+  "an exemption left for a file no longer published: judged, refused as the whole tree refuses it"
+has "$T/out" "old.md is not published" "  named"
+dbranch moved a.md "the branch's line"
+git -C "$D" checkout -q -B mainnext main; printf 'on MyLaptop\n' >> "$D/old.md"; git -C "$D" commit -qam next; git -C "$D" checkout -q main
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref moved --base mainnext > "$T/out" 2>&1; echo $?)" 0 \
+  "the base moved on after the fork: only the branch's own change counts, from the merge base"
+has "$T/out" "delta: 1 of 3" "  one file, not the base's newer old.md"
+# the contract's own line, `check . --ref HEAD`: a branch judged against origin/main, main itself whole
+git -C "$D" update-ref refs/remotes/origin/main main
+hchk() { (cd "$D" && git checkout -q "$1" && env -u CLAUDECODE python3 "$B/helloworld" check . --ref HEAD ${2:-} > "$T/out" 2>&1; echo $?; git checkout -q main); }
+check "$(hchk docs)" 0 "--ref HEAD on a branch: its change alone, against origin/main"
+has "$T/out" "delta: 0 of 3 published files added or changed since origin/main" "  says so"
+check "$(hchk main)" 1 "--ref HEAD on main itself: nothing to narrow by, the whole tree (main's finding met)"
+has "$T/out" "delta: HEAD adds nothing to origin/main: the whole tree is scanned, with no dry replay" "  says why"
+check "$(hchk docs --whole)" 1 "--whole: the whole tree, as before"
+lacks "$T/out" "delta:" "  no delta line"
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref docs > "$T/out" 2>&1; echo $?)" 1 \
+  "any other --ref with no --base: the whole tree, as before"
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$D" --ref docs --base main --whole > "$T/out" 2>&1; echo $?)" 1 \
+  "--whole wins over --base"
+dbranch badmsg .helloworld/messages "notasha a subject"
+check "$(dchk badmsg)" 2 "a malformed messages line: refused as the replay refuses it"
+dbranch msgword .helloworld/messages "abcdef1 Fixed on MyLaptop"
+check "$(dchk msgword)" 1 "a reviewed subject the branch adds meets the scan: it goes public as a commit subject"
+has "$T/out" ".helloworld/messages abcdef1" "  named"
+mkdir -p "$D/modules/helloworld/bin"; printf 'gate\n' > "$D/modules/helloworld/bin/helloworld"
+git -C "$D" add -A; git -C "$D" commit -qm "the gate's own file"; git -C "$D" update-ref refs/remotes/origin/main main
+dbranch selfgate modules/helloworld/bin/helloworld "a wider pattern"
+check "$(dchk selfgate)" 1 "the gate's own code changed: the whole tree is scanned (main's finding met)"
+has "$T/out" "delta: the gate's own code (modules/helloworld/bin/helloworld) changed" "  says why"
+cp "$HELLOWORLD_WORDLIST" "$T/words-later.txt"
+python3 -c 'import os, sys, time; os.utime(sys.argv[1], (time.time() + 3600,) * 2)' "$T/words-later.txt"
+check "$(HELLOWORLD_WORDLIST="$T/words-later.txt" dchk docs)" 1 "the shared word list changed since the fork: the whole tree (main's finding met)"
+has "$T/out" "delta: the shared word list changed since the branch forked" "  says why"
+dbranch ident .helloworld/identities "someone-else@example.org"
+check "$(dchk ident)" 1 "identities changed: the public history is scanned against the new list"
+has "$T/out" "history" "  its findings"
+
 echo
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails FAILED"; exit 1; }

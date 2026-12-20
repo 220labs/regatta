@@ -4,8 +4,8 @@
     knowledge-home where REPO               the home `adopt` would link REPO's memory to, one line
     knowledge-home adopt REPO [--config-dir DIR]... [--vault DIR] [--dry-run]
                                             move REPO's auto-memory into its home and link it back
-    knowledge-home init SCOPE [--dry-run]   give SCOPE's knowledge repo (its anchor) memory/, docs/,
-                                            .claude/workflow.json with memory/ in place, the ignore line
+    knowledge-home init SCOPE [--dry-run]   give SCOPE's knowledge repo (its anchor) docs/, a plain PR
+                                            workflow with memory/, dreams/ and evolve/ in place, their ignore lines
     knowledge-home check [--config-dir DIR]... [--vault DIR]
                                             exit 1, naming each, where a confidential scope's memory
                                             sits outside its node; every login dir here by default
@@ -42,13 +42,19 @@ checkout when the key names a worktree.
 
 **init** writes only what is missing and never rewrites a file that exists: a workflow.json
 without memory/ in `in_place` is a fault it names (the checkpoint hook would deny every memory
-write on the knowledge repo's main). A new folder becomes a git repo on `main` and is committed
-there, its first commit; in an existing checkout nothing is written — each missing file is named,
-exit 1, for a `claude/*` branch of that repo to add. No remote is made: registering and creating the GitHub repo is
-`github-repo`'s.
+write on the knowledge repo's main). The shape is a plain PR repo's, as every scope's knowledge
+repo but the vault runs (the owner, 2026-10-31: a scope's knowledge repo uses the PR workflow,
+not the vault's): `autofinish: all`, `docs/` and `TODO.md`
+as records, `.claude/workflow.json` excluded, no `merge` key, and memory/, dreams/ and evolve/ in place but
+git-ignored — each Mac's sessions write them on main and no session commits them; a dream the
+scope's pass lands past the ignore line keeps the PR road all the same (wharf's `pr route`). A new folder becomes a
+git repo on `main` and is committed there, its first commit; in an existing checkout nothing
+tracked is written — each missing file or ignore line is named, exit 1, for a `claude/*` branch of
+that repo to add — but an ignored memory/ that is absent (a fresh clone) is made, as `adopt` also
+does (`check` notes it). No remote is made: registering and creating the GitHub repo is `github-repo`'s.
 
-**check** is G2 of the design: for each confidential scope, the anchor here holds memory/ and
-lists it in `in_place`; no login dir holds a member repo's memory as a folder or a link that
+**check** is G2 of the design: for each confidential scope, the anchor here holds memory/ (a fresh
+clone may lack it while git ignores it: a note) and lists it in `in_place`; no login dir holds a member repo's memory as a folder or a link that
 resolves outside `<anchor>/memory/`; the vault holds no `memory/<repo>/` for a member (a name an
 open repo shares is not counted); the anchor's docs map (`docs-index check`) is clean, a fault
 only once its `mode:` says live. An anchor not cloned here is a note. bootstrap.sh --check runs it.
@@ -60,6 +66,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent.parent / "lib"
@@ -71,12 +78,22 @@ sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402
 
 PROG = "knowledge-home"
-IN_PLACE = ["memory/", "dreams/"]   # dreams/: the scope's own pass writes its dream there (design S5)
-MEMORY_README = """# memory — {scope}'s auto-memory
-
-One folder per repo of the scope, `memory/<repo>/`, each linked from every login's
-`projects/<slug>/memory` by `knowledge-home adopt <repo>` (atlas). Sessions write here on `main`
-(`in_place` in `.claude/workflow.json`); nothing outside the scope reads it.
+IN_PLACE = ["memory/", "dreams/", "evolve/"]   # dreams/: the scope's own pass writes its dream there (design S5);
+# evolve/: Evolve's scope pass writes its drafts there, and aurora's `evolve where` reads a home without it as not ready
+# (evolve-in-place-followups, 2026-11-29: every home this built read `ready no`)
+# The plain PR workflow, keyed as new-project writes it, plus the in-place pair; no "merge": a
+# landing goes through its PR like any repo's (the owner, 2026-10-31). init writes no check or CI:
+# until the repo's AGENTS.md names one, an unattended /finish stops at its check, so it lands attended.
+WORKFLOW = {"checkpoint": True, "main": "main", "autofinish": "all", "records": ["docs/", "TODO.md"],
+            "in_place": IN_PLACE, "autofinish_exclude": [".claude/workflow.json"]}
+# memory/, dreams/ and evolve/ are ignored, never tracked: a tracked in-place path is the vault's shape, which
+# /finish launches through knowledge-commit (wharf's `pr route`), and a README inside one would track it.
+IGNORE = [".claude/worktrees/", *IN_PLACE]
+IGNORE_HEAD = """# .claude/worktrees/: an unignored worktree is committed as a gitlink (knowledge-commit's gap review item 1).
+# memory/, dreams/ and evolve/: the scope's auto-memory, one folder per repo linked from every login by
+# `knowledge-home adopt` (atlas), its dream and Evolve's drafts; written in place on main by each Mac's sessions and
+# ignored here, so this repo runs the plain PR workflow (knowledge-home init). The scope's pass may
+# land a dream through its records PR all the same; the ignore line keeps the PR road (wharf's pr route).
 """
 DOCS_MAP = """# docs — the map
 
@@ -348,6 +365,36 @@ def cmd_where(path, vault=None):
     return 0
 
 
+def own_ignores(top, path):
+    """True when the root .gitignore committed at HEAD ignores path, judged by git in a scratch repo holding
+    only that file: never this Mac's .git/info/exclude, a global excludes file, an init template or an
+    uncommitted edit, which no other clone shares (wharf's `pr route` judges the base's committed
+    .gitignore alone, as here; scopes' committed_ignores is its twin). A git that cannot answer reads as
+    not ignored, so the missing line is named. A top that is not its own checkout's top reads as not
+    ignored: git would walk up and read an enclosing repo's .gitignore (the round-2 landing review)."""
+    try:
+        if git(top, "rev-parse", "--show-toplevel").stdout.strip() != real(top):
+            return False
+        r = git(top, "show", "HEAD:.gitignore")
+        text = r.stdout if r.returncode == 0 else ""
+        if not text.strip():
+            return False
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", "--template=", d], capture_output=True, timeout=30)
+            Path(d, ".gitignore").write_text(text, encoding="utf-8")
+            return subprocess.run(["git", "-C", d, "-c", "core.excludesFile=/dev/null", "check-ignore", "-q",
+                                   "--no-index", path], capture_output=True, timeout=30).returncode == 0
+    except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired):
+        return False
+
+
+def ignored_memory(top):
+    """memory/ absent and ignored by the home's own .gitignore: a fresh clone of a home init made, whose
+    memory/ is never tracked. `adopt` and `init` make it; `check` notes it (the landing review, 2026-11-23)."""
+    m = top / "memory"
+    return not m.exists() and not m.is_symlink() and own_ignores(top, "memory/x")
+
+
 def cmd_adopt(path, dirs=(), vault=None, dry=False):
     if not Path(path).is_dir():
         print(f"{PROG} adopt: no folder {path}", file=sys.stderr)
@@ -375,11 +422,14 @@ def cmd_adopt(path, dirs=(), vault=None, dry=False):
             print(f"{PROG} adopt: {root.name} is in confidential scope {sname}, whose knowledge repo {anchor} is not "
                   f"on this Mac — clone it, then `{PROG} init {sname}`; nothing moved", file=sys.stderr)
             return 1
-        if not (top / "memory").is_dir():
+        make_mem = ignored_memory(top)   # made below, once every refusal has passed
+        if not (top / "memory").is_dir() and not make_mem:
             print(f"{PROG} adopt: {top} has no memory/ — `{PROG} init {sname}` first; nothing moved", file=sys.stderr)
             return 1
-    elif not dry:
-        dest.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        make_mem = False
+        if not dry:
+            dest.parent.mkdir(parents=True, exist_ok=True)
     key = registry_key(root, repos, scopes)
     # Any other repo with this folder name shared the vault's memory/<name> (the old rule): open or
     # another scope's, that folder is never moved into this node whole.
@@ -412,6 +462,9 @@ def cmd_adopt(path, dirs=(), vault=None, dry=False):
         print(f"{PROG} adopt: {len(full)} places hold {root.name}'s memory ({', '.join(full)}) "
               f"— merge them into one by hand first; nothing moved", file=sys.stderr)
         return 1
+    if make_mem and not dry:
+        (top / "memory").mkdir()
+        print(f"made {top / 'memory'}/ (git-ignored)")
     ok = all([adopt_one(d, root, kind, dest, other, dry, shared) for d in acts])
     return 0 if ok else 1
 
@@ -429,10 +482,32 @@ def workflow_faults(top):
     return [] if "memory" in ip else [f"{f} has no memory/ in in_place — add it, or every memory write on main is denied"]
 
 
+def shape_faults(top):
+    """init's alone, on an existing checkout: what the old init's shape still holds that the PR workflow does
+    not — memory/ with files git tracks (dreams/ is not judged: the pass lands its dream there) (an ignore line never untracks them, so `pr route` reads the
+    home as a PR repo while its tracked memory is edited on main) and a `merge` key (the vault's standing yes).
+    `check` leaves these alone, so bootstrap's check stays green until the home is converted."""
+    f = top / ".claude" / "workflow.json"
+    try:
+        w = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []   # workflow_faults names it
+    out = []
+    if isinstance(w, dict) and "merge" in w:
+        out.append(f"{f} holds a merge key — drop it on a claude/* branch: a knowledge home runs the PR workflow")
+    # memory/ alone: scope-pass's records PR lands dreams/<day>.md past the ignore line on purpose (pr route's rule)
+    for e in ("memory/",):
+        r = git(top, "ls-files", "--", e.strip("/"))
+        if r.returncode == 0 and r.stdout.strip():
+            out.append(f"{top / e.strip('/')}/ is tracked — untrack it with `git rm -r --cached {e.strip('/')}` on a claude/* "
+                       f"branch; an ignore line alone leaves it tracked")
+    return out
+
+
 def pass_faults(top):
-    """What the knowledge repo's .claude/workflow.json lacks for its scope's weekly pass: `dreams/` in
-    in_place, where the session writes its dream and draft on main (aurora's scope-pass `where` refuses
-    without it; Evolve S2's landing review, finding 15). The pull request record opens lands the dream:
+    """What the knowledge repo's .claude/workflow.json lacks for its scope's weekly pass: `dreams/` and `evolve/` in
+    in_place (aurora's `evolve where` asks both), where the session writes its dream and drafts on main
+    (aurora's scope-pass `where` refuses without them; Evolve S2's landing review, finding 15). The pull request record opens lands the dream:
     no `records` entry is needed."""
     f = top / ".claude" / "workflow.json"
     try:
@@ -440,8 +515,12 @@ def pass_faults(top):
     except (OSError, ValueError):
         return []   # workflow_faults names it
     ip = [e.strip("/") for e in (w.get("in_place") or []) if isinstance(e, str)]
-    return [] if "dreams" in ip else [f"{f} has no dreams/ in in_place — add \"dreams/\" to its \"in_place\" list "
-                                      f"on a claude/* branch of {top.name}, or the scope's pass is not ready"]
+    return [f"{f} has no {d}/ in in_place — add \"{d}/\" to its \"in_place\" list "
+            f"on a claude/* branch of {top.name}, or the scope's pass is not ready" for d in PASS_IN_PLACE if d not in ip]
+
+
+# what the scope's passes write on main: aurora's evolve scope_readiness asks the anchor's in_place for both
+PASS_IN_PLACE = ("dreams", "evolve")
 
 
 def merge_faults(top):
@@ -487,10 +566,8 @@ def cmd_init(sname, dry=False):
             print(f"{PROG} init: git init in {top} failed — {r.stderr.strip()}", file=sys.stderr)
             return 1
     files = {
-        "memory/README.md": MEMORY_README.format(scope=sname),
         "docs/README.md": DOCS_MAP,
-        ".claude/workflow.json": json.dumps({"checkpoint": True, "main": "main", "merge": "auto",
-                                             "in_place": IN_PLACE}, indent=2) + "\n",
+        ".claude/workflow.json": json.dumps(WORKFLOW, indent=2) + "\n",
     }
     # An existing checkout's primary sits on main, where no session writes but in_place: what it
     # lacks is named for a claude/* branch to add, never written there (rules: git-workflow).
@@ -498,7 +575,7 @@ def cmd_init(sname, dry=False):
     wrote = []
     for rel, body in files.items():
         p = top / rel
-        if p.exists() or (rel == "memory/README.md" and (top / "memory").is_dir()):
+        if p.exists():
             continue
         if write:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -506,15 +583,38 @@ def cmd_init(sname, dry=False):
         wrote.append(rel)
     ignore = top / ".gitignore"
     have = ignore.read_text(encoding="utf-8") if ignore.is_file() else ""
-    ignored = ".claude/worktrees/" in [l.strip() for l in have.splitlines()] or (
-        not fresh and git(top, "check-ignore", "-q", ".claude/worktrees/x").returncode == 0)   # any spelling
-    if not ignored:
-        if write:   # an unignored worktree is committed as a gitlink (knowledge-commit's gap review item 1)
-            ignore.write_text(have + ("\n" if have and not have.endswith("\n") else "") + ".claude/worktrees/\n", encoding="utf-8")
+    # an existing checkout is judged by the .gitignore committed at HEAD, what every clone and `pr route` read
+    committed = have if fresh else (lambda r: r.stdout if r.returncode == 0 else "")(git(top, "show", "HEAD:.gitignore"))
+    lines = [l.strip() for l in committed.splitlines()]
+    need = [e for e in IGNORE if e not in lines and (
+        fresh or not (own_ignores(top, e + "x") if e in IN_PLACE   # the root .gitignore every clone shares
+                      else git(top, "check-ignore", "-q", e + "x").returncode == 0))]   # worktrees: any spelling
+    if need:
+        if write:
+            ignore.write_text(have + ("\n" if have and not have.endswith("\n") else "") + IGNORE_HEAD
+                              + "".join(e + "\n" for e in need), encoding="utf-8")
         wrote.append(".gitignore")
     for rel in wrote:
-        say(f"  {pre} {top / rel}" if fresh else f"  ✗ {top / rel} is missing — add it on a claude/* branch of {anchor}")
-    bad = [] if fresh or ".claude/workflow.json" in wrote else workflow_faults(top) + pass_faults(top)
+        if fresh:
+            say(f"  {pre} {top / rel}")
+        elif rel == ".gitignore" and ignore.is_file():
+            say(f"  ✗ {ignore} lacks {', '.join(need)} — add {'it' if len(need) == 1 else 'them'} on a claude/* branch of {anchor}")
+        else:
+            say(f"  ✗ {top / rel} is missing — add it on a claude/* branch of {anchor}")
+    # memory/ is ignored, so a clone lacks it: make it here when git ignores it (nothing tracked changes)
+    mem = top / "memory"
+    had = mem.is_dir()
+    if (mem.exists() or mem.is_symlink()) and not mem.is_dir():
+        mem_bad = [f"{mem} is not a folder — move it aside; memory/ is the scope's auto-memory"]
+    else:
+        mem_bad = []
+        if not mem.is_dir() and (fresh or ignored_memory(top)):
+            if not dry:
+                mem.mkdir(parents=True, exist_ok=True)
+            say(f"  {'would make' if dry else 'made'} {mem}/ (git-ignored)")
+    bad = [] if fresh or ".claude/workflow.json" in wrote else (workflow_faults(top) + pass_faults(top)
+                                                                  + shape_faults(top))
+    bad += mem_bad
     if not fresh:   # written by an earlier run whose commit failed: present, never committed
         bad += [f"{top / rel} is not committed — commit it on a claude/* branch of {anchor}"
                 for rel in [*files, ".gitignore"] if rel not in wrote and (top / rel).exists()
@@ -523,12 +623,12 @@ def cmd_init(sname, dry=False):
         say(f"  ✗ {b}")
     if write and wrote:
         git(top, "add", "--", *wrote)
-        r = git(top, "commit", "-q", "-m", f"Knowledge: {sname}'s home — memory/, docs/, the workflow ({PROG} init)")
+        r = git(top, "commit", "-q", "-m", f"Knowledge: {sname}'s home — docs/, the PR workflow, memory/, dreams/ and evolve/ ignored ({PROG} init)")
         if r.returncode != 0:
             print(f"{PROG} init: not committed in {top} — {(r.stderr or r.stdout).strip()}", file=sys.stderr)
             return 1
         say(f"  committed on main in {top}")
-    if not wrote and not bad:
+    if not wrote and not bad and had:
         say(f"  ok      {top} already holds memory/, docs/ and the workflow")
     return 1 if bad or (wrote and not fresh) else 0
 
@@ -566,9 +666,11 @@ def cmd_check(dirs=(), vault=None):
         home = top / "memory"
         if not top.is_dir():
             notes.append(f"confidential scope {sname}'s knowledge repo {anchor} is not on this Mac — its own checks unchecked here")
-        elif not home.is_dir():
+        elif not home.is_dir() and not ignored_memory(top):
             faults.append(f"{top} has no memory/ — `{PROG} init {sname}`")
         else:
+            if not home.is_dir():   # a fresh clone: memory/ is ignored, so absent; the rest is still checked
+                notes.append(f"{top} has no memory/ yet (git-ignored: a fresh clone) — `{PROG} adopt <each member>` makes it and each member's folder")
             faults += [f"{sname}: {b}" for b in workflow_faults(top)]
             notes += [f"{sname}: {b}" for b in pass_faults(top)]   # its pass, not its memory: a note
             notes += [f"{sname}: {b}" for b in merge_faults(top)]
@@ -596,6 +698,10 @@ def cmd_check(dirs=(), vault=None):
                         if mem.is_symlink():
                             if not inside(mem, home):
                                 faults.append(f"{mem} links to {os.readlink(str(mem))}, outside {sname}'s node — {fix}")
+                            elif not mem.exists():   # inside the node, its target gone
+                                why = ("memory/ is git-ignored: a fresh clone" if not home.is_dir()
+                                       else f"its folder {home / name} is missing")
+                                notes.append(f"{mem} links to {os.readlink(str(mem))}, which is missing ({why}) — {fix}")
                         elif mem.exists():
                             faults.append(f"{mem} is a folder outside {sname}'s node — {fix}")
             if vault and name not in open_names:

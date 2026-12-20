@@ -25,6 +25,32 @@ R="${1:-$VAULT}"
 cd "$R"
 G=$(git rev-parse --absolute-git-dir)
 [ -d "$G/rebase-merge" ] || { echo "no rebase in progress in $R — nothing to do"; exit 0; }
+keep_autostash() {
+  [ -f "$G/rebase-merge/autostash" ] || return 0
+  local a; a=$(cat "$G/rebase-merge/autostash")
+  if git stash store -m "autostash (finish-stuck-rebase)" "$a"; then
+    # Judged on the entry's own paths: a record written since, elsewhere in the tree, says nothing of these.
+    # Read as literal names: a path starting `:` is pathspec magic to git otherwise, and a reset tree
+    # would read as never reset (the narrow round's review, 2026-12-08).
+    if [ -n "$(git diff --name-only "$a^1" "$a" 2>/dev/null)" ] \
+       && git diff --name-only -z "$a^1" "$a" | xargs -0 git --literal-pathspecs diff --quiet "$a" -- 2>/dev/null; then   # never reset
+      echo "the rebase's autostash is kept in the stash as $(git rev-parse --short "$a"); the tree still holds those changes — drop that entry once they are on main"
+    else
+      echo "the rebase's autostash is kept in the stash as $(git rev-parse --short "$a"): git stash show -p $a, apply it, then drop that entry"
+    fi
+    rm -f "$G/rebase-merge/autostash"
+  else
+    echo "could not store the rebase's autostash $a — kept in $G/rebase-merge/autostash" >&2; return 1
+  fi
+}
+# A rebase --autostash that died between making its autostash and writing the rest of its state (an
+# index lock at its reset) leaves the folder holding `autostash` alone; `rebase --abort` cannot read it.
+# Store the autostash and remove the folder, as `rebase --quit` does (vault-push's finish review, 2026-11-11).
+if [ ! -f "$G/rebase-merge/head-name" ] && [ "$(ls -A "$G/rebase-merge")" = "autostash" ]; then
+  keep_autostash || exit 1
+  rm -r "$G/rebase-merge"
+  echo "a rebase that never started (its autostash alone) — its state removed"; exit 0
+fi
 [ "$(cat "$G/rebase-merge/head-name")" = "refs/heads/main" ] || { echo "the rebase is not of main — stopped, nothing changed"; exit 1; }
 [ -z "$(git ls-files -u)" ] || { echo "unmerged entries left — stopped, nothing changed"; exit 1; }
 [ -z "$(git diff --cached --name-only)" ] || { echo "staged changes not yet committed — stopped, nothing changed"; exit 1; }
@@ -36,7 +62,7 @@ other=$(grep -vE '^[[:space:]]*(#|$)' "$G/rebase-merge/git-rebase-todo" | grep -
 # safely if merge-tree refuses.
 read -r gmaj gmin < <(git --version | sed -nE 's/^git version ([0-9]+)\.([0-9]+).*/\1 \2/p') || true
 if [ -n "${gmin:-}" ] && { [ "$gmaj" -lt 2 ] || { [ "$gmaj" -eq 2 ] && [ "$gmin" -lt 40 ]; }; }; then
-  echo "finish-stuck-rebase needs git 2.40 or newer (merge-tree --write-tree --merge-base); this is $(git --version) — stopped, nothing changed"
+  echo "finish-stuck-rebase needs git 2.40 or newer (merge-tree --write-tree --merge-base); this is $(git --version) — stopped, nothing changed"  # cq: git-floor the floor check's own message
   exit 1
 fi
 
@@ -49,7 +75,7 @@ for c in $(awk '$1 == "pick" {print $2}' "$G/rebase-merge/git-rebase-todo"); do
   # A pick that conflicts only in UNION files is union-merged here too, not just in the live copy
   # below: on the other Mac's vault (2026-10-15) 10 of 18 picks replayed and the 11th stopped on
   # bulletin.md alone — both sides had appended after the same line, the case UNION exists for.
-  rc=0; out=$(git merge-tree --write-tree --name-only --merge-base "$c^" "$new" "$c") || rc=$?
+  rc=0; out=$(git merge-tree --write-tree --name-only --merge-base "$c^" "$new" "$c") || rc=$?  # cq: git-floor the floor is checked at the tool's start
   [ "$rc" -le 1 ] || { echo "merge-tree failed on $c (exit $rc) — stopped, nothing changed"; exit 1; }
   if [ "$rc" = 1 ]; then
     idx="$bak/replay-index"; rm -f "$idx"
@@ -105,7 +131,10 @@ done
 git update-ref refs/heads/main "$new" "$orig"
 # From here a failure leaves main moved and some files unwritten; a rerun cannot finish it (main is
 # no longer orig-head), and removing rebase-merge alone lets vault_commit commit the stale copies.
-trap 'echo "failed after main moved to $(git rev-parse --short "$new"): for each path in \`git diff --name-only $base $new\`, copy $bak/merged/<path> into the tree, or remove it if main lacks it; then rm -r $G/rebase-merge" >&2' ERR
+# A `rebase --autostash` (vault_commit's since vault-push, 2026-11-11) keeps the dirt it set aside
+# in rebase-merge/autostash, and only there while the rebase is open: removing the state by hand
+# drops it, where `rebase --quit` would store it. So the stash entry is stored first, every road.
+trap 'echo "failed after main moved to $(git rev-parse --short "$new"): for each path in \`git diff --name-only $base $new\`, copy $bak/merged/<path> into the tree, or remove it if main lacks it; then git stash store \$(cat $G/rebase-merge/autostash) if that file exists, and rm -r $G/rebase-merge" >&2' ERR
 git symbolic-ref HEAD refs/heads/main
 for i in 1 2 3 4 5; do git read-tree "$new" 2>/dev/null && break; sleep 1; if [ "$i" = 5 ]; then git read-tree "$new"; fi; done
 skipped=""
@@ -120,7 +149,9 @@ for f in ${touched[@]+"${touched[@]}"}; do
 done
 # A skipped file keeps the rebase state, so vault_commit stays away until a person merges it; else it
 # would commit the live copy and drop the replayed lines from main (review, 2026-10-16).
-[ -z "$skipped" ] || { echo "main moved to $(git rev-parse --short main); resolve$skipped from $bak/merged, then rm -r $G/rebase-merge" >&2; exit 1; }
+[ -z "$skipped" ] || { echo "main moved to $(git rev-parse --short main); resolve$skipped from $bak/merged, then git stash store \$(cat $G/rebase-merge/autostash) if that file exists, and rm -r $G/rebase-merge" >&2; exit 1; }
+# A failed store is inside `||`, where the ERR trap never fires: say here that main moved already.
+keep_autostash || { echo "main moved to $(git rev-parse --short main) and the tree is written; left: git stash store \$(cat $G/rebase-merge/autostash), then rm -r $G/rebase-merge — never git rebase --abort, which would undo main" >&2; exit 1; }
 rm -r "$G/rebase-merge"                         # last: the rebase's own state, as `rebase --quit` removes it
 echo "main is $(git rev-parse --short main), $(git rev-list --count "$orig..main") commits past the old main; uncommitted files kept"
 git status --short

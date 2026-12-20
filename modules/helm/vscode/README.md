@@ -2,7 +2,11 @@
 
 Regatta's board in a VS Code sidebar: what waits on you, in the order you act on it.
 
-- **Board**: helm's board. Sessions waiting on you, questions (one row per doc), pull requests to
+- **Board**: helm's board. When a published board URL is known (recorded in `state.json` by
+  `helm board --deploy`, or in the regatta config dir's `helm/board-url` on a machine that does not
+  deploy), a title-bar button and a top "Board on spacesheep" row open it (in Sheepfold's mirror
+  tab when Sheepfold runs, else the browser); with none known, both stay hidden. Below that:
+  sessions waiting on you, questions (one row per doc), pull requests to
   merge, work by hand and blocked work open; stalled runs, the lookout, the desk's intake, other people's, running,
   parked, ships and today's done closed. A click opens the page where a question is answered or a
   ship is followed.

@@ -1,0 +1,155 @@
+/* plan.css — the Action plan's step cards on the Course page (keel-requirements S1, 2026-11-14; drawn by keel's
+   step_card_html from the Markdown as it is), and the Requirements section's rows and a card's Meets block (S4: req_row_html,
+   req_head_html, step_meets_html). On the foundation's tokens only (tokens.css), so both themes follow them; nothing
+   here names a colour of its own. A card's classes open kp- (the page's own .pill, .step and .seg are other things),
+   a requirement's kr-. */
+
+/* the plan's head: one segment a step, then a count by state */
+.kp-plan{margin:14px 0 22px}
+.kp-sum{margin:0 0 14px}
+.kp-bar{display:flex;gap:4px;height:8px}
+.kp-seg{display:block;flex:1;min-width:6px;border-radius:4px;background:var(--rule-strong)}
+.kp-seg.kp-done{background:var(--ok)}
+.kp-seg.kp-wip{background:var(--run)}
+.kp-seg.kp-ready{background:color-mix(in srgb,var(--run) 38%,var(--wash-2))}
+.kp-seg.kp-blocked{background:var(--bad)}
+.kp-seg.kp-superseded{background:var(--rule)}
+.kp-sum p{margin:8px 0 0;font:var(--t-small);color:var(--graphite)}
+.kp-sum p b{color:var(--ink);font-weight:650}
+
+/* a step: its summary is the title and the status; a done or superseded one starts folded */
+main .kp-step{display:block;border:1px solid var(--rule);border-radius:var(--r-row);background:var(--surface);margin:0 0 10px;scroll-margin-top:80px}
+main .kp-step:not(.noted):hover{background:var(--surface)}
+.kp-step>summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:baseline;padding:13px 16px;cursor:pointer;list-style:none}
+.kp-step>summary::-webkit-details-marker{display:none}
+.kp-sid{font:var(--t-label);font-size:12.5px;color:var(--graphite);padding:3px 7px;border:1px solid var(--rule-strong);border-radius:7px}
+.kp-t{font:var(--t-q);color:var(--ink);overflow-wrap:anywhere}
+.kp-pill{font:650 12px/18px var(--sans);padding:2px 10px;border-radius:var(--r-pill);white-space:nowrap;border:1px solid transparent}
+.kp-pill.kp-done{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,var(--surface))}
+.kp-pill.kp-wip{color:var(--run);background:color-mix(in srgb,var(--run) 12%,var(--surface))}
+.kp-pill.kp-ready{color:var(--run);border-color:color-mix(in srgb,var(--run) 45%,var(--surface))}
+.kp-pill.kp-waiting{color:var(--graphite);border-color:var(--rule-strong);white-space:normal;max-width:16rem;overflow-wrap:anywhere}
+.kp-pill.kp-blocked{color:var(--bad);background:color-mix(in srgb,var(--bad) 12%,var(--surface))}
+.kp-pill.kp-superseded,.kp-pill.kp-unread{color:var(--park);border-color:var(--rule-strong)}
+.kp-step.kp-done>summary .kp-t,.kp-step.kp-superseded>summary .kp-t{color:var(--graphite);font-weight:550}
+.kp-step.kp-wip{border-color:color-mix(in srgb,var(--run) 50%,var(--rule))}
+
+/* its body: the sentence, the parts, the status note, what it waits on and who builds it, the muted line */
+.kp-b{padding:0 16px 14px;margin-left:44px}
+.kp-lead{margin:0 0 8px;font:var(--t-body);color:var(--ink)}
+.kp-parts,.kp-sub>ul,.kp-sub>ol{margin:0 0 12px;padding-left:18px}
+.kp-parts li,.kp-sub li{margin:3px 0;font:var(--t-ctx);color:var(--ink-2)}
+.kp-sub>p,.kp-sub>blockquote{font:var(--t-small);color:var(--ink-2)}
+.kp-note{margin:0 0 10px;font:var(--t-small);color:var(--graphite)}
+.kp-note summary{cursor:pointer}
+.kp-note p{margin:6px 0 0}
+.kp-meta{display:flex;flex-wrap:wrap;gap:6px 28px;margin:10px 0 0;padding:0}
+.kp-meta div{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 0}
+.kp-meta dt{font:var(--t-label);letter-spacing:.04em;text-transform:uppercase;color:var(--graphite);margin-right:10px}
+.kp-meta dd{margin:0;font:var(--t-small);color:var(--ink-2)}
+.kp-mach{margin:8px 0 0;font:var(--t-mono);font-weight:400;color:var(--graphite);overflow-wrap:anywhere}
+.kp-mach code{font-size:inherit;background:none;padding:0;color:inherit}
+.kp-hands{font:650 12px/18px var(--sans);color:var(--held);margin-right:8px}
+.kp-why{margin-right:8px;color:var(--graphite)}
+
+/* a name it waits on: met, open, a decision still yours, another doc's */
+.kp-dep{display:inline-block;max-width:100%;margin:0 4px 2px 0;font:650 12px/18px var(--mono);padding:1px 7px;border-radius:7px;text-decoration:none;overflow-wrap:anywhere;color:var(--ink-2);background:var(--wash-2)}
+.kp-dep.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,var(--surface))}
+.kp-dep.open{color:var(--ink);background:var(--wash-2)}
+.kp-dep.ask{color:var(--held);background:color-mix(in srgb,var(--held) 12%,var(--surface))}
+.kp-dep.ext{font-weight:500;color:var(--graphite);background:none;border:1px dashed var(--rule-strong)}
+
+/* a card's Meets block: the requirements and goals it meets as chips; open, each with its sentence */
+.kp-meets{margin:10px 0 0}
+.kp-meets>summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px;cursor:pointer;list-style:none}
+.kp-meets>summary::-webkit-details-marker{display:none}
+.kp-meets[open]>summary .kr-chip{display:none}
+.kp-k,.kr-k{font:var(--t-label);letter-spacing:.04em;text-transform:uppercase;color:var(--graphite);margin-right:6px}
+.kp-ml{list-style:none;margin:6px 0 0;padding:0}
+.kp-ml li{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:8px;align-items:baseline;margin:4px 0}
+.kp-mt{font:var(--t-small);color:var(--ink-2)}
+
+/* a requirement's chip, a priority word */
+.kr-chip{display:inline-block;font:650 12px/18px var(--mono);padding:1px 7px;border-radius:7px;text-decoration:none;white-space:nowrap;
+  color:var(--ink);border:1.5px solid var(--ink-2);background:var(--surface)}
+.kr-chip.kr-should{border-color:var(--rule-strong)}
+.kr-chip.kr-could{border-style:dashed;border-color:var(--rule-strong);color:var(--graphite)}
+.kr-chip.kr-dropped,.kr-chip.kr-unread{text-decoration:line-through;color:var(--graphite);border-color:var(--rule)}
+.kr-chip.kr-goal{border-color:var(--ok);color:var(--ok)}
+.kr-chip.kr-ext{border-style:dashed;border-color:var(--rule-strong);color:var(--graphite);font-weight:500}
+.kr-chip.kr-bad{border-color:var(--bad);color:var(--bad)}
+.kr-chip.kr-nm{text-decoration:line-through;border-color:var(--bad);color:var(--bad)}   /* named not met (S6) */
+.kr-nmw{display:block;color:var(--bad)}
+.kr-pri{font:650 11.5px/16px var(--sans);letter-spacing:.03em;color:var(--graphite)}
+.kr-pri.kr-must{color:var(--ink)}
+.kr-pri.kr-should{color:var(--ink-2)}
+.kr-pri.kr-dropped,.kr-pri.kr-unread{text-decoration:line-through}
+.kr-pri.kr-goal{color:var(--ok)}
+
+/* the Requirements head: every row, a count a priority and a flag, each a filter; then the rule */
+.kr-sum{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 10px}
+.kr-f{display:inline-flex;gap:7px;align-items:baseline;font:var(--t-small);color:var(--ink-2);padding:5px 12px;border-radius:var(--r-pill);
+  border:1px solid var(--rule-strong);background:var(--surface);cursor:pointer}
+.kr-f b{color:var(--ink);font-weight:650}
+.kr-f.on{background:var(--ink);color:var(--ground);border-color:var(--ink)}
+.kr-f.on b,.kr-f.on .kr-pri{color:var(--ground)}
+.kr-f.kr-fwarn{color:var(--wait)}
+.kr-f.kr-fcross{color:var(--bad)}
+.kr-f.kr-fnm{color:var(--bad)}
+.kr-f.on.kr-fwarn,.kr-f.on.kr-fcross,.kr-f.on.kr-fnm{color:var(--ground)}
+.kr-rule{margin:0 0 6px;font:var(--t-small);color:var(--graphite)}
+.kr-rule b{color:var(--ink-2)}
+
+/* a row: id, priority, the sentence with its Why and flags, the steps that meet it; the last column fit-content(30%),
+   never auto: auto grows to the chips' one-line width, takes all the free width and squeezes the sentence (18 chips:
+   the sentence 0 px at 1440, the chips wrapping only once that width ran out) */
+.kr-l{list-style:none;margin:0 0 18px;padding:0;border-top:1px solid var(--rule)}
+main .kr-row{display:grid;grid-template-columns:44px 60px minmax(0,1fr) fit-content(30%);gap:10px;align-items:baseline;padding:11px 0;
+  border-bottom:1px solid var(--rule);scroll-margin-top:80px}
+.kr-id{font:var(--t-label);font-size:12.5px;color:var(--graphite)}
+.kr-row.kr-must .kr-id{color:var(--ink);box-shadow:inset 3px 0 0 var(--ink);padding-left:8px}
+.kr-text{margin:0;font:var(--t-ctx);color:var(--ink)}
+.kr-row.kr-should .kr-text{color:var(--ink-2)}
+.kr-row.kr-could .kr-text{color:var(--graphite)}
+.kr-row.kr-dropped .kr-text{color:var(--graphite);text-decoration:line-through}
+.kr-why{margin:3px 0 0;font:var(--t-small);color:var(--graphite)}
+.kr-flag{display:flex;gap:8px;align-items:baseline;margin:6px 0 0;padding:6px 10px;border-radius:8px;font:var(--t-small);color:var(--ink-2)}
+.kr-flag.kr-warn{background:var(--wait-wash)}
+.kr-flag.kr-cross{background:var(--bad-wash)}
+.kr-fm{font-weight:650;white-space:nowrap}
+.kr-warn .kr-fm{color:var(--wait)}
+.kr-cross .kr-fm{color:var(--bad)}
+/* a builder's cut (S6): the row says which step named it not met, and why; the card's sub-bullet is marked */
+.kr-nmrow{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;margin:6px 0 0;padding:6px 10px;border-radius:8px;
+  font:var(--t-small);color:var(--ink-2);background:var(--bad-wash)}
+.kr-nmrow .kr-fm{color:var(--bad)}
+.kp-dep.kr-nmdep{color:var(--bad);background:var(--bad-wash)}
+.kp-sub li.kp-nm{color:var(--bad)}
+.kr-sub>p,.kr-sub>blockquote{margin:6px 0 0;font:var(--t-small);color:var(--ink-2)}
+.kr-row>.note{grid-column:1 / -1}   /* a note opened on a row sits under it, the row's whole width */
+.kr-by{display:flex;flex-wrap:wrap;gap:4px;align-items:baseline;justify-content:flex-end;min-width:74px}
+.kr-by .kr-k{display:none}
+.kr-none{font:var(--t-small);color:var(--graphite)}
+.kr-none.kr-unmet{color:var(--bad);font-weight:650}
+.kr-flash{animation:kr-flash 1.2s var(--ease)}
+@keyframes kr-flash{0%{background:var(--flag-wash)}100%{background:transparent}}
+@media (prefers-reduced-motion:reduce){.kr-flash{animation:none}}
+html[data-krf="must"] .kr-row:not(.kr-must),html[data-krf="should"] .kr-row:not(.kr-should),
+html[data-krf="could"] .kr-row:not(.kr-could),html[data-krf="dropped"] .kr-row:not(.kr-dropped),
+html[data-krf="unread"] .kr-row:not(.kr-unread),html[data-krf="warn"] .kr-row:not(.kr-haswarn),
+html[data-krf="cross"] .kr-row:not(.kr-hascross),html[data-krf="notmet"] .kr-row:not(.kr-hasnm){display:none}
+
+@media (max-width:40rem){
+  main .kr-row{grid-template-columns:44px minmax(0,1fr);row-gap:2px}
+  .kr-row>.kr-pri{grid-column:2;grid-row:1}
+  .kr-row>.kr-id{grid-row:1}
+  .kr-b,.kr-by{grid-column:1 / -1}
+  .kr-by{justify-content:flex-start}
+  .kr-by .kr-k{display:inline}
+  .kp-ml li{grid-template-columns:auto minmax(0,1fr)}
+  .kp-ml li .kp-mt{grid-column:1 / -1}
+  .kp-step>summary{grid-template-columns:auto minmax(0,1fr);row-gap:6px;padding:12px}
+  .kp-step>summary .kp-pill{grid-column:2;justify-self:start}
+  .kp-t{font-size:17px;line-height:23px}
+  .kp-b{margin-left:0;padding:0 12px 12px}
+}

@@ -3,8 +3,8 @@
 One scope of the registry at one explicit cycle id and evidence cutoff (`docs/self-improvement-scope-pass-2026-10-30.md`),
 run from `<anchor>` on the scope's login and yard in three ordered operations: **reconcile** last cycle's
 routed items and due benefit checks, **inspect** the window's delta through the fourteen lenses of
-`<module>/lenses.json` with one rotating deep lens, and **propose** at most five validated findings after a
-blinded critic checks the cold artefact. `<regatta>`, `<module>`, `<vault>`, `<layer>` and `<owner>`:
+`<module>/lenses.json` with one rotating deep lens, and **propose** at most the scope's findings cap of validated
+findings after a blinded critic checks the cold artefact. `<regatta>`, `<module>`, `<vault>`, `<layer>` and `<owner>`:
 the aurora skill's "Where things are". `--days N` widens the window (default 7).
 
 ## 0. Where and open — stop if not ready or earned quiet
@@ -90,12 +90,16 @@ root mechanism rather than skimming. Every candidate must earn its `kind`:
 - **`strength`**: repeatable mechanism ≥ 2 MADs past fleet median with `n >= 5` (under 5: watch line
   only), naming `capitalize_as` (`double_down | transfer_trial | extract | sounding`).
 
-## 3. Blinded critic and draft — at most five findings
+## 3. Blinded critic and draft — at most the scope's findings cap
+
+The cap: `evolve open` prints it (`findings cap: N (profile|default)`, `findings_cap` in its JSON); 5 unless the
+scope's profile sets `findings_max` (1–20). A wider cap is a wider budget, never a lower bar: propose only findings
+that earn their `kind`, however few.
 
 Draft in `<staging>` (for `atlas`, `<staging>` sits outside `<vault>` so `atlas`'s SessionEnd hook never
 commits unchecked dirt; for other scopes `<staging>` is `<anchor>`):
 1. `<staging>/evolve/<date>.findings.json` — `findings` schema (`version: 1`, `scope`, `cycle`, `cutoff`,
-   at most 5 `findings`), each `action_id` from `<module>/bin/evolve action-id <id> <version> <target_scope>`,
+   at most the cap's `findings`), each `action_id` from `<module>/bin/evolve action-id <id> <version> <target_scope>`,
    with `evidence_refs` counts, `acceptance_check`, dated `benefit_check`, `outcome_class` and `status`.
 2. `<staging>/evolve/<date>.md` — readable summary: `# Evolve — <scope> — <date>`, `## Reconciled`,
    `## Deep lens: <deep-lens>`, `## Outside` (`complete` or `outside: stale`), `## Findings`, and
@@ -103,6 +107,7 @@ commits unchecked dirt; for other scopes `<staging>` is `<anchor>`):
 3. When `<dream>` and `<draft>` apply (non-layer anchors), write `<dream>` and `<draft>` (`# Upstream — <date>`,
    generalised `U1…` lines with counts and kinds only; confidential scopes name no `<members>`, path,
    `<words>` entry or scope name, and run `<module>/bin/scope-pass check <scope> --judge` until `clean`).
+   In `<dream>`, each P- and Q-item ends with `➤ Recommended: <pick>` followed by an empty `➤ Answer:` line that only the owner fills.
 
 Run the blinded critic over the cold artefact (stripped of owner preferences and overrule history; on a
 confidential scope Anthropic-only inside the node, never an external challenger):
@@ -113,7 +118,8 @@ confidential scope Anthropic-only inside the node, never an external challenger)
 ```
 
 Drop or tighten any finding the critic or validator flags (unrunnable `acceptance_check`, missing
-`counterevidence`, undated `benefit_check`, a `blind_spot` that adds no sensor, or an `id` holding its cycle).
+`counterevidence`, undated `benefit_check`, a `blind_spot` that adds no sensor, an `id` holding its cycle, or a
+count past the cap).
 
 ## 4. Record and report
 

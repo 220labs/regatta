@@ -16,12 +16,17 @@
         action's identity.
     evolve where SCOPE [--day D] · evolve open SCOPE [--day D] [--session ID] [--quiet-exit] [--json]
         Where the scope pass reads and writes (`atlas` records in the vault, staged outside it); the pass's
-        zero-token collectors, carried findings, tonight's research check, rotating deep lens and opening
-        manifest (exit 3 under --quiet-exit when quiet is earned at zero tokens).
+        zero-token collectors, carried findings, tonight's research check, rotating deep lens, findings cap
+        (the profile's `findings_max`, else 5) and opening manifest (exit 3 under --quiet-exit when quiet is
+        earned at zero tokens).
     evolve critic FILE [--scope S] [--json] · evolve record SCOPE [--day D] [--quiet] [--session ID] [--cost USD]
         The blinded critic over a cold findings artefact (gate `evolve.critic`); the pass's record gate.
     evolve meetings [PATH | --scope S] [--json] · evolve replay --cutoff D [...] · evolve shadow --scope S [...]
         Repo-committed meeting pre-briefs and if-then commitments; hidden-future replay; shadow scope pass.
+    evolve reconcile [--cycle W] [--day D] [--cutoff ISO] [--deadline ISO] [--out F] [--plan F] [--barrier F] [--force] [--json]
+        The Monday cycle barrier: verifies scope receipts (confidential via scope-pass receipt, quiet via
+        collector manifest), reconciles action_id against active ships/PRs/starts/cooldowns, runs sextant
+        portfolio (or routes by rule alone without sextant), and writes evolve-barrier-latest.json.
 
 **Why it exists** (Evolve S2; the scope-pass component's lens 3). The owner's asks about the live
 surfaces — a course link that opens nothing, an answer nobody picked up, a board card that never came —
@@ -154,10 +159,9 @@ def keel_mod():
     """keel, loaded as a module (its local_href is the one rule for where a link goes)."""
     global _KEEL
     if _KEEL is None:
-        from importlib.machinery import SourceFileLoader
         argv, sys.argv = sys.argv, ["keel"]
         try:
-            _KEEL = SourceFileLoader("keel_for_evolve", str(keel_bin())).load_module()
+            _KEEL = common.load_source("keel_for_evolve", str(keel_bin()))
         finally:
             sys.argv = argv
     return _KEEL
@@ -349,7 +353,8 @@ def board_docs(limit):
         rows = json.loads(r.stdout)
     except ValueError:
         return []
-    return [Path(row["path"]) for row in rows if (row.get("open") or 0) > 0][:limit]
+    # a branch_only row (helm's backlog Course doc) names a pin key, not a file: its page is probed by helm
+    return [Path(row["path"]) for row in rows if (row.get("open") or 0) > 0 and not row.get("branch_only")][:limit]
 
 
 def record(result):
@@ -763,6 +768,23 @@ class Scope:
                 detail = type(e).__name__ if not isinstance(e, ValueError) or isinstance(e, json.JSONDecodeError) else str(e)
                 self.profile_error = "the profile cannot be read" + ("" if self.confidential else " (%s)" % detail)
 
+    def findings_cap(self):
+        """(cap, source): the most findings one pass of this scope proposes — the profile's `findings_max`,
+        else the schema's default. A profile in error sets nothing (the pass is held anyway)."""
+        v = self.profile.get("findings_max") if not self.profile_error else None
+        return (v, "profile") if v is not None else (schema.FINDINGS_DEFAULT, "default")
+
+
+def findings_cap_problem(rec, cap, source):
+    """A findings file past its scope's cap, as one line naming the cap and where it came from; None when it holds."""
+    fs = rec.get("findings") if isinstance(rec, dict) else None
+    if isinstance(fs, list) and len(fs) > cap:
+        why = {"profile": "the profile's findings_max",
+               "profile_error": "the default: the scope's profile cannot be read"}.get(
+            source, "the default; a profile's findings_max widens it")
+        return "findings: %d above the scope's findings cap %d (%s)" % (len(fs), cap, why)
+    return None
+
 
 def profile_problem(prof, lens_doc):
     if not isinstance(prof, dict):
@@ -806,6 +828,9 @@ def profile_problem(prof, lens_doc):
             return "bars[%r]: unknown lens or bad bar" % ln
     if any(not isinstance(q, str) or not q.strip() for q in prof.get("radar_queries") or []):
         return "radar_queries holds a non-string or blank query"
+    fm = prof.get("findings_max")
+    if fm is not None and (isinstance(fm, bool) or not isinstance(fm, int) or not 1 <= fm <= schema.FINDINGS_CEILING):
+        return "findings_max is no whole number from 1 to %d" % schema.FINDINGS_CEILING
     return None
 
 
@@ -1082,10 +1107,12 @@ def manifest(scope, lens_doc, cells, extra, now, since, base):
         why.append("new records since the last complete pass: " + ", ".join(changed_sources))
     if overdue:
         why.append("an exclusion past its review: " + ", ".join(overdue))
+    cap, cap_src = scope.findings_cap()
     # the cutoff to the microsecond: a file written in the same second after it is a change (its mtime is finer)
     return {"scope": scope.label, "cutoff": now.isoformat(timespec="microseconds"), "since": since,
             "collectors": out_cols, "hashes": hashes, "refs": scope.refs, "changed": changed, "changed_sources": changed_sources,
             "overdue": overdue, "quiet_ok": not why, "why": why,
+            "findings_cap": {"max": cap, "source": cap_src},   # what the pass may propose (a profile change wakes it: hashes)
             "not_judged": ["a due benefit check (the grader, S9)", "whether the owner read a source"]}
 
 
@@ -1569,32 +1596,41 @@ def cmd_conformance(a):
     return 0 if rows and all(r["class"] == "holds" for r in rows) else 1
 
 
-def _classes_for_scope(sname, base_classes, doc, explicit=False):
-    out = dict(base_classes or {})
+def _scope_facts(sname, base_classes, doc, explicit=False):
+    """(outcome classes, findings cap, cap source) for the scope a findings file names (its key or label).
+    A scope that cannot be judged keeps lenses.json's classes and the default cap; explicit (`--scope`) refuses."""
+    out, cap = dict(base_classes or {}), (schema.FINDINGS_DEFAULT, "default")
     if not sname:
-        return out
+        return out, cap[0], cap[1]
     reg, bad = common.read_registry()
     if bad or reg is None:
         if explicit:
             raise Refused("the registry cannot be read")
-        return out
+        return out, cap[0], cap[1]
     scopes_reg = reg.get("scopes") or {}
     target = sname if sname in scopes_reg else next(
         (n for n, v in scopes_reg.items() if isinstance(v, dict) and scope_label(n, v) == sname), None)
     if not target or not isinstance(scopes_reg.get(target), dict) or not isinstance(scopes_reg[target].get("repos"), list):
         if explicit:
             raise Refused("no usable scope %r in the registry" % sname)
-        return out
+        return out, cap[0], cap[1]
     ms = matchers(reg)
     vpath, _ = vault_info()
     sc = Scope(target, scopes_reg[target], reg.get("repos") or {}, doc, fenced_by=fence_for(ms, own=target), vault=vpath)
     if sc.profile_error:
         if explicit:
             raise Refused("scope %s: %s" % (sc.label, sc.profile_error))
-        return out
+        # Judged at the default, but named as the profile's fault: "the default" alone would tell the reader
+        # to set the findings_max the profile already sets (the landing review, 2026-12-19).
+        return out, cap[0], "profile_error"
     if isinstance(sc.profile.get("outcome_classes"), dict):
         out.update(sc.profile["outcome_classes"])
-    return out
+    cap = sc.findings_cap()
+    return out, cap[0], cap[1]
+
+
+def _classes_for_scope(sname, base_classes, doc, explicit=False):
+    return _scope_facts(sname, base_classes, doc, explicit)[0]
 
 
 def cmd_validate(a):
@@ -1612,7 +1648,7 @@ def cmd_validate(a):
         base_classes, lens_ids = doc.get("outcome_classes"), set(doc.get("_lens_ids") or [])
     except (OSError, ValueError) as e:
         raise Refused("a finding's outcome class is judged against lenses.json, which cannot be read (%s)" % e)
-    explicit_classes = _classes_for_scope(getattr(a, "scope", None), base_classes, doc, explicit=True) if getattr(a, "scope", None) else None
+    explicit = _scope_facts(a.scope, base_classes, doc, explicit=True) if getattr(a, "scope", None) else None
     recs = []
     if a.file.endswith(".jsonl"):
         for n, line in enumerate(raw.splitlines(), 1):
@@ -1629,10 +1665,15 @@ def cmd_validate(a):
         recs = [(k, v) for k, v in d.items()] if a.kind == "theme" and isinstance(d, dict) else [("", d)]
     bad = 0
     for where, rec in recs:
-        classes = explicit_classes
-        if classes is None and a.kind in ("finding", "findings") and isinstance(rec, dict):
-            classes = _classes_for_scope(rec.get("scope"), base_classes, doc, explicit=False) if rec.get("scope") else base_classes
+        classes, cap, cap_src = explicit if explicit is not None else (None, schema.FINDINGS_DEFAULT, "default")
+        if explicit is None and a.kind in ("finding", "findings") and isinstance(rec, dict):
+            classes, cap, cap_src = _scope_facts(rec.get("scope"), base_classes, doc, explicit=False) \
+                if rec.get("scope") else (base_classes, schema.FINDINGS_DEFAULT, "default")
         probs = [str(rec)] if isinstance(rec, ValueError) else schema.validate(a.kind, rec, classes)
+        if a.kind == "findings" and not isinstance(rec, ValueError):   # the scope's cap, past the schema's ceiling
+            over = findings_cap_problem(rec, cap, cap_src)
+            if over:
+                probs.append(over)
         if lens_ids and not isinstance(rec, ValueError):   # a lens lenses.json never declared (the finish review)
             fs = [rec] if a.kind == "finding" else (rec.get("findings") if isinstance(rec, dict) else None)
             for i, f in enumerate(fs if isinstance(fs, list) else []):
@@ -1687,7 +1728,11 @@ def cycle_for_day(day, cycle=None):
         if not re.fullmatch(schema.CYCLE, cycle):
             raise Refused("--cycle %r is no ISO week (YYYY-Www)" % cycle)
         return cycle
-    return dt.date.fromisoformat(day).strftime("%G-W%V")
+    # A pass is named by the week its Monday barrier closes: the ISO week of the next day, so a Sunday or a
+    # Monday pass carries the same week (S6's landing review: a Sunday pass stamped its own week and every
+    # barrier read it failed). The barrier runs Monday, where now's week is that week; --record-action takes
+    # the plan's --cycle; health's clock is issue [evolve-s6] (a).
+    return (dt.date.fromisoformat(day) + dt.timedelta(days=1)).strftime("%G-W%V")
 
 
 def records_branch_name(day):
@@ -2017,7 +2062,7 @@ def cmd_open(a):
     pkt = {
         "scope": sc.label, "day": day, "cycle": cycle, "cutoff": m["cutoff"],
         "deep_lens": dl, "outside": rs["outside"], "outside_detail": rs,
-        "collectors_ran": ran, "reconciled": rec,
+        "collectors_ran": ran, "reconciled": rec, "findings_cap": m["findings_cap"],
         "quiet_ok": quiet_earned, "why": why, "manifest_sha": m_sha,
         "staging": str(staging_dir(sc, day)) if not sc.confidential else None,
     }
@@ -2043,17 +2088,24 @@ def cmd_open(a):
         print("scope %s (%s): deep-lens %s, outside %s, %d carried (%d due check%s), quiet %s" % (
             sc.label, cycle, dl, rs["outside"], rec["carried_total"], len(rec["due_checks"]),
             "" if len(rec["due_checks"]) == 1 else "s", "earned" if quiet_earned else "not allowed — " + "; ".join(why)))
+        print("findings cap: %d (%s)" % (m["findings_cap"]["max"], m["findings_cap"]["source"]))
     return 0
 
 
 def _deterministic_finding_checks(rec, sc, lens_doc):
     """Cold-artefact deterministic checks beyond field types: outcome_classes, lenses, blind-spot sensors, strength n."""
     base_classes = dict(lens_doc.get("outcome_classes") or {})
+    cap, cap_src = (sc.findings_cap() if sc is not None else (schema.FINDINGS_DEFAULT, "default"))
     if sc is not None and not sc.profile_error and isinstance(sc.profile.get("outcome_classes"), dict):
         base_classes.update(sc.profile["outcome_classes"])
     elif isinstance(rec, dict) and rec.get("scope"):
-        base_classes = _classes_for_scope(rec.get("scope"), base_classes, lens_doc, explicit=False)
+        base_classes, rec_cap, rec_src = _scope_facts(rec.get("scope"), base_classes, lens_doc, explicit=False)
+        if sc is None:   # the scope the caller resolved wins; the file's own names it only when none was
+            cap, cap_src = rec_cap, rec_src
     probs = list(schema.validate("findings", rec, base_classes))
+    over = findings_cap_problem(rec, cap, cap_src)
+    if over:
+        probs.append(over)
     lens_ids = set(lens_doc.get("_lens_ids") or [])
     na = set((sc.profile.get("not_applicable") if sc and not sc.profile_error else None) or [])
     fs = rec.get("findings") if isinstance(rec, dict) and isinstance(rec.get("findings"), list) else []
@@ -2104,15 +2156,14 @@ def _load_gate_mod():
     gpath = HERE.parent.parent / "regatta" / "bin" / "gate"
     if not gpath.is_file():
         return None
-    from importlib.machinery import SourceFileLoader
-    return SourceFileLoader("gate", str(gpath)).load_module()
+    return common.load_source("gate", str(gpath))
 
 
 def _gate_log(gate_mod, rec):
     """One gate.jsonl row per critic call, through the gate's own writer, so the meters see the critic's spend."""
     try:
         gate_mod._log(rec)
-    except Exception:   # noqa: BLE001
+    except Exception:  # cq: broad-silent the gate's own log is a peer module's: a lost line never stops the pass
         pass
 
 
@@ -2190,7 +2241,8 @@ def _run_blinded_critic(rec, sc, require_model=False):
         cmd = [cbin, "-p", *gate_mod.claude_flags(row), "--output-format", "json",
                "--tools", "", "--setting-sources", "", "--no-session-persistence", "--json-schema", json.dumps(jschema)]
         p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=300,
-                           env={k: v for k, v in os.environ.items() if k != "CLAUDECODE"})
+                           env=(gate_mod.claude_env() if hasattr(gate_mod, "claude_env")   # a token login's token too;
+                                else {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}))   # an older core: as before
         res = json.loads(p.stdout)
         got = res.get("structured_output")
         if not isinstance(got, dict):
@@ -2721,8 +2773,8 @@ def cmd_replay(a):
 
 
 def _shadow_findings(sc, lens_doc, cells, rec_carried, meetings_res, day, cycle, cutoff):
-    """Synthesise up to 5 schema-valid shadow findings from real coverage cells, bars and meetings."""
-    out = []
+    """Synthesise up to the scope's findings cap of schema-valid shadow findings from real coverage cells, bars and meetings."""
+    out, cap = [], sc.findings_cap()[0]
     due_day = (dt.date.fromisoformat(day) + dt.timedelta(days=28)).isoformat()
     bars = (sc.profile.get("bars") if isinstance(sc.profile.get("bars"), dict) else {}) if not sc.profile_error else {}
     na = set(sc.profile.get("not_applicable") or []) if not sc.profile_error else set()
@@ -2778,7 +2830,7 @@ def _shadow_findings(sc, lens_doc, cells, rec_carried, meetings_res, day, cycle,
                       "evolve meetings --scope %s exits 0" % sc.name,
                       "meeting-notes", meetings_res["meetings"], route="propose"))
     for c in cells:
-        if len(out) >= 5:
+        if len(out) >= cap:
             break
         if c["state"] in ("unread", "inaccessible", "stale") or c.get("overdue"):
             src = c["source"]
@@ -2789,7 +2841,7 @@ def _shadow_findings(sc, lens_doc, cells, rec_carried, meetings_res, day, cycle,
                           "evolve coverage --scope %s --json marks %s observed" % (sc.name, src),
                           src, 1, route="propose"))
     for c in cells:
-        if len(out) >= 5:
+        if len(out) >= cap:
             break
         if c["state"] == "source_missing" and c["lens"] not in na:
             src = c["source"]
@@ -2799,7 +2851,7 @@ def _shadow_findings(sc, lens_doc, cells, rec_carried, meetings_res, day, cycle,
                           "Wire collector log for %s or declare a dated exclusion in aurora/scopes/%s.json" % (src, sc.label),
                           "evolve coverage --scope %s --json has %s observed or excluded" % (sc.name, src),
                           src, 0, route="propose"))
-    return {"version": 1, "scope": sc.label, "cycle": cycle, "cutoff": cutoff, "findings": out[:5]}
+    return {"version": 1, "scope": sc.label, "cycle": cycle, "cutoff": cutoff, "findings": out[:cap]}
 
 
 def cmd_shadow(a):
@@ -2865,6 +2917,89 @@ def cmd_shadow(a):
         print("shadow %s (%s): %d finding%s (%d with runnable check), deep-lens %s, outside %s, %.2fs (split_needed=%s)" % (
             sc.label, cycle, summary["findings_count"], "" if summary["findings_count"] == 1 else "s",
             with_check, dl, rs["outside"], wall, summary["split_needed"]))
+    return 0
+
+
+def records_homes(name, sc):
+    """Where S5's `evolve record` writes a scope's evolve/ records: the vault for a vault-records scope, else the
+    scope's anchor (its first repo), as the Scope class decides; reconcile reads its receipts and findings there."""
+    reg, _ = common.read_registry()
+    repos = (reg or {}).get("repos") or {}
+    vpath, _ = vault_info()
+    s = Scope(name, sc, repos, load_lenses(), vault=vpath)
+    return [h for h in (s.records_home, s.anchor) if h is not None]
+
+
+def cmd_reconcile(a):
+    import reconcilelib  # noqa: PLC0415
+    sp_bin = Path(os.environ["EVOLVE_SCOPE_PASS"]) if os.environ.get("EVOLVE_SCOPE_PASS") else (HERE / "scope-pass")
+    if a.record_action:
+        if not a.cycle:
+            # The plan names its cycle; now's ISO week is not it on a Sunday, where a pass already names the
+            # Monday's week (cycle_for_day), and a start row in the wrong week reads started for good.
+            raise Refused("--record-action needs --cycle (the plan's cycle)")
+        try:
+            now_dt = reconcilelib.parse_iso_utc(a.now or os.environ.get("EVOLVE_NOW"), "now") if (
+                a.now or os.environ.get("EVOLVE_NOW")
+            ) else dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+            cyc = a.cycle or reconcilelib.cycle_of(now_dt)
+            row = reconcilelib.persist_action_start(
+                state_dir(), schema, a.record_action, a.kind or "seed", cyc, ref=a.ref,
+                at_iso=reconcilelib.iso_utc(now_dt),
+            )
+        except ValueError as e:
+            raise Refused(str(e))
+        if a.json:
+            print(json.dumps(row, indent=1))
+        else:
+            print("persisted %s (%s, %s, ref=%s)" % (row["action_id"], row["kind"], row["cycle"], row["ref"]))
+        return 0
+
+    try:
+        res = reconcilelib.run_reconcile(
+            common=common,
+            schema=schema,
+            state_dir=state_dir(),
+            load_lenses_fn=load_lenses,
+            peer_fn=peer,
+            scope_pass_bin=sp_bin,
+            cycle=a.cycle,
+            day=a.day,
+            cutoff=a.cutoff,
+            deadline=a.deadline,
+            now_str=a.now,
+            out_candidates=a.out,
+            out_plan=a.plan,
+            out_barrier=a.barrier,
+            force=a.force,
+            records_homes_fn=records_homes,
+        )
+    except reconcilelib.BarrierWaiting as w:
+        if a.json:
+            print(json.dumps(w.payload, indent=1))
+        print("%s reconcile: %s" % (PROG, w), file=sys.stderr)
+        return 3
+    except (ValueError, RuntimeError) as e:
+        raise Refused(str(e))
+
+    if not a.no_record:
+        append_record("reconcile.jsonl", res["barrier"])
+    if a.json:
+        print(json.dumps(res, indent=1))
+    else:
+        b = res["barrier"]
+        rc = res["routes"]
+        print(
+            "reconcile %s (%s): %d expected, %d missing, %d eligible (%d reconciled out) -> "
+            "build %d, sound %d, pin %d, propose %d, park %d, kill %d; barrier %s"
+            % (
+                b["cycle"], b["mode"], len(b["expected"]), len(b["missing"]),
+                res["candidates_count"], res["reconciled_count"],
+                rc.get("build", 0), rc.get("sound", 0), rc.get("pin", 0),
+                rc.get("propose", 0), rc.get("park", 0), rc.get("kill", 0),
+                res["barrier_file"],
+            )
+        )
     return 0
 
 
@@ -2943,11 +3078,26 @@ def main(argv=None):
     p.add_argument("--cycle")
     p.add_argument("--out")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("reconcile", help="the cycle barrier, receipt verifier, action_id reconciler and plan builder")
+    p.add_argument("--cycle", metavar="YYYY-Www")
+    p.add_argument("--day", metavar="YYYY-MM-DD")
+    p.add_argument("--cutoff", metavar="ISO")
+    p.add_argument("--deadline", metavar="ISO")
+    p.add_argument("--now", metavar="ISO")
+    p.add_argument("--out", metavar="FILE", help="candidates.json output path")
+    p.add_argument("--plan", metavar="FILE", help="plan.json output path")
+    p.add_argument("--barrier", metavar="FILE", help="evolve-barrier-latest.json output path")
+    p.add_argument("--force", action="store_true", help="proceed before deadline with incomplete view")
+    p.add_argument("--record-action", metavar="ACTION_ID", help="persist action_id start row before pickup seed")
+    p.add_argument("--kind", choices=("seed", "sounding", "build"), default="seed")
+    p.add_argument("--ref", help="optional branch/qid/slug reference for --record-action")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--no-record", action="store_true")
     a = ap.parse_args(argv)
     cmds = {"probes": cmd_probes, "coverage": cmd_coverage, "conformance": cmd_conformance, "validate": cmd_validate,
             "schema": cmd_schema, "action-id": cmd_action_id, "where": cmd_where, "open": cmd_open,
             "critic": cmd_critic, "record": cmd_record, "meetings": cmd_meetings, "replay": cmd_replay,
-            "shadow": cmd_shadow}
+            "shadow": cmd_shadow, "reconcile": cmd_reconcile}
     if a.cmd in cmds:
         try:
             return cmds[a.cmd](a)
