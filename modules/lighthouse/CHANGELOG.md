@@ -37,6 +37,27 @@
   non-builder native and secondary homes force file token storage and leave no `gemini`/`antigravity` item in the
   login keychain while keeping the shadow check and builder-keychain road intact (issue [agy-probe-reshadows]).
 
+- spend-guard S4 (`billing-unlink/`): packaged the B-only Cloud Run billing-unlink function (`main.py`,
+  `requirements.txt`, `iam-role.yaml`, `README.md`), default disarmed (`armed: false`: decides, logs structured JSON
+  and alarms with no `updateBillingInfo` call). Validates authenticated Pub/Sub budget notices, schema, currency and
+  finite positive actual `costAmount` (zero and forecast-only notices do nothing); loads exactly two distinct CI-only
+  projects from private config (`UNLINK_CONFIG_FILE` / `UNLINK_CONFIG_JSON`), refusing mixed, changed, shared or yard
+  targets before any write; removes billing and verifies detached state when armed; handles replays (`messageId` and
+  `not_before`), already detached projects, permanent access refusals (no retry loop) and transient retries; specifies
+  the project-scoped custom role (`resourcemanager.projects.get`, `resourcemanager.projects.deleteBillingAssignment`)
+  and 7-step manual recovery runbook, and adds `modules/lighthouse/billing-unlink/` to `autofinish_exclude` and
+  `docs/contract/live.md`. Every positive notice reads both targets' labels, against a nonempty policy that
+  defaults to `spend-guard-role=ci-only`, before any write; a missing or forbidden scope alarms in report-only mode
+  too. A retry pair whose HTTP retry budget for one call passes 60 s is refused, so an armed run's calls usually fit
+  the 540 s timeout (a budget, not a hard limit: the timeout bounds each socket wait, not a whole attempt), and a metadata-server transport failure inside a token refresh retries. The deployment
+  recipe selects the independent host project, enables the two APIs, binds the role, turns on event retries and adds a second alert policy on the service's errors; the
+  recovery runbook says a re-arm inside the tripped budget period trips again. An optional `min_interval_start`,
+  set at re-arm, refuses a late notice from the tripped period whose publish time passes `not_before`, and every
+  record of a parsed notice carries its `publish_time` and `cost_interval_start`, which the re-arm copies; a failed
+  read of the mounted config and, on Cloud Run, a credential lookup that finds no metadata server raise for
+  redelivery, with credentials discovered once per process; the README proves the write grant on a throwaway
+  project before arming. `tests/billing_unlink.sh`.
+
 - `tests/login_road.py` imports the core after fixture setup, so incomplete or unreadable caller configuration
   cannot abort the synthetic suite before its tests run.
 
