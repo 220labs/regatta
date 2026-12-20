@@ -78,34 +78,64 @@ def role_prompt(role: str) -> str:
 
 
 # A coverage declaration is judged per line, never by a list of its spellings (each round found one more
-# the list lacked: traps-guards' free-text matcher). A line's leading Markdown (list, quote and heading marks,
-# emphasis, code ticks) is dropped, then a line that opens with the word INCOMPLETE declares, whatever follows
-# it (a colon, a dash, a period, a parenthesis, nothing), unless the word is a path's or a name's start
-# (INCOMPLETE.md, INCOMPLETE_RE, INCOMPLETE-x) or a line ref (INCOMPLETE:12, a digit right after the colon: a
-# reason that opens with a count, `INCOMPLETE: 2 files unread`, still declares). Fail closed: a line quoting
-# a sample this way holds the round.
-LEAD_RE = re.compile(r"^(?:\s*(?:[-*+#]+\s+|>\s*|\d+[.)]\s+|\|\s*))*[\s*_`~\[\"]*")
-DECL_RE = re.compile(r"INCOMPLETE(?![\w/]|[.-]\w)(?!:\d)")
+# the list lacked: traps-guards' free-text matcher). A line's leading Markdown (list, quote, heading and table
+# marks), any non-word/underscore prefix (`[\W_]*`: bullets, emoji, brackets, emphasis, code ticks) and an
+# optional leading `<label>:` of one or two words (other than `INCOMPLETE:` and a finding block's own fields,
+# `evidence:`, `fix:`, `class:`, `summary:`, `failure_scenario:`, whose text quotes and describes) are dropped,
+# then a line opening with `INCOMPLETE` (or, where no label was dropped, mixed-case `Incomplete` where
+# punctuation or end of line follows) declares, unless it starts a path or identifier (`INCOMPLETE.md`,
+# `INCOMPLETE_RE`, `INCOMPLETE-x`, where `_` before a letter or digit is exempt, while closing emphasis like
+# `_INCOMPLETE_` or `__INCOMPLETE__:` still declares) or a finding head (`INCOMPLETE:12 — [S2] ...`, also
+# `:12-14`, `:12, 14` and `:12:3`: a colon, digits, optional closing emphasis/ticks, space and dash; an
+# unspaced count like `INCOMPLETE:3 of 5 changed files unread` still declares). A label word is bounded, so
+# a long run of `_` costs no backtracking. Fail closed: a line quoting a sample this way holds the round.
+_FIELD_LABELS = r"(?i:evidence|fix|class|summary|failure_scenario)(?![\w-])"
+LEAD_RE = re.compile(
+    r"^(?:\s*(?:[-*+#]+\s+|>\s*|\d+[.)]\s+|\|\s*))*"
+    r"[\W_]*"
+    r"(?P<label>(?!(?i:incomplete)(?![^\W_])|" + _FIELD_LABELS + r")[A-Za-z][\w-]{0,40}"
+    r"(?:\s+[A-Za-z][\w-]{0,40})?[*_`\s]{0,8}[:：]\s*[\W_]*)?"
+)
+_DECL_TAIL = (
+    r"(?![^\W_]|/|_+[^\W_]|[.-]\w)"
+    r"(?!:\d+(?:(?:[-,]\s*|:)\d+)*[`*_]*\s+(?:—|–|--|-)\s)"
+)
+DECL_RE = re.compile(
+    r"(?:INCOMPLETE|(?i:INCOMPLETE)(?=[*_`\s]*(?:[:：—–.)\]|(;,!?]|-[-\s]|$)))" + _DECL_TAIL
+)
+# After a dropped label (`Error handling: incomplete.`) only the upper-case word declares.
+_DECL_UPPER_RE = re.compile(r"INCOMPLETE" + _DECL_TAIL)
+_VERDICT_LINE_RE = re.compile(r"(?i)^\W*verdict\W*:\W*[A-Z]")
 
 
 def _unfenced(text: str) -> list:
     """The lines outside fenced code blocks, so quoted examples do not read as coverage declarations: the
     core's fence reader (a closer sits within three columns of its opener, so an indented inner fence does
-    not close the outer block). A block never closed is judged as text: a declaration after a stray opener
-    still holds."""
-    out, opener, indent, block = [], None, 0, []
+    not close the outer block). A block never closed, a fence holding a `verdict:` line (counted inside fences
+    by `parse_reviewer` and `build-review`'s `verdicts()`), or fences wrapping the whole answer (no non-blank
+    text outside fences) is judged as text: a declaration there still holds."""
+    out, opener, indent, block, saw_unfenced = [], None, 0, [], False
     for line in text.splitlines():
         if opener is None:
             opener, indent = common.fence_opener(line), common.fence_indent(line)
             if opener is None:
-                out.append(line)
+                if line.strip():
+                    saw_unfenced = True
+                out.append((False, [line]))
             else:
                 block = [line]
         else:
             block.append(line)
             if common.fence_closes(line, opener, indent):
+                out.append((True, block))
                 opener, block = None, []
-    return out + (block if opener is not None else [])
+    if opener is not None:
+        out.append((False, block))
+    lines = []
+    for fenced, seg in out:
+        if not fenced or not saw_unfenced or any(_VERDICT_LINE_RE.match(l) for l in seg):
+            lines.extend(seg)
+    return lines
 
 
 def complete(text: str, keep=None, kept=None) -> str:
@@ -116,7 +146,9 @@ def complete(text: str, keep=None, kept=None) -> str:
     reviewer's own report too); the bounded hold line stays as it is."""
     lines = _unfenced(text)
     for n, line in enumerate(lines):
-        if DECL_RE.match(LEAD_RE.sub("", line, count=1)):
+        lead = LEAD_RE.match(line)
+        rest = line[lead.end():]
+        if (_DECL_UPPER_RE if lead.group("label") else DECL_RE).match(rest):
             # Control characters out: the reason rides on a command line (run-vendor's `end --why`), where a NUL
             # raises ValueError and skips the end handling.
             summary = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", " ".join(lines[n:])).split())[:300]

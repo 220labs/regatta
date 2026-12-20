@@ -2302,6 +2302,33 @@ class TurnNameTests(unittest.TestCase):
             'NO_FINDINGS\n\n| INCOMPLETE | g.py unread |',
             # a fence opened and never closed: its lines are judged as text
             'NO_FINDINGS\n\nChecked the helper:\n```python\nx = 1\n\nINCOMPLETE: required caller g.py read refused',
+            # decl-edges (2026-12-18): mixed case, non-Markdown leads, label prefixes, unspaced counts, closing
+            # underscores, and whole-answer or verdict-holding fences (reviewer and verifier forms)
+            'NO_FINDINGS\n\nIncomplete: could not read g.py',
+            '**Incomplete:** g.py unread',
+            '\u26a0\ufe0f INCOMPLETE: g.py unread',
+            '(INCOMPLETE: g.py unread)',
+            '\u2022 INCOMPLETE: g.py unread',
+            '- [ ] INCOMPLETE',
+            '#INCOMPLETE g.py unread',
+            'Coverage: INCOMPLETE \u2014 g.py unread',
+            'verdict: INCOMPLETE',
+            'INCOMPLETE:3 of 5 changed files unread',
+            'INCOMPLETE:2 files unread',
+            '__INCOMPLETE__: could not read g.py',
+            '_INCOMPLETE_ g.py unread',
+            '```markdown\nf.py:1 \u2014 [S2] bad\nverdict: WRONG\nevidence: e\nfix: f\n\nINCOMPLETE: could not read g.py\n```',
+            '```markdown\nf.py:1 \u2014 [S2] bad\nverdict: WRONG\nclass: A\nevidence: e\nfix: f\n\n'
+            'INCOMPLETE: could not read g.py\n```',
+            '```markdown\nNO_FINDINGS\n\nINCOMPLETE: could not read g.py\n```',
+            'Review:\n```markdown\nf.py:1 \u2014 [S2] bad\nverdict: WRONG\nevidence: e\nfix: f\n\n'
+            'INCOMPLETE: could not read g.py\n```',
+            'Verification:\n```markdown\nf.py:1 \u2014 [S2] bad\nverdict: WRONG\nclass: A\nevidence: e\nfix: f\n\n'
+            'INCOMPLETE: could not read g.py\n```',
+            # decl-edges' landing review: mixed case before any punctuation
+            'NO_FINDINGS\n\nIncomplete (could not read g.py)',
+            'NO_FINDINGS\n\nIncomplete; g.py unread',
+            'NO_FINDINGS\n\nIncomplete, g.py unread',
         ):
             with self.subTest(sample=sample):
                 with self.assertRaises(v.Held) as cm:
@@ -2328,6 +2355,23 @@ class TurnNameTests(unittest.TestCase):
             '[INCOMPLETE.md:3](INCOMPLETE.md) — [S2] broken link\nverdict: WRONG\nevidence: probe\nfix: fix\n',
             'INCOMPLETE-x.py:3 — [S2] claim\nverdict: WRONG\nevidence: probe\nfix: fix\n',
             '| f.py:3 | INCOMPLETE.md |',
+            'INCOMPLETE.md',
+            'INCOMPLETE_RE',
+            'INCOMPLETE-x',
+            'Incomplete handling of edge case \u2014 [S2] bug\nverdict: WRONG\nevidence: e\nfix: f\n',
+            'Incomplete:12 \u2014 [S2] broken line\nverdict: WRONG\nevidence: probe\nfix: fix line\n',
+            'f.py:1 \u2014 [S2] claim\nverdict: WRONG\nevidence: Incomplete handling of edge case\nfix: fix it\n',
+            # decl-edges' landing review: a finding's own fields quote and describe, a dropped label takes only
+            # the upper-case word, and a head may carry a list or a column
+            'f.py:1 \u2014 [S2] claim\nverdict: WRONG\nevidence: INCOMPLETE: is what complete() matches\nfix: f\n',
+            'f.py:1 \u2014 [S2] claim\nverdict: WRONG\nevidence: `INCOMPLETE: 2 files` was exempt\nfix: f\n',
+            'f.py:1 \u2014 [S2] claim\nverdict: WRONG\nevidence: e\nfix: INCOMPLETE handling should hold\n',
+            'f.py:1 \u2014 [S2] claim\nverdict: WRONG\nevidence: e\nfix: incomplete: add the guard\n',
+            'f.py:1 \u2014 [S2] claim\nverdict: WRONG\nevidence: Incomplete \u2014 only one caller updated\nfix: f\n',
+            'f.py:1 \u2014 [S2] claim\nverdict: WRONG\nevidence: e\nfix: f\n\n- Tests: incomplete \u2014 no case.\n',
+            'f.py:1 \u2014 [S2] claim\nverdict: WRONG\nevidence: e\nfix: f\n\nError handling: incomplete.\n',
+            'INCOMPLETE:12, 14 \u2014 [S2] claim\nverdict: WRONG\nevidence: probe\nfix: fix\n',
+            'INCOMPLETE:12:3 \u2014 [S2] claim\nverdict: WRONG\nevidence: probe\nfix: fix\n',
         ):
             with self.subTest(ok=ok):
                 self.assertEqual(vendorreview.complete(ok), ok)

@@ -246,11 +246,16 @@
   with a bounded single-line summary, before repair or counting, and the whole answer is kept beside
   the round's reports (`reviewer.incomplete.md`, with the reviewer's own report ahead of a reformat
   turn's, `code_review.incomplete.md`, `verdicts.incomplete.md`). The line is judged per line rather
-  than by a list of spellings: leading Markdown (list, quote, heading and table marks, emphasis, code
-  ticks, a bracket) is dropped, and a line opening with the word holds, whatever follows it (a reason
-  opening with a count included), except a path's or a name's start (`INCOMPLETE.md`,
-  `INCOMPLETE_RE`, `INCOMPLETE-x`) and a line ref (`INCOMPLETE:12`, a digit right after the colon). Fenced blocks are skipped as the core's fence reader
-  reads them, and a block never closed is judged as text. Both vendor stand-ins cover the flow.
+  than by a list of spellings: leading Markdown (list, quote, heading and table marks), any non-word or
+  underscore prefix (`[\W_]*`: bullets, emoji, brackets, emphasis, code ticks) and an optional leading
+  `<label>:` of one or two bounded words (other than `INCOMPLETE:` and a finding's own `evidence:`,
+  `fix:`, `class:`, `summary:` and `failure_scenario:` fields) are dropped, and a line opening with
+  `INCOMPLETE` (or, with no label dropped, mixed-case `Incomplete` before punctuation or end of line)
+  holds, whatever follows it (an unspaced count and closing emphasis included), except a path's or
+  identifier's start (`INCOMPLETE.md`, `INCOMPLETE_RE`, `INCOMPLETE-x`, where `_` before a letter or
+  digit is exempt) and a finding head (`INCOMPLETE:12 — [S2] ...`, `:12, 14` and `:12:3` too). Closed fenced blocks are skipped as the core's fence reader reads them,
+  unless a fence holds a `verdict:` line or wraps the whole answer; an unclosed block is judged as text.
+  Both vendor stand-ins cover the flow.
 
 - vcp-code-keys (2026-12-15): `vendorcheckpoint.code_trust` now hashes every row of the clone's, the worktree's and
   the per-worktree git config files (read through a link as git does, and any file an `include` or `includeIf` row
