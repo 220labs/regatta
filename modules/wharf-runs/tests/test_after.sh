@@ -1084,7 +1084,7 @@ verdict.write_text("MERGED: suites passed\n")
 sys.exit(0)
 EOF
 chmod +x "$T/merge-stub.sh"
-# queue-no-eat S14: the launcher checks the staged merge (VENDOR_CHECK: `--only <suite>` or `--local`, STUB_CHECK_RC its
+# queue-no-eat S14: the launcher checks the staged merge (VENDOR_CHECK: `--only <suite>` or `--local-why`, STUB_CHECK_RC its
 # exit) and a judge of another model reads the three diffs before it commits (VENDOR_MERGE_JUDGE, argv `<cli>
 # <model>`, the prompt on stdin; STUB_JUDGE pass, fail or crash, each call a line in STUB_JUDGE_SEEN): every merge run
 # from here on meets both, so no case reaches the real check or a real model
@@ -1102,7 +1102,7 @@ if act == "crash":
 print(json.dumps({"main": "kept", "branch": "kept" if act == "pass" else "lost",
                   "verdict": "pass" if act == "pass" else "fail", "why": "the stub said " + act}))
 EOF
-printf '#!/bin/sh\ncase "$2" in --only|--local) ;; *) exit 98;; esac\necho "$2 $3" >> "%s/merge-check.calls"\nexit "${STUB_CHECK_RC:-0}"\n' "$T" > "$T/merge-check.sh"
+printf '#!/bin/sh\ncase "$2" in --only|--local-why) ;; *) exit 98;; esac\necho "$2 $3" >> "%s/merge-check.calls"\nexit "${STUB_CHECK_RC:-0}"\n' "$T" > "$T/merge-check.sh"
 chmod +x "$T/merge-judge.sh" "$T/merge-check.sh"
 export VENDOR_MERGE_JUDGE="$T/merge-judge.sh" VENDOR_CHECK="$T/merge-check.sh"
 # 3a. mode=ask refuses merge run immediately and parks in job merge-conflict
@@ -1144,7 +1144,7 @@ has "$T/out" "rc=0" "real conflict resolved by merge run: proceeds (rc=0)"
 has "$T/out" "== base merge: merged origin/main into $BR-s2cf (resolved by merge run)" "  logged as resolved by merge run"
 check "$(git -C "$T/s2-cf" log -1 --format=%B | grep -c '^Merge-run: suites passed$')" "1" "  committed with Merge-run: suites passed trailer"
 check "$(cat "$T/s2-cf/clash.txt")" "both intents kept" "  merged content kept"
-check "$(tail -n 1 "$T/merge-check.calls")" "--local --out" "  the launcher, not the run, checked the staged merge (no module suite: the scoped local line)"
+check "$(tail -n 1 "$T/merge-check.calls")" "--local-why merge check: the launcher's staged merge" "  the launcher, not the run, checked the staged merge (no module suite: the scoped local line, its reason given)"
 check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1]))[-1]; print(d["check"], d["judge"]["cli"], d["judge"]["model"], d["judge"]["verdict"])' "$(git -C "$T/s2-cf" rev-parse --path-format=absolute --git-common-dir)/claude/merge-runs.json")" \
   "passed claude claude-opus-5-5 pass" "  and Opus judged the Sonnet run's merge before its commit (S14, D4-A)"
 check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["merge_for"], d["owner_session"]==d["msid"])' "$T/merge-seen.json")" \

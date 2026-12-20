@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- evolve-attended-ci-checks (2026-12-19): attended checks with declared CI refuse untargeted `--local`, `--full`
+  and `--fresh` runs unless `--local-why TEXT` explains the local run. The flag selects local execution and logs a
+  nonblank, single-line reason to stdout and the summary; such a run keeps its CI coverage metadata, and
+  `--main-red` reads the logged reason as metadata, not a verdict. `--local --only`, unattended checks and clones
+  without a CI declaration keep their existing roads; local CI-green reuse remains available unattended.
+  The vendor launcher's merge check gives its no-suite fallback a reason (`--local-why`), as an attended
+  dispatch reaches it with no unattended marker. `tests/test_check_ci.sh`, `tests/test_check.sh`, `tests/test_after.sh`
+  and `tests/test_vendor.py` have the cases.
 - park-land-on-green (2026-12-19, the owner's yes): `build-review park` gains a third road. A Claude build's loop that
   reached its cap (as many rounds as `loop_cap` allows, `end`'s own at-cap test: an `end --outcome cap` below it takes
   park's fix round, as the rounds it still had would have read its fixes) with its last round's real findings all fixed

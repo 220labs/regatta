@@ -361,7 +361,7 @@ class CheckCI(unittest.TestCase):
                         CI_INVALID=str(self.invalid), CI_REAL_GIT=shutil.which('git'),
                         LOCAL_MARK=str(self.root / 'local'), GH_TOKEN='fakekey')
         for k in list(self.env):
-            if k.startswith(('CLAUDE_', 'DISPATCH_', 'REGATTA_UNATTENDED', 'HEADROOM_', 'CHECK_CI_', 'CHECK_LOADAVG', 'CHECK_FALLBACK_LOAD', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_',
+            if k.startswith(('CLAUDE_', 'DISPATCH_', 'REGATTA_UNATTENDED', 'AUTOFINISH_CALLER_UNATTENDED', 'HEADROOM_', 'CHECK_CI_', 'CHECK_LOADAVG', 'CHECK_FALLBACK_LOAD', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_',
                              'GIT_CONFIG_VALUE_', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')):
                 self.env.pop(k, None)
         self.env['CLAUDE_REPOS_JSON'] = str(self.registry)
@@ -452,7 +452,9 @@ class CheckCI(unittest.TestCase):
         self.assertTrue(any(e[:2] == ['git', 'push'] for e in self.events()))
 
     def test_local_and_only_never_push(self):
-        for args in (('--local',), ('--only', 'local.sh'), ('--full',), ('--fresh',)):
+        for args in (('--local-why', 'debug a local failure'), ('--only', 'local.sh'),
+                     ('--full', '--local-why', 'debug the whole line'),
+                     ('--fresh', '--local-why', 'ignore the pass memory')):
             with self.subTest(args=args):
                 p = self.run_check(*args)
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -460,12 +462,102 @@ class CheckCI(unittest.TestCase):
                 self.assertFalse(any(e[:2] == ['git', 'push'] for e in self.events()))
                 self.assertFalse(any(e[:3] == ['gh', 'pr', 'edit'] for e in self.events()))
 
+    def test_attended_local_options_need_a_reason_even_with_ci_green(self):
+        self.set_state(pr=True, pre_green=True)
+        for args in (('--local',), ('--local', '--full'), ('--full',), ('--fresh',)):
+            with self.subTest(args=args):
+                p = self.run_check(*args)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn('--local-why', p.stderr)
+                self.assertIn('modules/wharf-runs/bin/check', p.stderr)
+                self.assertFalse((self.root / 'local').exists())
+                self.assertFalse((self.root / 'slots').exists())
+                self.assertFalse(any(e[0] == 'gh' for e in self.events()))
+
     def test_local_unattended_keeps_contract_source_first(self):
         self.env['CLAUDE_UNATTENDED'] = 'dispatch'
         p = self.run_check('--local')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(p.stdout.splitlines()[0],
                          "check: unattended — the check line from origin/main, not this branch's")
+
+    def test_local_reason_validation_and_summary(self):
+        self.set_state(pr=True, pre_green=True)
+        p = self.run_check('--local', '--local-why', '  reproduce the runner failure  ', '--full', '--fresh')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        reason = 'check: local — reproduce the runner failure\n'
+        summary = (self.out / 'summary').read_text()
+        self.assertEqual(summary.count(reason), 1, summary)
+        self.assertEqual(p.stdout.count(reason), 1, p.stdout)
+        self.assertTrue(summary.endswith('DONE 1/1\n'), summary)
+        self.assertTrue((self.root / 'local').exists())
+        self.assertFalse(any(e[0] == 'gh' for e in self.events()))
+        for args in (('--local-why',), ('--local-why', '--ci'), ('--local-why', ' \t '),
+                     ('--local-why', 'first\nDONE 9/9'), ('--local-why', 'first\rDONE 9/9')):
+            with self.subTest(args=args):
+                p = self.run_check(*args)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn('--local-why needs', p.stderr)
+
+    def test_local_without_matching_ci_declaration_keeps_local_road(self):
+        (self.wt / '.github/ci/share.sh').unlink()
+        p = self.run_check('--local')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.root / 'local').exists())
+        self.assertFalse(any(e[0] == 'gh' for e in self.events()))
+        (self.wt / '.github/ci/line').write_text('bash missing.sh\n')
+        p = self.run_check('--local')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(p.stdout.count('no command of the check line; ignored'), 1, p.stdout)
+
+    def test_local_reason_keeps_ci_coverage(self):
+        for declaration in ('share.sh', 'line'):
+            with self.subTest(declaration=declaration):
+                if declaration == 'line':
+                    (self.wt / '.github/ci/share.sh').unlink()
+                    (self.wt / '.github/ci/line').write_text('bash local.sh\n')
+                p = self.run_check('--local-why', 'debug CI coverage', '--full', '--fresh')
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                meta = json.loads((self.out / '.check-run.json').read_text())
+                self.assertTrue(meta['ci_known'], meta)
+                self.assertEqual(meta['ci_covered'], ['bash local.sh'])
+                self.assertFalse(any(e[0] == 'gh' for e in self.events()))
+
+    def test_local_reason_main_red_recovery(self):
+        self.g('checkout', '-q', 'main')
+        (self.wt / 'AGENTS.md').write_text('- check: `bash covered.sh && bash local.sh`\n')
+        (self.wt / '.github/ci/share.sh').write_text('[ "$1" = line ] && echo "bash covered.sh"\n')
+        (self.wt / 'covered.sh').write_text('echo "ok covered case"\n')
+        (self.wt / 'local.sh').write_text('echo "ok first case"; echo "FAIL shared failure"; exit 1\n')
+        self.g('add', '.'); self.g('commit', '-qm', 'main shares a local failure')
+        self.g('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.g('checkout', '-qb', 'claude/test/local-main-red')
+        (self.wt / 'docs').mkdir()
+        (self.wt / 'docs/change.md').write_text('A prose change.\n')
+        self.g('add', '.'); self.g('commit', '-qm', 'branch changes prose')
+        p = self.run_check('--local-why', 'debug the shared failure')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('check: local — debug the shared failure\n', (self.out / 'summary').read_text())
+        p = subprocess.run(['bash', str(B / 'check'), str(self.wt), '--main-red', str(self.out)],
+                           env=self.env, text=True, capture_output=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        verdict = json.loads((self.out / 'main-red.json').read_text())
+        self.assertEqual(verdict['verdict'], 'land', verdict)
+        self.assertEqual(verdict['both'], 1)
+        self.assertEqual(verdict['commands'][0]['command'], 'bash local.sh')
+        self.assertEqual(verdict['commands'][0]['main_rc'], 1)
+        self.assertFalse(any(e[0] == 'gh' for e in self.events()))
+
+    def test_unattended_markers_keep_untargeted_local_checks(self):
+        for i, marker in enumerate(('CLAUDE_UNATTENDED', 'REGATTA_UNATTENDED', 'AUTOFINISH_CALLER_UNATTENDED'), 1):
+            with self.subTest(marker=marker):
+                self.env[marker] = 'dispatch'
+                p = self.run_check('--local', '--fresh')
+                self.env.pop(marker)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual(len((self.root / 'local').read_text().splitlines()), i)
+                self.assertTrue((self.out / 'summary').read_text().endswith('DONE 1/1\n'))
+        self.assertFalse(any(e[0] == 'gh' for e in self.events()))
 
     def test_blueprint_prompt_preserves_pending_specs(self):
         import importlib.util
@@ -497,6 +589,8 @@ class CheckCI(unittest.TestCase):
         self.advance_main()  # no fetch/merge needed for an exact-tree green, even if main moved
         for args in ((), ('--local',)):
             with self.subTest(args=args):
+                if args:
+                    self.env['CLAUDE_UNATTENDED'] = 'dispatch'  # local CI reuse remains an unattended road
                 self.set_state(pr=True, pre_green=True, pr_head=old, ready=True)
                 p = self.run_check(*args)
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -508,6 +602,7 @@ class CheckCI(unittest.TestCase):
                                      or e[:3] == ['gh', 'pr', 'edit'] for e in self.events()))
 
     def test_different_tree_never_reuses_green(self):
+        self.env['CLAUDE_UNATTENDED'] = 'dispatch'
         old = self.g('rev-parse', 'origin/main')
         self.set_state(pr=True, pre_green=True, pr_head=old)
         p = self.run_check('--local')
@@ -601,13 +696,13 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         self.assertIn('FAILED 2/3 checks passed; 1/2 CI checks passed', summary.splitlines()[-1])
         self.assertFalse(any(line.startswith('FAILED') for line in summary.splitlines()[:-1]))
 
-    def test_reused_green_still_runs_publish_gate(self):
+    def test_attended_local_reason_still_runs_publish_gate(self):
         self.publish_gate()
         self.set_state(pr=True, pre_green=True)
-        p = self.run_check('--local')
+        p = self.run_check('--local-why', 'debug the publish gate')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn('PASSED', p.stdout)
-        self.assertTrue(p.stdout.endswith('DONE 3/3\n'))
+        self.assertNotIn('PASSED', p.stdout)
+        self.assertTrue(p.stdout.endswith('DONE 2/2\n'))
         self.assertTrue((self.root / 'gate').exists())
 
     def test_unattended_branch_adds_publish_gate(self):
@@ -2347,7 +2442,7 @@ First step description.
         self.assertEqual(linger().stdout, '0\n', 'a line of notes is no value: the next line is')
         # 0 is the flag off: today's road, so the local options take it
         (cfg.parent / 'live/wharf-runs/finish-linger').unlink()
-        p = self.run_check('--local', '--ci-pending', '0')
+        p = self.run_check('--local-why', 'debug with the CI bound off', '--ci-pending', '0')
         self.assertNotIn('CI options cannot be used', p.stdout + p.stderr)
         p = subprocess.run(['bash', str(B / 'check'), str(self.wt), '--full', '--fresh', '--ci-pending', '0', '--out',
                             str(self.out)], env=self.env, text=True, capture_output=True)
@@ -3359,6 +3454,7 @@ First step description.
 
     def test_local_never_waits_on_a_timeout(self):
         # --local only looks for a green to reuse: one timeout, then the local line, no retry
+        self.env['CLAUDE_UNATTENDED'] = 'dispatch'
         self.env.update(CHECK_CI_CALL_TIMEOUT='5', CHECK_CI_BACKOFF='30')
         self.set_state(pr=True, pre_green=True, slow=True)
         p = self.run_check('--local')
@@ -3697,7 +3793,7 @@ First step description.
 
     def test_busy_cpu_never_meets_local_only(self):
         self.env['CHECK_LOADAVG'] = '99 1'
-        p = self.run_check('--local')
+        p = self.run_check('--local-why', 'reproduce a CPU-sensitive failure')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertTrue((self.root / 'local').exists())
 
@@ -3822,7 +3918,7 @@ First step description.
     def test_confidential_local_says_no_ci(self):
         self.confidential()
         self.main_declares('bash local.sh\n')
-        p = self.run_check('--local')
+        p = self.run_check('--local-why', 'debug the confidential check')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertNotIn("main's PR CI runs", p.stdout)
         self.assertTrue((self.root / 'local').exists())
@@ -4452,6 +4548,7 @@ First step description.
         self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in self.events()))
         # --local (--reuse-only): stays read-only and never removes ci-asked
         self.tearDown(); self.doCleanups(); self.setUp()
+        self.env['CLAUDE_UNATTENDED'] = 'dispatch'
         self.set_state(pr=True, pre_green=True, ready=True, labels=[dict(name='hold'), dict(name='ci-asked')])
         p = self.run_check('--local')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

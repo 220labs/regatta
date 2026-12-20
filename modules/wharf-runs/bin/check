@@ -2,7 +2,7 @@
 # check — the PR's CI by default; local inputs here, local suites under slots when CI cannot answer.
 #
 #   bin/check [<checkout>] [--ci-wait MIN] [--ci-pending MIN] [--ci-merge-main|--ci-no-merge] [--ci-full] [--out <dir>]
-#   bin/check [<checkout>] [--local] [--only <script>…] [--full] [--fresh] [--out <dir>]
+#   bin/check [<checkout>] [--local | --local-why TEXT] [--only <script>…] [--full] [--fresh] [--out <dir>]
 #   bin/check <worktree> --builder   a vendor build's check: CI first, as the default road; landing-only commands
 #                (plugin validate, the publish gate, 220labs.dev's private-word scan) skipped: on the CI road a SKIP line, never run nor UNRUN. Once
 #                CI is the branch's road it never falls back (builder-ci-only, 2026-11-28): a CI with no verdict
@@ -125,6 +125,9 @@
 #                own state is never read: what is verified is the commit, which is what a merge takes.
 #   --local      run locally; an existing exact-tree CI green still counts as PASSED <when> CI.
 #                --only, --full and --fresh force local scripts, without the CI shortcut.
+#                With declared CI, attended runs without --only need --local-why (also for --full/--fresh).
+#   --local-why TEXT  select local scripts without the CI shortcut, logging the nonblank, single-line reason
+#                to stdout and the summary. Scoping and slots still apply; --full selects the whole line.
 #   --ci         the default: use this claude/* branch's PR CI when the repo has a PR workflow,
 #                required checks and gh answers, outside every confidential scope (inside one only where
 #                main holds a pull_request workflow and a .github/ci/line declaring every command of main's
@@ -204,7 +207,7 @@
 # notes. A command is covered only by an exact line (never a substring: most repos' check.yml runs its suites
 # through its own loop, so no text of check.yml proves anything, and the file is the repo's word, reviewed in
 # its PR); a line that is no command of the check line is said once and ignored. Why a plain file and not a
-# share.sh with only `line`: the file is data, so check, the checkpoint hook's unattended suite guard (wharf's
+# share.sh with only `line`: the file is data, so check, the checkpoint hook's suite guard (wharf's
 # checkpoint.py: a `.sh` suite only, by its script and arguments, in the run's own checkout) and a repo with no
 # bash habit read it alike, and nothing of the branch runs to answer it. Unattended it is read
 # from the same ref as the check line (origin/main's, else main's), so a branch's own line file cannot widen what
@@ -256,7 +259,7 @@ linger_here() {
 }
 check_t0=$(date +%s)   # the --ci-pending window counts from here
 wt=""; out=""; only=(); mode=""; asked_only=""; full=""; full_why=""; fresh=""; builder=""; verify=""; vcommit=""; vbase=""; mainred=""; mr_next=""; wt_named=""; hand=()
-ci=1; ci_wait=120; ci_wait_set=""; ci_merge=""; ci_full=""; ci_logs=""; pending=""; pending_set=""; linger_on=""; linger_pid=""
+ci=1; local_why=""; ci_wait=120; ci_wait_set=""; ci_merge=""; ci_full=""; ci_logs=""; pending=""; pending_set=""; linger_on=""; linger_pid=""
 # a refusal (exit 2) also ends <dir>/summary when --out named one, so a caller polling it sees it; under --main-red
 # (found before any other option is read) it writes the compare's stop record, which that caller polls for
 for mr_a in "$@"; do   # the last --main-red, as the option loop keeps it
@@ -300,6 +303,11 @@ while [ $# -gt 0 ]; do
     --hand-all-passed) hand+=(--hand-all-passed); mode=""; shift; continue ;;
     --ci) ci=1; mode=""; shift; continue ;;
     --local) ci=""; mode=""; shift; continue ;;
+    --local-why) [ $# -ge 2 ] || refuse "--local-why needs a reason"
+      case "$2" in --*) refuse "--local-why needs a reason" ;; esac
+      case "$2" in *[![:space:]]*) ;; *) refuse "--local-why needs a nonblank reason" ;; esac
+      case "$2" in *$'\n'*|*$'\r'*) refuse "--local-why needs a single-line reason" ;; esac
+      local_why="$2"; mode=""; shift 2; continue ;;
     --ci-wait) [ $# -ge 2 ] || refuse "--ci-wait needs minutes"; ci_wait="$2"; ci_wait_set=1; mode=""; shift 2; continue ;;
     --ci-merge-main) ci_merge=1; mode=""; shift; continue ;;
     --ci-no-merge) ci_merge=never; mode=""; shift; continue ;;
@@ -312,6 +320,7 @@ while [ $# -gt 0 ]; do
   else refuse "one checkout only (got $wt and $1)"; fi
   shift
 done
+[ -z "$local_why" ] || ci=""   # the reason flag selects local scripts, regardless of option order
 # an --only that named nothing, even one followed by --out, never runs the whole line
 [ -z "$asked_only" ] || [ ${#only[@]} -gt 0 ] || refuse "--only needs a script"
 [ -n "$wt" ] || wt="$(git rev-parse --show-toplevel 2>/dev/null)" || refuse "not in a git checkout: name the checkout to check"
@@ -325,8 +334,8 @@ case "$pending" in ''|*[!0]*) ;; *) pending=""; pending_set="" ;; esac
 if [ -n "$mainred" ]; then
   [ -d "$mainred" ] || refuse "--main-red: no run folder $mainred"
   rm -f "$mainred/main-red.json" "$mainred/main-red.md"   # an earlier compare's record must not answer the poll
-  mr=(); [ -z "$asked_only$full$fresh$out$builder$verify$vcommit$vbase$ci_merge$ci_wait_set$pending_set" ] \
-    || mr=(--refuse "--main-red runs its own checks: no --only, --full, --fresh, --out, --builder, --verify, --commit, --base or CI option")
+  mr=(); [ -z "$asked_only$full$fresh$out$builder$verify$vcommit$vbase$ci_merge$ci_wait_set$pending_set$local_why" ] \
+    || mr=(--refuse "--main-red runs its own checks: no --only, --full, --fresh, --local-why, --out, --builder, --verify, --commit, --base or CI option")
   # a refusal with no worktree named writes no copy into the shell's repo, as refuse() does
   [ ${#mr[@]} -eq 0 ] || [ -n "$wt_named" ] || mr+=(--no-state)
   exec python3 "$(cd "$(dirname "$0")" && pwd)/check_compare.py" run "$wt" "$mainred" \
@@ -351,6 +360,7 @@ pending_s="${pending_s:-}"
   || refuse "--ci-merge-main is the owner's yes, never an unattended run's"
 
 trim() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; printf '%s' "${s%"${s##*[![:space:]]}"}"; }
+[ -z "$local_why" ] || local_why="$(trim "$local_why")"
 # a `- check:` line's code (between its first pair of backticks), empty for prose
 code_of() { case "$1" in '- check: `'*'`'*) printf '%s\n' "$1" | sed 's/^- check: *`//; s/`.*$//' ;; esac; }
 # cmds=( the line's commands, split on ` && `, trimmed )
@@ -391,8 +401,8 @@ script_of() {
 }
 # --verify (the header): the pass memory asked for one commit's tree, nothing run, no slot taken
 if [ -n "$verify" ]; then
-  [ -z "$asked_only$full$fresh$out$builder$ci_merge$ci_wait_set" ] \
-    || refuse "--verify runs nothing: no --only, --full, --fresh, --out, --builder or CI option"
+  [ -z "$asked_only$full$fresh$out$builder$ci_merge$ci_wait_set$local_why" ] \
+    || refuse "--verify runs nothing: no --only, --full, --fresh, --local-why, --out, --builder or CI option"
   git -C "$wt" rev-parse --git-dir > /dev/null 2>&1 || refuse "--verify: $wt is not a git checkout"
   c_sha=$(git -C "$wt" rev-parse -q --verify "${vcommit:-HEAD}^{commit}" 2>/dev/null) || refuse "--verify: no commit ${vcommit:-HEAD} in $wt"
   b_sha=""
@@ -601,6 +611,18 @@ ci_declared() {
     else echo "check: .github/ci/line names \`$l\`, no command of the check line; ignored"; fi
   done
 }
+ci_line_probed=""
+read_ci_line() {
+  ci_line_probed=1
+  ci_line=""; ci_exact=""; ci_line_read=""
+  if [ -f "$wt/.github/ci/share.sh" ]; then
+    ci_line="$(bash "$wt/.github/ci/share.sh" line "$wt" 2>/dev/null)"
+  else
+    ci_declared; ci_line="$declared"; ci_exact=1
+  fi
+  # A failed read is unknown; a repo declaring no CI has no CI coverage.
+  if [ -n "$ci_line" ] || { [ ! -f "$wt/.github/ci/share.sh" ] && [ ! -f "$wt/.github/ci/line" ]; }; then ci_line_read=1; fi
+}
 # ci_covers <command>: CI's line runs it — share.sh's text holds it, or .github/ci/line declares it exactly
 ci_covers() {
   if [ -n "$ci_exact" ]; then case $'\n'"$ci_line" in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; fi
@@ -610,8 +632,8 @@ ci_covers() {
 # run's two files go first, so a meta that is not written leaves none to be read as this run's. The values go in the
 # `=` form: argparse reads a value starting `--` (`--builder`) as an option otherwise. --commands is the whole line,
 # its UNRUN commands included (unattended, the branch-only ones are in unrun, not in cmds). Which
-# commands CI's line covers is known only where ci_line was read (not under --only, --full or --fresh). Never fails the
-# check: a meta that cannot be written makes --main-red stop, not this run.
+# commands CI's line covers is known only where ci_line was read; an explained local run reads coverage without
+# asking CI for a green. Never fails the check: a meta that cannot be written makes --main-red stop, not this run.
 run_meta() {
   local c cov="" flag=--ci-unknown
   if [ -n "${ci_line_read:-}" ]; then
@@ -630,17 +652,19 @@ run_meta() {
 # /finish runs the complete contract on the owner's row. One pattern for both roads. 220labs.dev's
 # private-word scan reads the same word list (private-word-scan, 2026-11-27).
 landing_only() { case "$1" in 'claude plugin validate '*|*'modules/helloworld/bin/helloworld check '*|'python3 scripts/private_words.py') return 0 ;; esac; return 1; }
-if [ -n "$asked_only$full$fresh" ]; then
+if [ -z "${CLAUDE_UNATTENDED:-}${REGATTA_UNATTENDED:-}${AUTOFINISH_CALLER_UNATTENDED:-}" ] && [ -z "$asked_only$local_why" ] \
+    && { [ -z "$ci" ] || [ -n "$full$fresh" ]; }; then
+  read_ci_line
+  if [ -n "$ci_line" ]; then
+    check_tool="$(cd "$(dirname "$0")" && pwd)/check"
+    refuse "this repo declares CI: run \`$check_tool $wt\` (PR CI); for a targeted local rerun use --local --only <script>, or explain a local run with --local-why TEXT"
+  fi
+fi
+if [ -n "$local_why" ]; then read_ci_line; fi
+if [ -n "$asked_only$full$fresh$local_why" ]; then
   [ -z "$ci" ] || echo "check: CI unavailable (local options requested); falling back to local check"
 else
-  ci_line=""; ci_exact=""; ci_line_read=""
-  if [ -f "$wt/.github/ci/share.sh" ]; then
-    ci_line="$(bash "$wt/.github/ci/share.sh" line "$wt" 2>/dev/null)"
-  else
-    ci_declared; ci_line="$declared"; ci_exact=1
-  fi
-  # known only where CI's line answered, or where the repo has no CI line at all: a read that failed is unknown
-  if [ -n "$ci_line" ] || { [ ! -f "$wt/.github/ci/share.sh" ] && [ ! -f "$wt/.github/ci/line" ]; }; then ci_line_read=1; fi
+  [ -n "$ci_line_probed" ] || read_ci_line
   if [ -z "$ci_line" ]; then
     # without the CI's own line nothing says which of the contract's commands a CI green covers
     [ -z "$ci" ] || ci_fallback "no .github/ci/share.sh line or .github/ci/line to compare"
@@ -830,6 +854,7 @@ nl=$'\n'
 mkdir -p "$out" || refuse "cannot make $out"
 out="$(cd "$out" && pwd -P)"; : > "$out/summary"; rm -f "$out/main-red.json" "$out/main-red.md"; run_meta local
 [ -n "$ci_logs" ] || echo "logs: $out"
+[ -z "$local_why" ] || { printf 'check: local — %s\n' "$local_why" >> "$out/summary"; printf 'check: local — %s\n' "$local_why"; }
 [ -z "$scope_line" ] || echo "check: scope — $scope_line"
 for nt in "${notes[@]+"${notes[@]}"}"; do echo "check: note — $nt"; done
 for sk in "${skipped[@]+"${skipped[@]}"}"; do echo "SKIP $sk" >> "$out/summary"; echo "SKIP $sk"; done

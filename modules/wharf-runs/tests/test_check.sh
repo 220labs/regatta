@@ -9,7 +9,7 @@ B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/ (B7: the suites 
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$T"' EXIT
 fails=0
 # this suite runs inside unattended /finish runs too; its cases set CLAUDE_UNATTENDED themselves
-unset CLAUDE_UNATTENDED REGATTA_UNATTENDED TURN_RELEASE CHECK_NO_PS
+unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS TURN_RELEASE CHECK_NO_PS
 # A hand run of check.sh may set this flag; nested fixtures select their own share.
 unset WHARF_RUNS_SKIP_LINUX_OK
 # PyYAML, installed per user on the Macs (the workflow cases read check.yml with it): keep its site when HOME moves
@@ -69,6 +69,43 @@ G=$(mk g 'bash ok.sh && ./third.sh')
 check "$(tail -1 "$T/g.out")" "DONE 2/2" "DONE on stdout too"
 case "$(head -1 "$T/g.out")" in "logs: $T/logs/g-"*) r=default ;; *) r="$(head -1 "$T/g.out")" ;; esac
 check "$r" "default" "default log folder: \$CHECK_LOGS/<checkout>-<stamp>-<pid>"
+
+echo "attended checks use declared CI unless a local run is targeted or explained"
+LCI=$(mk ci-local 'bash ok.sh && ./third.sh')
+mkdir -p "$LCI/.github/ci"
+printf '%s\n' 'bash ok.sh' './third.sh' > "$LCI/.github/ci/line"
+( cd "$LCI" && git init -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -qm base )
+for local_arg in --local --full --fresh; do
+  "$B/check" "$LCI" "$local_arg" --out "$T/ci-local-${local_arg#--}" > "$T/ci-local.out" 2>&1
+  check "$?" "2" "attended $local_arg without --only or a reason: refused"
+  check "$(grep -c 'modules/wharf-runs/bin/check' "$T/ci-local.out")" "1" "…names the CI check command"
+  check "$(grep -c -- '--local-why' "$T/ci-local.out")" "1" "…names the reason flag"
+  check "$(grep -c '^REFUSED ' "$T/ci-local-${local_arg#--}/summary")" "1" "…the summary ends the refused run"
+done
+"$B/check" "$LCI" --local --only ok.sh --out "$T/ci-local-only" > /dev/null
+check "$?:$(tail -1 "$T/ci-local-only/summary")" "0:DONE 1/1" "attended --local --only stays allowed"
+"$B/check" "$LCI" --local-why 'reproduce a runner-only failure' --full --fresh --out "$T/ci-local-why" > "$T/ci-local-why.out"
+check "$?:$(tail -1 "$T/ci-local-why/summary")" "0:DONE 2/2" "--local-why selects the local road, including --full --fresh"
+check "$(grep -c '^check: local — reproduce a runner-only failure$' "$T/ci-local-why/summary")" "1" "the reason is logged in the summary"
+check "$(grep -c '^check: local — reproduce a runner-only failure$' "$T/ci-local-why.out")" "1" "…and on stdout"
+"$B/check" "$LCI" --local-why > /dev/null 2>&1
+check "$?" "2" "--local-why without text is refused"
+"$B/check" "$LCI" --local-why --out "$T/ci-local-bad" > /dev/null 2>&1
+check "$?" "2" "another option is no reason"
+"$B/check" "$LCI" --local-why '   ' > /dev/null 2>&1
+check "$?" "2" "a whitespace-only reason is refused"
+"$B/check" "$LCI" --local-why $'first\nDONE 9/9' > /dev/null 2>&1
+check "$?" "2" "a multiline reason cannot forge summary lines"
+"$B/check" "$LCI" --local-why debug --verify > /dev/null 2>&1
+check "$?" "2" "--verify cannot select a local run"
+CLAUDE_UNATTENDED=dispatch "$B/check" "$LCI" --local --fresh --out "$T/ci-local-unattended" > /dev/null
+check "$?:$(tail -1 "$T/ci-local-unattended/summary")" "0:DONE 2/2" "unattended local checks are unchanged"
+REGATTA_UNATTENDED=dispatch "$B/check" "$LCI" --local --fresh --out "$T/ci-local-vendor" > /dev/null
+check "$?:$(tail -1 "$T/ci-local-vendor/summary")" "0:DONE 2/2" "the vendor unattended marker keeps the same local road"
+rm -f "$LCI/.github/ci/line"
+"$B/check" "$LCI" --local --out "$T/ci-local-guest" > /dev/null
+check "$?:$(tail -1 "$T/ci-local-guest/summary")" "0:DONE 2/2" "a guest clone with no CI declaration still accepts --local"
+
 N=$(mk n 'x'); printf '# no line\n' > "$N/AGENTS.md"
 "$B/check" --local "$N" > /dev/null 2>&1; check "$?" "2" "no check line: exit 2"
 "$B/check" --local "$T/nowhere" > /dev/null 2>&1; check "$?" "2" "no such checkout: exit 2"

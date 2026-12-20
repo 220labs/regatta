@@ -3735,8 +3735,8 @@ class VendorTests(unittest.TestCase):
         screen = T / "bin/screen"
         screen.write_text('#!/bin/sh\nexit 95\n'); screen.chmod(0o755)
         check = T / "bin/check"
-        # the merge run's own check (S14: the launcher's, of the staged merge): `--only <suite>` or `--local`, never CI
-        check.write_text('#!/bin/sh\ncase "$2" in --only|--local)\n'
+        # the merge run's own check (S14: the launcher's, of the staged merge): `--only <suite>` or `--local-why`, never CI
+        check.write_text('#!/bin/sh\ncase "$2" in --only|--local-why)\n'
                          '  if [ -n "$MERGE_CHECK_CALLS" ]; then echo "$2 $3" >> "$MERGE_CHECK_CALLS"; fi\n'
                          '  if [ -n "$CHECK_RC" ]; then exit "$CHECK_RC"; fi; exit 0;; esac\n'
                          '[ "$2" = --builder ] || exit 98\n'

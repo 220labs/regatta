@@ -584,14 +584,16 @@ def merge_check(wt, files, seconds, out):
     left unrun everywhere is no pass."""
     exe = os.environ.get("VENDOR_CHECK") or str(HERE / "check")
     suites = merge_suites(wt, files)
-    runs = [["--only", s] for s in suites] or [["--local"]]
+    # no module suite: the scoped local line, with its reason, as an attended caller in a repo declaring CI owes
+    # check one (a staged merge has no CI of its own to ask)
+    runs = [["--only", s] for s in suites] or [["--local-why", "merge check: the launcher's staged merge"]]
     end = time.time() + seconds
     env = {k: val for k, val in os.environ.items() if k not in common.LOGIN_TOKEN_VARS}
     for i, sel in enumerate(runs, 1):
         d = Path(out) / ("check-%d" % i)
         left = int(end - time.time())
         if left < 60:
-            return False, "no time left for the launcher's check of %s" % (" ".join(sel[1:]) or "the line"), True
+            return False, "no time left for the launcher's check of %s" % (sel[1] if sel[0] == "--only" else "the line"), True
         p = subprocess.Popen([exe, str(wt), *sel, "--out", str(d)], env=env, cwd=str(wt), start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:

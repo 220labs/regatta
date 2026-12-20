@@ -291,6 +291,8 @@ class Run:
         return r
 
     def take(self, line, rows):
+        if line.startswith("check: local — "):
+            return   # the logged local reason is metadata, not a command's verdict
         if line.startswith(("SKIP ", "PASSED ", "ABSENT ")):
             self.ci_seen = self.ci_seen or (line.startswith("PASSED ") and line.endswith(" CI"))
             return   # passing, as check counts them: out of scope, remembered green, or a script main added since
