@@ -148,6 +148,10 @@ def make_shortcuts_stub(path: Path):
         "else:\n"
         "    d = json.loads(body)\n"
         "    target, text = d['to'] + '@s.whatsapp.net', d['text']\n"
+        "    if not d['to'].isdigit():  # a name: the chat the app knows by it, as a group send hands it\n"
+        "        c = sqlite3.connect(base / 'ChatStorage.sqlite')\n"
+        "        target = c.execute('select ZCONTACTJID from ZWACHATSESSION where ZPARTNERNAME = ?', (d['to'],)).fetchone()[0]\n"
+        "        c.close()\n"
         "home = target\n"
         "target = os.environ.get('SC_JID') or target\n"
         "c = sqlite3.connect(base / 'ChatStorage.sqlite')\n"
@@ -476,6 +480,54 @@ def run_book_cases(T, now, run):
     rc, out, err = w("send", "--to", "#7", "hello", "--dry-run", REGATTA_UNATTENDED="1")
     check("B3 twin never auto-sent", (rc, "no such chat" in err), (2, True))
     book["contacts"] = [contact]
+    # B3g — a group send.groups names, under the book: listed only by a contact under its own name; check says owed
+    saved_legacy = legacy.read_text()
+    legacy.write_text(json.dumps({"send": {"road": "intent", "unattended_to": ["Twin"], "groups": ["Harbour crew"]}}))
+    rc, out, err = w("check")
+    contains("B3g check owes a named group the book does not list", out, "owed  #2 Harbour crew is not on the comms book")
+    rc, out, err = w("send", "--to", "#2", "hello crew", "--dry-run", CLAUDE_CODE_SESSION_ATTENDED="1")
+    check("B3g an unlisted named group is refused", (rc, "no such" in err), (2, True))
+    crew = {"name": "Harbour crew", "scopes": ["public"], "send": "confirm", "handles": {"whatsapp": "Harbour crew"}}
+    book["contacts"] = [contact, crew]
+    rc, out, err = w("check")
+    contains("B3g a contact under the group's name lists it", out, "is not on the comms book", present=False)
+    rc, out, err = w("send", "--to", "Harbour crew", "hello crew", "--dry-run", CLAUDE_CODE_SESSION_ATTENDED="1")
+    check("B3g an attended confirm group send passes its dry run", (rc, "(group)" in out), (0, True))
+    rc, out, err = w("send", "--to", "#2", "hello crew", "--dry-run", REGATTA_UNATTENDED="1")
+    check("B3g an unattended caller is refused a confirm group", (rc, "confirm on a messenger" in err), (2, True))
+    crew["send"] = "auto"  # the book's gate is a person's: send.unattended_to (Twin) does not name the group
+    rc, out, err = w("send", "--to", "#2", "hello crew", "--dry-run", REGATTA_UNATTENDED="1")
+    check("B3g an auto group contact sends unattended", (rc, "(group)" in out), (0, True))
+    crew["send"] = "confirm"
+    # the owed line's way out follows why the chat is unlisted
+    book["contacts"] = [contact, {"name": "Harbour crew", "kind": "group", "scopes": ["public"], "send": "confirm",
+                                  "handles": {"imessage": "group:0123456789ab"}}]
+    rc, out, err = w("check")
+    contains("B3g a same-named group contact gets its own way out", out,
+             "the comms contact of that name is a group, whose `group:` handle matches no WhatsApp chat")
+    contains("B3g ... not the add comms would refuse", out, "comms contact add", present=False)
+    book["contacts"] = [contact, crew, dict(crew, name="Crew")]
+    rc, out, err = w("check")
+    contains("B3g two contacts holding the name are named", out, "2 contacts hold its name as their whatsapp handle")
+    book["contacts"] = [contact, dict(crew, handles={"whatsapp": "Harbour skipper"})]
+    rc, out, err = w("check")
+    contains("B3g a namesake holding another chat's handle gets its own way out", out,
+             "has a whatsapp handle for another chat")
+    contains("B3g ... not the add comms would refuse", out, "comms contact add", present=False)
+    book["contacts"] = [contact]
+    legacy.write_text(json.dumps({"send": {"road": "intent", "unattended_to": ["Twin"], "groups": ["#2"]}}))
+    db = sqlite3.connect(base / "ChatStorage.sqlite")
+    db.execute("update ZWACHATSESSION set ZPARTNERNAME = 'Season 2025/2026' where Z_PK = 2")
+    db.commit()
+    rc, out, err = w("check")
+    contains("B3g a name comms reads as a number gets its own way out", out,
+             "its name reads to comms as a number or an address")
+    contains("B3g ... not the add comms would refuse", out, "comms contact add", present=False)
+    db.execute("update ZWACHATSESSION set ZPARTNERNAME = 'Harbour crew' where Z_PK = 2")
+    db.commit()
+    db.close()
+    legacy.write_text(saved_legacy)
+    book["contacts"] = [contact]
     account["read"] = "all"
     check("B4 read all", w("read", "--chat", "#6")[0], 0)
     check("B4 all never widens send", w("send", "--to", "#6", "hello", "--dry-run", CLAUDE_CODE_SESSION_ATTENDED="1")[0], 2)
@@ -536,6 +588,37 @@ def run_book_cases(T, now, run):
     rc, out, err = w("send", "--to", "#1", "hello", "--dry-run", REGATTA_UNATTENDED="1", cwd=anchor)
     check("B6 a namesake's policy never sends", (rc, "names another entry" in err), (2, True))
     book["accounts"] = saved_accounts
+    scopepath.write_text(json.dumps({"v": 1, "scope": "sealed", "accounts": [], "contacts": []}))
+    # B6g — a named group another scope's book holds reads as absent in check, as in chats, read and send
+    saved_legacy = legacy.read_text()
+    legacy.write_text(json.dumps({"send": {"road": "intent", "unattended_to": ["Twin"], "groups": ["#2"]}}))
+    scopepath.write_text(json.dumps({"v": 1, "scope": "sealed", "accounts": [], "contacts": [
+        {"name": "Harbour crew", "scopes": ["sealed"], "send": "confirm", "handles": {"whatsapp": "Harbour crew"}}]}))
+    rc, out, err = w("check")
+    check("B6g check outside the scope names no hidden group", "Harbour crew" in out + err, False)
+    contains("B6g ... and reads its entry as a missing chat's", out, "owed  send.groups' '#2' does not resolve (no chat #2)")
+    rc, out, err = w("send", "--to", "#2", "x", "--dry-run", CLAUDE_CODE_SESSION_ATTENDED="1")
+    check("B6g a send to it is the missing chat's refusal", (rc, "no such chat" in err), (2, True))
+    rc, out, err = w("check", cwd=anchor)
+    contains("B6g inside the scope check names it", out, "ok    group sends: #2 Harbour crew")
+    # a hidden person chat send.groups names reads as a missing one: neither its row nor its kind
+    legacy.write_text(json.dumps({"send": {"road": "intent", "unattended_to": ["Twin"], "groups": ["#4"]}}))
+    scopepath.write_text(json.dumps({"v": 1, "scope": "sealed", "accounts": [], "contacts": [
+        {"name": "Linus Private", "scopes": ["sealed"], "send": "confirm", "handles": {"whatsapp": "Linus"}}]}))
+    rc, out, err = w("check")
+    check("B6g a hidden chat in send.groups is not named", ("person" in out + err, "no chat #4" in out), (False, True))
+    # ... and holds no other group: a listed group still sends beside it, and the send names it as a missing one
+    legacy.write_text(json.dumps({"send": {"road": "intent", "unattended_to": ["Twin"], "groups": ["#4", "Harbour crew", "#99"]}}))
+    book["contacts"] = [contact, {"name": "Harbour crew", "scopes": ["public"], "send": "confirm",
+                                  "handles": {"whatsapp": "Harbour crew"}}]
+    rc, out, err = w("check")
+    check("B6g a hidden entry's line is a missing entry's", ("owed  send.groups' '#4' does not resolve (no chat #4)" in out,
+          "owed  send.groups' '#99' does not resolve (no chat #99)" in out, "ok    group sends: #2 Harbour crew" in out),
+          (True, True, True))
+    rc, out, err = w("send", "--to", "Harbour crew", "hello crew", "--dry-run", CLAUDE_CODE_SESSION_ATTENDED="1")
+    check("B6g a listed group sends beside a hidden entry", (rc, "(group)" in out, "person" in out + err), (0, True, False))
+    book["contacts"] = [contact]
+    legacy.write_text(saved_legacy)
     scopepath.write_text(json.dumps({"v": 1, "scope": "sealed", "accounts": [], "contacts": []}))
     # A dry run of an auto send judges the cap and writes nothing, the ledger's folder included.
     dry_state = T / "book-drystate"
@@ -1182,6 +1265,128 @@ def run_job_cases(T, now, stubs, run):
         check("S2 command diagnostics never echo message text", (rc, "unverified payload" in out + err), (2, False))
 
 
+def run_group_cases(base, config_file, i, runs, private):
+    """G — a group the owner names in `send.groups` (the owner, 2026-12-13): by the intent road only,
+    handed the group's name, proved under the group's jid; every other group stays refused."""
+    saved = config_file.read_text()
+    conf = json.loads(saved)
+
+    def groups(names, **send):
+        config_file.write_text(json.dumps(dict(conf, send=dict(conf.get("send") or {}, groups=names, **send))))
+
+    def group_rows(text):
+        c = sqlite3.connect(base / "ChatStorage.sqlite")
+        try:
+            return c.execute("select count(*) from ZWAMESSAGE where ZCHATSESSION = 2 and ZISFROMME = 1 and ZTEXT = ?",
+                             (text,)).fetchone()[0]
+        finally:
+            c.close()
+
+    groups(["Harbour crew"])
+    n = len(runs())
+    # G1 — a dry run to a named group prints the road and the very text, signed; nothing runs
+    rc, out, _ = i("send", "--to", "Harbour crew", "crew: the tide is at six", "--dry-run")
+    check("G1 a named group's dry run passes", rc, 0)
+    contains("G1 it names the group and the intent road", out,
+             "would send to #2 Harbour crew (group), ")
+    contains("G1 it names the shortcut", out, "'whatsapp-rig send', to the group's name")
+    contains("G1 it prints the text the group would read", out, "crew: the tide is at six\n\n" + SIG)
+    check("G1 no shortcut ran", len(runs()), n)
+    for ref in ("#2", J_GROUP):
+        groups([ref])
+        rc, out, _ = i("send", "--to", "#2", "by ref", "--dry-run")
+        check("G1 send.groups names it by %s" % ("#N" if ref == "#2" else "its jid"), rc, 0)
+
+    # G2 — the live send: the shortcut is handed the group's name; proved in the group's own chat
+    groups(["Harbour crew"])
+    rc, out, err = i("send", "--to", "Harbour crew", "crew: one line, a test")
+    check("G2 a named group's send is proved", (rc, "sent to #2 Harbour crew (group): proved in the store" in out),
+          (0, True))
+    last = runs()[-1]
+    check("G2 the send shortcut took the group's name",
+          (last["name"], json.loads(last["input"])["to"]), ("whatsapp-rig send", "Harbour crew"))
+    check("G2 the row is in the group's chat, signed", group_rows("crew: one line, a test\n\n" + SIG), 1)
+    private("G2", out, err)
+
+    # G3 — a row that lands in a person's chat instead is misrouted, never proved
+    rc, out, _ = i("send", "--to", "Harbour crew", "crew: astray", SC_JID=J_FRIEND)
+    check("G3 a group send landing with Ada is misrouted", (rc, out.startswith("not proved: misrouted"),
+                                                           "#1 (person)" in out), (3, True, True))
+
+    # G4 — the unattended gate holds for a named group; send.unattended_to opens it, as for a person
+    n = len(runs())
+    rc, _, err = i("send", "--to", "Harbour crew", "headless", CLAUDE_UNATTENDED="1")
+    check("G4 an unattended caller is refused a named group", (rc, "unattended caller" in err), (2, True))
+    groups(["Harbour crew"], unattended_to=["Harbour crew"])
+    rc, out, _ = i("send", "--to", "Harbour crew", "headless", "--dry-run", CLAUDE_UNATTENDED="1")
+    check("G4 a group send.unattended_to names too passes unattended", rc, 0)
+    check("G4 no shortcut ran", len(runs()), n)
+
+    # G5 — a list that does not read refuses a group send, and check fails it; a person send is untouched
+    for bad, word in ((["No such crew"], "does not resolve"), (["Ada"], "not a group"),
+                      (["99999" + AT + "g.us"], "does not resolve"), ("Harbour crew", "is a list")):
+        groups(bad)
+        rc, _, err = i("send", "--to", "Harbour crew", "x", "--dry-run")
+        check("G5 send.groups %r refuses" % (bad,), (rc, word in err), (2, True))
+    rc, out, _ = i("check")
+    contains("G5 check fails the list", out, "FAIL  send.groups")
+    groups(["No such crew", "Harbour crew"])
+    rc, out, _ = i("send", "--to", "Harbour crew", "x", "--dry-run")
+    check("G5 an entry that does not resolve holds no other group", rc, 0)
+    rc, out, _ = i("check")
+    contains("G5 check owes the entry that does not resolve", out, "owed  send.groups' 'No such crew' does not resolve")
+    rc, _, _ = i("send", "--to", "Ada", "a person send is unchanged", "--dry-run")
+    check("G5 a person send does not read send.groups", rc, 0)
+
+    # G6 — the keys road reaches no group; a name another chat shares is refused (the intent resolves names)
+    groups(["Harbour crew"], road="keys")
+    rc, _, err = i("send", "--to", "Harbour crew", "x", "--dry-run")
+    check("G6 the keys road refuses a named group", (rc, "keys road reaches no group" in err), (2, True))
+    rc, out, _ = i("check")
+    contains("G6 check fails a named group on the keys road", out, "FAIL  send.groups names a group")
+    groups(["Harbour crew"])
+    c = sqlite3.connect(base / "ChatStorage.sqlite")
+    c.execute("insert into ZWACHATSESSION (Z_PK, ZCONTACTJID, ZPARTNERNAME, ZSESSIONTYPE, ZREMOVED) "
+              "values (99, ?, 'harbour Crew', 0, 0)", ("15550000009" + AT + PHONE,))
+    c.commit()
+    rc, _, err = i("send", "--to", "#2", "x", "--dry-run")
+    check("G6 a group whose name a person shares is refused", (rc, "shared with #99 (person)" in err), (2, True))
+    # ... and in check, on its own: the other named group's row and a missing entry's line still print
+    c.execute("insert into ZWACHATSESSION (Z_PK, ZCONTACTJID, ZPARTNERNAME, ZSESSIONTYPE, ZREMOVED) "
+              "values (98, ?, 'Dock team', 1, 0)", ("120000000000000098" + AT + "g.us",))
+    c.commit()
+    groups(["#2", "Dock team", "#77"])
+    rc, out, _ = i("check")
+    check("G6 check judges each named group on its own",
+          (rc, "FAIL  #2's name 'Harbour crew' is shared with #99" in out, "ok    group sends: #98 Dock team" in out,
+           "owed  send.groups' '#77' does not resolve (no chat #77)" in out), (1, True, True, True))
+    c.execute("delete from ZWACHATSESSION where Z_PK = 98")
+    c.commit()
+    groups(["Harbour crew"])
+    # the same name by comms' handle key: spaces, format marks and case aside
+    for twin in ("Harbour crew ", "\u202aHarbour crew\u202c", "Harbour  CREW"):
+        c.execute("update ZWACHATSESSION set ZPARTNERNAME = ? where Z_PK = 99", (twin,))
+        c.commit()
+        rc, _, err = i("send", "--to", "#2", "x", "--dry-run")
+        check("G6 a twin %r is refused" % twin, (rc, "shared with #99" in err), (2, True))
+    c.execute("delete from ZWACHATSESSION where Z_PK = 99")
+    # a group named like a number: the shortcut's `to` would read as one (named by #N, as its name moves)
+    groups(["#2"])
+    for digits in ("2024", "+1 555"):
+        c.execute("update ZWACHATSESSION set ZPARTNERNAME = ? where Z_PK = 2", (digits,))
+        c.commit()
+        rc, _, err = i("send", "--to", "#2", "x", "--dry-run")
+        check("G6 a group named %r is refused" % digits, (rc, "no name the intent can resolve" in err), (2, True))
+    c.execute("update ZWACHATSESSION set ZPARTNERNAME = 'Harbour crew' where Z_PK = 2")
+    c.commit()
+    c.close()
+    groups(["Harbour crew"])
+    rc, out, _ = i("check")
+    contains("G6 check names the group it may send to", out, "ok    group sends: #2 Harbour crew (send.groups")
+
+    config_file.write_text(saved)
+
+
 def run_intent_cases(T, now, stubs, run):
     """S3 — the intent road: a stand-in `shortcuts` plays WhatsApp's intent by writing the row."""
     base, cfg, state, inbox = [T / name for name in ("i-store", "i-config", "i-state", "i-inbox")]
@@ -1274,10 +1479,14 @@ def run_intent_cases(T, now, stubs, run):
 
     # I3 — a group and an unpaired private id stay refused, as S1 left them; nothing runs
     rc, _, err = i("send", "--to", "Harbour crew", "hi")
-    check("I3 a group refused on the intent road", (rc, "group" in err), (2, True))
+    check("I3 a group send.groups does not name is refused", (rc, "send.groups does not name" in err), (2, True))
+    rc, _, err = i("send", "--to", "Harbour crew", "hi", "--dry-run")
+    check("I3 its dry run is refused too", (rc, "send.groups does not name" in err), (2, True))
     rc, _, err = i("send", "--to", "Grace", "hi")
     check("I3 an unpaired private id refused", (rc, "private id" in err), (2, True))
     check("I3 no shortcut ran", len(runs()), n)
+
+    run_group_cases(base, config_file, i, runs, private)
 
     # I4 — misrouted: the row lands in another chat; exit 3 with that word, on both roads
     rc, out, err = i("send", "--self", "went astray", SC_JID=J_FRIEND)

@@ -13,20 +13,20 @@ Desktop on the Mac. It is the first messenger rig; Telegram and iMessage follow 
 | `bin/whatsapp-rig install --shortcuts [--check]` | writes the send road's missing shortcuts, unsigned, for you to sign and add; `--check` reports them without writing |
 | `bin/whatsapp-rig chats` | your chats, newest first, each with an id (`#N`), its kind and its message count; `--json` |
 | `bin/whatsapp-rig read --chat NAME\|#N\|self` | a chat's messages: `--last N` (default 30), `--since ISO`, `--all` adds group events, `--json` |
-| `bin/whatsapp-rig send (--self \| --to NAME\|#N) TEXT` | sends as you through the app's own Siri intent; exits 0 only once the message shows in the store as yours in that chat, 3 if it never does or lands elsewhere; `--dry-run`; a message to a person ends with the robot's signature (below) |
+| `bin/whatsapp-rig send (--self \| --to NAME\|#N) TEXT` | sends as you through the app's own Siri intent, to you, a person or a group `send.groups` names; exits 0 only once the message shows in the store as yours in that chat, 3 if it never does or lands elsewhere; `--dry-run`; a message to a person or a group ends with the robot's signature (below) |
 | `bin/whatsapp-rig ideas` | files your own idea messages into a Sparks inbox, one note each, with a cursor; `--dry-run`, `--backfill N` |
-| `skills/whatsapp/` | `/whatsapp`: read a chat, message yourself, or message a person on your word |
+| `skills/whatsapp/` | `/whatsapp`: read a chat, message yourself, or message a person or a named group on your word |
 | `tests/check.sh` | the suite: a synthetic store, with stand-ins for the app, `shortcuts` and the keystroke; macOS and Linux |
 
 ## The robot's signature
 
-A message to another person ends with a blank line and the robot's signature (`comms/signature`, joined
+A message to another person, or to a named group, ends with a blank line and the robot's signature (`comms/signature`, joined
 across lines, by default `🤖 sent by an agent`; an empty file turns it off), so a reader never takes an
 agent's words for yours (the owner's rule, 2026-12-08). It is comms' `sign`: the text is signed before the
 send and the proof, and a text that already ends in it is left alone. Not signed: `--self` and `--to self`
 (your own chat), a household caller (the scopes named in `comms/signature-unsigned`, or when absent any
 registry scope holding `household`: household keeps its own sign-off), a text that already ends in another
-system's fixed sign-off (`comms/signoffs`); a send to a person has no opt-out.
+system's fixed sign-off (`comms/signoffs`); a send to a person or a group has no opt-out.
 
 ## Reach from comms
 
@@ -64,7 +64,7 @@ already signed in on the Mac.
     is needed. On the first Mac (2026-11-27) a send went through with another app in front and with
     WhatsApp's window closed. `whatsapp-rig self` takes the text and sends it to your own number;
     `whatsapp-rig send` takes a JSON dictionary `{"to": <number>, "text": <text>}`, for a person
-    chosen when the rig runs. The input goes through a temp file only the rig can read, removed after
+    chosen when the rig runs (or `"to"` a named group's name). The input goes through a temp file only the rig can read, removed after
     the run, and the shortcut's own output is never printed, since an error can quote its input.
     The run is cut off after 60 seconds (a sheet or a prompt waiting): the first run after the
     shortcuts are added took 11 to 13 seconds.
@@ -87,8 +87,31 @@ already signed in on the Mac.
     once: on the first live send the old draft went out before the new text arrived.
 
   On both roads:
-  - A group is refused. The link reaches no group, and a group send through the intent is not
-    proved yet.
+  - A group is refused unless the config's `send.groups` names it, by its name, its `#N` or its
+    `…@g.us` id (prefer the name or the id: a re-link renumbers `#N`). A named group goes by the
+    intent road only (the link reaches no group): the shortcut is handed the group's name, so a name
+    another chat shares (spaces, case and format marks aside), a name shaped like a number, or a group
+    the store has no name for, is refused. The message carries the
+    robot's signature, is proved under the group's own id, and its `--dry-run` prints the text the
+    group would read. Whether WhatsApp's intent resolves a group's name is proved by the first live
+    send, not yet run (the owner's yes first); the name check reads WhatsApp's chats, not the Mac's
+    Contacts, so a contact named like the group shows only as a misroute after the send. `check`
+    names each group the list allows and says `owed` for an entry that does not resolve, which
+    authorizes nothing and holds no other entry's group:
+
+    ```json
+    {"send": {"road": "intent", "groups": ["Harbour crew"]}}
+    ```
+
+    Under the comms book the group must also be listed, and only a contact whose WhatsApp handle is
+    the group's name lists it (`comms contact add "Harbour crew" --channel whatsapp` makes one: its
+    handle is its name); comms' `kind: group` contact, whose handle is a `group:` id, matches no
+    WhatsApp chat yet, and comms refuses a person contact under the name such a group contact holds,
+    a second WhatsApp handle on a contact, and a name it reads as a number or an address (a year range
+    such as "Season 2025/2026": rename the group). `check` says `owed` for a named group the book does
+    not list, with the way out for its case. A chat another scope's book holds reads as a missing one,
+    in `check` and in a send: an entry naming it does not resolve, and no line names its row or kind. The book then judges the send as a person's: `confirm` takes
+    the owner's yes, and only an `auto` contact, which the owner sets at a terminal, sends unattended.
   - Some contacts are known to WhatsApp only by a private id (`@lid`). Those are reachable only
     where the app's own contact store pairs the id with a number. On the first Mac probed, 9 of 40
     such chats were paired.

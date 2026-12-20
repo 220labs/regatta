@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Group sends (the owner, 2026-12-13: a team follows a thread a one-to-one message hides): `send --to` reaches a
+  group that `send.groups` names (by its name, `#N` or `…@g.us` id), through the intent road only: the `whatsapp-rig
+  send` shortcut is handed the group's name, the message carries the robot's signature as a person send does, and it
+  is proved under the group's own jid (a row elsewhere is misrouted). Every other group stays refused; a name another
+  chat shares (compared as comms keys a handle), a number-shaped name, a group the store has no name for, the keys
+  road and a list that does not read refuse (an entry that resolves to no single chat sends nothing and holds no other); the unattended gate is a person's (without the comms book a group
+  goes headless only where `send.unattended_to` names it; under it, only as an `auto` contact). A group's dry run
+  prints the text. `check` names the groups it may send to, fails a list that does not read, and under the book says
+  `owed` for a named group no contact lists, with the way out for its case (only a contact whose WhatsApp handle is
+  the group's name lists it; comms' `group:` contacts match no WhatsApp chat yet), and names no group another
+  scope's book holds. Person sends are unchanged. Unproved against the real app until its first live send: whether WhatsApp's intent resolves a group's
+  name is what that send shows.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 
 - Robot signature (owner, 2026-12-08): `send --to` appends a blank line and the robot's signature (comms' `sign`: `comms/signature`, by default `🤖 sent by an agent`) to the text, on both roads, before the proof looks for it; a text already ending in it is not signed twice. `--self` (and `--to self`) notes stay unsigned, a household caller (`comms/signature-unsigned`, or when absent any registry scope holding `household`, which keeps its own sign-off) is never signed, nor is a text already ending in another system's fixed sign-off (`comms/signoffs`); there is no per-message opt-out. Without a book account the signature still applies (comms is loaded for the caller's scope); with no comms at all it signs with the generic fallback line as a non-household caller. Not run on the keystroke road against the real app: its multi-line box compare is covered by the stand-in only.

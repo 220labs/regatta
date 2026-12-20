@@ -18,18 +18,20 @@ Sending is the app itself, by one of two roads (`send.road` in the config). `int
 runs a shortcut that hands WhatsApp's own Siri intent (INSendMessageIntent, the app's Intents
 extension) the recipient and the text: no window, no keystroke, no Accessibility. `whatsapp-rig
 self` takes the text and sends to the owner; `whatsapp-rig send` takes a JSON dictionary {to, text},
-the recipient a number. With WhatsApp quit the intent only queues the message, so the road starts
+the recipient a number, or a named group's name. With WhatsApp quit the intent only queues the message, so the road starts
 the app hidden first. `keys` is the old road: the `whatsapp://send` link opens the chat with the
 text in its box and a Return keystroke (System Events, so the caller needs Accessibility) sends it.
 On either road a send is proved only when the message appears in the store as the owner's own in
 the chat asked for, within the wait; until then it is "not proved", exit 3, and a row with that
-text in another chat is "misrouted", exit 3 too. A group, and a contact WhatsApp knows only by its
-private id (`@lid`) with no number paired in the app's contacts, are refused on both roads. An
+text in another chat is "misrouted", exit 3 too. A contact WhatsApp knows only by its private id
+(`@lid`) with no number paired in the app's contacts is refused on both roads. A group is refused
+unless `send.groups` names it; a named group goes by the intent road alone, handed the group's name
+(one no other chat shares), and is proved under the group's own id; its dry run prints the text. An
 unattended caller sends only to the owner, or to a chat `send.unattended_to` names.
 
-A send to another person carries the robot's signature: a blank line, then `comms/signature`
+A send to another person, or to a named group, carries the robot's signature: a blank line, then `comms/signature`
 (by default `🤖 sent by an agent`; a household scope sends unsigned). `--self` notes to yourself
-stay unsigned; a send to a person has no opt-out (an empty `comms/signature` turns it off).
+stay unsigned; a send to a person or a group has no opt-out (an empty `comms/signature` turns it off).
 
 No number is ever printed: a chat is named by its name or its `#N` (the store's row), and the
 number behind it is looked up at send time. Ideas take only the owner's own outgoing messages,
@@ -38,7 +40,8 @@ store's forward mark is not read yet), and the rig's own sends are never filed.
 
 Config: `$REGATTA_CONFIG/whatsapp-rig/config.json` (by default `.config/regatta` in the home folder):
   {"ideas": {"inbox": "<a Sparks inbox>", "chats": ["self"], "prefix": "idea:"},
-   "send": {"road": "intent", "unattended_to": ["<a chat's name or #N>"]}}
+   "send": {"road": "intent", "unattended_to": ["<a chat's name or #N>"],
+            "groups": ["<a group's name, #N or …@g.us id>"]}}
 `chats` names chats whose every own message is an idea ("self" is the chat with yourself);
 `prefix` makes an own message in any chat an idea, the prefix cut. State (the ideas cursor):
 `$REGATTA_STATE/whatsapp-rig/` (by default `.local/state/regatta` in the home folder).
@@ -70,6 +73,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.parse
 import uuid
 import xml.parsers.expat
@@ -92,7 +96,7 @@ BOOK_NEEDS = {"ZWAADDRESSBOOKCONTACT": ["ZLID", "ZWHATSAPPID"]}  # ContactsV2, r
 OWN_KEYS = ("OwnJabberID", "lid")  # the app's preferences: the owner's number id and private id
 ROADS = ("intent", "keys")
 SELF_SHORTCUT = "whatsapp-rig self"  # text in; sends to the owner's own number, which it holds
-SEND_SHORTCUT = "whatsapp-rig send"  # a JSON dictionary {to, text} in; `to` is a number in text
+SEND_SHORTCUT = "whatsapp-rig send"  # a JSON dictionary {to, text} in; `to` is a number, or a group's name, in text
 MAKE_SHORTCUTS = "whatsapp-rig install --shortcuts"  # writes both, unsigned, into a private temp folder
 # the app the shortcuts' Send Message action names: WhatsApp Desktop's bundle and its signing team
 APP_DEFINITION = {"BundleIdentifier": "net.whatsapp.WhatsApp", "Name": "WhatsApp", "TeamIdentifier": "57T9237FN3"}
@@ -854,6 +858,38 @@ def check_readiness(ctx=None):
     except Refused as e:
         print("FAIL  %s" % e)
         ok = False
+    try:
+        # named, as above; a name the intent could not resolve alone fails here, before any send
+        states = {c["id"]: st for c, st, _r in book_listing(s, ctx)} if ctx else {}
+        groups, unresolved = named_groups(s, {i for i, st in states.items() if st == "hidden"})
+        rows, off_book = [], []
+        for c in s.chats():
+            # a chat another scope's book holds reads as absent here, as in `chats`, `read` and `send`
+            if c["id"] in groups and states.get(c["id"]) != "hidden":
+                try:
+                    group_recipient(s, c)
+                except Refused as e:
+                    # judged on its own, as a send is: one group's refusal hides no other's row
+                    print("FAIL  %s" % e)
+                    ok = False
+                    continue
+                rows.append("#%d %s" % (c["id"], c["name"]))
+                if ctx and states.get(c["id"]) != "listed":
+                    off_book.append(c)
+        print("ok    group sends: %s" % ("%s (send.groups, the intent road)" % ", ".join(rows) if rows
+                                        else "none (a group is sent to only where send.groups names it)"))
+        for why in unresolved:
+            # a hidden chat's entry and a missing one's read alike; neither holds the other groups
+            print("owed  %s: it sends to nothing until it does" % why)
+        for c in off_book:
+            print("owed  #%d %s is not on the comms book, so a send to it is refused: %s"
+                  % (c["id"], c["name"], book_remedy(ctx, c)))
+        if rows and send_road() != "intent":
+            print("FAIL  send.groups names a group, and the keys road reaches none: `send.road: intent`")
+            ok = False
+    except Refused as e:
+        print("FAIL  %s" % e)
+        ok = False
     ideas = config().get("ideas") or {}
     if ideas:
         inbox = Path(str(ideas.get("inbox", ""))).expanduser()
@@ -863,6 +899,34 @@ def check_readiness(ctx=None):
     else:
         print("owed  the ideas intake: no ideas in the config")
     return 0 if ok else 1
+
+
+def book_remedy(ctx: tuple, chat: dict) -> str:
+    """Why the book lists no contact for a named group, and the way out. Under the book a send needs a
+    listed chat, and a group lists only by a contact whose whatsapp handle is the group's name: comms'
+    `kind: group` contact, whose handle is a `group:` id, matches no WhatsApp chat yet, and comms refuses
+    to add a person contact under the name such a group contact holds."""
+    lib, caller, book, _acct = ctx
+    seen = [r for r in book["contacts"] if lib.sees(caller, r)]
+    key = lib.comms_state.name_key(chat["name"])
+    if any(r.get("kind") == "group" and lib.comms_state.name_key(r["name"]) == key for r in seen):
+        return ("the comms contact of that name is a group, whose `group:` handle matches no WhatsApp chat; "
+                "give the chat a contact whose whatsapp handle is the group's name under another name (by hand "
+                "in the book), or remove the group contact (comms contact remove; its other handles go with it)")
+    if lib._bad_label_text(chat["name"]):
+        # comms refuses such a name as a contact's name and closes it as a whatsapp handle
+        return ("its name reads to comms as a number or an address, so no contact can list it: rename the "
+                "group in WhatsApp (an entry by #N or id keeps naming it)")
+    holders = [r for r in seen if "whatsapp" in r["handles"]
+               and lib._same_handle("whatsapp", r["handles"]["whatsapp"], chat["name"])]
+    if len(holders) > 1:
+        return "%d contacts hold its name as their whatsapp handle, and a listed chat needs one: keep one" % len(holders)
+    namesakes = [r for r in seen if "whatsapp" in r["handles"] and lib.comms_state.name_key(r["name"]) == key]
+    if namesakes and not holders:
+        # comms adds no second whatsapp handle to a contact, so the add below would be refused
+        return ("the comms contact %r has a whatsapp handle for another chat; set its handle to the group's "
+                "name by hand in the book, or give the group a contact under another name" % namesakes[0]["name"])
+    return "comms contact add \"<the group's name>\" --channel whatsapp"
 
 
 def check_road(app: Path) -> bool:
@@ -1044,8 +1108,8 @@ def _workflow(actions: list) -> dict:
 def shortcut_docs(number: str) -> dict:
     """The two shortcuts by name. `whatsapp-rig self`: Get Text from Input, a Text holding the own
     number, Send Message through WhatsApp. `whatsapp-rig send`: Get Dictionary from Input, the values
-    for `to` and `text`, Send Message. The recipient is a number in text; WhatsApp's extension
-    resolves it (S1)."""
+    for `to` and `text`, Send Message. The recipient is a number in text, or a named group's name;
+    WhatsApp's extension resolves it (S1 for a number; a group's name is proved by its first send)."""
     ext = {"Type": "ExtensionInput"}
     t, n = _uid(), _uid()
     selfs = _workflow([
@@ -1136,8 +1200,9 @@ def cmd_send(a):
         proof_jids = set(s.own_jids())
     else:
         if chat["kind"] == "group":
-            # neither road reaches a group: the link has none, and the intent's group case is unproved
-            raise Refused("#%d is a group: whatsapp-rig sends to a person only" % chat["id"])
+            # Only a group the owner names in `send.groups` (the owner, 2026-12-13: a team follows a
+            # thread a one-to-one message hides); every other group stays refused, as before.
+            return send_group(a, s, chat, text)
         if chat["kind"] not in ("person", "person (private id)", "self"):
             raise Refused("#%d is a chat of kind %s: whatsapp-rig sends to a person only" % (chat["id"], chat["kind"]))
         who = unattended()
@@ -1157,7 +1222,91 @@ def cmd_send(a):
     return send_keys(a, s, text, number, label, proof_jids)
 
 
-def send_intent(a, s, text, number, label, proof_jids):
+def hidden_ids(s: "Store", ctx) -> set:
+    """The chats another scope's book holds (none without the book): they read as absent to this caller."""
+    return {c["id"] for c, st, _r in book_listing(s, ctx) if st == "hidden"} if ctx else set()
+
+
+def named_groups(s: "Store", hidden: set = frozenset()) -> tuple:
+    """({chat row: the entry naming it}, [why each entry that does not resolve]) for the groups
+    `send.groups` names, by its name, its `#N` or its jid (`…@g.us`, which a re-link does not renumber).
+    Each entry is judged on its own: one that resolves to no single chat authorizes nothing and holds no
+    other. A `hidden` chat (another scope's book holds it) is matched by no entry, so its entry reads as a
+    missing chat's, never naming its row or kind. A list that is no list, or an entry naming a chat that is
+    no group, refuses the whole list."""
+    names = (config().get("send") or {}).get("groups", [])
+    if not isinstance(names, list):
+        raise Refused("send.groups is a list of group names, #N or group ids")
+    chats = [c for c in s.chats() if c["id"] not in hidden]
+    out, unresolved = {}, []
+    for ref in names:
+        ref = str(ref)
+        m = re.fullmatch(r"#(\d+)", ref.strip())
+        if ref.strip().endswith("@g.us"):
+            hit = [c for c in chats if c["jid"] == ref.strip()]
+            why = "no chat with that id"
+        elif m:
+            hit = [c for c in chats if c["id"] == int(m.group(1))]
+            why = "no chat %s" % ref.strip()
+        else:  # as Store.chat matches a name: exact first, then case folded
+            hit = [c for c in chats if c["name"] == ref] or [c for c in chats if c["name"].casefold() == ref.casefold()]
+            why = "no chat named %r" % ref
+        if len(hit) > 1:
+            why = "%d chats are named %r: name one by its id (%s)" % (len(hit), ref, ", ".join("#%d" % c["id"] for c in hit))
+        if len(hit) != 1:
+            unresolved.append("send.groups' %r does not resolve (%s)" % (ref, why))
+            continue
+        chat = hit[0]
+        if chat["kind"] != "group":
+            raise Refused("send.groups' %r names #%d, a chat of kind %s, not a group" % (ref, chat["id"], chat["kind"]))
+        out[chat["id"]] = ref
+    return out, unresolved
+
+
+def handle_key(name: str) -> str:
+    """A chat name as comms keys a messenger handle (format characters dropped, NFC, spaces collapsed, case
+    folded; comms_state.messenger_handle_key, which it must match): two names one key gives are one name to
+    a resolver too."""
+    cleaned = "".join(ch for ch in name if unicodedata.category(ch) != "Cf")
+    return " ".join(unicodedata.normalize("NFC", cleaned).split()).casefold()
+
+
+def group_recipient(s: "Store", chat: dict) -> str:
+    """The name the intent is handed for a group: the group's own name, as WhatsApp shows it. A name
+    another chat shares (by `handle_key`, any kind), one the store has none for, and one shaped like a
+    number (the `send` shortcut's `to` is otherwise a number) are refused: the intent resolves a name,
+    and a twin could take the message."""
+    name = chat["name"]
+    if not name.strip() or name in PLACEHOLDERS or PHONE_SHAPED.fullmatch(name):
+        raise Refused("#%d has no name the intent can resolve: rename the group in WhatsApp first" % chat["id"])
+    twins = [c for c in s.chats() if c["id"] != chat["id"] and handle_key(c["name"]) == handle_key(name)]
+    if twins:
+        raise Refused("#%d's name %r is shared with %s: the intent resolves a name, so rename one first"
+                      % (chat["id"], name, ", ".join("#%d (%s)" % (c["id"], c["kind"]) for c in twins)))
+    return name
+
+
+def send_group(a: argparse.Namespace, s: "Store", chat: dict, text: str) -> int:
+    """A group `send.groups` names, by the intent road only, proved under the group's own jid."""
+    named, unresolved = named_groups(s, hidden_ids(s, a.book))
+    if chat["id"] not in named:
+        raise Refused("#%d is a group that send.groups does not name: whatsapp-rig sends to a person, "
+                      "or to a group the owner names there%s" % (chat["id"], "".join("; " + w for w in unresolved)))
+    who = unattended()
+    if who and not a.book and chat["id"] not in unattended_chats(s):
+        # the same gate as a person's: naming a group to send to never makes it a headless send's
+        raise Refused("an unattended caller (%s) sends only to yourself or to a chat send.unattended_to "
+                      "names; #%d is not one" % (who, chat["id"]))
+    if a.road != "intent":
+        # the send link takes a phone number only: no link opens a group with a text in its box
+        raise Refused("the keys road reaches no group (its link takes a number): a group is sent to by "
+                      "`send.road: intent`")
+    label = "#%d %s (group)" % (chat["id"], chat["name"])
+    # the proof looks under the group's jid alone: a row in a person's chat is a misroute
+    return send_intent(a, s, text, group_recipient(s, chat), label, {chat["jid"]}, group=True)
+
+
+def send_intent(a, s, text, number, label, proof_jids, group=False):
     """WhatsApp's own Siri intent, through a shortcut: no window, no key, no Accessibility."""
     if not appex_ok(app_path()):
         # an app update that drops the extension: refuse by name, never a silent fall back to keys
@@ -1168,6 +1317,12 @@ def send_intent(a, s, text, number, label, proof_jids):
         raise Refused("no shortcut named %r on this Mac: make it with `%s`, then send again"
                       % (name, MAKE_SHORTCUTS))
     if a.dry_run:
+        if group:
+            # the text too: a group is many people, so its dry run shows exactly what they would read
+            print("would send to %s, %d characters, by WhatsApp's intent (the shortcut %r, to the group's name):"
+                  % (label, len(text), name))
+            print(text)
+            return 0
         print("would send to %s, %d characters, by WhatsApp's intent (the shortcut %r)" % (label, len(text), name))
         return 0
     # every wait read before anything acts (the app's start, the run): a seam that does not parse,
@@ -1605,7 +1760,7 @@ def main(argv=None):
     s = ws.add_parser("send")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--self", action="store_true")
-    g.add_argument("--to", help="a person's chat by name or #N")
+    g.add_argument("--to", help="a person's chat, or a group send.groups names, by name or #N")
     s.add_argument("text")
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--no-verify", action="store_true")
