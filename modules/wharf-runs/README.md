@@ -72,8 +72,10 @@ and park's receipt. An older vendor receipt without those fields keeps the cap p
 A Claude build's cap does the same through its supervisor: dispatch reads park's receipt from `build-review show`
 and passes it as `dispatch-queue ended --cap-park`, and the settle takes the recorded `--next` only where that
 session put it between the loop's cap end and park's record (`park_wrote_next`); else the cap parks for a person.
-A Claude build's cap whose last round left no real finding, every one recorded fixed, with its check green on the code
-still at HEAD and no UNVERIFIABLE S1 from any round, takes park's land road instead: no fix round and no question, a
+A Claude build's cap reached in full (as many rounds as the loop's cap allows; a cap ended early takes the fix round)
+whose last round left no real finding, every one recorded fixed and each recorded fix showing in the code since the
+commit its review read (`fix_slice`), with its check green on the code still at HEAD and no UNVERIFIABLE S1 from any
+round, takes park's land road instead, the narrow round on or off: no fix round and no question, a
 `land` on the round ref (a standing split kept, as a build clean keeps it) and the record's `landed` lifting gate's cap
 hold, and the run marks the brief's steps done, then goes on to the next step as after a clean end, else hands over as
 on a Redesign? answered land as is; /finish's own review reads the last round's fixes. A vendor's cap keeps the fix

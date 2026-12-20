@@ -4232,21 +4232,32 @@ for park_case in codex agy empty claude unknown antigravity padded principal-wor
 done
 # The land road (park-land-on-green, the owner 2026-12-19): a capped loop whose last round left no real finding with its
 # check green goes to its landing, with no fix round and no question (PR 1196 sat parked with 0 left and a green check)
-pkland() {   # NAME SESSION FIXED CHECK: a worktree whose one round found 2 real, fixed FIXED, then the cap's end
-  pkrepo "$1"
+# Its loops read their review from a gate line and fix in a commit after it (park_lands' fix_slice), under a cap of 1,
+# so each one-round loop reaches its cap (park_lands' cap test; a case below caps early); the narrow round is off here,
+# and its own case below lands with it on
+export REVIEW_GATE_LOG="$T/log/rg-parkland.jsonl"; PNK="$(cfg_own wharf-runs/build-review-narrow)"; printf 'off\n' > "$PNK"
+printf '1\n' > "$K"
+pkrg() {   # WORKTREE: a build review-gate line whose head is the worktree's HEAD, the commit the round's review read
+  python3 -c 'import json, sys, time; print(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "project": "repo", "branch": sys.argv[1], "phase": "build", "head": sys.argv[2]}))' \
+    "$(git -C "$1" rev-parse --abbrev-ref HEAD)" "$(git -C "$1" rev-parse HEAD)" >> "$REVIEW_GATE_LOG"; }
+pkfix() { printf 'x = 3\n' > "$1/a.py"; git -C "$1" commit -qam "the round's fix"; }   # WORKTREE: the fix after the review
+pkland() {   # NAME SESSION FIXED CHECK: a worktree whose one round's review read its work, found 2 real, fixed FIXED in a commit, then the cap's end
+  pkrepo "$1"; pkrg "$T/wt-$1"; pkfix "$T/wt-$1"
   CLAUDE_CODE_SESSION_ID="$2" br round "$T/wt-$1" --verdicts "$(vf 2)" --fixed "$3" --check "$4" >/dev/null
   CLAUDE_CODE_SESSION_ID="$2" br end "$T/wt-$1" --outcome cap >/dev/null; }
 pkcalls() { printf '%s %s' "$(cat "$PK/dispatch.calls" 2>/dev/null | wc -l | tr -d ' ')" "$(cat "$PK/ask.calls" 2>/dev/null | wc -l | tr -d ' ')"; }
-pkland capland pl1 2 green; WL="$T/wt-capland"; BL=claude/laptop/2026-11-20-capland; RL="$(git -C "$WL" rev-parse --absolute-git-dir)/claude/build-review.json"
-c0=$(pkcalls); h0=$(git -C "$WL" rev-parse HEAD); b0=$(cat "$WL/docs/handoff/2026-11-20-capland.md")
+pkland parkland pl1 2 green; WL="$T/wt-parkland"; BL=claude/laptop/2026-11-20-parkland; RL="$(git -C "$WL" rev-parse --absolute-git-dir)/claude/build-review.json"
+check "$(js "$RL" 'd["rounds"][-1]["reviewed"] == d["rounds"][-1]["tip"], bool(d["rounds"][-1]["reviewed"])')" "(False, True)" \
+  "a land case's round: its review read a commit, its fix the one after"
+c0=$(pkcalls); h0=$(git -C "$WL" rev-parse HEAD); b0=$(cat "$WL/docs/handoff/2026-11-20-parkland.md")
 out=$(CLAUDE_CODE_SESSION_ID=pl1 br gate "$WL" --session pl1); check "$?" "1" "a capped loop with nothing left, before its park: gate still refuses the cap"
 out=$(CLAUDE_CODE_SESSION_ID=pl1 br park "$WL" --dry); check "$?" "0" "nothing left, check green: --dry exits 0"
 has "$out" "would land: the capped loop's last round (1) left no real finding and its check was green" "  naming the land road"
 out=$(CLAUDE_CODE_SESSION_ID=pl1 br park "$WL"); check "$?" "0" "nothing left, check green: the park exits 0"
 check "$(pkcalls)" "$c0" "  no fix round dispatched and no D-item relayed"
 check "$(git -C "$WL" rev-parse HEAD)" "$h0" "  no commit on the branch"
-check "$(cat "$WL/docs/handoff/2026-11-20-capland.md")" "$b0" "  the brief unchanged: no Build fix round section, no Cap park item"
-check "$(git -C "$WL" log -1 --format=%B "refs/build-review/$BL" | grep '^Build-review:')" "Build-review: land session=pl1 by=park steps=S1 doc=docs/handoff/2026-11-20-capland.md" "  a land on the round ref: the park budget restarts and the step's count ends (its plan absent, the brief stands as its doc, as clean_steps writes it)"
+check "$(cat "$WL/docs/handoff/2026-11-20-parkland.md")" "$b0" "  the brief unchanged: no Build fix round section, no Cap park item"
+check "$(git -C "$WL" log -1 --format=%B "refs/build-review/$BL" | grep '^Build-review:')" "Build-review: land session=pl1 by=park steps=S1 doc=docs/handoff/2026-11-20-parkland.md" "  a land on the round ref: the park budget restarts and the step's count ends (its plan absent, the brief stands as its doc, as clean_steps writes it)"
 check "$(js "$RL" 'd["parked"]["road"], d["landed"] == d["ended"]')" "('land', True)" "  the record keeps the land road and its landed end"
 has "$out" "build-review: parked (land) at " "  saying the road"
 last=$(printf '%s\n' "$out" | tail -1)
@@ -4270,7 +4281,7 @@ python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["rounds"][-1].
 out=$(CLAUDE_CODE_SESSION_ID=pln br park "$T/wt-caplandnone" --dry); has "$out" "would dispatch a fix round" "a last round whose left does not read: --dry names the fix round"
 out=$(CLAUDE_CODE_SESSION_ID=pln br park "$T/wt-caplandnone"); check "$?" "0" "  and the park exits 0"
 check "$(pkcalls) $(js "$RN" 'd["parked"]["road"]')" "$(( ${c0% *} + 1 )) ${c0#* } fix-round" "  dispatching a fix round, never landing"
-pkrepo caplandvendor; WLV="$T/wt-caplandvendor"
+pkrepo caplandvendor; WLV="$T/wt-caplandvendor"; pkrg "$WLV"; pkfix "$WLV"   # every guard before the vendor's met
 REGATTA_BUILD_AGENT=codex CLAUDE_CODE_SESSION_ID=plv br round "$WLV" --verdicts "$(vf 2)" --fixed 2 --check green >/dev/null
 REGATTA_BUILD_AGENT=codex CLAUDE_CODE_SESSION_ID=plv br end "$WLV" --outcome cap >/dev/null
 out=$(REGATTA_BUILD_AGENT=codex CLAUDE_CODE_SESSION_ID=plv br park "$WLV"); check "$?" "0" "a vendor's cap with nothing left: exit 0"
@@ -4293,16 +4304,20 @@ pc=$(printf 'Build fix round 1 dispatched after the cap\n\nBuild-review: park 1 
 git -C "$WLC" update-ref "refs/build-review/$BLC" "$pc"
 out=$(CLAUDE_CODE_SESSION_ID=plc br park "$WLC" --dry); check "$?" "0" "nothing left, check green, a park this session counted unrecorded: --dry exits 0"
 has "$out" "would ask: an earlier park of this session counted fix round 1" "  it asks, never lands past a round that may be queued"
-# an earlier round's UNVERIFIABLE S1: no later review re-verifies it, so a clean last round does not land
+# an earlier round's UNVERIFIABLE S1: no later review re-verifies it, so a clean last round does not land (a cap of 2,
+# both rounds run; the last one's review is a gate line and its fix a commit, so the S1 test alone refuses it)
+printf '2\n' > "$K"
 pkrepo caplands1; WLS="$T/wt-caplands1"; s1f="$T/vf-s1-$RANDOM"
 { cat "$(vf 2)"; printf 'b.py:1 — [S1] a theory\nverdict: UNVERIFIABLE\nevidence: none shown\n'; } > "$s1f"
 CLAUDE_CODE_SESSION_ID=pls br round "$WLS" --verdicts "$s1f" --fixed 2 --check green >/dev/null
+pkrg "$WLS"; pkfix "$WLS"
 CLAUDE_CODE_SESSION_ID=pls br round "$WLS" --verdicts "$(vf 1)" --fixed 1 --check green >/dev/null
 CLAUDE_CODE_SESSION_ID=pls br end "$WLS" --outcome cap >/dev/null
 check "$(js "$(git -C "$WLS" rev-parse --absolute-git-dir)/claude/build-review.json" '[r.get("open_s1") for r in d["rounds"]], d["rounds"][-1]["left"]')" "([1, 0], 0)" \
   "an S1 left UNVERIFIABLE in round 1, round 2 left nothing"
 out=$(CLAUDE_CODE_SESSION_ID=pls br park "$WLS" --dry); lacks "$out" "would land" "  never the land road: any round's S1 holds it"
 has "$out" "would dispatch a fix round" "  the fix round, as before"
+printf '1\n' > "$K"
 # code committed after the green round: its green is stale, so no land; prose after it (a doc) still lands
 pkland caplandmoved plm 2 green; WLM="$T/wt-caplandmoved"
 printf 'x = 2\n' > "$WLM/a.py"; git -C "$WLM" commit -qam "code past the green round"
@@ -4323,11 +4338,45 @@ pkland caplandnarrow plw 2 green; RW="$(git -C "$T/wt-caplandnarrow" rev-parse -
 # fixed left as recorded (2), so the narrow test alone refuses it
 python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["rounds"][-1]["narrow"] = {"from": "a", "to": "b"}; json.dump(d, open(sys.argv[1], "w"))' "$RW"
 out=$(CLAUDE_CODE_SESSION_ID=plw br park "$T/wt-caplandnarrow" --dry); lacks "$out" "would land" "a narrow last round that confirmed 2: never the land road"
+# --fixed is the builder's word (round 17's review): a fix the code does not show, or a review no gate line names, never lands
+pkrepo caplandnofix; WLN="$T/wt-caplandnofix"; pkrg "$WLN"; git -C "$WLN" commit -q --allow-empty -m "a fix that changes nothing"
+CLAUDE_CODE_SESSION_ID=plx br round "$WLN" --verdicts "$(vf 2)" --fixed 2 --check green >/dev/null
+CLAUDE_CODE_SESSION_ID=plx br end "$WLN" --outcome cap >/dev/null
+check "$(js "$(git -C "$WLN" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["rounds"][-1]["fixed"], d["rounds"][-1]["left"], d["rounds"][-1]["reviewed"] == d["rounds"][-1]["tip"]')" "(2, 0, False)" \
+  "a round that says it fixed 2 and left none, its only commit since its review an empty one"
+out=$(CLAUDE_CODE_SESSION_ID=plx br park "$WLN" --dry); lacks "$out" "would land" "  never the land road: the fix changed nothing since its review read"
+has "$out" "would dispatch a fix round" "  the fix round, as before, whose brief holds the findings"
+pkrepo caplandnogate; WLG="$T/wt-caplandnogate"; pkfix "$WLG"
+CLAUDE_CODE_SESSION_ID=plg br round "$WLG" --verdicts "$(vf 2)" --fixed 2 --check green >/dev/null
+CLAUDE_CODE_SESSION_ID=plg br end "$WLG" --outcome cap >/dev/null
+check "$(js "$(git -C "$WLG" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["rounds"][-1]["reviewed"]')" "None" "a round no review-gate line names"
+out=$(CLAUDE_CODE_SESSION_ID=plg br park "$WLG" --dry); lacks "$out" "would land" "  never the land road: no commit shows what its review read, so no fix shows"
+# the narrow round on (its default): a cap of 1 reached, its fix in code and green, lands. The narrow round the run did
+# not take cannot run once the loop ended cap (round 18's review), so /finish's review reads the fixes, as with it off
+rm -f "$PNK"; pkland caplandnarrowon plo 2 green; WLO="$T/wt-caplandnarrowon"; RO="$(git -C "$WLO" rev-parse --absolute-git-dir)/claude/build-review.json"
+out=$(CLAUDE_CODE_SESSION_ID=plo br park "$WLO" --dry); has "$out" "would land" "the narrow round on, the cap reached: the land road"
+printf '2\n' > "$K"
+out=$(CLAUDE_CODE_SESSION_ID=plo br park "$WLO" --dry); lacks "$out" "would land" "  the same loop under a cap of 2, one round run: never the land road"
+has "$out" "would dispatch a fix round" "    the fix round, whose loop reads the fixes"
+printf '1\n' > "$K"; c0=$(pkcalls)
+out=$(CLAUDE_CODE_SESSION_ID=plo br park "$WLO"); check "$?" "0" "  back under a cap of 1: the park exits 0"
+check "$(pkcalls) $(js "$RO" 'd["parked"]["road"], d["landed"] == d["ended"]')" "$c0 ('land', True)" "    and lands, no fix round dispatched"
+printf 'off\n' > "$PNK"
+# an end cap below the cap (round 18's code review): the rounds it still had would have read its fixes, so it never lands
+printf '2\n' > "$K"; pkland caplandearly ple 2 green; WLE="$T/wt-caplandearly"; BLE=claude/laptop/2026-11-20-caplandearly; c0=$(pkcalls)
+check "$(js "$(git -C "$WLE" rev-parse --absolute-git-dir)/claude/build-review.json" 'len(d["rounds"]), d["outcome"], d["rounds"][-1]["left"]')" "(1, 'cap', 0)" \
+  "a loop ended cap after 1 round of a cap of 2, nothing left, check green"
+out=$(CLAUDE_CODE_SESSION_ID=ple br park "$WLE"); check "$?" "0" "  its park exits 0"
+check "$(pkcalls) $(js "$(git -C "$WLE" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["parked"]["road"], "landed" in d')" \
+  "$(( ${c0% *} + 1 )) ${c0#* } ('fix-round', False)" "  a fix round dispatched, never the land road"
+check "$(git -C "$WLE" log --format=%B "refs/build-review/$BLE" | grep -c '^Build-review: land ')" "0" "  and no land on the round ref"
+printf '1\n' > "$K"
 # a split this step's fix round lands under keeps standing: the land carries the step and its doc, as a build clean does
 pkrepo caplandsplit; WLT="$T/wt-caplandsplit"; BLT=claude/laptop/2026-11-20-caplandsplit
 printf '# plan\n## S1\n' > "$WLT/docs/plan.md"; git -C "$WLT" add docs; git -C "$WLT" commit -qm "the plan the brief names"
 sp=$(printf 'Review loop: land and split\n\nBuild-review: split session=old from=S1 doc=docs/plan.md\n' | git -C "$WLT" commit-tree "$ET")
 git -C "$WLT" update-ref "refs/build-review/$BLT" "$sp"
+pkrg "$WLT"; pkfix "$WLT"
 CLAUDE_CODE_SESSION_ID=plt br round "$WLT" --verdicts "$(vf 2)" --fixed 2 --check green >/dev/null
 CLAUDE_CODE_SESSION_ID=plt br end "$WLT" --outcome cap >/dev/null
 out=$(CLAUDE_CODE_SESSION_ID=plt br park "$WLT"); check "$?" "0" "a capped fix round of a split's own step: the park exits 0"
@@ -4351,14 +4400,22 @@ has "$out" "the land was not recorded on the round ref" "  naming it"
 check "$(js "$(git -C "$WLF" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["parked"]["road"], "landed" in d')" "('ask', False)" "  taking the other roads, never a landed end"
 rm -f "$T/repo/.git/refs/build-review/$BLF.lock"
 pkland caplandnosave plk 2 green; WLK="$T/wt-caplandnosave"; BLK=claude/laptop/2026-11-20-caplandnosave
-RK="$(git -C "$WLK" rev-parse --absolute-git-dir)/claude/build-review.json"; mkdir "$RK.tmp"
+# an origin, so what reaches it is read too: nothing before the record saves (round 17's review)
+PKO="$T/caplandnosave-origin.git"; git init -q --bare "$PKO"; git -C "$T/repo" remote add origin "$PKO"
+RK="$(git -C "$WLK" rev-parse --absolute-git-dir)/claude/build-review.json"; mkdir "$RK.tmp"; k0=$(git -C "$WLK" rev-parse "refs/build-review/$BLK")
 out=$(CLAUDE_CODE_SESSION_ID=plk br park "$WLK"); check "$?" "2" "a record that will not save after the land: exit 2"
 has "$out" "the record did not save" "  saying so"
-check "$(git -C "$WLK" log --format=%B "refs/build-review/$BLK" | grep -c '^Build-review: land ') $(js "$RK" '"parked" in d, "landed" in d')" "1 (False, False)" \
-  "  the land stands on the round ref, the record unchanged"
+has "$out" "the land is withdrawn" "  and the land taken back off the round ref"
+check "$(git -C "$WLK" rev-parse "refs/build-review/$BLK") $(js "$RK" '"parked" in d, "landed" in d')" "$k0 (False, False)" \
+  "  the round ref back at its tip before the land, the record unchanged: nothing written"
+check "$(git -C "$PKO" log --format=%B "refs/build-review/$BLK" 2>/dev/null | grep -c '^Build-review: land ')" "0" "  and no land on origin"
 rmdir "$RK.tmp"
 out=$(CLAUDE_CODE_SESSION_ID=plk br park "$WLK"); check "$?" "0" "  a second park: exit 0"
 check "$(js "$RK" 'd["parked"]["road"], d["landed"] == d["ended"]')" "('land', True)" "  and it lands"
+check "$(git -C "$WLK" log --format=%B "refs/build-review/$BLK" | grep -c '^Build-review: land ') $(git -C "$PKO" log --format=%B "refs/build-review/$BLK" | grep -c '^Build-review: land ')" "1 1" \
+  "  its one land on the round ref, pushed to origin once the record saved"
+git -C "$T/repo" remote remove origin
+rm -f "$PNK"; unset REVIEW_GATE_LOG; printf '5\n' > "$K"
 # Progress is measured between final reviews of capped loops, not within one loop, from left, or as a sum.
 pkrepo capprogress; WP="$T/wt-capprogress"; BP=claude/laptop/2026-11-20-capprogress
 capped_count() {   # WORKTREE SESSION FOUND FIXED

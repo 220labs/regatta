@@ -1390,6 +1390,10 @@ def narrow_paths(wt, base, frm, to):
     return sorted(names), True
 
 
+# fix_slice's refusal when a capped round's fix tip holds none of the branch's code past the commit its review read
+UNFIXED = "the capped round's fix changed nothing since its review read"
+
+
 def narrow_grant(wt, d, repo, phase):
     """(grant, None) when the loop may run its one narrow round now, else (None, why): the header's narrow round. d is
     this session's record, before the narrow round is recorded. grant: {round, from, to, ancestor, main_moved, paths}."""
@@ -1447,18 +1451,27 @@ def narrow_grant(wt, d, repo, phase):
     to = git(wt, "rev-parse", "HEAD") or ""
     if not to:
         return None, "git cannot read HEAD"
+    paths, main_moved, why = fix_slice(wt, base, frm, to)
+    if why:
+        return None, why + (": no fix to narrow onto" if why.startswith(UNFIXED) else "")
+    return {"round": len(rounds) + 1, "from": frm, "to": to, "ancestor": ancestor(wt, frm, to),
+            "main_moved": main_moved, "paths": paths, "base": base, "findings": fixed_findings(last)}, None
+
+
+def fix_slice(wt, base, frm, to):
+    """(paths, main_moved, None) for the branch's own change from frm, the commit a capped round's review read, to to,
+    its fix tip (narrow_paths' slice), else (None, None, why): a fix that changed nothing since its review read leaves
+    a slice nobody can review, so the finding was never fixed; a clean narrow round over it would land it (the round-1
+    verifier's finding), and so would park's land road on a round that recorded it fixed (park_lands)."""
     paths, main_moved = narrow_paths(wt, base, frm, to)
-    # a fix that changed nothing since the capped round's review read frm leaves a slice nobody can review: the finding
-    # was never fixed, and a clean narrow round over it would land it (the round-1 verifier's finding)
     empty = subprocess.run(["git", "--literal-pathspecs", "-C", str(wt), "diff", "--quiet", frm, to,
                             *(["--", *paths] if paths else [])],
                            capture_output=True)
     if empty.returncode == 0 or (paths is not None and not paths):
-        return None, "the capped round's fix changed nothing since its review read %s: no fix to narrow onto" % frm[:9]
+        return None, None, "%s %s" % (UNFIXED, frm[:9])
     if empty.returncode != 1:
-        return None, "git could not diff %s against %s" % (frm[:9], to[:9])
-    return {"round": len(rounds) + 1, "from": frm, "to": to, "ancestor": ancestor(wt, frm, to),
-            "main_moved": main_moved, "paths": paths, "base": base, "findings": fixed_findings(last)}, None
+        return None, None, "git could not diff %s against %s" % (frm[:9], to[:9])
+    return paths, main_moved, None
 
 
 def cap_action_judge(wt, d, repo, phase, mode=None):
@@ -7066,16 +7079,17 @@ def green_run(summary: str) -> tuple:
     return meta["head"], ""
 
 
-def withdraw_clean(wt: str, branch: str, judged: str, sha: str) -> str:
-    """`checked`'s clean commit SHA, written but not pushed, taken back off the round ref (compare-and-swap onto JUDGED,
-    the tip it was written on; "" deletes the ref), so a record that stays reviewed never sits beside a ref that says
-    the step ended clean (S1's landing review). What happened, in words."""
+def withdraw_clean(wt: str, branch: str, judged: str, sha: str, what: str = "clean commit", by: str = "checked") -> str:
+    """`checked`'s clean commit SHA (park_land's land: WHAT "land", BY "park land"), written but not pushed, taken back
+    off the round ref (compare-and-swap onto JUDGED, the tip it was written on; "" deletes the ref), so a record that
+    stays reviewed (or capped) never sits beside a ref that says the step ended (S1's landing review). What happened,
+    in words."""
     ref = round_ref(branch)
-    undo = ["update-ref", "-m", "build-review: checked withdrawn", ref, judged, sha] if judged else \
+    undo = ["update-ref", "-m", "build-review: %s withdrawn" % by, ref, judged, sha] if judged else \
         ["update-ref", "-d", ref, sha]
     if ref and sha and git(wt, *undo) is not None:
-        return "the clean commit is withdrawn"
-    return "the clean commit %s stays on the round ref, something was built on it" % (sha or "?")[:9]
+        return "the %s is withdrawn" % what
+    return "the %s %s stays on the round ref, something was built on it" % (what, (sha or "?")[:9])
 
 
 def checked_verb(wt: str, path: Path, branch: str, repo: str, d: dict, phase: str, summary: str) -> int:
@@ -7207,24 +7221,41 @@ def park_handover(p):
 
 
 def park_lands(wt, d, branch, repo, last):
-    """Why the capped loop goes to its landing (park's land road), else None for park's other roads: the loop's last
-    round left no real finding (`left` an int 0, never an unread count) and recorded every one fixed (`fixed` at least
-    its found and at_bar, docs_only_end's test: `round` takes --left unchecked, and a narrow round fixes nothing by
-    rule, so one that confirmed a finding never lands), with its check green on the code at HEAD (branch_moved False
-    from that round's tip, prose_since's test: a restored brief may follow it, code may not); no round of the loop left
-    an S1 its verifier called UNVERIFIABLE (no later review re-verifies it, as covers reads them); the build is Claude's
-    (a vendor's run ends `cap` whatever park does, and its queue settle parks a cap for a person: run-vendor has no
-    hand-over after park); and no armed hit stands on the round ref, which the `land` trailer would answer as the
-    owner's land as is (ANSWERS_HIT). Read after parks_since synced the ref."""
+    """Why the capped loop goes to its landing (park's land road), else None for park's other roads: the loop reached
+    its cap (as many rounds as loop_cap allows, `end`'s at_cap: a loop ended cap below it lands nothing, as the rounds
+    it still had would have reviewed its fixes, and takes park's fix round); its last round left no real finding (`left`
+    an int 0, never an unread count) and recorded every one fixed (`fixed` at least its found and at_bar,
+    docs_only_end's test: `round` takes --left unchecked, and a narrow round fixes nothing by rule, so one that
+    confirmed a finding never lands), with its check green on the code at HEAD (branch_moved False from that round's
+    tip, prose_since's test: a restored brief may follow it, code may not); a round that recorded a fix shows one in its
+    code since its review read (fix_slice), which /finish's own review then reads, as on a host with the narrow round
+    off (an offered narrow round the run skipped cannot run after `end --outcome cap`: `narrow` and `round` refuse an
+    ended loop, so it holds no land); no round of the loop left an S1 its verifier called UNVERIFIABLE (no later review
+    re-verifies it, as covers reads them); the build is Claude's (a vendor's run ends `cap` whatever park does, and its
+    queue settle parks a cap for a person: run-vendor has no hand-over after park); and no armed hit stands on the round
+    ref, which the `land` trailer would answer as the owner's land as is (ANSWERS_HIT). Read after parks_since synced
+    the ref."""
     if not isinstance(last, dict) or type(last.get("left")) is not int or last["left"] != 0 \
             or last.get("check") != "green":
+        return None
+    # the cap reached, as `end` reads it (a narrow last round is past it, and pins the cap it was granted at): an end
+    # cap below it left rounds that would have read the fixes, so park's fix round reads them (round 18's code review)
+    if len(d.get("rounds") or []) < loop_cap(d, wt, "build"):
         return None
     found = last.get("found") if isinstance(last.get("found"), int) else 0
     if (last.get("narrow") and found > 0) or (last.get("fixed") or 0) < max(found, at_bar(last)):
         return None
     if any(isinstance(r, dict) and r.get("open_s1") for r in d.get("rounds") or []):
         return None
-    if not last.get("tip") or branch_moved(wt, last["tip"], base_ref(wt, repo)) is not False:
+    base = base_ref(wt, repo)
+    if not last.get("tip") or branch_moved(wt, last["tip"], base) is not False:
+        return None
+    # `--fixed` is the builder's word: a recorded fix shows in the code, from the commit the round's review read to the
+    # round's tip (fix_slice, narrow_grant's own test), else the confirmed findings were never fixed and a land drops
+    # them unread (round 17's review); a review read no gate line names proves no fix either
+    frm = last.get("reviewed")
+    if (last.get("fixed") or 0) > 0 and (not frm or git(wt, "cat-file", "-e", frm + "^{commit}") is None
+                                         or fix_slice(wt, base, frm, last["tip"])[2]):
         return None
     agent = (os.environ.get("REGATTA_BUILD_AGENT") or "").strip()
     if d.get("agent") in VENDORS or agent in VENDORS + ("agy",):
@@ -7248,27 +7279,33 @@ def park_land(d, wt, branch, session, why):
     """park's land road: the capped loop goes to its landing as a Redesign? answered "land as is" does (answer_road),
     with no fix round and no question. A `land` trailer on the round ref restarts the park budget and ends the step's
     count (RESTARTS, STEP_ENDS), and the record's `landed` equal to its end lifts gate's cap hold, so the run's hand-over
-    reads as any clean loop's and dispatch starts its landing. Its push is best effort, as the answer's is: a count
-    that did not reach origin is what parked PR 1196 (2 rounds, 0 left, check green) for the owner. The last round's
-    fixes are unreviewed, and /finish reads them: covers vouches only for a loop that ended clean. Exit 0 landed, 2 when
-    the record did not save (the trailer stands: a second park lands again), None when the trailer was not written
-    (nothing recorded: park takes its other roads). The trailer carries clean_steps' steps= and doc=, as a build clean
-    does, so standing_split keeps a split this step's capped fix round lands under."""
+    reads as any clean loop's and dispatch starts its landing. The trailer is written here and pushed only once the
+    record saved, as `checked` does: a land on origin beside a record that still reads cap would restart the park
+    budget and end the step's count for every host while the queue parks the cap for a person (round 17's review). Its
+    push is best effort, as the answer's is: a count that did not reach origin is what parked PR 1196 (2 rounds, 0
+    left, check green) for the owner. The last round's fixes are unreviewed, and /finish reads them: covers vouches only
+    for a loop that ended clean. Exit 0 landed, 2 when the record did not save (the trailer withdrawn off the round ref,
+    nothing pushed: a second park judges afresh), None when the trailer was not written (nothing recorded: park takes
+    its other roads). The trailer carries clean_steps' steps= and doc=, as a build clean does, so standing_split keeps
+    a split this step's capped fix round lands under."""
     sha, werr = append(wt, branch, "Review loop: land after the cap, no real finding left",
-                       "land session=%s by=park%s" % (session or "?", clean_steps(wt, branch, "build")))
+                       "land session=%s by=park%s" % (session or "?", clean_steps(wt, branch, "build")), push=False)
     if not sha:
         print("build-review: the land was not recorded on the round ref (%s): the park takes its other roads" % (
             werr or "no ref"), file=sys.stderr)
         return None
     line = "build-review: land: %s; %s" % (why, PARK_LAND_DO)
-    d["landed"] = d.get("ended")
-    d["parked"] = {"road": "land", "line": line, "at": int(time.time())}
+    done = dict(d, landed=d.get("ended"), parked={"road": "land", "line": line, "at": int(time.time())})
     try:
-        save(where(wt, "build")[0], d)
+        save(where(wt, "build")[0], done)
     except OSError as err:
-        print("build-review: not parked: the land is on the round ref at %s, and the record did not save (%s), so "
-              "gate still reads the cap; park again" % (sha[:9], err), file=sys.stderr)
+        # the tip the land was written on, "" when it is the ref's first commit (withdraw_clean deletes the ref then)
+        judged = git(wt, "rev-parse", "-q", "--verify", sha + "^") or ""
+        print("build-review: not parked: the record did not save (%s), so gate still reads the cap: %s; park again" % (
+            err, withdraw_clean(wt, branch, judged, sha, what="land", by="park land")), file=sys.stderr)
         return 2
+    d.clear(); d.update(done)
+    push_ref(wt, branch)
     print("build-review: parked (land) at %s: no fix round and no question" % sha[:9])
     print(line)
     return 0
@@ -9093,10 +9130,10 @@ def main(argv):
         print(d["pr_block"])
     if a.outcome == "cap" and phase == "build":
         # a capped build hands on its next move itself (build-cap-park): never an idle end the reaper finds
-        print("next: commit what is left, then build-review park %s — it hands the branch to its landing where the last "
-              "round left no real finding with its check green, else dispatches a fix round on this branch (the first, "
-              "then more while the final confirmed count falls, up to %d), or relays the park as a D-item, and prints "
-              "the line to end on" % (a.worktree, PARK_CEILING))
+        print("next: commit what is left, then build-review park %s — it hands the branch to its landing where the "
+              "loop reached its cap and its last round left no real finding with its check green, else dispatches a "
+              "fix round on this branch (the first, then more while the final confirmed count falls, up to %d), or "
+              "relays the park as a D-item, and prints the line to end on" % (a.worktree, PARK_CEILING))
     return 0
 
 
