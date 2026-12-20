@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -674,15 +675,15 @@ class Discovery(unittest.TestCase):
                 patch.object(ff.common, "PROJECTS", projects), patch.object(ff.common, "config_lines", side_effect=lines), \
                 patch.object(ff.common, "regatta_root", return_value=projects / "core"), \
                 patch.object(ff.common, "overlay_root", return_value=projects / "overlay"):
-            self.assertEqual(ff.candidates(), [projects / x for x in ("open", "payload", "core", "overlay")])
+            self.assertEqual(ff.candidates(), [projects / x for x in ("core", "open", "payload", "overlay")])
 
     def test_scope_node_without_registry_leaves_its_manifest_unopened(self):
         projects = Path("/projects")
         def lines(k):
             return {"lighthouse/ff": ["/projects/listed"], "wharf-runs/node/clones": ["closed-one example/closed"]}.get(k, [])
-        for scope, want in (((["closed"], None), [projects / x for x in ("listed", "core")]),
-                            ((None, "unreadable"), [projects / x for x in ("listed", "core")]),
-                            ((None, None), [projects / x for x in ("listed", "closed-one", "core")])):
+        for scope, want in (((["closed"], None), [projects / x for x in ("core", "listed")]),
+                            ((None, "unreadable"), [projects / x for x in ("core", "listed")]),
+                            ((None, None), [projects / x for x in ("core", "listed", "closed-one")])):
             with self.subTest(scope=scope), patch.object(ff.common, "read_registry", return_value=(None, False)), \
                     patch.object(ff.common, "_node_key", return_value=scope), \
                     patch.object(ff.common, "PROJECTS", projects), patch.object(ff.common, "config_lines", side_effect=lines), \
@@ -749,6 +750,305 @@ class Discovery(unittest.TestCase):
             state = json.loads((Path(temp) / "health-ff.json").read_text())
             self.assertIn("at", state)
             self.assertEqual(state["/projects/bad"]["cause"], "checkout unreadable")
+
+    def test_pass_budget_env_parsing_and_default_per_call_timeout(self):
+        self.assertEqual(ff.PASS_BUDGET, 120)
+        self.assertEqual(ff.run.__defaults__[0], 60)
+        for val, want in ((None, 120.0), ("", 120.0), ("0", 120.0), ("-1", 120.0),
+                          ("nan", 120.0), ("5e8", 120.0), ("bogus", 120.0), ("1.5", 1.5), ("45", 45.0)):
+            env = {} if val is None else {"HEALTH_FF_BUDGET": val}
+            with self.subTest(val=val), patch.dict(os.environ, env, clear=False):
+                if val is None:
+                    os.environ.pop("HEALTH_FF_BUDGET", None)
+                self.assertEqual(ff.pass_budget(), want)
+
+    def test_overrun_between_repos_stops_starting_new_repos_and_tracks_the_skipped(self):
+        ticks = [100.0, 100.5, 102.5]   # the deadline's start, before repo 1, before repo 2
+        def clock():
+            return ticks.pop(0) if len(ticks) > 1 else ticks[0]
+        seen = []
+        def inspect(repo, now):
+            seen.append(repo.name)
+            return (None, 0, "current")
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.dict(os.environ, {"HEALTH_LOG_DIR": temp, "HEALTH_FF_BUDGET": "2"}), \
+                patch.object(ff, "_now", side_effect=clock), \
+                patch.object(ff, "candidates", return_value=[Path("/projects/core"), Path("/projects/one"), Path("/projects/two")]), \
+                patch.object(ff, "inspect", side_effect=inspect), \
+                patch.object(ff.common, "host_name", return_value="buildbox"), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            prior = {"cause": "uncommitted changes", "since": 500}
+            (Path(temp) / "health-ff.json").write_text(json.dumps({"/projects/two": prior}) + "\n")
+            self.assertEqual(ff.main(), 0)
+            state = json.loads((Path(temp) / "health-ff.json").read_text())
+        self.assertEqual(seen, ["core", "one"])
+        lines = [ln for ln in out.getvalue().splitlines() if "skipped" in ln]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("two", lines[0])
+        self.assertNotIn("core", lines[0])
+        self.assertNotIn("one", lines[0])
+        self.assertIn("at", state)
+        # The skipped repo keeps the cause it was stuck on, and that cause's clock.
+        self.assertEqual(state["/projects/two"]["cause"], "uncommitted changes")
+        self.assertEqual(state["/projects/two"]["since"], 500)
+
+    def _skip_pass(self, state, at):
+        """One main() pass at `at` in which /projects/two is cut by the budget; returns its kept state."""
+        ticks = [100.0, 102.5]
+        real_track = ff.track
+        def track(*args, **kw):
+            return real_track(*args, ask_factory=lambda: None, guard=lambda repo: False, **kw)
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.dict(os.environ, {"HEALTH_LOG_DIR": temp, "HEALTH_FF_BUDGET": "2"}), \
+                patch.object(ff.time, "time", return_value=at), \
+                patch.object(ff, "_now", side_effect=lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]), \
+                patch.object(ff, "candidates", return_value=[Path("/projects/core"), Path("/projects/two")]), \
+                patch.object(ff, "inspect", return_value=(None, 0, "current")), \
+                patch.object(ff, "track", side_effect=track), \
+                patch.object(ff.common, "host_name", return_value="buildbox"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            (Path(temp) / "health-ff.json").write_text(json.dumps({"/projects/two": state}) + "\n")
+            self.assertEqual(ff.main(), 0)
+            return json.loads((Path(temp) / "health-ff.json").read_text()).get("/projects/two")
+
+    def test_repo_reached_and_skipped_in_turn_still_alarms_under_its_cause(self):
+        filed = []
+        def raise_alarm(ask, title, body):
+            filed.append(title)
+            return 7, None
+        state, start = {}, 1000
+        with patch.object(ff, "raise_alarm", side_effect=raise_alarm), contextlib.redirect_stdout(io.StringIO()):
+            for n in range(int(ff.ALARM_AGE / 600) + 2):
+                at = start + 600 * n
+                if n % 2:
+                    state = self._skip_pass(state, at)
+                else:
+                    state = ff.track(Path("/projects/two"), ("uncommitted changes", 3, "dirt"), state, at, "buildbox",
+                                     ask_factory=lambda: None, guard=lambda repo: False)
+        self.assertEqual(state["since"], start)
+        self.assertEqual(len(filed), 1)
+        self.assertIn("uncommitted changes", filed[0])
+
+    def test_quiet_repo_skipped_stays_quiet(self):
+        prior = {"cause": "not a primary repo", "since": 1000}
+        with patch.object(ff, "raise_alarm", side_effect=AssertionError("no alarm for a quiet repo")):
+            kept = self._skip_pass(dict(prior), 1000 + ff.ALARM_AGE + 600)
+        self.assertEqual(kept, prior)
+
+    def test_repo_skipped_every_pass_alarms_after_alarm_age(self):
+        filed = []
+        class Ask:
+            def logbook(self):
+                return "o/logbook", None
+        def raise_alarm(ask, title, body):
+            filed.append(title)
+            return 7, None
+        old = {"cause": ff.BUDGET_CAUSE, "since": 1000}
+        with patch.object(ff, "raise_alarm", side_effect=raise_alarm), contextlib.redirect_stdout(io.StringIO()):
+            got = ff.track(Path("/projects/two"), (ff.BUDGET_CAUSE, None, "budget"), old, 1000 + ff.ALARM_AGE + 1,
+                           "buildbox", ask_factory=Ask, guard=lambda repo: False)
+        self.assertEqual(len(filed), 1)
+        self.assertIn(ff.BUDGET_CAUSE, filed[0])
+        self.assertEqual(got["issues"], {ff.BUDGET_CAUSE: 7})
+
+    def test_stuck_repo_skipped_on_later_passes_alarms_under_its_cause(self):
+        filed = []
+        def raise_alarm(ask, title, body):
+            filed.append(title)
+            return 7, None
+        prior = {"cause": "fetch failed", "since": 1000}
+        with patch.object(ff, "raise_alarm", side_effect=raise_alarm):
+            got = self._skip_pass(prior, 1000 + ff.ALARM_AGE + 1)
+        self.assertEqual(len(filed), 1)
+        self.assertIn("fetch failed", filed[0])
+        self.assertEqual(got["issues"], {"fetch failed": 7})
+
+    def test_first_candidate_runs_uncapped_and_the_rest_under_the_deadline(self):
+        deadlines = []
+        def inspect(repo, now):
+            deadlines.append(ff._DEADLINE)
+            return (None, 0, "current")
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.dict(os.environ, {"HEALTH_LOG_DIR": temp, "HEALTH_FF_BUDGET": "50"}), \
+                patch.object(ff, "candidates", return_value=[Path("/projects/core"), Path("/projects/two")]), \
+                patch.object(ff, "inspect", side_effect=inspect), \
+                patch.object(ff.common, "host_name", return_value="buildbox"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ff.main(), 0)
+        self.assertIsNone(deadlines[0])
+        self.assertIsNotNone(deadlines[1])
+        self.assertIsNone(ff._DEADLINE)
+
+    def _behind_with_in_place(self, root):
+        up, repo, remote = root / "up", root / "project", root / "origin.git"
+        cmd("init", "-q", "--bare", remote)
+        cmd("init", "-q", "-b", "main", up)
+        cmd("-C", up, "config", "user.name", "Test")
+        cmd("-C", up, "config", "user.email", "t@t")
+        (up / ".gitignore").write_text("/dreams/\n")
+        (up / ".claude").mkdir()
+        (up / ".claude" / "workflow.json").write_text('{"checkpoint": true, "in_place": ["dreams/"]}')
+        (up / "dreams").mkdir()
+        (up / "dreams" / "r.json").write_text("1\n")
+        cmd("-C", up, "add", ".gitignore", ".claude/workflow.json")
+        cmd("-C", up, "add", "-f", "dreams/r.json")
+        cmd("-C", up, "commit", "-qm", "one")
+        cmd("-C", up, "remote", "add", "origin", remote)
+        cmd("-C", up, "push", "-q", "origin", "main")
+        cmd("clone", "-q", "--branch", "main", remote, repo)
+        cmd("-C", repo, "config", "user.name", "Test")
+        cmd("-C", repo, "config", "user.email", "t@t")
+        (up / "dreams" / "r.json").write_text("2\n")
+        cmd("-C", up, "commit", "-qam", "two")
+        cmd("-C", up, "push", "-q", "origin", "main")
+        (repo / "dreams" / "r.json").write_text("2\n")
+        ff._SYNC.clear()
+        return up, repo
+
+    def test_budget_below_one_call_skips_the_repo_before_its_tree_is_touched(self):
+        with tempfile.TemporaryDirectory() as temp:
+            up, repo = self._behind_with_in_place(Path(temp))
+            before = cmd("-C", repo, "rev-parse", "HEAD")
+            saved = ff._DEADLINE
+            ff._DEADLINE = ff._now() + 5.0   # under CALL_TIMEOUT: no settle, no merge may start
+            try:
+                with patch.object(ff, "git_idle", return_value=True), contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(ff._BudgetExceeded):
+                        ff.inspect(repo, 100000)
+            finally:
+                ff._DEADLINE = saved
+            self.assertEqual(cmd("-C", repo, "rev-parse", "HEAD"), before)
+            self.assertEqual(cmd("-C", repo, "show", ":dreams/r.json"), "1")
+            self.assertFalse((repo / ".git" / "index.lock").exists())
+            self.assertFalse((repo / ".git" / "claude" / "ff-settled.json").exists())
+
+    def test_budget_below_one_call_starts_no_fetch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            up, repo = self._behind_with_in_place(Path(temp))
+            calls = []
+            real_run = ff.run
+
+            def spy(args, *a, **kw):
+                calls.append(list(args))
+                return real_run(args, *a, **kw)
+            saved = ff._DEADLINE
+            ff._DEADLINE = ff._now() + 5.0   # under CALL_TIMEOUT: a fetch could be killed partway
+            try:
+                with patch.object(ff, "run", side_effect=spy), patch.object(ff, "git_idle", return_value=True), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(ff._BudgetExceeded):
+                        ff.inspect(repo, 100000)
+            finally:
+                ff._DEADLINE = saved
+            self.assertFalse([c for c in calls if "fetch" in c], calls)
+            self.assertEqual(cmd("-C", repo, "rev-parse", "origin/main"), cmd("-C", repo, "rev-parse", "HEAD"))
+
+    def test_merge_and_its_cleanup_are_never_cut_by_the_budget(self):
+        with tempfile.TemporaryDirectory() as temp:
+            up, repo = self._behind_with_in_place(Path(temp))
+            real_run, real_now = ff.run, ff._now
+            expired = []
+            def run(args, timeout=60, **kw):
+                if "merge" in args:
+                    expired.append(True)   # the budget runs out as the merge starts
+                return real_run(args, timeout=timeout, **kw)
+            def clock():
+                return real_now() + (10000.0 if expired else 0.0)
+            saved = ff._DEADLINE
+            ff._DEADLINE = real_now() + ff.CALL_TIMEOUT + 30.0
+            mine = ff._DEADLINE
+            try:
+                with patch.object(ff, "git_idle", return_value=True), patch.object(ff, "run", side_effect=run), \
+                        patch.object(ff, "_now", side_effect=clock), contextlib.redirect_stdout(io.StringIO()):
+                    result = ff.inspect(repo, 100000)
+                self.assertEqual(ff._DEADLINE, mine)
+            finally:
+                ff._DEADLINE = saved
+            self.assertTrue(expired)
+            self.assertEqual(result[:2], (None, 0))
+            self.assertEqual(cmd("-C", repo, "rev-parse", "HEAD"), cmd("-C", up, "rev-parse", "HEAD"))
+            self.assertFalse((repo / ".git" / "claude" / "ff-settled.json").exists())
+
+    def test_stub_git_sleeping_bounds_pass_and_fast_forwards_sweep_checkout_first(self):
+        real_git = shutil.which("git")
+        self.assertIsNotNone(real_git)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            origin, clone, slow, later, user, config = (
+                root / n for n in ("origin", "clone", "slow", "later", "user", "config"))
+            modules = Path(__file__).resolve().parents[2]
+            shutil.copytree(modules / "regatta" / "hooks", origin / "modules" / "regatta" / "hooks",
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            for rel in ("modules/lighthouse/bin/health",
+                        "modules/lighthouse/lib/health_ff.py",
+                        "modules/lighthouse/lib/find_core.py"):
+                dst = origin / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(modules.parent / rel, dst)
+                dst.chmod(0o755)
+            (origin / ".claude-plugin").mkdir()
+            (origin / ".claude-plugin" / "marketplace.json").write_text("{}\n")
+            gcfg = root / "gitconfig"
+            base_env = dict(os.environ, HOME=str(user), REGATTA_CONFIG=str(config),
+                            CLAUDE_CONFIG_DIR=str(user / ".claude"),
+                            GIT_CONFIG_GLOBAL=str(gcfg), GIT_CONFIG_NOSYSTEM="1",
+                            PYTHONDONTWRITEBYTECODE="1")
+            for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+                base_env.pop(name, None)
+            def rgit(*args):
+                return subprocess.check_output([real_git, "-c", "user.name=Test", "-c", "user.email=t@t", *map(str, args)],
+                                               env=base_env, stderr=subprocess.DEVNULL, text=True).strip()
+            rgit("init", "-q", "-b", "main", origin)
+            rgit("-C", origin, "add", "-A")
+            rgit("-C", origin, "commit", "-qm", "one")
+            rgit("clone", "-q", origin, clone)
+            rgit("-C", origin, "commit", "-q", "--allow-empty", "-m", "two")
+            for repo in (slow, later):
+                rgit("init", "-q", "-b", "main", repo)
+            (config / "wharf-runs").mkdir(parents=True)
+            (config / "wharf-runs" / "host").write_text("buildbox\n")
+            (config / "lighthouse").mkdir(parents=True)
+            # List slow and later before clone so only prioritizing the sweep's checkout puts clone first.
+            (config / "lighthouse" / "ff").write_text(f"{slow}\n{later}\n{clone}\n")
+            # bin/health resets PATH with the user's .local/bin first; place the stub git there.
+            local_bin = user / ".local" / "bin"
+            local_bin.mkdir(parents=True)
+            stub = local_bin / "git"
+            stub.write_text(
+                '#!/bin/sh\n'
+                'prev=""\n'
+                'for a in "$@"; do\n'
+                '  if [ "$prev" = "-C" ]; then\n'
+                '    if [ "$a" = "$SLOW_REPO" ]; then exec sleep 30; fi\n'
+                '    if [ "$a" = "$LATER_REPO" ]; then printf "hit\\n" >> "$LATER_MARK"; exec sleep 30; fi\n'
+                '  fi\n'
+                '  prev="$a"\n'
+                'done\n'
+                'exec "$REAL_GIT" "$@"\n'
+            )
+            stub.chmod(0o755)
+            later_mark = root / "later.hit"
+            run_env = dict(base_env,
+                           REGATTA_HOME=str(clone),
+                           CLAUDE_REPOS_JSON=str(root / "absent-registry"),
+                           HEALTH_LOG_DIR=str(root / "logs"),
+                           HEALTH_FF_BUDGET="10",
+                           REAL_GIT=real_git,
+                           SLOW_REPO=str(slow),
+                           LATER_REPO=str(later),
+                           LATER_MARK=str(later_mark))
+            start = time.monotonic()
+            proc = subprocess.run(["bash", str(clone / "modules" / "lighthouse" / "bin" / "health"), "--ff-only"],
+                                  cwd=str(clone), env=run_env, capture_output=True, text=True)
+            elapsed = time.monotonic() - start
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertLess(elapsed, 20.0)
+            self.assertEqual(rgit("-C", clone, "rev-parse", "HEAD"), rgit("-C", origin, "rev-parse", "HEAD"))
+            self.assertFalse(later_mark.exists())
+            skipped = [ln for ln in proc.stdout.splitlines() if "skipped" in ln]
+            self.assertEqual(len(skipped), 1, proc.stdout)
+            self.assertIn("slow, later", skipped[0])
+            self.assertNotIn(clone.name, skipped[0])
 
 
 if __name__ == "__main__":

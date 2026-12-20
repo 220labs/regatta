@@ -25,10 +25,37 @@ import common
 BUSY = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")
 GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
-LOCK_AGE, ALARM_AGE, INTERVAL = 3600, 7200, 600
+LOCK_AGE, ALARM_AGE, INTERVAL, PASS_BUDGET, CALL_TIMEOUT = 3600, 7200, 600, 120, 60
+BUDGET_CAUSE = "pass budget"
+_DEADLINE = None
+_now = time.monotonic   # the budget's clock, one name a test can patch
 
 
-def run(args, timeout=60, **kw):
+class _BudgetExceeded(BaseException):
+    """Raised when a pass exceeds its total wall budget; inherits BaseException so per-repo handlers keep it."""
+
+
+def pass_budget() -> float:
+    raw = os.environ.get("HEALTH_FF_BUDGET", "").strip()
+    if not raw:
+        return float(PASS_BUDGET)
+    try:
+        val = float(raw)
+        return val if 0 < val <= 86400 else float(PASS_BUDGET)
+    except ValueError:
+        return float(PASS_BUDGET)
+
+
+def run(args, timeout=CALL_TIMEOUT, **kw):
+    deadline = _DEADLINE
+    capped = False
+    if deadline is not None:
+        left = deadline - _now()
+        if left <= 0:
+            raise _BudgetExceeded()
+        if left < timeout:
+            timeout = left
+            capped = True
     env = {k: v for k, v in os.environ.items() if k not in GIT_ENV}
     env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C")   # C: git's own words, which in_the_way reads
     try:
@@ -45,6 +72,8 @@ def run(args, timeout=60, **kw):
                 except ProcessLookupError:
                     pass
                 out, err = proc.communicate()
+                if capped:
+                    raise _BudgetExceeded()
                 return subprocess.CompletedProcess(args, 124, out, "timeout: " + err)
             return subprocess.CompletedProcess(args, proc.returncode, out, err)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -71,13 +100,19 @@ def candidates():
             print("ff: no registry on a scope node — its clones not opened")
             manifest = False
     reg = reg or {}
-    paths = list(common.config_lines("lighthouse/ff") or [])
+    # Put the checkout this job runs from (regatta's own) first so a slow sibling cannot
+    # exhaust the pass budget before the sweep's own code fast-forwards.
+    regatta = common.regatta_root()
+    paths = [regatta] if regatta else []
+    paths += list(common.config_lines("lighthouse/ff") or [])
     paths += [common.PROJECTS / k for k in reg.get("repos", {})]
     # A node rendered before a new registry row still carries its clone manifest.
     for line in (common.config_lines("wharf-runs/node/clones") or []) if manifest else []:
         if line.split():
             paths.append(common.PROJECTS / line.split()[0])
-    paths += [p for p in (common.regatta_root(), common.overlay_root()) if p]
+    overlay = common.overlay_root()
+    if overlay:
+        paths.append(overlay)
     scopes = common.confidential_scopes(reg=reg)
     # scope_match enumerates confidential worktrees with git: this pass must not
     # open them at all. Judge registry names and lexical roots instead.
@@ -110,6 +145,14 @@ def candidates():
             continue
         seen.add(p)
         out.append(p)
+    if not regatta and out:
+        try:
+            cwd = Path(os.path.realpath(os.getcwd()))
+        except OSError:
+            cwd = None
+        if cwd in out:
+            out.remove(cwd)
+            out.insert(0, cwd)
     return out
 
 
@@ -312,6 +355,7 @@ def primary(repo):
 
 def inspect(repo, now):
     """(cause, behind, detail). A failed fetch reports a cached distance explicitly."""
+    global _DEADLINE
     gd = repo / ".git"
     if gd.is_symlink() or not gd.is_dir():
         return "not a primary repo", None, "not a repo or linked worktree — left"
@@ -322,6 +366,10 @@ def inspect(repo, now):
     main = primary(repo)
     if git(repo, "config", "--get", "remote.origin.url").returncode:
         return "no primary on origin", None, "no origin — left"
+    # A fetch the budget cut would leave a tmp_pack behind (or, in its ref window, a lock locks() then holds for an
+    # hour): with less than one call's bound left the repo is skipped before its fetch starts, as before the merge.
+    if not held and not busy and _DEADLINE is not None and _DEADLINE - _now() < CALL_TIMEOUT:
+        raise _BudgetExceeded()
     fetched = (git(repo, "fetch", "-q", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (main, main))
                if not held and not busy else None)
     if fetched is not None and fetched.returncode and "couldn't find remote ref" in fetched.stderr:
@@ -359,21 +407,31 @@ def inspect(repo, now):
         # would skip what was staged (the landing review's fourth round)
         tip = git(repo, "rev-parse", "-q", "--verify", "origin/%s^{commit}" % main).stdout.strip() or "origin/%s" % main
         blockers = in_place_blockers(repo, tip)
-        took = [] if blockers else settle_in_place(repo, tip)
         if blockers:
             return "fast-forward failed", behind, ("origin/%s tracks %s, held here untracked or git-ignored — "
                                                    "move it aside, or land it; left" % (main, ", ".join(blockers[:5])))
-        moved = git(repo, "-c", "core.quotePath=false", "merge", "-q", "--ff-only",
-                    *(["--no-overwrite-ignore"] if blockers is None else []), tip)
-        if moved.returncode:
-            unsettle_in_place(repo, tip, took)
-            kept = in_the_way(moved.stderr)
-            if kept:
-                return "fast-forward failed", behind, ("origin/%s tracks %s, held here untracked or git-ignored — "
-                                                       "move it aside, or land it; left" % (main, ", ".join(kept[:5])))
-            return "fast-forward failed", behind, "could not fast-forward (diverged, or git busy) — left"
-        forget_settled(repo)
-        after = git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
+        # The tree-moving steps are never cut by the budget: a merge killed partway leaves index.lock, an
+        # unmoved HEAD and half a tree, which no rollback can give back. With less than one call's bound
+        # left the repo is skipped before anything is touched; otherwise each step keeps the 60 s bound.
+        saved = _DEADLINE
+        if saved is not None and saved - _now() < CALL_TIMEOUT:
+            raise _BudgetExceeded()
+        _DEADLINE = None
+        try:
+            took = settle_in_place(repo, tip)
+            moved = git(repo, "-c", "core.quotePath=false", "merge", "-q", "--ff-only",
+                        *(["--no-overwrite-ignore"] if blockers is None else []), tip)
+            if moved.returncode:
+                unsettle_in_place(repo, tip, took)
+                kept = in_the_way(moved.stderr)
+                if kept:
+                    return "fast-forward failed", behind, ("origin/%s tracks %s, held here untracked or git-ignored — "
+                                                           "move it aside, or land it; left" % (main, ", ".join(kept[:5])))
+                return "fast-forward failed", behind, "could not fast-forward (diverged, or git busy) — left"
+            forget_settled(repo)
+            after = git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
+        finally:
+            _DEADLINE = saved
         return None, 0, "%s → %s%s" % (before, after, "; took in %s%s, which held origin's bytes" % (", ".join(took[:5]), " …" if len(took) > 5 else "")
                                        if took else "")
     return None, 0, "current"
@@ -583,6 +641,7 @@ def _low_priority() -> None:
 
 
 def main(scheduled=False):
+    global _DEADLINE
     if scheduled:
         _low_priority()
     root = Path(os.environ.get("HEALTH_LOG_DIR") or common.LOG_DIR)
@@ -608,23 +667,55 @@ def main(scheduled=False):
         if scheduled and 0 <= now - state.get("at", 0) < INTERVAL - 60:  # a margin for start jitter
             return 0
         host = common.host_name()
-        for repo in candidates():
-            try:
-                result = inspect(repo, now)
-                print("ff %s: %s" % (repo.name, result[2]))
-                state[str(repo)] = track(repo, result, state.get(str(repo), {}), now, host)
-            except Exception as exc:  # one repo's surprise never stops the repos after it
-                print("ff %s: %s: %s — left" % (repo.name, type(exc).__name__, exc))
-                old = state.get(str(repo))
+        budget = pass_budget()
+        deadline = _now() + budget
+        repos = candidates()
+        skipped = []
+        try:
+            for i, repo in enumerate(repos):
+                # The first candidate is the checkout the sweep runs from: it keeps main's per-call bound
+                # alone, so the sweep's own code catches up even when the rest of the pass is cut.
+                if i and _now() >= deadline:
+                    skipped = repos[i:]
+                    break
+                _DEADLINE = deadline if i else None
                 try:
-                    state[str(repo)] = track(repo, ("checkout unreadable", None, str(exc)),
-                                             old if isinstance(old, dict) else {}, now, host)
-                except Exception as exc2:
-                    print("ff %s: state not kept (%s: %s)" % (repo.name, type(exc2).__name__, exc2))
-            # Persist each result: a later stalled repo must not discard an alarm's receipt.
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(state, indent=2) + "\n")
-            tmp.replace(path)
+                    result = inspect(repo, now)
+                    print("ff %s: %s" % (repo.name, result[2]))
+                    state[str(repo)] = track(repo, result, state.get(str(repo), {}), now, host)
+                except _BudgetExceeded:
+                    skipped = repos[i:]
+                    break
+                except Exception as exc:  # one repo's surprise never stops the repos after it
+                    print("ff %s: %s: %s — left" % (repo.name, type(exc).__name__, exc))
+                    old = state.get(str(repo))
+                    try:
+                        state[str(repo)] = track(repo, ("checkout unreadable", None, str(exc)),
+                                                 old if isinstance(old, dict) else {}, now, host)
+                    except Exception as exc2:
+                        print("ff %s: state not kept (%s: %s)" % (repo.name, type(exc2).__name__, exc2))
+                # Persist each result: a later stalled repo must not discard an alarm's receipt.
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(state, indent=2) + "\n")
+                tmp.replace(path)
+        finally:
+            _DEADLINE = None
+        if skipped:
+            print("ff: budget exceeded (%gs) — skipped %s" % (budget, ", ".join(r.name for r in skipped)))
+        # A repo the budget keeps from a pass still reaches its alarm. One already stuck keeps its own cause, so
+        # its clock holds when only some passes reach it; a quiet one stays quiet; any other is "pass budget".
+        for repo in skipped:
+            old = state.get(str(repo))
+            old = old if isinstance(old, dict) else {}
+            prev = old.get("cause")
+            if prev in QUIET:
+                continue
+            cause = prev or BUDGET_CAUSE
+            try:
+                state[str(repo)] = track(repo, (cause, None, "not reached this pass: the %gs budget ran out" % budget),
+                                         old, now, host)
+            except Exception as exc:  # noqa: BLE001  # cq: broad-except one skipped repo's track() never stops the next
+                print("ff %s: state not kept (%s: %s)" % (repo.name, type(exc).__name__, exc))
         state["at"] = now
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, indent=2) + "\n")

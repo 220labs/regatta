@@ -5,6 +5,15 @@
 - pr-desk (`ops prs`): `--round` on our own pull request records the fingerprint at the head it rounded (`head=True`, as
   `settled()` does for an opted-out one), so putting `needs-agent` back on that head after an owner `--round` at a new
   head runs no second round or post while a stranger's new word still rounds (issue [pr-desk-round-newhead]).
+- `health --ff-only` (`lib/health_ff.py`): the sweep's own checkout (`common.regatta_root()`, else the cwd) comes
+  first among the candidates and keeps main's 60 s per-call bound alone; the pass has a 120 s budget counted from its
+  start (`PASS_BUDGET`, `HEALTH_FF_BUDGET` for tests; the daily `health` and the scheduled pass take it too), and the
+  repos after the first start only within it, each git call capped to the time left. A repo with under 60 s left is
+  skipped before its fetch or its tree is touched, and settle and merge are never cut by it, so no killed fetch leaves
+  a `tmp_pack` and no killed merge leaves `index.lock` or half a tree. One line names the repos a pass skipped. Each reaches `track()`
+  under the cause it was stuck on, so its clock holds, or as `pass budget` when it had none (a quiet one stays quiet),
+  and alarms after two hours as a failed fetch does; the pass exits 0. Alarm and cleanup calls
+  may run past the budget.
 - account-tokens' `--vault-check` (token-login-first-row, 2026-12-19): a read-only probe, allowed unattended, that
   says whether a token row's vault secret reads and would pass every judge `deliver` makes before its ssh
   (`token_skip_hosts`, the node and builder logins fences, builder tenancy, one shared `target_refusal`), with no ssh,
