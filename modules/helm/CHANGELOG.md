@@ -1677,7 +1677,7 @@
   where this host has an `ops.jsonl`, amber once the row is an hour old; `board_sig` counts it by the
   row's sig alone, never its line, which carries the sample's age and the gauges.
 - `bin/ask listen` appends a REPORT once (helm-listen-replay, 2026-10-27): `talk listen --once` mints a new
-  link each call and carries no cursor, and the service handed one manager the same three REPORTs 1,729
+  link each call and carries no cursor, and the service handed one skipper the same three REPORTs 1,729
   times in 37 minutes, each an event and a render. A REPORT's body, keys sorted, is hashed into the event's
   `wire` key (kept on a truncated line); a body the plan holds already is a replay, dropped and said once
   in the first body of a run of them. A body with nothing new pauses the loop (5 s doubling to 60 s), and
@@ -1688,12 +1688,12 @@
   publishes nothing. Exit 3, one line on stderr, when no page may go: no sheep render, no CLI, key or Talk service named, an
   account without Talk, or helm's publish budget held; a refusal makes no ship. dispatch asks it for a typed
   skipper's first run, so a run on a peer Mac always has a Talk address.
-- A manager on another Mac is judged by that Mac's registry (peer-manager-relay,
+- A skipper on another Mac is judged by that Mac's registry (peer-manager-relay,
   `docs/peer-manager-relay-2026-10-26.md`): where the config dir's `wharf-runs/ssh` names its host, one
-  ssh reads the session's record there (`asklib.peer_manager`). Live, `bin/ask relay` relays to it; with
+  ssh reads the session's record there (`asklib.peer_skipper`). Live, `bin/ask relay` relays to it; with
   no plan page, the file road writes its own queue on that Mac, which its prompt hook prints, when the run
   has a page of its own to hear the answer on (else it parks, as before). A dead pid is gone, and the ask
-  goes to the Mac's standing manager, else waits for the owner. A host with no alias, one that does not
+  goes to the Mac's standing skipper, else waits for the owner. A host with no alias, one that does not
   answer, or no record there (the probe reads the login's registry and every Orca profile's) stays `remote` as
   before. The build box has no ssh alias for the laptop yet, so board-cleanup's direction (its D2 parked
   for about 3 h) still parks without a plan page: the record's D1. `asklib.peer_runs` gives keel's listen reminder the peers' runs. `ASK_SSH` stands in
@@ -1842,8 +1842,8 @@ skipper-resilience S8, the stall road and the yard's tick.
 - Each host acts on its own store: the laptop still reads and judges a yard over ssh (the board shows its
   stalls; its records and live sessions are shared facts), but its tick acts on none of them
   (`stalls.self_judging()`, read in `stalls_tick.acted_elsewhere`), and on no peer's at all while the
-  registry does not read (fail closed). A RELAYED run whose manager is on a host with no road from here
-  (a yard's to the laptop) is unknown there, never "manager gone"; the laptop's board still judges it.
+  registry does not read (fail closed). A RELAYED run whose skipper is on a host with no road from here
+  (a yard's to the laptop) is unknown there, never "skipper gone"; the laptop's board still judges it.
 - The `github-issue` notify backend (`bin/ask`'s `notice()`; `surfaces.KNOWN["notify.*"]` and the schema
   know the word): an issue in the config's `helm/logbook-repo` (named `helm/inbox-repo` until 2026-10-24), its body led by `helm/mention`, labelled
   `stall`, through the core's `api()` and `token()` (`ASK_GH_API` replaces it with a program called as
@@ -1913,7 +1913,7 @@ skipper-resilience S5, the per-scope skipper.
   yard, a start with no ship taken in 5 minutes failed, open questions re-hailed once per (question, gen),
   the 30-minute belt, the 04:00 hand-over, at most one start per scope; three failed starts are the stall
   class `skipper won't start`. `helm skipper --ships` says when nothing but the owner's blocks is open.
-- `asklib.standing_manager(host, scope)`; `resolve` and `ask_guard` take the run's scope's skipper first.
+- `asklib.standing_skipper(host, scope)`; `resolve` and `ask_guard` take the run's scope's skipper first.
 - The finish review's fixes: `--stop --dry-run` stops nothing; the runner deletes its plist first and
   refuses a stale or judged start; `CLAUDE_UNATTENDED=skipper`; `--start` over a live skipper stops it
   first; screens quit by pid; an `account allowed` crash is "could not tell"; `ask relay`'s ship event
@@ -1945,7 +1945,7 @@ skipper-resilience S5, the per-scope skipper.
   TAKE_WITHIN; the tick's pass re-reads the kill time before each scope; choose_login tries the walk's
   other rows before refusing; a crashed `dispatch-rc trusted` is "could not tell"; the stall needs a ship
   that needs a skipper; `--escalate` checks and marks under the plan's lock.
-- The finish review: a relay `resolve()` hands to the scope skipper for a missing manager never takes
+- The finish review: a relay `resolve()` hands to the scope skipper for a run whose own skipper is gone never takes
   the file road (wharf's yard-held or lapsed scope ship goes to the board); a skipper's own relay
   writes no ship event; the re-hail tags the mode the question is judged in; session_ancestor checks
   the registry's procStart; a torn lease costs that ship's hand-back only, and a holder whose every

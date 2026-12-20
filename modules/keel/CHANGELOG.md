@@ -1261,7 +1261,7 @@
   commit on `main` carrying a session's trailer came with a landing and answers nothing; a landed doc's first pass
   is the baseline of its commits; a Save on a landed doc is carded, never a seed `--beside main` (no pass raises
   one there yet: TODO.md [routed-s4] (h)). An ask on `main` takes the landed road only on a doc routed within 14 days. A
-  question, or new words in a conversation, on a landed doc hails this Mac's standing manager (a
+  question, or new words in a conversation, on a landed doc hails this Mac's standing skipper (a
   narrowest scope's skipper first, an umbrella's last, none on a torn registry; helm's asklib's `standing_skipper`),
   `--when idle`; with none here, the card as before.
   TODO.md [routed-s4]: a `stop` stops only the run that replied `starting:` (a queued run or one begun after it is
@@ -1270,8 +1270,8 @@
   `keel.comment` call; `keel routed bench` makes one call for every writer.
 - The third wait, narrowed (the finish review, 2026-10-30): a WAITING FOR YOU line that opens with a nothing
   phrase but asks after it ("nothing pending; merge the PR", "…waits for your merge", "…beyond the pick")
-  stays an ask and is still relayed in a managed run; WAITING FOR NOTHING also blocks on an imperative, a
-  manual step, a slash command, a Do this now block or a ⚠ stop. A managed run's nothing-owed WAITING line
+  stays an ask and is still relayed in a skippered run; WAITING FOR NOTHING also blocks on an imperative, a
+  manual step, a slash command, a Do this now block or a ⚠ stop. A skippered run's nothing-owed WAITING line
   goes to WAITING FOR NOTHING and is not relayed.
 - `mark_findings`: the Stop lint blocks a closing line with no mark or the wrong one, naming its kind's; every
   line the lint suggests carries its mark.
@@ -1343,9 +1343,9 @@
   `memo`, which no PATH holds: `keel line`'s listener hint said `memo sheep wait`, and the session got
   exit 127 (peer-manager-relay, 2026-10-26). The same goes for `sheep pull`, `serve` and `pull` in the
   page-state, stale-page and wait messages. The wait's own lines and usage read `keel sheep`.
-- The listen reminder (paste-paths' `manager_findings`) counts a manager's live runs on peer Macs too,
+- The listen reminder (paste-paths' `skipper_findings`) counts a skipper's live runs on peer Macs too,
   through helm's `asklib.peer_runs` (one ssh a peer, cached 10 minutes for every session here). A laptop
-  manager of a build-box run with a plan page is told to start `ask listen`, as one of a local run is.
+  skipper of a build-box run with a plan page is told to start `ask listen`, as one of a local run is.
 - The hand-over line carries both spacesheep links: first the page at the local mirror (`course` with
   D-items, `local` without), last the same page on spacesheep.dev as `space` (the owner, 2026-10-26). With
   no local address `course` is the internet page and stands for `space`. The Stop hooks never read the
