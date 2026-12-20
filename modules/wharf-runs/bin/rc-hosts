@@ -84,7 +84,8 @@ and a slot each, used by nobody. An empty host idles at 60–75 MB (the build Ma
                             ~/.local/bin/claude-host, walk its Full Disk Access and App Management
                             switches, raise every prompt-only grant once for the owner to allow, record
                             --probe-all; then every empty host and every claude-starting
-                            LaunchAgent starts through it (--agents --fix)
+                            LaunchAgent starts through it, and every OUTSIDE Orca automation is
+                            rewritten to the allowed shim (--agents --fix)
   rc-hosts --owed           one line when this Mac owes its sitting (a job here starts claude bare and
                             the sitting is not done), nothing otherwise; exit 0 either way. Read at
                             every session start (wharf's sync.py) and by the overlay's setup and check
@@ -97,7 +98,9 @@ and a slot each, used by nobody. An empty host idles at 60–75 MB (the build Ma
                             reaper is scheduled: pending, it retires); --fix rewrites the idle <label prefix>.* ones, and
                             --reap runs it hourly (hosts move by converge). Then the clock's Orca
                             automations: Orca launches each run, and its launcher line must name the
-                            primary checkout's script (OUTSIDE otherwise; bin/clock)
+                            primary checkout's script (OUTSIDE otherwise; bin/clock); --fix rewrites
+                            an OUTSIDE automation's launcher (and matching precheck) to the allowed shim
+                            in place (Orca's `automations edit`; never for an unattended caller)
   rc-hosts --launcher [PATH] claude-host's path when it may start PATH (an overlay script, claude),
                             else nothing and exit 1 — what every plist writer asks
   rc-hosts --tcc-survey [--host PEER] [--hours N] [--health]
@@ -1954,7 +1957,7 @@ def agent_problem(args):
     return None
 
 
-def automations(on):
+def automations(on, fix=False):
     """--agents' second half: the clock's Orca automations (wharf-runs' bin/clock, knowledge-layers S7).
     Orca starts each run's claude itself — the app is that run's responsible process and its grants
     are the app's, which hold no Drive grant (docs/orca-launcher-2026-10-24.md) — unless the precheck
@@ -1964,11 +1967,13 @@ def automations(on):
     line's is. What the run launches is the question too: its one launcher
     line's script starts the real job, through a launchd one-shot that goes through claude-host only
     for the primary checkout's script (dispatch's, or clock fire's job), so a line naming another
-    copy is OUTSIDE, counted once ready as a plist's is. A line naming no path is a `--` note: the
-    run's PATH picks the script. Returns the count; Orca unread is a note, never a failure. Notes are
-    tagged `note`, never `--`: the overlay's bootstrap.sh --check counts each `  --  ` line as a
-    LaunchAgent pending. No clock beside this file (the public twin: clock is not yet public):
-    nothing to say."""
+    copy is OUTSIDE, counted once ready as a plist's is (under --fix, rewritten to the allowed shim in
+    place through Orca's `automations edit`; never for an unattended caller, which the rewrite is the
+    owner's for, docs/contract/live.md, and `--grant`'s closing pass is a --fix one too).
+    A line naming no path is a `--` note: the run's PATH picks the script. Returns the count; Orca
+    unread is a note, never a failure. Notes are tagged `note`, never `--`: the overlay's
+    bootstrap.sh --check counts each `  --  ` line as a LaunchAgent pending. No clock beside this
+    file (the public twin: clock is not yet public): nothing to say."""
     if not (BIN / "clock").is_file():
         return 0
     try:
@@ -1983,6 +1988,7 @@ def automations(on):
             raise
         print(f"  note     Orca automations: not read ({str(e).strip() or type(e).__name__})")
         return 0
+    unattended = bool(os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED"))
     counted = 0
     # a fire's own clock writes and loads the plist each night: the primary's, or this module's own
     # (the copy rc-hosts runs from), never another checkout's
@@ -2025,6 +2031,23 @@ def automations(on):
         if hit is None:
             print(f"  note     automation {name}: {Path(parsed[0][0]).name} named without a path — the run's PATH picks it")
         elif not hit[1]:
+            if on and fix and unattended:
+                counted += 1
+                print(f"  OUTSIDE  automation {name}: launches {hit[0]} from outside {_lbin()}"
+                      " (unattended: the rewrite is the owner's `rc-hosts --agents --fix`)")
+                continue
+            if on and fix and hasattr(clock, "rewrite_automation"):
+                shim = str(_lbin() / hit[0])
+                status, detail = clock.rewrite_automation(a, shim)
+                if status == "ok":
+                    print(f"  fixed    automation {name}: launches {hit[0]} through {shim} (was {parsed[0][0]})")
+                    continue
+                counted += 1
+                if status == "failed":
+                    print(f"  FAILED   automation {name}: launches {hit[0]} from outside {_lbin()} ({detail})")
+                else:
+                    print(f"  OUTSIDE  automation {name}: launches {hit[0]} from outside {_lbin()}, which claude-host's allowlist names ({detail})")
+                continue
             tag = "OUTSIDE " if on else "note    "
             counted += on
             print(f"  {tag} automation {name}: launches {hit[0]} from outside {_lbin()}, which claude-host's allowlist names")
@@ -2074,7 +2097,7 @@ def agents(fix=False, quiet=False):
         if not quiet:
             print("  ok       LaunchAgents: every job " + ("it could read " if skipped else "")
                   + "that starts claude starts through claude-host")
-        return 1 if not quiet and automations(on) else 0
+        return 1 if not quiet and automations(on, fix=fix) else 0
     counted = 0
     # --agents needs no registry machine (no machine() exit), and no scutil while the key is absent.
     # Masked only while the reaper is scheduled: nothing else retires a host hourly, and without it
@@ -2130,7 +2153,7 @@ def agents(fix=False, quiet=False):
         print(f"           {outside} job(s) run a script outside {_lbin()}: claude-host won't start"
               " them — point each at the primary checkout's script")
     if not quiet:
-        counted += automations(on)
+        counted += automations(on, fix=fix)
     return 1 if counted else 0
 
 

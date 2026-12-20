@@ -586,6 +586,254 @@ if [ -f "$B/claude-host.c" ] && [ -n "${SUITE_OVERLAY:-}" ] && [ -f "$SUITE_OVER
 else
   echo "  --   R11's copy cases skipped: no overlay here holding bin/claude-host.c (SUITE_OVERLAY)"
 fi
+echo "--agents --fix: OUTSIDE Orca automations rewritten to the allowed shim (portable, fake Orca store)"
+if [ -f "$B/clock" ]; then
+  AF_ROOT="$HOME"
+  AF_LA="$AF_ROOT/Library/LaunchAgents"; mkdir -p "$T/la.autofix"
+  mv "$AF_LA"/*.plist "$T/la.autofix/" 2>/dev/null || true
+  AF_H="$AF_ROOT/.local/bin/claude-host"
+  printf '#!/bin/sh\n[ "$1" = --version ] && echo "claude-host 2"\nexit 0\n' > "$AF_H"; chmod +x "$AF_H"
+  echo "af-sha" > "$AF_H.source-sha256"; echo "af-sha" > "$AF_H.granted"
+  AF_BIN="$AF_ROOT/projects/overlay/bin"
+  AF_WS="$T/af-ws"; mkdir -p "$AF_WS"
+  cat > "$T/stub/orca-fix" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+store = os.environ["AF_STORE"]
+calls = os.environ["AF_CALLS"]
+a = sys.argv[1:]
+with open(calls, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(a) + "\n")
+a = [x for x in a if x != "--json"]
+st = json.load(open(store, encoding="utf-8"))
+def opt(name):
+    for i, x in enumerate(a):
+        if x == name and i + 1 < len(a):
+            return a[i + 1]
+        if x.startswith(name + "="):
+            return x.split("=", 1)[1]
+    return None
+def ok(res):
+    print(json.dumps({"ok": True, "result": res})); sys.exit(0)
+if a[:2] == ["automations", "list"]:
+    ok({"automations": st["automations"]})
+if a[:2] == ["automations", "runs"]:
+    ok({"runs": []})
+if a[:2] == ["automations", "create"]:
+    if os.environ.get("AF_FAIL_CREATE") == "1":
+        print(json.dumps({"ok": False, "error": {"message": "create refused"}})); sys.exit(1)
+    st["seq"] = st.get("seq", 10) + 1
+    ws = (opt("--workspace") or "").split(":", 1)[-1]
+    pc = opt("--precheck")
+    tmo = opt("--precheck-timeout")
+    auto = {"id": f"new-{st['seq']}", "name": opt("--name"), "prompt": opt("--prompt"),
+            "agentId": opt("--provider") or "claude", "extraAgentArgs": opt("--extra-agent-args") or "",
+            "workspaceMode": "existing" if ws else "new-per-run", "workspaceId": ("r::" + ws) if ws else "",
+            "rrule": opt("--trigger") or "", "enabled": "--enabled" in a,
+            "missedRunGraceMinutes": int(opt("--missed-run-grace-minutes") or 720),
+            "precheck": {"command": pc, "timeoutSeconds": int(tmo or 60)} if pc else None}
+    if opt("--timezone"):
+        auto["timezone"] = opt("--timezone")
+    st["automations"].append(auto)
+    json.dump(st, open(store, "w", encoding="utf-8"))
+    ok({"automation": auto})
+if a[:2] == ["automations", "edit"]:
+    if os.environ.get("AF_FAIL_EDIT") == "1":
+        print(json.dumps({"ok": False, "error": {"message": "edit refused"}})); sys.exit(1)
+    hit = [x for x in st["automations"] if x["id"] == a[2]]
+    if not hit:
+        print(json.dumps({"ok": False, "error": {"message": "no such automation"}})); sys.exit(1)
+    auto = hit[0]
+    if opt("--prompt") is not None:
+        auto["prompt"] = opt("--prompt")
+    if opt("--precheck") is not None:
+        auto["precheck"] = {"command": opt("--precheck"), "timeoutSeconds": int(opt("--precheck-timeout") or 60)}
+    json.dump(st, open(store, "w", encoding="utf-8"))
+    ok({"automation": auto})
+if a[:2] == ["automations", "remove"]:
+    st["automations"] = [x for x in st["automations"] if x["id"] != a[2]]
+    json.dump(st, open(store, "w", encoding="utf-8"))
+    ok({"removed": True})
+print(json.dumps({"ok": False, "error": {"message": "unknown " + " ".join(a)}})); sys.exit(1)
+PY
+  chmod +x "$T/stub/orca-fix"
+  AF_HEAD=$(python3 -c 'import importlib.machinery as m, importlib.util as u, sys; l=m.SourceFileLoader("c", sys.argv[1]); s=u.spec_from_loader("c", l); c=u.module_from_spec(s); l.exec_module(c); print(c.PROMPT_HEAD)' "$B/clock")
+  cat > "$T/af-seed.py" <<'PY'
+import json, sys
+store, head, clk, lbin, ws, modroot = sys.argv[1:7]
+mod_wr = modroot + "/aurora/bin/weekly-run"
+mod_dp = modroot + "/wharf-runs/bin/dispatch"
+autos = [
+    {"id": "old-ev", "name": "evolve-demo",
+     "prompt": f"{head}\n\n{clk} fire evolve-demo -- {mod_wr} aurora --scope demo",
+     "precheck": {"command": f"{clk} fire evolve-demo --precheck -- {mod_wr} aurora --scope demo", "timeoutSeconds": 90},
+     "agentId": "claude", "extraAgentArgs": "--model haiku", "workspaceMode": "existing",
+     "workspaceId": "r::" + ws, "rrule": "FREQ=WEEKLY;BYDAY=SA;BYHOUR=7;BYMINUTE=0",
+     "enabled": True, "missedRunGraceMinutes": 1440, "timezone": "UTC"},
+    {"id": "old-dp", "name": "direct-demo",
+     "prompt": f"{head}\n\n{mod_dp} claude/x --repo r --account acct-a --account-why scoped",
+     "precheck": None, "agentId": "claude", "extraAgentArgs": "--model haiku",
+     "workspaceMode": "existing", "workspaceId": "r::" + ws,
+     "rrule": "FREQ=WEEKLY;BYDAY=MO;BYHOUR=3;BYMINUTE=0", "enabled": True, "missedRunGraceMinutes": 1440},
+    {"id": "old-ok", "name": "ok-demo",
+     "prompt": f"{head}\n\n{clk} fire ok-demo -- {lbin}/weekly-run aurora --scope ok",
+     "precheck": {"command": f"{clk} fire ok-demo --precheck -- {lbin}/weekly-run aurora --scope ok", "timeoutSeconds": 60},
+     "agentId": "claude", "extraAgentArgs": "--model haiku", "workspaceMode": "existing",
+     "workspaceId": "r::" + ws, "rrule": "FREQ=DAILY;BYHOUR=21;BYMINUTE=0", "enabled": True, "missedRunGraceMinutes": 180},
+    {"id": "old-dis", "name": "disabled-demo",
+     "prompt": f"{head}\n\n{clk} fire disabled-demo -- {mod_wr} aurora --scope off",
+     "precheck": None, "agentId": "claude", "extraAgentArgs": "--model haiku",
+     "workspaceMode": "existing", "workspaceId": "r::" + ws,
+     "rrule": "FREQ=DAILY;BYHOUR=22;BYMINUTE=0", "enabled": False, "missedRunGraceMinutes": 180},
+]
+json.dump({"automations": autos, "seq": 10}, open(store, "w", encoding="utf-8"))
+PY
+  python3 "$T/af-seed.py" "$T/af-store.json" "$AF_HEAD" "$B/clock" "$AF_BIN" "$AF_WS" "$T/af-mods"
+  : > "$T/af-calls"
+  AF_RC() { ORCA_HOST_CLI="$T/stub/orca-fix" AF_STORE="$T/af-store.json" AF_CALLS="$T/af-calls" RC "$@"; }
+  check "$(AF_RC --agents)" "1" "--agents (read-only) fails on OUTSIDE automations"
+  has "$T/out" "OUTSIDE  automation evolve-demo: launches weekly-run from outside $AF_BIN" "…evolve-demo marked OUTSIDE"
+  has "$T/out" "OUTSIDE  automation direct-demo: launches dispatch from outside $AF_BIN" "…direct-demo marked OUTSIDE"
+  has "$T/out" "ok       automation ok-demo:" "…already-allowed automation stays ok"
+  hasnt "$T/af-calls" '"create"' "…--agents stays read-only (no create)"
+  hasnt "$T/af-calls" '"remove"' "…and no remove"
+  # missing shim: --fix refuses to rewrite to a nonexistent shim
+  : > "$T/af-calls"
+  check "$(AF_RC --agents --fix)" "1" "--agents --fix refuses when the allowed shim does not exist"
+  has "$T/out" "OUTSIDE  automation evolve-demo:" "…stays OUTSIDE"
+  has "$T/out" "missing or not executable" "…saying why"
+  hasnt "$T/af-calls" '"create"' "…and touches nothing in Orca"
+  # install executable shims and run --agents --fix
+  printf '#!/bin/sh\nexit 0\n' > "$AF_BIN/weekly-run"; chmod +x "$AF_BIN/weekly-run"
+  printf '#!/bin/sh\nexit 0\n' > "$AF_BIN/dispatch"; chmod +x "$AF_BIN/dispatch"
+  : > "$T/af-calls"
+  check "$(AF_RC --agents --fix)" "1" "--agents --fix rewrites enabled OUTSIDE automations (disabled-demo stays OUTSIDE)"
+  has "$T/out" "fixed    automation evolve-demo: launches weekly-run through $AF_BIN/weekly-run" "…evolve-demo fixed"
+  has "$T/out" "fixed    automation direct-demo: launches dispatch through $AF_BIN/dispatch" "…direct-demo fixed"
+  has "$T/out" "OUTSIDE  automation disabled-demo:" "…disabled automation left untouched"
+  has "$T/out" "disabled: rewrite by hand" "…saying why"
+  cat > "$T/af-verify.py" <<'PY'
+import json, sys
+st = json.load(open(sys.argv[1], encoding="utf-8"))
+calls = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+lbin = sys.argv[3]
+by = {a["name"]: a for a in st["automations"]}
+ev, dp, ok, dis = by["evolve-demo"], by["direct-demo"], by["ok-demo"], by["disabled-demo"]
+assert ev["id"] == "old-ev", ev
+assert f"-- {lbin}/weekly-run aurora --scope demo" in ev["prompt"], ev["prompt"]
+assert f"-- {lbin}/weekly-run aurora --scope demo" in ev["precheck"]["command"], ev["precheck"]
+assert ev["precheck"]["timeoutSeconds"] == 90, ev["precheck"]
+assert ev["rrule"] == "FREQ=WEEKLY;BYDAY=SA;BYHOUR=7;BYMINUTE=0", ev
+assert ev["extraAgentArgs"] == "--model haiku", ev
+assert ev["missedRunGraceMinutes"] == 1440 and ev.get("timezone") == "UTC", ev
+assert dp["id"] == "old-dp", dp
+assert f"\n\n{lbin}/dispatch claude/x --repo r --account acct-a --account-why scoped" in dp["prompt"], dp["prompt"]
+assert dp["precheck"] is None, dp
+assert ok["id"] == "old-ok", "already-ok automation must not be touched"
+assert dis["id"] == "old-dis" and dis["enabled"] is False, "disabled automation must stay disabled and untouched"
+# one edit in place per rewritten automation: nothing created, nothing removed
+ops = [(c[1], c[2] if len(c) > 2 else "") for c in calls if c[0] == "automations" and c[1] in ("create", "remove", "edit")]
+assert ops == [("edit", "old-ev"), ("edit", "old-dp")], ops
+assert len(st["automations"]) == 4, st["automations"]
+print("ok")
+PY
+  check "$(python3 "$T/af-verify.py" "$T/af-store.json" "$T/af-calls" "$AF_BIN")" "ok" \
+    "…prompt and seam-P precheck edited in place (same ids, timeout kept), schedule/args/timezone preserved, ok and disabled untouched"
+  : > "$T/af-calls"
+  check "$(AF_RC --agents --fix)" "1" "--agents --fix run again: only disabled-demo is left OUTSIDE"
+  hasnt "$T/af-calls" '"edit"' "…and the rewritten ones take no second edit"
+  # drop disabled-demo and verify --agents is now green
+  python3 -c 'import json, sys; p=sys.argv[1]; st=json.load(open(p)); st["automations"]=[a for a in st["automations"] if a["name"]!="disabled-demo"]; json.dump(st, open(p, "w"))' "$T/af-store.json"
+  check "$(AF_RC --agents)" "0" "--agents is green after --fix"
+  has "$T/out" "ok       automation evolve-demo: Orca starts its run; weekly-run is the primary checkout's" "…evolve-demo now ok"
+  has "$T/out" "ok       automation direct-demo: Orca starts its run; dispatch is the primary checkout's" "…direct-demo now ok"
+  # an edit Orca refuses leaves the automation as it was
+  python3 "$T/af-seed.py" "$T/af-store.json" "$AF_HEAD" "$B/clock" "$AF_BIN" "$AF_WS" "$T/af-mods"
+  : > "$T/af-calls"
+  check "$(AF_FAIL_EDIT=1 AF_RC --agents --fix)" "1" "--agents --fix exits 1 when Orca refuses the edit"
+  has "$T/out" "FAILED   automation evolve-demo:" "…prints FAILED"
+  hasnt "$T/af-calls" '"remove"' "…and removes nothing"
+  hasnt "$T/af-calls" '"create"' "…and creates nothing"
+  check "$(python3 -c 'import json, sys; print([a["prompt"].endswith("aurora --scope demo") and "/aurora/bin/weekly-run" in a["prompt"] for a in json.load(open(sys.argv[1]))["automations"] if a["id"]=="old-ev"])' "$T/af-store.json")" "[True]" "…old automation still on its old line"
+  # an unattended caller's --fix leaves the Orca half read-only
+  : > "$T/af-calls"
+  check "$(CLAUDE_UNATTENDED=1 AF_RC --agents --fix)" "1" "--agents --fix from an unattended run: the automations stay OUTSIDE"
+  has "$T/out" "unattended: the rewrite is the owner's" "…saying whose the rewrite is"
+  hasnt "$T/af-calls" '"edit"' "…and edits nothing in Orca"
+  : > "$T/af-calls"
+  check "$(REGATTA_UNATTENDED=1 AF_RC --agents --fix)" "1" "  …REGATTA_UNATTENDED alike"
+  hasnt "$T/af-calls" '"edit"' "  …no edit"
+  # unquoted ~ and $HOME tokens stay unquoted in prompt and precheck, and non-matching prechecks fail closed
+  ln -sf "$B/clock" "$AF_BIN/clock"
+  cat > "$T/af-edge.py" <<'PY'
+import json, sys
+store, head, lbin, ws, modroot = sys.argv[1:6]
+mod_wr = modroot + "/aurora/bin/weekly-run"
+t_clk = "~" + "/projects/overlay/bin/clock"
+t_vlt = "~" + "/projects/vault"
+h_vlt = "$" + "HOME/projects/vault"
+autos = [
+    {"id": "old-tilde", "name": "evolve-tilde",
+     "prompt": f"{head}\n\n{t_clk} fire evolve-tilde -- {mod_wr} aurora {t_vlt}",
+     "precheck": {"command": f"{t_clk} fire evolve-tilde --precheck --due -- {mod_wr} aurora {t_vlt}", "timeoutSeconds": 60},
+     "agentId": "claude", "extraAgentArgs": "--model haiku", "workspaceMode": "existing",
+     "workspaceId": "r::" + ws, "rrule": "FREQ=DAILY;BYHOUR=21;BYMINUTE=0", "enabled": True, "missedRunGraceMinutes": 180},
+    {"id": "old-env", "name": "evolve-env",
+     "prompt": f"{head}\n\n{lbin}/clock fire evolve-env -- {mod_wr} aurora {h_vlt}",
+     "precheck": {"command": f"{lbin}/clock fire evolve-env --precheck --due -- {mod_wr} aurora {h_vlt}", "timeoutSeconds": 60},
+     "agentId": "claude", "extraAgentArgs": "--model haiku", "workspaceMode": "existing",
+     "workspaceId": "r::" + ws, "rrule": "FREQ=DAILY;BYHOUR=21;BYMINUTE=0", "enabled": True, "missedRunGraceMinutes": 180},
+    {"id": "old-legacy", "name": "badpc-legacy",
+     "prompt": f"{head}\n\n{lbin}/clock fire badpc-legacy -- {mod_wr} aurora {ws}",
+     "precheck": {"command": f"{mod_wr} aurora {ws} --due", "timeoutSeconds": 60},
+     "agentId": "claude", "extraAgentArgs": "--model haiku", "workspaceMode": "existing",
+     "workspaceId": "r::" + ws, "rrule": "FREQ=DAILY;BYHOUR=21;BYMINUTE=0", "enabled": True, "missedRunGraceMinutes": 180},
+    {"id": "old-due", "name": "badpc-due",
+     "prompt": f"{head}\n\n{lbin}/clock fire badpc-due -- {mod_wr} aurora --scope demo",
+     "precheck": {"command": f"{lbin}/clock fire badpc-due --precheck --due -- {mod_wr} aurora --scope demo", "timeoutSeconds": 60},
+     "agentId": "claude", "extraAgentArgs": "--model haiku", "workspaceMode": "existing",
+     "workspaceId": "r::" + ws, "rrule": "FREQ=WEEKLY;BYDAY=SA;BYHOUR=7;BYMINUTE=0", "enabled": True, "missedRunGraceMinutes": 1440},
+]
+json.dump({"automations": autos, "seq": 30}, open(store, "w", encoding="utf-8"))
+PY
+  python3 "$T/af-edge.py" "$T/af-store.json" "$AF_HEAD" "$AF_BIN" "$AF_WS" "$T/af-mods"
+  : > "$T/af-calls"
+  check "$(AF_RC --agents --fix)" "1" "--agents --fix rewrites tilde/env lines in place and skips non-matching prechecks"
+  has "$T/out" "fixed    automation evolve-tilde:" "…evolve-tilde fixed"
+  has "$T/out" "fixed    automation evolve-env:" "…evolve-env fixed"
+  has "$T/out" "OUTSIDE  automation badpc-legacy:" "…legacy precheck stays OUTSIDE"
+  has "$T/out" "OUTSIDE  automation badpc-due:" "…invalid --due precheck stays OUTSIDE"
+  has "$T/out" "precheck is not a matching seam-P fire" "…naming the precheck refusal"
+  cat > "$T/af-edge-verify.py" <<'PY'
+import json, os, subprocess, sys
+st = json.load(open(sys.argv[1], encoding="utf-8"))
+lbin = sys.argv[2]
+by = {a["name"]: a for a in st["automations"]}
+t_clk = "~" + "/projects/overlay/bin/clock"
+t_vlt = "~" + "/projects/vault"
+h_vlt = "$" + "HOME/projects/vault"
+home = os.environ["HOME"]
+et, ee = by["evolve-tilde"], by["evolve-env"]
+assert et["prompt"].endswith(f"\n\n{t_clk} fire evolve-tilde -- {lbin}/weekly-run aurora {t_vlt}"), et["prompt"]
+assert et["precheck"]["command"] == f"{t_clk} fire evolve-tilde --precheck --due -- {lbin}/weekly-run aurora {t_vlt}", et["precheck"]
+assert ee["prompt"].endswith(f"\n\n{lbin}/clock fire evolve-env -- {lbin}/weekly-run aurora {h_vlt}"), ee["prompt"]
+assert ee["precheck"]["command"] == f"{lbin}/clock fire evolve-env --precheck --due -- {lbin}/weekly-run aurora {h_vlt}", ee["precheck"]
+# confirm /bin/sh expands both unquoted tokens in the rewritten prechecks
+for a in (et, ee):
+    r = subprocess.run(["/bin/sh", "-c", "printf '%s\\n' " + a["precheck"]["command"]], capture_output=True, text=True, check=True)
+    toks = r.stdout.splitlines()
+    assert toks[0] == f"{home}/projects/overlay/bin/clock" and toks[-1] == f"{home}/projects/vault", toks
+# non-matching prechecks were left untouched (old ids kept, original prechecks intact)
+assert by["badpc-legacy"]["id"] == "old-legacy" and by["badpc-due"]["id"] == "old-due", by
+print("ok")
+PY
+  check "$(python3 "$T/af-edge-verify.py" "$T/af-store.json" "$AF_BIN")" "ok" \
+    "…unquoted ~ and \$HOME expand in /bin/sh after --fix, and non-matching prechecks are untouched"
+  rm -f "$AF_H" "$AF_H.source-sha256" "$AF_H.granted" "$AF_BIN/weekly-run" "$AF_BIN/dispatch" "$AF_BIN/clock"
+  mv "$T/la.autofix"/*.plist "$AF_LA/" 2>/dev/null || true
+else
+  echo "  --   --agents --fix Orca automation cases skipped: no bin/clock beside rc-hosts"
+fi
 fi   # the portable part's end
 
 if want darwin && [ -z "$CH" ]; then echo "  --   test_rc_hosts: the darwin part skipped: no claude-host.c here (the overlay's launcher source)"; fi

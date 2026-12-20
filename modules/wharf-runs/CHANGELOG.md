@@ -40,6 +40,16 @@
   git's shape, where the tree changes a workflow file), and `finish_result` records the host (`wf_refused`) and
   queues it again, that host skipped, instead of parking it; a pinned one parks. `test_queue_ledger.py` and
   `test_autofinish_run.sh` cases.
+- evolve-clock-launcher (2026-12-19): `clock schedule` and `clock check` now ask `rc-hosts --launcher <argv0>` for
+  every CLAIMERS script (`dispatch`, `dispatch-rc`, `weekly-run`, `autofinish`, `usage-report`) on this Mac once
+  claude-host is granted, refusing (schedule) or failing (check) when the script path is outside claude-host's
+  allowlist and naming the allowed shim path; `clock schedule --launchd` enforces the same rule. `rc-hosts --agents
+  --fix` (and `--grant`'s closing pass) now rewrites an enabled OUTSIDE Orca automation's launcher line (and matching
+  seam-P precheck) to the allowed shim (`clock.rewrite_automation`: one `automations edit` in place, so the id, the run
+  history and every other field stay and a rerun after a cut-short run is safe, then a re-read confirms it; refuses if
+  the shim is missing or not executable, leaves disabled automations untouched, and leaves every automation OUTSIDE
+  for an unattended caller), while `rc-hosts --agents` stays read-only. Where the allowed path holds no shim, `clock
+  check` says so instead of naming a file that is not there. Cases in `test_clock.sh` and `test_rc_hosts.sh`.
 - review-reach (2026-12-19): the native review rubric owes reads in the build's own repository alone. A file outside
   it that the reviewer's sandbox refuses (another checkout the repo's code loads at run time) and a commit, branch or
   link the build intent cites that the clone does not hold (one a force push orphaned) are no missing read: the
