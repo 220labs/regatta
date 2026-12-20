@@ -32,6 +32,25 @@ themselves. Requires the core (`regatta`); the rest of the module moves in piece
 | `libexec/tidy` | a read-only windowed census (`regatta tidy`) over thirteen classes of unfinished work across `--repo` and the window, printing a Markdown digest or `--json`, dry unless `--apply` (confidential scopes walked from one registry snapshot and failed closed; peer and laptop worktrees and dispatched runs read over `ssh … bash -s` with nothing copied, GitHub standing in when the laptop does not answer; the census reads `pr stuck --json --dry-run` for C1–C3 (S8); `--apply` takes C1, C8 and C9's actions (S2) and C2's lander refinish road where `pr stuck` asked it (S8), sorts C11's whole TODO items with Sonnet on the weekly host (the gate's `tidy.todo` row, off to turn it off) and files each `auto` one in the log dir's `tidy/last-report.json` as a candidate `helm backlog` reads, starting no build of it (S7), and writes its report and asks ledger on a report branch of its own (S3), pruned of reports over 30 days old; `--scheduled` is the daily run, the open pass and a pass of each confidential scope this host is the yard of (`--shards`), whose report stays on the scope's anchor repo, run by the overlay's launchd job and a node's `yard-tidy.timer` (S4)) |
 | `hooks/close_reason.py` | a host session rc-hosts closed says why in its own last line (SessionEnd; wire it last, and give SessionEnd hooks 30 s) |
 
+Planning sizes (`work-sizing` S1): `lines:` still estimates code plus tests, excluding docs/data.
+New plans add nonnegative integers `test_lines:` and optional `doc_lines:` (default zero).
+The pair is code = lines - test_lines + doc_lines, tests = test_lines; absent tests stays unknown,
+and invalid pairs are refused. The core's `size_split.py` owns the classifier, ratios and
+ordering unit, max(code/150, tests/400); sum each axis before computing a union's unit.
+`wharf check --json` emits each step's versioned `sizing` observation in Course docs and blueprints.
+`blueprintlib.plan_sizing(text, project)` exposes the same records to planners and trim.
+
+`wharf-runs/bundle-units` is a project-shaped overhead dial, declared default `shadow`, bounded to
+`shadow|1|2|3`; `wharf bundle-units --project NAME` is its trial/read-back command. Unset, it reads
+the declared `shadow`; a malformed selection or an unreadable config reads `unknown` (exit 2) and leaves today's behavior. Set to `shadow`, each
+observation records the advice for 1, 2 and 3 units, with no active advice: below one unit seek a
+neighbour once; at either axis's ceiling seek an independent cut; otherwise within. Numeric values
+only advise. Every value preserves the legacy step window, fix cap, review floors and divergence rules.
+`wharf check` prints the observation; JSON preserves nulls for unknown axes. No live limit is set
+by a build. Later lifecycle steps freeze and transport these observations on work records.
+Project selection uses the repository folder name in both plan formats, including nested registry keys;
+a Course doc in any worktree reads its primary checkout's name, and pair fields are read before `· status:` alone.
+
 Tidy reads updated review overflow comments across pages, including comments on closed issues, as report evidence;
 it starts no work from them. Its apply pass runs online TODO lint and saves a count-only daily census under the log
 dir's `tidy/days/`, for the rendering host's day-report. Scoped and repository-limited passes leave that open snapshot

@@ -19,6 +19,13 @@ wharf-runs/claim-floor  host*  low               DISPATCH_HOST={host} bin/dispat
 # bounds: 1-240
 wharf-runs/reserve-ttl  plain  30                bin/dispatch-queue reserve-ttl
 wharf-runs/check-slots  host*  2                 CHECK_HOST={host} bin/check --slots
+# Advisory planning units only (150 code / 400 tests each). Shadow emits all
+# three counterfactuals (unset reads this default); malformed leaves the legacy step rule in force.
+# No value changes a fix cap, review floor or divergence safeguard.
+# group: overhead
+# bounds: shadow|1|2|3
+# builders: same
+wharf-runs/bundle-units project shadow bin/wharf bundle-units --project {project}
 # finish-linger: the minutes an unattended finish's check waits for its head's CI before its summary ends PENDING (exit
 # 4: local inputs passed, the verdict owed) and the session hands the head on (docs/finish-two-phase-2026-12-01.md R1,
 # S1; the finish skill passes `check --linger` as --ci-pending). 0 turns the bound off: today's wait, and the owner's way

@@ -475,6 +475,8 @@ bad "a principal claude-code step naming its effort" "step remote: a claude-code
 bad "a section that says principal unclearly" "\`## remote\` says principal on its Tier: line but names no principal tier exactly" "t = t.replace('Tier: Opus 5.5 high', 'Tier: principal, Opus xhigh')"
 
 echo "  the block rule's sizes (trim S4): a warning past 1,000 expected code lines or for a chain with no depends_on, never a refusal"
+python3 "$B/../tests/work_sizing.py" "$B" "$T"
+check "$?" 0 "planning pair, shadow ceiling and strict values"
 # blocks of the given ids and sizes (`-` for none), chained with depends_on when $2 is chain
 sizebp() {  # <file> <chain|flat> <id:lines>...
   local f=$1 how=$2 prev= id n; shift 2
@@ -687,6 +689,14 @@ if [ -f "$ARCH" ]; then
   has "$body_" "${w_under}, merge it" "  …and its merge"
   has "$body_" "under ${w_under#under } (unless it is the plan's only one) or ${w_past}" "  …and what wharf check warns on"
   has "$body_" "refuses such a step unless \`--size-why TEXT\`" "  …and what dispatch --ship refuses"
+  pair_pin=$(python3 -c "import sys; sys.path.insert(0, '$B'); import blueprintlib as b; s=b.size_reader(); c,t=s.scaled_caps(s.UNIT_BASE); print('%s code / %s tests' % (s.fmt_cap(c),s.fmt_cap(t)))")
+  has "$body_" "$pair_pin" "  …and the shared reader's planning unit"
+  has "$body_" 'shadow|1|2|3' "  …and the dial bounds"
+  has "$body_" 'C = lines - test_lines + doc_lines, T = test_lines' "  …and the estimate formula"
+  for f in sr-architect principal-architect ../../sextant/agents/sounder; do
+    other_=$(awk '/^<!-- shared:/{f=1} f' "$(dirname "$ARCH")/$f.md" | tr '\n' ' ' | tr -s ' ')
+    check "$other_" "$body_" "  …$f shares the sizing instructions"
+  done
 else echo "  --   wharf's agents/ not in this checkout: the window's prose case skipped"; fi
 printf '# no plan here\n\nJust prose.\n' > "$T/plain.md"
 out=$(SW check "$T/plain.md" 2>&1); check "$?" "2" "a file with no front matter and no Action plan: refused as before"

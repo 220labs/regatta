@@ -616,15 +616,43 @@ def check_doc(a):
         say("wharf check: %s is a Course doc, not a blueprint: --plan and --accept take a blueprint" % a.file)
         return 2
     steps, warnings = got
+    try:
+        sizes = blueprintlib.plan_sizing(text, check_project(a.file))
+    except ValueError as e:
+        say("wharf check: %s" % e)
+        return 2
     if a.json:
         print(json.dumps({"doc": a.file, "window": list(blueprintlib.STEP_LINES),
-                          "steps": [{"id": s[0], "what": s[1], "lines": s[2], "line": s[3]} for s in steps],
+                          "steps": [dict(id=s[0], what=s[1], lines=s[2], line=s[3], **{k: v for k, v in size.items() if k != "id"})
+                                    for s, size in zip(steps, sizes)],
                           "warnings": warnings},
                          indent=1, ensure_ascii=False, sort_keys=True))
         return 0
-    for line in blueprintlib.plan_lines(a.file, steps, warnings):
+    for line in blueprintlib.plan_lines(a.file, steps, warnings, sizes):
         say(line)
     return 0
+
+
+def check_project(path):
+    """A plan's project: its primary checkout's folder name, lower-cased, from a subfolder or any worktree
+    (a worktree's own folder never; review-gate's and trim's project_of read it so)."""
+    try:
+        r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                           cwd=str(Path(path).resolve().parent),
+                           capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return "*"
+    if r.returncode or not r.stdout:
+        return "*"
+    gd = os.fsdecode(r.stdout[:-1] if r.stdout.endswith(b"\n") else r.stdout).rstrip("/")
+    name = os.path.basename(os.path.dirname(gd) if os.path.basename(gd) == ".git" else gd).lower()
+    return name or "*"
+
+
+def cmd_bundle_units(a):
+    value = blueprintlib.bundle_limit(a.project)
+    print(value if value is not None else "unknown")
+    return 0 if value is not None else 2
 
 
 def cmd_check(a):
@@ -3785,8 +3813,10 @@ def main(argv=None):
     s = sp.add_parser("status"); s.add_argument("what", nargs="?"); s.add_argument("--plan"); s.add_argument("--json", action="store_true")
     s.add_argument("--orphans", action="store_true")
     s = sp.add_parser("next"); s.add_argument("branch"); s.add_argument("--repo"); s.add_argument("--json", action="store_true")
+    s = sp.add_parser("bundle-units"); s.add_argument("--project", default="*")
     a = ap.parse_args(argv)
-    fn = {"check": cmd_check, "apply": cmd_apply, "status": cmd_status, "next": cmd_next}.get(a.cmd)
+    fn = {"check": cmd_check, "apply": cmd_apply, "status": cmd_status, "next": cmd_next,
+          "bundle-units": cmd_bundle_units}.get(a.cmd)
     if not fn:
         ap.print_help()
         return 2

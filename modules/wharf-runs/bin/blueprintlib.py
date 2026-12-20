@@ -150,6 +150,8 @@ DONE_WHEN = ("marker", "pr_merged", "check", "memo_answered", "file")
 LAUNCH = ("autofinish", "finish")
 MAX_RETRIES = 2
 DEEP = 4   # Orca's guide: "prefer parallel waves over chains deeper than three or four steps" (F2)
+# Legacy step window: `lines` is code + tests, excluding docs/data. Explicit pairs
+# use size_split's units and advisory ceiling; shadow keeps this window in force.
 # The step rule's size window, in expected code lines, tests included, docs and data not
 # (docs/self-tuning-2026-10-26.md, "Granularity", S4): a step — a blueprint step, or a step of a Course
 # doc's Action plan — is sized inside 300–999, merged below 300, split at 1,000 or more (`wharf check` warns on a
@@ -169,7 +171,7 @@ MODES = ("default", "ask", "dnd", "yolo")   # helmlib.MODES: the same four words
 COMMON = {"id", "kind", "depends_on", "title"}
 WORK = COMMON | {"provider", "agent", "host", "tier", "model", "effort", "done_when",
                  "timeout_seconds", "retries", "account", "yolo", "command", "launch", "branch", "owns", "live",
-                 "lines"}
+                 "lines", "test_lines", "doc_lines"}
 # Accepted and ignored, so recorded and pinned blueprints still load unedited (an edit would change their digest).
 RETIRED_WORK = {"physical"}
 DECISION = COMMON | {"doc", "items", "options"}
@@ -417,6 +419,10 @@ def _check_step(s, i, problems, hosts=None, yards=None, yard_problems=None):
             problems.append("%s: timeout_seconds is a positive whole number" % where)
         if s.get("lines") is not None and not (isinstance(s["lines"], int) and not isinstance(s["lines"], bool) and s["lines"] >= 0):
             problems.append("%s: lines is the step's expected code lines, a whole number such as 1200 (no comma or ~)" % where)
+        try:
+            size_reader().estimate_pair(s)
+        except ValueError as e:
+            problems.append("%s: %s" % (where, e))
         dw = s.get("done_when")
         if dw is not None:
             if not (isinstance(dw, dict) and len(dw) == 1 and next(iter(dw)) in DONE_WHEN):
@@ -600,6 +606,9 @@ def load(path, text=None, key=None, accepted=()):
         warnings.append("%d waves deep; Orca's guide: \"prefer parallel waves over chains deeper than three or four steps\"" % len(w))
     work = [st for st in steps if st["kind"] == "block"]
     warnings += size_warnings([(st["id"], st["raw"].get("lines")) for st in work], "step")
+    for st in work:
+        # A pinned yard compile supplies its key; the sender's path may be inaccessible here.
+        st["sizing"] = sizing(st["raw"], repo)
     if len(work) >= 2 and not chained(work, by_id):
         warnings.append("%d work steps and none waits on another (depends_on, directly or through a decision): "
                         "nothing orders their work — a chain names each step's predecessor in depends_on (the step rule: the "
@@ -891,12 +900,63 @@ def describe(st):
 
 # ---------------------------------------------------------------------------- the step rule's sizes
 
+def size_reader():
+    """Load the core's one classifier/ratios, including when loaded by path by a peer."""
+    try:
+        import size_split
+        return size_split
+    except ImportError:
+        lib = str(Path(__file__).resolve().parent.parent / "lib")
+        if lib not in sys.path:
+            sys.path.append(lib)
+        import core_path
+        core_path.require()
+    import size_split
+    return size_split
+
+
+BUNDLE_DEFAULT = "shadow"   # the `limits` file's declared default for wharf-runs/bundle-units
+
+
+def bundle_limit(project=None):
+    """Project dial read, no writes: own line, then *:, then the declared default (shadow, which never acts).
+    An unreadable config or a malformed selected value is unknown (None) and keeps today's behaviour."""
+    reader = size_reader()
+    import common
+    import limit_values
+    entries, why = common.config_read_project("wharf-runs/bundle-units")
+    if why:
+        return None
+    project = Path(common.repo_key(project or "*")).name.lower()
+    return reader.bundle_value(limit_values.project_value(entries, project, BUNDLE_DEFAULT))
+
+
+def sizing(fields, project=None):
+    """A validated estimate plus advice; a legacy scalar never supplies a test count."""
+    reader = size_reader()
+    pair = reader.estimate_pair(fields)
+    return dict(reader.bundle_advice(pair, bundle_limit(project)),
+                source="estimate" if pair is not None else "legacy")
+
+
+def plan_sizing(text, project=None):
+    """Public per-step sizing records for planners/trim; no change to plan_steps' tuple API."""
+    records = _plan_records(text) or []
+    for r in records:
+        if r["bad_warn"] and ("test_lines" in r["fields"] or "doc_lines" in r["fields"]):
+            raise ValueError(r["bad_warn"])
+    return [dict(id=r["id"], test_lines=r["fields"].get("test_lines"),
+                 doc_lines=r["fields"].get("doc_lines"), sizing=sizing(r["fields"], project))
+            for r in records]
+
 # A Course doc's step (keel's STEP_RE and STEP_KIND_RE, the shape the architects' body teaches) and its
 # `· lines: <n>` field, the step's expected code lines; keel reads after/gate/status and passes the rest by.
 STEP_RE = re.compile(r"^\s*[-*]\s+\*\*(?P<id>S\d+)\s*[—–-]\s*(?P<what>.+?)\*\*(?P<rest>.*)$")
 STEP_LINES_RE = re.compile(r"·\s*lines\s*:\s*([^·]*)")
+PAIR_FIELD_RE = re.compile(r"·\s*(lines|test_lines|doc_lines)\s*:\s*([^·]*)")
 STEP_KIND_RE = re.compile(r"·\s*(session|project|human)\b\s*([^·]*)")
 STEP_STATUS_RE = re.compile(r"·\s*status\s*:\s*([^·]*)")
+STEP_STATUS_SEG_RE = re.compile(r"·\s*status\s*:")   # keel's: the step's last field; what follows is its note
 # keel's step_human_part (shipqueue's HUMAN_PART): a `| human (…)` column, bar `human (no|none|—)`, makes it a human step
 STEP_HUMAN_PART_RE = re.compile(r"\|\s*human\b(?!\s*\(\s*(?:no|none|—|-|–)\s*\))")
 STEP_DONE = ("done", "superseded")
@@ -994,13 +1054,35 @@ def _plan_records(text):
         if n is False:
             bad_warn = "step %s (line %d): lines: %r is no plain number of code lines" % (m.group("id"), k + 1, f.group(1).strip())
             n = None
+        # The pair is read from the step's fields alone: what follows `· status:` is its note (keel's step_card),
+        # and a step without a pair keeps main's reading and its warning untouched.
+        meta = STEP_STATUS_SEG_RE.split(rest, maxsplit=1)[0]
+        fields = {"lines": n}
+        names = []
+        for name, value in PAIR_FIELD_RE.findall(meta):
+            names.append(name)
+            if name != "lines":
+                value = value.strip()
+                fields[name] = int(value) if re.fullmatch(r"[0-9]+", value) else value
+        if "test_lines" in fields or "doc_lines" in fields:
+            fm = STEP_LINES_RE.search(meta)
+            value = fm.group(1).strip() if fm else None
+            fields["lines"] = (int(value) if re.fullmatch(r"[0-9]+", value) else value) if value is not None else None
+            dup = [x for x in ("lines", "test_lines", "doc_lines") if names.count(x) > 1]
+            if dup:
+                bad_warn = "step %s (line %d): duplicate %s" % (m.group("id"), k + 1, dup[0])
+            else:
+                try:
+                    size_reader().estimate_pair(fields)
+                except ValueError as e:
+                    bad_warn = "step %s (line %d): %s" % (m.group("id"), k + 1, e)
         if kind in ("session", "project") and STEP_HUMAN_PART_RE.search(km.group(2)):
             kind = "human"   # a person's part beside the session's: shipqueue holds it as a human step, so no code step
         sts = STEP_STATUS_RE.findall(rest)
         low = sts[-1].strip().lower() if sts else ""
         done = any(low == w or low.startswith(w + " ") or low.startswith(w + " —") for w in STEP_DONE)
         records.append({"id": m.group("id"), "what": m.group("what").strip(), "lines": n, "line": k + 1,
-                        "kind": kind, "bad_warn": bad_warn, "done": done})
+                        "kind": kind, "bad_warn": bad_warn, "done": done, "fields": fields})
     return records
 
 
@@ -1055,7 +1137,7 @@ def plan_size_problems(text, only_ids=None, count_ids=None, keyed=False):
     return _record_warnings(records, only_ids=only_ids, count_ids=count_ids, keyed=keyed)
 
 
-def plan_lines(path, steps, warnings):
+def plan_lines(path, steps, warnings, sizes=()):
     """`wharf check <doc>`'s print: one line per step with its size, then plan_steps' warnings."""
     sized = [s for s in steps if s[2] is not None]
     out = ["doc %s — %d steps in its Action plan, %d with expected code lines" % (path, len(steps), len(sized))]
@@ -1064,6 +1146,10 @@ def plan_lines(path, steps, warnings):
         out.append("  %-*s  %s  %s" % (width, sid, ("%s lines" % format(lines, ",")) if lines is not None else "no size",
                                        what if len(what) <= 70 else what[:69] + "…"))
     out += ["warning: %s" % w for w in warnings]
+    for row in sizes:
+        s = row["sizing"]
+        out.append("  %s estimate: code=%s tests=%s units=%s ceiling=%s advice=%s shadow=%s"
+                   % (row["id"], s["code"], s["tests"], s["units"], s["ceiling"], s["advice"], json.dumps(s["shadow"], sort_keys=True)))
     return out
 
 
@@ -1092,7 +1178,7 @@ def as_json(blueprint, here):
             "digest": digest(blueprint), "step_digests": step_digests(blueprint), "waves": blueprint["waves"],
             "warnings": blueprint["warnings"],
             "steps": [dict(st["raw"], id=st["id"], kind="step" if st["kind"] == "block" else st["kind"], depends_on=st["deps"],
-                           branch=branch_of(blueprint, st, here), section_line=st["line"]) for st in blueprint["steps"]]}
+                           branch=branch_of(blueprint, st, here), section_line=st["line"], sizing=st.get("sizing")) for st in blueprint["steps"]]}
 
 
 # ---------------------------------------------------------------------------- the diff (Q2's drift)

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- work-sizing S1: copied the architects' updated pair, shadow ceiling and bundling instructions to
+  the sounder's shared body, preserving its byte-for-byte parity with all three architect heads.
+
 - idea-entry S1: added `lib/startword.py` (deterministic `<head> <when>` parser defaulting to
   `cast off {when}`, reading `sextant/start-word` with lines joined and refusing templates without
   `{when}`), `sparks drop --text | --audio [--source] [--start WHEN] [--dry-run] [--json]` (atomic

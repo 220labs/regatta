@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- work-sizing S1: the three architects now teach explicit code/test estimates, docs counted as code,
+  shared sizing units, shadow ceiling advice and the common bundling rule. The legacy step window
+  remains in force in shadow; wharf-runs' tests pin the instructions to the shared reader.
+
 - evolve-pr-rerun-owner (2026-12-20): `pr`'s `own_logins()` now reads an optional explicit `owner_account` key from
   `repos.json` beside `machine_account` (stripped of whitespace and a leading `@`, matched case-insensitively, never
   inferred), so machine-account hosts may run `pr rerun-red` and `pr restack` on owner-opened `claude/*` PRs while

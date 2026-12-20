@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- work-sizing S1: `size_split` now validates planning pairs, computes their ordering unit from the
+  existing cap ratios, and emits versioned advisory bundle observations. Legacy scalar estimates
+  retain unknown test counts; neither these observations nor the new dial grant a diff allowance.
+
 - `limit`: a host key's line on a builder row goes under the name the builder's readers take, its own
   `wharf-runs/host`, not the fleet's ssh name (limit-builder-host-name). While a row is renamed (builder-short-names)
   the two can differ, and `set`/`unset` (`--with-builders`, a builder row named by `--on`, a preset) wrote a line the

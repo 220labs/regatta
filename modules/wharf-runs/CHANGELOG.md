@@ -50,6 +50,19 @@
   the shim is missing or not executable, leaves disabled automations untouched, and leaves every automation OUTSIDE
   for an unattended caller), while `rc-hosts --agents` stays read-only. Where the allowed path holds no shim, `clock
   check` says so instead of naming a file that is not there. Cases in `test_clock.sh` and `test_rc_hosts.sh`.
+- work-sizing S1 review fix: pinned blueprint sizing uses the loader's effective repository key,
+  so a yard does not resolve the sender's inaccessible path. The real loader's legacy case with
+  no estimates or configured dial is covered by a regression test. The landing's review: an unset
+  `bundle-units` serves its declared `shadow` (it read `unknown`, so no counterfactual was ever
+  logged), pair fields are read before `· status:` alone and a legacy step's warning is main's, and
+  a Course doc in any worktree reads its primary checkout's project.
+
+- work-sizing S1: Course steps and blueprint work steps accept strict `test_lines` and `doc_lines`
+  beside unchanged `lines`. `wharf check --json` exposes the shared pair and shadow counterfactuals;
+  `bundle-units` supplies a project limit's trial read, bounded to `shadow|1|2|3`, with no live write.
+  Missing/malformed limits preserve legacy behavior. Planning cases cover both formats, unknowns,
+  invalid pairs, exact boundaries, project/live precedence and the architects' shared instructions.
+
 - review-reach (2026-12-19): the native review rubric owes reads in the build's own repository alone. A file outside
   it that the reviewer's sandbox refuses (another checkout the repo's code loads at run time) and a commit, branch or
   link the build intent cites that the clone does not hold (one a force push orphaned) are no missing read: the

@@ -266,12 +266,27 @@ Status: <proposed | answered | building | blocked | built | measured | supersede
   live deploy or `autofinish_exclude` path, each of
   which ends a step; under 300, merge it with a neighbour; at 1,000 or more, split it. A step that writes
   no code (a `human` step, a sounding's test) stands alone at `lines: 0`. The window is a pin trim
-  re-reads, moved only by a merge. A step is written in parts (keel-requirements S2): a bold title,
+  re-reads, moved only by a merge. This legacy window still governs in shadow.
+  For new plans, keep `lines:` as code plus tests, excluding docs/data; add integer `test_lines:`
+  (the tests within `lines:`) and `doc_lines:` (docs/data outside it, default 0). Never omit tests
+  to imply zero. The pair is C = lines - test_lines + doc_lines, T = test_lines; negative values,
+  fractional values or tests greater than lines are refused. Docs count as code. One unit is
+  150 code / 400 tests; U = max(C/150, T/400). Add each axis before taking U; shared edits count once,
+  deletions buy no room. Reuse the core's `size_split.py` classifier and ratios, never copy them.
+  The advisory project dial `wharf-runs/bundle-units` accepts shadow|1|2|3. In shadow it records
+  the 1, 2 and 3 unit counterfactuals, changes no cut, cap or gate; missing or malformed keeps
+  today's behavior. Below one unit, look for a neighbour once; at the ceiling, seek an independently
+  landable cut, keeping a coherent exception if none exists. Implementation and tests stay together.
+  Bundle only real shared work (site, interface, fixture or invariant), independent permission,
+  coherent proof and, when active, a union below the ceiling; pairwise links cannot absorb a subsystem. Never wait
+  to fill a bundle. Bug riders are best effort and keep their hard cap; steps commit acceptance
+  items and use an advisory planning ceiling because their design already authorizes the scope.
+  A step is written in parts (keel-requirements S2): a bold title,
   one sentence of what it builds and every field on its first line, `status:` last, then its parts as
   sub-bullets, one part each in at most 30 words; the Course page draws it as a card from them:
 
   ```
-  - **S3 — <what>** — <one sentence> · session `<tier>` | project `<name>` | human (<why>) · after: <S1, D2 | —> [· gate: <file>] · lines: <n> · meets: <R2, G1> · status: not started
+  - **S3 — <what>** — <one sentence> · session `<tier>` | project `<name>` | human (<why>) · after: <S1, D2 | —> [· gate: <file>] · lines: <n> · test_lines: <t> · doc_lines: <d> · meets: <R2, G1> · status: not started
     - <a part: one thing the step builds or proves, at most 30 words>
     - <the cases, in which suite>
   ```
