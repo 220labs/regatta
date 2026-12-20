@@ -425,7 +425,10 @@ def grade(work, t, src_repo, commit, out, overlay=True):
     shutil.rmtree(logs, ignore_errors=True)
     env = dict(os.environ, CHECK_PASS_TTL="0")
     t0 = time.time()
-    r = sh([check_tool(), g, "--full", "--fresh", "--out", logs], env=env)
+    # the grade is local by design (a scratch clone, no origin): an attended caller in a repo that declares CI
+    # owes check a reason for it
+    r = sh([check_tool(), g, "--full", "--fresh", "--local-why", "bench grade: hidden tests on a scratch clone",
+            "--out", logs], env=env)
     secs = round(time.time() - t0)
     ok, fail, summary = parse_logs(logs)
     shutil.rmtree(g, ignore_errors=True)
