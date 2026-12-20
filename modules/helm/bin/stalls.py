@@ -371,8 +371,13 @@ def facts(records, ad, same, watcher_gone, guarded, waiting=None):
         # shadows the builtin, and an isinstance() against it raised and took the whole probe down (the peer "unreachable")
         rounds = [x for x in d.get("rounds") if isinstance(x, dict)] if isinstance(d.get("rounds"), type([])) else []
         check = rounds[-1].get("check") if rounds else None   # the last round's, as build-review reads it: unrecorded is none
-        return {"rounds": len(rounds), "check": check if check in ("green", "red") else None,
-                "outcome": d.get("outcome") if d.get("ended") and isinstance(d.get("outcome"), str) else None}
+        outcome = d.get("outcome") if d.get("ended") and isinstance(d.get("outcome"), str) else None
+        # a stopped end the loop went on to land (build-review's `landed` equal to its end: park's land road after a cap,
+        # a Redesign? answered land as is) is no stop: digestlib.owed would name it the owner's (park-land-on-green's
+        # landing review), where the run handed its landing over
+        if outcome and d.get("landed") is not None and d.get("landed") == d.get("ended"):
+            outcome = "landed"
+        return {"rounds": len(rounds), "check": check if check in ("green", "red") else None, "outcome": outcome}
 
     def tip(where, branch):
         # [sha, commit time] of the run's branch, so the digest's PR is one this tip belongs to (helmlib.pr_state:

@@ -4246,15 +4246,16 @@ out=$(CLAUDE_CODE_SESSION_ID=pl1 br park "$WL"); check "$?" "0" "nothing left, c
 check "$(pkcalls)" "$c0" "  no fix round dispatched and no D-item relayed"
 check "$(git -C "$WL" rev-parse HEAD)" "$h0" "  no commit on the branch"
 check "$(cat "$WL/docs/handoff/2026-11-20-capland.md")" "$b0" "  the brief unchanged: no Build fix round section, no Cap park item"
-check "$(git -C "$WL" log -1 --format=%B "refs/build-review/$BL" | grep '^Build-review:')" "Build-review: land session=pl1 by=park" "  a land on the round ref: the park budget restarts and the step's count ends"
+check "$(git -C "$WL" log -1 --format=%B "refs/build-review/$BL" | grep '^Build-review:')" "Build-review: land session=pl1 by=park steps=S1 doc=docs/handoff/2026-11-20-capland.md" "  a land on the round ref: the park budget restarts and the step's count ends (its plan absent, the brief stands as its doc, as clean_steps writes it)"
 check "$(js "$RL" 'd["parked"]["road"], d["landed"] == d["ended"]')" "('land', True)" "  the record keeps the land road and its landed end"
 has "$out" "build-review: parked (land) at " "  saying the road"
 last=$(printf '%s\n' "$out" | tail -1)
-has "$last" "mark the brief's steps done and end on the hand-over line" "  its last line: land as is's move, the hand-over line after the steps"
+has "$last" "mark the brief's steps done; then, as after a clean end, write the next step's brief and run dispatch --next where there is a next step, else end on the hand-over line" \
+  "  its last line: land as is's move, the chain's next step as after a clean end, else the hand-over line"
 check "$(kind "$last")" "None" "  no closing line of its own: the run ends on the hand-over line"
 out=$(CLAUDE_CODE_SESSION_ID=pl1 br gate "$WL" --session pl1); check "$?" "0" "  gate passes the landed cap, so the run's hand-over reads as a clean loop's"
 out=$(CLAUDE_CODE_SESSION_ID=pl1 br park "$WL"); check "$?" "0" "  a second park of the landed loop: exit 0"
-has "$out" "mark the brief's steps done and end on the hand-over line" "    printing the same line"
+has "$out" "mark the brief's steps done; then, as after a clean end" "    printing the same line"
 check "$(git -C "$WL" log --format=%B "refs/build-review/$BL" | grep -c '^Build-review: land ')" "1" "    and no second land"
 # a red check, a real finding left, an unread count, a vendor's cap or an armed hit: today's roads, unchanged
 pkland caplandred plr 2 red; c0=$(pkcalls)
@@ -4283,6 +4284,81 @@ has "$(git -C "$WLA" log -1 --format=%B "refs/build-review/$BLA")" "armed=A" "an
 out=$(CLAUDE_CODE_SESSION_ID=pla br park "$WLA" --dry); check "$?" "0" "an armed hit on the round ref: --dry exits 0"
 lacks "$out" "would land" "  and never lands past the owner's open question"
 has "$out" "would dispatch a fix round" "  taking the fix round as before"
+# the land road's other guards (park-land-on-green's landing review), each a case a dropped line would let through
+ET=$(git -C "$T/repo" hash-object -w -t tree /dev/null)
+# a park this session counted and never recorded: that fix round may be queued against this branch, so it asks
+pkland caplandcounted plc 2 green; WLC="$T/wt-caplandcounted"; BLC=claude/laptop/2026-11-20-caplandcounted
+pc=$(printf 'Build fix round 1 dispatched after the cap\n\nBuild-review: park 1 session=plc tip=%s\n' "$(git -C "$WLC" rev-parse HEAD)" \
+  | git -C "$WLC" commit-tree "$ET" -p "$(git -C "$WLC" rev-parse "refs/build-review/$BLC")")
+git -C "$WLC" update-ref "refs/build-review/$BLC" "$pc"
+out=$(CLAUDE_CODE_SESSION_ID=plc br park "$WLC" --dry); check "$?" "0" "nothing left, check green, a park this session counted unrecorded: --dry exits 0"
+has "$out" "would ask: an earlier park of this session counted fix round 1" "  it asks, never lands past a round that may be queued"
+# an earlier round's UNVERIFIABLE S1: no later review re-verifies it, so a clean last round does not land
+pkrepo caplands1; WLS="$T/wt-caplands1"; s1f="$T/vf-s1-$RANDOM"
+{ cat "$(vf 2)"; printf 'b.py:1 — [S1] a theory\nverdict: UNVERIFIABLE\nevidence: none shown\n'; } > "$s1f"
+CLAUDE_CODE_SESSION_ID=pls br round "$WLS" --verdicts "$s1f" --fixed 2 --check green >/dev/null
+CLAUDE_CODE_SESSION_ID=pls br round "$WLS" --verdicts "$(vf 1)" --fixed 1 --check green >/dev/null
+CLAUDE_CODE_SESSION_ID=pls br end "$WLS" --outcome cap >/dev/null
+check "$(js "$(git -C "$WLS" rev-parse --absolute-git-dir)/claude/build-review.json" '[r.get("open_s1") for r in d["rounds"]], d["rounds"][-1]["left"]')" "([1, 0], 0)" \
+  "an S1 left UNVERIFIABLE in round 1, round 2 left nothing"
+out=$(CLAUDE_CODE_SESSION_ID=pls br park "$WLS" --dry); lacks "$out" "would land" "  never the land road: any round's S1 holds it"
+has "$out" "would dispatch a fix round" "  the fix round, as before"
+# code committed after the green round: its green is stale, so no land; prose after it (a doc) still lands
+pkland caplandmoved plm 2 green; WLM="$T/wt-caplandmoved"
+printf 'x = 2\n' > "$WLM/a.py"; git -C "$WLM" commit -qam "code past the green round"
+out=$(CLAUDE_CODE_SESSION_ID=plm br park "$WLM" --dry); lacks "$out" "would land" "code committed after the green round: never the land road"
+has "$out" "would dispatch a fix round" "  the fix round reviews it"
+pkland caplandprose plp 2 green; WLP="$T/wt-caplandprose"
+printf 'a note\n' > "$WLP/docs/note.md"; git -C "$WLP" add docs; git -C "$WLP" commit -qm "prose past the green round"
+out=$(CLAUDE_CODE_SESSION_ID=plp br park "$WLP" --dry); has "$out" "would land" "  prose alone after it: the land road stands (branch_moved, as prose_since)"
+# fixes never recorded: --left 0 with --fixed 0, and a narrow round that confirmed a finding, never land
+pkrepo caplandunfixed; WLU="$T/wt-caplandunfixed"
+CLAUDE_CODE_SESSION_ID=plu br round "$WLU" --verdicts "$(vf 2)" --fixed 0 --left 0 --check green >/dev/null
+CLAUDE_CODE_SESSION_ID=plu br end "$WLU" --outcome cap >/dev/null
+check "$(js "$(git -C "$WLU" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["rounds"][-1]["found"], d["rounds"][-1]["fixed"], d["rounds"][-1]["left"]')" "(2, 0, 0)" \
+  "a round that found 2, fixed none and says it left none"
+out=$(CLAUDE_CODE_SESSION_ID=plu br park "$WLU" --dry); lacks "$out" "would land" "  never the land road: the fixes are not on record"
+has "$out" "would dispatch a fix round" "  the fix round, as before"
+pkland caplandnarrow plw 2 green; RW="$(git -C "$T/wt-caplandnarrow" rev-parse --absolute-git-dir)/claude/build-review.json"
+# fixed left as recorded (2), so the narrow test alone refuses it
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["rounds"][-1]["narrow"] = {"from": "a", "to": "b"}; json.dump(d, open(sys.argv[1], "w"))' "$RW"
+out=$(CLAUDE_CODE_SESSION_ID=plw br park "$T/wt-caplandnarrow" --dry); lacks "$out" "would land" "a narrow last round that confirmed 2: never the land road"
+# a split this step's fix round lands under keeps standing: the land carries the step and its doc, as a build clean does
+pkrepo caplandsplit; WLT="$T/wt-caplandsplit"; BLT=claude/laptop/2026-11-20-caplandsplit
+printf '# plan\n## S1\n' > "$WLT/docs/plan.md"; git -C "$WLT" add docs; git -C "$WLT" commit -qm "the plan the brief names"
+sp=$(printf 'Review loop: land and split\n\nBuild-review: split session=old from=S1 doc=docs/plan.md\n' | git -C "$WLT" commit-tree "$ET")
+git -C "$WLT" update-ref "refs/build-review/$BLT" "$sp"
+CLAUDE_CODE_SESSION_ID=plt br round "$WLT" --verdicts "$(vf 2)" --fixed 2 --check green >/dev/null
+CLAUDE_CODE_SESSION_ID=plt br end "$WLT" --outcome cap >/dev/null
+out=$(CLAUDE_CODE_SESSION_ID=plt br park "$WLT"); check "$?" "0" "a capped fix round of a split's own step: the park exits 0"
+has "$(git -C "$WLT" log -1 --format=%B "refs/build-review/$BLT")" "Build-review: land session=plt by=park steps=S1 doc=docs/plan.md" "  landing, its trailer naming the step and its doc"
+cat > "$T/splitstands.py" <<'PYU'
+import sys, importlib.util
+from importlib.machinery import SourceFileLoader
+path, wt, branch = sys.argv[1:4]
+sys.argv = [path]
+loader = SourceFileLoader("br_split", path)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("br_split", loader))
+loader.exec_module(m)
+print(bool(m.standing_split(m.local_trailers(wt, branch))))
+PYU
+check "$(python3 "$T/splitstands.py" "$B/build-review" "$WLT" "$BLT")" "True" "  and the split still stands, so the re-landing reads its carried findings"
+# park_land's fallbacks: a land the round ref will not take (the other roads), a record that will not save (exit 2)
+pkland caplandnoref plf 2 green; WLF="$T/wt-caplandnoref"; BLF=claude/laptop/2026-11-20-caplandnoref
+: > "$T/repo/.git/refs/build-review/$BLF.lock"
+out=$(CLAUDE_CODE_SESSION_ID=plf br park "$WLF"); check "$?" "0" "a round ref that refuses the land: exit 0"
+has "$out" "the land was not recorded on the round ref" "  naming it"
+check "$(js "$(git -C "$WLF" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["parked"]["road"], "landed" in d')" "('ask', False)" "  taking the other roads, never a landed end"
+rm -f "$T/repo/.git/refs/build-review/$BLF.lock"
+pkland caplandnosave plk 2 green; WLK="$T/wt-caplandnosave"; BLK=claude/laptop/2026-11-20-caplandnosave
+RK="$(git -C "$WLK" rev-parse --absolute-git-dir)/claude/build-review.json"; mkdir "$RK.tmp"
+out=$(CLAUDE_CODE_SESSION_ID=plk br park "$WLK"); check "$?" "2" "a record that will not save after the land: exit 2"
+has "$out" "the record did not save" "  saying so"
+check "$(git -C "$WLK" log --format=%B "refs/build-review/$BLK" | grep -c '^Build-review: land ') $(js "$RK" '"parked" in d, "landed" in d')" "1 (False, False)" \
+  "  the land stands on the round ref, the record unchanged"
+rmdir "$RK.tmp"
+out=$(CLAUDE_CODE_SESSION_ID=plk br park "$WLK"); check "$?" "0" "  a second park: exit 0"
+check "$(js "$RK" 'd["parked"]["road"], d["landed"] == d["ended"]')" "('land', True)" "  and it lands"
 # Progress is measured between final reviews of capped loops, not within one loop, from left, or as a sum.
 pkrepo capprogress; WP="$T/wt-capprogress"; BP=claude/laptop/2026-11-20-capprogress
 capped_count() {   # WORKTREE SESSION FOUND FIXED
@@ -5438,13 +5514,17 @@ sp = {"kind": "split", "from": "S1", "doc": "docs/a.md"}
 def stands(clean):
     return m.standing_split([sp, dict(clean, kind="clean", source="build")]) is not None
 print(stands({"steps": "S1", "doc": "docs/a.md"}), stands({"steps": "S1", "doc": "docs/b.md"}), stands({"steps": "S1"}))
+land = lambda t: m.standing_split([sp, dict(t, kind="land")]) is not None
+print(land({"by": "park", "steps": "S1", "doc": "docs/a.md"}), land({"by": "park", "steps": "S2", "doc": "docs/a.md"}), land({"by": "park"}),
+      land({"session": "x"}))
 print(m.empty_split_line({"rules": ["F"], "found": [2, 0]}))
 print(m.empty_split_line({"rules": ["B"]}))
 PYU
 out=$(python3 "$T/s8unit.py" "$B/build-review")
 check "$(printf '%s\n' "$out" | sed -n 1p)" "True False False" "a clean of the split's own doc keeps it; another doc's S1, or no doc, ends it"
-has "$(printf '%s\n' "$out" | sed -n 2p)" "rule F fired, the loop after the first trip did not fall (real findings per round of the count: 2, 0)" "  an F split with no findings in its trip round names F"
-check "$(printf '%s\n' "$out" | sed -n 3p)" "None confirmed: the trip is rule B's, the diff's growth alone." "  a B split keeps its line"
+check "$(printf '%s\n' "$out" | sed -n 2p)" "True False False False" "  a cap park's land is judged as a build clean (its step and doc); an owner's land as is ends it"
+has "$(printf '%s\n' "$out" | sed -n 3p)" "rule F fired, the loop after the first trip did not fall (real findings per round of the count: 2, 0)" "  an F split with no findings in its trip round names F"
+check "$(printf '%s\n' "$out" | sed -n 4p)" "None confirmed: the trip is rule B's, the diff's growth alone." "  a B split keeps its line"
 
 
 echo "-- a landing's split that would land a gated fix unreviewed is the owner's (S8's landing review, round 2)"

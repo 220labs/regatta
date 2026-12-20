@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- park-land-on-green (2026-12-19): the run-end digest's review read (`stalls.review`) reports a build loop whose
+  `landed` equals its end (build-review park's land road after a cap, a Redesign? answered land as is or split) as
+  `landed`, so `digestlib.owed` no longer names its run's hand-over a stopped loop the owner owes. `test_digest.sh` cases.
 - `helm_render.done_cards(states, root=None, now=None)` and `_today(t, now=None)` take an explicit clock (`now`,
   defaulting once per `done_cards` call to `time.time()`), so a run crossing midnight reads both PR merges and
   `autofinished` launches against one day; `test_helm.sh`'s board-cleanup "Done today" fixture pins a noon clock and

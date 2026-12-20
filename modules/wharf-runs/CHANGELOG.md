@@ -3,15 +3,21 @@
 ## Unreleased
 
 - park-land-on-green (2026-12-19, the owner's yes): `build-review park` gains a third road. A Claude build's loop that
-  ended at its cap with its last round's real findings all fixed (`left` an int 0) and its check green, no UNVERIFIABLE
-  S1 open and no armed hit on the round ref, lands instead of dispatching a fix round or asking a Cap park D-item: a
-  `land … by=park` trailer on the round ref (restarting the park budget and ending the step's count, its push best
-  effort as a Redesign? answer's is), `landed` on the record (gate's cap hold lifted), and the run marks the brief's
-  steps done and ends on the hand-over line, as on land as is. It comes ahead of the ceiling and the progress test.
-  The last round's fixes are unreviewed: /finish's review reads them, as covers vouches only for a clean loop. PR 1196
-  sat parked with 0 left and a green check because its park count failed to push. `--dry` says `would land: …`;
-  dispatch's build prompt names the road. A vendor's cap is unchanged (run-vendor has no hand-over after park).
-  `test_build_review.sh` and `test_dispatch.sh` cases.
+  ended at its cap with its last round's real findings all fixed (`left` an int 0 and `fixed` at least its found and
+  at_bar, so never a narrow round that confirmed one) and its check green on the code still at HEAD (only prose after
+  that round's tip), no UNVERIFIABLE S1 left by any round and no armed hit on the round ref, lands instead of
+  dispatching a fix round or asking a Cap park D-item: a `land … by=park` trailer on the round ref (restarting the
+  park budget and ending the step's count, its push best effort as a Redesign? answer's is; carrying a build clean's
+  `steps=` and `doc=`, which `standing_split` reads as it reads a build clean, so a split this step's fix round lands
+  under keeps standing), `landed` on the record (gate's cap hold lifted), and the run marks the brief's steps done,
+  then, as after a clean end, writes the next step's brief and runs `dispatch --next` where there is a next step,
+  else ends on the hand-over line. It comes ahead of the ceiling and the progress test, never on a park this session
+  counted unrecorded. The last round's fixes are unreviewed: /finish's review reads them, as covers vouches only for a
+  clean loop. PR 1196 sat parked with 0 left and a green check because its park count failed to push. `--dry` says
+  `would land: …`; dispatch's build prompt names the road and exempts it from "a stopped loop schedules no next
+  step". helm's run-end digest reads a loop whose `landed` equals its end as `landed`, never a stop owed the owner. A
+  vendor's cap is unchanged (run-vendor has no hand-over after park). `test_build_review.sh`, `test_dispatch.sh` and
+  helm's `test_digest.sh` cases.
 - evolve-pr-rerun-owner (2026-12-20): `autofinish-run`'s `FINISH_TOOLS` now explicitly includes `wharf/libexec/pr
   rerun-red` and `regatta/bin/regatta pr rerun-red`, so unattended landings pre-approve `/finish`'s one automatic CI
   rerun under both `libexec/pr` and C1's `regatta pr` spellings without widening merge, close or stuck permissions.

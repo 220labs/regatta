@@ -86,6 +86,7 @@ ENDS = {
     "retry": end("retry", None, stall={"class": "S1", "rule": "gone, no closing line", "action": "retry", "raise_to": None}),
     "queued": end("queued", "waiting on its own work", queued=True),
     "capq": end("capq", "waiting on its own work", queued=True, review={"rounds": 2, "check": "green", "outcome": "cap"}),
+    "capland": end("capland", "handed to its launch", launch="started autofinish-run", review={"rounds": 2, "check": "green", "outcome": "landed"}),
     "other": end("other", None, plan="elsewhere", manager_host="peer"),
     "secret": end("secret", "waiting on the owner", repo="transcripts", repo_path="/x/transcripts", topic="secret", plan="d4", guarded=True),
     "old": end("old", "waiting on the owner", ended=NOW - 2 * 86400),
@@ -99,7 +100,7 @@ def talk(e, d):
 def prs(repo, branch, tip=None):
     return {"number": 12, "state": "draft", "url": "https://github.com/o/r/pull/12"} if branch.endswith("-done") else None
 if mode == "owed":
-    for k in ("done", "handed", "relayed", "waits", "loop", "raised", "retry", "queued", "capq", "other"):
+    for k in ("done", "handed", "relayed", "waits", "loop", "raised", "retry", "queued", "capq", "capland", "other"):
         d = digestlib.build(ENDS[k], prs("regatta", ENDS[k]["branch"]))
         print("%s|%s|%s|%s|%s" % (k, d["by"], d["decision"], bool(d.get("quiet")), d["line"]))
 elif mode == "pass":
@@ -144,6 +145,7 @@ check "$(row raised)" "owner|True|False" "a raised stall: a decision, by its rai
 check "$(row retry)" "the tick|False|False" "a stall the tick retries itself: no decision"
 check "$(row queued)" "the queue|False|False" "a queued next step: the queue owes it"
 check "$(row capq)" "the queue|False|False" "a review cap whose fix round the queue holds: the queue owes it, no decision (#1277)"
+check "$(row capland)" "the yard|False|False" "a cap park's land road (review() reads it landed): its landing, the yard's, no owner decision"
 check "$(row other)" "the tick|False|False" "an end the rules cannot read: the tick's next reading, no decision"
 
 echo "the first pass seeds"
@@ -239,6 +241,21 @@ check "$(printf '%s\n' "$out" | grep '^review')" 'review {"check": "green", "out
 check "$(printf '%s\n' "$out" | grep '^ends')" "ends ['a.json', 'b.json']" \
   "run_ends: skippered build ends in the horizon (no skipper, a launch, never started, old, unended, or no launch word yet: none)"
 check "$(printf '%s\n' "$out" | grep '^row')" "row S6 True False True 2" "  each with its stall, the poll's ask, the queue's hold and the review"
+# a cap the loop went on to land (park's land road: `landed` equal to its end) reads landed, never a stop owed the owner
+printf '%s' '{"session": "s-a", "rounds": [{"check": "green"}], "ended": 5, "outcome": "cap", "landed": 5}' > "$T/repo/.git/claude/build-review.json"
+cat > "$T/landed.py" <<'PYL'
+import json, sys, time, types
+sys.path.insert(0, sys.argv[1])
+import stalls
+ad = types.SimpleNamespace(status=lambda sid, read_reply=True: {"last_message": "", "state": "ended"}, list=lambda: [],
+                           last_reply=lambda sid: {})
+st = {"session": "s-a", "topic": "t1", "repo": "/x/regatta", "branch": "b1", "wt": sys.argv[2], "ended": time.time() - 60,
+      "manager": "sk", "end_reason": "claude exited by itself", "launch": "no launch — a stand-in"}
+print(json.dumps(stalls.facts([("a.json", st)], ad, lambda s: False, lambda s: True, ())["records"]["a.json"]["review"], sort_keys=True))
+PYL
+check "$(python3 "$T/landed.py" "$B" "$T/repo")" '{"check": "green", "outcome": "landed", "rounds": 1}' "review(): a cap park's land reads landed"
+printf '%s' '{"session": "s-a", "rounds": [{"check": "green"}], "ended": 5, "outcome": "cap", "landed": 3}' > "$T/repo/.git/claude/build-review.json"
+check "$(python3 "$T/landed.py" "$B" "$T/repo")" '{"check": "green", "outcome": "cap", "rounds": 1}' "  a landed of an earlier end leaves the cap a stop"
 
 echo "the tick's pass leaves another tick's ends"
 python3 - "$B" <<'PY' > "$T/tick.out" 2>&1

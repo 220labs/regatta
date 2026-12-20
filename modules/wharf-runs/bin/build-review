@@ -315,15 +315,18 @@ The cap's park (build-cap-park, 2026-11-20: tidy-pass S2's build ended its loop 
 `parked` and sat idle until the 60-minute reaper ended it; nothing dispatched a fix round and nothing reached the owner, so
 a coordinating session stamped the step by hand and the landing review found 5 real defects; S1 and S5 of the same chain
 parked so too). `park <worktree>` is what a dispatched build runs after `end --outcome cap` (dispatch's build prompt),
-from the session that ended it, on a committed tree. Where the loop's last round left no real finding (`left` an int 0)
-with its check green, no UNVERIFIABLE S1 open and no armed hit on the round ref, on a Claude build (park-land-on-green,
-the owner 2026-12-19: PR 1196 sat parked with 0 left and a green check, its D-item stopping the lander), it lands
-instead, ahead of the ceiling and the progress test: a `land … by=park` trailer on the round ref (best-effort push, as a
-Redesign? answer's land as is) restarts the budget and ends the step's count, the record's `landed` lifts gate's cap
-hold, and it prints `parked (land)` and the move, the same as land as is: mark the brief's steps done and end on the
-hand-over line. The last round's fixes are unreviewed; /finish's own review reads them (covers vouches only for a loop
-that ended clean). A vendor build keeps the roads below: run-vendor has no hand-over after park, and the queue parks
-its cap for a person. The first fix round (`PARK_ROUNDS`, 1) runs without a comparison;
+from the session that ended it, on a committed tree. Where the loop's last round left no real finding (`left` an int 0,
+every confirmed one recorded fixed, so never a narrow round that confirmed one) with its check green on the code still
+at HEAD, no round of the loop left an UNVERIFIABLE S1 and no armed hit stands on the round ref, on a Claude build
+(park-land-on-green, the owner 2026-12-19: PR 1196 sat parked with 0 left and a green check, its D-item stopping the
+lander), it lands instead, ahead of the ceiling and the progress test: a `land … by=park` trailer on the round ref
+(best-effort push, as a Redesign? answer's land as is; carrying a build clean's steps= and doc=, so a split this step's
+fix round lands under keeps standing) restarts the budget and ends the step's count, the record's `landed` lifts
+gate's cap hold, and it prints `parked (land)` and the move: mark the brief's steps done, then, as after a clean end,
+write the next step's brief and run dispatch --next where there is one, else end on the hand-over line. The last
+round's fixes are unreviewed; /finish's own review reads them (covers vouches only for a loop that ended clean). A
+vendor build keeps the roads below: run-vendor has no hand-over after park, and the queue parks its cap for a person.
+The first fix round (`PARK_ROUNDS`, 1) runs without a comparison;
 further rounds run only while the last capped loop's final `found` count fell from the previous loop's, up to
 `PARK_CEILING`, 3. Each `end --outcome cap` records that loop's final count and identity as a `cap` trailer on the
 round ref, including a cap whose park only asks; interrupted rounds supply no comparison count.
@@ -6604,14 +6607,18 @@ def standing_split(ts):
     build clean end of another step (finish's own clean end keeps its build's carried split standing for step 4 and
     re-landings; S8's landing review: a fix round of the split's own step, whose clean trailer names a step the split
     came from, keeps it standing too, so its re-landing still reads the carried findings). A build clean that names no
-    steps, or no doc or another doc than the split's (an older trailer, a brief unread), ends it."""
+    steps, or no doc or another doc than the split's (an older trailer, a brief unread), ends it. A cap park's land
+    (`land … by=park`, park_land) is judged as a build clean: it is a build loop's end, its trailer carrying the same
+    steps= and doc=, so a capped fix round of the split's own step keeps the split for its re-landing (park-land-on-green's
+    landing review); an owner's land as is still ends it."""
     out = None
     for t in ts or []:
+        build_end = (t["kind"] == "clean" and t.get("source") != "finish") or (t["kind"] == "land" and t.get("by") == "park")
         if t["kind"] == "split":
             out = t
-        elif t["kind"] == "land":
+        elif t["kind"] == "land" and not build_end:
             out = None
-        elif t["kind"] == "clean" and t.get("source") != "finish" and out is not None:
+        elif build_end and out is not None:
             own = {x for x in str(out.get("from") or "").split(",") if x and x != "-"}
             steps = {x for x in str(t.get("steps") or "").split(",") if x}
             # the same steps of the same doc: a clean naming no doc, or another doc's S1, ends the split
@@ -7199,14 +7206,25 @@ def park_handover(p):
         return 1, "stop doc: no course — handover failed (%s)" % type(e).__name__, ""
 
 
-def park_lands(wt, d, branch, last):
+def park_lands(wt, d, branch, repo, last):
     """Why the capped loop goes to its landing (park's land road), else None for park's other roads: the loop's last
-    round left no real finding (`left` an int 0, never an unread count) with its check green and no S1 its verifier
-    called UNVERIFIABLE, the build is Claude's (a vendor's run ends `cap` whatever park does, and its queue settle parks
-    a cap for a person: run-vendor has no hand-over after park), and no armed hit stands on the round ref, which the
-    `land` trailer would answer as the owner's land as is (ANSWERS_HIT). Read after parks_since synced the ref."""
+    round left no real finding (`left` an int 0, never an unread count) and recorded every one fixed (`fixed` at least
+    its found and at_bar, docs_only_end's test: `round` takes --left unchecked, and a narrow round fixes nothing by
+    rule, so one that confirmed a finding never lands), with its check green on the code at HEAD (branch_moved False
+    from that round's tip, prose_since's test: a restored brief may follow it, code may not); no round of the loop left
+    an S1 its verifier called UNVERIFIABLE (no later review re-verifies it, as covers reads them); the build is Claude's
+    (a vendor's run ends `cap` whatever park does, and its queue settle parks a cap for a person: run-vendor has no
+    hand-over after park); and no armed hit stands on the round ref, which the `land` trailer would answer as the
+    owner's land as is (ANSWERS_HIT). Read after parks_since synced the ref."""
     if not isinstance(last, dict) or type(last.get("left")) is not int or last["left"] != 0 \
-            or last.get("check") != "green" or last.get("open_s1"):
+            or last.get("check") != "green":
+        return None
+    found = last.get("found") if isinstance(last.get("found"), int) else 0
+    if (last.get("narrow") and found > 0) or (last.get("fixed") or 0) < max(found, at_bar(last)):
+        return None
+    if any(isinstance(r, dict) and r.get("open_s1") for r in d.get("rounds") or []):
+        return None
+    if not last.get("tip") or branch_moved(wt, last["tip"], base_ref(wt, repo)) is not False:
         return None
     agent = (os.environ.get("REGATTA_BUILD_AGENT") or "").strip()
     if d.get("agent") in VENDORS or agent in VENDORS + ("agy",):
@@ -7218,9 +7236,12 @@ def park_lands(wt, d, branch, last):
         last.get("round") or len(d.get("rounds") or []))
 
 
-# the land road's instruction (park_land): the same move as a Redesign? answered "land as is" (answer_road's line)
-PARK_LAND_DO = ("mark the brief's steps done and end on the hand-over line, no further round (/finish's own review "
-                "reads the last round's fixes: covers will not vouch for a loop that ended cap)")
+# the land road's instruction (park_land): a Redesign? answered "land as is" (answer_road's line), and a step that is
+# not the chain's last goes on as after a clean end (the landing review: a capped mid-chain step that only handed over
+# landed alone, and nothing wrote or dispatched the next step, which park's fix round's clean end used to)
+PARK_LAND_DO = ("mark the brief's steps done; then, as after a clean end, write the next step's brief and run "
+                "dispatch --next where there is a next step, else end on the hand-over line; no further round "
+                "(/finish's own review reads the last round's fixes: covers will not vouch for a loop that ended cap)")
 
 
 def park_land(d, wt, branch, session, why):
@@ -7231,9 +7252,10 @@ def park_land(d, wt, branch, session, why):
     that did not reach origin is what parked PR 1196 (2 rounds, 0 left, check green) for the owner. The last round's
     fixes are unreviewed, and /finish reads them: covers vouches only for a loop that ended clean. Exit 0 landed, 2 when
     the record did not save (the trailer stands: a second park lands again), None when the trailer was not written
-    (nothing recorded: park takes its other roads)."""
+    (nothing recorded: park takes its other roads). The trailer carries clean_steps' steps= and doc=, as a build clean
+    does, so standing_split keeps a split this step's capped fix round lands under."""
     sha, werr = append(wt, branch, "Review loop: land after the cap, no real finding left",
-                       "land session=%s by=park" % (session or "?"))
+                       "land session=%s by=park%s" % (session or "?", clean_steps(wt, branch, "build")))
     if not sha:
         print("build-review: the land was not recorded on the round ref (%s): the park takes its other roads" % (
             werr or "no ref"), file=sys.stderr)
@@ -7261,7 +7283,7 @@ def park(wt, d, branch, repo, session, dry=False):
     findings to the branch's brief, commits it, records the park and runs `dispatch <branch> --next`; else, or when
     that cannot start, it writes the park as a D-item under the section, commits it with an `Ask:` trailer (ask poll's
     board card) and relays it (helm's `bin/ask relay`). Every road prints the line the run ends on (on the land road,
-    what to do before the hand-over line), never an idle session the reaper ends. Exit 0 with a line to end on, 2
+    what to do next: the chain's next step, else the hand-over line), never an idle session the reaper ends. Exit 0 with a line to end on, 2
     refused (nothing written)."""
     if not d or d.get("branch") != branch or d.get("session", "") != session:
         print("build-review: park follows this session's own build loop, ended at its cap: this worktree's record is "
@@ -7295,7 +7317,7 @@ def park(wt, d, branch, repo, session, dry=False):
     # the land road (park-land-on-green, the owner 2026-12-19): ahead of the ceiling and the progress test, which judge
     # whether another fix round is worth a dispatch, a question nothing is left to ask. Never on a count it cannot read
     # (n None) or one this session spent unrecorded (that round may be queued against this same branch)
-    land = park_lands(wt, d, branch, last) if n is not None and not counted else None
+    land = park_lands(wt, d, branch, repo, last) if n is not None and not counted else None
     p, text = park_brief(wt, branch)
     existed = p.is_file()
     top = Path(git(wt, "rev-parse", "--show-toplevel") or wt)
