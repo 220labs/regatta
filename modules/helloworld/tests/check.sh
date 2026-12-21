@@ -10,4 +10,6 @@ for s in helloworld name-check; do
   echo "== $s"
   bash "$D/$s.sh" || rc=1
 done
+echo "== release"
+python3 -B "$D/release.py" || rc=1
 exit $rc

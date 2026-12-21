@@ -1365,8 +1365,8 @@ check "$(confunit 'mode: merge')" "refused: mode 'merge' is none of off, pr, on-
 check "$(confunit 'mode: On-Green')" "refused: mode 'On-Green' is none of off, pr, on-green" "  its case too"
 check "$(confunit 'mode: pr|mode: on-green')" "refused: mode is given twice" "a mode twice: refused"
 check "$(confunit 'main-check: ci/circleci: linux')" "refused: no \`mode:\` line (off, pr, on-green)" "no mode: refused"
-check "$(confunit 'mode: pr|merge: yes')" "refused: 'merge: yes' is not \`mode: off|pr|on-green\`, \`main-check: <context>\` or \`twin-check: <name>\`" "an unknown key: refused"
-check "$(confunit 'on-green')" "refused: 'on-green' is not \`mode: off|pr|on-green\`, \`main-check: <context>\` or \`twin-check: <name>\`" "  a bare word"
+check "$(confunit 'mode: pr|merge: yes')" "refused: 'merge: yes' is not \`mode: off|pr|on-green\`, \`main-check: <context>\`, \`twin-check: <name>\`, \`release-version: <twin path>\` or \`release: <workflow> <store>:<id>\`" "an unknown key: refused"
+check "$(confunit 'on-green')" "refused: 'on-green' is not \`mode: off|pr|on-green\`, \`main-check: <context>\`, \`twin-check: <name>\`, \`release-version: <twin path>\` or \`release: <workflow> <store>:<id>\`" "  a bare word"
 
 mkdir -p "$T/nbin" "$T/config/helm"
 echo acme/logbook > "$T/config/helm/logbook-repo"

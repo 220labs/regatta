@@ -5,11 +5,12 @@ The first Regatta module to go public, and the door a project goes out of: name 
 
 | Piece | What it does |
 | --- | --- |
-| `bin/helloworld` | puts a private repo's allowlisted files on its public twin, with a privacy scan as the gate |
+| `bin/helloworld` | puts a private repo's allowlisted files on its public twin, with a privacy scan as the gate; nightly also triggers public store releases via the twin's CI |
+| `lib/store_release.py` | public store version reads (Marketplace `extensionquery`, Open VSX `/api/<ns>/<name>`), semver compare and bounded CI workflow dispatch/wait/read-back for `nightly` |
 | `bin/name-check` | is a name free as a domain and as a GitHub, npm and PyPI handle, and what does the domain cost; read-only |
 | `skills/name` (`/name`) | takes an idea note to a decided name: probed, priced, trademark-searched, one naming doc |
 | `install.sh` | `--check` what the gate needs; `--schedule` the nightly's launchd agent (below) |
-| `tests/check.sh` | both suites; no network |
+| `tests/check.sh` | the suites (`helloworld`, `name-check`, `release`); no network |
 
 Install: `claude plugin marketplace add <this repo>`, then `claude plugin install helloworld@regatta`
 (it needs the core, `regatta`). From a clone: `sh modules/helloworld/install.sh --check` says
@@ -46,7 +47,7 @@ hook (`templates/code/git-hooks/pre-push`, found through the core); without whar
 | `check-message --subject S [--body-file F]`, `--message-file F` `[--repo R]` | any session, at the private commit's making | nothing: one message scanned as the replay would scan it (with `--repo`, that repo's `.helloworld/words` too); exit 1 when the replay would refuse its subject or drop its body |
 | `check-message --range A..B [--repo R]` | wharf's `/finish`, on the curated branch before its push | nothing: every commit of the range scanned so, checkpoints and commits changing no published file skipped (as the replay skips them), each finding under its commit; nothing to scan without `.helloworld/` |
 | `publish <repo>` | the owner, in their own terminal (refuses `CLAUDECODE` and a non-terminal stdin) | the public `main`, after the repo's name is typed back; the first publish, and any later one the owner prefers |
-| `nightly [<repo>…] [--dry-run] [--wait MIN]` | launchd, nightly (`install.sh --schedule`); `--dry-run` any session | `publish --pr` of each repo, then, where its `.helloworld/nightly` says `on-green`, the merge once the twin PR and the private main's named checks are green; a held night files an issue on the logbook |
+| `nightly [<repo>…] [--dry-run] [--wait MIN]` | launchd, nightly (`install.sh --schedule`); `--dry-run` any session | `publish --pr` of each repo, then, where its `.helloworld/nightly` says `on-green`, the merge once the twin PR and the private main's named checks are green, followed by any configured store release workflows on the twin's CI; a held night files an issue on the logbook |
 
 **The replay** (2026-10-19; the design's D1-B, the owner: "I want the 2 repos to be as similar as
 possible. We'll squash as a fallback, but will try to avoid it."). The base is the newest private
@@ -116,6 +117,8 @@ public twin repos. driven by config", the merge question answered "merge on gree
 | the repo, `.helloworld/nightly` (read from `origin/main`, never published) | `mode: off\|pr\|on-green` | `off` (or no file): nothing; `pr`: `publish --pr`, and the owner's merge is the publish; `on-green`: the same, then `gh pr merge --rebase --match-head-commit <the sha the gate pushed>` once green |
 | the same file, any number of lines | `main-check: <status context>` | a check on the private main's published commit that must be green before an `on-green` merge (a CircleCI job posts `ci/circleci: <job>`) |
 | the same file, any number of lines | `twin-check: <check name>` | a check that must have reported on the twin PR, green, before an `on-green` merge: one that registers late is waited for, never passed over |
+| the same file, at most once | `release-version: <twin path>` | repo-relative path to a published JSON file on the twin (e.g. `package.json`, `modules/helm/vscode/package.json`) whose top-level semver `version` decides whether a store is behind; required when any `release:` line is present |
+| the same file, any number of lines (ordered) | `release: <workflow> <store>:<id>` | a release workflow in the twin's `.github/workflows/` (`*.yml` / `*.yaml`) and its public store target (`vscode-marketplace:<publisher>.<name>` or `open-vsx:<namespace>/<name>`), run in listed order via `gh workflow run <workflow> --repo <twin> --ref main` once `on-green` main is current; nothing runs after a red, timed-out or unreadable line |
 | the host, the config dir's `helloworld/nightly-repos` | one checkout per line | the repos this Mac publishes; write it on the one Mac that runs the nightly (a path with no space: the overlay's writer splits a value on spaces) |
 | the host, the config dir's `helm/logbook-repo` | `owner/name` | the private repo a held night files its issue on (the project's logbook) |
 
@@ -133,12 +136,27 @@ held`; a later held night comments on the open one), the run's last lines in it 
 word, address and credential cut to two letters (a hit shorter than five, whole), the title as well. The next night tries again; an open PR of the
 same tree is merged rather than proposed twice.
 
+**Store releases from the twin's CI.** Under `mode: on-green`, once a night's merge reads back — and
+on a quiet/retry night with nothing to merge whose twin `main` already holds a version a store lacks —
+any `release:` lines run in listed order against the semver in `release-version:` on the twin's `main`.
+For each line, the nightly reads the store's current version from its public API (VS Code Marketplace
+gallery `extensionquery`, Open VSX `/api/<ns>/<name>`): an unreadable store is waited on, never read as
+older. If the extension is absent from the store or older than twin `main`, it triggers
+`gh workflow run <workflow> --repo <twin> --ref main`, waits (bounded by `--wait`) for that dispatched
+run on twin `main`'s commit to finish green, and polls the store until the new version reads back.
+Publishing itself stays in the twin's CI via Trusted Publishing (OIDC) inside a `main`-only GitHub
+environment — never a store token on a Mac. Open VSX never republishes a version, so any red, timed-out
+or unreadable line stops immediately without starting later `release:` lines and holds the night on the
+logbook naming the release; a held-night issue closes only once twin `main` and every configured store
+are current.
+
 It runs only where the private word list is: it refuses on a CI runner (`CI`, `GITHUB_ACTIONS`,
 `CIRCLECI`), never runs a plain `publish`, and a real night refuses an agent's shell (`CLAUDECODE`, or the
 unattended marker `REGATTA_UNATTENDED` / `CLAUDE_UNATTENDED`):
 the agent's verb is `nightly --dry-run`, which runs `check`, reads the mode, main's checks on the
-commit that would go up and the merge actor's rights on the twin, judges the merge actor's names, and says where a held night would
-file, pushing, merging and filing nothing. `on-green` takes the owner's second look at the merge
+commit that would go up, the merge actor's rights on the twin and each configured store's public version
+(printing each release it would start and why), judges the merge actor's names and `release-version:`
+config, and says where a held night would file, pushing, merging, releasing and filing nothing. `on-green` takes the owner's second look at the merge
 away: the gate is the review there, by the owner's choice; `pr` keeps it.
 
 **A new twin turns it on** in two steps: commit `.helloworld/nightly` (`mode: on-green` or `pr`, and
@@ -279,3 +297,6 @@ read at the time.
   elsewhere; `--repo` and `--body-file` are from gh's usage as recalled, not probed here.
 - The `.opensource/` and `<git dir>/opensource/` fallbacks are tested on scratch repos only; the
   twins that still carry the old names move when next touched.
+- Store releases (`lib/store_release.py` and the twin's Marketplace / Open VSX OIDC workflows) are
+  exercised against stubbed `gh` and store APIs in `tests/release.py`; live store publishing waits on
+  the owner's Trusted Publishing setup for `220labs`.

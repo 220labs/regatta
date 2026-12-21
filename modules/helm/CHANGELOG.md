@@ -55,6 +55,14 @@
   one, or one for another ships repo, arms afresh. It requires
   the issues host, the machine token, an attended caller and `helm/issues-armed=yes` until S5; state changes and
   recovery follow in S7–S10.
+- Added public twin OIDC store-release workflows (`.github/workflows/marketplace.yml`,
+  `.github/workflows/openvsx.yml`, allowlisted; each split into a `build` job and a `publish` job, the only one with
+  `id-token: write`, both gated on `220labs/regatta` `main`; Marketplace publishes with `@vscode/vsce@4.1.1`, whose
+  OIDC exchange the Marketplace accepts, and the extension's devDependency moved to 4.1.1 with it, helm's suite
+  holding the workflow's pin to the lock) and wired regatta's `.helloworld/nightly` for the helm VS Code
+  extension (`modules/helm/vscode`, `220labs.regatta`; its `release:` lines commented out until each store's setup is done); live publishes wait on owner OIDC environment and store
+  publisher setup (`TODO.md [marketplace-oidc-setup]`, `TODO.md [open-vsx-register]`).
+
 - keel-letter-condition (2026-12-15): Reports' answer pick (`_answer_pick`, `_doc_answers`) and the backlog Course's
   word read keel's judged grants, so the owner's `B - <words>` under intake's judged line reads B there as in keel; the backlog passes them only when set, so an older keel still reads the rest.
 - Builder peer reads, local ownership and queue-card routing accept both short and legacy suffixes from the core table.

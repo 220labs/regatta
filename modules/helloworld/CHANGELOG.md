@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `helloworld nightly` store releases from the twin's CI (`lib/store_release.py`, `tests/release.py`):
+  `.helloworld/nightly` gains `release-version: <twin path>` (JSON file whose semver `version` decides) and
+  ordered `release: <workflow> <store>:<id>` lines (`vscode-marketplace:<publisher>.<name>`,
+  `open-vsx:<namespace>/<name>`). Under `mode: on-green`, once a night's merge reads back — and on a retry
+  night with nothing to merge whose twin `main` holds a version a store lacks — each line queries the store's
+  public API (Marketplace gallery `extensionquery`, Open VSX `/api/<ns>/<name>`), waits on an unreadable store
+  rather than treating it as older (a pre-release latest, which hides any stable version, reads unreadable,
+  never absent), resolves twin `main` via `ls-remote` + `fetch --no-write-fetch-head --no-tags --refmap=`
+  + `cat-file -e` (never touching `FETCH_HEAD`), re-reads twin `main`'s SHA via `ls-remote` right before each
+  `gh workflow run <workflow> --repo <twin> --ref main` dispatch when absent or older, waits bounded by `--wait`
+  for the new run on that SHA to finish green, and reads the store back. A line that reaches its dispatch with the
+  shared `--wait` budget spent holds without starting the workflow (`--wait 0` starts none).
+  Red, timed-out or unreadable lines stop immediately without running later lines and hold the night via the
+  logbook naming the release; held-night issues close only once twin `main` and every configured store are
+  current. `--dry-run` validates `release-version:` against the allowlist and prints each planned release and
+  why without starting any workflow.
+
 - `check --ref HEAD` (the contract's line, unchanged) judges a branch's change alone: only the published files added or changed since the merge base with origin/main (`--base` names another), with no dry replay (818 s of the 18 min a docs-only branch's check took). A change to the repo's words, exemptions, `CREDITS.yaml`, the gate's own code or the shared word list since the fork, a base it cannot read, or HEAD on main itself scans the whole tree, still without the replay; `--whole` is the plain check. `publish` and the nightly still scan everything.
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 

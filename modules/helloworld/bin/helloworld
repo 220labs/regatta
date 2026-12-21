@@ -217,6 +217,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import find_core  # noqa: E402
+import store_release  # noqa: E402
 
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402
@@ -2057,23 +2058,44 @@ CI_MARKERS = ("CI", "GITHUB_ACTIONS", "CIRCLECI")
 
 
 def nightly_conf(text, where):
-    """.helloworld/nightly as dict(mode, checks, twin): `mode: off|pr|on-green` once, and any number
-    of `main-check: <status context>` — a check on the private main that must be green before a merge
-    (the context as GitHub shows it: `ci/circleci: linux`) — and of `twin-check: <check name>`, a check
-    that must have reported on the twin PR, green, before a merge (one still to register is waited
-    for, not passed over). A trailing ` # comment` is stripped. Anything else is refused: a typo must
-    not read as off, nor as a merge."""
-    mode, checks, twin = None, [], []
+    """.helloworld/nightly as dict(mode, checks, twin, release_version, releases): `mode: off|pr|on-green`
+    once, any number of `main-check: <status context>` — a check on the private main that must be green
+    before a merge (the context as GitHub shows it: `ci/circleci: linux`) — and of `twin-check: <check name>`,
+    a check that must have reported on the twin PR, green, before a merge (one still to register is waited
+    for, not passed over), optional `release-version: <twin path>` (JSON file whose `version` decides store
+    releases) and ordered `release: <workflow> <store>:<id>` lines (run in order on the twin's CI). A
+    trailing ` # comment` is stripped. Anything else is refused: a typo must not read as off, nor as a merge."""
+    mode, checks, twin, release_version, releases = None, [], [], None, []
+    seen_targets, seen_workflows = set(), set()
     for raw in lines_of(text):
         k, sep, v = raw.partition(":")
         k, v = k.strip().lower(), re.sub(r"\s+#.*$", "", v).strip()
-        if not sep or not v or k not in ("mode", "main-check", "twin-check"):
-            raise Refused(f"{where}: '{raw.strip()}' is not `mode: off|pr|on-green`, `main-check: <context>` "
-                          "or `twin-check: <name>`")
+        if not sep or not v or k not in ("mode", "main-check", "twin-check", "release-version", "release"):
+            raise Refused(f"{where}: '{raw.strip()}' is not `mode: off|pr|on-green`, `main-check: <context>`, "
+                          "`twin-check: <name>`, `release-version: <twin path>` or `release: <workflow> <store>:<id>`")
         if k == "main-check":
             checks.append(v)
         elif k == "twin-check":
             twin.append(v)
+        elif k == "release-version":
+            if release_version is not None:
+                raise Refused(f"{where}: release-version is given twice")
+            why = store_release.validate_version_path(v, where, CONFS)
+            if why:
+                raise Refused(why)
+            release_version = v
+        elif k == "release":
+            item, why = store_release.parse_release_line(v, where)
+            if why:
+                raise Refused(why)
+            tkey = (item["store"], item["id"].lower())
+            if tkey in seen_targets:
+                raise Refused(f"{where}: release target '{item['store']}:{item['id']}' is given twice")
+            if item["workflow"] in seen_workflows:
+                raise Refused(f"{where}: release workflow '{item['workflow']}' is given twice")
+            seen_targets.add(tkey)
+            seen_workflows.add(item["workflow"])
+            releases.append(item)
         elif mode is not None:
             raise Refused(f"{where}: mode is given twice")
         elif v not in NIGHTLY_MODES:
@@ -2082,7 +2104,9 @@ def nightly_conf(text, where):
             mode = v
     if mode is None:
         raise Refused(f"{where}: no `mode:` line ({', '.join(NIGHTLY_MODES)})")
-    return dict(mode=mode, checks=checks, twin=twin)
+    if releases and release_version is None:
+        raise Refused(f"{where}: `release:` requires a `release-version: <twin path>` line")
+    return dict(mode=mode, checks=checks, twin=twin, release_version=release_version, releases=releases)
 
 
 def nightly_repos():
@@ -2276,6 +2300,57 @@ class Tee:
         self.out.flush()
 
 
+def _origin_release_version(top: Path, files: dict, rel_path: str) -> tuple:
+    """Read `rel_path`'s semver from origin/main's allowlisted files for `--dry-run`."""
+    conf_name = conf_dir(files)
+    al_path = f"{conf_name}/allowlist.txt"
+    if al_path not in files:
+        return None, f"{al_path} is missing at origin/main"
+    paths, _ = allowlist(blob(top, files[al_path][2]).decode(errors="replace"), files)
+    if rel_path not in paths:
+        return None, f"{rel_path} is not in {al_path} at origin/main"
+    mode, kind, sha = files[rel_path]
+    if kind != "blob" or mode not in ("100644", "100755"):
+        return None, f"{rel_path} is not a plain file at origin/main (mode {mode}, {kind})"
+    return store_release.read_version_json(blob(top, sha), f"{rel_path} at origin/main")
+
+
+def _twin_release_version(top: Path, remote: str, rel_path: str) -> object:
+    """Best-effort read of `rel_path`'s semver from the twin's main (for `--dry-run` context only)."""
+    _sha, ver, _err = store_release.read_twin_main(top, remote, rel_path, git, blob)
+    return ver
+
+
+def _nightly_release_after(
+    top: Path,
+    remote: str,
+    slug: object,
+    conf: dict,
+    args: object,
+    tee: object,
+    held: object,
+    close_recovered: object,
+    base_note: str,
+) -> int:
+    """Run configured store releases once twin main is current, then close any held-night issue."""
+    import contextlib
+    if not conf["releases"]:
+        close_recovered(base_note)
+        return 0
+    if not slug:
+        return held(remote, "store releases need a GitHub twin remote (for gh workflow run)",
+                    "".join(tee.kept), merged=True)
+    poll = float(os.environ.get("HELLOWORLD_NIGHTLY_POLL") or 60)
+    with contextlib.redirect_stdout(tee):
+        ok, detail, released = store_release.run_releases(
+            top, remote, slug, conf, args.wait, poll, gh, gh_json, git, blob)
+    if not ok:
+        return held(remote, detail, "".join(tee.kept), merged=True)
+    tail = f" Released {', '.join(released)}." if released else f" Stores already at {detail}."
+    close_recovered(base_note + tail)
+    return 0
+
+
 def nightly_one(repo, args, words_rx):
     """One repo's night; 0 published, merged or quiet, 1 held (and filed), 2 could not tell."""
     import contextlib
@@ -2283,13 +2358,15 @@ def nightly_one(repo, args, words_rx):
     print(f"== {repo}")
     today = dt.datetime.now(dt.timezone.utc).date().isoformat()
 
-    def held(remote, why, said=""):
-        print(f"  held: {why} — nothing merged")
+    def held(remote, why, said="", merged=False):
+        print(f"  held: {why}" if merged else f"  held: {why} — nothing merged")
         if args.dry_run:
             return 1
         name = public_name(remote) if remote else Path(repo).name
-        body = (f"The nightly publish of {name} ({today}, mode {mode}) stopped: {why}. Nothing was merged; "
-                "the next night tries again.\n\nThe run's last lines:\n\n```\n"
+        lead = (f"The nightly release of {name} ({today}, mode {mode}) stopped: {why}. The twin's main is up to date; "
+                if merged else
+                f"The nightly publish of {name} ({today}, mode {mode}) stopped: {why}. Nothing was merged; ")
+        body = (lead + "the next night tries again.\n\nThe run's last lines:\n\n```\n"
                 + "\n".join(said.rstrip("\n").split("\n")[-40:]) + "\n```\n")
         print("  " + logbook_issue(f"helloworld nightly: {name} held", body, words_rx))
         return 1
@@ -2300,7 +2377,8 @@ def nightly_one(repo, args, words_rx):
         if remote is None:
             print("  no .helloworld/remote at origin/main: no twin, nothing to publish")
             return 0
-        conf = nightly_conf(text, where) if text is not None else dict(mode="off", checks=[], twin=[])
+        conf = (nightly_conf(text, where) if text is not None
+                else dict(mode="off", checks=[], twin=[], release_version=None, releases=[]))
     except Refused as e:
         return held(remote, f"its nightly config: {e}")
     mode = conf["mode"]
@@ -2317,9 +2395,12 @@ def nightly_one(repo, args, words_rx):
     # The URL as configured: `remote get-url` applies insteadOf, and the API wants GitHub's name.
     own = common.repo_slug(git(top, "config", "--get", "remote.origin.url", check=False).stdout.strip())
     checks = conf["checks"]
+    rel_tail = ("; then release " + ", ".join(f"{r['store']}:{r['id']}" for r in conf["releases"]) + " via CI"
+                if conf["releases"] else "")
     plan = (f"publish --pr, then merge on green: the twin PR's checks"
             + (f" ({', '.join(conf['twin'])} required)" if conf["twin"] else "")
-            + (f" and main's {', '.join(checks)}" if checks else "")) if mode == "on-green" else \
+            + (f" and main's {', '.join(checks)}" if checks else "")
+            + rel_tail) if mode == "on-green" else \
         "publish --pr; the owner's merge is the publish"
     print(f"  mode {mode}: {plan}")
     if args.dry_run:
@@ -2336,10 +2417,18 @@ def nightly_one(repo, args, words_rx):
             why = merge_actor(slug, words_rx)
             print(f"  merge actor judged: {why or 'its login and name hold no private word'}")
             rc = max(rc, 1 if why else 0)
+        if conf["release_version"] or conf["releases"]:
+            if conf["releases"] and not slug:
+                print("  releases: cannot run — remote is not on GitHub")
+                rc = max(rc, 1)
+            else:
+                orig_v = _origin_release_version(top, files, conf["release_version"])
+                twin_v = _twin_release_version(top, remote, conf["release_version"]) if orig_v[0] else None
+                rc = max(rc, store_release.dry_run_releases(slug or "", mode, conf, orig_v, twin_v))
         lines, why = common.config_read(LOGBOOK_KEY)
         print(mask_words(f"  a held night files on: {(lines or ['nothing — ' + (why or 'no ' + LOGBOOK_KEY + ' in the config dir')])[0]}",
                          words_rx))
-        print("  dry run: nothing was pushed, merged or filed")
+        print("  dry run: nothing was pushed, merged, released or filed")
         return rc
     if mode == "on-green" and checks and not own:
         return held(remote, "main's checks cannot be read: origin is not on GitHub", "")
@@ -2366,7 +2455,10 @@ def nightly_one(repo, args, words_rx):
 
     if out["state"] == "none":
         print("  nothing to publish: the twin's main has this tree")
-        close_recovered("Published: the twin's main already holds origin/main.")
+        note = "Published: the twin's main already holds origin/main."
+        if mode == "on-green":
+            return _nightly_release_after(top, remote, slug, conf, args, tee, held, close_recovered, note)
+        close_recovered(note)
         return 0
     if mode == "pr":
         print(f"  proposed: {out['url']} — the owner's merge is the publish")
@@ -2383,8 +2475,9 @@ def nightly_one(repo, args, words_rx):
             prs = {}
         if state == "MERGED":
             print(f"  {out['url']} is merged already")
-            close_recovered(f"Published: {out['url']} is already merged on the twin.")
-            return 0
+            return _nightly_release_after(
+                top, remote, slug, conf, args, tee, held, close_recovered,
+                f"Published: {out['url']} is already merged on the twin.")
         if state is not None and state != "OPEN":
             return held(remote, f"the twin PR {out['url']} is {state.lower()}", said)
         if state is not None and head != out["sha"]:
@@ -2412,8 +2505,9 @@ def nightly_one(repo, args, words_rx):
     if state != "MERGED":
         return held(remote, f"gh merged {out['url']}, but it reads {state or 'unread'}", said)
     print(f"  merged on green: {out['url']} (read back)")
-    close_recovered(f"Published: merged {out['url']} on green.")
-    return 0
+    return _nightly_release_after(
+        top, remote, slug, conf, args, tee, held, close_recovered,
+        f"Published: merged {out['url']} on green.")
 
 
 def cmd_nightly(args):
