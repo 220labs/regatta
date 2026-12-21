@@ -33,6 +33,7 @@ KEY="$(cfg_own wharf-runs/builder-rotation)"
 OVR="$(cfg_own wharf-runs/draw-override)"; mkdir -p "${OVR%/*}"; echo claude > "$OVR"
 UNTIL=$(python3 -c 'import datetime; print(datetime.date.today() + datetime.timedelta(days=20))')
 PAST=$(python3 -c 'import datetime; print(datetime.date.today() - datetime.timedelta(days=1))')
+# fixture row timestamps are yesterday's, not a fixed day: buildercoin.shippable() drops rows older than SHIP_DAYS (30), so a fixed date ages out
 # a fire time a few days out, in launchd's "YYYY-MM-DD HH:MM" (portable: no BSD date -v)
 FUT=$(python3 -c 'import datetime; print(datetime.date.today() + datetime.timedelta(days=3))')
 # the registry: the repo in an open scope (the fence's one passing case), a confidential one, and a torn file
@@ -1285,9 +1286,11 @@ check "$SG" "kept:[A-Za-z0-9-]{1,64}|new|redrawn:(odds0|confidential)" "the step
 check "$(grep -c -F -- "[[ \"\$arm_step\" =~ ^($SG)\$ ]]" "$B/dispatch")" "2" "  dispatch's two tests (a carried step, the draw's) are the grammar, word for word"
 check "$(grep -c -F -- "ARM_STEP = re.compile(r\"$SG\")" "$B/dispatch-queue")" "1" "  dispatch-queue's ARM_STEP is the grammar"
 cat > "$T/step.py" <<'PY'
-import argparse, json, os, sys
+import argparse, datetime, json, os, sys
 sys.path.insert(0, sys.argv[1]); import buildercoin as c
 R, U, ODK = os.path.realpath(sys.argv[2]), sys.argv[3], sys.argv[4]
+# rows are dated yesterday, not a fixed day: shippable() drops rows older than SHIP_DAYS, so a fixed date ages out
+DAY = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
 br = "claude/laptop/2026-11-02-worker"
 path = os.path.join(c.LOGS, c.ROTATION_LOG)
 def put(*rs):
@@ -1296,7 +1299,7 @@ def put(*rs):
         for r in rs:
             f.write(json.dumps(r) + "\n")
 def row(ts, sid, arm="sonnet-high", coin=1, never=None, step=None, kept=None, fb=False, branch=br, primary=R):
-    return {"ts": "2026-11-20T10:00:%02dZ" % ts, "host": "laptop", "repo": "repo", "primary": primary, "branch": branch,
+    return {"ts": "%sT10:00:%02dZ" % (DAY, ts), "host": "laptop", "repo": "repo", "primary": primary, "branch": branch,
             "session": sid, "arm": arm, "coin": coin, "forced": False, "until": U, "fallback": fb, "never_started": never,
             "step": step, "kept_from": kept}
 os.environ["DISPATCH_COIN"] = "0"   # a fresh draw lands on opus-high, forced
@@ -1403,7 +1406,7 @@ grep -q "Traceback\|said:" "$T/coinrow.out" && { echo "  FAIL coin_row said or c
 
 echo "a step's arm rides every road: the one-shot, the fire, the record and the row"
 clean
-printf '%s\n' "{\"ts\": \"2026-11-20T10:00:01Z\", \"host\": \"laptop\", \"repo\": \"repo\", \"primary\": \"$(cd "$R" && pwd -P)\", \"branch\": \"claude/laptop/2026-11-02-worker\", \"session\": \"s-first\", \"arm\": \"sonnet-high\", \"coin\": 1, \"forced\": false, \"until\": \"$UNTIL\", \"fallback\": false, \"never_started\": false}" > "$T/row1"
+printf '%s\n' "{\"ts\": \"${PAST}T10:00:01Z\", \"host\": \"laptop\", \"repo\": \"repo\", \"primary\": \"$(cd "$R" && pwd -P)\", \"branch\": \"claude/laptop/2026-11-02-worker\", \"session\": \"s-first\", \"arm\": \"sonnet-high\", \"coin\": 1, \"forced\": false, \"until\": \"$UNTIL\", \"fallback\": false, \"never_started\": false}" > "$T/row1"
 mkdir -p "${ROWS%/*}"; cp "$T/row1" "$ROWS"
 check "$(sched worker DISPATCH_COIN=0)" "sonnet-high:1:$UNTIL:0" "a one-shot of a step that started on Sonnet carries Sonnet, whatever the coin"
 check "$(sed -n 's/.*<key>DISPATCH_ARM_STEP<\/key><string>\([^<]*\)<\/string>.*/\1/p' "$(pl worker)")" "kept:s-first" "  and the step's word beside it"
@@ -1462,17 +1465,17 @@ check "$(python3 "$T/rqv.py" "$B/dispatch-queue" "$UNTIL" "$R" 2>&1 | tr '\n' ' 
 echo "the hosts ref carries each host's rows, fenced, for another host's draw"
 git init -q --bare "$T/q5.git"; echo "$T/q5.git" > "$(cfg_own wharf-runs/queue-repo)"
 PH="$T/peer"; PROWS="$PH/Library/Logs/claude-weekly/builder-rotation.jsonl"; mkdir -p "${PROWS%/*}"
-python3 - "$PROWS" "$(cd "$R" && pwd -P)" "$UNTIL" <<'PY'
+python3 - "$PROWS" "$(cd "$R" && pwd -P)" "$UNTIL" "$PAST" <<'PY'
 import json, sys
-rows, R, U = sys.argv[1:]
+rows, R, U, DAY = sys.argv[1:]   # DAY: yesterday, so shippable() (SHIP_DAYS) keeps the rows
 base = {"host": "peer", "repo": "repo", "primary": R, "branch": "claude/laptop/2026-11-02-worker", "topic": "secret-topic",
         "account": "acct-a", "queue": "q-1", "scope": "open", "arm": "sonnet-high", "coin": 1, "forced": False, "until": U,
         "fallback": False, "never_started": False, "model": "claude-sonnet-5-5"}
 with open(rows, "w") as f:
-    f.write(json.dumps(dict(base, ts="2026-11-20T10:00:00Z", session="s-old", arm="opus-high", coin=0)) + "\n")
-    f.write(json.dumps(dict(base, ts="2026-11-20T10:00:01Z", session="s-peer")) + "\n")
-    f.write(json.dumps(dict(base, ts="2026-11-20T10:00:02Z", session="s-conf", branch="claude/laptop/2026-11-02-hush", confidential=True)) + "\n")
-    f.write(json.dumps(dict(base, ts="2026-11-20T10:00:03Z", session="s-nowhere", primary="relative/path")) + "\n")
+    f.write(json.dumps(dict(base, ts=DAY + "T10:00:00Z", session="s-old", arm="opus-high", coin=0)) + "\n")
+    f.write(json.dumps(dict(base, ts=DAY + "T10:00:01Z", session="s-peer")) + "\n")
+    f.write(json.dumps(dict(base, ts=DAY + "T10:00:02Z", session="s-conf", branch="claude/laptop/2026-11-02-hush", confidential=True)) + "\n")
+    f.write(json.dumps(dict(base, ts=DAY + "T10:00:03Z", session="s-nowhere", primary="relative/path")) + "\n")
 PY
 env HOME="$PH" DISPATCH_HOST=peer python3 "$B/dispatch-queue" rotation put > "$T/rput.out" 2>&1
 check "$?|$(python3 -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); print(d["result"], d["rows"])' "$T/rput.out" 2>&1)" "0|pushed 1" "rotation put: the peer's newest started row of the branch goes (an older one decides nothing), its confidential one and one with no path stay"
