@@ -126,6 +126,13 @@
   is carried only when its registry row names it. On a builder, a running build's or a home's login whose carried
   verdict is still published but aged out is the owner unable to say (`OwnerUnsure`, a requeue), not "no longer
   authorized" or "not an authorized login". `test_vendor.py` cases.
+- merge-judge-hunks (2026-12-20, issue [merge-judge-hunks]): when a merge's path-scoped diffs still exceed the judge's
+  cap (plain and compacted), `remedy.py`'s `diffs()` and `too_large()` now take a third rung (`hunk_scoped()`,
+  `HUNK_PROMPT`, `scoped: "hunks"`): the three diffs scoped to the conflicted hunks and every hunk the merge decided
+  (not one side's change carried verbatim, mode losses and stray edits included) with bounded 3-line context, plain then
+  compacted with every changed character kept. A conflict in a few hunks of a 20,000-line file now reaches its judge
+  instead of holding with `no judge`, while a merge whose decided hunks still pass the cap holds as before. Unchanged:
+  judge models, caps, limits, logins and host claiming. `test_remedy.py` and `test_vendor.py` cases.
 - review-reach (2026-12-19): the native review rubric owes reads in the build's own repository alone. A file outside
   it that the reviewer's sandbox refuses (another checkout the repo's code loads at run time) and a commit, branch or
   link the build intent cites that the clone does not hold (one a force push orphaned) are no missing read: the

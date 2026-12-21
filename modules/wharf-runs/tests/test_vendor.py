@@ -2501,6 +2501,11 @@ for f in [f for f in git("diff", "--name-only", "-z", "--diff-filter=U").stdout.
     if what == "settle-nontext" and any(git("cat-file", "blob", ":%d:" % i + f).returncode for i in (2, 3)):
         os.unlink(os.path.join(wt, f))
         continue
+    if what == "resolve-markers":
+        txt = re.sub(r"^<<<<<<< [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n", r"\1\2",
+                     open(os.path.join(wt, f)).read(), flags=re.M | re.S)
+        open(os.path.join(wt, f), "w").write(txt)
+        continue
     ours, theirs = git("show", ":2:" + f).stdout, git("show", ":3:" + f).stdout
     open(os.path.join(wt, f), "w").write(ours if what == "bad" else ours + theirs)
 if what == "stray":
@@ -6863,6 +6868,35 @@ sys.exit(m.main())
         self.assertEqual(self.state()["outcome"], "clean")
         self.assertTrue(judged.exists(), "the small merge reached its judge")
         self.assertEqual(self.state()["merge_runs"][-1]["outcome"], "merged")
+
+    def test_a_two_hunk_conflict_in_a_large_file_reaches_its_builder_judge(self):
+        # merge-judge-hunks (bug 3157): a 20,000-line file with many non-conflicting hunks on each side (past the
+        # agy judge's 64 KiB cap even path-scoped and compacted) and a two-hunk conflict is judged on its decided hunks.
+        base = ["line %05d: steady shared payload for large file fixture\n" % i for i in range(20000)]
+        (self.repo / "big.py").write_text("".join(base))
+        self.git("add", "big.py"); self.git("commit", "-qm", "large base")
+        v.git(self.wt, "merge", "--no-edit", "main")
+        main_l, branch_l = list(base), list(base)
+        for k in range(50):
+            mi, bi = 100 + k * 380, 290 + k * 380
+            if mi not in (4000, 16000):
+                main_l[mi] = "".join("main_only_%02d_%02d: %s\n" % (k, j, "m" * 50) for j in range(10))
+            if bi not in (4000, 16000):
+                branch_l[bi] = "".join("branch_only_%02d_%02d: %s\n" % (k, j, "b" * 50) for j in range(10))
+        main_l[4000], branch_l[4000] = "main hunk 1\n", "branch hunk 1\n"
+        main_l[16000], branch_l[16000] = "main hunk 2\n", "branch hunk 2\n"
+        (self.wt / "big.py").write_text("".join(branch_l))
+        v.git(self.wt, "commit", "-qam", "branch edits big.py")
+        (self.repo / "big.py").write_text("".join(main_l))
+        self.git("commit", "-qam", "main edits big.py"); self.git("push", "-q", "origin", "main")
+        judged = self.root / "judge.calls"
+        r = self.launch(CLEAN_REVIEWS="1", VENDOR_MERGE_RUN="", MERGE_TURN="resolve-markers",
+                        MERGE_JUDGE_CALLS=str(judged))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()["outcome"], "clean")
+        self.assertTrue(judged.exists(), "the two-hunk conflict in the large file reached its judge")
+        self.assertEqual(self.state()["merge_runs"][-1]["outcome"], "merged")
+        self.assertEqual(self.ledger()[-1]["judge"]["scoped"], "hunks")
 
     def test_a_builder_rows_real_agy_judge_not_ready_holds_before_its_turn(self):
         # findings 6 and 7: with no stand-in, this host declaring both CLIs, a codex builder's judge is a real agy
