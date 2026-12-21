@@ -12812,6 +12812,496 @@ class PublishLockTests(unittest.TestCase):
                 self.rc._limits_repo('/nonexistent/account', 'agy-a', 'k1', {}, memo)
         self.assertEqual(run.call_count, 1)
 
+    def test_a_budget_skipped_repo_keeps_its_last_fresh_verdict_within_the_bound(self):
+        # ag-verdict-budget (2026-12-19, issue #3156): when a refresh spends AG_PROBE_BUDGET, a skipped repo keeps its
+        # last fresh routing verdict (with its original `at`, bounded by PEER_FRESH / SLOT_FRESH) instead of publishing
+        # 'owner routing verdict unavailable'; a repo with no prior verdict, a stale one, a prior 'unavailable', a
+        # removed login or a real check failure still fails closed
+        lr = __import__('login_road')
+        ref_main = lr.identity_ref('agy-main', 'test@example.invalid')
+        ref_old = lr.identity_ref('agy-old', 'old' + AT)
+        self.many_repos(3, ['agy-main'])
+        Path(os.environ['ACCOUNTS_FILE']).write_text(json.dumps(
+            {'accounts': [{'label': 'agy-main', 'provider': 'antigravity', 'rules': {'week_max': 80}}]}))
+        acct = Path(os.environ['HARNESS_ACCOUNT'])
+        acct.write_text(acct.read_text().replace('time.sleep(%r)' % self.SLEEP_FAST, 'time.sleep(0)'))
+        spent_why = "owner routing verdict unavailable (owner account check not started: the refresh's budget was spent)"
+
+        # 1) Without any prior runs.json: spent budget still fails closed as unavailable
+        with patch.object(self.rc, 'AG_PROBE_BUDGET', self.rc._AG_READ_TIMEOUT):
+            ag0 = self.rc._publish_antigravity(str(self.mine))
+        for k in ('regatta', 'r00', 'r01', 'r02'):
+            self.assertFalse(ag0['fence']['repos'][k]['eligible'], k)
+            self.assertEqual(ag0['fence']['repos'][k]['why'], spent_why, k)
+            self.assertEqual(ag0['fence']['repos'][k]['at'], ag0['fence']['at'])
+
+        # 2) With prior verdicts: fresh allow (regatta), fresh real refusal (r00), prior unavailable (r01), stale allow
+        #    past PEER_FRESH (r02), and a disabled login on r02 checked below
+        now_s = int(time.time())
+        fresh_at = now_s - 400
+        stale_at = now_s - self.rc.PEER_FRESH - 60
+        prior_fence = {
+            'at': fresh_at,
+            'repos': {
+                'regatta': {'eligible': True, 'why': 'allowed', 'at': fresh_at,
+                            'logins': [dict(ref_main, room=True, bars={'week_max': 95})]},
+                'r00': {'eligible': False, 'why': 'antigravity row is confined out of this repo', 'at': fresh_at},
+                'r01': {'eligible': False, 'why': 'owner routing verdict unavailable (owner account check exited 1)', 'at': fresh_at},
+                'r02': {'eligible': True, 'why': 'allowed', 'at': stale_at, 'logins': [dict(ref_main)]},
+            },
+        }
+        (self.mine / 'runs.json').write_text(json.dumps({
+            'at': fresh_at, 'runs': [], 'slots': 0, 'held': 0, 'cap': 4,
+            'antigravity': {'at': fresh_at, 'probed_at': fresh_at, 'eligible': True, 'probe_ok': True,
+                            'why': 'eligible', 'repos': {}, 'fence': prior_fence},
+        }))
+        with patch.object(self.rc, 'AG_PROBE_BUDGET', self.rc._AG_READ_TIMEOUT):
+            ag1 = self.rc._publish_antigravity(str(self.mine))
+        fr = ag1['fence']['repos']
+        # regatta kept its fresh allow with original `at` (never laundered to now_s) and refreshed current `bars`
+        self.assertTrue(fr['regatta']['eligible'], fr['regatta'])
+        self.assertEqual(fr['regatta']['at'], fresh_at)
+        # a carry rides under `carried` with its own `at`; `logins`, all an older builder reads, holds the fresh ones alone
+        self.assertEqual(fr['regatta']['logins'], [])
+        self.assertEqual(fr['regatta']['carried'], [dict(ref_main, room=True, bars={'week_max': 80}, at=fresh_at)])
+        self.assertTrue(any('budget-skipped repos kept their last fresh routing verdict' in l for l in self.rc.AG_NOTES), self.rc.AG_NOTES)
+        # r00 kept its fresh real routing refusal with original `at`
+        self.assertFalse(fr['r00']['eligible'])
+        self.assertEqual(fr['r00']['why'], 'antigravity row is confined out of this repo')
+        self.assertEqual(fr['r00']['at'], fresh_at)
+        # r01's prior 'unavailable' is no verdict: publishes current spent-budget unavailable at now_s
+        self.assertFalse(fr['r01']['eligible'])
+        self.assertEqual(fr['r01']['why'], spent_why)
+        self.assertEqual(fr['r01']['at'], ag1['fence']['at'])
+        # r02's stale prior verdict past PEER_FRESH is dropped: fails closed as unavailable
+        self.assertFalse(fr['r02']['eligible'])
+        self.assertEqual(fr['r02']['why'], spent_why)
+
+        # 3) Builder's _builder_fence_gate accepts the fresh carried verdict and refuses once rv['at'] ages past SLOT_FRESH
+        receipt = self.cfg / 'wharf-runs/builder-source'
+        receipt.write_text(json.dumps({'at': now_s, 'owner': self.me, 'owner_uid': os.getuid()}))
+        self.addCleanup(lambda: receipt.unlink(missing_ok=True))
+        (self.mine / 'runs.json').write_text(json.dumps({'at': now_s, 'runs': [], 'slots': 0, 'held': 0, 'cap': 4, 'antigravity': ag1}))
+        with patch.object(v.agybuild.common, 'PROJECTS', self.projects):
+            got_refs = v.agybuild._builder_fence_gate(str(self.projects / 'regatta'))
+        self.assertEqual(got_refs, fr['regatta']['carried'])
+        ag_aged = json.loads(json.dumps(ag1))
+        ag_aged['fence']['repos']['regatta']['at'] = now_s - v.agybuild.SLOT_FRESH - 60
+        (self.mine / 'runs.json').write_text(json.dumps({'at': now_s, 'runs': [], 'slots': 0, 'held': 0, 'cap': 4, 'antigravity': ag_aged}))
+        with patch.object(v.agybuild.common, 'PROJECTS', self.projects):
+            with self.assertRaisesRegex(v.agybuild.LimitsHeld, 'routing verdict for regatta is stale or missing'):
+                v.agybuild._builder_fence_gate(str(self.projects / 'regatta'))
+        receipt.unlink(missing_ok=True)
+
+        # 4) A removed/disabled login is never carried over; a non-budget check failure (exit 1) never carries over
+        prior_fence['repos']['regatta'] = {'eligible': True, 'why': 'allowed', 'at': fresh_at, 'logins': [dict(ref_old)]}
+        (self.mine / 'runs.json').write_text(json.dumps({
+            'at': fresh_at, 'runs': [], 'slots': 0, 'held': 0, 'cap': 4,
+            'antigravity': {'at': fresh_at, 'probed_at': fresh_at, 'eligible': True, 'probe_ok': True,
+                            'why': 'eligible', 'repos': {}, 'fence': prior_fence},
+        }))
+        with patch.object(self.rc, 'AG_PROBE_BUDGET', self.rc._AG_READ_TIMEOUT):
+            ag_removed = self.rc._publish_antigravity(str(self.mine))
+        self.assertFalse(ag_removed['fence']['repos']['regatta']['eligible'], ag_removed['fence']['repos']['regatta'])
+        self.assertEqual(ag_removed['fence']['repos']['regatta']['why'], spent_why)
+
+        prior_fence['repos']['regatta'] = {'eligible': True, 'why': 'allowed', 'at': fresh_at, 'logins': [dict(ref_main)]}
+        (self.mine / 'runs.json').write_text(json.dumps({
+            'at': fresh_at, 'runs': [], 'slots': 0, 'held': 0, 'cap': 4,
+            'antigravity': {'at': fresh_at, 'probed_at': fresh_at, 'eligible': True, 'probe_ok': True,
+                            'why': 'eligible', 'repos': {}, 'fence': prior_fence},
+        }))
+        self.failing_account('exit')
+        ag_exit = self.rc._publish_antigravity(str(self.mine))
+        self.assertFalse(ag_exit['fence']['repos']['regatta']['eligible'])
+        self.assertEqual(ag_exit['fence']['repos']['regatta']['why'], 'owner routing verdict unavailable (owner account check exited 1)')
+
+    def test_a_refresh_checks_repos_with_queued_or_running_agy_work_first(self):
+        # ag-verdict-budget (2026-12-19, issue #3156): repos with running, then queued, Antigravity work are probed
+        # across every label before idle repos; reads local queue stores and cached fleet clone without fetching
+        lr = __import__('login_road')
+        keys = self.many_repos(12, ['agy-main', 'agy-two'])
+        acct = Path(os.environ['HARNESS_ACCOUNT'])
+        acct.write_text(
+            '#!/usr/bin/env python3\nimport json,pathlib,sys\n'
+            'a=sys.argv[1:]\n'
+            'pathlib.Path(%r).open("a").write(" ".join(a)+"\\n")\n'
+            'ids={"agy-main":%r,"agy-two":%r}\n'
+            'row={"label":a[1],"provider":"antigravity","eligible":True,"why":"week 10%% < 90%% (week ceiling)","limits":{},"login":ids[a[1]]}\n'
+            'if "--repo" in a: row["fence"]={"eligible":True,"why":"allowed"}\n'
+            'print(json.dumps([row]))\n' % (
+                str(self.calls),
+                lr.identity_ref('agy-main', 'test@example.invalid'),
+                lr.identity_ref('agy-two', 'test2' + AT),
+            ))
+        qlocal = Path.home() / 'Library' / 'Caches' / 'run-seed' / 'queue-local' / 'open'
+        qlocal.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, qlocal.parent, True)
+        now_s = int(time.time())
+        entries = {
+            'run-agy': {'repo': 'r11', 'branch': 'b1', 'state': 'running', 'needs': ['agy'], 'arm_need': 'agy', 'priority': 'normal', 'queued_at': now_s - 10},
+            'q-norm': {'repo': 'r09', 'branch': 'b2', 'state': 'queued', 'needs': ['agy'], 'arm_need': 'agy', 'priority': 'normal', 'queued_at': now_s - 20},
+            'q-force': {'repo': 'r07', 'branch': 'b3', 'state': 'queued', 'needs': ['agy'], 'arm_need': 'agy', 'priority': 'force', 'queued_at': now_s - 5},
+            'q-claude': {'repo': 'r05', 'branch': 'b4', 'state': 'queued', 'needs': [], 'priority': 'force', 'queued_at': now_s - 30},
+            'ended-agy': {'repo': 'r03', 'branch': 'b5', 'state': 'ended', 'needs': ['agy'], 'arm_need': 'agy', 'priority': 'force', 'queued_at': now_s - 40},
+        }
+        for name, e in entries.items():
+            (qlocal / (name + '.json')).write_text(json.dumps(e))
+
+        ordered = self.rc._order_ag_repos(['regatta', *keys])
+        self.assertEqual(ordered[:3], ['r11', 'r07', 'r09'], ordered)
+        self.assertEqual(ordered[3:], [k for k in ['regatta', *keys] if k not in ('r11', 'r07', 'r09')])
+
+        # Also seed a cached Fleet clone for r10 (queued agy), remove its origin so any fetch would fail, and verify
+        # _order_ag_repos reads the cached clone offline and prioritizes r10 ahead of idle repos
+        q_origin = self.root / 'q-origin.git'
+        v.git(self.root, 'init', '-q', '--bare', str(q_origin))
+        q_repo_cfg = self.cfg / 'wharf-runs/queue-repo'
+        saved_qr = q_repo_cfg.read_bytes() if q_repo_cfg.is_file() else None
+        self.addCleanup(lambda: q_repo_cfg.write_bytes(saved_qr) if saved_qr is not None else q_repo_cfg.unlink(missing_ok=True))
+        q_repo_cfg.write_text(str(q_origin) + '\n')
+        q = v.common.load_source('queue_ag_order_test', B / 'dispatch-queue')
+        s = q.Fleet(str(q_origin))
+        self.addCleanup(shutil.rmtree, q.qdir(), True)
+        s.do([{'op': 'put', 'key': 'r10--b', 'entry': {
+            'repo': 'r10', 'branch': 'b', 'state': 'queued', 'needs': ['agy'], 'arm_need': 'agy',
+            'priority': 'high', 'queued_at': now_s - 15, 'args': [], 'env': {},
+        }}], 'seed agy entry')
+        shutil.rmtree(q_origin)   # origin gone: any network fetch would fail
+        ordered_fleet = self.rc._order_ag_repos(['regatta', *keys])
+        self.assertEqual(ordered_fleet[:4], ['r11', 'r07', 'r10', 'r09'], ordered_fleet)
+
+        # Deterministic budget cutoff after 4 per-repo reads (2 repos x 2 labels): r11 and r07 get fresh complete
+        # verdicts across both labels; trailing r00 keeps its fresh prior verdict while r01 (no prior) fails closed
+        fresh_at = now_s - 300
+        (self.mine / 'runs.json').write_text(json.dumps({
+            'at': fresh_at, 'runs': [], 'slots': 0, 'held': 0, 'cap': 4,
+            'antigravity': {'at': fresh_at, 'probed_at': fresh_at, 'eligible': True, 'probe_ok': True, 'why': 'eligible', 'repos': {},
+                            'fence': {'at': fresh_at, 'repos': {'r00': {'eligible': True, 'why': 'allowed', 'at': fresh_at,
+                                                                        'logins': [lr.identity_ref('agy-main', 'test@example.invalid')]}}}},
+        }))
+        clock = [1000.0]
+        real_limits = self.rc._limits_repo
+        reads = [0]
+
+        def metered_limits(*a, **kw):
+            reads[0] += 1
+            if reads[0] >= 4:
+                clock[0] = 2000.0   # spend budget after the 4th per-repo read (r11 x2 + r07 x2)
+            return real_limits(*a, **kw)
+
+        with patch.object(self.rc, 'AG_POOL', 1), patch.object(self.rc.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(self.rc, '_limits_repo', side_effect=metered_limits):
+            ag = self.rc._publish_antigravity(str(self.mine))
+        repo_calls = [c for c in self.calls.read_text().splitlines() if '--repo' in c]
+        self.assertEqual(len(repo_calls), 4, repo_calls)
+        self.assertEqual([Path(c.split('--repo ')[1].split()[0]).name for c in repo_calls], ['r11', 'r11', 'r07', 'r07'])
+        fr = ag['fence']['repos']
+        for k in ('r11', 'r07'):
+            self.assertTrue(fr[k]['eligible'], (k, fr[k]))
+            self.assertEqual(len(fr[k]['logins']), 2, (k, fr[k]))
+            self.assertEqual(fr[k]['at'], ag['fence']['at'])
+        self.assertTrue(fr['r00']['eligible'], fr['r00'])
+        self.assertEqual(fr['r00']['at'], fresh_at)
+        self.assertFalse(fr['r01']['eligible'], fr['r01'])
+        self.assertIn("not started: the refresh's budget was spent", fr['r01']['why'])
+
+    def test_partial_label_carry_and_probe_refresh_on_budget_skip(self):
+        lr = __import__('login_road')
+        ref_a = lr.identity_ref('agy-a', 'a' + AT)
+        ref_b = lr.identity_ref('agy-b', 'b' + AT)
+        ref_a_new = lr.identity_ref('agy-a', 'a2' + AT)
+
+        # 1) _carried_login refreshes from current _probe_labels row (email rotation, room recovery, new refusal)
+        #    and drops stale _AGY_RULE_BAD without a probe row once rules are repaired
+        ref_bad = dict(ref_a, room=False, why=self.rc._AGY_RULE_BAD)
+        self.assertEqual(self.rc._carried_login(ref_bad, 'agy-a', {'agy-a': {'week_max': 80}}),
+                         dict(ref_a, bars={'week_max': 80}))
+        prow_ok = {'label': 'agy-a', 'provider': 'antigravity', 'eligible': True, 'why': 'week 10% < 80% (week ceiling)', 'login': ref_a}
+        self.assertEqual(self.rc._carried_login(dict(ref_a, room=False, why='5h 90% >= 80%; resets 1h'), 'agy-a', {'agy-a': {'week_max': 80}}, prow_ok),
+                         dict(ref_a, bars={'week_max': 80}, room=True))
+        prow_same = {'label': 'agy-a', 'provider': 'antigravity', 'eligible': False, 'why': 'same login as agy-b', 'login': ref_a}
+        self.assertEqual(self.rc._carried_login(dict(ref_a, room=True), 'agy-a', {'agy-a': {'week_max': 80}}, prow_same),
+                         dict(ref_a, bars={'week_max': 80}, room=False, why='antigravity row shares another row\'s login'))
+        self.assertIsNone(self.rc._carried_login(ref_a, 'agy-a', {}, dict(prow_ok, login=ref_a_new)))
+        self.assertIsNone(self.rc._carried_login(ref_a, 'agy-a', {}, dict(prow_ok, login=None)))
+        # End-to-end _publish_antigravity wires _probe_labels into _antigravity_fences on a spent budget
+        acct = Path(os.environ['HARNESS_ACCOUNT'])
+        acct.write_text(acct.read_text().replace('time.sleep(%r)' % self.SLEEP, 'time.sleep(0)'))
+        now_s = int(time.time())
+        ref_m = lr.identity_ref('agy-main', 'test@example.invalid')
+        ref_m_old = lr.identity_ref('agy-main', 'old' + AT)
+        (self.mine / 'runs.json').write_text(json.dumps({
+            'at': now_s - 200, 'runs': [], 'slots': 0, 'held': 0, 'cap': 4,
+            'antigravity': {'at': now_s - 200, 'probed_at': now_s - 200, 'eligible': True, 'probe_ok': True, 'why': 'eligible', 'repos': {},
+                            'fence': {'at': now_s - 200, 'repos': {
+                                'regatta': {'eligible': True, 'why': 'allowed', 'at': now_s - 200, 'logins': [dict(ref_m, room=False, why=self.rc._AGY_RULE_BAD)]},
+                                'two': {'eligible': True, 'why': 'allowed', 'at': now_s - 200, 'logins': [dict(ref_m_old)]},
+                            }}}}))
+        with patch.object(self.rc, 'AG_PROBE_BUDGET', self.rc._AG_READ_TIMEOUT):
+            ag_e2e = self.rc._publish_antigravity(str(self.mine))
+        self.assertEqual(ag_e2e['fence']['repos']['regatta']['carried'], [dict(ref_m, room=True, at=now_s - 200)])
+        self.assertFalse(ag_e2e['fence']['repos']['two']['eligible'], 'rotated email on same label is dropped')
+
+        # 2) Partial-label carry keeps rv['at']=now_s for fresh label and per-login 'at' for carried sibling;
+        #    agybuild filters expired carried logins without poisoning the fresh one, and next refresh drops only expired
+        skip = subprocess.TimeoutExpired(['acct', 'limits', 'agy-b', '--repo'], 0)
+        ok_a = (0, json.dumps([{'label': 'agy-a', 'provider': 'antigravity', 'eligible': True, 'why': 'week 10% < 90% (week ceiling)',
+                                'login': ref_a, 'fence': {'eligible': True, 'why': 'allowed'}}]))
+        prev_cut = {'at': 850, 'repos': {'regatta': {'eligible': True, 'why': 'allowed', 'at': 850, 'logins': [dict(ref_a), dict(ref_b)]}}}
+        f1 = self.rc._antigravity_fences('/no/acct', ['agy-a', 'agy-b'], ['regatta'], 2000,
+                                         memo={('agy-a', 'regatta'): ok_a, ('agy-b', 'regatta'): skip}, prev_fence=prev_cut)
+        rv1 = f1['repos']['regatta']
+        self.assertEqual(rv1['at'], 2000)
+        self.assertEqual((rv1['logins'], rv1['carried']), ([dict(ref_a, room=True)], [dict(ref_b, at=850)]))
+        receipt = self.cfg / 'wharf-runs/builder-source'
+        receipt.write_text(json.dumps({'at': 2000, 'owner': self.me, 'owner_uid': os.getuid()}))
+        self.addCleanup(lambda: receipt.unlink(missing_ok=True))
+        pub = {'at': 2000, 'runs': [], 'slots': 0, 'held': 0, 'cap': 4,
+               'antigravity': {'at': 2000, 'probed_at': 2000, 'eligible': True, 'probe_ok': True, 'why': 'eligible', 'repos': {}, 'fence': f1}}
+        (self.mine / 'runs.json').write_text(json.dumps(pub))
+        with patch.object(v.agybuild.common, 'PROJECTS', self.projects), patch.object(v.agybuild.time, 'time', return_value=2100.0):
+            self.assertEqual(v.agybuild._builder_fence_gate(str(self.projects / 'regatta')), [dict(ref_a, room=True)])
+        with patch.object(v.agybuild.common, 'PROJECTS', self.projects), patch.object(v.agybuild.time, 'time', return_value=2020.0):
+            self.assertEqual(len(v.agybuild._builder_fence_gate(str(self.projects / 'regatta'))), 2)
+        for bad_logins in ([dict(ref_a, at='bad')], [dict(ref_a, at=2500)], [dict(ref_b, at=850)]):
+            bad_pub = json.loads(json.dumps(pub))
+            bad_pub['antigravity']['fence']['repos']['regatta']['logins'] = bad_logins
+            (self.mine / 'runs.json').write_text(json.dumps(bad_pub))
+            with patch.object(v.agybuild.common, 'PROJECTS', self.projects), patch.object(v.agybuild.time, 'time', return_value=2100.0):
+                with self.assertRaisesRegex(v.agybuild.LimitsHeld, 'routing verdict for regatta is stale or missing'):
+                    v.agybuild._builder_fence_gate(str(self.projects / 'regatta'))
+        receipt.unlink(missing_ok=True)
+        # Follow-up refresh at 2300 with both labels skipped: agy-a (from 2000) carries, agy-b (from 850) expires
+        f2 = self.rc._antigravity_fences('/no/acct', ['agy-a', 'agy-b'], ['regatta'], 2300,
+                                         memo={('agy-a', 'regatta'): skip, ('agy-b', 'regatta'): skip}, prev_fence=f1)
+        self.assertEqual(f2['repos']['regatta'], {'eligible': True, 'why': 'allowed', 'logins': [],
+                                                  'carried': [dict(ref_a, room=True, at=2000)], 'at': 2000})
+
+        # 3) Multi-label cutoff with fresh refusal on agy-a and budget-skip on agy-b: the refusal read now is as old as now,
+        #    and a later refresh with both skipped carries it with that age
+        deny_a = (0, json.dumps([{'label': 'agy-a', 'provider': 'antigravity', 'eligible': False, 'why': 'agy-a is confined to other',
+                                  'login': ref_a, 'fence': {'eligible': False, 'why': 'agy-a is confined to other'}}]))
+        prev_deny = {'at': 1700, 'repos': {'regatta': {'eligible': False, 'why': 'antigravity row is confined out of this repo', 'at': 1700}}}
+        fd1 = self.rc._antigravity_fences('/no/acct', ['agy-a', 'agy-b'], ['regatta'], 2000,
+                                          memo={('agy-a', 'regatta'): deny_a, ('agy-b', 'regatta'): skip}, prev_fence=prev_deny)
+        self.assertEqual(fd1['repos']['regatta'], {'eligible': False, 'why': 'antigravity row is confined out of this repo', 'at': 2000})
+        fd2 = self.rc._antigravity_fences('/no/acct', ['agy-a', 'agy-b'], ['regatta'], 2300,
+                                          memo={('agy-a', 'regatta'): skip, ('agy-b', 'regatta'): skip}, prev_fence=fd1)
+        self.assertEqual(fd2['repos']['regatta'], {'eligible': False, 'why': 'antigravity row is confined out of this repo', 'at': 2000})
+
+    def test_expired_carried_login_is_owner_unsure_and_label_refusal_drops_carry(self):
+        lr = __import__('login_road')
+        ref_a = lr.identity_ref('agy-a', 'a' + AT)
+        ref_b = lr.identity_ref('agy-b', 'b' + AT)
+        ab = v.agybuild
+        # 1) a mixed verdict: agy-a fresh at 2000, agy-b carried from 850 (expires at 850 + SLOT_FRESH, before ag_due)
+        skip = subprocess.TimeoutExpired(['acct', 'limits', 'agy-b', '--repo'], 0)
+        ok_a = (0, json.dumps([{'label': 'agy-a', 'provider': 'antigravity', 'eligible': True, 'why': 'week 10% < 90% (week ceiling)',
+                                'login': ref_a, 'fence': {'eligible': True, 'why': 'allowed'}}]))
+        prev_cut = {'at': 850, 'repos': {'regatta': {'eligible': True, 'why': 'allowed', 'at': 850, 'logins': [dict(ref_a), dict(ref_b)]}}}
+        f1 = self.rc._antigravity_fences('/no/acct', ['agy-a', 'agy-b'], ['regatta'], 2000,
+                                         memo={('agy-a', 'regatta'): ok_a, ('agy-b', 'regatta'): skip}, prev_fence=prev_cut)
+        self.assertEqual((f1['repos']['regatta']['logins'], f1['repos']['regatta']['carried']), ([dict(ref_a, room=True)], [dict(ref_b, at=850)]))
+        receipt = self.cfg / 'wharf-runs/builder-source'
+        receipt.write_text(json.dumps({'at': 2000, 'owner': self.me, 'owner_uid': os.getuid()}))
+        self.addCleanup(lambda: receipt.unlink(missing_ok=True))
+        (self.mine / 'runs.json').write_text(json.dumps({
+            'at': 2000, 'runs': [], 'slots': 0, 'held': 0, 'cap': 4,
+            'antigravity': {'at': 2000, 'probed_at': 2000, 'eligible': True, 'probe_ok': True, 'why': 'eligible', 'repos': {}, 'fence': f1}}))
+        wt = str(self.projects / 'regatta')
+        stale = 'routing verdict for regatta is stale or missing'
+        home = self.projects / 'agy-b-home'
+        home.mkdir(exist_ok=True)
+
+        def acct(email, ok=True, why='week 10% < 90% (week ceiling)'):
+            return SimpleNamespace(
+                run_home=lambda provider: home, read_cache=lambda a: {'at': 100, 'limits': {'email': email}},
+                agy_email_at=lambda h: (None, None), now=lambda: 110, CACHE_S=600, rolled=lambda lim: dict(lim),
+                agy_read=lambda a: (None, None), judge=lambda a, lim, t, at=None: (ok, why),
+                login_refusal=lambda a: None, login_end_refusal=lambda a, t: None, overage_on=lambda lim: False)
+
+        def gate(active=None, account=None, homes=None):
+            with patch.object(ab.common, 'PROJECTS', self.projects), patch.object(ab.time, 'time', return_value=2100.0), \
+                    patch.dict(ab.ACTIVE_LOGINS, {wt: active} if active else {}, clear=True), \
+                    patch.dict(ab.PICKED_LOGINS, {}, clear=True), \
+                    patch.object(ab.common, 'tool', return_value='/bin/true'), \
+                    patch.object(ab.common, 'load_source', return_value=account), \
+                    patch.object(ab, '_homes_in_walk', side_effect=lambda hs, refs: homes if homes is not None else hs):
+                return ab._builder_limits_gate(wt)
+        # the running build's login carried past its age: the owner cannot say (requeue), never "no longer authorized"
+        with self.assertRaises(ab.LimitsHeld) as cm:
+            gate(active={'account': ref_b['id'], 'home': str(home)})
+        self.assertIn(stale, str(cm.exception))
+        self.assertIsInstance(v.limits_held(cm.exception), v.OwnerUnsure)
+        # a login gone from the verdict altogether is still a revocation
+        with self.assertRaisesRegex(ab.LimitsHeld, 'no longer authorized'):
+            gate(active={'account': lr.identity_ref('agy-c', 'c' + AT)['id'], 'home': str(home)})
+        # pre-flight: the only home holds agy-b's sign-in, its carried verdict expired: owner unsure, not "not authorized"
+        with self.assertRaises(ab.LimitsHeld) as cm:
+            gate(account=acct('b' + AT), homes=[home])
+        self.assertIn(stale, str(cm.exception))
+        self.assertNotIn('own login', str(cm.exception))
+        self.assertIsInstance(v.limits_held(cm.exception), v.OwnerUnsure)
+        # a home on the fresh login still runs, and a fresh login's spent limit outranks the stale one
+        self.assertEqual(gate(account=acct('a' + AT), homes=[home])['account'], ref_a['id'])
+        spent_a = acct('a' + AT, ok=False, why='5h 97% ≥ 90% (window hard ceiling)')
+        loads = iter([spent_a, acct('b' + AT)])
+        with patch.object(ab.common, 'PROJECTS', self.projects), patch.object(ab.time, 'time', return_value=2100.0), \
+                patch.dict(ab.ACTIVE_LOGINS, {}, clear=True), patch.object(ab.common, 'tool', return_value='/bin/true'), \
+                patch.object(ab.common, 'load_source', side_effect=lambda *a: next(loads)), \
+                patch.object(ab, '_homes_in_walk', return_value=[home, home]):
+            with self.assertRaises(ab.LimitsSpent):
+                ab._builder_limits_gate(wt)
+        receipt.unlink(missing_ok=True)
+
+        # 2) a label the refresh's own probe refuses for every repo (account's routing_fence) carries nothing
+        ref_m = lr.identity_ref('agy-a', 'a' + AT)
+        for why, said in (('not set up on this machine (/x/.gemini missing)', 'antigravity home is not set up for runs on this host'),
+                          ('2 antigravity rows enabled for /x/.gemini (agy-a, agy-z): Orca\'s card names no account',
+                           "multiple antigravity rows share this host's home"),
+                          ('agy reads HOME/.gemini: use a separate parent with a .gemini directory per login',
+                           'limits unknown (owner account check refused)'),
+                          ('parked (enabled: false in accounts.json)', 'antigravity row is parked')):
+            prow = {'label': 'agy-a', 'provider': 'antigravity', 'eligible': False, 'why': why, 'here': True, 'login': ref_m}
+            with self.subTest(why=why):
+                self.assertIsNone(self.rc._carried_login(dict(ref_m, room=True), 'agy-a', {}, prow))
+                prev = {'at': 1700, 'repos': {'r00': {'eligible': True, 'why': 'allowed', 'at': 1700,
+                                                      'logins': [dict(ref_m, room=False, why='week 95% ≥ 90% (week ceiling)')]}}}
+                skip_a = subprocess.TimeoutExpired(['acct', 'limits', 'agy-a', '--repo'], 0)
+                got = self.rc._antigravity_fences('/no/acct', ['agy-a'], ['r00'], 2000, memo={('agy-a', 'r00'): skip_a},
+                                                  prev_fence=prev, probed_rows={'agy-a': prow})
+                self.assertEqual(got['repos']['r00'], {'eligible': False, 'why': said, 'at': 2000})
+        # a missing home (here: false) refuses alike; a ceiling refusal on the probe row still carries with room false
+        prow = {'label': 'agy-a', 'provider': 'antigravity', 'eligible': False, 'why': 'week 95% ≥ 90% (week ceiling)',
+                'here': False, 'login': ref_m}
+        self.assertIsNone(self.rc._carried_login(dict(ref_m), 'agy-a', {}, prow))
+        prow['here'] = True
+        self.assertEqual(self.rc._carried_login(dict(ref_m), 'agy-a', {}, prow),
+                         dict(ref_m, room=False, why='week 95% ≥ 90% (week ceiling)'))
+        # mixed: agy-a fresh, agy-b skipped and refused by its own probe: agy-a alone
+        prow_b = {'label': 'agy-b', 'provider': 'antigravity', 'eligible': False, 'why': 'not set up on this machine (/y missing)',
+                  'here': False, 'login': ref_b}
+        fm = self.rc._antigravity_fences('/no/acct', ['agy-a', 'agy-b'], ['regatta'], 2000,
+                                         memo={('agy-a', 'regatta'): ok_a, ('agy-b', 'regatta'): skip},
+                                         prev_fence={'at': 1900, 'repos': {'regatta': {'eligible': True, 'why': 'allowed', 'at': 1900,
+                                                                                       'logins': [dict(ref_a), dict(ref_b)]}}},
+                                         probed_rows={'agy-b': prow_b})
+        self.assertEqual(fm['repos']['regatta'], {'eligible': True, 'why': 'allowed', 'logins': [dict(ref_a, room=True)], 'at': 2000})
+
+    def test_carry_reads_odd_times_rotations_cleared_refusals_and_fresh_refusal_ages(self):
+        # the build review's round 1 of fix round 1 (ag-verdict-budget)
+        lr = __import__('login_road')
+        ref_a = lr.identity_ref('agy-a', 'a' + AT)
+        ref_b = lr.identity_ref('agy-b', 'b' + AT)
+        ref_b_new = lr.identity_ref('agy-b', 'b2' + AT)
+        skip = lambda label: subprocess.TimeoutExpired(['acct', 'limits', label, '--repo'], 0)
+        both = {('agy-a', 'r00'): skip('agy-a'), ('agy-b', 'r00'): skip('agy-b')}
+        fences = lambda prev, **kw: self.rc._antigravity_fences('/no/acct', ['agy-a', 'agy-b'], ['r00'], 2000,
+                                                               memo=dict(kw.pop('memo', both)), prev_fence=prev, **kw)['repos']['r00']
+        spent = "owner routing verdict unavailable (owner account check not started: the refresh's budget was spent)"
+        # a JSON int too large for a float is no time, never an OverflowError out of the refresh
+        huge = 10 ** 400
+        for prev in ({'at': 1900, 'repos': {'r00': {'eligible': True, 'why': 'allowed', 'at': huge, 'logins': [dict(ref_a)]}}},
+                     {'at': 1900, 'repos': {'r00': {'eligible': True, 'why': 'allowed', 'at': 1900, 'logins': [dict(ref_a, at=huge)]}}},
+                     {'at': huge, 'repos': {'r00': {'eligible': False, 'why': 'antigravity row is confined out of this repo'}}}):
+            self.assertEqual(fences(prev), {'eligible': False, 'at': 2000, 'why': spent})
+        # no probe row speaks for agy-b: a login is carried only when it is the one its registry row names
+        prev_b = {'at': 1900, 'repos': {'r00': {'eligible': True, 'why': 'allowed', 'at': 1900, 'logins': [dict(ref_b)]}}}
+        self.assertEqual(fences(prev_b, identities={'agy-a': None, 'agy-b': ref_b['id']})['carried'], [dict(ref_b, at=1900)])
+        for ids in ({'agy-b': ref_b_new['id']}, {'agy-b': None}, {}):
+            with self.subTest(ids=ids):
+                self.assertEqual(fences(prev_b, identities=ids), {'eligible': False, 'at': 2000, 'why': spent})
+        # a probe row that names the login vouches for it, whatever the registry says
+        prow_b = {'label': 'agy-b', 'provider': 'antigravity', 'eligible': True, 'why': 'week 10% < 90% (week ceiling)', 'here': True, 'login': ref_b}
+        self.assertEqual(fences(prev_b, identities={}, probed_rows={'agy-b': prow_b})['carried'], [dict(ref_b, room=True, at=1900)])
+        # a carried label-wide refusal whose cause this refresh's probe no longer shows has cleared: unknown, not refused
+        prev_home = {'at': 1900, 'repos': {'r00': {'eligible': False, 'why': 'antigravity home is not set up for runs on this host', 'at': 1900}}}
+        prow_a = {'label': 'agy-a', 'provider': 'antigravity', 'eligible': True, 'why': 'week 10% < 90% (week ceiling)', 'here': True, 'login': ref_a}
+        self.assertEqual(fences(prev_home, probed_rows={'agy-a': prow_a}), {'eligible': False, 'at': 2000, 'why': spent})
+        self.assertEqual(fences(prev_home), {'eligible': False, 'why': 'antigravity home is not set up for runs on this host', 'at': 1900})
+        self.assertEqual(fences({'at': 1900, 'repos': {'r00': {'eligible': False, 'why': 'antigravity row is confined out of this repo', 'at': 1900}}},
+                                probed_rows={'agy-a': prow_a}),
+                         {'eligible': False, 'why': 'antigravity row is confined out of this repo', 'at': 1900})
+        # a refusal this refresh read is as old as now, with a skipped label beside it
+        deny_a = (0, json.dumps([{'label': 'agy-a', 'provider': 'antigravity', 'eligible': False, 'why': 'agy-a is confined to other',
+                                  'login': ref_a, 'fence': {'eligible': False, 'why': 'agy-a is confined to other'}}]))
+        prev_old = {'at': 900, 'repos': {'r00': {'eligible': False, 'why': 'repo is denied on this antigravity row by tenancy', 'at': 900}}}
+        self.assertEqual(fences(prev_old, memo={('agy-a', 'r00'): deny_a, ('agy-b', 'r00'): skip('agy-b')}),
+                         {'eligible': False, 'why': 'antigravity row is confined out of this repo', 'at': 2000})
+        # the builder reads a huge `at` as stale, never raises past LimitsHeld
+        receipt = self.cfg / 'wharf-runs/builder-source'
+        receipt.write_text(json.dumps({'at': 2000, 'owner': self.me, 'owner_uid': os.getuid()}))
+        self.addCleanup(lambda: receipt.unlink(missing_ok=True))
+        for rv in ({'eligible': True, 'why': 'allowed', 'at': huge, 'logins': [dict(ref_a)]},
+                   {'eligible': True, 'why': 'allowed', 'at': 2000, 'logins': [dict(ref_a, at=huge)]}):
+            (self.mine / 'runs.json').write_text(json.dumps({
+                'at': 2000, 'runs': [], 'slots': 0, 'held': 0, 'cap': 4,
+                'antigravity': {'at': 2000, 'probed_at': 2000, 'eligible': True, 'probe_ok': True, 'why': 'eligible', 'repos': {},
+                                'fence': {'at': 2000, 'repos': {'regatta': rv}}}}))
+            with patch.object(v.agybuild.common, 'PROJECTS', self.projects), patch.object(v.agybuild.time, 'time', return_value=2100.0):
+                with self.assertRaisesRegex(v.agybuild.LimitsHeld, 'routing verdict for regatta is stale or missing'):
+                    v.agybuild._builder_fence_gate(str(self.projects / 'regatta'))
+        receipt.unlink(missing_ok=True)
+        # ordering fails open on a run record whose repo does not resolve (a symlink loop raises before Python 3.13)
+        rec = self.root / 'loop-run.json'
+        rec.write_text(json.dumps({'agent': 'antigravity', 'repo': '/no/such/loop', 'pid': os.getpid()}))
+        with patch.object(self.rc.glob, 'glob', return_value=[str(rec)]), patch.object(self.rc, 'queue_home_set', return_value=False), \
+                patch.object(self.rc.common, 'repo_key', side_effect=RuntimeError('Symlink loop')):
+            got = self.rc._order_ag_repos(['qy-one', 'qy-two'])
+        self.assertEqual(sorted(got), ['qy-one', 'qy-two'])
+        # a skipped repo and a freshly read one of the same label publish the same words for a label-wide refusal
+        for why in ('agy reads HOME/.gemini: use a separate parent with a .gemini directory per login', 'login home must be absolute',
+                    'not set up on this machine (/x/.gemini missing)'):
+            row = {'label': 'agy-a', 'provider': 'antigravity', 'eligible': False, 'why': why, 'here': True, 'login': ref_a,
+                   'fence': {'eligible': False, 'why': why}}
+            got2 = self.rc._antigravity_fences('/no/acct', ['agy-a'], ['r00', 'r01'], 2000,
+                                               memo={('agy-a', 'r00'): (0, json.dumps([row])), ('agy-a', 'r01'): skip('agy-a')},
+                                               probed_rows={'agy-a': row})['repos']
+            with self.subTest(why=why):
+                self.assertEqual(got2['r00']['why'], got2['r01']['why'])
+                self.assertFalse(got2['r01']['eligible'])
+        # a running build's home now signed in to an expired sibling is a home that no longer holds the build's login
+        ab = v.agybuild
+        wt = str(self.projects / 'regatta')
+        f_mix = self.rc._antigravity_fences('/no/acct', ['agy-a', 'agy-b'], ['regatta'], 2000,
+                                            memo={('agy-a', 'regatta'): (0, json.dumps([{'label': 'agy-a', 'provider': 'antigravity', 'eligible': True,
+                                                                                         'why': 'week 10% < 90% (week ceiling)', 'login': ref_a,
+                                                                                         'fence': {'eligible': True, 'why': 'allowed'}}])),
+                                                  ('agy-b', 'regatta'): skip('agy-b')},
+                                            prev_fence={'at': 850, 'repos': {'regatta': {'eligible': True, 'why': 'allowed', 'at': 850,
+                                                                                         'logins': [dict(ref_a), dict(ref_b)]}}})
+        receipt.write_text(json.dumps({'at': 2000, 'owner': self.me, 'owner_uid': os.getuid()}))
+        (self.mine / 'runs.json').write_text(json.dumps({
+            'at': 2000, 'runs': [], 'slots': 0, 'held': 0, 'cap': 4,
+            'antigravity': {'at': 2000, 'probed_at': 2000, 'eligible': True, 'probe_ok': True, 'why': 'eligible', 'repos': {}, 'fence': f_mix}}))
+        home = self.projects / 'agy-run-home'
+        home.mkdir(exist_ok=True)
+        acct_b = SimpleNamespace(
+            run_home=lambda provider: home, read_cache=lambda a: {'at': 100, 'limits': {'email': 'b' + AT}},
+            agy_email_at=lambda h: (None, None), now=lambda: 110, CACHE_S=600, rolled=lambda lim: dict(lim),
+            agy_read=lambda a: (None, None), judge=lambda a, lim, t, at=None: (True, 'ok'),
+            login_refusal=lambda a: None, login_end_refusal=lambda a, t: None, overage_on=lambda lim: False)
+        with patch.object(ab.common, 'PROJECTS', self.projects), patch.object(ab.time, 'time', return_value=2100.0), \
+                patch.dict(ab.ACTIVE_LOGINS, {wt: {'account': ref_a['id'], 'home': str(home)}}, clear=True), \
+                patch.object(ab.common, 'tool', return_value='/bin/true'), patch.object(ab.common, 'load_source', return_value=acct_b):
+            with self.assertRaisesRegex(ab.LimitsHeld, "this home's sign-in is not an authorized login"):
+                ab._builder_limits_gate(wt)
+        # a carried-only verdict gives an older reader (`logins` alone) nothing to grant; a carried login with no `at` is stale
+        self.assertEqual(self.rc._antigravity_fences('/no/acct', ['agy-a'], ['regatta'], 2000,
+                                                               memo={('agy-a', 'regatta'): skip('agy-a')},
+                                                               prev_fence={'at': 1900, 'repos': {'regatta': {'eligible': True, 'why': 'allowed', 'at': 1900,
+                                                                                                             'logins': [dict(ref_a)]}}})['repos']['regatta'],
+                         {'eligible': True, 'why': 'allowed', 'logins': [], 'carried': [dict(ref_a, at=1900)], 'at': 1900})
+        f_noat = {'at': 2000, 'repos': {'regatta': {'eligible': True, 'why': 'allowed', 'at': 2000, 'logins': [], 'carried': [dict(ref_a)]}}}
+        (self.mine / 'runs.json').write_text(json.dumps({
+            'at': 2000, 'runs': [], 'slots': 0, 'held': 0, 'cap': 4,
+            'antigravity': {'at': 2000, 'probed_at': 2000, 'eligible': True, 'probe_ok': True, 'why': 'eligible', 'repos': {}, 'fence': f_noat}}))
+        with patch.object(ab.common, 'PROJECTS', self.projects), patch.object(ab.time, 'time', return_value=2100.0):
+            with self.assertRaisesRegex(ab.LimitsHeld, 'routing verdict for regatta is stale or missing'):
+                ab._builder_fence_gate(wt)
+        receipt.unlink(missing_ok=True)
+
 
 # The setUp broker's render budget. It is a wait that ends as soon as the stand-in exits or its output is complete, so
 # a pass never spends it; 20 s failed a stand-in's plain --dump-dom (rc 124, "did not finish in 20 s") on a shared

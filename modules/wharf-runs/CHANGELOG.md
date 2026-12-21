@@ -115,6 +115,17 @@
   host by host (older code still takes a 600 s floor: the fence holds while no host configures one under 1 h, and
   none does). Each try reads the register afresh. `hosts get --cached` reads the hosts ref's copy where
   no queue ref is cached. `test_sweep_starved.py` (`HostsPutContendedTests`) and lighthouse's `hosts.sh` cases.
+- ag-verdict-budget (2026-12-19, issue [ag-verdict-budget]): when the owner's Antigravity refresh spends
+  `AG_PROBE_BUDGET`, a skipped repo keeps its last fresh routing verdict (with per-repo/per-login `at` bounded by
+  `PEER_FRESH` and `SLOT_FRESH`, refreshing `bars`/`room` and login identity from `_probe_labels`) instead of
+  `owner routing verdict unavailable`; missing, stale or real check failures still fail closed. `_order_ag_repos`
+  probes repos with running, then queued, Antigravity work first across all labels. Carried logins are published under
+  `carried`, each with its `at`, apart from the fresh `logins` an older builder reads alone. A label whose own probe carries a
+  refusal account's `routing_fence` applies to every repo (a missing or shared home, a parked row) carries nothing and
+  reads refused, and a carried refusal of that kind the probe no longer shows reads unknown; with no probe row, a login
+  is carried only when its registry row names it. On a builder, a running build's or a home's login whose carried
+  verdict is still published but aged out is the owner unable to say (`OwnerUnsure`, a requeue), not "no longer
+  authorized" or "not an authorized login". `test_vendor.py` cases.
 - review-reach (2026-12-19): the native review rubric owes reads in the build's own repository alone. A file outside
   it that the reviewer's sandbox refuses (another checkout the repo's code loads at run time) and a commit, branch or
   link the build intent cites that the clone does not hold (one a force push orphaned) are no missing read: the

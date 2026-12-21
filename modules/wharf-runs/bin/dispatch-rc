@@ -2164,8 +2164,10 @@ def _limits_repo(acct, label, key, env, memo):
 # is stamped as the probe starts). The reads are independent (`--cached` never probes, never writes a cache), so they
 # run AG_POOL at a time, after every label's own probe (the order the comment in _publish_antigravity keeps), and a read
 # not STARTED by the refresh's deadline (AG_PROBE_BUDGET from its start, less one read's own 25 s timeout) is not made:
-# its pair reads "limits unknown", which refuses that repo for that login until the next refresh (fail closed), rather
-# than holding the whole block past SLOT_FRESH. No lock is held but the refresher's own `.antigravity.lock`.
+# the eligibility loop reads its pair as "limits unknown", while the routing fence keeps that repo's last fresh verdict
+# (bounded by PEER_FRESH here and SLOT_FRESH at the builder: _antigravity_fences, agybuild's _builder_fence) and fails
+# closed where there is none, rather than holding the whole block past SLOT_FRESH. No lock is held but the refresher's
+# own `.antigravity.lock`.
 AG_POOL = 8
 _AG_READ_TIMEOUT = 25   # _limits_repo's and the label probe's own subprocess timeout
 _AG_ERR = "stderr"      # MEMO's {(label, key): the first line a read wrote on stderr}, beside its (label, key) reads
@@ -2213,12 +2215,57 @@ def _ag_deadline(started):
     return started + max(0, AG_PROBE_BUDGET - _AG_READ_TIMEOUT)
 
 
+def _order_ag_repos(keys: list) -> list:
+    """Order KEYS so repos with running, then queued, Antigravity work go first; local reads only, fail-open."""
+    if len(keys) <= 1:
+        return list(keys)
+    open_set, prior = set(keys), {}
+    suffixes = ((s["suffix"], *s["legacy"]) if (s := common.BUILDER_ROWS.get("antigravity")) else ()) if common else ()
+
+    def match(repo: object) -> object:
+        return (repo if repo in open_set else (k if (k := common.repo_key(repo) if common else None) in open_set else None)) if isinstance(repo, str) and repo.strip() else None
+
+    for path in sorted(glob.glob(os.path.join(RUNS, "*.json"))):
+        try:
+            st = load(path)
+            if not st.get("ended") and (st.get("agent") == "antigravity" or st.get("cli") == "agy") and (k := match(st.get("repo"))) and same(st):
+                prior[k] = min(prior.get(k, (2, ())), (0, (0, 0, 0, "")))
+        except Exception:  # cq: broad-silent a run record that does not read (a looping path, an odd pid) is skipped while ordering
+            continue
+    if common is not None and (queue_home_set() or (Path.home() / "Library" / "Caches" / "run-seed" / "queue-local").is_dir()):
+        try:
+            q = common.load_source("queue_for_ag_order", os.path.join(HERE, "dispatch-queue"))
+            fleet = q.Fleet(url) if (url := q.home()) else None
+            readers = ([lambda: fleet.with_outbox(fleet.read(fleet.cached(), cached=True))] if fleet else []) + [ls.entries for ls in q.local_stores()]
+            for read_store in readers:
+                try:
+                    entries = read_store()
+                except Exception:  # cq: broad-silent ordering only, never stops a refresh
+                    continue
+                for e in entries.values():
+                    if not isinstance(e, dict) or e.get("state") not in q.STATES:
+                        continue
+                    on = str(e.get("running_on") or e.get("claimed_by") or "")
+                    agy = (q.entry_provider(e) == "antigravity" or q.AGY_NEED in (e.get("needs") if isinstance(e.get("needs"), list) else ())
+                           or (e.get("env") if isinstance(e.get("env"), dict) else {}).get("DISPATCH_REMEDY_CLI") in ("agy", "antigravity")
+                           or bool(on and suffixes and any(on.endswith(s) for s in suffixes)))
+                    if agy and (k := match(e.get("repo"))):
+                        score = (0 if e.get("state") in q.LIVE else 1, q.rank(e))
+                        prior[k] = score if k not in prior or score < prior[k] else prior[k]
+        except Exception:  # cq: broad-silent ordering only, never stops a refresh
+            pass
+    idx = {k: i for i, k in enumerate(keys)}
+    try:
+        return sorted(keys, key=lambda k: (prior[k][0], prior[k][1], idx[k]) if k in prior else (2, (), idx[k])) if prior else list(keys)
+    except Exception:  # cq: broad-except ranks that do not compare keep the registry order
+        return list(keys)
+
+
 def _prefetch_repos(acct, labels, keys, env, memo, deadline):
-    """Fill MEMO with every (label, key) `_limits_repo` read, AG_POOL at a time; a pair not started by DEADLINE gets a
-    TimeoutExpired, which every reader of MEMO already takes as "limits unknown". Never raises; a read that raised
-    something _limits_repo does not keep (none it expects) is left out of MEMO, so its reader asks it again."""
+    """Fill MEMO with every (label, key) `_limits_repo` read, AG_POOL at a time (repo-major so prioritized repos finish
+    all labels before trailing ones); a pair not started by DEADLINE gets a TimeoutExpired."""
     import concurrent.futures
-    todo = [(label, key) for label in labels for key in keys if (label, key) not in memo]
+    todo = [(label, key) for key in keys for label in labels if (label, key) not in memo]
 
     def read(pair):
         if time.monotonic() >= deadline:
@@ -2309,22 +2356,84 @@ def _antigravity_room(row, rules=None):
     return out
 
 
-def _antigravity_fences(acct, labels, keys, now_s, memo=None, env=None, rules=None):
-    """Fresh routing verdicts even when the owner's probe is cooling down or backed off.
+# account's label-level routing refusals, raw as `limits LABEL --json` writes them (routing_fence refuses every repo on
+# them): antigravity_home_refusal (a missing home, login_road's home_refusal and row_refusal, two enabled rows at one
+# home) and a parked row. Matched in memory only, never published unsanitized.
+_AGY_LABEL_REFUSALS = ("not set up on this machine (", " antigravity rows enabled for ", "login home must be absolute",
+                       "ignores GEMINI_CLI_HOME", "agy reads HOME/.gemini", "login home cannot be resolved",
+                       "): shared login home", "parked (enabled: false")
 
-    Old account tools without the separate field grant nothing. Never infer a fence
-    from free text: quota refusals and routing refusals can have the same eligible bit.
-    """
+
+def _label_refusal(row: object) -> object:
+    """The sanitized reason when probe ROW (`account limits LABEL --json`'s) carries a refusal account's routing_fence
+    applies to every repo of that label, else None: no carried verdict outlives it."""
+    if not isinstance(row, dict):
+        return None
+    why = row.get("why") if isinstance(row.get("why"), str) else ""
+    if row.get("enabled") is False:
+        return "antigravity row is parked"
+    if row.get("here") is False or any(w in why for w in _AGY_LABEL_REFUSALS):
+        # the words a fresh read of the same label publishes (routing_fence's, sanitized), so a skipped repo and a read
+        # one read alike at the builder; a missing home the sanitizer cannot name says so
+        got = _sanitize_antigravity_why(why)
+        return ("antigravity home is not set up for runs on this host" if row.get("here") is False and got.startswith("limits unknown")
+                else got)
+    return None
+
+
+def _a_time(v: object) -> bool:
+    """V reads as an epoch: a finite number, no bool, and no JSON int too large for a float (math.isfinite raises)."""
+    return (not isinstance(v, bool) and isinstance(v, (int, float))
+            and (abs(v) <= 2 ** 53 if isinstance(v, int) else math.isfinite(v)))
+
+
+# the sanitized words of _label_refusal: a refusal of every repo on that label, never one repo's
+_AGY_LABEL_WIDE = ("antigravity home is not set up for runs on this host", "multiple antigravity rows share this host's home",
+                   "antigravity row is parked")
+
+
+def _carried_login(ref: object, label: str, rules: object, probed_row: object = None) -> object:
+    """Validate a prior login REF for budget-skipped enabled LABEL and refresh its bars/room from RULES/PROBED_ROW."""
+    import hashlib
+    import login_road
+    if not login_road.valid_identity(ref) or hashlib.sha256((label + "\0" + ref["email_sha256"]).encode()).hexdigest() != ref["id"]:
+        return None
+    if _label_refusal(probed_row):
+        return None
+    base = {"id": ref["id"], "email_sha256": ref["email_sha256"]}
+    if isinstance(probed_row, dict):
+        cur = probed_row.get("login")
+        return {**base, **_antigravity_room(probed_row, (rules or {}).get(label))} if (login_road.valid_identity(cur) and cur["id"] == ref["id"] and cur["email_sha256"] == ref["email_sha256"]) else None
+    bars, bad = _antigravity_bars((rules or {}).get(label))
+    if bad:
+        return {**base, "room": False, "why": bad}
+    out = {**base, **({"bars": bars} if bars else {})}
+    if "room" not in ref or (ref["room"] is False and ref.get("why") == _AGY_RULE_BAD):
+        return out
+    if ref["room"] is True:
+        return {**out, "room": True}
+    return {**out, "room": False, "why": ref["why"]} if ref["room"] is False and isinstance(ref.get("why"), str) and ref["why"].strip() else None
+
+
+def _antigravity_fences(acct, labels, keys, now_s, memo=None, env=None, rules=None, prev_fence=None, probed_rows=None,
+                        identities=None):
+    """Fresh routing verdicts even when the owner's probe is cooling down or backed off. A budget-skipped repo keeps its
+    last fresh verdict (with its original `at`, bounded by PEER_FRESH) instead of 'unavailable'. IDENTITIES, {label:
+    the login id its registry row names, or None}: where no probe row of this refresh speaks for a label, a login is
+    carried only when it is that id (a login rotated out, or one the registry does not name, carries nothing)."""
     import login_road
     memo = {} if memo is None else memo
-    repos = {k: {"eligible": False, "why": "owner routing verdict unavailable"} for k in keys}
-    causes = {}   # key → how its last read failed as a call (_ag_cause), said beside "unavailable" below
-    for label in labels:
-        for key in keys:
+    prev_repos = prev_fence.get("repos") if isinstance(prev_fence, dict) and isinstance(prev_fence.get("repos"), dict) else {}
+    prev_fence_at = prev_fence.get("at") if isinstance(prev_fence, dict) else None
+    fresh_at = lambda v: v if _a_time(v) and 0 <= now_s - v <= PEER_FRESH else None
+    repos = {}
+    for key in keys:
+        fresh, skipped, failed_cause, refusal_why = {}, set(), None, None
+        for label in labels:
             try:
                 code, out = _limits_repo(acct, label, key, env, memo)
                 if code != 0 or not (out or "").strip():
-                    causes[key] = _ag_cause((code, out))
+                    failed_cause = _ag_cause((code, out))
                     continue
                 rows = json.loads(out)
                 row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else {}
@@ -2332,22 +2441,63 @@ def _antigravity_fences(acct, labels, keys, now_s, memo=None, env=None, rules=No
                 if isinstance(fence, dict) and type(fence.get("eligible")) is bool:
                     ref = row.get("login")
                     if fence["eligible"] and login_road.valid_identity(ref):
-                        ref = {k: ref[k] for k in ("id", "email_sha256")}
-                        ref.update(_antigravity_room(row, (rules or {}).get(label)))
-                        refs = repos[key].setdefault("logins", [])
-                        if all(r["id"] != ref["id"] for r in refs):
-                            refs.append(ref)
-                        repos[key].update(eligible=True, why="allowed")
-                    elif not repos[key]["eligible"]:
-                        repos[key]["why"] = ("expected login identity unavailable" if fence["eligible"] else
-                                             _sanitize_antigravity_why(fence.get("why")))
+                        fresh[label] = {**{k: ref[k] for k in ("id", "email_sha256")}, **_antigravity_room(row, (rules or {}).get(label))}
+                    elif not fresh:
+                        refusal_why = "expected login identity unavailable" if fence["eligible"] else _sanitize_antigravity_why(fence.get("why"))
             except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-                causes[key] = _ag_cause(e)
-    # a verdict no row gave because its call failed says how (rc-refresh-log): dispatch's owner_unsure and the
-    # builder's hold read the leading words, which stay
-    for key, cause in causes.items():
-        if repos[key]["why"] == "owner routing verdict unavailable":
-            repos[key]["why"] = "owner routing verdict unavailable (owner account check %s)" % cause
+                if isinstance(e, subprocess.TimeoutExpired) and not e.timeout:
+                    skipped.add(label)
+                else:
+                    failed_cause = _ag_cause(e)
+        for label in sorted(skipped):
+            # a label this refresh's own probe refuses for every repo is refused here too, never budget-skipped
+            if (lr := _label_refusal((probed_rows or {}).get(label))) is not None:
+                skipped.discard(label)
+                if not fresh and refusal_why is None:
+                    refusal_why = lr
+        carried = {}
+        prev_rv = prev_repos.get(key) if skipped and isinstance(prev_repos.get(key), dict) else None
+        raw_at = (prev_rv["at"] if "at" in prev_rv else prev_fence_at) if prev_rv is not None else None
+        prev_at = fresh_at(raw_at)
+        prev_refs = ([r for k in ("logins", "carried") if isinstance(prev_rv.get(k), list) for r in prev_rv[k]]
+                     if prev_rv is not None else [])
+        if skipped and prev_rv is not None and prev_rv.get("eligible") is True and prev_refs:
+            for label in (l for l in labels if l in skipped):
+                prow = (probed_rows or {}).get(label)
+                for ref in prev_refs:
+                    if (identities is not None and not isinstance(prow, dict)
+                            and (not isinstance(ref, dict) or identities.get(label) is None or ref.get("id") != identities[label])):
+                        continue
+                    r_at = fresh_at(ref["at"] if isinstance(ref, dict) and "at" in ref else raw_at)
+                    if r_at is not None and (got := _carried_login(ref, label, rules, prow)) is not None:
+                        carried[label] = (got, int(r_at))
+                        break
+        rv_at = now_s if fresh else (max(at for _, at in carried.values()) if carried else now_s)
+        # fresh logins under `logins`; carried ones, each with its own `at`, under `carried`, which a builder on an older
+        # agybuild never reads (a carried-only repo reads there as "authorized login identity missing", an unknown)
+        refs, kept = [], []
+        for label in labels:
+            ref = fresh.get(label) or (dict(carried[label][0], at=carried[label][1]) if label in carried else None)
+            if ref is not None and all(r["id"] != ref["id"] for r in refs + kept):
+                (refs if label in fresh else kept).append(ref)
+        if refs or kept:
+            repos[key] = {"eligible": True, "why": "allowed", "logins": refs, **({"carried": kept} if kept else {}), "at": rv_at}
+        elif (skipped and prev_at is not None and failed_cause is None and prev_rv.get("eligible") is False
+              and isinstance(prev_rv.get("why"), str) and prev_rv["why"].strip()
+              and not prev_rv["why"].startswith("owner routing verdict unavailable")
+              # a label-wide refusal this refresh's own probe of a skipped label no longer shows has cleared
+              and not (prev_rv["why"] in _AGY_LABEL_WIDE
+                       and any(isinstance((probed_rows or {}).get(l), dict) and _label_refusal(probed_rows[l]) is None
+                               for l in skipped))):
+            # a refusal this refresh read is as old as now; only the prior's own words keep the prior's age
+            repos[key] = ({"eligible": False, "why": refusal_why, "at": now_s} if refusal_why is not None
+                          else {"eligible": False, "why": prev_rv["why"], "at": int(prev_at)})
+        elif skipped and failed_cause is None:
+            repos[key] = {"eligible": False, "at": now_s, "why": "owner routing verdict unavailable (owner account check not started: the refresh's budget was spent)"}
+        elif refusal_why is not None:
+            repos[key] = {"eligible": False, "why": refusal_why, "at": now_s}
+        else:
+            repos[key] = {"eligible": False, "at": now_s, "why": "owner routing verdict unavailable" + (" (owner account check %s)" % failed_cause if failed_cause else "")}
     return {"at": now_s, "repos": repos}
 
 
@@ -2401,6 +2551,12 @@ def _ag_noted(block, labels, keys, probed, memo, t0):
                 seen[1] = "%s %s: %s" % (label, key, errs[(label, key)])
     for cause, (n, sample) in by_cause.items():
         lines.append("  %d repo reads: owner account check %s%s" % (n, cause, "; the first said, " + sample if sample else ""))
+    fence = block.get("fence") if isinstance(block.get("fence"), dict) else {}
+    frepos, fat = fence.get("repos") if isinstance(fence.get("repos"), dict) else {}, fence.get("at")
+    carried = sum(1 for rv in frepos.values() if isinstance(rv, dict) and isinstance(fat, (int, float))
+                  and ((isinstance(rv.get("at"), (int, float)) and rv["at"] < fat) or rv.get("carried")))
+    if carried:
+        lines.append("  %d budget-skipped repos kept their last fresh routing verdict" % carried)
     AG_NOTES[:] = lines
     return block
 
@@ -2440,6 +2596,18 @@ def _publish_antigravity(mine):
         if (isinstance(r, dict) and r.get("label") in labels and r.get("provider") == "antigravity"
                 and r.get("enabled", True) is not False):
             bar_rules.setdefault(r["label"], r.get("rules"))
+    # each enabled login's id as its registry row names it (account's row_email reads the row first): a carried login
+    # with no probe row to vouch for it must still be this one (_antigravity_fences)
+    try:
+        import login_road
+        identities = {}
+        for r in rows:
+            if (isinstance(r, dict) and r.get("label") in labels and r.get("provider") == "antigravity"
+                    and r.get("enabled", True) is not False and r["label"] not in identities):
+                em = r.get("email")
+                identities[r["label"]] = (login_road.identity_ref(r["label"], em.strip()) or {}).get("id") if isinstance(em, str) and em.strip() else None
+    except Exception:  # cq: broad-except no identity read carries nothing without a probe row
+        identities = {}
     acct = acct_env or str(common.tool("account") or "")
     if not acct or not os.path.isfile(acct):
         return {"at": now_s, "probed_at": now_s, "eligible": False,
@@ -2480,6 +2648,7 @@ def _publish_antigravity(mine):
     except Exception:   # noqa: BLE001 — fail closed if registry does not walk
         return {"at": now_s, "probed_at": now_s, "eligible": False,
                 "why": "limits unknown (owner scope registry unreadable)", "repos": {}}
+    open_keys = _order_ag_repos(open_keys)
     probe_env = dict(os.environ, ACCOUNT_PROBE_TIMEOUT="8", ACCOUNT_PROBE_TRIES="1", ACCOUNT_ORCA_TIMEOUT="8")
     memo = {}
     t0 = time.monotonic()
@@ -2489,6 +2658,7 @@ def _publish_antigravity(mine):
         prev = json.loads(Path(mine, "runs.json").read_text()).get("antigravity")
     except (OSError, ValueError, AttributeError):
         prev = None
+    prev_fence = prev.get("fence") if isinstance(prev, dict) and isinstance(prev.get("fence"), dict) else None
     if (isinstance(prev, dict) and prev.get("eligible") is False and not prev.get("probe_ok")
             and isinstance(prev.get("probed_at"), int) and not isinstance(prev.get("probed_at"), bool)
             and 0 <= now_s - prev["probed_at"] < 300):
@@ -2502,7 +2672,8 @@ def _publish_antigravity(mine):
         _prefetch_repos(acct, labels, open_keys, probe_env, memo, deadline)
         return _ag_noted({"at": now_s, "probed_at": prev["probed_at"], "eligible": False,
                           "probe_ok": False, "why": prev_why, "repos": repos_out,
-                          "fence": _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env, bar_rules)},
+                          "fence": _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env, bar_rules, prev_fence=prev_fence,
+                                                       identities=identities)},
                          labels, open_keys, {}, memo, t0)
     whys = []
     probe_ok = False
@@ -2512,6 +2683,7 @@ def _publish_antigravity(mine):
     # label's probe, as when they ran one label at a time; the loop below judges from what they left
     probed = _probe_labels(acct, labels, probe_env)
     _prefetch_repos(acct, labels, open_keys, probe_env, memo, deadline)
+    probed_rows = {}
     for label in labels:
         try:
             r = probed[label]
@@ -2524,6 +2696,8 @@ def _publish_antigravity(mine):
                 repo_whys[k].append(whys[-1])
             continue
         row_o = arr[0] if isinstance(arr, list) and arr and isinstance(arr[0], dict) else None
+        if isinstance(row_o, dict) and row_o.get("provider") == "antigravity" and row_o.get("label") == label:
+            probed_rows[label] = row_o
         # a row's own why as account wrote it; a call that gave no row, how it failed (an exit, nothing printed)
         base_why = _sanitize_antigravity_why(
             (row_o or {}).get("why") if isinstance(row_o, dict) and row_o.get("why")
@@ -2560,7 +2734,8 @@ def _publish_antigravity(mine):
         if repos_out[k]["eligible"] is not True:
             repos_out[k] = {"eligible": False, "why": "; ".join(repo_whys[k]) or "limits unknown"}
     # after each label's probe (the routing verdict reads the same --cached answer the eligibility loop just read)
-    fence = _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env, bar_rules)
+    fence = _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env, bar_rules, prev_fence=prev_fence,
+                                probed_rows=probed_rows, identities=identities)
     if any(v.get("eligible") is True for v in repos_out.values()):
         ok_why = next((v["why"] for v in repos_out.values() if v.get("eligible") is True and v.get("why")), "eligible")
         return _ag_noted({"at": now_s, "probed_at": now_s, "eligible": True, "probe_ok": True, "why": ok_why,

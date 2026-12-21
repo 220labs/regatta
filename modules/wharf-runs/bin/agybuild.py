@@ -251,6 +251,13 @@ def _slot_json(path, uid):
 def _builder_fence_gate(wt):
     """The owner's fresh routing permission, with each login's own bars and the owner's verdict on that login where
     its reading can say; never the owner's own lend bar or exhaustion records."""
+    return _builder_fence(wt)[0]
+
+
+def _builder_fence(wt: str) -> tuple:
+    """_builder_fence_gate's read: (fresh refs, expired refs, the stale words). An expired ref is a login the owner
+    carried past a spent refresh budget and whose own `at` aged past SLOT_FRESH: never a grant, but no revocation
+    either, so a caller meeting that login says the owner cannot say (OwnerUnsure), never that it is unauthorized."""
     import math
     import pwd
     import stat
@@ -301,17 +308,34 @@ def _builder_fence_gate(wt):
     rv = repos.get(key) if isinstance(repos, dict) else None
     if not isinstance(rv, dict):
         raise LimitsHeld("owner's fence: limits unknown (owner slot-share has no routing verdict for %s)" % key)
+    stale, now_t = "owner's fence: limits unknown (routing verdict for %s is stale or missing)" % key, time.time()
+    bad_at = lambda v: (isinstance(v, bool) or not isinstance(v, (int, float))
+                        or not (abs(v) <= 2 ** 53 if isinstance(v, int) else math.isfinite(v)) or now_t - v < -60)
+    if "at" in rv and (bad_at(rv["at"]) or now_t - rv["at"] > SLOT_FRESH):
+        raise LimitsHeld(stale)
     if rv.get("eligible") is not True:
         raise LimitsHeld("owner's fence: %s" % (rv.get("why") or "limits unknown (routing verdict refused)"))
     import login_road
     refs = rv.get("logins")
-    if not isinstance(refs, list) or not refs or not all(login_road.valid_identity(r) for r in refs):
+    # dispatch-rc publishes logins carried past a spent budget apart, each with its own `at` (an older builder reads
+    # `logins` alone, so a carry never reaches it)
+    kept = rv.get("carried", [])
+    if (not isinstance(refs, list) or not isinstance(kept, list) or not (refs or kept)
+            or not all(login_road.valid_identity(r) for r in refs + kept)):
         raise LimitsHeld("owner's fence: limits unknown (authorized login identity missing)")
+    if not all("at" in r for r in kept):
+        raise LimitsHeld(stale)
+    refs = refs + kept
     # each login's own limits verdict and bars by the owner's rules (dispatch-rc's _antigravity_room): an absent room
     # is the owner unable to say, never a grant of more than the builder's own probe; whatever is present must read
     if not all(_login_verdict_reads(r) for r in refs):
         raise LimitsHeld("owner's fence: limits unknown (an authorized login's limits verdict does not read)")
-    return refs
+    if any("at" in r and bad_at(r["at"]) for r in refs):
+        raise LimitsHeld(stale)
+    fresh_refs = [r for r in refs if "at" not in r or now_t - r["at"] <= SLOT_FRESH]
+    if not fresh_refs:
+        raise LimitsHeld(stale)
+    return fresh_refs, [r for r in refs if r not in fresh_refs], stale
 
 
 BAR_KEYS = ("week_soft_max", "week_max", "week_hard_max", "window_soft_max", "window_max", "free_below",
@@ -331,12 +355,17 @@ def _login_verdict_reads(ref):
                                           and math.isfinite(v) for k, v in bars.items())
 
 
-def _builder_own_limits_gate(home=None, refs=None):
+class _StaleLogin(Exception):
+    """A builder home signed in to a login the owner's verdict carried and let expire (_builder_fence's expired refs)."""
+
+
+def _builder_own_limits_gate(home=None, refs=None, stale=None):
     """Probe a builder home, bind its email to the authorized row and judge its own limits.
 
     No synthetic accounts.json, owner row, Orca card or sign-in file read. agy alone
     reads the selected sign-in. A failed probe can use this home's reading for at most
-    SLOT_FRESH, the same freshness bound as the owner's publication.
+    SLOT_FRESH, the same freshness bound as the owner's publication. STALE, (expired refs, words) from
+    _builder_fence: a home signed in to one of those logins raises the words, the owner unable to say.
     """
     try:
         tool = common.tool("account")
@@ -366,6 +395,8 @@ def _builder_own_limits_gate(home=None, refs=None):
             import login_road
             digest = login_road.email_digest(lim.get("email") or email)
             selected = next((r for r in refs if r["email_sha256"] == digest), None)
+            if not selected and stale and any(r["email_sha256"] == digest for r in stale[0]):
+                raise _StaleLogin(stale[1])
             if not selected:
                 raise ValueError("this home's sign-in is not an authorized login")
             # the login's own bars (a 70% week, say) on this home's own reading, which default rules would pass
@@ -382,6 +413,8 @@ def _builder_own_limits_gate(home=None, refs=None):
         # is no spent plan: only a ceiling, a lock or a cooldown on a reading requeues as a limit (S5's build review)
         person = not ok and bool(acct.login_refusal(a) or acct.login_end_refusal(a, t) or acct.overage_on(lim)
                                  or PERSON_REFUSAL_RE.match(str(why)))
+    except _StaleLogin as ex:
+        raise LimitsHeld(str(ex)) from ex
     except Exception as ex:   # noqa: BLE001 — a missing peer or unreadable builder state never grants a build
         raise LimitsHeld("own login: limits unknown (%s)" % ex) from ex
     if not ok:
@@ -426,9 +459,12 @@ def _homes_in_walk(homes: list, refs: list) -> list:
 def _builder_limits_gate(wt):
     """Both halves of the builder pre-flight, with the owner's fence checked before an own-login probe."""
     import login_road
-    refs = _builder_fence_gate(wt)
+    refs, expired, stale = _builder_fence(wt)
     active = ACTIVE_LOGINS.get(str(wt))
     if active:
+        if any(r["id"] == active["account"] for r in expired) and all(r["id"] != active["account"] for r in refs):
+            # the owner carried this login past a spent budget and its verdict aged out: unknown, never revoked
+            raise LimitsHeld(stale)
         refs = [r for r in refs if r["id"] == active["account"]]
         if not refs:
             raise LimitsHeld("owner's fence: the running build's login is no longer authorized")
@@ -437,17 +473,21 @@ def _builder_limits_gate(wt):
         homes = [login_road.native_home("antigravity")]
         homes += sorted((Path.home() / ".regatta-logins").glob("*/" + login_road.facts("antigravity")["dir"]))
         homes = _homes_in_walk(homes, refs)
-    last = None
+    last = unsure = None
     for home in homes:
         try:
-            picked = _builder_own_limits_gate(home, refs)
+            # a running build's home is judged by its own login alone: an expired sibling it now holds is no unknown
+            picked = _builder_own_limits_gate(home, refs, (expired, stale) if expired and not active else None)
         except LimitsHeld as ex:
-            if last is None or isinstance(ex, LimitsSpent):
+            if str(ex) == stale and not isinstance(ex, LimitsSpent):
+                unsure = unsure or ex
+            elif last is None or isinstance(ex, LimitsSpent):
                 last = ex
             continue
         PICKED_LOGINS[str(wt)] = picked
         return picked
-    raise last or LimitsHeld("own login: no builder home matches an authorized login")
+    # a spent fresh login waits as a limit; else a home on an expired carried login is the owner unable to say
+    raise (last if isinstance(last, LimitsSpent) else unsure) or last or LimitsHeld("own login: no builder home matches an authorized login")
 
 
 def identity(wt):
