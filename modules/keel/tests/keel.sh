@@ -4919,6 +4919,101 @@ check "$(kp "$K/reo.md" 'print(d["items"][0]["answered"], d["items"][0]["reopene
 printf '\n  > **Applied.** B, once the share moved to HTTP.\n' >> "$T/ap"
 sed -i.bak "/^  > \*\*Reopened\./r $T/ap" "$K/reo.md" && rm -f "$K/reo.md.bak"
 check "$(kp "$K/reo.md" 'print(d["items"][0]["answered"], d["items"][0]["reopened"], d["keel"]["word"])')" "True False answered" "keel: a later bold reply closes it again — the last one decides"
+
+echo "the Keel: Void settles either reopen; orphan replies name their line"
+python3 - "$B/keel" "$T/void-root" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+keel, root = sys.argv[1], Path(sys.argv[2])
+docs = root / "proj/docs"
+docs.mkdir(parents=True)
+base = ("# Retired choice\n\n- **D1 — Which road?**\n  - A — one\n  - B — two\n\n"
+        "  Reversible: yes\n\n  ➤ Recommended: A\n  ➤ Answer:\n\n")
+reopen = "> **Reopened.** Cannot build this choice.\n"
+nopick = "> **Reopened.** no listed option picked — answer again.\n"
+done = "> **Done.** Retired.\n"
+void = "> **Void.** No longer needed.\n"
+
+
+def run(*args):
+    return subprocess.run([sys.executable, keel, *map(str, args)], capture_output=True, text=True, timeout=30)
+
+
+def parsed(path):
+    r = run("parse", path)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)["items"]
+
+
+for name, answer, replies, closed in (
+    ("plain-void", "", reopen + done + void, True),
+    ("intake-void", "neither option", nopick + done + void, True),
+    ("done", "", done, True),
+    ("reopened", "A", reopen, False),
+    ("intake-done", "neither option", nopick + done, False),
+    ("void-reopened", "A", void + reopen, False),
+    ("void-intake", "neither option", nopick + void + nopick + done, False),
+    ("fenced-void", "neither option", nopick + "```md\n" + void + "```\n", False),
+    ("fenced-feedback", "neither option", nopick + "```md\nOpen feedback:\n```\n" + void, True),
+):
+    path = docs / (name + ".md")
+    path.write_text(base.replace("➤ Answer:\n", "➤ Answer: " + answer + "\n") + replies)
+    items = parsed(path)
+    assert len(items) == 1, (name, items)
+    assert (items[0]["answered"], items[0]["reopened"]) == (closed, not closed), (name, items)
+    r = run("lint", path)
+    assert r.returncode == 0, (name, r.stdout, r.stderr)
+r = run("open", "--root", root, "--json")
+assert r.returncode == 0, r.stderr
+assert sorted(Path(row["path"]).stem for row in json.loads(r.stdout)) == [
+    "fenced-void", "intake-done", "reopened", "void-intake", "void-reopened"], r.stdout
+
+# Intake must append the new reopen itself; an unchanged Save must not undo the retirement.
+path = docs / "intake-void.md"
+retired = path.read_text()
+answers = root / "void-answer.json"
+answers.write_text(json.dumps({"items": {"D1": "neither option"}}))
+r = run("merge", path, answers)
+assert r.returncode == 0 and r.stdout == retired, (r.stdout, r.stderr)
+answers.write_text(json.dumps({"items": {"D1": "Still neither option, redesign this."}}))
+r = run("merge", path, answers)
+assert r.returncode == 0 and "changed: D1" in r.stderr, (r.stdout, r.stderr)
+assert r.stdout.count("**Reopened.** no listed option picked") == 2, r.stdout
+assert r.stdout.rfind("**Reopened.**") > r.stdout.rfind("**Void.**"), r.stdout
+path.write_text(r.stdout)
+assert (parsed(path)[0]["answered"], parsed(path)[0]["reopened"]) == (False, True)
+r = run("merge", path, answers)
+assert r.returncode == 0 and r.stdout == path.read_text(), (r.stdout, r.stderr)
+
+# A separator, heading or feedback lead ends the reply region, even with a decision above it.
+for prefix in ("", base + nopick + done + "\n---\n\n", base + reopen + "\n## Notes\n\n",
+               base + nopick + "\nOpen feedback:\n\n", base + nopick + "\n**Open feedback.**\n\n"):
+    path = docs / "orphan.md"
+    path.write_text(prefix + void)
+    r = run("lint", path)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "line %d:" % (prefix.count("\n") + 1) in r.stdout, r.stdout
+    assert "not under a decision item" in r.stdout, r.stdout
+    if prefix:
+        assert parsed(path)[0]["reopened"], prefix
+        r = run("open", "--root", root, "--json")
+        assert r.returncode == 0, r.stderr
+        assert any(Path(row["path"]) == path for row in json.loads(r.stdout)), r.stdout
+path.write_text("# Example\n\n```md\n" + void + "```\n")
+r = run("lint", path)
+assert r.returncode == 0, (r.stdout, r.stderr)
+# A quoted historical Void inside the parsed body is context, never an answer or an orphan.
+path.write_text(base.replace("  Reversible: yes", "  > **Void.** The earlier choice was dropped.\n\n  Reversible: yes"))
+r = run("lint", path)
+assert r.returncode == 0, (r.stdout, r.stderr)
+assert not parsed(path)[0]["answered"] and not parsed(path)[0]["reopened"]
+print("Void replies, reopen controls, open listing and orphan lint passed")
+PY
+check "$?" 0 "keel: Void reply settlement, scope and lint"
+
 # an old doc carries no Keel: no word judged, no caps
 check "$(kp "$T/memo.md" 'print(d["keel"]["derived"], d["steps"], d["goals"])')" "None [] []" "keel: an old doc has no derived line and no steps"
 

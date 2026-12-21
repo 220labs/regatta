@@ -2141,6 +2141,127 @@ PY2
 git -C "$R" checkout -q "$BASE" 2>/dev/null
 check "$(KEEL="$B/keel" DOC="$R/docs/d.md" python3 "$T/nest.py" 2>&1)" "False None" "an example of intake's line inside a nested fence: no phantom reopen (round 3)"
 
+echo "keel pull: an unchanged pull preserves Void retirement"
+python3 - "$B/keel" "$T/pull-void" <<'PY'
+import contextlib
+import io
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+import subprocess
+import sys
+from unittest.mock import patch
+
+k = SourceFileLoader("pull_void_keel", sys.argv[1]).load_module()
+root = Path(sys.argv[2])
+base = ("# Retired choice\n\n- **D1 — Which road?**\n  - A — one\n  - B — two\n\n"
+        "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer: neither option\n\n"
+        "> **Reopened.** no listed option picked — answer again.\n\n")
+void = "> **Void.** No longer needed.\n"
+for name, reply, retired in (
+    ("void", void, True),
+    ("done-void", "> **Done.** Retired.\n" + void, True),
+    ("condition-void", void, True),
+    ("done", "> **Done.** Built.\n", False),
+    ("revised", "> **Revised.** Built.\n", False),
+    ("applied", "> **Applied.** Built.\n", False),
+    ("later-reopen", void + "> **Reopened.** no listed option picked — answer again.\n", False),
+    ("fenced-void", "```md\n" + void + "```\n", False),
+    ("orphan-void", "---\n\n" + void, False),
+    ("catchup-retired", void, True),
+    ("catchup-new-answer", void, False),
+    ("fastforward-new-answer", void, False),
+    ("deleted-reopen-new-answer", void, False),
+    ("renewed-void-new-answer", void, True),
+    ("working-void", void, True),
+    ("design-void", "> **Design pass.** Options revised.\n" + void, True),
+    ("picked-void", "> **Picked.** B, the owner's new answer.\n" + void, True),
+):
+    top = root / name
+    p = top / "docs/d.md"
+    p.parent.mkdir(parents=True)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(top), *args], check=True, capture_output=True, text=True)
+
+    git("init", "-q")
+    git("remote", "add", "origin", "https://github.com/owner/pull-void.git")
+    text = base.replace("neither option", "B - keep a note") if name == "condition-void" else base
+    start = None
+    if name.startswith("catchup"):
+        p.write_text(text[:text.index("> **Reopened.**")].replace("neither option", ""))
+        git("add", ".")
+        git("commit", "-qm", "design: empty answer", "-m", "Co-Authored-By: Claude <noreply@anthropic.com>")
+        start = git("rev-parse", "HEAD").stdout.strip()
+    p.write_text(text)
+    git("add", ".")
+    git("commit", "-qm", "intake: reopen", "-m", "Co-Authored-By: Claude <noreply@anthropic.com>")
+    released_case = name in ("design-void", "picked-void")
+    incoming_text = (text + reply).replace("neither option", "B") if name == "picked-void" else text + reply
+    if released_case:
+        incoming_text += "\n## Action plan\n\n- **S1 — Build it** · session `worker` · after: D1 · status: not started\n"
+    p.write_text(incoming_text)
+    if name != "working-void":
+        git("commit", "-qam", "builder: reply", "-m", "Co-Authored-By: Claude <noreply@anthropic.com>")
+    newer = name.endswith("new-answer")
+    if newer:
+        p.write_text(p.read_text().replace("neither option", "Still neither option, redesign this."))
+        git("commit", "-qam", "owner: a new no-pick answer")
+        answer_sha = git("rev-parse", "HEAD").stdout.strip()
+    deleted = name in ("deleted-reopen-new-answer", "renewed-void-new-answer")
+    if deleted:
+        p.write_text("\n".join(line for line in p.read_text().split("\n") if not line.startswith("> **Reopened.**")))
+        if retired:
+            p.write_text(p.read_text() + "\n" + void)
+        git("commit", "-qam", "builder: remove earlier reopen", "-m", "Co-Authored-By: Claude <noreply@anthropic.com>")
+    branch = git("branch", "--show-current").stdout.strip()
+    git("update-ref", "refs/remotes/origin/" + branch, "HEAD")
+    # The history hold still exists; pull must respect retirement in the reply region.
+    releases = {}
+    holds = k.nopick_holds(top, "HEAD", "docs/d.md", released=releases)
+    assert set(holds) == (set() if released_case else {"D1"}), (name, holds)
+    if released_case:
+        assert releases == {"D1": git("rev-parse", "HEAD").stdout.strip()}, (name, releases)
+        assert k.held_steps(top, "HEAD", [("docs/d.md", "S1")]) == ([], []), name
+    if newer:
+        assert holds["D1"] == answer_sha, name
+    if name == "condition-void":
+        assert k.condition_state(k.parse(p.read_text())[1][0]) is not None
+        assert k.unowned_answers(top, "docs/d.md", p.read_text()) == set()
+    incoming = p.read_bytes()
+    if start:
+        git("reset", "--hard", start)
+    real_git = k.git
+
+    def local_git(top, *args, **kwargs):
+        # Model the checkout move locally, with no fetch, merge, rebase or remote writes.
+        if args[:3] == ("merge", "-q", "--ff-only"):
+            return git("reset", "--hard", args[3])
+        return real_git(top, *args, **kwargs)
+
+    output = io.StringIO()
+    # Keep network and fleet work out; exercise the real pull and history reader on both arrival paths.
+    with patch.object(k, "fetch", return_value=None), patch.object(k, "wake_answer_park"), \
+            patch.object(k, "git", side_effect=local_git), patch.object(k, "judge_conditions") as judge, \
+            patch.object(Path, "write_text", autospec=True, side_effect=Path.write_text) as write, \
+            contextlib.redirect_stdout(output):
+        assert k.pull(p) == 0, name
+    reopens = newer and not retired
+    assert write.call_count == int(reopens), (name, write.call_args_list)
+    assert judge.call_count == int(bool(start and newer)), (name, judge.call_args_list)
+    assert ("fast-forwarded" if start else "nothing new on GitHub") in output.getvalue(), (name, output.getvalue())
+    if reopens:
+        assert p.read_text().count("**Reopened.**") == 2 - int(deleted), name
+        assert p.read_text().rfind("**Reopened.**") > p.read_text().rfind("**Void.**"), name
+    else:
+        assert p.read_bytes() == incoming, name
+    lines, items, _ = k.parse(p.read_text())
+    assert (k.answered(items[0], lines), k.reopened(items[0], lines)) == (retired, not retired), name
+    assert any(Path(row["path"]) == p for row in k.open_memos(top.parent)) != retired, name
+    assert bool(git("status", "--porcelain").stdout) == (reopens or name == "working-void"), name
+print("Pull: retirement ordering, local Void, reply deletion and history releases passed")
+PY
+check "$?" 0 "keel pull: Void ordering, local retirement and history release controls"
+
 echo "keel pull: the pick of each changed answer, and intake's reopen"
 # origin's URL reads as github.com (what locate() parses); insteadOf sends the traffic to a bare repo (keel.sh's way)
 O="$T/origin.git"; git init -q --bare "$O"; URL=https://github.com/owner/repo.git

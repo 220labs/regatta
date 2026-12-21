@@ -76,6 +76,18 @@ current git checkout. Fill its four parts (eight lines with two options), commit
 A `<fill: …>` outside code makes `lint` and `line` refuse; `status` reads `blank` and `build` shows no
 decision card. Helm's `ask relay` refuses the same unfinished doc.
 
+Replies go under their decision item, before the next item, heading, `---` or Open feedback lead. `> **Done.**` records
+completion; `> **Reopened.**` opens the item again. `> **Void.**` retires it and settles even an
+intake no-pick reopen, so `parse` counts it answered and `open` leaves it out. A later `Reopened.`
+opens it anew. `lint` reports a `Void.` outside an item's reply region with its line number;
+fenced examples are ignored. Taking in a changed no-pick answer after `Void.` appends a fresh
+`Reopened.` reply; an unchanged Save leaves the retirement intact. `keel pull` compares commit
+order: a Void after the answer stays retired even when pulled together; a newer answer after an
+old Void gets fresh intake, including after an external fast-forward. A Void quoted inside the
+decision body is context, not a settling reply or an orphan.
+An unchanged pull preserves a new working-copy Void too. Deleting an earlier reply does not
+renew an old Void; a `Picked.` or `Design pass.` history release still counts when followed by Void.
+
 Peers, each optional and found through the core's `tool()` (the design's G9–G11, G24, G33):
 helm's `asklib.py`, `surfaces.py` and `ask` (without them no relay check and no listener
 reminder; a relayed answer reads as the owner's), wharf-runs' `dispatch-rc` (no run told alive),
