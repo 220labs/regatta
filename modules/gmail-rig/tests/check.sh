@@ -30,4 +30,5 @@ python3 "$D/http_redirects.py"
 python3 "$D/security.py" "$T"
 python3 "$D/reading.py" "$T"
 python3 "$D/sending.py" "$T" </dev/null
+python3 "$D/watching.py" "$T" </dev/null
 python3 "$D/gmail.py" "$T"

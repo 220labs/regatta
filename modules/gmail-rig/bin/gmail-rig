@@ -24,20 +24,29 @@
         list the rig's waiting drafts (#N, recipients by name, age; never text)
     gmail-rig [--account ID] propose --chat #N [--name NAME]
         propose a thread's proven sender as a contact; never prints the address
+    gmail-rig [--account ID] watch [--dry-run] [--resync] [--backfill N]
+        poll changes, file ideas, spool new mail and reconcile rig drafts
+    gmail-rig [--account ID] ideas [--dry-run] [--resync] [--backfill N] [--report]
+        file mail ideas or report the last week's filing latency
+    gmail-rig [--account ID] install --schedule [--check|--dry-run] | --unschedule
+        manage the account's watch job on launchd or systemd-launchctl
 
 All configuration and books come from comms (API == 1). Exit 0 ok, 1 check fail, 2 refused, 3 not proved, 4 draft.
 """
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import NoReturn
 
 LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
 sys.path.insert(0, str(LIB_DIR))  # cq: path-load loads gmail-rig's own library directory
 
 import gmaillib  # noqa: E402
+import gmailwatch  # noqa: E402
 
 
 def _add_account_flag(parser: argparse.ArgumentParser) -> None:
@@ -79,6 +88,7 @@ def _build_parser() -> argparse.ArgumentParser:
     chats.add_argument("--limit", type=int, default=20)
     chats.add_argument("--unlisted", action="store_true")
     chats.add_argument("--json", action="store_true")
+    chats.add_argument("--new", action="store_true", help="consume the watch spool since the last look")
     _add_account_flag(chats)
     read = vs.add_parser("read", help="read mail as untrusted data")
     read.add_argument("--chat", required=True)
@@ -111,10 +121,24 @@ def _build_parser() -> argparse.ArgumentParser:
     prp.add_argument("--chat", required=True, help="thread ordinal #N")
     prp.add_argument("--name", default="", help="contact name (defaults to sanitized display name)")
     _add_account_flag(prp)
+    for verb in ("watch", "ideas"):
+        job = vs.add_parser(verb, help="poll new mail" if verb == "watch" else "file the owner's mail ideas")
+        job.add_argument("--dry-run", action="store_true")
+        job.add_argument("--backfill", type=int, default=0)
+        job.add_argument("--resync", action="store_true")
+        if verb == "ideas":
+            job.add_argument("--report", action="store_true")
+        _add_account_flag(job)
+    ins = vs.add_parser("install", help="manage this account's 15-minute watch job")
+    ins.add_argument("--schedule", action="store_true")
+    ins.add_argument("--unschedule", action="store_true")
+    ins.add_argument("--check", action="store_true")
+    ins.add_argument("--dry-run", action="store_true")
+    _add_account_flag(ins)
     return p
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="backslashreplace")
@@ -137,6 +161,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.verb == "logout":
             return gmaillib.cmd_logout(commslib, account_id)
         if a.verb == "chats":
+            if a.new:
+                return gmailwatch.cmd_new(commslib, account_id, limit=a.limit, unlisted=a.unlisted, json_out=a.json)
             return gmaillib.cmd_chats(commslib, account_id, limit=a.limit, unlisted=a.unlisted, json_out=a.json)
         if a.verb == "read":
             return gmaillib.cmd_read(commslib, account_id, chat=a.chat, last=a.last, since=a.since, json_out=a.json)
@@ -146,19 +172,58 @@ def main(argv: list[str] | None = None) -> int:
                 subject=a.subject, text=a.text, dry_run=a.dry_run,
             )
         if a.verb == "reply":
-            return gmaillib.cmd_reply(commslib, account_id, chat=a.chat, text=a.text, dry_run=a.dry_run)
+            return gmailwatch.cmd_reply(commslib, account_id, chat=a.chat, text=a.text, dry_run=a.dry_run)
         if a.verb == "drafts":
             return gmaillib.cmd_drafts(commslib, account_id, json_out=a.json)
         if a.verb == "propose":
             return gmaillib.cmd_propose(commslib, account_id, chat=a.chat, name=a.name)
+        if a.verb in ("watch", "ideas"):
+            if a.verb == "ideas" and a.report:
+                if a.dry_run or a.backfill or a.resync:
+                    raise gmaillib.Refused("--report cannot be combined with --dry-run or --backfill")
+                return gmailwatch.cmd_report(commslib, account_id)
+            return gmailwatch.cmd_watch(commslib, account_id, dry_run=a.dry_run, backfill=a.backfill,
+                                        resync=getattr(a, "resync", False), ideas_only=a.verb == "ideas")
+        if a.verb == "install":
+            if not (a.schedule or a.unschedule or a.check or a.dry_run) or a.check and a.dry_run or a.unschedule and (a.schedule or a.check or a.dry_run):
+                print("FAIL  schedule: choose --schedule [--check|--dry-run] or --unschedule")
+                return 1
+            return gmailwatch.cmd_install(commslib, account_id, check=a.check, dry_run=a.dry_run, unschedule=a.unschedule)
     except (gmaillib.Refused, comms_refused) as e:
-        print(f"gmail-rig: {gmaillib.scrub_text(str(e), commslib)}", file=sys.stderr)
+        print(f"gmail-rig: {gmailwatch.refusal_text(e, commslib)}", file=sys.stderr)
         return 1 if a.verb == "check" else int(getattr(e, "code", 2))
     except OSError as e:
         msg = gmaillib.scrub_text(e.strerror or str(e), commslib)
         print(f"gmail-rig: {msg}", file=sys.stderr)
         return 1 if a.verb == "check" else 2
     return 2
+
+
+def _report(code: int) -> None:
+    """File the scheduled job's failure, even when comms is what failed to load.
+
+    report_failure needs only the core, the config and state roots and a scrubber, so a comms
+    API bump or a missing comms module still reaches the logbook: the job's own environment
+    always sets REGATTA_CONFIG and REGATTA_STATE (gmailwatch._job_env)."""
+    comms, common, _ = gmaillib.load_comms()
+    if comms is None and common is not None and os.environ.get("REGATTA_CONFIG") and os.environ.get("REGATTA_STATE"):
+        cfg, state = Path(os.environ["REGATTA_CONFIG"]), Path(os.environ["REGATTA_STATE"])
+        comms = SimpleNamespace(common=common, config_root=lambda: cfg, state_root=lambda: state)
+    if comms is not None:
+        gmailwatch.report_failure(comms, code)
+
+
+def main(argv: list[str] | None = None) -> int:
+    scheduled = os.environ.get("GMAIL_RIG_SCHEDULED") == "1" and "watch" in (sys.argv[1:] if argv is None else argv)
+    try:
+        code = _main(argv)
+    except Exception:  # cq: broad-except a crashed scheduled pass is reported, then re-raised
+        if scheduled:
+            _report(1)
+        raise
+    if code and scheduled:
+        _report(code)
+    return code
 
 
 if __name__ == "__main__":

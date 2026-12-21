@@ -31,6 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager
+from functools import wraps
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from html.parser import HTMLParser
 from pathlib import Path
@@ -42,6 +43,7 @@ import find_core
 API = 1
 RIG_ID = "gmail"
 RIG_NAME = "gmail-rig"
+RIG_HEADER = "X-Regatta-Rig"
 GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 GMAIL_COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose"
 GMAIL_SCOPES = f"{GMAIL_READ_SCOPE} {GMAIL_COMPOSE_SCOPE}"
@@ -1339,6 +1341,11 @@ def cmd_check(commslib: ModuleType | None, comms_err: str | None, account_id: st
         a_ok, msg = _check_one_account(commslib, caller, acct, env)
         ok = ok and a_ok
         lines.append(msg)
+        if a_ok:
+            import gmailwatch
+            state_ok, state_lines = gmailwatch.check_state(commslib, caller, book, acct, env)
+            ok = ok and state_ok
+            lines.extend(state_lines)
     _emit_check(ok, lines, json_out)
     return 0 if ok else 1
 
@@ -1376,7 +1383,7 @@ def _mail_id(value: object) -> str:
     return value
 
 
-def _mail_text(value: object, commslib: ModuleType, *, multiline: bool = False) -> str:
+def _mail_text(value: object, commslib: ModuleType, *, multiline: bool = False, scrub: bool = True) -> str:
     raw = _LINE_BREAK_RE.sub("\n" if multiline else " ", str(value))
     norm = "".join(
         " " if (c in "\t\x0b\x0c" or unicodedata.category(c) == "Zs") else c
@@ -1385,7 +1392,7 @@ def _mail_text(value: object, commslib: ModuleType, *, multiline: bool = False) 
     clean = "".join(c for c in norm if c.isprintable() or (multiline and c == "\n"))
     if not multiline:
         clean = " ".join(clean.split())
-    return str(commslib.scrub_pii(clean))
+    return str(commslib.scrub_pii(clean)) if scrub else clean
 
 
 def _mail_headers(message: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -1940,6 +1947,7 @@ def _build_raw_message(
     msg = email.mime.text.MIMEText(norm_text, "plain", "utf-8")
     msg["From"] = from_addr
     msg["To"] = ", ".join(to_addrs)
+    msg[RIG_HEADER] = RIG_NAME
     if subject:
         if subject.isascii() and "=?" not in subject:
             msg["Subject"] = subject
@@ -2146,6 +2154,18 @@ def _reader_for_context(
     return reader
 
 
+def _serialized_send(func: Callable[..., int]) -> Callable[..., int]:
+    @wraps(func)
+    def serialized(reader: MailReader, *args: Any, **kwargs: Any) -> int:
+        import gmailwatch
+        # Exclude watch before the POST, until its id is durably logged. Reply
+        # already owns this same reader's account lock and may enter it again.
+        with gmailwatch._lock(reader):
+            return func(reader, *args, **kwargs)
+    return serialized
+
+
+@_serialized_send
 def _send_via_gmail(
     reader: MailReader,
     *,
@@ -2518,6 +2538,7 @@ def _mark_draft_unproved(reader: MailReader, entry: Mapping[str, Any]) -> None:
               file=sys.stderr)
 
 
+@_serialized_send
 def _send_draft_resource(
     reader: MailReader,
     entry: Mapping[str, Any],
@@ -2623,7 +2644,23 @@ def cmd_reply(
                 caller=caller, book=book, env=e,
             )
         raise Refused("no inbound message in chat")
-    newest = inbound[-1]
+    return _reply_selected(reader, tid, inbound[-1], text=text, dry_run=dry_run, started=started)
+
+
+def _reply_selected(
+    reader: MailReader, tid: str, newest: Mapping[str, Any], *, text: str, dry_run: bool = False,
+    started: float | None = None,
+) -> int:
+    """Reply using the selected metadata snapshot for both eligibility and the write."""
+    import gmailwatch
+    if not text or not text.strip():
+        raise Refused("text is required")
+    _timeout_seconds(reader.env)
+    _send_wait_seconds(reader.env)
+    if gmailwatch.automatic_mail(reader, newest):
+        raise Refused("automatic, bulk or own mail is never answered")
+    started = time.monotonic() if started is None else started
+    commslib, caller, book, acct = reader.comms, reader.caller, reader.book, reader.acct
     pairs = _mail_headers(newest)
     dec = commslib.decide(
         book, caller, "reply", acct["id"], {"headers": pairs},
@@ -2634,7 +2671,7 @@ def cmd_reply(
         if not dry_run:
             _log_send_safe(
                 commslib, acct, verb="reply", road="auto", exit_code=2, started=started,
-                caller=caller, book=book, env=e,
+                caller=caller, book=book, env=reader.env,
             )
         raise Refused(verdict)
     if dry_run:
@@ -2643,7 +2680,7 @@ def cmd_reply(
     reply_subj, in_reply_to, references = _reply_headers_from(pairs)
     to_names = [str(c["name"]) for c in dec.recipients]
     confirm_recipient = any(c.get("send") != "auto" for c in dec.recipients)
-    text = _signed(commslib, text, caller, dec, e)  # as in cmd_send: before the body is built or saved as a draft
+    text = _signed(commslib, text, caller, dec, os.environ if reader.env is None else reader.env)  # as in cmd_send: before the body is built or saved as a draft
     raw_b64 = _build_raw_message(
         from_addr=acct["address"], to_addrs=dec.handles, subject=reply_subj, text=text,
         in_reply_to=in_reply_to, references=references,

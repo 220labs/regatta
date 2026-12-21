@@ -94,7 +94,9 @@ class StubGoogle:
                     if tok not in outer.access_tokens:
                         self._json(401, {"error": {"code": 401, "message": "invalid token"}})
                         return
-                    self._json(200, {"emailAddress": outer.access_tokens[tok]})
+                    query = urllib.parse.parse_qs(parsed.query)
+                    self._json(200, {"historyId": outer.mail.history_id} if query == {"fields": ["historyId"]}
+                               else {"emailAddress": outer.access_tokens[tok]})
                     return
                 if parsed.path.startswith("/gmail/v1/users/me/"):
                     auth = self.headers.get("Authorization") or ""

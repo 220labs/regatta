@@ -1382,6 +1382,7 @@
   said only "the PR hold does not read". It keeps the host's proxies but a loopback one (a vendor box's door is the
   turn's), and tries a failure a short wait may clear (no answer, 5xx, 429, a rate-limited 403) three times, 5 and
   15 s apart (`BUILD_REVIEW_HOLD_WAITS`); a stop meanwhile ends it as the stop.
+- Classify `dev.regatta.gmail-rig.watch.*` as script jobs in clock's defaults, with a classification regression for a hashed per-account label (comms S15).
 - `yard-node up` hands each routed Antigravity row's expected address to the node on stdin (`AGY_EMAILS`), so the
   node's routing row names the login its builder signs in as.
 - agy's moved HOME keeps both global git files, through a generated file that includes each in git's order.

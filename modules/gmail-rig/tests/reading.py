@@ -52,6 +52,9 @@ class ReadMailbox:
         self.sent_raw = []
         self._next_id = 0x100
         self._last_stamp = 10000
+        self.history_id = "100"
+        self.history = []
+        self.dead_history = False
         self.labels = [dict(id="INBOX", name="INBOX", type="system", messageListVisibility="show"),
                        dict(id="SENT", name="SENT", type="system", messageListVisibility="hide")]
         self.threads = {"a1": [self.message("b1", KNOWN, 1000), self.message("b2", KNOWN, 2000)],
@@ -278,7 +281,7 @@ class ReadMailbox:
         self.requests.append(dict(method=method, path=path, query=query))
         self._flush_pending_sent()
         prefix = "/gmail/v1/users/me"
-        known_read = (path in (prefix + "/threads", prefix + "/labels")
+        known_read = (path in (prefix + "/threads", prefix + "/labels", prefix + "/history", prefix + "/profile")
                       or bool(re.fullmatch(prefix + r"/(?:threads|messages)/[a-fA-F0-9]+", path)))
         known_draft_get = bool(re.fullmatch(prefix + r"/drafts/[A-Za-z0-9_-]+", path)) and path != prefix + "/drafts/send"
         known_write = path in (prefix + "/messages/send", prefix + "/drafts", prefix + "/drafts/send")
@@ -301,6 +304,29 @@ class ReadMailbox:
         if self.status != 200:
             return self.status, {"error": {"message": UNKNOWN}}
         fields = query.get("fields", [""])[0]
+        if path == prefix + "/profile":
+            return (200, {"historyId": self.history_id}) if query == {"fields": ["historyId"]} else (400, {})
+        if path == prefix + "/history":
+            wanted = "history(id,messagesAdded/message(id,threadId),labelsAdded(message(id,threadId),labelIds)),nextPageToken,historyId"
+            if (not set(query) <= {"fields", "maxResults", "pageToken", "startHistoryId", "historyTypes"}
+                    or fields != wanted or query.get("historyTypes") != ["messageAdded", "labelAdded"]):
+                return 400, {}
+            try:
+                start = int(query["startHistoryId"][0])
+                index = int(query.get("pageToken", ["0"])[0])
+                maximum = int(query.get("maxResults", ["100"])[0])
+            except (ValueError, KeyError):
+                return 400, {}
+            if start < 1 or index < 0 or not 1 <= maximum <= 500:
+                return 400, {}
+            if self.dead_history:
+                return 404, {"error": {"message": UNKNOWN}}
+            records = [r for r in self.history if int(r["id"]) > start]
+            step = min(self.page_size, maximum)
+            result = {"historyId": self.history_id, "history": copy.deepcopy(records[index:index + step])}
+            if index + step < len(records):
+                result["nextPageToken"] = str(index + step)
+            return 200, result
         if path == prefix + "/threads":
             if not set(query) <= {"fields", "maxResults", "pageToken", "labelIds", "q"}:
                 return 400, {"error": "invalidArgument"}

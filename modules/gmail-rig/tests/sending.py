@@ -245,6 +245,8 @@ class SendingSuite(unittest.TestCase):
         self.run_cli("reply", "--chat", chat_auto, "--unsigned", "Bare reply", code=2, env_extra={"REGATTA_UNATTENDED": "1"})
         self.run_cli("send", "--to", "Auto One", "Plain note", code=0, env_extra={"REGATTA_UNATTENDED": "1"})
         self.assertEqual(self.provider.sent_raw[2]["body"].rstrip(), "Plain note\n\n" + sig)
+        # One unattended reply per thread a day (R25) is not what this tests: drop the first reply's reservation.
+        (self.paths["token_path"].parent / "replies.json").unlink()
         self.run_cli("reply", "--chat", chat_auto, "Plain reply", code=0, env_extra={"REGATTA_UNATTENDED": "1"})
         self.assertEqual(self.provider.sent_raw[3]["body"].rstrip(), "Plain reply\n\n" + sig)
 
