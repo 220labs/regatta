@@ -7848,8 +7848,8 @@ def _ledger_settle_after(
     cut = cls == "unfinished" and code in ("cut", "vendor-lifetime-cap") and cur.get("kind") != FINISH
     if isinstance(op.get("park"), dict) and not cut:
         ledger_park(cur, t, op["park"].get("reason") or "its run ended %s" % out,
-                    op["park"].get("cls") or "person", code or out, a["host"], wake=op["park"].get("wake"),
-                    why=op["park"].get("why") or op.get("park_why"))
+                    op["park"].get("cls") or "person", op["park"].get("code") or code or out, a["host"],
+                    wake=op["park"].get("wake"), why=op["park"].get("why") or op.get("park_why"))
         if op["park"].get("pending"):
             cur["park"]["pending"] = True   # vendor_pending_op's park: pending_park keeps its resume mark
         settle_fields(cur, op, claim=False)
@@ -22721,6 +22721,23 @@ def vendor_fallback_op(k, e, cond, why):
         "op": "set", "key": k, "cond": cond, "fields": fields}
 
 
+def vendor_ask_park_op(k: str, e: dict, cond: dict, why: "str | None") -> dict:
+    """A standing Redesign? question or Cap park item met at vendor pre-flight: park the job on the owner's ask
+    (code ask, wake answer, cls person) and turn it to the Claude road, as vendor_end_settle turns a Cap park ask
+    (only a Claude run acts on the owner's answer once it lands). Class wait spends no attempt budget and strikes no
+    breaker. A non-ledger entry holds no `park` field keel's answer wake reads, and a relayed one is resumed only by
+    an ask relay this road records none of (the sweep spends it past RELAYED_TTL): it takes the plain Claude fallback,
+    queued, whose run relays the question again (round 1's verifier of the landing)."""
+    if ledger(e):
+        # Attempt code stays `vendor-preflight` (in ARM_NOT_RUN) so a resumed coin draw may still be redrawn, while
+        # the park itself carries `code="ask"` for cards and answer wakes.
+        op = settle_op(k, e, cond, "failed", "wait", "vendor-preflight", why or "waits for an answer")
+        said = hold_mod().park_why(why, "ask")
+        op["park"] = {"reason": said, "why": said, "cls": "person", "code": "ask", "wake": "answer", "claude": True}
+        return op
+    return vendor_fallback_op(k, e, cond, why)
+
+
 def arm_redraw_fields(e, road="dead", brief=""):
     """A claimed entry whose drawn vendor arm was disabled before fire (dispatch's arm_redraw, `arm`'s exit 3 or 4),
     handed back with no strike. The dead word can never fire, so keeping it as a draw that stands handed it back on
@@ -22891,6 +22908,20 @@ def fire_arm_redraw(a, s, k, lcond, h):
     road = "owed" if getattr(a, "arm_road", "") == "owed" else "dead"
     r = s.do([arm_redraw_op(k, e, lcond, a.why, road, getattr(a, "brief_class", "") or "")], "arm re-draw %s" % k)[0]
     event("arm-redraw", key=a.qid, host=h, word=word, road=road, why=a.why)
+    return r
+
+
+def fire_vendor_ask(a: "object", s: "object", k: str, lcond: dict, h: str) -> str:
+    """cmd_fire's `vendor-fallback --park-ask`: a standing Redesign? question or Cap park item met at vendor pre-flight
+    parks the claimed job on the owner's ask (code ask, wake answer) with a card naming the ask."""
+    e = s.view()[0].get(k) or {}
+    op = vendor_ask_park_op(k, e, lcond, a.why)
+    if op["op"] == "settle":
+        apply_lease_identity(a, e, op)
+    r = s.do([op], "vendor pre-flight ask park %s" % k)[0]
+    if op["op"] == "settle" and r == PARKED and not s.offline:
+        park_card(s, k, e, h, op["park"]["why"], op["at"], code="ask")
+    event("vendor-ask-park", key=a.qid, host=h, why=a.why, result=r)
     return r
 
 
@@ -23325,6 +23356,8 @@ def cmd_fire(a, ctx):
         return 0 if r == "set" else 3
     elif a.verb == "vendor-fallback" and getattr(a, "arm_dead", None):
         r = fire_arm_redraw(a, s, k, lcond, h)   # an arm dead before fire: back to the fleet with no arm, no strike
+    elif a.verb == "vendor-fallback" and getattr(a, "park_ask", False):
+        r = fire_vendor_ask(a, s, k, lcond, h)   # standing Redesign? or Cap park: park on the owner's ask
     elif a.verb == "vendor-fallback":
         e = s.view()[0].get(k) or {}
         r = s.do([vendor_fallback_op(k, e, lcond, a.why)], "vendor pre-flight fallback %s" % k)[0]
@@ -26413,6 +26446,7 @@ def main(argv=None):
             sp.add_argument("--arm-dead", default="")
             sp.add_argument("--arm-road", choices=("dead", "owed"), default="dead")
             sp.add_argument("--brief-class", default="")
+            sp.add_argument("--park-ask", action="store_true")
     lc = sub.add_parser("lease-check")
     ctxargs(lc)
     lc.add_argument("qid")

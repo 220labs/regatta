@@ -507,10 +507,14 @@ def redesign_stands(wt):
     """Why a vendor build may not take this branch now, or None: a Redesign? question stands on its round ref
     (build-review hit), whose answer only dispatch's build prompt reads, so a Claude run takes it (the pre-flight's
     fallback). Until S2's review a vendor fire on an answered branch asked the question again (round 1's review)."""
-    r = subprocess.run([sys.executable, str(v.HERE / "build-review"), "hit", str(wt)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(v.HERE / "build-review"), "hit", "--item", str(wt)],
+                       capture_output=True, text=True)
     if r.returncode == 0:
-        return "a Redesign? question stands on the branch (its armed hit %s): a Claude run acts on the owner's answer" % (
-            r.stdout.strip()[:9])
+        lines = [l.strip() for l in r.stdout.splitlines() if l.strip()]
+        hit = (lines[0] if lines else "")[:9]
+        ask = next((l for l in lines[1:] if l.startswith(("open for the owner: ", "answered by the owner: "))), "")
+        detail = "its armed hit %s, %s" % (hit, ask) if ask else "its armed hit %s" % hit
+        return "a Redesign? question stands on the branch (%s): a Claude run acts on the owner's answer" % detail
     if r.returncode == 3:   # no hit; any other exit (1 is an uncaught error's) falls back
         return None
     return "build-review hit could not judge the branch (exit %d: %s): a Claude run judges it" % (
@@ -519,6 +523,8 @@ def redesign_stands(wt):
 
 PARKED_STANDS = v.PARKED_STANDS
 parked_stands = v.parked_stands
+# the two judges' could-not-judge words (redesign_stands, vendorlib's parked_stands): no branch question
+UNJUDGED = ("build-review hit could not judge the branch", "build-review parked could not judge the branch")
 
 
 def branch_fence(wt):
@@ -1994,7 +2000,15 @@ def run(a):
             raise
         print("vendor pre-flight fallback: " + str(ex), file=sys.stderr)
         return 3
-    why = branch_fence(wt) or v.preflight(a.cli, a.model, a.effort, wt) or redesign_stands(wt) or parked_stands(wt)
+    # a confirmed question before host state: it is the branch's, whatever this row's login or limits say, so a host
+    # fault (a spent login, an owner fence that could not say) never hides it on the draw-stands road for the next row to
+    # claim again; dispatch parks a confirmed open ask (redesign-vendor-loop, round 1's verifier). A judge that could not
+    # judge is this host's fault and keeps its old place, after the host's own pre-flight
+    why = branch_fence(wt)
+    if not why:
+        asked = redesign_stands(wt) or parked_stands(wt)
+        why = (asked if asked and not asked.startswith(UNJUDGED) else None) \
+            or v.preflight(a.cli, a.model, a.effort, wt) or asked
     if why:
         if not a.preflight:
             raise ForNow("the vendor pre-flight changed since it passed: " + why)

@@ -259,15 +259,17 @@ def parked_stands(wt):
         return None
     # exit 2 is an open item only with build-review's own line for it (PARKED_STANDS): where()'s "no git checkout"
     # and an argparse error exit 2 too, having judged nothing (the landing review)
-    stands = r.returncode == 2 and PARKED_STANDS in r.stdout.splitlines()
+    lines = r.stdout.splitlines()
+    stands = r.returncode == 2 and PARKED_STANDS in lines
     if not stands:
         # a crash is no Cap park item: its own words, so dispatch's Claude-only match (run_vendor) leaves it an arm
         # fault while a draw stands, and a broken build-review trips the host's breaker instead of every draw going to Opus
         # stderr's last line alone: dispatch reads the verdict as one line (a traceback's head would replace it)
         return "build-review parked could not judge the branch (exit %d: %s): a Claude run judges it" % (
             r.returncode, (r.stderr.strip().splitlines() or [""])[-1][-200:])
-    return "a Cap park item stands in the branch's brief (build-review parked exit %d): a Claude run acts on it" % (
-        r.returncode)
+    ask = next((l.strip() for l in lines if l.strip().startswith(("open for the owner: ", "answered by the owner: "))), "")
+    detail = "build-review parked exit %d, %s" % (r.returncode, ask) if ask else "build-review parked exit %d" % r.returncode
+    return "a Cap park item stands in the branch's brief (%s): a Claude run acts on it" % detail
 
 
 def preflight(cli, model=None, effort="high", wt=None, review=False, check_feature=True):

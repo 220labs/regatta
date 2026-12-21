@@ -140,6 +140,24 @@
   could not read on a `Not read: …` line after its report. Two correct vendor builds had parked for the owner on such
   an INCOMPLETE. The reviewer's fence is unchanged, a refused read inside the repository still holds the round, and
   a declaration a reviewer still makes holds as before.
+- redesign-vendor-loop (2026-12-19): a claimed vendor entry whose pre-flight falls back on a positively confirmed
+  unanswered Redesign? question or Cap park item (`open for the owner: <doc> <D>`) now parks on the owner's ask
+  (`dispatch-queue vendor-fallback --park-ask`: park code `ask`, wake `answer`, cls `person`, attempt code
+  `vendor-preflight` so resumed coin draws keep redraw eligibility, carded and turned to Claude, spending no attempt
+  budget or breaker strike), whether its vendor was drawn (`arm_apply` leaves fire-time questions on claimed vendor
+  entries to `run_vendor`'s pre-flight) or typed (`--harness`, `--model`), so no builder row claims it again until the
+  ask is answered; a builder-row hard pin (`typed`/`login`) is refused for good rather than stranded unclaimable after
+  resume. `build-review hit --item` (skipping `split_armed_round` hits) and `parked --read --vendor` surface
+  `open for the owner: <doc> <D>` when open and `answered by the owner: <doc> <D>` when already answered, so answered
+  Redesign?/Cap park B/C items and non-ask standing hits (split road, unwritten item, non-default `--doc`, unreadable
+  brief) hand back to Claude via regular `vendor-fallback` instead of parking on `ask`. A dirty brief or doc, an
+  answer that does not read, or a Redesign? or Cap park answer whose writer cannot be told or whose owner's relay
+  line origin's record did not read names no item (an ask park written after a committed answer would never wake); a
+  non-ledger entry, which holds no park keel's answer wake reads, takes the plain Claude fallback; run-vendor reads branch state before the host's own pre-flight, so a
+  spent login or limit never hides the question; a typed one-shot, with no entry to park, waits on a Cap park item an
+  A answer may let its vendor take (open, or a state a commit fixes), is refused for good on a Redesign? question or a
+  B/C answer, and under draw-override `claude` keeps main's local Opus fallback whatever the item says
+  (`test_vendor.py`, `test_queue_ledger.py`).
 - force-carry (2026-12-19, the owner: "force priority should transfer, looks like the designer failed me"): priority-carry
   now carries force as force. The step-down to high is gone from a built job's landing (`ledger_to_finish`,
   `carried_rank` loses its `step`), a put over a started run (`inherit_rank`), a sweep's tip-word requeue (the

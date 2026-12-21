@@ -50,8 +50,9 @@
 # docs/self-tuning-2026-10-26.md). One arm per step: a draw for a branch whose step already started on an arm keeps
 # that arm, the step's word (DISPATCH_ARM_STEP) riding beside the word; a --next opens a new step, its own coin
 # (coin-fixes). No key, or any other tier, and nothing changes, but that a coin brief asks `build-review stands` first:
-# a Redesign? question or Cap park item on the branch draws no arm and keeps none, drops typed codex/agy needs and
-# refuses a hard pin to a builder row (arm_question).
+# a Redesign? question or Cap park item on the branch draws no arm and keeps no Claude or unqueued one, drops typed
+# codex/agy needs and refuses a hard pin to a builder row (arm_question); a claimed vendor word is left to run_vendor's
+# pre-flight, which parks a confirmed open owner ask (`vendor-fallback --park-ask`).
 #
 # Named run-seed until 2026-10-05 (the owner: "isn't named right"). Its on-disk state keeps the old
 # name — ~/Library/Caches/run-seed, …/run-seed-runs — so a run live across the rename stays
@@ -1774,7 +1775,8 @@ arm_repo_missing() {
   [ "$carry_rc" = 3 ]   # an unread rule (4) is no proof that the repo has no carrier
 }
 
-# Only a confirmed branch question retires a carried draw: `stands --vendor`, so a Cap park answered A (the fix round
+# Only a confirmed branch question retires a carried Claude or unqueued draw (a claimed vendor word is run_vendor's
+# pre-flight's to judge): `stands --vendor`, so a Cap park answered A (the fix round
 # run-vendor's pre-flight lets a vendor build) is none and keeps its draw. An unread judge keeps the arm's existing fault road, and an
 # answer with no words is none. Never under --dry-run: stands syncs the round ref with origin's (a fetch, a ref write,
 # a push when this copy is ahead), so a dry run says it would ask, as ask's own dry run does
@@ -1802,8 +1804,8 @@ arm_apply() {
       && [ -n "$gpt_size" ] && [ "$gpt_size" != - ] && ! python3 "$here/bin/buildercoin.py" keeps "$arm_word" "$gpt_size" 2>/dev/null; then
     why="the brief as it fires is $gpt_size, which ${arm_word%%:*} does not take"
   elif [ "$model_given$effort_given" != 00 ]; then why="a --model or --effort was given"; own=1
-  elif why=$(arm_question); then
-    own=1   # only a Claude run acts on this question: no arm rides it, as ask's resume draws none; arm_redraw retires a claimed vendor word
+  elif { [ -z "$fromq" ] || [ "${vendor_fire:-0}" != 1 ]; } && why=$(arm_question); then
+    own=1   # only a Claude run acts on this question: no arm rides it, as ask's resume draws none; claimed vendor entries leave this to run_vendor's pre-flight so unanswered asks park on `ask` instead of requeuing to Claude
     # An unqueued one-shot cannot hand its dead arm back: keep the Claude-only reason for run_vendor's local fallback,
     # and on a builder row its hand-back as a wait (arm_claude_only), as run-vendor's own question words get
     [ -n "$fromq$harness" ] || { vendor_cancel_why="$why"; arm_claude_only=1; }
@@ -6349,7 +6351,7 @@ owner_unsure() {
 
 # The vendor-neutral build loop. Exit 3 is pre-flight only; no vendor has run.
 run_vendor() {
-  local vrc why vflags=() menv=() claude_only="" coin=""
+  local vrc why vflags=() menv=() claude_only="" coin="" ask_park="" ask_why=""
   if ! spawn_judge "$wt" "${bm_pre:-HEAD}"; then spawn_back; fi
   if [ "${vendor_cancelled:-0}" = 1 ]; then
     vrc=3; why="${vendor_cancel_why:-the vendor arm was disabled before fire}"
@@ -6394,17 +6396,79 @@ run_vendor() {
   # a claimed entry whose drawn arm is dead or owes a re-draw goes back before the draw-stands road (arm_redraw)
   if [ "$vrc" = 3 ] && [ -z "${vendor_cancel_why:-}" ] && [ -n "${arm_dead:-}" ] && [ -n "$fromq" ] \
       && [ "${arm_drop_kind:-}" != host ]; then arm_redraw; fi
-  # These are branch-state reads, not broken vendor arms. Only the Claude build prompt acts on them;
-  # keeping the vendor draw would send the same branch around the fleet for ever. Match run-vendor's words for a
-  # real answer only (hit exit 0, parked exit 0, or 2 with its stands line), on its pre-flight fallback exit. A judge
-  # that could not judge (a crash, a ref that does not read) is this host's fault, not the branch's: it keeps the arm
-  # class, so a broken build-review trips a breaker rather than turning every draw into an Opus run unseen. A coin draw
-  # only: a vendor the owner typed (--harness, --model, --effort) keeps its road from before, a wait on its own arm,
-  # never an Opus run in its place unsaid (the landing review).
-  case "$vrc:$why" in
-    "3:vendor pre-flight fallback: a Redesign? question stands on the branch "*|\
-    "3:vendor pre-flight fallback: a Cap park item stands in the branch's brief "*) [ -z "$coin" ] || claude_only=1;;
-  esac
+  # These are branch-state reads, not broken vendor arms: an unanswered Redesign? question or Cap park item waits for
+  # the owner's answer, so no vendor run can take it and a Claude run has nothing to act on until then. Match
+  # run-vendor's words for a real answer only (hit exit 0, parked exit 2 with its stands line), on its pre-flight
+  # fallback exit; a judge that could not judge (a crash, a ref that does not read) keeps the arm class so a broken
+  # build-review trips a breaker rather than parking every draw. Drawn or typed (--harness, --model, --effort): only a
+  # positively confirmed open owner ask (`open for the owner: <doc> <D>`) parks on `ask` (`vendor-fallback --park-ask`,
+  # code ask, wake answer, carded) so no builder row claims it again until the answer's resume re-queues it
+  # (redesign-vendor-loop, 2026-12-19). Already-answered items (`answered by the owner:`) and hits with no confirmed
+  # open owner item (split-road armed hits, unwritten Redesign? hits, non-default `--doc` items, unreadable briefs)
+  # never park on `ask` (no owner answer exists or will ever wake them): hand claimed entries and coin one-shots to the
+  # Claude fallback. A typed one-shot, with no entry to park, waits on a Cap park item an A answer may let it take and
+  # is refused for good on the rest; under draw-override `claude` it keeps main's local Opus fallback.
+  if [ "${vendor_cancelled:-0}" != 1 ]; then
+    case "$vrc:$why" in
+      "3:vendor pre-flight fallback: a Redesign? question stands on the branch "*|\
+      "3:vendor pre-flight fallback: a Cap park item stands in the branch's brief "*)
+        case "$why" in
+          *", open for the owner: "*"): "*)
+            ask_park=1
+            ask_why="open for the owner: ${why#*, open for the owner: }"
+            ask_why="${ask_why%): *}"
+            ;;
+        esac
+        if [ -n "$fromq" ]; then
+          [ "$ask_park" = 1 ] || claude_only=1   # a confirmed open ask parks below; anything else is a Claude run's
+        elif [ -n "$coin" ]; then
+          ask_park=""; claude_only=1   # an unqueued coin one-shot has no fleet entry to park: its Claude fallback road
+        elif [ "$(python3 "$here/bin/buildercoin.py" override 2>/dev/null)" = claude ]; then
+          # a typed one-shot under draw-override `claude` keeps main's local Opus fallback, open ask or not (the override
+          # key is unchanged: round 1's verifier of this run)
+          ask_park=""; claude_only=1
+        else
+          # a typed one-shot has no entry to park: a Cap park item an A answer may yet let this vendor's fix round take
+          # (parked --vendor) waits, its open ask or a state a commit or an answer fixes alike (a dirty brief, an answer
+          # that does not read); a B or C answer and every Redesign? answer are the Claude build prompt's, refused for good
+          [ -z "${bm_tip:-}" ] || base_unmerge
+          local pcls=vendor-preflight; [ "$ask_park" != 1 ] || pcls=ask
+          case "$why" in
+            "vendor pre-flight fallback: a Cap park item stands"*", answered by the owner: "*) ;;
+            "vendor pre-flight fallback: a Cap park item stands"*)
+              set_fail_class wait "$pcls"
+              echo "FAILED: vendor pre-flight waits for the owner (${ask_why:-${why#vendor pre-flight fallback: }}); the next step waits for a run to end"
+              exit 1;;
+          esac
+          set_fail_class job "$pcls"
+          echo "FAILED: refused for good, ${ask_why:-${why#vendor pre-flight fallback: }}"
+          exit 2
+        fi
+        ;;
+    esac
+  fi
+  if [ "$ask_park" = 1 ]; then
+    if [ -n "$fromq" ]; then
+      if [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ]; then
+        # an entry pinned here by type or login cannot run on Claude after the owner answers (`vendor-fallback --park-ask`
+        # turns it to Claude while keeping the pin, stranding it unclaimable): refuse for good, as every other Claude-only road
+        case "${qpin:-}" in typed|login)
+          [ -z "${bm_tip:-}" ] || base_unmerge
+          set_fail_class job refused-for-good
+          echo "FAILED: refused for good, its entry is pinned ($qpin) to $self_host, a builder row no Claude run starts on: $why"
+          exit 2;;
+        esac
+      fi
+      echo "== $why — parking on the owner's ask"
+      set_fail_class wait vendor-preflight
+      [ -z "${bm_tip:-}" ] || base_unmerge   # the entry parks: no run here took the merge
+      python3 "$Q" vendor-fallback "$fromq" --label "${DISPATCH_LABEL:-}" --park-ask --why "$ask_why" "${qctx[@]}" || {
+        queue_refused "vendor build waits: the queue did not take its ask park on $self_host" skip \
+          || echo "FAILED: the ask park was not put; the next step waits for a run to end"
+        exit 1; }
+      q_done; queue_claim; exit 0
+    fi
+  fi
   # park-prevention S3 (R4): a branch whose own name holds a confidential scope's name (holdcode's SCOPE_BRANCH) falls back
   # to Claude even while a draw stands: no vendor turn may read it, so waiting for its vendor would wait for ever
   case "$vrc:$why" in "3:"*"the branch's name holds a confidential scope's name"*) vendor_cancel_why="$why";; esac

@@ -222,8 +222,9 @@ Redesign? questions, Cap park answers B and C, open or unread Cap park items and
 An answered A passes `parked --read --vendor`: the vendor build records it as taken with `parked --vendor`
 and fixes only the findings in the brief's Build fix round section before its review loop.
 Their pre-flight refusals take that same-job fallback as waits even while a builder draw stands; no vendor turn
-ran. A Redesign? question or Cap park item does so for a builder's coin draw only: a vendor typed with
-`--harness`, `--model` or `--effort` keeps its arm fault, which its breaker counts, as before. Host pins remain in force; an entry pinned by
+ran. A claimed entry whose pre-flight meets an open owner ask (an unanswered Redesign? question or Cap park item,
+`open for the owner: <doc> <D>`), drawn or typed, parks on that ask instead (park code `ask`, wake `answer`,
+carded), so no builder row claims it again until the answer's resume queues it. Host pins remain in force; an entry pinned by
 type or login to a builder row, which no Claude run starts on, is refused for good with its card, as waiting
 answers are, and an unconfirmed fallback skips this host the hour. A genuine vendor setup failure, or a
 `build-review` that could not judge the branch (`parked --read`'s exit 2 counts as an item only with its

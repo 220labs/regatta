@@ -2724,6 +2724,61 @@ ok(fallback["state"] == "queued" and fallback["job_id"] == E[k]["job_id"] and fa
    and fallback["history"][-1]["cls"] == "wait" and not q.step_counted(fallback) and fallback["host"] == "laptop"
    and "codex" not in fallback["needs"], "the fallback handler settles the same job, preserves its pin and spends no budget")
 
+# redesign-vendor-loop (2026-12-19): vendor-fallback --park-ask parks a claimed vendor job on the owner's ask
+# (code ask, wake answer, cls person), turns it to Claude, spends no budget and cards the owner
+E, k = claimed("s8-park-ask", needs=["codex", "keep"], args=["--harness", "codex"], env={})
+E[k]["state"] = "claimed"
+loc = q.Local("s8-park-ask")
+loc.do([dict(op="put", key=k, entry=E[k])], "park-ask fixture")
+ask_cards = []
+with patch.object(q, "split_qid", return_value=(loc, k)), patch.object(q, "host_name", return_value="laptop"), \
+        patch.object(q, "unreserve"), patch.object(q, "event"), \
+        patch.object(q, "card", side_effect=lambda *a, **kw: ask_cards.append(a)):
+    rc = q.cmd_fire(SimpleNamespace(verb="vendor-fallback", qid=loc.name + ":" + k, label="lab.s8-park-ask",
+                                    why="open for the owner: docs/plan.md D1", park_ask=True), {})
+parked = loc.entries()[k]
+ok(rc == 0 and parked["state"] == "parked" and parked["park"]["code"] == "ask"
+   and parked["park"]["cls"] == "person" and parked["park"]["wake"] == "answer"
+   and parked["park"]["why"] == "open for the owner: docs/plan.md D1"
+   and parked["history"][-1]["cls"] == "wait" and parked["history"][-1]["code"] == "vendor-preflight"
+   and parked["history"][-1]["code"] in q.ARM_NOT_RUN and not q.step_counted(parked)
+   and "--harness" not in parked["args"] and "codex" not in parked["needs"] and q.bad_args(parked) is None
+   and len(ask_cards) == 1 and "(ask): open for the owner: docs/plan.md D1" in ask_cards[0][3],
+   "vendor-fallback --park-ask parks on the owner's ask with a card, turns to Claude and spends no budget")
+
+# coin-drawn entry parked via --park-ask and resumed still permits redraw (attempt code stays in ARM_NOT_RUN)
+E_coin, k_coin = claimed("s8-park-ask-coin", needs=["codex", "keep"], args=[], arm_need="codex",
+                         env={"DISPATCH_ARM": "gpt-big:3:2099-01-01:0"})
+E_coin[k_coin]["state"] = "claimed"
+op_coin = q.vendor_ask_park_op(k_coin, E_coin[k_coin], {}, "open for the owner: docs/plan.md D1")
+ch_c, res_c = q.apply_op(E_coin, op_coin)
+ch_r, res_r = q.apply_op(E_coin, dict(op="resume", key=k_coin, repo=str(REPO), branch=E_coin[k_coin]["branch"],
+                                      copy_id="s8-coin-resumed", ceiling="default", at=q.now() + 20))
+coin_env = E_coin[k_coin].get("env") or {}
+ok(ch_c and res_c == q.PARKED and ch_r and res_r == "queued"
+   and q.redraw_guard("fleet:" + k_coin, E_coin[k_coin], coin_env, str(coin_env.get("DISPATCH_ARM") or "")) is None,
+   "a coin-drawn entry parked via --park-ask and resumed keeps redraw eligibility")
+
+# non-ledger entry: vendor-fallback --park-ask takes the plain Claude fallback, queued with no card: it holds no park
+# keel's answer wake reads, and a relayed one would wait for an ask relay this road records none of
+nl_k = "shop--s8-park-ask-nonledger"
+nl_e = dict(id="nl-1", state="claimed", claimed_by="laptop", running_on="laptop", claimed_at=10, job="lab.nl",
+            repo="shop", branch="claude/laptop/2026-12-19-nl", topic="nl", priority="normal",
+            needs=["codex"], args=["--harness", "codex"], env={})
+nl_loc = q.Local("s8-park-ask-nl")
+nl_loc.do([dict(op="put", key=nl_k, entry=nl_e)], "non-ledger park-ask fixture")
+nl_cards = []
+with patch.object(q, "split_qid", return_value=(nl_loc, nl_k)), patch.object(q, "host_name", return_value="laptop"), \
+        patch.object(q, "unreserve"), patch.object(q, "event"), \
+        patch.object(q, "card", side_effect=lambda *a, **kw: nl_cards.append(a)):
+    nl_rc = q.cmd_fire(SimpleNamespace(verb="vendor-fallback", qid=nl_loc.name + ":" + nl_k, label="lab.nl",
+                                       why="open for the owner: docs/plan.md D1", park_ask=True), {})
+nl_got = nl_loc.entries()[nl_k]
+ok(nl_rc == 0 and nl_got["state"] == "queued" and "--harness" not in nl_got["args"] and "codex" not in nl_got["needs"]
+   and not nl_cards,
+   "vendor-fallback --park-ask on a non-ledger entry takes the plain Claude fallback, queued, no park and no card (%s)"
+   % (nl_got.get("state"),))
+
 # disabled-arm-strikes (2026-12-14): a claimed entry whose drawn arm is dead at fire goes back with no arm (today's
 # builder, as no coin runs for it), settled as a wait (no arm strike, no budget): its word and step
 # off, every vendor need off it, typed ones too (a Claude host takes it), another typed need kept

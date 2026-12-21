@@ -5164,14 +5164,15 @@ def left_tips(top, ref, cands):
     return [c for c in left if c in tops][:REWRITE_TIPS]
 
 
-def relay_before_rewrite(wt, rel, branch, hit, it, ref="HEAD"):
+def relay_before_rewrite(wt, rel, branch, hit, it, ref="HEAD", unread=None):
     """(True, None) when the owner's relay line now under another writer was written into this same item by a commit
     writer_refusal takes, in a history of BRANCH a rewrite left behind; else (False, why not). Read first from this
     host (the finish's `<branch>-raw` backup, the branch's reflog and origin's copy's), then from origin's own record of
     the tips its force pushes replaced (forced_tips). Each tip is judged as REF is, by answer_writer with the same item
     matcher, so the binding is the one `ask answer` already commits (`Ask-Answered: <doc>#D<n>` and no agent trailer):
     a line a builder typed is its own commit there, and the owner's line copied into another item was written into that
-    item by whoever copied it (relay-line-bound, 2026-12-18)."""
+    item by whoever copied it (relay-line-bound, 2026-12-18). UNREAD (a list): receives why origin's record did not
+    read, when the refusal rests on it (a judge that could not judge, never the owner's no)."""
     top = Path(git(wt, "rev-parse", "--show-toplevel") or wt)
     want = fold(it.get("answer"))
     local = [git(top, "rev-parse", "-q", "--verify", "refs/heads/%s-raw^{commit}" % branch)]
@@ -5190,11 +5191,13 @@ def relay_before_rewrite(wt, rel, branch, hit, it, ref="HEAD"):
             sha, parents, body, iid, wrel = answer_writer(wt, rel, branch, hit, want, ref=tip)
             if sha is not None and writer_refusal(parents, body, iid, wrel) is None:
                 return True, None
+    if why and unread is not None:
+        unread.append(why)
     return False, "no history of %s a rewrite left behind holds it as a relay commit of this item wrote it, here or on " \
         "origin%s" % (branch, " (%s)" % why if why else "")
 
 
-def answer_source(wt, rel, branch, hit, it, ref="HEAD"):
+def answer_source(wt, rel, branch, hit, it, ref="HEAD", unread=None):
     """None when the Redesign? item's answer may be taken, else why it reads as no answer (rabbit-holes S7, D9-A): the
     commit that wrote it is the owner's by writer_refusal (keel's own owners_commit, or helm's `bin/ask apply` relay
     naming this doc and this item with no agent's trailer); or the answer is the owner's chat or GitHub pick in `ask
@@ -5202,9 +5205,13 @@ def answer_source(wt, rel, branch, hit, it, ref="HEAD"):
     relay commit wrote into this same item in a history a rewrite left behind (relay_before_rewrite: /finish's curation
     recommits it under an agent's trailer, relay-lost-on-curate). A builder's own commit of a pick is none of these, the
     relay line typed by hand or copied from another item included (relay-line-bound), so it releases no stop. REF: the
-    commit whose history is read (stands' read of a branch from its refs, no worktree of it)."""
+    commit whose history is read (stands' read of a branch from its refs, no worktree of it). UNREAD (a list): receives
+    why, when the answer reads as none only because a read failed (its writer cannot be told, or origin's record of the
+    rewrite did not read): no open ask, so a vendor pre-flight names no item (round 1's verifier of the landing)."""
     sha, parents, body, iid, wrel = answer_writer(wt, rel, branch, hit, fold(it.get("answer")), ref=ref)
     if sha is None:
+        if unread is not None:
+            unread.append(iid)
         return iid
     what = writer_refusal(parents, body, iid, wrel)
     if what is None:
@@ -5217,7 +5224,7 @@ def answer_source(wt, rel, branch, hit, it, ref="HEAD"):
     owner_relay = getattr(keel(), "owner_relay", None)
     unbound = None
     if owner_relay and owner_relay(fold(it.get("answer"))) and not keel().plumbed_by_other(body):
-        proved, unbound = relay_before_rewrite(wt, rel, branch, hit, it, ref=ref)
+        proved, unbound = relay_before_rewrite(wt, rel, branch, hit, it, ref=ref, unread=unread)
         if proved:
             return None
     return "%s's answer was written by %s (%s), %s: neither the owner's commit nor a skipper's relay of it%s, so it " \
@@ -7594,12 +7601,21 @@ def park_fix_order(p, rel, iid, want):
     return 0
 
 
-def parked(wt, branch, session="", repo=None, vendor=False):
+def open_item(item_out, rel, it) -> int:
+    """parked's exit 2 for a Cap park item that stands open for the owner: ITEM_OUT (a list, or None) receives
+    `open for the owner: <rel> <D<n>>`, which a claimed vendor entry parks on (dispatch's `--park-ask`)."""
+    if item_out is not None and not rel.startswith("..") and it.get("id"):
+        item_out.append("open for the owner: %s %s" % (rel, it["id"]))
+    return 2
+
+
+def parked(wt, branch, session="", repo=None, vendor=False, item_out=None):
     """`parked`: what the owner's answer to the branch's newest Cap park item tells the run it starts (the third run's
     verifier: nothing carried out B or C, and any answer resumes a run of the branch). Exit 0 with what to do and, for
     C, the line to end on; 2 the item stands open or its answer reads as none; 3 no Cap park item in the brief. REPO
     (the `--read` call's main checkout): on A or B, also the wake line (wake_line) the attended session that holds the
-    owner's answer runs to start that run. VENDOR accepts A alone; B and C stay on the Claude road and record no take."""
+    owner's answer runs to start that run. VENDOR accepts A alone; B and C stay on the Claude road and record no take.
+    ITEM_OUT (a list): receives `open for the owner: <rel> <D<n>>` when the item stands open for the owner."""
     p, _ = park_brief(wt, branch)
     if not p.is_file():
         print("build-review: no Cap park item: the branch holds no brief", file=sys.stderr)
@@ -7624,8 +7640,11 @@ def parked(wt, branch, session="", repo=None, vendor=False):
         print("build-review: no Cap park item in %s: build as the brief says" % rel, file=sys.stderr)
         return 3
     it = max(mine, key=lambda i: int(i["id"][1:]) if re.fullmatch(r"D\d+", i.get("id") or "") else -1)
-    # fsmonitor off: run-vendor's pre-flight asks this on a worktree a vendor turn may have written (vendorlib's rule)
-    if git(wt, "-c", "core.fsmonitor=false", "status", "--porcelain", "--", rel):
+    # fsmonitor off: run-vendor's pre-flight asks this on a worktree a vendor turn may have written (vendorlib's rule).
+    # A failed status reads as clean, as before. Dirt and an answer that does not read are no open ask: their exits
+    # name no item, so a claimed vendor entry takes the Claude fallback, never an ask park an answer already
+    # committed would never wake (keel's take-in wakes only a park older than the answer; round 1's verifier)
+    if git(wt, "--literal-pathspecs", "-c", "core.fsmonitor=false", "status", "--porcelain", "--", rel):
         print("build-review: %s has uncommitted changes: an answer counts once it is committed" % rel, file=sys.stderr)
         return 2
     try:
@@ -7636,22 +7655,24 @@ def parked(wt, branch, session="", repo=None, vendor=False):
         return 2
     if cls is None:
         print("build-review: %s %s is unanswered: the cap park stands" % (rel, it["id"]), file=sys.stderr)
-        return 2
+        return open_item(item_out, rel, it)
     kind, rx = CAP_ANSWERS.get(letter, (None, None)) if cls == "letter" else (None, None)
     if not kind or not rx.match(dict(it.get("options") or []).get(letter, "")):
         print("build-review: %s %s picks no option this reads (%s): the owner answers again with a letter" % (
             rel, it["id"], letter if cls == "letter" else cls), file=sys.stderr)
-        return 2
+        return open_item(item_out, rel, it)
     # who wrote the pick, as the Redesign? road asks (answer_source): a fix round past the cap is a person's word, so
     # a builder's own commit of a pick is no answer (round 2's verifier; bar the owner's relay line, answer_source)
     iid, title = it["id"], it.get("title")
     taken = park_taken(wt, branch, rel, iid, kind, bool(session))
     if not taken:
+        unread = []
         whose = answer_source(wt, rel, branch, lambda items: next(
-            (i for i in items if i.get("id") == iid and i.get("title") == title), None), it)
+            (i for i in items if i.get("id") == iid and i.get("title") == title), None), it, unread=unread)
         if whose:
             print("build-review: %s %s" % (rel, whose), file=sys.stderr)
-            return 2
+            # unread (a writer not told, a relay proof origin did not read): no ask (the landing's round 1 verifier)
+            return 2 if unread else open_item(item_out, rel, it)
         if session and (not vendor or kind == "fix"):
             # recorded once read as the owner's, so the run it starts, if it prepares and stops, finds it again
             asker = park_asker(wt, rel, iid)   # from=: the loop park binds the next comparison to; unread, it asks
@@ -7662,6 +7683,8 @@ def parked(wt, branch, session="", repo=None, vendor=False):
                 print("build-review: the taken answer was not recorded (%s): a restore of the brief may ask it again"
                       % why, file=sys.stderr)
     if vendor and kind != "fix":
+        if item_out is not None and not rel.startswith("..") and it.get("id"):
+            item_out.append("answered by the owner: %s %s" % (rel, it["id"]))
         print("build-review: answered %s: a Claude run acts on this Cap park answer" % letter, file=sys.stderr)
         return 2
     if repo and kind in ("fix", "split"):
@@ -7888,15 +7911,56 @@ def record_dispatched(wt, branch, no_origin=False):
     return 0
 
 
-def hit_verb(wt, branch):
+def hit_item(wt: "str | Path", branch: str, hit: str) -> "str | None":
+    """Best-effort item status line for an open Redesign? hit: `open for the owner: <rel> <D<n>>` when the hit's item
+    waits on the owner, `answered by the owner: <rel> <D<n>>` when the owner's answer is committed and ready for a
+    Claude run, or None when no item exists or its answer's writer cannot be told (a pre-flight helper: never hides a
+    standing hit)."""
+    try:
+        p = doc_of(wt, branch)
+        if not p or not p.is_file():
+            return None
+        rel, items, _ = doc_items(wt, p)
+        if not items or rel.startswith(".."):
+            return None
+        it = item_of_hit(items, branch, hit)
+        if not it or not it.get("id"):
+            return None
+        # a dirty doc, or a status that does not read, judges no ask: no item line (parked's rule, round 1's verifier)
+        if git(wt, "--literal-pathspecs", "-c", "core.fsmonitor=false", "status", "--porcelain", "--", rel) != "":
+            return None
+        kind = pick_kind(it)[0]
+        if kind:
+            # who wrote the pick cannot be told (a history git will not read, a version keel will not parse, too many
+            # merges): a judge that could not judge, no open ask, so no ask park an answer already given would never
+            # wake (keel wakes a park on an owner answer newer than it); the entry takes the Claude fallback (round 1's
+            # verifier of the fix round); so does a relay proof whose origin record did not read (the landing's)
+            unread = []
+            whose = answer_source(wt, rel, branch, hit, it, unread=unread)
+            if unread:
+                return None
+            if not whose:
+                return "answered by the owner: %s %s" % (rel, it["id"])
+        return "open for the owner: %s %s" % (rel, it["id"])
+    except Exception:  # noqa: BLE001  # cq: broad-except item lookup must never fail a standing hit check
+        return None
+
+
+def hit_verb(wt, branch, item=False):
     """`hit`: the open armed hit's identity (exit 0), none (exit 3), or a ref that does not read (exit 2): run-vendor's
-    pre-flight, which leaves a branch with a Redesign? question to a Claude run (round 1's review)."""
-    hit, _, why = open_hit(wt, branch)
+    pre-flight, which leaves a branch with a Redesign? question to a Claude run (round 1's review). With ITEM, prints a
+    second `open for the owner: <doc> <D<n>>` or `answered by the owner: <doc> <D<n>>` line when the hit's item reads
+    and is not on the split road (a split-road hit needs a Claude split run, not an owner answer)."""
+    hit, ts, why = open_hit(wt, branch)
     if why and round_ref(branch):
         print("build-review: %s" % why, file=sys.stderr)
         return 2
     if hit:
         print(hit)
+        if item and not split_armed_round(ts):
+            ask = hit_item(wt, branch, hit)
+            if ask:
+                print(ask)
         return 0
     return 3   # never 1, which an uncaught error also exits with (AGENTS.md: a probe's refuse exit)
 
@@ -8000,6 +8064,7 @@ def main(argv):
     pd.add_argument("--read", action="store_true", help="a read: no round-ref sync, no taken record (run-vendor); origin's round ref peeked, the wake line printed; exit 2 adds PARKED_STANDS's line")
     ht = sub.add_parser("hit")
     ht.add_argument("worktree")
+    ht.add_argument("--item", action="store_true", help="also print `open for the owner: <doc> <D<n>>` or `answered by the owner: <doc> <D<n>>` when the hit's item reads")
     sd = sub.add_parser("stands")
     sd.add_argument("repo")
     sd.add_argument("branch")
@@ -8376,17 +8441,20 @@ def main(argv):
             return 1
         return 0
     if a.verb == "hit":
-        return hit_verb(a.worktree, branch)
+        return hit_verb(a.worktree, branch, item=a.item)
     if a.verb == "carried":
         return carried_verb(a.worktree, branch)
     if a.verb == "parked":
         # a read, as hit is, bar the taken answer a session's call records (the landing review); run-vendor's
         # pre-flight asks it with --read, which records nothing and syncs no round ref (round 2's verifier), reading
         # origin's as peeked (origin_trailers)
+        item_out = [] if a.read else None
         rc = parked(a.worktree, branch, "" if a.read else os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
-                    repo if a.read else None, vendor=a.vendor)
+                    repo if a.read else None, vendor=a.vendor, item_out=item_out)
         if a.read and rc == 2:
             print(PARKED_STANDS)
+            if item_out:
+                print(item_out[0])
         return rc
     if a.verb == "checked":
         # any session, a tick's included: the run's files, the record and the commits are judged, never the caller's word

@@ -8781,7 +8781,7 @@ First step description.
     def test_claimed_entry_whose_arm_is_dead_at_fire_goes_back_with_no_arm_and_no_strike(self):
         self.dead_at_fire()
 
-    def test_claimed_arm_on_a_new_cap_park_branch_goes_back_with_no_arm(self):
+    def test_claimed_arm_on_a_new_cap_park_branch_parks_on_the_owners_ask(self):
         self.dead_at_fire(question=True)
 
     def test_a_kept_vendor_arm_on_a_cap_park_branch_is_not_enqueued(self):
@@ -8971,7 +8971,12 @@ First step description.
             r = cmd(*argv, env=jenv, timeout=300)
             jlog = Path(jenv.get("DISPATCH_LOG") or self.log)
             text = r.stdout + r.stderr + (jlog.read_text() if jlog.exists() else "")
-            self.assertIn("dropped — " + fence, text)
+            if question:
+                # redesign-vendor-loop: a claimed vendor entry leaves a fire-time question to run_vendor's pre-flight
+                # (no arm dropped here), which parks it on the owner's ask, drawn or typed
+                self.assertNotIn("dropped — " + fence, text)
+            else:
+                self.assertIn("dropped — " + fence, text)
             if override:
                 self.assertIn("fallback to Opus before any vendor turn", text)
                 self.assertNotIn("builder coin pre-flight could not tell", text)
@@ -9007,8 +9012,32 @@ First step description.
                 return
             if pinned:
                 self.assertIn("FAILED: refused for good, its entry is pinned (typed) to laptop", text)
+                self.assertNotIn("--park-ask", text)
+                self.assertNotIn("parking on the owner's ask", text)
                 self.assertTrue(all(e["state"] == "parked" for e in self.queued_entries(qhome)))
                 self.assertFalse(self.audit.exists(), "no vendor turn")
+                return
+            if question:
+                # the real queue: parked on the owner's ask (code ask, wake answer), out of the claim pool, turned to
+                # Claude, its attempt a wait with no arm strike, so no builder row claims it again until the answer
+                self.assertIn("open for the owner: %s D1" % self.brief.relative_to(self.wt), text)
+                self.assertIn("— parking on the owner's ask", text)
+                self.assertNotIn("the draw stands", text)
+                self.assertNotIn("is dead here", text)
+                entries = self.queued_entries(qhome)
+                self.assertEqual(len(entries), 1, text)
+                e = entries[0]
+                self.assertEqual(e["state"], "parked", json.dumps(e))
+                self.assertEqual((e["park"].get("code"), e["park"].get("wake")), ("ask", "answer"), json.dumps(e))
+                self.assertIn("open for the owner: %s D1" % self.brief.relative_to(self.wt), e["park"].get("why") or "",
+                              json.dumps(e))
+                self.assertNotIn("codex", e.get("needs") or [], json.dumps(e))
+                last = e["history"][-1]
+                self.assertEqual((last["outcome"], last["cls"], last["code"]), ("failed", "wait", "vendor-preflight"),
+                                 json.dumps(e))
+                self.assertFalse([x for x in e["history"] if x.get("cls") == "arm"], json.dumps(e))
+                self.assertFalse(self.audit.exists(), "no vendor turn")
+                self.assertFalse(Path(os.environ["CLAUDE_AUDIT"]).exists(), "no Claude run either: the owner answers first")
                 return
             if not principal and not question:
                 # this fixture is a builder row, whose registry is a copy: its firm fence is owed to the dispatch
@@ -16218,6 +16247,13 @@ class StandsPreflightTests(unittest.TestCase):
 
     def test_a_redesign_hit_declines_a_vendor_draw(self):
         self.assertIn("abcdef123", self.judged(self.rv.redesign_stands, 0, "hit"))
+        with_item = self.judged(self.rv.redesign_stands, 0, "hit",
+                                out="abcdef1234567\nopen for the owner: docs/plan.md D2\n")
+        self.assertIn("abcdef123", with_item)
+        self.assertIn("open for the owner: docs/plan.md D2", with_item)
+        with_cap = self.judged(self.rv.parked_stands, 2, "parked",
+                               out=self.rv.PARKED_STANDS + "\nopen for the owner: docs/handoff/2026-12-19-x.md D1\n")
+        self.assertIn("open for the owner: docs/handoff/2026-12-19-x.md D1", with_cap)
         self.assertIn("could not judge", self.judged(self.rv.redesign_stands, 2, "hit"))
         self.assertIsNone(self.judged(self.rv.redesign_stands, 3, "hit"))
 
@@ -16519,12 +16555,12 @@ class DispatchPreflightTests(unittest.TestCase):
         cls.queue_source = "queue_args() {" + source.split("queue_args() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
 
     def fire(self, why, *, cancelled=False, fallback_rc=0, preflight_rc=3, fromq=None, config=None, harness="",
-             qpin="", override="", dead=False, question_at_fire=False):
+             qpin="", override="", dead=False, question_at_fire=False, model_given=0):
         # Everything up to the pre-flight's answer is stood in; run_vendor's routing is the checked-in shell.
         script = r'''
 here=/fixture; Q=/queue; wt=/fixture/worktree; fromq=${FROMQ-fleet:shop--build}
 vendor_cli=codex; model=gpt-6.1-sol; effort=xhigh; arm_word=gpt-big:3:2099-01-01:0
-harness=$HARNESS; model_given=0; effort_given=0; self_host=laptop; qctx=(); qpin=$QPIN; tier=; acct_short=
+harness=$HARNESS; model_given=$MODEL_GIVEN; effort_given=0; self_host=laptop; qctx=(); qpin=$QPIN; tier=; acct_short=
 bm_tip=fixture; qcls=; qcode=; vendor_cancel_why=; prio=normal; depth=1
 arm_dead=$ARM_DEAD; arm_drop_kind=dead; arm_drop_why="$WHY"
 if [ "$CANCELLED" = 1 ]; then vendor_cancelled=1; vendor_cancel_why="$WHY"; fi
@@ -16533,8 +16569,8 @@ spawn_back() { exit 96; }
 python3() {
   case "$1" in
     "$here/bin/run-vendor") printf '%s\n' "$WHY" >&2; return "$PREFLIGHT_RC";;
-    "$here/bin/buildercoin.py") case "$2" in fallback) printf '%s\n' opus-high:3:2099-01-01:0;; *) printf '%s\n' "${OVERRIDE:-none}";; esac;;
-    "$Q") printf 'QUEUE:%s\n' "$2"; return "$FALLBACK_RC";;
+    "$here/bin/buildercoin.py") case "$2" in fallback) printf '%s\n' opus-high:3:2099-01-01:0;; arm) printf '%s\n' 'gpt-6.1-sol xhigh gpt-big:3:2099-01-01:0 {}';; *) printf '%s\n' "${OVERRIDE:-none}";; esac;;
+    "$Q") printf 'QUEUE:%s\nQUEUE_ARGS:%s\n' "$2" "$*"; return "$FALLBACK_RC";;
     *) exit 97;;
   esac
 }
@@ -16563,8 +16599,8 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
 '''
             script += self.arm_source + self.arm_fire + '\narm_apply() { echo ARM-APPLIED; }\n'
         env = dict(os.environ, WHY=why, CANCELLED=str(int(cancelled)), FALLBACK_RC=str(fallback_rc),
-                   PREFLIGHT_RC=str(preflight_rc), TMPDIR=str(T), HARNESS=harness, QPIN=qpin, OVERRIDE=override,
-                   ARM_DEAD="gpt-big:3:2099-01-01:0" if dead else "")
+                   PREFLIGHT_RC=str(preflight_rc), TMPDIR=str(T), HARNESS=harness, MODEL_GIVEN=str(int(model_given)),
+                   QPIN=qpin, OVERRIDE=override, ARM_DEAD="gpt-big:3:2099-01-01:0" if dead else "")
         if fromq is not None:
             env["FROMQ"] = fromq
         if config is not None:
@@ -16698,6 +16734,7 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
                 r = self.fire(why, cancelled=why.startswith("answers wait"))
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn("QUEUE:vendor-fallback", r.stdout)
+                self.assertNotIn("--park-ask", r.stdout)
                 self.assertIn("BASE-RETURNED", r.stdout)
                 self.assertIn("CLASS:wait:vendor-preflight", r.stdout)
                 self.assertNotIn("CLASS:arm:", r.stdout)
@@ -16719,33 +16756,457 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
         self.assertIn("REFUSED:wait:arm-redrawn:skip", r.stdout)
         self.assertNotIn("CLASS:arm:", r.stdout)
 
-    def test_a_typed_vendor_keeps_its_wait_on_claude_only_words(self):
-        # only a builder's coin draw goes to Claude: a vendor the owner typed waits on its own arm, as before
-        for why in self.branch_words():
-            with self.subTest(why=why):
-                r = self.fire(why, harness="codex")
-                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-                self.assertIn("REFUSED:arm:vendor-preflight", r.stdout)
-                self.assertNotIn("QUEUE:vendor-fallback", r.stdout)
+    def test_a_typed_vendor_parks_on_standing_redesign_or_cap_park(self):
+        # redesign-vendor-loop (2026-12-19): a positively confirmed open owner Redesign? question or Cap park item
+        # (`open for the owner: <doc> <D>`) parks on the owner's ask whether its vendor was drawn (including the real
+        # arm_apply + fire block: question_at_fire=True) or typed (--harness, --model), never requeuing for builder rows
+        named = self.judged_words([
+            (self.rv.redesign_stands, 0, "", "eb4640c81abc\nopen for the owner: docs/plan.md D3\n"),
+            (self.rv.parked_stands, 2, "", self.rv.PARKED_STANDS + "\nopen for the owner: docs/handoff/2026-12-19-topic.md D1\n"),
+        ])
+        for why, want_why in zip(named, ("open for the owner: docs/plan.md D3",
+                                         "open for the owner: docs/handoff/2026-12-19-topic.md D1")):
+            for kw in ({"harness": "codex"}, {"model_given": 1}, {}, {"question_at_fire": True}):
+                with self.subTest(why=why, kw=kw):
+                    r = self.fire(why, **kw)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn("QUEUE:vendor-fallback", r.stdout)
+                    self.assertIn("--park-ask", r.stdout)
+                    self.assertNotIn("--arm-dead", r.stdout)
+                    self.assertIn("--why " + want_why, r.stdout)
+                    self.assertIn("BASE-RETURNED", r.stdout)
+                    self.assertIn("CLASS:wait:vendor-preflight", r.stdout)
+                    self.assertNotIn("REFUSED:", r.stdout)
+                    self.assertNotIn("CLASS:arm:", r.stdout)
+        # Claimed coin draw with question_at_fire=True and an already-answered item hands back via regular
+        # vendor-fallback (not --park-ask and not --arm-dead)
+        ans_words = self.judged_words([
+            (self.rv.redesign_stands, 0, "", "eb4640c81abc\nanswered by the owner: docs/plan.md D3\n"),
+            (self.rv.parked_stands, 2, "", self.rv.PARKED_STANDS + "\nanswered by the owner: docs/handoff/2026-12-19-topic.md D1\n"),
+        ])
+        for why in ans_words + self.branch_words():
+            for kw in ({"question_at_fire": True}, {"harness": "codex"}):
+                with self.subTest(regular_fallback=why, kw=kw):
+                    r = self.fire(why, **kw)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn("QUEUE:vendor-fallback", r.stdout)
+                    self.assertNotIn("--park-ask", r.stdout)
+                    self.assertNotIn("--arm-dead", r.stdout)
+                    self.assertIn("CLASS:wait:vendor-preflight", r.stdout)
+
+    def test_a_typed_one_shot_on_an_owner_ask_waits_or_is_refused_by_its_answerer(self):
+        # round 1's verifier (redesign-vendor-loop, 2026-12-20): a typed one-shot has no entry to park. An open Cap park
+        # ask waits (an A answer lets its vendor fix round run): the waiting words, never "refused for good"; an open
+        # Redesign? ask is refused for good, only a Claude run acting on any of its answers
+        cfg = Path(tempfile.mkdtemp(dir=T))   # no `only`: an owner host
+        cap_open, red_open = self.judged_words([
+            (self.rv.parked_stands, 2, "", self.rv.PARKED_STANDS + "\nopen for the owner: docs/handoff/2026-12-19-topic.md D1\n"),
+            (self.rv.redesign_stands, 0, "", "eb4640c81abc\nopen for the owner: docs/plan.md D3\n")])
+        r = self.fire(cap_open, fromq="", harness="codex", config=cfg)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("CLASS:wait:ask", r.stdout)
+        self.assertIn("FAILED: vendor pre-flight waits for the owner (open for the owner: docs/handoff/2026-12-19-topic.md "
+                      "D1); the next step waits for a run to end", r.stdout)
+        self.assertNotIn("refused for good", r.stdout)
+        self.assertNotIn("QUEUE:", r.stdout)
+        r = self.fire(red_open, fromq="", harness="codex", config=cfg)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("CLASS:job:ask", r.stdout)
+        self.assertIn("FAILED: refused for good, open for the owner: docs/plan.md D3", r.stdout)
+        # the fix round's verifier: under draw-override `claude` an open ask keeps main's local Opus fallback too (the
+        # override key is unchanged), neither a wait nor a refusal
+        for why in (cap_open, red_open):
+            with self.subTest(why=why, override="claude"):
+                r = self.fire(why, fromq="", harness="codex", config=cfg, override="claude")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("fallback to Opus before any vendor turn", r.stdout)
+                self.assertNotIn("refused for good", r.stdout)
+                self.assertNotIn("waits for the owner", r.stdout)
+
+    def test_a_typed_one_shot_on_an_answered_question_keeps_the_override_s_opus_fallback(self):
+        # round 1's verifier: under draw-override `claude` a typed one-shot on an answered item (or a hit with no open
+        # item) runs main's local Opus fallback, which acts on the answer; under any other word it is refused for good
+        cfg = Path(tempfile.mkdtemp(dir=T))
+        answered = self.judged_words([
+            (self.rv.redesign_stands, 0, "", "eb4640c81abc\nanswered by the owner: docs/plan.md D3\n"),
+            (self.rv.parked_stands, 2, "", self.rv.PARKED_STANDS + "\nanswered by the owner: docs/handoff/2026-12-19-topic.md D1\n"),
+        ]) + self.branch_words()
+        for why in answered:
+            with self.subTest(why=why, override="claude"):
+                r = self.fire(why, fromq="", harness="codex", config=cfg, override="claude")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("fallback to Opus before any vendor turn", r.stdout)
+                self.assertIn("FLOOR:claude", r.stdout)
+                self.assertNotIn("refused for good", r.stdout)
+            with self.subTest(why=why, override="none"):
+                r = self.fire(why, fromq="", harness="codex", config=cfg)
+                if "a Cap park item stands" in why and "answered by the owner: " not in why:
+                    # the fix round's verifier: Cap park words naming no item (a dirty brief, an answer that does not
+                    # read) are a state a commit or an A answer fixes, so a typed one-shot waits, never refused for good
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn("CLASS:wait:vendor-preflight", r.stdout)
+                    self.assertIn("the next step waits for a run to end", r.stdout)
+                    self.assertNotIn("refused for good", r.stdout)
+                else:
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertIn("FAILED: refused for good, ", r.stdout)
+
+    def test_a_standing_question_is_read_before_a_host_fault(self):
+        # round 1's verifier: a claimed vendor entry leaves its question to run-vendor's pre-flight, so a row whose own
+        # login or limits fail must still report the branch's question (dispatch parks it), never the host's words a
+        # draw-stands requeue would hand the next row to claim again
+        q_words = ("a Redesign? question stands on the branch (its armed hit eb4640c81, open for the owner: docs/plan.md "
+                   "D3): a Claude run acts on the owner's answer")
+        a = SimpleNamespace(worktree=str(T), model="gpt-6.1-sol", effort="xhigh", record="", cli="codex", origin="",
+                            preflight=True, coin=True)
+        for host_fault in ("codex is not signed in", "agy pre-flight: usage limit: 5h 97%"):
+            with self.subTest(host_fault=host_fault):
+                err = io.StringIO()
+                with patch.object(self.rv.v, "fence"), patch.object(self.rv, "branch_fence", return_value=None), \
+                        patch.object(self.rv.v, "preflight", return_value=host_fault), \
+                        patch.object(self.rv, "redesign_stands", return_value=q_words), \
+                        patch.object(self.rv, "parked_stands", return_value=None), contextlib.redirect_stderr(err):
+                    self.assertEqual(self.rv.run(a), 3)
+                self.assertIn("vendor pre-flight fallback: " + q_words, err.getvalue())
+                self.assertNotIn(host_fault, err.getvalue())
+            with self.subTest(host_fault=host_fault, judge="unjudged"):
+                # a judge that could not judge is no branch question: the host's own words still come first
+                unjudged = "build-review hit could not judge the branch (exit 2: unread): a Claude run judges it"
+                err = io.StringIO()
+                with patch.object(self.rv.v, "fence"), patch.object(self.rv, "branch_fence", return_value=None), \
+                        patch.object(self.rv.v, "preflight", return_value=host_fault), \
+                        patch.object(self.rv, "redesign_stands", return_value=unjudged), \
+                        patch.object(self.rv, "parked_stands", return_value=None), contextlib.redirect_stderr(err):
+                    self.assertEqual(self.rv.run(a), 3)
+                self.assertIn("vendor pre-flight fallback: " + host_fault, err.getvalue())
+                self.assertNotIn(unjudged, err.getvalue())
 
     def test_a_builder_row_pinned_entry_is_refused_for_good_not_queued_unclaimable(self):
         cfg = Path(tempfile.mkdtemp(dir=T))
         (cfg / "wharf-runs").mkdir()
         (cfg / "wharf-runs" / "only").write_text("codex\n")
-        for why in self.branch_words():
+        ans = "answers wait for this branch, which a Claude run applies"
+        open_named = self.judged_words([
+            (self.rv.redesign_stands, 0, "", "eb4640c81abc\nopen for the owner: docs/plan.md D3\n"),
+            (self.rv.parked_stands, 2, "", self.rv.PARKED_STANDS + "\nopen for the owner: docs/handoff/2026-12-19-topic.md D1\n"),
+        ])
+        for why in self.branch_words() + open_named + [ans]:
+            is_ans = why == ans
+            is_open = why in open_named
             for pin in ("typed", "login"):
                 with self.subTest(why=why, pin=pin):
-                    r = self.fire(why, config=cfg, qpin=pin)
+                    r = self.fire(why, cancelled=is_ans, config=cfg, qpin=pin)
                     self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                     self.assertIn("CLASS:job:refused-for-good", r.stdout)
-                    self.assertIn("FAILED: refused for good, its entry is pinned (%s) to laptop, a builder row no Claude run starts on: "
-                                  "vendor pre-flight fallback: " % pin, r.stdout)
+                    self.assertIn("FAILED: refused for good, its entry is pinned (%s) to laptop, a builder row no Claude run starts on: %s"
+                                  % (pin, why), r.stdout)
                     self.assertNotIn("QUEUE:vendor-fallback", r.stdout)
             with self.subTest(why=why, pin="held or none"):
-                # a held pin reaches dispatch as pin_kind "" (only typed and login are written): it goes back to the queue
-                r = self.fire(why, config=cfg, qpin="")
+                # a held pin reaches dispatch as pin_kind "" (only typed and login are written): open asks park on ask;
+                # non-open Claude-only words go back via regular vendor-fallback
+                r = self.fire(why, cancelled=is_ans, config=cfg, qpin="")
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn("QUEUE:vendor-fallback", r.stdout)
+                if is_open:
+                    self.assertIn("--park-ask", r.stdout)
+                else:
+                    self.assertNotIn("--park-ask", r.stdout)
+
+    def test_typed_vendor_redesign_hit_parks_with_ask_card_and_blocks_reclaim(self):
+        # End-to-end across real build-review, run-vendor, dispatch and dispatch-queue: a typed --harness codex entry
+        # on a branch with an unanswered Redesign? hit parks with code ask and a card naming the owner's ask, leaves
+        # the claim pool (no builder row claims it again), spends no budget/breaker, and resumes on Claude when answered
+        q, qb = self.q, self.qb
+        base = Path(tempfile.mkdtemp(dir=T))
+        repo = base / "repo"
+        repo.mkdir()
+        git_cfg = base / "gitconfig"
+        git_cfg.write_text("[user]\n\tname = Fixture\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n")
+        genv = dict(os.environ, GIT_CONFIG_GLOBAL=str(git_cfg), GIT_CONFIG_SYSTEM="/dev/null")
+        def g(*args):
+            return subprocess.run(["git", "-C", str(repo), *args], env=genv, check=True, capture_output=True, text=True).stdout.strip()
+        g("init", "-q")
+        (repo / "README.md").write_text("base\n")
+        g("add", "README.md"); g("commit", "-qm", "init")
+        branch = "claude/laptop/2026-12-19-redesign-loop"
+        g("checkout", "-qb", branch)
+        (repo / "docs").mkdir(parents=True)
+        (repo / "docs" / "handoff").mkdir(parents=True)
+        (repo / "docs" / "plan.md").write_text(
+            "# Plan\n\n## Decisions\n\n## Steps\n\n- S1 — step\n")
+        (repo / "docs" / "handoff" / "2026-12-19-redesign-loop.md").write_text(
+            "# redesign-loop\n\nSteps: S1 of docs/plan.md\nTier: worker\n")
+        g("add", "docs"); g("commit", "-qm", "seed brief and plan")
+        # Write an armed round trailer on refs/build-review/<branch> and run real `build-review redesign`
+        tree = g("rev-parse", "HEAD^{tree}")
+        hit = g("commit-tree", tree, "-m",
+                "Round 2\n\nBuild-review: round phase=build n=2 found=2 added=10 session=sess1 armed=A")
+        g("update-ref", "refs/build-review/" + branch, hit)
+        rd = subprocess.run([sys.executable, str(B / "build-review"), "redesign", str(repo)],
+                            env=dict(genv, CLAUDE_CODE_SESSION_ID="sess1"), capture_output=True, text=True, timeout=30)
+        self.assertEqual(rd.returncode, 0, rd.stdout + rd.stderr)
+        self.assertIn("D1 docs/plan.md", rd.stdout)
+
+        # Real run-vendor redesign_stands surfaces `open for the owner: docs/plan.md D1`
+        why = self.rv.redesign_stands(repo)
+        self.assertIsNotNone(why)
+        self.assertIn("a Redesign? question stands on the branch", why)
+        self.assertIn("open for the owner: docs/plan.md D1", why)
+
+        # dispatch's run_vendor with typed --harness codex sends vendor-fallback --park-ask with the ask wording
+        r = self.fire("vendor pre-flight fallback: " + why, harness="codex")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--park-ask", r.stdout)
+        self.assertIn("--why open for the owner: docs/plan.md D1", r.stdout)
+        self.assertNotIn("REFUSED:", r.stdout)
+
+        # Real dispatch-queue cmd_fire parks the claimed typed-codex entry, posts the ask card, and blocks re-claim
+        key = "shop--redesign-loop"
+        loc = q.Local("redesign-ask-park")
+        entry = dict(id="ent-1", job_id="job-redesign-1", step=1, step_since=0, lease_n=1, state="claimed",
+                     claimed_by="builder-codex", running_on="builder-codex", claimed_at=10, job="lab.redesign",
+                     repo="shop", branch=branch, topic="redesign-loop", priority="normal",
+                     needs=["codex", "keep"], args=["--harness", "codex"], env={}, history=[])
+        loc.do([dict(op="put", key=key, entry=entry)], "seed claimed typed codex")
+        cards = []
+        with patch.object(q, "split_qid", return_value=(loc, key)), \
+                patch.object(q, "host_name", return_value="builder-codex"), \
+                patch.object(q, "unreserve"), patch.object(q, "event"), \
+                patch.object(q, "card", side_effect=lambda *a, **kw: cards.append((a, kw))):
+            rc = q.cmd_fire(SimpleNamespace(verb="vendor-fallback", qid=loc.name + ":" + key, label="lab.redesign",
+                                            why="open for the owner: docs/plan.md D1", park_ask=True,
+                                            job_id="job-redesign-1", lease_n=1), {})
+        self.assertEqual(rc, 0)
+        got = loc.entries()[key]
+        self.assertEqual(got["state"], "parked")
+        self.assertEqual(got["park"]["code"], "ask")
+        self.assertEqual(got["park"]["cls"], "person")
+        self.assertEqual(got["park"]["wake"], "answer")
+        self.assertEqual(got["park"]["why"], "open for the owner: docs/plan.md D1")
+        self.assertEqual(q.step_counted(got), [])
+        self.assertEqual((got["history"][-1]["cls"], got["history"][-1]["code"]), ("wait", "vendor-preflight"))
+        self.assertIn(got["history"][-1]["code"], q.ARM_NOT_RUN)
+        # Turned to Claude so the owner's resume runs on a Claude host, and valid for claim
+        self.assertNotIn("--harness", got["args"])
+        self.assertNotIn("codex", got["needs"])
+        self.assertIsNone(q.bad_args(got))
+        # Card posted naming the owner's ask
+        self.assertEqual(len(cards), 1, cards)
+        self.assertEqual(cards[0][0][0], "queue-parked")
+        self.assertIn("(ask): open for the owner: docs/plan.md D1", cards[0][0][3])
+        # No builder row can claim it while parked
+        self.assertIsNotNone(q.claimable(got, "builder-codex"))
+        changed, cres = q.apply_op({key: copy.deepcopy(got)}, dict(op="claim", key=key, host="builder-codex", at=20, job="lab.2"))
+        self.assertFalse(changed, cres)
+        # No breaker strike on the codex arm
+        op = q.vendor_ask_park_op(key, entry, {}, "open for the owner: docs/plan.md D1")
+        moves = [dict(m, at=15, host="builder-codex") for m in q.op_moves(op, entry, got, None)]
+        health = qb.fold_moves(moves, now=30)
+        self.assertEqual(qb.breaker(health, "builder-codex", "arm:codex", 30), "closed")
+        # Resume once answered puts the entry back queued on the Claude road and claimable on an owner host
+        resumed = {key: copy.deepcopy(got)}
+        ch, rres = q.apply_op(resumed, dict(op="resume", key=key, repo="shop", branch=branch, copy_id="ent-2",
+                                            ceiling="default", at=40))
+        self.assertTrue(ch and rres == "queued", (ch, rres))
+        self.assertEqual(resumed[key]["state"], "queued")
+        self.assertNotIn("--harness", resumed[key]["args"])
+        self.assertNotIn("codex", resumed[key]["needs"])
+        self.assertIsNone(q.bad_args(resumed[key]))
+        with patch.object(q, "host_name", return_value="laptop"), \
+                patch.object(q, "repo_path", return_value=repo), \
+                patch.object(q, "only_refusal", return_value=None), \
+                patch.object(q, "eligibility", return_value=None):
+            self.assertIsNone(q.claimable(resumed[key], "laptop"))
+        # A coin-drawn entry parked via --park-ask and resumed keeps redraw eligibility (attempt code in ARM_NOT_RUN)
+        coin_e = copy.deepcopy(entry)
+        coin_e.update(id="ent-coin", job_id="job-coin-1", args=[], env={"DISPATCH_ARM": "gpt-big:3:2099-01-01:0"},
+                      arm_need="codex")
+        coin_d = {key: copy.deepcopy(coin_e)}
+        ch, pres = q.apply_op(coin_d, q.vendor_ask_park_op(key, coin_e, {}, "open for the owner: docs/plan.md D1"))
+        self.assertTrue(ch and pres == q.PARKED, (ch, pres))
+        self.assertEqual(coin_d[key]["park"]["code"], "ask")
+        ch, rres = q.apply_op(coin_d, dict(op="resume", key=key, repo="shop", branch=branch, copy_id="ent-coin-2",
+                                           ceiling="default", at=40))
+        self.assertTrue(ch and rres == "queued", (ch, rres))
+        coin_env = coin_d[key].get("env") or {}
+        self.assertIsNone(q.redraw_guard("fleet:" + key, coin_d[key], coin_env, str(coin_env.get("DISPATCH_ARM") or "")))
+
+        # Once the owner answers D1, hit --item reports `answered by the owner` so dispatch hands back to Claude
+        # instead of parking an already-answered question on `ask` (where nothing would ever wake it)
+        plan_text = (repo / "docs" / "plan.md").read_text()
+        (repo / "docs" / "plan.md").write_text(plan_text.replace("➤ Answer:", "➤ Answer: B — continue one more cap", 1))
+        g("commit", "-qam", "Answer D1")
+        why_ans = self.rv.redesign_stands(repo)
+        self.assertIn("a Redesign? question stands on the branch", why_ans)
+        self.assertIn("answered by the owner: docs/plan.md D1", why_ans)
+        self.assertNotIn("open for the owner:", why_ans)
+        # the fix round's verifier: an answer whose writer cannot be told (a history git will not read, a version keel
+        # will not parse) is a judge that could not judge, so hit_item names no item and no ask park is put that the
+        # answer already given would never wake
+        loader = importlib.machinery.SourceFileLoader("redesign_hit_item", str(B / "build-review"))
+        br = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(br)
+        hit_sha = br.open_hit(repo, branch)[0]
+        self.assertEqual(br.hit_item(repo, branch, hit_sha), "answered by the owner: docs/plan.md D1")
+        unread = (None, None, None, "the version of docs/plan.md at abc does not parse (x): who wrote the answer "
+                  "cannot be told", None)
+        with patch.object(br, "answer_writer", return_value=unread):
+            self.assertIsNone(br.hit_item(repo, branch, hit_sha))
+        # round 1's verifier: the doc dirty judges no ask (hit_item names no item), so no ask park
+        plan_committed = (repo / "docs" / "plan.md").read_text()
+        (repo / "docs" / "plan.md").write_text(plan_committed + "\nan uncommitted line\n")
+        why_dirty = self.rv.redesign_stands(repo)
+        (repo / "docs" / "plan.md").write_text(plan_committed)
+        self.assertIn("a Redesign? question stands on the branch", why_dirty)
+        self.assertNotIn("open for the owner:", why_dirty)
+        self.assertNotIn("answered by the owner:", why_dirty)
+        for kw in ({"harness": "codex"}, {}):
+            with self.subTest(answered=kw):
+                r_ans = self.fire("vendor pre-flight fallback: " + why_ans, **kw)
+                self.assertEqual(r_ans.returncode, 0, r_ans.stdout + r_ans.stderr)
+                self.assertIn("QUEUE:vendor-fallback", r_ans.stdout)
+                self.assertNotIn("--park-ask", r_ans.stdout)
+                self.assertIn("CLASS:wait:vendor-preflight", r_ans.stdout)
+        cfg = self.row_config(True)
+        r_pin = self.fire("vendor pre-flight fallback: " + why_ans, harness="codex", config=cfg, qpin="typed")
+        self.assertEqual(r_pin.returncode, 2, r_pin.stdout + r_pin.stderr)
+        self.assertIn("CLASS:job:refused-for-good", r_pin.stdout)
+        r_oneshot = self.fire("vendor pre-flight fallback: " + why_ans, fromq="", harness="codex")
+        self.assertEqual(r_oneshot.returncode, 2, r_oneshot.stdout + r_oneshot.stderr)
+        self.assertIn("FAILED: refused for good,", r_oneshot.stdout)
+        r_coin_oneshot = self.fire("vendor pre-flight fallback: " + why_ans, fromq="", config=self.row_config(False))
+        self.assertEqual(r_coin_oneshot.returncode, 0, r_coin_oneshot.stdout + r_coin_oneshot.stderr)
+        self.assertIn("FLOOR:claude", r_coin_oneshot.stdout)
+
+        # Non-ask standing hits must NEVER park on `ask` (no owner answer exists or will ever wake them):
+        # 1) D11-B split-road armed hit (even if a doc item exists); 2) armed hit with no D-item written yet;
+        # 3) Redesign? item written with `--doc` outside the default doc and answered by the owner.
+        split_hit = g("commit-tree", tree, "-m",
+                      "Round 3\n\nBuild-review: round phase=build n=3 found=2 added=10 session=sess2 armed=A road=split")
+        g("update-ref", "refs/build-review/" + branch, split_hit)
+        why_split = self.rv.redesign_stands(repo)
+        self.assertIn("a Redesign? question stands on the branch", why_split)
+        self.assertNotIn("open for the owner:", why_split)
+        for kw in ({"harness": "codex"}, {}, {"question_at_fire": True}):
+            with self.subTest(split_road=kw):
+                r_s = self.fire("vendor pre-flight fallback: " + why_split, **kw)
+                self.assertEqual(r_s.returncode, 0, r_s.stdout + r_s.stderr)
+                self.assertIn("QUEUE:vendor-fallback", r_s.stdout)
+                self.assertNotIn("--park-ask", r_s.stdout)
+        unwritten_hit = g("commit-tree", tree, "-m",
+                          "Round 4\n\nBuild-review: round phase=build n=4 found=2 added=10 session=sess3 armed=A")
+        g("update-ref", "refs/build-review/" + branch, unwritten_hit)
+        why_unwritten = self.rv.redesign_stands(repo)
+        self.assertIn("a Redesign? question stands on the branch", why_unwritten)
+        self.assertNotIn("open for the owner:", why_unwritten)
+        r_u = self.fire("vendor pre-flight fallback: " + why_unwritten, harness="codex")
+        self.assertEqual(r_u.returncode, 0, r_u.stdout + r_u.stderr)
+        self.assertIn("QUEUE:vendor-fallback", r_u.stdout)
+        self.assertNotIn("--park-ask", r_u.stdout)
+        (repo / "docs" / "other.md").write_text("# Other\n\n## Decisions\n")
+        g("add", "docs/other.md"); g("commit", "-qm", "seed other doc")
+        rd_other = subprocess.run([sys.executable, str(B / "build-review"), "redesign", str(repo), "--doc", "docs/other.md"],
+                                  env=dict(genv, CLAUDE_CODE_SESSION_ID="sess3"), capture_output=True, text=True, timeout=30)
+        self.assertEqual(rd_other.returncode, 0, rd_other.stdout + rd_other.stderr)
+        (repo / "docs" / "other.md").write_text(
+            (repo / "docs" / "other.md").read_text().replace("➤ Answer:", "➤ Answer: B — continue one more cap", 1))
+        g("commit", "-qam", "Answer other D1")
+        why_other = self.rv.redesign_stands(repo)
+        self.assertNotIn("open for the owner:", why_other)
+        r_o = self.fire("vendor pre-flight fallback: " + why_other, harness="codex")
+        self.assertEqual(r_o.returncode, 0, r_o.stdout + r_o.stderr)
+        self.assertIn("QUEUE:vendor-fallback", r_o.stdout)
+        self.assertNotIn("--park-ask", r_o.stdout)
+
+    def test_typed_vendor_cap_park_surfaces_open_item_and_parks(self):
+        # Real build-review parked --read --vendor + vendorlib.parked_stands + dispatch run_vendor for a Cap park item
+        base = Path(tempfile.mkdtemp(dir=T))
+        repo = base / "repo"
+        repo.mkdir()
+        git_cfg = base / "gitconfig"
+        git_cfg.write_text("[user]\n\tname = Fixture\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n")
+        genv = dict(os.environ, GIT_CONFIG_GLOBAL=str(git_cfg), GIT_CONFIG_SYSTEM="/dev/null")
+        def g(*args):
+            return subprocess.run(["git", "-C", str(repo), *args], env=genv, check=True, capture_output=True, text=True).stdout.strip()
+        g("init", "-q")
+        (repo / "README.md").write_text("base\n")
+        g("add", "README.md"); g("commit", "-qm", "init")
+        branch = "claude/laptop/2026-12-19-cap-loop"
+        g("checkout", "-qb", branch)
+        (repo / "docs" / "handoff").mkdir(parents=True)
+        brief = repo / "docs" / "handoff" / "2026-12-19-cap-loop.md"
+        brief.write_text(
+            "# cap-loop\n\nTier: worker\n\n"
+            "- **D1 — Cap park: cap-loop's build review stopped at its cap with 1 real finding(s) left**\n"
+            "  - A — one more fix round: a fresh run fixes them\n"
+            "  - B — split and redo: a design pass splits the step\n"
+            "  - C — stop here: nothing more runs\n\n"
+            "  Reversible: no\n\n"
+            "  ➤ Answer:\n")
+        g("add", "docs"); g("commit", "-qm", "Docs: Cap park D1")
+        why = self.rv.parked_stands(repo)
+        self.assertIsNotNone(why)
+        self.assertIn("a Cap park item stands in the branch's brief", why)
+        self.assertIn("open for the owner: docs/handoff/2026-12-19-cap-loop.md D1", why)
+        r = self.fire("vendor pre-flight fallback: " + why, harness="codex")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--park-ask", r.stdout)
+        self.assertIn("--why open for the owner: docs/handoff/2026-12-19-cap-loop.md D1", r.stdout)
+        # Answered B by the owner: still declined for a vendor, surfaced as answered so dispatch hands to Claude
+        # via regular vendor-fallback rather than parking on `ask`
+        brief.write_text(brief.read_text().replace("➤ Answer:", "➤ Answer: B", 1))
+        g("commit", "-qam", "Answer D1 B")
+        why_b = self.rv.parked_stands(repo)
+        self.assertIn("a Cap park item stands in the branch's brief", why_b)
+        self.assertIn("answered by the owner: docs/handoff/2026-12-19-cap-loop.md D1", why_b)
+        self.assertNotIn("open for the owner:", why_b)
+        r_b = self.fire("vendor pre-flight fallback: " + why_b, harness="codex")
+        self.assertEqual(r_b.returncode, 0, r_b.stdout + r_b.stderr)
+        self.assertIn("QUEUE:vendor-fallback", r_b.stdout)
+        self.assertNotIn("--park-ask", r_b.stdout)
+        self.assertIn("CLASS:wait:vendor-preflight", r_b.stdout)
+        # the landing's verifier: a committed answer whose writer cannot be told, or whose owner's relay line origin's
+        # record did not read, is a judge that could not judge: parked names no item, so no ask park the answer
+        # already given would never wake (keel wakes a park only on an answer newer than it)
+        brief.write_text(brief.read_text().replace("➤ Answer: B", "➤ Answer: A", 1))
+        g("commit", "-qam", "Answer D1 A")
+        loader = importlib.machinery.SourceFileLoader("cap_park_unread", str(B / "build-review"))
+        br = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(br)
+        unread = (None, None, None, "the answer came through more than 8 merges or moves: who wrote it cannot be told",
+                  None)
+        for answer_writer in (unread, ("a" * 40, ["b" * 40], "Answer D1 A\n\nCo-Authored-By: Claude", "D1",
+                                       "docs/handoff/2026-12-19-cap-loop.md")):
+            with self.subTest(writer=answer_writer[3]):
+                items, seen = [], []
+                kl = SimpleNamespace(pick_of=br.keel().pick_of, owner_relay=lambda a: True,
+                                     plumbed_by_other=lambda b: False)
+                with patch.object(br, "answer_writer", return_value=answer_writer), \
+                        patch.object(br, "writer_refusal", return_value="an agent's commit"), \
+                        patch.object(br, "keel", return_value=kl), \
+                        patch.object(br, "forced_tips", return_value=((), "origin is not on GitHub")), \
+                        patch.object(br, "park_taken", return_value=False), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    rc = br.parked(repo, branch, vendor=True, item_out=items)
+                    br.answer_source(repo, "docs/handoff/2026-12-19-cap-loop.md", branch, lambda i: None,
+                                     {"answer": "A"}, unread=seen)
+                self.assertEqual((rc, items), (2, []))
+                self.assertEqual(len(seen), 1, seen)
+        brief.write_text(brief.read_text().replace("➤ Answer: A", "➤ Answer: B", 1))
+        g("commit", "-qam", "Answer D1 B again")
+        # round 1's verifier: the answer committed and its brief dirty judges no ask, so no item line and no ask park
+        # (keel's take-in wakes only a park older than the answer: one written after it would never wake)
+        committed = brief.read_text()
+        brief.write_text(committed + "\nan uncommitted line\n")
+        why_dirty = self.rv.parked_stands(repo)
+        brief.write_text(committed)
+        self.assertIn("a Cap park item stands in the branch's brief", why_dirty)
+        self.assertNotIn("open for the owner:", why_dirty)
+        self.assertNotIn("answered by the owner:", why_dirty)
+        r_d = self.fire("vendor pre-flight fallback: " + why_dirty, harness="codex")
+        self.assertEqual(r_d.returncode, 0, r_d.stdout + r_d.stderr)
+        self.assertIn("QUEUE:vendor-fallback", r_d.stdout)
+        self.assertNotIn("--park-ask", r_d.stdout)
 
     def test_the_judge_module_is_never_shadowed(self):
         # S3's rebase over queue-no-eat S14: a `remedy` parameter or launcher function hid S14's `import remedy`, and
