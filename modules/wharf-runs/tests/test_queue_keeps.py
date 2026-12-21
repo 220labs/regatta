@@ -1157,14 +1157,19 @@ ok(before is None and E[k]["state"] == "parked" and E[k]["outcome"] == "died" an
    "a finish's death said after its end word (cmd_finished) is counted as the sweep's would be, its row reclassed (%s)"
    % E[k]["history"][-1].get("cls"))
 e = ljob("n6", kind=q.FINISH, state="ended", tip=SHA3, ran_on="laptop", session="s6", host="laptop", pin_kind="typed")
-for i in range(q.STEP_ATTEMPTS):
+n6_states = []
+for i in range(q.STEP_HARD):
     op = q.never_started_set("repo--n6", e, {"id": e["id"], "session": "s6"}, "laptop", "finish never started (refused)", 1000 + i)
     e.update({f: v for f, v in op["fields"].items() if v is not None})
+    n6_states.append(e["state"])
     if e["state"] == "queued":
         ok("laptop" not in e.get("refused_by", {}) and e.get("not_before", 0) > 1000, "  a pinned finish that never started waits, never skips its only host") if i == 0 else None
         e.update(state="ended")
-ok(e["state"] == "parked" and e["park"]["cls"] == "budget",
-   "a finish that keeps never starting, read from its tombstone, parks at its budget (%s)" % e.get("state"))
+# park-prevention S4 (D3-B): its one host's never-started ends count once, so the pinned finish parks at the hard cap of
+# ten, never at five (STEP_HARD counts every one)
+ok(n6_states == ["queued"] * (q.STEP_HARD - 1) + ["parked"] and e["park"]["cls"] == "budget",
+   "a pinned finish that keeps never starting on its one host, read from its tombstone, parks at the hard cap (%s)"
+   % n6_states)
 E = {"repo--n7": dict(ljob("n7", kind=q.FINISH, tip=SHA3), state="parked", park={"reason": "r", "cls": "budget", "code": "x",
                                                                                   "at": 1, "by": "laptop", "wake": None})}
 r = run(E, {"op": "resume", "key": "repo--n7", "repo": REPO, "branch": E["repo--n7"]["branch"], "copy_id": "n7-c", "from": "laptop"})
@@ -2941,6 +2946,326 @@ ok(vc["state"] == "parked" and "3 rounds, 2 real left" in json.dumps(vc.get("par
    and cards and "3 rounds, 2 real left" in cards[0],
    "a vendor cap end's park and card name its round record (%s, %s)" % (vc.get("park"), cards))
 
+print("park-prevention S4 (docs/park-prevention-2026-12-06.md): a claimed finish handed back with its code backs off,")
+print("parks at the fifth with its card, and the sweep proves its wake")
+reset()
+s4_ledger_hosts()
+# pinned to laptop: a tip held is the claimer's own cause, which parks the entry only where no other host may run it
+e = s4_claim("s4hb", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, "--pin", "laptop", "--why", "local device",
+             host="laptop", at=10000, **s4_fenv)
+hb_seen, others = [], []
+for i in range(6):
+    at = 10000 + 8000 * i   # past each wait (4800 at most here)
+    cur = entry("s4hb")
+    if cur["state"] != "claimed":
+        cli("claim", *CTX, host="laptop", at=at, **s4_fenv)
+        cur = entry("s4hb")
+    if cur["state"] != "claimed":
+        break
+    rc, out, err = cli("refused", "fleet:repo--s4hb", "--label", cur["job"], "--cls", "wait", "--code", "tip-held",
+                       "--why", "a refusal no wait fixes holds this tip", *CTX, host=cur["claimed_by"], at=at + 5,
+                       **s4_fenv)
+    got = entry("s4hb")
+    hb_seen.append((got["state"], int((got.get("refused_until") or {}).get("laptop") or 0) - (at + 5)
+                    if got["state"] == "queued" else None, got.get("not_before")))
+    others.append(q.refusal_active(got, "buildbox", at + 10))
+hb = entry("s4hb")
+ok(hb_seen == [("queued", 600, None), ("queued", 1200, None), ("queued", 2400, None), ("queued", 4800, None),
+               ("parked", None, None)] and not any(others),
+   "five hand-backs of tip-held from one host: that host skipped 10, 20, 40 and 80 minutes, no other held, then parked "
+   "(%s %s)" % (hb_seen, others))
+pk = hb.get("park") or {}
+ok(pk.get("cls") == q.HANDBACK_CLS and pk.get("wake") == "tip-moved" and pk.get("tip") == SHA3 and not q.step_counted(hb),
+   "  class handback, waking when its tip moves, no budget spent (%s)" % pk)
+hb_cards = [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == hb["branch"]]
+ok(len(hb_cards) == 1 and "it wakes once its branch moves off this tip" in hb_cards[0].get("why", ""),
+   "  its one card says the wake (%s)" % [c.get("why") for c in hb_cards])
+by = pk.get("by")
+q._FRESH.clear(); q._DOWN.clear()
+previous_host = q._HOST
+try:
+    with patch.object(q, "origin_tip", return_value=SHA3), patch.object(q, "no_origin", return_value=False), \
+            contextlib.redirect_stdout(io.StringIO()):
+        q.main(["sweep", *CTX, "--host", by])
+    held = entry("s4hb")
+    q._FRESH.clear(); q._DOWN.clear()
+    with patch.object(q, "origin_tip", return_value="e" * 40), patch.object(q, "no_origin", return_value=False), \
+            contextlib.redirect_stdout(io.StringIO()) as said:
+        q.main(["sweep", *CTX, "--host", "buildbox"])
+finally:
+    q._HOST = previous_host
+ok(held["state"] == "parked", "  a sweep while origin is still on the tip keeps it parked")
+woke = entry("s4hb")
+ok(woke["state"] == "done" and (woke.get("proof") or {}).get("road") == "superseded" and woke.get("job_id") == hb["job_id"],
+   "  once origin moves off the tip, any host's sweep proves the job superseded: its tip can never start (%s)"
+   % {f: woke.get(f) for f in ("state", "proof")})
+ok("woke fleet:repo--s4hb (tip-moved)" in said.getvalue()
+   and [ev for ev in events("handback-woken") if ev.get("wake") == "tip-moved"],
+   "  and says so, with its event, once its write landed (%s)" % said.getvalue()[-300:])
+
+print("  a stuck key's wake: a person's start during the sweep's pass keeps the woken landing on its host")
+reset()
+s4_ledger_hosts()
+s4_claim("s4sk", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+for i in range(6):
+    at = 10000 + 8000 * i
+    cur = entry("s4sk")
+    if cur["state"] != "claimed":
+        cli("claim", *CTX, host="laptop", at=at, **s4_fenv)
+        cur = entry("s4sk")
+    if cur["state"] != "claimed":
+        break
+    cli("refused", "fleet:repo--s4sk", "--label", cur["job"], "--cls", "wait", "--code", "stuck-key",
+        "--why", "its lander key is stuck past the lander's caps", *CTX, host=cur["claimed_by"], at=at + 5, **s4_fenv)
+sk = entry("s4sk")
+skp = sk.get("park") or {}
+ok(sk["state"] == "parked" and skp.get("wake") == "lander-reset" and skp.get("by") == "laptop",
+   "  five stuck-key hand-backs from laptop park it, waking at its key's reset there (%s)" % skp)
+# the person's start that resets the key (autofinish-run's start_here, past a queue that did not answer) writes its run
+# record before the reset, so the record appears after the pass's first read of the records and before the wake
+live = []
+person = {"session": "sess-person", "repo": REPO, "branch": sk["branch"], "pid": 4242, "proc_start": "x"}
+q._FRESH.clear(); q._DOWN.clear()
+previous_host = q._HOST
+try:
+    with patch.object(q, "records", lambda *x, **kw: list(live)), patch.object(q, "rec_alive", lambda r: True), \
+            patch.object(q, "lander_wake", lambda repo, br, code, reason=None, **kw: live.append(person) or "woken: %s reset" % code), \
+            patch.object(q, "origin_tip", return_value=SHA3), patch.object(q, "no_origin", return_value=False), \
+            contextlib.redirect_stdout(io.StringIO()):
+        q.main(["sweep", *CTX, "--host", "laptop"])
+finally:
+    q._HOST = previous_host
+sk = entry("s4sk")
+ok(sk["state"] == "queued" and (sk.get("running_on") or "").lower() == "laptop" and live,
+   "  the wake reads the records again once proved: the person's run, begun during the pass, holds it to laptop, "
+   "so no host starts the branch beside it (%s)" % {f: sk.get(f) for f in ("state", "running_on")})
+ok(not sk.get("attempts") and not sk.get("last_refusal") and not sk.get("handbacks"),
+   "  the wake starts its claim counters afresh: the hand-backs were never runs, so no queue-stuck card follows the "
+   "proved wake (%s)" % {f: sk.get(f) for f in ("attempts", "last_refusal", "handbacks")})
+
+print("  a run of the branch started while a hand-back park stands holds it there, as it held the queued entry")
+
+
+def s4_stuck_park(topic):
+    """TOPIC's landing parked by five stuck-key hand-backs from laptop, no run of its branch live anywhere."""
+    reset()
+    s4_ledger_hosts()
+    s4_claim(topic, "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+    for i in range(6):
+        at = 10000 + 8000 * i
+        cur = entry(topic)
+        if cur["state"] != "claimed":
+            cli("claim", *CTX, host="laptop", at=at, **s4_fenv)
+            cur = entry(topic)
+        if cur["state"] != "claimed":
+            break
+        cli("refused", "fleet:repo--" + topic, "--label", cur["job"], "--cls", "wait", "--code", "stuck-key",
+            "--why", "its lander key is stuck past the lander's caps", *CTX, host=cur["claimed_by"], at=at + 5, **s4_fenv)
+    got = entry(topic)
+    assert got["state"] == "parked" and not (got.get("park") or {}).get("live_on"), got
+    return got
+
+
+def s4_sweep(host, recs, wake):
+    """One sweep on HOST in this process, its run records RECS, `lander wake` answering WAKE."""
+    q._FRESH.clear(); q._DOWN.clear()
+    previous = q._HOST
+    try:
+        with patch.object(q, "records", lambda *x, **kw: list(recs)), patch.object(q, "rec_alive", lambda r: True), \
+                patch.object(q, "lander_wake", lambda repo, br, code, reason=None, **kw: wake), \
+                patch.object(q, "origin_tip", return_value=SHA3), patch.object(q, "no_origin", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()):
+            q.main(["sweep", *CTX, "--host", host])
+    finally:
+        q._HOST = previous
+
+
+sl = s4_stuck_park("s4sl")
+rc, _, err = cli("started", "--repo", REPO, "--branch", sl["branch"], "--session", "sess-bb", *CTX, host="buildbox",
+                 at=60000, **s4_fenv)
+slp = entry("s4sl").get("park") or {}
+ok(rc == 0 and slp.get("live_on") == "buildbox" and slp.get("live_at") == 60000 and slp.get("code") == "stuck-key",
+   "  a run's started word on buildbox marks the park live there, as the queued entry's running_on (the fresh loop's "
+   "round 2: %s %s)" % (rc, slp))
+s4_sweep("laptop", [], "woken: stuck-key reset")
+sl = entry("s4sl")
+ok(sl["state"] == "queued" and (sl.get("running_on") or "").lower() == "buildbox",
+   "  the park's own host proves the key reset: its wake keeps the branch on buildbox, where the run is, though none "
+   "is live on laptop (%s)" % {f: sl.get(f) for f in ("state", "running_on")})
+se = s4_stuck_park("s4se")
+cli("started", "--repo", REPO, "--branch", se["branch"], "--session", "sess-bb", *CTX, host="buildbox", at=60000,
+    **s4_fenv)
+rc, _, err = cli("ended", "--repo", REPO, "--branch", se["branch"], "--session", "sess-bb", *CTX, host="buildbox",
+                 at=60100, **s4_fenv)
+sep = entry("s4se")
+ok(rc == 0 and sep["state"] == "parked" and "live_on" not in (sep.get("park") or {})
+   and "live_at" not in (sep.get("park") or {}) and (sep.get("park") or {}).get("code") == "stuck-key",
+   "  that run's end word frees the hold and leaves the park as it was (%s %s)" % (rc, sep.get("park")))
+sd = s4_stuck_park("s4sd")
+cli("started", "--repo", REPO, "--branch", sd["branch"], "--session", "sess-lp", *CTX, host="laptop", at=60000, **s4_fenv)
+s4_sweep("laptop", [], None)
+sdp = entry("s4sd")
+ok(sdp["state"] == "parked" and "live_on" not in (sdp.get("park") or {}),
+   "  a run on the park's host that died with no end word: that host's sweep, finding none live, frees the hold (%s)"
+   % sdp.get("park"))
+cli("started", "--repo", REPO, "--branch", sd["branch"], "--session", "sess-lp2", *CTX, host="laptop", at=61000,
+    **s4_fenv)
+sd_seen = int(entry("s4sd").get("seen_at") or 0)
+s4_sweep("laptop", [{"session": "sess-lp2", "repo": REPO, "branch": sd["branch"], "pid": 4244, "proc_start": "x"}], None)
+sdl = entry("s4sd")
+ok((sdl.get("park") or {}).get("live_on") == "laptop" and sdl["state"] == "parked"
+   and int(sdl.get("seen_at") or 0) > max(sd_seen, 61000),
+   "  one still live there keeps it, sighted afresh each pass as a queued entry's is, so retire's floor never drops a "
+   "live run's hold (the fresh loop's round 3: %s %s)" % (sdl.get("park"), sdl.get("seen_at")))
+sp = s4_stuck_park("s4sp")
+cli("started", "--repo", REPO, "--branch", sp["branch"], "--session", "sess-lp", *CTX, host="laptop", at=60000, **s4_fenv)
+with patch.object(q, "held_here", lambda repo, br: "its worktree here holds 2 commits origin lacks"):
+    s4_sweep("laptop", [], None)
+spp = entry("s4sp")
+ok(spp["state"] == "parked" and "live_on" not in (spp.get("park") or {}) and (spp.get("host") or "").lower() == "laptop"
+   and spp.get("pinned_why") == "its worktree here holds 2 commits origin lacks",
+   "  a dead run that left work origin lacks: the sweep's free pins the step there, as a queued entry's free does (%s)"
+   % {f: spp.get(f) for f in ("host", "pinned_why", "park")})
+
+print("  a claim's run found live by the sweep, its started word lost: its start ends the hand-back episode")
+reset()
+s4_ledger_hosts()
+s4_claim("s4rc", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+for i in range(2):
+    at = 10000 + 8000 * i
+    cur = entry("s4rc")
+    if cur["state"] != "claimed":
+        cli("claim", *CTX, host="laptop", at=at, **s4_fenv)
+        cur = entry("s4rc")
+    cli("refused", "fleet:repo--s4rc", "--label", cur["job"], "--cls", "wait", "--code", "pr-held",
+        "--why", "PR #7 is held already (refinish at abc1234)", *CTX, host="laptop", at=at + 5, **s4_fenv)
+cli("claim", *CTX, host="laptop", at=30000, **s4_fenv)
+rc_e = entry("s4rc")
+ok(rc_e["state"] == "claimed" and (rc_e.get("handbacks") or {}).get("pr-held"),
+   "  claimed again with two pr-held hand-backs counted (%s)" % {f: rc_e.get(f) for f in ("state", "handbacks")})
+live_rec = {"queue": "fleet:repo--s4rc", "queue_job": rc_e["job"], "started": 30010, "session": "sess-rc", "repo": REPO,
+            "branch": rc_e["branch"], "pid": 4243, "proc_start": "x"}
+q._FRESH.clear(); q._DOWN.clear()
+previous_host = q._HOST
+try:
+    with patch.object(q, "records", lambda *x, **kw: [live_rec]), patch.object(q, "rec_alive", lambda r: True), \
+            patch.object(q, "origin_tip", return_value=SHA3), patch.object(q, "no_origin", return_value=False), \
+            contextlib.redirect_stdout(io.StringIO()):
+        q.main(["sweep", *CTX, "--host", "laptop"])
+finally:
+    q._HOST = previous_host
+rc_e = entry("s4rc")
+ok(rc_e["state"] == "running" and rc_e.get("session") == "sess-rc" and not rc_e.get("handbacks"),
+   "  the sweep marks it running from its record, and that start ends the hand-backs as fire_started's does "
+   "(round 5: %s)" % {f: rc_e.get(f) for f in ("state", "session", "handbacks")})
+
+print("  handback_woken: whose sweep judges which wake")
+
+
+def label_only_seen(x):
+    label_only.append(x)
+base = dict(ljob("hw", branch="claude/laptop/2026-11-25-hw"), kind=q.FINISH, tip=SHA3, state=q.PARKED)
+
+
+def hw(code, wake, by, **kw):
+    return dict(base, park=dict({"reason": "r", "cls": q.HANDBACK_CLS, "code": code, "at": 1, "by": by, "wake": wake,
+                                 "tip": SHA3}, **kw))
+
+
+asked, label_only = [], []
+q._RETIRED["v"] = {"gonehost"}
+try:
+    with patch.object(q, "lander_wake", lambda repo, br, code, reason=None, label_only=False:
+                      asked.append((code, reason)) or label_only_seen(label_only) or "woken: %s" % code), \
+            patch.object(q, "origin_tip", return_value="e" * 40):
+        ok(q.handback_woken(hw("stuck-key", "lander-reset", "laptop"), "laptop") == "woken: stuck-key",
+           "a stuck key's reset is read on the host the park names")
+        ok(q.handback_woken(hw("stuck-key", "lander-reset", "laptop"), "buildbox") is None
+           and q.handback_woken(hw("pr-held", "hold-gone", "laptop"), "buildbox") is None,
+           "  never on another live host: only the putting host's store holds the key and the hold")
+        ok(q.handback_woken(hw("pr-held", "hold-gone", "laptop"), "laptop") == "woken: pr-held",
+           "  the hold's end likewise, read there")
+        ok("retired" in (q.handback_woken(hw("stuck-key", "lander-reset", "gonehost"), "laptop") or "")
+           and "retired" in (q.handback_woken(hw("pr-held", "hold-gone", "gonehost"), "laptop") or ""),
+           "  a retired host's: its store went with it, and no other host's claim reads one")
+        ok(q.handback_woken(hw("hold-no-record", "label-gone", "gonehost"), "laptop") == "woken: hold-no-record"
+           and q.handback_woken(hw("hold-no-record", "label-gone", "-"), "laptop") == "woken: hold-no-record",
+           "a label's removal: a retired host's park, or one naming none, is any host's to read")
+        ok(q.handback_woken(hw("hold-no-record", "label-gone", "buildbox"), "laptop") is None,
+           "  a live host's park is that host's")
+        ok(q.handback_woken(hw("hold-no-record", "label-gone", "laptop"), "laptop") == "woken: hold-no-record",
+           "  and read there")
+        ok(q.handback_woken(hw("tip-held", "tip-moved", "laptop"), "laptop").startswith("origin's")
+           and q.handback_woken(hw("tip-held", "tip-moved", "buildbox"), "laptop").startswith("origin's"),
+           "a tip moved on origin: woken, by origin's answer, on any host that holds the repo")
+        ok(q.handback_woken(hw("tip-held", "lander-reset", "laptop"), "laptop") is None
+           and q.handback_woken(dict(hw("stuck-key", "lander-reset", "laptop"), park=dict(hw("x", "y", "laptop")["park"],
+                                                                                          cls="budget")), "laptop") is None,
+           "  a park whose wake is not its code's, or no hand-back park at all, is never woken here")
+        ok(q.handback_woken(dict(hw("pr-held", "hold-gone", "laptop"), branch="main"), "laptop") is None,
+           "  nor a branch off the pattern")
+    with patch.object(q, "origin_tip", return_value=None):
+        ok(q.handback_woken(hw("tip-held", "tip-moved", "laptop"), "laptop") is None, "  an origin that did not answer keeps it")
+    with patch.object(q, "origin_tip", return_value=SHA3):
+        ok(q.handback_woken(hw("tip-held", "tip-moved", "laptop"), "laptop") is None, "  nor does origin on the same tip")
+    with patch.object(q, "origin_tip", return_value=""):
+        ok(q.handback_woken(hw("tip-held", "tip-moved", "laptop"), "laptop") is None, "  a branch gone is park_spent's")
+finally:
+    q._RETIRED.pop("v", None)
+ok([c for c, _ in asked] == ["stuck-key", "pr-held", "hold-no-record", "hold-no-record", "hold-no-record"],
+   "  lander wake asked only where the park is that host's to read (%s)" % asked)
+ok(label_only == [False, False, True, True, False],
+   "  another host judges a label's removal by the label alone, never its own store's hold records; the putter reads "
+   "its own (%s)" % label_only)
+ok([r for _, r in asked] == [None, None, None, None, None],
+   "  a pr-held park of a finish no road holds asks with no --reason (%s)" % asked)
+ok([q.finish_hold_reason({"finish": f}) for f in ({"by": "lander", "road": "refinish"}, {"by": "lander", "road": "login"},
+                                                    {"by": "chain"}, {"by": "handed"}, {})]
+   == ["refinish", "relaunch", "relaunch", None, None],
+   "  finish_hold_reason: the hold its start takes, as autofinish-run's start_hold_reason (a lander road's, a chain's)")
+asked = []
+with patch.object(q, "lander_wake", lambda repo, br, code, reason=None, **kw: asked.append((code, reason)) and None or "woken"):
+    q.handback_woken(dict(hw("pr-held", "hold-gone", "laptop"), finish={"by": "lander", "road": "refinish"}), "laptop")
+    q.handback_woken(dict(hw("stuck-key", "lander-reset", "laptop"), finish={"by": "lander", "road": "refinish"}), "laptop")
+ok(asked == [("pr-held", "refinish"), ("stuck-key", None)],
+   "  a lander refinish's pr-held park asks with its road's hold, so its own unstarted record wakes it; no other code "
+   "carries one (%s)" % asked)
+wake_argv = []
+
+
+def wake_run(rc, said):
+    """subprocess.run as `autofinish-run lander wake` answers, checking the words dispatch-queue sends it against the
+    verb's own parser (the trap: a stub that takes any argument hides the tool's refusal)."""
+    def run(argv, **kw):
+        wake_argv.append(argv)
+        assert argv[1].endswith("/autofinish-run") and argv[2:4] == ["lander", "wake"], argv
+        assert kw.get("stdin") == q.subprocess.DEVNULL and kw.get("timeout"), kw
+        ns = af.lander_parser().parse_args(argv[3:])
+        assert (ns.repo, ns.branch, ns.worktree) == (REPO, "claude/laptop/2026-11-25-hw", None), ns
+        assert (ns.code, ns.label_only) in (("pr-held", False), ("hold-no-record", True)), ns
+        assert ns.reason in (None, "refinish"), ns
+        return SimpleNamespace(returncode=rc, stdout=said)
+    return run
+
+
+af = importlib.machinery.SourceFileLoader("af_hb", str(B / "autofinish-run")).load_module()
+with patch.object(q.subprocess, "run", side_effect=wake_run(3, "holds: x\n")):
+    ok(q.lander_wake(REPO, "claude/laptop/2026-11-25-hw", "pr-held") is None, "lander wake's exit 3: it holds")
+with patch.object(q.subprocess, "run", side_effect=q.subprocess.TimeoutExpired("x", 1)):
+    ok(q.lander_wake(REPO, "claude/laptop/2026-11-25-hw", "pr-held") is None, "  a lander wake past its time keeps it")
+with patch.object(q.subprocess, "run", side_effect=wake_run(0, "woken: off\n")):
+    ok(q.lander_wake(REPO, "claude/laptop/2026-11-25-hw", "pr-held") == "woken: off", "  exit 0: its line")
+    ok(q.lander_wake(REPO, "claude/laptop/2026-11-25-hw", "pr-held", "refinish") == "woken: off"
+       and wake_argv[-1][-2:] == ["--reason", "refinish"], "  a road's hold reason rides as --reason")
+    ok(q.lander_wake(REPO, "claude/laptop/2026-11-25-hw", "hold-no-record", label_only=True) == "woken: off"
+       and wake_argv[-1][-1] == "--label-only", "  another host's label read rides as --label-only")
+ok(len(wake_argv) == 4, "  its words read by lander wake's own parser (%s)" % wake_argv[:1])
+ok(set(q.HANDBACK_WAKES) == set(q.HANDBACK_SAID) and set(q.HANDBACK_WAKES.values()) == set(q.HANDBACK_WAKE_SAID),
+   "every hand-back code says its cause and its wake")
+ok(set(af.HANDBACK_CODES) == set(q.HANDBACK_WAKES) and set(af.WAKE_CODES) == {c for c, w in q.HANDBACK_WAKES.items()
+                                                                                if w != "tip-moved"},
+   "autofinish-run's hand-back codes are the queue's, and lander wake reads every one origin does not (%s)"
+   % (af.HANDBACK_CODES,))
 # vendor-pending-carry (2026-12-16): a put of another step sheds the pending state; the same step, rank aside, keeps it.
 for ledger_entry, state in ((True, "queued"), (False, "queued"), (False, "ended")):
     # note first is the order dispatch writes; note inheritance appends the kept note last (r1 of fix round 1)

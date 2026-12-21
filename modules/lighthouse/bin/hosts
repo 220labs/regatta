@@ -1162,6 +1162,8 @@ def park_word(park, built=False):
         return "cannot run as put"
     if cls == "budget":
         return "its budget is spent"
+    if cls == "handback":
+        return "handed back: waits for its cause"   # park-prevention S4: the sweep wakes it once that cause is gone
     return PARK_OTHER
 
 

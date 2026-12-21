@@ -1977,7 +1977,7 @@ assert "--skip-hour" in run_refused("no login has room now (busy): the limit roa
 assert "--skip-hour" not in run_refused("the worktree's lock is held by session 12345678"), ref_calls
 # stuck-key-requeue (2026-12-05): a claimed --by chain finish a stuck lander key refuses is handed back with a wait of
 # STUCK_BACKOFF_S (the settle's not_before), never plain, which every sweep claimed again (1,361 times in 60 h)
-def run_stuck(by):
+def run_stuck(by, mark=None):
     ref_calls.clear()
     row = {"branch": branch, "tip": tip, "repo": repo, "put_at": 0, "host": "laptop",
            "finish": {"by": by, "rule": "C", "from": "laptop"}}
@@ -1986,7 +1986,7 @@ def run_stuck(by):
         return (0, json.dumps(row), "") if a[0] == "mine" else (0, "", "")
     def stuck_run(args_ns):
         args_ns.refused_why = af.Refusal("%s is stuck past the lander's caps: no start but a person's until it is reset"
-                                         % branch, af.STUCK_RC)
+                                         % branch, af.STUCK_RC, handback=mark)
         return af.STUCK_RC
     with patch.object(af, "queue_word", side_effect=qw), patch.object(af, "queued_worktree", return_value=(wt, 0, "")), \
             patch.object(af, "run_main", side_effect=stuck_run), patch.dict(os.environ, DISPATCH_LABEL="job-stuck"):
@@ -1995,6 +1995,11 @@ def run_stuck(by):
 w = run_stuck("chain")
 assert w[0] == "refused" and "--wait-s" in w and w[w.index("--wait-s") + 1] == str(af.STUCK_BACKOFF_S) \
     and "lander-stuck" in w, w
+# park-prevention S4: the stuck key's own refusal (checked_lander_entry marks it `stuck-key`) hands back as that code,
+# with no fleet-wide wait: the queue skips this host, doubles and parks it with the lander-reset wake
+w = run_stuck("chain", mark="stuck-key")
+assert w[0] == "refused" and "--code" in w and w[w.index("--code") + 1] == "stuck-key" and "--wait-s" not in w \
+    and "lander-stuck" not in w, w
 # Finding 4: tomb_state preserves owed, handover, hold (as str), hold_from, and keel_hold after a remote stop
 gd_v = dq.git_in(wt, "rev-parse", "--absolute-git-dir")[1]
 sf_v = dq.Path(gd_v) / "claude" / ("autofinish" + ".json")
@@ -2680,6 +2685,27 @@ hasnt "$T/out" "(a built park:" "  and the queue's road text is not said twice"
 has "$T/out" "dispatch $BR-fop --replace, or dispatch $BR-fop --cancel, then dispatch it again" "  and the deliberate rebuild's roads"
 hasnt "$T/out" "dispatch $BR-fop --person, typed by a person" "  never --person, which would build it again"
 check "$(qget repo--fop state)" "parked" "  the built park stays"
+
+# 7. park-prevention S4: a build put over a landing parked on its hand-backs names the cause's wake and the landing's own
+# put, never `--person` as a way to wake it: that would replace the landing with the build step (the build review's round 11)
+python3 -B - "$QB" "$T/repo" "$BR-fop" <<'PY'
+import importlib.machinery, importlib.util, sys, time
+ld = importlib.machinery.SourceFileLoader("dq_hbp", sys.argv[1])
+q = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(q)
+k = q.key_of(sys.argv[2], sys.argv[3])
+st = q.store_of("fleet")
+park = {"reason": "handed back 5 times on aaaaaaa: %s; it wakes once %s" % (q.HANDBACK_SAID["pr-held"], q.HANDBACK_WAKE_SAID["hold-gone"]),
+        "cls": q.HANDBACK_CLS, "code": "pr-held", "at": int(time.time()) - 10, "by": "buildbox", "wake": "hold-gone", "tip": "a" * 40}
+r = st.do([{"op": "set", "key": k, "fields": {"park": park, "kind": "finish", "tip": "a" * 40, "args": []}}], "test hand-back park", defer=False)
+assert r == ["set"], r
+PY
+check "$?" "0" "  (a landing parked on its fifth hand-back)"
+"$B/dispatch" "$BR-fop" --repo "$T/repo" > "$T/out" 2>&1; check "$?" "2" "a build put over a hand-back park: refused, exit 2"
+has "$T/out" "the queue's sweep wakes it once that cause is gone" "  names the wake"
+has "$T/out" "/bin/autofinish-run $(cd "$T/wt-fop" && pwd -P) --by typed" "  and the landing's own put, on its worktree"
+has "$T/out" "dispatch $BR-fop --person would build the branch again instead" "  and says what --person would do"
+has "$T/out" "end with the WAITING line — the job waits for its wake" "  in a parked job's waiting words"
+check "$(qget repo--fop state)" "parked" "  the park stays"
 
 # a bare-repo worktree (common dir ends in <name>.git, not /.git) must not rewrite repo to the bare repo's parent
 mkdir -p "$T/barewrap"

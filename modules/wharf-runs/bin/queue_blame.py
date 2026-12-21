@@ -25,6 +25,11 @@ STORE_LIVE = ("claimed", "waiting", "running")
 CLASSES = ("wait", "host", "arm", "job", "unfinished", "unknown")
 HOSTISH = ("host", "unknown", "lost")
 COUNTED = ("host", "unknown", "lost", "unfinished")
+# park-prevention S4 (its D3-B, R12): an end the host is to blame for spends the step's budget once per host, so a job
+# parks on its own faults, not on one host's (14 trace-push failures on one host across 9 jobs parked one of them).
+# `unknown` stays counted per end: it may be the job's. The hard cap (`failed`) still counts every one, and a job only
+# one host may take parks by check_poison's only-host rule; the host's own card is its breaker's, not this count's.
+HOST_ONCE = ("host", "lost")
 PROOFS = ("landed", "cancelled", "superseded")
 REMEDIABLE = ("base conflicts",)
 GOOD_OUTCOMES = ("built", "launched", "landed")
@@ -52,6 +57,10 @@ LIMIT_SPECS: dict[str, tuple[str, int | str, int, int | tuple[str, ...]]] = {
     "wharf-runs/arm-trip": ("arm_trip", 4, 2, 50),
     "wharf-runs/arm-window": ("arm_window", 1800, 60, 86400),
     "wharf-runs/arm-cool": ("arm_cool", 1800, 60, 86400),
+    # park-prevention S4 (R13): a landing handed back unstarted, its host's skip and the count that parks it
+    "wharf-runs/handback-wait": ("handback_wait", 600, 60, 86400),
+    "wharf-runs/handback-wait-max": ("handback_wait_max", 7200, 60, 86400),
+    "wharf-runs/handback-park": ("handback_park", 5, 1, 50),
     "wharf-runs/queue-unclaimed": ("unclaimed", 21600, 60, 604800),
     "wharf-runs/landing-max": ("landing_max", 172800, 600, 1209600),
     "wharf-runs/land-park-bound": ("land_park_bound", 3600, 60, 604800),
@@ -893,8 +902,20 @@ def health_snapshot(
 
 
 def counted(e: dict[str, Any]) -> list[dict[str, Any]]:
-    """Counted attempts of this step (R12): host, unknown, lost, unfinished; never wait, arm or struck."""
-    return [a for a in _step_attempts_store(e) if a.get("cls") in COUNTED and not a.get("struck")]
+    """Counted attempts of this step (R12): host, unknown, lost, unfinished; never wait, arm or struck, nor a host-class
+    end on a host this step has one counted on already (HOST_ONCE): the first stands for that host, whichever class of
+    the two it was. An end that names no host counts each time: there is no host to blame it on once."""
+    out, blamed = [], set()
+    for a in _step_attempts_store(e):
+        if a.get("cls") not in COUNTED or a.get("struck"):
+            continue
+        h = _low(a.get("host"))
+        if a.get("cls") in HOST_ONCE and h not in ("", "-"):
+            if h in blamed:
+                continue
+            blamed.add(h)
+        out.append(a)
+    return out
 
 
 def failed(e: dict[str, Any]) -> list[dict[str, Any]]:

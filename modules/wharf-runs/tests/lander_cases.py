@@ -1444,6 +1444,27 @@ for by in ("sweep", "handed", "ship", "yolo"):
     check(m.claim_final(m.STUCK_RC, False, by, "stuck"), False, "  a claimed --by %s start, stuck: handed back (refused), never failed" % by)
 check(m.claim_final(m.STUCK_RC, True, "lander", "stuck"), False, "  a claim of another host's lander put: never final here")
 set_prev(outcome="stopped", gate="no-landing")
+
+
+def wake(code, worktree=W):
+    """`lander wake` (park-prevention S4): (rc, its line)."""
+    out = io.StringIO()
+    with redirect_stdout(out), redirect_stderr(io.StringIO()):
+        rc = m.lander_cmd(["wake", "--worktree", worktree, "--code", code])
+    return rc, out.getvalue().strip()
+
+
+print("park-prevention S4: a refusal a claimed finish hands back names its code; `lander wake` reads the cause")
+why = m.refusal(tree(), state(), "sweep")
+check((getattr(why, "rc", 3), m.handback_code(why)), (m.STUCK_RC, "stuck-key"), "a stuck key's refusal names stuck-key")
+rargs = argparse.Namespace(by="sweep", road=None, rule="C", dry=True, sent=False)
+m.refuse(tree(), rargs, why)
+check((getattr(rargs.refused_why, "handback", None), m.handback_code(rargs.refused_why)), ("stuck-key", "stuck-key"),
+      "  refuse()'s one-line copy keeps it, for queued_main")
+check(m.handback_code(m.Refusal("x", for_tip=True)), "tip-held", "  a refusal no wait fixes on this tip: tip-held")
+check((m.handback_code(m.Refusal("x")), m.handback_code("plain words"), m.handback_code(m.Refusal("x", handback="odd"))),
+      (None, None, None), "  this host's own state, a plain text or a code off the list: none (start-refused, as today)")
+check(wake("stuck-key")[0], 3, "lander wake while the key is stuck: exit 3, holds")
 os.environ["CLAUDE_UNATTENDED"] = "1"
 check(judge("typed")[0], m.STUCK_RC, "  a --by typed start under CLAUDE_UNATTENDED is no person: STUCK_RC")
 check(judge("override")[0], m.STUCK_RC, "  nor a bare override under it")
@@ -1459,6 +1480,8 @@ m.lander_after_start(tree(), argparse.Namespace(by="override", road=None, merge=
 check((entry().get("state"), entry().get("refinishes")), ("stuck", 2), "an override start (an unnamed caller) resets nothing")
 m.lander_after_start(tree(), argparse.Namespace(by="typed", road=None, merge=False), state())
 check((entry().get("state"), entry().get("refinishes")), (None, 0), "a typed start resets the counts and the state")
+check(wake("stuck-key"), (0, "woken: %s is no longer stuck in %s" % (tree().branch, m.lander_path())),
+      "  so lander wake proves a stuck-key park's cause gone (park-prevention S4)")
 check((entry().get("hold") or {}).get("head"), "abc", "  keeping the hold until lift")
 for verb in ("lift", "reset"):
     r = subprocess.run([os.path.join(B, "autofinish-run"), "lander", verb, "--worktree", W], capture_output=True,
@@ -5304,6 +5327,132 @@ mod.main()
 
 print("finish-two-phase S2: the hand-over facts, record and ready rollback")
 handover_cases()
+
+print("park-prevention S4: `lander wake` for a hold with no record reads its label on GitHub")
+saved_pr = dict(PR)
+pr(labels=("lander-hold",))
+check(wake("hold-no-record"), (3, "holds: PR #7 carries `lander-hold`"), "the label on: exit 3, holds")
+pr(labels=("other",))
+check(wake("hold-no-record"), (0, "woken: `lander-hold` is off PR #7"), "the label off: exit 0, woken")
+pr(labels=None)
+check(wake("hold-no-record")[0], 4, "labels that do not read: exit 4, unknown (the park stays)")
+LIST_OK[0] = False
+check(wake("hold-no-record")[0], 4, "an open-PR list that does not read: exit 4")
+LIST_OK[0] = True
+PR.clear()
+check(wake("hold-no-record"), (0, "woken: %s has no open pull request" % tree().branch), "no open pull request: woken")
+PR.update(saved_pr)
+
+print("  and for a held pull request, the other road's hold record, as road_hold refuses on it (the build review's round 1)")
+hkey = m.lander_key(tree().primary, tree().branch)
+saved_hold = entry().get("hold")
+m.lander_update(hkey, lambda e: e.update(hold={"label": "lander-hold", "head": "abc1234", "reason": "round",
+                                               "started": False}))
+pr(labels=("other",))
+held_line = (3, "holds: %s's hold (round at abc1234) stands in %s" % (tree().branch, m.lander_path()))
+check(wake("pr-held"), held_line, "its record stands with the label off: exit 3, holds")
+out = io.StringIO()
+with redirect_stdout(out), redirect_stderr(io.StringIO()):
+    rc = m.lander_cmd(["wake", "--repo", tree().primary, "--branch", tree().branch, "--code", "pr-held"])
+check((rc, out.getvalue().strip()), held_line, "  the same read by --repo and --branch, as dispatch-queue's sweep asks")
+m.lander_update(hkey, lambda e: e.update(hold={"label": "lander-hold", "head": "abc1234", "reason": "refinish",
+                                               "started": True, "session": "s-ended"}))
+with patch.object(m, "hold_over", lambda t, h: True):
+    check(wake("pr-held"), (0, "woken: %s's hold (refinish at abc1234) ended: the next road takes it over" % tree().branch),
+          "an ended hold the next road takes over: exit 0, woken")
+with patch.object(m, "worktree_of", lambda repo, branch: None):
+    check(wake("pr-held")[0], 4, "  one that may have ended, with no worktree here and no run record: exit 4, unknown")
+    with patch.object(m, "hold_live", lambda sid: False), \
+            patch.object(m, "run_record", lambda sid, strict=False: ("r", {"session": sid, "ended": "2026-12-01T00:00:00"})):
+        check(wake("pr-held"), (0, "woken: %s's hold (refinish at abc1234) ended: the next road takes it over" % tree().branch),
+              "  its session's run record says ended: woken with no worktree, as the next claim's fresh one judges (round 10)")
+    with patch.object(m, "hold_live", lambda sid: True), \
+            patch.object(m, "run_record", lambda sid, strict=False: ("r", {"session": sid, "ended": "2026-12-01T00:00:00"})):
+        check(wake("pr-held")[0], 4, "  a run of it still live: exit 4, the park stays")
+check(wake("pr-held")[0], 3, "  one still its road's (the real judge: no run record ends it): exit 3, holds")
+
+
+def wake_reason(reason):
+    """`lander wake --code pr-held --reason REASON`, as dispatch-queue's sweep asks for a parked road's own hold."""
+    out = io.StringIO()
+    with redirect_stdout(out), redirect_stderr(io.StringIO()):
+        rc = m.lander_cmd(["wake", "--worktree", W, "--code", "pr-held", "--reason", reason])
+    return rc, out.getvalue().strip()
+
+
+print("  a pr-held park's own road's unstarted record at the PR's head: road_hold waits on it again (the build review's round 2)")
+m.lander_update(hkey, lambda e: e.update(hold={"label": "lander-hold", "head": "b" * 40, "reason": "refinish",
+                                               "started": False}))
+pr(sha="b" * 40, labels=("lander-hold",))
+check(wake_reason("refinish"), (0, "woken: %s's hold (refinish at bbbbbbb) is its road's own, unstarted: road_hold waits "
+                                   "on it again" % tree().branch), "the refinish road's own record at the head: exit 0, woken")
+check(wake("pr-held")[0], 3, "  without --reason (no road named): exit 3, holds, as before")
+check(wake_reason("relaunch")[0], 3, "  another road's reason: exit 3, holds (road_hold refuses it pr-held)")
+pr(sha="c" * 40, labels=("lander-hold",))
+check(wake_reason("refinish")[0], 3, "  the PR's head moved past the record: exit 3, holds (road_hold refuses it pr-held)")
+LIST_OK[0] = False
+check(wake_reason("refinish")[0], 4, "  an open-PR list that does not read: exit 4, unknown")
+LIST_OK[0] = True
+m.lander_update(hkey, lambda e: e.update(hold={"label": "lander-hold", "head": "b" * 40, "reason": "refinish",
+                                               "started": True, "session": "s-live"}))
+pr(sha="b" * 40, labels=("lander-hold",))
+check(wake_reason("refinish")[0], 3, "  the same record once its session started: exit 3, holds")
+m.lander_update(hkey, lambda e: e.pop("hold", None))
+pr(labels=("lander-hold",))
+check(wake("pr-held"), (0, "woken: no road's hold on %s is recorded in %s" % (tree().branch, m.lander_path())),
+      "the record gone: exit 0, woken, the label left to hold-no-record's own count")
+check(wake("hold-no-record")[0], 3, "  with the label on and no record, a hold with no record holds")
+m.lander_update(hkey, lambda e: e.update(hold={"label": "lander-hold", "head": "abc1234", "reason": "round",
+                                               "started": False}))
+check(wake("hold-no-record"), (0, "woken: a hold record now stands for %s in %s" % (tree().branch, m.lander_path())),
+      "a record written under the orphan label wakes it, the label still on: road_hold judges that record now (the fix round)")
+out = io.StringIO()
+with redirect_stdout(out), redirect_stderr(io.StringIO()):
+    rc = m.lander_cmd(["wake", "--worktree", W, "--code", "hold-no-record", "--label-only"])
+check((rc, out.getvalue().strip()), (3, "holds: PR #7 carries `lander-hold`"),
+      "  --label-only (another host's read of the putter's park): this host's record proves nothing, the label holds "
+      "(the landing's build review, round 4)")
+print("  a draft pull request, or none open, lets road_hold's start through: woken (the landing's build review, round 4)")
+pr(labels=("lander-hold",), draft=True)
+check(wake("pr-held"), (0, "woken: PR #7 is a draft, which road_hold lets through"),
+      "a pr-held park whose PR went back to draft, its record standing: exit 0, woken")
+m.lander_update(hkey, lambda e: e.pop("hold", None))
+check(wake("hold-no-record"), (0, "woken: PR #7 is a draft, which road_hold lets through"),
+      "  a hold-no-record park on a draft, the orphan label still on: exit 0, woken")
+m.lander_update(hkey, lambda e: e.update(hold={"label": "lander-hold", "head": "abc1234", "reason": "round",
+                                               "started": False}))
+PR.clear()
+check(wake("pr-held"), (0, "woken: %s has no open pull request" % tree().branch),
+      "  a pr-held park whose PR is no longer open, its record standing: exit 0, woken")
+pr(labels=("lander-hold",))
+check(wake("pr-held")[0], 3, "  and on a ready open PR the record holds, as before")
+with patch.object(m, "open_pr_row", lambda t: (None, None)):
+    check(wake("pr-held"), (0, "woken: %s's origin is not on GitHub: road_hold holds no pull request" % tree().branch),
+          "  origin off GitHub, a record standing: road_hold holds no pull request, so a pr-held park wakes (round 6)")
+    m.lander_update(hkey, lambda e: e.pop("hold", None))
+    check(wake("hold-no-record"), (0, "woken: %s's origin is not on GitHub: road_hold holds no pull request"
+                                   % tree().branch), "  and so does a hold-no-record park (round 5)")
+m.lander_update(hkey, lambda e: e.update(hold=saved_hold) if isinstance(saved_hold, dict) else e.pop("hold", None))
+PR.clear()
+PR.update(saved_pr)
+
+
+def lander_rc(argv):
+    """lander_cmd's exit, argparse's usage exit included."""
+    try:
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            return m.lander_cmd(argv)
+    except SystemExit as x:
+        return x.code
+
+
+check(lander_rc(["wake", "--worktree", W]), 2, "wake without --code: exit 2")
+check(lander_rc(["show", "--worktree", W, "--code", "pr-held"]), 2, "  --code with another verb: exit 2")
+check(lander_rc(["wake", "--worktree", W, "--code", "tip-held"]), 2, "  tip-held is origin's to judge, never lander wake's")
+check(lander_rc(["wake", "--worktree", W, "--code", "stuck-key", "--reason", "refinish"]), 2,
+      "  --reason names a pr-held park's road, and only it")
+check(lander_rc(["wake", "--worktree", W, "--code", "pr-held", "--label-only"]), 2,
+      "  --label-only goes with hold-no-record, and only it")
 
 print("finish-two-phase S3: the verdict verb and the red road")
 verdict_cases()

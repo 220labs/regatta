@@ -445,6 +445,11 @@ l = im.SourceFileLoader("hosts", sys.argv[1]); m = iu.module_from_spec(iu.spec_f
 print([m.park_word(json.loads(x)) for x in sys.argv[2:]])' "$H" '{"code": "ask", "wake": "answer"}' '{"code": "ask", "cls": "person"}' '{"code": "ci", "cls": "person", "wake": "ci"}' '{"code": "vendor cap ask", "cls": "person", "wake": "answer"}' '{"code": "merge-conflict", "cls": "job", "wake": "merge-conflict"}' '{"code": "merge-conflict", "cls": "job", "wake": null}' '{"code": "land", "cls": "person", "wake": "landed"}')" \
   "['waits for an answer', 'parked for a person', 'waits for its CI', 'waits for an answer', 'conflicts with main', 'cannot run as put', 'parked for a person']" \
   "  park-prevention S2: an ask an answer wakes waits for it; a vendor ask with no wake is a person's; a ci park waits for its CI; S5: a `land` park the queue does not call built is a person's"
+check "$(python3 -c 'import importlib.machinery as im, importlib.util as iu, sys
+l = im.SourceFileLoader("hosts", sys.argv[1]); m = iu.module_from_spec(iu.spec_from_loader("hosts", l)); l.exec_module(m)
+print(m.park_word({"cls": "handback", "code": "stuck-key", "wake": "lander-reset", "reason": "a/b stuck"}))' "$H")" \
+  "handed back: waits for its cause" \
+  "  park-prevention S4: a hand-back park waits for its cause, in fixed words, never a person's"
 check "$(echo "$v" | j 'd["parked"], d["built"], "fleet:open--x" in [e["qid"] for e in d["entries"]]')" "(1, 2, False)" \
   "  parked counted apart, built work apart from parks (park-prevention S5); a done job (proved, cancelled or superseded) is dropped as an ended one is"
 

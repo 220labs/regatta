@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 QB, T = sys.argv[1], Path(sys.argv[2])
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "regatta/tests"))   # the core's suite guard
@@ -274,10 +275,59 @@ def spend(E, k, cls, times, host="laptop"):
     return r
 
 
+def spend_on(E, k, cls, hosts, code="c"):
+    """spend's road with each end on its own host of HOSTS, in turn (park-prevention S4's D3-B)."""
+    r = None
+    for i, h in enumerate(hosts):
+        apply(E, {"op": "claim", "key": k, "host": h, "at": 500 + i, "hw": 0})
+        apply(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "s"}})
+        r = settle(E, k, host=h, outcome="failed", cls=cls, code=code)
+        E[k].pop("refused_by", None); E[k].pop("refused_until", None); E[k].pop("not_before", None)
+        if r != (True, "queued"):
+            break
+    return r
+
+
+FIVE = ["host-%d" % i for i in range(5)]
 E = {"repo--b1": job("b1")}
-r = spend(E, "repo--b1", "host", 5)
+r = spend_on(E, "repo--b1", "host", FIVE)
 ok(r == (True, "parked") and E["repo--b1"]["park"]["cls"] == "budget" and len(E["repo--b1"]["history"]) == 5,
-   "five host faults of one step: parked, its budget spent (%s)" % (r,))
+   "five host faults of one step, on five hosts: parked, its budget spent (%s)" % (r,))
+
+print("  park-prevention S4: a host-class end counts once per host (D3-B, R12); the hard cap of ten stands")
+E = {"repo--hc1": job("hc1")}
+r = spend(E, "repo--hc1", "host", 9)
+ok(r == (True, "queued") and len(q.step_counted(E["repo--hc1"])) == 1 and len(q.step_failed(E["repo--hc1"])) == 9,
+   "nine host faults on one host: one counted, nine toward the ceiling, still queued (%s)" % (r,))
+r = spend(E, "repo--hc1", "host", 1)
+ok(r == (True, "parked") and E["repo--hc1"]["park"]["cls"] == "budget",
+   "  the tenth parks it at the hard cap (%s)" % (r,))
+E = {"repo--hc2": job("hc2")}
+spend(E, "repo--hc2", "host", 2)
+for i in range(2):   # a lease lost on the same host (outcome lost: settle_class's `lost`)
+    apply(E, {"op": "claim", "key": "repo--hc2", "host": "laptop", "at": 700 + i, "hw": 0})
+    apply(E, {"op": "set", "key": "repo--hc2", "fields": {"state": "running", "session": "s"}})
+    settle(E, "repo--hc2", outcome="lost")
+    E["repo--hc2"].pop("refused_by", None); E["repo--hc2"].pop("refused_until", None); E["repo--hc2"].pop("not_before", None)
+ok([x.get("cls") for x in q.step_failed(E["repo--hc2"])] == ["host", "host", "lost", "lost"],
+   "  (the ends recorded: %s)" % [x.get("cls") for x in q.step_failed(E["repo--hc2"])])
+ok(len(q.step_counted(E["repo--hc2"])) == 1 and len(q.step_failed(E["repo--hc2"])) == 4,
+   "a host's lost ends and host ends count once together (%d counted)" % len(q.step_counted(E["repo--hc2"])))
+spend(E, "repo--hc2", "host", 1, host="buildbox")
+ok(len(q.step_counted(E["repo--hc2"])) == 2, "  another host's end counts again")
+E = {"repo--hc3": job("hc3")}
+r = spend(E, "repo--hc3", "unknown", 5)
+ok(r == (True, "parked") and E["repo--hc3"]["park"]["cls"] == "budget",
+   "unknown ends on one host still count each (it may be the job's): the fifth parks (%s)" % (r,))
+E = {"repo--hc4": job("hc4", history=[{"i": j, "cls": "host", "host": "-", "outcome": "failed"} for j in range(3)]
+                      + [{"i": 3, "cls": "lost", "host": "", "outcome": "failed"}])}
+ok(len(q.step_counted(E["repo--hc4"])) == 4, "  an end naming no host counts each time (%d)" % len(q.step_counted(E["repo--hc4"])))
+E = {"repo--hc5": job("hc5", history=[{"i": 0, "cls": "host", "host": "laptop", "outcome": "failed", "struck": True},
+                                      {"i": 1, "cls": "host", "host": "laptop", "outcome": "failed"}])}
+ok(len(q.step_counted(E["repo--hc5"])) == 1, "  a struck end never stands for its host: the next one there counts")
+E = {"repo--hc6": job("hc6", history=[{"i": 0, "cls": "host", "host": "Laptop", "outcome": "failed"},
+                                      {"i": 1, "cls": "lost", "host": "laptop", "outcome": "failed"}])}
+ok(len(q.step_counted(E["repo--hc6"])) == 1, "  a host's two spellings are one host")
 E = {"repo--b2": job("b2")}
 ok(spend(E, "repo--b2", "arm", 20) == (True, "queued") and not q.step_counted(E["repo--b2"]),
    "twenty arm faults spend nothing, nor does any hard cap count them (R12)")
@@ -293,9 +343,10 @@ ok(E["repo--b5"]["state"] == "queued", "thirty waits spend nothing")
 E = {"repo--b7": job("b7")}
 for j in range(60):
     k7 = "repo--b7"
-    apply(E, {"op": "claim", "key": k7, "host": "laptop", "at": 600 + j, "hw": 0})
+    h7 = "host-%d" % (j // 8)   # each host fault on a host of its own: one host's repeats count once (S4)
+    apply(E, {"op": "claim", "key": k7, "host": h7, "at": 600 + j, "hw": 0})
     apply(E, {"op": "set", "key": k7, "fields": {"state": "running", "session": "s"}})
-    settle(E, k7, outcome="failed", cls="host" if j % 8 == 0 else "arm", code="c")
+    settle(E, k7, host=h7, outcome="failed", cls="host" if j % 8 == 0 else "arm", code="c")
     for f in ("refused_by", "refused_until", "not_before"):
         E[k7].pop(f, None)
     if E[k7]["state"] != "queued":
@@ -307,6 +358,531 @@ E = {"repo--b6": job("b6", history=[{"i": j, "cls": "host", "host": "x", "outcom
                     step_since=40)}
 E["repo--b6"]["history"] = E["repo--b6"]["history"][-q.HISTORY_KEEP:]
 ok(not q.step_counted(E["repo--b6"]) and q.next_i(E["repo--b6"]) == 40, "  a trimmed history keeps its numbering and its budget")
+
+print("  park-prevention S4: a hand-back repeating its code on one tip backs off, then parks with its wake (R13)")
+HB = {"wait": 600, "wait_max": 7200, "park": 5}
+
+
+def finish_job(topic, **kw):
+    return job(topic, **dict({"kind": "finish", "tip": SHA, "finish": {"by": "typed", "rule": "A"}}, **kw))
+
+
+def hand_back(E, k, code, at, host="laptop", bounds=HB, **kw):
+    """A claimed finish handed back unstarted, as dispatch-queue's refused verb settles one (_refused_settle_op)."""
+    E[k].pop("not_before", None); E[k].pop("refused_by", None); E[k].pop("refused_until", None)
+    r = apply(E, {"op": "claim", "key": k, "host": host, "at": at, "hw": 0})
+    assert r == (True, "claimed"), r
+    op = {"handback": dict(bounds) if isinstance(bounds, dict) else bounds} if bounds is not None else {}
+    return settle(E, k, host=host, outcome="failed", cls="wait", code=code, at=at, **op, **kw)
+
+
+E = {"repo--hb1": finish_job("hb1")}
+k = "repo--hb1"
+waits = []
+for i in range(4):
+    r = hand_back(E, k, "stuck-key", 1000 * (i + 1))
+    waits.append((r[1], E[k]["refused_until"]["laptop"] - 1000 * (i + 1), E[k].get("not_before")))
+ok(waits == [("queued", 600, None), ("queued", 1200, None), ("queued", 2400, None), ("queued", 4800, None)],
+   "four hand-backs of one code on one tip from one host: queued, that host skipped, each skip doubled from ten "
+   "minutes, no host else held (%s)" % waits)
+ok(q.refusal_active(E[k], "laptop", 4100) and not q.refusal_active(E[k], "buildbox", 4100),
+   "  the refusing host waits; another host, whose claim reads none of the causes, may take it at once")
+ok(not q.step_counted(E[k]) and E[k]["handbacks"]["stuck-key"]["laptop"]["n"] == 4, "  no budget spent; the count on the entry")
+r = hand_back(E, k, "stuck-key", 5000)
+pk = E[k].get("park") or {}
+ok(r == (True, "parked") and pk.get("cls") == q.HANDBACK_CLS and pk.get("code") == "stuck-key"
+   and pk.get("wake") == "lander-reset" and pk.get("tip") == SHA and pk.get("by") == "laptop",
+   "  the fifth parks it, class handback, with its code's wake and tip (%s %s)" % (r, pk))
+ok("handed back 5 times" in pk.get("reason", "") and "lander key is reset" in pk.get("reason", "")
+   and "waits for a run to end" not in pk.get("reason", "") and "refused for good" not in pk.get("reason", ""),
+   "  its reason names the count and the wake, never the cap's waiting words nor `refused for good` (R14): %s"
+   % pk.get("reason"))
+ok(apply(E, {"op": "unpark", "key": k, "wake": "label-gone", "job_id": E[k]["job_id"], "at": 6000})[0] is False,
+   "  another code's wake leaves it parked")
+stale = dict(copy.deepcopy(E[k]["park"]), at=1)   # a copy of an earlier park, as a replay from the outbox carries
+ok(apply(E, {"op": "unpark", "key": k, "wake": "lander-reset", "job_id": E[k]["job_id"], "at": 6000,
+             "cond": {"id": E[k]["id"], "state": "parked", "park": stale}}) == (False, "moved"),
+   "  a wake written for another park of the job moves nothing (round 2: the park is in its condition)")
+r = apply(E, {"op": "unpark", "key": k, "wake": "lander-reset", "job_id": E[k]["job_id"], "at": 6000,
+              "cond": {"id": E[k]["id"], "state": "parked", "park": copy.deepcopy(E[k]["park"])}, "keep_on": "laptop"})
+ok(r == (True, "queued") and "handbacks" not in E[k] and "park" not in E[k] and not E[k].get("refused_by")
+   and E[k].get("running_on") == "laptop",
+   "  its own wake queues it again, its count afresh, held to the host whose sweep saw a run of it live (%s)" % (r,))
+E[k].pop("running_on")
+E2 = {"repo--hbd": finish_job("hbd", died_n=1)}
+for i in range(5):
+    hand_back(E2, "repo--hbd", "stuck-key", 1000 * (i + 1))
+pk2 = copy.deepcopy(E2["repo--hbd"]["park"])
+r2 = apply(E2, {"op": "unpark", "key": "repo--hbd", "wake": "lander-reset", "job_id": "job-hbd", "at": 6000,
+                "cond": {"id": E2["repo--hbd"]["id"], "state": "parked", "park": pk2}})
+ok(r2 == (True, "queued") and E2["repo--hbd"].get("died_n") == 1,
+   "  a hand-back wake of a tip that died keeps its deaths counted, as a same-tip put does (fix round 2: %s %s)"
+   % (r2, E2["repo--hbd"].get("died_n")))
+r = hand_back(E, k, "stuck-key", 7000)
+ok(r == (True, "queued") and E[k]["refused_until"]["laptop"] == 7600, "  a hand-back after the wake waits ten minutes again")
+
+E = {"repo--hb1h": finish_job("hb1h")}
+k = "repo--hb1h"
+got = [hand_back(E, k, "tip-held", 10000 * (i + 1), host=("laptop", "buildbox")[i % 2])[1] for i in range(8)]
+ok(got == ["queued"] * 8 and {h: v["n"] for h, v in E[k]["handbacks"]["tip-held"].items()} == {"laptop": 4, "buildbox": 4},
+   "hand-backs from two hosts count per host: eight leave each at four, queued (%s)" % E[k]["handbacks"])
+r = hand_back(E, k, "tip-held", 90000)
+ok(r == (True, "queued") and E[k]["refused_until"]["laptop"] == 90000 + q.STEP_WAIT_MAX
+   and not q.refusal_active(E[k], "buildbox", 90001),
+   "  the fifth from one host holds that host off as long as any wait, never the fleet: a claimer's own stop record, "
+   "and the putter's claim judges its own (the fix round: %s %s)" % (r, E[k].get("refused_until")))
+E = {"repo--hb1p": finish_job("hb1p", host="laptop")}
+k = "repo--hb1p"
+got = [hand_back(E, k, "tip-held", 10000 * (i + 1))[1] for i in range(5)]
+ok(got == ["queued"] * 4 + ["parked"] and E[k]["park"]["by"] == "laptop" and E[k]["park"]["wake"] == "tip-moved",
+   "  an entry pinned to that host, which no other may run, parks at its fifth (%s)" % got)
+
+E = {"repo--hb2": finish_job("hb2")}
+k = "repo--hb2"
+for i in range(4):
+    hand_back(E, k, "tip-held", 1000 * (i + 1))
+r = hand_back(E, k, "pr-held", 5000)
+ok(r == (True, "queued") and E[k]["handbacks"]["pr-held"]["laptop"]["n"] == 1 and E[k]["refused_until"]["laptop"] == 5600,
+   "another code counts apart: a pull request held after four tips held waits ten minutes (%s)" % (r,))
+E[k]["tip"] = "b" * 40
+r = hand_back(E, k, "tip-held", 6000)
+ok(r == (True, "queued") and E[k]["handbacks"]["tip-held"]["laptop"]["n"] == 1,
+   "  another tip starts a tip's code again (%s)" % E[k]["handbacks"]["tip-held"])
+r = hand_back(E, k, "pr-held", 7000)
+ok(r == (True, "queued") and E[k]["handbacks"]["pr-held"]["laptop"]["n"] == 2,
+   "  a pull request's hold outlasts the tip: its count goes on (%s)" % E[k]["handbacks"]["pr-held"])
+hand_back(E, k, "stuck-key", 7200)
+E[k]["tip"] = "d" * 40
+r = hand_back(E, k, "stuck-key", 7400)
+ok(r == (True, "queued") and E[k]["handbacks"]["stuck-key"]["laptop"]["n"] == 2,
+   "  and so does a stuck key, the branch's, which no tip clears (round 2: %s)" % E[k]["handbacks"]["stuck-key"])
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb2", id="hb2-put2", tip="c" * 40, queued_at=8000, put_at=8000,
+                                                        finish={"by": "lander", "rule": "A"})})
+ok(r == (True, "replaced") and sorted(E[k]["handbacks"]) == ["pr-held", "stuck-key"]
+   and E[k]["handbacks"]["pr-held"]["laptop"]["n"] == 2,
+   "  a landing put of another tip keeps the pull request's and the key's counts, drops the tip's (%s %s)"
+   % (r, E[k].get("handbacks")))
+
+E = {"repo--hb2e": finish_job("hb2e")}
+k = "repo--hb2e"
+for i in range(4):
+    hand_back(E, k, "pr-held", 1000 * (i + 1))
+apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 5000, "hw": 0})
+apply(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "sess-run", "started": 5010}})
+r = settle(E, k, outcome="failed", cls="arm", code="no-landing", at=6000, fields={"state": "ended"})
+ok(E[k]["state"] == "ended" and "handbacks" not in E[k],
+   "a run that started and ended ends the hand-backs before it (round 2: %s %s)" % (r, E[k].get("handbacks")))
+E[k]["handbacks"] = {"pr-held": {"laptop": {"tip": SHA, "n": 4, "at": 4000}}}   # an older host's tombstone
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb2e", id="hb2e-put2", tip="c" * 40, queued_at=90000,
+                                                        put_at=90000, finish={"by": "lander", "rule": "A"})})
+ok(r[0] is True and "handbacks" not in E[k], "  and a put over a tombstone carries none (%s %s)" % (r, E[k].get("handbacks")))
+r = hand_back(E, k, "pr-held", 95000)
+ok(r == (True, "queued") and E[k]["handbacks"]["pr-held"]["laptop"]["n"] == 1,
+   "  so the next episode's first hand-back is its first, never a park (%s)" % (r,))
+
+E = {"repo--hb3": finish_job("hb3", host="laptop")}   # pinned: a tip held parks only there
+k = "repo--hb3"
+got = []
+for i in range(9):
+    hand_back(E, k, "tip-held", 100000 * (i + 1), bounds=dict(HB, park=10))
+    got.append(E[k]["refused_until"]["laptop"] - 100000 * (i + 1))
+ok(got[4:] == [7200] * 5 and E[k]["state"] == "queued", "the wait stops doubling at two hours (%s)" % got)
+r = hand_back(E, k, "tip-held", 1000000, bounds=dict(HB, park=10))
+ok(r == (True, "parked") and E[k]["park"]["wake"] == "tip-moved", "  and parks at a bound of ten, waking when the tip moves")
+
+E = {"repo--hb4": finish_job("hb4")}
+k = "repo--hb4"
+for i in range(7):
+    r = hand_back(E, k, "start-refused", 1000 * (i + 1), bounds=None)
+ok(r == (True, "queued") and "handbacks" not in E[k] and not E[k].get("not_before") and not E[k].get("refused_until"),
+   "this host's own state (start-refused, no bounds) is counted nowhere: today's wait (%s)" % (r,))
+r = hand_back(E, k, "busy-landing", 9000)
+ok(r == (True, "queued") and "handbacks" not in E[k], "  nor is a code off the hand-back list, bounds or not")
+r = hand_back(E, k, "stuck-key", 10000, bounds="garbled")
+ok(r == (True, "queued") and "handbacks" not in E[k], "  nor bounds that are no object (an old replay's)")
+r = hand_back(E, k, "stuck-key", 11000, bounds={"wait": "x"})
+ok(r == (True, "queued") and E[k]["refused_until"]["laptop"] == 11600, "  a bound off its shape reads as its default")
+
+E = {"repo--hb5": finish_job("hb5")}
+k = "repo--hb5"
+for i in range(5):
+    hand_back(E, k, "pr-held", 1000 * (i + 1))
+ok(E[k]["state"] == "parked" and E[k]["park"]["wake"] == "hold-gone", "a pull request held five times: parked, until the hold goes")
+lander_put = {"by": "lander", "rule": "A"}
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5", id="hb5-put2", queued_at=9000, put_at=9000, finish=lander_put)})
+ok(r[0] is False and r[1].startswith("busy parked"), "  a landing put of the same tip is refused, busy parked (%s)" % (r,))
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5", id="hb5-put3", tip="c" * 40, queued_at=9100, put_at=9100,
+                                                        finish=lander_put)})
+ok(r[0] is False and r[1].startswith("busy parked"),
+   "  and so is one of another tip: a pull request's hold outlasts the tip (%s)" % (r,))
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5", id="hb5-put4", queued_at=9200, put_at=9200,
+                                                        finish={"by": "typed", "rule": "A"}, unattended=True)})
+ok(r[0] is False, "  a typed put under an unattended caller is no person's (%s)" % (r,))
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5", id="hb5-put5", queued_at=9300, put_at=9300)})
+ok(r == (True, "replaced") and E[k]["state"] == "queued" and "handbacks" not in E[k] and not E[k].get("refused_by")
+   and E[k]["job_id"] == "job-hb5",
+   "  a person's typed landing of the same tip wakes it in hand: the same job, queued, no count, no skip (%s)" % (r,))
+
+E = {"repo--hb5t": finish_job("hb5t", host="laptop")}
+k = "repo--hb5t"
+for i in range(5):
+    hand_back(E, k, "tip-held", 1000 * (i + 1))
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5t", id="hb5t-put2", tip="c" * 40, queued_at=9100,
+                                                         put_at=9100, finish=lander_put)})
+ok(r == (True, "replaced") and E[k]["state"] == "queued" and E[k]["tip"] == "c" * 40 and "handbacks" not in E[k]
+   and E[k]["job_id"] == "job-hb5t",
+   "a tip held five times: a landing put of another tip is its wake in hand, the same job, queued, its count afresh (%s)"
+   % (r,))
+E = {"repo--hb5x": finish_job("hb5x", host="laptop")}
+k = "repo--hb5x"
+for i in range(5):
+    hand_back(E, k, "tip-held", 1000 * (i + 1))
+E[k]["expiries"] = 2
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5x", id="hb5x-put2", tip="c" * 40, queued_at=9100,
+                                                         put_at=9100, finish=lander_put)})
+ok(r == (True, "replaced") and E[k]["state"] == "queued" and "expiries" not in E[k],
+   "  the old tip's reservation expiries stay behind, as the queued road's fresh tip drops them (the landing review: "
+   "%s %s)" % (r, E[k].get("expiries")))
+
+class StubStore:
+    """fire_started's store: its view and its write, applied to E as the queue's own reducer applies them."""
+    def __init__(self, E):
+        self.E = E
+
+    def view(self):
+        return self.E, None
+
+    def do(self, ops, why, defer=True):
+        return [apply(self.E, o)[1] for o in ops]
+
+
+E = {"repo--hb2r": finish_job("hb2r")}
+k = "repo--hb2r"
+for i in range(4):
+    hand_back(E, k, "pr-held", 1000 * (i + 1))
+apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 5000, "hw": 0})
+r = q.fire_started(StubStore(E), k, {"running_on": "laptop", "claimed_by": "laptop", "recovery_cancel": None},
+                   argparse.Namespace(session="sess-run", qid="fleet:" + k, label="", job_id=E[k]["job_id"],
+                                      lease_n=E[k]["lease_n"]), "laptop")
+ok(r == "running" and E[k]["state"] == "running" and "handbacks" not in E[k],
+   "a run's started word ends the hand-backs before it (the narrow round: %s %s)" % (r, E[k].get("handbacks")))
+r = apply(E, {"op": "requeue", "key": k, "host": "laptop", "at": 6000, "cond": {"id": E[k]["id"]}})
+ok(r == (True, "requeued"), "  its run handed back by a lid or a sign-out (%s)" % (r,))
+r = hand_back(E, k, "pr-held", 7000)
+ok(r == (True, "queued") and E[k]["handbacks"]["pr-held"]["laptop"]["n"] == 1,
+   "  so the next hand-back after a started run is its first, never a park (%s)" % (r,))
+
+E = {"repo--hb2f": finish_job("hb2f")}
+k = "repo--hb2f"
+for i in range(3):
+    hand_back(E, k, "stuck-key", 1000 * (i + 1))
+apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 4000, "hw": 0})
+settle(E, k, outcome="failed", code="failed", at=4100, fields={"state": "ended"})
+ok(E[k]["state"] == "ended" and E[k]["handbacks"]["stuck-key"]["laptop"]["n"] == 3,
+   "a final refusal that never started keeps the count: its cause is unchanged (%s)" % E[k].get("handbacks"))
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb2f", id="hb2f-put2", tip="c" * 40, queued_at=5000,
+                                                        put_at=5000, finish={"by": "lander", "rule": "A"})})
+r2 = hand_back(E, k, "stuck-key", 6000)
+ok(r[0] is True and r2 == (True, "queued") and E[k]["handbacks"]["stuck-key"]["laptop"]["n"] == 4,
+   "  and a put of another tip over it carries a stuck key's count on (%s %s)" % (r, E[k].get("handbacks")))
+
+E = {"repo--hb2c": finish_job("hb2c")}
+k = "repo--hb2c"
+for i in range(3):
+    hand_back(E, k, "stuck-key", 1000 * (i + 1))
+apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 4000, "hw": 0})
+settle(E, k, outcome="failed", code="failed", at=4100, fields={"state": "ended", "outcome": "failed", "ended_at": 4100,
+                                                                 "ran_on": "laptop"})
+rc = apply(E, q.legacy_finish_op(k, E[k], 4100 + q.SWEEP, "laptop"))
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb2c", id="hb2c-put2", tip="c" * 40, queued_at=5000,
+                                                        put_at=5000, finish={"by": "lander", "rule": "A"})})
+r2 = hand_back(E, k, "stuck-key", 6000)
+ok(rc[0] is True and r == (True, "replaced") and r2 == (True, "queued")
+   and E[k]["handbacks"]["stuck-key"]["laptop"]["n"] == 4,
+   "  as does one over the park the sweep converts that tombstone to (S8's legacy_finish_op: %s %s %s %s)"
+   % (rc, r, r2, E[k].get("handbacks")))
+
+E = {"repo--hb5k": finish_job("hb5k")}
+k = "repo--hb5k"
+for i in range(5):
+    hand_back(E, k, "stuck-key", 1000 * (i + 1))
+ok(E[k]["state"] == "parked" and E[k]["park"]["wake"] == "lander-reset" and E[k]["park"]["by"] == "laptop",
+   "a key stuck five times: parked, until the key is reset")
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5k", id="hb5k-put2", tip="c" * 40, queued_at=9100,
+                                                         put_at=9100, finish=lander_put)})
+ok(r[0] is False and r[1].startswith("busy parked"),
+   "  a landing put of another tip from the stuck host leaves it: the key is the branch's (round 2: %s)" % (r,))
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5k", id="hb5k-put3", queued_at=9200, put_at=9200,
+                                                         finish=lander_put, **{"from": "buildbox"})})
+ok(r == (True, "replaced") and E[k]["state"] == "queued" and "handbacks" not in E[k] and E[k]["job_id"] == "job-hb5k",
+   "  a landing put from another host wakes it: that host's claim reads its own store (%s)" % (r,))
+ok(q.handback_put_wakes({"code": "stuck-key", "by": "-"}, {}, {"from": ""}) is False,
+   "  a put naming no host wakes no stuck key")
+
+E = {"repo--hb5p": finish_job("hb5p", host="laptop", pinned_why="commits origin lacks: 2")}
+k = "repo--hb5p"
+for i in range(5):
+    hand_back(E, k, "stuck-key", 1000 * (i + 1))
+ok(E[k]["state"] == "parked" and E[k].get("pinned_why"), "a held finish's stuck key parks it, its held pin kept")
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5p", id="hb5p-put2", queued_at=9200, put_at=9200,
+                                                         finish=lander_put, **{"from": "buildbox"})})
+ok(r == (True, "replaced") and E[k]["state"] == "queued" and E[k].get("host") == "laptop"
+   and E[k].get("pinned_why") == "commits origin lacks: 2",
+   "  a put that wakes it keeps the held pin, as the same put over the queued entry did: the park never drops held "
+   "work (round 5: %s)" % ({f: E[k].get(f) for f in ("state", "host", "pinned_why")},))
+E = {"repo--hb5q": finish_job("hb5q", host="laptop", pinned_why="answers wait in its worktree here")}
+k = "repo--hb5q"
+for i in range(5):
+    hand_back(E, k, "stuck-key", 1000 * (i + 1))
+r = apply(E, {"op": "put", "key": k, "person": True,
+              "entry": finish_job("hb5q", id="hb5q-put2", queued_at=9200, put_at=9200, **{"from": "buildbox"})})
+ok(r == (True, "replaced") and E[k]["state"] == "queued" and E[k].get("host") == "laptop"
+   and E[k].get("pinned_why") == "answers wait in its worktree here" and "handbacks" not in E[k],
+   "  a person's typed landing of the same tip from another host wakes it and keeps that pin too (round 10: %s %s)"
+   % (r, {f: E[k].get(f) for f in ("state", "host", "pinned_why")}))
+
+E = {"repo--hb5l": finish_job("hb5l")}
+k = "repo--hb5l"
+for i in range(5):
+    E[k].pop("running_on", None)
+    hand_back(E, k, "stuck-key", 1000 * (i + 1), keep_on="laptop")
+ok(E[k]["state"] == "parked" and not E[k].get("running_on") and E[k]["park"].get("live_on") == "laptop",
+   "a park set while a run of the branch is live on its host says so (round 11: %s)" % E[k].get("park"))
+r = apply(E, {"op": "put", "key": k, "person": True,
+              "entry": finish_job("hb5l", id="hb5l-put2", queued_at=9200, put_at=9200, **{"from": "buildbox"})})
+ok(r == (True, "replaced") and E[k]["state"] == "queued" and E[k].get("running_on") == "laptop",
+   "  a put from another host that wakes it keeps that hold, as the queued road did (%s %s)" % (r, E[k].get("running_on")))
+r = apply(E, {"op": "claim", "key": k, "host": "buildbox", "at": 9300, "hw": 0})
+ok(r[0] is False, "  so no other host starts the branch beside that run (%s)" % (r,))
+
+E = {"repo--hb5t": finish_job("hb5t", host="laptop")}
+k = "repo--hb5t"
+for i in range(5):
+    E[k].pop("running_on", None)
+    hand_back(E, k, "tip-held", 1000 * (i + 1), keep_on="laptop")
+ok(E[k]["state"] == "parked" and E[k]["park"].get("wake") == "tip-moved" and E[k]["park"].get("live_on") == "laptop",
+   "a tip held five times on its pinned host, a run of the branch live there: parked to the tip's move, saying so "
+   "(%s)" % E[k].get("park"))
+r = apply(E, q.spent_op(k, E[k], "origin left its tip", 9000, q.PARKED))
+ok(r == (True, "done") and E[k].get("running_on") == "laptop" and E[k].get("seen_at") == 5000,
+   "  the sweep's tip-moved wake proves it superseded and keeps that host's hold, seen at the park (the fresh loop's "
+   "round 1: %s %s)" % (r, {f: E[k].get(f) for f in ("state", "running_on", "seen_at")}))
+D = copy.deepcopy(E)
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5t", id="hb5t-put2", tip="c" * 40, queued_at=9200,
+                                                         put_at=9200, finish=lander_put, **{"from": "buildbox"})})
+ok(r == (True, "queued") and E[k].get("running_on") == "laptop"
+   and apply(E, {"op": "claim", "key": k, "host": "buildbox", "at": 9300, "hw": 0})[0] is False,
+   "  so the new tip's put from another host is held there, and no other host starts the branch beside that run (%s %s)"
+   % (r, E[k].get("running_on")))
+r = apply(D, {"op": "put", "key": k, "entry": finish_job("hb5t", id="hb5t-put3", tip="c" * 40, queued_at=5000 + 21600,
+                                                         put_at=5000 + 21600, finish=lander_put, **{"from": "buildbox"})})
+ok(r == (True, "queued") and not D[k].get("running_on"),
+   "  a put past retire's floor from that sighting is held nowhere: a host gone since holds no new job (%s %s)"
+   % (r, D[k].get("running_on")))
+
+
+def live_park(topic, code="pr-held"):
+    """{key: entry}, KEY: a finish parked by five hand-backs of CODE from laptop while a run of its branch is live there."""
+    E = {"repo--" + topic: finish_job(topic)}
+    for i in range(5):
+        E["repo--" + topic].pop("running_on", None)
+        hand_back(E, "repo--" + topic, code, 1000 * (i + 1), keep_on="laptop")
+    assert E["repo--" + topic]["park"].get("live_on") == "laptop", E["repo--" + topic].get("park")
+    return E, "repo--" + topic
+
+
+E, k = live_park("hb5r")
+rets = {}
+r = q.fleet_changes(E, [{"op": "retire", "host": "laptop", "record": {"retired": True, "at": 6000, "who": "t",
+                                                                       "why": "decommissioned", "from": "buildbox"}}], rets)[0]
+ok(r == [(True, "retired")] and E[k]["state"] == "parked" and "live_on" not in E[k]["park"],
+   "a hand-back park held to a host that retires: the hold goes, as a done job's does (the fresh loop's round 2: %s %s)"
+   % (r, E[k].get("park")))
+r = q.fleet_changes(E, [{"op": "put", "key": k, "person": True,
+                         "entry": finish_job("hb5r", id="hb5r-put2", queued_at=9000, put_at=9000, **{"from": "buildbox"})}], rets)[0]
+held = E[k].get("running_on")
+r2 = q.fleet_changes(E, [{"op": "claim", "key": k, "host": "buildbox", "at": 9100, "hw": 0}], rets)[0]
+ok(r == [(True, "replaced")] and not held and r2 == [(True, "claimed")],
+   "  so a put that wakes it later is held nowhere, and another host claims it (%s %s %s)" % (r, held, r2))
+
+E, k = live_park("hb5c")
+r = apply(E, {"op": "cancel", "key": k, "person": True, "by": "sess-person", "at": 6000})
+ok(r == (True, "done") and E[k].get("running_on") == "laptop" and E[k].get("seen_at") == 5000,
+   "a person's cancel of a hand-back park keeps that host's hold, seen at the park, as prove does (%s %s)"
+   % (r, {f: E[k].get(f) for f in ("running_on", "seen_at")}))
+r = apply(E, {"op": "put", "key": k, "person": True,
+              "entry": finish_job("hb5c", id="hb5c-put2", queued_at=9000, put_at=9000, **{"from": "buildbox"})})
+ok(r == (True, "queued") and E[k].get("running_on") == "laptop"
+   and apply(E, {"op": "claim", "key": k, "host": "buildbox", "at": 9100, "hw": 0})[0] is False,
+   "  so the branch's next put is held there, and no other host starts it beside that run (%s %s)" % (r, E[k].get("running_on")))
+E, k = live_park("hb5g")
+ok(apply(E, {"op": "branch-gone", "key": k, "at": 6000}) == (False, "not idle") and E[k]["park"].get("live_on") == "laptop",
+   "a hand-back park with a run of its branch live is no idle job for branch-gone, as a held queued entry is not")
+gone_repo = T / "hb5g-repo"
+(gone_repo / ".git").mkdir(parents=True, exist_ok=True)
+with patch.object(q, "repo_path", return_value=gone_repo), \
+        patch.object(q, "_sweep_landed_judge", return_value=("gone", "no proof", {})), \
+        patch.object(q, "queued_branch_deletable", return_value=True), \
+        patch.object(q, "park_spent", return_value=("superseded", "origin's branch is gone")):
+    op = q.landing_sweep_op(k, E[k], 6000, "laptop")
+    ok(op is None, "  so the sweep proposes no branch-gone while it holds a live host: that host frees it first (fix round 2: %s)"
+       % (op,))
+    apply(E, q.park_free_op(k, E[k], str(gone_repo), "laptop", 6000, "fleet:" + k))
+    op = q.landing_sweep_op(k, E[k], 6600, "laptop")
+    ok(op and apply(E, op) == (True, "parked") and E[k]["park"]["code"] == "branch-gone",
+       "  and once its dead run's hold is freed, the next pass parks it branch-gone (%s)" % (E[k].get("park"),))
+E, k = live_park("hb5q")
+floor = q.queue_limit("wharf-runs/retire-floor")
+ok(q.queue_seen(E, "laptop", 5000 + 60) and not q.queue_seen(E, "buildbox", 5000 + 60)
+   and not q.queue_seen(E, "laptop", 5000 + floor + 1),
+   "retire's guard counts a hand-back park's live host within its floor, as it counted the queued running_on (fix round 2)")
+E, k = live_park("hb5f")
+r = apply(E, {"op": "put", "key": k, "person": True, "entry": finish_job("hb5f", id="hb5f-put2", queued_at=5000 + 21600,
+                                                                       put_at=5000 + 21600, **{"from": "buildbox"})})
+ok(r == (True, "replaced") and not E[k].get("running_on"),
+   "a put waking a hand-back park past retire's floor from its sighting is held nowhere, as done_hold judges (%s %s)"
+   % (r, E[k].get("running_on")))
+E, k = live_park("hb5s")
+r = apply(E, {"op": "put", "key": k, "person": True,
+              "entry": finish_job("hb5s", id="hb5s-put2", queued_at=9000, put_at=9000, **{"from": "buildbox"})})
+ok(r == (True, "replaced") and E[k].get("running_on") == "laptop" and E[k].get("seen_at") == 5000,
+   "  within it, the woken entry is held there with that sighting, which the silent check and done_hold read (%s %s)"
+   % (r, {f: E[k].get(f) for f in ("running_on", "seen_at")}))
+
+def sighted(E, k, at):
+    """The park's host's sweep sighting its live run at AT, as _sweep writes it (the fresh loop, round 3)."""
+    return apply(E, {"op": "set", "key": k, "fields": {"seen_at": at},
+                     "cond": {"id": E[k]["id"], "state": "parked", "park": copy.deepcopy(E[k]["park"])}})
+
+
+E, k = live_park("hb5w")
+ok(sighted(E, k, 26000)[0] is True and E[k]["state"] == "parked" and E[k]["park"].get("live_on") == "laptop",
+   "a hand-back park's host sights its live run each pass, the park itself unchanged (the fresh loop's round 3)")
+r = apply(E, {"op": "put", "key": k, "person": True, "entry": finish_job("hb5w", id="hb5w-put2", queued_at=27200,
+                                                                       put_at=27200, **{"from": "buildbox"})})
+ok(r == (True, "replaced") and E[k].get("running_on") == "laptop" and E[k].get("seen_at") == 26000
+   and apply(copy.deepcopy(E), {"op": "claim", "key": k, "host": "buildbox", "at": 27300, "hw": 0})[0] is False,
+   "  so a put past retire's floor from the park, within it from the last sighting, keeps the branch there (%s %s)"
+   % (r, {f: E[k].get(f) for f in ("running_on", "seen_at")}))
+E, k = live_park("hb5x")
+sighted(E, k, 26000)
+r = apply(E, {"op": "cancel", "key": k, "person": True, "by": "sess-person", "at": 27140})
+r2 = apply(E, {"op": "put", "key": k, "person": True, "entry": finish_job("hb5x", id="hb5x-put2", queued_at=27200,
+                                                                        put_at=27200, **{"from": "buildbox"})})
+ok(r == (True, "done") and r2[0] is True and E[k].get("running_on") == "laptop",
+   "  and a cancel then a put alike: the done job carries the last sighting (%s %s %s)" % (r, r2, E[k].get("running_on")))
+
+E, k = live_park("hb5b")
+r = apply(E, {"op": "put", "key": k, "person": True, "entry": job("hb5b", id="hb5b-put2", queued_at=6000, put_at=6000,
+                                                                **{"from": "buildbox"})})
+ok(r[0] is True and E[k].get("kind") != "finish" and E[k].get("running_on") == "laptop"
+   and apply(copy.deepcopy(E), {"op": "claim", "key": k, "host": "buildbox", "at": 6100, "hw": 0})[0] is False,
+   "a person's build put over a hand-back landing park keeps the branch on the host its run is live on, as over the "
+   "queued finish (the fresh loop's round 3: %s %s)" % (r, E[k].get("running_on")))
+
+E, k = live_park("hb5t")
+rets = {}
+q.fleet_changes(E, [{"op": "retire", "host": "laptop", "record": {"retired": True, "at": 6000, "who": "t",
+                                                                   "why": "decommissioned", "from": "buildbox"}}], rets)
+r = q.fleet_changes(E, [{"op": "set", "key": k, "fields": {"park": dict(E[k]["park"], live_on="laptop", live_at=6100)},
+                         "cond": {"id": E[k]["id"], "state": "parked", "park": copy.deepcopy(E[k]["park"])}}], rets)[0]
+ok(r == [(False, "retired host holds its branch")] and "live_on" not in E[k]["park"],
+   "a retired host's late started word sets no park's live host, as it sets no queued entry's running_on (%s)" % r)
+
+E, k = live_park("hb5p", code="stuck-key")
+HELD_WHY = "its worktree here holds 2 commits origin lacks"
+with patch.object(q, "held_here", lambda repo, br: HELD_WHY):
+    r = apply(E, q.park_free_op(k, E[k], str(REPO), "laptop", 6000, "fleet:" + k))
+ok(r[0] is True and E[k]["state"] == "parked" and "live_on" not in E[k]["park"] and E[k].get("host") == "laptop"
+   and E[k].get("pinned_why") == HELD_WHY,
+   "a hand-back park freed where its run ended with work origin lacks pins the step there, as a queued entry's free "
+   "does (the fresh loop's round 3: %s %s)" % (r, {f: E[k].get(f) for f in ("host", "pinned_why")}))
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5p", id="hb5p-put2", queued_at=9000, put_at=9000,
+                                                         finish=lander_put, **{"from": "buildbox"})})
+ok(r == (True, "replaced") and E[k].get("host") == "laptop" and q.claimable(E[k], "buildbox", 9100),
+   "  and the landing put that wakes it keeps the pin: buildbox may not claim it (%s %s)"
+   % (r, q.claimable(E[k], "buildbox", 9100)))
+
+E = {"repo--hb5n": finish_job("hb5n")}
+k = "repo--hb5n"
+for i in range(5):
+    hand_back(E, k, "stuck-key", 1000 * (i + 1))
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5n", id="hb5n-put2", queued_at=9000, put_at=9000,
+                                                         finish=lander_put, **{"from": "buildbox"})})
+ok(r == (True, "replaced") and E[k]["queued_at"] == 100 and E[k]["priority"] == "normal",
+   "a landing put that wakes a hand-back park keeps the finish's place, as over the queued entry (the fresh loop's "
+   "round 2: %s %s)" % (r, E[k]["queued_at"]))
+E = {"repo--hb5h": finish_job("hb5h", priority="force")}
+k = "repo--hb5h"
+for i in range(5):
+    hand_back(E, k, "stuck-key", 1000 * (i + 1))
+D = copy.deepcopy(E)
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb5h", id="hb5h-put2", queued_at=9000, put_at=9000, priority="high",
+                                                         finish=lander_put, **{"from": "buildbox"})})
+ok(r == (True, "replaced") and E[k]["priority"] == "force" and E[k]["queued_at"] == 100,
+   "  and its better rank over a put naming a lower one (%s %s)" % (r, E[k]["priority"]))
+r = apply(D, {"op": "put", "key": k, "replace": True, "person": True,
+              "entry": finish_job("hb5h", id="hb5h-put3", queued_at=9000, put_at=9000, priority="high", **{"from": "buildbox"})})
+ok(r[0] is True and D[k]["priority"] == "high" and D[k]["queued_at"] == 9000,
+   "  a --replace is the caller's word over both (%s %s %s)" % (r, D[k]["priority"], D[k]["queued_at"]))
+
+E = {"repo--hb5o": finish_job("hb5o")}
+k = "repo--hb5o"
+for i in range(4):
+    hand_back(E, k, "stuck-key", 1000 * (i + 1))
+apply(E, {"op": "claim", "key": k, "host": "buildbox", "at": 20000, "hw": 0})
+# a host still on older code starts the run without dropping the count (its fire_started knows no `handbacks`)
+apply(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "sess-old", "started": 20010, "seen_at": 20010}})
+ok(E[k]["handbacks"]["stuck-key"]["laptop"]["n"] == 4, "an older host's start leaves the count (its code knows none)")
+r = apply(E, {"op": "requeue", "key": k, "host": "buildbox", "at": 20500})
+ok(r[0] is True and E[k]["state"] == "queued", "  and a lid hands its run back (%s)" % (r,))
+r = hand_back(E, k, "stuck-key", 21000)
+ok(r == (True, "queued") and E[k]["handbacks"]["stuck-key"]["laptop"]["n"] == 1,
+   "  the next hand-back counts afresh: a run started since the count, whatever code started it (round 6: %s %s)"
+   % (r, E[k]["handbacks"]))
+E[k]["history"].append({"i": 99, "host": "buildbox", "at": 22000, "end": 22500, "outcome": "failed", "cls": "host",
+                        "session": "sess-old2"})
+r = hand_back(E, k, "stuck-key", 23000)
+ok(E[k]["handbacks"]["stuck-key"]["laptop"]["n"] == 1,
+   "  a run another session settled after the count (its history row) starts it afresh too (%s)" % E[k]["handbacks"])
+r = hand_back(E, k, "stuck-key", 24000)
+ok(E[k]["handbacks"]["stuck-key"]["laptop"]["n"] == 2, "  hand-backs with no run between them still count on")
+
+E = {"repo--hb5w": finish_job("hb5w")}
+k = "repo--hb5w"
+for i in range(4):
+    hand_back(E, k, "pr-held", 1000 * (i + 1))
+apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 5000, "hw": 0})
+r = settle(E, k, host="laptop", outcome="failed", cls="wait", code="pr-held", at=5000, handback=dict(HB),
+           park_why="PR #12 is held already (relaunch at bbbbbbb, its session started)")
+ok(r == (True, "parked") and (E[k].get("park") or {}).get("why", "").startswith("PR #12 is held already"),
+   "a hand-back park keeps the refusal's scanned sentence, as every other park does (R6; round 5: %s)"
+   % (E[k].get("park"),))
+
+E = {"repo--hb7": finish_job("hb7")}
+k = "repo--hb7"
+for i in range(3):
+    hand_back(E, k, "stuck-key", 1000 * (i + 1))
+E[k]["refused_by"]["buildbox"] = 2500
+E[k]["refused_until"]["buildbox"] = 99000
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb7", id="hb7-put2", queued_at=3100, put_at=3100, finish=lander_put)})
+ok(r[0] is False and r[1].startswith("queued already") and E[k]["handbacks"]["stuck-key"]["laptop"]["n"] == 3,
+   "a sweep's or lander's put of the same tip over a backing-off finish is in hand: its count and skips kept (%s)" % (r,))
+r = apply(E, {"op": "put", "key": k, "entry": finish_job("hb7", id="hb7-put3", queued_at=3200, put_at=3200)})
+ok(r == (True, "replaced") and "handbacks" not in E[k] and "laptop" not in (E[k].get("refused_by") or {})
+   and (E[k].get("refused_until") or {}).get("buildbox") == 99000,
+   "  a person's typed landing drops the hand-backs and their skips, and only theirs (%s %s)"
+   % (r, {f: E[k].get(f) for f in ("handbacks", "refused_by", "refused_until")}))
+E = {"repo--hb6": job("hb6", state="parked", park={"reason": "r", "cls": "budget", "code": "c", "at": 1, "by": "x",
+                                                  "wake": None}, kind="finish", tip=SHA)}
+r = apply(E, {"op": "put", "key": "repo--hb6", "entry": job("hb6", id="hb6-put2", kind="finish", tip="c" * 40)})
+ok(r[0] is False, "  a budget park takes no such wake: another tip's put is refused (%s)" % (r,))
+
+with patch.object(q, "queue_limit", lambda key: {"wharf-runs/handback-wait": 600, "wharf-runs/handback-wait-max": 60,
+                                                 "wharf-runs/handback-park": 5}[key]):
+    got = q.handback_bounds()
+ok(got == {"wait": 600, "wait_max": 600, "park": 5},
+   "a most below the first wait reads as the first wait (round 2: %s)" % got)
 
 print("  the put rules (R6): a parked job, a live one, a landing, a done one")
 E, k = claimed("p1")
@@ -1455,7 +2031,6 @@ finally:
     subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(wt_fop)], check=False)
 
 print("  S8: finish outcomes settle in either order, and only their recorded head proves completion")
-from unittest.mock import patch
 from types import SimpleNamespace
 
 
@@ -1820,13 +2395,18 @@ for n in range(3):
 ok(E[k]["state"] == "parked" and not q.step_counted(E[k]), "three gate stops spend no step budget (%s)"
    % [a.get("cls") for a in E[k]["history"]])
 E, k = claimed("s8-budget", kind="finish", tip=SHA)
-for n in range(q.STEP_ATTEMPTS + 1):
+ends = 0
+for n in range(q.STEP_HARD + 1):
     if E[k]["state"] != "running":
         if E[k]["state"] == "parked":
             break
         E[k].update(state="running", running_on="laptop", session="sess-b%d" % n, lease_n=E[k]["lease_n"] + 1)
     finished(E, k, outcome="never-started", gate="never-started", session=E[k]["session"], n=E[k]["lease_n"])
-ok(E[k]["state"] == "parked" and E[k]["park"]["cls"] == "budget", "never-started ends park at the budget (%s)" % E[k].get("park"))
+    ends += 1
+# park-prevention S4 (D3-B): a never-started end is a host end, counted once per host; every end counts toward the hard cap
+ok(E[k]["state"] == "parked" and E[k]["park"]["cls"] == "budget" and ends == q.STEP_HARD
+   and len(q.step_counted(E[k])) == 1,
+   "never-started ends on one host count once, and park at the hard cap (%d ends: %s)" % (ends, E[k].get("park")))
 r = apply(E, {"op": "put", "key": k, "person": True,
               "entry": job("s8-budget", id="person-budget", kind="finish", tip=SHA, finish={"by": "typed"})})
 ok(r == (True, "replaced"), "a person's same-tip put clears a spent budget's park (R6, round 2) (%s)" % (r,))

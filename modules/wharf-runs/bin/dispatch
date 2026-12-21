@@ -3806,6 +3806,10 @@ v = dict(q_res=d.get("result") or "", q_qid=q, q_ours="1" if q and q in (d.get("
          q_pinlocal=d.get("pin_local") or "")
 print(" ".join("%s=%s" % (k, shlex.quote(x)) for k, x in v.items()))'
 }
+landing_wt() {   # $branch's worktree, quoted to paste after the launcher, or the words for it where none is here
+  local w; w=$(git -C "$repo" worktree list --porcelain 2>/dev/null | awk -v b="branch refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0==b{print w; exit}')
+  if [ -n "$w" ]; then printf '%q' "$w"; else printf '%s' "<its worktree>"; fi
+}
 # A run now on this Mac, through the queue: enqueued and, with room here, claimed and started at once.
 # Exits on every answer the queue gave; returns 1 when it could not take the run (the one-shot then).
 # A live run's --next goes with the run's session as `by`, which lets it replace that run's entry and survive
@@ -3925,13 +3929,16 @@ queue_dispatch() {
       "busy "*"another branch's job"*)
         # another branch of this topic holds the key with a parked or landing job: no word of this branch clears it
         echo "dispatch: $branch's key is held — ${q_res#busy } (queue entry $q_qid): that branch's job is to be cancelled or landed first (dispatch <that branch> --cancel, by a person): end with the WAITING line — the job waits for the owner's word" >&2; exit 2;;
+      "busy parked: handed back"*)
+        # park-prevention S4: a hand-back's park wakes by itself once its cause is gone (the sweep proves it), so its
+        # words name that wake, never the owner's word alone nor the cap's waiting ones (R14; the build review's round 1),
+        # and the landing's own put: a person's build put here would replace the landing with the build step (round 11)
+        echo "dispatch: $branch's job is ${q_res#busy } (queue entry $q_qid) — it is a landing, and the queue's sweep wakes it once that cause is gone; a person lands it sooner with $here/bin/autofinish-run $(landing_wt) --by typed, while dispatch $branch --person would build the branch again instead: end with the WAITING line — the job waits for its wake" >&2; exit 2;;
       "busy built"*)
         # built-park-landing (2026-12-10): the job was built and waits for its landing; a build put (a person's
         # included) would run its build step again, so the queue refuses it and this names the two roads: the landing,
         # which this session may start itself, and a deliberate rebuild through a person's --replace (park-prevention S5)
         # or --cancel
-        local bwt; bwt=$(git -C "$repo" worktree list --porcelain 2>/dev/null | awk -v b="branch refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0==b{print w; exit}')
-        [ -n "$bwt" ] || bwt="<its worktree>"
         local bwhy="${q_res#busy built: }"; bwhy="${bwhy% (a built park:*}"   # the roads are said below, once
         # `--by typed`: a person's finish put (autofinish-run carries --person for it alone), which takes the built park
         # at any tip; its default `--by override` takes it only at the park's own tip (dispatch-queue's parked_put). A
@@ -3941,7 +3948,7 @@ queue_dispatch() {
         case "$q_res" in *'`autofinish-run <its worktree>'*'`'*)
           bland="${q_res#*\`autofinish-run <its worktree>}"; bland="${bland%%\`*}";; esac
         # the landing's line is pasteable: the launcher's own path (no PATH holds it on the Macs), the worktree quoted
-        local bwtq="$bwt"; [ "$bwt" = "<its worktree>" ] || bwtq=$(printf '%q' "$bwt")
+        local bwtq; bwtq=$(landing_wt)
         echo "dispatch: $branch was built and waits for its landing (queue entry $q_qid: $bwhy) — a build put never lands it, it would build it again, so it is refused. Land it: $here/bin/autofinish-run $bwtq$bland (a person's finish put takes a built park). To build it again on purpose: dispatch $branch --replace, or dispatch $branch --cancel, then dispatch it again (each a person's, typed): end with the WAITING line — the job waits for the owner's word" >&2; exit 2;;
       "busy parked"*)
         # queue-no-eat S3: a parked job is no run to wait for — a person's word or the park's own wake clears it (R6),

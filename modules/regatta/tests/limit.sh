@@ -141,6 +141,25 @@ printf 'shadow\n' > "$C/wharf-runs/diverge-mode"
 check "$("$W/bin/build-review" limit diverge-mode)" arm "build-review's diverge-mode: armed live over the config's shadow (rabbit-holes S1, D2-B)"
 "$L" limit unset --why t diverge-mode host-a > /dev/null 2>&1
 check "$("$W/bin/build-review" limit diverge-mode)" shadow "  unset: the config's shadow again"
+# handback-* (park-prevention S4, R17): `dispatch-queue limit` is their trial reader, as every queue limit's: whole numbers in bounds, the waits in seconds and -park a count
+"$L" limit set --why t wharf-runs/handback-park host-a:7 > /dev/null 2>&1
+check "$?:$("$W/bin/dispatch-queue" limit wharf-runs/handback-park)" "0:7" "set handback-park 7, including its trial read"
+for v in 0 07 51 many; do
+  "$L" limit set --why t handback-park "host-a:$v" > /dev/null 2>&1
+  check "$?" 2 "handback-park refuses $v through its trial reader"
+done
+"$L" limit unset --why t handback-park host-a > /dev/null 2>&1
+check "$("$W/bin/dispatch-queue" limit wharf-runs/handback-park 2>/dev/null)" 5 "  unset: the default 5"
+"$L" limit set --why t handback-wait host-a:900 > /dev/null 2>&1
+check "$?:$("$W/bin/dispatch-queue" limit wharf-runs/handback-wait)" "0:900" "set handback-wait 900 through the same reader"
+"$L" limit unset --why t handback-wait host-a > /dev/null 2>&1
+printf '8 (a hand-written note)\n' > "$(cfg_own wharf-runs/handback-park)"
+check "$("$W/bin/dispatch-queue" limit wharf-runs/handback-park 2>&1)" 8 "  a config line's note after the value, by the core's rule (a token opening with \`(\`)"
+printf '8\n#\nraised\nfor\nthe\nweek\n' > "$(cfg_own wharf-runs/handback-park)"
+check "$("$W/bin/dispatch-queue" limit wharf-runs/handback-park 2>&1)" 8 "  a \`#\` note the overlay writes one word per line, after the value"
+printf '# a comment line\n8\n' > "$(cfg_own wharf-runs/handback-park)"
+check "$("$W/bin/dispatch-queue" limit wharf-runs/handback-park 2>&1)" 8 "  a comment line before the value"
+rm -f "$(cfg_own wharf-runs/handback-park)"
 # the review keys take the project shape since overhead-roi S5 (D3-B): `<project>:<value>`, `*:` for the rest
 "$L" limit set --why t build-review-narrow '*:off' --on host-a > /dev/null 2>&1
 check "$("$W/bin/build-review" limit build-review-narrow)" off "build-review's narrow round: off live (review-narrow-round)"

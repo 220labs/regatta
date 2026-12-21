@@ -1175,10 +1175,11 @@ ok(bk_after_rq["canary"] is True and bk_after_rq["trial"] is None,
    "  I5: `refuse` and `requeue` clear live trial markers in-round and under `fold_moves(..., entries=None)` (%s)" % bk_after_rq)
 
 # Trial end 3: job at 4/5 budget fails as laptop's trial -> failure is STRUCK before budget check (stays queued!)
-# Give b3 four counted failures on buildbox/studio (alternating so neither trips)
+# Give b3 four counted failures on buildbox/studio (alternating so neither trips). A host end counts once per host
+# (park-prevention S4, HOST_ONCE), so the second one on each is `unknown`, which counts per end
 tr3_tp = next(tp for tp in ("b1", "b2", "b3", "b4") if entry_of(tp)["state"] == "queued")
 for step_i, peer_h in enumerate(("buildbox", "studio", "buildbox", "studio"), 1):
-    now += 4000
+    now += 8000   # past an `unknown` end's backoff
     # Pass a healthy build on peer_h in between so peer_h's ring resets and never trips
     hp = "healthy-%s-%d" % (peer_h, step_i)
     put_job(hp, "--pin", peer_h, "--why", "keep ring green", host=peer_h)
@@ -1189,7 +1190,8 @@ for step_i, peer_h in enumerate(("buildbox", "studio", "buildbox", "studio"), 1)
     fleet_do([{"op": "claim", "key": "s7-repo--" + tr3_tp, "host": peer_h, "at": now, "job": "org.example.claude.peer",
                "cond": {"id": entry_of(tr3_tp)["id"]}}], "peer claim", host=peer_h, at=now)
     _, psid = claim_and_start(tr3_tp, host=peer_h)
-    settle_build(tr3_tp, peer_h, psid, outcome="failed", cls="host", code="flake-%d" % step_i, at=now + 5)
+    settle_build(tr3_tp, peer_h, psid, outcome="failed", cls="host" if step_i < 3 else "unknown",
+                 code="flake-%d" % step_i, at=now + 5)
 
 now += 8000
 assert len(q.step_counted(entry_of(tr3_tp))) == 4 and entry_of(tr3_tp)["state"] == "queued"
@@ -1466,11 +1468,13 @@ for step_i, peer_h in enumerate(("buildbox", "studio", "buildbox", "studio"), 1)
         "--job-id", ft_claimed["job_id"], "--lease-n", str(ft_claimed["lease_n"]), *CTX,
         host=peer_h, at=now + 1, _INPROC="1", **FENV)
     ft_cur = entry_of("ftrial")
-    fleet_do([q.settle_op("s7-repo--ftrial", ft_cur, {"id": ft_cur["id"]}, "failed", "host",
+    # the second end on each peer is `unknown`: a host end counts once per host (park-prevention S4, HOST_ONCE)
+    fleet_do([q.settle_op("s7-repo--ftrial", ft_cur, {"id": ft_cur["id"]}, "failed", "host" if step_i < 3 else "unknown",
                           "fin-flake-%d" % step_i, "transient host glitch", now + 4)],
              "peer finish fail", host=peer_h, at=now + 4)
 
 assert len(q.step_counted(entry_of("ftrial"))) == 4 and entry_of("ftrial")["state"] == "queued"
+now += 8000   # past the last `unknown` end's backoff
 # Pass canary on laptop so (laptop, finish:claude) enters `half`; claim `ftrial` as the trial
 cli("sweep", "--cap", "0", "--launchctl", str(T / "launchctl"), "--prefix", "org.example.claude",
     "--jobbin", str(B / "dispatch"), host="laptop", DISPATCH_QUEUE_CANARY=str(canary_ok), _INPROC="1", **FENV)
@@ -1548,6 +1552,47 @@ uparked = entry_of("unc1")
 ok(uparked["state"] == q.PARKED and uparked["park"]["cls"] == "host" and uparked["park"]["code"] == "unclaimed"
    and any(e.get("card") == "queue-parked" and "s7-repo--unc1" in str(e.get("key")) for e in events("card")),
    "  after `wharf-runs/queue-unclaimed` (6h), sweep parks the unclaimable job (`code=unclaimed`) and files `queue-parked`")
+
+# park-prevention S4: a landing whose every host holds its tip off (a `tip-held` hand-back each) parks with that cause's
+# wake, the tip moving, where a park with none would refuse the next tip's landing; hosts skipped for another cause, a
+# later one over an old hand-back of the tip among them (round 10), leave the plain `unclaimed` park
+for tp, code_h, held_at, want in (("unctip", "tip-held", 0, ("handback", "tip-held", "tip-moved", SHA1)),
+                                  ("uncold", "tip-held", -9000, ("host", "unclaimed", None, None)),
+                                  ("uncskip", "stuck-key", 0, ("host", "unclaimed", None, None))):
+    branch_of(tp)
+    rc_u, _, err_u = cli("enqueue", "--repo", str(REPO), "--branch", "claude/laptop/2026-12-05-" + tp, "--kind", "finish",
+                         "--tip", SHA1, "--finish", FIN_SPEC, *CTX, host="laptop", _INPROC="1", **FENV)
+    assert rc_u == 0, err_u
+    held_f = {"handbacks": {code_h: {x: {"tip": SHA1, "n": 5, "at": now + held_at, "sess": ""} for x in ("laptop", "buildbox", "studio")}},
+              "refused_by": {x: now for x in ("laptop", "buildbox", "studio")},
+              "refused_until": {x: now + 604800 for x in ("laptop", "buildbox", "studio")}}
+    fleet_do([{"op": "set", "key": "s7-repo--" + tp, "cond": {"id": entry_of(tp)["id"]}, "fields": held_f}],
+             "every host holds it off", host="laptop", at=now + 1)
+    for wait_s in (10, 21605):
+        now += wait_s
+        with patch.object(q, "origin_tip", side_effect=lambda rp, br: SHA1):
+            cli("sweep", "--cap", "0", "--launchctl", str(T / "launchctl"), "--prefix", "org.example.claude",
+                "--jobbin", str(B / "dispatch"), host="laptop", _INPROC="1", **FENV)
+    upk = entry_of(tp).get("park") or {}
+    ok(entry_of(tp)["state"] == q.PARKED and (upk.get("cls"), upk.get("code"), upk.get("wake"), upk.get("tip")) == want,
+       "  a landing every host skips for `%s`%s parks past the bound as %s (%s)"
+       % (code_h, " once, for another cause since," if held_at else "", want[:3], upk))
+    ok(str(upk.get("reason")).startswith("handed back: ") == (want[0] == "handback")
+       and "waits for a run to end" not in str(upk.get("reason")) and "refused for good" not in str(upk.get("reason")),
+       "    its reason opens as a hand-back's only when it is one, so dispatch tells a put its wake; never the cap's "
+       "waiting words nor `refused for good` (the fresh loop's round 1: %s)" % upk.get("reason"))
+# a host that holds the tip off and may no longer take the job at all is out for that, never for the tip (round 10)
+branch_of("uncgone")
+assert cli("enqueue", "--repo", str(REPO), "--branch", "claude/laptop/2026-12-05-uncgone", "--kind", "finish", "--tip", SHA1,
+           "--finish", FIN_SPEC, *CTX, host="laptop", _INPROC="1", **FENV)[0] == 0
+gone_e = entry_of("uncgone")
+gone_e.update(handbacks={"tip-held": {"laptop": {"tip": SHA1, "n": 5, "at": now, "sess": ""}}}, refused_by={"laptop": now},
+              refused_until={"laptop": now + 604800}, nohost_since=now - 30000)
+with patch.object(q, "fleet_hosts", lambda *a, **k: ["laptop"]):
+    gone_ops = [q.unclaimed_sweep_op(q.Fleet(URL), "s7-repo--uncgone", gone_e, "laptop", now + 1, None, False, {}, ret)
+                for ret in (set(), {"laptop"})]
+ok([(o or {}).get("fields", {}).get("park", {}).get("code") for o in gone_ops] == ["tip-held", "unclaimed"],
+   "  its one host holding the tip off: `tip-held`; that host retired: `unclaimed` (%s)" % gone_ops)
 
 # `park_spent` reads origin's heads through landed.py's snapshot: one `ls-remote --heads` per repo per sweep pass
 # (bug-1701; S7 kept a memo per branch here). The one-ref confirm of a positive answer is live_tip's, not counted.

@@ -1600,6 +1600,38 @@
   sides' files (boardsign's `committed_words` and every line naming the key), never a diff's text, so a `-diff`
   attribute, a NUL byte or a colour setting cannot hide it; `autofinish landing` reads it too, so the board says
   held where the sweep skips.
+- The fleet queue counts hosts once and bounds hand-backs (docs/park-prevention-2026-12-06.md S4, its D3-B). A host
+  or lost end spends a step's budget once per host (`HOST_ONCE` in `queue_blame.counted`, which a breaker's unpark reads
+  too), so one broken host no longer parks a job that another host could run; every end still counts toward the ceiling
+  of ten, and a job only one host may take parks by S7's only-host rule. An end naming no host, and every `unknown` end,
+  counts each time, as before.
+- A claimed finish that autofinish-run hands back unstarted, for a cause no host waits out, names a code: `stuck-key`,
+  `pr-held`, `hold-no-record` or `tip-held` (a `for_tip` refusal of another host's put). Each cause is one host's, so
+  the queue counts each code per host (on the tip; across tips for a held pull request or a stuck key) and skips only the refusing host, starting at 10 minutes and doubling
+  to at most 2 hours; another host may take the finish at once. That host's fifth parks the finish (class `handback`)
+  with the park's own logbook card, which names the code's wake (the queue-stuck card may come first, as on main), bar a `tip-held`, the claimer's own stop record, which holds that
+  host off for a week and parks only an entry pinned to it, so the putter still lands it. The sweep proves the wake and
+  queues the job again with a fresh count, through `autofinish-run lander wake` (a new read-only verb: the lander key
+  reset, the other road's hold record lifted or ended, or the parked road's own unstarted one at the PR's head,
+  `lander-hold` off the PR or a record standing under it, read by its label alone (`--label-only`) where another host
+  judges a retired putter's park; a draft or no open pull request, which the start's hold lets through, wakes it too),
+  with its claim counters afresh;
+  origin's tip moving proves the job superseded. A hand-back park stands where its queued entry stood: a run of the
+  branch live on a host when it parks, or started while it stands, holds the branch there (`park.live_on`) as that
+  entry's `running_on` did, kept by every road that frees the park (a waking put, a build's too, the sweep's wake,
+  a proof, a cancel) within `retire-floor` of its last sighting, which that host's sweep writes each pass while the
+  run lives; that run's end or its host's sweep finding it over clears it and pins the step there where that worktree
+  holds what origin lacks, the host's retirement clears it, and the fleet refuses a retired host's word that would
+  set it; a woken finish keeps its place and better rank, bar a `--replace`. A person's attended put (a typed
+  `/finish`, or an override) of any tip clears the count and its skips and wakes a park, and a run's start clears
+  it too; a landing put of another tip wakes a tip's park, while a pull request's hold and a stuck key outlast the tip
+  (a stuck key's park wakes on another host's landing put, a person's or the lander's: autofinish's own sweep holds
+  its put while the park stands, left to S6). A landing unclaimed past `queue-unclaimed` while a host holds its tip off
+  parks as that `tip-held` (its wake the tip moving), never as a wakeless `unclaimed`. Today's `start-refused` for this
+  host's own state is unchanged. The bounds are three `limits` rows, two waits in seconds, `wharf-runs/handback-wait` and
+  `-wait-max`, and the count `-park`, read by `dispatch-queue limit` as every queue limit is. A stuck key's own refusal now takes this road
+  ahead of stuck-key-requeue's fleet-wide hour: only the stuck host waits, and another host may claim the landing at
+  once; a `STUCK_RC` with no code (a road's cap spent) keeps the hour.
 - ships-default S2: every build starts on origin's main, and a Claude build's real conflict there goes to the widened
   merge-run road (`run-vendor --merge-run`, a child the job's signal trap stops; merge-hold-heal D1-B), which puts back
   the owner lock it replaced. Two roads lead to it: `base_merge` (fire-merge-main, below), the one road with no

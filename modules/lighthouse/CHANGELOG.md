@@ -266,6 +266,8 @@
   merge; healthy runs and queue entries remain available beside the unread source.
 - `publish` and `drive-limits` stalled-probe regressions allow healthy lookups 2 seconds to answer
   on a loaded runner; the linked-config case retains its 15-second outer timeout.
+- `hosts`: a park of class `handback` reads "handed back: waits for its cause", never "parked for a person": the
+  queue's sweep wakes it once its cause is gone (park-prevention S4).
 - `scratch_allow` removes only Git's terminating newline from the worktree root,
   preserving trailing whitespace and keeping trimmed sibling paths outside its allowance.
   It reads Git's answer as bytes (`os.fsdecode` after one `\n`): text mode had turned a

@@ -355,6 +355,21 @@ DEAD_ROAD_RC in a repo whose automerge.yml on origin's main does not read `lande
                                     skill), and the tick starts `--road unblocked` once it reads settled. 3 not armed,
                                     held or unwritten (the lander's line stays); STUCK_RC this wait's restart spent —
                                     the key set `stuck` — or the key stuck; any caller, an unattended finish's own
+    autofinish-run lander wake (--worktree W | --repo R --branch B) --code stuck-key|pr-held|hold-no-record
+                               [--reason ROAD] [--label-only]   (--label-only: the PR's label alone, with hold-no-record)
+                                    read-only (park-prevention S4, lander_wake): 0 `woken: …` once a hand-back park's
+                                    cause is gone (the key no longer stuck here; no other road's hold recorded here,
+                                    one ended for the next road, or, with --reason, the parked road's own unstarted
+                                    record at the PR's head; a hold record standing under `lander-hold`, the label off
+                                    the open PR, or none open), 3 `holds: …`, 4 `unknown: …`; dispatch-queue's sweep
+                                    runs it on the park's host
+
+A claimed finish handed back for a cause no host waits out (park-prevention S4, handback_code) names it to the queue:
+`stuck-key`, `pr-held`, `hold-no-record` (a Refusal's `handback`) or `tip-held` (a `for_tip` refusal of another host's
+put); the queue counts each code per host (on the tip, bar a held pull request or a stuck key), skips the refusing host (10 minutes, doubled, at most 2 hours:
+limits rows), as another host's claim reads none of these causes, and parks the fifth with the code's wake, which its
+sweep proves through `lander wake` or origin's tip; a tip held, the claimer's own cause, holds only that host off a
+week instead, parking only an entry pinned to it.
 
 `reset` is refused an unattended caller and a skipper (PRIO_UNATTENDED; exit 2): it clears a stuck ship's caps, the tick's or a person's to do. The
 counts and the state reset, the hold kept until `lift`, also when a person's start runs (`typed`, or one carrying
@@ -758,6 +773,9 @@ RESTACK_DONE = "<!-- pr-restack pushed=%s -->"
 RESTACK_RED = "<!-- pr-restack red=%s -->"
 RESTACK_RED_FROM = "<!-- pr-restack red-from=%s -->"
 RESTACK_RERUN = "<!-- pr-restack rerun=%s -->"
+# park-prevention S4: the hand-backs of a claimed finish whose cause no host waits out, each a code dispatch-queue's
+# HANDBACK_WAKES names with its wake (a case compares the two)
+HANDBACK_CODES = ("stuck-key", "pr-held", "hold-no-record", "tip-held")
 REFUSAL_LOG_S = 3600   # a same-tip refusal is logged once an hour per branch; every one is counted in lander.json
 # the usage-limit end, as `autofinished` keeps it: `You've hit your 5-hour limit · resets 9pm` (and weekly/session:
 # S4_RE's windows, which `account pick` judges; an Opus/Sonnet/Fable or bare limit stays out, revision 10).
@@ -1175,11 +1193,13 @@ class Refusal(str):
     """A refusal's text and its exit: 3 (today's: a plain wait or no), STUCK_RC or DEAD_ROAD_RC; `same_tip` marks
     today's same-tip refusal, which refuse() counts in lander.json and logs once an hour (stuck-ships S1); `for_tip`
     one no wait fixes on this tip (chain_refusal's), which ends a claimed finish of this host's own put rather than
-    handing it back (claim_final; finish-refusal-loop). The exit stays the caller's."""
+    handing it back (claim_final; finish-refusal-loop). The exit stays the caller's. `handback` names the cause of a
+    refusal a claimed finish hands back for a cause no host waits out (park-prevention S4: dispatch-queue's
+    HANDBACK_WAKES), which the queue counts per host, backs off and at its bound parks with the code's wake."""
 
-    def __new__(cls, text, rc=3, same_tip=False, for_tip=False):
+    def __new__(cls, text, rc=3, same_tip=False, for_tip=False, handback=None):
         s = str.__new__(cls, text)
-        s.rc, s.same_tip, s.road, s.for_tip = rc, same_tip, False, for_tip
+        s.rc, s.same_tip, s.road, s.for_tip, s.handback = rc, same_tip, False, for_tip, handback
         return s
 
 
@@ -2780,7 +2800,8 @@ def checked_lander_entry(t, by, sent=False):
             why.road = True   # every caller meets it each pass: no store to count it in, so logged every time
             return e, why
         if e.get("state") == "stuck":
-            why = Refusal("%s is stuck past the lander's caps: no start but a person's until it is reset" % t.branch, STUCK_RC)
+            why = Refusal("%s is stuck past the lander's caps: no start but a person's until it is reset" % t.branch, STUCK_RC,
+                          handback="stuck-key")
             why.road = True   # the tick and the sweep meet it every pass: logged once an hour per text
             return e, why
     return e, None
@@ -6033,7 +6054,13 @@ def queued_main(argv):
             extra += ("--cls", cls) + (("--code", code) if code else ())
         if wait_s > 0:
             extra += ("--wait-s", str(int(wait_s)))
-        queue_word(word, a.qid, "--label", label, "--why", why[:300], *extra)
+        res = queue_word(word, a.qid, "--label", label, "--why", why[:300], *extra)
+        if code in HANDBACK_CODES:
+            # park-prevention S4: the queue counts this code per host and backs off, or parks the finish at its bound
+            # with the code's wake; said, as no other line of this run says where the finish went
+            qrc, qout, qerr = res if isinstance(res, tuple) and len(res) == 3 else (None, "", "")
+            said = (str(qout or qerr or "").strip().splitlines() or ["queue exit %s" % qrc])[-1]
+            print("== handed back (%s): %s" % (code, said[:200]))
         return 0
     if e.get("branch") != a.branch or not tip:
         return back("failed", "the job's branch %s is not its entry's (%s)" % (a.branch, e.get("branch")))
@@ -6137,6 +6164,13 @@ def queued_main(argv):
             tip[:7], why)
     if final:
         return back("failed", why)
+    if handback_code(why) == "stuck-key":
+        # park-prevention S4 over main's hour-wait below: the stuck key's own refusal (checked_lander_entry marks it)
+        # goes to the queue as its code, which skips only this host, doubling, and at its bound parks with the
+        # lander-reset wake the sweep proves; another host claims it as another's put and reads no store here. The
+        # merge onto main put this road behind the STUCK_RC return, where the code never reached the queue (the
+        # landing review, 2026-12-20)
+        return back("refused", why, "wait", "stuck-key")
     if rc == STUCK_RC:
         # stuck-key-requeue (2026-12-05): a stuck lander key refuses every start but a person's until `lander reset`,
         # so a claim of another launch (by chain, or another host's put) handed back plain was claimed again at every
@@ -6146,8 +6180,19 @@ def queued_main(argv):
         # at once (the direct road reads no queue backoff)
         return back("refused", why, "wait", "lander-stuck", wait_s=STUCK_BACKOFF_S)
     # this host's state (a lock, a busy worktree, its store, a start under way): a wait here, never the finish's
-    # budget nor a fleet backoff (the second landing review)
-    return back("refused", why, "wait", "start-refused")
+    # budget nor a fleet backoff (the second landing review); bar a cause no host waits out (park-prevention S4): its
+    # code, which the queue counts per host, skipping this host, doubling, and at its bound parking with the code's wake
+    return back("refused", why, "wait", handback_code(why) or "start-refused")
+
+
+def handback_code(why):
+    """The hand-back code of a refusal claim_final hands back (park-prevention S4), or None for this host's own state:
+    a Refusal's `handback` (a stuck key, a held pull request, a hold with no record), else `tip-held` for a refusal no
+    wait fixes on this tip (`for_tip`), which a claim of another host's put hands back rather than ends."""
+    code = getattr(why, "handback", None)
+    if code in HANDBACK_CODES:
+        return code
+    return "tip-held" if getattr(why, "for_tip", False) else None
 
 
 def claim_final(rc, sent, by, why):
@@ -7411,7 +7456,7 @@ def road_hold(t, reason):
             # published unreviewed, and a road that took the label over would have settle arm it (the build review,
             # round 3). The owner's, raised once (S3); nothing written
             return Refusal("PR #%s carries `%s` with no record in %s: an orphan, the owner's — no road takes it over"
-                           % (d["number"], LANDER_HOLD, lander_path()), DEAD_ROAD_RC)
+                           % (d["number"], LANDER_HOLD, lander_path()), DEAD_ROAD_RC, handback="hold-no-record")
 
         found, written = [], []
         # an ended road's hold is taken over, judged before the store's lock (the judge reads files and dispatch's
@@ -7441,7 +7486,7 @@ def road_hold(t, reason):
         if other:
             return Refusal("PR #%s is held already (%s at %s%s): its own lifter takes that hold off first, and this road "
                            "waits" % (d["number"], other.get("reason"), str(other.get("head"))[:7],
-                                      ", its session started" if other.get("started") else ""))
+                                      ", its session started" if other.get("started") else ""), handback="pr-held")
         t.road_prior = found[-1] if found else None
         if LANDER_HOLD not in labels:
             if not label_hold(s, d["number"]):
@@ -9507,11 +9552,12 @@ def road_left(worktree, road):
     return None
 
 
-def lander_cmd(argv):
-    """`autofinish-run lander VERB` — the store's verbs (the header's "The lander")."""
+def lander_parser():
+    """`autofinish-run lander`'s argument parser, which a peer's stand-in of a verb reads its words by (the trap: a stub
+    that takes any argument hides the tool's refusal; dispatch-queue's lander_wake cases)."""
     ap = argparse.ArgumentParser(prog="autofinish-run lander")
     ap.add_argument("verb", choices=("show", "hold", "lift", "stuck", "reset", "spend", "armed", "settle", "readied",
-                                     "round", "stand", "handover", "verdict", "wait"))
+                                     "round", "stand", "handover", "verdict", "wait", "wake"))
     ap.add_argument("what", nargs="?", choices=tuple(SPEND_CAPS), help="spend's counter")
     ap.add_argument("--worktree")
     ap.add_argument("--repo")
@@ -9524,7 +9570,8 @@ def lander_cmd(argv):
     ap.add_argument("--here", action="store_true", help="handover: refuse; keep today's finish")
     ap.add_argument("--local", dest="keep_local", action="store_true", help="handover: refuse; keep today's finish")
     ap.add_argument("--head", help="hold: the PR's head the hold was taken at")
-    ap.add_argument("--reason", choices=HOLD_REASONS, help="hold: why the lander holds the PR")
+    ap.add_argument("--reason", choices=HOLD_REASONS, help="hold: why the lander holds the PR; wake --code pr-held: the "
+                    "parked road's own hold, which road_hold waits on again")
     ap.add_argument("--started", action="store_true", help="hold: the road's session has started")
     ap.add_argument("--session", help="hold: the session id whose end lets settle lift the hold")
     ap.add_argument("--reset-id", help="reset: journalled identity, replayed without resetting counts twice")
@@ -9538,6 +9585,15 @@ def lander_cmd(argv):
     # `item` only: main's red is main_red.py's card (the port onto main-red, 2026-12-15), so `--on main` is a usage error
     ap.add_argument("--on", choices=WAIT_ONS, help="wait: what the stop waits on, a doc item the owner answers")
     ap.add_argument("--what", dest="wait_what", help="wait: <doc>#D<n>, the doc's path as git names it")
+    ap.add_argument("--code", choices=WAKE_CODES, help="wake: the hand-back's code whose cause it reads")
+    ap.add_argument("--label-only", action="store_true",
+                    help="wake --code hold-no-record: the PR's label alone, never this host's records (another host's park)")
+    return ap
+
+
+def lander_cmd(argv):
+    """`autofinish-run lander VERB` — the store's verbs (the header's "The lander")."""
+    ap = lander_parser()
     a = ap.parse_args(argv)
     if a.verb != "wait" and (a.on or a.wait_what):
         print("autofinish-run lander: --on and --what go with wait only", file=sys.stderr)
@@ -9545,10 +9601,18 @@ def lander_cmd(argv):
     if a.verb == "wait":
         if not (a.worktree and a.on and a.wait_what) or a.repo or a.branch or a.what or a.dry or a.head or a.reason \
                 or a.started or a.session or a.aside or a.road or a.road_left or a.summary or a.body_file or a.here \
-                or a.keep_local or a.reset_id is not None or a.if_reset_id is not None:
+                or a.keep_local or a.reset_id is not None or a.if_reset_id is not None or a.code or a.label_only:
             print("autofinish-run lander: wait takes --worktree W --on item --what <doc>#D<n>", file=sys.stderr)
             return 2
         return lander_wait(a.worktree, a.on, a.wait_what)
+    if (a.verb == "wake") != bool(a.code):
+        ap.error("--code goes with wake, and wake names one")
+    if a.verb == "wake" and a.reason and a.code != "pr-held":
+        ap.error("wake's --reason names a pr-held park's road, and only it")
+    if a.label_only and a.code != "hold-no-record":
+        ap.error("--label-only goes with wake --code hold-no-record")
+    if a.verb == "wake":
+        return lander_wake(a)
     if a.reset_id is not None or a.if_reset_id is not None:
         if (a.verb != "reset" or not re.fullmatch(r"[0-9a-f]{32}", a.reset_id or "")
                 or not re.fullmatch(r"none|[0-9a-f]{32}", a.if_reset_id or "") or a.aside):
@@ -9721,6 +9785,126 @@ def lander_cmd(argv):
         return 3
     print(said[-1] if said else "", file=sys.stderr if rc else sys.stdout)
     return rc
+
+
+WAKE_CODES = ("stuck-key", "pr-held", "hold-no-record")   # the HANDBACK_CODES whose cause this tool reads (tip-held: origin's)
+
+
+def hold_wake(primary, branch, h, reason=None, row=None):
+    """lander wake's pr-held verdict on hold record H, the key's in this host's lander.json: woken once it is gone, is
+    one the next road takes over (hold_over: an ended refinish or relaunch), or, given the parked road's REASON, is
+    that road's own unstarted record at the open PR's head (road_hold's put: the same record, waited on again), as
+    road_hold judges; holds while it stands; unknown when the branch has neither a worktree here nor its session's
+    ended run record to judge an ended hold by, or the PR's head does not read for a record of the road's own. ROW: the open PR's (state, row) lander_wake read."""
+    if not isinstance(h, dict):
+        print("woken: no road's hold on %s is recorded in %s" % (branch, lander_path()))
+        return 0
+    said = "%s at %s" % (h.get("reason") or "?", str(h.get("head") or "?")[:7])
+    if reason and h.get("reason") == reason and not h.get("started"):
+        # the build review's round 2: road_hold lets its own road through on this record, so the park must not hold
+        s, d = row or open_pr_row(argparse.Namespace(primary=primary, branch=branch))
+        head = (d.get("head") or {}).get("sha") if isinstance(d, dict) and isinstance(d.get("head"), dict) else None
+        if isinstance(s, Refusal) or not s or (d is not None and not head):
+            print("unknown: %s's hold (%s) is its road's own, and the PR's head did not read" % (branch, said))
+            return 4
+        if d is None or head == h.get("head"):
+            print("woken: %s's hold (%s) is its road's own, unstarted: road_hold waits on it again" % (branch, said))
+            return 0
+    wt = worktree_of(primary, branch)
+    if not wt and h.get("started") is True and h.get("reason") in ("refinish", "relaunch"):
+        # no worktree holds its state, so its session's run record alone judges it, as hold_over would in the fresh
+        # worktree a claim makes: the park would otherwise never wake (the build review's round 10)
+        sid, rec = h.get("session"), None
+        try:
+            if isinstance(sid, str) and sid and not hold_live(sid):
+                _, rec = run_record(sid, strict=True)
+        except (OSError, ValueError):
+            rec = None
+        if isinstance(rec, dict) and rec.get("ended"):
+            print("woken: %s's hold (%s) ended: the next road takes it over" % (branch, said))
+            return 0
+        print("unknown: %s's hold (%s) may have ended, and neither a worktree nor a run record here says so" % (branch, said))
+        return 4
+    try:
+        over = bool(wt) and hold_over(Tree(wt), h)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except a worktree that does not read keeps the hold
+        print("unknown: %s's hold (%s) not judged (%s: %s)" % (branch, said, type(x).__name__, x))
+        return 4
+    if over:
+        print("woken: %s's hold (%s) ended: the next road takes it over" % (branch, said))
+        return 0
+    print("holds: %s's hold (%s) stands in %s" % (branch, said, lander_path()))
+    return 3
+
+
+def lander_wake(a):
+    """`autofinish-run lander wake --repo R --branch B --code CODE` (or --worktree W): whether a hand-back park's cause
+    is gone (park-prevention S4), read-only, for dispatch-queue's sweep (its handback_woken), which runs it on the host
+    the park names. stuck-key: this host's lander.json key no longer `stuck` (reset, or set aside); pr-held: no other
+    road's hold record on the key in this host's lander.json, or one ended for the next road to take over (hold_over),
+    as road_hold refuses on that record, never on the label (the build review's round 1: a label off with its record
+    standing woke a park that parked again, a label left on an ended hold kept one for good); hold-no-record: a hold
+    record now stands on the key (road_hold refuses only while none does), or the branch's open pull request carries
+    no `lander-hold`, or none is open. For pr-held with a record and for hold-no-record, no open pull request or a draft
+    one is woken too, as road_hold lets a start through there before it reads a record or a label (the landing's build
+    review, round 4). --label-only (hold-no-record judged by a host other than the putter, whose store this is not):
+    the label alone, never this host's records (round 4). Exit 0 and `woken: …` once gone, 3 and
+    `holds: …` while it holds, 4 and `unknown: …` when it could not tell, 2 for usage."""
+    try:
+        primary, branch = lander_target(a)
+    except ValueError as e:
+        print("autofinish-run lander wake: %s" % e, file=sys.stderr)
+        return 2
+    key = lander_key(primary, branch)
+    try:
+        store = lander_read()
+    except StoreUnreadable as x:
+        print("unknown: %s does not read (%s)" % (lander_path(), x))
+        return 4
+    e = store.get(key)
+    if key in store and entry_problem(e):   # a stored null too, as lander_entry reads it: never an absent key
+        print("unknown: its entry in %s %s" % (lander_path(), entry_problem(e)))
+        return 4
+    if a.code == "hold-no-record" and not a.label_only and isinstance(e, dict) and isinstance(e.get("hold"), dict):
+        # road_hold refuses hold-no-record only while no record stands under the label: once one does (a person's
+        # `lander hold`), that record's own judgement takes over, pr-held included (the build review's fix round)
+        print("woken: a hold record now stands for %s in %s" % (branch, lander_path()))
+        return 0
+    if a.code == "stuck-key":
+        if isinstance(e, dict) and e.get("state") == "stuck":
+            print("holds: %s is stuck in %s" % (branch, lander_path()))
+            return 3
+        print("woken: %s is no longer stuck in %s" % (branch, lander_path()))
+        return 0
+    hold = e.get("hold") if isinstance(e, dict) and isinstance(e.get("hold"), dict) else None
+    if a.code == "pr-held" and not hold:
+        return hold_wake(primary, branch, None)   # no record: woken with no read
+    s, d = open_pr_row(argparse.Namespace(primary=primary, branch=branch))
+    if a.code == "pr-held" and isinstance(s, Refusal):
+        return hold_wake(primary, branch, hold, a.reason)   # the PR did not read: the record's own judgement, as before
+    if isinstance(s, Refusal):
+        print("unknown: %s" % s)
+        return 4
+    if not s:
+        print("woken: %s's origin is not on GitHub: road_hold holds no pull request" % branch)   # round 5
+        return 0
+    if d is None:
+        print("woken: %s has no open pull request" % branch)
+        return 0
+    if d.get("draft") is True:
+        print("woken: PR #%s is a draft, which road_hold lets through" % d["number"])
+        return 0
+    if a.code == "pr-held":
+        return hold_wake(primary, branch, hold, a.reason, row=(s, d))
+    labels = pr_labels(d)
+    if labels is None:
+        print("unknown: PR #%s's labels did not read" % d["number"])
+        return 4
+    if LANDER_HOLD in labels:
+        print("holds: PR #%s carries `%s`" % (d["number"], LANDER_HOLD))
+        return 3
+    print("woken: `%s` is off PR #%s" % (LANDER_HOLD, d["number"]))
+    return 0
 
 
 def wait_item_named(t, what):
@@ -10011,7 +10195,8 @@ def refuse(t, args, why):
     while a run may be live would race record()), and logged once an hour per branch (stuck-ships S1: a caller's
     loop wrote 20 lines every 120 s)."""
     if isinstance(why, Refusal):   # one line, its rc and marks kept: cold_prompt reads the last line as the whole reason
-        flat = Refusal(" ".join(why.split()), why.rc, why.same_tip, getattr(why, "for_tip", False))
+        flat = Refusal(" ".join(why.split()), why.rc, why.same_tip, getattr(why, "for_tip", False),
+                       getattr(why, "handback", None))
         flat.road = why.road
         why = flat
     else:

@@ -340,6 +340,17 @@ any other put is busy, a landing busy, a done job's key takes a new job with the
 one goes on as the same job (R6). Every ledger entry needs `keep`, which only code on LEDGER_PROTOCOL meets (R20). Nothing
 writes these fields until every live host reads LEDGER_PROTOCOL (ledger_ready, from fresh refs): S3 raised it.
 
+Hosts counted once, hand-backs bounded (S4 of docs/park-prevention-2026-12-06.md, its D3-B): a host or lost end spends
+the step's budget once per host (queue_blame's HOST_ONCE), every one still counted toward the ceiling of ten. A claimed landing
+autofinish-run hands back unstarted for a cause no host waits out names its code (HANDBACK_WAKES: a stuck lander key, a
+pull request another road holds, a hold with no record, a tip held): one repeating its code from one host (on one
+tip, bar HANDBACK_TIPLESS) skips that host 10 minutes, doubled up to 2 hours, and the fifth parks it (class `handback`) with the code's wake, which
+the sweep proves (handback_woken: the key reset, the hold lifted, the label gone; origin off the tip supersedes it) and a
+person's put, or a landing put of another tip where the cause is a tip's, brings in hand; the bounds are `limits` rows
+(HANDBACK_LIMITS), and a woken park counts afresh. A tip held is the claimer's own cause
+(HANDBACK_CLAIMER): its fifth holds that host off a week and parks only an entry pinned to it, so the putter lands it;
+where no host is left to claim it, the unclaimed park is that code's (unclaimed_sweep_op), woken as it is.
+
 Every caller settles (S3 of the same doc): each road that ends a lease or takes an entry off the queue sends a ledger
 entry a ledger word instead of `remove`, classed by what the queue itself knows (settle_op). A run's end with no proof
 yet (`ended`: S4 adds origin's) takes its holder's recorded --next, or parks the job built (`land`, its wake `landed`),
@@ -4631,6 +4642,73 @@ def landed_or_closed(repo, branch, tip="", gone=False, github=None, closed=True,
     return None
 
 
+def refused_card_then(op, r):
+    """The words a fire-path refusal's park card adds after the refusal's own (park_card's THEN): for a hand-back parked
+    at its bound (park-prevention S4) the wake that ends it, so the card says what the sweep waits for, never scanned or
+    cut with the refusal's text (the landing's build review, round 5); "" otherwise."""
+    wake = HANDBACK_WAKES.get(op.get("code")) if op.get("handback") and r == PARKED else None
+    return "; handed back at its bound, it wakes once %s" % HANDBACK_WAKE_SAID[wake] if wake else ""
+
+
+def handback_woken(e, h):
+    """Why parked job E's hand-back park (park-prevention S4) is woken at host H's sweep, or None: its code's wake proved
+    true. `tip-moved`: origin's branch is on another commit than the park's tip (a branch gone is park_spent's), read by
+    any host that holds the repo. `lander-reset` and `hold-gone`: autofinish-run's `lander wake` says the cause in the
+    putting host's lander.json is gone, read there alone (another host never reads it: autofinish-run's `sent`
+    claims), or that host retired, its store gone with it. `label-gone`: the same verb on the pull request's label,
+    judged by the host the park names, as park_spent judges. A read that does not answer keeps the park."""
+    pk = _as_dict(e.get("park"))
+    code, wake = pk.get("code"), pk.get("wake")
+    if pk.get("cls") != HANDBACK_CLS or code not in HANDBACK_WAKES or HANDBACK_WAKES[code] != wake:
+        return None
+    by = _low(pk.get("by"))
+    if wake in ("lander-reset", "hold-gone"):
+        if by not in ("", "-") and by in retired_hosts():
+            return "its host %s retired: its lander store went with it, and no other host's claim reads one" % by
+        if by != h.lower():
+            return None
+    elif wake == "label-gone" and by not in ("", "-", h.lower()) and by not in retired_hosts():
+        return None
+    repo = repo_path(e.get("repo") or "/nonexistent")
+    branch = str(e.get("branch") or "")
+    if not (repo / ".git").exists() or not BRANCH_OK.fullmatch(branch):
+        return None
+    if wake == "tip-moved":
+        tip = str(pk.get("tip") or e.get("tip") or "")
+        at = origin_tip(str(repo), branch)
+        return "origin's %s is at %s, off the held tip %s" % (branch, at[:7], tip[:7]) if at and tip and at != tip else None
+    # another host's label-gone judgement reads the label alone: its own lander.json is not the putter's store, and a
+    # stray hold record there proves nothing of the park (the landing's build review, round 4)
+    return lander_wake(str(repo), branch, code, finish_hold_reason(e) if code == "pr-held" else None,
+                       label_only=code == "hold-no-record" and by != h.lower())
+
+
+def finish_hold_reason(e):
+    """The hold finish E's start takes on its pull request (autofinish-run's start_hold_reason, for its own put): a
+    lander road's (`refinish`, else `relaunch`), a chain's `relaunch`, else None. lander wake reads a pr-held park's
+    own unstarted record at the PR's head as woken, as road_hold waits on it again (the build review's round 2)."""
+    f = _as_dict(e.get("finish"))
+    if f.get("by") == "lander":
+        return "refinish" if f.get("road") == "refinish" else "relaunch"
+    return "relaunch" if f.get("by") == "chain" else None
+
+
+def lander_wake(repo, branch, code, reason=None, label_only=False):
+    """autofinish-run's `lander wake` for CODE on REPO's BRANCH (REASON: a pr-held park's own road's hold; LABEL_ONLY:
+    a hold-no-record park another host judges, by the PR's label alone): its line
+    when it proves the cause gone (exit 0), else None (the cause holds, or it could not tell). Read-only: it reads
+    this host's lander.json and the pull request."""
+    try:
+        r = subprocess.run([sys.executable, str(HERE / "autofinish-run"), "lander", "wake", "--repo", repo,
+                            "--branch", branch, "--code", code, *(["--reason", reason] if reason else []),
+                            *(["--label-only"] if label_only else [])],
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    said = (r.stdout.strip().splitlines() or [""])[-1]
+    return said[:200] if r.returncode == 0 and said else None
+
+
 def ci_wake(e):
     """park-prevention S2 (R8): the `ci` wake of parked job E, a vendor build held on a CI with no verdict, proved by
     the required checks of its repo's main on the tip its end recorded: ("green", words) or ("red", words) once they
@@ -6161,6 +6239,44 @@ LANDING_MAX = 48 * 3600   # a launched head waits for its merge at most two days
 DIRTY_WAIT = 2 * SWEEP   # two sweeps: a conflicted landing gives `pr restack` its chance before it parks
 LAND_PARK_BOUND = 3600    # R18: how long an uncarded `ask` park or an unproved end's waits before _sweep cards it (S5: never built work)
 HISTORY_KEEP = 30        # attempts kept on the entry (the moves log holds the rest); a step parks at STEP_HARD
+# park-prevention S4 (R13): a landing handed back unstarted, by autofinish-run's claim_final, for a cause no host fixes by
+# waiting its turn. Each such hand-back names its code; one repeating its code from one host (on one tip, bar HANDBACK_TIPLESS) skips that host
+# the first bound, doubled per repeat up to the most, and the repeat that reaches the park count parks it with the
+# code's wake, which the sweep proves (handback_woken) or a put brings in hand (parked_put). Every cause is one host's
+# (the putting host's store, its own hold, the claimer's own stop record): another host's claim, which reads none of
+# them, starts the landing, so the wait is the refusing host's skip, never every host's (the build review's round 1).
+# 2,094 of the log's 4,153 claims that started nothing were these four, none of them backing off (the doc's census).
+#   code            its cause, on the claiming host                             its wake
+#   stuck-key       the putting host's lander.json key is `stuck`              lander-reset: the key no longer stuck
+#   pr-held         another lander road's hold record in the putting host's    hold-gone: that record lifted, or one
+#                   lander.json                                                 ended for the next road to take over
+#   hold-no-record  `lander-hold` on the pull request with no record (orphan)   label-gone: `lander-hold` off it
+#   tip-held        a refusal no wait fixes on this tip (chain_refusal's)       tip-moved: origin's branch off this tip
+HANDBACK_WAKES = {"stuck-key": "lander-reset", "pr-held": "hold-gone", "hold-no-record": "label-gone",
+                  "tip-held": "tip-moved"}
+# a pull request's hold, not a tip's: a new tip neither makes nor clears it, so its count outlasts the tip and a put of
+# another tip leaves its park (the build review's round 1: such a put would have run five more claims and parked again)
+HANDBACK_PR = ("pr-held", "hold-no-record")
+# every cause a new tip neither makes nor clears: the pull request's holds, and a stuck lander key, which is the
+# branch's (`<repo>/<branch>`), cleared by a reset or a person's start only (round 2); a stuck key's park still wakes on
+# a put from another host, whose claim reads its own store, never the stuck one (parked_put)
+HANDBACK_TIPLESS = HANDBACK_PR + ("stuck-key",)
+# a cause only the claimer meets: its own stop record on the tip, on a claim of another host's put (claim_final ends the
+# putter's own claim of it as final), so the putter may still start the tip. At the park count that host alone is held
+# off, as long as any wait (STEP_WAIT_MAX), and the entry parks only where it is pinned to that host: a fleet park held
+# the putter's landing, and its wake, the tip moving, never comes to a branch waiting to land (the build review's fix round)
+HANDBACK_CLAIMER = ("tip-held",)
+HANDBACK_SAID = {"stuck-key": "its lander key is stuck past the lander's caps",
+                 "pr-held": "another lander road holds its pull request",
+                 "hold-no-record": "its pull request carries `lander-hold` with no record",
+                 "tip-held": "a refusal no wait fixes holds this tip"}
+HANDBACK_WAKE_SAID = {"lander-reset": "its lander key is reset", "label-gone": "`lander-hold` is off its pull request",
+                      "hold-gone": "the other road's hold is lifted or ended", "tip-moved": "its branch moves off this tip"}
+HANDBACK_CLS = "handback"   # the park's class: a hand-back's, woken by its cause, never only by a person
+# the bounds, each a plain queue limit (R17; queue_blame.py's LIMIT_SPECS, `dispatch-queue limit`): the waits in seconds
+# (600 doubled up to 7200, R13's "from 10 minutes to 2 hours"), the count in hand-backs (the fifth parks)
+HANDBACK_LIMITS = {"wait": "wharf-runs/handback-wait", "wait_max": "wharf-runs/handback-wait-max",
+                   "park": "wharf-runs/handback-park"}
 LEDGER_FIELDS = ("job_id", "lease_n", "step", "step_since", "history", "park", "proof", "next", "replace",
                  "not_before", "nohost_since", "continue", "head", "heads", "pr", "launched_at", "done_at", "expiries")
 CLAIM_FIELDS = ("claimed_by", "claimed_at", "running_on", "job", "started", "recovery_request", "recovery_cancel")
@@ -6259,13 +6375,114 @@ def step_attempts(e):
 
 
 def step_counted(e):
-    """The attempts of this step that spend its budget (R12), bar one a breaker struck (S7: the host was the cause)."""
-    return [a for a in step_attempts(e) if a.get("cls") in STEP_COUNTED and not a.get("struck")]
+    """The attempts of this step that spend its budget (R12): queue_blame.counted, whose breaker unparks a job by the
+    same count, so a host's ends spend it once there and here alike (park-prevention S4, HOST_ONCE)."""
+    return queue_blame().counted(e)
+
+
+def budget_said(e):
+    """The listing's budget figures for ledger job E: the ends its budget counts (a host's once, park-prevention S4) and
+    every end toward the ceiling it parks at, so a job one host fails reads how near its park is (the build review)."""
+    return "%d of its budget spent (%d of %d ends)" % (len(step_counted(e)), len(step_failed(e)),
+                                                    queue_limit("wharf-runs/step-hard"))
 
 
 def step_failed(e):
     """Every counted failure of this step, struck or not: the hard ceiling's count. No arm fault (R12)."""
     return [a for a in step_attempts(e) if a.get("cls") in STEP_COUNTED]
+
+
+def handback_bounds():
+    """A hand-back's bounds (HANDBACK_LIMITS), read live where the hand-back's settle is built: the op carries them, so
+    a replay from the outbox judges by the bounds of its own time. A most below the first wait reads as the first wait,
+    said once: each row is bounded alone, and the doubling needs room (the build review's round 2)."""
+    got = {f: queue_limit(key) for f, key in HANDBACK_LIMITS.items()}
+    if got["wait_max"] < got["wait"]:
+        print("dispatch-queue: %s (%d s) is below %s (%d s): the most reads as the first wait" % (
+            HANDBACK_LIMITS["wait_max"], got["wait_max"], HANDBACK_LIMITS["wait"], got["wait"]), file=sys.stderr)
+        got["wait_max"] = got["wait"]
+    return got
+
+
+def handback_step(cur, op, code, t, host):
+    """The hand-back OP from HOST records on CUR, a settle's (park-prevention S4): None unless OP names a HANDBACK_WAKES
+    code with its bounds; else that host's count of the code, one more where its last was on the entry's tip (any tip
+    for a cause a new tip neither makes nor clears, HANDBACK_TIPLESS), else 1, kept in `handbacks` as {code: {host: {tip, n, at}}}, and the
+    bounds it is judged by (a field off the bounds' shape reads as its default). Per host, as each cause is one host's:
+    hand-backs from two hosts that each hold their own stop record never add up to a park (the build review's round 1)."""
+    b = op.get("handback")
+    if not isinstance(b, dict) or code not in HANDBACK_WAKES:
+        return None
+    tip, h = str(cur.get("tip") or ""), _low(host) or "-"
+    seen = {c: dict(v) for c, v in _as_dict(cur.get("handbacks")).items() if isinstance(v, dict)}
+    per = seen.setdefault(code, {})
+    was = _as_dict(per.get(h))
+    if was and handback_stale(cur, was):
+        was = {}
+    n = _whole(was.get("n")) + 1 if was and (code in HANDBACK_TIPLESS or was.get("tip") == tip) else 1
+    per[h] = {"tip": tip, "n": n, "at": t, "sess": str(cur.get("session") or "")}
+    cur["handbacks"] = seen
+    got = {f: _whole(b.get(f)) or queue_blame().LIMIT_SPECS[key][1] for f, key in HANDBACK_LIMITS.items()}
+    return dict(got, n=n, code=code, tip=tip, host=h)
+
+
+def handback_stale(cur, was):
+    """True when count WAS on CUR predates a run's start: a run's start ends the episode (fire_started and the sweep's
+    running repair drop the count), but a host still on older code starts or requeues a run without dropping it, so the
+    count is judged by what that code leaves too: a `started` or a requeue (`requeued_at`, a busy run handed back) after
+    the count, or a history row of a run under another session than the count's (the landing's build review, round 6:
+    the rollout's stale count, logbook handback-stale-count)."""
+    at = _num(was.get("at"))
+    if _num(cur.get("started")) > at or _num(cur.get("requeued_at")) > at:
+        return True
+    sess = str(was.get("sess") or "")
+    return any(isinstance(r, dict) and r.get("session") and r.get("session") != sess and _num(r.get("at")) > at
+               for r in history_of(cur))
+
+
+def person_finish(e):
+    """True when put E is a person's own attended landing (FINISH_PERSON, not unattended): the queued road's word for
+    a put that replaces a queued finish of its own tip, and a hand-back park's wake in hand (park-prevention S4)."""
+    return e.get("kind") == FINISH and _as_dict(e.get("finish")).get("by") in FINISH_PERSON and not e.get("unattended")
+
+
+def handback_in_hand(park, cur, new):
+    """True when landing put NEW wakes CUR's hand-back PARK in hand (park-prevention S4): a person's own attended
+    landing (override or typed: their word, as a person's start runs past a stuck key and a typed one resets it, the
+    build review's round 1), or a put that leaves the cause behind (handback_put_wakes)."""
+    return (park.get("cls") == HANDBACK_CLS and new.get("kind") == FINISH and cur.get("kind") == FINISH
+            and bool(person_finish(new) or handback_put_wakes(park, cur, new)))
+
+
+def handback_carry(park, cur, new, person):
+    """Landing put NEW over CUR's PARK of another cause (S8's converted final refusal, which never started: a start
+    drops the count) keeps the hand-backs before it, as a put over its tombstone did; handback_step judges each per tip
+    (park-prevention S4, the build review's fix round). A woken hand-back park counts afresh; a person's word clears it."""
+    hbs = _as_dict(cur.get("handbacks"))
+    if hbs and new.get("kind") == FINISH and cur.get("kind") == FINISH and park.get("cls") != HANDBACK_CLS \
+            and not person and not person_finish(new):
+        new["handbacks"] = copy.deepcopy(hbs)
+
+
+def handback_clear(new, cur):
+    """A person's attended landing NEW over CUR (person_finish: by override or typed): their word, so CUR's hand-back
+    count goes, and with it each host skip no newer than that host's last hand-back (a typed or --merge start also
+    resets a stuck key; an override start runs past it, as a person's start reads no stuck state): the build review's
+    round 1, where a typed /finish waited out a backoff no person asked for."""
+    last = {}
+    for per in _as_dict(cur.get("handbacks")).values():
+        for h, r in _as_dict(per).items():
+            last[_low(h)] = max(last.get(_low(h), 0), _num(_as_dict(r).get("at")))
+    new.pop("handbacks", None)
+    rb, ru = dict(_as_dict(new.get("refused_by"))), dict(_as_dict(new.get("refused_until")))
+    for x in [x for x in rb if _low(x) in last and _num(rb[x]) <= last[_low(x)]]:
+        rb.pop(x, None)
+        ru.pop(x, None)
+    for f, m in (("refused_by", rb), ("refused_until", ru)):
+        if m:
+            new[f] = m
+        else:
+            new.pop(f, None)
 
 
 def ledger_lease(cur, op):
@@ -6302,7 +6519,7 @@ def ledger_restart(cur, person):
     for f in ("park", "not_before", "nohost_since", "continue", "refused_by", "refused_until", "failed_on", "host_fails",
               "wf_refused", "outcome", "died_n", "gate", "ended_at", "end_why", "vendor_snapshot", "vendor_snapshot_completion",
               "head", "heads", "pr", "launched_at", "finish_session", "finish_result_session", "line", "ran_on",
-              *VENDOR_WAIT_FIELDS):   # the next run owns its end
+              "handbacks", *VENDOR_WAIT_FIELDS):   # the next run owns its end; a woken hand-back counts afresh (S4)
         cur.pop(f, None)
     if person:
         cur["step_since"] = next_i(cur)
@@ -6316,7 +6533,7 @@ def step_fresh(cur):
     hand-backs and sign-out re-puts say nothing of it (the sweep's queue-stuck card reads attempts)."""
     cur["attempts"] = 0
     for f in ("last_refusal", "login_requeues", "handed_back_at", "prefer_off", "prefer_why", "requeued_from",
-              "requeued_at", "retired_back_at", "recovery_ack", "expiries"):
+              "requeued_at", "retired_back_at", "recovery_ack", "expiries", "handbacks"):
         cur.pop(f, None)
 
 
@@ -6331,17 +6548,31 @@ def settle_class(op):
     return cls if cls in SETTLE_CLASSES else "unknown"
 
 
+def finish_tip_moved(new, cur):
+    """A landing NEW of another tip over the finish CUR: fresh, as apply_op's fresh_tip makes it. parked_put reads it
+    for a put over a finish's park (a hand-back park's tip-moved wake, park-prevention S4), so the old tip's expiries
+    never count toward the new tip's step-expiries (the landing review, 2026-12-20)."""
+    return new.get("kind") == cur.get("kind") == FINISH and bool(new.get("tip")) and new.get("tip") != cur.get("tip")
+
+
 def ledger_carry(new, cur, op, fresh=False):
     """A put NEW over the queued ledger entry CUR is the same job going on: its id, lease number, step and history kept,
     its waits too, unless it is a person's word (R6: no put clears a park, restarts a budget or lowers a lease number).
     FRESH, a put of another kind or another tip (apply_op's fresh_tip): the old step's waits say nothing of it, so its
     backoff, its cut run's continue and its host skips stay behind, as today's queued road drops refused_by for it."""
-    for f in ("job_id", "step", "step_since", "history", "not_before", "continue", "next", "replace", "expiries"):
+    for f in ("job_id", "step", "step_since", "history", "not_before", "continue", "next", "replace", "expiries",
+              "handbacks"):
         if f in ("replace", "next") and (op.get("replace") or op.get("person")):
             # a person's newer put is the newer word: an older waiting --replace, or an earlier holder's recorded --next,
             # never rides on into it (that --next would run as the person's step 2)
             continue
-        if fresh and f in ("not_before", "continue", "expiries"):
+        if fresh and f in ("not_before", "continue", "expiries", "handbacks"):
+            # (park-prevention S4) a hand-back's count is of one tip: another tip's put starts it afresh, bar a cause
+            # that outlasts a tip (HANDBACK_TIPLESS), never over a run that started (it ended the episode: round 2)
+            pr = {c: v for c, v in _as_dict(cur.get(f)).items() if c in HANDBACK_TIPLESS} if f == "handbacks" else None
+            if pr and new.get("kind") == FINISH and cur.get("kind") == FINISH \
+                    and not (cur.get("state") == "ended" and cur.get("started")):
+                new[f] = pr
             continue
         if f in cur:
             new[f] = cur[f]   # a recorded next step or a person's waiting --replace rides on with the job (ledger.py)
@@ -6368,6 +6599,8 @@ def ledger_carry(new, cur, op, fresh=False):
                 m[h] = max(_num(v), _num(m.get(h)))
             if m:
                 new[f] = m
+    if person_finish(new) and cur.get("kind") == FINISH:
+        handback_clear(new, cur)
     new["needs"] = keep_needs(new.get("needs"))
     if op.get("person"):
         ledger_restart(new, True)
@@ -6389,6 +6622,18 @@ def done_hold(new, cur):
             new["prefer"] = _low(cur["running_on"])
 
 
+def handback_put_wakes(park, cur, new):
+    """True when the landing put NEW over CUR, parked by a hand-back (PARK), leaves its cause behind (park-prevention
+    S4): another tip, for a tip's cause (tip-held); another host, for a stuck key, as that host's claim reads its own
+    lander store; never for a pull request's hold, which no put lifts (HANDBACK_TIPLESS; the build review's round 2)."""
+    code = park.get("code")
+    if code == "stuck-key":
+        frm = _low(new.get("from"))
+        return bool(frm) and frm != _low(park.get("by"))
+    return code not in HANDBACK_TIPLESS and bool(new.get("tip")) \
+        and new.get("tip") != (park.get("tip") or cur.get("tip"))
+
+
 def _done_held_park(cur, tip):
     """queue_holds' done_held_park, one home for the done road's transient words; an unloadable reader takes nothing."""
     if str(HERE) not in sys.path:
@@ -6398,6 +6643,61 @@ def _done_held_park(cur, tip):
     except (ImportError, SyntaxError, OSError):   # no reader: the park stays a person's, as before the road
         return False
     return done_held_park(cur, tip)
+
+
+def park_live_on(cur):
+    """(host, seen): the host a run of the branch is live on at CUR's hand-back park (park-prevention S4, `live_on`) and
+    that run's last sighting (its start or the park, or the entry's `seen_at`, which that host's sweep writes each pass
+    while the run lives, as it does a queued entry's), or (None, 0). Every road that frees such a park (a waking put, a
+    proof, a cancel) keeps that hold as the queued entry's `running_on` was kept before the park, its sighting riding
+    with it so retire's floor bounds it (done_hold); a retirement clears it (retirement_ops), and the fleet refuses a
+    retired host's word that would set it (fleet_changes; the build review's fresh loop, rounds 2 and 3)."""
+    pk = park_of(cur) if cur.get("state") == PARKED else {}
+    if not pk.get("live_on"):
+        return None, 0
+    return pk["live_on"], max(_whole(pk.get("live_at")) or _whole(pk.get("at")), _whole(cur.get("seen_at")))
+
+
+def park_live_held(cur, held):
+    """HELD, or CUR's hand-back park's live host (park_live_on), its sighting stamped on CUR so retire's floor bounds the
+    hold done_hold copies: what prove and cancel keep of a park, as of a queued entry (the build review's fresh loop)."""
+    live, seen = park_live_on(cur)
+    if live:
+        cur["seen_at"] = max(_whole(cur.get("seen_at")), seen)
+    return live or held
+
+
+def park_unlive(cur):
+    """CUR's park without its live host (park_live_on): the run it held for ended there, or the host retired."""
+    return {f: v for f, v in park_of(cur).items() if f not in ("live_on", "live_at")}
+
+
+def handback_keep_held(new, cur, replace=False, place=True):
+    """A put NEW waking CUR's hand-back park (park-prevention S4), a person's too, a build's as well as a landing's,
+    keeps CUR's held pin (that host's worktree holds what origin lacks) and a diverged copy's hold, as the same put over
+    the queued entry did before the park (apply_op's queued road, S12): the park never drops held work (the landing's
+    build review, rounds 5 and 10), nor the host a run of the branch is live on (`live_on`), whose sweep frees it once
+    that run is over, while that sighting is within retire's floor of the put, as done_hold judges a done job's; and, for
+    a finish over the parked finish (PLACE) bar a --replace, its place and its better rank, which that road keeps too
+    (the build review's fresh loop, rounds 2 and 3)."""
+    if place and not replace:
+        if _whole(cur.get("queued_at")) and _whole(new.get("queued_at")):
+            new["queued_at"] = min(_whole(cur["queued_at"]), _whole(new["queued_at"]))
+        if RANKS.get(cur.get("priority") or "normal", 2) < RANKS.get(new.get("priority") or "normal", 2):
+            new["priority"] = cur["priority"]   # a finish's rank is its priority alone (finish_bad): no flags to carry
+    live, seen = park_live_on(cur)
+    put_at = _num(new.get("put_at") or new.get("queued_at"))
+    if live and not new.get("running_on") and (not put_at or put_at - seen < queue_limit("wharf-runs/retire-floor")):
+        new["running_on"] = live
+        new["seen_at"] = max(_whole(new.get("seen_at")), seen)
+    if not new.get("host") and cur.get("host") and cur.get("pinned_why") and not cur.get("pin_kind"):
+        new.update(host=cur["host"], pinned_why=cur["pinned_why"], prefer="")
+    if str(cur.get("pinned_why") or "").startswith("diverged work:") and cur.get("host") \
+            and not str(new.get("pinned_why") or "").startswith("diverged work:") \
+            and (not new.get("host") or new["host"].lower() == cur["host"].lower()):
+        new.update(host=cur["host"], pinned_why=cur["pinned_why"], prefer="")
+        if cur.get("pin_kind") and not new.get("pin_kind"):
+            new.update(pin_kind=cur["pin_kind"], **({"pin_why": cur["pin_why"]} if cur.get("pin_why") else {}))
 
 
 UNPARKED = ("unparked",)   # ledger_put's word to apply_op: the park is cleared, the put goes on as over a queued entry
@@ -6508,6 +6808,19 @@ def rebuild_put(cur, new, op):
     return bool(op.get(PERSON_REPLACE)) and new.get("kind") != FINISH and cur.get("kind") != FINISH and shown_built(cur)
 
 
+def parked_work_held_on(cur, park):
+    """The host holding parked job CUR's work that origin lacks, or None: a held pin (a dead run's worktree there,
+    park_budget, or a typed pin's "diverged work:" hold, which drop_held keeps beside the typed pin), else a vendor
+    snapshot never published, on the host that ran it (parked_put's person's finish; split out of it to keep it short)."""
+    snap = cur.get("vendor_snapshot")
+    why = str(cur.get("pinned_why") or "")
+    held = cur.get("host") if why and (not cur.get("pin_kind") or why.startswith("diverged work:")) else None
+    if not held and isinstance(snap, dict) and not snap.get("consumed") and not snap.get("pushed"):
+        held = cur.get("running_on") or cur.get("ran_on") or (park.get("by") if park.get("by") not in (None, "", "-")
+                                                               else None) or "its-builder"
+    return held
+
+
 def parked_put(entries, k, cur, new, op):
     """ledger_put's answer for the put NEW over CUR, a parked job (R6): only a person's put or the park's own wake clears
     it (a built park's wake is its landing's put, S3), never one replayed from before the park; a non-person landing
@@ -6525,6 +6838,7 @@ def parked_put(entries, k, cur, new, op):
         # S3: a built park is taken by its landing's put, at the tip it built where one was read (S2's build review):
         # the park's own wake, `landed`, which autofinish-run's put does not name; S4 adds origin's proof to the park
         wake = park.get("wake")
+    wake = park.get("wake") if handback_in_hand(park, cur, new) else wake
     # the lander's done road (lander-done-builds): a build whose loop ended held for a transient reason ("main moved
     # twice") parks `review-held` and is carded; its `--by lander --road done` finish at the park's tip, which judged the
     # loop done on that tip, takes it as a built park's landing takes its own (queue_holds' done_held_park)
@@ -6567,14 +6881,11 @@ def parked_put(entries, k, cur, new, op):
         # reached the built and finish parks here (the landing review's round 1).
         # A put from the host that holds it lands that worktree's tip, which autofinish-run pushed before the put
         # (and enqueue's held_here keeps the finish there): only another host's held work stays
-        snap = cur.get("vendor_snapshot")
-        why = str(cur.get("pinned_why") or "")
-        held = cur.get("host") if why and (not cur.get("pin_kind") or why.startswith("diverged work:")) else None
-        if not held and isinstance(snap, dict) and not snap.get("consumed") and not snap.get("pushed"):
-            held = cur.get("running_on") or cur.get("ran_on") or (park.get("by") if park.get("by") not in (None, "", "-")
-                                                                   else None) or "its-builder"
+        held = parked_work_held_on(cur, park)
         if held and _low(held) != _low(new.get("from")):
             return False, "busy parked: %s (its work is held on %s, which origin lacks)" % (park.get("reason"), held)
+    if park.get("cls") == HANDBACK_CLS:
+        handback_keep_held(new, cur, replace=bool(op.get("replace")), place=new.get("kind") == cur.get("kind") == FINISH)
     if new.get("kind") != FINISH and built_park(cur) and not rebuild and not op.get("answer") \
             and not (wake and wake == park.get("wake")):
         # built-park-landing (2026-12-10): a built park (its build ended clean; `launch-declined` and `no-handover` are
@@ -6591,7 +6902,7 @@ def parked_put(entries, k, cur, new, op):
         # keeps (its held pin, `after`, a better rank, its place; ledger.py keeps the parked entry); apply_op runs
         # today's queued road over the entry read as queued, then ledger_carry
         return UNPARKED
-    ledger_carry(new, cur, op)
+    ledger_carry(new, cur, op, fresh=finish_tip_moved(new, cur))
     if (new.get("kind") == FINISH) != (cur.get("kind") == FINISH):
         # the landing of a built job (its park's `landed` wake, or a person): a step of its own, as ledger_to_finish
         # makes it, never the build step's spent budget
@@ -6603,6 +6914,7 @@ def parked_put(entries, k, cur, new, op):
             new["queued_at"] = min(_num(new.get("queued_at")) or now(), _num(cur["queued_at"]))
     else:
         ledger_restart(new, person)
+    handback_carry(park, cur, new, person)
     if new.get("kind") == FINISH and cur.get("kind") == FINISH and new.get("tip") == cur.get("tip") and cur.get("died_n"):
         new["died_n"] = cur["died_n"]
     new["step"] = (_whole(cur.get("step")) or 1) + (new.get("kind") != cur.get("kind"))
@@ -6750,6 +7062,9 @@ def ledger_start_op(cur, op):
         return False, "moved"
     t = _whole(op.get("at")) or now()
     cur.update(state="running", session=op.get("session") or "", started=t, seen_at=t)
+    # park-prevention S4: a run started, so the hand-backs before it repeat nothing a later claim meets: the episode
+    # ends here, whatever road ends the run (a requeue, a tombstone)
+    cur.pop("handbacks", None)
     return True, "running"
 
 
@@ -7440,6 +7755,10 @@ def _settle_finish_tombstone(
     blame = scls is not None and scls != "unknown"
     was_trial = _pre_settle_trial(k, cur, a, scls) if blame else None
     settle_fields(cur, op)
+    # park-prevention S4: a run that started and ended leaves no hand-backs (its start dropped them, fire_started); a
+    # final refusal that never started keeps its count, as its cause is unchanged (the build review's narrow round)
+    if cur.get("started"):
+        cur.pop("handbacks", None)
     if "pr" in _as_dict(op.get("fields")):
         # a LEDGER_FIELDS name the tombstone's `finished` word writes, as today's did (S3's review)
         if op["fields"]["pr"] is None:
@@ -7450,6 +7769,48 @@ def _settle_finish_tombstone(
     if blame:
         _apply_round_settle(entries, k, cur, a, t, "set", was_trial)
     return True, "set"
+
+
+def settle_wait(cur, op, code, t, host):
+    """_ledger_settle_after's `wait` end: CUR queued again with no budget spent, until OP's `until`; a hand-back's
+    (handback_step, park-prevention S4) skips its host, doubling, and at the park count parks with its code's wake."""
+    hb = handback_step(cur, op, code, t, host)
+    # a claimer's own cause (HANDBACK_CLAIMER) on an entry not pinned to it: the count holds that host off, never the
+    # fleet, as the putter's claim judges its own record (the build review's fix round)
+    held_off = bool(hb) and code in HANDBACK_CLAIMER and hb["host"] != "-" and _low(cur.get("host")) != hb["host"]
+    if hb and hb["n"] >= hb["park"] and not held_off:
+        # park-prevention S4 (R13): one host's park-count-th hand-back of one code parks with that code's wake,
+        # which the sweep proves; the step's budget is untouched (a wait spends none)
+        ledger_park(cur, t, "handed back %d times on %s: %s; it wakes once %s" % (
+            hb["n"], hb["tip"][:7] or "its tip", HANDBACK_SAID[code], HANDBACK_WAKE_SAID[HANDBACK_WAKES[code]]),
+            HANDBACK_CLS, code, host, wake=HANDBACK_WAKES[code], why=op.get("park_why"))
+        cur["park"]["tip"] = hb["tip"]
+        if op.get("keep_on"):
+            cur["park"]["live_on"] = op["keep_on"]   # a run of the branch is live there: a put that wakes it keeps that hold
+        settle_fields(cur, op, claim=False)
+        return True, PARKED
+    cur.update(state="queued")
+    settle_fields(cur, op, claim=False)   # a vendor limit's words, freed fields and own-host skip (S5); claim kept free
+    attempt_refund(cur, op)
+    if op.get("keep_on"):
+        cur["running_on"] = op["keep_on"]
+    if _whole(op.get("until")) > t:
+        cur["not_before"] = min(_whole(op.get("until")), t + STEP_WAIT_MAX)
+    if hb:
+        # its wait doubles per repeat of its code from this host (on this tip, bar HANDBACK_TIPLESS) up to the most:
+        # that host's skip, as the cause is that host's (HANDBACK_WAKES) and another host's claim would start it; a pinned
+        # entry's only host waits it out alike (prefer_wait releases a preference it skips). An end naming no host
+        # waits every host instead (the build review's round 1: every host's wait held hosts that could land it)
+        until = t + min(hb["wait"] * 2 ** (hb["n"] - 1), hb["wait_max"])
+        if held_off and hb["n"] >= hb["park"]:
+            until = t + STEP_WAIT_MAX   # that host's park: as long as any wait, its tip held; a new tip's put drops it
+        if hb["host"] == "-":
+            cur["not_before"] = max(_whole(cur.get("not_before")), until)
+        else:
+            rb, ru = dict(_as_dict(cur.get("refused_by"))), dict(_as_dict(cur.get("refused_until")))
+            rb[host], ru[host] = t, until
+            cur.update(refused_by=rb, refused_until=ru)
+    return True, "queued"
 
 
 def _ledger_settle_after(
@@ -7499,14 +7860,7 @@ def _ledger_settle_after(
                 event("cap-park-claude-failed", key=k, job_id=cur.get("job_id"), why="%s: %s" % (type(x).__name__, x))
         return True, PARKED
     if cls == "wait":
-        cur.update(state="queued")
-        settle_fields(cur, op, claim=False)   # a vendor limit's words, freed fields and own-host skip (S5); claim kept free
-        attempt_refund(cur, op)
-        if op.get("keep_on"):
-            cur["running_on"] = op["keep_on"]
-        if _whole(op.get("until")) > t:
-            cur["not_before"] = min(_whole(op.get("until")), t + STEP_WAIT_MAX)
-        return True, "queued"
+        return settle_wait(cur, op, code, t, a["host"])
     if cls == "job":
         # park-prevention S2: the park keeps the refusal's sentence, scanned, where it kept only its code
         said = op.get("park_why")
@@ -7652,7 +8006,8 @@ def ledger_op(entries, k, cur, op):
                     op.get("by"), wake="lander")
         return True, PARKED
     if kind == "branch-gone":
-        if st not in (PARKED, "queued") or cur.get("running_on"):
+        # a hand-back park's live host (park-prevention S4) is a run of the branch as a queued entry's running_on is
+        if st not in (PARKED, "queued") or cur.get("running_on") or park_live_on(cur)[0]:
             return False, "not idle"
         if park_of(cur).get("code") == "branch-gone":
             return False, "parked already"
@@ -7682,7 +8037,8 @@ def ledger_op(entries, k, cur, op):
             ledger_park(cur, t, "landed at a head its landing did not ready", "person", "head moved", op.get("by"))
             return True, PARKED
         # a queued job held to a run the ledger kept it behind keeps that hold, as cancel does: the run may still be live
-        held = cur.get("running_on") if cur.get("state") == "queued" else None
+        # so does a hand-back park's live host (park_live_held: its tip-moved wake's proof, park-prevention S4)
+        held = park_live_held(cur, cur.get("running_on") if cur.get("state") == "queued" else None)
         ledger_free(cur)
         nxt = cur.pop("next", None)
         if isinstance(nxt, dict) and road == "landed":
@@ -7704,7 +8060,7 @@ def ledger_op(entries, k, cur, op):
             return False, "refused: a person, or the session that put it"
         live = dict(cur) if cur.get("state") in LIVE else None
         # a queued job held to a run the ledger kept it behind (a done job's, a replacement's): that run may still be live
-        held = cur.get("running_on") if cur.get("state") == "queued" else None
+        held = park_live_held(cur, cur.get("running_on") if cur.get("state") == "queued" else None)   # or a park's (S4)
         if live:
             _pre_settle_trial(k, live, _attempt(cur, op, "cancelled", "wait", "cancelled", t), "wait")
             if _ROUND_BLAME[0] is not None:
@@ -7777,6 +8133,10 @@ def ledger_unpark(cur, op, st, t):
         # an answer's wake is no CI resume, so an earlier CI wake's resume word goes (its count stays the step's)
         for f in ("vendor_wake",) + (("woke_n",) if op.get("person") else ()):
             cur.pop(f, None)
+        if not op.get("person") and op.get("wake") in HANDBACK_WAKES.values():
+            # park-prevention S4: a hand-back wake proved its cause gone; the claims that handed back were never runs,
+            # so no queue-stuck count carries past it (the landing's build review, round 4)
+            step_fresh(cur)
     if op.get("person"):
         # Like a person's put over a park, this answer starts afresh: earlier refusals cannot card the new word
         # as queue-stuck, and its place and put grace start at the answer, including on outbox replay.
@@ -7793,7 +8153,11 @@ def ledger_unpark(cur, op, st, t):
         cur["wip_step"] = False
         if cur.get("kind") != FINISH:
             cur.pop("tip", None)   # a later built park would refuse its landing's put at the new tip; a finish's is its job
-    died_n = cur.get("died_n") if op.get("person") and cur.get("kind") == FINISH else None
+    # park-prevention S4: a hand-back wake queues the same tip again, so its deaths still count toward DIED_MAX, as
+    # parked_put keeps them for a same-tip finish (the landing's build review, fix round 2); a person's answer keeps
+    # them alike
+    died_n = cur.get("died_n") if cur.get("kind") == FINISH and (
+        op.get("person") or op.get("wake") in HANDBACK_WAKES.values()) else None
     cur.pop("wake_carded", None)
     cur.pop("land_put", None)   # the lander's put marked the park a person's word just cleared (park-prevention S5, D4-C)
     ledger_restart(cur, bool(op.get("person")))
@@ -7803,6 +8167,10 @@ def ledger_unpark(cur, op, st, t):
         cur["died_n"] = died_n   # the same tip, as parked_put keeps it: the sweep never retries a crashing tip by itself
     ledger_free(cur)
     cur["state"] = "queued"
+    if op.get("keep_on"):
+        # park-prevention S4: a hand-back park woken where a run of the branch is live (a person's own start reset
+        # its key): held to that host, as a queued settle keeps keep_on, so no host starts the branch beside it
+        cur["running_on"] = op["keep_on"]
     return True, "queued"
 
 
@@ -8971,6 +9339,14 @@ def retirement_ops(entries, h, record):
                 ops.append({"op": "remove", "key": k, "migration": e.get("id"), "why": why, "cond": cond})
             freed.append((k, dict(e)))
             continue
+        if st == PARKED and ledger(e) and _low(park_of(e).get("live_on")) == h:
+            # park-prevention S4: a hand-back park keeps the host a run of the branch was live on (`live_on`), which a
+            # waking put, a proof or a cancel makes the branch's hold; that host retired, the hold goes, as a done job's
+            # below (a woken job would be claimable by no host; the build review's fresh loop, round 2)
+            ops.append({"op": "set", "key": k, "fields": {"park": park_unlive(e)},
+                        "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(e.get("park"))},
+                        "why": "host %s retired: %s" % (h, record["why"])})
+            continue
         if on == h and ledger(e) and ledger_state(e) == DONE and e.get("running_on"):
             # queue-no-eat S2: a done job keeps its cancelled run's host so no other host starts the branch beside it;
             # that host retired, the hold goes (a new job of the branch would copy it and be claimable by no host)
@@ -9022,8 +9398,16 @@ def queue_seen(entries, h, t=None):
     return any((_low(e.get("running_on") or e.get("claimed_by")) == h
                 and (e.get("state") in LIVE or (e.get("state") == "queued" and e.get("running_on")))
                 and t - max(_num(e.get("seen_at")), _num(e.get("claimed_at"))) < floor)
+               or _park_live_seen(e, h, t, floor)
                or _attempt_seen(e, h, t)
                for e in (entries or {}).values() if isinstance(e, dict))
+
+
+def _park_live_seen(e, h, t, floor):
+    """park-prevention S4: a hand-back park's live host (park_live_on) stands for the queued entry's running_on, which
+    queue_seen counted before the park: its sighting within FLOOR holds retire off as that did (fix round 2)."""
+    host, seen = park_live_on(e)
+    return bool(host) and _low(host) == h and t - seen < floor
 
 
 def retirement_recent(entries, h):
@@ -9218,7 +9602,10 @@ def fleet_changes(entries, ops, retirements, receipts=(), moves=None):
         if kind == "put" and _low((op.get("entry") or {}).get("running_on")) in retired:
             res.append((False, "retired host holds its branch"))
             continue
-        if kind == "set" and _low((op.get("fields") or {}).get("running_on")) in retired:
+        if kind == "set" and (_low((op.get("fields") or {}).get("running_on")) in retired
+                              or _low(_as_dict((op.get("fields") or {}).get("park")).get("live_on")) in retired):
+            # a hand-back park's `live_on` stands for the queued entry's running_on (park_live_on): a retired host's late
+            # `started` word sets neither (the build review's fresh loop, round 3)
             res.append((False, "retired host holds its branch"))
             continue
         got, gone = apply_changes(entries, [op], moves)
@@ -10075,6 +10462,9 @@ def flush(fleet, ready=(), replay=False):
             # park-prevention S2's landing review: a sweep's wake the outbox held is said once its replay landed
             event("parked-woke", key="%s:%s" % (getattr(fleet, "name", "fleet"), op.get("key")), host=host_name(),
                   wake=op.get("wake"), verdict=op.get("verdict"), why=op.get("why"), replayed=True)
+        if op.get("handback_woke") and r in ("queued", DONE):   # park-prevention S4's, likewise
+            event("handback-woken", key="%s:%s" % (getattr(fleet, "name", "fleet"), op.get("key")), host=host_name(),
+                  code=op["handback_woke"][0], wake=op["handback_woke"][1], why=op.get("why"), replayed=True)
         if isinstance(r, str) and finish_in_hand(op, r):
             p.unlink(missing_ok=True)
             continue
@@ -17350,14 +17740,15 @@ def retired_why(h, why):
     return why if why.startswith("host %s retired" % h) else "host %s retired: %s" % (h, why)
 
 
-def park_card(s, k, e, h, why, at, code=None, force=False):
+def park_card(s, k, e, h, why, at, code=None, force=False, then=""):
     """The one logbook card for ledger job E of store S parked on host H (R18; S3): marked by its job and the park's
     time, so a later park of the same job after a wake is said again. Built work (shown_built's parks) is never carded:
     it is shown as built, and its landing or its pull request's close (unmerged) ends it; a gone branch re-parks it
     `branch-gone`, a person's, which is carded (park-prevention S5, D4-B kept by D4-C: queue-no-eat R18 narrowed for this park
     alone; past the bound the lander puts its landing instead, land_put_step).
     park-prevention S2 (R6, R16): the card says the park's code and its sentence, scanned as a park's is, so a card
-    never carries what the park may not. CODE, where a caller gives it, is the new park's (E may be the entry before)."""
+    never carries what the park may not. CODE, where a caller gives it, is the new park's (E may be the entry before).
+    THEN: fixed words of the queue's own, after the scanned text (S4's wake)."""
     unread = False
     if ledger(e):
         # Settlement callers hold the entry from before their write: its park (and answer timestamp) is absent.
@@ -17377,7 +17768,7 @@ def park_card(s, k, e, h, why, at, code=None, force=False):
     if not force and shown_built(e) and (code or park_of(e).get("code")) in LAND_PARKS:
         return   # built work is shown as built, never carded (S5), bar a retired park host's (force)
     code = code or _as_dict(e.get("park")).get("code") or ""
-    text = hold_mod().park_why(why, code or "parked", limit=300)
+    text = hold_mod().park_why(why, code or "parked", limit=max(80, 300 - len(then))) + then
     mark = park_mark(e, at) + (" unread" if unread else "")   # a later read pass of the same park still says its answers
     if unread and _as_dict(e.get("park")).get("at"):
         e = dict(e, park={f: v for f, v in e["park"].items() if f != "at"})   # no time, no answer commands
@@ -18688,6 +19079,14 @@ def sweep_canaries(ctx: Any, h: str) -> None:
                 event("canary-unread", store=s.name, host=h, breaker="%s|%s" % (bh, bk), why=str(x)[:200])
 
 
+def tip_held_off(e: dict[str, Any], t: int) -> set[str]:
+    """The hosts whose own hand-back of E's tip (HANDBACK_CLAIMER's `tip-held`, park-prevention S4) holds them off it
+    now: the skip that hand-back set, never a later one's for another cause (its `refused_by` is another time)."""
+    per, rb = _as_dict(_as_dict(e.get("handbacks")).get("tip-held")), _as_dict(e.get("refused_by"))
+    return {_low(x) for x, was in per.items() if _as_dict(was).get("tip") == str(e.get("tip") or "")
+            and _num(rb.get(x)) == _num(_as_dict(was).get("at")) and refusal_active(e, x, t)}
+
+
 def unclaimed_sweep_op(
     s: Any, k: str, e: dict[str, Any], h: str, t: int, why_h: Optional[str], torn: bool,
     st_blame: dict[str, Any], s_retired: set[str],
@@ -18710,6 +19109,7 @@ def unclaimed_sweep_op(
     fref = floor_refusal(e)
     div = str(e.get("pinned_why") or "") if str(e.get("pinned_why") or "").startswith("diverged work:") else ""
     reasons: dict[str, str] = {}
+    tip_held = tip_held_off(e, t)
     # the landing floor (a typed low finish waits for a raise) and a diverged copy (its own card) are holds with their
     # own release roads, never "no host may claim": they run no unclaimed clock (S7's landing review, round 2)
     can_claim = bool(fref or div)
@@ -18720,7 +19120,7 @@ def unclaimed_sweep_op(
               else (inelig_said(e, x) or eligibility(e, x, feats) or "its own sweep says it may not") if (x != h and e.get("inelig_" + x))
               else eligibility(e, x, feats) if (x != h and eligibility(e, x, feats)
                                                 and (e.get("host") or age >= SILENT_SWEEPS * SWEEP))
-              else "refused until retry time" if refusal_active(e, x, t)
+              else (HANDBACK_SAID["tip-held"] if x in tip_held else "refused until retry time") if refusal_active(e, x, t)
               else queue_blame().claim_hold(st_blame, x, ekind, earm, t, fleet_arm=False, host_arm=False))
         if rx:
             reasons[x] = str(rx)
@@ -18744,14 +19144,20 @@ def unclaimed_sweep_op(
         return None
     detail = "; ".join("%s: %s" % kv for kv in sorted(reasons.items())) or "no eligible host"
     reason = ("unclaimable for %dm (%s)" % ((t - since) // 60, detail))[:200]
+    park: dict[str, Any] = {"reason": reason, "cls": "host", "code": "unclaimed", "at": t, "by": h, "wake": None}
+    if HANDBACK_SAID["tip-held"] in reasons.values():
+        # park-prevention S4: no host is left and one is out for this tip alone (HANDBACK_CLAIMER), so a new tip frees it: the
+        # hand-back's own park, whose wake the next tip's put and any host's sweep prove, where `unclaimed` has none. Its
+        # reason opens as a hand-back's, so a put over it is told that wake, as over any hand-back park (dispatch's
+        # `busy parked: handed back`; the build review's fresh loop, round 1)
+        reason = ("handed back: %s; %s" % (HANDBACK_SAID["tip-held"], reason))[:200]
+        park.update(reason=reason, cls=HANDBACK_CLS, code="tip-held", wake=HANDBACK_WAKES["tip-held"],
+                    tip=str(e.get("tip") or ""))
     return {
         "op": "set", "key": k,
         "cond": {"id": e.get("id"), "job_id": e.get("job_id"), "state": "queued", "nohost_since": since},
         "why": reason, "at": t,
-        "fields": {
-            "state": PARKED, "nohost_since": None,
-            "park": {"reason": reason, "cls": "host", "code": "unclaimed", "at": t, "by": h, "wake": None},
-        },
+        "fields": {"state": PARKED, "nohost_since": None, "park": park},
     }
 
 
@@ -18948,6 +19354,38 @@ def _sweep(a, ctx, vendor_rescued=()):
                         and t - pat >= land_bound and (pby in ("", "-", h.lower()) or pby in retired_hosts()):
                     park_card(s, k, e, pby if pby not in ("", "-") else h, pk.get("reason") or "waits for a person", pat,
                               force=retired_built)
+                live_on = _low(park_live_on(e)[0])
+                if live_on == h:
+                    # park-prevention S4: the park's hold here is a queued entry's running_on here, below: sighted each
+                    # pass while its run lives, so retire's floor never drops a live run's hold, and freed (its held work
+                    # pinned here) once none is live, as a run that died with no end word (the fresh loop, rounds 2-3)
+                    if not branch_live_here(k, recs):
+                        ops.append(park_free_op(k, e, str(repo_path(e.get("repo") or "/nonexistent")), h, t, qid))
+                        continue
+                    ops.append({"op": "set", "key": k, "fields": {"seen_at": t},
+                                "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(e.get("park"))}})
+                woke = handback_woken(e, h)
+                if woke:
+                    # park-prevention S4 (R13): a hand-back park's cause is gone. Origin off its tip: the queued tip can
+                    # never start (its claim would fail on origin), so the job is proved superseded, park_spent's road,
+                    # and the new tip's put comes in fresh; any other wake queues it again, its count afresh
+                    # (ledger_restart), its budget and place kept, held here while a run of the branch is live here
+                    if pk.get("wake") == "tip-moved":
+                        wop = spent_op(k, e, woke, t, PARKED)
+                    else:
+                        # the park itself in the condition, as spent_op's: a copy replayed from the outbox never
+                        # wakes a later park of the job (the build review's round 2)
+                        wop = {"op": "unpark", "key": k, "wake": pk.get("wake"), "job_id": e.get("job_id"),
+                               "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(e.get("park"))},
+                               "at": t, "why": woke}
+                        # read the records again, after the wake was proved: a person's start that reset the key
+                        # during this pass wrote its record before the reset (the build review's narrow round)
+                        if branch_live_here(k, records()):
+                            wop["keep_on"] = h
+                        elif live_on and live_on != h and live_on not in retired_hosts():
+                            wop["keep_on"] = live_on   # a run live on another host (park_live_on): that host frees it
+                    ops.append(dict(wop, handback_woke=[pk.get("code") or "?", pk.get("wake") or "?"]))
+                    continue
                 if len(land_puts) < land_budget[0] and land_put_due(e, h, t, land_bound):
                     # D4-C: shown as built for the bound, then its landing is put by this host's lander (land_put_step).
                     # One the lander already said waits, for the reason it waits now, spends none of the pass's puts:
@@ -19085,7 +19523,9 @@ def _sweep(a, ctx, vendor_rescued=()):
                 elif rec and rec_alive(rec):
                     f = {"seen_at": t}
                     if st != "running":
-                        f.update(state="running", session=rec.get("session"), started=rec.get("started"))
+                        # a run's start ends its hand-back episode, as fire_started's (park-prevention S4; the
+                        # landing's build review, round 5: a started word lost after the record kept the count)
+                        f.update(state="running", session=rec.get("session"), started=rec.get("started"), handbacks=None)
                     ops.append({"op": "set", "key": k, "fields": f, "cond": cond})
                 elif rec:
                     # its run started and its claude is gone with no end recorded (a crash, a reboot). An old-style
@@ -19355,6 +19795,12 @@ def _sweep(a, ctx, vendor_rescued=()):
                     event("parked-woke", key=wq, host=h, wake=ww, verdict=wv[0], why=wv[1])
                 if o.get("held_released") and r == "set" and not getattr(s, "offline", None):   # S12: once it landed
                     event("held-released", key="%s:%s" % (s.name, o["key"]), host=h)
+                if o.get("handback_woke") and r in ("queued", DONE) and not getattr(s, "offline", None):
+                    # park-prevention S4: a hand-back park's wake, said once its write landed (a put of another tip may
+                    # have taken the park meanwhile); an outboxed one says it at its replay (flush)
+                    print("woke %s:%s (%s): %s" % (s.name, o["key"], o["handback_woke"][1], o.get("why")))
+                    event("handback-woken", key="%s:%s" % (s.name, o["key"]), host=h, code=o["handback_woke"][0],
+                          wake=o["handback_woke"][1], why=o.get("why"))
                 if o.get("redraw") and r == "set":   # the re-draw, said once its write landed (another host's may have won)
                     to = o["fields"]["env"].get("DISPATCH_ARM") or "no arm, today's builder"
                     print("re-drew %s: %s %s %d min — %s, for any host" % (
@@ -20471,8 +20917,8 @@ def cmd_list(a, ctx):
                 bits.append("vendor %s: %s; %s" % (e.get("outcome"), e.get("end_why"), e.get("vendor_next")))
             if ledger(e):
                 # S2: the job, its step and lease, and what holds it (a park, a landing, its proof)
-                bits.append("job %s step %s lease %s, %d of its budget spent" % (e["job_id"][:8], e.get("step") or 1,
-                                                                                e.get("lease_n") or 0, len(step_counted(e))))
+                bits.append("job %s step %s lease %s, %s" % (e["job_id"][:8], e.get("step") or 1, e.get("lease_n") or 0,
+                                                             budget_said(e)))
                 if e.get("state") == PARKED:
                     bits += park_bits(park_of(e), e)
                 elif e.get("state") == LANDING:
@@ -22790,6 +23236,10 @@ def _refused_settle_op(a, k, e, h, cond):
     op = settle_op(k, e, cond, "failed", cls, code, why_text, at=t, until=until, fields=fields)
     if code == "vendor-for-now":
         op["why_id"] = vendor_for_now_identity(why_text)
+    if cls == "wait" and code in HANDBACK_WAKES:
+        # park-prevention S4 (R13): a landing's hand-back for a cause no host waits out; the settle counts it per host
+        # and backs off, or parks at the bound (ledger_settle, handback_step)
+        op["handback"] = handback_bounds()
     if keep_on:
         op["keep_on"] = keep_on
     if getattr(a, "contended", False):
@@ -22915,7 +23365,7 @@ def cmd_fire(a, ctx):
                 op, why_text = _refused_settle_op(a, k, e, h, cond)
                 r = s.do([op], "refused %s on %s" % (k, h))[0]
                 if (r == PARKED or (r == "set" and _as_dict(op.get("fields")).get("state") == "ended")) and not s.offline:
-                    park_card(s, k, e, h, why_text, op["at"], code=op.get("code"))
+                    park_card(s, k, e, h, why_text, op["at"], code=op.get("code"), then=refused_card_then(op, r))
             else:
                 r = s.do([_refuse_op(a, k, h, cond)], "refused %s on %s" % (k, h))[0]
         event("refused", key=a.qid, host=h, why=a.why, host_failure=bool(a.host_failure) or None)
@@ -23022,11 +23472,36 @@ def _branch_word_moved(a, e, qid, h):
                 and (e.get("session") != a.session or e.get("state") != "running" or e.get("kind") == FINISH))
 
 
+def park_free_op(k, e, repo, h, t, qid):
+    """The op that frees E's hand-back park on host H, whose run of the branch is over (its end word, or H's sweep finding
+    none live): its live host goes (park_unlive) and, as free_fields frees a queued entry, the step is pinned here when
+    this worktree holds what origin lacks, which the waking put keeps (handback_keep_held; the fresh loop, round 3)."""
+    pin = {f: v for f, v in free_fields(e, repo, h, t, qid).items() if f not in ("running_on", "freed_at")}
+    return {"op": "set", "key": k, "fields": dict(pin, park=park_unlive(e)),
+            "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(e.get("park"))}}
+
+
+def handback_live_word(s, k, e, h, verb, repo):
+    """True once a run's VERB word (started, ended) on host H was taken by E, a hand-back park (park-prevention S4),
+    which stands where its queued entry stood: a run of the branch started here marks it live here (`live_on`, as that
+    entry's running_on), and that run's end here frees it (park_free_op; the build review's fresh loop, rounds 2-3)."""
+    if e.get("state") != PARKED or not ledger(e) or park_of(e).get("cls") != HANDBACK_CLS:
+        return False
+    live = _low(park_of(e).get("live_on"))
+    if verb == "started" and not live:
+        s.do([{"op": "set", "key": k, "fields": {"park": dict(park_of(e), live_on=h, live_at=now())},
+               "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(e.get("park"))}}],
+             "live %s on %s" % (k, h))
+    elif verb == "ended" and live == _low(h):
+        s.do([park_free_op(k, e, repo, h, now(), "%s:%s" % (s.name, k))], "freed %s" % k)
+    return True   # a word for the park, or none: nothing of the chain after it is a parked entry's either
+
+
 def cmd_branch_word(a, ctx):
-    """started/ended for a run by REPO and BRANCH: a run not from the queue marks a queued entry of its
-    branch as live here (one branch, one host); a run's end removes the entry only while its session is
-    this run's, so a pinned --next that replaced it survives (and leaves `running_on` free).
-    A vendor record keeps a non-clean end or requests its one retry instead."""
+    """started/ended for a run by REPO and BRANCH: a run not from the queue marks a queued entry (or a hand-back park,
+    handback_live_word) of its branch as live here (one branch, one host); a run's end removes the entry only while its
+    session is this run's, so a pinned --next that replaced it survives (and leaves `running_on` free). A vendor record
+    keeps a non-clean end or requests its one retry instead."""
     repo = str(Path(a.repo).resolve())
     h = host_name()
     for s in stores():
@@ -23077,8 +23552,8 @@ def cmd_branch_word(a, ctx):
                 vendor_next, handled = _branch_word_ended(s, k, e, off, rec, a, repo, h, vendor_next)
                 if handled:
                     continue
-        if e.get("state") in ("ended", RELAYED) or (ledger(e) and ledger_state(e) == DONE):
-            continue   # a finish's tombstone, a done ledger job or a relayed build: no run of it is live, and its own end wrote it
+        if e.get("state") in ("ended", RELAYED) or (ledger(e) and ledger_state(e) == DONE) or handback_live_word(s, k, e, h, a.verb, repo):
+            continue   # a tombstone, a done ledger job or a relayed build, whose own end wrote it; a hand-back park, its word taken
         if a.verb == "started":
             if e.get("state") == "queued" and not e.get("running_on"):
                 s.do([{"op": "set", "key": k, "fields": {"running_on": h, "seen_at": now()}, "cond": {"id": e.get("id"), "state": "queued"}}], "live %s on %s" % (k, h))
@@ -24937,6 +25412,10 @@ def landing_sweep_op(k, e, t, h, fresh=False):
                         return dict(op, op="prove", proof=dict(commits, tip=tip, why=why), why=why)
                     return None
                 if why in BRANCH_GONE_WHYS:
+                    if park_live_on(e)[0]:
+                        # park-prevention S4: a hand-back park holding a live host is that host's to free first (the
+                        # sweep's live_on block), as a queued entry's running_on is above; it parks on the next pass
+                        return None
                     # its code is the new park's, so the sweep's card judges it, never a built code read back from
                     # the entry before the op when the view after it fails (park_card; S5's build review)
                     return dict(op, op="branch-gone", why=why, code="branch-gone")
