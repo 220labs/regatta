@@ -7601,6 +7601,17 @@ def park_fix_order(p, rel, iid, want):
     return 0
 
 
+def keel_holds_open(it) -> bool:
+    """Whether keel holds a D-item open: unanswered, or a `none` pick it reopens (so the owner's next answer is fresh
+    and wakes an ask park). An answer that does not read holds nothing open here."""
+    try:
+        cls, _ = keel().pick_of(it.get("answer"), it.get("options") or [], it.get("shape"),
+                                **({"judged": it["judged"]} if it.get("judged") else {}))
+    except Exception:  # noqa: BLE001  # cq: broad-except an unreadable answer is no open ask
+        return False
+    return cls in (None, "none")
+
+
 def open_item(item_out, rel, it) -> int:
     """parked's exit 2 for a Cap park item that stands open for the owner: ITEM_OUT (a list, or None) receives
     `open for the owner: <rel> <D<n>>`, which a claimed vendor entry parks on (dispatch's `--park-ask`)."""
@@ -7660,7 +7671,7 @@ def parked(wt, branch, session="", repo=None, vendor=False, item_out=None):
     if not kind or not rx.match(dict(it.get("options") or []).get(letter, "")):
         print("build-review: %s %s picks no option this reads (%s): the owner answers again with a letter" % (
             rel, it["id"], letter if cls == "letter" else cls), file=sys.stderr)
-        return open_item(item_out, rel, it)
+        return open_item(item_out, rel, it) if cls == "none" else 2   # keel holds only `none` open (keel_holds_open)
     # who wrote the pick, as the Redesign? road asks (answer_source): a fix round past the cap is a person's word, so
     # a builder's own commit of a pick is no answer (round 2's verifier; bar the owner's relay line, answer_source)
     iid, title = it["id"], it.get("title")
@@ -7672,7 +7683,7 @@ def parked(wt, branch, session="", repo=None, vendor=False, item_out=None):
         if whose:
             print("build-review: %s %s" % (rel, whose), file=sys.stderr)
             # unread (a writer not told, a relay proof origin did not read): no ask (the landing's round 1 verifier)
-            return 2 if unread else open_item(item_out, rel, it)
+            return 2   # unread, or a builder's pick keel reads settled: no item line (keel_holds_open)
         if session and (not vendor or kind == "fix"):
             # recorded once read as the owner's, so the run it starts, if it prepares and stops, finds it again
             asker = park_asker(wt, rel, iid)   # from=: the loop park binds the next comparison to; unread, it asks
@@ -7941,6 +7952,13 @@ def hit_item(wt: "str | Path", branch: str, hit: str) -> "str | None":
                 return None
             if not whose:
                 return "answered by the owner: %s %s" % (rel, it["id"])
+            # a pick a builder wrote: keel reads it settled and never fresh, so an ask park would never wake
+            return None
+        # open only where keel itself holds the item open (unanswered, or a `none` pick it reopens): an answer keel
+        # reads as settled but this cannot ("your call", edited options) would leave an ask park no answer wakes
+        # (the landing's round 1 verifier); the entry takes the Claude fallback, whose run asks again
+        if not keel_holds_open(it):
+            return None
         return "open for the owner: %s %s" % (rel, it["id"])
     except Exception:  # noqa: BLE001  # cq: broad-except item lookup must never fail a standing hit check
         return None

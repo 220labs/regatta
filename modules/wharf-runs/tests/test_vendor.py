@@ -17031,9 +17031,21 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
         coin_env = coin_d[key].get("env") or {}
         self.assertIsNone(q.redraw_guard("fleet:" + key, coin_d[key], coin_env, str(coin_env.get("DISPATCH_ARM") or "")))
 
+        # the landing's round 1 verifier: an answer keel reads as settled but build-review cannot read (a delegated
+        # "your call") holds nothing open, so no `open for the owner:` line and no ask park no answer would wake
+        plan_text = (repo / "docs" / "plan.md").read_text()
+        (repo / "docs" / "plan.md").write_text(
+            plan_text.replace("➤ Answer:", '➤ Answer: Delegated in chat, 2026-12-20: "your call"', 1))
+        g("commit", "-qam", "Delegate D1")
+        why_del = self.rv.redesign_stands(repo)
+        self.assertIn("a Redesign? question stands on the branch", why_del)
+        self.assertNotIn("open for the owner:", why_del)
+        r_del = self.fire("vendor pre-flight fallback: " + why_del, harness="codex")
+        self.assertNotIn("--park-ask", r_del.stdout)
+        (repo / "docs" / "plan.md").write_text(plan_text)
+        g("commit", "-qam", "Undelegate D1")
         # Once the owner answers D1, hit --item reports `answered by the owner` so dispatch hands back to Claude
         # instead of parking an already-answered question on `ask` (where nothing would ever wake it)
-        plan_text = (repo / "docs" / "plan.md").read_text()
         (repo / "docs" / "plan.md").write_text(plan_text.replace("➤ Answer:", "➤ Answer: B — continue one more cap", 1))
         g("commit", "-qam", "Answer D1")
         why_ans = self.rv.redesign_stands(repo)
@@ -17152,6 +17164,17 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("--park-ask", r.stdout)
         self.assertIn("--why open for the owner: docs/handoff/2026-12-19-cap-loop.md D1", r.stdout)
+        # the landing's round 1 verifier: a delegated answer keel reads as settled but parked cannot read holds
+        # nothing open, so no item line and no ask park no answer would wake
+        cap_text = brief.read_text()
+        brief.write_text(cap_text.replace("➤ Answer:", '➤ Answer: Delegated in chat, 2026-12-20: "your call"', 1))
+        g("commit", "-qam", "Delegate D1")
+        why_del = self.rv.parked_stands(repo)
+        self.assertIn("a Cap park item stands in the branch's brief", why_del)
+        self.assertNotIn("open for the owner:", why_del)
+        self.assertNotIn("--park-ask", self.fire("vendor pre-flight fallback: " + why_del, harness="codex").stdout)
+        brief.write_text(cap_text)
+        g("commit", "-qam", "Undelegate D1")
         # Answered B by the owner: still declined for a vendor, surfaced as answered so dispatch hands to Claude
         # via regular vendor-fallback rather than parking on `ask`
         brief.write_text(brief.read_text().replace("➤ Answer:", "➤ Answer: B", 1))

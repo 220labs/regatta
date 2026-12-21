@@ -2779,6 +2779,17 @@ ok(nl_rc == 0 and nl_got["state"] == "queued" and "--harness" not in nl_got["arg
    "vendor-fallback --park-ask on a non-ledger entry takes the plain Claude fallback, queued, no park and no card (%s)"
    % (nl_got.get("state"),))
 
+# the landing's round 1 verifier: park words the scan redacts (a torn registry, a confidential name) name no item keel's
+# answer wake reads, so --park-ask takes the plain Claude fallback, queued, never a park only a person could wake
+E_rd, k_rd = claimed("s8-park-ask-redacted", needs=["codex", "keep"], args=["--harness", "codex"], env={})
+E_rd[k_rd]["state"] = "claimed"
+with patch.object(q.hold_mod(), "leaks", return_value="a scan that cannot judge"):
+    op_rd = q.vendor_ask_park_op(k_rd, E_rd[k_rd], {}, "open for the owner: docs/plan.md D1")
+ch_rd, res_rd = q.apply_op(E_rd, op_rd)
+ok(ch_rd and E_rd[k_rd]["state"] == "queued" and not E_rd[k_rd].get("park") and "--harness" not in E_rd[k_rd]["args"],
+   "--park-ask whose words the scan redacts takes the plain Claude fallback, queued, no park (%s)"
+   % (E_rd[k_rd].get("state"),))
+
 # disabled-arm-strikes (2026-12-14): a claimed entry whose drawn arm is dead at fire goes back with no arm (today's
 # builder, as no coin runs for it), settled as a wait (no arm strike, no budget): its word and step
 # off, every vendor need off it, typed ones too (a Claude host takes it), another typed need kept

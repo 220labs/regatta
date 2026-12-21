@@ -22728,11 +22728,14 @@ def vendor_ask_park_op(k: str, e: dict, cond: dict, why: "str | None") -> dict:
     breaker. A non-ledger entry holds no `park` field keel's answer wake reads, and a relayed one is resumed only by
     an ask relay this road records none of (the sweep spends it past RELAYED_TTL): it takes the plain Claude fallback,
     queued, whose run relays the question again (round 1's verifier of the landing)."""
-    if ledger(e):
+    said = hold_mod().park_why(why, "ask") if ledger(e) else ""
+    # park words the scan redacted (a torn registry, a confidential name in the doc path) name no item keel's answer
+    # wake reads, so the park would wake only by a person: the plain Claude fallback instead (the landing's round 1
+    # verifier)
+    if ledger(e) and said == " ".join(str(why or "").split()):
         # Attempt code stays `vendor-preflight` (in ARM_NOT_RUN) so a resumed coin draw may still be redrawn, while
         # the park itself carries `code="ask"` for cards and answer wakes.
         op = settle_op(k, e, cond, "failed", "wait", "vendor-preflight", why or "waits for an answer")
-        said = hold_mod().park_why(why, "ask")
         op["park"] = {"reason": said, "why": said, "cls": "person", "code": "ask", "wake": "answer", "claude": True}
         return op
     return vendor_fallback_op(k, e, cond, why)
