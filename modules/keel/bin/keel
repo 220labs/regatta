@@ -2257,6 +2257,13 @@ def intake_state(it, lines):
     return len(replies), replies[-1][0] if replies else None
 
 
+def last_mark(it, lines):
+    """The item's last intake mark, a Void passed over ("reopen", "picked", "design" or None): whether a reopen
+    still stands above a Void, for intake's `Picked.` once the owner's answer picks (the finish review)."""
+    marks = [kind for kind, _ in _intake_replies(it, lines) if kind != "void"]
+    return marks[-1] if marks else None
+
+
 def nopick_marked(it, lines):
     """The item's last intake line is the no-pick reopen."""
     return intake_state(it, lines)[1] == "reopen"
@@ -2298,7 +2305,7 @@ def mark_nopicks(text, ids=None, others=(), before=None, judged=None):
         if ids is not None and it["id"] not in ids:
             continue
         pk, letter = item_pick_of(it)
-        last = intake_state(it, lines)[1]
+        last, mark = intake_state(it, lines)[1], last_mark(it, lines)
         cond = condition_state(it) if pk == "none" and it["id"] not in others else None
         if cond is not None and ((judged or {}).get("verdicts") or {}).get(cond[2]):
             todo.append((it, _conditions().JUDGED_REPLY % (cond[0], cond[2], WHO, _conditions().SITE, it["id"]), "picked"))
@@ -2306,11 +2313,11 @@ def mark_nopicks(text, ids=None, others=(), before=None, judged=None):
         if pk == "none" and last != "reopen":
             final = cond is not None and bool((judged or {}).get("final"))
             todo.append((it, NOPICK_FINAL_REPLY % (WHO, it["id"]) if final else nopick_reply(it), "reopen"))
-        elif pk and pk != "none" and (last == "reopen" or it["id"] in was_none) and it["id"] not in others \
+        elif pk and pk != "none" and (mark == "reopen" or it["id"] in was_none) and it["id"] not in others \
                 and not taken_answer(it.get("answer") or ""):
             what = ("none of its options" if pk == "set" and letter == "none" else letter) \
                 or ("the recommendation" if pk == "recommended" else "a listed option")
-            todo.append((it, (PICKED_REPLY if last == "reopen" else PICKED_BARE_REPLY) % (what, WHO, it["id"]), "picked"))
+            todo.append((it, (PICKED_REPLY if mark == "reopen" else PICKED_BARE_REPLY) % (what, WHO, it["id"]), "picked"))
     mask = fence_mask(lines) if any(FENCE_LINE_RE.match(x) for x in lines) else set()
     for it, reply, _ in sorted(todo, key=lambda x: x[0]["start"], reverse=True):
         k = _region_end(it, lines, mask, feedback=True)   # after the region's last line, a fence's too (round 2)
@@ -6027,8 +6034,7 @@ def _update_retired(retired, cur, prev):
         now, was = cur.get(d), prev.get(d)
         if now is None or now[5] != "void" or (was is not None and now[0] != was[0]):
             retired.pop(d, None)
-        if now is not None and now[5] == "void" \
-                and collections.Counter(now[4]) - collections.Counter(was[4] if was else ()):
+        if now is not None and now[5] == "void" and len(now[4]) > len(was[4] if was else ()):   # a reworded Void is no new one
             retired[d] = now[0]
 
 
@@ -6103,8 +6109,8 @@ def nopick_holds(top, ref, rel, _depth=0, _state=False, released=None, save=None
             views[oid] = _hold_view(blob)
         cur = views[oid]
         if cur is None:
-            if retired is not None:
-                retired.clear()   # unread history cannot establish retirement of the current answer
+            # a retirement stands across a version that does not read: `prev` is kept over the gap, so the next
+            # version that reads drops it if the answer changed meanwhile (the finish review)
             # an owner's commit while the doc does not read (a D-id twice) is carried to the next version that reads,
             # to start a hold, never to release one: a builder's renumbering released node-lands' shape (round 1 of
             # the second fix round's review loop, item 6)
@@ -13138,7 +13144,7 @@ def released_picks(top, rel, p):
             got = unowned_answers(top, rel, seen)
             unowned.append({it["id"] for it in items} if got is None else got)
         return unowned[0]
-    ids = {it["id"] for it in items if it["id"] not in holds and intake_state(it, lines)[1] == "reopen"
+    ids = {it["id"] for it in items if it["id"] not in holds and last_mark(it, lines) == "reopen"
            and item_pick(it) not in ("none", None) and not taken_answer(it.get("answer") or "")}
     if ids:   # round 3: the box's answer must be the owner's, never a builder's later edit (answer_others over the history)
         ids -= others()
@@ -13216,10 +13222,18 @@ def pull(memo):
     changed = [k for k in a1 if a1[k] != a0.get(k)]
     # A catch-up can bring both an answer and its later retirement. Compare their history, not just the
     # net Answer change; an old Void carried by a newer answer must still receive intake's reopen.
+    # Judged at GitHub's tip, never the rebased HEAD: a local Void replayed after the owner's newer answer must not
+    # retire it. Only a voided no-pick is left out; a letter answer still gets intake's `Picked.` (the finish review).
+    # A history that does not read fails toward intake: every changed answer is taken.
     retired = {}
     if any(VOID_RE.match(line) for line in after.splitlines()):
-        nopick_holds(top, "HEAD", rel, retired=retired)
-    taking = set(changed) - set(retired)
+        try:
+            nopick_holds(top, ref, rel, retired=retired)
+        except Stop as e:
+            print("void order not read: %s" % e)
+            retired = {}
+    none_now = {it["id"] for it in parse(after)[1] if item_pick(it) == "none"}
+    taking = set(changed) - (set(retired) & none_now)
     # intake (rabbit-holes D3-A): an answer that picks no listed option is reopened under it, left for the
     # session's checkpoint to commit; the step after it waits (`keel held`). The owner's `B - <words>` is judged first
     # (keel-letter-condition) and the picks printed after its line is written, so the print says what the doc reads

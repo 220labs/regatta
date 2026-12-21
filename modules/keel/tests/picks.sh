@@ -2262,6 +2262,129 @@ print("Pull: retirement ordering, local Void, reply deletion and history release
 PY
 check "$?" 0 "keel pull: Void ordering, local retirement and history release controls"
 
+echo "keel pull: Void and the owner's later answer, a gap, a reworded Void, the rebase road (the finish review)"
+python3 - "$B/keel" "$T/void-review" <<'PY'
+import contextlib
+import io
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+import subprocess
+import sys
+from unittest.mock import patch
+
+k = SourceFileLoader("void_review_keel", sys.argv[1]).load_module()
+root = Path(sys.argv[2])
+AGENT = "Co-Authored-By: Claude <noreply@anthropic.com>"
+head = "# Retired choice\n\n- **D1 — Which road?**\n  - A — one\n  - B — two\n\n  Reversible: yes\n\n  ➤ Recommended: A\n\n"
+reopen = "> **Reopened.** no listed option picked — answer again.\n"
+void = "> **Void.** No longer needed.\n"
+
+
+def doc(answer, *replies, dup=False):
+    return head + "  ➤ Answer: %s\n\n" % answer + "".join(r + "\n" for r in replies) + (
+        "- **D1 — Again?**\n  - A — one\n\n  ➤ Answer:\n" if dup else "")
+
+
+def repo(name, versions):
+    top = root / name
+    (top / "docs").mkdir(parents=True)
+    p = top / "docs/d.md"
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(top), *args], check=True, capture_output=True, text=True)
+
+    git("init", "-q")
+    git("remote", "add", "origin", "https://github.com/owner/void-review.git")
+    for text, agent in versions:
+        p.write_text(text)
+        git("add", ".")
+        git("commit", "-qm", "step", *(["-m", AGENT] if agent else []))
+    return top, p, git
+
+
+def state(p):
+    lines, items, _ = k.parse(p.read_text())
+    return k.answered(items[0], lines), k.reopened(items[0], lines)
+
+
+# 1. intake reopen, a session's Void, then the owner's letter by a plain fast-forward: intake's Picked. is written
+top, p, git = repo("extff", [(doc(""), True), (doc("neither option"), False), (doc("neither option", reopen), True),
+                             (doc("neither option", reopen, void), True), (doc("B", reopen, void), False)])
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    k.released_picks(top, "docs/d.md", p)
+assert "**Picked.** B" in p.read_text() and "picked: D1" in out.getvalue(), (p.read_text(), out.getvalue())
+assert state(p) == (True, False)
+
+# 2. a version that does not read after the Void, then its fix: an unchanged pull rewrites nothing
+top, p, git = repo("gap", [(doc(""), True), (doc("neither option"), False), (doc("neither option", reopen), True),
+                           (doc("neither option", reopen, void), True),
+                           (doc("neither option", reopen, void, dup=True), True),
+                           (doc("neither option", reopen, void), True)])
+retired = {}
+k.nopick_holds(top, "HEAD", "docs/d.md", retired=retired)
+assert retired == {"D1": "neither option"}, retired
+before = p.read_bytes()
+with contextlib.redirect_stdout(io.StringIO()):
+    k.released_picks(top, "docs/d.md", p)
+assert p.read_bytes() == before and state(p) == (True, False)
+
+# 3. a reworded old Void beside the owner's newer no-pick answer retires nothing
+top, p, git = repo("reword", [(doc(""), True), (doc("neither option"), False), (doc("neither option", reopen), True),
+                              (doc("neither option", reopen, void), True),
+                              (doc("still neither, redesign", reopen, void), False),
+                              (doc("still neither, redesign", reopen, void.replace("needed", "wanted")), True)])
+retired = {}
+k.nopick_holds(top, "HEAD", "docs/d.md", retired=retired)
+assert retired == {}, retired
+with contextlib.redirect_stdout(io.StringIO()):
+    k.released_picks(top, "docs/d.md", p)
+assert state(p) == (False, True), p.read_text()
+
+# 4. the rebase road: a local unpushed Void does not retire the owner's newer answer from GitHub
+top, p, git = repo("rebase", [(doc(""), True), (doc("neither option"), False), (doc("neither option", reopen), True)])
+base = git("rev-parse", "HEAD").stdout.strip()
+branch = git("branch", "--show-current").stdout.strip()
+p.write_text(doc("still neither, redesign", reopen))
+git("commit", "-qam", "owner: a new no-pick answer")
+git("update-ref", "refs/remotes/origin/" + branch, "HEAD")
+git("reset", "-q", "--hard", base)
+(top / "docs/other.md").write_text("x\n")
+p.write_text(doc("neither option", reopen) + "\n- **D2 — Later?**\n  - A — one\n\n  ➤ Answer:\n\n" + void)
+git("add", ".")
+git("commit", "-qm", "session: a Void of its own", "-m", AGENT)
+p.write_text(doc("neither option", reopen, void))
+git("commit", "-qam", "session: the Void under D1", "-m", AGENT)
+out = io.StringIO()
+with patch.object(k, "fetch", return_value=None), patch.object(k, "wake_answer_park"), \
+        patch.object(k, "judge_conditions", return_value=None), contextlib.redirect_stdout(out):
+    k.pull(p)
+assert "rebased" in out.getvalue(), out.getvalue()
+text = p.read_text()
+assert "still neither, redesign" in text and text.rfind("**Reopened.**") > text.rfind("**Void.**"), (text, out.getvalue())
+assert state(p) == (False, True)
+
+# 5. a history that does not read during pull fails toward intake: the changed no-pick answer is reopened
+top, p, git = repo("stop", [(doc(""), True), (doc("neither option", reopen, void), True)])
+base = git("rev-parse", "HEAD").stdout.strip()
+branch = git("branch", "--show-current").stdout.strip()
+p.write_text(doc("still neither, redesign", reopen, void))
+git("commit", "-qam", "owner: a new no-pick answer")
+git("update-ref", "refs/remotes/origin/" + branch, "HEAD")
+git("reset", "-q", "--hard", base)
+out = io.StringIO()
+with patch.object(k, "fetch", return_value=None), patch.object(k, "wake_answer_park"), \
+        patch.object(k, "judge_conditions", return_value=None), \
+        patch.object(k, "nopick_holds", side_effect=k.Stop("git cat-file could not read: timed out")), \
+        contextlib.redirect_stdout(out):
+    k.pull(p)
+text = p.read_text()
+assert "void order not read" in out.getvalue(), out.getvalue()
+assert text.rfind("**Reopened.**") > text.rfind("**Void.**"), text
+print("Void review cases passed")
+PY
+check "$?" 0 "keel pull: a Void beside the owner's later answer, a gap, a reworded Void, rebase road and a failed read"
+
 echo "keel pull: the pick of each changed answer, and intake's reopen"
 # origin's URL reads as github.com (what locate() parses); insteadOf sends the traffic to a bare repo (keel.sh's way)
 O="$T/origin.git"; git init -q --bare "$O"; URL=https://github.com/owner/repo.git

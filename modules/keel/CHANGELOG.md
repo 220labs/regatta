@@ -2,24 +2,15 @@
 
 ## Unreleased
 
-- An unchanged pull preserves a newly added, uncommitted Void. Deleting an earlier reply does
-  not renew an older Void. History still releases a no-pick hold when `Picked.` or `Design pass.`
-  is followed by Void in the same commit.
-
-- Pull respects answer/Void order: catching up to an answer and its later retirement preserves
-  retirement; a newer answer after Void reopens, including after an external fast-forward.
-  Orphan lint accepts historical Void quotations in a parsed decision body without settling it.
-
-- An unchanged `keel pull` preserves a Void retirement even when history retains the earlier no-pick
-  hold. It writes no new reopen and does not rejudge a retired conditional answer.
-
-- Void replies stop at Open feedback leads, including the plain and bold spellings: a Void there
-  is orphaned and leaves the preceding intake reopen active. Intake records retirement so a changed
-  no-pick answer after Void writes a fresh reopen; an unchanged Save keeps the retirement.
-
-- `> **Void.**` settles a decision after either an ordinary or an intake no-pick `Reopened.`;
-  `parse` counts it answered and `open` drops it. A later reopen still opens it again. `lint`
-  reports an orphan `Void.` with its line number, including one below a heading or `---`, and ignores fenced examples.
+- `> **Void.**` settles a decision item after an ordinary or an intake no-pick `Reopened.`: `parse` counts it
+  answered and `open` drops it; a later reopen, or a newer answer after it, opens it again. Only a newly added Void
+  retires (a reworded or renewed old one does not), and the retirement survives an unchanged pull, a working-copy
+  Void and a version that does not parse. Git's hold is not released by a Void: `keel held` and the board keep the
+  step held until the owner's new Answer or a design pass; `Picked.` or `Design pass.` followed by Void still
+  release it, and the owner's letter answer after a Void still gets intake's `Picked.`. Pull judges retirement at
+  GitHub's tip, so a local Void on the rebase road never swallows the owner's newer answer, and a history that does
+  not read takes every changed answer. Bold replies stop at an Open feedback lead. `lint` reports an orphan Void
+  (below a heading, `---` or a feedback lead) with its line, and ignores fenced examples.
 
 - A Course page's whole deploy builds on the version this host published last, by either road (issue
   [keel-two-roads]). The answers go by create_version's replacements and the whole page by the CLI's deploy, which with
