@@ -422,9 +422,16 @@ The register is `retired.json` on `refs/regatta/queue`, outside the queue entrie
 lease as claims. Later claims by that host are refused, including a claim that loses a lease to
 retirement. Its sweep and sampler leave it retired; `hosts get` hides its raw cached sample and
 returns its declaration separately as `retired`. `lighthouse/bin/hosts` reports that declaration.
-Changed host samples publish the hosts ref and a new queue commit together with an atomic push,
-leasing both refs. A sample arriving before retirement's first push invalidates its queue lease;
-retirement winning first refuses the sampler. A home without atomic-push support refuses sampling.
+Changed host samples publish to `refs/regatta/hosts` under that ref's own lease (`HOSTS_PUT_TRIES` within
+`HOSTS_PUT_BUDGET`), refusing a host its copy of the register, `retired.json` at the hosts ref's root, names while
+the queue's register names it too; where that copy is absent, does not read or is contradicted by the queue's (a
+queue ref deleted and made again), the sample writes the copy from the queue's register in the same commit, and
+refuses when neither reads. `retire` and `unretire` update both refs atomically, leasing the hosts ref
+at the very tip the age check read, so a sample arriving before retirement's push breaks its lease, and retirement
+arriving first breaks the sampler's, whose next try refuses the row; a busy queue never contends with a live host's
+row. A quiet host's sample (no row yet, or one 30 min old: half the lowest `wharf-runs/retire-floor`, 1 h) moves the queue ref in the same atomic
+push too, which fences a retirer on older code that judges by the queue lease alone. A home without atomic-push
+support refuses retirement and a quiet host's sample.
 A silent card names the retirement command once both the hosts sample and entry cross the floor,
 including a queued next step held by a peer's run.
 When the queue home cannot answer, fleet claims and fired jobs wait for a current retirement
@@ -436,7 +443,8 @@ Scoped start permission publishes host activity in `starts.json` beside the host
 queue ref in the same atomic push. Retirement takes that queue lease and checks the host activity on every retry,
 so a scoped authorization either prevents retirement or is refused after retirement wins. This fence publishes
 only a host name and timestamp; scope names, entries and job details remain in the scope's queue.
-A cached retirement read without any cached queue ref reports unknown status; a fresh read that
+A cached retirement read without any cached queue ref reads the hosts ref's copy, and reports unknown status only
+when neither ref holds a cached register; a fresh read that
 verifies the ref is absent still reports a known empty register.
 
 Reversible: the queue half only. `dispatch-queue unretire HOST --why 'machine restored' [--dry-run]` lets the host

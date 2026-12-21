@@ -101,6 +101,20 @@
   account-tokens' `--vault-check` says the vault holds a token it can deliver to that node; it writes the walk row
   `owed-token` and prints `owed login … — account-tokens deliver --label <label> --host <node>`. Once deliver writes
   the token, the next `up` reads the dir signed in by the walk row's label and clears the mark.
+- hosts-row-contended (2026-12-19): a live host's `Hosts.put` pushes `refs/regatta/hosts` under that ref's own lease
+  instead of coupling every sample to an atomic push of `refs/regatta/queue`, and retries hosts-ref bursts up to
+  `HOSTS_PUT_TRIES` (8) within `HOSTS_PUT_BUDGET` (75 s; `Hosts.put_rotation` takes the same bounded loop). Every
+  row sample raced every queue write fleet-wide and gave up after `TRIES` (3), so busy builders read `silent` past
+  30 min while claiming and running builds. The retirement guard moves to the hosts ref: `Fleet.do` leases it at the
+  very tip `retirement_sample` judged, and `Hosts.put` refuses a host `retired.json` there names (exit 2 in `hosts
+  put`) only where the queue's register, which claims and `unretire` read, names it too; where the copy is absent,
+  does not parse or contradicts the queue's (a queue ref deleted and made again), it writes the copy from the queue's
+  register in that commit, failing closed when neither reads. A quiet host's put (its row absent or `RETIRE_GUARD_S`,
+  30 min, old: half the lowest retire floor, whose bound rises from 600 s to 3600 s for it) still moves the queue ref
+  too, so a retirer on older code, fenced by the queue lease alone, judges again while the fleet fast-forwards main
+  host by host (older code still takes a 600 s floor: the fence holds while no host configures one under 1 h, and
+  none does). Each try reads the register afresh. `hosts get --cached` reads the hosts ref's copy where
+  no queue ref is cached. `test_sweep_starved.py` (`HostsPutContendedTests`) and lighthouse's `hosts.sh` cases.
 - review-reach (2026-12-19): the native review rubric owes reads in the build's own repository alone. A file outside
   it that the reviewer's sandbox refuses (another checkout the repo's code loads at run time) and a commit, branch or
   link the build intent cites that the clone does not hold (one a force push orphaned) are no missing read: the

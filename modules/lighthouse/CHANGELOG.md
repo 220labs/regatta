@@ -19,6 +19,9 @@
   (`token_skip_hosts`, the node and builder logins fences, builder tenancy, one shared `target_refusal`), with no ssh,
   no write and a 12-character digest prefix, never the token; `yard-node up` asks it before admitting an empty login
   dir. On a yard node a fixed-home row now takes the node walk row's `home` before the Mac row's own.
+- hosts-row-contended (2026-12-19): `PUT_TIMEOUT` (480 s) stays above `Hosts.put`'s bounded hosts-ref loop
+  (`HOSTS_PUT_BUDGET` + its slowest try, 360 s by the timeouts' sum), and `tests/hosts.sh` asserts that a live host's
+  publication leaves `refs/regatta/queue`, its entries and its retirement register untouched.
 - reef's third sail, `ci=<floor>-<ceiling>` in a host's `lighthouse/reef` line (reef-ci-runners, 2026-12-01): how many
   of the repo's CI runners a Linux runner host has started, judged on the host's whole load (one fewer while hot, one
   more while cold and a unit is left to start, one change a host every 19 min, in a turn where run and check take no

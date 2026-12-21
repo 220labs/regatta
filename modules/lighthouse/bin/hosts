@@ -95,7 +95,7 @@ PATHISH = re.compile(r"(?:^|(?<=[\s(\[\"'=,:`<|]))(?:~/|/[A-Za-z])[^\s,;)\]\"'`>
 URLISH = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+|git@\S+")   # a git error quotes the home's URL: owner and repo
 ADDRISH = re.compile(r"[^\s@()<>\"',;]+@[^\s@()<>\"',;]+")   # account's judge() quotes a login's address in `why`
 TIMEOUT = 60
-PUT_TIMEOUT = 480       # s for `hosts put`: three tries of a 45 s lock wait, a 30 s fetch and a 60 s push, with room
+PUT_TIMEOUT = 480       # s for `hosts put`: HOSTS_PUT_BUDGET (75 s) + its slowest try (three 45 s lock / 30 s fetches and a 60 s push: 360 s, the timeouts' sum), with room
 REFRESH_LOCK_WAIT = 20  # s: a sweep's --refresh waits briefly for a claim's sample, never 8 min stacked behind a stuck one
 
 

@@ -55,7 +55,7 @@ LIMIT_SPECS: dict[str, tuple[str, int | str, int, int | tuple[str, ...]]] = {
     "wharf-runs/queue-unclaimed": ("unclaimed", 21600, 60, 604800),
     "wharf-runs/landing-max": ("landing_max", 172800, 600, 1209600),
     "wharf-runs/land-park-bound": ("land_park_bound", 3600, 60, 604800),
-    "wharf-runs/retire-floor": ("retire_floor", 21600, 600, 604800),
+    "wharf-runs/retire-floor": ("retire_floor", 21600, 3600, 604800),   # 1 h: Hosts.put's RETIRE_GUARD_S is half of it
     "wharf-runs/done-ttl": ("done_ttl", 604800, 3600, 5184000),
 }
 

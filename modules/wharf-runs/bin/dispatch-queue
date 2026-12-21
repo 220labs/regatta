@@ -193,7 +193,7 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
     dispatch-queue hosts put [--file F] [--refresh] | get [--cached]
                                            the Engine room's rows (S2 of docs/fleet-page-2026-11-01.md): `put` writes
                                            this host's row (lighthouse's `hosts sample`, stdin) to hosts/<host>.json on
-                                           refs/regatta/hosts by the queue ref's lease, only when it changed or its copy
+                                           refs/regatta/hosts under its own lease, only when it changed or its copy
                                            is ROW_REFRESH old (--refresh, the sweep's: whatever it says); exit 0 pushed
                                            or unchanged, 2 refused, 6 not written.
                                            `get`: every row as JSON, a torn one null. The sweep and every claim start
@@ -537,6 +537,19 @@ MARK_AGE = 30 * 60       # a force mark older than this is not this turn's words
 FORCE_TURN_MAX = 6 * 3600   # the owner's force word read back from the transcript: a turn longer than this is none
 FORCE_TAIL = 32 << 20       # the transcript's tail read for it (bytes): a turn that wrote more is judged as ended
 TRIES = 3
+# hosts-row-contended (2026-12-19): Hosts.put and Hosts.put_rotation contend only with other hosts-ref writers
+# (not the fleet queue), so a sweep burst can land within HOSTS_PUT_TRIES bounded by HOSTS_PUT_BUDGET (s).
+# Counting a fetch as its 45 s lock wait and 30 s fetch and a push as 60 s (the timeouts' sum, as main's comment
+# counted; a fetch's heal, mend and retry can take longer): a live host's try 135 s, a quiet host's 210 s (the queue
+# ref too), and the one try that reads the queue's register 285 s (its copy's hosts fetch). The loop starts no sleep
+# past HOSTS_PUT_BUDGET, so the wall time is that budget and one such try, 360 s, under lighthouse's PUT_TIMEOUT (480 s).
+HOSTS_PUT_TRIES = 8
+HOSTS_PUT_BUDGET = 75
+RETIRE_GUARD_S = 1800    # a row this old (or none) still moves the queue ref when put (Hosts.put), fencing a retirer on
+                         # older code, which judges by its own host's floor, never the putter's (the build reviews): half
+                         # the lowest wharf-runs/retire-floor this code takes (queue_blame's bounds: 3600-604800, raised
+                         # from 600). Older code still takes 600, so during the rollout the fence holds while no host
+                         # configures a floor under 2 x this (none does: the default is 21600); three sweeps
 PUT_TRIES = 3            # S14: a put the home refuses, tried this many times before it is said not queued (exit 6)
 PUT_PAUSE = 5            # seconds before the first retry, twice that before the second; DISPATCH_QUEUE_PUT_PAUSE in the suites
 START_RETRY_PAUSE = 2    # queue-claim-dead: seconds, jittered: the first pause before a start's lost swap is asked again, doubling per lost ask up to START_PAUSE_MAX; DISPATCH_QUEUE_START_PAUSE in the suites
@@ -1604,9 +1617,10 @@ class Fleet:
             raise Torn("the retirement register does not list")
         if not r.stdout.strip():
             return self.register_copy(cached=cached)
-        r = self.git("show", "%s:retired.json" % sha)
+        r = self.gitb("show", "%s:retired.json" % sha)
         try:
-            rows = json.loads(r.stdout)
+            # bytes, decoded here: a register that is no UTF-8 is torn, never a traceback (round 2)
+            rows = json.loads(r.stdout.decode("utf-8"))
             assert r.returncode == 0 and isinstance(rows, dict)
         except (ValueError, AssertionError, TypeError):
             raise Torn("the retirement register does not parse")
@@ -1896,8 +1910,9 @@ class Fleet:
         leases = ["--force-with-lease=%s:%s" % (self.ref, base)]
         updates = [(self.ref, commit, base)]
         if guard is not None:
-            # the other ref of the pair moves in the same atomic push: a sample's queue commit (Hosts.put), or a
-            # retirement's register copy on the hosts ref (Fleet.do)
+            # the other ref of the pair moves in the same atomic push: a scoped start permission's or a quiet
+            # host's sample's queue commit (Hosts.start_permission, Hosts.put), or a retirement's register copy on
+            # the hosts ref (Fleet.do)
             other_commit, other_base = guard
             other = HOSTS_REF if self.ref == REF else REF
             if not SHA.fullmatch(other_commit or ""):
@@ -1979,13 +1994,23 @@ class Fleet:
             try:
                 base = self.fetch()
                 entries = self.read(base)
-                # A host may have returned while a retirement lost its previous queue lease.
-                # Its sample lives on the hosts ref, so reading the queue again cannot see it.
-                for op in ops:
-                    if op.get("op") == "retire" and _low(op.get("host")) not in active_retirements(self.retirements):
-                        retirement_sample(self.url, _low(op.get("host")))
-                        if open_fleet(self):
-                            scoped_retirement_recent(_low(op.get("host")))
+                hbase = None
+                # A host may have returned while a retirement lost its previous lease.
+                # Its sample and starts live on the hosts ref; anchor the retirement's atomic hosts-ref
+                # lease to the exact hbase verified here so any intervening Hosts.put or start_permission
+                # breaks the lease and forces a fresh age check. A stand-in retirement_sample (the suites'
+                # `lambda *a: …`) fills no slot, so Fleet.do then fetches the hosts ref after its check.
+                _RETIRE_HBASE[0] = (self.url, None)
+                try:
+                    for op in ops:
+                        if op.get("op") == "retire" and _low(op.get("host")) not in active_retirements(self.retirements):
+                            retirement_sample(self.url, _low(op.get("host")))
+                            if open_fleet(self):
+                                scoped_retirement_recent(_low(op.get("host")))
+                    if _RETIRE_HBASE[0] and _RETIRE_HBASE[0][0] == self.url:
+                        hbase = _RETIRE_HBASE[0][1]
+                finally:
+                    _RETIRE_HBASE[0] = None
             except Unreachable as e:
                 last, whole = str(e), ""
                 break
@@ -2006,9 +2031,11 @@ class Fleet:
             try:
                 commit = self.write(entries, why)
                 if any(op.get("op") in ("retire", "unretire") for op in ops):
-                    # the register's copy on the hosts ref, in the same atomic push (register_copy)
+                    # the register's copy on the hosts ref, in the same atomic push (register_copy);
+                    # reuse the hbase verified by retirement_sample so a sample landing in between loses the lease
                     hs = Hosts(self.url)
-                    hbase = hs.fetch()
+                    if hbase is None:
+                        hbase = hs.fetch()
                     guard = (hs.register_commit(hbase, self.retirements), hbase)
                 audit_departures(self.name, departures, why, commit=commit, prepared=True)
             except Unreachable as e:   # the clone itself: no write, and never an empty push
@@ -2481,8 +2508,8 @@ def local_fallback_put(loc, st, put, drop_unread=False):
 class Hosts(Fleet):
     """refs/regatta/hosts (the Engine room design's S2, docs/fleet-page-2026-11-01.md): one row per host,
     `hosts/<host>.json`, each written by its own host's `hosts put` from lighthouse's `hosts sample`. The queue's
-    ref, clone, lease and tries (Fleet's fetch and push), so the owner's D6-A exception stays "dispatch's queue
-    verbs alone push refs/regatta/*". A put rewrites its own row only: every other row is kept as the blob it is,
+    clone and Fleet's fetch and push, under the hosts ref's own lease and put's own tries (HOSTS_PUT_TRIES within
+    HOSTS_PUT_BUDGET), so the owner's D6-A exception stays "dispatch's queue verbs alone push refs/regatta/*". A put rewrites its own row only: every other row is kept as the blob it is,
     never parsed, so one host's torn row costs that host's row alone and no put drops another's. No outbox: a
     row that could not be pushed is stale by the next sweep, which samples again."""
     name = "hosts"
@@ -2528,23 +2555,29 @@ class Hosts(Fleet):
             raise Torn("the tree of %s does not list (%s)" % (sha[:10], (err.strip().splitlines() or ["exit %d" % r.returncode])[-1][:160]))
         return [e for e in r.stdout.split(b"\0") if e]
 
-    def register_at(self, sha):
-        """The retirement register's copy at the root of SHA ({} for none); Torn when it does not read."""
+    def register_state(self, sha):
+        """(rows, present): the retirement register's copy at the root of SHA ({}, False when absent);
+        Torn when it does not list or parse."""
         if not sha:
-            return {}
+            return {}, False
         r = self.git("ls-tree", sha, "--", "retired.json")
         if r.returncode != 0:
             raise Torn("the retirement register's copy does not list")
         if not r.stdout.strip():
-            return {}
-        r = self.git("show", "%s:retired.json" % sha)
+            return {}, False
+        r = self.gitb("show", "%s:retired.json" % sha)
         try:
-            rows = json.loads(r.stdout)
+            # bytes, decoded here: a copy that is no UTF-8 is torn, so put rewrites it (round 2)
+            rows = json.loads(r.stdout.decode("utf-8"))
             assert r.returncode == 0 and isinstance(rows, dict)
         except (ValueError, AssertionError, TypeError):
             raise Torn("the retirement register's copy does not parse")
         validate_retirements(rows)
-        return rows
+        return rows, True
+
+    def register_at(self, sha):
+        """The retirement register's copy at the root of SHA ({} for none); Torn when it does not read."""
+        return self.register_state(sha)[0]
 
     def register_commit(self, base, rows):
         """A hosts commit of BASE's tree with retired.json at its root holding ROWS; every other entry kept."""
@@ -2703,27 +2736,73 @@ class Hosts(Fleet):
             time.sleep(random.uniform(0.2, 0.8) * (i + 1))
         raise Unreachable("start permission was not published: %s" % last)
 
+    def put_register(self, name: str, base: "str | None") -> "tuple[bool, bool, dict | None, Fleet | None, str | None]":
+        """put's retirement read at BASE: (retired, has_reg, qreg, queue, queue_base). HAS_REG says BASE's own copy
+        of the register stands and is kept; otherwise put writes QREG, the queue's register read here, as the copy.
+        QUEUE and QUEUE_BASE are the queue ref when this read fetched it."""
+        queue, queue_base, qreg = None, None, None
+        try:
+            reg, has_reg = self.register_state(base)
+        except Torn:
+            # a copy that does not read is rewritten from the queue's own register, which raises in turn
+            # when that does not read either: one damaged file never silences every host's row (round 1)
+            reg, has_reg, torn_copy = {}, False, True
+        else:
+            torn_copy = False
+        if name in active_retirements(reg):
+            # the copy names this host: the queue's register, which claims and unretire read, must say so too.
+            # Every register write moves both refs at once, so they part only when the queue ref was deleted and
+            # made again (its register then reads {}): a copy the queue contradicts is rewritten from it by put,
+            # never a refusal `unretire` cannot lift (fix round 1). An absent queue ref reads {}, as claims and
+            # unretire read it (the landing review). A retirement landing after this read moves the hosts ref, so
+            # this put's lease breaks and the next try reads both again.
+            queue = Fleet(self.url)
+            queue_base = queue.fetch()
+            qreg = queue.read_retirements(queue_base)
+            if name in active_retirements(qreg):
+                return True, has_reg, qreg, queue, queue_base
+            reg, has_reg = qreg, False
+        if not has_reg and qreg is None:
+            # No retired.json on refs/regatta/hosts at BASE (a fresh home, or a wiped hosts ref): check the queue
+            # ref's register for any retirement and seed retired.json onto refs/regatta/hosts in this commit. Any retirement landing after this check atomically advances refs/regatta/hosts
+            # with retired.json, breaking our hosts-ref lease below.
+            queue = Fleet(self.url)
+            queue_base = queue.fetch()
+            if torn_copy and not queue_base:
+                raise Torn("the hosts ref's retirement register does not parse and the queue ref holds none")
+            qreg = queue.read_retirements(queue_base)
+            if name in active_retirements(qreg):
+                return True, has_reg, qreg, queue, queue_base
+        return False, has_reg, qreg, queue, queue_base
+
     def put(self, host, row, refresh=False):
         """("pushed" | "unchanged" | "down" | "refused" | "contended", why): HOST's row replaced by ROW under the
-        lease, the others kept as they are; unchanged when the row on the ref says the same (row_sig) and is
+        hosts ref's lease, the others kept as they are; unchanged when the row on the ref says the same (row_sig) and is
         younger than ROW_REFRESH. REFRESH (the sweep's sample) pushes whatever it says: every sweep re-puts a
         quiet host's row, so it is never much over one sweep old, and a claim's sample between sweeps pushes only
-        a change (the build review's third round: a claim's push at +100 s made the next sweep skip, 19 min)."""
+        a change (the build review's third round: a claim's push at +100 s made the next sweep skip, 19 min).
+        Retirement is enforced on the hosts ref itself (hosts-row-contended, 2026-12-19): Fleet.do atomically
+        writes retired.json onto refs/regatta/hosts alongside refs/regatta/queue at the exact hbase verified by
+        retirement_sample, so a live host's put leases the hosts ref alone and never races queue writes fleet-wide.
+        A quiet host's put (its row on the ref absent, torn or RETIRE_GUARD_S old: one any host's retirement age
+        check could pass, whatever floor it keeps) still moves the queue ref in the same atomic push, so a retirer on older code, which fetches
+        the hosts ref only after its age check and is fenced by the queue lease alone, loses that lease and judges
+        again (the build review, round 1: a fleet fast-forwards main host by host)."""
         name = row_name(host)
         sig = row_sig(row)
         body = json.dumps(row, indent=1, sort_keys=True) + "\n"
+        self.retired_refusal = False
         last = ""
-        for i in range(TRIES):
+        started = time.monotonic()
+        for i in range(HOSTS_PUT_TRIES):
             self.push_out = ""
-            # Publish activity and a new queue commit together. Retirement takes the same queue
-            # lease, so a sample cannot land between its last age check and successful push.
-            queue = Fleet(self.url)
-            queue_base = queue.fetch()
-            # the register alone, never the entries: one torn entry must not stop every host's sample (the
-            # landing review); the queue commit below copies the base's tree byte for byte
-            if name in active_retirements(queue.read_retirements(queue_base)):
-                return "refused", "host %s is retired; the owner must unretire it" % host
             base = self.fetch()
+            # the register read again on every try, never one an earlier try read: a retirement and a wiped hosts
+            # ref between two tries would otherwise land a retired host's row (fix round 1's review)
+            retired, has_reg, qreg, queue, queue_base = self.put_register(name, base)
+            if retired:
+                self.retired_refusal = True
+                return "refused", "host %s is retired; the owner must unretire it" % host
             have = self.entries_at(base)
             cur = have.get(name + ".json")
             cur = self.row(cur[2]) if cur and cur[1] == "blob" else None
@@ -2735,24 +2814,42 @@ class Hosts(Fleet):
             r = self.gitb("mktree", "-z", input=("\0".join(lines) + "\0").encode("utf-8", "surrogateescape"))
             sub = _sha(subprocess.CompletedProcess(r.args, r.returncode, r.stdout.decode("ascii", "replace"),
                                                    r.stderr.decode("utf-8", "replace")), "the rows' tree")
-            # the root keeps every entry beside hosts/ as it is (a README at the top): a put rewrites hosts/ alone
-            top = [e for e in self.root_entries(base) if e.split(b"\t", 1)[-1] != b"hosts"]
+            # the root keeps every entry beside hosts/ as it is (retired.json, starts.json, rotation/, switches, drain, a README)
+            top = [e for e in self.root_entries(base)
+                   if e.split(b"\t", 1)[-1] != b"hosts" and (has_reg or e.split(b"\t", 1)[-1] != b"retired.json")]
             top.append(b"040000 tree %s\thosts" % sub.encode("ascii"))
+            if not has_reg:
+                rblob = _sha(self.git("hash-object", "-w", "--no-filters", "--stdin",
+                                      input=json.dumps(qreg, sort_keys=True) + "\n"), "the register's copy")
+                top.append(b"100644 blob %s\tretired.json" % rblob.encode("ascii"))
             rr = self.gitb("mktree", "-z", input=b"\0".join(sorted(top, key=lambda e: e.split(b"\t", 1)[-1])) + b"\0")
             root = _sha(subprocess.CompletedProcess(rr.args, rr.returncode, rr.stdout.decode("ascii", "replace"),
                                                     rr.stderr.decode("utf-8", "replace")), "the root tree")
             commit = _sha(self.git("commit-tree", root, "-m", "hosts: %s\n\nwrite %s" % (name, uuid.uuid4().hex)), "the commit")
-            queue_tree = (_sha(queue.git("rev-parse", "--verify", queue_base + "^{tree}"), "the queue's tree") if queue_base
-                          else _sha(queue.git("mktree", input=""), "the empty tree"))
-            queue_commit = _sha(queue.git("commit-tree", queue_tree, "-m", "hosts sample: %s\n\nwrite %s"
-                                          % (name, uuid.uuid4().hex)), "the commit")
-            st, text = self.push(commit, base, guard=(queue_commit, queue_base))
+            at = _num(cur.get("at")) if isinstance(cur, dict) else None
+            if not at or now() - at >= RETIRE_GUARD_S:
+                # a quiet host's return: the queue ref moves too, as before this change (the docstring)
+                if queue is None:
+                    queue = Fleet(self.url)
+                    queue_base = queue.fetch()
+                queue_tree = (_sha(queue.git("rev-parse", "--verify", queue_base + "^{tree}"), "the queue's tree")
+                              if queue_base else _sha(queue.git("mktree", input=""), "the empty tree"))
+                queue_commit = _sha(queue.git("commit-tree", queue_tree, "-m", "hosts sample: %s\n\nwrite %s"
+                                              % (name, uuid.uuid4().hex)), "the commit")
+                st, text = self.push(commit, base, guard=(queue_commit, queue_base))
+            else:
+                st, text = self.push(commit, base)
             if st == "ok":
                 return "pushed", ""
             last = text
             if st in ("down", "refused"):
                 return st, text
-            time.sleep(random.uniform(0.2, 0.8) * (i + 1))
+            if i + 1 >= HOSTS_PUT_TRIES:
+                break
+            delay = random.uniform(0.2, 0.8) * min(i + 1, 4)
+            if time.monotonic() - started + delay >= HOSTS_PUT_BUDGET:
+                break
+            time.sleep(delay)
         return "contended", last
 
     def rot_entries(self, sha):
@@ -2784,7 +2881,8 @@ class Hosts(Fleet):
         sig = json.dumps({k: v for k, v in copy.items() if k != "at"}, sort_keys=True)
         body = json.dumps(copy, sort_keys=True) + "\n"
         last = ""
-        for i in range(TRIES):
+        started = time.monotonic()
+        for i in range(HOSTS_PUT_TRIES):
             base = self.fetch()
             have = self.rot_entries(base)
             cur = have.get(name + ".json")
@@ -2811,7 +2909,12 @@ class Hosts(Fleet):
             last = text
             if st in ("down", "refused"):
                 return st, text
-            time.sleep(random.uniform(0.2, 0.8) * (i + 1))
+            if i + 1 >= HOSTS_PUT_TRIES:
+                break
+            delay = random.uniform(0.2, 0.8) * min(i + 1, 4)
+            if time.monotonic() - started + delay >= HOSTS_PUT_BUDGET:
+                break
+            time.sleep(delay)
         return "contended", last
 
 
@@ -3333,7 +3436,7 @@ def row_refusal(row, h):
 
 def cmd_hosts(a, ctx):
     """`hosts put [--file F] [--refresh]`: this host's row (stdin, or F) onto refs/regatta/hosts — exit 0 pushed or unchanged
-    (one JSON line says which), 2 a row refused before any fetch, 6 not written (the home down, refusing, or the
+    (one JSON line says which), 2 a row refused (a bad row before any fetch, a retired host after it), 6 not written (the home down, refusing, or the
     lease lost every try). `hosts get`: every row as one JSON object, {rows: {host: row | null}, torn: [host],
     unreadable: why | null, offline: why | null}; a row that does not parse is null and in `torn`.
     --cached reads the local ref without a fetch or lock."""
@@ -3357,10 +3460,10 @@ def cmd_hosts(a, ctx):
             raise Refused("dispatch-queue hosts put: no queue home here (wharf-runs/queue-repo), so no hosts ref", 6)
         hs = None
         try:
-            if row_name(h) in retirement_view():
-                raise Refused("dispatch-queue hosts put: host %s is retired; the owner must unretire it" % h)
             hs = Hosts(url)
             st, text = hs.put(h, row, refresh=a.refresh)
+            if getattr(hs, "retired_refusal", False):
+                raise Refused("dispatch-queue hosts put: %s" % text)
         except (Unreachable, Torn) as x:
             st, text = "down", str(x)
         # push's whole text, when a push is what failed: three refused puts on one host said only "error: failed to push
@@ -3386,15 +3489,31 @@ def cmd_hosts(a, ctx):
             out["rows"] = s.rows(sha)
         except Torn as x:
             out["unreadable"] = str(x)
-        try:
-            # Hide raw rows even if an older sampler writes one after retirement. The queue ref is authoritative.
+        def cached_retired():
             try:
-                # the hosts fetch already failed: the cached register, never a second wait (the landing review: 79 s
-                # behind a held clone lock, past lighthouse's 60 s)
-                out["retired"] = retirement_view(cached=a.cached or bool(out.get("offline")))
-            except Unreachable as x:
-                out["offline"] = str(x)
-                out["retired"] = retirement_view(cached=True)
+                return retirement_view(cached=True)
+            except Unreachable:
+                # When refs/regatta/queue is absent locally (fresh home before the first queue write, or a fresh
+                # host clone after hosts put), refs/regatta/hosts itself carries retired.json. Keep fail-closed
+                # when neither ref carries a cached register.
+                reg, has_reg = s.register_state(sha)
+                if has_reg:
+                    return active_retirements(reg)
+                raise
+
+        try:
+            # Hide raw rows even if an older sampler writes one after retirement: the queue ref's register, else the
+            # hosts ref's copy where no queue ref is cached here (cached_retired).
+            if a.cached or out.get("offline"):
+                # the hosts fetch already failed (or --cached was asked): read cached retirements without a
+                # second wait (the landing review: 79 s behind a held clone lock) or setting offline for --cached
+                out["retired"] = cached_retired()
+            else:
+                try:
+                    out["retired"] = retirement_view(cached=False)
+                except Unreachable as x:
+                    out["offline"] = str(x)
+                    out["retired"] = cached_retired()
             out["rows"] = {h: row for h, row in out["rows"].items() if h not in out["retired"]}
         except (Unreachable, Torn) as x:
             out["unreadable"] = "the retirement register does not read: %s" % x
@@ -3469,7 +3588,7 @@ def _rotation_put(a, url):
         copy["kept_here"] = dict(copy.get("kept_here") or {}, unsafe=int((copy.get("kept_here") or {}).get("unsafe") or 0) + dropped)
     copy.update(host=row_name(host_name()), at=now())
     try:
-        # a retired host writes no copy, as `hosts put` refuses its row (the queue ref is authoritative)
+        # a retired host writes no copy, as `hosts put` refuses its row; read here from the queue ref's register
         if row_name(host_name()) in retirement_view():
             raise Refused("dispatch-queue rotation put: host %s is retired; the owner must unretire it" % host_name())
     except (Unreachable, Torn) as x:
@@ -8983,9 +9102,18 @@ def reconcile_retired_scopes(retired):
     return unread
 
 
+_RETIRE_HBASE = [None]   # Fleet.do's slot: (url, hbase | None), the hosts tip retirement_sample judged, read back by do()
+
+
 def retirement_sample(url, h):
     hs = Hosts(url)
-    base = hs.fetch()
+    slot = _RETIRE_HBASE[0]
+    if slot and slot[0] == url and slot[1] is not None:
+        base = slot[1]
+    else:
+        base = hs.fetch()
+        if slot and slot[0] == url:
+            _RETIRE_HBASE[0] = (url, base)
     rows = hs.rows(base)
     row = rows.get(h)
     at = (row or {}).get("at")

@@ -68,6 +68,7 @@ lget() { local f="$HL/Caches/run-seed/queue-local/$1/$2.json"; [ -f "$f" ] && py
 qplists() { ls "$JD"/org.example.claude.dispatch.*.plist 2>/dev/null; }
 reset() {
   "${SGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null; "${FGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null
+  "${FGIT[@]}" update-ref -d refs/regatta/hosts 2>/dev/null
   rm_own "$HL/Caches/run-seed/queue" "$HL/Caches/run-seed/queue-local" "$HL/Logs/claude-weekly/run-seed-runs"
   rm_own "$LA"/*.plist "$JD"/*.plist "$T/calls" "$QL"
   rm -f "$T"/running.*

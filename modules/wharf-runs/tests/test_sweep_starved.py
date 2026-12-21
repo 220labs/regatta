@@ -377,5 +377,565 @@ class SweepStarvedTests(unittest.TestCase):
                 holder.wait(timeout=10)
 
 
+class HostsPutContendedTests(unittest.TestCase):
+    """hosts-row-contended: Hosts.put leases refs/regatta/hosts alone (never racing refs/regatta/queue),
+    retries hosts-ref bursts within HOSTS_PUT_TRIES / HOSTS_PUT_BUDGET, and keeps the retirement guard airtight."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.userdir = self.root / "userdir"
+        self.cfg = self.root / "config"
+        self.userdir.mkdir()
+        (self.cfg / "wharf-runs").mkdir(parents=True)
+        (self.cfg / "regatta").mkdir(parents=True)
+        self.queue_git = self.root / "queue.git"
+        self.git_env = dict(os.environ, GIT_CONFIG_GLOBAL=str(self.root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1")
+        (self.root / "gitconfig").write_text("[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n")
+        subprocess.run(["git", "init", "-q", "--bare", str(self.queue_git)], env=self.git_env, check=True)
+        (self.cfg / "wharf-runs" / "queue-repo").write_text(str(self.queue_git) + "\n")
+        (self.cfg / "wharf-runs" / "host").write_text("node1\n")
+        (self.cfg / "wharf-runs" / "hosts-sample").write_text("off\n")
+        self._env_saved = dict(os.environ)
+        for k in list(os.environ):
+            if k in DROP or k.startswith("DISPATCH_"):
+                os.environ.pop(k, None)
+        os.environ.update({
+            "HOME": str(self.userdir),
+            "REGATTA_CONFIG": str(self.cfg),
+            "DISPATCH_HOST": "node1",
+            "GIT_CONFIG_GLOBAL": str(self.root / "gitconfig"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+        })
+        self.q = load_dq("dq_hosts_contended_%d" % id(self))
+        self.url = str(self.queue_git)
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self._env_saved)
+        self._tmp.cleanup()
+
+    def _row(self, host, at):
+        return {
+            "host": host, "at": at, "load": {"per_core_5m": 0.2}, "mem": {"avail": 8.0},
+            "limits": {"cap": 3, "load_max": 1.5}, "headroom": {"room": True, "reason": "ok", "near": []},
+            "slots": {"busy": 1, "cap": 3, "reserved": 0}, "runs": [],
+        }
+
+    def _advance_queue(self, label):
+        """Stand-in peer advancing refs/regatta/queue directly in the bare home repo."""
+        g = ["git", "--git-dir=" + self.url]
+        body = json.dumps({"id": label, "state": "queued", "repo": "open",
+                           "branch": "claude/peer/2026-12-19-" + label, "priority": "normal"}) + "\n"
+        blob = subprocess.run(g + ["hash-object", "-w", "--stdin"], input=body, text=True,
+                              capture_output=True, env=self.git_env, check=True).stdout.strip()
+        sub = subprocess.run(g + ["mktree"], input="100644 blob %s\t%s.json\n" % (blob, label), text=True,
+                             capture_output=True, env=self.git_env, check=True).stdout.strip()
+        rblob = subprocess.run(g + ["hash-object", "-w", "--stdin"], input="{}\n", text=True,
+                               capture_output=True, env=self.git_env, check=True).stdout.strip()
+        root = subprocess.run(g + ["mktree"], input="040000 tree %s\tqueue\n100644 blob %s\tretired.json\n" % (sub, rblob),
+                              text=True, capture_output=True, env=self.git_env, check=True).stdout.strip()
+        commit = subprocess.run(g + ["commit-tree", root, "-m", "peer queue write " + label],
+                                text=True, capture_output=True, env=self.git_env, check=True).stdout.strip()
+        subprocess.run(g + ["update-ref", self.q.REF, commit], env=self.git_env, check=True)
+        return commit
+
+    def _advance_hosts_peer(self, peer, at):
+        """Stand-in peer advancing refs/regatta/hosts directly in the bare home repo."""
+        g = ["git", "--git-dir=" + self.url]
+        cur = subprocess.run(g + ["rev-parse", "-q", "--verify", self.q.HOSTS_REF],
+                             text=True, capture_output=True, env=self.git_env).stdout.strip()
+        have = {}
+        if cur:
+            ls = subprocess.run(g + ["ls-tree", "-z", cur, "--", "hosts/"],
+                                capture_output=True, env=self.git_env, check=True).stdout
+            for rec in ls.decode("utf-8", "surrogateescape").split("\0"):
+                meta, _, path = rec.partition("\t")
+                bits = meta.split()
+                if len(bits) == 3 and path.startswith("hosts/"):
+                    have[path[len("hosts/"):]] = tuple(bits)
+        body = json.dumps(self._row(peer, at), sort_keys=True) + "\n"
+        blob = subprocess.run(g + ["hash-object", "-w", "--stdin"], input=body, text=True,
+                              capture_output=True, env=self.git_env, check=True).stdout.strip()
+        have[peer + ".json"] = ("100644", "blob", blob)
+        lines = ["%s %s %s\t%s" % (m, t, b, k) for k, (m, t, b) in sorted(have.items())]
+        sub = subprocess.run(g + ["mktree", "-z"], input=("\0".join(lines) + "\0").encode("utf-8"),
+                             capture_output=True, env=self.git_env, check=True).stdout.decode().strip()
+        top = []
+        if cur:
+            rls = subprocess.run(g + ["ls-tree", "-z", cur], capture_output=True, env=self.git_env, check=True).stdout
+            top = [e for e in rls.split(b"\0") if e and e.split(b"\t", 1)[-1] != b"hosts"]
+        top.append(b"040000 tree %s\thosts" % sub.encode("ascii"))
+        root = subprocess.run(g + ["mktree", "-z"],
+                              input=b"\0".join(sorted(top, key=lambda e: e.split(b"\t", 1)[-1])) + b"\0",
+                              capture_output=True, env=self.git_env, check=True).stdout.decode().strip()
+        commit = subprocess.run(g + ["commit-tree", root, "-m", "peer hosts write %s %d" % (peer, at)],
+                                text=True, capture_output=True, env=self.git_env, check=True).stdout.strip()
+        subprocess.run(g + ["update-ref", self.q.HOSTS_REF, commit], env=self.git_env, check=True)
+        return commit
+
+    def test_refresh_put_lands_while_queue_advances_every_try(self):
+        q = self.q
+        self._advance_queue("seed")
+        hs = q.Hosts(self.url)
+        t = q.now()
+        self._advance_hosts_peer("node1", t - 300)   # a live builder: its row is one sweep old
+        real_push = q.Hosts.push
+        queue_tips = []
+
+        def advance_queue_before_push(store, commit, base, guard=None):
+            if store.ref == q.HOSTS_REF:
+                queue_tips.append(self._advance_queue("race-%d" % len(queue_tips)))
+            return real_push(store, commit, base, guard=guard)
+
+        t0 = time.monotonic()
+        with patch.object(q.Hosts, "push", new=advance_queue_before_push):
+            st, why = hs.put("node1", self._row("node1", t), refresh=True)
+        elapsed = time.monotonic() - t0
+        self.assertEqual((st, why), ("pushed", ""))
+        self.assertEqual(len(queue_tips), 1, "should land on try 1 despite refs/regatta/queue moving before push")
+        self.assertLess(elapsed, q.SAMPLE_SWEEP_WAIT)
+        self.assertEqual(hs.rows(hs.fetch())["node1"]["at"], t)
+        # Queue ref stayed at the stand-in writer's tip (Hosts.put did not touch refs/regatta/queue).
+        qtip = subprocess.run(["git", "--git-dir=" + self.url, "rev-parse", q.REF],
+                              text=True, capture_output=True, env=self.git_env, check=True).stdout.strip()
+        self.assertEqual(qtip, queue_tips[-1])
+
+    def test_refresh_put_survives_hosts_ref_burst_past_tries_and_respects_budget(self):
+        q = self.q
+        hs = q.Hosts(self.url)
+        t = q.now()
+        self.assertEqual(hs.put("node1", self._row("node1", t - 600), refresh=True)[0], "pushed")
+        real_push = q.Hosts.push
+        # Four peer hosts-ref pushes before ours (strictly past TRIES=3) must still land within HOSTS_PUT_TRIES.
+        burst = q.TRIES + 1
+        seen = []
+
+        def peer_burst(store, commit, base, guard=None):
+            if store.ref == q.HOSTS_REF and len(seen) < burst:
+                seen.append(self._advance_hosts_peer("peer%d" % len(seen), t + len(seen)))
+            return real_push(store, commit, base, guard=guard)
+
+        real_sleep = time.sleep
+
+        def skip_retry_sleep(secs):
+            if secs < 0.15:   # keep stdlib subprocess's 0.05 s poll untouched (Python 3.14)
+                real_sleep(secs)
+
+        with patch.object(q.Hosts, "push", new=peer_burst), patch.object(q.time, "sleep", side_effect=skip_retry_sleep):
+            st, why = hs.put("node1", self._row("node1", t + 100), refresh=True)
+        self.assertEqual((st, why), ("pushed", ""))
+        self.assertEqual(len(seen), burst)
+        rows = hs.rows(hs.fetch())
+        self.assertEqual(rows["node1"]["at"], t + 100)
+        for idx in range(burst):
+            self.assertIn("peer%d" % idx, rows)
+
+        # Budget bound: when wall time reaches HOSTS_PUT_BUDGET, stop retrying instead of exhausting HOSTS_PUT_TRIES.
+        attempts = []
+        retry_sleeps = []
+
+        def spy_sleep(secs):
+            if secs >= 0.15:   # Hosts.put retry sleeps are >= 0.2 s; keep stdlib subprocess's 0.05 s poll untouched
+                retry_sleeps.append(secs)
+            real_sleep(secs)
+
+        def always_lost(store, commit, base, guard=None):
+            attempts.append(True)
+            self._advance_hosts_peer("storm", t + 200 + len(attempts))
+            return real_push(store, commit, base, guard=guard)
+
+        with patch.object(q, "HOSTS_PUT_BUDGET", 0), \
+             patch.object(q.Hosts, "push", new=always_lost), \
+             patch.object(q.time, "sleep", side_effect=spy_sleep):
+            st, _ = hs.put("node1", self._row("node1", t + 300), refresh=True)
+        self.assertEqual(st, "contended")
+        self.assertEqual(len(attempts), 1, "must stop once HOSTS_PUT_BUDGET is reached")
+        self.assertEqual(retry_sleeps, [], "must not sleep for a retry once budget is spent")
+
+    def test_retirement_guard_holds_both_directions_and_without_hosts_register(self):
+        q = self.q
+        store, hs = q.Fleet(self.url), q.Hosts(self.url)
+        t = q.now()
+        old = t - q.RETIRE_FLOOR - 600
+        reg = {"at": t, "who": "acct-owner", "why": "reclaimed", "from": "desk"}
+        real_sleep = time.sleep
+
+        def skip_retry_sleep(secs):
+            if secs < 0.15:
+                real_sleep(secs)
+
+        # Seed queue ref and an old hosts row directly (no retired.json on refs/regatta/hosts yet).
+        store.do([{"op": "put", "key": "work", "entry": {
+            "id": "work", "state": "running", "repo": "open", "running_on": "node1",
+            "branch": "claude/node1/2026-12-19-work", "priority": "normal", "seen_at": old, "claimed_at": old,
+        }}], "seed work", defer=False)
+        self._advance_hosts_peer("node1", old)
+        self.assertFalse(hs.register_state(hs.fetch())[1], "fixture starts without retired.json on hosts ref")
+
+        # Direction 1: fresh Hosts.put lands between retire's age check (retirement_sample) and retire's push.
+        real_write = q.Fleet.write
+        published = []
+
+        def sample_after_age_check(s_self, entries, why):
+            commit = real_write(s_self, entries, why)
+            if s_self.ref == q.REF and why.startswith("retire ") and not published:
+                published.append(q.Hosts(self.url).put("node1", self._row("node1", t), refresh=True)[0])
+            return commit
+
+        with patch.object(q.Fleet, "write", new=sample_after_age_check), \
+             patch.object(q.time, "sleep", side_effect=skip_retry_sleep):
+            with self.assertRaises(q.Refused):
+                store.do([{"op": "retire", "host": "node1", "record": reg}], "retire node1", defer=False)
+        self.assertEqual(published, ["pushed"])
+        self.assertNotIn("node1", q.retirement_view())
+        self.assertEqual(store.entries()["work"]["state"], "running")
+
+        # Direction 2: retirement lands between Hosts.put's retirement check and its push (starting without retired.json).
+        subprocess.run(["git", "--git-dir=" + self.url, "update-ref", "-d", q.HOSTS_REF],
+                       env=self.git_env, check=True)
+        self._advance_hosts_peer("node1", old)
+        self.assertFalse(hs.register_state(hs.fetch())[1], "fixture without retired.json before direction 2")
+        real_push = q.Hosts.push
+        retired_mid_put = []
+
+        def retire_before_sample_push(s_self, commit, base, guard=None):
+            if s_self.ref == q.HOSTS_REF and not retired_mid_put:
+                retired_mid_put.append(store.do([{"op": "retire", "host": "node1", "record": reg}],
+                                                "retire mid put", defer=False))
+            return real_push(s_self, commit, base, guard=guard)
+
+        with patch.object(q.Hosts, "push", new=retire_before_sample_push), \
+             patch.object(q.time, "sleep", side_effect=skip_retry_sleep):
+            st, why = hs.put("node1", self._row("node1", t), refresh=True)
+        self.assertEqual(retired_mid_put, [["retired"]])
+        self.assertEqual(st, "refused")
+        self.assertIn("retired", why)
+        self.assertTrue(hs.retired_refusal)
+        self.assertEqual(hs.rows(hs.fetch())["node1"]["at"], old, "retired host's new row must not land")
+
+        # CLI hosts put refuses a retired host with exit 2.
+        rf = self.root / "retired-row.json"
+        rf.write_text(json.dumps(self._row("node1", t)))
+        buf, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+            rc = q.main(["hosts", "put", "--refresh", "--file", str(rf)])
+        self.assertEqual(rc, 2)
+        self.assertIn("is retired", err.getvalue())
+
+        # Direction 3: pre-existing retirement on refs/regatta/queue still refuses even if refs/regatta/hosts lacks retired.json.
+        subprocess.run(["git", "--git-dir=" + self.url, "update-ref", "-d", q.HOSTS_REF],
+                       env=self.git_env, check=True)
+        st2, why2 = hs.put("node1", self._row("node1", t), refresh=True)
+        self.assertEqual(st2, "refused")
+        self.assertIn("retired", why2)
+        self.assertTrue(hs.retired_refusal)
+        self.assertEqual(hs.fetch(), "", "retired host must not recreate refs/regatta/hosts")
+
+    def test_cached_hosts_get_succeeds_after_hosts_put_without_local_queue_ref(self):
+        q = self.q
+        t = q.now()
+
+        # Trigger 1: fresh queue home before any queue write (refs/regatta/queue does not exist remotely or locally),
+        # a live host's row on the hosts ref already (a quiet host's put would make the queue ref: the next case).
+        self._advance_hosts_peer("node1", t - 300)
+        rf = self.root / "fresh-row.json"
+        rf.write_text(json.dumps(self._row("node1", t)))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = q.main(["hosts", "put", "--refresh", "--file", str(rf)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(buf.getvalue())["result"], "pushed")
+        self.assertEqual(q.Fleet(self.url).cached(), "", "fresh home still has no refs/regatta/queue")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = q.main(["hosts", "get", "--cached"])
+        self.assertEqual(rc, 0)
+        got = json.loads(buf.getvalue())
+        self.assertIsNone(got["unreadable"])
+        self.assertIsNone(got["offline"])
+        self.assertEqual(got["retired"], {})
+        self.assertEqual(sorted(got["rows"]), ["node1"])
+
+        # Trigger 2: established fleet with retired.json on refs/regatta/hosts, fresh host clone running hosts put
+        # before any queue fetch (refs/regatta/queue absent from local clone).
+        hs_seed = q.Hosts(self.url)
+        old = t - q.RETIRE_FLOOR - 600
+        self.assertEqual(hs_seed.put("gone", self._row("gone", old), refresh=True)[0], "pushed")
+        self.assertEqual(hs_seed.put("peer", self._row("peer", t), refresh=True)[0], "pushed")
+        rec = {"at": t, "who": "acct-owner", "why": "reclaimed", "from": "desk"}
+        self.assertEqual(q.Fleet(self.url).do([{"op": "retire", "host": "gone", "record": rec}],
+                                              "retire gone", defer=False), ["retired"])
+
+        fresh_user = self.root / "fresh-host-user"
+        fresh_user.mkdir()
+        self._advance_hosts_peer("node2", t - 300)
+        with patch.dict(os.environ, {"HOME": str(fresh_user), "DISPATCH_HOST": "node2"}):
+            rf2 = self.root / "node2-row.json"
+            rf2.write_text(json.dumps(self._row("node2", t)))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = q.main(["hosts", "put", "--refresh", "--file", str(rf2)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(q.Fleet(self.url).cached(), "", "hosts put with retired.json on hosts ref did not fetch queue")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = q.main(["hosts", "get", "--cached"])
+            self.assertEqual(rc, 0)
+            got2 = json.loads(buf.getvalue())
+            self.assertIsNone(got2["unreadable"])
+            self.assertIsNone(got2["offline"])
+            self.assertIn("gone", got2["retired"])
+            self.assertEqual(sorted(got2["rows"]), ["node1", "node2", "peer"])
+
+        # Fail-closed control: when neither refs/regatta/queue nor refs/regatta/hosts carries a cached retired.json,
+        # hosts get --cached still reports unreadable with empty rows and retired=None.
+        bare_user = self.root / "bare-host-user"
+        bare_user.mkdir()
+        subprocess.run(["git", "--git-dir=" + self.url, "update-ref", "-d", q.HOSTS_REF],
+                       env=self.git_env, check=True)
+        self._advance_hosts_peer("peer", t)
+        with patch.dict(os.environ, {"HOME": str(bare_user), "DISPATCH_HOST": "node3"}):
+            q.Hosts(self.url).fetch()
+            self.assertEqual(q.Fleet(self.url).cached(), "")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = q.main(["hosts", "get", "--cached"])
+            self.assertEqual(rc, 0)
+            got3 = json.loads(buf.getvalue())
+            self.assertIsNone(got3["retired"])
+            self.assertEqual(got3["rows"], {})
+            self.assertTrue(got3["unreadable"])
+
+    def test_quiet_hosts_put_moves_the_queue_ref_and_fences_an_older_retirer(self):
+        """A retirer on older code fetches the hosts ref only after its age check, fenced by the queue lease alone:
+        a quiet host's returning put still moves the queue ref, so that retirer judges again (round 1)."""
+        q = self.q
+        store, hs = q.Fleet(self.url), q.Hosts(self.url)
+        t = q.now()
+        old = t - q.RETIRE_FLOOR - 600
+        reg = {"at": t, "who": "acct-owner", "why": "reclaimed", "from": "desk"}
+        store.do([{"op": "put", "key": "work", "entry": {
+            "id": "work", "state": "running", "repo": "open", "running_on": "node1",
+            "branch": "claude/node1/2026-12-19-work", "priority": "normal", "seen_at": old, "claimed_at": old,
+        }}], "seed work", defer=False)
+        qtip = lambda: subprocess.run(["git", "--git-dir=" + self.url, "rev-parse", q.REF], text=True,
+                                      capture_output=True, env=self.git_env, check=True).stdout.strip()
+        # a live row's put leaves the queue ref alone; a quiet one's moves it
+        self._advance_hosts_peer("live", t - 300)
+        before = qtip()
+        self.assertEqual(hs.put("live", self._row("live", t), refresh=True)[0], "pushed")
+        self.assertEqual(qtip(), before)
+        self._advance_hosts_peer("node1", old)
+        self.assertEqual(hs.put("idle", self._row("idle", t), refresh=True)[0], "pushed")
+        self.assertNotEqual(qtip(), before, "a first row (none on the ref) moves the queue ref")
+
+        real_sample, real_write = q.retirement_sample, q.Fleet.write
+
+        def older_retirer_sample(url, h):
+            # older code: the age check fills no slot, so Fleet.do fetches the hosts ref after it
+            slot, q._RETIRE_HBASE[0] = q._RETIRE_HBASE[0], None
+            try:
+                return real_sample(url, h)
+            finally:
+                q._RETIRE_HBASE[0] = slot
+
+        real_limit = q.queue_limit
+
+        def run(guard_s, older=True, floor=None):
+            published = []
+
+            def sample_after_age_check(s_self, entries, why):
+                commit = real_write(s_self, entries, why)
+                if s_self.ref == q.REF and why.startswith("retire ") and not published:
+                    with patch.object(q, "queue_limit", new=real_limit):   # the putter keeps its own floor
+                        published.append(q.Hosts(self.url).put("node1", self._row("node1", q.now()), refresh=True)[0])
+                return commit
+
+            def retirer_limit(key):
+                return floor if (floor and key == "wharf-runs/retire-floor") else real_limit(key)
+
+            with patch.object(q, "retirement_sample", new=older_retirer_sample if older else real_sample), \
+                 patch.object(q, "RETIRE_GUARD_S", guard_s), \
+                 patch.object(q, "queue_limit", new=retirer_limit), \
+                 patch.object(q.Fleet, "write", new=sample_after_age_check):
+                before = qtip()
+                try:
+                    out = store.do([{"op": "retire", "host": "node1", "record": reg}], "retire node1", defer=False)
+                except q.Refused as x:
+                    out = "refused: %s" % x
+            return published, out, before
+
+        # an older retirer keeping a 1 h floor (the lowest this code takes; older code takes 600 s, which no host
+        # configures) against a row 2 h old, which this host's own 6 h floor calls live: the put still moves the
+        # queue ref, so that retirer judges again (round 2)
+        self._advance_hosts_peer("node1", t - 7200)
+        published, out, _ = run(q.RETIRE_GUARD_S, floor=3600)
+        self.assertEqual(published, ["pushed"])
+        self.assertTrue(str(out).startswith("refused"), out)
+        self.assertNotIn("node1", q.retirement_view())
+        # this code's retirer, the put leasing the hosts ref alone: the hosts tip its age check judged refuses it
+        self._advance_hosts_peer("node1", old)
+        published, out, before = run(10 ** 9, older=False)
+        self.assertEqual(published, ["pushed"])
+        self.assertTrue(str(out).startswith("refused"), out)
+        self.assertEqual(qtip(), before, "the live put left the queue ref alone: the hosts lease refused it")
+        self.assertNotIn("node1", q.retirement_view())
+        # the control: were a quiet host's put to lease the hosts ref alone, an older retirer would retire a live host
+        self._advance_hosts_peer("node1", old)
+        published, out, _ = run(10 ** 9)
+        self.assertEqual((published, out), (["pushed"], ["retired"]))
+
+    def test_torn_hosts_register_copy_is_rewritten_from_the_queue_register(self):
+        q = self.q
+        hs = q.Hosts(self.url)
+        t = q.now()
+        q.Fleet(self.url).do([{"op": "put", "key": "w", "entry": {
+            "id": "w", "state": "queued", "repo": "open", "branch": "claude/node1/2026-12-19-w",
+            "priority": "normal"}}], "seed", defer=False)
+        self._advance_hosts_peer("node1", t - 300)
+        g = ["git", "--git-dir=" + self.url]
+
+        def tear(torn_bytes=b"{not json"):
+            cur = subprocess.run(g + ["rev-parse", q.HOSTS_REF], text=True, capture_output=True,
+                                 env=self.git_env, check=True).stdout.strip()
+            blob = subprocess.run(g + ["hash-object", "-w", "--stdin"], input=torn_bytes,
+                                  capture_output=True, env=self.git_env, check=True).stdout.decode().strip()
+            ls = subprocess.run(g + ["ls-tree", cur], text=True, capture_output=True, env=self.git_env,
+                                check=True).stdout.splitlines()
+            top = [e for e in ls if not e.endswith("\tretired.json")] + ["100644 blob %s\tretired.json" % blob]
+            root = subprocess.run(g + ["mktree"], input="\n".join(top) + "\n", text=True, capture_output=True,
+                                  env=self.git_env, check=True).stdout.strip()
+            c = subprocess.run(g + ["commit-tree", root, "-m", "torn"], text=True, capture_output=True,
+                               env=self.git_env, check=True).stdout.strip()
+            subprocess.run(g + ["update-ref", q.HOSTS_REF, c], env=self.git_env, check=True)
+
+        for torn_bytes in (b"{not json", b"\xff{}"):   # a copy that does not parse, and one that is no UTF-8
+            tear(torn_bytes)
+            self.assertEqual(hs.put("node1", self._row("node1", t), refresh=True), ("pushed", ""), torn_bytes)
+            reg, present = hs.register_state(hs.fetch())
+            self.assertEqual((reg, present), ({}, True), "the torn copy is rewritten from the queue's register")
+        # a queue ref without a register of its own (an older writer's) reads the copy, and no queue ref has
+        # none: both unreadable, nothing lands
+        for queue_state in ("no register", "no ref"):
+            tear()
+            torn = hs.fetch()
+            if queue_state == "no register":
+                qc = self._advance_queue("older")
+                tree = subprocess.run(g + ["ls-tree", qc], text=True, capture_output=True, env=self.git_env,
+                                      check=True).stdout.splitlines()
+                root = subprocess.run(g + ["mktree"], input="\n".join(e for e in tree if not e.endswith("\tretired.json")) + "\n",
+                                      text=True, capture_output=True, env=self.git_env, check=True).stdout.strip()
+                c = subprocess.run(g + ["commit-tree", root, "-m", "older writer"], text=True, capture_output=True,
+                                   env=self.git_env, check=True).stdout.strip()
+                subprocess.run(g + ["update-ref", q.REF, c], env=self.git_env, check=True)
+            else:
+                subprocess.run(g + ["update-ref", "-d", q.REF], env=self.git_env, check=True)
+            with self.assertRaises(q.Torn, msg=queue_state):
+                hs.put("node1", self._row("node1", t + 60), refresh=True)
+            self.assertEqual(hs.fetch(), torn, queue_state)
+
+    def test_hosts_copy_the_queue_register_contradicts_is_rewritten(self):
+        # a queue ref deleted and made again reads an empty register while the hosts ref's copy keeps a retirement:
+        # claims and `unretire` read the queue's, so the copy alone never refuses the row (fix round 1)
+        q = self.q
+        g = ["git", "--git-dir=" + self.url]
+        t = q.now()
+        store = q.Fleet(self.url)
+        store.do([{"op": "put", "key": "seed", "entry": {"id": "seed", "state": "queued", "repo": "open",
+                   "branch": "claude/x/2026-12-19-seed", "priority": "normal"}}], "seed", defer=False)
+        self._advance_hosts_peer("node2", t - q.RETIRE_FLOOR - 600)
+        reg = {"at": t, "who": "acct-owner", "why": "reclaimed", "from": "desk"}
+        self.assertEqual(store.do([{"op": "retire", "host": "node2", "record": reg}], "retire node2", defer=False),
+                         ["retired"])
+        hs = q.Hosts(self.url)
+        # both registers agree: the row is refused, and nothing lands
+        before = hs.fetch()
+        self.assertEqual(hs.put("node2", self._row("node2", q.now()), refresh=True)[0], "refused")
+        self.assertTrue(hs.retired_refusal)
+        self.assertEqual(hs.fetch(), before)
+        # the queue ref deleted and written again: its register reads {}, the copy still names node2
+        subprocess.run(g + ["update-ref", "-d", q.REF], env=self.git_env, check=True)
+        q.Fleet(self.url).do([{"op": "put", "key": "after", "entry": {"id": "after", "state": "queued", "repo": "open",
+                               "branch": "claude/x/2026-12-19-after", "priority": "normal"}}], "after", defer=False)
+        self.assertNotIn("node2", q.retirement_view())
+        self.assertIn("node2", q.active_retirements(hs.register_at(hs.fetch())))
+        self.assertEqual(hs.put("node2", self._row("node2", q.now()), refresh=True), ("pushed", ""))
+        self.assertFalse(hs.retired_refusal)
+        rows, present = hs.register_state(hs.fetch())
+        self.assertTrue(present)
+        self.assertNotIn("node2", q.active_retirements(rows), "the copy is rewritten from the queue's register")
+        self.assertIn("node2", hs.rows(hs.fetch()))
+        # no queue ref at all: claims and `unretire` read an empty register, so put does too and rewrites the copy,
+        # never a refusal unretire cannot lift (the landing review)
+        self._advance_hosts_peer("node2", t - q.RETIRE_FLOOR - 600)
+        q.Fleet(self.url).do([{"op": "retire", "host": "node2", "record": reg}], "retire node2 again", defer=False)
+        subprocess.run(g + ["update-ref", "-d", q.REF], env=self.git_env, check=True)
+        self.assertIn("node2", q.active_retirements(hs.register_at(hs.fetch())))
+        self.assertEqual(hs.put("node2", self._row("node2", q.now()), refresh=True), ("pushed", ""))
+        self.assertFalse(hs.retired_refusal)
+        rows, present = hs.register_state(hs.fetch())
+        self.assertNotIn("node2", q.active_retirements(rows), "the copy is rewritten from the absent queue's {}")
+
+    def test_register_is_read_again_on_every_try(self):
+        # a retirement, then the hosts ref wiped and made again by a peer without a copy, between two tries of one
+        # put: the next try reads the queue's register again and refuses, never the earlier try's (fix round 1)
+        q = self.q
+        store, hs = q.Fleet(self.url), q.Hosts(self.url)
+        t = q.now()
+        reg = {"at": t, "who": "acct-owner", "why": "reclaimed", "from": "desk"}
+        store.do([{"op": "put", "key": "seed", "entry": {"id": "seed", "state": "queued", "repo": "open",
+                   "branch": "claude/x/2026-12-19-seed", "priority": "normal"}}], "seed", defer=False)
+        self._advance_hosts_peer("node1", t - q.RETIRE_FLOOR - 600)
+        self.assertEqual(hs.register_state(hs.fetch()), ({}, False), "no copy on the hosts ref yet")
+        real_push = q.Hosts.push
+        calls = []
+
+        def race(s_self, commit, base, guard=None):
+            if s_self.ref == q.HOSTS_REF and not calls:
+                calls.append(store.do([{"op": "retire", "host": "node1", "record": reg}], "retire mid put", defer=False))
+                subprocess.run(["git", "--git-dir=" + self.url, "update-ref", "-d", q.HOSTS_REF],
+                               env=self.git_env, check=True)
+                self._advance_hosts_peer("peer", t)
+            elif s_self.ref == q.HOSTS_REF:
+                calls.append("push")
+            return real_push(s_self, commit, base, guard=guard)
+
+        with patch.object(q.Hosts, "push", new=race), patch.object(q.random, "uniform", lambda a, b: 0.0):
+            st, _ = hs.put("node1", self._row("node1", t), refresh=True)
+        self.assertEqual(calls, [["retired"]], "the first try lost its lease; the second refused before any push")
+        self.assertEqual(st, "refused")
+        self.assertTrue(hs.retired_refusal)
+        self.assertNotIn("node1", hs.rows(hs.fetch()))
+
+    def test_retire_guard_is_half_the_lowest_retire_floor(self):
+        # an older retirer judges by its own host's floor: a put younger than RETIRE_GUARD_S leases the hosts ref alone,
+        # so no floor the limit takes may be under twice the guard (fix round 1: the floor's bound was 600 s)
+        q = self.q
+        qb = q.queue_blame()
+        low = qb.LIMIT_SPECS["wharf-runs/retire-floor"][2]
+        self.assertLessEqual(2 * q.RETIRE_GUARD_S, low)
+        self.assertIsNone(qb.parse_limit("wharf-runs/retire-floor", [str(low)], None)[1])
+        self.assertIsNotNone(qb.parse_limit("wharf-runs/retire-floor", [str(low - 1)], None)[1])
+        limits = (HERE.parents[0] / "limits").read_text().splitlines()
+        i = next(n for n, line in enumerate(limits) if line.startswith("wharf-runs/retire-floor "))
+        self.assertEqual(limits[i - 1].split()[-1].split("-")[0], str(low), "the limits file's bounds line")
+
+    def test_put_timeout_exceeds_hosts_put_worst_case(self):
+        q = self.q
+        hosts_bin = HERE.parents[1] / "lighthouse" / "bin" / "hosts"
+        ld = importlib.machinery.SourceFileLoader("lh_hosts_bound", str(hosts_bin))
+        lh = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld))
+        ld.exec_module(lh)
+        # One fetch: a 45 s clone lock (Fleet.fetch's timeout + 15) and a 30 s fetch; a push 60 s. The slowest try is
+        # a quiet host's that reads the queue's register: the hosts ref, the queue ref, the register's copy on the
+        # hosts ref, then the push (285 s); the loop starts no sleep past HOSTS_PUT_BUDGET, so one such try follows it.
+        fetch, push = (30 + 15) + 30, 60
+        worst_total = q.HOSTS_PUT_BUDGET + 3 * fetch + push
+        self.assertGreater(q.HOSTS_PUT_TRIES, q.TRIES)
+        self.assertLess(q.HOSTS_PUT_BUDGET, q.SAMPLE_SWEEP_WAIT)
+        self.assertGreater(lh.PUT_TIMEOUT, worst_total)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

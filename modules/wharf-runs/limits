@@ -252,7 +252,7 @@ wharf-runs/queue-unclaimed    plain  21600   bin/dispatch-queue limit wharf-runs
 wharf-runs/landing-max        plain  172800  bin/dispatch-queue limit wharf-runs/landing-max
 # bounds: 60-604800
 wharf-runs/land-park-bound    plain  3600    bin/dispatch-queue limit wharf-runs/land-park-bound
-# bounds: 600-604800
+# bounds: 3600-604800
 wharf-runs/retire-floor       plain  21600   bin/dispatch-queue limit wharf-runs/retire-floor
 # bounds: 3600-5184000
 wharf-runs/done-ttl           plain  604800  bin/dispatch-queue limit wharf-runs/done-ttl

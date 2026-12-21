@@ -209,8 +209,8 @@ check "$(CLAUDE_REPOS_JSON="$T/repos-cut.json" python3 "$H" sample | j 'd["runs"
 echo "dispatch-queue hosts put"
 out=$(python3 "$Q" hosts put --file "$T/row.json"); rc=$?
 check "$rc $(echo "$out" | j 'd["result"]')" "0 pushed" "a new row is pushed"
-check "$(git --git-dir="$T/home.git" ls-tree -r --name-only refs/regatta/hosts)" "hosts/alpha.json" "hosts/alpha.json on refs/regatta/hosts"
-check "$(git --git-dir="$T/home.git" cat-file -t refs/regatta/queue)" "commit" "first host publication creates the queue ref for its shared lease"
+check "$(git --git-dir="$T/home.git" ls-tree -r --name-only refs/regatta/hosts | tr '\n' ' ')" "hosts/alpha.json retired.json " "hosts/alpha.json and retired.json on refs/regatta/hosts"
+check "$(git --git-dir="$T/home.git" cat-file -t refs/regatta/queue)" "commit" "a host's first publication (no row yet) creates the queue ref for retirement's lease"
 cat > "$T/hosts-publication.py" <<'PY'
 import importlib.machinery, json, sys
 q = importlib.machinery.SourceFileLoader("publication_queue", sys.argv[1]).load_module()
@@ -227,13 +227,13 @@ seed = store.write(entries, "publication fixtures")
 assert store.push(seed, base)[0] == "ok"
 assert q.Hosts(sys.argv[2]).put("alpha", json.load(open(sys.argv[3])), refresh=True)[0] == "pushed"
 after = store.fetch()
-assert after != seed and store.read(after) == entries and store.retirements == retired
+assert after == seed and store.read(after) == entries and store.retirements == retired
 store.retirements = initial_retirements
 assert store.push(store.write(initial, "restore publication fixtures"), after)[0] == "ok"
-print("publication preserves queue entries and retirement records")
+print("a live host's publication leaves the queue ref, its entries and retirement records untouched")
 PY
 python3 "$T/hosts-publication.py" "$Q" "$T/home.git" "$T/row.json" > "$T/publication.out" 2>&1
-check "$?" "0" "host publication preserves the queue contents and retirement register"
+check "$?" "0" "host publication leaves the queue ref untouched and preserves its entries and retirement register"
 sha=$(git --git-dir="$T/home.git" rev-parse refs/regatta/hosts)
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['at'] += 60; d['history'].append([d['at'], 0, 0, 0]); json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-later.json"
 out=$(python3 "$Q" hosts put --file "$T/row-later.json"); rc=$?
@@ -267,7 +267,7 @@ python3 -c "import json,sys; d=json.load(open(sys.argv[1])); dv=dict(d.get('drai
 check "$(python3 "$Q" hosts put --file "$T/row-dmode.json" | j 'd["result"]')" "pushed" "drain's mode changed: a change the desk acts on, pushed"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['host'] = 'beta'; d['load']['per_core_5m'] = 0.5; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-beta.json"
 DISPATCH_HOST=beta python3 "$Q" hosts put --file "$T/row-beta.json" > /dev/null
-check "$(git --git-dir="$T/home.git" ls-tree -r --name-only refs/regatta/hosts | tr '\n' ' ')" "hosts/alpha.json hosts/beta.json " "a second host's put keeps the first host's row"
+check "$(git --git-dir="$T/home.git" ls-tree -r --name-only refs/regatta/hosts | tr '\n' ' ')" "hosts/alpha.json hosts/beta.json retired.json " "a second host's put keeps the first host's row"
 check "$(python3 "$Q" hosts put --file "$T/row-beta.json" 2>&1 >/dev/null; echo "rc=$?")" "dispatch-queue hosts put: the row names host 'beta', and this host is 'alpha': a host puts its own row only
 rc=2" "a row naming another host is refused, exit 2"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['headroom']['reason'] = 'unreadable: /etc/whatever'; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-path.json"
@@ -322,7 +322,7 @@ git --git-dir="$T/home.git" update-ref refs/regatta/hosts "$(git --git-dir="$T/h
 check "$(python3 "$Q" hosts put --refresh --file "$T/row-4.json" | j 'd["result"]')" "pushed" "a put beside files and a folder it never wrote works"
 want=$(printf 'README alpha.json beta.json caf\303\251.md gamma.json legacy with"quote ')
 check "$(git --git-dir="$T/home.git" ls-tree -z --name-only refs/regatta/hosts:hosts | tr '\0' ' ')" "$want" "  and keeps each as it was, a name git quotes included"
-check "$(git --git-dir="$T/home.git" ls-tree --name-only refs/regatta/hosts | tr '\n' ' ')" "README.md hosts " "  and what sits beside hosts/ at the ref's top"
+check "$(git --git-dir="$T/home.git" ls-tree --name-only refs/regatta/hosts | tr '\n' ' ')" "README.md hosts retired.json " "  and what sits beside hosts/ at the ref's top"
 check "$(python3 "$Q" hosts get | j 'sorted(d["rows"])')" "['alpha', 'beta', 'gamma']" "  get reads the rows alone"
 # a name that is no UTF-8, one holding a CR, and a row blob of stray bytes: read as git wrote them
 bad=$(printf 'x\377y' | git --git-dir="$T/home.git" hash-object -w --stdin)
