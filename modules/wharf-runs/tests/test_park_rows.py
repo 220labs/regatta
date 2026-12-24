@@ -87,7 +87,8 @@ af = "".join((BIN / f).read_text(encoding="utf-8") for f in ("autofinish-run", "
 ok(not [r["handler"] for r in hc.ROWS.values() if r["handler"] and not callable(getattr(q, r["handler"], None))
         and "\ndef %s(" % r["handler"] not in af], "  every handler is a function of dispatch-queue, autofinish-run or redrive.py")
 ok({c: hc.ROWS[c]["wake"] for c in q.HANDBACK_WAKES} == q.HANDBACK_WAKES
-   and hc.ROWS[q.BASE_WAKE]["wake"] == q.BASE_WAKE and all(hc.ROWS[c]["wake"] == "landed" for c in q.LAND_PARKS)
+   and hc.ROWS[q.BASE_WAKE]["wake"] == q.BASE_WAKE and all(hc.ROWS[c]["wake"] == (
+       q.LAND_WAKE if c in q.LAND_PUT_CODES else "landed") for c in q.LAND_PARKS)
    and q.WORKFLOW_NEED in hc.ROWS and hc.LAND_TRIES == q.LAND_PUT_TRIES, "  the wakes are the queue's own")
 jobs = set(re.findall(r"set_fail_class job ([a-z-]+)", (BIN / "dispatch").read_text(encoding="utf-8")))
 ok(len(jobs) > 8 and not jobs - set(hc.ROWS), "  each job refusal dispatch names has a row (%s)" % sorted(jobs - set(hc.ROWS)))
@@ -372,19 +373,20 @@ for name in ("land", "no-handover", "launch-declined"):
     e, no = settled(running(), "built", None, name, "built", **proof), name == "launch-declined"
     d = is_row(e, "built-declined" if no else name, 7, "owner" if no else "lander", "built work at `%s`" % name)
     ok(d["deadline"] is None and q.shown_built(e), "  D4-C's shown work is never carded")
-    e["land_put"] = {"at": e["park"]["at"], "n": q.LAND_PUT_TRIES, "started": False}
+    ok(d["wake"] == hc.ROWS[d["row"]]["wake"], "  its park's wake is its row's (%s)" % d["wake"])
+    e["land_put"] = {"at": e["park"]["at"], "n": q.LAND_PUT_TRIES, "rc": 3, "why": "no"}
     d = read(e)
     ok(d["actor"] == "owner" and d["deadline"] is None and (no or d["blocked"]), "  its tries spent, a person lands it")
 e = settled(running(), "built", None, "land", "built", **proof)
-for mark, said in (({"n": 0, "waited": 1, "wait_why": "off"}, "the lander waits"), ({"n": 1, "started": False, "why": "no"}, "put nothing"),
-                   ({"n": 1, "started": True}, "under way"),
+for mark, said in (({"n": 0, "waited": 1, "wait_why": "off"}, "the lander waits"), ({"n": 1, "rc": 3, "why": "no"}, "put nothing"),
+                   ({"n": 1, "rc": None, "why": "not judged"}, "put nothing"), ({"n": 1, "rc": 0, "started": True}, "under way"),
                    ({"n": q.LAND_PUT_TRIES}, "under way or left no answer"), ({"n": 0}, "")):
     e["land_put"] = dict(mark, at=e["park"]["at"])
     ok((said in read(e)["blocked"]) if said else not read(e)["blocked"], "  the lander's mark %s: %s" % (mark, said or "nothing stops it"))
 for n, actor in ((1, "lander"), (q.LAND_PUT_TRIES, "owner")):
     e["land_put"] = {"at": e["park"]["at"], "n": n}
     ok(read(e)["actor"] == actor, "  try %d with no answer written is the %s's" % (n, actor))
-e["land_put"] = {"at": 1, "n": 1, "started": True}
+e["land_put"] = {"at": 1, "n": 1}
 ok(not read(e)["blocked"], "  another park's mark says nothing here")
 d = is_row(settled(running(), "built", None, "no-handover", "x", fixable=True, **proof), "launch-declined", 0, "owner", "a gate's decline")
 ok(d["deadline"] == 0, "  unfinished work is carded at once")
@@ -438,9 +440,10 @@ LEFT = "not pushing: a merge run was left alive in this worktree (x)"
 for cls in ("unfinished", "budget"):
     for code in ("merge", "other"):
         is_row(running(state=q.PARKED, park={"code": code, "cls": cls, "why": LEFT}), "merge-left", 0, "owner", "%s, %s: a merge left" % (code, cls))
-e = running(state=q.PARKED, park={"code": "land", "at": 1000}, history=[{"outcome": "built", "kind": "build:claude"}])
-for rc, actor in ((None, "owner"), (0, "lander")):
-    e["land_put"] = {"at": e["park"]["at"], "n": 1, "rc": rc, "started": True}
-    ok(read(e)["actor"] == actor, "  a started put with rc %s is the %s's" % (rc, actor))
+e = running(state=q.PARKED, park={"code": "land", "at": 1000, "by": "laptop"}, history=[{"outcome": "built", "kind": "build:claude"}])
+for rc, n, actor in ((None, 1, "lander"), (0, 1, "lander"), (None, q.LAND_PUT_TRIES, "owner")):   # a mark from before S5
+    e["land_put"] = {"at": e["park"]["at"], "n": n, "rc": rc, "started": True}
+    ok(read(e)["actor"] == actor and "read the queue" in read(e)["blocked"] and (actor == "owner") == (q.land_words(e)[0] == "person"),
+       "  an older host's started put, try %d with rc %s, is the %s's, as the queue's own words say" % (n, rc, actor))
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

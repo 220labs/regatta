@@ -273,7 +273,7 @@ _add("apply-retry", 0, SWEEP_ACT, "a stored answer did not apply yet",
      wake="store-reads")
 # built work, and what looks like it
 _add("land|no-handover", 7, LANDER, "its landing is not put yet", "the build proved on origin, landings on at its host",
-     "the lander puts its landing", handler="land_put_step", wake="landed", deadline=None, on="build")
+     "the lander puts its landing", handler="land_put_step", wake="lander-put", deadline=None, on="build")
 _add("vendor-clean", 7, OWNER, "a vendor's clean end, whose landing no lander puts", "its landing", "a person lands it",
      wake="landed", deadline=None, on="build")
 _add("built-declined", 7, OWNER, "its hand-over declined built work", "its landing", "a person lands it", wake="landed",
@@ -616,14 +616,11 @@ def _land_words(put: dict) -> "tuple[dict, str]":
     """What the lander's mark PUT for this park changes in a built row, and why its put cannot run now. The mark's own
     `why` and `wait_why` are never repeated: describe says the table's words alone."""
     n = put["n"] if isinstance(put.get("n"), int) else 0
-    last = {"actor": OWNER, "move": "a person lands it, unless the queue shows that put took it"}   # no try comes after
-    unsaid = "a put is under way or left no answer: read the queue before landing it"
-    if put.get("started"):
-        if "rc" in put and put["rc"] is None:   # lander_put's timeout: it may have started, and is never tried again
-            return last, unsaid
-        return {"move": "the lander put its landing"}, "that put is under way"
-    if n and "started" not in put:   # the mark goes out before the put is asked, its answer after
-        return last if n >= LAND_TRIES else {}, unsaid
+    # the mark goes out before the landing is judged and gets its answer (`rc`) after, bar a landing that waits in the
+    # outbox; `started` is a mark from before queue-root-cause S5, whose put may have taken the work
+    if n and ("rc" not in put or put.get("started")):
+        last = {"actor": OWNER, "move": "a person lands it, unless the queue shows that put took it"}   # no try comes after
+        return last if n >= LAND_TRIES else {}, "a put is under way or left no answer: read the queue before landing it"
     if n >= LAND_TRIES:
         return {"actor": OWNER, "move": "a person lands it"}, "the lander's tries for this park are spent"
     if put.get("waited") and put.get("wait_why"):

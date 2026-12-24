@@ -16,6 +16,9 @@
   scored, and the actor is reported beside the score. It reads and writes nothing; nothing calls it yet.
   `tests/test_tug_score.py`.
 
+- queue-root-cause S5: the Engine room's queue digest counts built work and landings beside the parks
+  (`built now N, landing now N`), where it dropped both. `bin/tug_score.py` reads the lander's put (`land`) as a landing.
+
 - keel-table-options S4: a decision whose options are written only as a table's rows says so on its card. The poll sets
   `table_only` on the row of each open item keel's `table_options` names, on a doc's own item and on one an `Ask:`
   trailer names; the board's card then reads "No buttons yet: …" under the question and keeps its words box. No row is

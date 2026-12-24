@@ -93,8 +93,8 @@ brief for the same branch topic first: dispatch reads its newest committed brief
 keeps its landing/rebuild roads, and a finish has no build brief. Unattended answers and answers
 to an older job or park are refused. The tick retries only branches the queue no longer holds.
 
-The Engine room's queue digest shows the last 24 hours of puts and completions, parked jobs now,
-and eaten zero only with a fresh, readable, non-cached audit verdict. Its health read uses this
+The Engine room's queue digest shows the last 24 hours of puts and completions, the built jobs whose
+landing nobody put yet, the landings that wait for their merge and the parked jobs now, and eaten zero only with a fresh, readable, non-cached audit verdict. Its health read uses this
 host's last queue fetch. Audit incidents stay open until the owner closes them; a finding can
 age out of the log without being repaired.
 

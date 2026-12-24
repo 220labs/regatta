@@ -10614,7 +10614,7 @@ QP=$(qplists "$HA" | head -1)
 (export CLAUDE_REPOS_JSON="$S4LOCREG" DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" \
   DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4REPLY="Built."; qfire "$QP") > /dev/null 2>&1
 check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); p = d.get("park") or {}; print(d.get("state"), d.get("kind"), p.get("cls"), p.get("code"))' "$HA/Library/Caches/run-seed/queue-local/loconly/repo--s4q.json" 2>/dev/null)" \
-  "parked None person no-handover" "S4 handover-switch-off (local=*): node-local entry parks no-handover instead of stranding a local finish"
+  "parked None landing no-handover" "S4 handover-switch-off (local=*): node-local entry parks no-handover instead of stranding a local finish"
 rm -rf "$HA/Library/Caches/run-seed/queue-local/loconly" "$S4LOCREG" $(qplists "$HA")
 
 s4reset
@@ -10623,8 +10623,8 @@ python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --priority high --arg=--m
 QP=$(qplists "$HA" | head -1)
 (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
   AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4REPLY="Built."; qfire "$QP") > /dev/null 2>&1
-check "$(s4get repo--s4q state kind park.cls park.code)" "parked - person no-handover" \
-  "S4 handover-switch-off (mode ask): still parks for the owner, never queues a finish"
+check "$(s4get repo--s4q state kind park.cls park.code)" "parked - landing no-handover" \
+  "S4 handover-switch-off (mode ask): still parks no-handover, never queues a finish (the lander declines it)"
 check "$(s4get repo--s4q park.why)" "no hand-over: the mode is ask, the owner lands it" "  mode ask park names the owner"
 check "$(python3 -c 'import glob, json, os, sys
 fs = sorted(glob.glob(sys.argv[1]), key=os.path.getmtime)
@@ -10656,7 +10656,7 @@ python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --priority high --arg=--h
 QP=$(qplists "$HA" | head -1)
 (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
   AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4REPLY="Built." S4AFTER="sh $T/s4prep.sh"; qfire "$QP") > /dev/null 2>&1
-check "$(s4get repo--s4q state kind park.cls park.code)" "parked - person no-handover" \
+check "$(s4get repo--s4q state kind park.cls park.code)" "parked - landing no-handover" \
   "S4 handover-switch-off (prepared): a prepared build on a disarmed host parks no-handover, no finish queued"
 check "$(s4get repo--s4q park.why)" "no hand-over: the build was prepared on this host and its landing switch is off" \
   "  its park names the preparation and the switch"
@@ -10676,7 +10676,7 @@ QP=$(qplists "$HA" | head -1); QL=$(qenv "$QP" DISPATCH_LOG); : > "$QL"
 (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
   AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4REPLY="Built." S4AFTER="sh $T/s4prep.sh"; qfire "$QP") > /dev/null 2>&1
 has "$QL" "== fix round: the brief's last section is a \`## Fix round\`" "S4 handover-switch-off (prepared fix round): the run is a fix round"
-check "$(s4get repo--s4q state kind park.cls park.code)" "parked - person no-handover" \
+check "$(s4get repo--s4q state kind park.cls park.code)" "parked - landing no-handover" \
   "  prepared on a disarmed queue host, it parks no-handover, never launch-declined"
 [ -d "$S4WT" ] && rm -f "$(git -C "$S4WT" rev-parse --absolute-git-dir 2>/dev/null)/claude/landing-ready.json"
 rm -f $(qplists "$HA")
@@ -10721,7 +10721,7 @@ check "$(s4get repo--s4q host pin_kind)" "laptop typed" "S4 handover-switch-off 
 QP=$(qplists "$HA" | head -1)
 (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
   AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4REPLY="Built."; qfire "$QP") > /dev/null 2>&1
-check "$(s4get repo--s4q state kind park.cls park.code)" "parked - person no-handover" \
+check "$(s4get repo--s4q state kind park.cls park.code)" "parked - landing no-handover" \
   "  a typed-pinned build on a disarmed host parks no-handover, never a finish pinned where no host claims it"
 rm -f $(qplists "$HA")
 

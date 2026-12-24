@@ -212,11 +212,11 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
   a run with different routing rules.
   S2 of docs/queue-no-eat-2026-11-16.md: --person is a person's word (refused to an unattended caller, in the cap's
   waiting words): it clears a parked ledger job and starts its step's budget again; --wake WORD clears a park whose
-  named wake is WORD (answer, landed, a remedy's code). A put over a parked or landing ledger job that neither clears
+  named wake is WORD (answer, lander-put, landed, a remedy's code). A put over a parked or landing ledger job that neither clears
   exits 3, `busy parked: …` or `busy landing …`. A build put over a built park (built_park: its last attempt built,
   no review gate's decline), a person's --person included, exits 3 too, `busy built: its landing takes it — …`, its
-  answer naming the landing and the rebuild (built_park_road; built-park-landing, 2026-12-10): only a finish put, a
-  person's --replace (park-prevention S5), or a cancel and a new put, moves it.
+  answer naming the landing and the rebuild (built_park_road; built-park-landing, 2026-12-10): only its landing (a finish
+  put, or the lander's `land` op), a person's --replace (park-prevention S5), or a cancel and a new put, moves it.
     dispatch-queue unreserve QID [--label L]   a stale job's reservation given back at its exit
     dispatch-queue hosts put [--file F] [--refresh] | get [--cached]
                                            the Engine room's rows (S2 of docs/fleet-page-2026-11-01.md): `put` writes
@@ -394,8 +394,8 @@ host, unknown, lost, unfinished, never a wait or an arm fault — or a third cut
 `parked` (a person's, or its named wake's), `landing` (a pull request readied at a head) and `done` (its proof: landed,
 cancelled, superseded); `relayed` reads as parked for its answer, `ended` as landing, done or parked by its outcome
 (ledger_state). Its words: `settle` (the one end of a lease, naming the job, the lease number and its holder, R7; a
-class off the closed list reads unknown, R3; built only with its tip read back from origin, R4), `prove`, `cancel` and
-`unpark`. `remove` of one that is not done is refused (R1, R2). A put over one: a parked job only by a person's put or
+class off the closed list reads unknown, R3; built only with its tip read back from origin, R4), `prove`, `cancel`,
+`unpark` and `land` (the lander's: a built park made its landing in place, fenced on that park, at the proved tip). `remove` of one that is not done is refused (R1, R2). A put over one: a parked job only by a person's put or
 its own wake (built work only by its landing's put or a person's --replace, park-prevention S5), a live one's holder's own --next waits as its next step and a person's --replace once its run settles,
 any other put is busy, a landing busy, a done job's key takes a new job with the lease number carried, and a queued
 one goes on as the same job (R6). Every ledger entry needs `keep`, which only code on LEDGER_PROTOCOL meets (R20). Nothing
@@ -415,7 +415,7 @@ where no host is left to claim it, the unclaimed park is that code's (unclaimed_
 
 Every caller settles (S3 of the same doc): each road that ends a lease or takes an entry off the queue sends a ledger
 entry a ledger word instead of `remove`, classed by what the queue itself knows (settle_op). A run's end with no proof
-yet (`ended`: S4 adds origin's) takes its holder's recorded --next, or parks the job built (`land`, its wake `landed`),
+yet (`ended`: S4 adds origin's) takes its holder's recorded --next, or parks the job built (`land`, its wake `lander-put`),
 which its landing's put takes; a RELAYED end is an `asked` settle kept in state relayed, which the resume op wakes; a
 dead run (the sweep's, a retirement's) is a host end; a failed start an unknown one, the host-failure cap a host one,
 the spawn gate's final refusal a job one; a finish's end keeps its tombstone (its outcome comes by a second word,
@@ -6724,6 +6724,7 @@ _LIMIT_ATTRS: dict[str, str] = {
     "wharf-runs/host-skip-max": "STEP_SKIP_MAX",
     "wharf-runs/landing-max": "LANDING_MAX",
     "wharf-runs/land-park-bound": "LAND_PARK_BOUND",
+    "wharf-runs/land-put-bound": "LAND_PUT_BOUND",
     "wharf-runs/retire-floor": "RETIRE_FLOOR",
     "wharf-runs/done-ttl": "ENDED_TTL",
 }
@@ -7519,7 +7520,8 @@ STEP_SKIP_MAX = 8 * 3600   # a host-ish end skips its host SKIP, doubled per suc
 STEP_WAIT_MAX = 7 * 86400   # a wait's own time, bounded: no settle parks a job unseen behind a far date
 LANDING_MAX = 48 * 3600   # a launched head waits for its merge at most two days
 DIRTY_WAIT = 2 * SWEEP   # two sweeps: a conflicted landing gives `pr restack` its chance before it parks
-LAND_PARK_BOUND = 3600    # R18: how long an uncarded `ask` park or an unproved end's waits before _sweep cards it (S5: never built work)
+LAND_PARK_BOUND = 3600    # R18: how long an uncarded `ask` park or an unproved end's waits before _sweep cards it, and a refused landing before its next try
+LAND_PUT_BOUND = 600      # queue-root-cause S5 (R5): how long built work waits before the lander puts its landing: one pass (SWEEP)
 HISTORY_KEEP = 30        # attempts kept on the entry (the moves log holds the rest); a step parks at STEP_HARD
 # park-prevention S4 (R13): a landing handed back unstarted, by autofinish-run's claim_final, for a cause no host fixes by
 # waiting its turn. Each such hand-back names its code; one repeating its code from one host (on one tip, bar HANDBACK_TIPLESS) skips that host
@@ -8720,7 +8722,8 @@ def parked_put(entries, k, cur, new, op):
     if park.get("code") in LAND_PARKS and new.get("kind") == FINISH and cur.get("kind") != FINISH \
             and (not cur.get("tip") or new.get("tip") == cur.get("tip")):
         # S3: a built park is taken by its landing's put, at the tip it built where one was read (S2's build review):
-        # the park's own wake, `landed`, which autofinish-run's put does not name; S4 adds origin's proof to the park
+        # the park's own wake (`lander-put`, or `landed` where a person lands it), which autofinish-run's put does not
+        # name; S4 adds origin's proof to the park
         wake = park.get("wake")
     wake = park.get("wake") if handback_in_hand(park, cur, new) else wake
     done_road = done_take(cur, new)
@@ -8784,7 +8787,7 @@ def parked_put(entries, k, cur, new, op):
         return UNPARKED
     ledger_carry(new, cur, op, fresh=finish_tip_moved(new, cur))
     if (new.get("kind") == FINISH) != (cur.get("kind") == FINISH):
-        # the landing of a built job (its park's `landed` wake, or a person): a step of its own, as ledger_to_finish
+        # the landing of a built job (its park's own wake, or a person): a step of its own, as ledger_to_finish
         # makes it, never the build step's spent budget
         step_fresh(new)
         ledger_restart(new, True)
@@ -9259,11 +9262,79 @@ def settle_done(cur, op, out, host, code, proof, t):
     return True, DONE
 
 
+def landing_bad(cur, op, tip):
+    """Why the landing OP carries (`finish`, `finish_meta`) at TIP is none a finish may be, made on build CUR in place
+    (finish_bad), or None: asked by a build's settle and by the lander's put (ledger_land)."""
+    cand = {ck: cv for ck, cv in cur.items() if ck not in ("args", "env", "after")}
+    cand.update(kind=FINISH, tip=tip, finish=op["finish"], args=[], env={})
+    meta = _as_dict(op.get("finish_meta"))
+    if isinstance(meta.get("build_record"), dict):
+        cand["build_record"] = meta["build_record"]
+    cand.pop("account", None)   # ledger_to_finish's: the landing's own meta names its login, never the build's
+    if meta.get("account"):
+        cand["account"] = str(meta["account"])
+    return finish_bad(cand)
+
+
+# queue-root-cause S5 (R5): a clean build's settle records its landing on the park. The park's class says no person acts
+# next and its wake names the put; who puts it is the sweep of the park's host, once `wharf-runs/land-put-bound` passed.
+# Its code stays the judge's (`land`, `no-handover`), which every reader of built work reads
+LAND_CLS, LAND_WAKE = "landing", "lander-put"
+
+
+def lander_takes(e):
+    """Whether built work E's park is a landing the lander puts: a proved Claude build at a park no judge declined, on a
+    named host. Read off the entry alone, as the reducer reads it: lander_reach adds what only a host can tell."""
+    return built_park(e) and park_of(e).get("code") in LAND_PUT_CODES and not vendor_end(e) \
+        and land_park_host(e) not in ("", "-")
+
+
+def land_words(e):
+    """(class, wake) built work E's park says for who acts next: the lander, or a person where no lander reaches it
+    (lander_reach) or its tries are spent."""
+    if lander_reach(e) or _whole(land_put_of(e).get("n")) >= LAND_PUT_TRIES:
+        return "person", "landed"
+    return LAND_CLS, LAND_WAKE
+
+
+def ledger_land(cur, op, t):
+    """The lander's put of built work CUR (queue-root-cause S5): the one transition from built to its landing past the
+    settle, in place, on the same job. Fenced by OP's cond on the very park and mark its lander judged, and taken only
+    where the lander puts one (lander_takes) with a tip read back from origin and rights a finish takes. The entry's
+    `actor` is OP's own (stamp_actor): who put the landing, never the hand-over's word in `finish.by`. It is put by its
+    lander's host and by no session, as a finish's put from a sweep is: a person's own put replaces it while the session
+    that dispatched the build is open, and that host watches it and hears its end."""
+    if not lander_takes(cur) or cur.get("running_on"):
+        return False, "no landing the lander puts"
+    proof = _as_dict(op.get("proof"))
+    if not (proof.get("tip_on_origin") and SHA_RE.fullmatch(str(proof.get("tip") or ""))):
+        return False, "no proof"
+    why = landing_bad(cur, op, proof["tip"]) if isinstance(op.get("finish"), dict) else "a landing carries no rights"
+    if why:
+        return False, "refused: %s" % why
+    if cur.get("tip") and cur["tip"] != proof["tip"]:
+        return False, "refused: its branch moved off the tip the build proved"   # as parked_put holds a landing's put
+    host = land_park_host(cur)
+    cur.pop("land_end_session", None)   # the build's end, which a declined launch's word is matched by: spent
+    for f in ("prefer_asked", "host", "pin_kind", "pin_why", "pinned_why", "pin_reason_undeclared"):
+        cur.pop(f, None)   # the build's: its pin may name a host that takes no finish; the landing's own is in its meta
+    ledger_to_finish(cur, op["finish"], proof["tip"], ran_on=host, t=t, meta=op.get("finish_meta"))
+    cur.update(by="", put_at=t, **{"from": _low(op.get("host"))})
+    cur.pop("by_seen", None)
+    asked = _as_dict(op.get("finish_meta")).get("prefer_asked")
+    if asked and not cur.get("host"):
+        cur["prefer_asked"] = asked
+    if op.get("live_here"):
+        cur.update(running_on=op.get("host"), seen_at=t)   # as cmd_enqueue holds a put beside a live run of its branch
+    return True, "queued"
+
+
 def settle_built(cur, op, out, host, proof, t):
     """ledger_settle's clean ends: `built` (S2, origin's proof) and `ended` (S3's, no proof yet: S4 adds it). Its
     holder's recorded --next becomes the job's next step, held here where this worktree holds its work (FREE); else a
-    built job becomes its landing (the finish's rights) or parks built, and an `ended` one parks built until its
-    landing's put takes it (ledger_put) or a person's word, a vendor end's words riding on."""
+    built job becomes its landing (the finish's rights) or records it on its park for the lander's put (LAND_CLS,
+    ledger_land; a person's park where no lander takes it), and an `ended` one parks until its landing's put takes it
+    (ledger_put) or a person's word, a vendor end's words riding on."""
     nxt = cur.pop("next", None)
     for f in ("not_before", "vendor_pending_retries", "vendor_pending_at", "vendor_pending_built",
               "vendor_wake", "woke", "base_woke", "woke_n", "wake_carded", "land_put"):
@@ -9295,6 +9366,8 @@ def settle_built(cur, op, out, host, proof, t):
                         wake="answer" if code == "ask" else "landed", why=op.get("why") and " ".join(str(op["why"]).split())[:200])
             if op.get("fixable") and code in LAND_PARKS:
                 cur["park"]["fixable"] = True   # its build's review gate refused: unfinished work, never a built park
+        if lander_takes(cur):
+            cur["park"].update(cls=LAND_CLS, wake=LAND_WAKE)
         cur["land_end_session"] = (history_of(cur)[-1] if history_of(cur) else {}).get("session") or ""
         settle_fields(cur, op, claim=False)   # a vendor end's words ride on, as on the ended road (fix round, item 9)
     else:
@@ -9327,8 +9400,8 @@ def asked_built(op):
 
 
 # park-prevention S5, D4-C (the owner, 2026-12-15): built work whose landing no one has put stays shown as built for
-# LAND_PARK_BOUND, then the lander puts its landing itself, every gate still run. The put is dispatch's own hand-over
-# road (`autofinish-run <worktree> --by handed --rule C`, yolo_launch's): judged as a typed /finish, never a person's yes
+# LAND_PUT_BOUND, then the lander puts its landing itself, every gate still run. The put is dispatch's own hand-over
+# road (`autofinish-run <worktree> --by handed --rule C --finish-spec`): judged as a typed /finish, never a person's yes
 # (no --merge), its mode, holds and /finish's gates as for any hand-over. D4-C lifts the done road's promise for this
 # work (done_build_consent: a build started with the landing switch off and no fleet hand-over was told its landing is the owner's /finish):
 # past the bound the lander puts it whatever the switch said at its start; the mode and every /finish gate still hold.
@@ -9338,21 +9411,21 @@ def asked_built(op):
 # sweep runs as the builder user with no login of the owner's (built_park only: an outcome `built`).
 # It is tried by the host whose worktree holds the branch (the park's), only where the landing switch is on (the
 # switch a handed finish's claim reads: autofinish-run refuses `arm landings-off` without it), a try per bound and
-# LAND_PUT_TRIES at most for one park, LAND_PUTS_PER_SWEEP a pass (each waits for autofinish-run's answer). A put that
-# started is never tried again: its finish takes the park (parked_put's landing road) or its landing's proof ends it
-# (park_spent). Started: exit 0 but for `not confirmed` and `held:` (exit 0 with nothing put, AGENTS.md's trap), or no
-# answer within LAND_PUT_TIMEOUT (it may have started: spent, never a refusal, as helm's lander_tick reads one). A
-# refusal (non-zero: nothing ran) is said on the entry (`land_put`) and in the listing; the work stays shown as built,
-# never carded, for a person to land.
+# LAND_PUT_TRIES at most for one park, LAND_PUTS_PER_SWEEP a pass (each waits for autofinish-run's answer).
+# queue-root-cause S5 (R5): the first try comes one pass after the build ended (`wharf-runs/land-put-bound`), a refused
+# one again after `wharf-runs/land-park-bound`. autofinish-run judges the landing and prints it (`--finish-spec`, as a
+# build's own hand-over asks it) and puts nothing; the entry then becomes that landing in one fenced write (ledger_land),
+# the sweep its actor. So no answer in time is safe to try again, and a write its home does not take waits in the outbox
+# as any put's does: a second one finds the park gone. A refusal is said on the entry (`land_put`) and in the listing;
+# the work stays shown as built, never carded, and its park reads a person's once the tries are spent (land_words).
 LAND_PUT_TRIES = 3
 LAND_PUTS_PER_SWEEP = 2
 LAND_PUT_TIMEOUT = 300
 LANDER_LOGIN_ENV = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")   # autofinish-run picks its own login (lander_tick's)
-LAND_PUT_UNSTARTED = ("not confirmed", "held:")   # autofinish-run's exit-0 answers that put nothing
 
 
 def land_put_of(e):
-    """The lander's mark on parked job E for its current park ({at, n, t, by, rc, started, why}, plus {waited, wait_why}
+    """The lander's mark on parked job E for its current park ({at, n, t, by, rc, why}, plus {waited, wait_why}
     while a pass waits: n 0 before any try), or {} (another park's, or none)."""
     lp = _as_dict(e.get("land_put"))
     return lp if lp and _whole(lp.get("at")) == _whole(park_of(e).get("at")) else {}
@@ -9411,16 +9484,41 @@ def lander_reach(e):
     return None
 
 
-def land_put_due(e, h, t, bound):
+def land_put_due(e, h, t, bound, again=None):
     """True when the lander on host H puts the landing of built work E at T: a built park the lander reaches
-    (lander_reach) shown as built for BOUND since it began, the park this host's (its worktree is here), no put started
-    for it and its tries not spent, one try a bound."""
+    (lander_reach) shown as built for BOUND since it began, the park this host's (its worktree is here) and its tries
+    not spent, a refused one tried again after AGAIN (BOUND where not given)."""
     pat = _whole(park_of(e).get("at"))
     if not (shown_built(e) and not lander_reach(e) and pat and t - pat >= bound and land_park_host(e) == _low(h)):
         return False
     lp = land_put_of(e)
-    return not lp or (not lp.get("started") and _whole(lp.get("n")) < LAND_PUT_TRIES
-                      and t - _whole(lp.get("t")) >= bound)
+    return not _whole(lp.get("n")) or (_whole(lp.get("n")) < LAND_PUT_TRIES
+                                       and t - _whole(lp.get("t")) >= (bound if again is None else again))
+
+
+def land_owed(k, owed):
+    """A judged landing of entry K waits in the outbox (OWED, the ops there): it is fenced on the park and the try as they
+    read now, so neither upkeep nor the lander's next try touches them until it is sent or dropped."""
+    return any(o.get("op") == "land" and o.get("key") == k for o in owed)
+
+
+def land_record_op(k, e, owed=()):
+    """The set that makes built work E's park say who acts next (land_words) where it does not: one from before S5, or
+    one whose host retired; None where it does, or no lander takes it, or while its judged landing waits in the outbox
+    (land_owed). Upkeep: it moves nothing."""
+    pk = park_of(e)
+    if land_owed(k, owed):
+        return None
+    if not lander_takes(e) or (pk.get("cls"), pk.get("wake")) == land_words(e):
+        return None
+    return {"op": "set", "key": k, "fields": {"park": land_park(e)},
+            "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(pk)}}
+
+
+def land_park(e):
+    """Built work E's park with land_words' class and wake."""
+    cls, wake = land_words(e)
+    return dict(copy.deepcopy(park_of(e)), cls=cls, wake=wake)
 
 
 def lander_cmd():
@@ -9533,8 +9631,8 @@ def lander_declines(e):
 
 
 def lander_put(e):
-    """Put built work E's landing (the hand-over road, above): (rc, its last line, started). rc None when it did not
-    answer: started when the bound passed (it may have), not when it could not start."""
+    """Ask autofinish-run for built work E's landing (the hand-over road, above): (rc, its last line, the spec or None).
+    It judges with every gate it puts with and puts nothing (`--finish-spec`). rc None when it did not answer."""
     wt = worktree_of(str(repo_path(e.get("repo") or "/nonexistent")), e.get("branch") or "")
     env = {k: v for k, v in os.environ.items() if k not in LANDER_LOGIN_ENV}
     # the login the build's owner forced attended, as dispatch's forced_pin hands it (the claim's own test)
@@ -9542,25 +9640,108 @@ def lander_put(e):
     # the landing's launcher is the build session that ended (a vendor's built end is never put here), else none
     env["DISPATCH_LAUNCHED_BY"] = session_lineage.launched_by(common, "claude-code", built_session(e))
     try:
-        r = subprocess.run((lander_cmd() or []) + [str(wt), "--by", "handed", "--rule", "C"], stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, errors="replace", timeout=LAND_PUT_TIMEOUT, env=env)
+        r = subprocess.run((lander_cmd() or []) + [str(wt), "--by", "handed", "--rule", "C", "--finish-spec"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                           timeout=LAND_PUT_TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
-        return None, "its put did not answer in %ds (it may have started: read dispatch --queue)" % LAND_PUT_TIMEOUT, True
+        return None, "its landing was not judged in %ds" % LAND_PUT_TIMEOUT, None
     except (OSError, TypeError) as x:
-        return None, "its put did not start (%s)" % type(x).__name__, False
-    # a refusal's words are on stderr (autofinish-run's refuse), after stdout lines such as "starting it here"; every
-    # exit-0 answer ("queued:", "held:", "not confirmed …") is stdout's last line
+        return None, "its put did not start (%s)" % type(x).__name__, None
+    spec = None
+    for ln in r.stdout.splitlines() if r.returncode == 0 else ():
+        try:
+            d = json.loads(ln)   # the last line that reads as one: tip_gate may print a line of its own first
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(d, dict) and isinstance(d.get("finish"), dict):
+            spec = d
+    if spec:
+        return 0, "judged", spec
+    # a refusal's words are on stderr (autofinish-run's refuse); an exit 0 with no spec said why on stdout
     first, then = (r.stderr, r.stdout) if r.returncode else (r.stdout, r.stderr)
     lines = [ln for ln in (first or "").splitlines() if ln.strip()] or [ln for ln in (then or "").splitlines() if ln.strip()]
-    last = lines[-1] if lines else "exit %d" % r.returncode
-    return r.returncode, last, r.returncode == 0 and not last.strip().startswith(LAND_PUT_UNSTARTED)
+    return r.returncode, lines[-1] if lines else "exit %d" % r.returncode, None
 
 
-def land_put_step(s, k, e, h, t):
+def land_meta(s, k, e, meta, h, said):
+    """(META, a landing spec's `meta`, with what a finish's put from host H judges and autofinish-run leaves to it, None),
+    or (None, why it is refused here). As cmd_enqueue: work this worktree holds that origin lacks, or answers waiting in
+    it, pin the landing here, or refuse it where this host may not take one (held_here, S12: the tree may have changed
+    since); an unasked preference for a laptop goes to the dispatch host (laptop_prefer, R14), its own word kept
+    (`prefer_asked`, which ledger_land moves to the entry); and the owner's `Priority:` on the branch's doc counts where it
+    is better than the build's rank. SAID takes the reroute's event, for the caller to log once its write holds
+    (reroute_said). Refused as there too where no host may take it by the config (its berths, main's check-needs), so it
+    stays a built park that says why. A pin of autofinish-run's own (the landing ladder's) is typed, as its put writes
+    it: untyped it would read as work held here, which the next sweep clears."""
+    meta, scope = dict(_as_dict(meta)), s.scope if isinstance(s, Scope) else None
+    repo, branch, qid = str(repo_path(e.get("repo") or "/nonexistent")), e.get("branch") or "", "%s:%s" % (s.name, k)
+    if meta.get("host") and meta.get("pinned_why") and not meta.get("pin_kind"):
+        meta.update(pin_kind="typed", pin_why=meta["pinned_why"], pinned_why="")
+    # the landing's own login, never the build's (landing_bad), which without its args would read as a hard need
+    probe = dict(e, kind=FINISH, needs=sorted({FINISH_NEED, KEEP_NEED}), args=[], env={}, host="",
+                 account=str(meta.get("account") or ""), account_why="")
+    if not meta.get("host"):
+        try:
+            need = held_here(repo, branch)
+        except Exception as x:   # noqa: BLE001  # cq: broad-except as the put's: a scope's own berths wait, the fleet's go on
+            need = "its worktree here could not be judged" if scope else None
+            event("held-here-unread", key=qid, host=h, why="%s: %s" % (type(x).__name__, x))
+        cannot = (eligibility(probe, h) or (scope_fence(probe, h, scope) if scope else None)) if need else None
+        if need and cannot:
+            # another host would land origin's tip without it (cmd_enqueue pins it here, to wait for this host)
+            return None, "its work is held here, and this host may not land it (%s): %s" % (need, cannot)
+        if need:
+            meta.update(host=h, prefer="", pinned_why=need)
+            event("pinned-at-put", key=qid, host=h, why=need)
+    # the finish and landings needs apart, which a host may gain while the landing waits (cmd_enqueue's verdicts)
+    asked = {"repo": e.get("repo"), "host": str(meta.get("host") or "").lower(), "needs": [], "account": probe["account"],
+             "confined": e.get("confined"), "spawn": e.get("spawn")}
+    no = {x: eligibility(asked, x) or (scope_fence(asked, x, scope) if scope else None)
+          for x in fleet_hosts(asked, local=not isinstance(s, Fleet), scope=scope)}
+    if all(no.values()):
+        return None, "no host may take its landing: %s" % ("; ".join("%s: %s" % kv for kv in sorted(no.items())) or "none is named")
+    if not meta.get("host") and _low(meta.get("prefer")) == h.lower():
+        to = laptop_prefer(probe, h, key=qid, road="put", scope=scope, log=said, only_here=isinstance(s, Local))
+        meta.update(prefer=to, prefer_asked=asked_word(to, h))
+    dp = None if meta.get("priority") else doc_priority(repo, branch)
+    if dp not in (None, "", "low", "normal") and RANKS[dp] < RANKS.get(str(e.get("priority") or "normal"), RANKS["normal"]):
+        meta["priority"] = dp
+    return meta, None
+
+
+def land_op(k, e, cond, spec, h, t):
+    """(the `land` op that makes built work E the landing SPEC names, None), or (None, why it is refused here): a forced
+    landing whose login this host lacks, as a build's settle judges it (build_ended_op). The tip is the one origin was
+    seen to hold as the landing was judged, which ledger_land holds to the tip the build proved; the actor is named
+    here, for `finish.by` says `handed` of a session's own hand-over and of this one alike."""
+    fin = spec["finish"]
+    fault = forced_login_fault(fin["login"]) if forced_word(fin.get("login")) else None
+    if fault:
+        return None, forced_landing_refusal(fin["login"], fault)
+    return {"op": "land", "key": k, "cond": cond, "job_id": e.get("job_id"), "at": t, "host": h, "by": h, "actor": "sweep",
+            "finish": fin, "finish_meta": _as_dict(spec.get("meta")), "code": park_of(e).get("code"),
+            "proof": {"tip": str(spec.get("tip") or ""), "tip_on_origin": bool(spec.get("origin_has_tip"))},
+            AT_TIP: str(spec.get("tip") or ""), "why": "built: the lander put its landing"}, None
+
+
+def land_write(s, op, h):
+    """Write the `land` op OP to store S: (made, its words). The judging cost minutes, so a home that is busy or does not
+    answer leaves the op in the outbox, as a finish's put is left: its cond names the very park and try, so its replay
+    lands that one or nothing, and flush drops one a day old: its park stays built, judged again while it has tries."""
+    try:
+        got = (s.do([op], "sweep by %s: the lander's put" % h) or [None])[0]
+    except (Unreachable, Torn) as x:
+        got = "the queue did not take it (%s)" % type(x).__name__
+    if got != "queued":
+        return False, "its landing was not put: %s" % (got or "no answer")
+    return True, "queued: its landing%s" % (" (outbox: %s)" % s.offline if getattr(s, "offline", None) else "")
+
+
+def land_put_step(s, k, e, h, t, ctx=None):
     """The lander's put of built work E (key K of store S) from host H's sweep at T: (rc, its words), or None when nothing
     was tried. A switch that waits (lander_waits) spends no try, said once a park (a `waited` mark). The try's mark is
     written first, fenced on the park and the mark it read, so two passes never both put; then the put, or the decline
-    (lander_declines), and what came of it."""
+    (lander_declines), and what came of it. CTX is the sweep's, for the kick of a peer the landing prefers."""
     qid = "%s:%s" % (s.name, k)
     cond = {"id": e.get("id"), "state": PARKED, "park": e.get("park"), "land_put": e.get("land_put")}
     lp = land_put_of(e)
@@ -9584,18 +9765,38 @@ def land_put_step(s, k, e, h, t):
         return None
     if (res or [None])[0] != "set":
         return None
-    why, rc, started = lander_declines(e), None, False
+    why, rc, made = lander_declines(e), None, False
     if not why:
-        rc, why, started = lander_put(e)
+        rc, why, spec = lander_put(e)
+        meta, said = None, []
+        if spec:
+            meta, why = land_meta(s, k, e, spec.get("meta"), h, said)
+        if meta is not None:
+            op, why = land_op(k, e, dict(cond, land_put=mark), dict(spec, meta=meta), h, now())
+            if op:
+                # a run the queue did not start may have begun here since the judging: no peer starts beside it (S12)
+                if isinstance(s, Fleet) and branch_live_here(k, records()):
+                    op["live_here"] = True
+                made, why = land_write(s, op, h)
+                if made:
+                    reroute_said(said, meta)
+                    if open_fleet(s) and not s.offline and not meta.get("host") and _low(meta.get("prefer")) not in ("", h.lower()):
+                        # as cmd_enqueue: this host's poll hears the peer's release, and the peer is told of it now
+                        note_watch(op["at"] + PREFER_GRACE)
+                        if ctx is not None and not op.get("live_here"):
+                            kick_soon(qid, None, ctx, full={h})
     word = hold_mod().park_why(why, "land-put", limit=200)   # the entry is shared: scanned as a park's sentence (R6)
-    event("land-put", key=qid, host=h, rc=rc, n=mark["n"], started=started, why=word)
+    event("land-put", key=qid, host=h, rc=rc, n=mark["n"], started=made, why=word)
     print("the lander's put for %s (try %d): %s" % (qid, mark["n"], word))
+    if made:
+        return rc, word
+    said = dict(mark, rc=rc, why=word)
     try:
-        s.do([{"op": "set", "key": k, "fields": {"land_put": dict(mark, rc=rc, started=started, why=word)},
+        s.do([{"op": "set", "key": k, "fields": {"land_put": said, "park": land_park(dict(e, land_put=said))},
                "cond": dict(cond, land_put=mark)}],
              "sweep by %s: the lander's put, said" % h, defer=False)
     except (Unreachable, Torn):
-        pass   # its put took the park, or the next pass reads the mark alone: a try spent, no words
+        pass   # the next pass reads the mark alone: a try spent, no words
     return rc, word
 
 
@@ -9605,13 +9806,11 @@ def land_put_word(e):
     if reach:
         return reach
     lp = land_put_of(e)
-    bound ="past %dm the lander puts its landing itself, every gate still run" % (
-        queue_limit("wharf-runs/land-park-bound") // 60)
+    bound = "past %dm the lander puts its landing itself, every gate still run" % (
+        queue_limit("wharf-runs/land-put-bound") // 60)
     waits = "; it waits: %s" % lp["wait_why"] if lp.get("waited") and lp.get("wait_why") else ""
     if not _whole(lp.get("n")):
         return bound + waits
-    if lp.get("started"):
-        return "the lander put its landing: %s" % (lp.get("why") or "started")
     spent = "; its tries are spent: a person lands it" if _whole(lp.get("n")) >= LAND_PUT_TRIES else ""
     return "the lander's put, try %d of %d: %s%s%s" % (_whole(lp.get("n")), LAND_PUT_TRIES,
                                                       lp.get("why") or "no answer said yet", spent, waits)
@@ -9639,6 +9838,8 @@ def launch_declined_op(k, e, session, reason, code, at=None, fixable=False):
                 wake="answer" if asked else "landed", why=said)
     if fixable and code in LAND_PARKS:
         c["park"]["fixable"] = True
+    if not pending and lander_takes(c):
+        c["park"].update(cls=LAND_CLS, wake=LAND_WAKE)
     return {"op": "set", "key": k, "cond": {"id": e.get("id"), "job_id": e.get("job_id"),
             "state": PARKED, "lease_n": e.get("lease_n"), "land_end_session": session, **({} if pending else {"park": park})},
             "fields": {"park": c["park"], "land_end_session": None}, "why": said, "same_end": True}
@@ -9852,14 +10053,7 @@ def ledger_settle(entries, k, cur, op):
     if out == "built" and not (proof.get("tip_on_origin") and SHA_RE.fullmatch(str(proof.get("tip") or ""))):
         return False, "no proof"   # R4: built only with its tip read back from origin; the run's word is not it
     if out == "built" and isinstance(op.get("finish"), dict):
-        cand = {ck: cv for ck, cv in cur.items() if ck not in ("args", "env", "after")}
-        cand.update(kind=FINISH, tip=proof["tip"], finish=op["finish"], args=[], env={})
-        if isinstance(_as_dict(op.get("finish_meta")).get("build_record"), dict):
-            cand["build_record"] = op["finish_meta"]["build_record"]
-        cand.pop("account", None)   # ledger_to_finish's: the landing's own meta names its login, never the build's
-        if _as_dict(op.get("finish_meta")).get("account"):
-            cand["account"] = str(op["finish_meta"]["account"])
-        why_fin = finish_bad(cand)
+        why_fin = landing_bad(cur, op, proof["tip"])
         if why_fin:
             # the finish cannot be put, but the build is proved: it parks built in the same write, never left running for
             # the sweep to settle unproved and run again (fix round, item 10)
@@ -9927,6 +10121,8 @@ def ledger_op(entries, k, cur, op):
     st = ledger_state(cur)
     if kind == "finish-result":
         return finish_result(entries, k, cur, op)
+    if kind == "land":
+        return ledger_land(cur, op, t) if st == PARKED else (False, "not parked")
     if kind == "unland":
         if st != LANDING:
             return False, "not landing"
@@ -10614,8 +10810,8 @@ def apply_op(entries, op):
 
 
 def kind_stops(op):
-    """Whether OP's commit is a stop's: any op's but the three that put or wake an entry (op_moves says theirs)."""
-    return op.get("op") not in ("put", "resume", "unpark")
+    """Whether OP's commit is a stop's: any op's but the four that put or wake an entry (op_moves says theirs)."""
+    return op.get("op") not in ("put", "resume", "unpark", "land")
 
 
 def stamp_park_tip(e, before, tip):
@@ -11127,7 +11323,7 @@ def _apply_op(entries, op):
         if op.get("cond") and not _match(cur, op["cond"]):
             return False, "moved"   # S3: a road's end belongs to its own entry and claim, as its old op's cond said
         return ledger_settle(entries, k, cur, op)
-    if kind in ("prove", "cancel", "unpark", "finish-result", "unland", "branch-gone", "expire"):
+    if kind in ("prove", "cancel", "unpark", "finish-result", "unland", "branch-gone", "expire", "land"):
         # fenced as every other word is: a late or replayed word (the outbox's) names the job it meant and its cond,
         # so it never ends a newer job that took the key meanwhile (S2's landing review)
         if not _match(cur, op.get("cond")):
@@ -11405,7 +11601,7 @@ def op_moves(op, before, after, action):
     if kind == "finish-result" and history_of(after):
         a = history_of(after)[-1]
         op = dict(op, cls=a.get("cls"), code=a.get("code"), outcome=a.get("outcome"))
-    if kind in ("settle", "prove", "cancel", "unpark", "finish-result", "unland", "branch-gone"):
+    if kind in ("settle", "prove", "cancel", "unpark", "finish-result", "unland", "branch-gone", "land"):
         # S2: the ledger's word, its class and the lease it ended, so the log reads why a job moved (R3; S6, S7)
         # the job the entry now holds (a waiting --replace's, once the word handed the key on), and the one it ended
         ended = op.get("job_id") or (before or {}).get("job_id")
@@ -11835,6 +12031,9 @@ def fleet_changes(entries, ops, retirements, receipts=(), moves=None):
             continue
         if kind == "put" and _low((op.get("entry") or {}).get("running_on")) in retired:
             res.append((False, "retired host holds its branch"))
+            continue
+        if kind == "land" and op.get("live_here") and h in retired:
+            res.append((False, "retired host holds its branch"))   # it would write that running_on
             continue
         if kind == "set" and (_low((op.get("fields") or {}).get("running_on")) in retired
                               or _low(_as_dict((op.get("fields") or {}).get("park")).get("live_on")) in retired):
@@ -12529,9 +12728,9 @@ _LEDGER = {}
 
 
 def wake_word(v):
-    """enqueue --wake's word: a park's named wake (answer, landed, a remedy's code), lower case, at most 40 characters."""
+    """enqueue --wake's word: a park's named wake (answer, lander-put, landed, a remedy's code), lower case, at most 40 characters."""
     if v and not re.fullmatch(r"[a-z][a-z0-9 _-]{0,39}", v):   # "" is no wake (the flag's default)
-        raise argparse.ArgumentTypeError("--wake takes a park's wake word (answer, landed, …), not %r" % (v or "")[:40])
+        raise argparse.ArgumentTypeError("--wake takes a park's wake word (answer, lander-put, landed, …), not %r" % (v or "")[:40])
     return v
 
 
@@ -12698,7 +12897,7 @@ def op_actor(op):
 def legacy_actor(op):
     """The actor of an OP that names none (an outbox file from before S13): the sweep's where only a sweep makes such
     an op, else `session`; never `person`, whatever the op claims."""
-    machine = op.get("op") in ("claim", "expire-reservation", "expire", "prove", "unland", "branch-gone") or op.get("handback_woke") \
+    machine = op.get("op") in ("claim", "expire-reservation", "expire", "prove", "unland", "branch-gone", "land") or op.get("handback_woke") \
         or (op.get("op") == "requeue" and not op.get("skip")) \
         or (op.get("op") == "unpark" and op.get("wake") in (*hold_mod().SWEEP_WAKES, BASE_WAKE))
     return "sweep" if machine else "session"
@@ -12777,6 +12976,11 @@ def flush(fleet, ready=(), replay=False):
         if op.get("op") in ("put", "resume") and not op.get("hold") and now() - int(op.get("queued_op_at") or 0) > OUTBOX_TTL:
             event("outbox-dropped", key=op.get("key"), why="unsent for a day")
             outbox_keep(fleet, p, op, "a %s unsent for a day, never replayed onto a branch that may have moved on" % op.get("op"))
+            continue
+        if op.get("op") == "land" and now() - int(op.get("queued_op_at") or 0) > OUTBOX_TTL:
+            event("outbox-dropped", key=op.get("key"), why="a landing unsent for a day: its park stays built, and the lander tries "
+                  "again while it has tries left")
+            p.unlink(missing_ok=True)   # nothing is lost with it: the build stays parked built
             continue
         if op.get("op") == "canary":
             continue   # flush_canaries' alone, from the poll and the sweep: never on a start's own write
@@ -23899,6 +24103,7 @@ def _sweep(a, ctx, vendor_rescued=()):
         s_retired = set(active_retirements(s.retirements)) if open_fleet(s) else set(retired)
         done_ttl = queue_limit("wharf-runs/done-ttl")
         land_bound = queue_limit("wharf-runs/land-park-bound")
+        put_bound = queue_limit("wharf-runs/land-put-bound")   # queue-root-cause S5: built work's own bound
         owed = s.ob_ops() if isinstance(s, Fleet) else []
         for k, e in entries.items():
             qid = "%s:%s" % (s.name, k)
@@ -23963,7 +24168,7 @@ def _sweep(a, ctx, vendor_rescued=()):
                     park_card(s, k, e, h, "its finish outcome never arrived", _num(pk.get("at")))
                 # an owner's question an offline end left uncarded is carded past the bound (card() dedups the one
                 # carded at once), and so is a LAND_PARKS park that is no built work (an end that proved nothing, a review
-                # gate's decline); built work (shown_built) never is: it is shown as built, and past the same bound its landing is
+                # gate's decline); built work (shown_built) never is: it is shown as built, and past its own bound its landing is
                 # put by the lander below (park-prevention S5, D4-C)
                 # built work no host holds (land_orphan: its park's host, `by` else ran_on, none or retired) has no
                 # lander (lander_reach): carded, as before S5. Judged by that host, as the lander is, never `by` alone
@@ -24006,7 +24211,8 @@ def _sweep(a, ctx, vendor_rescued=()):
                             wop["keep_on"] = live_on   # a run live on another host (park_live_on): that host frees it
                     ops.append(dict(wop, handback_woke=[pk.get("code") or "?", pk.get("wake") or "?"]))
                     continue
-                if len(land_puts) < land_budget[0] and land_put_due(e, h, t, land_bound):
+                putting = False
+                if len(land_puts) < land_budget[0] and not land_owed(k, owed) and land_put_due(e, h, t, put_bound, land_bound):
                     # D4-C: shown as built for the bound, then its landing is put by this host's lander (land_put_step).
                     # One the lander already said waits, for the reason it waits now, spends none of the pass's puts:
                     # land_put_step would only pass it again, and a later due entry would never get its own word
@@ -24015,6 +24221,13 @@ def _sweep(a, ctx, vendor_rescued=()):
                         land_wait.append(lander_waits())
                     if not (land_wait[0] and land_put_of(e).get("wait_why") == land_wait[0]):
                         land_puts.append((k, e))
+                        putting = True
+                # S5: a built park says who acts next; its own host's pass writes it (any host's, where none holds it),
+                # bar the one whose put this pass makes, which is fenced on the park as it reads now
+                if not putting and (land_park_host(e) == h.lower() or land_orphan(e)):
+                    shape = land_record_op(k, e, owed)
+                    if shape:
+                        ops.append(shape)
                 if pk.get("wake") == BASE_WAKE and k in base_clean:
                     # any host's, as its own may have a git too old for a dry merge: the write is fenced to this park;
                     # base_wakes asked it above, an origin that hangs costing the sweep its budget and the one proof
@@ -24493,7 +24706,7 @@ def _sweep(a, ctx, vendor_rescued=()):
         land_budget[0] -= len(land_puts)
         for lk, le in land_puts:
             try:
-                land_put_step(s, lk, le, h, t)
+                land_put_step(s, lk, le, h, t, ctx)
             except Exception as x:  # noqa: BLE001  # cq: broad-except a lander fault never ends the pass before its claim
                 event("land-put-error", key=lk, host=h, why="%s: %s" % (type(x).__name__, str(x)[:200]))
         if silent_by_host:
@@ -31882,7 +32095,8 @@ def cmd_health(a: Any, ctx: Any) -> int:
             moves = cached_ref_moves(s, sha) if isinstance(s, Fleet) else []
             recent = [m for m in moves if t - 86400 <= _whole(m.get("at")) <= t]
             snaps[s.name]["activity"] = {
-                "put": sum(m.get("move") == "put" for m in recent),
+                # the lander's landing is put in place, by the word `land` (S5)
+                "put": sum(m.get("move") == "put" or (m.get("move") == "word" and m.get("word") == "land") for m in recent),
                 "done": len({m.get("ended_job") or m.get("job_id") or m.get("id") for m in recent
                              if m.get("move") == "word" and ((m.get("state") == DONE and m.get("was") != DONE)
                                  or (m.get("word") == "cancel" and m.get("ended_job")))}),

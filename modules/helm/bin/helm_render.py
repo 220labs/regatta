@@ -6485,7 +6485,7 @@ def queue_health_pick(d, audit, at):
     """Only the open fleet's counts and breaker states leave this host; never a trial key, ring or fault code."""
     fleet = (d.get("stores") or {}).get("fleet") if isinstance(d, dict) else None
     fleet = fleet if isinstance(fleet, dict) else {}
-    picked = engine_pick(fleet, {"jobs": {k: _V for k in ("queued", "reserved", "running", "landing", "parked", "done")},
+    picked = engine_pick(fleet, {"jobs": {k: _V for k in ("queued", "reserved", "running", "built", "landing", "parked", "done")},
                                  "activity": {k: _V for k in ("put", "done", "parked")},
                                  "breakers": [{k: _V for k in ("host", "kind", "state", "trips", "until", "canary")}]})
     a = engine_pick(audit, {"at": _V, "findings": _V, "legacy": _V}) if isinstance(audit, dict) else None

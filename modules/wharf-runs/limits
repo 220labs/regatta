@@ -369,6 +369,10 @@ wharf-runs/queue-unclaimed    plain  21600   bin/dispatch-queue limit wharf-runs
 wharf-runs/landing-max        plain  172800  bin/dispatch-queue limit wharf-runs/landing-max
 # bounds: 60-604800
 wharf-runs/land-park-bound    plain  3600    bin/dispatch-queue limit wharf-runs/land-park-bound
+# seconds built work waits before the lander puts its landing (docs/queue-root-cause-2026-12-15.md S5, R5): one pass. A
+# put that was refused is tried again after land-park-bound, never this
+# bounds: 60-604800
+wharf-runs/land-put-bound     plain  600     bin/dispatch-queue limit wharf-runs/land-put-bound
 # bounds: 3600-604800
 wharf-runs/retire-floor       plain  21600   bin/dispatch-queue limit wharf-runs/retire-floor
 # bounds: 3600-5184000

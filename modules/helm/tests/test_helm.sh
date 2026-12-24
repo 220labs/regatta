@@ -10416,7 +10416,7 @@ for e in d["entries"]:
     if e["key"] == "k1":
         e["state"] = "relayed"
     if e["key"] == "k2":   # S1's run ended clean: the ledger parks it for its landing's put (settle_built)
-        e.update(state="parked", shown_built=True, park={"reason": "built; a person lands it", "cls": "person", "code": "land"})
+        e.update(state="parked", shown_built=True, park={"reason": "built", "cls": "landing", "code": "land", "wake": "lander-put"})
 json.dump(d, open(sys.argv[1], "w"))
 PY
 "$HM" report "$docship" --task S2 --status launched > /dev/null
@@ -10425,6 +10425,21 @@ check "$("$HM" state "$docship" | python3 -c 'import json, sys; print([(t["id"],
   "[('S1', 'built'), ('S2', 'launched'), ('S3', 'launched')]" "  parked for its landing, a step built reads built (not done); one landed launches; never failed"
 check "$("$HM" state "$alpha" | python3 -c 'import json, sys; print(json.load(sys.stdin)["tasks"][0]["status"])')" "relayed" \
   "  a relayed job: relayed kept (it said so already)"
+# queue-root-cause S5: the lander's put makes the same entry its landing: built while it waits and runs, never planned again
+for st in queued running; do
+  python3 - "$AD/queue.json" "$st" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for e in d["entries"]:
+    if e["key"] == "k2":
+        e.pop("park", None); e.pop("shown_built", None)
+        e.update(state=sys.argv[2], kind="finish", actor="sweep")
+json.dump(d, open(sys.argv[1], "w"))
+PY
+  "$HM" adopt > /dev/null
+  check "$("$HM" state "$docship" | python3 -c 'import json, sys; print(json.load(sys.stdin)["tasks"][0]["status"])')" "built" \
+    "  the lander put its landing in place ($st): the step still reads built, then launched once it landed"
+done
 "$HM" report "$docship" --task S1 --status launched > /dev/null; "$HM" adopt > /dev/null
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import leaselib; print(sorted(p for p, _ in leaselib.leases("qz-open")))' "$B")" "['$alpha']" \
   "  every task launched: the adopted ship reads ended, and the scope's leases drop it"

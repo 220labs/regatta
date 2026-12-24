@@ -154,7 +154,7 @@ check "$(python3 - "$B" <<'PY'
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import helm_render as h
-d = {"at": 100, "stores": {"fleet": {"cached": True, "jobs": {"parked": 2},
+d = {"at": 100, "stores": {"fleet": {"cached": True, "jobs": {"parked": 2, "built": 5},
      "breakers": [{"host": "node-1", "kind": "build", "state": "half", "trial": ["private-key", 2],
                    "ring": [{"key": "private-key"}]}], "fleet_faults": [{"code": "private-code"}]},
      "scope=private-store": {"jobs": {"parked": 99}}}}
@@ -162,7 +162,7 @@ for audit in ({"at": 100, "findings": 0, "stores": ["private-store"]},
               {"at": 100, "findings": 0, "cached": ["private-store"]},
               {"at": 100, "findings": 0, "unread": ["private-store"]}, None):
     p = h.queue_health_pick(d, audit, 200)
-    assert "private-" not in json.dumps(p)
+    assert "private-" not in json.dumps(p) and p["jobs"]["built"] == 5
     print(p["jobs"]["parked"], p["audit"].get("uncertain") if p["audit"] else "unread")
 assert h.queue_health_pick(d, {"at": 1, "findings": 0}, 8000)["audit"]["uncertain"]
 PY

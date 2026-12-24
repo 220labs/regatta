@@ -882,7 +882,9 @@ for code in ("ask", "launch-declined", "no-handover"):
     with patch.object(q, "free_fields", return_value={}):
         op = q.build_ended_op(k, E[k], {"session": "sess-run"}, args, REPO, "laptop", "fleet:" + k, 300)
     ok(run(E, op) == (True, "parked") and E[k]["park"]["code"] == code
-       and E[k]["park"]["reason"] == args.why and E[k]["park"]["wake"] == ("answer" if code == "ask" else "landed"),
+       and E[k]["park"]["reason"] == args.why
+       and (E[k]["park"]["cls"], E[k]["park"]["wake"]) == {"ask": ("person", "answer"), "launch-declined": ("person", "landed"),
+                                                           "no-handover": (q.LAND_CLS, q.LAND_WAKE)}[code],
        "a built settle carries the judge's %s refusal atomically" % code)
 
 # forced-landing-unclaimed (2026-12-15): a build's settle into its forced landing (ledger_to_finish) is a landing's put
@@ -2178,12 +2180,17 @@ subprocess.run(["git", "-C", REPO, "branch", "-D", "claude/laptop/2026-11-14-s4l
 # park-prevention S5, D4-C (the owner, 2026-12-15): built work is shown as built for the bound, then the lander puts its
 # landing itself on dispatch's hand-over road (`autofinish-run <worktree> --by handed --rule C`), every gate still run: a
 # default build only, where the landing switch is on; a try a bound, LAND_PUT_TRIES at most, a refusal said on the entry
-# and in the listing, never a card; a put that started is never tried again; a switch that is off spends no try and is
-# said once. A stand-in stands for autofinish-run
+# and in the listing, never a card; a switch that is off spends no try and is said once. queue-root-cause S5: the bound
+# is land-put-bound (a refused try waits land-park-bound), autofinish-run only judges (`--finish-spec`), and the entry
+# becomes its landing in one fenced write. A stand-in stands for autofinish-run, its spec the default answer
 LANDER = T / "lander-standin"
 LANDER_ARGS = T / "lander.args"
-LANDER.write_text("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\necho \"${LANDER_SAYS:-queued fleet:x}\"\nexit \"${LANDER_RC:-0}\"\n"
-                  % LANDER_ARGS)
+LANDER_SPEC = T / "lander-spec.json"
+SPEC = {"tip": SHA3, "origin_has_tip": True, "meta": {"host": "", "prefer": "laptop", "unattended": True},
+        "finish": {"by": "handed", "rule": "C", "merge": False, "hold": False, "from": "laptop"}}
+LANDER_SPEC.write_text(json.dumps(SPEC) + "\n")
+LANDER.write_text("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\nif [ -n \"${LANDER_SAYS:-}\" ]; then printf '%%s\\n' \"$LANDER_SAYS\"\n"
+                  "else printf 'Fast-forward\\n'; cat \"${LANDER_SPEC:-%s}\"; fi\nexit \"${LANDER_RC:-0}\"\n" % (LANDER_ARGS, LANDER_SPEC))
 LANDER.chmod(0o755)
 AF_OPEN, AF_SHUT, AF_ARMED = T / "af-open", T / "af-shut", T / "af-armed"
 for d in (AF_OPEN, AF_SHUT, AF_ARMED):
@@ -2236,23 +2243,29 @@ def built_for_lander(topic, at, mode="default", reply=CLEAN_REPLY):
                                         text=True).stdout.strip()))
 
 
-B5 = q.LAND_PARK_BOUND
+B5, P5 = q.LAND_PARK_BOUND, q.LAND_PUT_BOUND
+PUT_ARGS = "%s --by handed --rule C --finish-spec"
+ok(P5 == q.SWEEP == q.queue_limit("wharf-runs/land-put-bound"), "queue-root-cause S5: built work waits one pass for its put, by a live limit")
 br5, wt5, top5 = built_for_lander("s5lc", 50000)
 with patch.dict(os.environ, PLANS_DIR=str(PLANS)):
     ok(q.lander_declines(entry("s5lc")) is None, "park-prevention S5 (D4-C): (a default build the lander would put: "
        "the fixture's mode reads)")
-lander_sweep(50050 + B5 - 10, LANDER_RC="5", LANDER_SAYS="refused: a held slice")
+ok({f: entry("s5lc")["park"].get(f) for f in ("cls", "code", "wake", "by")}
+   == {"cls": "landing", "code": "land", "wake": "lander-put", "by": "laptop"} and entry("s5lc")["tip"] == SHA3,
+   "queue-root-cause S5: a clean build's settle records its landing: no person's park, no wake `landed`, the proved tip kept (%s)"
+   % entry("s5lc")["park"])
+lander_sweep(50050 + P5 - 10, LANDER_RC="5", LANDER_SAYS="refused: a held slice")
 ok(not lander_calls() and not (entry("s5lc") or {}).get("land_put") and q.shown_built(entry("s5lc")),
    "  built work before the bound is shown as built and no landing is put (%s)" % lander_calls())
 listed = cli("list", *CTX, host="laptop")[1]
-ok("past %dm the lander puts its landing itself, every gate still run" % (B5 // 60) in listed,
+ok("past %dm the lander puts its landing itself, every gate still run" % (P5 // 60) in listed,
    "  the listing says when the lander puts it (%s)" % listed[:400])
-lander_sweep(50050 + B5 + 10, LANDER_RC="5", LANDER_SAYS="refused: a held slice")
+lander_sweep(50050 + P5 + 10, LANDER_RC="5", LANDER_SAYS="refused: a held slice")
 e5 = entry("s5lc")
 lp5 = e5.get("land_put") or {}
-ok(lander_calls() == ["%s --by handed --rule C" % top5],
+ok(lander_calls() == [PUT_ARGS % top5],
    "  past the bound the lander puts its landing on the hand-over road, on its worktree (%s)" % lander_calls())
-ok(lp5.get("n") == 1 and lp5.get("rc") == 5 and lp5.get("started") is False and lp5.get("why") == "refused: a held slice"
+ok(lp5.get("n") == 1 and lp5.get("rc") == 5 and lp5.get("why") == "refused: a held slice"
    and lp5.get("by") == "laptop" and q.shown_built(e5) and e5["park"]["code"] == "land",
    "  a gate's refusal is said on the entry, the work still shown as built (%s)" % (lp5,))
 ok(not [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == br5],
@@ -2260,15 +2273,17 @@ ok(not [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.g
 listed = cli("list", *CTX, host="laptop")[1]
 ok("the lander's put, try 1 of %d: refused: a held slice" % q.LAND_PUT_TRIES in listed,
    "  the listing says the refusal and its try (%s)" % listed[:400])
-lander_sweep(50050 + B5 + 20, LANDER_RC="5")
-ok(len(lander_calls()) == 1, "  a later pass within the bound tries nothing more (%s)" % lander_calls())
+lander_sweep(50050 + P5 + B5, LANDER_RC="5")
+ok(len(lander_calls()) == 1, "  a later pass within land-park-bound of a refusal tries nothing more (%s)" % lander_calls())
 for i in (1, 2, 3):
-    lander_sweep(50050 + B5 + 10 + i * (B5 + 5), LANDER_RC="5")
+    lander_sweep(50050 + P5 + 10 + i * (B5 + 5), LANDER_RC="5")
 lp5 = entry("s5lc").get("land_put") or {}
 ok(len(lander_calls()) == q.LAND_PUT_TRIES and lp5.get("n") == q.LAND_PUT_TRIES,
    "  a try a bound, %d at most for one park (%s, %s)" % (q.LAND_PUT_TRIES, lander_calls(), lp5))
 ok("its tries are spent: a person lands it" in q.land_put_word(entry("s5lc")),
    "  spent, the listing says a person lands it (%s)" % q.land_put_word(entry("s5lc")))
+ok((entry("s5lc")["park"]["cls"], entry("s5lc")["park"]["wake"]) == ("person", "landed") and q.shown_built(entry("s5lc")),
+   "  and so does its park, still shown as built (%s)" % entry("s5lc")["park"])
 _wt5 = q.worktree_of(REPO, br5)
 ok(_wt5 and Path(_wt5).resolve() == top5.resolve(), "  (the lander finds its worktree: %s)" % _wt5)
 
@@ -2307,9 +2322,10 @@ cli("ended", "--repo", REPO, "--branch", br9, "--session", "s-s5lr", "--launch-r
     "no hand-over: the landing switch was off at the build start", "--launch-code", "no-handover", *CTX, host="laptop", at=55060)
 ok((entry("s5lr").get("park") or {}).get("code") == "no-handover" and q.shown_built(entry("s5lr")),
    "  (a no-handover built park: %s)" % (entry("s5lr").get("park"),))
-lander_sweep(55060 + B5 + 10)
+ok(entry("s5lr")["park"]["wake"] == "lander-put", "  whose park names its lander's put too (%s)" % entry("s5lr")["park"])
+lander_sweep(55060 + P5 + 10)
 lp9 = entry("s5lr").get("land_put") or {}
-ok(not calls_of(top9) and lp9.get("n") == 1 and lp9.get("started") is False and "its last reply contains a" in str(lp9.get("why"))
+ok(not calls_of(top9) and lp9.get("n") == 1 and "its last reply contains a" in str(lp9.get("why"))
    and q.shown_built(entry("s5lr")),
    "  a no-handover park ending on a ⚠: no put, a try spent, its reason said, still built (%s %s)" % (lander_calls(), lp9))
 rc, _, err = cli("cancel", "fleet:repo--s5lr", *CTX, at=55060 + B5 + 20)
@@ -2334,7 +2350,7 @@ with patch.dict(sys.modules, {"helmlib": SimpleNamespace(branch_mode=lambda b, r
     said = q.land_put_step(fleet(), "repo--s5lk", entry("s5lk"), "laptop", 60050 + B5 + 10)
 lp6 = entry("s5lk").get("land_put") or {}
 ok(said == (None, "a dnd branch lands by its mode's launch: the owner lands it") and not lander_calls()
-   and lp6.get("n") == 1 and lp6.get("rc") is None and lp6.get("started") is False and q.shown_built(entry("s5lk")),
+   and lp6.get("n") == 1 and lp6.get("rc") is None and q.shown_built(entry("s5lk")),
    "  a dnd branch: a try spent, its decline said, nothing put (dnd's slice is its own launch's), still built (%s %s)"
    % (said, lp6))
 with patch.dict(sys.modules, {"helmlib": SimpleNamespace(branch_mode=lambda b, r: 1 / 0)}), \
@@ -2357,74 +2373,325 @@ with patch.dict(os.environ, _no_standin, clear=True), patch.dict(os.environ, AUT
         ok(q.lander_waits() is None and Path(q.lander_cmd()[0]).resolve() == (B / "autofinish-run").resolve(),
            "  a scheduled sweep's names autofinish-run (%s)" % q.lander_cmd())
 
-# the landing switch off (none, or only the sweep's `armed`) spends no try and is said once; once on, a put that answers
-# `not confirmed` (exit 0, nothing put) is tried again a bound later, and one that started is never tried again
+# the landing switch off (none, or only the sweep's `armed`) spends no try and is said once; once on, an answer that is no
+# landing (exit 0 with no spec) is tried again a bound later, and a judged one makes the entry its landing in place
 LANDER_ARGS.unlink(missing_ok=True)
 br7, wt7, top7 = built_for_lander("s5lg", 70000)
 n_waits = lambda: len([ev for ev in events("land-put-waits") if ev.get("key") == "fleet:repo--s5lg"])
-lander_sweep(70050 + B5 + 10, gate=AF_SHUT)
+lander_sweep(70050 + P5 + 10, gate=AF_SHUT)
 lp7 = entry("s5lg").get("land_put") or {}
 ok(not lander_calls() and not lp7.get("n") and lp7.get("waited") and n_waits() == 1,
    "  the landing switch off: no put and no try spent, said in the log (%s %s)" % (lander_calls(), lp7))
-lander_sweep(70050 + B5 + 20, gate=AF_ARMED)
-lander_sweep(70050 + B5 + 30, gate=AF_SHUT)
+lander_sweep(70050 + P5 + 20, gate=AF_ARMED)
+lander_sweep(70050 + P5 + 30, gate=AF_SHUT)
 ok(not lander_calls() and n_waits() == 1 and not (entry("s5lg").get("land_put") or {}).get("n"),
    "  armed alone (the sweep's switch) puts nothing either, and the wait is said once a park (%d)" % n_waits())
 ok("it waits: the landing switch is off here" in q.land_put_word(entry("s5lg")),
    "  the listing says why it waits (%s)" % q.land_put_word(entry("s5lg")))
-lander_sweep(70050 + B5 + 40, LANDER_SAYS="not confirmed: its queue did not read")
+lander_sweep(70050 + P5 + 40, LANDER_SAYS="not confirmed: its queue did not read")
 lp7 = entry("s5lg").get("land_put") or {}
-ok(calls_of(top7) == ["%s --by handed --rule C" % top7] and lp7.get("n") == 1 and lp7.get("rc") == 0
-   and lp7.get("started") is False,
-   "  the switch on: its landing put; `not confirmed` (exit 0) is no start (%s %s)" % (lander_calls(), lp7))
-lander_sweep(70050 + 2 * B5 + 50)
-lp7 = entry("s5lg").get("land_put") or {}
-ok(len(calls_of(top7)) == 2 and lp7.get("n") == 2 and lp7.get("started") is True and lp7.get("why") == "queued fleet:x",
-   "  a bound later it is put again, and this one started, said on the entry (%s %s)" % (lander_calls(), lp7))
+ok(calls_of(top7) == [PUT_ARGS % top7] and lp7.get("n") == 1 and lp7.get("rc") == 0 and entry("s5lg")["state"] == "parked",
+   "  the switch on: its landing asked for; an exit 0 with no spec puts nothing (%s %s)" % (lander_calls(), lp7))
+_job7, _hist7 = entry("s5lg")["job_id"], len(entry("s5lg")["history"])
+# its branch on an origin that answers: this host may take no finish, and work not proved there refuses its landing
+for a in (["init", "-q", "--bare", str(T / "s5lg.git")], ["-C", REPO, "remote", "add", "origin", str(T / "s5lg.git")],
+          ["-C", REPO, "push", "-q", "origin", br7]):
+    subprocess.run(["git", *a], check=True)
+lander_sweep(70050 + P5 + 40 + B5 + 10)
+subprocess.run(["git", "-C", REPO, "remote", "remove", "origin"], check=True)
+e7 = entry("s5lg")
+ok(len(calls_of(top7)) == 2 and e7.get("kind") == q.FINISH and e7["state"] == "queued" and e7["tip"] == SHA3
+   and e7["job_id"] == _job7 and len(e7["history"]) == _hist7 and not e7.get("park") and not e7.get("land_put")
+   and "land_end_session" not in e7,
+   "  a bound later the judged landing takes the entry in place: the same job at its proved tip, no park (%s)" % e7)
+(wt7 / "f").write_text("an edit made after the build ended\n")   # for the real held_here (S5's review)
+with patch.object(q, "eligibility", return_value=None), patch.object(q, "doc_priority", return_value=None):
+    m7 = q.land_meta(SimpleNamespace(name="fleet"), "repo--s5lg", e7, SPEC["meta"], "laptop", [])[0]
+ok(m7["host"] == "laptop" and "uncommitted" in m7["pinned_why"] and not e7.get("host"),
+   "  an edit left in its worktree pins the landing here (%s)" % m7["pinned_why"])
+with patch.object(q, "eligibility", return_value="finish-queue: not ready"), patch.object(q, "doc_priority", return_value=None):
+    m7, why7 = q.land_meta(SimpleNamespace(name="fleet"), "repo--s5lg", e7, SPEC["meta"], "laptop", [])
+ok(m7 is None and "uncommitted" in why7 and "not ready" in why7, "  and refuses it on a host that may take no finish (%s)" % why7)
+ok(e7.get("finish") == SPEC["finish"] and e7.get("actor") == "sweep" and "actor" not in e7["finish"],
+   "  its rights as judged, `finish` unchanged, its actor the sweep and never the hand-over's word (%s %s)" % (e7.get("actor"), e7.get("finish")))
+ok(q.finish_bad(e7) is None and q.bad_args(e7) is None and e7.get("attempts") == 0 and e7.get("step_since") == q.next_i(e7)
+   and q.FINISH_NEED in e7["needs"], "  a landing any host's claim takes, a budget of its own")
+line7 = [m for m in map(json.loads, cli("moves", "--json", *CTX, host="laptop")[1].splitlines())
+         if str(m.get("key")).endswith("repo--s5lg") and m.get("word") == "land"]
+ok(len(line7) == 1 and [line7[0].get(f) for f in ("move", "was", "state", "actor", "tip")] == ["word", "parked", "queued", "sweep", SHA3],
+   "  and the moves log says it once, the sweep's (%s)" % line7)
 listed = cli("list", *CTX, host="laptop")[1]
-ok("the lander put its landing: queued fleet:x" in listed, "  and in the listing (%s)" % listed[:400])
+ok("its landing takes it" not in "\n".join(x for x in listed.splitlines() if "s5lg" in x), "  and the listing shows a landing, no built park")
+_n7 = len(calls_of(top7))
 lander_sweep(70050 + 5 * B5)
-ok(len(calls_of(top7)) == 2, "  a put that started is never tried again (%s)" % lander_calls())
+ok(len(calls_of(top7)) == _n7, "  a landing put is never asked for again (%s)" % lander_calls())
 
-# another host's sweep puts nothing: the worktree is the park's host's; the park's host then puts it
+# another host's sweep puts nothing: the worktree is the park's host's; the park's host then asks for it
 LANDER_ARGS.unlink(missing_ok=True)
 br8, wt8, top8 = built_for_lander("s5lo", 80000)
-lander_sweep(80050 + B5 + 10, host="buildbox")
+lander_sweep(80050 + P5 + 10, host="buildbox")
 ok(not lander_calls() and not (entry("s5lo") or {}).get("land_put"), "  another host's sweep puts nothing (%s)" % lander_calls())
-lander_sweep(80050 + B5 + 20)
-ok(calls_of(top8) == ["%s --by handed --rule C" % top8], "  and the park's own host puts it (%s)" % lander_calls())
-# what a put's answer says: `held:` (exit 0) is no start; a refusal's words are stderr's, after stdout's own lines; a put
-# past its time may have started; one that could not start did not
+lander_sweep(80050 + P5 + 20, LANDER_RC="5")
+ok(calls_of(top8) == [PUT_ARGS % top8], "  and the park's own host asks for it (%s)" % lander_calls())
+# what an answer says: a refusal's words are stderr's, after stdout's own lines; an exit 0 with no landing, one past its
+# time and one that could not start put nothing, and each says so
 LANDER_ERR = T / "lander-standin-err"
 LANDER_ERR.write_text("#!/bin/sh\nprintf '%s\\n' 'starting it here, as before the queue'\n"
                       "printf '%s\\n' 'refused: the hold on its pull request' >&2\nexit 3\n")
 LANDER_ERR.chmod(0o755)
 e8 = entry("s5lo")
-with patch.dict(os.environ, DISPATCH_QUEUE_LANDER=str(LANDER), LANDER_SAYS="held: busy queued fleet:x -- not started here",
-                LANDER_RC="0"):
+with patch.dict(os.environ, DISPATCH_QUEUE_LANDER=str(LANDER), LANDER_SAYS="held: busy queued fleet:x -- not started here"):
     r = q.lander_put(e8)
-ok(r[0] == 0 and r[2] is False, "  `held:` with exit 0 is no start (%s)" % (r,))
+ok(r == (0, "held: busy queued fleet:x -- not started here", None), "  `held:` with exit 0 is no landing (%s)" % (r,))
+with patch.dict(os.environ, DISPATCH_QUEUE_LANDER=str(LANDER)):
+    r = q.lander_put(e8)
+ok(r == (0, "judged", SPEC), "  the spec is the last line that reads as one, whatever a fast-forward printed first (%s)" % (r,))
+with patch.dict(os.environ, DISPATCH_QUEUE_LANDER=str(LANDER), LANDER_RC="4"):
+    ok(q.lander_put(e8)[2] is None, "  a spec beside a non-zero exit is no landing")
 with patch.dict(os.environ, DISPATCH_QUEUE_LANDER=str(LANDER_ERR)):
     r = q.lander_put(e8)
-ok(r == (3, "refused: the hold on its pull request", False), "  a refusal says stderr's words, never stdout's (%s)" % (r,))
+ok(r == (3, "refused: the hold on its pull request", None), "  a refusal says stderr's words, never stdout's (%s)" % (r,))
 # S5's landing review: an answer that is no UTF-8 never escapes lander_put (it would end the sweep before its claim)
 LANDER_BAD = T / "lander-standin-bad"
-LANDER_BAD.write_text("#!/bin/sh\nprintf 'queued: \\377 landing\\n'\nexit 0\n")
+LANDER_BAD.write_text("#!/bin/sh\nprintf 'odd: \\377 landing\\n'\nexit 0\n")
 LANDER_BAD.chmod(0o755)
 with patch.dict(os.environ, DISPATCH_QUEUE_LANDER=str(LANDER_BAD)):
     try:
         r = q.lander_put(e8)
     except ValueError as x:
-        r = ("escaped", type(x).__name__)
-ok(r[0] == 0 and r[1].startswith("queued:") and r[2] is True, "  an answer that is no UTF-8 is read, never raised (%s)" % (r,))
+        r = ("escaped", type(x).__name__, None)
+ok(r[0] == 0 and r[1].startswith("odd:") and r[2] is None, "  an answer that is no UTF-8 is read, never raised (%s)" % (r,))
 with patch.dict(os.environ, DISPATCH_QUEUE_LANDER=str(LANDER)), \
         patch.object(q.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
     r = q.lander_put(e8)
-ok(r[0] is None and r[2] is True and "may have started" in r[1], "  a put past its time may have started: spent (%s)" % (r,))
+ok(r[0] is None and r[2] is None and "was not judged" in r[1], "  one past its time put nothing: tried again (%s)" % (r,))
 with patch.dict(os.environ, DISPATCH_QUEUE_LANDER=str(LANDER)), \
         patch.object(q.subprocess, "run", side_effect=PermissionError(1, "denied")):
     r = q.lander_put(e8)
-ok(r[0] is None and r[2] is False and "did not start" in r[1], "  a put that could not start is no start (%s)" % (r,))
+ok(r[0] is None and r[2] is None and "did not start" in r[1], "  one that could not start put nothing (%s)" % (r,))
+
+# the reducer's own fence (ledger_land): only a landing the lander puts, at the tip the build proved, with a finish's rights
+def built_job(topic, code="built", host="laptop", **kw):
+    E, k = lrun(topic)
+    run(E, dict(q.settle_op(k, E[k], {"session": "sess-run"}, "built", None, code, "built", at=250,
+                            proof={"tip": SHA3, "tip_on_origin": True}), **kw))
+    return E, k
+
+
+def lands(E, k, spec=SPEC, **kw):
+    op, why = q.land_op(k, E[k], {"id": E[k]["id"], "state": "parked", "park": copy.deepcopy(E[k]["park"])}, spec, "laptop", 900)
+    return run(E, dict(op, **kw))
+
+
+for code in ("built", "land", "no-handover"):
+    E, k = built_job("s5r" + code[:2], code)
+    before = copy.deepcopy(E[k])
+    mv = None
+    r = lands(E, k)
+    mv = q.op_moves(dict(op="land", key=k, job_id=before["job_id"], actor="sweep", code="land", at_tip=SHA3), before, E[k], None)
+    ok(r == (True, "queued") and E[k]["kind"] == q.FINISH and E[k]["actor"] == "sweep",
+       "  a `%s` built park becomes its landing (%s)" % (code, r))
+ok([(m["move"], m.get("word"), m.get("was"), m["state"], m.get("tip"), m.get("job_id")) for m in mv]
+   == [("word", "land", "parked", "queued", SHA3, before["job_id"])], "  one line in the moves log says so: `land`, its tip (%s)" % mv)
+# the landing is put by its lander's host and by no session (the fix round's review): a build another host's open session
+# dispatched leaves a landing this host watches, and a person's own put still replaces it
+E, k = built_job("s5by")
+E[k].update({"by": "sess-put", "by_seen": 240, "from": "otherhost"})
+r = lands(E, k, dict(SPEC, meta=dict(SPEC["meta"], prefer="buildbox")))
+with patch.object(q, "eligibility", return_value=None), patch.object(q, "prefer_wait", return_value="prefers buildbox"):
+    ok(r[0] and (E[k]["by"], E[k]["from"], E[k]["put_at"], "by_seen" in E[k]) == ("", "laptop", 900, False) and q.watched(E[k], "laptop", 910),
+       "  a landing names its lander's host and no session, and that host watches it (%s)" % {f: E[k].get(f) for f in ("by", "from", "put_at")})
+with patch.object(q, "session_live", return_value=True):
+    r = run(E, {"op": "put", "key": k, "person": True, "at": 950,
+                "entry": ljob("s5by", id="s5by-typed", kind=q.FINISH, tip=SHA3, finish={"by": "typed", "merge": True}, by="sess-typed")})
+ok(r == (True, "replaced") and E[k]["finish"].get("merge") is True, "  and a person's typed /finish replaces it, its rights theirs (%s)" % (r,))
+E, k = built_job("s5r" + code[:2], code)
+r = lands(E, k)
+ok(lands({k: before}, k)[0] and run({k: E[k]}, dict(op="land", key=k, cond={"id": before["id"], "state": "parked"}))[0] is False,
+   "  and a second write finds no park")
+for what, code, kw in (("launch-declined", "launch-declined", {}), ("ask", "ask", {}), ("fixable", "launch-declined", {"fixable": True})):
+    E, k = built_job("s5n" + what[:3], code, **kw)
+    ok(E[k]["park"]["cls"] == "person" and lands(E, k) == (False, "no landing the lander puts") and E[k]["state"] == "parked",
+       "  a `%s` park stays a person's, and no write lands it (%s)" % (what, E[k]["park"]))
+E, k = lrun("s5un")
+run(E, q.end_op(k, E[k], {"session": "sess-run"}, at=250))
+ok(lands(E, k)[0] is False and (E[k]["park"]["cls"], E[k]["park"]["wake"]) == ("person", "landed"), "  an end that proved nothing stays a person's")
+for what, spec in (("a tip origin lacks", dict(SPEC, origin_has_tip=False)), ("no tip", dict(SPEC, tip="")),
+                   ("another tip than the build proved", dict(SPEC, tip="9" * 40)),
+                   ("no finish's rights", dict(SPEC, finish={"by": "nobody"})),
+                   ("an actor inside `finish`", dict(SPEC, finish=dict(SPEC["finish"], actor="sweep")))):
+    E, k = built_job("s5bad")
+    r = lands(E, k, spec)
+    ok(r[0] is False and E[k]["state"] == "parked" and E[k].get("kind") != q.FINISH, "  %s: refused, the park stays (%s)" % (what, r))
+E, k = built_job("s5vb")
+E[k]["history"][-1]["kind"] = "build:codex"
+ok(lands(E, k)[0] is False and q.land_record_op(k, E[k]) is None, "  a vendor's built end is none the lander puts")
+with patch.object(q, "forced_login_fault", return_value="login claude-a is unavailable here"):
+    E, k = built_job("s5fl")
+    op, why = q.land_op(k, E[k], {}, dict(SPEC, finish=dict(SPEC["finish"], login="claude-a")), "laptop", 900)
+ok(op is None and "runs there alone and is refused" in why, "  a forced landing whose login this host lacks is refused, as at a settle (%s)" % why)
+ok(q.legacy_actor({"op": "land"}) == "sweep", "  a `land` op that names no actor is the sweep's")
+
+
+# S5's review: the judging cost minutes, so a home that does not take the write leaves it in the outbox, as a finish's put;
+# its replay lands that very park, once, and an answer lost after the push lands nothing twice
+def judged(topic, at):
+    built_for_lander(topic, at)
+    e = entry(topic)
+    return e, q.land_op("repo--" + topic, e, {"id": e["id"], "state": "parked", "park": e["park"]}, SPEC, "laptop", at + 700)[0]
+
+
+e, op = judged("s5ob", 82000)
+s5 = fleet()
+with patch.object(s5, "fetch", side_effect=q.Unreachable("the home is silent")):
+    s5.offline = "the home is silent"
+    r = q.land_write(s5, op, "laptop")
+ok(r == (True, "queued: its landing (outbox: the home is silent)") and entry("s5ob")["state"] == "parked"
+   and [json.loads(f.read_text())["op"] for f in q.outbox_files()] == ["land"], "  a judged landing a silent home did not take waits in the outbox (%s)" % (r,))
+q.flush(fleet())
+e = entry("s5ob")
+ok(e["kind"] == q.FINISH and e["state"] == "queued" and e["actor"] == "sweep" and not q.outbox_files(), "  its replay lands it, still the sweep's (%s)" % e["state"])
+ok(q.land_write(fleet(), dict(op, op_id="again"), "laptop")[0] is False and entry("s5ob") == e, "  a second write finds no park and changes nothing")
+e, op = judged("s5od", 83000)
+with patch.object(q, "event") as ev:
+    q.outbox_add(dict(op))
+    _f = q.outbox_files()[0]
+    _f.write_text(json.dumps(dict(json.loads(_f.read_text()), queued_op_at=q.now() - q.OUTBOX_TTL - 60)))
+    q.flush(fleet())
+ok(entry("s5od")["state"] == "parked" and not q.outbox_files() and [c.args[0] for c in ev.call_args_list] == ["outbox-dropped"]
+   and "while it has tries left" in ev.call_args.kwargs["why"],
+   "  one a day old is dropped, said: its park stands for the lander's next pass (%s)" % ev.call_args_list)
+# the fix round's review: a judged landing the outbox still holds is fenced on the try that made it, so no further try is
+# spent while it waits; its home refuses the outbox's write alone here. Its landing then counts among health's puts
+e, op = judged("s5ow", 83500)
+q.outbox_add(dict(op))
+LANDER_ARGS.unlink(missing_ok=True)
+hook('while read old new ref; do case "$(git log -1 --format=%s "$new")" in "outbox of"*) echo no >&2; exit 1;; esac; done\n')
+lander_sweep(83550 + P5 + 10, LANDER_RC="5", LANDER_SAYS="refused: tried again")
+own(HOOK).unlink()
+ok(not any("wt-s5ow" in c for c in lander_calls()) and not entry("s5ow").get("land_put") and entry("s5ow")["park"] == e["park"] and len(q.outbox_files()) == 1,
+   "  one that waits there is not tried again by the next pass (%s %s)" % (lander_calls(), entry("s5ow").get("land_put")))
+
+
+def puts_said():
+    return json.loads(cli("health", "--json", *CTX, host="laptop", at=84300)[1])["stores"]["fleet"]["activity"]["put"]
+
+
+n_puts = puts_said()
+lander_sweep(83550 + P5 + 60, LANDER_RC="5", LANDER_SAYS="refused: none is due")
+ok(entry("s5ow")["kind"] == q.FINISH and puts_said() == n_puts + 1, "  its replay lands it, one more put in health's day (%s, then %s)" % (n_puts, puts_said()))
+# a landing sent to the dispatch host by preference: this host's poll watches for that host's release, as after a put
+for topic, prefer, off, watch in (("s5pw", "buildbox", None, [84700 + q.PREFER_GRACE]), ("s5pn", "laptop", None, []),
+                                  ("s5po", "buildbox", "the home is silent", [])):
+    E, k = built_job(topic)
+    s5 = fleet()
+    s5.offline = off
+    with patch.object(q, "lander_waits", return_value=None), patch.object(q, "lander_declines", return_value=None), \
+            patch.object(q, "lander_put", return_value=(0, "judged", SPEC)), patch.object(q, "now", return_value=84700), \
+            patch.object(q, "land_meta", return_value=(dict(SPEC["meta"], prefer=prefer), None)), \
+            patch.object(q, "land_write", return_value=(True, "queued: its landing")), patch.object(q, "records", return_value=[]), \
+            patch.object(s5, "do", return_value=["set"]), patch.object(q, "note_watch") as nw, patch.object(q, "kick_soon") as ks, contextlib.redirect_stdout(io.StringIO()):
+        q.land_put_step(s5, k, E[k], "laptop", 84700, "ctx")
+    ok([c.args[0] for c in nw.call_args_list] == watch and [c.args for c in ks.call_args_list] == [("fleet:" + k, None, "ctx")] * len(watch),
+       "  a landing that prefers %s%s: watched till %s, its peer kicked as often" % (prefer, ", in the outbox" if off else "", watch))
+# a run of its branch the queue did not start, live here by the time of the write: the landing holds here beside it
+for topic, live in (("s5lv", True), ("s5nl", False)):
+    built_for_lander(topic, 84000)
+    e = entry(topic)
+    with patch.object(q, "lander_waits", return_value=None), patch.object(q, "lander_declines", return_value=None), \
+            patch.object(q, "lander_put", return_value=(0, "judged", SPEC)), patch.object(q, "land_meta", return_value=(SPEC["meta"], None)), \
+            patch.object(q, "rec_alive", return_value=live), \
+            patch.object(q, "records", return_value=[{"session": "typed", "repo": e["repo"], "branch": e["branch"]}]), \
+            contextlib.redirect_stdout(io.StringIO()):
+        q.land_put_step(fleet(), "repo--" + topic, e, "laptop", 84700)
+    e = entry(topic)
+    ok(e["kind"] == q.FINISH and e["state"] == "queued" and (e.get("running_on") or "") == ("laptop" if live else ""),
+       "  a landing put %s a live run of its branch: running_on %r" % ("beside" if live else "with no", e.get("running_on")))
+with patch.object(q.Fleet, "do", side_effect=q.Torn("torn")):
+    ok(q.land_write(fleet(), op, "laptop") == (False, "its landing was not put: the queue did not take it (Torn)"), "  a ref that does not read is said")
+
+# S5's review: what a finish's put judges on this host, and autofinish-run's spec leaves to it (land_meta)
+E, k = built_job("s5mt")
+META, SAID = SPEC["meta"], []
+
+
+def meta_of(e=None, held=None, laptops=(), doc=None, st=None, meta=META, able=None, hosts=("laptop", "buildbox")):
+    with patch.object(q, "held_here", side_effect=held if isinstance(held, Exception) else None, return_value=held), \
+            patch.object(q, "laptops", return_value=set(laptops)), patch.object(q, "dispatch_host", return_value="buildbox"), \
+            patch.object(q, "fleet_hosts", return_value=list(hosts)), \
+            patch.object(q, "eligibility", side_effect=lambda x, h, *a: able if h == "laptop" else None), \
+            patch.object(q, "scope_fence", return_value=None), patch.object(q, "doc_priority", return_value=doc), patch.object(q, "event"):
+        return q.land_meta(st or SimpleNamespace(name="fleet"), k, e or E[k], meta, "laptop", SAID)
+
+
+ok(meta_of() == (dict(META, prefer_asked=None), None), "  nothing held, no laptop, no word of the owner's: the spec's own meta (%s)" % (meta_of(),))
+m = meta_of(held="uncommitted work in its worktree here")[0]
+ok((m["host"], m["prefer"], m["pinned_why"]) == ("laptop", "", "uncommitted work in its worktree here"), "  work held here pins the landing here (%s)" % m)
+for why in ("the landing ladder holds it (a binary), judged by this host's plans", "forge none: the repo has no remote"):
+    m2 = meta_of(meta=dict(META, host="laptop", prefer="", pin_kind="", pinned_why=why))[0]
+    E2 = copy.deepcopy(E)
+    ok(lands(E2, k, dict(SPEC, meta=m2))[0] and (E2[k]["host"], E2[k]["pin_kind"], E2[k]["pin_why"]) == ("laptop", "typed", why)
+       and not E2[k].get("pinned_why"), "  a pin autofinish-run set itself is typed, which no sweep clears as held work (%s)" % m2)
+E2 = copy.deepcopy(E)
+r = lands(E2, k, dict(SPEC, meta=m))
+ok(r == (True, "queued") and E2[k]["host"] == "laptop" and E2[k]["pinned_why"] and not E2[k].get("pin_kind") and q.finish_bad(E2[k]) is None,
+   "  and the entry holds that pin, of no typed kind (%s)" % E2[k].get("pinned_why"))
+# the real eligibility: the build's login, preferred or inherited, is none the landing needs (round 2)
+for what, more in (("preferred", {"args": ["--account", "acct-x", "--login-prefer"]}), ("inherited", {"account_why": "chain: preserve the inherited login"})):
+    with patch.object(q, "held_here", return_value="answers wait"), patch.object(q, "doc_priority", return_value=None), \
+            patch.object(q, "builtin_met", return_value=True), patch.object(q, "event"), \
+            patch.object(q, "finish_feature_refusal", return_value=None), \
+            patch.object(q, "login_here", side_effect=lambda a, *r, **kw: "login %s is unavailable here" % a if a else None) as lh:
+        m = q.land_meta(SimpleNamespace(name="fleet"), k, dict(E[k], account="acct-x", **more), META, "laptop", [])[0]
+    ok(m["host"] == "laptop" and not any(c.args[0] for c in lh.call_args_list), "  a build's %s login this host lacks drops no held pin (%s)" % (what, m))
+for what, e in (("unpinned", None), ("typed-pinned", dict(E[k], host="laptop", pin_kind="typed", pin_why="the build's"))):
+    m, why = meta_of(e=e, held="answers wait", able="finish-queue: not ready")
+    ok(m is None and "answers wait" in why and "not ready" in why,
+       "  work held on a host that may not take a finish refuses the landing of a build %s, which a peer would land without it (%s)" % (what, why))
+ok(not meta_of(held=RuntimeError("unread"))[0].get("host"), "  a worktree that cannot be judged holds none on the fleet's queue")
+_scope = q.Scope.__new__(q.Scope)
+_scope.name, _scope.scope = "scope", "qz-sealed"
+ok(meta_of(held=RuntimeError("unread"), st=_scope)[0]["host"] == "laptop"
+   and meta_of(held="answers wait", able="off the berths", st=_scope)[0] is None, "  a scope's is pinned, or refused where its berths could never claim it")
+for hosts in (("laptop",), ()):
+    m, why = meta_of(able="lacks gpu", hosts=hosts)
+    ok(m is None and "no host may take its landing" in why, "  a landing no host may take by the config is refused, its park kept (%s)" % why)
+ok(meta_of(able="lacks gpu")[0] is not None, "  one a peer may take is put")
+# a typed pin was the build's: its landing holds none, bar the one its own meta names
+for what, m, pin in (("no pin", META, ("", "")), ("its own", dict(META, host="buildbox", prefer="", pin_kind="typed", pin_why="there"), ("buildbox", "typed"))):
+    E2 = copy.deepcopy(E)
+    E2[k].update(host="laptop", pin_kind="typed", pin_why="the build's")
+    r = lands(E2, k, dict(SPEC, meta=m))
+    ok(r == (True, "queued") and (E2[k].get("host") or "", E2[k].get("pin_kind") or "") == pin and E2[k].get("pin_why") != "the build's",
+       "  a build typed-pinned here lands with %s (%s)" % (what, E2[k].get("host")))
+m = meta_of(laptops=("laptop",))[0]
+ok((m["prefer"], m["prefer_asked"]) == ("buildbox", "laptop") and [d["to"] for d in SAID] == ["buildbox"],
+   "  a laptop's own preference goes to the dispatch host, its event left to the caller's write (%s %s)" % (m, SAID))
+ok(meta_of(laptops=("laptop",), st=q.Local("s5loc"))[0]["prefer"] == "", "  in a node-local folder to none: no other host reads it")
+E2 = copy.deepcopy(E)
+lands(E2, k, dict(SPEC, meta=m))
+ok((E2[k].get("prefer"), E2[k].get("prefer_asked")) == ("buildbox", "laptop"), "  on the entry too")
+ok(meta_of(doc="high")[0]["priority"] == "high" and "priority" not in meta_of(doc="low")[0] and "priority" not in meta_of(doc="normal")[0]
+   and "priority" not in meta_of(dict(E[k], priority="high"), doc="high")[0], "  the owner's word on the doc ranks it where it is better than the build's")
+
+# built parks already in the ref, of the shape before S5 (a person's, waking on `landed`): one pass of their host records
+# their landing, and past the bound they are put as any other
+E, k = built_job("s5old")
+E[k]["park"].update(cls="person", wake="landed")
+op = q.land_record_op(k, E[k])
+ok(run(E, op) == (True, "set") and (E[k]["park"]["cls"], E[k]["park"]["wake"]) == ("landing", "lander-put")
+   and E[k]["park"]["at"] == 250 and q.land_record_op(k, E[k]) is None, "  an older built park is made to say its landing, once (%s)" % E[k]["park"])
+E[k]["land_put"] = {"at": 250, "n": q.LAND_PUT_TRIES, "t": 300}
+ok(q.land_words(E[k]) == ("person", "landed") and q.land_record_op(k, E[k])["fields"]["park"]["cls"] == "person",
+   "  and a person's once its tries are spent")
+# the build loop's review: a third try's landing in the outbox is fenced on the park as it reads now, so upkeep waits for it
+op = q.land_op(k, E[k], {"id": E[k]["id"], "state": "parked", "park": copy.deepcopy(E[k]["park"])}, SPEC, "laptop", 900)[0]
+ok(q.land_record_op(k, E[k], [dict(op, key="repo--other")]) and q.land_record_op(k, E[k], [op]) is None,
+   "  never while its judged landing waits in the outbox")
+E2 = copy.deepcopy(E)
+ok(run(E2, dict(op, live_here=True)) == (True, "queued") and E2[k].get("running_on") == "laptop"
+   and run(E, op) == (True, "queued") and not E[k].get("running_on"),
+   "  which then lands it, held here only while a run of its branch is live here")
 
 
 def repark(topic, **fields):
@@ -2445,7 +2712,7 @@ repark("s5rn", park=dict(entry("s5rn")["park"], by="-"), ran_on=None)
 ok(entry("s5rn")["park"]["by"] == "-" and not entry("s5rn").get("ran_on"), "  (a `-` park with no ran_on: %s)" % entry("s5rn"))
 _prev_host = q._HOST
 try:
-    for at in (85050 + B5 + 10, 85050 + B5 + 20):
+    for at in (85050 + B5 + 10, 85050 + B5 + 20):   # an orphan is carded past land-park-bound
         with patch.dict(os.environ, DISPATCH_QUEUE_NOW=str(at), DISPATCH_QUEUE_PUT_PAUSE="0", DISPATCH_HOST="buildbox",
                         DISPATCH_QUEUE_LANDER=str(LANDER), AUTOFINISH_STATE_DIR=str(AF_OPEN), PLANS_DIR=str(PLANS)), \
                 patch.object(q, "retired_hosts", return_value={"oldhost"}):
@@ -2462,8 +2729,13 @@ for tp in ("s5ro", "s5rn"):
 # pass's puts, so a third due entry still gets its own word on the next pass
 LANDER_ARGS.unlink(missing_ok=True)
 waits_built = [built_for_lander(tp, 90000) for tp in ("s5w1", "s5w2", "s5w3")]
-lander_sweep(90050 + B5 + 10, gate=AF_SHUT)
-lander_sweep(90050 + B5 + 20, gate=AF_SHUT)
+for tp in ("s5w1", "s5w2", "s5w3"):   # as a host before S5 left them
+    repark(tp, park=dict(entry(tp)["park"], cls="person", wake="landed"))
+lander_sweep(90050 + P5 - 10, gate=AF_SHUT)
+ok([entry(tp)["park"]["wake"] for tp in ("s5w1", "s5w2", "s5w3")] == ["lander-put"] * 3 and not lander_calls(),
+   "queue-root-cause S5: one pass records the landing of every built park already in the ref, before any put")
+lander_sweep(90050 + P5 + 10, gate=AF_SHUT)
+lander_sweep(90050 + P5 + 20, gate=AF_SHUT)
 _w = [ev.get("key") for ev in events("land-put-waits") if ev.get("key") in ("fleet:repo--s5w1", "fleet:repo--s5w2", "fleet:repo--s5w3")]
 ok(sorted(_w) == ["fleet:repo--s5w1", "fleet:repo--s5w2", "fleet:repo--s5w3"] and not lander_calls()
    and all((entry(tp).get("land_put") or {}).get("waited") for tp in ("s5w1", "s5w2", "s5w3")),

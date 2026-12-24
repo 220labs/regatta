@@ -69,6 +69,8 @@ LIMIT_SPECS: dict[str, tuple[str, int | str, int, int | tuple[str, ...]]] = {
     "wharf-runs/queue-unclaimed": ("unclaimed", 21600, 60, 604800),
     "wharf-runs/landing-max": ("landing_max", 172800, 600, 1209600),
     "wharf-runs/land-park-bound": ("land_park_bound", 3600, 60, 604800),
+    # queue-root-cause S5 (R5): how long built work waits before the lander puts its landing: one pass
+    "wharf-runs/land-put-bound": ("land_put_bound", 600, 60, 604800),
     "wharf-runs/retire-floor": ("retire_floor", 21600, 3600, 604800),   # 1 h: Hosts.put's RETIRE_GUARD_S is half of it
     "wharf-runs/done-ttl": ("done_ttl", 604800, 3600, 5184000),
 }
@@ -954,11 +956,14 @@ def fold_moves(
                 claimed_at[k] = at
             continue
         word = m.get("word")
-        if word in ("unpark", "evidence-unpark") and k:
+        if word in ("unpark", "evidence-unpark", "land") and k:
+            # `land` (queue-root-cause S5): the lander's put made a built park its landing, a step of its own
             clear_trial_for_key(state, k)
             if k in shadow:
-                if word == "unpark" and m.get("person"):
+                if word == "land" or (word == "unpark" and m.get("person")):
                     shadow[k]["step_since"] = len(shadow[k]["history"])
+                if word == "land":
+                    shadow[k]["kind"] = "finish"
                 shadow[k]["state"] = QUEUED
                 shadow[k].pop("park", None)
             state["job_parks"].pop(k, None)

@@ -1323,6 +1323,20 @@ class TestStates(StateBase):
         self.reads(self.JOB, "closed", "completed", ["job"])
         self.reads(self.FIN, "open", None, ["job", "queued"])
 
+    def test_a_built_park_the_lander_lands_in_place_reads_built_then_landed(self):
+        # queue-root-cause S5: the lander's put moves no entry off its key: the same one, the word `land`
+        self.arm()
+        self.add(("put", "e1", {}), ("start", "e1", dict(state="running")),
+                 ("word", "e1", dict(state="parked", was="running", word="settle", outcome="built", park_code="land", built=True)))
+        self.reads(self.JOB, "open", None, ["job", "landing"])
+        self.add(("word", "e1", dict(state="queued", was="parked", word="land", code="land")))
+        self.reads(self.JOB, "open", None, ["job", "queued"])
+        self.add(("claim", "e1", dict(kind="finish", state="claimed", claimed_by="node-a")), ("start", "e1", dict(state="running")))
+        self.reads(self.JOB, "open", None, ["job", "landing"])
+        self.add(("word", "e1", dict(state="landing", was="running", word="finish-result", outcome="launched")),
+                 ("word", "e1", dict(state="done", was="landing", word="prove", road="landed")))
+        self.reads(self.JOB, "closed", "completed", ["job"])
+
     def test_a_finish_result_carries_its_tombstone_until_its_merge_proof(self):
         self.arm()
         self.add(("put", "f1", dict(kind="finish")), ("start", "f1", dict(state="running")),

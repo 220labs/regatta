@@ -254,7 +254,7 @@
       if (!h || h.unread) return '<p class="opsline t-wait">Queue health unread; put, done, parked and eaten unknown.</p>';
       var a = h.activity || {}, audit = h.audit, jobs = h.jobs || {}, known = function (v) { return typeof v === 'number' ? v : '?'; };
       var eaten = !audit || audit.uncertain ? 'unknown (audit unread, stale or cached)' : audit.findings === 0 ? '0' : 'unknown (' + known(audit.findings) + ' audit findings)';
-      var line = 'Last 24 h: put ' + known(a.put) + ', done ' + known(a.done) + '; parked now ' + known(jobs.parked) + '; eaten ' + eaten;
+      var line = 'Last 24 h: put ' + known(a.put) + ', done ' + known(a.done) + '; built now ' + known(jobs.built) + ', landing now ' + known(jobs.landing) + '; parked now ' + known(jobs.parked) + '; eaten ' + eaten;
       var breakers = (h.breakers || []).map(function (b) { return '<li>' + esc(b.host + ' · ' + b.kind + ': ' + b.state) + ' · trips ' + known(b.trips) + (b.until ? ' · cool-down until ' + esc(hhmm(b.until)) : '') + '</li>'; }).join('');
       return '<div data-k="queue-health"><p class="opsline">' + esc(line) + (h.cached ? ' · queue from this host\'s last fetch' : '') + (audit && typeof audit.at === 'number' ? ' · audit sampled ' + ageH(Math.max(0, (e.at - audit.at) / 3600)) + ' ago' : audit ? ' · audit time unread' : '') + '</p>' +
         '<details><summary>Breakers (' + (h.breakers || []).length + ')</summary><ul>' + (breakers || '<li>All closed; none tripped.</li>') + '</ul></details></div>';

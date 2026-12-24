@@ -212,6 +212,7 @@ class Ledger(unittest.TestCase):
         for kw, want in (
                 (dict(move="put", op="put", kind="build"), "build"),
                 (dict(move="put", op="put", kind="finish"), "land"),
+                (dict(move="word", op="land", word="land", was="parked", state="queued"), "land"),
                 (dict(move="put", op="resume", kind="build"), "resume"),
                 (dict(move="word", op="resume", was="parked", state="queued"), "resume"),
                 (dict(move="word", op="settle", word="evidence-unpark", was="parked", state="queued"), "resume"),

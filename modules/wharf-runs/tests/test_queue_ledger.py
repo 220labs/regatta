@@ -143,8 +143,9 @@ apply(E2, {"op": "set", "key": k2, "fields": {"state": "claimed"}})
 ok(settle(E2, k2, outcome="built", proof={"tip": SHA, "tip_on_origin": True}) == (False, "no run"),
    "built from a claim that never started: no run")
 r = settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
-ok(r == (True, "parked") and E[k]["park"]["wake"] == "landed" and E[k]["tip"] == SHA and not E[k].get("running_on"),
-   "built with no next step and no landing named: parked for a person, waking when it lands (%s)" % (r,))
+ok(r == (True, "parked") and (E[k]["park"]["cls"], E[k]["park"]["wake"]) == (q.LAND_CLS, q.LAND_WAKE) and E[k]["tip"] == SHA
+   and not E[k].get("running_on"),
+   "built with no next step and no landing named: its landing recorded for the lander's put (queue-root-cause S5: %s)" % (r,))
 ok(E[k]["history"][-1]["outcome"] == "built" and E[k]["history"][-1]["n"] == 1, "  its attempt is in its history")
 E, k = claimed("l4", args=["--note", "first"])
 r = apply(E, {"op": "put", "key": k, "entry": job("l4", id="l4-put2", by="sess-run", args=["--note", "second"])})
@@ -789,6 +790,8 @@ r = q.fleet_changes(E, [{"op": "set", "key": k, "fields": {"park": dict(E[k]["pa
                          "cond": {"id": E[k]["id"], "state": "parked", "park": copy.deepcopy(E[k]["park"])}}], rets)[0]
 ok(r == [(False, "retired host holds its branch")] and "live_on" not in E[k]["park"],
    "a retired host's late started word sets no park's live host, as it sets no queued entry's running_on (%s)" % r)
+r = q.fleet_changes(E, [{"op": "land", "key": k, "host": "laptop", "live_here": True, "at": 6200}], rets)[0]
+ok(r == [(False, "retired host holds its branch")], "nor does the lander's put from there beside a live run (%s)" % r)
 
 E, k = live_park("hb5p", code="stuck-key")
 HELD_WHY = "its worktree here holds 2 commits origin lacks"

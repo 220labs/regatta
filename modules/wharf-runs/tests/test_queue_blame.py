@@ -797,6 +797,16 @@ pre_st = qb.fold_moves(pre_moves, entries={}, now=700)
 ok(all(qb.breaker(pre_st, bh, bk, 700) == "closed" for bh, _, bk in (n.partition("|") for n in pre_st["health"]))
    and qb.breaker(pre_st, "*", "arm:claude", 700) == "closed" and qb.breaker(pre_st, "laptop", "build:claude", 700) == "closed",
    "  lines written before S7 (no `arm`, no `entry_kind`) trip no breaker: every one stays closed")
+# queue-root-cause S5: the lander's put (word `land`) ends the built park, as the finish put it replaces did
+LB = {"key": "fleet:repo--l1", "job_id": "jl1"}
+land_moves = [dict(LB, at=90, move="put", kind="build"),
+              dict(LB, at=100, move="claim", claimed_by="laptop", n=1, kind="build", arm="claude"),
+              dict(LB, at=110, move="word", word="settle", lease=1, holder="laptop", entry_kind="build", arm="claude",
+                   outcome="built", state="parked", park="built", park_cls="landing")]
+ok(qb.fold_moves(land_moves, entries=None, now=200)["job_parks"].get("repo--l1") == "landing"
+   and "repo--l1" not in qb.fold_moves(land_moves + [dict(LB, at=150, move="word", word="land", state="queued", was="parked",
+                                                           actor="sweep")], entries=None, now=200)["job_parks"],
+   "  the lander's put ends the built park in the fold")
 mixed = [fm_moves[0], {k: v for k, v in fm_moves[1].items() if k != "arm"}, fm_moves[2]]
 ok(qb.fold_moves(mixed, entries={}, now=200)["health"].get("laptop|build:claude", {"ring": []})["ring"] == [],
    "  an S7 end over a lease claimed before S7 is no evidence either")

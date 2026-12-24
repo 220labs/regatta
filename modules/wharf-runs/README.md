@@ -279,7 +279,7 @@ without one. A landing whose run ended on its tip takes no `unpark`: a new commi
 /finish goes on. Helm's `ask answer queue:QID retry|cancel|brief` is the owner-facing road.
 `health --cached --json --store fleet` reports this host's last fetch without network access;
 its `ledger_ready` is null because the live protocol switch was not read. `activity` counts the
-last 24 hours' puts, distinct jobs that reached done (landed, superseded or cancelled) and park transitions from the moves log.
+last 24 hours' puts (the lander's landings among them), distinct jobs that reached done (landed, superseded or cancelled) and park transitions from the moves log.
 
 ## Child links
 
@@ -552,18 +552,21 @@ hold, so an older copy of the branch in this clone never proves work origin went
 
 Built work (park-prevention S5) is a finished build parked for its landing: `land`, `launch-declined` or `no-handover`,
 its last attempt `built` or a clean vendor end. It is shown as built, never as a park: no card, `built` in `dispatch
---queue` and on the Engine room, counted apart by `hosts` and `dispatch-queue health`. Past `LAND_PARK_BOUND`
-(`wharf-runs/land-park-bound`) with no landing put, the lander puts it (D4-C): the sweep of the host that holds its
-worktree runs dispatch's hand-over, `autofinish-run <worktree> --by handed --rule C`, judged as any hand-over (every
-/finish gate runs), where the landing switch is on (`autofinish arm --landings`, the switch a handed finish's claim
+--queue` and on the Engine room, counted apart by `hosts` and `dispatch-queue health`. A build's proved settle records
+its landing on the park (queue-root-cause S5: class `landing`, wake `lander-put`; a person's park only where no lander
+takes it or its tries are spent; an older park is rewritten so by its host's next sweep). Past
+`wharf-runs/land-put-bound` (600 s, one pass) the lander puts it (D4-C): the sweep of the host that holds its
+worktree asks dispatch's hand-over, `autofinish-run <worktree> --by handed --rule C --finish-spec`, judged as any
+hand-over (every /finish gate runs), then makes the entry that landing in one fenced write (the moves log's word `land`,
+actor `sweep`), at the tip the build proved and no other, where the landing switch is on (`autofinish arm --landings`, the switch a handed finish's claim
 reads; off, it spends no try and says so once). Only a `default` build is put, as dispatch hands over only a default
 one: `ask`, `yolo`, `dnd`, no mode or a mode that does not read declines before any put, and a clean vendor end (the
 builder row's park) is left to a person. D4-C lifts the done road's promise for this work (a build started with the
-switch off was told its landing is the owner's /finish); the mode and every /finish gate still hold. A try a bound,
-three at most (`LAND_PUT_TRIES`), two a pass; each is marked on the entry first (`land_put`, fenced on the park, so two
-passes never both put), then what came of it; `dispatch --queue` says when the put comes or what the last try said. A
-put that started is never tried again (exit 0 but `not confirmed` or `held:`, or no answer in 300 s, which may have
-started): its finish takes the park, or its landing's proof ends it. One rule
+switch off was told its landing is the owner's /finish); the mode and every /finish gate still hold. A refused put is
+tried again after `wharf-runs/land-park-bound` (an hour), three tries at most (`LAND_PUT_TRIES`), two a pass; each is marked on the entry first (`land_put`, fenced on the park, so two
+passes never both put), then what came of it; `dispatch --queue` says when the put comes or what the last try said. The
+judging puts nothing, so no answer in 300 s is tried again like a refusal, and a landing its home did not take waits in the
+outbox. The put pins, prefers and ranks as a finish's does (`land_meta`). One rule
 decides it (`shown_built`), and `list --json` says it on each row for the other modules' readers. An end that proved
 nothing (a person's `--end`) and a decline the build's own review gate wrote (`fixable`: findings open) are no built
 work: they stay parks, carded past that bound. A build put over a proved build, `--person` included, exits 3 `busy built: its

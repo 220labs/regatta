@@ -60,6 +60,20 @@
   A typed pin, the owner's own redraw and a step whose arm ran never move. Each move is one line of the moves log, with
   `drawn` naming its arms and its cause. `arm_room` also reads this host's own repo fence, which its row does not carry
   (`tests/redraw_cases.py`).
+- queue-root-cause S5 (2026-12-24): built means landing. A build's proved settle records its landing on the park (class
+  `landing`, wake `lander-put`) instead of leaving a person's, and the lander puts it one pass later: the new live limit
+  `wharf-runs/land-put-bound`, 600 s, was `land-park-bound`'s hour, which a refused put still waits. `autofinish-run` only
+  judges it (`--finish-spec`), and the entry becomes that landing in one fenced write, the op and moves word `land`: the
+  same job, at the tip the build proved, the sweep its actor. So a judging that ran out of time is tried again,
+  where before it could leave the work waiting for good, and a write its home does not take waits in the outbox. Every refusal stays: the modes, no
+  worktree, a reply that holds it, `launch-declined`, `fixable`, a vendor's end. Three failed tries make the park a person's.
+  Built parks already in the queue are rewritten by their host's next sweep. The park table (`holdcode.describe`)
+  reads the new wake and mark: a refused put is said to have put nothing, never to be under way.
+  A landing put beside a run of its branch that is live here is held here until that run ends, and a park whose judged
+  landing waits in the outbox is neither rewritten nor tried again until it is sent or dropped. The landing takes none of the build's pin, and
+  one no host may take by the config, or whose work is held on a host that may not land it, is refused on the park.
+  It is put by its lander's host and by no session, so a person's own `/finish` still replaces it; a pin the landing ladder
+  set is typed, and a host it prefers is kicked and watched as after any put.
 - queue-root-cause S38 (2026-12-24): on a builder row the claim asks for room before it takes an Antigravity build, drawn
   or typed. It reads the fire's own walk (the owner's fence, then the builder's native home and each delivered login's)
   from each home's cached reading alone, whatever its age (`agybuild.builder_room`), and holds the build only where every
