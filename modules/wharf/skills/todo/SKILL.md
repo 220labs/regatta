@@ -56,8 +56,11 @@ that repo's item, and the number would map to this repo's; rewrite it by hand as
   defect, write its JSON object into the scratchpad (`finding`, `where`, `found`, `class` `A|B`, `size`
   `xs|s|m|l`, `auto` `yes` or `no — <why>`, `reversible` `yes|no|unknown`, `done_means`, `key`, `body`
   of about 45 lines at most (the whole issue, its 9 head lines included, is held to 60 lines and 4,000
-  characters), optional `more` for longer evidence) and run `todo-md file <repo>
-  --json <file>` (no `TODO.md` line). Otherwise (`todo <why>`, exit 1, or non-defect work, decisions,
+  characters), optional `more` for longer evidence, optional `not_here` `host <name>|landed|brief` for a
+  small takeable class A in a file the branch changed) and run `todo-md file <repo>
+  --json <file>` (no `TODO.md` line). Exit 5 is a fix-here refusal: fix it in the branch, or give
+  `not_here`; exit 2 with a class line is a class B the loop's review called A: file it as A; nothing in
+  the list was filed, so send the rest again. Otherwise (`todo <why>`, exit 1, or non-defect work, decisions,
   physical or `@<person>` items) append one item at the end of `TODO.md`, with an id (below). Refuse to add
   a `TODO.md` line if the list is at 10; warn at 6+. An item only a
   person can do carries its owner, `@<person>` (a name helm's board knows): it is then a card in that person's column

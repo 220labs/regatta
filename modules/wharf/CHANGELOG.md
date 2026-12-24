@@ -469,6 +469,35 @@
   still take it, else filed; a review edge left unfixed where filing is off goes under its own **Not filed** list,
   never the carried one (issue loop S4 keeps it off `TODO.md`). `test_finish.py` renders the template's stopped and refused items in the new form
   and adds the refusals.
+- backlog-flow S1 (2026-12-18): `todo-md file` (`modules/wharf/lib/todo_gate.py`) judges findings before any outbox
+  write, while the branch and worktree are present, and `todo-md drain` sends pre-judged entries without judging again.
+  A small class A finding (`xs` or `s`, `Auto: yes`, `Reversible: yes`) in a file its branch changed is refused with
+  exit 5 unless `not_here` names `host <name>`, `landed` or `brief` (written as `Not here: <reason>` below the 9-line
+  head so the desk's head and `Related:` readers keep their shapes), reversible by live limit `wharf/fix-here` (`on` by
+  default, `off` to lift; `todo-md limit wharf/fix-here`). Where `build-review.json` or `build-review-finish.json`
+  exists for the loop, the verifier's class overrides a class B downgrade (exit 5 when fix-here, exit 2 otherwise).
+  Newly created issues carry `latent` for class B and `held` for class A outside the small unattended head (`m`/`l`,
+  `Auto` not `yes`, or `Reversible` not `yes`). S24's candidate search widens to `expired` closes of the last 30 days,
+  and `Seen again` stamps `Seen: <ISO>`, reopens an `expired` close, and restores a `latent` or `expired` bug to its
+  own state (takeable class A live, held `held`, class B `latent`). `bug-filings.jsonl` records `not_here` counts by
+  reason, own-diff class B, overflow-comment findings, and every exit-5 refusal with its key, branch, resolved path and
+  branch tip. The verifier's class is read from the finding's own block: one at its very line whose claim it quotes
+  wins from any round, a block within five lines needs three shared words, and a head with no claim quotes nothing. The
+  branch `--loop` names comes before the shell's worktree; git's paths keep a trailing space; a root file a Where
+  names in passing, without a line, is not its place. A label add on a `Seen again` refused for good drops `expired`
+  alone (`latent` and `held` stay), while one a retry may pass keeps `expired` for the retry, and a retry never reopens
+  a bug closed at another time than the entry read before its reopen (a person's close since, also where the reopen's
+  or the comment's answer was lost). The same key found again on an `expired` close reopens it: its own words at once,
+  other words where the judge calls them the same; so do its own words on an open `latent` bug over a day old. A finding filed again renews the `Seen:` time in its one comment, and
+  one its loop filed already is never judged again. A line that only numbers a verifier's item is no head; a Where's
+  range or list of lines counts whole, and `path:function` names its file. A confidential or guarded repo's rows stay in
+  its own git dir (`filings_path`'s `fenced`). The same-defect judge is told which candidates are closed as expired; open title
+  hits keep the first slots, the two best expired title hits the next, and other expired closes take what is left. The
+  telemetry row is written before the loop record marks its keys counted (on a loop, before each send), and a row that
+  does not write leaves its keys uncounted. A refusal's row holds a digest of the branch's change to those files
+  (`todo_gate.paths_patch`), which a rebase and a curation keep, so a report can tell a fix from a rewrite. An edit
+  refused with a bare HTTP 403 is tried again for a day; an entry held by its own closed bug goes on once a person
+  reopens that bug.
 - hand-seed-close (2026-12-18): on a branch that is no `bl-bug-` fix, `pr ready` writes one `Lead: <ref> [<key>]`
   line for the seed brief's own bug (its `Issue: <ref> [<key>]` line, or its Task line's `issue [<key>], <issue
   URL>`), which `ops land` closes on the fix's proof; two bugs, a keyless `Issue:` line or no seed writes none, and

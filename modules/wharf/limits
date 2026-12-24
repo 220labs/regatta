@@ -26,3 +26,9 @@ wharf/review-tiers  project  one=100,xhigh=1000  bin/review-gate limit wharf/rev
 # per review loop (`todo-md file --loop`), class A first, the rest one line each in one comment on its first; read at
 # each loop; a value that does not read as 1 to 999 is the default, 3, said on stderr.
 wharf/bug-file-max  plain  3  bin/todo-md limit wharf/bug-file-max
+# whether `todo-md file` refuses a small class A finding (xs or s, Auto: yes, Reversible: yes) in a file its branch
+# changed unless `not_here` names one of R1's three reasons (`host <name>`, `landed`, `brief`) (backlog-flow S1,
+# docs/backlog-flow-2026-12-18.md R1): on refuses with exit 5 and records the refusal; off lets it file. Read at each
+# filing; a value that does not read as on or off is the default, on, said on stderr.
+# bounds: on|off
+wharf/fix-here  plain  on  bin/todo-md limit wharf/fix-here

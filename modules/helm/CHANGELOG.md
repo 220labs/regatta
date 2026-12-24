@@ -324,6 +324,10 @@
   wharf-runs' blueprintlib (`lib/topicname.py`), never a copy: sendlib's had kept refusing only `-raw`, so a send could
   seed a topic ending `-prerebase` that `pickup seeds` skips. A backup-named topic, given by `--topic` or taken from
   the text, is refused, saying why, before anything is seeded. tests/test_helm.sh has the cases.
+- backlog-flow S1 (2026-12-18): `tests/gh_bug_stub.py` supports issue `PATCH` (`state`, `state_reason`, `labels`,
+  `closed_at`, `fail_patch_issue`), `/issues/<n>/labels` `POST` and `/issues/<n>/labels/<name>` `DELETE` (`fail_labels`),
+  and bounded `is:closed label:bug label:expired closed:>=<ISO>` title searches beside `is:open` so `todo-md`'s 30-day
+  `expired` search and `Seen again` state restoration run against the stand-in.
 - idea-entry S3: `backlog.priors()` reads trim's Size block JSON with its landing count and date (falling back cleanly
   to the linear prior when absent or unreadable), and `backlog.estimate()` adds the size band, wall hours, overhead
   slot-hours, 2x reserve hold (`hold_list_usd`), list-only named real money (`money_items`), vendor arms' tokens at

@@ -389,7 +389,7 @@ export REGATTA_HOME="$(cd "$B/../../.." && pwd)" REGATTA_CONFIG="$T/config" HOME
 # S2's alone; S24's section turns it on against the stand-in judge. CLAUDE_BIN is the stand-in throughout: no model.
 unset XDG_STATE_HOME CLAUDE_PROJECT_DIR GH_TOKEN GITHUB_TOKEN CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR \
   CODEX_THREAD_ID CODEX_SESSION_ID CODEX_CI AGY_SESSION_ID AGY_CLI GEMINI_SESSION_ID GEMINI_CLI GEMINI_CLI_HOME \
-  PLAN_HARNESS CLAUDE_UNATTENDED REGATTA_UNATTENDED GATE_TABLE
+  PLAN_HARNESS CLAUDE_UNATTENDED REGATTA_UNATTENDED GATE_TABLE REGATTA_BUG_FILINGS
 while IFS= read -r _v; do [ -n "$_v" ] && unset "$_v"; done <<< "$(compgen -v ANTIGRAVITY_)"
 mkdir -p "$(cfg_own helm)" "$(cfg_own regatta)"
 echo synthetic/logbook > "$(cfg_own helm/logbook-repo)"; echo '@sam' > "$(cfg_own helm/mention)"
@@ -405,9 +405,9 @@ EOF
 cp "$T/repos.json" "$T/repos.good"
 gh_reset() {
   printf '{"repos": {"synthetic/logbook": {"private": true, "visibility": "private", "has_issues": true, "archived": false, "permissions": {"pull": true, "triage": true, "push": true}}, "synthetic/vault-log": {"private": true, "has_issues": true, "archived": false, "permissions": {"push": true}}, "synthetic/public-log": {"private": false, "visibility": "public", "has_issues": true, "archived": false, "permissions": {"push": true}}, "synthetic/inbox": {"private": true, "has_issues": true, "archived": false, "permissions": {"push": true}}}%s}\n' "${1:-}" > "$T/gh.json"
-  : > "$T/calls"; rm -rf "$T/outbox" "$H/.local/state/regatta/bug-loops" "$H/.local/state/regatta/bug-seen"
+  : > "$T/calls"; rm -rf "$T/outbox" "$H/.local/state/regatta/bug-loops" "$H/.local/state/regatta/bug-seen" "$H/.local/state/regatta/bug-filings.jsonl"
 }
-issues_of() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["repos"][sys.argv[2]]["issues"]; print(len(d))' "$T/gh.json" "${1:-synthetic/logbook}"; }
+issues_of() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["repos"][sys.argv[2]].get("issues", {}); print(len(d))' "$T/gh.json" "${1:-synthetic/logbook}"; }
 one() {  # one() <key> [class] [finding] [body]: a finding's JSON
   python3 -c 'import json,sys; k,c,f,b=sys.argv[1:5]; print(json.dumps({"finding": f, "where": "bin/x", "found": "the S2 suite, round 1", "class": c, "size": "s", "auto": "yes", "reversible": "yes", "done_means": "the case passes", "key": k, "body": b}))' \
     "$1" "${2:-A}" "${3:-a wrong count}" "${4:-evidence: the count reads 2 where 3 are}"
@@ -1252,6 +1252,963 @@ check "$rc|$(wc -l < "$T/calls" | tr -d ' ')|$(wc -c < "$T/judge.log" | tr -d ' 
 has "$out" "takes it as a Seen again comment instead" "  and says the road a finding may take"
 has "$out" "linked from the new issue's Related line" "  both roads"
 out=$(cd "$P/off" && "$TM" file --json "$T/f.json"); check "$?|$(wc -c < "$T/judge.log" | tr -d ' ')" "1|0" "filing off: the TODO.md road, no search, no judge (R1)"
+export GATE_TODO_SAME_PROVIDER=off
+
+echo "== backlog-flow S1: the filer's gate, labels, Seen again restore and the filing record"
+cat > "$T/s1_helper.py" <<'PY'
+import datetime as dt, json, os, sys
+from pathlib import Path
+
+mode = sys.argv[1]
+if mode == "make":
+    # make <key> <where> <class> <size> <auto> <rev> [not_here] [finding]
+    k, w, c, sz, au, rv = sys.argv[2:8]
+    nh = sys.argv[8] if len(sys.argv) > 8 and sys.argv[8] != "-" else None
+    fn = sys.argv[9] if len(sys.argv) > 9 else ("defect in " + k)
+    obj = {"finding": fn, "where": w, "found": "the S1 suite", "class": c, "size": sz,
+           "auto": au, "reversible": rv, "done_means": "passes", "key": k, "body": "evidence for " + k}
+    if nh is not None:
+        obj["not_here"] = nh
+    print(json.dumps(obj))
+elif mode == "seed_s1":
+    # seed_s1 <gh.json> <n> <repo> <where> <words> <class> <size> <auto> <rev> <state> <days_ago> [label1,label2...]
+    p, n, repo, where, words, cls, sz, au, rv, state, days = sys.argv[2:13]
+    extra = [x for x in (sys.argv[13].split(",") if len(sys.argv) > 13 and sys.argv[13] else []) if x]
+    ts = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=float(days))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    d = json.load(open(p))
+    iss = d["repos"]["synthetic/logbook"].setdefault("issues", {})
+    body = ("Repo: %s\nWhere: %s\nFound: a review\nClass: %s\nSize: %s\nAuto: %s\nReversible: %s\n"
+            "Done means: fixed\nKey: k%s\n\nevidence %s\n" % (repo, where, cls, sz, au, rv, n, n))
+    row = {"number": int(n), "title": "%s: %s [k%s]" % (repo, words, n), "body": body, "state": state,
+           "labels": ["bug"] + extra, "created_at": ts, "updated_at": ts, "comments": []}
+    if state == "closed":
+        row["closed_at"] = ts
+    iss[n] = row
+    json.dump(d, open(p, "w"))
+elif mode == "summary":
+    lib = sys.argv[2]
+    repo_key = sys.argv[3] if len(sys.argv) > 3 else None
+    sys.path.insert(0, lib)
+    import todo_gate
+    class _Ask:
+        @staticmethod
+        def state_dir():
+            return Path(os.environ["HOME"]) / ".local" / "state" / "regatta"
+    s = todo_gate.filing_summary(_Ask(), repo_key=repo_key)
+    print(json.dumps(s, sort_keys=True))
+elif mode == "record":
+    # record <git_dir> <filename> <branch> <vtext> [session] [ended] [outcome]
+    gd, name, branch, vtext = sys.argv[2:6]
+    p = Path(gd) / "claude" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    obj = {"branch": branch, "rounds": [{"round": 1, "found": 1, "fixed": 0, "left": 1, "findings": vtext}]}
+    if len(sys.argv) > 6 and sys.argv[6] != "-":
+        obj["session"] = sys.argv[6]
+    if len(sys.argv) > 7 and sys.argv[7] != "-":
+        obj["ended"] = int(sys.argv[7])
+    if len(sys.argv) > 8 and sys.argv[8] != "-":
+        obj["outcome"] = sys.argv[8]
+    p.write_text(json.dumps(obj))
+elif mode == "seed_bulk_fixed":
+    # seed_bulk_fixed <gh.json> <repo> <start_n> <count> <words>
+    p, repo, start_n, cnt, words = sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6]
+    ts = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    d = json.load(open(p))
+    iss = d["repos"]["synthetic/logbook"].setdefault("issues", {})
+    for n in range(start_n, start_n + cnt):
+        body = ("Repo: %s\nWhere: bin/old_%d.py:1\nFound: a review\nClass: A\nSize: s\nAuto: yes\nReversible: yes\n"
+                "Done means: fixed\nKey: kf%d\n\nevidence %d\n" % (repo, n, n, n))
+        iss[str(n)] = {"number": n, "title": "%s: %s [kf%d]" % (repo, words, n), "body": body, "state": "closed",
+                       "closed_at": ts, "labels": ["bug", "fixed"], "created_at": ts, "updated_at": ts, "comments": []}
+    json.dump(d, open(p, "w"))
+PY
+
+# 1. wharf/fix-here limit and trial read
+check "$("$TM" limit wharf/fix-here)|$("$TM" limit fix-here)" "on|on" "wharf/fix-here defaults to on"
+mkdir -p "$(cfg_own wharf)" "$(cfg_own live/wharf)"
+echo on > "$(cfg_own wharf/fix-here)"; echo off > "$(cfg_own live/wharf/fix-here)"
+check "$("$TM" limit wharf/fix-here)" "off" "  live/wharf/fix-here overrides the base file"
+rm -f "$(cfg_own live/wharf/fix-here)"
+echo maybe > "$(cfg_own wharf/fix-here)"
+out=$("$TM" limit wharf/fix-here 2>&1)
+check "$(printf '%s\n' "$out" | tail -1)" "on" "  an invalid wharf/fix-here falls back to on"
+has "$out" "not on or off" "  warning on stderr"
+rm -f "$(cfg_own wharf/fix-here)"
+
+# 2. Branch-file match, exit-5 refusal, refusal record, and wharf/fix-here off
+BR="claude/host-a/2026-12-18-s1-feat"
+S1R="$P/s1repo"; repo "$S1R"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["repos"]["s1repo"]={"issues":"logbook"}; json.dump(d,open(sys.argv[1],"w"))' "$T/repos.json"
+mkdir -p "$S1R/modules/demo/bin"
+printf 'keep = 1\n' > "$S1R/src/untouched.py"
+git -C "$S1R" add -A && git -C "$S1R" commit -qm "add untouched"
+git -C "$S1R" checkout -qb "$BR"
+printf 'changed = 2\n' >> "$S1R/src/code.py"
+printf 'tool = 3\n' > "$S1R/modules/demo/bin/tool.py"
+git -C "$S1R" add -A && git -C "$S1R" commit -qm "branch edits"
+BR_TIP=$(git -C "$S1R" rev-parse HEAD)
+
+gh_reset
+python3 "$T/s1_helper.py" make k-own "src/code.py:12 (fn)" A s yes yes > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" 2>&1); rc=$?
+check "$rc|$(issues_of)|$(wc -l < "$T/calls" | tr -d ' ')|$(ls "$T/outbox" 2>/dev/null | wc -l | tr -d ' ')" "5|0|0|0" \
+  "a small class A finding in a file its branch changed is refused with exit 5 before any outbox or GitHub write"
+has "$out" "FAIL [k-own]: fix-here finding in src/code.py" "  naming the key and the changed file"
+python3 "$T/s1_helper.py" make k-suf "bin/tool.py:5" A xs yes yes > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" 2>&1); rc=$?
+check "$rc|$(issues_of)" "5|0" "  a unique suffix (bin/tool.py -> modules/demo/bin/tool.py) matches the branch's changed file too"
+sum_json=$(python3 "$T/s1_helper.py" summary "$B/../lib" s1repo)
+check "$(python3 -c 'import json,sys; r=json.loads(sys.argv[1])["refusals"]; print(len(r), r[0]["key"], r[0]["branch"], r[0]["path"], r[0]["tip"]==sys.argv[2], r[1]["path"])' "$sum_json" "$BR_TIP")" \
+  "2 k-own $BR src/code.py True modules/demo/bin/tool.py" \
+  "  every exit-5 refusal is recorded with its key, branch, resolved repo path and tip"
+# the row's patch: a rebase or a curation of the same change keeps it, a fix moves it
+cat > "$T/patch.py" <<'PY'
+import json, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import todo_gate as g
+row, wt = json.loads(sys.argv[2])["refusals"][0], sys.argv[3]
+def git(*a):
+    return subprocess.run(["git", "-C", wt, *a], check=True, capture_output=True, text=True).stdout.strip()
+def same():
+    return g.paths_patch(wt, git("merge-base", "main", "HEAD"), git("rev-parse", "HEAD"), row["paths"]) == row["patch"]
+git("checkout", "-q", "main")
+git("commit", "-q", "--allow-empty", "-m", "main moves")
+git("checkout", "-q", "-b", "scratch-patch", row["tip"])
+git("rebase", "-q", "main")
+got = [bool(row["patch"]), same()]
+git("reset", "-q", "--soft", "main")
+git("commit", "-q", "-m", "curated")
+got.append(same())
+with open(wt + "/src/code.py", "a") as f:
+    f.write("fixed = 1\n")
+git("commit", "-qam", "a fix")
+print(got + [same()])
+PY
+git -C "$P" clone -q "$S1R" "$T/s1patch" && git -C "$T/s1patch" branch -q -f main origin/main
+check "$(python3 "$T/patch.py" "$B/../lib" "$sum_json" "$T/s1patch")" "[True, True, True, False]" \
+  "  with a patch that a rebase and a curation keep and a fix changes"
+# a bold path, and a short one with a stray untracked copy beside it, name the changed file too
+python3 "$T/s1_helper.py" make k-bold "**modules/demo/bin/tool.py:2**" A s yes yes > "$T/f-bold.json"
+(cd "$S1R" && "$TM" file --json "$T/f-bold.json" --loop "$BR" --dry-run >/dev/null 2>&1); rc=$?
+mkdir -p "$S1R/save/bin" && cp "$S1R/modules/demo/bin/tool.py" "$S1R/save/bin/tool.py"
+(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" --dry-run >/dev/null 2>&1); rc2=$?
+python3 "$T/s1_helper.py" make k-copy "save/bin/tool.py:1" A s yes yes > "$T/f-copy.json"
+(cd "$S1R" && "$TM" file --json "$T/f-copy.json" --loop "$BR" --dry-run >/dev/null 2>&1); rc3=$?
+rm -f "$S1R/save/bin/tool.py" && rmdir "$S1R/save/bin" "$S1R/save"
+check "$rc|$rc2|$rc3" "5|5|5" "  a bold path, a short path beside an untracked copy, and the new file itself are refused alike"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" --dry-run 2>&1); rc=$?
+sum2=$(python3 "$T/s1_helper.py" summary "$B/../lib" s1repo)
+check "$rc|$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])["refusals"]))' "$sum2")" "5|2" \
+  "  --dry-run exits 5 on a fix-here finding without adding to the refusal record"
+
+for w in src/code.py:load src/code.py::load; do
+  python3 "$T/s1_helper.py" make k-sym "$w" A s yes yes > "$T/f.json"
+  (cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" >/dev/null 2>&1); rc=$?
+  check "$rc|$(issues_of)" "5|0" "  a Where naming a function after its file ($w) matches the changed file"
+done
+python3 "$T/s1_helper.py" make k-out "src/untouched.py:3" A s yes yes > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR"); rc=$?
+check "$rc|$(issues_of)|$(st24 'I["1"]["labels"]')" "0|1|['bug']" \
+  "  a small class A finding outside the branch's diff files live (labelled bug alone)"
+
+echo off > "$(cfg_own wharf/fix-here)"
+python3 "$T/s1_helper.py" make k-offgate "src/code.py:12" A s yes yes > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(issues_of)" "0|2" "  wharf/fix-here off reverses the fix-here refusal"
+rm -f "$(cfg_own wharf/fix-here)"
+
+# 3. Each not_here reason (host <name>, landed, brief), reason under the head, and lighthouse head compatibility
+gh_reset
+python3 "$T/s1_helper.py" make k-host "src/code.py:10" A s yes yes "host mac-a — Mac-only suite" > "$T/f1.json"
+python3 "$T/s1_helper.py" make k-land "src/code.py:20" A xs yes yes "landed" > "$T/f2.json"
+python3 "$T/s1_helper.py" make k-brief "modules/demo/bin/tool.py:2" A s yes yes "brief — outside S1 hunks" > "$T/f3.json"
+for jf in "$T/f1.json" "$T/f2.json" "$T/f3.json"; do
+  out=$(cd "$S1R" && "$TM" file --json "$jf"); rc=$?
+  check "$rc" 0 "not_here reason accepted on own-diff class A: $(basename "$jf")"
+done
+check "$(issues_of)" "3" "  all three not_here reasons file cleanly"
+cat > "$T/check_nh.py" <<'PY'
+import json, sys
+iss = json.load(open(sys.argv[1]))["repos"]["synthetic/logbook"]["issues"]
+ok = []
+for n, want in (("1", "Not here: host mac-a — Mac-only suite"), ("2", "Not here: landed"), ("3", "Not here: brief — outside S1 hunks")):
+    head, _, rest = iss[n]["body"].partition("\n\n")
+    head_keys = [ln.split(": ", 1)[0] for ln in head.splitlines()]
+    ok.append(head_keys == ["Repo", "Where", "Found", "Class", "Size", "Auto", "Reversible", "Done means", "Key"]
+              and rest.splitlines()[0] == want)
+print(all(ok))
+PY
+check "$(python3 "$T/check_nh.py" "$T/gh.json")" "True" \
+  "  Not here sits under the 9-line head (never inside it, so the desk's head reader accepts every field)"
+for bad in "later" "host" "landed\nClass: B" ""; do
+  python3 -c 'import json,sys; print(json.dumps({"finding":"f","where":"src/code.py","found":"r","class":"A","size":"s","auto":"yes","reversible":"yes","done_means":"d","key":"k-bad","body":"e","not_here":sys.argv[1]}))' "$(printf "$bad")" > "$T/fbad.json"
+  (cd "$S1R" && "$TM" file --json "$T/fbad.json" >/dev/null 2>&1); rc=$?
+  check "$rc" 2 "  invalid not_here rejected with exit 2: $bad"
+done
+
+# 4. A record's A filed as B (build-review.json and build-review-finish.json, R16)
+gh_reset
+GD=$(git -C "$S1R" rev-parse --absolute-git-dir)
+VTEXT=$(printf 'src/code.py:12 — [S2] wrong counter on reload\nverdict: WRONG\nclass: A\nevidence: counter stays 0\n\nsrc/code.py:80 — [S3] minor edge format\nverdict: WRONG\nclass: B\nevidence: extra space on empty\n\nsrc/untouched.py:8 — [S2] broken fallback\nverdict: WRONG\nclass: A\nevidence: returns None\n')
+python3 "$T/s1_helper.py" record "$GD" build-review.json "$BR" "$VTEXT"
+python3 "$T/s1_helper.py" make k-downgrade "src/code.py:12" B s yes yes - "wrong counter on reload" > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" 2>&1); rc=$?
+check "$rc|$(issues_of)" "5|0" "a record's class A (build-review.json) filed as B on an own-diff file is refused with exit 5"
+has "$out" "class A in the loop's review record" "  naming the review record's class A"
+python3 "$T/s1_helper.py" make k-down-out "src/untouched.py:8" B s yes yes - "broken fallback" > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" 2>&1); rc=$?
+check "$rc|$(issues_of)" "2|0" "  a record's class A outside the branch's diff filed as B is refused with exit 2"
+python3 "$T/s1_helper.py" make k-real-b "src/code.py:80" B s yes yes - "minor edge format" > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR"); rc=$?
+check "$rc|$(issues_of)|$(st24 'I["1"]["labels"]')" "0|1|['bug', 'latent']" \
+  "  a block the record itself calls class B on the same file files cleanly as latent"
+rm -f "$GD/claude/build-review.json"
+VFIN=$(printf 'src/code.py:15 — [S2] finish loop defect\nverdict: WRONG\nclass: A\nevidence: crash on empty\n')
+python3 "$T/s1_helper.py" record "$GD" build-review-finish.json "$BR" "$VFIN"
+python3 "$T/s1_helper.py" make k-fin-down "src/code.py:15" B xs yes yes - "finish loop defect" > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "finish:$BR" 2>&1); rc=$?
+check "$rc|$(issues_of)" "5|1" "  build-review-finish.json enforces R16 on finish:<branch> loops too"
+# 4b. Ended non-clean record from an earlier session is skipped (unless CLAUDE_CODE_SESSION_ID matches it)
+python3 "$T/s1_helper.py" record "$GD" build-review-finish.json "$BR" "$VFIN" sid-one 1700000000 cap
+out=$(cd "$S1R" && CLAUDE_CODE_SESSION_ID=sid-one "$TM" file --json "$T/f.json" --loop "finish:$BR" 2>&1); rc1=$?
+out=$(cd "$S1R" && CLAUDE_CODE_SESSION_ID=sid-three "$TM" file --json "$T/f.json" --loop "finish:$BR" 2>&1); rc3=$?
+python3 "$T/s1_helper.py" make k-fin-unset "src/code.py:15" B xs yes yes - "finish loop defect" > "$T/f2.json"
+out=$(cd "$S1R" && unset CLAUDE_CODE_SESSION_ID && "$TM" file --json "$T/f2.json" --loop "finish:$BR" 2>&1); rcu=$?
+check "$rc1|$rc3|$rcu|$(issues_of)" "5|0|0|3" \
+  "  an ended non-clean finish record enforces R16 only for its own session, never later or sessionless callers"
+rm -f "$GD/claude/build-review-finish.json"
+# 4c. Already-fixed class A blocks (including before a --found 0 round), distant lines and disjoint files never misclassify valid class B edges
+cat > "$T/write_clean_rec.py" <<'PY'
+import json, sys
+from pathlib import Path
+gd, br = sys.argv[1], sys.argv[2]
+v1 = (
+    "src/code.py:12 — [S2] broken config parser\nverdict: WRONG\nclass: A\nevidence: reads stale config map\n\n"
+    "src/code.py:40 — [S1] missing timeout fallback in client\nverdict: WRONG\nclass: A\nevidence: blocks forever\n"
+)
+rec = {"branch": br, "rounds": [
+    {"round": 1, "found": 2, "wrong": 2, "fixed": 2, "left": 0, "findings": v1},
+    {"round": 2, "found": 0, "wrong": 0, "fixed": 0, "left": 0},
+]}
+p = Path(gd) / "claude" / "build-review.json"
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text(json.dumps(rec))
+PY
+python3 "$T/write_clean_rec.py" "$GD" "$BR"
+python3 "$T/s1_helper.py" make k-clean-same "src/code.py:240" B s yes yes - "unused config note" > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" 2>&1); rca=$?
+python3 "$T/s1_helper.py" make k-clean-other "src/untouched.py:88" B s yes yes - "missing timeout fallback" > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" 2>&1); rcb=$?
+check "$rca|$rcb|$(issues_of)" "0|0|5" \
+  "  already-fixed class A blocks followed by a --found 0 round never refuse unrelated class B filings"
+VLEFT=$(printf 'src/code.py:12 — [S2] wrong counter on reload\nverdict: WRONG\nclass: A\nevidence: config counter stays 0\n')
+python3 "$T/s1_helper.py" record "$GD" build-review.json "$BR" "$VLEFT"
+python3 "$T/s1_helper.py" make k-left-far "src/code.py:240" B s yes yes - "trailing space in banner" > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop left-1 2>&1); rcc=$?
+python3 "$T/s1_helper.py" make k-left-disjoint "src/untouched.py:88" B s yes yes - "wrong counter on reload" > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop left-1 2>&1); rcd=$?
+python3 "$T/s1_helper.py" make k-left-line "src/code.py:12" B s yes yes - "reworded counter edge" > "$T/f.json"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop left-1 2>&1); rce=$?
+check "$rcc|$rcd|$rce|$(issues_of)" "0|0|5|7" \
+  "  an active class A block leaves distant or other-file class B edges alone while still refusing a same-line downgrade"
+rm -f "$GD/claude/build-review.json"
+
+# 4d. The record's class, judged in memory (build fix round 1): a fileless Where: is pathless, a round that left nothing
+# (its verifier refuted or lowered every item) or a cap's gated fix covers what came before, and nearness alone never matches
+cat > "$T/rc4d.py" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import todo_gate as g
+TR = {"src/code.py", "src/untouched.py", "modules/wharf/bin/todo-md"}
+A12 = "src/code.py:12 — [S2] wrong counter on reload\nverdict: WRONG\nclass: A\nevidence: counter stays 0\n"
+OKB = "src/code.py:30 — [S2] maybe a leak\nverdict: OK-BUT\nclass: B\nevidence: intended\n"
+def rc(rounds, where, finding, **rec):
+    r = {"branch": "b", "rounds": rounds}
+    r.update(rec)
+    return g.record_class_of(r, {"where": where, "finding": finding, "class": "B"}, TR, ())
+out = []
+# a fileless Where: (prose, a function, a command) reaches the pathless claim match
+live = [{"round": 1, "found": 1, "wrong": 1, "fixed": 0, "left": 1,
+         "findings": "src/untouched.py:8 — [S2] broken timeout fallback in client\nverdict: WRONG\nclass: A\nevidence: hangs\n"}]
+out.append(rc(live, "client timeout fallback (line 8)", "broken timeout fallback in client"))
+cfg = [{"round": 1, "found": 1, "wrong": 1, "fixed": 0, "left": 1,
+        "findings": "src/code.py:12 — [S2] broken config parser on reload\nverdict: WRONG\nclass: A\nevidence: stale\n"}]
+out.append(",".join(str(rc(cfg, w, "broken config parser on reload")) for w in ("config_parser()", "the config parser", "todo-md limit")))
+# a round that left its item keeps it after a refuted clean round, yet a filing sharing no word with it is another defect
+left1 = {"round": 1, "found": 1, "wrong": 1, "fixed": 0, "left": 1, "findings": A12}
+refuted = {"round": 2, "found": 0, "wrong": 0, "fixed": 0, "left": 0, "findings": OKB}
+out.append(rc([left1, refuted], "src/code.py:14", "log line omits unit"))
+# /finish's gated fix-and-review: the narrow round records --fixed 0, the fix rides on the cap action
+narrow = {"round": 2, "found": 1, "wrong": 1, "fixed": 0, "left": 1, "findings": A12, "narrow": True}
+cap = {"round": 2, "action": "fix-and-review", "fix": {"from": "a", "to": "b"}}
+out.append(rc([left1, narrow], "src/code.py:14", "log line omits unit", cap_action=cap, outcome="clean"))
+# an S3 fixed in passing, then a --found 0 round; and a mixed round (one fixed, one left): nearness alone matches nothing
+s3 = {"round": 1, "found": 0, "wrong": 1, "fixed": 0, "left": 0,
+      "findings": "src/code.py:12 — [S3] wrong counter on reload\nverdict: WRONG\nclass: A\nevidence: counter stays 0\n"}
+out.append(rc([s3, {"round": 2, "found": 0, "fixed": 0, "left": 0}], "src/code.py:14", "log line omits unit"))
+mixed = {"round": 1, "found": 2, "wrong": 2, "fixed": 1, "left": 1, "findings": A12 + "\n"
+         "src/untouched.py:8 — [S2] broken fallback\nverdict: WRONG\nclass: A\nevidence: returns None\n"}
+out.append(rc([mixed], "src/code.py:14", "log line omits unit"))
+# while a class A block stands, its own claim still matches: R16 holds
+out.append(rc([mixed], "src/untouched.py:8", "broken fallback") + rc([left1], "src/code.py:12", "reworded counter edge"))
+# a dotted or slashed token no repo file is or ends with names no path (a method, a module call, a pair, a version)
+out.append(",".join(str(rc(live, w, "broken timeout fallback in client")) for w in (
+    "`client.fetch()` timeout fallback", "requests.get in the client", "the client's read/write timeout", "since 3.13")))
+dotted = [{"round": 1, "found": 1, "wrong": 1, "fixed": 0, "left": 1,
+           "findings": "`client.fetch()` — [S2] broken timeout fallback in client\nverdict: WRONG\nclass: A\nevidence: hangs\n"}]
+out.append(rc(dotted, "src/untouched.py:8", "broken timeout fallback in client"))
+# a file the repo does not track (deleted, another repo's) is a path still: another file's block never matches it
+out.append(str(rc(cfg, "src/gone_file.py:12", "broken config parser on reload")) + "," + str(rc(
+    [{"round": 1, "found": 1, "wrong": 1, "fixed": 0, "left": 1, "findings": "~acct-a/projects/other/bin/lander:40 — [S2] "
+      "lander drops the pin\nverdict: WRONG\nclass: A\nevidence: pin gone\n"}],
+    "~acct-a/projects/other/bin/lander:40", "the lander loses its pin")))
+# GitHub's rate limit answers 403 too: on the REST road its message is in the reply, never in WHY
+out.append(",".join(str(g._refused_for_good(*x)) for x in (
+    (403, "HTTP 403", {"message": "You have exceeded a secondary rate limit"}), (403, "HTTP 403", None),
+    (401, "HTTP 401", None), (403, "HTTP 403", {"message": "Resource not accessible by integration"}),
+    (0, "gh: Resource not accessible by integration (HTTP 403)", None), (0, "gh: Server Error (HTTP 502)", None))))
+# a far line in the same file sharing a few ordinary words is another defect
+far = [{"round": 1, "found": 1, "wrong": 1, "fixed": 0, "left": 1, "findings": "src/code.py:2050 — [S2] the drain records "
+        "telemetry before the issue is created, so a failed create counts twice\nverdict: WRONG\nclass: A\nevidence: x\n"}]
+out.append(rc(far, "src/code.py:300", "the issue count is wrong when the drain runs twice"))
+# build fix round 2: a side with no line meets the strict bar too (a lineless far pair, a fixed A beside a left B),
+# while the same defect reworded still matches
+fixed_a = {"round": 1, "found": 2, "wrong": 2, "fixed": 1, "left": 1, "findings":
+           "src/code.py:12 — [S2] drain drops the comment marker\nverdict: WRONG\nclass: A\nevidence: x\n\n"
+           "src/code.py:80 — [S2] label lost\nverdict: WRONG\nclass: B\nevidence: y\n"}
+out.append(",".join(str(x) for x in (
+    rc(far, "src/code.py (file_job)", "the issue count is wrong when the drain runs twice"),
+    rc(far, "src/code.py", "the issue title loses its key when the drain runs"),
+    rc([fixed_a], "src/code.py (drain)", "drain counts the comment twice"),
+    rc([left1], "src/code.py", "the counter is wrong on reload"),
+    rc([dict(fixed_a, fixed=0, left=2)], "src/code.py (drain)", "the drain forgets the comment marker when a create fails twice"),
+    rc(far, "src/code.py (drain)", "a failed create double-counts the drain's telemetry"))))
+# a round that left its item keeps it after a clean round: the loop files what it left, and R16 still reads its class
+out.append(str(rc([left1, {"round": 2, "found": 0, "fixed": 0, "left": 0}], "src/code.py:12", "wrong counter on reload")))
+# a bug a person closed as completed or duplicate since it expired is no Seen again candidate
+NOW = 1797000000
+exp = {"state": "closed", "labels": [{"name": "bug"}, {"name": "expired"}], "closed_at": "2026-12-10T00:00:00Z"}
+out.append(",".join(str(g.is_recent_expired(dict(exp, state_reason=r), NOW)) for r in ("not_planned", "completed", "duplicate")))
+# a root file the Where mentions in passing is not the finding's own; one the Where starts with is
+CH = {"TODO.md", "src/code.py"}
+out.append(";".join(",".join(g.matched_branch_paths(w, CH, TR | CH, ())) for w in (
+    "modules/x/bin/y:40 (writes a TODO.md line)", "TODO.md:12", "src/code.py:3 and TODO.md", "stale id (TODO.md:12)")))
+print("|".join(str(x) for x in out))
+PY
+check "$(python3 "$T/rc4d.py" "$B/../lib")" "A|A,A,A|None|None|None|None|AA|A,A,A,A|A|None,A|False,False,False,True,True,False|None|None,None,None,A,A,A|A|True,False,False|;TODO.md;src/code.py;TODO.md" \
+  "  a fileless Where: is pathless; a left block stands past a clean round; a lineless pair meets its own bar; nearness alone never matches"
+
+# 4f. Build fix round 3: a near line takes three shared words, a finding's own block at its very line wins from any round,
+# an empty verifier claim quotes nothing, a root file named in passing before the real path is not the place, and only
+# a label add refused for good drops `expired` (keeping `latent`); one a retry may pass keeps it for the retry
+cat > "$T/rc4f.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import todo_gate as g
+TR = {"modules/wharf/bin/todo-md", "src/a.py", "TODO.md"}
+def rc(rounds, where, finding):
+    return g.record_class_of({"branch": "b", "rounds": rounds}, {"where": where, "finding": finding, "class": "B"}, TR, ())
+A79 = ("modules/wharf/bin/todo-md:2279 — [S2] file_job attaches deferred telemetry to already-recorded Seen again "
+       "operations when key_hits returns None\nverdict: WRONG\nclass: A\nevidence: x\n")
+left_a = {"round": 2, "found": 1, "wrong": 1, "fixed": 0, "left": 1, "findings": A79}
+out = []
+out.append(",".join(str(rc([dict(left_a, round=1)], w, t)) for w, t in (
+    ("modules/wharf/bin/todo-md:2283", "a Seen again comment's Not here line is not quoted"),
+    ("modules/wharf/bin/todo-md:2281", "telemetry attached twice for a Seen again after key_hits fails"))))
+B83 = ("modules/wharf/bin/todo-md:2283 — [S3] the Seen again telemetry note is not quoted\nverdict: WRONG\nclass: B\n"
+       "evidence: y\n")
+own_b = {"round": 1, "found": 0, "wrong": 0, "fixed": 0, "left": 0, "findings": B83}
+out.append(rc([own_b, left_a], "modules/wharf/bin/todo-md:2283", "the Seen again telemetry note is not quoted"))
+out.append(str(rc([{"round": 1, "found": 1, "wrong": 1, "fixed": 0, "left": 1,
+                    "findings": "src/a.py:12 — [S2]\nverdict: WRONG\nclass: A\nevidence: x\n"}],
+                  "src/a.py:12", "unrelated typo in the usage text")))
+out.append(",".join(g.matched_branch_paths("writes a TODO.md line, bin/todo-md:120", {"TODO.md"}, TR, ())) or "-")
+class Api:
+    def __init__(self):
+        self.calls = []
+    def gh_api(self, method, path, body=None):
+        self.calls.append(method)
+        return (422, {"message": "Validation Failed"}, "HTTP 422") if method == "POST" else (200, {}, None)
+api = Api()
+ok, _why, good = g.restore_seen_state(api, "o/r", 5, {"state": "closed", "labels": [{"name": "expired"}, {"name": "latent"}]}, "held")
+out.append("%s,%s,%s" % (ok, good, "+".join(api.calls)))
+# an add a retry may pass (a 502) keeps `expired`, so the retry reads the bug's own state again
+class Flaky(Api):
+    def gh_api(self, method, path, body=None):
+        self.calls.append(method)
+        return (502, None, "HTTP 502") if method == "POST" else (200, {}, None)
+api = Flaky()
+ok, _why, good = g.restore_seen_state(api, "o/r", 5, {"state": "closed", "labels": [{"name": "expired"}, {"name": "latent"}]}, "held")
+out.append("%s,%s,%s" % (ok, good, "+".join(api.calls)))
+print("|".join(out))
+PY
+check "$(python3 "$T/rc4f.py" "$B/../lib")" "None,A|B|None|-|False,True,PATCH+POST+DELETE|False,False,PATCH+POST" \
+  "  a near line takes three shared words; a finding's own block wins from any round; only a refused-for-good add drops expired"
+
+# 4h. A label line above a verifier's head is no head; a range or a list of lines counts whole; `path:function` is its path
+cat > "$T/rc4h.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import todo_gate as g
+TR = {"src/a.py", "src/b.py"}
+def rc(text, where, finding):
+    return g.record_class_of({"branch": "b", "rounds": [{"round": 1, "found": 1, "wrong": 1, "fixed": 0, "left": 1, "findings": text}]},
+                             {"where": where, "finding": finding, "class": "B"}, TR, ())
+A12 = "src/a.py:12 — [S2] wrong counter on reload\nverdict: WRONG\nclass: A\nevidence: x\n"
+print(",".join(str(rc(label + "\n" + A12, "src/a.py:12", "wrong counter on reload"))
+               for label in ("Item 1", "## Item 1", "**Finding 2.**", "## 7")))
+two = "## 1\n" + A12 + "\n## 2\nsrc/b.py:3 — [S2] label lost\nverdict: WRONG\nclass: B\nevidence: y\n"
+# a head parted over two lines, its place and its tag, in either order, under a label or not
+def parts(*ls):
+    return "\n".join(ls) + "\nverdict: WRONG\nclass: A\nevidence: x\n"
+print(",".join(str(rc(t, "src/a.py:12", "wrong counter on reload")) for t in (
+    parts("src/a.py:12", "— [S2] wrong counter on reload"), parts("src/a.py:12 —", "[S2] wrong counter on reload"),
+    parts("Item 1", "src/a.py:12", "[S2] wrong counter on reload"), parts("[S2]", "src/a.py:12 — wrong counter on reload"))))
+print([b["sev"] for t in (parts("src/a.py:12", "[S3] a nit"), parts("src/a.py:12", "[S3] was a nit; raised to S1"))
+       for b in g.parse_verifier_blocks(t, (), TR)])
+print([(b["paths"], b["cls"]) for b in g.parse_verifier_blocks(two, (), TR)])
+A150 = ("src/a.py:150 — [S2] the retry loop drops the queued entry when its lock file is torn\nverdict: WRONG\n"
+        "class: A\nevidence: x\n")
+worn = "a torn lock makes the retry forget entry"
+print(",".join(str(rc(A150, w, worn)) for w in ("src/a.py:100-180", "src/a.py:10,150", "src/a.py#L100-L180", "src/a.py:1-90",
+                                                 "src/a.py:load", "src/a.py::load")))
+# a lone tag above a line of only dashes is no head, and stops nothing
+print(rc(parts("[S2]", "- - -"), "src/a.py:12", "wrong counter on reload"))
+# a wide range holding the block's line takes the near bar: one word in common is another defect
+print(rc(A150, "src/a.py:100-180", "the queued label is lost"))
+print([sorted(g.line_numbers(t)) for t in ("a.py:10,12-14", "https://x.test:80/a:9", "a.py:1-5000", "a.py:12 at 3")])
+PY
+check "$(python3 "$T/rc4h.py" "$B/../lib")" "A,A,A,A
+A,A,A,A
+['S3', '']
+[(['src/a.py'], 'A'), (['src/b.py'], 'B')]
+A,A,A,None,A,A
+None
+None
+[[10, 12, 13, 14], [], [], [12]]" \
+  "  a label line above a head is passed over; ranges, lists and \`path:function\` name their lines and file"
+
+# 4g. Expired closes take only the candidate slots the open bugs leave (build fix round 3)
+cat > "$T/rc4g.py" <<'PY'
+import datetime as dt, sys
+from importlib import machinery, util
+sys.dont_write_bytecode = True
+ld = machinery.SourceFileLoader("tm_cands", sys.argv[1]); tm = util.module_from_spec(util.spec_from_loader(ld.name, ld))
+ld.exec_module(tm)
+now = dt.datetime.now(dt.timezone.utc)
+def bug(n, title, state, exp=False):
+    it = {"number": n, "title": title, "state": state, "labels": [{"name": "bug"}] + ([{"name": "expired"}] if exp else []),
+          "body": "Repo: rk\nWhere: modules/x.py:1\n\nx", "repository_url": "https://api.github.com/repos/o/log"}
+    if exp:
+        it.update(closed_at=(now - dt.timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ"), state_reason="not_planned")
+    return it
+openb = [bug(12, "rk: parser drops trailing", "open")]
+expd = [bug(n, "rk: parser drops trailing whitespace silently", "closed", True) for n in range(40, 50)]
+class A:
+    def issue_pages(self, dest, q):
+        return (openb, None) if "state=open" in q else (expd, None)
+    def gh_api(self, m, path):
+        return 200, {"items": list(openb), "incomplete_results": False}, None
+take, _note = tm.same_candidates(A(), "o/log", "rk", {"where": "modules/x.py:3", "finding": "parser drops trailing whitespace silently"})
+print(12 in [it["number"] for it in take], len(take))
+# twelve weak open title hits on another file leave a slot for the exact expired duplicate
+openb = [dict(bug(n, "rk: cache/entry handling %d" % n, "open"), body="Repo: rk\nWhere: modules/y.py:1\n\nx")
+         for n in range(100, 112)]
+expd = [bug(90, "rk: stale cache entries survive reload", "closed", True)]
+tm._OPEN_BUGS.clear(); tm._EXPIRED_BUGS.clear()
+class Busy(A):
+    def gh_api(self, m, path):
+        return 200, {"items": list(openb) if "is%3Aopen" in path else list(expd), "incomplete_results": False}, None
+take, _note = tm.same_candidates(Busy(), "o/log", "rk", {"where": "modules/x.py:3", "finding": "stale cache entries survive reload"})
+print(90 in [it["number"] for it in take], len(take))
+PY
+check "$(python3 "$T/rc4g.py" "$B/todo-md")" "True 10
+True 10" \
+  "  ten newer expired closes leave the open duplicate among the judge's candidates; a busy repo leaves the expired one"
+
+# 4e. A branch forked from a local main ahead of origin's (`/finish --local`) owns only what it changed since that fork
+cat > "$T/rc4e.py" <<'PY'
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import todo_gate as g
+T = os.path.realpath(sys.argv[2])   # git prints a worktree's resolved path; a Mac's TMPDIR is under a link
+def sh(*a, cwd=None):
+    return subprocess.run(a, cwd=cwd, check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
+O, R = os.path.join(T, "lm-origin.git"), os.path.join(T, "lm-repo")
+sh("git", "init", "-q", "--bare", O)
+sh("git", "init", "-q", R)
+os.makedirs(os.path.join(R, "src"))
+for n in ("x.py", "y.py"):
+    open(os.path.join(R, "src", n), "w").write("a = 1\n")
+sh("git", "add", "-A", cwd=R); sh("git", "commit", "-qm", "base", cwd=R)
+sh("git", "remote", "add", "origin", O, cwd=R); sh("git", "push", "-q", "origin", "main", cwd=R); sh("git", "fetch", "-q", "origin", cwd=R)
+open(os.path.join(R, "src", "x.py"), "a").write("b = 2\n"); sh("git", "commit", "-qam", "X landed locally", cwd=R)
+sh("git", "checkout", "-qb", "claude/h/y", cwd=R)
+open(os.path.join(R, "src", "y.py"), "a").write("c = 3\n"); sh("git", "commit", "-qam", "Y's own change", cwd=R)
+class C:
+    @staticmethod
+    def git_checkout(p):
+        return R
+print(",".join(sorted(g.branch_context(C, R, R, "claude/h/y", cwd=R)["changed"])))
+# the loop's branch comes before the cwd's: run from worktree X for loop Y, the call judges Y
+sh("git", "checkout", "-q", "main", cwd=R)
+X = os.path.join(T, "lm-x")
+sh("git", "worktree", "add", "-q", X, "-b", "claude/h/x", cwd=R)
+open(os.path.join(X, "src", "x.py"), "a").write("d = 4\n"); sh("git", "commit", "-qam", "X's own change", cwd=X)
+ctx = g.branch_context(C, R, R, "claude/h/y", cwd=X)
+print("%s:%s" % (ctx["branch"], ",".join(sorted(ctx["changed"]))))
+# <repo> on another branch, a worktree or the main checkout: still the loop's; a loop id no branch has: <repo>'s own
+sh("git", "worktree", "add", "-q", os.path.join(T, "lm-y"), "claude/h/y", cwd=R)
+print(";".join("%s:%s" % (c["branch"], ",".join(sorted(c["changed"]))) for c in (
+    g.branch_context(C, X, R, "claude/h/y", cwd=X), g.branch_context(C, X, R, "round-1", cwd=X))))
+# a loop whose branch is gone is judged on none; a new file not yet added is the branch's change too
+print([g.branch_context(C, X, R, l, cwd=X)["branch"] for l in ("claude/h/gone", "finish:claude/h/gone")])
+open(os.path.join(X, "src", "new.py"), "w").write("n = 1\n")
+print(",".join(sorted(g.branch_context(C, X, R, None, cwd=X)["changed"])))
+os.remove(os.path.join(X, "src", "new.py"))
+# a worktree whose path ends in a space keeps it
+SP = os.path.join(T, "lm-sp ")
+sh("git", "worktree", "add", "-q", SP, "-b", "claude/h/sp", cwd=R)
+print(g._worktree_for_branch(R, "claude/h/sp") == SP)
+PY
+check "$(python3 "$T/rc4e.py" "$B/../lib" "$T")" "src/y.py
+claude/h/y:src/y.py
+claude/h/y:src/y.py;claude/h/x:src/x.py
+[None, None]
+src/new.py,src/x.py
+True" \
+  "  a branch forked from a local main ahead of origin's owns only its own files; the loop's branch beats the cwd's"
+
+# 5. Labels at the create: latent for class B; held for class A size m/l, Auto: no, or not reversible
+gh_reset
+python3 "$T/s1_helper.py" make k-b "src/untouched.py:1" B xs yes yes > "$T/lb1.json"
+python3 "$T/s1_helper.py" make k-am "src/code.py:1" A m yes yes > "$T/lb2.json"
+python3 "$T/s1_helper.py" make k-al "src/code.py:2" A l yes yes > "$T/lb3.json"
+python3 "$T/s1_helper.py" make k-ano "src/code.py:3" A s "no — live host" yes > "$T/lb4.json"
+python3 "$T/s1_helper.py" make k-arev "src/code.py:4" A xs yes unknown > "$T/lb5.json"
+python3 "$T/s1_helper.py" make k-alive "src/untouched.py:2" A xs yes yes > "$T/lb6.json"
+for jf in "$T/lb1.json" "$T/lb2.json" "$T/lb3.json" "$T/lb4.json" "$T/lb5.json" "$T/lb6.json"; do
+  (cd "$S1R" && "$TM" file --json "$jf" >/dev/null)
+done
+check "$(st24 '[I[str(n)]["labels"] for n in range(1, 7)]')" \
+  "[['bug', 'latent'], ['bug', 'held'], ['bug', 'held'], ['bug', 'held'], ['bug', 'held'], ['bug']]" \
+  "labels at create: class B latent; class A m/l, Auto: no, or Reversible != yes held; small takeable class A live"
+
+# 6. Drain of a judged entry (both bug-* and deferred df-*): sends and never judges again, even after worktree removal
+gh_reset ', "fail_create": 2'
+git -C "$S1R" worktree add -q "$T/s1-wt" -b "claude/host-a/2026-12-18-s1-wt" 2>/dev/null
+printf 'wt = 1\n' >> "$T/s1-wt/src/code.py"
+git -C "$T/s1-wt" commit -qam "wt edit"
+python3 - "$T/s1_helper.py" > "$T/wt_batch.json" <<'PY'
+import json, subprocess, sys
+h = sys.argv[1]
+f1 = json.loads(subprocess.check_output([sys.executable, h, "make", "k-wt-nh", "src/code.py:5", "A", "s", "yes", "yes", "brief"]))
+f2 = json.loads(subprocess.check_output([sys.executable, h, "make", "k-wt-b", "src/code.py:6", "B", "s", "yes", "yes"]))
+print(json.dumps([f1, f2]))
+PY
+(cd "$T/s1-wt" && "$TM" file --json "$T/wt_batch.json" >/dev/null); rc=$?
+check "$rc|$(issues_of)|$(nbug)" "0|0|2" "two judged entries wait in the outbox when GitHub refuses creates"
+git -C "$S1R" worktree remove --force "$T/s1-wt"
+out=$(cd "$S1R" && "$TM" drain); rc=$?
+check "$rc|$(issues_of)|$(st24 '[I["1"]["labels"], I["2"]["labels"], "Not here: brief" in I["1"]["body"]]')" \
+  "0|2|[['bug'], ['bug', 'latent'], True]" \
+  "  drain sends the judged entries with their labels and Not here line after the worktree is gone, never judging again"
+
+gh_reset; mkdir -p "$T/outbox"
+git -C "$S1R" worktree add -q "$T/s1-wt2" -b "claude/host-a/2026-12-18-s1-wt2" 2>/dev/null
+printf 'wt2 = 1\n' >> "$T/s1-wt2/src/code.py"
+git -C "$T/s1-wt2" commit -qam "wt2 edit"
+hold_lock 4
+(cd "$T/s1-wt2" && REGATTA_BUG_LOCK_WAIT=1 "$TM" file --json "$T/wt_batch.json" >/dev/null); rc=$?
+wait $lk
+git -C "$S1R" worktree remove --force "$T/s1-wt2"
+out=$(cd "$S1R" && "$TM" drain); drc=$?
+sum_wt=$(python3 "$T/s1_helper.py" summary "$B/../lib" s1repo)
+check "$rc|$drc|$(issues_of)|$(python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print(s["not_here"]["brief"], s["own_diff_b"])' "$sum_wt")" \
+  "3|0|2|1 1" \
+  "  a deferred df-* entry drained after its worktree is gone keeps its pre-judged labels and own-diff/not_here counts"
+
+# 7. The filing record: not_here by reason, own-diff class B, overflow comment-left findings, and exit-5 refusals
+gh_reset
+mkdir -p "$(cfg_own wharf)"; echo 2 > "$(cfg_own wharf/bug-file-max)"
+python3 - "$T/s1_helper.py" > "$T/rec_batch.json" <<'PY'
+import json, subprocess, sys
+h = sys.argv[1]
+mk = lambda *a: json.loads(subprocess.check_output([sys.executable, h, "make", *a]))
+print(json.dumps([
+    mk("r-host", "src/code.py:1", "A", "s", "yes", "yes", "host mac-a"),
+    mk("r-land", "src/code.py:2", "A", "s", "yes", "yes", "landed"),
+    mk("r-b-own", "src/code.py:3", "B", "s", "yes", "yes"),
+    mk("r-b-out", "src/untouched.py:3", "B", "s", "yes", "yes"),
+    mk("r-brief", "src/code.py:4", "A", "m", "yes", "yes", "brief"),
+]))
+PY
+out=$(cd "$S1R" && "$TM" file --json "$T/rec_batch.json" --loop "$BR"); rc=$?
+# re-run the same batch in the same loop to verify counts are not duplicated
+(cd "$S1R" && "$TM" file --json "$T/rec_batch.json" --loop "$BR" >/dev/null)
+python3 "$T/s1_helper.py" make r-refuse "src/code.py:9" A xs yes yes > "$T/f.json"
+(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" >/dev/null 2>&1); rrc=$?
+sum_rec=$(python3 "$T/s1_helper.py" summary "$B/../lib" s1repo)
+check "$rc|$rrc|$(python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print(s["not_here"]["host"], s["not_here"]["landed"], s["not_here"]["brief"], s["own_diff_b"], s["comment_left"], len(s["refusals"]), s["refusals"][0]["key"], s["refusals"][0]["path"])' "$sum_rec")" \
+  "0|5|1 1 1 1 3 1 r-refuse src/code.py" \
+  "filing record counts not_here by reason, own-diff class B (ignoring outside-diff B), comment-left findings and exit-5 refusals once"
+rm -f "$(cfg_own wharf/bug-file-max)"
+# 7b. No --loop retries and failed key searches never double-count or pre-count unfiled findings
+gh_reset
+mkdir -p "$(cfg_own wharf)"; echo 3 > "$(cfg_own wharf/bug-file-max)"
+python3 - "$T/s1_helper.py" > "$T/noloop_batch.json" <<'PY'
+import json, subprocess, sys
+h = sys.argv[1]
+mk = lambda *a: json.loads(subprocess.check_output([sys.executable, h, "make", *a]))
+print(json.dumps([mk("nl-%d" % i, "src/code.py:%d" % i, "B", "s", "yes", "yes") for i in (1, 2, 3, 4)]))
+PY
+(cd "$S1R" && "$TM" file --json "$T/noloop_batch.json" >/dev/null); nl1=$?
+(cd "$S1R" && "$TM" file --json "$T/noloop_batch.json" >/dev/null); nl2=$?
+sum_nl=$(python3 "$T/s1_helper.py" summary "$B/../lib" s1repo)
+check "$nl1|$nl2|$(python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print(s["own_diff_b"], s["comment_left"])' "$sum_nl")" \
+  "0|0|4 1" \
+  "  retrying a 4-item own-diff class B batch without --loop does not double-count own_diff_b or comment_left"
+rm -f "$(cfg_own wharf/bug-file-max)"
+gh_reset ', "fail_search": 1'
+python3 "$T/s1_helper.py" make nl-wait "src/code.py:9" B s yes yes > "$T/f.json"
+(cd "$S1R" && "$TM" file --json "$T/f.json" >/dev/null); wrc=$?
+sum_w0=$(python3 "$T/s1_helper.py" summary "$B/../lib" s1repo)
+(cd "$S1R" && "$TM" drain >/dev/null); wdrc=$?
+(cd "$S1R" && "$TM" file --json "$T/f.json" >/dev/null); wrc2=$?
+sum_w1=$(python3 "$T/s1_helper.py" summary "$B/../lib" s1repo)
+gh_reset ', "fail_search": 1'
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 s1repo "src/untouched.py:1" "taken key" A s yes yes open 1 ""
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["repos"]["synthetic/logbook"]["issues"]["1"]["title"]="s1repo: taken [nl-col]"; json.dump(d,open(sys.argv[1],"w"))' "$T/gh.json"
+python3 "$T/s1_helper.py" make nl-col "src/code.py:11" B s yes yes > "$T/f.json"
+(cd "$S1R" && "$TM" file --json "$T/f.json" >/dev/null); crc=$?
+(cd "$S1R" && "$TM" drain >/dev/null); cdrc=$?
+sum_w2=$(python3 "$T/s1_helper.py" summary "$B/../lib" s1repo)
+check "$wrc|$wdrc|$wrc2|$crc|$cdrc|$(python3 -c 'import json,sys; a,b,c=[json.loads(x)["own_diff_b"] for x in sys.argv[1:4]]; print(a,b,c)' "$sum_w0" "$sum_w1" "$sum_w2")" \
+  "0|0|0|0|3|0 1 0" \
+  "  an untried finding waiting on key_hits logs own_diff_b only once drain clears its key, and 0 on a key collision"
+
+# 7c. A finding its loop filed is never judged again, though a fix since touched its file; a drain whose telemetry row does
+# not write leaves the key uncounted; a confidential repo's rows stay in its own git dir
+gh_reset
+python3 "$T/s1_helper.py" make rs-one "src/later.py:1" A s yes yes > "$T/f.json"
+(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" >/dev/null); rs1=$?
+printf 'l = 1\n' > "$S1R/src/later.py"; git -C "$S1R" add -A; git -C "$S1R" commit -qm "a fix touches it"
+out=$(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" 2>&1); rs2=$?
+check "$rs1|$rs2|$(issues_of)" "0|0|1" "a finding the loop filed is not refused when a later commit of the loop touches its file"
+has "$out" "filed already this loop: [rs-one]" "  answered from the loop's record"
+git -C "$S1R" reset -q --hard HEAD~1
+gh_reset ', "fail_search": 1'
+python3 "$T/s1_helper.py" make nw-one "src/code.py:9" B s yes yes > "$T/f.json"
+(cd "$S1R" && "$TM" file --json "$T/f.json" --loop "$BR" >/dev/null)
+mkdir "$T/filings-dir"
+out=$(cd "$S1R" && REGATTA_BUG_FILINGS="$T/filings-dir" "$TM" drain 2>&1)
+check "$(issues_of)|$(grep -l nw-one "$H/.local/state/regatta/bug-loops"/*.json | xargs python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("counted"))')" \
+  "1|None" "a drained filing whose telemetry row does not write is filed, its key left uncounted"
+has "$out" "did not write" "  said"
+rmdir "$T/filings-dir"
+gh_reset
+git -C "$P/sec" checkout -qb claude/h/hidden && mkdir -p "$P/sec/src" && printf 'x = 1\n' > "$P/sec/src/code.py"
+git -C "$P/sec" add -A; git -C "$P/sec" commit -qm "hidden work"
+python3 "$T/s1_helper.py" make k-hidden "src/code.py:1" A s yes yes > "$T/f.json"
+(cd "$P/sec" && "$TM" file --json "$T/f.json" >/dev/null 2>&1); rc=$?
+check "$rc|$([ -e "$H/.local/state/regatta/bug-filings.jsonl" ] && echo shared)|$(grep -c k-hidden "$P/sec/.git/claude/bug-filings.jsonl")" "5||1" \
+  "a confidential repo's refusal is recorded in its own git dir, never in the host's shared file"
+
+# 8. Seen again state restoration and 30-day expired search (R9)
+unset GATE_TODO_SAME_PROVIDER
+# 8a. An expired takeable class A bug (closed 10 days ago, with expired and latent) reopens and goes live
+s24
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" A s yes yes closed 10 "latent,expired"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-reopen-live "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'I["1"]["state"]')|$(st24 'I["1"]["labels"]')|$(st24 'len(I["1"]["comments"])')" \
+  "0|1|open|['bug']|1" \
+  "Seen again on an expired takeable class A bug reopens it and puts it back live (expired and latent removed)"
+# 8b. An open latent takeable class A bug (moved by the valve) goes back live on Seen again
+s24
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" A xs yes yes open 12 "latent"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-valve-live "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'I["1"]["state"]')|$(st24 'I["1"]["labels"]')" "0|open|['bug']" \
+  "  an open takeable class A bug that the valve made latent goes back live on Seen again"
+# 8c. A class B Seen again stays latent, clock reset (both open latent and closed expired)
+s24
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" B s yes yes open 12 "latent"
+old_up=$(st24 'I["1"]["updated_at"]')
+echo '{"1": "same"}' > "$T/judge.json"
+python3 "$T/s1_helper.py" make k-b-seen "bin/cache.py:40" B s yes yes - "stale entries survive a reload" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'I["1"]["state"]')|$(st24 'I["1"]["labels"]')|$(st24 'I["1"]["updated_at"] > "'"$old_up"'" and "Seen: 20" in I["1"]["comments"][0]["body"]')" \
+  "0|open|['bug', 'latent']|True" \
+  "  a class B Seen again stays latent with its clock reset (updated_at advanced and Seen timestamp recorded)"
+s24
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/other.py:5" "stale entries reload" B s yes yes closed 8 "expired"
+echo '{"1": "same"}' > "$T/judge.json"
+python3 "$T/s1_helper.py" make k-b-exp "bin/cache.py:40" B s yes yes - "stale entries survive a reload" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'I["1"]["state"]')|$(st24 'I["1"]["labels"]')" "0|open|['bug', 'latent']" \
+  "  an expired class B bug found by the widened title search reopens into latent, clock reset"
+# 8d. An expired held bug seen again comes back held (both by m/l head and by existing held label)
+s24
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" A m yes yes closed 20 "expired"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-held-exp "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'I["1"]["state"]')|$(st24 'I["1"]["labels"]')" "0|open|['bug', 'held']" \
+  "  an expired held bug (size m) seen again reopens and comes back held, never live"
+s24
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" A s yes yes closed 15 "held,expired"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-desk-held "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'I["1"]["state"]')|$(st24 'I["1"]["labels"]')" "0|open|['bug', 'held']" \
+  "  an expired bug carrying the desk's held label comes back held even when its head is size s"
+# 8e. Expired past 30 days is ignored; a transient PATCH failure during restore finishes cleanly on drain
+s24
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" A s yes yes closed 40 "expired"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-old-exp "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'len(I)')|$(st24 'I["1"]["state"]')|$(wc -c < "$T/judge.log" | tr -d ' ')" "0|2|closed|0" \
+  "  an expired close older than 30 days is outside the widened search: filed as a new issue"
+s24 ', "fail_patch_issue": 1'
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" A s yes yes closed 5 "latent,expired"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-patch-retry "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'I["1"]["state"]')|$(st24 'len(I["1"]["comments"])')|$(outbox24 bug)" "0|closed|1|1" \
+  "  a failed reopen PATCH leaves the entry in the outbox after posting the comment once"
+out=$(cd "$P/open" && "$TM" drain); drc=$?
+check "$drc|$(st24 'I["1"]["state"]')|$(st24 'I["1"]["labels"]')|$(st24 'len(I["1"]["comments"])')|$(outbox24 bug)" \
+  "0|open|['bug']|1|0" \
+  "  drain finishes reopening and unlabelling without posting a second Seen again comment"
+# 8e2. A Seen again posted while its reopen failed: a person who closes the bug as fixed meanwhile keeps it closed, and a
+# reopen refused for good (no rights) leaves the state as it is, the entry finished (build review fix round 1)
+s24 ', "fail_patch_issue": 1'
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" A s yes yes closed 5 "latent,expired"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-patch-fixed "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+has "$out" "seen again: [k-patch-fixed]" "  a Seen again whose reopen failed reads as posted, its restore waiting"
+setst 'i=d["repos"]["synthetic/logbook"]["issues"]["1"]; i["state_reason"]="completed"'
+out=$(cd "$P/open" && "$TM" drain); drc=$?
+check "$rc|$drc|$(st24 'I["1"]["state"]')|$(st24 'len(I["1"]["comments"])')|$(outbox24 bug)" "0|0|closed|1|0" \
+  "  a bug closed as fixed after its Seen again posted stays closed, \`expired\` left on it: the retry never reopens it"
+s24 ', "fail_labels": 1'
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" B s yes yes closed 5 "latent,expired"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-held-between "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+setst 'i=d["repos"]["synthetic/logbook"]["issues"]["1"]; i["labels"]=i["labels"]+["held"]'
+out=$(cd "$P/open" && "$TM" drain); drc=$?
+check "$rc|$drc|$(st24 'I["1"]["state"]')|$(st24 'sorted(I["1"]["labels"])')|$(outbox24 bug)" "0|0|open|['bug', 'held']|0" \
+  "  a held label added between two drains wins: the retry restores it held, never latent"
+s24 ', "fail_patch_issue": 1'
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" B s yes yes closed 5 "latent,expired"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-hand-open "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+setst 'i=d["repos"]["synthetic/logbook"]["issues"]["1"]; i["state"]="open"; i["labels"]=["bug"]'
+out=$(cd "$P/open" && "$TM" drain); drc=$?
+check "$rc|$drc|$(st24 'I["1"]["state"]')|$(st24 'I["1"]["labels"]')|$(outbox24 bug)" "0|0|open|['bug']|0" \
+  "  a bug a person reopened and relabelled between two drains keeps the labels the person set"
+# 8e3. A close made after a retry's own read is a person's, and stands: after a reopen whose label add failed, after a
+# reopen whose answer was lost (the close's time moved, the reopen never seen to land), and on a bug another entry reopened
+person_close='import datetime as dt; i=d["repos"]["synthetic/logbook"]["issues"]["1"]; i.update(state="closed", state_reason="not_planned", closed_at=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))'
+for pc in "fail_labels closed latent,expired" "fail_patch_issue closed latent,expired" "fail_labels open expired"; do
+  # shellcheck disable=SC2086 # three words, on purpose
+  set -- $pc
+  s24 ", \"$1\": 1"
+  python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" A m yes yes "$2" 5 "$3"
+  echo '{"1": "same"}' > "$T/judge.json"
+  fnd k-person-close "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+  (cd "$P/open" && "$TM" file --json "$T/f.json" >/dev/null); rc=$?
+  left=$(outbox24 bug); setst "$person_close"
+  (cd "$P/open" && "$TM" drain >/dev/null); drc=$?
+  check "$rc|$left|$drc|$(st24 'I["1"]["state"]')|$(st24 'len(I["1"]["comments"])')|$(outbox24 bug)" "0|1|0|closed|1|0" \
+    "  a person's not-planned close between two drains stands, \`expired\` still on it ($1, read $2)"
+done
+s24
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" B s yes yes open 2 "latent"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-rec-expired "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+(cd "$P/open" && "$TM" file --json "$T/f.json" >/dev/null); rc1=$?
+setst 'i=d["repos"]["synthetic/logbook"]["issues"]["1"]; i["state"]="closed"; i["state_reason"]="not_planned"; i["labels"]=i["labels"]+["expired"]'
+(cd "$P/open" && "$TM" file --json "$T/f.json" >/dev/null); rc2=$?
+check "$rc1|$rc2|$(st24 'I["1"]["state"]')|$(st24 'sorted(I["1"]["labels"])')|$(st24 'len(I["1"]["comments"])')" \
+  "0|0|open|['bug', 'latent']|1" \
+  "  a recorded re-filing whose bug the desk expired since reopens it latent, with no second comment"
+# filed again days later: the comment there takes the new sighting's time, the bug's clock reset, with no second comment
+s24
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" B s yes yes open 2 "latent"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-restamp "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+(cd "$P/open" && "$TM" file --json "$T/f.json" --loop RS1 >/dev/null)
+setst 'import re; c=d["repos"]["synthetic/logbook"]["issues"]["1"]["comments"][0]; c["body"]=re.sub(r"Seen: 20\S+", "Seen: 2026-01-01T00:00:00Z", c["body"])'
+(cd "$P/open" && "$TM" file --json "$T/f.json" --loop RS2 >/dev/null); rc=$?
+check "$rc|$(st24 'len(I["1"]["comments"])')|$(st24 '"Seen: 20" in I["1"]["comments"][0]["body"] and "Seen: 2026-01-01" not in I["1"]["comments"][0]["body"]')" \
+  "0|1|True" "  a finding filed again in a later loop renews the Seen time in its one comment"
+# a bug closed again before the comment ever posted is a person's close too: the finding is filed as an issue of its own
+s24 ', "fail_comment": 1'
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" A m yes yes closed 5 "expired"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-unposted "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+(cd "$P/open" && "$TM" file --json "$T/f.json" >/dev/null); setst "$person_close"
+(cd "$P/open" && "$TM" drain >/dev/null); (cd "$P/open" && "$TM" drain >/dev/null)
+check "$(st24 'I["1"]["state"]')|$(st24 'len(I["1"]["comments"])')|$(st24 'len(I)')|$(outbox24 bug)" "closed|0|2|0" \
+  "  a person's close before the comment posted stands, and the finding is filed as its own issue"
+# the same key again on a bug closed as expired: its own words reopen it unjudged, other words by the judge's \`same\`;
+# a \`different\` keeps the key refused
+for how in own same different; do
+  s24
+  fnd k-return "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+  (cd "$P/open" && "$TM" file --json "$T/f.json" --loop KR1 >/dev/null)
+  setst "$person_close; i[\"labels\"]=[\"bug\",\"expired\"]"
+  : > "$T/judge.log"
+  [ "$how" = own ] || { fnd k-return "a reload leaves old cache rows behind" "bin/other.py:7" > "$T/f.json"; printf '{"1": "%s"}' "$how" > "$T/judge.json"; }
+  out=$(cd "$P/open" && "$TM" file --json "$T/f.json" --loop KR2 2>&1); rc=$?
+  case $how in different) want="3|closed|0|1"; hasnt "$out" "a new issue" "  a key kept is said once, never as a new issue";; *) want="0|open|1|1";; esac
+  check "$rc|$(st24 'I["1"]["state"]')|$(st24 'len(I["1"]["comments"])')|$(st24 'len(I)')" "$want" \
+    "  an expired bug's own key found again ($how)"
+done
+# its own words need no judge: the row off, or a key search that failed (the drain's to send), still reopens it; a
+# comment that never posted before a person's close holds the entry for a person, never `filed as` the closed bug
+returned() {   # returned <stub keys>: #1 filed as k-return, then closed as expired, the stub told to fail as asked
+  s24
+  fnd k-return "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+  (cd "$P/open" && "$TM" file --json "$T/f.json" --loop KR1 >/dev/null)
+  setst "$person_close; i[\"labels\"]=[\"bug\",\"expired\"]; d.update($1)"
+}
+returned '{}'
+out=$(cd "$P/open" && GATE_TODO_SAME_PROVIDER=off "$TM" file --json "$T/f.json" --loop KR2 2>&1); rc=$?
+check "$rc|$(st24 'I["1"]["state"]')|$(st24 'len(I["1"]["comments"])')|$(st24 'len(I)')" "0|open|1|1" \
+  "  its own words reopen it with the judge's row off"
+returned '{"fail_search": 2}'
+(cd "$P/open" && "$TM" file --json "$T/f.json" --loop KR2 >/dev/null 2>&1)
+check "$(st24 'I["1"]["state"]')|$(outbox24 bug)" "closed|1" "  two failed key searches leave it waiting"
+(cd "$P/open" && "$TM" drain >/dev/null)
+check "$(st24 'I["1"]["state"]')|$(st24 'len(I["1"]["comments"])')|$(st24 'len(I)')|$(outbox24 bug)" "open|1|1|0" \
+  "  and the drain reopens it, never \`filed as\` a closed bug"
+returned '{"fail_comment": 1}'
+(cd "$P/open" && "$TM" file --json "$T/f.json" --loop KR2 >/dev/null 2>&1)
+setst 'd["repos"]["synthetic/logbook"]["issues"]["1"]["closed_at"]="2026-12-30T00:00:00Z"'
+(cd "$P/open" && "$TM" drain >/dev/null); out=$(cd "$P/open" && "$TM" drain 2>&1)
+check "$(st24 'I["1"]["state"]')|$(st24 'len(I)')|$(outbox24 bug)" "closed|1|1" \
+  "  a person's close before its comment posted holds the entry for a person"
+has "$out" "its own bug, closed" "  said"
+setst 'd["repos"]["synthetic/logbook"]["issues"]["1"].update(state="open", closed_at=None, state_reason="reopened")'
+out=$(cd "$P/open" && "$TM" drain); rc=$?
+check "$rc|$(st24 'I["1"]["state"]')|$(st24 'len(I)')|$(outbox24 bug)" "0|open|1|0" \
+  "  until that person reopens it: the next drain settles the entry on it"
+# another open bug the judge calls the same takes the sighting, though an expired one holds the key
+returned '{}'
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 5 open "bin/other.py:7" "old cache rows" A s yes yes open 2 ""
+fnd k-return "a reload leaves old cache rows behind" "bin/other.py:7" > "$T/f.json"; echo '{"5": "same"}' > "$T/judge.json"
+(cd "$P/open" && "$TM" file --json "$T/f.json" --loop KR2 >/dev/null 2>&1); rc=$?
+check "$rc|$(st24 'I["1"]["state"]')|$(st24 'len(I["5"]["comments"])')|$(st24 'len(I)')" "0|closed|1|2" \
+  "  a sighting the judge sends to another open bug is posted there, never refused for its key"
+# an open latent bug found again by its own words goes back to its state, once it is a day old
+for age in 0 3; do
+  s24
+  fnd k-lat "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+  (cd "$P/open" && "$TM" file --json "$T/f.json" --loop KL1 >/dev/null)
+  setst "import datetime as dt; i=d[\"repos\"][\"synthetic/logbook\"][\"issues\"][\"1\"]; i[\"labels\"]=[\"bug\",\"latent\"]; i[\"created_at\"]=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(days=$age)).strftime(\"%Y-%m-%dT%H:%M:%SZ\")"
+  (cd "$P/open" && "$TM" file --json "$T/f.json" --loop KL2 >/dev/null)
+  case $age in 0) want="['bug', 'latent']|0";; *) want="['bug']|1";; esac
+  check "$(st24 'I["1"]["labels"]')|$(st24 'len(I["1"]["comments"])')" "$want" "  a latent bug's own words again, $age day(s) after it was filed"
+done
+# a comment GitHub never lets this login edit holds neither the reopen nor the entry
+s24
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" B s yes yes open 2 "latent"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-noedit "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+(cd "$P/open" && "$TM" file --json "$T/f.json" --loop NE1 >/dev/null)
+setst "$person_close; i[\"labels\"]=[\"bug\",\"latent\",\"expired\"]; d[\"deny_comment_edit\"]=1"
+(cd "$P/open" && "$TM" file --json "$T/f.json" --loop NE2 >/dev/null)
+check "$(st24 'I["1"]["state"]')|$(st24 'sorted(I["1"]["labels"])')|$(st24 'len(I["1"]["comments"])')|$(outbox24 bug)" \
+  "open|['bug', 'latent']|1|1" "  a re-filing whose comment edit answers a bare 403 reopens the bug and is tried again"
+python3 - "$T/outbox" <<'PY'
+import glob, json, sys
+for p in glob.glob(sys.argv[1] + "/*"):
+    e = json.load(open(p))
+    e["refused_at"] -= 90000
+    json.dump(e, open(p, "w"))
+PY
+out=$(cd "$P/open" && "$TM" drain); rc=$?
+check "$rc|$(outbox24 bug)" "0|0" "  and let go once that has lasted a day"
+has "$out" "keeps its old time" "  said"
+# the same 403 lifted, a rate limit's: the drain moves the time. A latent bug's own words, no record on this host, too
+for own in 0 1; do
+  s24
+  python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" B s yes yes open 2 "latent"
+  echo '{"1": "same"}' > "$T/judge.json"
+  fnd k-rate "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+  if [ "$own" = 1 ]; then
+    setst 'd["repos"]["synthetic/logbook"]["issues"].pop("1")'
+    (cd "$P/open" && "$TM" file --json "$T/f.json" --loop RL0 >/dev/null)
+    setst 'import datetime as dt; [i.update(labels=["bug","latent"], created_at=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")) for i in d["repos"]["synthetic/logbook"]["issues"].values()]'
+  fi
+  (cd "$P/open" && "$TM" file --json "$T/f.json" --loop RL1 >/dev/null)
+  [ "$own" = 0 ] || rm -rf "$H/.local/state/regatta/bug-seen"
+  setst 'import re; d["deny_comment_edit"]=1; [i.update(labels=["bug","latent"]) for i in d["repos"]["synthetic/logbook"]["issues"].values()]; [c.update(body=re.sub(r"Seen: \S+", "Seen: 2020-01-01T00:00:00Z", c["body"])) for i in d["repos"]["synthetic/logbook"]["issues"].values() for c in i["comments"]]'
+  (cd "$P/open" && "$TM" file --json "$T/f.json" --loop RL2 >/dev/null 2>&1)
+  setst 'd.pop("deny_comment_edit")'
+  (cd "$P/open" && "$TM" drain >/dev/null)
+  check "$(grep -c 'Seen: 2020' "$T/gh.json")|$(st24 'sum(len(i["comments"]) for i in I.values())')|$(outbox24 bug)" "0|1|0" \
+    "  a sighting whose edit was refused once moves the time at the drain (own words: $own)"
+done
+s24 ', "deny_patch_issue": 1'
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "bin/cache.py:12" "stale entries reload" A s yes yes closed 5 "latent,expired"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-patch-denied "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc=$?
+check "$rc|$(st24 'I["1"]["state"]')|$(st24 'len(I["1"]["comments"])')|$(outbox24 bug)" "0|closed|1|1" \
+  "  a reopen refused for good (HTTP 403) leaves the bug closed and the finding waiting as an issue of its own"
+has "$out" "its reopen was refused" "  naming the reopen it could not make"
+out=$(cd "$P/open" && "$TM" drain); drc=$?
+check "$drc|$(st24 'len(I)')|$(st24 'I["1"]["state"]')|$(outbox24 bug)" "0|2|closed|0" \
+  "  the next drain files it as a new issue, so the defect is never left on a closed bug alone"
+# 8f. 100+ historical closed fixed bugs never crowd out open or 30-day expired duplicates in /search/issues
+s24
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "modules/helm/bin/ask:10" "stale entries survive reload cache" A s yes yes open 2 ""
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 2 open "modules/helm/bin/ask:20" "stale entries survive reload cache" A s yes yes closed 4 "expired"
+python3 "$T/s1_helper.py" seed_bulk_fixed "$T/gh.json" open 3 105 "stale entries survive reload cache"
+echo '{"1": "same"}' > "$T/judge.json"
+fnd k-crowd-file "stale entries survive a reload in cache" "modules/wharf/bin/todo-md:1900" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc_cf=$?
+cands_cf="$(grep -c '^c[0-9]*: #1 ' "$T/judge.log" | tr -d ' ')|$(grep -c '^c[0-9]*: #2 ' "$T/judge.log" | tr -d ' ')"
+s24
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 open "modules/helm/bin/ask:10" "stale entries survive reload cache" A s yes yes open 2 ""
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 2 open "modules/helm/bin/ask:20" "stale entries survive reload cache" A s yes yes closed 4 "expired"
+python3 "$T/s1_helper.py" seed_bulk_fixed "$T/gh.json" open 3 105 "stale entries survive reload cache"
+echo '{"2": "same"}' > "$T/judge.json"
+fnd k-crowd-nof "stale entries survive a reload in cache" "todo-md limit" > "$T/f.json"
+out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); rc_cn=$?
+cands_cn="$(grep -c '^c[0-9]*: #1 ' "$T/judge.log" | tr -d ' ')|$(grep -c '^c[0-9]*: #2 ' "$T/judge.log" | tr -d ' ')|$(grep -c 'labels=bug' "$T/calls" | tr -d ' ')"
+check "$rc_cf|$cands_cf|$rc_cn|$cands_cn|$(st24 'I["2"]["state"]')" "0|1|1|0|1|1|0|open" \
+  "  105 closed fixed bugs never crowd out open #1 or 4-day expired #2 across different-file and fileless Where values"
+# 8g. Retrying an own-diff class B Seen again filing without --loop counts own_diff_b once
+gh_reset
+python3 "$T/s1_helper.py" seed_s1 "$T/gh.json" 1 s1repo "src/code.py:12" "stale entries reload" B s yes yes open 2 "latent"
+echo '{"1": "same"}' > "$T/judge.json"
+python3 "$T/s1_helper.py" make nl-seen "src/code.py:40" B s yes yes - "stale entries survive a reload" > "$T/f.json"
+(cd "$S1R" && "$TM" file --json "$T/f.json" >/dev/null); sr1=$?
+(cd "$S1R" && "$TM" file --json "$T/f.json" >/dev/null); sr2=$?
+sum_sr=$(python3 "$T/s1_helper.py" summary "$B/../lib" s1repo)
+check "$sr1|$sr2|$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["own_diff_b"])' "$sum_sr")|$(st24 'len(I["1"]["comments"])')" \
+  "0|0|1|1" \
+  "  retrying an own-diff class B Seen again filing without --loop logs own_diff_b once"
+# 8h. The same Seen again filed again under another loop while the key search fails: recorded once, counted once
+setst 'd["fail_search"]=1'
+(cd "$S1R" && "$TM" file --json "$T/f.json" --loop L8h >/dev/null); sr3=$?
+"$TM" drain >/dev/null
+sum_sr=$(python3 "$T/s1_helper.py" summary "$B/../lib" s1repo)
+check "$sr3|$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["own_diff_b"])' "$sum_sr")|$(st24 'len(I)')|$(st24 'len(I["1"]["comments"])')" "0|1|1|1" \
+  "  a recorded Seen again filed under another loop while the key search fails carries no second own_diff_b and opens no issue"
+
+cp "$T/repos.good" "$T/repos.json"
 export GATE_TODO_SAME_PROVIDER=off
 fi
 
