@@ -4,9 +4,10 @@
     review-gate plan  [--base main] [--principal] [--json]
         Which reviews this branch gets: counts inserted code and test lines in `git diff base...HEAD` and
         reads the week's plan usage, then names the agents and the `/code-review` level.
-    review-gate merge --reviewer FILE --code-review FILE [--repo DIR] [--base main] [--phase build|finish] [--readers JSON] [--principal] [--no-model] [--no-shadow]
+    review-gate merge --reviewer FILE --code-review FILE [--repo DIR] [--base main] [--phase build|finish|attended] [--readers JSON] [--principal] [--no-model] [--no-shadow]
         One de-duplicated, severity-sorted list from the two reports. Prints Markdown. --phase marks the
-        log line as a build round's (dispatch's build prompt) or the landing's (/finish), so a reader of
+        log line as a build round's (dispatch's build prompt), the landing's (/finish) or an attended loop's
+        (build-review start: a person's session before /finish, routed as a build's), so a reader of
         review-gate.jsonl tells them apart without guessing from times (docs/finish-second-review-2026-11-02.md, 2026-11-02);
         --principal (as plan took it) stamps the principal road on the line.
     review-gate limit wharf/review-tiers [--project P] [--translated]
@@ -1258,6 +1259,9 @@ def _safe_providers() -> tuple:
     return out[0], out[1]
 
 
+PHASES = ("build", "finish", "attended")   # who asks for a review: build-review's LOOP_PHASES
+
+
 def stamp(repo, base, head="HEAD", phase="finish", skipped=False, principal=False):
     """The stamps a record carries for trim (overhead-roi S1, work-sizing S3): both pairs (`planned_pair`,
     `actual_pair`), the active `band` and `band_version` beside D2-A's `split_band`, the `review_road` (PRINCIPAL: the
@@ -1582,7 +1586,7 @@ def _decision_road(repo: object, base: str, counts: object, road: dict, gated: o
     if lane_name in ("small", "docs") and counts is not None and size_split.within_cap(counts[0], counts[1], one) \
             and rev["agent"] and not by:
         cr["agent"] = None
-    if lane_name == "docs" and phase == "build":
+    if lane_name == "docs" and phase == "build":   # an attended loop keeps its reviewer: nothing re-reads its prose
         rev["agent"] = cr["agent"] = None
     why = ("skipped" if skipped_flag else "unread" if unread else "principal" if by else "floor" if path_top
            else "gated" if (gated or road.get("judge")) else "docs" if lane_name == "docs" else "size")
@@ -2611,7 +2615,7 @@ def main():
     p.add_argument("--repo", default=os.getcwd())
     p.add_argument("--json", action="store_true")
     p.add_argument("--principal", action="store_true", help="a principal build: the top tier at any size, held through a tight week")
-    p.add_argument("--phase", choices=("build", "finish"), default="finish", help="who asks: a build round's route reads no finish ceiling")
+    p.add_argument("--phase", choices=PHASES, default="finish", help="who asks: a build round's route reads no finish ceiling")
     m = sub.add_parser("merge")
     m.add_argument("--reviewer", required=True)
     m.add_argument("--code-review", required=True)
@@ -2619,7 +2623,7 @@ def main():
     m.add_argument("--no-model", action="store_true")
     m.add_argument("--no-shadow", action="store_true")
     m.add_argument("--base", default="main")
-    m.add_argument("--phase", choices=("build", "finish"))
+    m.add_argument("--phase", choices=PHASES)
     m.add_argument("--principal", action="store_true", help="the review plan --principal planned: its review_road stamp")
     m.add_argument("--readers", default=None)
     k = sub.add_parser("skipped")

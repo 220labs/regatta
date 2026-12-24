@@ -183,6 +183,13 @@ existing evidence transport remains available.
 The loop's text is one template, `lib/review-loop.md`. Dispatch puts what `build-review prompt WORKTREE --mode build`
 prints in a build's prompt, handing its own values over as JSON on stdin, and starts no run where that fails.
 
+A person's own session can run the same loop before `/finish`, as the phase `attended`
+(docs/attended-review-split-2026-12-22.md S11). `build-review start CHECKOUT` opens it against the repo's main, and
+refuses, saying why, an unattended caller, a landing, a checkout another session is at work in, an origin that is not
+the registry's `owner_account`'s, and a branch with nothing past main. Then `round`, `narrow`, `cap`, `end` and `show`
+take `--phase attended`, as review-gate's `plan` and `merge` do. The loop ends `clean` or stays open, and `/finish`
+reviews the branch either way. No skill or prompt runs it yet.
+
 Each build loop's end saves `coverage` in its worktree record and durable log: `version: 1`,
 `covered`, `why`, `at` (epoch seconds), `tip`, `base`, `base_tip`, `reviewed`, `code_hash` (the
 whitespace-sensitive code diff hash). `preparation` carries the raw backup and prepared tip/base

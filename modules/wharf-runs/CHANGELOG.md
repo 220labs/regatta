@@ -88,6 +88,13 @@
   their build host until S5.
 - An unattended landing may run wharf's `todo-md touched`, the read `/finish` takes its `Covers:` lines from (issue-loop
   S27).
+- attended-review-split S11 (2026-12-24, docs/attended-review-split-2026-12-22.md): `build-review start <checkout>` opens
+  a review loop a person's own session runs before `/finish`, and `round`, `narrow`, `cap`, `end` and `show` take
+  `--phase attended` for it. Its record is its own (`build-review-attended.json`), so it touches no build's record,
+  brief or origin intent, and its clean end ends no step. `compare` leaves these loops out, and `covers` does not credit
+  them yet. Every command a round prints now names its loop's phase, a finish's after an armed hit too. A repo whose main
+  (its workflow file's, else `main`) resolves neither on origin nor locally is read against the branch `origin/HEAD` names
+  (`tests/test_attended_loop.py`).
 - attended-review-split S10 (2026-12-24, docs/attended-review-split-2026-12-22.md): the build review loop's text is one
   template, `lib/review-loop.md`. Dispatch reads it through `build-review prompt <worktree> --mode build`, byte for byte
   the paragraph it held itself, and hands the run back where the text does not come (`tests/test_review_loop.py`).

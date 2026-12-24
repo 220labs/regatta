@@ -4845,8 +4845,8 @@ def gate_records(c):
                 continue  # written before S-E (2026-10-05): no size, no models
             if "error" in d["models"]:
                 continue  # transcripts unreadable: who built it is unknown, so it joins neither group
-            if d.get("phase") == "build":
-                continue  # a build round's own review (build-review): the rate is the landing's gate (docs/finish-second-review-2026-11-02.md)
+            if d.get("phase") in ("build", "attended"):
+                continue  # a build's or an attended loop's own review: the rate is the landing's gate (docs/finish-second-review-2026-11-02.md)
             k = (d.get("project") or project_of(d.get("repo")), d.get("branch"))
             if k not in last or (d.get("ts") or "") >= (last[k].get("ts") or ""):
                 last[k] = d
@@ -5326,7 +5326,9 @@ def _red_nightlies(repo, first, last):
 
 
 def review_economy(c, rows, first, last):
-    """The weekly review-economy signal for `usage-report numbers` (docs/review-economy-2026-11-10.md S3)."""
+    """The weekly review-economy signal for `usage-report numbers` (docs/review-economy-2026-11-10.md S3). The escapes,
+    classes and spend pool every loop, those of a person's session too (phase `attended`, counted in `attended_loops`);
+    the caps are a finish's and a build's alone."""
     tz = c["tz_now"].tzinfo or dt.timezone.utc
     since_ts = dt.datetime.fromisoformat(first).replace(tzinfo=tz).timestamp()
     until_ts = (dt.datetime.fromisoformat(last).replace(tzinfo=tz) + dt.timedelta(days=1)).timestamp()
@@ -5383,6 +5385,7 @@ def review_economy(c, rows, first, last):
 
     finish_recs = [d for d in win_recs if d.get("phase") == "finish"]
     build_recs = [d for d in win_recs if (d.get("phase") or "build") == "build"]
+    attended_loops = sum(1 for d in win_recs if d.get("phase") == "attended")
     finish_caps = sum(1 for d in finish_recs if d.get("outcome") == "cap")
     finish_loops = len(finish_recs)
     fixed_at_cap = sum(1 for d in finish_recs if d.get("outcome") == "fixed-at-cap")
@@ -5438,6 +5441,7 @@ def review_economy(c, rows, first, last):
                             "measured": traps_measured},
             "nightlies": nightlies,
         },
+        "attended_loops": attended_loops,
         "a_by_round": {"r1": a_r1, "r2": a_r2, "r3+": a_r3, "total": a_r1 + a_r2 + a_r3},
         "caps": {
             "finish_caps": finish_caps, "finish_loops": finish_loops,
@@ -5484,7 +5488,10 @@ def review_economy_line(rev):
            f"{cp.get('checked', 0)} checked to clean" if cp.get("finish_reviewed") or cp.get("build_reviewed")
            or cp.get("checked") else "")
         + "); "
-        f"review spend {money(sp['per_branch_usd'])}/branch ({sp['branches']} branch(es), {money(sp['usd'])} total)."
+        f"review spend {money(sp['per_branch_usd'])}/branch ({sp['branches']} branch(es), {money(sp['usd'])} total)"
+        # as above: only a week that ran one says it
+        + (f"; {rev['attended_loops']} attended loop(s) in the escapes, classes and spend, none in the caps"
+           if rev.get("attended_loops") else "") + "."
     )
 
 

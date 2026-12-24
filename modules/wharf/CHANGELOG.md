@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- attended-review-split S11 (2026-12-24): `review-gate plan` and `merge` take `--phase attended`, for the loop
+  `build-review start` opens. It is routed as a build's, and a docs-only branch keeps its reviewer.
 - keel-table-options S3 (2026-12-23): the finish skill's review loop asks for a choice's options as `- A — …` bullets,
   the trade-offs table under them.
 - hook-quoted-split (2026-12-23): on main, the checkpoint hook denies `cd <worktree> && git rebase --exec "cd <primary> &&

@@ -334,6 +334,8 @@ class SplitHandoverTests(unittest.TestCase):
         for ok, lines in ((True, ["landing-held session=x source=build", "dispatched session=x"]),
                           # the landing's own loop, whose claimed finish a requeue takes again
                           (True, ["round 1 found=2 source=finish session=f", "clean session=f source=finish"]),
+                          # and a person's own loop before it (attended-review-split S11)
+                          (True, ["round 1 found=2 source=attended session=p", "clean session=p source=attended"]),
                           # its first trip, gone on by D11-B's rule, then a requeue; never the trip alone, a build's, or
                           # another hit's continue
                           (True, [TRIP, WENT_ON, "round 2 found=1 source=finish session=f"]),

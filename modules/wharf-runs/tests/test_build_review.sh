@@ -7474,6 +7474,8 @@ echo "== landing preparation and coverage snapshots"
 python3 "$(dirname "$0")/test_landing_ready.py" || fails=$((fails+1))
 echo "== the build review loop's one text (attended-review-split S10)"
 python3 "$(dirname "$0")/test_review_loop.py" || fails=$((fails+1))
+echo "== the attended phase and start (attended-review-split S11)"
+python3 "$(dirname "$0")/test_attended_loop.py" || fails=$((fails+1))
 
 echo "== reviewed: a loop whose check is owed, and checked (finish-two-phase S1)"
 RGL_OLD=${REVIEW_GATE_LOG-}; export REVIEW_GATE_LOG="$T/log/rg-reviewed.jsonl"; printf '5\n' > "$(cfg_own wharf-runs/build-review-rounds)"

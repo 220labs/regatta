@@ -281,6 +281,8 @@ check "$(cat "$T/acct-args")" "pick --for finish --repo $T/r50 --json --overdraw
 check "$(cat "$T/acct-receipt")" "regatta-finish:account" "  …with the receipt, or account reads a build at the build ceiling and routes off the landing's login"
 python3 "$B/review-gate" plan --repo "$T/r50" --principal --phase build --json > /dev/null
 check "$(cat "$T/acct-args") [$(cat "$T/acct-receipt")]" "pick --repo $T/r50 --json --overdraw []" "  …a build round's plan asks a plain pick: the band is a landing's"
+python3 "$B/review-gate" plan --repo "$T/r50" --principal --phase attended --json > /dev/null
+check "$(cat "$T/acct-args") [$(cat "$T/acct-receipt")]" "pick --repo $T/r50 --json --overdraw []" "  …and an attended loop's as a build's"
 echo 0 > "$T/acct-rc"; printf '{"account": "acct-spare", "env": {"CLAUDE_CONFIG_DIR": "%s/spare"}, "reason": "week 10%% < 70%% (week ceiling), 5h 10%% ≤ 50%%", "skipped": []}' "$T" > "$T/acct-json"
 check "$(route)" "('acct-spare', False, False, False)" "  a login with room that is not this session's: routed there"
 python3 "$B/review-gate" plan --repo "$T/r50" --principal > "$T/plan6.txt" 2>&1
@@ -611,6 +613,8 @@ python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt"
 check "$(last 'print(r.get("phase"))')" "build" "--phase build: a build round's line says so (TODO.md [second-review])"
 python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase finish >/dev/null 2>&1
 check "$(last 'print(r.get("phase"))')" "finish" "--phase finish: the landing's line says so"
+python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase attended >/dev/null 2>&1
+check "$(last 'print(r.get("phase"), r.get("audit"))')" "attended False" "--phase attended: a person's own loop, never the audit's"
 python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase land >/dev/null 2>&1
 check "$?" "2" "a phase it does not know: a usage error"
 check "$(last "print(r.get('head') == '$(git -C "$T/rse" rev-parse HEAD)')")" "True" "a merge's line names the commit it reviewed (build-review covers compares with it)"

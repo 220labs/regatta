@@ -7,6 +7,9 @@
   those assignments are not random.
   A queue that does not read, or a wharf-runs without the verb, is `not read here`, never a zero; a confidential scope's
   report leaves the line out (`tests/trim.sh`).
+- attended-review-split S11 (2026-12-24): a review-gate line of phase `attended` counts as no landing's review in
+  `usage-report`, `trim` and the fix counts. The weekly review-economy line pools these loops in its escapes, classes and
+  spend, and says how many there were.
 - issue-loop S35: `day_fixed` reads a closer's comment without the marker lines a topic note ends in, so a stall whose class
   moved stays `moved on`, out of the fixed share.
 - `knowledge-numbers` counts the layer's checkout by `atlas/layer`, no longer by the overlay's root; an overlay without

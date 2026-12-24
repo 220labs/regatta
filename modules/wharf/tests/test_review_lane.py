@@ -107,8 +107,9 @@ class LaneTests(unittest.TestCase):
         p = planner.plan(str(self.repo), "main", phase="build")
         self.assertIsNone(p["reviewer"]["agent"])
         self.assertIsNone(p["code_review"]["agent"])
-        p = planner.plan(str(self.repo), "main", phase="finish")
-        self.assertIsNotNone(p["reviewer"]["agent"])
+        for phase in ("finish", "attended"):   # an attended loop's docs lane keeps its reviewer
+            p = planner.plan(str(self.repo), "main", phase=phase)
+            self.assertIsNotNone(p["reviewer"]["agent"], phase)
         self.assertFalse(json.loads(self.br("lane").stdout)["build_loop"])
         self.assertFalse((self.repo / ".git/claude/build-review.json").exists())
         self.write("docs/record.md", "some prose\n")

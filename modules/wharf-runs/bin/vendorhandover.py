@@ -335,7 +335,7 @@ def split_stands(wt: str, branch: str, tip: str, run: dict, review: dict) -> "st
             or any(t.get(k) != sp[k] for k in ("hit", "step")) or br.unquote(str(t.get("doc") or "")) != sp["doc"]
             or str(t.get("from") or "").split(",") != sp["from"]):
         return "vendor land-split evidence: the round ref does not hold the split it names"
-    own = [x for x in ts[cut + 1:] if x["kind"] in ("round", "clean") and x.get("source") == "finish"]
+    own = [x for x in ts[cut + 1:] if x["kind"] in ("round", "clean") and x.get("source") in br.NO_BUILD_END]
     ruled = {x.get("hit"): x for x in ts[cut + 1:] if x["kind"] == "continue" and x.get("by") == "rule"}
     went_on = {br.hit_id(x) for x in own if x.get("road") == "continue"} & set(ruled)   # D11-B: a first trip and its continue
     later = next((x for x in ts[cut + 1:] if x["kind"] not in br.SPLIT_NOTES

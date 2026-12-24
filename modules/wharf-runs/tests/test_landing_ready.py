@@ -2989,6 +2989,23 @@ class LandingReadyTests(unittest.TestCase):
         self.assertIsNone(ready.retire_intent(self.wt, self.branch))   # retired already: nothing pushed again
         self.assertEqual(self.origin_intent(), commit)                 # and what it carries stays
 
+    def test_an_attended_end_touches_no_brief_and_no_intent(self):
+        d = self.prepare()   # a build's receipt and origin's intent, its session gone; a person's loop runs after it
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.write_text("The held brief.\n")
+        self.commit("a held end's brief")
+        path, branch, repo = br.where(self.wt, "attended")
+        br.save(path, br.fresh_record(str(self.wt), branch, repo, "builder", "attended"))
+        kept = lambda: (self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.origin_intent(),
+                        (self.gd / "landing-ready.json").read_bytes(), Path(d["brief"]).read_bytes())
+        before = kept()
+        self.assertTrue(before[2])
+        for step in (("round", "--found", "0", "--fixed", "0", "--check", "green"), ("end", "--outcome", "clean")):
+            self.run_review(step[0], str(self.wt), *step[1:], "--phase", "attended")
+        self.assertEqual(br.load(path)["outcome"], "clean")
+        self.assertEqual(kept(), before)
+        self.assertFalse((self.gd / "build-review.json").exists())
+
     def test_a_held_end_retires_it_too_and_a_lost_lease_is_said(self):
         self.prepare()
         self.run_review("end", str(self.wt), "--outcome", "held")

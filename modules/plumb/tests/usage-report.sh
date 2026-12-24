@@ -685,6 +685,7 @@ L = [{"ts": "2026-10-04T10:00:00-0700", "repo": "/r/proj", "branch": "claude/old
      rec("2026-10-05T12:00:00-0700", "claude/b", 300, 100, {"S1": 0, "S2": 1, "S3": 0, "S?": 0}, r),
      rec("2026-10-05T13:00:00-0700", "claude/c", 100, 0, {"S1": 0, "S2": 0, "S3": 0, "S?": 0}, []),
      dict(rec("2026-10-05T13:30:00-0700", "claude/c", 100, 0, {"S1": 3, "S2": 0, "S3": 0, "S?": 0}, []), phase="build"),  # a build round's, later: skipped
+     dict(rec("2026-10-05T13:40:00-0700", "claude/c", 100, 0, {"S1": 3, "S2": 0, "S3": 0, "S?": 0}, []), phase="attended"),  # and an attended loop's
      rec("2026-10-05T14:00:00-0700", "claude/d", 0, 0, {"S1": 0, "S2": 2, "S3": 0, "S?": 0}, w),  # skills-only: 0 non-doc lines
      dict(rec("2026-10-05T15:00:00-0700", "claude/e", 50, 0, {"S1": 0, "S2": 1, "S3": 0, "S?": 0}, []), models={"error": "x"})]
 open(sys.argv[1], "w").write("\n".join(json.dumps(x) for x in L) + "\n")
@@ -3348,9 +3349,16 @@ line = ur.review_economy_line(rev)
 quiet = dict(rev, caps=dict(cp, finish_reviewed=0, build_reviewed=0, checked=0))
 print(cp["finish_reviewed"], cp["build_reviewed"], cp["checked"], cp["finish_loops"],
       "2 still reviewed (check owed), 1 checked to clean)" in line, "reviewed" not in ur.review_economy_line(quiet))
+# attended-review-split S11: a person's session's loop is in the pooled figures, and the line says so
+with open(d / "build-review.jsonl", "a") as f:
+    f.write(rec(session="p1", phase="attended", ended=t, outcome="clean", rounds=[{"round": 1, "found": 1, "classes": {"A": 1}}]) + "\n")
+own = ur.review_economy(c, [], "2026-09-16", "2026-09-22")
+print(own["caps"] == cp, own["a_by_round"]["r1"] - rev["a_by_round"]["r1"], "attended" in line,
+      "; 1 attended loop(s) in the escapes, classes and spend, none in the caps." in ur.review_economy_line(own))
 PYRV
-)" "1 1 1 2 True True" \
-  "review economy: a loop still reviewed per phase, one checked to clean by its last line, said only when there is one"
+)" "1 1 1 2 True True
+True 1 False True" \
+  "review economy: a loop still reviewed per phase, one checked to clean by its last line, an attended one, said only when there is one"
 
 # the build review's fixes to the export (round 1)
 # a coin line the text test refuses (a fence word in its arm) ends its block too: the started line would leave under
