@@ -11,6 +11,16 @@
   bold, a bullet) is not read: that page is the plain form. The page drawn for readers comes later; until then a good line
   changes no page (reader-page S5).
 
+- `keel options <doc> [--write]` rewrites an open decision whose options are only a table's rows: `- A — …` bullets, the
+  table kept under them with its rows led by the letter (a one-column table goes; a table of bare letters gives each
+  bullet its second cell and stays whole). Without `--write` it prints the change. It writes only what keel's own
+  readers then take as those options with every other decision unchanged, and exits 1 while one is left, saying why: a
+  table under the Recommended line, no Recommended line, a row no letter leads, markup at the letter, a ragged row, a
+  pipe escaped or in code in a table, or one that reads as a row's on a line outside the item's tables, no words beside
+  a letter, a one-column table whose head says more than `Option`, a second column whose head does not say it names the
+  option (`What it does` does, `Gets` and `Lines` do not), a second table, or the table's own head, that names options
+  too, or a recommended letter the table lacks. The refusals of `keel lint`, `keel line`, `ask relay`, the Stop hooks
+  and a page's deploy name the verb where it would take the item, else that reason (keel-table-options S2).
 - An open decision whose options are written only as a table's rows (`| A — words |`, or the letter alone) is refused
   where the doc would be handed over: `keel lint` errors, `keel line` and helm's `ask relay` print no line, the Stop
   hooks' line check says to rewrite it first, and no page is deployed (a live one stays). Each names the item, the

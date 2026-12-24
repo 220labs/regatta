@@ -26,7 +26,7 @@ installed, only the owner's own edit on GitHub or the local form records the ans
 **When a memo channel fails** (a page that will not load, a Save that does not arrive, a mirror
 that is down), take the D-answers in chat and record them as above.
 
-**A choice met mid-work** is a one-item `decision memo`: `python3 <bin>/keel choice <slug>` writes it with four blanks; fill them, commit, and end the reply on its `keel line`, which refuses while a `<fill: …>` is left, or an open item's options are only a table's rows (write them as `- A — …` bullets, the table under them).
+**A choice met mid-work** is a one-item `decision memo`: `python3 <bin>/keel choice <slug>` writes it with four blanks; fill them, commit, and end the reply on its `keel line`, which refuses while a `<fill: …>` is left, or an open item's options are only a table's rows (`keel options <doc> --write` makes them `- A — …` bullets, the table under them, or says why you must).
 
 ## The hand-over line — every doc, every reply that asks (since 2026-10-07)
 

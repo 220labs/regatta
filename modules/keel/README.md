@@ -88,7 +88,9 @@ decision card. Helm's `ask relay` refuses the same unfinished doc.
 
 An open item's options are `- A — …` bullets, the trade-offs table under them. Where they are only a table's rows, no
 page or card can offer them, so `lint`, `line`, `ask relay`, the Stop hooks and a page's deploy refuse the doc, naming
-the item and the table's line; an answer is still taken.
+the item and the table's line; an answer is still taken. `keel options <doc>` prints such an item with its options as
+bullets and `--write` writes them, once keel's own readers take the result; one it cannot rewrite (a table under the
+Recommended line, bare letters beside a column headed `Gets`) stays refused, with the reason, for its author.
 
 Replies go under their decision item, before the next item, heading, `---` or Open feedback lead. `> **Done.**` records
 completion; `> **Reopened.**` opens the item again. `> **Void.**` retires it and settles even an

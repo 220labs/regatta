@@ -792,6 +792,189 @@ st, _ = quietly(lambda: m.stand_status(str(files["f1"]), fetch_first=False))
 ok("has no link" in str(st) and "table" not in str(st).replace("claude/tables", ""), "stand on f1 (no Answer line to link) says so, as before", st)
 st, _ = quietly(lambda: m.stand_status(str(files["f2"]), fetch_first=False))
 ok(isinstance(st, dict) and st["verdict"] == "stands-at" and st["standable"] == ["D1"], "stand gives f2 its own verdict, as before", st)
+
+print("keel options: the table's rows rewritten as bullets (keel-table-options S2)")
+f3 = head + item("  | Option |\n  | --- |\n  | A — fast |\n  | B — safe |\n  | C — leave it |\n").replace("Recommended: A", "Recommended: B") + end
+outcome = "| Option | Gets | Costs or risks | Outcome when |\n| --- | --- | --- | --- |\n| A — fast | one loop | a wrong guess | at the landing |\n| B — safe | nothing new | a week | never |\n"
+f4 = head + item(indented(outcome)) + end
+f6 = head + item(indented("| Option | Where it runs |\n| --- | --- |\n| A — fast | on the laptop |\n| B — safe | on a node |\n") + "\n"
+                 + indented(outcome.replace("A — fast", "A").replace("B — safe", "B"))) + end
+
+
+def cli(p, *flags):
+    r = subprocess.run([sys.executable, sys.argv[1], "options", str(p)] + list(flags), capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def picks(text, iid):
+    lines, items, _ = m.parse(text)
+    it = next(i for i in items if i["id"] == iid)
+    return [l for l, _ in it["options"]], m.item_pick_of(it), it
+
+
+for name, text, iid, letters, warns in (("f1", f1, "D1", "AB", 1), ("f2", f2, "D1", "AB", 1), ("f3", f3, "D1", "ABC", 1), ("f4", f4, "D1", "AB", 0),
+                                        ("f6", f6, "D1", "AB", 0), ("f7", f7, "D2", "AB", 2)):
+    p = docs / (name + "-rw.md")
+    p.write_text(text)
+    rc, said = cli(p)
+    ok(rc == 0 and "+" in said and "would be bullets" in said and p.read_text() == text, "%s: without --write the change is printed, nothing written" % name, (rc, said))
+    ok(all("keel options %s --write`" % p in t for t in (m.blank_refusal(text, str(p)), m.lint(text, path=p)[0][0])), "…the refusal and lint name the verb")
+    rc, said = cli(p, "--write")
+    new = p.read_text()
+    errors, warnings = m.lint(new)
+    ok(rc == 0 and picks(new, iid)[0] == list(letters) and not errors and not ids(new) and m.blank_refusal(new, name) is None,
+       "%s: --write gives %s its options, and lint and keel line take the doc" % (name, iid), (rc, said, errors))
+    ok(sum("trade-offs table" in w for w in warnings) == warns, "…with %d trade-offs warnings" % warns, warnings)
+    ok(cli(p, "--write")[0] == 0 and p.read_text() == new, "…and a second run changes nothing")
+new1, new3, new4, new7 = ((docs / (n + "-rw.md")).read_text() for n in ("f1", "f3", "f4", "f7"))
+ok("- A — hidden prompt\n- B — clipboard\n\n| Option | Gets | Trade-off |\n| --- | --- | --- |\n| A | no order trap | a keystroke |\n" in new1,
+   "a dash table's words move into the bullets, its rows keep the letter", new1)
+ok((docs / "f2-rw.md").read_text() == f2.replace(indented(bare), "  - A — judge every entry\n  - B — leave the old ones\n\n" + indented(bare)),
+   "a bare table's second cells are copied, the table kept whole")
+ok("|" not in new3 and "  - C — leave it\n\n  Reversible: yes" in new3, "a one-column table goes", new3)
+ok(new7.replace("  - A — hidden prompt\n  - B — clipboard\n\n", "", 1).replace("| A | no order", "| A — hidden prompt | no order", 1)
+   .replace("| B | today", "| B — clipboard | today", 1) == f7, "f7: nothing but D2's table changed, the fence and the answered item neither", new7)
+ok(all(m.options_rewrite(f3.replace("| Option |", "| %s |" % h))[1] for h in ("", "Choices", "**Road**")), "…its head an option word or empty")
+tight = m.options_rewrite(f3.replace("leave it |\n\n", "leave it |\n"))[0]
+ok("  - C — leave it\n\n  Reversible: yes" in tight, "a line right under a one-column table is kept out of the last option", tight)
+
+# --- left alone, each with its reason, on the verb and in the refusal
+one = "| %s |\n| --- |\n| A — fast |\n| B — safe |\n"
+two = lambda head2, a="10", b="20": head + item(indented("| Option | %s |\n| --- | --- |\n| A | %s |\n| B | %s |\n" % (head2, a, b)))
+for name, text, why in (
+        ("f5", f5, "under the Recommended line"), ("old", norec + bare, "no Recommended line"),
+        ("gets", two("Gets", "a loop", "nothing"), "head, `Gets`, does not say"), ("effect", two("Effect", "faster", "none"), "head, `Effect`, does not say"),
+        ("unit", two("Latency", "10 ms", "20 ms"), "head, `Latency`, does not say"),
+        ("count", two("Count", "ten runs", "two runs"), "head, `Count`, does not say"),
+        ("when", two("When", "tonight", "never"), "head, `When`, does not say"),
+        ("context", head + item(indented(bare.replace("What it does", "Who runs it") + "\n" + dash)), "head, `Who runs it`, does not say"),
+        ("chore", two("What the owner does", "nothing", "logs in"), "does not say it names"), ("happens", two("What happens", "faster", "none"), "does not say it names"),
+        ("two", head + item(indented(bare + "\n" + dash)), "a second table names options too"),
+        ("twobold", head + item(indented(bare + "\n" + dash.replace("| A —", "| **A** —").replace("| B —", "| **B** —"))), "a second table names options too"),
+        ("twobare", head + item(indented(bare + "\n" + bare.replace("What it does", "Option"))), "a second table names options too"),
+        ("more", head + item(indented(dash + "\n" + bare + "| C | wait |\n")), "a second table names options too"),
+        ("rec", head + item(indented(dash)).replace("Recommended: A", "Recommended: C"), "names C, which the table does not hold"),
+        ("either", head + item(indented(dash)).replace("Recommended: A", "Recommended: A or C"), "names C, which"),
+        ("else", head + item(indented(dash)).replace("Recommended: A", "Recommended: A if S1 holds, else **C**"), "names C, which"),
+        ("elses", head + item(indented(dash)).replace("Recommended: A", "Recommended: A if S1 holds, else C's road"), "names C, which"),
+        ("option", head + item(indented(dash)).replace("Recommended: A", "Recommended: _Option C_"), "names C, which"),
+        ("above", head + item(indented("| Option | Gets |\n| --- | --- |\n| C — wait | a day |\n| A — fast | one loop |\n| B — safe | none |\n\n" + bare)), "a second table names options too"),
+        ("below", f1.replace(end, "\n| Option | Gets |\n| --- | --- |\n| C — wait | a day |\n" + end), "a second table names options too"),
+        ("span", head + item(indented("| Option | Gets | Cost |\n| --- | --- | --- |\n| A — `a|b` | one |\n| B — `c|d` | two |\n")), "half a code span"),
+        ("span2", head + item(indented("| Option | Gets | Cost |\n| --- | --- | --- |\n| A — ``a|b`` | one |\n| B — ``c|d`` | two |\n")), "half a code span"),
+        ("split", head + item(indented(dash + "\n| C — wait | none | none |\n")), "a second table names options too, or a row is cut off"),
+        ("splitbare", head + item(indented(bare + "\n| C | wait |\n| D | never |\n")), "a second table names options too, or a row is cut off"),
+        ("comment", head + item(indented(dash + "<!-- x -->\n| C — wait | none | none |\n")), "a second table names options too, or a row is cut off"),
+        ("glued", head + item(indented(bare + "C | wait a week\n")), "holds a pipe as a row does"),
+        ("gluedboth", head + item(indented(dash + "Both | the two | more\n")), "holds a pipe as a row does"),
+        ("splitboth", head + item(indented(dash + "\n| Both | the two | more |\n")), "a second table names options too, or a row is cut off"),
+        ("splitcolon", head + item(indented(bare + "\n| C: wait | a week |\n")), "a second table names options too, or a row is cut off"),
+        ("splitopen", head + item(indented(bare + "\nC | wait a week\n")), "holds a pipe as a row does"),
+        ("openlater", head + item(indented(dash + "\n" + bare + "C | wait\n")), "holds a pipe as a row does"),
+        ("ownhead", head + item("  | C — wait a week |\n  | --- |\n  | A — go |\n  | B — stop |\n\n"), "own head names options too"),
+        ("prose", head + item(indented(dash + "\nThe log prints ok | fail.\n")), "holds a pipe as a row does, in no table"),
+        ("headrow", head + item(indented(dash + "\n| C — wait | none | none |\n| --- | --- | --- |\n")), "a second table names options too"),
+        ("gluedspan", head + item(indented(dash + "C: wait a week, by `a|b` road\n")), "right under the table, holds a pipe"),
+        ("gluedctx", head + item(indented(dash + "\n| P | Repo |\n| --- | --- |\n| P359 | film |\nC: wait, by `a|b` road\n")), "holds a pipe as a row does, in no table"),
+        ("belowcut", f1.replace(end, "\n| C — wait | a day | none |\n" + end), "or a row is cut off its table"),
+        ("belowboth", f1.replace(end, "\n| Both | the two | more |\n" + end), "or a row is cut off its table"),
+        ("belowopen", f1.replace(end, "\n  C | wait a week\n" + end), "holds a pipe as a row does, in no table"),
+        ("belowhand", f1.replace(end, "\n  C — wait a week\n" + end), "written as an option already"),
+        ("cutanswer", head + item(indented(dash)).replace("Recommended: A\n", "Recommended: A\n\n  | C — wait | a day | none |\n"), "or a row is cut off its table"),
+        ("set", head + item(indented(dash)).replace("Recommended: A", "Recommended: A + C").replace("  Reversible", "  Pick: any\n  Reversible"), "names C, which"),
+        ("digits", two("What it does"), "no words beside it"), ("alone", head + item("  | Option |\n  | --- |\n  | A |\n  | B |\n"), "no words beside it"),
+        ("pipe", head + item(indented(dash.replace("a keystroke |", "").replace("no order trap", "no \\| trap"))), "escaped pipe"),
+        ("ragged", head + item(indented(dash.replace(" a keystroke |", ""))), "cell count differs"),
+        ("both", head + item(indented(dash + "| Both | the two | more |\n")), "no letter leads its row `Both`"),
+        ("bold", head + item(indented(dash.replace("A — hidden prompt", "**A — hidden prompt**"))), "bold, code or a link"),
+        ("mixed", head + item(indented(dash.replace("A — hidden prompt", "A"))), "others the letter alone"),
+        ("headwords", head + item(indented(one % "Which store, given the 50 GB limit")), "head, `Which store, given the 50 GB limit`, holds words"),
+        ("headcolon", head + item(indented(one % "C: wait a week")), "head, `C: wait a week`, holds words"),
+        ("loose", head + loose, "written as an option already")):
+    p = docs / (name + "-left.md")
+    p.write_text(text)
+    rc, said = cli(p, "--write")
+    ok(rc == 1 and why in said and p.read_text() == text, "left alone: %s" % why, (rc, said))
+    ok(why in m.blank_refusal(text, "d") and "--write" not in m.blank_refusal(text, "d") and why in m.lint(text)[0][0], "…and the refusal and lint give that reason, not the verb")
+for over, why in ((bare, "one that says what each does"), (bare.replace("| A |", "| **A** |").replace("| B |", "| `B` |"), "one led by bold and code letters"),
+                  (bare.replace("| A |", "| Neither | today |\n| A |"), "one whose first row no letter leads")):
+    got, done, _ = m.options_rewrite(head + item(indented(dash + "\n" + over)))
+    ok(done and picks(got, "D1")[2]["options"] == [("A", "hidden prompt"), ("B", "clipboard")] and indented(over) in got, "a dash table over %s is taken" % why, got)
+got, done, _ = m.options_rewrite(head + item(indented(dash + "\n| P | Repo |\n| --- | --- |\n| P359 | film |\n")) + end)
+ok(done and picks(got, "D1")[0] == ["A", "B"], "a second table headed by some other capital names no option", got)
+got, done, _ = m.options_rewrite(head + item(indented(dash + "\nBoth read `a | b` first.\n")) + end)
+ok(done and picks(got, "D1")[0] == ["A", "B"], "prose whose only pipe is in a code span is no row", got)
+got, done, _ = m.options_rewrite(f1.replace(end, "\nC | wait is what the doc's own prose says.\n" + end))
+ok(done and picks(got, "D1")[0] == ["A", "B"], "with no Answer line, the doc's own prose below the item is not read", got)
+got, done, _ = m.options_rewrite(head + item(indented(dash)).replace("Recommended: A", "Recommended: I would take A, then E-mail D3's owner and D'Arcy") + end)
+ok(done and picks(got, "D1")[0] == ["A", "B"], "an author's own `I`, a hyphened word and an item's id are no option's letter", got)
+spaced = docs / "a b.md"
+spaced.write_text(f1)
+found = m.line_findings("", spaced, dict(plan, path=spaced))[0]
+ok("options '%s' --write`" % spaced in found and "`keel options" not in found, "the Stop text's command holds the doc's whole path, quoted, and keel's own", found)
+mixed = f2.replace(end, "") + item(indented(dash + "| Both | the two | more |\n"), 2) + end
+got, done, left = m.options_rewrite(mixed)
+ok([d[0] for d in done] == ["D1"] and [l[0] for l in left] == ["D2"] and ids(got) == ["D2"], "one item rewritten, the other left", (done, left))
+note = m.options_refusal(mixed, "docs/two.md", "sheep")
+ok(all(w in note[:120] for w in ("D1 (line 7) and 1 more", "keel options", "then commit")) and "D2 by hand: no letter" in note, "…and the page's note names both", note)
+ok("%s options docs/two.md --write`, which rewrites D1 " % m.keel_cmd() in note, "…and, past what a note keeps, keel's own path for the command", note)
+note = m.options_refusal(f2.replace(end, "").replace(indented(bare), indented(dash + "| Both | the two | more |\n")) + item(indented(dash), 2) + end, "docs/two.md", "sheep")
+ok("D2 (line " in note[:20] and "D1 by hand: no letter" in note, "…leading with the one the verb takes", note)
+
+# --- the judge: keel's own readers must take the result, or the bytes stay
+p, was = docs / "judged.md", (f4 + "\u00e9").encode("utf-8")
+p.write_bytes(was)
+own = m.parse
+
+
+def rereads(change):
+    """parse, with `change` made to what it reads of the rewritten text"""
+    def stub(text):
+        got = own(text)
+        if "  - A — fast" in text:
+            change(got[1][0])
+        return got
+    return stub
+
+
+def refuses(it):
+    raise m.Stop("no")
+
+
+for name, stub, why in (("option_errors", lambda *a, **k: ["no"], "option_errors refuses"),
+                        ("parse", rereads(lambda it: it.update(title="x")), "whose title parse reads otherwise"),
+                        ("parse", rereads(lambda it: it["options"].pop()), "of which parse reads fewer letters"),
+                        ("parse", rereads(refuses), "parse refuses")):
+    real, drawn = getattr(m, name), m.option_errors
+    setattr(m, name, stub)
+    m.option_errors = stub if name == "option_errors" else lambda *a, **k: []
+    rc, said = quietly(lambda: m.options_cmd(p, True))
+    setattr(m, name, real)
+    m.option_errors = drawn
+    ok(rc == 1 and "would not read" in said and p.read_bytes() == was, "a rewrite %s leaves the file's bytes" % why, (rc, said))
+first = item(indented(dash))
+ok(m.options_judged(first + item(bullets, 2), m.options_rewrite(first)[0] + item(bullets, 2), "D1", ["A", "B"])
+   and not m.options_judged(first + item(bullets, 2), m.options_rewrite(first)[0] + item(bullets.replace("two", "2"), 2), "D1", ["A", "B"]),
+   "the judge refuses a text in which another item changed")
+p.write_bytes(f4.replace("\n", "\r\n").encode("utf-8"))
+ok(cli(p, "--write")[0] == 0 and p.read_bytes() == new4.replace("\n", "\r\n").encode("utf-8"), "a file's CRLF line endings are kept")
+was = f4.encode("utf-8").replace(b"\n", b"\r\n", 1)
+p.write_bytes(was)
+rc, said = cli(p, "--write")
+ok(rc == 1 and "mixes line endings" in said and p.read_bytes() == was, "…and a file that mixes them is left, with why", (rc, said))
+
+# --- Saves on the rewritten doc: each order reads as the pick, nothing reopened (issue [keel-row-note-pick-case])
+for name, text in (("f1", new1), ("f4", new4)):
+    lines = text.split("\n")
+    at = next(k for k, l in enumerate(lines) if l.strip().startswith("| B |"))
+    why = {"at": at, "quote": lines[at].strip(), "text": "why so", "row": "B"}
+    save = lambda t, pick, notes=(): m.merge(t, {"items": {"D1": pick} if pick else {}, "comments": list(notes), "feedback": ""})
+    alone, one, both = save(text, "B"), save(text, "", [why]), save(text, "B", [why])
+    two_ = save(one[0], "B")
+    again = save(two_[0], "A")
+    for (out, rep), want, noted, said in ((alone, "B", 0, "a pick alone"), (two_, "B", 1, "a row's note, then a pick"), (both, "B", 1, "both in one Save"),
+                                          (again, "A", 1, "a second pick")):
+        ok(picks(out, "D1")[1] == ("letter", want) and not rep["reopened"] and out.count("why so") == noted, "%s: %s reads %s" % (name, said, want), (rep, out))
 raise SystemExit(bool(bad))
 PY
 

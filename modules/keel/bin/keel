@@ -20,6 +20,8 @@
                                                   #   line that is not exact, second or past the head;
                                                   #   the Keel: a Status line that disagrees, a dangling after:, the caps;
                                                   #   requirements: a dangling meets:, an id twice, a word, an unmet must, their cap
+    keel options <memo.md> [--write]              # such an item's options as `- A — …` bullets, the table under them;
+                                                  #   prints the change, --write writes it; one it cannot take stays, with why
     keel lint --set <entry.md>                    # every file of a nested set, and each `<slug> D2` or `<slug> R3` across it
     keel sheep <memo.md>                          # the spacesheep page: deploy the form there
     keel sheep pull <memo.md> [--write]           # its Saves and comments → answers, notes, feedback (preview first)
@@ -644,9 +646,10 @@ def lettered_table(rows):
     return len(letters) >= 2 and letters == [chr(ord("A") + n) for n in range(len(letters))]
 
 
-def table_options(text):
+def table_options(text, every=False):
     """[(item id, line number of the table)] of the open items whose options exist only as a table's rows: parse reads no
     option, so no page, card or chat question can offer a pick. No reader takes the table; this only says it is there.
+    every: each run of rows of the items without options instead, as (item id, its line indexes), an empty one at the item's end.
 
     The table counts anywhere above the Answer line. An item with no Answer line ends, to parse, at its Recommended line,
     and the doc's own prose follows: there only a table with nothing but blank lines between counts, or one indented
@@ -680,10 +683,136 @@ def table_options(text):
             a = k
             while k < stop and not fence[k] and lines[k].strip().startswith("|"):
                 k += 1
-            if lettered_table([table_cells(row) for row in lines[a:k]]):
+            if every:
+                out.append((it["id"], range(a, k)))
+            elif lettered_table([table_cells(row) for row in lines[a:k]]):
                 out.append((it["id"], a + 1))
                 break
+        out.extend([(it["id"], range(k, k))] if every else [])
     return out
+
+
+# keel-table-options S2: what `keel options` rewrites. A first cell as OPTION_RE could read it, no markup before the dash
+OPTION_CELL_RE = re.compile(r"^\s*([A-Z])(?:\s*$|\s*[—–-]\s+(\S.*?)\s*$)")
+# the heads under which a bare table's second column says what an option is; the others (`Gets`, `Lines`) are no closed list
+OPTION_HEAD_RE = re.compile(r"^(?:what(?: (?:it|this|that|each|we|the option|the choice) (?:does|do|is|means))?|"
+                            r"(?:the )?(?:option|choice|road|route|approach|name|action|description|meaning|plan)s?)\W*$", re.I)
+ITEM_LINE_KEYS = ("start", "answer_line", "answer_end", "rec_line", "rec_end", "end", "body_end")
+
+
+def option_bullets(lines, it, a, runs):
+    """((the lines for the table at lines[a], its end, its letters), None), or (None, why its author must); runs: table_options'.
+    A dash table's words move into the bullets, its rows keep the letter; a bare one's second cells are copied, it stays whole."""
+    if it["rec_line"] is None or a > it["rec_line"]:
+        return None, "the item has no Recommended line" if it["rec_line"] is None else "the table is under the Recommended line"
+    fence, tables = fenced(lines), [t for t in runs if t[1:] and all(TABLE_RULE_RE.match(c) for c in table_cells(lines[t[1]]))]
+    b = next(t for t in tables if t[0] == a)[-1] + 1
+    row = lambda k: "|" in (lines[k] if any(k - 1 in t for t in tables) else BLANK_SPAN_RE.sub("", lines[k])) and not any(k in t for t in tables)   # under a table a code span's pipe splits too
+    if n := next((k for k in range(it["start"] + 1, runs[-1].start) if not fence[k] and (OPTION_RE.match(lines[k]) or row(k))), 0):   # by hand, cut off, or no leading pipe
+        return None, ("line %d is written as an option already, in no run keel reads" if OPTION_RE.match(lines[n]) else "line %d, right under the table, holds a pipe as a row does" if n == b
+                      else "a second table names options too, or a row is cut off its table: line %d" if lines[n].strip()[0] == "|" else "line %d holds a pipe as a row does, in no table") % (n + 1)
+    if any("\\|" in l for l in lines[a:b]):
+        return None, "a cell holds an escaped pipe"
+    rows = head, _, *body = [table_cells(l) for l in lines[a:b]]
+    if any("`" in BLANK_SPAN_RE.sub("", c) for r in rows for c in r):
+        return None, "a cell holds half a code span: a pipe splits it"
+    for r in body:
+        if not TABLE_LETTER_RE.match(cell_text(r[0])):
+            return None, "no letter leads its row `%s`" % cell_text(r[0]).replace("`", "")
+        if not OPTION_CELL_RE.match(r[0]):
+            return None, "a first cell holds bold, code or a link at its letter"
+    if any(len(r) != len(head) for r in rows):
+        return None, "a row's cell count differs from the head's"
+    cells = [OPTION_CELL_RE.match(r[0]).groups() for r in body]
+    dash = [words is not None for _, words in cells]
+    if any(dash) and not all(dash):
+        return None, "some rows hold words after the letter, others the letter alone"
+    ind = lines[a][:len(lines[a]) - len(lines[a].lstrip())]
+    if all(dash):
+        kept = lines[a:a + 2] + ["%s| %s |%s|" % (ind, r[0].strip()[0], "|".join(r[1:])) for r in body] if len(head) > 1 else []
+    else:
+        if len(head) < 2 or not all(re.search(r"[^\W\d_]", cell_text(r[1])) for r in body):
+            return None, "a letter has no words beside it"
+        if not OPTION_HEAD_RE.match(cell_text(head[1])):
+            return None, "its second column's head, `%s`, does not say it names the option" % cell_text(head[1])
+        kept, cells = lines[a:b], [(l, r[1].strip()) for (l, _), r in zip(cells, body)]
+    letters, gap = [l for l, _ in cells], [""] if kept or (b < len(lines) and lines[b].strip()) else []
+    for t, own in (([table_cells(lines[k]) for k in t], t[0] == a) for t in tables):   # one that only weighs them names nothing new
+        led = [c for n, c in enumerate(cell_text(r[0]).strip("_") for r in (t[:1] if own else t)) if TABLE_LETTER_RE.match(c) and (n or c[1:] or ord(c) == ord(letters[-1]) + 1)]
+        if set(led) - set(letters) or (led and not own and not all(dash) and len(t[0]) > 1 and OPTION_HEAD_RE.match(cell_text(t[0][1]))):
+            return None, "%s names options too" % ("the table's own head" if own else "a second table")
+    if not kept and not OPTION_HEAD_RE.match(cell_text(head[0]) or "option"):
+        return None, "its one column's head, `%s`, holds words the bullets would drop" % cell_text(head[0])
+    # any letter alone, to H (an I is the author): `A if …, else C`, `Option C` and `C's road` name C, `E-mail` and `D3` nothing
+    if lacks := sorted(set(re.findall(r"(?<![^\W_])(?<!-)[A-H](?![^\W_]|-|['’](?!s\b)\w)", it["recommended"])) - set(letters)):
+        return None, "its Recommended line names %s, which the table does not hold" % ", ".join(lacks)
+    return (["%s- %s — %s" % (ind, l, words) for l, words in cells] + gap + kept, b, letters), None
+
+
+def options_judged(text, trial, iid, letters):
+    """Whether keel's own readers take the rewritten text: the item's options are these letters and its buttons agree
+    (option_errors), and nothing else of it, nor anything of another item, changed."""
+    lines, was, _ = parse(text)
+    try:
+        after, now, _ = parse(trial)
+    except Stop:
+        return False
+    shift, past = len(after) - len(lines), False
+    for o, n in zip(was, now):
+        if o["id"] == iid:
+            past = True
+            if [l for l, _ in n["options"]] != letters or option_errors(n, after) or answered(n, after) \
+                    or any(o.get(k) != n.get(k) for k in ("id", "title", "shape", "recommended", "reversible", "pick_mode", "answer")):
+                return False
+        elif dict(o, **{k: o[k] + shift for k in ITEM_LINE_KEYS if past and o[k] is not None}) != n:
+            return False
+    return len(was) == len(now)
+
+
+def options_rewrite(text):
+    """(text, done, left): each of table_options' items with its options as `- A — …` bullets, where keel's readers take it;
+    done [(id, the table's line, its letters)], left [(id, line, why)], by the given text's lines (bottom up, so they hold)."""
+    done, left, tables = [], [], table_options(text, every=True)
+    for iid, n in reversed(table_options(text)):
+        lines, items, _ = parse(text)
+        new, why = option_bullets(lines, next(i for i in items if i["id"] == iid), n - 1, [t for i, t in tables if i == iid])
+        trial = new and "\n".join(lines[:n - 1] + new[0] + lines[new[1]:])
+        if new and options_judged(text, trial, iid, new[2]):
+            text = trial
+            done.insert(0, (iid, n, new[2]))
+        else:
+            left.insert(0, (iid, n, why or "keel would not read the rewritten item as these options alone"))
+    return text, done, left
+
+
+def options_fix(done, left, doc):
+    """What the author does about options_rewrite's items: the verb where it takes one, the bullets by hand where not."""
+    said = ["run `%s options %s --write`, which rewrites %s as `- A — …` bullets" % (
+        keel_cmd(), shlex.quote(str(doc)) if doc else "<doc>", ", ".join(r[0] for r in done))] if done else []
+    if left:
+        said.append("by hand, since `keel options` leaves %s: %s" % ("; ".join("%s (%s)" % (r[0], r[2]) for r in left), TABLE_OPTIONS_FIX))
+    return "; ".join(said)
+
+
+def options_cmd(p, write=False):
+    """`keel options <doc> [--write]`: rewrite what options_rewrite takes and say why the rest is left; without --write,
+    print the change. 1 while an item is left. The file's own line endings are kept."""
+    text = (raw := p.read_bytes().decode("utf-8")).replace("\r\n", "\n")
+    if "\r" in text or (raw != text and raw.count("\r\n") != text.count("\n")):
+        raise Stop("options: %s mixes line endings — nothing written; make them one kind first" % p)
+    new, done, left = options_rewrite(text)
+    if done and write:
+        p.write_bytes((new.replace("\n", "\r\n") if raw != text else new).encode("utf-8"))
+    elif done:
+        import difflib
+        print("\n".join(difflib.unified_diff(text.split("\n"), new.split("\n"), str(p), "%s, rewritten" % p, lineterm="")))
+    elif not left:
+        print("%s: no open item has its options only as a table's rows" % p)
+    for iid, n, letters in done:
+        print("%s: %s (line %d): options %s %s" % (p, iid, n, ", ".join(letters), "written as bullets" if write else "would be bullets — `--write` writes them"))
+    for iid, n, why in left:
+        print("%s: %s (line %d): left as it is — %s; by hand: %s" % (p, iid, n, why, TABLE_OPTIONS_FIX))
+    return 1 if left else 0
 
 
 def options_refusal(text, doc, road="line"):
@@ -696,16 +825,18 @@ def options_refusal(text, doc, road="line"):
         return None
     if not found:
         return None
-    named = ", ".join("%s (line %d)" % f for f in found)
+    _, done, left = options_rewrite(text)
+    fix, named = options_fix(done, left, doc), ", ".join("%s (line %d)" % f for f in found)
     if road == "stop":
         return ("first rewrite the options of %s, where keel reads only a table's rows: %s; commit, then run `keel line`, "
-                "which prints no line before that" % (named, TABLE_OPTIONS_FIX))
+                "which prints no line before that" % (named, fix))
     if road == "sheep":   # the checkpoint's and the lookout's notes name the doc and keep 120 characters: the fix is in them
-        some = named if len(found) == 1 else "%s (line %d) and %d more" % (found[0] + (len(found) - 1,))
-        return ("%s: only a table's rows, no options — write them as one run of `- A — …` bullets, then commit (%s: not "
-                "handed over or redeployed for %s; a live page stays as it is)" % (some, doc, named))
+        some = named if len(found) == 1 else "%s (line %d) and %d more" % ((done[0][:2] if done else found[0]) + (len(found) - 1,))
+        act, run = ("run `keel options <doc> --write` for bullets", "; " + options_fix(done, [], doc)) if done else ("write them as one run of `- A — …` bullets", "")
+        return ("%s: options only in a table — %s, then commit (%s: not handed over or redeployed for %s; a live page stays "
+                "as it is%s%s)" % (some, act, doc, named, run, "".join("; %s by hand: %s" % (r[0], r[2]) for r in left)))
     return "keel line: no line — %s: keel reads no options in %s, only a table's rows: %s, commit, run line again" % (
-        doc, named, TABLE_OPTIONS_FIX)
+        doc, named, fix)
 
 
 def blank_refusal(text, doc):
@@ -2683,8 +2814,10 @@ def lint(text, strict=False, path=None):
     is_build = build_digest(text)
     gate_landing = is_build or dispatched_build()
     branch = git(Path(path).parent, "branch", "--show-current", check=False).stdout.strip() if path and gate_landing else ""
-    errors.extend("%s (line %d): keel reads no options here, only a table's rows, which no page, card or chat question "
-                  "offers as picks — %s" % (iid, n, TABLE_OPTIONS_FIX) for iid, n in table_options(text))
+    _, done, left = options_rewrite(text)
+    errors.extend("%s (line %d): keel reads no options here, only a table's rows, which no page, card or chat question offers "
+                  "as picks — %s" % (r[0], r[1], options_fix(d, l, path))
+                  for r, d, l in sorted([(r, [r], []) for r in done] + [(r, [], [r]) for r in left], key=lambda x: x[0][1]))
     for it in items:
         errors.extend(option_errors(it, lines, warnings))
         rec = it["recommended"]
@@ -13651,7 +13784,7 @@ def line_findings(reply, path, plan=None):
     from urllib.parse import unquote
     plan = plan or line_plan(path)
     p, owed = plan["path"], plan["owed"]
-    why = options_refusal(p.read_text(), p.name, "stop") if p.is_file() else None
+    why = options_refusal(p.read_text(), p, "stop") if p.is_file() else None
     if why:   # keel line prints none for it, so no line in the reply can be right
         return [why]
     want_file = os.path.realpath(str(p))
@@ -29130,6 +29263,9 @@ def main(argv=None):
         if name == "lint":
             sp.add_argument("--strict", action="store_true", help="answered items too: the doc as it read when handed over")
             sp.add_argument("--set", action="store_true", help="the doc is an entry: lint every file of its set and each `<slug> D2` across it")
+    ow = sub.add_parser("options", help="an open item whose options are only a table's rows: print it with `- A — …` bullets, the table under them")
+    ow.add_argument("memo")
+    ow.add_argument("--write", action="store_true", help="write the bullets into the doc; what cannot be rewritten stays, with why")
     rd = sub.add_parser("render", help="a PNG per mermaid fence and per Excalidraw figure, offline in headless Chrome; each figure's .svg beside it")
     rd.add_argument("memo")
     rd.add_argument("-o", "--out", help="where the PNGs go (default: <tmp>/keel-render/<doc stem>; never a tracked folder)")
@@ -29543,6 +29679,8 @@ def main(argv=None):
             return stand(a.memo, by=a.by)
         memo = Path(a.memo)
         text = memo.read_text()
+        if a.cmd == "options":
+            return options_cmd(memo, a.write)
         if a.cmd == "parse":
             _, items, fb = parse(text)
             lines = text.split("\n")
