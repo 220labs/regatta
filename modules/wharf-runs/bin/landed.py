@@ -919,7 +919,7 @@ def _sha_of(s):
 
 
 def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required_tip="", recheck=None,
-          stamp="gh_checked"):
+          stamp="gh_checked", probe=False):
     """(verdict, why, new_sighting) for BRANCH of REPO against origin/<main> (the module's header). SIGHTINGS:
     {"sha", "fork"} (or a bare sha) seen on the branch while main lacked it; SEEN: the tip recorded at enqueue
     whatever it was (it tells a branch deleted from origin from one never pushed). GITHUB: ask road 3 — always
@@ -930,7 +930,11 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
     GitHub of every queued branch each 10 minutes, about 116 calls a sweep, and spent the machine account's 5,000).
     STAMP: the proof file's key "cached" reads and writes; the sweep keeps its own, so helm's fetch-less asks never
     hold off its fetching one. A cached skip with the branch off origin answers `unknown` (GH_DEFERRED), never
-    `gone`: a gone branch is exactly where GitHub's merged PR decides (the landing review)."""
+    `gone`: a gone branch is exactly where GitHub's merged PR decides (the landing review). PROBE: for a
+    reader that needs a proved miss and may leave no judgement behind (redrive's listing, with GITHUB True): no landed
+    proof or content scan is written down, and `waiting` or `gone` is said only where GitHub answered, no pull request
+    of the branch is open, origin is known to have held it, every tip it was seen at is here and one of them is off
+    main; else `unknown`."""
     if not (Path(repo) / ".git").exists() and not _out(repo, "rev-parse", "--git-dir"):
         return "unknown", "no clone of the repo here", None
     import time  # noqa: PLC0415
@@ -983,7 +987,7 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
                 tried.add((sha, fork))
                 if not on_main and not own_work(repo, sha, m):
                     continue   # nothing of its own against the main it holds (main merged in and taken whole)
-                at = on_main_once(repo, sha, fork, m)
+                at = (scan_main if probe else on_main_once)(repo, sha, fork, m)
                 # a tip that descends from this candidate with work beyond it: the branch went on after the work
                 # that landed, and a successor started now would lack it (the third review)
                 if at and any(t != sha and _anc(repo, sha, t) and changed(repo, sha, t) for t in tips):
@@ -1050,7 +1054,8 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
             if proof and missing:   # after the cache too: a tip seen but not here refuses a reused answer alike
                 proof, gh_unknown = None, unseen("its merged PR")
         if proof:
-            keep_proof(repo, branch, landed=proof[0], head=proof[1] or (tips[0] if tips else ""), merged_at=proof[2])
+            if not probe:
+                keep_proof(repo, branch, landed=proof[0], head=proof[1] or (tips[0] if tips else ""), merged_at=proof[2])
             return "landed", proof[0], None
         if gh_deferred and not live:   # ahead of a candidate's failed git step, which would read as gone's unknown
             return "unknown", "%s: its ref is off origin, and GitHub's word is still owed" % GH_DEFERRED, None
@@ -1059,6 +1064,24 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
         if live and _anc(repo, live, m):
             return "unknown", ("its tip is on %s, but nothing shows a commit of its own — a branch never written to, "
                                "or one reset onto main, reads the same" % ref), None
+        if probe and missing:
+            return "unknown", "a tip it was seen at (%s) is not here to compare" % missing[0][:7], None
+        if probe and known and all(_anc(repo, x, m) for x in known):   # live's rule above, for a branch off origin
+            return "unknown", "every tip it was seen at is on %s, and nothing shows a commit of its own" % ref, None
+        if probe and gh_unknown:
+            return "unknown", "not on %s, and %s" % (ref, gh_unknown), None
+        if probe and not (live or archived or recorded):
+            return "unknown", "it was never seen on origin", None
+        if probe:
+            prs = _prs(repo, branch)
+            if prs is None:
+                return "unknown", "not on %s, and GitHub was not asked" % ref, None
+            if any(p.get("state") == "open" for p in prs):
+                return "unknown", "its pull request is open", None
+            # merged since road 3 read it (or since _ASKED kept that answer): judged once more, by a read after this one
+            late = merged_upstream(repo, branch, known, main, fetch) if any(p.get("merged_at") for p in prs) else None
+            if late:
+                return "landed", late[0], None
         if live:
             return "waiting", "not on %s yet" % ref, new
         if gh_unknown:

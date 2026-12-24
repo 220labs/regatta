@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- park-wakes-redo S3 (2026-12-24): `dispatch-queue lift --cleared --dry-run [--json]` lists every park in the stores a host
+  reaches, oldest first and uncapped: the job, its code, who moves next and by what handler, the proof it needs, the
+  move, why it stays, its card's deadline and what the owner owes. It reads committed entries only. A store or entry that
+  does not read is named and the listing exits 4. A queued job whose predecessor was cancelled or superseded is listed
+  once `landed.judge` finds the work off main (`probe`, which keeps no judgement). Every text is scanned before it prints.
+  Nothing moves: without `--dry-run` the verb is refused until S5 (`bin/redrive.py`, `tests/test_redrive.py`).
 - sweep-repeat-reads (2026-12-24): a queue sweep asks git less than half as often, and decides the same. A judgement asked
   the merge-base of one tip and one main up to six times, each ref in a process of its own, and git where the repo's
   folder is at every entry. A merge-base is now kept for the pass by its two full shas (never a failure, a ref's name or

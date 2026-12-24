@@ -266,6 +266,12 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            host's `refuses every start on memory` card (memory_alarm: the sweep's,
                                            from this host's headroom log) closes once it has room again. The
                                            sweep runs it hourly per host. Exit 3 no logbook key, 4 unreadable
+    dispatch-queue lift --cleared --dry-run [--json]
+                                           every park in the stores this host reaches, committed entries only: its
+                                           identity, code, who moves next, the proof it needs, the move, why it stays,
+                                           its card's deadline and what the owner owes (redrive.py). It moves nothing;
+                                           without --dry-run it is refused (2). Exit 4 where a store did not read, the
+                                           rest still listed
     dispatch-queue moves [--key K] [--writer H] [--since EPOCH] [--json] [--cached-code] | --audit
                                            S1 of docs/queue-no-eat-2026-11-16.md (queue-issues S1): the moves log,
                                            every host's line per put, claim, start, word, set and departure, oldest
@@ -555,6 +561,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import urllib.parse
 from typing import Iterator, Optional
 import uuid
@@ -6723,6 +6730,26 @@ def queue_blame() -> Any:
     if not _QUEUE_BLAME:
         _QUEUE_BLAME.append(common.load_source("dq_blame", str(HERE / "queue_blame.py")))
     return _QUEUE_BLAME[0]
+
+
+_REDRIVE: list[Any] = []
+
+
+def redrive_lib() -> Any:
+    if not _REDRIVE:
+        _REDRIVE.append(common.load_source("queue_redrive", str(HERE / "redrive.py")))
+    return _REDRIVE[0]
+
+
+def cmd_lift(a: Any) -> int:
+    """`lift --cleared --dry-run` (park-wakes-redo S3): every park this host's stores hold, what would move it and why it
+    stays (redrive.py). It reads alone: the move itself waits for S5, and until then no form of this verb makes one."""
+    if not a.cleared:
+        raise Refused("dispatch-queue lift: --cleared is missing: lift --cleared --dry-run")
+    if not a.dry_run:
+        raise Refused("dispatch-queue lift: it moves nothing yet (park-wakes-redo S5); --cleared --dry-run lists the parks")
+    # a namespace, not sys.modules[__name__]: some readers load this script without registering it there
+    return redrive_lib().listing(SimpleNamespace(**globals()), a.json)
 
 
 def queue_limit(key: str) -> Any:
@@ -32027,6 +32054,10 @@ def main(argv=None):
     ctxargs(cl)
     cl.add_argument("--dry-run", action="store_true")
     cl.add_argument("--json", action="store_true")
+    lf = sub.add_parser("lift", allow_abbrev=False)
+    lf.add_argument("--cleared", action="store_true")
+    lf.add_argument("--dry-run", action="store_true")
+    lf.add_argument("--json", action="store_true")
     rm = sub.add_parser("removals")
     ctxargs(rm)
     rm.add_argument("--key")
@@ -32382,6 +32413,8 @@ def main(argv=None):
             return cmd_removals(a, a)
         if a.verb == "closers":
             return cmd_closers(a, a)
+        if a.verb == "lift":
+            return cmd_lift(a)
         if a.verb == "moves":
             return cmd_moves(a, a)
         if a.verb == "audit":
