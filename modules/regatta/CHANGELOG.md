@@ -6,6 +6,12 @@
   worktrees out of every fence built on it. They are then read from git's own records (`worktree_records()`), which adds
   no wait on a disk that answers and has no time bound of its own on a mount that does not. A worktree path holding a
   U+2028 is read whole; one holding a carriage return or a newline is still cut where git answers.
+- `nolookup.walk(path)`, called by no hook yet (vendor-nas-write-guard-redo S2): a realpath that stops at the NAS root. It
+  gives the text a hook may look up (None where the path ends under the root, or where a lookup past a link loop would
+  still meet it) and the text it is judged by, one spelling however the path reaches the root. `under` and `fold` are
+  unchanged. Limits: the key (`lighthouse/nas`) names the mount or a folder above it; one naming a folder below the mount
+  has its parent looked up by every hook that walks, and one whose parent is reached through the root itself has the
+  root's own name, and what that way passes below it, looked up once a process.
 - `common.scope_paths()` reads a worktree path that is not UTF-8 as it stands (`surrogateescape`). It raised, so one such
   worktree in a confidential scope's repo stopped `scopes write` at every session start.
 - `tests/classes.sh` holds a gated `libexec/<name>` tool to `autofinish_exclude` as it does a `bin/<name>` one

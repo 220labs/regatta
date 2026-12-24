@@ -3427,6 +3427,10 @@ echo "machine-voice: a POST that speaks on GitHub goes out as the registry's mac
 check "$(python3 -I "$M/tests/machine_voice.py" "$M/hooks" 2>&1)" "ok" \
   "  comments, issues and reviews speak as the machine; a chosen token, other calls, GH_TOKEN, a refusal, no login keep theirs"
 
+echo "nolookup: walk, a realpath that stops at the NAS root (vendor-nas-write-guard-redo S2)"
+check "$(python3 -I "$M/tests/nolookup_walk.py" "$M/hooks" 2>&1)" "ok" \
+  "  seeded paths by both spellings: 0 lookups under the root, the real path's text, main's answers; loops, home, long chains, cost"
+
 echo "run_context: a session's record, read through the caller's ancestors, never its environment (vendor-github-parity-redo S9)"
 check "$(python3 -I "$M/tests/run_context.py" "$M/hooks" 2>&1)" "ok" \
   "  probe a2's texts on a stand-in session; reused pid, torn, open, link, sweep, ps -A, override, crash; the core's gate drop"
