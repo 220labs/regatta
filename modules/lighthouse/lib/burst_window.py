@@ -165,10 +165,10 @@ def _waiting(rows, pending):
     return rule.uncommitted(*([dict(r, vm=_place(r) or r.get("vm")) for r in some] for some in (pending, near)))
 
 
-def _account(alias, lo, hi, rows, paid, track, projects):
+def _account(alias, lo, hi, rows, paid, track, projects, skip):
     why, usd, held, uncovered, settled = set(), [], [], [], [track["at"]]
     for r in rows:
-        share = _share(r, lo, hi)
+        share = _share(r, lo, min(hi, skip.get(_place(r), hi)))
         owner = projects.get(_place(r).split("/")[0]) if share and _place(r) else None
         if share and owner is None:   # refused, never dropped: it may be this account's
             why.add(("row-unmapped", "a row of %s: no account has its project" % _place(r)) if _place(r) else
@@ -180,24 +180,26 @@ def _account(alias, lo, hi, rows, paid, track, projects):
         if owner not in (alias, None):
             continue
         live = e["listed"] or e["seen"] == "up"   # let go while up, it bills on unseen; let go down, it is done
-        spans = [[lo, hi]] if e["to"] is None else e["open"] + [[lo, e["from"]]] + ([[e["to"], hi]] if live else [])
-        spans = _less([[max(a, lo), min(b, hi)] for a, b in spans if b > lo and a < hi], paid.get(w, []))
+        end = min(hi, skip.get(w, hi))
+        spans = [[lo, hi]] if e["to"] is None else e["open"] + [[lo, e["from"]]] + ([[e["to"], end]] if live else [])
+        spans = _less([[max(a, lo), min(b, end)] for a, b in spans if b > lo and a < end], paid.get(w, []))
         if spans and owner is None:
             why.add(("vm-unmapped", "%s: no account has its project" % w))
         elif spans and e["rate"] is None:
             why.add(("rate-missing", "%s: unproved time and no reviewed rate" % w))
         if owner:
-            settled += [e["to"]] if live else []
+            settled += [e["to"]] if live and w not in skip else []   # counted elsewhere, no describe settles it
             uncovered += [[w, a, b] for a, b in spans]
             held += [(b - a) / 3600.0 * (e["rate"] or 0) for a, b in spans]
     return {"why": sorted(why), "usd": None if why else math.fsum(usd), "uncovered": uncovered,
             "uncovered_usd": None if why else math.fsum(held), "settled": None if None in settled else min(settled)}
 
 
-def window(track, rows, pending, projects, windows, now):
+def window(track, rows, pending, projects, windows, now, skip=None):
     """What each account of WINDOWS, {X: (since, until)} with None for now, spent there. ROWS is the ledger (None where
-    it does not read), PENDING the state's `uncommitted`, PROJECTS the `projects` of burst_policy.read()."""
-    why = []
+    it does not read), PENDING the state's `uncommitted`, PROJECTS the `projects` of burst_policy.read(), SKIP
+    {where: since when its cost is counted elsewhere}: the recorded yard's."""
+    why, skip = [], skip or {}
     if not readable(track):
         why.append(("track-unread", "no track is kept, or it does not read"))
     elif now < track["at"]:
@@ -211,7 +213,7 @@ def window(track, rows, pending, projects, windows, now):
     for alias, (lo, hi) in windows.items():
         hi = now if hi is None else hi
         bad = not (rule.number(lo) and rule.number(hi) and lo <= hi <= now)
-        out[alias] = _account(alias, lo, hi, rows, paid, track, projects) if not (why or bad) else {
+        out[alias] = _account(alias, lo, hi, rows, paid, track, projects, skip) if not (why or bad) else {
             "why": [("window-unread", "no credit reading to count from, or a time past now")] if bad else [],
             "usd": None, "uncovered": [], "uncovered_usd": None, "settled": None}
     return {"why": why, "accounts": out}

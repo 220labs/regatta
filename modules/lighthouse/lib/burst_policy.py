@@ -14,8 +14,10 @@ file and stops nothing); `ci-budgets.json` then holds, beside the hosted `accoun
   gcp.roster              {"project/zone/instance": {machine_type, usd_per_hour}}: the reviewed CI VMs, each at its
                           upper hourly rate, address included
   gcp.rates               {observed_at, review_by}: when those rates were reviewed, and until when they stand
+  gcp.warn_month_usd      and the same key in an account: the month's spending past which the desk shows a warning, never
+                          a limit. Optional; over 0 where given, and one that does not read is a fault, as any key's
   gcp.freeze_starts, gcp.cutover    true or false (false)
-All are required bar the two flags and `retired_projects`: a missing amount or cap is a fault, never a zero or a default.
+All are required bar the two flags, `retired_projects` and `warn_month_usd`: a missing amount or cap is a fault, never a zero or a default.
 
 read() answers {"mode": "legacy"} where no file carries a guard marker, else `guarded`, or `fault` where the policy or
 the map is not whole. The two kinds of fault stay apart:
@@ -53,6 +55,8 @@ ACCOUNT = set(AMOUNTS) | {"billing_account_id", "budget_id", "projects", "retire
                           "expires_at", "postings", "vcpu_cap"}
 UNREAD = {"account-identity", "project-twice", "yard-unread", "roster-unread", "burst-config"}   # no map to compare
 OUTSIDE = {"vm-unmapped", "yard-overlap"}   # a configured VM the map does not hold, or a roster with the yard's
+WARN = "warn_month_usd"
+GCP, ACCOUNT = GCP | {WARN}, ACCOUNT | {WARN}
 
 
 class _Twice:
@@ -230,6 +234,9 @@ def _account(raw, now):
         faults.append(("expiry-unread", "expires_at: missing, unread or over five years ahead"))
     elif ends is not None and ends <= now:
         faults.append(("credit-expired", "the earliest included credit has expired"))
+    out[WARN] = _usd(raw.get(WARN)) or None
+    if WARN in raw and out[WARN] is None:
+        faults.append(("warn-amount", "%s: a number over 0" % WARN))
     rows, posted = raw.get("postings"), {}
     for r in rows if isinstance(rows, list) else ():
         t = rule.stamp(r.get("at")) if isinstance(r, dict) and set(r) == {"id", "at", "usd"} else None
@@ -351,6 +358,9 @@ def read(burst_obj, budgets_obj, now, arm=None, state=None):
     for k in ("freeze_starts", "cutover"):
         if not isinstance(gcp.get(k, False), bool):
             why.append(("policy-flag", "gcp.%s: true or false" % k))
+    warn = _usd(gcp.get(WARN)) or None
+    if WARN in gcp and warn is None:
+        why.append(("policy-flag", "gcp.%s: a number over 0" % WARN))
     guard = arm.get("guard") if isinstance(arm, dict) else None
     guard = guard if isinstance(guard, dict) else {}
     rec = _record(guard.get("map"))
@@ -412,4 +422,5 @@ def read(burst_obj, budgets_obj, now, arm=None, state=None):
     # Attribution alone, never a target: the record wins, since a moved project's spending stays where it was made.
     return dict(out, mode="fault" if why else "guarded", why=why, cfg=cfg, accounts=accounts, map=now_map,
                 projects=dict(owner, **(rec["projects"] if rec else {})), rates={"observed_at": at, "review_by": by},
+                recorded_yard=rec["yard"] if rec else [], warn_month_usd=warn,
                 freeze=bool(why) or gcp.get("freeze_starts") is True, cutover=cutover)

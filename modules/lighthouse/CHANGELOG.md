@@ -132,6 +132,11 @@
 - `burst`'s spend guard, S2: `lib/burst_window.py` adds up what each account's VMs cost since a credit reading, each row by
   the project in its `where`, and keeps apart the time no ledger row and no describe accounts for. A row no account owns,
   or a ledger that lost rows, gives no amount. Nothing calls it yet, so `burst` runs as before.
+- `burst`'s spend guard, S3: `lib/burst_limits.py` turns the reviewed credit and that spending into each account's floors
+  (drain at 48 hours of peak burn, stop at 24), holds or drains it on missing evidence, a rate or a machine that is not the
+  reviewed one, or a credit reading past its date, projects the monthly ceiling, and says what refuses a start.
+  `load_dated_prices` reads the Spot prices with their time. `ci-budgets.json`'s `gcp` and its accounts take an optional
+  `warn_month_usd`, a warning alone. Nothing calls it yet, so `burst` runs as before.
 - `burst`'s spend guard reads each account's vCPU cap from config (spend-guard-s2-redo S11): `vcpu_cap` in each
   `gcp.accounts` entry of `ci-budgets.json`, a whole number, in place of 24 on A and 96 on B in the code. One that is
   missing or does not read is that account's fault, never a default, and a changed one asks for no new record of the

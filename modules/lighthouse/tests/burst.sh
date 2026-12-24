@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # lighthouse's bin/burst, lib/burst.py, lib/burst_nodes.py and lib/burst_live.py:
-#   - pure rule cases (burst_rule.py), and the spend guard's policy and window readers' (burst_policy_test.py, burst_window_test.py)
+#   - pure rule cases (burst_rule.py), and the spend guard's (burst_policy_test.py, burst_window_test.py, burst_limits_test.py)
 #   - the spend guard's budget notices (burst_notices_test.py)
 #   - CLI cases against a stub gcloud (describe/get-guest-attributes/start/stop only), saved readings, ledger/ceiling
 #   - rampctl5.sh-compatible fixture replays (`burst tick --dry-run --config <cfg> --fixture <dir>`), and the same
@@ -38,6 +38,11 @@ echo "-- the spend guard's spending and unproved time per account"
 python3 "$C/tests/burst_window_test.py" > "$T/window.out" 2>&1; rc=$?
 [ "$rc" = 0 ] || cat "$T/window.out"
 check "$rc" 0 "burst_window_test.py: all passed"
+
+echo "-- the spend guard's limits per account"
+python3 "$C/tests/burst_limits_test.py" > "$T/limits.out" 2>&1; rc=$?
+[ "$rc" = 0 ] || cat "$T/limits.out"
+check "$rc" 0 "burst_limits_test.py: all passed"
 
 echo "-- the spend guard's budget notices"
 python3 "$C/tests/burst_notices_test.py" > "$T/notices.out" 2>&1; rc=$?

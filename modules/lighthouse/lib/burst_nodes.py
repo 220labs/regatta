@@ -721,6 +721,26 @@ def load_prices(path):
     return out
 
 
+def load_dated_prices(path):
+    """prices.tsv as {(family, region): (usd_per_vcpu_h_with_ram, epoch s it was read)}: load_prices keeps no date, and the
+    spend guard takes no undated rate. A row whose price is no finite number over 0, or with no time, is left out."""
+    out = {}
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return out
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 6 and not line.startswith("#"):
+            try:
+                usd, at = float(parts[4]), rule.stamp(parts[5].strip())
+            except ValueError:
+                continue
+            if rule.number(usd) and usd > 0 and at is not None:
+                out[(parts[0], parts[1])] = (usd, at)
+    return out
+
+
 def fetch_spot_prices(out_path, gcloud_configuration=None, gcloud_account=None, max_age=10800, deadline_s=45,
                       not_offered=()):
     """Refresh live Spot prices TSV from Cloud Billing Catalog API if missing or older than max_age s. The catalogue
