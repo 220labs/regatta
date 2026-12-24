@@ -604,7 +604,8 @@ class LaunchTests(unittest.TestCase):
                 cli.write_text("#!/bin/sh\n" + body + "\n")
                 cli.chmod(0o755)
                 with self.subTest(body=body), patch.object(oa, "_bin", return_value=str(cli)):
-                    res, err = oa._call(None, ["terminal", "create"], timeout=1)
+                    # a second is the stalled one's alone: a loaded runner needs more than that to start the others
+                    res, err = oa._call(None, ["terminal", "create"], timeout=1 if "sleep" in body else 30)
                     self.assertIsNone(res)
                     self.assertEqual((bool(err), isinstance(err, oa.Refused), isinstance(err, oa.Unsent)), (True, refused, False))
             for message in ("Could not read Orca runtime metadata at /x. Start the Orca app first.",
