@@ -1009,6 +1009,23 @@
   empty launcher commit (`commit_claims`), which never counts as the build's work. `vendor_claims` decides only the
   bugs a line lists right after its keyword (`VLIST`: `Left: a#6, a#7 — why`), never one its why text or a
   Duplicate's `of` target names, which took an unrelated bug's `Covers:` back.
+- ci-asked-sticks (2026-12-20, logbook 2643): a `check --ci` that ends with no CI verdict after it asked (a refusal
+  such as a gh rate limit, a `--ci-wait` timeout, an early exit such as a refused push, a TERM, HUP or INT) takes its
+  `ci-asked` and body pin off as it ends (`release_ask`, each call bounded by `CHECK_CI_UNASK_TIMEOUT`, 15 s); left on,
+  every later push of the held PR ran the whole Linux line. A PENDING end keeps it only when `verdict_owed` holds on an
+  open ready live PR (including `lander-hold`), as its verdict is owed and the asked run would skip without it; `--builder`
+  PENDING ends with no verdict owed (unpushed head or retake, `find_pr` lost after `pr create`, draft whose `pr ready`
+  refused, `DIRTY`, `CI run cancelled whole`, `hosted CI did not start`, or CI already green before a local bound) still release `ci-asked`, and
+  `--ci-pending` likewise refuses PENDING while still draft. `ask_ci` claims ownership (including an unlabelled pre-push
+  live head) before mutating the PR, writes `--body-file` in its own `gh pr edit` before `--add-label ci-asked` (matching
+  `wharf/libexec/pr`, so a non-atomic failure cannot leave an unpinned or older-pinned label stuck), and `unask_ci` clears
+  ownership in `finally` (also stripping our leftover pin if adding `ci-asked` failed); `_run_once` tracks its active
+  `Popen` child in its own process group so a signal's `stop()` stops and reaps it before calling `release_ask`. The
+  release reads the PR live, on a moved head too, and leaves a pin naming another head, and an unpinned label on a head
+  it did not ask for. A `gh pr create` cut short is claimed by its branch; a signal's release under `--ci-pending`
+  withdraws `ci-local-passed`, so `check` ends 75, not 4; a rate limit still in force leaves the label for the next check. A label an earlier run left (a SIGKILL) is pinned to that
+  run's head, so check-linux skips later heads and the next check re-pins and clears it. Redone on main's ci-ask-pin,
+  which the first build predated. `test_check_ci.sh` cases.
 - claim-lines-edges (2026-12-18): the lander's size cap (`fix_riders`) counts a fix's `Covers:` riders, ref or key
   form, through the starter's riders marker on the lead (lighthouse's `marker_riders`, read with the core's api, the
   machine account's or the owner's only) instead of the seed brief, which a re-preparation or a second curation left

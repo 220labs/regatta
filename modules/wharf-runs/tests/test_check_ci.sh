@@ -140,6 +140,9 @@ if not rest_kind:
     if len(a) < 2 or a[-2:] != ['--repo', 'example/checks']: invalid()
     a = a[:-2]
 branch = 'claude/test/check-ci'
+if a[:3] in (['pr', 'view', branch], ['pr', 'edit', branch]):   # gh finds an open PR by its branch too
+    if not d.get('pr'): sys.exit(1)
+    a[2] = '17'
 head = subprocess.check_output([os.environ['CI_REAL_GIT'], 'rev-parse', 'HEAD'], text=True).strip()
 remote_head = d.get('pr_head', d.get('pushed_head', d.get('initial_head', head)))
 def dirty():
@@ -161,7 +164,7 @@ if a == ['rest', 'repos/example/checks/pulls?' + query.replace('STATE', 'open')]
     if d.get('offline'): sys.exit(1)
     # listed_body: the list read's copy when a case makes it older than the live body (a stale dict)
     body = d.get('listed_body', d.get('body', 'curated by `/finish`' if d.get('ready') else '<!-- wharf-runs check --ci -->'))
-    emit([pull(body=body)] if d.get('pr') else [])
+    emit([pull(body=body)] if d.get('pr') and not d.get('hide_created_pr') else [])
 elif a == ['rest', 'repos/example/checks/pulls?' + query.replace('STATE', 'closed')]:
     emit([pull(merged_at='2026-12-01T00:00:00Z')] if d.get('landed') else [])
 elif a == ['label', 'create', 'hold', '--color', 'B60205', '--description', 'automerge stays off while set']:
@@ -182,6 +185,9 @@ elif a in (['pr', 'edit', '17', '--add-label', 'ci-round'], ['pr', 'edit', '17',
     if d.get('round_label_refused'): sys.exit(1)
     labels = [l for l in d.get('labels', []) if l.get('name') != 'ci-round'] + ([dict(name='ci-round')] if a[3] == '--add-label' else [])
     d.update(labels=labels); save()
+elif len(a) == 5 and a[:4] == ['pr', 'edit', '17', '--body-file'] and Path(a[4]).is_file():
+    if d.get('body_refused'): sys.exit(1)
+    d['body'] = Path(a[4]).read_text().strip(); save()
 elif a[:5] == ['pr', 'edit', '17', '--add-label', 'ci-asked']:
     if len(a) != 5:
         if len(a) != 7 or a[5] != '--body-file' or not Path(a[6]).is_file(): invalid()
@@ -200,6 +206,7 @@ elif a[:5] == ['pr', 'edit', '17', '--remove-label', 'ci-asked']:
     d.update(asked=False, labels=labels); save()
 elif a == ['pr', 'ready', '17']:
     if not d.get('held') or '<!-- wharf-runs check --ci -->' not in d.get('body', ''): invalid()
+    if d.get('ready_refused'): sys.exit(1)
     d['draft'] = False; save()
 elif a[:2] == ['pr', 'create']:
     expected = ['pr', 'create', '--draft', '--head', branch, '--base', 'main',
@@ -213,6 +220,7 @@ elif a[:2] == ['pr', 'create']:
     if d.get('create_label_refused'):
         d.update(pr=True, draft=True, held=False, body=body, labels=[]); save(); sys.exit(1)
     d.update(pr=True, draft=True, held=True, asked=True, body=body, labels=[dict(name='hold'), dict(name='ci-asked')]); save()
+    print('https://github.com/example/checks/pull/17')
 elif a == ['pr', 'view', '17', '--json', 'body,headRefOid,labels']:
     # ask_ci's live read before it writes the pin
     if d.get('live_view_refused'): sys.exit(1)
@@ -240,7 +248,7 @@ elif a == ['rest', 'repos/example/checks/pulls/17']:
 elif a == ['rest', 'checks']:
     if d.get('kill_helper') and d.get('pushed'):
         # an outside kill of the helper (the low-memory killer) once the head is pushed: its caller is the helper
-        import signal; os.kill(os.getppid(), signal.SIGKILL); sys.exit(1)
+        import signal; os.kill(os.getppid(), getattr(signal, d.get('kill_signal', 'SIGKILL'))); sys.exit(1)
     if d.get('checks_error') or d.get('checks_errors', 0) > d.get('errs', 0):
         d['errs'] = d.get('errs', 0) + 1; save()
         msg = d.get('checks_stderr', 'HTTP 503')
@@ -2465,6 +2473,14 @@ First step description.
                          "PR open) is owed" % self.g('rev-parse', 'HEAD')[:12])
         self.assertFalse((self.root / 'local').exists())
 
+    def test_ci_pending_helper_termed_takes_its_ask_and_the_owed_word_off(self):
+        # a TERM to the helper alone releases its ask, so check may not say (exit 4) that the verdict is owed
+        self.env['CHECK_PENDING_SECONDS'] = '30'
+        self.set_state(pr=True, draft=True, kill_helper=True, kill_signal='SIGTERM')
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+        self.assertNotIn('ci-asked', self.labels_now())
+
     def test_ci_pending_helper_killed_before_its_local_inputs_passed_is_no_pass(self):
         # killed while the publish gate still runs (red at its end): exit 75, never the 4 over inputs nothing judged (R1)
         self.publish_gate()
@@ -4293,15 +4309,24 @@ First step description.
                     with self.assertRaises(m.Unavailable):
                         ci.checks(17, head='abc')
 
-    def test_rest_304_at_exhausted_budget_is_still_usable(self):
+    @staticmethod
+    def fake_popen(m, *responses):
         from unittest.mock import patch
+        it = iter(responses)
+        def spawn(args, **kwargs):
+            r = next(it) if len(responses) > 1 else responses[0]
+            return types.SimpleNamespace(pid=1, returncode=r.returncode, poll=lambda: r.returncode,
+                                         communicate=lambda timeout=None: (r.stdout, r.stderr))
+        return patch.object(m.subprocess, 'Popen', side_effect=spawn)
+
+    def test_rest_304_at_exhausted_budget_is_still_usable(self):
         m = self.ci_module()
         ci = m.CI(self.wt, self.out, 1, False)
         ci.slug = 'example/checks'
         first = subprocess.CompletedProcess([], 0, 'HTTP/2.0 200 OK\nETag: "pr"\n\n{"state":"open"}', '')
         unchanged = subprocess.CompletedProcess([], 1,
             'HTTP/2.0 304 Not Modified\nX-RateLimit-Remaining: 0\n\n', 'gh: Not Modified (HTTP 304)')
-        with patch.object(m.subprocess, 'run', side_effect=[first, unchanged]) as run:
+        with self.fake_popen(m, first, unchanged) as run:
             self.assertEqual(ci.rest('pulls/17'), dict(state='open'))
             self.assertEqual(ci.rest('pulls/17'), dict(state='open'))
         self.assertFalse(ci.rate_waited)
@@ -4336,7 +4361,7 @@ First step description.
                 def sleep(seconds): waits.append(seconds); tick[0] += seconds
                 clock = types.SimpleNamespace(monotonic=lambda: tick[0], time=lambda: 100, sleep=sleep)
                 refused = subprocess.CompletedProcess([], 1, '', message + '\nfakekey')
-                with patch.object(m, 'time', clock), patch.object(m.subprocess, 'run', return_value=refused) as run:
+                with patch.object(m, 'time', clock), self.fake_popen(m, refused) as run:
                     with self.assertRaises(m.RateLimited) as error:
                         ci.patient(ci.run, 'gh', 'api', 'repos/example/checks/pulls/17')
                 self.assertEqual(waits, [pause])
@@ -4352,28 +4377,28 @@ First step description.
         clock = types.SimpleNamespace(monotonic=lambda: 0, time=lambda: 100, sleep=slept.append)
         with patch.object(m, 'time', clock):
             ci = m.CI(self.wt, self.out, 5, False)
-            with patch.object(m.subprocess, 'run', side_effect=[refused, success]) as run:
+            with self.fake_popen(m, refused, success) as run:
                 self.assertEqual(ci.run('gh', 'pr', 'view', '17'), '{}')
                 self.assertEqual(run.call_count, 2)
             self.assertEqual(slept, [10])
             del slept[:]
             ci = m.CI(self.wt, self.out, 5, False)
             ci.deadline = 5
-            with patch.object(m.subprocess, 'run', return_value=refused) as run:
+            with self.fake_popen(m, refused) as run:
                 with self.assertRaises(m.Deadline): ci.run('gh', 'api', 'repos/example/checks/pulls/17')
                 self.assertEqual(run.call_count, 1)
             ci = m.CI(self.wt, self.out, 5, False)
-            with patch.object(m.subprocess, 'run', return_value=refused) as run:
+            with self.fake_popen(m, refused) as run:
                 with self.assertRaises(m.RateLimited): ci.run('gh', 'pr', 'create', '--draft')
                 self.assertEqual(run.call_count, 1)
             ci = m.CI(self.wt, self.out, 5, False)
-            with patch.object(m.subprocess, 'run', return_value=refused) as run:
+            with self.fake_popen(m, refused) as run:
                 with self.assertRaises(m.RateLimited):
                     ci.run('gh', 'api', 'repos/example/checks/issues', '--method', 'POST')
                 self.assertEqual(run.call_count, 1)
             # a write or a cleanup call is refused at once: no sleep, and the run's one wait is left for a read
             ci = m.CI(self.wt, self.out, 5, False)
-            with patch.object(m.subprocess, 'run', return_value=refused) as run:
+            with self.fake_popen(m, refused) as run:
                 with self.assertRaises(m.RateLimited): ci.run('gh', 'pr', 'edit', '17', '--add-label', 'hold')
                 with self.assertRaises(m.RateLimited): ci.run('gh', 'api', 'repos/example/checks/pulls/17', cleanup=True)
                 self.assertEqual(run.call_count, 2)
@@ -4442,9 +4467,9 @@ First step description.
                 ev = self.events()
                 self.assertTrue(any(e[:4] == ['gh', 'run', 'view', '10'] for e in ev), ev)
                 removed = any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev)
-                self.assertEqual(removed, after_log == 'same', ev)
+                self.assertTrue(removed, ev)   # a moved or unread head: the pin is still this run's
                 labels = [l['name'] for l in json.loads(self.state.read_text()).get('labels', [])]
-                self.assertCountEqual(labels, ['hold'] if after_log == 'same' else ['hold', 'ci-asked'])
+                self.assertEqual(labels, ['hold'])
 
     def test_ci_asked_on_created_draft_and_unattended_and_noop_push(self):
         # created-draft road passes hold,ci-asked and removes ci-asked after green
@@ -4477,8 +4502,10 @@ First step description.
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         ev = self.events()
         self.assertTrue(any(e[:6] == ['gh', 'pr', 'view', '17', '--json', 'body,headRefOid,labels'] for e in ev), ev)
-        add = next(e for e in ev if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'])
-        self.assertIn('--body-file', add)
+        body_i = next(i for i, e in enumerate(ev) if e[:5] == ['gh', 'pr', 'edit', '17', '--body-file'])
+        add_i = next(i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'])
+        self.assertNotIn('--body-file', ev[add_i])
+        self.assertLess(body_i, add_i)
         self.assertIn('Owner edit.', json.loads(self.state.read_text())['body'])
         # an unreadable live view is no ask: nothing is written from the stale copy and no push runs
         self.tearDown(); self.doCleanups(); self.setUp()
@@ -4511,12 +4538,14 @@ First step description.
                 self.assertEqual(m.ask_pin(pr['body']), a)
                 edits = [c for c in calls if c[:2] == ['pr', 'edit']]
                 if bounced:
+                    self.assertEqual(len(edits), 3, edits)
                     self.assertEqual(edits[0], ['pr', 'edit', '17', '--remove-label', 'ci-asked'])
-                    self.assertEqual(edits[1][:5], ['pr', 'edit', '17', '--add-label', 'ci-asked'])
-                    self.assertIn('--body-file', edits[1])
+                    self.assertEqual(edits[1][:4], ['pr', 'edit', '17', '--body-file'])
+                    self.assertEqual(edits[2], ['pr', 'edit', '17', '--add-label', 'ci-asked'])
                 else:
-                    self.assertEqual(len(edits), 1, edits)
-                    self.assertEqual(edits[0][:5], ['pr', 'edit', '17', '--add-label', 'ci-asked'])
+                    self.assertEqual(len(edits), 2, edits)
+                    self.assertEqual(edits[0][:4], ['pr', 'edit', '17', '--body-file'])
+                    self.assertEqual(edits[1], ['pr', 'edit', '17', '--add-label', 'ci-asked'])
         # End-to-end lander-hold road: find_pr read HEAD A, then a push from elsewhere moved the PR to X before
         # ask_ci's live read. wait() still judges A and fails "CI head moved" (never reporting X's green as A's),
         # and ask_ci does not overwrite X's ask pin when no push follows.
@@ -4595,13 +4624,17 @@ First step description.
         self.assertFalse(any(e[:2] == ['git', 'push'] for e in ev), ev)
         self.assertEqual(m.ask_pin(json.loads(self.state.read_text())['body']), x)
 
-    def test_ci_asked_stays_on_wait_timeout_and_retake_asks_before_lease_push(self):
-        # wait() raising on timeout leaves ci-asked on (pr ready cleans it later)
+    def test_ci_asked_removed_on_wait_timeout_and_retake_asks_before_lease_push(self):
+        # ci-asked-sticks (logbook 2643): wait() raising on timeout owes no verdict, so the ask it added goes with it
+        # (it stayed on before, and every later push of the held PR ran the whole Linux line)
         self.set_state(pr=True, labels=[dict(name='hold')], no_checks=True)
         self.pending('--ci-wait', '0', why='no CI verdict within --ci-wait')
         ev = self.events()
         self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in ev))
-        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev))
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev))
+        state = json.loads(self.state.read_text())
+        self.assertNotIn('ci-asked', [l['name'] for l in state.get('labels', [])])
+        self.assertNotIn('<!-- ci-asked:', state.get('body', ''))
         # DIRTY curated PR retake adds ci-asked before the lease push and removes it after green
         self.tearDown(); self.doCleanups(); self.setUp()
         self.advance_main()
@@ -4616,14 +4649,15 @@ First step description.
         self.assertLess(lease_i, unask_i)
 
     def test_ci_asked_kept_when_head_moves_and_added_only_after_merge_or_rebase(self):
-        # head moved during wait(): never strip a newer push's ci-asked label
+        # head moved during wait() by a push that asked for nothing: the pin is still this run's, so its ask goes
         self.set_state(pr=True, labels=[dict(name='hold')], moved=True)
         p = self.run_check()
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn('CI head moved', p.stdout)
         ev = self.events()
         self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in ev))
-        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev))
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev))
+        self.assertEqual(self.labels_now(), ['hold'])
         # merge conflict in check(): ci-asked is never added before merge succeeds
         self.tearDown(); self.doCleanups(); self.setUp()
         self.advance_main(conflict=True)
@@ -4666,7 +4700,7 @@ First step description.
         self.assertEqual([l['name'] for l in json.loads(self.state.read_text()).get('labels', [])], ['hold'])
         # green reuse when head moved before the final same_head check: never strip the newer head's ci-asked
         self.tearDown(); self.doCleanups(); self.setUp()
-        self.set_state(pr=True, pre_green=True, ready=True, moved_after=True,
+        self.set_state(pr=True, pre_green=True, ready=True, moved_after=True, live_head='c' * 40,
                        labels=[dict(name='hold'), dict(name='ci-asked')])
         p = self.run_check()
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
@@ -4684,7 +4718,7 @@ First step description.
         self.assertEqual([l['name'] for l in json.loads(self.state.read_text()).get('labels', [])], ['hold'])
         # existing_red when head moved before wait() reads it: head_moved keeps ci-asked intact
         self.tearDown(); self.doCleanups(); self.setUp()
-        self.set_state(pr=True, pre_green=True, red=True, moved_after=True, push_refused=True,
+        self.set_state(pr=True, pre_green=True, red=True, moved_after=True, live_head='c' * 40, push_refused=True,
                        labels=[dict(name='hold'), dict(name='ci-asked')])
         p = self.run_check()
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
@@ -4905,17 +4939,26 @@ First step description.
             return text[text.index('def _pin_of('):text.index('def set_ask_pin(')]
         self.assertEqual(helpers(B / 'check_ci.py'), helpers(B.parents[1] / 'wharf' / 'libexec' / 'pr'))
         # Normal ask writes the pin to the PR body before push, and unask strips it on verdict while keeping owner text
+        # (the timed-out wait releases its ask as it ends, ci-asked-sticks: a refused removal keeps the pin to read)
         head = self.g('rev-parse', 'HEAD')
         self.set_state(pr=True, labels=[dict(name='hold')],
-                       body='Owner text.\n\n<!-- wharf-runs check --ci -->', no_checks=True)
+                       body='Owner text.\n\n<!-- wharf-runs check --ci -->', no_checks=True, unask_refused=True)
         self.pending('--ci-wait', '0', why='no CI verdict within --ci-wait')
         state = json.loads(self.state.read_text())
         self.assertEqual(m.ask_pin(state['body']), head)
         self.assertIn('Owner text.', state['body'])
+        # ... and with the removal answered, the release strips the pin and keeps the owner's text
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, labels=[dict(name='hold')],
+                       body='Owner text.\n\n<!-- wharf-runs check --ci -->', no_checks=True)
+        self.pending('--ci-wait', '0', why='no CI verdict within --ci-wait')
+        state = json.loads(self.state.read_text())
+        self.assertIsNone(m.ask_pin(state['body']))
+        self.assertIn('Owner text.', state['body'])
         # Created-draft road embeds the head pin directly in the created PR body and strips it after green
         self.tearDown(); self.doCleanups(); self.setUp()
         head = self.g('rev-parse', 'HEAD')
-        self.set_state(pr=False, no_checks=True)
+        self.set_state(pr=False, no_checks=True, unask_refused=True)
         self.pending('--ci-wait', '0', why='no CI verdict within --ci-wait')
         state = json.loads(self.state.read_text())
         self.assertEqual(m.ask_pin(state['body']), head)
@@ -4940,14 +4983,15 @@ First step description.
         p = self.run_check()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         ev = self.events()
-        # the label comes off alone, then the pin goes with the add (a failure partway never leaves HEAD's pin
-        # under a label that fired nothing)
+        # the label comes off alone, then the pin goes before the add (matching wharf/libexec/pr)
         rem_i = next(i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'])
         self.assertNotIn('--body-file', ev[rem_i])
+        body_i = next(i for i, e in enumerate(ev) if e[:5] == ['gh', 'pr', 'edit', '17', '--body-file'])
         add_i = next(i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'])
-        self.assertIn('--body-file', ev[add_i])
+        self.assertNotIn('--body-file', ev[add_i])
         push_i = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'])
-        self.assertLess(rem_i, add_i)
+        self.assertLess(rem_i, body_i)
+        self.assertLess(body_i, add_i)
         self.assertLess(add_i, push_i)
         state = json.loads(self.state.read_text())
         self.assertNotIn('ci-asked', [l['name'] for l in state.get('labels', [])])
@@ -4964,9 +5008,13 @@ First step description.
         ev = self.events()
         push_i = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'])
         pre_push_rem = [e for e in ev[:push_i] if e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked']]
-        pre_push_add = [e for e in ev[:push_i] if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] and '--body-file' in e]
+        pre_push_body = [i for i, e in enumerate(ev[:push_i]) if e[:5] == ['gh', 'pr', 'edit', '17', '--body-file']]
+        pre_push_add = [i for i, e in enumerate(ev[:push_i])
+                        if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] and '--body-file' not in e]
         self.assertEqual(pre_push_rem, [])
+        self.assertEqual(len(pre_push_body), 1)
         self.assertEqual(len(pre_push_add), 1)
+        self.assertLess(pre_push_body[0], pre_push_add[0])
         # Already ci-asked and already pinned to HEAD (e.g. build-review's preparation_ask or rerun after --ci-pending):
         # never bounces ci-asked (would cancel HEAD's own in-flight run), and still cleans up after wait() finishes
         for case, labels, ready, tail in (
@@ -5027,6 +5075,383 @@ First step description.
         state = json.loads(self.state.read_text())
         self.assertEqual([l['name'] for l in state.get('labels', [])], ['hold'])
         self.assertIsNone(m.ask_pin(state['body']))
+
+    def labels_now(self):
+        return [l['name'] for l in json.loads(self.state.read_text()).get('labels', [])]
+
+    def test_ci_asked_released_on_refusal_and_early_exit_but_kept_on_pending(self):
+        # ci-asked-sticks (logbook 2643): a check that ends with no CI verdict after its ask (a refusal such as a gh
+        # rate limit, an early exit) takes its ci-asked off; one that ends PENDING keeps it, as the run it asked for
+        # owes that verdict and would skip without it
+        add = ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked']
+        rem = ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked']
+        # 1) a refused wait: the checks read is refused on a rate limit until the wait's window ends, with no verdict
+        # (the PR on main's head: no green to reuse is read before the ask, so the refusal meets the wait)
+        self.env.update(CHECK_CI_BACKOFF='0', CHECK_CI_RATE_BACKOFF='0', CHECK_CI_RATE_PAUSE_MAX='0', CHECK_CI_WAIT_S='3')
+        self.set_state(pr=True, pr_head=self.g('rev-parse', 'main'), labels=[dict(name='hold')], checks_error=True,
+                       checks_stderr='HTTP 403 API rate limit exceeded')
+        p = self.pending()
+        self.assertIn('rate limit', p.stdout)
+        ev = self.events()
+        self.assertTrue(any(e[:6] == add for e in ev), ev)
+        self.assertTrue(any(e[:6] == rem for e in ev), ev)
+        self.assertNotIn('ci-asked', self.labels_now())
+        # 2) an early exit right after the ask: the push is refused
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, labels=[dict(name='hold')], push_refused=True)
+        p = self.pending()
+        ev = self.events()
+        self.assertTrue(any(e[:6] == add for e in ev), ev)
+        self.assertTrue(any(e[:6] == rem for e in ev), ev)
+        self.assertNotIn('ci-asked', self.labels_now())
+        # 3) --builder on an auth refusal ends PENDING: the verdict is owed on the pushed head, so the ask stays
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.builder_contract()
+        self.env.update(CHECK_CI_BACKOFF='0', CHECK_CI_RATE_BACKOFF='0', CHECK_CI_RATE_PAUSE_MAX='0')
+        self.set_state(pr=True, pr_head=self.g('rev-parse', 'main'), labels=[dict(name='hold')], checks_error=True,
+                       checks_stderr='HTTP 401: Bad credentials')
+        p = self.run_check('--builder')
+        self.assertIn('PENDING CI', p.stdout, p.stdout + p.stderr)
+        ev = self.events()
+        self.assertTrue(any(e[:6] == add for e in ev), ev)
+        self.assertFalse(any(e[:6] == rem for e in ev), ev)
+        self.assertIn('ci-asked', self.labels_now())
+
+    def test_ci_asked_released_when_the_check_is_killed(self):
+        # ci-asked-sticks: a TERM to check (a Bash timeout, the session ending) reaches check_ci.py, whose handler
+        # takes its ci-asked off before it dies of the signal
+        self.set_state(pr=True, pr_head=self.g('rev-parse', 'main'), labels=[dict(name='hold')], slow=True)
+        p = subprocess.Popen(['bash', str(B / 'check'), str(self.wt), '--out', str(self.out)],
+                             env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        polling = lambda ev: any(e[:2] == ['gh', 'api'] and '/check-runs' in ' '.join(e) for e in ev)
+        for _ in range(600):
+            if polling(self.events()):
+                break
+            time.sleep(0.1)
+        self.assertTrue(polling(self.events()), self.events())
+        p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=60)
+        self.assertEqual(p.returncode, 143, out + err)
+        rem = ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked']
+        for _ in range(300):   # check waits up to 20 s for the helper, then kills it
+            if any(e[:6] == rem for e in self.events()):
+                break
+            time.sleep(0.1)
+        self.assertTrue(any(e[:6] == rem for e in self.events()), self.events())
+        self.assertNotIn('ci-asked', self.labels_now())
+
+    def test_ci_asked_stale_ask_from_an_earlier_run(self):
+        # ci-asked-sticks: an ask an earlier check left (killed outright, say) is pinned to that run's head; the next
+        # check of a new head asks again, re-pinning it, and clears it at its verdict
+        add = ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked']
+        rem = ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked']
+        old = self.g('rev-parse', 'HEAD~1')
+        self.set_state(pr=True, labels=[dict(name='hold'), dict(name='ci-asked')], pr_head=old,
+                       body='<!-- wharf-runs check --ci -->\n\n<!-- ci-asked: %s -->' % old)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        self.assertTrue(any(e[:6] == add for e in ev), ev)
+        self.assertTrue(any(e[:6] == rem for e in ev), ev)
+        state = json.loads(self.state.read_text())
+        self.assertEqual([l['name'] for l in state.get('labels', [])], ['hold'])
+        self.assertNotIn('<!-- ci-asked:', state.get('body', ''))
+
+    def test_ci_asked_release_leaves_an_ask_that_is_not_its_own(self):
+        # release_ask() (the end with no verdict) reads the PR live: a pin naming another head is that head's ask,
+        # an unpinned label (a hand add, an older asker) stays unless the PR is still on the head this run asked for
+        m = self.ci_module()
+        head = self.g('rev-parse', 'HEAD')
+        self.out.mkdir()   # the pin's removal writes the new body there, as a real run's out folder
+        for body, live, kept in (('<!-- ci-asked: %s -->' % ('b' * 40), head, True),
+                                 ('', 'c' * 40, True),
+                                 ('', head, False),
+                                 ('<!-- ci-asked: %s -->' % head, 'c' * 40, False)):
+            with self.subTest(body=body[:24], live=live[:8]):
+                ci = m.CI(self.wt, self.out, 1, False)
+                ci.slug = 'example/checks'
+                ci.claim_ask(head, 17)
+                edits = []
+                view = dict(body=body, headRefOid=live, labels=[dict(name='hold'), dict(name='ci-asked')])
+                from unittest.mock import patch
+                with patch.object(ci, 'data', return_value=view), \
+                     patch.object(ci, 'gh', lambda *a, **k: edits.append(a) or ''):
+                    ci.release_ask()
+                self.assertEqual(not edits, kept, edits)
+                self.assertFalse(ci.asked_ci)
+        # a run that saw the head move (wait()'s head_moved: a local commit too) releases a pin still its own
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.slug = 'example/checks'
+        ci.claim_ask(head, 17)
+        ci.head_moved = True
+        edits = []
+        view.update(body='<!-- ci-asked: %s -->' % head, headRefOid=head)
+        with patch.object(ci, 'data', return_value=view), \
+             patch.object(ci, 'gh', lambda *a, **k: edits.append(a) or ''):
+            ci.release_ask()
+        self.assertEqual(len(edits), 1, edits)
+        # a non-dict PR view (such as [] or None from a malformed API answer) fails open in unask_ci
+        for live in (False, True):
+            for bad_view in ([], None):
+                with self.subTest(live=live, bad_view=repr(bad_view)):
+                    ci = m.CI(self.wt, self.out, 1, False)
+                    ci.slug = 'example/checks'
+                    ci.claim_ask(head, 17)
+                    edits = []
+                    with patch.object(ci, 'data', return_value=bad_view), \
+                         patch.object(ci, 'gh', lambda *a, **k: edits.append(a) or ''):
+                        ci.unask_ci(17, head, live=live)
+                    self.assertEqual(edits, [])
+                    self.assertFalse(ci.asked_ci)
+        # verdict_owed() holds only when this run's asked head is live on an open ready PR awaiting CI
+        base_ci = lambda: self._asked_live_ci(m, head)
+        self.assertTrue(base_ci().verdict_owed())
+        for attr, val in (('asked_ci', False), ('live_ready_head', 'b' * 40), ('dirty_read', True),
+                          ('pr_draft', True), ('no_verdict_end', True), ('red_judging', True), ('ci_green', True)):
+            c = base_ci()
+            setattr(c, attr, val)
+            self.assertFalse(c.verdict_owed(), attr)
+
+    def _asked_live_ci(self, m, head):
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.claim_ask(head, 17)
+        ci.live_ready_head = head
+        return ci
+
+    def test_ci_asked_released_when_builder_pending_owes_no_verdict(self):
+        # Under --builder, PENDING exits where push/draft/dirty/cancelled-whole/already-green leave no verdict owed
+        # must still clear ci-asked + pin; only an open ready live PR (including lander-hold) keeps it
+        m = self.ci_module()
+        run = 'https://github.com/example/checks/actions/runs/9'
+        unrun = dict(id=36, name='suite (a)', run_id=9, run_attempt=1, status='completed', conclusion='cancelled',
+                     steps=[])
+        def reset():
+            self.tearDown(); self.doCleanups(); self.setUp()
+            self.builder_contract()
+            self.env.update(CHECK_CI_BACKOFF='0', CHECK_CI_RATE_BACKOFF='0', CHECK_CI_RATE_PAUSE_MAX='0')
+        # a) refused push after ask_ci
+        reset()
+        self.set_state(pr=True, labels=[dict(name='hold')], push_refused=True)
+        p = self.run_check('--builder')
+        self.assertIn('PENDING CI', p.stdout, p.stdout + p.stderr)
+        self.assertNotIn('ci-asked', self.labels_now())
+        self.assertIsNone(m.ask_pin(json.loads(self.state.read_text()).get('body', '')))
+        # b) created draft PR whose find_pr fails (released using pr create URL)
+        reset()
+        self.set_state(pr=False, hide_created_pr=True)
+        p = self.run_check('--builder')
+        self.assertIn('PENDING CI', p.stdout, p.stdout + p.stderr)
+        self.assertNotIn('ci-asked', self.labels_now())
+        self.assertIsNone(m.ask_pin(json.loads(self.state.read_text()).get('body', '')))
+        # c) created draft PR whose pr ready is refused (still draft: GitHub runs no CI)
+        reset()
+        self.set_state(pr=False, ready_refused=True)
+        p = self.run_check('--builder')
+        self.assertIn('PENDING CI', p.stdout, p.stdout + p.stderr)
+        state = json.loads(self.state.read_text())
+        self.assertTrue(state['draft'])
+        self.assertNotIn('ci-asked', self.labels_now())
+        self.assertIsNone(m.ask_pin(state.get('body', '')))
+        # d) --ci-pending also refuses PENDING while draft and releases ci-asked
+        reset()
+        self.set_state(pr=False, ready_refused=True)
+        p = self.run_check('--ci-pending', '30')
+        self.assertNotEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertNotIn('ci-asked', self.labels_now())
+        # e) DIRTY read followed by retake whose lease push fails (or second DIRTY read raising Dirty)
+        reset()
+        self.advance_main()
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True, lease_refused=True)
+        p = self.run_check('--builder')
+        self.assertIn('PENDING CI', p.stdout, p.stdout + p.stderr)
+        self.assertNotIn('ci-asked', self.labels_now())
+        self.assertIsNone(m.ask_pin(json.loads(self.state.read_text()).get('body', '')))
+        reset()
+        self.env['CHECK_CI_BUILDER'] = '1'
+        moved = self.main_commit()
+        self.set_state(pr=True, ready=True, labels=[dict(name='lander-hold')], dirty=True, main_moves_to=moved)
+        mb = self.ci_module()
+        rc, tick = self.run_main(mb, minutes='2')
+        self.assertEqual(rc, mb.PENDING)
+        self.assertEqual(tick, 60)
+        self.assertIn('PR #17 reads DIRTY', (self.out / 'summary').read_text())
+        self.assertNotIn('ci-asked', self.labels_now())
+        self.assertIsNone(mb.ask_pin(json.loads(self.state.read_text()).get('body', '')))
+        # f) CI run cancelled whole ending wait
+        reset()
+        self.set_state(pr=True, labels=[dict(name='hold')], rows=[['fail', run]], jobs={'36': unrun},
+                       run_jobs={'9': ['36']}, rerun_refused=True)
+        p = self.run_check('--builder')
+        self.assertIn('PENDING CI', p.stdout, p.stdout + p.stderr)
+        self.assertNotIn('ci-asked', self.labels_now())
+        self.assertIsNone(m.ask_pin(json.loads(self.state.read_text()).get('body', '')))
+        # f2) a job GitHub never started
+        reset()
+        self.set_state(pr=True, labels=[dict(name='hold')], rows=[['fail', self.JOB + '30']], jobs={'30': self.UNSTARTED})
+        p = self.run_check('--builder')
+        self.assertIn('hosted CI did not start', p.stdout, p.stdout + p.stderr)
+        self.assertNotIn('ci-asked', self.labels_now())
+        # g) reused green and fresh wait() green followed by a local input exceeding LOCAL_BOUND
+        for reused_case in (True, False):
+            with self.subTest(reused_case=reused_case):
+                reset()
+                self.overlay_lint()
+                head = self.g('rev-parse', 'HEAD')
+                self.env.update(CHECK_CI_LOCAL_BOUND='1', LINT_SLEEP='600')
+                self.set_state(pr=True, pr_head=head if reused_case else self.g('rev-parse', 'HEAD~1'),
+                               labels=[dict(name='hold'), dict(name='ci-asked')],
+                               body='<!-- wharf-runs check --ci -->\n\n<!-- ci-asked: %s -->' % head)
+                p = self.run_check('--builder')
+                self.assertIn('PENDING CI', p.stdout, p.stdout + p.stderr)
+                self.assertNotIn('ci-asked', self.labels_now())
+                self.assertIsNone(m.ask_pin(json.loads(self.state.read_text()).get('body', '')))
+        # h) positive control: launched PR with lander-hold owes a verdict when --builder hits wait timeout
+        reset()
+        self.env['CHECK_CI_BUILDER'] = '1'
+        self.set_state(pr=True, ready=True, labels=[dict(name='lander-hold')], no_checks=True)
+        mb = self.ci_module()
+        rc, _ = self.run_main(mb)
+        self.assertEqual(rc, mb.PENDING)
+        self.assertIn('ci-asked', self.labels_now())
+
+    def test_ci_asked_claim_and_unask_survive_signal_and_partial_edit(self):
+        # Claiming pre_head + writing the pin before adding ci-asked + reaping _run_once()'s active child on SIGTERM
+        # ensure partial failures and mid-edit SIGTERMs leave neither an unpinned ci-asked nor an orphaned gh write
+        from unittest.mock import patch
+        m = self.ci_module()
+        real_gh = m.CI.gh
+        # 1) Partial edits before push (H0 != H1): (a) label lands unpinned without pin update, (b) pin writes then add fails
+        for partial_mode in ('unpinned_label', 'pin_only'):
+            with self.subTest(partial_mode=partial_mode):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.out.mkdir(exist_ok=True)
+                self.set_state(pr=True, pr_head=self.g('rev-parse', 'HEAD~1'), labels=[dict(name='hold')])
+                def partial_ask(ci, *args, **kwargs):
+                    if partial_mode == 'unpinned_label' and args[:4] == ('pr', 'edit', '17', '--body-file'):
+                        d = json.loads(self.state.read_text())
+                        labels = [l for l in d.get('labels', []) if l.get('name') != 'ci-asked'] + [dict(name='ci-asked')]
+                        d.update(asked=True, labels=labels)
+                        self.state.write_text(json.dumps(d))
+                        raise m.Unavailable('body edit failed after label write')
+                    if partial_mode == 'pin_only' and args[:5] == ('pr', 'edit', '17', '--add-label', 'ci-asked'):
+                        raise m.Unavailable('label add failed after body write')
+                    return real_gh(ci, *args, **kwargs)
+                with patch.object(m.CI, 'gh', partial_ask):
+                    rc, _ = self.run_main(m)
+                self.assertEqual(rc, 75)
+                self.assertNotIn('ci-asked', self.labels_now())
+                self.assertIsNone(m.ask_pin(json.loads(self.state.read_text()).get('body', '')))
+        # 2) Bounce partial edits on HEAD with prior pin H0: writing pin before --add-label keeps H0 unmasked
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.out.mkdir(exist_ok=True)
+        head = self.g('rev-parse', 'HEAD')
+        old = self.g('rev-parse', 'HEAD~1')
+        self.set_state(pr=True, pr_head=head, labels=[dict(name='hold'), dict(name='ci-asked')],
+                       body='<!-- wharf-runs check --ci -->\n\n<!-- ci-asked: %s -->' % old)
+        def partial_bounce(ci, *args, **kwargs):
+            if args[:4] == ('pr', 'edit', '17', '--body-file'):
+                raise m.Unavailable('body edit failed after bounce remove')
+            return real_gh(ci, *args, **kwargs)
+        with patch.object(m.CI, 'gh', partial_bounce):
+            rc, _ = self.run_main(m)
+        self.assertEqual(rc, 75)
+        self.assertNotIn('ci-asked', self.labels_now())
+        # 3) Real slow child gh subprocesses interrupted mid-edit via SIGTERM:
+        #    - ask_check: SIGTERM to `check` while `gh pr edit 17 --add-label ci-asked` sleeps 30s reaps the child
+        #      before release_ask(), so the orphaned gh never adds ci-asked later
+        #    - ask_unpinned: `gh` adds ci-asked unpinned on H0 before pin write and sleeps 30s -> killed & cleared
+        #    - unask: `gh pr edit 17 --remove-label ci-asked` sleeps 30s -> killed, then release_ask() clears it
+        for mode in ('ask_check', 'ask_unpinned', 'unask', 'create', 'create_timeout'):
+            with self.subTest(mode=mode):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.out.mkdir(exist_ok=True)
+                stub_gh = shutil.which('gh', path=self.env['PATH'])
+                self.assertTrue(stub_gh)
+                wrap_dir = self.root / ('wrap-' + mode)
+                wrap_dir.mkdir(exist_ok=True)
+                marker = self.root / ('mid-' + mode)
+                once = self.root / ('once-' + mode)
+                escaped = self.root / ('escaped-' + mode)
+                pidfile = self.root / ('ghpid-' + mode)
+                if mode in ('ask_check', 'ask_unpinned'):
+                    self.set_state(pr=True, pr_head=self.g('rev-parse', 'HEAD~1'), labels=[dict(name='hold')])
+                else:   # create: gh makes the PR, then is cut short before it answers
+                    self.set_state(pr=mode == 'unask', labels=[dict(name='hold')])
+                wrap = wrap_dir / 'gh'
+                wrap.write_text(
+                    '#!%s\n'
+                    'import os, pathlib, subprocess, sys, time\n'
+                    'a = sys.argv[1:]\n'
+                    'mode, real_gh = %r, %r\n'
+                    'marker, once, escaped, pidf = %r, %r, %r, %r\n'
+                    'hit = False\n'
+                    'if not pathlib.Path(once).exists():\n'
+                    '    if mode == "ask_check" and a[:5] == ["pr", "edit", "17", "--add-label", "ci-asked"]:\n'
+                    '        hit = True\n'
+                    '    elif mode == "ask_unpinned" and len(a) >= 5 and a[:4] == ["pr", "edit", "17", "--body-file"]:\n'
+                    '        hit = True\n'
+                    '    elif mode == "unask" and a[:5] == ["pr", "edit", "17", "--remove-label", "ci-asked"]:\n'
+                    '        hit = True\n'
+                    '    elif mode.startswith("create") and a[:2] == ["pr", "create"]:\n'
+                    '        hit = True\n'
+                    'if hit:\n'
+                    '    pathlib.Path(once).write_text("1")\n'
+                    '    pathlib.Path(pidf).write_text(str(os.getpid()))\n'
+                    '    if mode == "ask_unpinned":\n'
+                    '        subprocess.run([real_gh, "pr", "edit", "17", "--add-label", "ci-asked", "--repo", a[-1]], check=True)\n'
+                    '    if mode.startswith("create"):\n'
+                    '        subprocess.run([real_gh] + a, check=True)\n'
+                    '    pathlib.Path(marker).write_text("in-edit")\n'
+                    '    time.sleep(30)\n'
+                    '    pathlib.Path(escaped).write_text("ran")\n'
+                    'os.execv(real_gh, [real_gh] + a)\n'
+                    % (sys.executable, mode, stub_gh, str(marker), str(once), str(escaped), str(pidfile)))
+                wrap.chmod(0o755)
+                env = dict(self.env, PATH=str(wrap_dir) + ':' + self.env['PATH'])
+                if mode == 'create_timeout':
+                    env['CHECK_CI_CALL_TIMEOUT'] = '5'
+                if mode == 'ask_check':
+                    p = subprocess.Popen(['bash', str(B / 'check'), str(self.wt), '--out', str(self.out)],
+                                         env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                else:
+                    p = subprocess.Popen(
+                        [sys.executable, str(B / 'check_ci.py'), str(self.wt), str(self.out), '1', '0'],
+                        env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                self.addCleanup(self.kill_group, p)
+                for _ in range(300):
+                    if marker.exists():
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(marker.exists())
+                if mode != 'create_timeout':
+                    p.send_signal(signal.SIGTERM)
+                out, err = p.communicate(timeout=30)
+                if mode == 'ask_check':
+                    self.assertEqual(p.returncode, 143, out + err)
+                    gh_pid = int(pidfile.read_text())
+                    for _ in range(200):
+                        try:
+                            os.kill(gh_pid, 0)
+                        except ProcessLookupError:
+                            gh_dead = True
+                            break
+                        time.sleep(0.05)
+                    else:
+                        gh_dead = False
+                    self.assertTrue(gh_dead, 'orphaned gh subprocess survived stop()')
+                    for _ in range(200):
+                        d_now = json.loads(self.state.read_text())
+                        if m.ask_pin(d_now.get('body', '')) is None and not any(
+                                l.get('name') == 'ci-asked' for l in d_now.get('labels', [])):
+                            break
+                        time.sleep(0.05)
+                elif mode == 'create_timeout':
+                    self.assertEqual(p.returncode, m.NO_ANSWER, out + err)
+                else:
+                    self.assertEqual(p.returncode, -signal.SIGTERM, out + err)
+                self.assertFalse(escaped.exists(), 'slow gh child outlived SIGTERM cleanup')
+                self.assertNotIn('ci-asked', self.labels_now())
+                self.assertIsNone(m.ask_pin(json.loads(self.state.read_text()).get('body', '')))
 
 suite = (unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:], module=sys.modules[__name__])
          if len(sys.argv) > 1 else unittest.defaultTestLoader.loadTestsFromTestCase(CheckCI))

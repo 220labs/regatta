@@ -129,6 +129,9 @@ REFUSED_SHAPE_RE = re.compile(r"^command refused: gh .*\(exit -?\d+, ([a-z ]+)\)
 
 # One call's timeout, and the pauses before a timed-out call is tried again (the last repeats).
 CALL_TIMEOUT = _knob("CHECK_CI_CALL_TIMEOUT", (60.0,))[0] or 60.0
+# Each call of the ci-asked cleanup a check runs as it ends without a verdict (a signal, a refusal, an early exit):
+# bounded, so a dying check never hangs on GitHub (ci-asked-sticks, logbook 2643).
+UNASK_TIMEOUT = _knob("CHECK_CI_UNASK_TIMEOUT", (15.0,))[0] or 15.0
 BACKOFF = _knob("CHECK_CI_BACKOFF", (15.0, 30.0, 60.0))
 RATE_BACKOFF = _knob("CHECK_CI_RATE_BACKOFF", (60.0, 120.0, 300.0))
 RATE_PAUSE_MAX = _knob("CHECK_CI_RATE_PAUSE_MAX", (float("inf"),))[0]   # the suites' cap on run()'s one wait
@@ -291,6 +294,12 @@ def internal(e: BaseException) -> str:
     return "internal error: %s%s" % (type(e).__name__, where)
 
 
+def url_pr(text: "str | None") -> "int | None":
+    """The PR number in the URL `gh pr create` prints, or None."""
+    m = re.search(r"/pull/(\d+)\b", text or "")
+    return int(m[1]) if m else None
+
+
 def wip_title(branch):
     """Match checkpoint's WIP titles, which helm reads as a running build."""
     topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1]).replace("-", " ")
@@ -372,11 +381,19 @@ class CI:
         self.local_commands_seen = []   # complete()'s local inputs: the UNRUN lines leave them out
         self.pushed = False   # confirmed publication: the head is on GitHub with its PR open, so CI answers on it
         self.pushed_head = ""
+        self.live_ready_head = ""   # head on origin of an open ready PR (waited/published), so its ask owes CI
         self.pending = None   # --ci-pending's window end, on the monotonic clock; None: the flag is off
         self.dirty_read = False   # a DIRTY read on the PR since complete() last entered: no verdict owed, no PENDING
+        self.pr_draft = False   # PR is still a draft (pr ready failed or not yet called): GitHub runs no CI on it
+        self.no_verdict_end = False   # CI cancelled whole or never started ended the wait: no verdict owed
+        self.ci_green = False   # CI already answered green on this head (reused or wait() 0) before any later stop
         self.asked_ci = False   # this run added ci-asked and clears it once wait() returns a verdict
         self.asked_head = None   # the head SHA this run's ask pinned (unask_ci leaves a newer head's ask alone)
+        self.asked_heads = set()   # every head this run asked for (retake adds a new head before push)
+        self.asked_pre_heads = set()   # pre-push remote heads where ci-asked was absent: partial label adds still clear
+        self.asked_pr = None   # the PR number of that ask: release_ask() clears it on an end that owes no verdict
         self.ask_label_ensured = False
+        self.active_proc = None   # in-flight subprocess in _run_once(), stopped on signal before release_ask()
         self.round = self.round_asked()
         self.had_round = False   # check() reads the PR's ci-round label before hold() rewrites its labels
         self.head_moved = False   # set when wait() exits on same_head() False: never strip a newer push's ci-asked
@@ -419,15 +436,25 @@ class CI:
                 if timeout <= 0:
                     raise Deadline(WAIT_EXPIRED)
         # Only local recovery calls opt out; abort/reset still have their own bounded timeout.
+        proc = None
         try:
-            p = subprocess.run(args, cwd=self.wt, capture_output=True, text=True,
-                               timeout=timeout, stdin=subprocess.DEVNULL,
-                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1",
-                                        **({"GH_DEBUG": "api"} if args[0] == "gh" else {})))
+            proc = subprocess.Popen(args, cwd=self.wt, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, stdin=subprocess.DEVNULL, start_new_session=True,
+                                    env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1",
+                                             **({"GH_DEBUG": "api"} if args[0] == "gh" else {})))
+            self.active_proc = proc
+            stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
+            self.stop_local(proc)
             raise Timeout("command could not answer: %s (timed out)" % call_words(args)) from None
         except OSError as e:
+            if proc is not None and proc.returncode is None:
+                self.stop_local(proc)
             raise Unavailable("command could not answer: %s (%s)" % (call_words(args), type(e).__name__)) from None
+        finally:
+            if proc is not None and self.active_proc is proc:
+                self.active_proc = None
+        p = subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
         if args[0] == "gh" and p.returncode:
             pause = ghpoll.rate_pause(p.stdout + "\n" + p.stderr, time.time())
             if pause is not None:
@@ -1170,6 +1197,7 @@ class CI:
                 raise unavailable   # publication succeeded but PR setup failed: still judge every local input
             if reused:
                 self.ci_passed = len(names)
+                self.ci_green = True
                 self.say("PASSED " + time.strftime("%Y-%m-%d %H:%M") + " CI")
                 rc = 0
             else:
@@ -1178,6 +1206,7 @@ class CI:
                 except Dirty:
                     dirty = True
                     raise
+                self.ci_green = not rc
                 if rc and not self.head_moved:
                     # Failure-log retrieval may outlive this head. Keep a newer push's ask, and keep the red
                     # verdict if the cleanup's head read cannot answer.
@@ -1186,7 +1215,7 @@ class CI:
                     except Unavailable:
                         unchanged = False
                     if unchanged:
-                        self.unask_ci(number, head)
+                        self.unask_ci(number, head)   # else release_ask() judges the ask by the live pin
         finally:
             # Even an unavailable CI verdict must leave no private gate running in the background.
             local_passed = 0
@@ -1293,6 +1322,8 @@ class CI:
         self.pushed = True
         self.pushed_head = head
         self.dirty_read = False   # entered on this head: a DIRTY read before it was retake's, settled by this push
+        self.no_verdict_end = False
+        self.ci_green = False
         self.local_all_passed = False   # this head's inputs are judged by this entry's fold alone
         if self.pending is None:
             return
@@ -1451,9 +1482,41 @@ class CI:
             return names   # a full green on this head proves more than any round (the S1 review)
         return [ROUND_CTX if n == LINUX_CTX else n for n in names]
 
-    def claim_ask(self, head: "str | None") -> None:
-        """This run owns the ask pinned to HEAD: unask_ci clears it once wait() returns a verdict."""
+    def claim_ask(self, head: "str | None", number: object = None, pre_head: "str | None" = None) -> None:
+        """This run owns the ask pinned to HEAD on PR NUMBER: unask_ci clears it once wait() returns a verdict, and
+        release_ask() on any other end (ci-asked-sticks)."""
         self.asked_ci, self.asked_head = True, head
+        if head:
+            self.asked_heads.add(head)
+        if pre_head:
+            self.asked_pre_heads.add(pre_head)
+        if number is not None:
+            self.asked_pr = number
+
+    def keep_ask(self) -> None:
+        """Give up this run's claim, the ask cleared or left where it is: release_ask() then has nothing to clear."""
+        self.asked_ci, self.asked_head, self.asked_pr = False, None, None
+        self.asked_heads.clear()
+        self.asked_pre_heads.clear()
+
+    def verdict_owed(self) -> bool:
+        """True only when this run's asked head is live on an open ready PR and still waits for a CI verdict."""
+        return bool(self.asked_ci and self.asked_head and self.live_ready_head == self.asked_head
+                    and not self.dirty_read and not self.pr_draft
+                    and not self.no_verdict_end and not self.red_judging and not self.ci_green)
+
+    def release_ask(self) -> None:
+        """Clear the `ci-asked` this run added or claimed when the run ends owing no CI verdict: a refusal (a gh rate
+        limit), a timeout, an early exit after the ask, a signal. Left on, the label made every later push of the held
+        PR run the whole Linux line (logbook 2643). On a moved head too: the live pin says whose ask it is. A PENDING
+        end whose verdict is actually owed keeps it so the asked run does not skip. Bounded and fail-open: a rate
+        limit still in force leaves it for the next check."""
+        if not self.asked_ci or self.asked_pr is None:
+            return
+        try:
+            self.unask_ci(self.asked_pr, timeout=UNASK_TIMEOUT, live=True)
+        except (Unavailable, OSError, ValueError, TypeError, KeyError, AttributeError):
+            self.keep_ask()   # a stale ci-asked fails open; the next check on that head claims and clears it
 
     @classmethod
     def asked_for(cls, pr: "dict | None") -> bool:
@@ -1502,51 +1565,76 @@ class CI:
         if had_label and not body_args:
             # Already ci-asked and already pinned to HEAD (e.g. build-review's preparation_ask or a rerun after
             # --ci-pending): leave the in-flight run undisturbed and still claim cleanup once wait() finishes.
-            self.claim_ask(head)
+            self.claim_ask(head, pr["number"])
             return
         self.ensure_ask_label()
-        # When ci-asked was pinned to an older head while HEAD is already on origin (no-op push: a checkpoint head
-        # now asked), a plain --add-label fires no `labeled` event; take it off first, then write the pin with the
-        # add, so the trigger wakes (that run then supersedes the older pinned head's run). The removal goes alone:
-        # a failure partway leaves no label (the next add fires) or the old pin (the next ask bounces again).
+        # Claim before mutating the PR so a signal or partial refusal mid-edit still releases any added ci-asked;
+        # record a pre-push live head when ci-asked was absent so even an unpinned label add still clears cleanly.
+        self.claim_ask(head, pr["number"], pre_head=live_head if not had_label and live_head != head else None)
+        # Write the body pin in its own gh pr edit call BEFORE --add-label ci-asked (matching wharf/libexec/pr): gh
+        # pr edit is not atomic across --add-label and --body-file, so a partial add before the pin would leave an
+        # unpinned (or older-pinned) ci-asked on the held PR. On a live-head bounce, take ci-asked off first so a
+        # failure partway leaves either no label or the old pin, never HEAD's pin under a label that fired nothing.
         if had_label and head and live_head == head and prev_pin and prev_pin != head:
             self.gh("pr", "edit", str(pr["number"]), "--remove-label", CI_ASKED)
-            self.gh("pr", "edit", str(pr["number"]), "--add-label", CI_ASKED, *body_args)
-        else:
-            self.gh("pr", "edit", str(pr["number"]), "--add-label", CI_ASKED, *body_args)
-        self.claim_ask(head)
+        if body_args:
+            self.gh("pr", "edit", str(pr["number"]), *body_args)
+            pr["body"] = body
+        self.gh("pr", "edit", str(pr["number"]), "--add-label", CI_ASKED)
         labels = [l for l in (pr.get("labels") or []) if isinstance(l, dict)]
         if not any(l.get("name") == CI_ASKED for l in labels):
             labels.append({"name": CI_ASKED})
         pr.update(body=body, labels=labels)
 
-    def unask_ci(self, number, head=None):
+    def unask_ci(self, number, head=None, timeout=None, live=False):
         """Remove `ci-asked` and its body pin once wait() returned a verdict (red or green); keep a newer head's ask,
-        and fail open on a failed cleanup."""
+        and fail open on a failed cleanup. LIVE (release_ask's road, no head check before it) reads the PR's labels
+        and head too: no label, nothing to do; an unpinned label (a hand add, an asker older than the pin) only
+        while the PR's head is still the one asked for."""
         if not self.asked_ci:
             return
         target = head or self.asked_head
-        self.asked_ci = False
-        self.asked_head = None
+        if self.asked_pr is None:
+            self.asked_pr = number
+        if self.asked_head is None and target:
+            self.asked_head = target
+        pins = self.asked_heads | ({target} if target else set())
         try:
-            view = self.data("pr", "view", str(number), "--json", "body", cleanup=True)
-        except Unavailable:
-            return   # unreadable PR body: fail open and never strip an ask that may belong to another head
-        body = view.get("body") if isinstance(view, dict) else None
-        pin = ask_pin(body)
-        if pin and target and pin != target:
-            return   # another head's ask superseded ours: leave both its label and pin intact
-        args = ["pr", "edit", str(number), "--remove-label", CI_ASKED]
-        if pin and isinstance(body, str):
-            cleaned = strip_ask_pin(body)
-            if cleaned != body:
-                body_file = self.out / "ci-pr.md"
-                body_file.write_text((cleaned + "\n") if cleaned else "")
-                args += ["--body-file", str(body_file)]
-        try:
-            self.gh(*args, ok=(0, 1), cleanup=True)
-        except Unavailable:
-            pass   # stale ci-asked fails open; never turns a CI verdict into a failure or no verdict
+            try:
+                view = self.data("pr", "view", str(number), "--json", "body,headRefOid,labels" if live else "body",
+                                 timeout=timeout, cleanup=True)
+            except Unavailable:
+                return   # unreadable PR body: fail open and never strip an ask that may belong to another head
+            if not isinstance(view, dict):
+                return   # unreadable PR view: fail open rather than reading fields off None or []
+            body = view.get("body")
+            pin = ask_pin(body)
+            if pin and pins and pin not in pins:
+                return   # another head's ask superseded ours: leave both its label and pin intact
+            has_label = self.labelled(view, CI_ASKED)
+            pre = ({target} if target else set()) | self.asked_pre_heads
+            if live and not has_label and not (pin and pins and pin in pins):
+                return
+            if live and has_label and not pin and view.get("headRefOid") not in pre:
+                return   # an unpinned label on a head we did not ask for may be that head's ask
+            args = ["pr", "edit", str(number)]
+            if not live or has_label:
+                args += ["--remove-label", CI_ASKED]
+            if pin and isinstance(body, str):
+                cleaned = strip_ask_pin(body)
+                if cleaned != body:
+                    body_file = self.out / "ci-pr.md"
+                    body_file.write_text((cleaned + "\n") if cleaned else "")
+                    args += ["--body-file", str(body_file)]
+            if len(args) <= 3:
+                return
+            try:
+                self.gh(*args, ok=(0, 1), timeout=timeout, cleanup=True)
+            except Unavailable:
+                return   # stale ci-asked fails open; never turns a CI verdict into a failure or no verdict
+        finally:
+            # Clear ownership only after cleanup finishes (or fails) so a signal mid-unask still runs release_ask().
+            self.keep_ask()
 
     def merge_state(self, number: object) -> str:
         """GitHub's mergeable_state for the PR, a read of its own, so main's head read (same_head) stays as it was:
@@ -2089,11 +2177,11 @@ class CI:
         self.had_round = self.labelled(pr, CI_ROUND)   # read here: hold() rewrites the labels before round_label()
         if self.green(pr, names):
             if has_asked:
-                self.claim_ask(pr_head)
+                self.claim_ask(pr_head, pr["number"])
             return self.complete(pr["number"], pr["headRefOid"], names, commands, reused=True)
         if self.existing_red:
             if has_asked:
-                self.claim_ask(pr_head)
+                self.claim_ask(pr_head, pr["number"])
             return self.waited(pr, pr["headRefOid"], names, commands)
         if not pr and self.find_pr(branch, state="merged"):
             # A spent worktree must not recreate its deleted branch or open a stale PR.
@@ -2152,9 +2240,10 @@ class CI:
             body_file.write_text("Build check through PR CI. `/finish` still curates and lands this branch.\n\n"
                                  + MARK + "\n\n" + common.CI_HOLD_NOTE + "\n\n" + (CI_ASKED_PIN % head) + "\n")
             # gh labels in a second call; a failed label call must leave a draft, never arm automerge.
-            self.gh("pr", "create", "--draft", "--head", branch, "--base", "main", "--label", self.create_labels(),
-                    "--title", wip_title(branch), "--body-file", str(body_file))
-            self.claim_ask(head)
+            self.claim_ask(head, branch)   # before the create: one cut short may have made the PR; gh finds it by branch
+            created = self.gh("pr", "create", "--draft", "--head", branch, "--base", "main", "--label",
+                              self.create_labels(), "--title", wip_title(branch), "--body-file", str(body_file))
+            self.claim_ask(head, url_pr(created))   # by gh's URL, else still the branch
             pr = self.find_pr(branch)
         if not pr:
             raise Unavailable("no open PR")
@@ -2162,11 +2251,19 @@ class CI:
 
     def published(self, pr: dict, head: str, names: list, commands: list, common: object) -> int:
         """Record the confirmed push before further PR operations; their failure still owes local-input verdicts."""
+        if self.asked_ci:
+            self.asked_pr = pr["number"]   # a created draft whose URL gh did not print was claimed by its branch
         self.mark_entered(head)
+        self.pr_draft = bool(pr.get("isDraft"))
+        if not self.pr_draft:
+            self.live_ready_head = head
         try:
             self.hold(pr, common)
             if pr.get("isDraft"):
                 self.gh("pr", "ready", str(pr["number"]))   # held before leaving draft
+                self.pr_draft = False
+                pr["isDraft"] = False
+                self.live_ready_head = head
         except (Unavailable, OSError, ValueError, TypeError, KeyError, AttributeError) as err:
             if self.pending is None:
                 raise
@@ -2175,6 +2272,8 @@ class CI:
 
     def waited(self, pr: dict, head: str, names: list, commands: list) -> int:
         """complete() on head; a DIRTY read in its wait is retake()'s, its local inputs already stopped."""
+        if not pr.get("isDraft"):
+            self.live_ready_head = head
         try:
             return self.complete(pr["number"], head, names, commands)
         except Dirty as e:
@@ -2267,6 +2366,13 @@ def main():
             signal.signal(other, signal.SIG_IGN)
         for p in ci.jobs:
             ci.stop_local(p)
+        p = ci.active_proc
+        ci.active_proc = None
+        if p is not None and p.returncode is None:
+            ci.stop_local(p)
+        if ci.asked_ci:
+            ci.unmark("ci-local-passed")   # its ask goes: check must not say this head's verdict is still owed
+        ci.release_ask()   # a killed check owes no verdict: its ask goes with it (ci-asked-sticks)
         signal.signal(sig, signal.SIG_DFL)
         os.kill(os.getpid(), sig)
     caught = []
@@ -2276,12 +2382,30 @@ def main():
         if signal.getsignal(sig) != signal.SIG_IGN:
             signal.signal(sig, stop)
             caught.append(sig)
+    rc = None
+    try:
+        rc = settle(ci)
+    finally:
+        if rc != PENDING or not ci.verdict_owed():
+            # a refusal, a timeout or an early exit after the ask owes no verdict (including a --builder PENDING end
+            # where push, draft, dirty, cancelled-whole or already-green left no verdict owed); a PENDING whose
+            # asked head is live on an open ready PR keeps `ci-asked` so its CI run does not skip (ci-asked-sticks)
+            ci.release_ask()
+    return rc
+
+
+def settle(ci: "CI") -> int:
+    """ci.check()'s answer, or the one its Unavailable or error turns into (main()'s road)."""
     try:
         return ci.check()
     except (Unavailable, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         # Do not echo arbitrary exception messages (subprocess errors may contain a remote URL): an Unavailable
         # says its own reason, anything else its type and line, so a bug never reads as an outage (ci-fallback-why).
         why = str(e) if isinstance(e, Unavailable) else internal(e)
+        if isinstance(e, Dirty):
+            ci.dirty_read = True
+        elif why.startswith(("CI run cancelled whole", "hosted CI did not start")):
+            ci.no_verdict_end = True
         if ci.existing_red:
             # A red already read on this exact tree stays red: CI going quiet after it (a timeout,
             # an unreadable answer) must never turn it into a local green.
@@ -2292,7 +2416,7 @@ def main():
             ci.defer_failure = False
             return ci.failed("a local input failed (%s), then CI could not answer (%s)" % ("; ".join(ci.local_red), why))
         if ci.pending is not None and ci.pushed and ci.local_all_passed and not ci.dirty_read \
-                and not ci.red_judging and not isinstance(e, Dirty) \
+                and not ci.pr_draft and not ci.red_judging and not isinstance(e, Dirty) \
                 and not why.startswith(("hosted CI did not start", "CI run cancelled whole")):
             # (a PR reading DIRTY runs no CI, and a run cancelled whole answers only once rerun: no verdict is owed
             # there, as on a job GitHub never started: check's own PENDING, exit 75)
