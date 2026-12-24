@@ -52,6 +52,7 @@ themselves: they read as any other no-answer (75), as every no-answer before the
 All subprocess output is captured: a refused remote may echo credentials. Only check names and
 failed CI log lines are printed. A CI green never populates the local pass memory (different hosts).
 """
+import calendar
 import contextlib
 import fcntl
 import json
@@ -206,6 +207,35 @@ class PushUncertain(Unavailable):
 
 
 TIMED_OUT_RE = re.compile(r"exceeded the maximum execution time", re.I)   # GitHub's words on a job past timeout-minutes
+RED_LINE_RE = re.compile(r"FAIL|error|Error|Assertion|Traceback|not ok|expected|fatal:")
+# A job log's line as Actions stores it: the API's has its stamp alone, `--log-failed` puts the job and step before it
+STAMP = r"\ufeff?(?:\d{4}-\d\d-\d\dT[\d:.]+Z ?)?"
+STAMP_RE = re.compile("^" + STAMP)
+FAILED_LINE_RE = re.compile(r"^(?:([^\t]*)\t[^\t]*\t)?" + STAMP + "(.*)$")
+ESCAPES_RE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+# a workflow step's own script, which Actions echoes into the whole job's log: no output of it
+ECHOED_RE = re.compile(r"^##\[group\]Run .*?^##\[endgroup\]", re.M | re.S)
+# a shell suite's case line, or unittest's -v
+CASE_RE = re.compile(r"(?:ok|not ok|FAIL|PASS|skip)\b.*\w|test\w* \(")
+PASSED_RE = re.compile(r"ok\b|test\w* \(.*\.\.\. ok$")   # a passing case's words are no failure's
+FAILED_RE = re.compile(r"(?:FAIL|not ok)\b|ERROR: |##\[error\]")   # a failure's own line, before loose words
+# share.sh's lines, which last_case reads: a pooled command says `started`, and its log comes whole once it ended
+SHARE_STARTED_RE = re.compile(r"=== started (\S+)$")
+SHARE_ENDED_RE = re.compile(r"=== (?:rc=\d+ \d+s$|\S+ ended with no end file)")
+SHARE_NOTE_RE = re.compile(r"=== (?:commands|scope): ")
+SHARE_DONE_RE = re.compile(r"=== the [\w' ]+: \d+ failed\b")   # its closing table follows: `PASS 3s  <id>` is no case
+# a cancelled share's stop_pool (`===`), and the suites' own TERM traps (`==`: each lane or part, an ended one too)
+SECTION_RE = re.compile(r"=== (\S+) \((interrupted|ended)\)$")
+PART_RE = re.compile(r"== (\S+) \((?:interrupted(, the rest)?|cut short)\)$")
+# unittest leaves its line open while a case runs (`test_x (…) ... `, or its row of marks): the next header lands on it
+OPEN_LINE_RE = re.compile(r"(\. ?|^[.sFExu]+)(={2,3} \S+ \((?:interrupted(?:, the rest)?|cut short|ended)\)|"
+                          r"=== rc=\d+ \d+s)$", re.M)
+CUT_RE = re.compile(r"##\[error\](?:The operation was cancell?ed|.*has timed out after \d+ min|.*exceeded the maximum "
+                    r"execution time)", re.I)   # the runner's own closing words, never a case's that quotes them
+# gh's own last line: `gh: HTTP 404` (the log's blob is not there), `gh: Not Found (HTTP 404)`
+NO_LOG_RE = re.compile(r"^gh: .*\bHTTP (404|410)\b", re.M)
+API_RED_LINES = 20   # a whole job's log quotes its last ones: --log-failed gives the failed step alone
+RUN_LOG_JOBS = 5   # jobs of a run-link red whose logs are read one by one
 
 
 def unrun_cancel(job: object) -> bool:
@@ -394,6 +424,7 @@ class CI:
         self.asked_pr = None   # the PR number of that ask: release_ask() clears it on an end that owes no verdict
         self.ask_label_ensured = False
         self.active_proc = None   # in-flight subprocess in _run_once(), stopped on signal before release_ask()
+        self.reds = []   # red_rows()' rows not yet in the summary, said by stop() where a signal ends the reading
         self.round = self.round_asked()
         self.had_round = False   # check() reads the PR's ci-round label before hold() rewrites its labels
         self.head_moved = False   # set when wait() exits on same_head() False: never strip a newer push's ci-asked
@@ -1671,9 +1702,30 @@ class CI:
         return (pr.get("state") == "open" and (pr.get("head") or {}).get("sha") == head
                 and self.git("rev-parse", "HEAD") == (self.local_head or head))
 
+    def red_rows(self, failures: list) -> None:
+        """The red rows in the summary, the failed ones last: run-vendor hands a fix turn the end of these rows and their
+        logs, so what its cut drops is a cancelled job's. They are read first, as the cancelled take more calls and the
+        wait may end meanwhile; what was read is said however this ends, stop() included. The n-th line's log is
+        ci-<n>.log."""
+        rows = sorted(failures, key=lambda r: r.get("bucket") == "fail")
+        self.reds = [[row, "its log was not read; " + (row.get("link") or "no link")] for row in rows]
+        try:
+            for i, red in sorted(enumerate(self.reds, 1), key=lambda n: n[1][0].get("bucket") != "fail"):
+                red[1] = self.failure_lines(red[0], i)
+        finally:
+            self.say_reds()
+
+    def say_reds(self) -> None:
+        while self.reds:
+            row, said = self.reds.pop(0)
+            self.say(time.strftime("%H:%M") + " rc=1 0s CI " + row["name"] + " — " + said)
+
     def failure_lines(self, row, index):
+        """What a red row's summary line quotes of its log, the whole of it kept in ci-NN.log. `--log-failed` gives
+        nothing for a job whose step never reported or was cancelled (exit 0, empty) and may be refused, so the job's
+        own log is then read through the API: a red nobody can read stopped a landing (logbook #1154)."""
         link = row.get("link") or ""
-        match = re.search(r"/actions/runs/(\d+)(?:/job/(\d+))?", link)
+        match = RUN_RE.search(link)
         if not match:
             return "failed log unavailable" + ("; " + link if link else "")
         args = ["run", "view", match[1], "--log-failed"]
@@ -1681,13 +1733,177 @@ class CI:
             args += ["--job", match[2]]
         try:
             log = self.gh(*args)
-        except Unavailable:
-            return "failed log unavailable; " + link
+        except (Unavailable, ValueError):   # ValueError: a log whose bytes do not decode
+            log = ""
+        if not log:
+            return self.api_failure_lines(row, index, match)
+        log = self.keep_log(index, ESCAPES_RE.sub("", log))
+        lines = [s.strip() for s in log.splitlines() if RED_LINE_RE.search(s)]
+        jobs, name = {}, ""   # a run link's text holds every failed job's: one that was cut speaks for itself alone
+        for m in map(FAILED_LINE_RE.match, log.splitlines()):
+            name = name if m[1] is None else m[1]   # what follows a carriage return has no prefix of its own
+            jobs.setdefault(name, []).append(m[2])
+        texts = {k: "\n".join(v) for k, v in jobs.items()}
+        cut = [("job %s " % k if len(jobs) > 1 else "") + self.last_case(t) for k, t in texts.items() if self.was_cut({}, t)]
+        return " | ".join(cut + (lines or log.splitlines()[-5:]))
+
+    def keep_log(self, index: int, log: str) -> str:
         log = self.scrub(log)
-        (self.out / ("ci-%02d.log" % index)).write_text(log + "\n")
-        lines = [s.strip() for s in log.splitlines() if re.search(
-            r"FAIL|error|Error|Assertion|Traceback|not ok|expected|fatal:", s)]
-        return " | ".join(lines or log.splitlines()[-5:]) or "failed log empty"
+        (self.out / ("ci-%02d.log" % index)).write_text(log + "\n", encoding="utf-8", errors="replace")
+        return log
+
+    def api_failure_lines(self, row: dict, index: int, match: "re.Match") -> str:
+        """failure_lines from the jobs' own logs: each asked once, since the red is already in hand (run()'s one wait on
+        a rate limit stands). A job whose log is refused is counted and the next is read; a call out of time ends it."""
+        said, logs, jobs, unlisted = [], [], [], 0
+        try:
+            if match[2]:
+                jobs = [self.red_job(row, match[2])]
+            else:
+                path = "repos/%s/actions/runs/%s/jobs?per_page=100" % (self.slug, match[1])
+                body = json.loads(self.run("gh", "api", path))
+                unlisted = max(0, int(body.get("total_count") or 0) - len(body["jobs"]))
+                jobs = [j for j in body["jobs"] if j.get("status") == "completed" and j.get("conclusion") not in GREEN]
+                jobs.sort(key=lambda j: j.get("conclusion") == "cancelled")   # those cancelled beside a red come last
+            for job in jobs[:RUN_LOG_JOBS]:
+                try:
+                    log, gone = self.job_log(job["id"])
+                except (Timeout, Deadline, RateLimited):
+                    break
+                except (Unavailable, ValueError):
+                    continue
+                logs += ["== job %s\n%s" % (job.get("name"), log)] if log else []
+                said.append(self.job_words(job, log, gone))
+        except (Unavailable, ValueError, TypeError, KeyError, AttributeError):
+            pass   # the jobs did not read: what was read before is still said
+        if logs:
+            self.keep_log(index, "\n".join(logs))
+        more = len(jobs) - len(said)
+        if not said:
+            said.append("failed log unavailable")
+        if more and not match[2]:
+            said.append("%d more red job(s) not read" % more)
+        if unlisted:
+            said.append("%d more job(s) of the run not listed" % unlisted)
+        return self.scrub(" || ".join(said)) + "; " + row["link"]
+
+    def red_job(self, row: dict, job_id: str) -> dict:
+        """The job behind a red row, or its id and the row's name where the job does not read."""
+        try:
+            job = json.loads(self.run("gh", "api", "repos/%s/actions/jobs/%s" % (self.slug, job_id)))
+            if isinstance(job, dict):
+                return dict(job, id=job_id, name=job.get("name") or row.get("name"))
+        except (Unavailable, ValueError):
+            pass
+        return dict(id=job_id, name=row.get("name"))
+
+    def job_log(self, job_id: object) -> tuple:
+        """(the job's log, "") or ("", the HTTP status of a log that is not there); a refusal raises. gh refuses a
+        response holding terminal escapes, as nearly every job log does, unless told to pass them; a gh too old for
+        the flag has no such refusal. They are taken out here, so none reaches a terminal or hides a secret."""
+        path = "repos/%s/actions/jobs/%s/logs" % (self.slug, job_id)
+        p = self.run("gh", "api", path, "--allow-escape-sequences", ok=(0, 1), raw=True)
+        if p.returncode and "unknown flag" in p.stderr:
+            p = self.run("gh", "api", path, ok=(0, 1), raw=True)
+        if p.returncode:
+            gone = NO_LOG_RE.search(p.stderr)
+            if not gone:
+                raise Unavailable(refused_why(("gh", "api"), p.returncode, p.stderr))
+            return "", gone[1]
+        text = ESCAPES_RE.sub("", p.stdout)
+        return "\n".join(STAMP_RE.sub("", s, count=1).rstrip() for s in text.splitlines()).strip(), ""
+
+    def job_words(self, job: dict, log: str, gone: str) -> str:
+        """One red job in words. A log that is not there is its own case and names no cause: neither the runner's nor
+        the branch's."""
+        name = "job %s" % (job.get("name") or job.get("id"))
+        ran = "%s (%s) %s" % (name, job.get("conclusion") or "unread", self.ran_for(job))
+        if gone and not job.get("conclusion"):   # a login that may not see the job gets the same 404
+            return "%s: neither the job nor its log could be read (HTTP %s): the red stands, its cause unread" % (
+                name, gone)
+        if gone:
+            return "%s and %s (HTTP %s): the red stands, its cause unread" % (
+                ran, "left no log" if gone == "404" else "its log is no longer kept", gone)
+        if not log:
+            return ran + " and its log is empty: the red stands, its cause unread"
+        lines = [s.strip() for s in ECHOED_RE.sub("", log).splitlines() if s.strip()]
+        reds = [i for i, s in enumerate(lines) if (RED_LINE_RE.search(s) or FAILED_RE.match(s)) and not PASSED_RE.match(s)]
+        # a green suite's words (`fatal: …`, `no proposal (ValueError)`) only fill what the failures leave
+        reds = sorted(reds, key=lambda i: (not FAILED_RE.match(lines[i]), -i))[:API_RED_LINES]
+        quoted = " | ".join([lines[i] for i in sorted(reds)] or lines[-5:])
+        return "%s | %s%s" % (ran, self.last_case(log) + " | " if self.was_cut(job, log) else "", quoted)
+
+    @staticmethod
+    def ran_for(job: dict) -> str:
+        try:
+            began, ended = (time.strptime(job[k], "%Y-%m-%dT%H:%M:%SZ") for k in ("started_at", "completed_at"))
+        except (KeyError, TypeError, ValueError):
+            return "ran for a time that did not read"
+        minutes = (calendar.timegm(ended) - calendar.timegm(began)) // 60
+        started = job.get("steps") or job.get("runner_name") or job.get("runner_id")
+        return ("ran " if started else "got no runner in ") + (   # GitHub may stamp the end a second before the start
+            "%d min" % minutes if minutes > 0 else "under a minute")
+
+    @staticmethod
+    def was_cut(job: dict, log: str) -> bool:
+        """True when the job was stopped, by its time cap or a cancel, or a step of it never reported its end."""
+        return (job.get("conclusion") in ("cancelled", "timed_out")
+                or any(isinstance(s, dict) and s.get("status") != "completed" for s in job.get("steps") or ())
+                or any(map(CUT_RE.match, log.splitlines())))
+
+    @staticmethod
+    def last_case(log: str) -> str:
+        """Where a cut job was, as its log (stamps off) tells it, never by a case of a command that had ended. What was
+        interrupted is named by the traps, each part with its last case (a part may have ended: its header does not
+        say). A pool that died with no trap printed nothing of what ran, so its started commands are named instead."""
+        parts, outer, part = {}, "", None   # outer: stop_pool's section, None in one that ended
+        started, ended, block, case = [], 0, "", ""   # block: the command whose log is being printed
+        share = False   # a line only share.sh prints was seen: in any other log each `=== ` header opens a block
+        for line in map(str.strip, OPEN_LINE_RE.sub(r"\1\n\2", log).splitlines()):
+            # stop_pool speaks between two printed logs, never inside one
+            section, piece = None if block else SECTION_RE.match(line), PART_RE.match(line)
+            if section:
+                outer = part = section[1] if section[2] == "interrupted" else None
+                if part:
+                    parts[part] = ""
+            elif piece and outer is not None:
+                before = (parts.get(outer) if outer else case) if piece[2] else ""
+                part = (outer + "/" if outer else "") + piece[1]
+                parts[part] = before or ""
+            elif CASE_RE.match(line):
+                if part:
+                    parts[part] = line
+                elif outer is not None:
+                    case = line
+            elif outer != "" or not line.startswith("=== "):
+                continue
+            elif SHARE_ENDED_RE.match(line):
+                share, ended, block, part = True, ended + bool(block), "", None
+                if started or line.startswith("=== rc=0 "):
+                    parts.clear()   # it had ended: a trap's words in it, and its cases, are not where the job was
+                    case = ""
+            elif SHARE_DONE_RE.match(line) and not block:
+                break
+            elif not block and SHARE_STARTED_RE.match(line):
+                share = True
+                started.append(SHARE_STARTED_RE.match(line)[1])
+            elif not block and line.endswith(": no log"):
+                ended += 1
+            elif not block and SHARE_NOTE_RE.match(line):
+                share = True
+            elif not block or not share:
+                block, case, part = line[4:], "", None
+                parts.clear()
+        if parts:
+            named = [(k, c) for k, c in parts.items() if not any(o.startswith(k + "/") for o in parts)]
+            return "cut; the last case it printed: " + "; ".join("%s in %s" % (c or "none", k) for k, c in named)
+        if started[ended:]:
+            return "cut; started and not seen to end: " + ", ".join(started[ended:])
+        if case:
+            return "cut; the last case it printed: " + case
+        if block:
+            return "cut; in `%s`, which had printed no case" % block
+        return "cut; every command it printed had ended" if ended else "cut; its log names no case"
 
     def wait(self, number, head, names, finish=True):
         self.head_moved = False
@@ -1765,8 +1981,7 @@ class CI:
                 failures = [r for r in rows if (r.get("bucket") in {"fail", "cancel"} and (r.get("name") in judged
                                                  or r.get("name") not in (LINUX_CTX, ROUND_CTX)))
                             or (r.get("name") in judged and r.get("bucket") == "skipping")]
-                for i, row in enumerate(failures, 1):
-                    self.say(time.strftime("%H:%M") + " rc=1 0s CI " + row["name"] + " — " + self.failure_lines(row, i))
+                self.red_rows(failures)
                 return self.failed("%d/%d CI checks passed" % (passed, len(names)))
             step = POLL[0] if time.monotonic() - began < POLL_FAST_S else POLL[-1]
             time.sleep(min(step, max(0, deadline - time.monotonic())))
@@ -2370,6 +2585,8 @@ def main():
         ci.active_proc = None
         if p is not None and p.returncode is None:
             ci.stop_local(p)
+        with contextlib.suppress(OSError, RuntimeError):   # RuntimeError: the signal met a print half done
+            ci.say_reds()
         if ci.asked_ci:
             ci.unmark("ci-local-passed")   # its ask goes: check must not say this head's verdict is still owed
         ci.release_ask()   # a killed check owes no verdict: its ask goes with it (ci-asked-sticks)

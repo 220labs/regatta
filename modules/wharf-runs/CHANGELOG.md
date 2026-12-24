@@ -36,6 +36,9 @@
   and what a pass already knows of the repo is not asked again. Over a copy of the fleet's queue, 188 entries: 7,609 git
   calls before and 3,241 after, every decision equal. The re-read of origin before a landed verdict or a claim stands as
   it was.
+- lander-unreadable-red (2026-12-24): a red CI job whose `--log-failed` is refused or empty has its own log read through
+  the API and quoted, with the last case it printed (or the commands it had running) where it was cut; a log that is
+  not there (404) is said as such, with how long the job ran, and names no cause.
 - queue-root-cause S37 (2026-12-24): `dispatch-queue rotation redraws [--json] [--cached]` counts the builds the sweep drew
   again because their arm did not start them (S36), by cause and by arms, over the moves log's 14 days. Only a move
   between the coin's own arms for one of the two causes is counted, and a log that does not read exits 4, never a zero

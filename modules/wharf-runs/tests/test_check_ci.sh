@@ -95,6 +95,21 @@ if a in (['api', 'repos/example/checks/branches/main/protection/required_status_
     if d.get('api_404'): sys.stderr.write('gh: %s (HTTP 404)\n' % d['api_404']); sys.exit(1)
     emit(d.get('required_rule', {'checks': [{'context': 'mac-tests'}, {'context': 'linux-tests'}]}))
     sys.exit(0)
+if a[:1] == ['api'] and a[1].startswith('repos/example/checks/actions/jobs/') and a[1].endswith('/logs'):
+    # a job's own log, as the real gh answers it (2026-12-24): a log with terminal escapes is refused without the flag,
+    # a log that is not there is `gh: HTTP 404` over the store's XML, and GH_DEBUG=api's lines come first on stderr
+    flag = a[2:] == ['--allow-escape-sequences']
+    if a[2:] and not flag: invalid()
+    if flag and d.get('gh_old'):
+        print('unknown flag: --allow-escape-sequences\n\nUsage:  gh api <endpoint> [flags]', file=sys.stderr); sys.exit(1)
+    log = d.get('job_logs', {}).get(a[1].split('/')[-2], 503)
+    if isinstance(log, int):
+        print('<?xml version="1.0" encoding="utf-8"?><Error><Code>BlobNotFound</Code></Error>')
+        print('< HTTP/2.0 %d\n\n* Request took 3ms\ngh: HTTP %d' % (log, log), file=sys.stderr); sys.exit(1)
+    if '\x1b' in log and not flag and not d.get('gh_old'):
+        print('the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway',
+              file=sys.stderr); sys.exit(1)
+    sys.stdout.write(log); sys.exit(0)
 if a[:1] == ['api'] and len(a) == 2 and a[1].startswith('repos/example/checks/'):
     # the Actions jobs a red or pending row links (hosted-ci-never-blocks): ran ones by default
     path = a[1][len('repos/example/checks/'):]
@@ -103,6 +118,7 @@ if a[:1] == ['api'] and len(a) == 2 and a[1].startswith('repos/example/checks/')
                          labels=['self-hosted'], steps=[dict(name='Set up job')])
     if path.startswith('actions/jobs/'):
         i = path.rsplit('/', 1)[1]
+        if d.get('job_refused'): sys.exit(1)
         if d.get('kill_at_job'):
             # an outside kill while a red's jobs are read, once ci-local-passed stands (or a few seconds, when the
             # helper withdrew it first): its caller is the helper
@@ -125,7 +141,9 @@ if a[:1] == ['api'] and len(a) == 2 and a[1].startswith('repos/example/checks/')
     if path.startswith('actions/runs/') and '/jobs?per_page=100' in path:
         r = path.split('/')[2]
         if d.get('run_jobs_refused'): sys.exit(1)
-        emit(dict(jobs=[jobs.get(i, ran(i)) for i in d.get('run_jobs', {}).get(r, [])])); sys.exit(0)
+        listed = [jobs.get(i, ran(i)) for i in d.get('run_jobs', {}).get(r, [])]
+        if '&page=' in path or 'run_total' not in d: emit(dict(jobs=listed)); sys.exit(0)
+        emit(dict(jobs=listed, total_count=d['run_total'])); sys.exit(0)
     if path.startswith('commits/') and '/check-runs?check_name=' in path:
         # every check run of a name on a head (filter=all), its history: none unless a case says
         name = urllib.parse.unquote(path.split('check_name=')[1].split('&')[0])
@@ -348,6 +366,8 @@ elif a[:2] == ['run', 'view'] and a[2].isdigit() and a[3:4] == ['--log-failed'] 
         d['pr_head'] = 'other-head'; save()
     elif d.get('head_after_log') == 'unreadable':
         d['head_view_refused'] = True; save()
+    if d.get('log_failed') == 'refused': print('failed to get run log', file=sys.stderr); sys.exit(1)
+    if 'log_failed' in d: sys.stdout.write(d['log_failed']); sys.exit(0)   # '' for a cut job, as the real gh answers
     print('job\tstep\tFAIL expected [yes] got [no] ' + os.environ.get('GH_TOKEN', ''))
 else: invalid()
 '''
@@ -1072,6 +1092,249 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         self.assertIn('rc=1 0s CI mac-tests — ', summary)
         self.assertTrue((self.out / 'ci-01.log').exists())
         self.assertFalse((self.root / 'local').exists())
+
+    STAMP = '2026-12-24T15:32:28.0908640Z '
+
+    def red_log(self, log=None, gh=None, job=None, **state):
+        """One red job whose --log-failed gives nothing: the summary's CI line, the kept log, the log calls made."""
+        self.tearDown(); self.doCleanups(); self.setUp()
+        link = 'https://github.com/example/checks/actions/runs/10' + ('' if 'run_jobs' in state else '/job/20')
+        ran = dict(id=20, name='check', status='completed', conclusion='failure', runner_name='mac-1',
+                   started_at='2026-12-24T13:54:30Z', completed_at='2026-12-24T15:32:30Z',
+                   steps=[dict(name='the check', status='completed', conclusion='failure')])
+        state.setdefault('jobs', {'20': dict(ran, **(job or {}))})
+        if log is not None:
+            state['job_logs'] = {'20': log}
+        self.set_state(pr=True, rows=[['fail', link]], log_failed='' if gh is None else gh, **state)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)   # a red whatever its log says
+        summary = (self.out / 'summary').read_text()
+        self.assertIn('FAILED 1/2 CI checks passed', summary)
+        self.assertNotIn('DONE', summary)
+        line = next(s for s in summary.splitlines() if ' rc=1 0s CI mac-tests — ' in s)
+        kept = self.out / 'ci-01.log'
+        return (line, kept.read_text() if kept.exists() else None,
+                [e for e in self.events() if e[:2] == ['gh', 'api'] and e[2].endswith('/logs')])
+
+    def test_a_red_with_no_failed_log_reads_the_jobs_own(self):
+        # logbook #1154: a landing stopped on a red whose --log-failed was refused, while the job's own log named it
+        log = '\ufeff' + ''.join(self.STAMP + s + '\n' for s in (
+            '\x1b[36;1mbash check.sh\x1b[0m', '  ok   an error is said', '  FAIL the case: expected [a] got [b] fakekey',
+            'FAIL\tpkg/a\t0.1s', *('test_error_%d (m.C.test_error_%d) ... ok' % (i, i) for i in range(25)),
+            '##[error]Process completed with exit code 1.'))
+        for gh, old in ((None, False), ('refused', False), (None, True)):
+            with self.subTest(gh=gh, old=old):
+                line, kept, calls = self.red_log(log, gh, gh_old=old)
+                self.assertIn('job check (failure) ran 98 min | FAIL the case: expected [a] got [b] *** | FAIL\tpkg/a\t0.1s | '
+                              '##[error]Process completed with exit code 1.', line)
+                self.assertNotIn('an error is said', line)   # a passing case's words are no failure
+                self.assertNotIn('last case', line)
+                self.assertTrue(kept.startswith('== job check\nbash check.sh\n'), kept)
+                self.assertIn('\nFAIL\tpkg/a\t0.1s\n', kept)   # its own tabs are no job and step before a stamp
+                self.assertNotIn('fakekey', kept)
+                self.assertEqual(len(calls), 2 if old else 1, calls)
+
+    def test_a_failed_log_that_answered_costs_no_second_call(self):
+        line, kept, calls = self.red_log('never read', 'check\tthe check\t' + self.STAMP + 'FAIL one\n')
+        self.assertIn('FAIL one', line)
+        self.assertIn('FAIL one', kept)
+        self.assertEqual(calls, [])
+
+    def test_a_job_that_left_no_log_is_said_as_its_own_case(self):
+        for job, state, want in (
+                ({}, {}, 'job check (failure) ran 98 min and left no log (HTTP 404): the red stands, its cause unread; https'),
+                (dict(completed_at='2026-12-24T13:54:29Z'), {}, 'ran under a minute and left no log (HTTP 404)'),
+                (dict(started_at=None), {}, 'ran for a time that did not read and left no log (HTTP 404)'),
+                ({}, dict(job_refused=True), 'job mac-tests: neither the job nor its log could be read (HTTP 404)')):
+            with self.subTest(want=want):
+                line, kept, calls = self.red_log(404, job=job, **state)
+                self.assertIn(want, line)
+                self.assertIsNone(kept)
+                self.assertEqual(len(calls), 1)
+        line, _, _ = self.red_log(410)
+        self.assertIn('ran 98 min and its log is no longer kept (HTTP 410)', line)
+
+    def test_an_empty_or_refused_job_log_is_no_missing_log(self):
+        line, kept, _ = self.red_log('')
+        self.assertIn('job check (failure) ran 98 min and its log is empty', line)
+        self.assertIsNone(kept)
+        for gh in (None, 'refused'):
+            line, kept, _ = self.red_log(503, gh)
+            self.assertIn('failed log unavailable; https://', line)
+            self.assertNotIn('left no log', line)
+            self.assertIsNone(kept)
+
+    def test_a_jobs_own_log_is_read_within_the_callers_time_alone(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir(exist_ok=True)
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.slug = 'example/checks'
+        ci.deadline = time.monotonic() - 1
+        asked = []
+        def popen(a, *_, **__):
+            asked.append(a)
+            raise OSError('no gh may start past the deadline')
+        with patch.object(m.subprocess, 'Popen', side_effect=popen):
+            said = ci.failure_lines(dict(name='mac-tests', link='https://x/actions/runs/10/job/20'), 1)
+        self.assertEqual((said, asked), ('failed log unavailable; https://x/actions/runs/10/job/20', []))
+
+    def test_a_cut_jobs_last_case_is_quoted(self):
+        shell = ['=== suite', '  ok   the first', '  ok   the one before the hang', 'waiting']
+        cancelled = '##[error]The operation was canceled.'
+        for job, lines, want in (
+                (dict(conclusion='cancelled'), shell + [cancelled], 'ok   the one before the hang'),
+                (dict(conclusion='timed_out'), ['test_a (m.C.test_a) ... ok', 'test_b (m.C.test_b) ... '],
+                 'test_b (m.C.test_b) ...'),
+                # the job of #1154: failed, its step never reported, and its log ends in silence
+                (dict(steps=[dict(name='the check', status='in_progress', conclusion=None)]), shell,
+                 'ok   the one before the hang'),
+                ({}, shell + ["##[error]The action 'the check' has timed out after 90 minutes."],
+                 'ok   the one before the hang')):
+            with self.subTest(job=job, lines=lines[-1]):
+                line, kept, _ = self.red_log(''.join(self.STAMP + s + '\n' for s in lines), job=job)
+                self.assertIn('ran 98 min | cut; the last case it printed: ' + want + ' | ', line)
+                self.assertIn(want, kept)
+        line, _, _ = self.red_log(self.STAMP + 'building\n', job=dict(conclusion='cancelled'))
+        self.assertIn('cut; its log names no case | building', line)
+        # a cut step whose --log-failed does answer has its case quoted from that log, with no second call
+        line, _, calls = self.red_log('never read', ''.join(
+            'check\tthe check\t' + self.STAMP + s + '\n'
+            for s in shell[:2] + ['\x1b[32m' + shell[2] + '\x1b[0m', '##[error]The operation was canceled.']))
+        self.assertIn('cut; the last case it printed: ok   the one before the hang | ', line)
+        self.assertEqual(calls, [])
+        # a run link's text holds two jobs': the one that was cut speaks for itself
+        line, _, _ = self.red_log(gh=''.join('%s\tthe suite\t%s%s\n' % (k, self.STAMP, s) for k, s in (
+            ('keel', '  ok   keel before the hang'), ('keel', "##[error]The action 'the suite' has timed out after 60 minutes."),
+            ('wharf', '  FAIL a case'), ('wharf', '  ok   wharf last case'))))
+        self.assertIn(' — job keel cut; the last case it printed: ok   keel before the hang | keel', line)
+        # a progress line's carriage returns cut it into pieces with no job of their own
+        line, _, _ = self.red_log(gh='check\tit\t%s10%%\r  ok   case one\ncheck\tit\t%s%s\n' % (self.STAMP, self.STAMP, cancelled))
+        self.assertIn(' — cut; the last case it printed: ok   case one | ', line)
+
+    def test_where_a_cut_share_was_is_read_from_its_own_lines(self):
+        share = (B.parents[2] / '.github/ci/share.sh').read_text()
+        for said in ('echo "=== ${eid[$i]} (interrupted)"', 'echo "=== ${eid[$i]} (ended)"', 'echo "=== $cmd"',
+                     'echo "=== started ${eid[started]}"', 'echo "=== rc=$rc $(( $(date +%s) - t0 ))s"',
+                     'echo "=== ${eid[i]}: no log"', 'echo "=== ${eid[i]} ended with no end file (status $r)',
+                     'echo "=== commands: at most '):
+            self.assertIn(said, share)
+        # keel's own suite (landing.sh) holds its trap's `(cut short)`: a change there does not run this one
+        trap = (B.parent / 'tests/check.sh').read_text()
+        for said in ('echo "== $(basename "$f") (interrupted)"', 'echo "== lane-1.log (interrupted, the rest)"'):
+            self.assertIn(said, trap)
+        started = ['=== commands: at most 2 at once (CI_SHARE_JOBS), each printed whole', '=== started plumb', '=== started keel']
+        plumb = ['=== bash plumb.sh', '=== started nested', '  ok   plumb last case', '=== rc=0 40s']
+        last = 'cut; the last case it printed: '
+        for lines, want in (
+                (['  ok   above', '=== sextant (interrupted)', '=== bash x.sh', '  ok   before the hang', '=== keel (ended)',
+                  '=== bash y.sh', '  ok   finished last', '=== rc=0 3s', '=== helm (interrupted)', 'starting'],
+                 last + 'ok   before the hang in sextant; none in helm'),
+                # a suite's own trap prints each lane, an ended one too; "the rest" follows what lane 1 streamed
+                (started + ['=== wharf-runs (interrupted)', '  ok   streamed', '== lane-1.log (interrupted, the rest)', 'no case',
+                            '== lane-2.log (interrupted)', '  ok   lane 2 done'],
+                 last + 'ok   streamed in wharf-runs/lane-1.log; ok   lane 2 done in wharf-runs/lane-2.log'),
+                (['=== bash keel.sh', '  ok   first', '== owed (cut short)', '  ok   hung after', '=== rc=143 61s', 'FAIL 61s  keel'],
+                 last + 'ok   hung after in owed'),
+                # no trap ran: what was running printed nothing, and no ended command's case stands for it
+                (started, 'cut; started and not seen to end: plumb, keel'),
+                (started + plumb, 'cut; started and not seen to end: keel'),
+                (started + ['=== plumb: no log'], 'cut; started and not seen to end: keel'),
+                (started + ['=== bash plumb.sh', '=== plumb ended with no end file (status 137): counted as failed'],
+                 'cut; started and not seen to end: keel'),
+                # one at a time: a command that hung before its first case is not told by the one before it
+                (plumb + ['=== bash keel.sh', 'starting'], 'cut; in `bash keel.sh`, which had printed no case'),
+                (['=== bash a.sh', '== lane-1.log (interrupted)', '  ok   a case about a trap', '=== rc=0 2s', '=== bash b.sh',
+                  '  ok   b case'], last + 'ok   b case'),
+                # unittest's line is open while its case hangs: the next header lands on it
+                (['=== sextant (interrupted)', 'test_hang (m.C.test_hang) ... === keel (ended)', '  ok   finished last'],
+                 last + 'test_hang (m.C.test_hang) ... in sextant'),
+                (['=== wharf-runs (interrupted)', '== lane-1.log (interrupted)', '....== lane-2.log (interrupted)', 'ok 2'],
+                 last + 'none in wharf-runs/lane-1.log; ok 2 in wharf-runs/lane-2.log'),
+                (['=== aa (interrupted)', '..s=== bb (ended)', '  ok   finished last'], last + 'none in aa'),
+                # a pooled command that ended red is not where the job was, whatever its log quoted
+                (started + ['=== bash plumb.sh', '== lane-1.log (interrupted)', '  ok   x', '=== rc=1 4s'],
+                 'cut; started and not seen to end: keel'),
+                # cut once every command had ended: no case of theirs, nor the closing table's
+                (plumb, 'cut; every command it printed had ended'),
+                (started[:2] + plumb + ['=== the macOS share: 0 failed (a LINUX line)', 'PASS 40s  plumb'],
+                 'cut; every command it printed had ended'),
+                # a log that is not share.sh's: its newest header, never its first
+                (['=== RUN   TestA', '--- PASS: TestA', '=== RUN   TestHang'], 'cut; in `RUN   TestHang`, which had printed no case'),
+                (['building'], 'cut; its log names no case')):
+            with self.subTest(want=want, lines=lines[-2:]):
+                self.assertEqual(self.ci_module().CI.last_case('\n'.join(lines)), want)
+
+    def test_a_failure_is_quoted_past_a_green_suites_words(self):
+        noise = ['fatal: not a git repository %d' % i for i in range(18)] + ['Traceback (most recent call last):'] * 12
+        log = ['##[group]Run bash guard.sh', 'echo "::error title=never happened::x"', '##[endgroup]',
+               '  FAIL the case: expected [a] got [b]', 'ERROR: test_a (m.C.test_a)', *noise, 'FAIL the row\tstep\t2026-12-24T10:00:00Z text']
+        line, kept, _ = self.red_log(''.join(self.STAMP + s + '\n' for s in log))
+        self.assertIn('ran 98 min | FAIL the case: expected [a] got [b] | ERROR: test_a (m.C.test_a) | fatal: not a git repository 13 | ', line)
+        self.assertIn('Traceback (most recent call last): | FAIL the row\tstep\t2026-12-24T10:00:00Z text; https', line)
+        self.assertNotIn('never happened', line)
+        self.assertIn('never happened', kept)
+        self.assertIn('\nFAIL the row\tstep\t2026-12-24T10:00:00Z text\n', kept)
+
+    def test_failed_rows_are_read_first_and_said_last(self):
+        # read before the cancelled, whose logs take more calls; said after them, as run-vendor keeps the rows' end
+        for flip in (False, True):
+            with self.subTest(flip=flip):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                rows = [['cancel', 'https://github.com/example/checks/actions/runs/11/job/21'],
+                        ['fail', 'https://github.com/example/checks/actions/runs/10/job/20']]
+                self.set_state(pr=True, rows=rows[::-1] if flip else rows)
+                p = self.run_check()
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                said = [s for s in (self.out / 'summary').read_text().splitlines() if ' rc=1 0s CI ' in s]
+                self.assertEqual([s.split(' CI ')[1].split(' ')[0] for s in said],
+                                 ['linux-tests', 'mac-tests'] if flip else ['mac-tests', 'linux-tests'])
+                read = [e[3] for e in self.events() if e[:3] == ['gh', 'run', 'view']]
+                self.assertEqual(read, ['10', '11'])
+                self.assertTrue((self.out / 'ci-02.log').exists())
+
+    def test_red_rows_read_are_said_when_the_reading_is_cut(self):
+        for how, rc in (('raise OSError()', 0), ('os.kill(os.getpid(), signal.SIGTERM); time.sleep(20)', -signal.SIGTERM)):
+            with self.subTest(how=how):
+                summary = self.out / 'summary'
+                summary.unlink(missing_ok=True)
+                p = self.main_probe(False, [
+                    'def lines(row, i):',
+                    '    if row["bucket"] == "cancel": %s' % how,
+                    '    return "FAIL read as ci-%02d" % i',
+                    'self.failure_lines = lines',
+                    'self.red_rows([dict(name="a", bucket="fail"), dict(name="b", bucket="cancel", link="https://b"),',
+                    '               dict(name="c", bucket="fail")])'])
+                self.addCleanup(self.kill_group, p)
+                out, _ = p.communicate(timeout=30)
+                self.assertEqual(p.returncode, rc, out)
+                self.assertEqual([s.split(' CI ')[1] for s in summary.read_text().splitlines() if ' rc=1 0s CI ' in s],
+                                 ['b — its log was not read; https://b', 'a — FAIL read as ci-02', 'c — FAIL read as ci-03'], out)
+
+    def test_a_red_that_links_a_whole_run_reads_its_red_jobs_logs(self):
+        def job(i, **kw):
+            return dict(dict(id=i, name='suite %d' % i, status='completed', conclusion='failure', runner_name='n',
+                             started_at='2026-12-24T15:00:00Z', completed_at='2026-12-24T15:05:00Z',
+                             steps=[dict(name='s', status='completed', conclusion='failure')]), **kw)
+        jobs = {str(i): job(i) for i in range(20, 27)}
+        jobs['20']['conclusion'] = 'cancelled'
+        jobs['21']['conclusion'] = 'success'
+        logs = {str(i): self.STAMP + 'FAIL case %d\n' % i for i in range(20, 27)}
+        line, kept, calls = self.red_log(jobs=jobs, job_logs=logs, run_jobs={'10': sorted(jobs)})
+        self.assertIn('job suite 22 (failure) ran 5 min | FAIL case 22 || job suite 23', line)
+        self.assertIn('FAIL case 26 || 1 more red job(s) not read; https://', line)   # the cancelled one, read last
+        self.assertNotIn('suite 21', line)
+        self.assertEqual(len(calls), 5)
+        self.assertIn('== job suite 26\nFAIL case 26', kept)
+        # one refused log is counted and the others are still read, the first job's too
+        line, _, _ = self.red_log(jobs=jobs, job_logs=dict(logs, **{'22': 503}), run_jobs={'10': sorted(jobs)}, run_total=107)
+        self.assertIn(' — job suite 23 (failure) ran 5 min | FAIL case 23 || ', line)
+        self.assertIn('FAIL case 26 || 2 more red job(s) not read || 100 more job(s) of the run not listed; https', line)
+        line, _, _ = self.red_log(jobs=jobs, run_jobs={'10': sorted(jobs)})
+        self.assertIn('failed log unavailable || 6 more red job(s) not read; https', line)
+        unrun = {'22': jobs['22'], '20': dict(jobs['20'], steps=[], runner_name='')}
+        line, _, _ = self.red_log(jobs=unrun, job_logs={'22': logs['22'], '20': 404}, run_jobs={'10': ['20', '22']})
+        self.assertIn('job suite 20 (cancelled) got no runner in 5 min and left no log (HTTP 404)', line)
 
     def test_builder_ci_with_no_verdict_is_pending_never_local(self):
         # builder-ci-only: once CI is the branch's road, a vendor build's check never runs the local line; a CI that

@@ -26,6 +26,12 @@ quote the verb's line. A red after the rerun is the branch's own when its change
 before. One it cannot reach is a stop that names the rerun and its run; never `ci-circleci … rerun` (credits) and
 never `gh run rerun`: the verb is the one road, once a run, shared with `pr restack`.
 
+A CI line that says `left no log (HTTP 404)` or `its log is empty` names no cause: it is a red like any other, never put
+down to the runner. Ask the one rerun, then read the rerun's log: the first such red was the branch's own hang. A line
+with `cut; …` says where to look: the last case each interrupted part printed (a part may have ended), or the commands
+started and not seen to end, whose logs were never printed. A suite that runs parts at once prints each only once it
+ended, so with no trap's word the hung part may be a later one than the case quoted.
+
 **No verdict** (landing-ci-reds: a summary ending `PENDING …`, exit 4 or 75, CI gave none, and no local line stands in
 for it; or `INTERRUPTED 0/0 by no room — …`, exit 75, a repo with no CI road on a host with no room): a wait, never a red and never a stop at once.
 Wait ten minutes (polls under the Bash cap, unattended), then start the same check command again with a new `--out`

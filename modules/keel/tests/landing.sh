@@ -328,3 +328,6 @@ ok "$(prio claude/none)" "1:" "a branch that does not resolve: a failed read, ne
 echo "not met, keel priority: $n checks, all passed"
 python3 "$B/../tests/stop_docs.py" "$B/keel" "$T"
 python3 "$B/../tests/steps_doc.py" "$B/keel" "$T"
+# wharf-runs' check_ci (last_case) reads this header in a cut job's log, to name where the job was: reword both together
+grep -qF 'echo "== $(basename "$f") (cut short)"' "$B/../tests/check.sh" || { echo "FAIL check.sh's trap no longer prints \`== <part> (cut short)\`, which check_ci's PART_RE reads"; exit 1; }
+echo "  ok   a cut suite's parts are headed as check_ci reads them"
