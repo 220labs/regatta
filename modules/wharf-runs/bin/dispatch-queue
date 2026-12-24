@@ -409,7 +409,7 @@ did not read or a stored answer that did not apply yet): one repeating its code 
 tip, bar HANDBACK_TIPLESS) skips that host 10 minutes, doubled up to 2 hours, and the fifth parks it (class `handback`) with the code's wake, which
 the sweep proves (handback_woken: the key reset, the hold lifted, the label gone, the store reading again; origin off the tip supersedes it) and a
 person's put, or a landing put of another tip where the cause is a tip's, brings in hand; the bounds are `limits` rows
-(HANDBACK_LIMITS), and a woken park counts afresh. A tip held is the claimer's own cause
+(HANDBACK_LIMITS), and a woken park counts afresh. A tip held, or its evidence missing, is the claimer's own cause
 (HANDBACK_CLAIMER): its fifth holds that host off a week and parks only an entry pinned to it, so the putter lands it;
 where no host is left to claim it, the unclaimed park is that code's (unclaimed_sweep_op), woken as it is.
 
@@ -7533,7 +7533,8 @@ HISTORY_KEEP = 30        # attempts kept on the entry (the moves log holds the r
 #   pr-held         another lander road's hold record in the putting host's    hold-gone: that record lifted, or one
 #                   lander.json                                                 ended for the next road to take over
 #   hold-no-record  `lander-hold` on the pull request with no record (orphan)   label-gone: `lander-hold` off it
-#   tip-held        a refusal no wait fixes on this tip (chain_refusal's)       tip-moved: origin's branch off this tip
+#   tip-held        a refusal no wait fixes on this tip (chain_refusal's), or   tip-moved: origin's branch off this tip
+#                   the evidence the entry names cannot be installed there
 # and, for a build as for a landing, its answers' (answer-road-redo S8):
 #   store-unread    the answer store did not read at the claim's start          store-reads: a host that may run it reads it
 #   apply-retry     a stored answer that may pass at a later apply              store-reads, and each waiting row's doc
@@ -7552,7 +7553,8 @@ HANDBACK_PR = ("pr-held", "hold-no-record")
 # store is no commit's, and a build's entry holds no tip
 HANDBACK_TIPLESS = HANDBACK_PR + ("stuck-key", "store-unread", "apply-retry")
 # a cause only the claimer meets: its own stop record on the tip, on a claim of another host's put (claim_final ends the
-# putter's own claim of it as final), so the putter may still start the tip. At the park count that host alone is held
+# putter's own claim of it as final), so the putter may still start the tip; or a prepared build's evidence it neither
+# holds nor can install (finish-evidence-redo S3, the putter's own claim too), where a host that holds it may. At the park count that host alone is held
 # off, as long as any wait (STEP_WAIT_MAX), and the entry parks only where it is pinned to that host: a fleet park held
 # the putter's landing, and its wake, the tip moving, never comes to a branch waiting to land (the build review's fix round)
 HANDBACK_CLAIMER = ("tip-held",)
@@ -17923,6 +17925,8 @@ def finish_bad(e):
         return "finish.skip_always is a subset of finish.skip kept after finish.skip_until"
     if "origin_has_tip" in f and f["origin_has_tip"] is not True:
         return "finish.origin_has_tip is true when origin held the tip at the put, else left out"
+    if "evidence" in f and not (isinstance(f["evidence"], str) and SHA_RE.fullmatch(f["evidence"])):
+        return "finish.evidence is the intent commit that holds the prepared build's evidence, 40 hex digits, else left out"
     if "login" in f and not (isinstance(f["login"], str) and f["login"] not in ("auto", "bound")
                              and re.fullmatch(FLAGS["--account"], f["login"]) and e.get("account") == f["login"]):
         # built-park-landing: the login its build's owner forced (autofinish-run's forced_login), which the claimed start
@@ -17939,7 +17943,7 @@ def finish_bad(e):
     if "launched_by" in f and (not isinstance(f["launched_by"], str) or not f["launched_by"] or
                                session_lineage.launch_env(common, {}, launcher=f["launched_by"]).get("SESSIONPIPE_LAUNCHED_BY") != f["launched_by"]):
         return "finish.launched_by must name a sessionpipe launcher"
-    extra = set(f) - {"by", "rule", "merge", "hold", "from", "digest", "road", "land_by", "chain_by", "owed", "skip", "skip_until", "skip_always", "fix_round", "origin_has_tip", "login", "forced_off", "forced_off_until", "launched_by"}
+    extra = set(f) - {"by", "rule", "merge", "hold", "from", "digest", "road", "land_by", "chain_by", "owed", "skip", "skip_until", "skip_always", "fix_round", "origin_has_tip", "evidence", "login", "forced_off", "forced_off_until", "launched_by"}
     if extra:
         return "finish carries %s, which no finish reads" % ", ".join(sorted(extra))
     if "build_record" in e:

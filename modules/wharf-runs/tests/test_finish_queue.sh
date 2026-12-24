@@ -1796,6 +1796,107 @@ python3 "$T/departures.py" "$QB" "$T/queue.git" "$T/repo" "$T/launchctl" > "$T/o
 check "$?" "0" "departure audit and stale cleanup regressions"
 cat "$T/out"
 
+echo "finish-evidence-redo S3: an entry that names its evidence's commit starts only where that commit's is held or installed"
+qreset
+git -C "$T/repo" worktree add -q -b "$BR-ev" "$T/wt-ev" main 2>/dev/null
+cat > "$T/evidence.py" <<'PY'
+import json, sys
+from pathlib import Path
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import landingready as r
+wt, branch = Path(sys.argv[2]), sys.argv[3]
+brief = wt / "docs/handoff/2026-11-02-ev.md"
+brief.parent.mkdir(parents=True)
+brief.write_text("Steps: S1 of docs/plan.md\n")
+(wt / "f-ev").write_text("built\n")
+r.git(wt, "add", "-A"); r.git(wt, "commit", "-qm", "build ev")
+receipt = r.prepare(wt, "origin/main", "Tool: finish ev\n\nBuilt.\n\nCo-Authored-By: Bot <t@t>\n", brief)
+loop = dict(branch=branch, project="repo", session="builder", started=1, ended=2, outcome="clean", tip=receipt["tip"],
+            rounds=[dict(round=1, found=0, left=0, check="green", reviewed=receipt["tip"])])
+(Path(r.git(wt, "rev-parse", "--absolute-git-dir")) / "claude/build-review.json").write_text(json.dumps(loop))
+assert r.retire_intent(wt, branch, receipt=receipt, landing=r.landing_evidence(wt, receipt, loop)) is None
+print(receipt["tip"], r.git(wt, "rev-parse", r.intent_ref(branch)))
+PY
+read -r TEV CEV <<< "$(python3 "$T/evidence.py" "$B" "$T/wt-ev" "$BR-ev" | tail -1)"
+IEV="refs/build-intent/$BR-ev"
+mkdir -p "$T/ev-host" "$T/ev-git"; git clone -q "$T/origin.git" "$T/ev-host/repo"; REV="$T/ev-host/repo"   # every host but the build's
+printf '#!/bin/sh\ncase "$*" in *" ls-remote "*%s*|*" fetch "*%s*) echo "origin did not answer" >&2; exit 128;; esac\nexec "%s" "$@"\n' \
+  "$IEV" "$IEV" "$(command -v git)" > "$T/ev-git/git"; chmod +x "$T/ev-git/git"   # origin silent for the evidence alone
+for h in laptop buildbox h1 h2 h3 h4 h5 h6; do   # every host on the ledger's protocol, which counts a hand-back per host
+  printf '{"host": "%s", "protocol": 3, "at": %s, "load": {}, "mem": {}, "limits": {}, "headroom": {"room": true}, "slots": {"busy": 0, "cap": 3}, "runs": []}' \
+    "$h" "$(date +%s)" > "$T/ev-row.json"
+  DISPATCH_HOST=$h python3 "$QB" hosts put --file "$T/ev-row.json" --refresh > "$T/out" 2>&1; check "$?" "0" "$h's row"
+done
+evfin() {   # FROM EVIDENCE [enqueue flags…]: a fresh put of the landing, naming EVIDENCE
+  local from=$1 c=$2; shift 2; qreset
+  DISPATCH_HOST=$from fin ev "$TEV" "{\"by\": \"sweep\", \"rule\": \"A\", \"from\": \"$from\", \"origin_has_tip\": true, \"evidence\": \"$c\"}" \
+    "$@" "${QL2[@]}" --host "$from" > "$T/out" 2>&1
+}
+evrun() {   # HOST REPO [PATH's first folder]: HOST claims it, and its job starts it from its own clone
+  python3 "$QB" claim --host "$1" --cap 2 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > "$T/claim" 2>&1
+  [ "$(claimed_by ev)" = "claimed $1" ] || { echo "$1 did not claim: $(claimed_by ev)"; return; }
+  rm -f "$T/start.args"
+  PATH="${3:+$3:}$PATH" DISPATCH_QUEUE_JOB="fleet:repo--ev $(qget repo--ev job_id lease_n)" \
+    DISPATCH_HOST=$1 AUTOFINISH_HOST=$1 DISPATCH_LABEL=$(qget repo--ev job) AUTOFINISH_DISPATCH="$T/dispatch-start" \
+    AUTOFINISH_END_WARM=true AUTOFINISH_API_STUB="$T/api_stub.py" PICKUP_PRS="$T/none.json" AUTOFINISH_VERDICT_S=10 \
+    "$B/dispatch" "$BR-ev" --repo "$2" --finish --from-queue fleet:repo--ev > "$T/out" 2>&1
+  echo "$([ -f "$T/start.args" ] && echo started || echo none) $(qget repo--ev state)"
+}
+evwaits() {   # HOST: HOST's own wait and the fleet's, in minutes ("hour": a plain skip), the hand-backs counted, parked or not
+  "${QGIT[@]}" show "refs/regatta/queue:queue/repo--ev.json" | python3 -c '
+import json, sys, time
+e, h, t = json.load(sys.stdin), sys.argv[1], time.time()
+ru, rb, nb = (e.get("refused_until") or {}).get(h), (e.get("refused_by") or {}).get(h), e.get("not_before") or 0
+print(round((ru - t) / 60) if ru else "hour" if rb else "-", round((nb - t) / 60) if nb > t else "-",
+      ",".join("%s:%d" % (c, len(v)) for c, v in sorted((e.get("handbacks") or {}).items())) or "-", "parked" if e.get("park") else "queued")' "$1"
+}
+evfin laptop "not-a-sha"; has "$T/out" "finish.evidence is the intent commit" "a finish whose evidence is no commit is no entry"
+check "$(qget repo--ev state)" "" "  nothing queued"
+OEV=$(git -C "$T/repo" commit-tree -m other "$(git -C "$T/repo" rev-parse "$CEV^{tree}")")   # the same evidence, another commit
+git -C "$T/repo" push -q -f origin "$OEV:$IEV" 2>/dev/null
+evfin laptop "$CEV"
+for h in h1 h2 h3 h4 h5; do check "$(evrun $h "$REV")" "none queued" "$h, origin holding another commit: handed back, nothing started"; done
+has "$T/out" "origin holds ${OEV:0:7}, not the ${CEV:0:7} its entry names" "  its words name both commits"
+git -C "$T/repo" push -q origin ":$IEV" 2>/dev/null
+check "$(evrun h6 "$REV")" "none queued" "h6, origin holding none: handed back"
+has "$T/out" "evidence is not here: origin holds none" "  its words say so"
+check "$(evwaits h6)" "10 - tip-held:6 queued" "  six hosts out, each its own ten minutes: the fleet does not wait, and nothing is parked"
+check "$(evrun laptop "$T/repo")" "started claimed" "the seventh, the build host, holds that very commit: it starts, whatever origin holds now"
+has "$T/out" "evidence ${CEV:0:7}: held here" "  and says it holds it"
+
+git -C "$T/repo" push -q -f origin "$CEV:$IEV" 2>/dev/null
+WEV=$(git -C "$REV" worktree list --porcelain | sed -n 's/^worktree //p' | tail -1); GEV=$(git -C "$WEV" rev-parse --absolute-git-dir)/claude
+evout() { for f in landing-ready.json landing-brief.md; do [ ! -e "$GEV/$f" ] || printf '%s ' "$f"; done; }   # what of it is on the claimer
+evfin laptop "$CEV"
+check "$(evrun h1 "$REV" "$T/ev-git") $(evwaits h1)" "none queued hour - - queued" "origin silent: a plain wait, this host's hour alone"
+has "$T/out" "evidence is not here" "  its words say so"
+for how in --prefer --pin; do
+  if [ "$how" = --pin ]; then evfin laptop "$CEV" --pin h1 --why test; else evfin laptop "$CEV" --prefer h1; fi
+  check "$(evrun h1 "$REV" "$T/ev-git") $(evwaits h1)" "none queued - 10 - queued" "  with $how h1: ten minutes, or its every sweep would claim it again"
+done
+mkdir -p "$GEV"
+for from in laptop h1; do   # another host's put, and the claimer's own
+  printf '{"branch": "%s", "started": 3, "ended": 4, "outcome": "cap", "rounds": []}' "$BR-ev" > "$GEV/build-review.json"
+  evfin $from "$CEV"
+  check "$(evrun h1 "$REV") $(evwaits h1)" "none queued 10 - tip-held:1 queued" "put by $from, a newer loop on the claimer: the start hands it back as a held tip"
+  has "$T/out" "a newer review loop stands here" "  its words say so"
+  check "$(evout)" "" "  nothing of it installed"
+  rm -f "$GEV/build-review.json"; mkdir -p "$(dirname "$REV/.git/$IEV")"; : > "$REV/.git/$IEV.lock"
+  evfin $from "$CEV"
+  check "$(evrun h1 "$REV") $(evwaits h1)" "none queued 10 - tip-held:1 queued" "put by $from, an install that fails: handed back the same way"
+  has "$T/out" "could not be installed" "  its words say so"
+  check "$(evout)" "" "  nothing of it left behind"
+  rm -f "$REV/.git/$IEV.lock"
+done
+evfin laptop "$CEV"; check "$(evrun h1 "$REV")" "started claimed" "origin holding the named commit: installed, and started"
+check "$(evout)" "landing-ready.json landing-brief.md " "  the receipt and the brief are on the claimer"
+check "$(python3 -c 'import json,sys; print(*(json.load(open(sys.argv[1] + "/" + n))["installed"] for n in ("landing-ready.json", "build-review.json")))' "$GEV")" \
+  "$CEV $CEV" "  it and the loop record name the commit they came from"
+rm -f "$GEV/autofinish.json"
+evfin laptop "$CEV"; check "$(evrun h1 "$REV" "$T/ev-git")" "started claimed" "put again with origin silent: the copy here is that commit's, and origin is not asked"
+"${QGIT[@]}" update-ref -d refs/regatta/hosts
+
 echo "Argon's finish travels to an owner's row with its evidence"
 qreset
 TV=$(mkbranch vendor)

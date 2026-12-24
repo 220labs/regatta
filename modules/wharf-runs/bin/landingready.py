@@ -12,6 +12,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -703,7 +704,8 @@ def import_intent(wt, receipt, bundle):
 # writes it into the retired intent's CARRIED_FILE under `landing`: the receipt and intent_bundle's source objects, the
 # raw backup and the last reviewed commit where the prepared tip and the brief's source lack them (`more`), and the ended
 # loop's record cut to the keys below: what `covers` reads, which loop it is and how it ended. Never a host's path, a
-# finding's text or a note. fetch_landing (S2) reads it back on the claiming host, verified whole; nothing calls it yet.
+# finding's text or a note. fetch_landing (S2) reads it back on the claiming host, verified whole, and install_landing
+# (S3) writes it there, both files marked with its commit (LANDING_MARK).
 LANDING_KEYS = ("receipt", "bundle", "more", "record")
 RECORD_KEYS = ("branch", "project", "session", "phase", "agent", "review", "started", "ended", "outcome", "reached_by",
                "tip")
@@ -916,6 +918,137 @@ def _unpack(wt, branch, sources, encoded):
         if _object(wt, x)[1] != "commit":
             raise ValueError("a bundle of the landing evidence lacks a commit it advertises")
         _intent_pin(wt, x, branch)
+
+
+LANDING_MARK = "installed"   # an installed receipt and loop record name the intent commit they came from; a host's own never
+LOOP_RECORD = "build-review.json"   # == build-review's RECORD
+LOOP_ASIDE = "build-review.replaced.json"   # a loop here that never ended, in no log yet, when an install takes its place
+
+
+def _loop_here(gd, branch):
+    """The build loop's record of BRANCH in GD, {} for none, another branch's or one that does not read (build-review's
+    load reads that as none too)."""
+    try:
+        record = json.loads((gd / LOOP_RECORD).read_text())
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return record if isinstance(record, dict) and record.get("branch") == branch else {}
+
+
+def holds_landing(wt, branch, commit):
+    """Whether this worktree holds exactly the landing evidence of the intent COMMIT: an install's copy, whose two files
+    name it, or the build host's own, whose receipt is COMMIT's and whose loop is the one COMMIT's record says ended. Read
+    from COMMIT's object here, whatever this clone's ref names now. What does not read here is no."""
+    gd = Path(git(wt, "rev-parse", "--absolute-git-dir")) / "claude"
+    try:
+        receipt, record = read_receipt(gd / "landing-ready.json"), _loop_here(gd, branch)
+        if not receipt or receipt["branch"] != branch or not record:
+            return False
+        marks = {receipt.get(LANDING_MARK), record.get(LANDING_MARK)}
+        if marks != {None}:
+            return marks == {commit}
+        got = _landing_at(wt, commit, branch) if _object(wt, commit)[1] == "commit" else None
+    except ValueError:
+        return False
+    return bool(got and got["record"]) and all(receipt.get(k) == got["receipt"].get(k) for k in PUBLISHED_KEYS) \
+        and all(record.get(k) == got["record"].get(k) for k in ("session", "started", "ended"))
+
+
+def _ref_at(wt, ref):
+    return git(wt, "rev-parse", "--verify", "--quiet", ref, ok=(0, 1))
+
+
+def loop_at(record):
+    """When a loop record was last at work: its end, or the newest round of one that never ended or was logged `died`,
+    whose `ended` is when it was replaced."""
+    if record.get("ended") and record.get("outcome") != "died":
+        return record["ended"]
+    return max([record.get("started") or 0] + [r.get("at") or 0 for r in record.get("rounds") or [] if isinstance(r, dict)])
+
+
+def install_landing(wt, evidence, logged=0, replacing=None):
+    """Write fetch_landing's EVIDENCE as this worktree's own preparation and ended loop, over whatever is here, each file
+    marked with its commit: `installed`, or `kept` where a newer loop of the branch stands here, in this worktree or in
+    this host's log (LOGGED, its newest's loop_at), and then nothing is written. The raw backup is made here too; another
+    preparation's, which pr's strays gate would refuse this one for, stays as `<branch>-stale-<head7>`. Any failure raises
+    with every file and ref back as it was; one that could not be put back is named in the Refused, with the folder that
+    keeps the old copies. REPLACING is called once all is staged and before anything moves. A killed install leaves a copy
+    that reads as not held, and the next one finishes it."""
+    wt = Path(wt).resolve()
+    commit, receipt, record = evidence["commit"], evidence["receipt"], evidence["record"]
+    branch, raw = receipt["branch"], receipt["raw"]
+    gd = Path(git(wt, "rev-parse", "--absolute-git-dir")) / "claude"
+    gd.mkdir(parents=True, exist_ok=True)
+    here = _loop_here(gd, branch)
+    # an ended copy an install left is no loop of this host's
+    newest = 0 if here.get("ended") and here.get(LANDING_MARK) else loop_at(here)
+    if record and max(newest, logged) > record["ended"]:
+        return "kept"
+    installed = dict(receipt, phase="published", backup=branch + "-raw", remote_before="",
+                     brief=str(gd / "landing-brief.md"), intent_ref=commit, **{LANDING_MARK: commit})
+    files = {"landing-brief.md": evidence["intent"]}
+    if record:
+        if here.get("rounds") and not here.get("ended"):
+            files[LOOP_ASIDE] = json.dumps(here, indent=2) + "\n"
+        files[LOOP_RECORD] = json.dumps(dict(record, preparation=installed, **{LANDING_MARK: commit}), indent=2) + "\n"
+    files["landing-ready.json"] = json.dumps(installed, sort_keys=True) + "\n"   # last: the two marks stand once all does
+    backup, ours = "refs/heads/%s-raw" % branch, intent_ref(branch)
+    old = _ref_at(wt, backup)
+    refs = [(backup, raw, old), (ours, commit, _ref_at(wt, ours))]
+    if old and old != raw and not _within(wt, old, raw):
+        stale = "refs/heads/%s-stale-%s" % (branch, old[:7])
+        at = _ref_at(wt, stale)
+        if at not in ("", old):
+            raise Refused("backup branch %s already exists at %s" % (stale[11:], at[:7]))
+        refs.insert(0, (stale, old, at))
+    refs = [x for x in refs if x[1] != x[2]]
+    if old and old != raw and "branch %s" % backup in git(wt, "worktree", "list", "--porcelain").splitlines():
+        raise Refused("a worktree here has the backup branch %s checked out" % backup[11:])   # as `git branch -f` does
+    folder, keep = Path(tempfile.mkdtemp(prefix="landing-install.", dir=gd)), False
+    try:
+        for name, text in files.items():   # every byte, the undo's too, before anything moves: past here renames and refs alone
+            (folder / name).write_text(text)
+            if (gd / name).exists():
+                (folder / (name + ".was")).write_bytes((gd / name).read_bytes())
+        if replacing:
+            replacing()
+        try:
+            for ref, new, was in refs:
+                git(wt, "update-ref", ref, new, was or "0" * 40)
+            for name in files:
+                os.replace(folder / name, gd / name)
+        except BaseException as ex:   # noqa: BLE001  # cq: broad-except whatever stops it, the undo runs, then it is raised again
+            left = _put_back(wt, gd, folder, files, refs)
+            keep = any((folder / (name + ".was")).exists() for name in left)
+            if left:   # first: a caller cuts the text
+                raise Refused("not put back: %s%s; %s" % (
+                    ", ".join(left), " (old copies in %s)" % folder.name if keep else "", ex)) from ex
+            raise
+    finally:
+        if not keep:   # a folder that takes no writes must not put its own error in place of the one above
+            shutil.rmtree(folder, ignore_errors=True)
+    return "installed"
+
+
+def _put_back(wt, gd, folder, files, refs):
+    """A failed install undone from FOLDER's copies: FILES, the receipt first, then each of REFS that holds what the install
+    wrote. What could not be put back, by name."""
+    left = []
+    for name in reversed(list(files)):
+        try:
+            if (folder / (name + ".was")).exists():
+                os.replace(folder / (name + ".was"), gd / name)
+            else:
+                (gd / name).unlink(missing_ok=True)
+        except OSError:
+            left.append(name)
+    for ref, new, was in reversed(refs):
+        try:
+            if _ref_at(wt, ref) == new:
+                git(wt, "update-ref", *((ref, was, new) if was else ("-d", ref, new)))
+        except (Refused, OSError):   # an OSError: git itself could not be started
+            left.append(ref)
+    return left
 
 
 SEED_MESSAGE = ("Docs: keep the spawn's reviewed brief and its .review for the spawn gate\n\n"

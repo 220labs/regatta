@@ -2181,6 +2181,267 @@ class LandingReadyTests(unittest.TestCase):
         self.run_git(wt, "checkout", "-q", self.branch)
         self.assertIsNotNone(br.fetch_landing(wt, tip)[0])
 
+    # ---- finish-evidence-redo S3: the evidence installed on the claimer ----
+
+    def on_b(self):
+        """The claiming host's session, with a review log of its own: nothing of host A's loop is in it."""
+        return patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="finisher", BUILD_REVIEW_LOG=str(self.t / "host-b-review.jsonl"))
+
+    def to_install(self, **kw):
+        """An ended build on host A, and what host B fetched of it: (evidence, B's worktree, B's record folder)."""
+        self.end_clean(**kw)
+        wt, gd = self.other_host()
+        got, why, _ = br.fetch_landing(wt, self.run_git(wt, "rev-parse", "HEAD"))
+        self.assertIsNotNone(got, why)
+        return got, wt, gd
+
+    def standing(self, wt, gd):
+        """What an install may touch on host B: its files, every branch and the intent ref."""
+        return ({f.name: f.read_bytes() for f in gd.glob("*") if f.is_file()} if gd.is_dir() else {},
+                self.run_git(wt, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/build-intent/claude"))
+
+    def earlier_step(self, wt, gd):
+        """Host B as an earlier step's landing left it: its receipt, its raw backup, and a loop that never ended."""
+        old = self.run_git_in(wt, "earlier\n", "commit-tree", self.run_git(wt, "rev-parse", "origin/main^{tree}"))
+        self.run_git(wt, "update-ref", "refs/heads/%s-raw" % self.branch, old)
+        gd.mkdir(exist_ok=True)
+        (gd / "landing-ready.json").write_text(json.dumps(dict(
+            branch=self.branch, tip=old, raw=old, brief_path=None, intent=None, phase="published")))
+        (gd / "build-review.json").write_text(json.dumps(dict(branch=self.branch, started=5, rounds=[{"round": 1}])))
+        return old
+
+    def alike_on_both_hosts(self, brief, real_plan=False):
+        self.brief.write_text(brief)
+        self.commit("the brief's obligations")
+        self.raw = self.git("rev-parse", "HEAD")
+        got, wt, gd = self.to_install(real_plan=real_plan)
+        def read(where):
+            return (br.covers(where, "origin/main"), planner.principal_brief(str(where), "origin/main"),
+                    ready.obligations(br.prepared_evidence(where)), self.run_git(where, "rev-parse", self.branch + "-raw"))
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="finisher"):
+            want = read(self.wt)
+        with self.on_b():
+            self.assertFalse(br.covers(wt, "origin/main")[0])
+            self.assertFalse(ready.holds_landing(wt, self.branch, got["commit"]))
+            self.assertEqual(br.install_landing(wt, got), ("installed", None))
+            self.assertEqual(read(wt), want)
+        for where in (self.wt, wt):   # the build host's own, and the installed copy: exactly that commit's, no other's
+            self.assertEqual(br.named_landing(where, self.git("rev-parse", "HEAD"), got["commit"]), (None, None, False))
+            self.assertFalse(ready.holds_landing(where, self.branch, "a" * 40))
+            self.assertFalse(ready.holds_landing(where, "claude/laptop/other", got["commit"]))
+        self.assertEqual([json.loads((gd / n).read_text())["installed"] for n in ("landing-ready.json", "build-review.json")],
+                         [got["commit"]] * 2)
+        here, there = ready.read_receipt(self.gd / "landing-ready.json"), ready.read_receipt(gd / "landing-ready.json")
+        self.assertEqual([(r["phase"], r["backup"]) for r in (here, there)], [("published", self.branch + "-raw")] * 2)
+        self.assertEqual(json.loads((gd / "build-review.json").read_text())["preparation"], there)
+        self.assertNotIn("installed", (self.gd / "landing-ready.json").read_text() + (self.gd / "build-review.json").read_text())
+        self.assertEqual(self.run_git(wt, "rev-parse", ready.intent_ref(self.branch)), got["commit"])
+        return want
+
+    def test_a_claimer_reads_a_build_with_plan_steps_as_its_build_host(self):
+        want = self.alike_on_both_hosts("Steps: S8 of docs/plan.md\n")
+        self.assertTrue(want[0][0], want)
+        self.assertIn("Steps: S8", want[2][0][1])
+
+    def test_a_claimer_reads_a_principal_build_as_its_build_host(self):
+        want = self.alike_on_both_hosts("Tier: principal-worker\n", real_plan=True)
+        self.assertIn("principal build", want[0][1])
+        self.assertTrue(want[1])
+
+    def test_a_copy_that_changed_is_no_longer_the_commits(self):
+        got, wt, gd = self.to_install()
+        self.assertEqual(br.install_landing(wt, got)[0], "installed")
+        for where, folder in ((wt, gd), (self.wt, self.gd)):
+            for name, edit in (("landing-ready.json", dict(tip="b" * 40, installed=None)), ("build-review.json", dict(ended=7, installed=None))):
+                with self.subTest(name, host=where.name):
+                    whole = (folder / name).read_text()
+                    (folder / name).write_text(json.dumps(dict(json.loads(whole), **edit)))
+                    self.assertFalse(ready.holds_landing(where, self.branch, got["commit"]))
+                    (folder / name).write_text("{")
+                    self.assertFalse(ready.holds_landing(where, self.branch, got["commit"]))
+                    (folder / name).write_text(whole)
+                    self.assertTrue(ready.holds_landing(where, self.branch, got["commit"]))
+
+    def test_a_newer_loop_on_the_claimer_is_kept(self):
+        got, wt, gd = self.to_install()
+        gd.mkdir(exist_ok=True)
+        end = got["record"]["ended"]
+        for newer in (dict(started=1, rounds=[dict(round=1, at=end + 1)]), dict(started=1, ended=end + 1, rounds=[]),
+                      dict(started=end + 1, rounds=[])):
+            (gd / "build-review.json").write_text(json.dumps(dict(newer, branch=self.branch)))
+            before = self.standing(wt, gd)
+            with self.on_b():
+                self.assertEqual(br.install_landing(wt, got), ("kept", "a newer review loop stands here"))
+                self.assertEqual(br.jsonl(br.log_path()), [])   # it stands: it did not die
+            self.assertEqual(self.standing(wt, gd), before)
+        # one this host knows from its log alone; a `died` line is as new as its newest round, not as its replacement
+        (gd / "build-review.json").unlink()
+        for line, word in ((dict(outcome="held"), "kept"), (dict(outcome="clean", phase="finish"), "installed"),
+                           (dict(outcome="held", project="other"), "installed"), (dict(outcome="held", ended="late"), "installed"),
+                           (dict(outcome="held", branch="claude/laptop/other"), "installed"),
+                           (dict(outcome="died", started=1, rounds=[dict(round=1, at=end - 1)]), "installed"),
+                           (dict(outcome="died", started=1, rounds=[dict(round=1, at=end + 1)]), "kept")):
+            with self.subTest(line=line), self.on_b():
+                br.log_path().write_text(json.dumps(dict(dict(project="repo", branch=self.branch, ended=end + 100), **line)) + "\n")
+                self.assertEqual(br.install_landing(wt, got)[0], word)
+                self.assertEqual(len(br.jsonl(br.log_path())), 1)
+        # another branch's loop is none of this one's, nor is a copy an install left, by whatever clock it ended
+        for none in (dict(newer, branch="claude/laptop/other"), dict(branch=self.branch, ended=end + 1, rounds=[], installed="c" * 40)):
+            (gd / "build-review.json").write_text(json.dumps(none))
+            self.assertEqual(br.install_landing(wt, got)[0], "installed")
+
+    def test_a_named_live_intent_is_no_ended_builds_evidence(self):
+        self.prepare()
+        live = self.git("rev-parse", ready.intent_ref(self.branch))
+        wt, gd = self.other_host()
+        got, why, again = br.named_landing(wt, self.run_git(wt, "rev-parse", "HEAD"), live)
+        self.assertEqual((got, again), (None, False))
+        self.assertIn("holds no ended loop", why)
+
+    def test_a_killed_install_is_finished_by_the_next(self):
+        got, wt, gd = self.to_install()
+        self.earlier_step(wt, gd)
+        real = os.replace
+        def killed(src, dst):
+            if Path(dst).name == "landing-ready.json":
+                raise KeyboardInterrupt
+            return real(src, dst)
+        with patch.object(os, "replace", killed), patch.object(ready, "_put_back", return_value=[]), \
+                self.assertRaises(KeyboardInterrupt):
+            ready.install_landing(wt, got)
+        self.assertEqual(json.loads((gd / "build-review.json").read_text())["installed"], got["commit"])
+        self.assertFalse(ready.holds_landing(wt, self.branch, got["commit"]))
+        self.assertEqual(br.install_landing(wt, got), ("installed", None))
+        self.assertTrue(ready.holds_landing(wt, self.branch, got["commit"]))
+
+    def test_an_earlier_steps_receipt_on_the_claimer_gives_way(self):
+        got, wt, gd = self.to_install()
+        old = self.earlier_step(wt, gd)
+        loop = json.loads((gd / "build-review.json").read_text())
+        self.assertFalse(ready.holds_landing(wt, self.branch, got["commit"]))
+        self.assertEqual(br.install_landing(wt, got), ("installed", None))
+        self.assertTrue(ready.holds_landing(wt, self.branch, got["commit"]))
+        self.assertEqual(self.run_git(wt, "rev-parse", self.branch + "-raw"), self.raw)
+        self.assertEqual(self.run_git(wt, "rev-parse", "%s-stale-%s" % (self.branch, old[:7])), old)
+        self.assertEqual(json.loads((gd / "build-review.replaced.json").read_text()), loop)   # it was in no log yet
+
+    def test_a_loop_that_never_ended_is_logged_as_an_install_replaces_it(self):
+        got, wt, gd = self.to_install()
+        gd.mkdir(exist_ok=True)
+        with self.on_b():
+            for branch in (self.branch, "claude/laptop/other"):
+                loop = dict(project="repo", branch=branch, agent="codex", started=5, rounds=[dict(round=1, at=9)])
+                (gd / "build-review.json").write_text(json.dumps(loop))
+                self.assertEqual(br.install_landing(wt, got), ("installed", None))
+                line = br.jsonl(br.log_path())[-1]
+                self.assertEqual((line["branch"], line["outcome"], line["ended"], line["rounds"]), (branch, "died", 9, loop["rounds"]))
+                self.assertEqual(br.covering_record(wt)[0]["installed"], got["commit"])
+            self.assertEqual(br.install_landing(wt, got), ("installed", None))   # over its own copy: nothing died
+            self.assertEqual(len(br.jsonl(br.log_path())), 2)
+
+    def test_a_loop_is_in_the_log_before_an_install_moves_anything(self):
+        got, wt, gd = self.to_install()
+        self.earlier_step(wt, gd)
+        before = self.standing(wt, gd)
+        with self.on_b():
+            with patch.object(br, "log_died", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                br.install_landing(wt, got)
+            self.assertEqual(self.standing(wt, gd), before)
+            self.assertEqual(list(gd.glob("landing-install.*")), [])
+            self.assertEqual(br.install_landing(wt, dict(got, record=None)), ("installed", None))
+            self.assertEqual(br.jsonl(br.log_path()), [])   # a live intent's leaves the loop where it is
+
+    def test_git_silent_at_the_install_is_a_refusal(self):
+        got, wt, gd = self.to_install()
+        real = subprocess.run
+        for silent in ("--absolute-git-dir", "--git-common-dir", "--abbrev-ref"):
+            def quiet(args, *a, **kw):
+                return subprocess.CompletedProcess(args, 128, "", "no answer") if silent in args else real(args, *a, **kw)
+            with self.subTest(silent), self.on_b(), patch.object(subprocess, "run", quiet):
+                self.assertEqual(br.install_landing(wt, got)[0], "refused")
+
+    def test_an_undo_that_cannot_write_names_what_it_left_and_keeps_the_old_copies(self):
+        got, wt, gd = self.to_install()
+        self.earlier_step(wt, gd)
+        loop, real, shut = (gd / "build-review.json").read_text(), os.replace, []
+        def closing(src, dst):
+            """The record folder takes no more writes from the receipt's rename on; injected, as root writes past a mode."""
+            if Path(dst).name == "landing-ready.json" or shut:
+                shut.append(dst)
+                raise PermissionError(13, "Permission denied", str(dst))
+            return real(src, dst)
+        with patch.object(os, "replace", closing), patch.object(ready.shutil, "rmtree", side_effect=AssertionError("removed")):
+            word, why = br.install_landing(wt, got)
+        self.assertEqual(word, "refused")
+        self.assertRegex(why, r"not put back: landing-ready.json, build-review.json.* \(old copies in landing-install\.")
+        kept, = gd.glob("landing-install.*")
+        self.assertEqual((kept / "build-review.json.was").read_text(), loop)
+        self.assertFalse(ready.holds_landing(wt, self.branch, got["commit"]))
+
+    def test_a_staging_folder_that_cannot_be_removed_hides_no_word(self):
+        got, wt, gd = self.to_install()
+        with patch.object(os, "rmdir", side_effect=PermissionError(13, "Permission denied")):
+            self.assertEqual(br.install_landing(wt, got), ("installed", None))
+
+    def test_a_backup_checked_out_in_a_worktree_is_not_moved(self):
+        got, wt, gd = self.to_install()
+        self.earlier_step(wt, gd)
+        self.run_git(wt, "worktree", "add", "-q", str(self.t / "raw-b"), self.branch + "-raw")
+        before = self.standing(wt, gd)
+        word, why = br.install_landing(wt, got)
+        self.assertEqual(word, "refused")
+        self.assertIn("checked out", why)
+        self.assertEqual(self.standing(wt, gd), before)
+
+    def test_an_install_that_fails_leaves_every_file_and_ref_as_it_was(self):
+        got, wt, gd = self.to_install()
+        real = {"run": subprocess.run, "replace": os.replace}
+        def failing(nth, on=False):
+            """git's update-ref and os.replace, the NTH of them all failing once it was done, as a timeout may; ON: git no
+            longer starts from there, the undo's calls included."""
+            calls = []
+            def step(name, *a, **kw):
+                if on and name == "run" and len(calls) > nth:
+                    raise BlockingIOError(11, "no process to spare")
+                out = real[name](*a, **kw)
+                if name == "replace" or "update-ref" in a[0]:
+                    calls.append(a)
+                    if len(calls) - 1 == nth:
+                        raise subprocess.TimeoutExpired(a[0], 120) if name == "run" else OSError("disk full")
+                return out
+            stack = contextlib.ExitStack()
+            stack.enter_context(patch.object(subprocess, "run", lambda *a, **kw: step("run", *a, **kw)))
+            stack.enter_context(patch.object(os, "replace", lambda *a: step("replace", *a)))
+            return calls, stack
+        for here in ("nothing", "an earlier step's"):
+            if here != "nothing":
+                self.earlier_step(wt, gd)
+            before = self.standing(wt, gd)
+            for nth in range(5 if here == "nothing" else 7):   # two refs and three files; a stale backup and a loop set aside
+                with self.subTest(here=here, nth=nth):
+                    calls, broken = failing(nth)
+                    with broken:
+                        word, why = br.install_landing(wt, got)
+                    self.assertGreater(len(calls), nth)
+                    self.assertEqual(word, "refused")
+                    self.assertNotIn("not put back", why)
+                    self.assertEqual(list(gd.glob("landing-install.*")), [])
+                    self.assertEqual(self.standing(wt, gd), before)
+        with failing(1, on=True)[1]:
+            why = br.install_landing(wt, got)[1]
+        self.assertRegex(why, r"not put back: refs/build-intent/%s, refs/heads/%s-raw, refs/heads/%s-stale-\w+; .*timed out"
+                         % ((self.branch,) * 3))   # ahead of the error, whose words a caller cuts
+
+    def test_a_stale_backup_of_another_commit_refuses_the_install(self):
+        got, wt, gd = self.to_install()
+        old = self.earlier_step(wt, gd)
+        self.run_git(wt, "update-ref", "refs/heads/%s-stale-%s" % (self.branch, old[:7]), "origin/main")
+        before = self.standing(wt, gd)
+        word, why = br.install_landing(wt, got)
+        self.assertEqual(word, "refused")
+        self.assertIn("already exists", why)
+        self.assertEqual(self.standing(wt, gd), before)
+
     def test_a_publish_that_landed_but_read_as_failed_is_still_retired(self):
         real = ready._net
         def late(wt, *args):

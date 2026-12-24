@@ -172,7 +172,8 @@ A build that stops before its end gets the brief back at dispatch's fire (`build
 host's receipt or, on any other host, from the intent preparation publishes to origin's
 `refs/build-intent/<branch>` (overhead-s7 D2-C); the loop's end retires that ref (a clean or
 land-split end, or `checked`, leaves in it what another host needs to land the build; `fetch_landing` there reads it back
-verified whole, and nothing calls that yet: finish-evidence-redo) and archiving the branch deletes it
+verified whole, and the claim of a finish entry that names its commit, `finish.evidence`, installs it before it starts;
+no put names one yet: finish-evidence-redo) and archiving the branch deletes it
 (wharf's pre-push allows `refs/build-intent/claude/**`).
 Until then a spawn's `.review` left the branch with its brief, so the put-time spawn readers (the queue's route
 and claim, dispatch's first judgement) judge the preparation's source commit in place of a tip without its brief

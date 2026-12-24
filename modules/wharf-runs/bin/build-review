@@ -1630,6 +1630,28 @@ def own_stub(path, branch, session):
     return s if s and s.get("branch") == branch and s.get("session") == session and s.get("loop_full") else None
 
 
+def log_died(wt, repo, branch, old, why, ended=None):
+    """OLD, a loop record found in WT on BRANCH that never ended and is about to be replaced, in the log as `died`, ENDED
+    then (now, by default)."""
+    old_branch = old.get("branch") or branch
+    last = old["rounds"][-1] if isinstance(old["rounds"][-1], dict) else {}
+    tip = last.get("tip") if isinstance(last.get("tip"), str) and last.get("tip") else None
+    tip_ok = bool(tip and git(wt, "rev-parse", "--verify", "--quiet", f"{tip}^{{commit}}") is not None)
+    landed = landed_size(wt, base_ref(wt, repo), tip, old_branch, old) if tip_ok else None
+    if not tip_ok and isinstance(last.get("size_pair"), dict):
+        landed = last["size_pair"]
+    plan_tip = (tip if tip_ok
+                else (f"refs/heads/{old_branch}"
+                      if old_branch != branch and git(wt, "rev-parse", "--verify", "--quiet",
+                                                      f"refs/heads/{old_branch}^{{commit}}") is not None
+                      else ("HEAD" if old_branch == branch else None)))
+    log({**old, "ended": int(time.time()) if ended is None else ended, "outcome": "died", "why": why,
+         "hold_cause": build_hold_cause("died", why, old.get("rounds") or ()),
+         "first_review_pair": first_pair_of(old),
+         "landed_pair": landed,
+         "planned_pair": planned_pair_of(wt, old_branch, tip=plan_tip) if plan_tip else None})
+
+
 def replace_record(wt, path, old, fresh, branch, repo, session):
     """FRESH, this session's new loop, saved over OLD, the record at PATH (an ended one, another session's, or None),
     with this session's full-lane stub folded in. Another session's loop that never ended (the run died) is logged as
@@ -1644,24 +1666,7 @@ def replace_record(wt, path, old, fresh, branch, repo, session):
                       if k in stub})
     drop_stub(path, session)
     if old and not old.get("ended") and old.get("rounds"):
-        why = "replaced by session %s" % session
-        old_branch = old.get("branch") or branch
-        last = old["rounds"][-1] if isinstance(old["rounds"][-1], dict) else {}
-        tip = last.get("tip") if isinstance(last.get("tip"), str) and last.get("tip") else None
-        tip_ok = bool(tip and git(wt, "rev-parse", "--verify", "--quiet", f"{tip}^{{commit}}") is not None)
-        landed = landed_size(wt, base_ref(wt, repo), tip, old_branch, old) if tip_ok else None
-        if not tip_ok and isinstance(last.get("size_pair"), dict):
-            landed = last["size_pair"]
-        plan_tip = (tip if tip_ok
-                    else (f"refs/heads/{old_branch}"
-                          if old_branch != branch and git(wt, "rev-parse", "--verify", "--quiet",
-                                                          f"refs/heads/{old_branch}^{{commit}}") is not None
-                          else ("HEAD" if old_branch == branch else None)))
-        log({**old, "ended": int(time.time()), "outcome": "died", "why": why,
-             "hold_cause": build_hold_cause("died", why, old.get("rounds") or ()),
-             "first_review_pair": first_pair_of(old),
-             "landed_pair": landed,
-             "planned_pair": planned_pair_of(wt, old_branch, tip=plan_tip) if plan_tip else None})
+        log_died(wt, repo, branch, old, "replaced by session %s" % session)
     if handed_over(old, branch):
         fresh["handed_over"] = handed_over(old, branch)   # that split is no other loop's here (strict_resumed_split)
     if isinstance(old, dict) and old.get("branch") == branch and first_pair_of(old) is not None \
@@ -4332,7 +4337,7 @@ def publish_checked(wt, branch, repo, d):
 def fetch_landing(wt, tip):
     """(evidence, why, ask again): landingready's fetch_landing for this worktree's branch at TIP. (None, why, False) is
     origin's word, none for that tip or one that does not verify; True where there is no such word: origin did not
-    answer, or this host failed before it could judge what origin holds. No caller yet (finish-evidence-redo S3)."""
+    answer, or this host failed before it could judge what origin holds."""
     landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
     try:
         # never where(): it exits where git fails, and names the project by the worktree's folder where the common dir
@@ -4348,6 +4353,48 @@ def fetch_landing(wt, tip):
         return None, str(ex)[:300], True
     except ValueError as ex:
         return None, "origin's does not verify (%s)" % str(ex)[:300], False
+
+
+def named_landing(wt, tip, commit):
+    """What the claim of an entry that names its evidence's intent COMMIT does here, for its TIP: (None, None, False)
+    where this worktree holds exactly that commit's, (evidence, None, False) to install before it starts, else (None, why,
+    ask again), and the claim goes back: True as fetch_landing says it."""
+    landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+    try:
+        if landingready.holds_landing(wt, landingready.git(wt, "rev-parse", "--abbrev-ref", "HEAD"), commit):
+            return None, None, False
+    except (landingready.Refused, OSError, subprocess.SubprocessError) as ex:
+        return None, str(ex)[:300], True
+    got, why, again = fetch_landing(wt, tip)
+    if got and got["commit"] != commit:
+        return None, "origin holds %s, not the %s its entry names" % (got["commit"][:7], commit[:7]), False
+    if got and not got["record"]:   # a live intent: S4's nameless entries take one, a name is of an ended build
+        return None, "the %s its entry names holds no ended loop" % commit[:7], False
+    return got, why, again
+
+
+def install_landing(wt, evidence):
+    """(word, why): landingready's install_landing of fetch_landing's EVIDENCE. `installed` with no why; `kept`, a newer
+    loop stands here, or `refused`, it could not be written, and either way nothing of it is here, bar what `why` says was
+    not put back. A loop it replaces that never ended is logged `died` first, whichever branch's it is."""
+    landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+    try:
+        # never where(): fetch_landing says why
+        gd, common_dir, branch = (landingready.git(wt, "rev-parse", *a) for a in (
+            ("--absolute-git-dir",), ("--path-format=absolute", "--git-common-dir"), ("--abbrev-ref", "HEAD")))
+        repo = os.path.dirname(common_dir) if common_dir.endswith("/.git") else common_dir
+        was = load(Path(gd) / "claude" / RECORD) or {}
+        logged = [landingready.loop_at(x) for x in jsonl(log_path()) if x.get("project") == os.path.basename(repo)
+                  and x.get("branch") == branch and isinstance(x.get("ended"), (int, float)) and x.get("phase", "build") == "build"]
+
+        def died():
+            if evidence["record"] and was.get("rounds") and not was.get("ended"):
+                # ended at its newest round, not now: covering_record would take a vendor's later line over the installed loop
+                log_died(wt, repo, branch, was, "replaced by the evidence %s" % evidence["commit"][:7], landingready.loop_at(was))
+        word = landingready.install_landing(wt, evidence, max(logged, default=0), died)
+    except (landingready.Refused, OSError, ValueError, subprocess.SubprocessError) as ex:
+        return "refused", "it could not be installed (%s)" % str(ex)[:300]
+    return word, "a newer review loop stands here" if word == "kept" else None
 
 
 YARD = "yard"   # covers' road for autofinish-run --by yard (the header's `covers --road yard`; framework-overhead S8)

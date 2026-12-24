@@ -81,6 +81,12 @@
   start first is no room. No build moves by it yet (S36).
 - queue-issues S9: `dispatch-queue moves --cached-code` exits 5 where the queue's home did not answer and the lines are
   this host's last fetch. Without the flag it exits 0, as before.
+- finish-evidence-redo S3 (2026-12-24): a finish entry may name in its rights the commit its prepared build's evidence is in
+  (`finish.evidence`). Its claimer starts it only where the worktree holds exactly that commit's evidence, or installs it
+  then: the receipt, the brief, the ended loop, the raw backup and the intent ref, all or none, each file marked with the
+  commit. A newer loop there, another commit on origin or a failed install hands the entry back as `tip-held`; an origin
+  that does not answer is a plain wait, ten minutes on a host the entry is pinned to or prefers. No put names one yet
+  (S5), and older code refuses such an entry.
 - finish-evidence-redo S2 (2026-12-24): another host can fetch a landing's evidence from `refs/build-intent/<branch>` and
   verify it whole: the branch, the prepared tip in the landing's history, no newer brief there, the receipt's and the
   loop record's shape, and each bundle's heads. It imports the bundles' objects under dated pins and installs nothing. A
