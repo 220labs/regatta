@@ -17,7 +17,7 @@ dependency by bare name.
 | `bin/gate` | which provider and model each call site uses, including cross-vendor role shapes and build arms (`resolve_role`, `show`, `set`, `check`) |
 | `bin/jev` | the client for TypeSafe's Jev, the gate's classifier |
 | `bin/cost` | a model cost as list and effective, `$1.33 ($0.02 effective)`; `cost lint <doc>` |
-| `bin/secrets` | each repo's `.env` against its `.env.example`, in a shared folder; `secrets paste NAME KEY --dry-run` reads a value at a hidden prompt in the owner's terminal and says what it would set (the write is not built yet) |
+| `bin/secrets` | each repo's `.env` against its `.env.example`, in a shared folder; `secrets paste NAME KEY --dry-run` reads a value at a hidden prompt in the owner's terminal (twice where it was typed) and says what it would set (the write is not built yet) |
 | `bin/hand` | a step a session hands the owner, watched: `hand new` stores the script and prints one line to hand (an absolute path, an id and the script's digest), the owner pastes it in a terminal, and `hand wait ID` in the background wakes the session on its start and its end (exit, last output lines), so the owner types nothing back; the road for any loop or multi-line paste (a vault value stays on `secrets paste`). Where sessions run as another user than the owner's terminal, `regatta/hand-dir` names a shared folder and the line carries it (`--in`); `hand shared` says which |
 | `bin/regatta` | `root`, `has <module>`, `which <tool>`, `check`, `shim <path>`, and `regatta <name>` for a tool kept off PATH |
 | `libexec/flare`, `/regatta:flare` | a bug report, an idea or a question, filed as an issue on the fleet's private repo, or on Regatta's public repo on a yes to it, with the evidence attached (below) |

@@ -22,7 +22,7 @@ DROP = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ATTENDED", "REGATTA_UNATTENDED", "CLA
         "AUTOFINISH_CALLER_UNATTENDED", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
         "CODEX_CI", "AGY_SESSION_ID", "AGY_CLI", "GEMINI_SESSION_ID", "GEMINI_CLI", "GEMINI_CLI_HOME")
 S, E, ON, OFF = b"\x1b[200~", b"\x1b[201~", b"\x1b[?2004h", b"\x1b[?2004l"
-PROMPT, HINT = b"to stop): ", b"press Return to finish"
+PROMPT, HINT, AGAIN = b"to stop): ", b"press Return to finish", "value again: "
 NEW = b"new-1234567890wxyz"
 TAKEN = b"K in app.env: 18 characters, \xe2\x80\xa6wxyz"
 # The terminal's session leader: it runs the verb in the foreground and outlives it, so what the verb left queued
@@ -121,7 +121,7 @@ POOL, cases = ThreadPoolExecutor(4), []
 
 def case(typed, code, what, want=TAKEN, prompted=True, secret=NEW, **kw):
     """Queue one run: it ends with that outcome word, or (None) prints want, with nothing left queued, the terminal
-    as it was and secret, the value typed, not shown."""
+    as it was and secret not shown: a part of what the case types, named wherever that is not NEW."""
     typed = [PROMPT.decode(), *typed] if prompted else typed
     cases.append((what, code, want, prompted, secret, POOL.submit(run, typed, **kw)))
 
@@ -145,55 +145,67 @@ case([S + NEW + E, b"\n"], None, "a bracketed single line")
 case([S + NEW + b"\n" + E, HINT.decode(), b"\n"], None, "a value copied with its newline, then Return")
 case([S + NEW + b"\r\n" + E + b"\r"], None, "  and with a CRLF, Return as a terminal sends it")
 case([S + NEW + b"\n" + E, HINT.decode(), 0.5, signal.SIGINT], "interrupted", "the same with no second Return waits at the hint")
-case([S + b"L1\nL2", 0.005, b"\nL3" + E, b"\n"], "multiline", "three lines in two chunks 5 ms apart")
-case([S + b"L1\nL2\n", 0.6, b"L3\necho x\n" + E, b"\n"], "multiline", "three lines, the second chunk late")
-case([S + b"{\n" + b"a" * 1010 + b"\n", 0.3, b"}\n" + E, b"\n"], "too-long", "a long line inside a paste, its end still to come")
-case([S + b"ab\x04cd\n", 0.3, b"\x04", 0.3, b"L3" + E + b"\n"], "multiline", "a paste holding Ctrl-D bytes, read to its end")
-case([S + b"ab\x04", 0.3, b"\n" + E + b"\n"], "control", "  and one that ends its line with one")
-case([S + b"L1\n" + b"\x04" * 120, 0.3], "interrupted", "a paste that never ends, reading as empty: bounded")
-for byte in b"\x7f\x11\x13\x14\x15\x16\x17\x1a":   # what a terminal acts on: DEL, ^Q, ^S, ^T (a Mac), ^U, ^V, ^W, ^Z
-    case([S + b"abcdefghij%cklmnop" % byte + E + b"\n"], "control", "a paste holding the byte 0x%02x" % byte)
-case([S + b"abcdefghijkl\nsecond\x15" + E + b"\n"], "multiline", "a paste whose second line ends in ^U")
+case([S + b"line-1\nline-2", 0.005, b"\nline-3" + E, b"\n"], "multiline", "three lines in two chunks 5 ms apart", secret=b"line-")
+case([S + b"line-1\nline-2\n", 0.6, b"line-3\necho x\n" + E, b"\n"], "multiline", "three lines, the second chunk late", secret=b"line-")
+case([S + b"{\n" + b"a" * 1010 + b"\n", 0.3, b"}\n" + E, b"\n"], "too-long", "a long line inside a paste, its end still to come", secret=b"aaaa")
+case([S + b"line-1\x04cd\n", 0.3, b"\x04", 0.3, b"line-3" + E + b"\n"], "multiline", "a paste holding Ctrl-D bytes, read to its end", secret=b"line-")
+case([S + b"abcdef\x04ghijkl" + E + b"\n"], "control", "  one line holding one is refused for it", secret=b"def")
+case([S + b"abcdef\x04", 0.3, b"\n" + E + b"\n"], "control", "  and one that ends its line with one", secret=b"def")
+case([S + b"line-1\n" + b"\x04" * 120, 0.3], "interrupted", "a paste that never ends, reading as empty: bounded", secret=b"line-")
+for byte in b"\x7f\x0f\x11\x12\x13\x14\x15\x16\x17\x19\x1a":   # what a terminal acts on: DEL, ^O, ^Q, ^R, ^S, ^T (a Mac), ^U, ^V, ^W, ^Y, ^Z
+    case([S + b"abcdefghij%cklmnop" % byte + E + b"\n"], "control", "a paste holding the byte 0x%02x" % byte, secret=b"klmnop")
+case([S + b"abcdefghijkl\nsecond\x15" + E + b"\n"], "multiline", "a paste whose second line ends in ^U", secret=b"efghi")
 case([b"abc" + S + NEW + E + b"\n"], "typed-and-pasted", "text typed before a paste")
 case([S + NEW + E + b"abc\n"], "typed-and-pasted", "text typed after a paste")
 case([b"abc" + S + NEW + b"\n", 0.3, b"L2" + E + b"\n"], "typed-and-pasted", "text typed before a paste of two lines")
 case([S + NEW + E + S + NEW + E + b"\n"], "typed-and-pasted", "two pastes")
 
 # Typed, or a terminal that brackets nothing.
-case([NEW + b"\n"], None, "an unbracketed line")
-case([NEW + b"\n"], None, "a line typed before the prompt is no part of the value", ahead=b"typed-ahead\n")
+case([NEW + b"\n", AGAIN, NEW + b"\n"], None, "an unbracketed line, entered twice")
+case([NEW + b"\n", AGAIN, S + NEW + E + b"\n"], None, "  and typed once, then pasted")
+case([NEW + b"\n", AGAIN, b"\n", "an empty line; ", NEW + b"\n"], None, "  copied with its newline, Return pressed after it")
+case([NEW + b"\r\n", "an empty line; ", NEW + b"\r\n"], None, "  and copied with a CRLF")
+case([NEW + b"\n", AGAIN, b"\n", "an empty line; ", b"\n"], "no-match", "two empty lines at the second entry")
+case([NEW + b"\n", AGAIN, b"new-1234567890wxyZ\n"], "no-match", "two entries that differ", secret=b"new-")
+case([NEW + b"\nsecond-line\n"], "no-match", "two lines pasted where the terminal marks none: the second is no second entry", secret=b"second-")
+case([b"890wxyz\n", AGAIN, S + NEW + E + b"\n"], "no-match", "the end of a paste begun before the prompt, then the whole value", secret=b"wxyz")
+case([b"890wxyz", 0.2, S + NEW + E + b"\n"], "typed-and-pasted", "  and with no Return between", secret=b"wxyz")
+case([NEW + b"\n", AGAIN, b"\x04"], "interrupted", "Ctrl-D at the second entry")
+case([S + NEW + E + b"\n"], None, "a line typed before the prompt is no part of the value", ahead=b"typed-ahead\n")
 case([b"\x04"], "interrupted", "Ctrl-D at the prompt")
-case([b"abc\x04"], "interrupted", "Ctrl-D after some text")
+case([b"abcdef\x04"], "interrupted", "Ctrl-D after some text", secret=b"def")
 for s in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM, signal.SIGQUIT):
     case([s], "interrupted", s.name)
 case([b"\x03"], "interrupted", "Ctrl-C typed at the terminal")
 case([signal.SIGINT, signal.SIGTERM, signal.SIGHUP], "interrupted", "three stops at once")
-case([NEW + b"\n"], None, "a terminal left non-blocking", blocking=False)
+case([S + NEW + E + b"\n"], None, "a terminal left non-blocking", blocking=False)
 
 
-def odd(flag, eol=None):
+def odd(flag, eol=None, off=0):
     def change(mode):
-        mode[0] |= flag
+        mode[0] = (mode[0] | flag) & ~off
         if eol:
             mode[6][termios.VEOL] = eol
     return change
 
 
-case(["abcdefghijk\u00e9".encode() + b"\n"], "not-ascii", "a terminal left stripping the eighth bit", odd=odd(termios.ISTRIP))
+case(["abcdefghijk\u00e9".encode() + b"\n"], "not-ascii", "a terminal left stripping the eighth bit", odd=odd(termios.ISTRIP), secret=b"abcde")
 case([S + NEW + E + b"\r"], None, "a terminal left ignoring Return", odd=odd(termios.IGNCR))
+case([S + NEW + E + b"\r"], None, "a terminal left not turning Return into a newline", odd=odd(0, off=termios.ICRNL))
+case([S + NEW + E + b"\n"], None, "a terminal left turning a newline into a return", odd=odd(termios.INLCR))
 case([S + NEW + E + b"\n"], None, "a terminal left with - ending a line", odd=odd(0, b"-"))
 
 # The length: 1,000 bytes or more is refused; past a Mac terminal's 1,024 the line never ends, and Ctrl-C does.
-case([b"a" * 1000 + b"\n"], "too-long", "1,000 ASCII bytes")
-case(["é".encode() * 505 + b"\n"], "too-long", "505 characters in 1,010 bytes")
-case([b"a" * 999 + b"\n"], None, "999 bytes", want=b"999 characters, ")
+case([b"a" * 1000 + b"\n"], "too-long", "1,000 ASCII bytes", secret=b"aaaa")
+case(["é".encode() * 505 + b"\n"], "too-long", "505 characters in 1,010 bytes", secret="é".encode())
+case([b"a" * 999 + b"\n", AGAIN, b"a" * 999 + b"\n"], None, "999 bytes", want=b"999 characters, ", secret=b"a" * 9)
 long_paste = [S + b"a" * 2500, b"a" * 2500 + E, b"\n"]
 if MAC:
-    case(long_paste + [0.5, b"\x03"], "interrupted", "a 5,000-byte paste on a Mac: the line stops, Ctrl-C ends it")
+    case(long_paste + [0.5, b"\x03"], "interrupted", "a 5,000-byte paste on a Mac: the line stops, Ctrl-C ends it", secret=b"aaaa")
 else:
-    case(long_paste, "too-long", "a 5,000-byte bracketed paste, then Return, does not hang")
-    case([S + b"a" * 5000 + E, 0.3, b"\x04"], "too-long", "  and one ended by Ctrl-D")
-    case([S + b"x\n" + b"a" * 4094 + b"\n", 0.6, b"L3" + E, b"\n"], "too-long", "the longest whole line, its paste read to the end")
+    case(long_paste, "too-long", "a 5,000-byte bracketed paste, then Return, does not hang", secret=b"aaaa")
+    case([S + b"a" * 5000 + E, 0.3, b"\x04"], "too-long", "  and one ended by Ctrl-D", secret=b"aaaa")
+    case([S + b"x\n" + b"a" * 4094 + b"\n", 0.6, b"L3" + E, b"\n"], "too-long", "the longest whole line, its paste read to the end", secret=b"aaaa")
 
 # The value.
 for value, code in ((b"", "empty-value"), (b"secrets paste app K --dry-run", "whitespace"), (b"abc\tdefghij", "whitespace"),
@@ -201,10 +213,14 @@ for value, code in ((b"", "empty-value"), (b"secrets paste app K --dry-run", "wh
                     (b"abcdefghij'", "quote"), (b"ab\\cdefghij", "quote"), (b"abc\x01defghij", "control"), (b"abc\x1fdefghij", "control"),
                     ("abc\u200bdefghij".encode(), "control"), (b"abc\xffdefghij", "control"),
                     ("\u201cabcdefghij\u201d".encode(), "not-ascii"), ("abcdef\ufe0fghij".encode(), "not-ascii"),
-                    ("abcdefghij\u00e9".encode(), "not-ascii")):
-    case([S + value + E + b"\n"], code, "a value of %r" % value, secret=value or NEW)
-case([NEW + b"\n"], None, "a terminal with no ellipsis", want=b"18 characters, ?wxyz", PYTHONIOENCODING="latin-1")
-case([b"abcdefgh\n"], None, "a short value, its length alone", want=b"app.env: 8 characters\r\n")
+                    ("abcdefghij\u00e9".encode(), "not-ascii"), (b"abc$defghij", "not-plain"), (b"abc!defghij", "not-plain"),
+                    (b"h://a/b?c=1&d=2", "not-plain"), (b"#abcdefghij", "not-plain"), (b"~abcdefghij", "not-plain"),
+                    (b"K=" + NEW, "key-in-value")):
+    case([S + value + E + b"\n"], code, "a value of %r" % value, secret=(value or NEW)[-4:])
+case([b"K=" + NEW + b"\n"], "key-in-value", "KEY=value typed: refused at the first entry")
+case([S + b"KK=/:@%+,_.-=" + E + b"\n"], None, "each sign of the bare set, and another name before =", want=b"13 characters, \xe2\x80\xa6_.-=", secret=b"KK=")
+case([S + NEW + E + b"\n"], None, "a terminal with no ellipsis", want=b"18 characters, ?wxyz", PYTHONIOENCODING="latin-1")
+case([S + b"abcdefgh" + E + b"\n"], None, "a short value, its length alone", want=b"app.env: 8 characters\r\n", secret=b"efgh")
 
 # The caller and the arguments: judged before any prompt.
 for name in ("CLAUDECODE", "CODEX_THREAD_ID", "GEMINI_CLI"):
@@ -213,13 +229,18 @@ case([], "unattended", "an unattended caller", prompted=False, CLAUDE_UNATTENDED
 for args, code in ((("app", "K"), "not-built"), (("app",), "usage"), (("app", "K", "--mark", "--dry-run"), "usage"),
                    (("ap", "K", "--dry-run"), "no-file"), (("App", "K", "--dry-run"), "no-file"),
                    (("../vault/app", "K", "--dry-run"), "no-file"), (("app", "1K", "--dry-run"), "bad-key"),
-                   (("app", "K\n", "--dry-run"), "bad-key")):
+                   (("app", "K\n", "--dry-run"), "bad-key"), (("app.h", "H", "--host", "--dry-run"), "host-twice"),
+                   (("app.h.env", "H", "--host", "--dry-run"), "host-twice")):
     case([], code, "paste %r" % " ".join(args), prompted=False, args=args)
-case([NEW + b"\n"], None, "NAME as the file's whole name", args=("app.env", "K", "--dry-run"))
-case([NEW + b"\n"], None, "--host, this host's file", want=b"H in app.h.env: 18", args=("app", "H", "--host", "--dry-run"))
+case([S + NEW + E + b"\n"], None, "NAME as the file's whole name", args=("app.env", "K", "--dry-run"))
+case([S + NEW + E + b"\n"], None, "--host, this host's file", want=b"H in app.h.env: 18", args=("app", "H", "--host", "--dry-run"))
+case([S + NEW + E + b"\n"], None, "  a NAME that only ends in the host's letters", want=b"H in app.p.env: 18", args=("app", "H", "--host", "--dry-run"), SECRETS_HOST="p")
 case([], "no-folder", "no vault folder", prompted=False, SECRETS_DIR=os.path.join(ROOT, "gone"))
 p = subprocess.run([SC, "paste", "app", "K", "--dry-run"], input=b"x\n", capture_output=True, env=env(), timeout=30)
 check(p.returncode == 2 and b"(no-terminal)" in p.stderr, "no terminal: refused")
+p = subprocess.run([SC], stdin=subprocess.DEVNULL, capture_output=True, env=env(), timeout=30)
+check(all(b"(%s)" % w in p.stderr or b"else %s)" % w in p.stderr for w in (b"no-match", b"key-in-value", b"not-plain", b"host-twice")),
+      "the usage text names each refusal the owner can settle")
 
 for shut, code in ((">&-", 2), ("2>&-", 130)):   # a closed stream is None to Python
     m, s = os.openpty()
@@ -261,7 +282,7 @@ def bare(stdin, stdout, master):
 m1, s1 = os.openpty()
 m2, s2 = os.openpty()
 p, out = bare(s1, s2, m2)
-os.write(m1, NEW + b"\n")
+os.write(m1, S + NEW + E + b"\n")
 p.wait(timeout=20)
 seqs = b""
 while (OFF not in seqs or TAKEN not in out) and select.select([m1, m2], [], [], 5)[0]:
@@ -281,10 +302,10 @@ m3, s3 = os.openpty()
 p, out = bare(s3, s2, m2)
 for fd in (s2, m2):
     os.close(fd)
-os.write(m3, NEW + b"\n")
+os.write(m3, S + NEW + E + b"\n")
 check(PROMPT in out and p.wait(timeout=20) == 2, "stdout's terminal closed before the result: exit 2")
 
-# A stop at every line of hidden() and restore(), one fork each: the driver's trace sends it, and a mark of the driver's
+# A stop at every line of hidden(), entered() and restore(), one fork each: the driver's trace sends it, and a mark of the driver's
 # own ends the read of what the terminal got, so no timing decides.
 SWEEP = """import importlib.machinery, importlib.util, os, signal, sys, termios
 sys.dont_write_bytecode = True
@@ -302,10 +323,10 @@ def one(n):
     def typed(fd, queue):   # the value arrives once the input was flushed, and never waits
         flush(fd, queue)
         if not sc.stopped:
-            os.write(master, b"abcdefghijkl\\n")
+            os.write(master, b"abcdefghijkl\\nabcdefghijkl\\n")
     sc.termios.tcflush = typed
     def trace(frame, event, arg):
-        if frame.f_code.co_name not in ("hidden", "restore"):
+        if frame.f_code.co_name not in ("hidden", "entered", "restore"):
             return None
         if event == "line":
             seen[0] += 1
@@ -314,7 +335,7 @@ def one(n):
         return trace
     sys.settrace(trace)
     try:
-        sc.hidden("")
+        sc.hidden("", "K")
     except KeyboardInterrupt:
         pass
     sys.settrace(None)

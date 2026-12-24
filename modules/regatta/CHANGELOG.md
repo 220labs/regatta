@@ -56,12 +56,17 @@
   week-digest never count it as the owner's.
 - `limit`: a key marked `# builders: inherit` (headroom) names a builder row as differing only where it has a line of its
   own; one without reads its host's (memory-refusal-silent).
+- `secrets paste` (secrets-paste-split S4): a line with no paste marker, typed or from a terminal that marks no paste, is asked
+  for a second time and the two must match (`no-match`), so a piece of a paste begun before the prompt is not taken for
+  the value. A one-line paste holding a Ctrl-D byte is refused for that byte (`control`), no longer as several lines. A
+  value that starts with KEY and `=` is refused `key-in-value`, one with a character other than letters, digits and
+  `_./:@%+,=-` `not-plain`, and `--host` with a NAME that already ends in this host `host-twice`. It still writes nothing.
 - `secrets paste NAME KEY [--host] --dry-run` (secrets-paste-split S1): the owner's read of one vault value, in a
   terminal, at a prompt with the echo off. The terminal's own paste markers bound the read, so the lines of a paste do
   not stay queued for the owner's shell (the usage text names the four cases where they can); a value of more than one
   line, 1,000 bytes or more, with whitespace, a quote, a backslash, a control character or one outside ASCII, or typed
   text beside the paste, is refused. It prints the length and the last
-  four characters and writes nothing: the write is S2. An agent's shell, an unattended run and a run with no terminal
+  four characters and writes nothing: the write is a later step. An agent's shell, an unattended run and a run with no terminal
   are refused.
 
 - Topic notes (issue-loop S34): one logbook issue several writers can hold. `topic_issue` finds a topic's open stall issue,
