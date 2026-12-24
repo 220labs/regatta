@@ -6,6 +6,14 @@
 - launched-by-export: a typed `weekly-run` names the session that typed it in `SESSIONPIPE_LAUNCHED_BY`, never that
   session's own launcher; launchd's runs name none, nor does one typed inside a confidential scope for a folder outside it.
 - `evolve` reads the layer from `atlas/layer` alone, no longer from the overlay's marker too (coding-scope S4).
+- `lib/scope_council.py` reads the weekly council's roster and says who may run it: two or three models joined by commas
+  in `aurora/scope-pass-model`, or a tagged mixed list (`agy=MODEL,codex=MODEL`, one Codex at most). Its plan names the
+  settings asked and those that would be sent, for each model as an arm and as the pen, and refuses the whole roster on a
+  row that is off, a login nobody can name or that the anchor or a contributing repo does not run on, a nested or
+  unattended caller, a public repo, a confidential or guarded source, one where git does not answer, a scope registry
+  that does not read, or a missing wall. A login short of room costs its own model alone. It starts nothing, and no run
+  reads a roster yet: weekly-run still refuses a list. It reads its four keys through the same reader, moved there with
+  its words unchanged.
 - `tests/scope-wall.sh` holds the boundary the weekly council's arms will run in: wharf's real box copy behind the core's
   real fence, with a stand-in for each vendor CLI. Unfenced, every write it tries (a tracked link, absolute and relative
   paths, new links, a new hard link, a mode, a rename) reaches the anchor, its index, the staging folder, the vault, the

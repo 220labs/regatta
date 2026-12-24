@@ -366,37 +366,16 @@ if [ -n "$scope" ]; then
     esac
   fi
   cwd=$(sp anchor); sp_login=$(sp login); sp_conf=$(sp confidential)
-  # Which harness runs the pass (the header's 2026-12-18 paragraph), read as the core reads every key (a BOM, CR and
-  # edge spaces dropped). bootstrap's config_values writes one word per line, so a key's words are joined first and a
-  # value must be one word (a model id, an effort, a login label have no spaces). The \x1f-joined line keeps an empty
-  # field, which a tab would not. Single-quoted python: no apostrophe in it.
+  # Which harness runs the pass (the header's 2026-12-18 paragraph): lib/scope_council.py's pass_keys reads the four keys,
+  # for this pass and the weekly council alike, each value one word. The \x1f-joined line keeps an empty field, which a
+  # tab would not. Single-quoted python: no apostrophe in it.
   PASS_PY='
-import re, sys
-sys.path.insert(0, sys.argv[1])  # cq: path-load the core config reader, as HOST_RULE loads it
-import common
-WORD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@+/-]*$")
-def key(k):
-    name = "aurora/scope-pass-" + k
-    lines, why = common.config_read(name)
-    if why:
-        return None, "%s cannot be read (%s)" % (name, why)
-    if lines is None:
-        return None, None
-    words = " ".join(lines).split()
-    if len(words) != 1 or not WORD.match(words[0]):
-        return None, "%s holds %r, not one word" % (name, " ".join(words))
-    return words[0], None
-h, why = key("harness")
-if why is None and h is not None and h not in ("claude", "agy", "codex"):
-    why = "aurora/scope-pass-harness names %r, not claude, agy or codex" % h
-vals = [h or "claude"]
-for k in ("model", "effort", "account"):
-    if why is None and vals[0] != "claude":
-        v, why = key(k)
-        vals.append(v or "")
-print("\x1f".join(["refuse", why]) if why else "\x1f".join(["ok"] + vals))
+import sys
+sys.path[:0] = sys.argv[1:]  # cq: path-load the core config reader, as HOST_RULE loads it, and this module lib
+import common, scope_council
+print("\x1f".join(scope_council.pass_keys(common.config_read)))
 '
-  pass_line=$(python3 -c "$PASS_PY" "$HOOKS" 2>&1 | tail -1)
+  pass_line=$(python3 -c "$PASS_PY" "$HOOKS" "$MOD/lib" 2>&1 | tail -1)
   IFS=$'\x1f' read -r pass_v pass_h pass_model pass_effort pass_account <<<"$pass_line"
   if [ "$pass_v" != ok ]; then
     [ "$pass_v" = refuse ] || pass_h="the pass's harness keys could not be read (${pass_line:-no answer})"
