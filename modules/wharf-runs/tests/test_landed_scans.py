@@ -578,3 +578,89 @@ for i, name in enumerate(("file", "file\nname", "file\rname", "file\r\nname")):
     lm.reset()
     assert lm.judge(str(names_repo), name_branch, required_tip=tip)[0] == "landed", repr(name)
 print("  ok   plain, LF, CR and CRLF names: different blobs wait; matching blobs land")
+
+# sweep-repeat-reads: a pair of commits is asked its merge-base once per pass, and a branch's local and archived refs are
+# read in one process but afresh each time: a ref or a main that moves during the pass is judged as it stands.
+lm.reset()
+calls.clear()
+
+
+def pair_asks():
+    return [tuple(args[-2:]) for args in calls if "merge-base" in args and "--is-ancestor" not in args]
+
+
+def pair_commit(parent, name, text):
+    """A commit on PARENT of pair_repo that writes NAME."""
+    git(pair_repo, "read-tree", parent)
+    blob = git(pair_repo, "hash-object", "-w", "--stdin", input=text)
+    git(pair_repo, "update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, name))
+    return git(pair_repo, "commit-tree", git(pair_repo, "write-tree"), "-p", parent, input=text)
+
+
+pair_repo, pair_br = root / "pair", "claude/laptop/2026-12-24-pair"
+real_run(["git", "init", "-q", str(pair_repo)], check=True)
+pair_base = git(pair_repo, "commit-tree", git(pair_repo, "write-tree"), input="pair base\n")
+tip = pair_commit(pair_base, "work", "work\n")
+pair_main = pair_commit(pair_base, "other", "other\n")
+for ref, sha in (("remotes/origin/main", pair_main), ("remotes/origin/" + pair_br, tip), ("heads/" + pair_br, tip)):
+    git(pair_repo, "update-ref", "refs/" + ref, sha)
+git(pair_repo, "config", "remote.origin.url", str(pair_repo))
+
+
+def pair_judge():
+    return lm.judge(str(pair_repo), pair_br, required_tip=tip, fetch=False)[0]
+
+
+with patch.object(subprocess, "run", side_effect=counted):
+    assert pair_judge() == "waiting"
+    assert len(pair_asks()) == 1, pair_asks()
+    first = len(calls)
+    calls.clear()
+    assert pair_judge() == "waiting"
+    assert not pair_asks() and sum("--batch-check" in str(args) for args in calls) == 1, calls
+    print("  ok   one merge-base per tip and main in a pass (%d git calls, then %d)" % (first, len(calls)))
+with patch.object(lm, "keep_proof"):   # no kept proof: each verdict below is the refs' own
+    git(pair_repo, "update-ref", "refs/remotes/origin/main", pair_commit(pair_main, "work", "work\n"))
+    assert pair_judge() == "landed"
+    onward = pair_commit(tip, "more", "more\n")
+    git(pair_repo, "update-ref", "refs/heads/" + pair_br, onward)
+    assert pair_judge() == "waiting"
+    git(pair_repo, "update-ref", "refs/heads/" + pair_br, tip)
+    assert pair_judge() == "landed"
+print("  ok   a main or a local ref that moves during the pass is judged afresh")
+
+# what may not be kept: a failure, a word that is no full sha, a shallow clone's answer
+lm.reset()
+with patch.object(lm, "_git", side_effect=lambda r, *a, **k: subprocess.CompletedProcess(a, 124, "", "timeout")
+                  if a[0] == "merge-base" else real_git(r, *a, **k)):
+    try:
+        lm.merge_base(str(pair_repo), tip, pair_base)
+    except lm.Unknown:
+        pass
+    else:
+        raise AssertionError("a merge-base that failed cannot read")
+assert lm.merge_base(str(pair_repo), tip, pair_base) == pair_base
+calls.clear()
+shallow = root / "shallow"
+real_run(["git", "clone", "-q", "--depth", "1", "--no-single-branch", origin.resolve().as_uri(), str(shallow)], check=True)
+top = git(shallow, "rev-parse", "HEAD")
+with patch.object(subprocess, "run", side_effect=counted):
+    for _ in range(2):
+        assert lm.merge_base(str(pair_repo), "refs/remotes/origin/" + pair_br, pair_base) == pair_base
+        assert lm.merge_base(str(shallow), top, top) == top
+assert len(pair_asks()) == 4, pair_asks()
+print("  ok   a failed merge-base, a ref's name and a shallow clone's answer are never kept")
+
+# the batch reads each name as rev-parse does: a branch, an annotated tag, a blob, a broken ref, none
+git(pair_repo, "tag", "-a", "-m", "t", "pair-tag", tip)
+git(pair_repo, "update-ref", "refs/pair/blob", git(pair_repo, "rev-parse", tip + ":work"))
+broken = pair_repo / ".git/refs/pair/broken"
+broken.write_text("d" * 40 + "\n")
+names = ["refs/remotes/origin/" + pair_br, "refs/tags/pair-tag", "refs/pair/blob", "refs/pair/broken", "refs/pair/none", tip]
+alone = [lm._out(str(pair_repo), "rev-parse", "--verify", "-q", n + "^{commit}") for n in names]
+assert alone == [tip, tip, "", "", "", tip] == lm._commits(str(pair_repo), names), lm._commits(str(pair_repo), names)
+with patch.object(lm, "_git", side_effect=lambda r, *a, **k: subprocess.CompletedProcess(a, 128, "torn", "fatal")
+                  if a[0] == "cat-file" else real_git(r, *a, **k)):
+    assert lm._commits(str(pair_repo), names) == alone
+broken.unlink()
+print("  ok   refs read in one process peel as rev-parse peels them; a batch git did not answer is asked one by one")

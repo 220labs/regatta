@@ -4648,6 +4648,34 @@ with patch.dict(os.environ, {"PATH": str(GHB) + os.pathsep + os.environ.get("PAT
     ok(len([f for f in fetches if "refs/heads/" + branch("wf-gone") in f]) == 1,
        "  and it is fetched once for the process, however often eligibility asks (%d)" % len(fetches))
 
+    # sweep-repeat-reads: the tip and main in one process, read afresh at every call, never from the kept verdict
+    asked = []
+
+    def noting_git_in(wt, *args, **kw):
+        asked.append(args[0])
+        return real_git_in(wt, *args, **kw)
+
+    def torn_batch(wt, *args, **kw):
+        return (128, "") if "--batch-check" in args[1] else real_git_in(wt, *args, **kw)
+    wf_case(gh_says("repo, workflow"))
+    q._wf_repo(str(WR))
+    with patch.object(q, "git_in", noting_git_in):
+        ok(q.workflow_change(job("wf-ci", repo=str(WR))) is True and asked == ["cat-file", "diff"],
+           "a build's first reading costs one read of its refs and one diff (%s)" % asked)
+        asked.clear()
+        ok(q.workflow_change(job("wf-ci", repo=str(WR))) is True and asked == ["cat-file"], "  asked again, its refs alone (%s)" % asked)
+        wg("update-ref", "refs/remotes/origin/" + branch("wf-ci"), DOC_TIP)
+        ok(q.workflow_change(job("wf-ci", repo=str(WR))) is False, "  a branch that moved during the pass is judged at its new tip")
+        wg("update-ref", "refs/remotes/origin/" + branch("wf-ci"), CI_TIP)
+        q.workflow_change(fin("wf-ci", CI_TIP))
+        asked.clear()
+        ok(q.workflow_change(fin("wf-ci", CI_TIP)) is True and not asked, "  a finish asked again, at its fixed tip, costs none (%s)" % asked)
+    wf_case(gh_says("repo"))
+    with patch.object(q, "git_in", torn_batch):
+        ok(q.workflow_change(job("wf-ci", repo=str(WR))) is True and q.workflow_change(fin("wf-doc", DOC_TIP)) is False
+           and q.workflow_change(job("wf-new", repo=str(WR))) is False and q.workflow_change(dict(gone), fetch=True) is None,
+           "  a batch git did not answer is asked ref by ref, to the same answers")
+
     # a clone whose origin/main predates the branch's fork point: main's own workflow commit is no change of the branch
     shutil.rmtree(own(T / "wf-stale"), ignore_errors=True)
     wg("checkout", "-q", "main")

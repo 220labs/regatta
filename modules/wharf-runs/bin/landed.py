@@ -68,13 +68,14 @@ _OBJECTS = set()    # commits verified here this pass (a failed lookup is never 
 _FETCH_ERRORS = {}  # an unavailable observed object is not fetched again for each entry in the same pass
 _RETRIED = set()    # repos whose unanswered snapshot a gate has asked again this pass (retry_unanswered)
 _MODS = {}
+SHA_FULL = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
 class Unknown(Exception):
     """A step that could not tell: the verdict is `unknown`, which holds."""
 
 
-def _git(repo, *args, timeout=GIT_TIMEOUT, errors="replace", raw=False):
+def _git(repo, *args, timeout=GIT_TIMEOUT, errors="replace", raw=False, input=None):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
     for k in [k for k in env if k.startswith("GIT_") and k not in ("GIT_TERMINAL_PROMPT", "GIT_SSH", "GIT_SSH_COMMAND",
                                                                        "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")]:
@@ -86,7 +87,7 @@ def _git(repo, *args, timeout=GIT_TIMEOUT, errors="replace", raw=False):
         # UnicodeDecodeError out of every reader (ship-queue's landing review: next-guard refused a plain chain's --next)
         return subprocess.run(["git", "-C", str(repo)] + list(args), capture_output=True, text=not raw,
                               errors=None if raw else errors,
-                              timeout=timeout, env=env)
+                              timeout=timeout, env=env, **({} if input is None else {"input": input}))
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", "timeout")
     except OSError as x:
@@ -121,6 +122,30 @@ def _anc(repo, a, b):
     if r.returncode in (0, 1):
         return r.returncode == 0
     raise Unknown("merge-base --is-ancestor failed (exit %d)" % r.returncode)
+
+
+@lru_cache(maxsize=8192)
+def _pair_base(repo, a, b):
+    return _must(repo, "merge-base", a, b).strip()   # a failure raises, and lru_cache keeps no raise
+
+
+def merge_base(repo, a, b):
+    """`git merge-base A B`, or Unknown. Kept by the pair, which has one answer for good: judge asked it up to six times
+    of one branch, a third of a queue sweep's git calls. Asked anew where that does not hold: a word that is no full sha
+    can move, and a shallow clone's history can deepen."""
+    if SHA_FULL.fullmatch(a) and SHA_FULL.fullmatch(b) and not os.path.lexists(os.path.join(git_dir(str(repo)), "shallow")):
+        return _pair_base(repo, a, b)
+    return _pair_base.__wrapped__(repo, a, b)
+
+
+def _commits(repo, names):
+    """The commit each of NAMES peels to now, "" for one that names none, in NAMES' order: `rev-parse --verify` of
+    `<name>^{commit}`, read in one git process. A batch git did not answer in full is asked name by name."""
+    r = _git(repo, "cat-file", "--batch-check=%(objectname) %(objecttype)", input="".join("%s^{commit}\n" % n for n in names))
+    rows = r.stdout.splitlines()
+    if r.returncode or len(rows) != len(names):
+        return [_out(repo, "rev-parse", "--verify", "-q", "%s^{commit}" % n) for n in names]
+    return [sha if kind == "commit" else "" for sha, _, kind in (row.partition(" ") for row in rows)]
 
 
 def _mod(name, path):
@@ -281,7 +306,7 @@ def sighting(repo, branch, fetch=True):
         if tip:
             out["seen"] = tip
             if not _anc(repo, tip, m):
-                out.update(work=True, fork=_must(repo, "merge-base", tip, m).strip())
+                out.update(work=True, fork=merge_base(repo, tip, m))
     except Unknown:
         pass
     return out
@@ -364,7 +389,7 @@ def own_work(repo, sha, main):
     path to main's side, or checked main's copy of a file out, has none (the second landing review)."""
     if _anc(repo, sha, main):
         return False
-    return bool(changed(repo, _must(repo, "merge-base", sha, main).strip(), sha))
+    return bool(changed(repo, merge_base(repo, sha, main), sha))
 
 
 def scan_store(repo):
@@ -562,7 +587,8 @@ def launched_record(repo, branch, tips, main):
     bm = branches_mod()
     if not bm:
         return None
-    for line in bm.launched_lines(repo):
+    claude = Path(git_dir(str(repo))) / "claude"   # launched_lines' two files, without its git call per judgement
+    for line in bm.read_lines(claude / bm.LAUNCHED_NAME) + bm.read_lines(claude / bm.LANDED_NAME):
         name, sha, via = bm.parse_launched(line)
         if name == branch and sha and _exists(repo, sha) and all(_anc(repo, t, sha) for t in tips) \
                 and own_work(repo, sha, main):
@@ -914,9 +940,9 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
     gh_unknown = None
     try:
         m, live = heads(repo, branch, fetch)
-        local = _out(repo, "rev-parse", "--verify", "-q", "refs/heads/%s^{commit}" % branch) or None
-        archived = [x for x in (_out(repo, "rev-parse", "--verify", "-q", "%s^{commit}" % r)
-                                for r in ("refs/archive/%s" % branch, "refs/archive/origin/%s" % branch)) if x]
+        # read afresh at every judgement: a local or archived ref that moved during the pass is a new tip to prove
+        local, *archived = _commits(repo, [r + branch for r in ("refs/heads/", "refs/archive/", "refs/archive/origin/")])
+        local, archived = local or None, [x for x in archived if x]
         tips = [t for t in (live, local) if t]
         # every tip known to this reader, for roads 0, 2 and 3: a sighting or SEEN recorded but not here leaves
         # them unable to say the branch did nothing since (the third review: with every ref gone, a PR matched
@@ -939,7 +965,7 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
             cands.append((required_tip, None))
         new = None
         if live and not _anc(repo, live, m):
-            new = {"sha": live, "fork": _must(repo, "merge-base", live, m).strip()}
+            new = {"sha": live, "fork": merge_base(repo, live, m)}
         tried, proof, cand_unknown = set(), None, None
         for sha, fork in cands:
             if not _exists(repo, sha):
@@ -951,7 +977,7 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
                 if not fork:
                     if on_main:
                         continue   # on main with no fork recorded before: never written to, or reset onto main
-                    fork = _must(repo, "merge-base", sha, m).strip()
+                    fork = merge_base(repo, sha, m)
                 if (sha, fork) in tried:
                     continue   # deduped on the resolved fork: (live, None) and its stored sighting are one scan
                 tried.add((sha, fork))
@@ -1183,7 +1209,7 @@ def reset():
     _RETRIED.clear()
     _ASKED.clear()
     _RECENT.clear()
-    for fn in (git_dir, remote_key, main_name, _anc, changed, own_work, tree_entries):
+    for fn in (git_dir, remote_key, main_name, _anc, _pair_base, changed, own_work, tree_entries):
         fn.cache_clear()
 
 

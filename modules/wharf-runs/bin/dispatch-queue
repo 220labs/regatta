@@ -12937,10 +12937,10 @@ def outbox_keep(fleet, p, op, why):
         event("outbox-keep-card-failed", file=p.name, why="%s: %s" % (type(x).__name__, x))
 
 
-def git_in(wt, *args, timeout=60, ceiling=None, env_add=None):
+def git_in(wt, *args, timeout=60, ceiling=None, env_add=None, input=None):
     """git in a run's worktree, for the requeue: (exit, stdout stripped); 124 on a timeout, 127 with no git. CEILING
     stops git's search for a repository at that folder (GIT_CEILING_DIRECTORIES), so a torn nested repo never reads
-    its parent's. ENV_ADD: more variables for this call (workflow_change's GIT_NO_LAZY_FETCH)."""
+    its parent's. ENV_ADD: more variables for this call (workflow_change's GIT_NO_LAZY_FETCH). INPUT: git's stdin."""
     try:
         # the user's own git identity and config (a Requeue: commit is the user's, as a checkpoint is), never
         # _env()'s queue author; only what a hook or a worktree left set is dropped, as _env() drops it
@@ -12949,7 +12949,7 @@ def git_in(wt, *args, timeout=60, ceiling=None, env_add=None):
             env["GIT_CEILING_DIRECTORIES"] = str(ceiling)
         env.update(env_add or {})
         r = subprocess.run(["git", "-C", str(wt)] + list(args), capture_output=True, text=True, timeout=timeout,
-                           env=dict(env, LC_ALL="C", GIT_TERMINAL_PROMPT="0"))
+                           env=dict(env, LC_ALL="C", GIT_TERMINAL_PROMPT="0"), **({} if input is None else {"input": input}))
     except subprocess.TimeoutExpired:
         return 124, ""
     except OSError:
@@ -12987,13 +12987,16 @@ def none_pin(ne, wt, h):
 
 def _main_of_clone(wt, timeout=60):
     """The repo's main for WT: workflow.json's `main` in WT, then in its main checkout, else `main` (landed.main_name)."""
-    rc, top = git_in(wt, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=timeout)
-    for root in [Path(wt)] + ([Path(top.strip()).parent] if rc == 0 and top.strip() else []):
+    def said(root):
         try:
             return json.loads((root / ".claude" / "workflow.json").read_text()).get("main") or "main"
         except (OSError, ValueError, AttributeError):
-            continue
-    return "main"
+            return None
+    here = said(Path(wt))
+    if here:
+        return here   # git is asked where the main checkout is only when WT's own file does not say
+    rc, top = git_in(wt, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=timeout)
+    return (said(Path(top.strip()).parent) if rc == 0 and top.strip() else None) or "main"
 
 
 def origin_tip(wt, branch, timeout=20):
@@ -15572,7 +15575,7 @@ def code_need_refusal(n, h, repo=None):
 _WF_SCOPE = []   # this process's one reading of the token's scopes (workflow_scope_said)
 _WF_CHANGE = {}  # (repo, tip) -> True, False or None: a branch's workflow change as this clone read it, no network
 _WF_FRESH = {}   # (repo, tip) -> the same, judged once against origin's main now, a missing finish tip fetched once
-_WF_REPO = {}    # repo -> {"push": gh pushes it, "partial": a partial clone, "main": origin's main sha or None}
+_WF_REPO = {}    # repo -> {"push": gh pushes it, "partial": a partial clone, "name": its main's name, "main": origin's main sha or None}
 WF_GIT_ENV = {"GIT_NO_LAZY_FETCH": "1"}   # a partial clone's read fetches nothing behind its back (git 2.44+)
 
 
@@ -15624,8 +15627,8 @@ def _wf_repo(repo):
     """REPO's facts for the workflow judge, read once per process: whether git pushes its origin with gh's token (an
     https://github.com/ push URL whose credential helper, as git resolves it for that URL, is `gh auth git-credential`,
     as yard-node-clone's `gh auth setup-git` writes it), and whether it is a partial clone (a node's sparse clone is
-    blobless). An ssh origin or another store's helper (a keychain holding a PAT) pushes with a token gh does not
-    describe: gh's scopes say nothing of it, and nothing is held."""
+    blobless), and its main's name. An ssh origin or another store's helper (a keychain holding a PAT) pushes with a
+    token gh does not describe: gh's scopes say nothing of it, and nothing is held."""
     got = _WF_REPO.get(repo)
     if got is None:
         def g(*args):
@@ -15637,7 +15640,8 @@ def _wf_repo(repo):
             push = rc == 0 and "gh auth git-credential" in helper
         rc1, pc = g("config", "--get", "extensions.partialClone")
         rc2, pr = g("config", "--bool", "--get", "remote.origin.promisor")
-        got = _WF_REPO[repo] = {"push": push, "partial": (rc1 == 0 and bool(pc)) or (rc2 == 0 and pr == "true")}
+        got = _WF_REPO[repo] = {"push": push, "partial": (rc1 == 0 and bool(pc)) or (rc2 == 0 and pr == "true"),
+                                "name": _main_of_clone(repo)}
     return got
 
 
@@ -15652,8 +15656,7 @@ def _wf_origin_main(repo, g):
     branch's fork point, and then main's own workflow commits read as the branch's (the landing review)."""
     info = _wf_repo(repo)
     if "main" not in info:
-        main = _main_of_clone(repo)
-        sha = None
+        main, sha = info["name"], None
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", main):
             rc, out = g("ls-remote", "origin", "refs/heads/" + main)
             cand = (out.split() or [""])[0] if rc == 0 else ""
@@ -15664,6 +15667,17 @@ def _wf_origin_main(repo, g):
                 sha = cand if not g("cat-file", "-e", cand + "^{commit}")[0] else None
         info["main"] = sha
     return info["main"]
+
+
+def _commits_at(g, names):
+    """{name: sha} for those of NAMES that peel to a commit now, read by G (a git caller) in one process. A batch git did
+    not answer in full is asked name by name, as every read was: a torn ref among them never hides the others."""
+    rc, out = g("cat-file", "--batch-check=%(objectname) %(objecttype)", input="".join("%s^{commit}\n" % n for n in names))
+    rows = [x.partition(" ") for x in out.splitlines()]
+    if rc or len(rows) != len(names):
+        rows = [(sha, " ", "commit" if rc == 0 else "") for rc, sha in
+                (g("rev-parse", "--verify", "--quiet", n + "^{commit}") for n in names)]
+    return {n: sha for n, (sha, _, kind) in zip(names, rows) if kind == "commit" and SHA_RE.fullmatch(sha)}
 
 
 def workflow_change(e, fetch=False):
@@ -15684,42 +15698,43 @@ def workflow_change(e, fetch=False):
         return False   # the checkout's git did not answer this pass (repo_check_needs): no second wait, nothing held
     branch = e.get("branch") or ""
 
-    def g(*args, timeout=30):
+    def g(*args, timeout=30, input=None):
         # anchored to this repo's own .git, as repo_check_needs reads it
-        return git_in(repo, *args, timeout=timeout, ceiling=os.path.dirname(os.path.realpath(repo)), env_add=WF_GIT_ENV)
+        return git_in(repo, *args, timeout=timeout, ceiling=os.path.dirname(os.path.realpath(repo)), env_add=WF_GIT_ENV,
+                      input=input)
     tip = str(e.get("tip") or "") if e.get("kind") == FINISH else ""
     if e.get("kind") == FINISH and not SHA_RE.fullmatch(tip):
         return False   # finish_bad refuses such an entry before any run
+    if not tip and not BRANCH_OK.fullmatch(branch):
+        return False
+    cache = _WF_FRESH if fetch else _WF_CHANGE
+    if (repo, tip) in cache:
+        return cache[(repo, tip)]   # a finish's tip is its key: nothing is read for a verdict that stands
+    info = _wf_repo(repo)
+    if tip and info["partial"] and not fetch:
+        return None   # before any read of the tip: an older git would fetch it here (below, for a build's own refs)
+    # a build's tip and main, read together and afresh at every call: a branch that moved is a new key below
+    tips = [tip] if tip else ["refs/remotes/origin/" + branch, "refs/heads/" + branch]
+    mains = ["origin/" + info["name"], "main"]
+    at = _commits_at(g, tips + mains)
+    held = next((at[n] for n in tips if n in at), "")   # "": no such branch here, or a finish tip this clone lacks
+    tip = tip or held
     if not tip:
-        if not BRANCH_OK.fullmatch(branch):
-            return False
-        for ref in ("refs/remotes/origin/" + branch, "refs/heads/" + branch):
-            rc, sha = g("rev-parse", "--verify", "--quiet", ref + "^{commit}")
-            if rc == 0 and SHA_RE.fullmatch(sha):
-                tip = sha
-                break
-        if not tip:
-            return False
-    key, cache = (repo, tip), (_WF_FRESH if fetch else _WF_CHANGE)
+        return False
+    key = (repo, tip)
     if key in cache:
         return cache[key]
-    if not fetch and _wf_repo(repo)["partial"]:
+    if not fetch and info["partial"]:
         cache[key] = None   # a partial clone's presence read may fetch: the fetch road judges, for a host lacking it
         return None
-    base = _wf_origin_main(repo, g) if fetch else None
-    for ref in () if base else ("origin/" + _main_of_clone(repo), "main"):
-        rc, sha = g("rev-parse", "--verify", "--quiet", ref + "^{commit}")
-        if rc == 0 and SHA_RE.fullmatch(sha):
-            base = sha
-            break
+    base = (_wf_origin_main(repo, g) if fetch else None) or next((at[n] for n in mains if n in at), None)
     if base is None:
         cache[key] = False   # no main here to judge against
         return False
-    rc, _ = g("cat-file", "-e", tip + "^{commit}")
-    if rc and fetch and e.get("kind") == FINISH and BRANCH_OK.fullmatch(branch):
+    if not held and fetch and e.get("kind") == FINISH and BRANCH_OK.fullmatch(branch):
         g("fetch", "-q", "--no-tags", "--refmap=", "--no-write-fetch-head", "origin", "refs/heads/" + branch, timeout=60)
-        rc, _ = g("cat-file", "-e", tip + "^{commit}")
-    if rc:
+        held = not g("cat-file", "-e", tip + "^{commit}")[0]
+    if not held:
         cache[key] = None
         return None
     rc, out = g("diff", "--name-only", "--no-renames", base + "..." + tip, "--", WORKFLOW_PATH)

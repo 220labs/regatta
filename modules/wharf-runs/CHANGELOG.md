@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- sweep-repeat-reads (2026-12-24): a queue sweep asks git less than half as often, and decides the same. A judgement asked
+  the merge-base of one tip and one main up to six times, each ref in a process of its own, and git where the repo's
+  folder is at every entry. A merge-base is now kept for the pass by its two full shas (never a failure, a ref's name or
+  a shallow clone's answer), the refs of one judgement are read in one `cat-file --batch-check`, still afresh each time,
+  and what a pass already knows of the repo is not asked again. Over a copy of the fleet's queue, 188 entries: 7,609 git
+  calls before and 3,241 after, every decision equal. The re-read of origin before a landed verdict or a claim stands as
+  it was.
 - queue-root-cause S37 (2026-12-24): `dispatch-queue rotation redraws [--json] [--cached]` counts the builds the sweep drew
   again because their arm did not start them (S36), by cause and by arms, over the moves log's 14 days. Only a move
   between the coin's own arms for one of the two causes is counted, and a log that does not read exits 4, never a zero
