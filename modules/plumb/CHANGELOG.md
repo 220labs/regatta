@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `landing-report --repo DIR` names what drives the re-test and tier 2 (landing-conflicts S9, R8): `retest_by_state` says
+  how often pinned main's own rule fires at each k for a merge that is clean, conflicts in CHANGELOGs alone, in other lists,
+  or for real; `retest_triggers` lists every path that alone fires it for every module, behind an earlier same-module reason
+  too; `tier2_paths` gives the ten paths that lead driver conflicts at the week's k. A re-test that cannot be judged is unknown
+  for its landing alone, and exits 2.
 - `trim report` says under its Scorecard how many drawn arms that did not start their build were drawn again, by cause and
   by arms (wharf-runs' `dispatch-queue rotation redraws --cached`, this host's last fetch; queue-root-cause S37), since
   those assignments are not random.

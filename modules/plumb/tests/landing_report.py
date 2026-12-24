@@ -1,4 +1,5 @@
 """Observation fidelity, paging and CLI; timestamps never establish head visits."""
+import ast
 import contextlib
 import functools
 import hashlib
@@ -32,7 +33,7 @@ RUN = {"id": 9, "run_attempt": 1, "head_sha": "old", "created_at": START,
        "run_started_at": None, "updated_at": END, "conclusion": "success", "event": "pull_request", "head_branch": "topic/a",
        "pull_requests": []}
 REPLAY_PEERS = all((Path(__file__).parents[3] / "modules" / p).is_file() for p in
-                   ("keel/bin/keel", "wharf/bin/list-merge", "wharf/lib/core_path.py"))
+                   ("keel/bin/keel", "wharf/bin/list-merge", "wharf/lib/core_path.py", "wharf/libexec/pr"))
 
 
 class Observations(unittest.TestCase):
@@ -283,7 +284,7 @@ class SourceRepo(unittest.TestCase):
         for module in ("regatta", "keel"):
             shutil.copytree(source / "modules" / module, self.repo / "modules" / module,
                             ignore=shutil.ignore_patterns("tests", "__pycache__"))
-        for name in ("bin/list-merge", "lib/core_path.py"):
+        for name in ("bin/list-merge", "lib/core_path.py", "libexec/pr"):
             path = self.repo / "modules/wharf" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source / "modules/wharf" / name, path)
@@ -831,11 +832,11 @@ class Measures(SourceRepo):
         for n in range(20):
             self.land("2026-01-01T%02d:00:00Z" % n, {"quiet/%d" % n: "quiet\n"})
         todo, code = "# Items\n\n%s- [seed] Seed\n", self.paths[2]
-        self.a = self.land("2026-01-02T12:00:00Z", {"TODO.md": todo % "- [a] A\n", code: "one\n", "made.txt": "made\n"})
+        self.a = self.land("2026-01-02T12:00:00Z", {"TODO.md": todo % "- [a] A\n", code: "one\n", "fixture-made.txt": "made\n"})
         self.b = self.land("2026-01-02T12:10:00Z", {"TODO.md": todo % "- [b] B\n- [a] A\n"}, fork=self.a["on"])
         self.c = self.land("2026-01-02T12:20:00Z", {code: "two\n"})
-        self.d = self.land("2026-01-02T12:30:00Z", {"made.txt": "edited\n"}, {"other.txt": "more\n"})
-        self.e = self.land("2026-01-02T12:40:00Z", {"clean.txt": "clean\n"}, fork="f" * 40)
+        self.d = self.land("2026-01-02T12:30:00Z", {"fixture-made.txt": "edited\n"}, {"fixture-other.txt": "more\n"})
+        self.e = self.land("2026-01-02T12:40:00Z", {"fixture-clean.txt": "clean\n"}, fork="f" * 40)
         self.main = self.git("rev-parse", "HEAD")
         (self.root / "shared").mkdir()
         self.replay = report.Replay(self.repo, self.main, self.root / "shared")
@@ -879,6 +880,10 @@ class Measures(SourceRepo):
         self.assertEqual([(out[g]["k"], out[g]["value"], out[g]["total"]) for g in ("G1", "G2", "G4")], [(5, 60, 5), (20, 60, 5), (2, 20, 5)])
         self.assertEqual({k: out["window"][k] for k in ("median", "max", "judged", "unknown")}, {"median": 2, "max": 4, "judged": 5, "unknown": 0})
         self.assertEqual({k: out["lag"][k] for k in ("median", "max", "judged", "unknown")}, {"median": 0, "max": 1, "judged": 4, "unknown": 1})
+        # No landing here touches a module or a path one names: the judge reads all five at each k and never fires.
+        self.assertEqual({k: self.retested(out, k) for k in ("1", "5")}, {"1": {"clean": (0, 4), "other-lists": (0, 1)}, "5": {
+            "clean": (0, 2), "other-lists": (0, 1), "real": (0, 2)}})
+        self.assertEqual((out["tier2_paths"]["paths"], out["retest_triggers"]["paths"]), ([{"path": self.paths[2], "landings": 1}], []))
         self.assertEqual(self.state(), before)
 
     def test_lag_counts_main_commits(self):
@@ -891,6 +896,7 @@ class Measures(SourceRepo):
         for goal in ("G1", "G2", "G4"):
             self.assertEqual((out[goal]["value"], out[goal]["judged"], out[goal]["total"]), (None, 0, 0))
         self.assertEqual((out["G4"]["k"], out["lag"]["median"]), (None, None))
+        self.assertEqual((out["tier2_paths"]["k"], out["tier2_paths"]["paths"], out["retest_by_state"]["5"]["real"]["value"]), (None, None, None))
         out = self.measure(window=(self.a["mergedAt"], self.a["mergedAt"]))
         self.assertEqual({k: out["G4"][k] for k in ("k", "value", "judged")}, {"k": 0, "value": 0, "judged": 1})
 
@@ -968,7 +974,8 @@ class Measures(SourceRepo):
             self.assertEqual(report.main(), 2)
         data = json.loads(out.getvalue())
         self.assertEqual(data["landings"], 5)
-        self.assertEqual({data[key]["value"] for key in ("G1", "G2", "G4", "lag", "window", "replayed")}, {"unknown"})
+        self.assertEqual({data[key]["value"] for key in ("G1", "G2", "G4", "lag", "window", "replayed", "retest_by_state",
+                                                         "retest_triggers", "retest_unread", "tier2_paths")}, {"unknown"})
         self.assertIn("no landing could be measured", err.getvalue())
 
     def test_a_date_that_does_not_read_costs_no_observation(self):
@@ -1004,23 +1011,194 @@ class Measures(SourceRepo):
         for name, text in (("old", "s\n\nt\n"), ("base", "s\nwindow\n\nt\n"), ("edits", "s\nedited\n\nt\n"), ("indents", "s\n  window\n\nt\n"),
                            ("beside", "s\nwindow\nown\n\nt\n"), ("shared", "own\nedited\n\nt\n")):
             self.git("checkout", "-q", "--detach", rows.get("base", self.main))
-            self.write("note.txt", text)
+            self.write("fixture-note.txt", text)
             rows[name] = self.commit()
         with tempfile.TemporaryDirectory(dir=self.root) as root:
             r = report.Replay(self.repo, self.main, root)
             for name, built in (("edits", True), ("indents", True), ("beside", False), ("shared", False)):
-                self.assertEqual(r.merge(rows["base"], rows["old"], rows[name], True)["paths"], ["note.txt"], name)
-                self.assertEqual(r.built_on(rows["base"], rows["old"], rows[name], ["note.txt"]), built, name)
+                self.assertEqual(r.merge(rows["base"], rows["old"], rows[name], True)["paths"], ["fixture-note.txt"], name)
+                self.assertEqual(r.built_on(rows["base"], rows["old"], rows[name], ["fixture-note.txt"]), built, name)
             self.assertFalse(r.built_on(rows["base"], rows["old"], rows["edits"], []))
 
-    def replayed(self, *landed):
-        """The last landing's driven count and built_on_window, one landing back."""
+    def last(self, *landed):
+        """The report of the last landing alone."""
         self.pulls = list(self.built.pulls)
         self.git("checkout", "-q", "--detach", self.main)
         for n, files in enumerate(landed):
-            last = self.land("2026-01-04T12:%02d:00Z" % n, files)
-        out = report.measured(self.repo, self.git("rev-parse", "HEAD"), self.pulls, *(last["mergedAt"],) * 2)
-        drivers = out["replayed"]["by_k"]["1"]["drivers"]
+            last = self.land("2026-01-04T%02d:00:00Z" % n, files)  # an hour apart: the week's k is 1
+        return report.measured(self.repo, self.git("rev-parse", "HEAD"), self.pulls, *(last["mergedAt"],) * 2)
+
+    def retested(self, out, k="1"):
+        """Fired and total, for each state that holds a landing; the split must sum to the plain replays."""
+        rows, plain = out["retest_by_state"][k], out["replayed"]["by_k"][k]["plain"]
+        self.assertEqual((sum(r["total"] for r in rows.values()), rows["clean"]["total"]), (plain["judged"], plain["judged"] - plain["count"]))
+        return {state: (r["count"], r["total"]) for state, r in rows.items() if r["total"]}
+
+    def triggers(self, out):
+        return {row["path"]: (row["why"].split()[0], row["by_k"].get("1")) for row in out["retest_triggers"]["paths"]}
+
+    def test_named_triggers_outlive_a_same_module_reason(self):
+        code, named = "modules/sample/code.py", "z-checks.sh"
+        was = {code: "a\n" * 9, named: "0\n", "unnamed.sh": "0\n", "modules/sample/readme.txt": "runs " + named + "\n"}
+        for window, first in (({named: "1\n", "unnamed.sh": "1\n"}, named), ({named: "1\n", code: "b\n" + "a\n" * 8}, code)):
+            with self.subTest(first):
+                out = self.last(was, window, {code: window.get(code, was[code]) + "own\n"})
+                self.assertEqual((self.retested(out), self.triggers(out)), ({"clean": (1, 1)}, {named: ("a", 1)}))
+                self.assertEqual(out["retest_triggers"]["landings"]["1"]["count"], 1)
+                old, on = self.git("rev-parse", "HEAD~2"), self.git("rev-parse", "HEAD~1")
+                with tempfile.TemporaryDirectory(dir=self.root) as root:
+                    r = report.Replay(self.repo, "HEAD", root)
+                    r.load_judge()
+                    self.assertEqual(r.judge["base_overlap"](None, old, on, {code})[0], first)  # the judge itself stops there
+
+    def test_eleven_triggers_and_only_ten_leaders(self):
+        names = ["docs/named%02d.txt" % n for n in range(11)]
+        out = self.last({**dict.fromkeys(names, "s\n\nt\n"), "modules/sample/list": "\n".join(names)},
+                        dict.fromkeys(names, "s\nwindow\n\nt\n"), dict.fromkeys(names, "s\nwindow\nown\n\nt\n"))
+        self.assertEqual((self.retested(out), self.triggers(out)), ({"real": (1, 1)}, dict.fromkeys(names, ("a", 1))))
+        self.assertEqual({k: v for k, v in out["tier2_paths"].items() if k in out["G4"]}, out["G4"])
+        self.assertEqual((out["G4"]["k"], out["G4"]["count"], out["tier2_paths"]["distinct"]), (1, 1, 11))
+        self.assertEqual(out["tier2_paths"]["paths"], [{"path": name, "landings": 1} for name in names[:10]])
+
+    def test_states_of_the_split(self):
+        log, traps, ci = "modules/sample/CHANGELOG.md", "docs/traps/traps-more.md", ".github/workflows/check.yml"
+        text = "# T\n\n%s- [seed] seed\n"
+        was = {**dict.fromkeys((log, "TODO.md", traps), text % ""), ci: "0\n", "modules/sample/code.py": "0\n", "b/1": "first\n", "c/2": "second\n"}
+        for state, files in (("changelog-only", (log,)), ("other-lists", (log, "TODO.md", traps)), ("real", (log, "fixture-note.txt")), ("clean", ())):
+            with self.subTest(state):
+                out = self.last({**was, "fixture-note.txt": text % ""}, {**dict.fromkeys(files, text % "- [w] w\n"), ci: "1\n"},
+                                {**dict.fromkeys(files, text % "- [w] w\n- [o] o\n"), "modules/sample/code.py": "1\n"})
+                self.assertEqual((self.retested(out), self.triggers(out)), ({state: (1, 1)}, {ci: ("CI", 1)}))
+        # A split directory rename names no path: no list settles it, and nobody reads it either.
+        out = self.last(was, {"b/1": None, "c/2": None, "a/1": "first\n", "a/2": "second\n"}, {"a/3": "third\n"})
+        self.assertEqual((self.retested(out), out["tier2_paths"]["paths"]), ({"real": (0, 1)}, []))
+        # Beside a CHANGELOG conflict it is real still: that merge stays stuck with the CHANGELOG settled.
+        out = self.last(was, {"b/1": None, "c/2": None, "a/1": "first\n", "a/2": "second\n", log: text % "- [w] w\n"},
+                        {"a/3": "third\n", log: text % "- [w] w\n- [o] o\n"})
+        self.assertEqual(self.retested(out), {"real": (0, 1)})
+        # So are git's other two that list no path. The replay goes back over the window, so there its moves run the other way.
+        held = {"f/%d" % n: "%d\n" % n * 8 for n in (1, 2, 4, 5)}
+        for shape, homes, made in (("collision", "ddee", ("d/3", "e/3")), ("in the way", "gggg", ("g/3", "f/3"))):
+            with self.subTest(shape):
+                moved = {home + name[1:]: data for home, (name, data) in zip(homes, held.items())}
+                out = self.last({**held, log: text % ""}, {**dict.fromkeys(held), **moved, log: text % "- [w] w\n"},
+                                {**{name: name * 8 for name in made}, log: text % "- [w] w\n- [o] o\n"})
+                self.assertEqual(self.retested(out), {"real": (0, 1)})
+
+    def test_a_file_where_a_folder_stood_leads_by_its_own_name(self):
+        out = self.last({"p/q": "q\n", "p2": "0\n"}, {"p/q": "window\n"}, {"p/q": None, "p": "made\n"})
+        self.assertEqual({row["path"] for row in out["tier2_paths"]["paths"]}, {"p", "p/q"})
+
+    def test_the_judge_is_pinned_mains_own(self):
+        tool, landed = "modules/wharf/libexec/pr", ({"modules/sample/code.py": "0\n"}, {"modules/sample/a": "a\n"}, {"modules/sample/b": "b\n"})
+        real = (self.repo / tool).read_text()
+        self.addCleanup(self.git, "checkout", "-qf", "--detach", self.main)
+        self.last(*landed)
+        self.write(tool, "raise SystemExit('the working copy must never run')\n")
+        out = report.measured(self.repo, "HEAD", self.pulls, *(self.pulls[-1]["mergedAt"],) * 2)
+        self.assertEqual(self.retested(out), {"clean": (1, 1)})
+        self.write(tool, real)
+        for change, want in ((("    if f_old == f_new:\n        return None\n    theirs_all", "    return None\n    theirs_all"), "never"),
+                             (("def base_overlap(", "def base_overlap_gone("), "gone")):
+            out = self.last(*landed[:2], {**landed[2], tool: real.replace(*change)})
+            if want == "never":
+                self.assertEqual(self.retested(out), {"clean": (0, 1)})
+            else:
+                self.assertIn("base_overlap", out["retest_by_state"]["reason"])
+                self.assertEqual((out["retest_triggers"]["value"], out["G1"]["judged"], out["replayed"]["unread"], len(out["retest_unread"]["reasons"])),
+                                 ("unknown", 1, 0, 1))
+
+    def test_a_path_inside_a_longer_one_answers_as_the_pinned_grep(self):
+        source = ast.parse((self.repo / "modules/wharf/libexec/pr").read_bytes())
+        pinned = {name: getattr(report, name, None) or __import__(name) for name in ("os", "shutil", "subprocess", "tempfile")}
+        exec(compile(ast.Module([n for n in source.body if getattr(n, "name", "") == "named_by_modules"], []), "pr", "exec"), pinned)
+        asked = ["in/zq-one.md", "zq-one.md", "zq-two.md", "in/zq-two.md", "zq-no.md", "odd\nname", "caf\u00e9.md"]
+        self.git("checkout", "-q", "--detach", self.main)
+        revs = []
+        for text in ("see in/zq-one.md, in/zq-two.md and zq-two.md\nodd\nname", "zq-one.md and caf\u00e9.md\n", "in/zq-one.md\n"):  # the third drops what the second held
+            self.write("modules/sample/names", text)
+            revs.append(self.commit())
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            r = report.Replay(self.repo, self.main, root)
+            for rev, want in zip((*revs, revs[1]), ({"in/zq-one.md", "in/zq-two.md", "zq-two.md"}, {"zq-one.md", "caf\u00e9.md"}, {"in/zq-one.md"}, {"zq-one.md", "caf\u00e9.md"})):
+                self.assertEqual(set(r.named(None, [rev], asked)), want)
+                self.assertEqual(pinned["named_by_modules"](str(self.repo), [rev], asked), sorted(want))
+
+    def test_an_unread_retest_costs_its_landing_alone(self):
+        real, api = report.Replay.retest, report.GitHub("sample/repo")
+        def torn(replay, on, old, tip):
+            if tip == self.c["mergeCommit"]["oid"]:
+                raise KeyError("torn")
+            return real(replay, on, old, tip)
+        args = ["landing-report", api.slug, "--since", self.DAY[0], "--until", self.DAY[1], "--repo", str(self.repo), "--main", self.main, "--json"]
+        with patch.object(report.Replay, "retest", torn), patch.object(report.GitHub, "pulls", return_value=iter(self.pulls)), \
+                patch.object(report, "observe", return_value={"limits": [], "landings": 5, "base": "main"}), patch.object(sys, "argv", args), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(report.main(), 2)
+        data = json.loads(out.getvalue())
+        self.assertIn("re-test: KeyError: 'torn'", err.getvalue())
+        self.assertEqual({k: data["retest_by_state"]["5"]["real"][k] for k in ("judged", "unknown", "total")}, {"judged": 1, "unknown": 1, "total": 2})
+        self.assertEqual({k: data["retest_triggers"]["landings"]["5"][k] for k in ("judged", "unknown", "total")}, {"judged": 4, "unknown": 1, "total": 5})
+        self.assertEqual((data["G1"]["judged"], data["G4"]["judged"], data["replayed"]["unread"], data["retest_unread"]["count"]), (5, 5, 0, 5))
+
+    def test_a_list_rule_that_raises_costs_its_landing_alone(self):
+        tool = "modules/wharf/libexec/pr"
+        real = (self.repo / tool).read_text()
+        broken = real.replace("    return os.path.basename(path) in LIST_FILES or path in LIST_PATHS", "    return fnmatch.fnmatch(path, 'x') or path in LIST_PATHS")
+        self.assertNotEqual(broken, real)
+        out = self.last({"TODO.md": "# T\n\n- [s] s\n", tool: broken}, {"TODO.md": "# T\n\n- [w] w\n- [s] s\n"},
+                        {"TODO.md": "# T\n\n- [w] w\n- [o] o\n- [s] s\n"})
+        self.assertEqual({k: v["total"] for k, v in out["retest_by_state"]["1"].items() if v["total"]}, {"unsplit": 1})
+        self.assertEqual((out["G1"]["judged"], out["retest_triggers"]["landings"]["1"]["unknown"]), (1, 1))
+        self.assertIn("NameError", out["retest_unread"]["reasons"][0])
+
+    def test_a_patchs_own_ci_path_and_an_unread_module(self):
+        out = self.last({"modules/sample/code.py": "0\n"}, {"modules/sample/code.py": "1\n"}, {".github/workflows/own.yml": "0\n"})
+        self.assertEqual((self.retested(out), self.triggers(out)), ({"clean": (1, 1)}, {".github/workflows/own.yml": ("CI", 1)}))
+        real = report.Replay.files
+        def missing(replay, commit, prefix):  # a module file no merge reads, absent from the landing's own main
+            files = real(replay, commit, prefix)
+            return {**files, "modules/sample/gone": (b"100644", b"1" * replay.oid)} if prefix == "modules/" and commit != replay.main else files
+        with patch.object(report.Replay, "files", missing):
+            out = self.last({"fixture-quiet.txt": "0\n"}, {"fixture-quiet.txt": "1\n"}, {"fixture-other-quiet.txt": "0\n"})
+        self.assertEqual({k: out["retest_by_state"]["1"]["clean"][k] for k in ("count", "judged", "unknown")}, {"count": 0, "judged": 0, "unknown": 1})
+
+    def test_a_week_with_nothing_judged_names_no_leaders(self):
+        out = self.measure(dict(self.c, commits={"totalCount": 2}), window=(self.c["mergedAt"],) * 2)
+        self.assertEqual((out["tier2_paths"]["k"], out["tier2_paths"]["distinct"], out["tier2_paths"]["paths"]), (2, None, None))
+        self.assertIsNone(out["retest_triggers"]["paths"])
+
+    def test_names_are_read_at_the_landings_own_main(self):
+        code, script = "modules/sample/code.py", "z-run.sh"
+        was = {code: "0\n", "modules/sample/readme.txt": "none\n", script: "0\n"}
+        out = self.last(was, {"modules/sample/readme.txt": "runs " + script + "\n"}, {script: "1\n"})  # the window itself names it
+        self.assertEqual((self.retested(out), self.triggers(out)), ({"clean": (1, 1)}, {script: ("a", 1)}))
+        self.last({**was, "modules/sample/readme.txt": "runs " + script + "\n"}, {code: "1\n"}, {code: "2\n"}, {script: "1\n"})
+        tip, on, old, first = (self.git("rev-parse", "HEAD~%d" % n) for n in range(4))
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            r = report.Replay(self.repo, "HEAD", root)
+            r.load_judge()
+            self.assertEqual((list(r.retest(on, old, tip)), r.retest(old, first, on)), ([script], {}))  # the first's paths are not the second's
+
+    def test_triggers_lead_by_landings_and_built_on_window_leads_nothing(self):
+        was = {"modules/sample/readme.txt": "a-run.sh z-run.sh\n", "a-run.sh": "0\n", "z-run.sh": "0\n", "modules/sample/code.py": "0\n"}
+        out = self.last(was, {"z-run.sh": "1\n"}, {"z-run.sh": "2\n"}, {"z-run.sh": "3\n", "a-run.sh": "1\n"}, {"fixture-new.txt": "a\nb\n"}, {"fixture-new.txt": "a\nc\n"})
+        self.assertEqual((out["G4"]["k"], out["replayed"]["by_k"]["1"]["drivers"]["built_on_window"], out["tier2_paths"]["paths"]), (1, 1, []))
+        out = report.measured(self.repo, self.git("rev-parse", "HEAD"), self.pulls, self.pulls[-4]["mergedAt"], self.pulls[-1]["mergedAt"])
+        self.assertEqual([(p["path"], p["by_k"]["1"]) for p in out["retest_triggers"]["paths"]][:2], [("z-run.sh", 2), ("a-run.sh", 1)])
+
+    def test_an_empty_window_needs_no_judge(self):
+        tool, args = "modules/wharf/libexec/pr", ["landing-report", "sample/repo", "--since", END, "--until", END, "--repo", str(self.repo), "--json"]
+        self.last({tool: (self.repo / tool).read_text().replace("def base_overlap(", "def gone(")})
+        with patch.object(report.GitHub, "pulls", return_value=iter([])), patch.object(sys, "argv", [*args, "--main", "HEAD", "--pair", self.a["on"], self.a["on"], self.main]), \
+                patch.object(report, "observe", return_value={"limits": [], "landings": 0, "base": "main"}), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual((report.main(), err.getvalue()), (0, ""))
+        self.assertEqual(json.loads(out.getvalue())["retest_by_state"]["value"], "unknown")
+
+    def replayed(self, *landed):
+        """The last landing's driven count and built_on_window, one landing back."""
+        drivers = self.last(*landed)["replayed"]["by_k"]["1"]["drivers"]
         return drivers["count"], drivers["built_on_window"], drivers["judged"]
 
     def test_window_text_like_a_separator(self):
@@ -1157,7 +1335,7 @@ class Measures(SourceRepo):
         for lock in ("git/HEAD.lock", "undone.index.lock"):
             (self.root / "shared" / lock).touch()
         self.assertEqual(self.replay.verdict(self.main, self.a["on"], self.main, drivers=True)["state"], "clean")
-        self.assertTrue(self.replay.with_files(self.main, {"made.txt": []}))
+        self.assertTrue(self.replay.with_files(self.main, {"fixture-made.txt": []}))
         self.assertFalse(list((self.root / "shared").rglob("*.lock")))
 
     def test_window_file_where_a_folder_stood(self):

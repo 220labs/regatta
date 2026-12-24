@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Observe merged PRs into the default branch and retained Actions runs on their heads; infer no head history.
 landing-report OWNER/REPO --since ISO --until ISO [--repo DIR --main REF --pair BASE OLD TIP] [--json]
-Times require offsets; both boundaries are inclusive. --repo adds the replay measures (G1, G2, G4, lag) of the window's
-landings; it needs git 2.43+ and writes nothing to the source (git may refresh a source object file's mtime).
-Exit 2: something could not be read; a report whose replays alone failed is still printed, those counted unknown.
+Times require offsets; both boundaries are inclusive. --repo adds the replay measures of the window's landings: G1, G2,
+G4, lag, the paths that lead tier 2, where main's own re-test rule fires and the paths that fire it for every module.
+It needs git 2.43+ and writes nothing to the source (git may refresh a source object file's mtime).
+Exit 2: something could not be read; a report whose replays or re-tests alone failed is still printed, those counted unknown.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import collections
 import contextlib
 from collections.abc import Iterator
@@ -143,6 +145,15 @@ def kept(was: bytes, theirs: bytes) -> bool:
     return all(line in left for line in was.splitlines() if line.strip())
 
 
+# git's conflicts over a renamed folder that list no path, in its own spelling: a list conflict beside one hides it.
+PATHLESS = re.compile(rb"\0CONFLICT ?\((?:directory rename (?:unclear split|collision)|file in way of directory rename)\)\0")
+
+
+def own_name(path: str, *commits: str) -> str:
+    """A conflicted path without the commit git puts behind a file's name where a folder stands."""
+    return re.sub("~(?:%s)$" % "|".join(commits), "", path)
+
+
 class Replay:
     """Caller owns root's lifetime. All new objects and driver state stay there."""
     limit: float = 120  # seconds for one merge, its drivers included
@@ -153,6 +164,10 @@ class Replay:
         self.docs: set[str] = set()  # those whose files under docs/ all read; `whole` holds the blobs read
         self.whole: set[bytes] = set()
         self.disk: dict = {}  # which of those stand under root now
+        self.judge: dict = {}  # the pinned re-test's own functions, once loaded
+        self.rev, self.texts = "", {}  # the commit whose modules/ blobs `texts` holds
+        self.asked: dict[str, tuple[set, set]] = {}  # each path's blobs searched, and those of them that hold it
+        self.wide: dict[str, str] = {}  # what the last re-test read beside every module, each with why
         self.env = git_environment()
         git_floor(self.env)
         source = ["git", *trusted_directories(), "-C", str(repo)]
@@ -230,7 +245,7 @@ print(json.dumps(lines))
         rows = [row.split(b"\t", 1) for row in self.git("ls-tree", "-r", "-z", commit, prefix).split(b"\0")[:-1]]
         return {os.fsdecode(name): (meta.split()[0], meta.split()[2]) for meta, name in rows if meta.split()[1] == b"blob"}
 
-    def write(self, files: dict, dest: Path, commit: str) -> None:
+    def blobs(self, files: dict, commit: str) -> Iterator[tuple[str, bytes, bytes, bytes]]:
         r = subprocess.run(self.cmd + ["cat-file", "--batch"], input=b"".join(oid + b"\n" for _, oid in files.values()),
                            env=self.env, cwd=self.root, capture_output=True, timeout=120)
         if r.returncode:  # a damaged blob can end the stream inside its own bytes
@@ -242,11 +257,15 @@ print(json.dumps(lines))
                 raise RuntimeError(f"blob unavailable in {commit}: {os.fsdecode(oid)} for {name!r}")
             if {"", ".", "..", ".git"} & set(name.lower().split("/")):  # a crafted tree must not write outside dest
                 raise RuntimeError(f"invalid path in {commit}: {name!r}")
+            yield name, mode, oid, blobs.read(int(head[2]))
+            blobs.read(1)
+
+    def write(self, files: dict, dest: Path, commit: str) -> None:
+        for name, mode, _, data in self.blobs(files, commit):
             path = dest / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(blobs.read(int(head[2])))
+            path.write_bytes(data)
             path.chmod(0o755 if mode == b"100755" else 0o644)
-            blobs.read(1)
 
     def lay(self, commit: str) -> None:
         """Make docs/ under root the commit's own, touching only what differs: it holds thousands of files."""
@@ -311,7 +330,7 @@ print(json.dumps(lines))
                     shutil.rmtree(self.root / "docs")
         if r.returncode not in (0, 1):
             raise RuntimeError("merge-tree failed: " + r.stderr.decode(errors="replace")[:300])
-        head, separator, _ = r.stdout.partition(b"\0\0")
+        head, separator, said = r.stdout.partition(b"\0\0")
         fields = head.split(b"\0")
         paths = fields[1:] if r.returncode else []
         if (not re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", fields[0]) or
@@ -322,7 +341,8 @@ print(json.dumps(lines))
         if self.git("cat-file", "-t", tree) != b"tree\n":
             raise RuntimeError("merge-tree returned no tree")
         # Exit 1 with no path is a real conflict (a directory rename split): counted alike in both modes.
-        return {"state": "conflict" if r.returncode else "clean", "tree": tree, "paths": [os.fsdecode(p) for p in paths]}
+        return {"state": "conflict" if r.returncode else "clean", "tree": tree, "paths": [os.fsdecode(p) for p in paths],
+                **({"split": True} if PATHLESS.search(said) else {})}
 
     def read_docs(self, commit: str) -> None:
         """Refuse a commit with a blob under docs/ missing or damaged: a damaged object can still state its type and size."""
@@ -371,7 +391,7 @@ print(json.dumps(lines))
             return self.git("cat-file", "blob", row[1].decode()) if row[:1] == [b"blob"] else b""
 
         for path in paths:
-            name = re.sub("~(?:%s)$" % "|".join((base, old, tip)), "", path)  # git's name for a file where a folder stands
+            name = own_name(path, base, old, tip)
             was_name = source.get(name, name)
             in_base = held(base, was_name)
             if not in_base and name in window:  # git names a file the window renamed by its old name
@@ -418,6 +438,79 @@ print(json.dumps(lines))
             Path(name).write_bytes(data)
         return run(["git", "merge-file", "-p", "--ours", *names], env=self.env, cwd=self.root)
 
+    def load_judge(self) -> None:
+        """Pinned main's own re-test (base_overlap) and list rule out of its `pr`: those definitions and what they name, never
+        the tool's start, which reads the host. Its git runs in the scratch repository; its search is `named`."""
+        body = ast.parse((self.root / "snapshot/modules/wharf/libexec/pr").read_bytes()).body
+        defs = {name: n for n in body for name in ([n.name] if isinstance(n, ast.FunctionDef) else
+                [t.id for t in n.targets if isinstance(t, ast.Name)] if isinstance(n, ast.Assign) else [])}
+        ours = {"run": self.judge_run, "named_by_modules": self.named}
+        want, todo = {}, ["base_overlap", "is_list_file"]
+        while todo:
+            name = todo.pop()
+            if name in want or name in ours or name not in defs:
+                continue
+            want[name] = defs[name]
+            todo += [n.id for n in ast.walk(defs[name]) if isinstance(n, ast.Name)]
+        judge = {"os": os, "json": json, "re": re, "collections": collections, **ours}
+        exec(compile(ast.Module([n for n in body if n in want.values()], []), "pinned pr", "exec"), judge)
+        if missing := {"base_overlap", "is_list_file", "names_between", "carry_area", "carry_exempt"} - judge.keys():
+            raise RuntimeError("pinned main's pr has no " + ", ".join(sorted(missing)))
+        self.judge = judge
+
+    def judge_run(self, _cwd: object, *args: str, **_kw: object) -> subprocess.CompletedProcess:
+        r = bounded(self.cmd + list(args), 120, env=self.env, cwd=self.root)
+        return subprocess.CompletedProcess(r.args, r.returncode, os.fsdecode(r.stdout), os.fsdecode(r.stderr))
+
+    def read_modules(self, rev: str) -> None:
+        if rev != self.rev:
+            files = {name: row for name, row in self.files(rev, "modules/").items() if row[0].startswith(b"100")}
+            new = {oid: data for _, _, oid, data in self.blobs({n: r for n, r in files.items() if r[1] not in self.texts}, rev)}
+            self.texts = {oid: new[oid] if oid in new else self.texts[oid] for _, oid in files.values()}
+            self.rev = rev
+
+    def named(self, _cwd: object, revs: list[str], paths: list[str]) -> list[str]:
+        """The pinned named_by_modules' answer, its git grep over all of modules/ kept in memory: a week asks some thousand
+        times, and a blob is searched for a path once. As `grep -o` does, text inside a longer path asked with it names that one (two that
+        only overlap both count here: no real pair does)."""
+        self.read_modules(*revs)
+        holds = {}
+        for p in paths:
+            seen, having = self.asked.setdefault(p, (set(), set()))
+            new = self.texts.keys() - seen
+            seen |= new
+            having |= {oid for oid in new if os.fsencode(p) in self.texts[oid]}
+            if "\n" not in p and (here := having & self.texts.keys()):
+                holds[p] = here
+        found = []
+        for p, here in holds.items():
+            longer = sorted((os.fsencode(q) for q in holds if p in q and p != q), key=len, reverse=True)
+            if not longer or any(os.fsencode(p) in re.sub(b"|".join(map(re.escape, longer)), b"\n", self.texts[oid]) for oid in here):
+                found.append(p)
+        self.wide.update(dict.fromkeys(found, "a file a module names"))
+        return sorted(found)
+
+    def retest(self, on: str, old: str, tip: str) -> dict[str, str] | None:
+        """None where the pinned judge asks for no re-test of on..tip after old..on; else each path of either side it reads
+        beside every module, with why. Any one of those fires it alone, whatever reason the judge gave first."""
+        self.read_modules(on)  # a module file that does not read would pass for one naming nothing, declaring nothing
+        self.wide = {}
+        patch = self.judge["names_between"](None, on, tip)
+        if self.judge["base_overlap"](None, old, on, patch) is None:
+            return None
+        both = patch | self.judge["names_between"](None, old, on)
+        return {**self.wide, **{p: "CI or the marketplace" for p in both
+                                if self.judge["carry_area"](p) == "*" and not self.judge["carry_exempt"](p)}}
+
+    def kind(self, got: dict) -> str:
+        """A plain verdict in the re-test's split. A renamed folder's conflict that names no path is no list's to settle."""
+        paths = got["paths"]
+        if got["state"] == "clean" or got.get("split") or not paths:
+            return "clean" if got["state"] == "clean" else "real"
+        if all(os.path.basename(p) == "CHANGELOG.md" for p in paths):
+            return "changelog-only"
+        return "other-lists" if all(map(self.judge["is_list_file"], paths)) else "real"
+
     def unlock(self) -> None:
         """A git killed at its time limit leaves its locks behind, and no other git runs in the scratch repository."""
         for lock in (*(self.root / "git").rglob("*.lock"), *self.root.glob("*.lock")):
@@ -451,6 +544,7 @@ def replay_pairs(repo: str | Path, main: str, pairs: list) -> dict:
                 for base, old, tip in pairs]}
 
 
+STATES = ("clean", "changelog-only", "other-lists", "real")  # GitHub's own merge, split as the re-test's readers need it
 KS, SPAN = (1, 2, 5, 10, 20), dt.timedelta(minutes=60)
 SET_MERGED = ".helloworld/allowlist.txt"  # wharf's `pr restack` merges it as a set, with no driver: nobody reads it
 
@@ -511,6 +605,40 @@ def summary(values: list[int | None]) -> dict:
             "max": xs[-1] if xs else None, "judged": len(xs), "unknown": len(values) - len(xs), "total": len(values)}
 
 
+def retests(replay: Replay, cells: list[tuple], ks: list[int], week: int | None, total: int) -> dict:
+    """Where pinned main's re-test fires, per k and state of GitHub's own merge, and every path that fires it for any module."""
+    unread: list[str] = []
+    try:
+        replay.load_judge()
+    except Exception as e:  # cq: broad-except pinned main's own code: whatever it raises, the replays stand without it
+        why = f"pinned main's re-test did not load: {type(e).__name__}: {e}"[:300]
+        return {**dict.fromkeys(("retest_by_state", "retest_triggers"), {"value": "unknown", "reason": why}),
+                "retest_unread": {"count": len(cells), "reasons": [why] if cells else []}}
+    states: dict = {k: {s: collections.Counter() for s in STATES} for k in ks}
+    paths: dict[tuple[str, str], collections.Counter] = collections.defaultdict(collections.Counter)
+    for k, _, pair, got in sorted(cells, key=lambda c: -c[1]):  # one landing's k together: they share its modules/
+        split = "unsplit"  # a landing whose own list rule failed: in none of the four, and never dropped from the total
+        try:
+            split = replay.kind(got)
+            wide = replay.retest(*pair)
+        except Exception as e:  # cq: broad-except as above: one landing's re-test is unread, no other's
+            unread.append(f"re-test: {type(e).__name__}: {e}"[:300])
+            states[k].setdefault(split, collections.Counter())["total"] += 1
+            continue
+        count = states[k][split]
+        count["total"] += 1
+        count["judged"] += 1
+        count["fires"] += wide is not None
+        for named in (wide or {}).items():
+            paths[named][k] += 1
+    every = {k: sum(c.values(), collections.Counter()) for k, c in states.items()}
+    order = sorted(paths, key=lambda p: (-paths[p][week], -sum(paths[p].values()), p))
+    return {"retest_by_state": {str(k): {s: rate(n["fires"], n["judged"], n["total"]) for s, n in c.items()} for k, c in states.items()},
+            "retest_triggers": {"k": week, "landings": {str(k): rate(n["fires"], n["judged"], total) for k, n in every.items()},
+                                "paths": [{"path": p[0], "why": p[1], "by_k": {str(k): n for k, n in sorted(paths[p].items())}} for p in order] if any(n["judged"] for n in every.values()) else None},
+            "retest_unread": {"count": len(unread), "reasons": sorted(set(unread))[:5]}}
+
+
 def measure(replay: Replay, pulls: list[dict], since: str, until: str) -> dict:
     """Each landed patch of the window, replayed as if checked k landings behind main."""
     rows = landings(replay, pulls)
@@ -532,8 +660,9 @@ def measure(replay: Replay, pulls: list[dict], since: str, until: str) -> dict:
             return None, "unplaced_landing_in_window"
         return placed[i - k]["on"], "unproved_predecessor"
 
-    by_k, unread = {}, []
-    for k in sorted({*KS, *([] if week is None else [week])}):
+    by_k, unread, cells, leaders = {}, [], [], collections.Counter()
+    ks = sorted({*KS, *([] if week is None else [week])})
+    for k in ks:
         plain, driven, reasons = collections.Counter(), collections.Counter(), collections.Counter()
         for row in wanted:
             behind, why = old(row, k)
@@ -544,6 +673,8 @@ def measure(replay: Replay, pulls: list[dict], since: str, until: str) -> dict:
             got = replay.verdict(*pair)
             state = got["state"]
             plain[state] += 1
+            if state in ("clean", "conflict"):
+                cells.append((k, row["at"], pair, got))
             if state == "conflict":  # a merge GitHub makes itself never meets a driver
                 got = replay.verdict(*pair, drivers=True)
                 state, left = got["state"], [p for p in got["paths"] if p != SET_MERGED]
@@ -555,6 +686,8 @@ def measure(replay: Replay, pulls: list[dict], since: str, until: str) -> dict:
                     except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
                         state, got = "unread", {"reason": str(e)[:300]}
             driven[state] += 1
+            if state == "conflict" and k == week:
+                leaders.update({own_name(p, *pair) for p in left})
             if state in ("unknown", "unread"):
                 reasons["replay_" + state] += 1
                 unread.append(got["reason"])
@@ -565,7 +698,11 @@ def measure(replay: Replay, pulls: list[dict], since: str, until: str) -> dict:
 
     def goal(k: int | None, kind: str) -> dict:
         return {"k": k, **(rate(0, 0, len(wanted)) if k is None else by_k[str(k)][kind]), "basis": "conditional on the judged landings"}
-    return {"G1": goal(5, "plain"), "G2": goal(20, "plain"), "G4": goal(week, "drivers"),
+    led = week is not None and by_k[str(week)]["drivers"]["judged"]  # else no leaders are known, which is not none
+    first = sorted(leaders.items(), key=lambda p: (-p[1], p[0]))[:10]
+    return {"G1": goal(5, "plain"), "G2": goal(20, "plain"), "G4": goal(week, "drivers"), **retests(replay, cells, ks, week, len(wanted)),
+            "tier2_paths": {**goal(week, "drivers"), "distinct": len(leaders) if led else None,
+                            "paths": [{"path": p, "landings": n} for p, n in first] if led else None},
             "lag": {**summary([r["lag"] for r in wanted]), "unit": "main commits between a patch's fork and its landing"},
             "window": {**window, "minutes": int(SPAN.total_seconds() / 60), "unit": "landings before a merge; the median is the week's k"},
             "replayed": {"main": replay.main, "by_k": by_k, "unread": len(unread), "unread_reasons": sorted(set(unread))[:5]}}
@@ -792,7 +929,13 @@ REPLAY_LIMITS = [
     "built_on_window patches edit only what the window added (a file it made whole, and code it moved): judged, never "
     "driver conflicts. One where the patch edited the window's lines and put its own beside them is among them. A region "
     "where the patch only put its own lines among the window's, or a doubtful one (a keel Status line both sides moved), "
-    "counts as a conflict, so G4 can read high."]
+    "counts as a conflict, so G4 can read high.",
+    "tier2_paths counts the landings of G4's k whose driver conflict names the path; one landing can count for several paths.",
+    "retest_by_state is where pinned main's rule would run a rebased push again; today a landing GitHub can merge is rebased only "
+    "when its check is red on an old main, so a clean landing it fires for mostly landed without that run. Its totals sum to the "
+    "judged plain replays.",
+    "retest_triggers lists each path that alone fires that rule for every module, and by_k the landings it fired for at each k; its "
+    "`landings` count every landing the rule fired for, a shared or declared module's included."]
 
 
 def main() -> int:
@@ -822,11 +965,12 @@ def main() -> int:
             result["replay"], result["limits"] = replay, result["limits"] + REPLAY_LIMITS
             try:  # last: a GitHub error then costs no replays, and these cost no observation
                 result.update(measured(args.repo, replay["main"], pulls, args.since, args.until))
-                failed += result["replayed"]["unread_reasons"]
+                failed += result["replayed"]["unread_reasons"] + result["retest_unread"]["reasons"]
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as e:
                 # A shallow clone's cut history, a full disk, a date that does not read.
                 failed.append(f"no landing could be measured: {str(e)[:300]}")
-                result.update({g: {"value": "unknown", "reason": failed[-1]} for g in ("G1", "G2", "G4", "lag", "window", "replayed")})
+                result.update({g: {"value": "unknown", "reason": failed[-1]} for g in (
+                    "G1", "G2", "G4", "retest_by_state", "retest_triggers", "retest_unread", "tier2_paths", "lag", "window", "replayed")})
         if args.json:
             print(json.dumps(result, indent=2))
         else:
