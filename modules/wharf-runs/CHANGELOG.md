@@ -8,6 +8,14 @@
   does not read is named and the listing exits 4. A queued job whose predecessor was cancelled or superseded is listed
   once `landed.judge` finds the work off main (`probe`, which keeps no judgement). Every text is scanned before it prints.
   Nothing moves: without `--dry-run` the verb is refused until S5 (`bin/redrive.py`, `tests/test_redrive.py`).
+- compact-no-budget (2026-12-24): a merge too large for every judge is refused in seconds, not after a minute or more.
+  `remedy.py`'s `compact()` never stopped, so both sides rewriting one 230 KB file cost over 58 s of CPU before the
+  refusal; it now takes 2.7 s at a vendor judge's 65,536 characters and 6.1 s at Claude's 151,237. The search inside
+  difflib's matcher gives difflib's own answer by bisection, so every edit and every size is as before and no merge is
+  decided otherwise; and `compact()` stops once its texts pass the widest judge's cap, so its work is bounded by the
+  cap and not by the file. Such a refusal reports the plain hunks' size. One size check over N path groups compacts at
+  most 2N + 2 times (a vendor row with a second judge ready checks twice), so a merge of many large rewritten files
+  can still take a minute.
 - sweep-repeat-reads (2026-12-24): a queue sweep asks git less than half as often, and decides the same. A judgement asked
   the merge-base of one tip and one main up to six times, each ref in a process of its own, and git where the repo's
   folder is at every entry. A merge-base is now kept for the pass by its two full shas (never a failure, a ref's name or
