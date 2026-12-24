@@ -3,7 +3,7 @@
 started. The dispatch host's sweep stamps a queued build with the time it first found it free to start
 (`arm_busy_since`) and first found its arm's breakers open (`arm_shut_since`); a hold clears both, and neither room on a
 row nor a hand-back touches them. S36 (R14, R15): past either bound that sweep draws one such build a pass again, among the
-arms some host says it would start.
+arms some host says it would start. S37: `dispatch-queue rotation redraws` counts those moves.
 
 Run by test_builder_coin.sh:
     python3 redraw_cases.py BIN
@@ -644,6 +644,47 @@ class Moves(Fixture):
         self.assertEqual(moved(), ["m2"], out)
         self.assertEqual(out.count("re-drew fleet:m2: %s unclaimed 130 min" % GPT), 1, out)
         self.assertEqual(", for any host" in out, s.entries()["m2"]["env"]["DISPATCH_ARM"].startswith("opus-high"), out)
+        to = self.coin.arm_of(s.entries()["m2"]["env"]["DISPATCH_ARM"], shape=False)["name"]
+        self.assertEqual(self.redraws("--cached"),
+                         (0, "1 arm(s) that did not start their build drawn again in 14 days; busy 1; gpt-big to %s 1\n" % to))
+
+    def redraws(self, *args):
+        """(exit, stdout) of `dispatch-queue rotation redraws ARGS`; its stderr is kept as self.err."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = self.q.main(["rotation", "redraws", *args])
+        self.err = err.getvalue()
+        return rc, out.getvalue()
+
+    def test_the_count_by_cause_and_by_arms(self):
+        good = {"from": "gpt-big", "to": "opus-high", "cause": "busy"}
+        # after the three, what no sweep wrote: no field, another shape, an arm or a cause that is not the coin's
+        drawn = [good, dict(good, cause="breakers"), dict(good, to="neon-high"), None, "gpt-big", ["gpt-big"], {},
+                 {"from": "gpt-big", "to": "opus-high"}, dict(good, to=["opus-high"]), dict(good, to=OPUS),
+                 dict(good, **{"from": "a host's words"}), dict(good, cause="room"), dict(good, cause=1)]
+        asked = []
+        self.queued(self.old())
+        self.patch(self.q, "now", lambda: NOW)
+        self.patch(self.q, "ref_moves", lambda s, sha, since=0: asked.append(since) or [{}] + [{"drawn": d} for d in drawn])
+        rc, out = self.redraws("--json")
+        self.assertEqual((rc, json.loads(out)), (0, {"days": 14, "redraws": 3, "cause": {"breakers": 1, "busy": 2}, "offline": None,
+                                                     "arms": {"gpt-big to neon-high": 1, "gpt-big to opus-high": 2}}))
+        self.assertEqual(asked, [NOW - 14 * 86400])
+        with patch.object(self.q.Fleet, "fetch", side_effect=self.q.Unreachable("no answer")):
+            rc, out = self.redraws("--json")
+        self.assertEqual((rc, json.loads(out)["redraws"], json.loads(out)["offline"]), (0, 3, "no answer"))
+        self.assertIn("this host's last fetch", self.err)
+
+    def test_a_log_that_does_not_read_is_no_zero(self):
+        self.queued(self.old())
+        with patch.object(self.q, "ref_moves", side_effect=self.q.Torn("the moves log does not list")):
+            self.assertEqual(self.redraws("--json"), (4, ""))
+        with patch.object(self.q.Fleet, "fetch", side_effect=self.q.Unreachable("no answer")), \
+                patch.object(self.q.Fleet, "cached", lambda s: None):
+            self.assertEqual(self.redraws(), (4, ""))
+        with patch.object(self.q, "home", lambda: None):
+            self.assertEqual(self.redraws(), (4, ""))
+        self.assertIn("no queue home here", self.err)
 
     def test_a_replay_after_a_claim_changes_nothing(self):
         e = self.old()

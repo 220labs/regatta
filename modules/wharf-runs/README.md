@@ -1516,6 +1516,12 @@ would start it, the draw stands until twice `redraw-busy` (4 h). A pass moves on
 claim's order that a draw can move, and none beside another re-draw. With no arm with room, or odds, a brief or a
 hosts ref that do not read, the draw stands. A move is one line of the moves log, its arms and its cause in `drawn`.
 
+`dispatch-queue rotation redraws [--json] [--cached]` counts those moves over the moves log's 14 days, by cause
+(`breakers`, `busy`) and by arms (`gpt-big to opus-high`); it exits 4 where the log does not read (queue-root-cause S37).
+plumb's `trim report` prints the count under its Scorecard, since such a build's arm is no longer a random draw. The
+other re-draws carry no `drawn` and are not counted: an owed or stranded one, the draw-override's and the owner's own
+`redraw`.
+
 A bug fix (a branch autofinish's `fix_branch` calls one: topic begins `bl-bug-`, the rule the fix's size
 cap holds it by) draws by `wharf-runs/builder-odds-fix` alone where that live limit is set, in place of
 `builder-odds` and of its size's key, neither multiplied in: with `builder-odds` at Opus only and

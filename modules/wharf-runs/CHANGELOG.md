@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- queue-root-cause S37 (2026-12-24): `dispatch-queue rotation redraws [--json] [--cached]` counts the builds the sweep drew
+  again because their arm did not start them (S36), by cause and by arms, over the moves log's 14 days. Only a move
+  between the coin's own arms for one of the two causes is counted, and a log that does not read exits 4, never a zero
+  (`tests/redraw_cases.py`).
 - landing-probe-read (2026-12-23): one failed read of the queue's home no longer costs a benched host its owed canary
   probe. The sweep read each home once before its probes; a fetch past its 30 s was logged as `canary-unread` and the
   probe waited for the next sweep, on a busy Mac an hour later. A home that did not read is now asked once more in the

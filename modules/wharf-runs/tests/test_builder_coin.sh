@@ -2119,7 +2119,7 @@ rm -f "$FXK" "$ODK"
 python3 "$(dirname "$0")/steer_cases.py" "$B" "$T" > "$T/steer.out" 2>&1; rc=$?
 cat "$T/steer.out"
 check "$rc" "0" "the steer's cases (steer_cases.py)"
-# queue-root-cause S35 and S36: how long a drawn arm has not started, and its re-draw among the arms with room
+# queue-root-cause S35 to S37: how long a drawn arm has not started, its re-draw among the arms with room, and the count
 python3 "$(dirname "$0")/redraw_cases.py" "$B" > "$T/redraw.out" 2>&1; rc=$?
 cat "$T/redraw.out"
 check "$rc" "0" "the stamps and the re-draw of an arm that has not started (redraw_cases.py)"

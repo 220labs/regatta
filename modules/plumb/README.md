@@ -100,6 +100,11 @@ unpriced provider, missing cut or missing put stays unknown, with counts beside
 each figure. The study's skipper remainder is split over all branches managed
 by that session, including branches not yet landed.
 
+Under the Scorecard, `trim report` says how many drawn arms that did not start their build the queue's sweep drew again,
+by cause and by arms (wharf-runs' `dispatch-queue rotation redraws`, the last 14 days of the whole fleet's queue, as this
+host last fetched it): those assignments are not random. A queue that does not read, or a wharf-runs without the verb, is `not read here`, never a
+zero; a confidential scope's report leaves the line out.
+
 `trim report` prints "Bug fixes by arm" (fix-odds S2, `lib/fixes.py`; `report --json` carries it under `fixes`): which
 builder fixes bugs better, from the rotation rows of each branch with one marked `fix: true`, joined to their landings as
 the builder table joins its own. A fix is one branch; the ledger keeps its runs and its landing as facts (`unit: fix`, read by no other table),

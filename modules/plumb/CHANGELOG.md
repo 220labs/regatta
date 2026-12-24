@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `trim report` says under its Scorecard how many drawn arms that did not start their build were drawn again, by cause and
+  by arms (wharf-runs' `dispatch-queue rotation redraws --cached`, this host's last fetch; queue-root-cause S37), since
+  those assignments are not random.
+  A queue that does not read, or a wharf-runs without the verb, is `not read here`, never a zero; a confidential scope's
+  report leaves the line out (`tests/trim.sh`).
 - issue-loop S35: `day_fixed` reads a closer's comment without the marker lines a topic note ends in, so a stall whose class
   moved stays `moved on`, out of the fixed share.
 - `knowledge-numbers` counts the layer's checkout by `atlas/layer`, no longer by the overlay's root; an overlay without
