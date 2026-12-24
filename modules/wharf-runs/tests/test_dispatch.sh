@@ -57,8 +57,11 @@ E2=$(days_from_now 60); EM=$((10#${E2:5:2})); ED=$((10#${E2:8:2}))
 fail() { [ -z "${QUIET:-}" ] || return 0; echo "  FAIL $1"; failed+=("$1"); fails=$((fails+1)); }
 # local check(): honours $QUIET and routes failures through fail() (kept as variant of suite.sh)
 check() { [ -z "${QUIET:-}" ] || return 0; broke check "$@" && { failed+=("broken call: $*"); fails=$((fails+1)); return; }; if [ "$1" = "$2" ]; then echo "  ok   $3"; else fail "$3: expected [$2] got [$1]"; fi; }
-has()   { [ -z "${QUIET:-}" ] || return 0; broke has "$@" && { failed+=("broken call: $*"); fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else fail "$3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fi; }
-hasnt() { [ -z "${QUIET:-}" ] || return 0; broke hasnt "$@" && { failed+=("broken call: $*"); fails=$((fails+1)); return; }; if [ ! -f "$1" ]; then fail "$3: no file $1 to read"; elif grep -qF -- "$2" "$1"; then fail "$3: unexpected [$2]"; sed 's/^/         | /' "$1" | head -20; else echo "  ok   $3"; fi; }
+# a miss prints the log's head and its end: a crash's last lines name the exception (nightly-red-1220 read one without them)
+shown() { sed 's/^/         | /' "$1" | awk 'NR <= 20 { print; next } { t[NR % 20] = $0 }
+  END { if (NR > 40) print "         | ..."; for (i = (NR > 40 ? NR - 19 : 21); i <= NR; i++) print t[i % 20] }'; }
+has()   { [ -z "${QUIET:-}" ] || return 0; broke has "$@" && { failed+=("broken call: $*"); fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else fail "$3: missing [$2]"; shown "$1"; fi; }
+hasnt() { [ -z "${QUIET:-}" ] || return 0; broke hasnt "$@" && { failed+=("broken call: $*"); fails=$((fails+1)); return; }; if [ ! -f "$1" ]; then fail "$3: no file $1 to read"; elif grep -qF -- "$2" "$1"; then fail "$3: unexpected [$2]"; shown "$1"; else echo "  ok   $3"; fi; }
 # Parts (ci-parallel, dispatch-split, 2026-11-22): this suite is one sequential narrative of about 2,000 assertions, and
 # it ran 1,098 s of the PR check's Linux share on one runner. TEST_DISPATCH_PART=k/n (n from 1 to 4; unset: the whole
 # suite, exactly as before) runs part k of n, and check.sh's shards dispatch-1 to dispatch-4 run the four parts as jobs
@@ -2384,6 +2387,31 @@ print(m.run_max_s({"max_h": "16"}), m.run_max_s({"max_h": 8}), m.run_max_s({}) =
 PY2
 check "$(python3 "$T/maxs.py" "$B/dispatch-rc")" "57600.0 28800.0 True True True True True DISPATCH_FINISH_MAX_H DISPATCH_MAX_H" \
   "  the watcher reads a record's max_h; one from before it, or a word that is no finite count of hours, is DISPATCH_MAX_H's"
+
+# nightly-red-1220: one process anywhere whose arguments are not UTF-8 ended the watcher at the cap, its run left going.
+# A stand-in ps, as Linux's own prints such a byte as "?" and would pass either way; the check's pid is one no process can
+# have, as checks_on skips its own
+mkdir -p "$T/oddps" "$T/oddwt"
+cat > "$T/oddps/ps" <<'SH'
+#!/bin/sh
+[ "$1 $2" = "-A -o" ] || { echo "stand-in ps: unexpected arguments: $*" >&2; exit 2; }
+case "$3" in
+  pid=,command=) printf '4243 python3 odd-\377-arg\n99999999 /bin/sh /x/bin/check %s --out /x/out\n' "$ODD_WT" ;;
+  pid=,ppid=,stat=,etime=,command=) printf '4243 4241 S 00:01 python3 odd-\377-arg\n' ;;
+  *) echo "stand-in ps: unexpected columns: $3" >&2; exit 2 ;;
+esac
+SH
+chmod +x "$T/oddps/ps"
+cat > "$T/oddps.py" <<'PY2'
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+sp = spec_from_loader("drc", SourceFileLoader("drc", sys.argv[1])); m = module_from_spec(sp); sp.loader.exec_module(m)
+print(m.cut_at_cap({"wt": sys.argv[2]}), m.checks_on(sys.argv[2], strict=True)[0]["pid"], len(m.descendants(4241)))
+PY2
+odd=$(PATH="$T/oddps:$PATH" ODD_WT="$T/oddwt" python3 "$T/oddps.py" "$B/dispatch-rc" "$T/oddwt" 2>&1 | tail -1)
+check "$odd" "{'checks': [{'pid': 99999999, 'out': '/x/out'}]} 99999999 1" \
+  "a process whose arguments are not UTF-8: the cap still finds the run's check, and the log its processes"
 
 # orphan-check-slot, 2026-12-01: at a session's end its own nohup'd check (its --out in the session's scratch folder) is stopped,
 # by pid; a check on the same worktree whose --out is another session's is left running
@@ -6251,7 +6279,9 @@ check "$(wc -l < "$T/owed-calls" | tr -d ' ')" "1" "  no marker: the next start 
 : > "$T/owed-cache/claim-owed"; bash "$T/owed.sh" "$T/owed-cache" "$T/owed-q" 1 > /dev/null 2>&1
 check "$(wc -l < "$T/owed-calls" | tr -d ' '):$([ -e "$T/owed-cache/claim-owed" ] && echo kept)" "1:kept" "  a probe owes nothing and leaves the marker"
 for road in run_headless run_rc run_vendor; do
-  check "$(sed -n "/^$road() {/,/^}\$/p" "$B/dispatch" | grep -oE '^  (queue_started|owed_claim)$' | tr -d ' ' | tr '\n' ' ')" "queue_started owed_claim " \
+  owed_pat="/^$road() {/,/^}\$/p"   # a variable: bash 3.2 brace-expands {a,b} in "$(…)" (traps-portable)
+  owed_seq=$(sed -n "$owed_pat" "$B/dispatch" | grep -oE '^  (queue_started|owed_claim)$' | tr -d ' ' | tr '\n' ' ')
+  check "$owed_seq" "queue_started owed_claim " \
     "  $road claims the owed slot right after its record's queue_started"
 done
 

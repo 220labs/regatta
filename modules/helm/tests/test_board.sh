@@ -3891,18 +3891,21 @@ if len(sys.argv) > 5:   # S11's G8 night and S6's views, pages of their own (fra
 if len(sys.argv) > 6:
     s6p = h.board_page(json.load(open(sys.argv[6])), "Helm · board").replace("<head>", "<head><script>" + STUB + "</script>", 1)
     (work / "board-s6.html").write_text(s6p.replace("</body>", "<script>" + Path(sys.argv[4]).read_text() + "</script></body>", 1), encoding="utf-8")
-# one Chrome run per theme (reconcile with g8 and r2 when full): seven frames in one run shared keel's 20 s of
-# virtual time, and at load 23-31 only the first frame posted before the wrapper gave up (S12's check, 2026-11-04);
-# three or four frames took about 4 s of it. 921 is the tab bar's row at its tightest: just past the 920 px stack,
-# inside spacesheep's reserves (?sheep=1)
-groups = [[(w, th, "%d-%s" % (w, th)) for w in (1440, 921, 720, 390)] + ([(1440, "light", "reconcile")] if th == "light" and len(sys.argv) <= 5 else []) for th in ("light", "dark")]
+# one shell, Decide or S6 frame per Chrome run: the frames of a run share its page's clock (the 18 s deadline below), and that
+# clock runs on while they work. Four shell frames took 8 s of it on one idle Linux core; at seven times the load none of
+# the four posted and one of a pair did, and the 2026-12-20 Mac nightly lost 390-light so (nightly-red-1220; seven frames in
+# one run starved before, S12's check, 2026-11-04). Three Decide frames took as much, and two of them posted nothing under
+# load; three S6 frames came within 3 s of the deadline. 921 is the tab bar's row at its tightest: just past the 920 px stack, inside spacesheep's reserves (?sheep=1)
+groups = [[(w, th, "%d-%s" % (w, th))] for th in ("light", "dark") for w in (1440, 921, 720, 390)]
+if len(sys.argv) <= 5:
+    groups.append([(1440, "light", "reconcile")])
 if len(sys.argv) > 5:   # S11's Decide frames, reconcile + the G8 night + round 2's, and S6's frames
-    groups += [[(1440, "light", "decide"), (720, "dark", "decide720"), (390, "dark", "decide390")],
+    groups += [[(1440, "light", "decide")], [(720, "dark", "decide720")], [(390, "dark", "decide390")],
                [(1440, "light", "reconcile"), (1440, "light", "g8"), (1440, "light", "r2")]]
 if len(sys.argv) > 6:
-    groups += [[(1440, "light", "s6"), (720, "dark", "s6-720"), (390, "dark", "s6-390")]]
+    groups += [[(1440, "light", "s6")], [(720, "dark", "s6-720")], [(390, "dark", "s6-390")]]
 groups += [[(1440, "light", "sets"), (390, "dark", "sets390"), (390, "night", "sets-night")]]
-got = []
+got, hung = [], 0   # hung: the runs in a row that never came back
 for gi, runs in enumerate(groups):
     frames = "".join('<iframe style="width:%dpx;height:900px;border:0" src="%s?selftest=%s&theme=%s%s%s"></iframe>' % (
                      w, "board-g8.html" if lab == "g8" else "board-s6.html" if lab.startswith("s6") else "board.html", lab, th,
@@ -3919,10 +3922,14 @@ for gi, runs in enumerate(groups):
     try:
         reads = k.chrome_results(chrome, wrap, work, "frames%d" % gi, timeout=int(os.environ.get("HELM_BOARD_CHROME_S") or 150), flags=["--window-size=1500,1000"])
         got += reads or [{"ok": False, "name": "headless Chrome wrote no reads for " + ", ".join(labels), "got": ""}]
+        hung = 0
     except Exception as e:   # keel's Stop: Chrome never returned
         # keel's ui_check reads a Chrome that never finished as skipped (no window server for this session)
         print(("SKIP " if "did not finish in" in str(e) else "FAIL ") + "headless Chrome: %s" % e)
-        # Keep every earlier read: a timeout of the next theme cannot erase a failing first theme.
+        # Keep every earlier read: a later run's timeout cannot erase an earlier frame's failure.
+        hung = hung + 1 if "did not finish in" in str(e) else 0
+        if hung == 2:
+            break   # one may be a slow start; after two in a row each later run would wait its 150 s too
 for r in got or []:
     print(("ok   " if r["ok"] else "FAIL ") + r["name"] + ("" if r["ok"] else ": " + r["got"][:300]))
 PY
@@ -3932,13 +3939,13 @@ from types import SimpleNamespace
 sys.path.insert(0, sys.argv[1])
 import helm_render as h
 args = sys.argv[:]
-def run(first):
-    calls = []
+def run(*answers):   # what each Chrome run gives, in order: its reads, or None and every run past the last, a hang
+    left = list(answers)
     def results(*args, **kw):
-        calls.append(1)
-        if len(calls) == 1:
-            return first
-        raise RuntimeError("Chrome did not finish in 1 s")
+        reads = left.pop(0) if left else None
+        if reads is None:
+            raise RuntimeError("Chrome did not finish in 1 s")
+        return reads
     h._KEEL[:] = [SimpleNamespace(chrome_path=lambda: "fake-chrome", chrome_results=results)]
     h.board_page = lambda *_: "<head></head><body></body>"
     os.environ["HELM_BOARD_ANY_OS"] = "1"
@@ -3951,15 +3958,20 @@ out = run([{"ok": False, "name": "light assertion", "got": "bad layout"}])
 assert "FAIL light assertion: bad layout" in out and "SKIP headless Chrome" in out, out
 out = run([])
 assert "FAIL headless Chrome wrote no reads for 1440-light" in out and "SKIP headless Chrome" in out, out
+assert out.count("SKIP headless Chrome") == 2, out   # two hangs in a row, and no other run is started
+out = run()
+assert out.count("SKIP headless Chrome") == 2 and "FAIL" not in out, out
+out = run(None, [{"ok": False, "name": "after a slow start", "got": "x"}], None, [{"ok": True, "name": "later", "got": ""}])
+assert "FAIL after a slow start: x" in out and "ok   later" in out and out.count("SKIP headless Chrome") == 4, out
 print("PASS")
 PY
 check "$(python3 "$T/frame_failure.py" "$B" "$T/frames.py" "$T/state.json" "$T/fake-frames" "$TD/board_selftest.js" 2>&1)" "PASS" \
-  "a later Chrome timeout preserves a light-theme assertion failure or missing reads"
+  "a later Chrome timeout preserves an earlier frame's failure or missing reads; two hangs in a row stop the loop, one does not"
 python3 "$T/frames.py" "$B" "$T/state.json" "$T/frames" "$TD/board_selftest.js" "$T/state-g8.json" "$T/state-s6.json" > "$T/frames.out" 2>&1 || { echo "  FAIL the browser harness exited with an error"; fails=$((fails+1)); }
 sed 's/^/  /' "$T/frames.out"
 n=$(grep -c '^FAIL' "$T/frames.out"); fails=$((fails+n))
-grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1115" \
-  "every frame posted every read (96 per shell frame at 1440 and 921; 95 at 720, where the strip drops the host; 89 at 390, where Ships folds no row and draws no axis; 28 for the reconcile; 64 per Decide frame; 4 for G8; 19 for round 2's; 26 per S6 frame; 14 per pick-any frame)"
+grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1121" \
+  "every frame posted every read (96 per shell frame at 1440 and 921; 95 at 720, where the strip drops the host; 89 at 390, where Ships folds no row and draws no axis; 28 for the reconcile; 64 per Decide frame; 4 for G8; 19 for round 2's; 28 per S6 frame; 14 per pick-any frame)"
 
 # report-truth (2026-11-25): the Reports days count every answer written into a doc in git (the owner's letter, a yolo
 # take, never a fenced doc's), every step a Course doc stamps done in the window, and plumb's usage rows for spend (a

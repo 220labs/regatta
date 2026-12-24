@@ -5,6 +5,11 @@
 - keel-table-options S3 (2026-12-23): the denial an unattended run gets for `AskUserQuestion` asks for the D-item's
   options as `- A — …` bullets, the trade-offs table under them. Cases: `ask relay` refuses an open item whose options
   are only a table's rows, and still relays a bulleted item beside an answered one.
+- nightly-red-1220 (2026-12-24): `tests/test_board.sh` loads each shell, Decide and S6 frame in a Chrome run of its
+  own. Four shell frames shared one page's 18 s deadline, and on a loaded Mac the last of them posted nothing; three Decide
+  frames did the same under load. After two runs in a row that never come back, no other is started. The Mac's count of
+  frame reads is 1121 now: the day report's two newest reads (S20's and S22's) had not been added to it.
+
 - queue-root-cause S28: `bin/tug_score.py` scores the tug's dry week. `score()` takes the dated predictions, the queue's
   moves log and the pass log, and gives one result per decision, the counts and a verdict (`pass`, `fail`, `repeat` or
   `unread`). A repeated prediction never moves its deadline, a deadline still open at the week's end is counted and not

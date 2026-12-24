@@ -665,7 +665,7 @@ def descendants(pid):
     it — what the build Mac's hangs of 2026-10-15 could not show after the fact."""
     try:
         out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat=,etime=,command="],
-                             capture_output=True, text=True, timeout=10).stdout
+                             capture_output=True, text=True, errors="replace", timeout=10).stdout   # as checks_on reads it
     except (OSError, subprocess.TimeoutExpired):
         return []
     rows = [l.split(None, 4) for l in out.splitlines()]
@@ -4944,7 +4944,9 @@ def checks_on(wt, strict=False):
         return []
     want = os.path.realpath(wt)
     try:
-        r = subprocess.run(["ps", "-A", "-o", "pid=,command="], capture_output=True, text=True, timeout=10)
+        # errors="replace": any process's argument that is not UTF-8 raised UnicodeDecodeError, and the watcher that asked at
+        # its run's cap died with the run still going (inferred from a cut log, nightly-red-1220; Linux's ps prints such a byte as "?")
+        r = subprocess.run(["ps", "-A", "-o", "pid=,command="], capture_output=True, text=True, errors="replace", timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         if strict:
             raise
