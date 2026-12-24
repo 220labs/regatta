@@ -467,6 +467,7 @@ cat > "$T/dispatch-start" <<EOF
 #!/bin/bash
 printf '%s\n' "\$@" > "$T/start.args"
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.consume_finish_pick(target="dispatch"))' "$B/../../regatta/hooks" > "$T/start.receipt"
+printf '%s\n' "\$DISPATCH_ATTEMPT" > "$T/start.attempt"
 sid=; prev=; for a in "\$@"; do [ "\$prev" = --session-id ] && sid=\$a; prev=\$a; done
 echo "== claude 4242, session \$sid, screen s, name \"finish-e\""
 EOF
@@ -510,6 +511,13 @@ export ACCOUNTS_FILE="$T/no-accounts.json"
 rm -f "$(cfg_own lighthouse/week-max-finish)"
 check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("queue"), d.get("from"), d.get("tip"))' "$GE/claude/autofinish.json")" \
   "fleet:repo--e laptop $TE" "  its state there names the queue entry, the putting host and the tip"
+check "$(python3 - "$HL/Logs/claude-weekly/attempts.jsonl" "$T/start.attempt" "$TE" <<'PY'
+import json, sys
+rows, given = [json.loads(x) for x in open(sys.argv[1])], json.load(open(sys.argv[2]))
+rows = [r for r in rows if r["attempt"] == given["attempt"]]
+print(rows[0]["event"], *(rows[0].get(k) for k in ("kind", "store", "actor", "by")), "tip" in rows[0], given["tip"] == sys.argv[3])
+PY
+)" "attempt finish fleet tick tick False True" "  its try opened at the claim, and dispatch was handed it (queue-root-cause S33)"
 check "$(ls "$JD" | grep -c "$JE")" "0" "  its one-shot plist gone: a login never fires it again"
 # a stale job (its entry gone) starts nothing
 python3 "$QB" cancel --repo "$T/repo" --branch "$BR-e" "${QB2[@]}" > /dev/null

@@ -18390,14 +18390,15 @@ def start_job(ctx, store, key, e, label):
 
 
 def failed_receipt(qid, e, h, code):
-    """The receipts of a claimed build whose job never loaded, so no dispatch of its own writes them (attempts.py,
-    queue-root-cause S18). A finish's are autofinish-run's. Never raises."""
-    if e.get("kind") == FINISH:
-        return
+    """The receipts of a claimed build or finish whose job never loaded, so nothing of its own writes them (attempts.py,
+    queue-root-cause S18, S33). Never raises."""
     try:
         att = common.load_source("attempts", str(HERE / "attempts.py"))
-        kind = "remedy" if _as_dict(e.get("env")).get("DISPATCH_REMEDY") else "build" if entry_provider(e) == "claude" else "vendor"
-        att.close(str(logdir()), att.start(str(logdir()), str(repo_path(e["repo"])), e["branch"], kind, qid, e, env={}),
+        land = e.get("kind") == FINISH
+        kind = "finish" if land else "remedy" if _as_dict(e.get("env")).get("DISPATCH_REMEDY") else \
+            "build" if entry_provider(e) == "claude" else "vendor"
+        by = (e.get("actor") or finish_actor(e.get("finish"), e)) if land else ""
+        att.close(str(logdir()), att.start(str(logdir()), str(repo_path(e["repo"])), e["branch"], kind, qid, e, env={}, by=by),
                   cls="host", code=code)
     except Exception as x:  # cq: broad-except a receipt costs no claim
         event("receipt-failed", key=qid, host=h, why="%s: %s" % (type(x).__name__, x))

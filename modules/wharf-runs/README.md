@@ -619,15 +619,17 @@ run on files each new finding once, in one `queue-audit` logbook issue (a second
 store or a guarded repo). It judges only the days every host still keeps in the log, and an entry from before the
 ledger, which never carried a proof, is listed as `LEGACY` and never fails it.
 
-Each try to start a build leaves receipts (`bin/attempts.py`; queue-root-cause S18): `attempts.jsonl`, beside the run logs
+Each try to start a build or a landing leaves receipts (`bin/attempts.py`; queue-root-cause S18, S33): `attempts.jsonl`, beside the run logs
 and `queue.jsonl` of the login that made the try, takes one JSON line an event, every scope's in the one file (`store` says
 which). `attempt` opens a try under an id of its own, `confirmed` says its session was seen to take its prompt or its
 vendor's CLI to be handed one, and one last line closes it: `ended` for a run that ran (its outcome, gate and end commit
 are the queue's own words for that end), `failed` for a try that never ran (`refused`, `detach`, `unstart` or
 `not-launched`). A try with no last line is unknown, never a failure. A line names the repo, branch, kind, store, actor,
 start commit and, for a claim, its job and lease; what was not known then is left out, as the start commit is before the
-run has its worktree. A count of starts reads `confirmed`, never the run log's text, a claim or a detach. A landing has no
-receipts yet (S33). They are records alone: nothing is decided by them.
+run has its worktree. A count of starts reads `confirmed`, never the run log's text, a claim or a detach. A landing's
+lines are `autofinish-run`'s: `kind` is `finish`, or `yard` for one with no session, and `by` is who started it. A claimed
+one opens at its claim, a direct one with its run record, so what its caller refused before that is no try. Where a run
+ended at another commit than it started from, `end_tip` differs from `tip`. Receipts are records alone: nothing is decided by them.
 
 The dead fleet entry is put again once: the host that ended it keeps its snapshot (the queue cache's `dead.json`)
 and, at its sweep a sweep later, puts it with a new id and `reputs` 1, under the queue's compare-and-swap into

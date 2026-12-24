@@ -750,6 +750,8 @@ OPTIONAL_KEYS += ("pre_size",)
 # queue_entry_tip (answer-road-redo S8): the queue entry's own tip where this run started past it, at the tip of the
 # answers committed since: the queue finds the run by it (dispatch-queue's run_entry_tip)
 OPTIONAL_KEYS += ("queue_entry_tip",)
+# attempt (queue-root-cause S33): the try this run is, as attempts.py's start gave it, which its end's receipt is written from
+OPTIONAL_KEYS += ("attempt",)
 LAND_BY = ("yolo", "dnd")   # the mode launches (skipper-modes S3b): `--by` names the mode, plan.json decides
 PERSON_BY = ("override", "typed")   # a person's own launch: mode ask does not hold it (landing())
 MERGE_BY = PERSON_BY + ("ship",)   # whose yes --merge may carry: a person's, or the keel's for a ship (the header)
@@ -1068,6 +1070,56 @@ def log(line):
     os.makedirs(LOGS, exist_ok=True)
     with open(os.path.join(LOGS, "autofinish-%s.log" % log_day()), "a") as f:
         f.write(line.rstrip("\n") + "\n")
+
+
+# ---- the receipts of a landing's tries (attempts.py's header; queue-root-cause S33). None of these ever raises or stops a landing.
+
+def try_open(args, repo, branch, t=None, kind="finish"):
+    """Open a landing's try as `args.attempt`: a claimed one's from its entry (`args.queue_entry`), a direct one's from
+    its caller. An entry that did not read names no initiator."""
+    args.attempt = None
+    try:
+        entry = getattr(args, "queue_entry", None) or {}
+        who = initiator(t, args) if entry or not args.queue else ""
+        args.attempt = common.load_source("attempts", os.path.join(HERE, "attempts.py")).start(
+            LOGS, repo, branch, kind, args.queue or "", entry, actor=who, tip=t.tip if t else "", by=who)
+    except Exception as x:   # cq: broad-except a receipt costs no landing
+        print("autofinish-run: attempt receipt not written (%s: %s)" % (type(x).__name__, x), file=sys.stderr)
+
+
+def try_ran(t, sid):
+    """The yard's first `pr` call started: its try's `confirmed`, once (a session's is its watcher's)."""
+    try:
+        common.load_source("attempts", os.path.join(HERE, "attempts.py")).confirm(
+            {"attempt": getattr(t, "yard_attempt", None), "session": sid, "log": os.path.join(LOGS, "yard")})
+    except Exception as x:   # cq: broad-except a receipt costs no landing
+        print("autofinish-run: attempt receipt not written (%s: %s)" % (type(x).__name__, x), file=sys.stderr)
+
+
+def try_end(a, failed="", outcome="", gate="", tip="", wt="", ended=None):
+    """Close the try A, once (attempts.py's close_landing). FAILED: how it failed where nothing ran, "" where that is not
+    known. OUTCOME, GATE and TIP: its end by this file's own record, a launched or stopped one the proof it ran, as only a
+    reply reads so. WT: where nothing ran, the worktree whose branch says where it stands."""
+    if not a or a.get("closed"):
+        return
+    try:
+        att = common.load_source("attempts", os.path.join(HERE, "attempts.py"))
+        runs = [r for _, r in run_records(a["session"])] if a.get("session") else []
+        at = datetime.datetime.fromisoformat(ended).timestamp() if ended else None
+        replied = outcome == "stopped" and gate != "error" or outcome in common.LAUNCHED_OUTCOMES
+        ran = next((r.get("started") for r in runs if r.get("started")), None) if replied else None
+        att.close_landing(LOGS, a, runs, failed, outcome, gate or "", tip or att.end_tip({}, {}, wt, a.get("branch")) or "",
+                          ran=ran, t=at)
+    except Exception as x:   # cq: broad-except a receipt costs no landing
+        print("autofinish-run: attempt receipt not written (%s: %s)" % (type(x).__name__, x), file=sys.stderr)
+
+
+def never_ran(outcome, gate, why):
+    """The receipt's word for a start whose session never ran, "" for one that may have: dispatch never saw it take its
+    prompt, its waiter ended first (WHY), or dispatch refused it."""
+    if outcome != "never-started":
+        return ""
+    return "unstart" if gate == "never-started" else "not-launched" if why else "refused"
 
 
 def run_records(sid, strict=False):
@@ -5636,7 +5688,10 @@ def wait_for_end(t, st, cmd):
     p = None
     try:
         print("%s autofinish-run: bundle %s" % (now_iso(), write_bundle(t, st)), flush=True)
-        with common.finish_pick_env(start_env(t), target="dispatch") as (env, fds):
+        senv = start_env(t)
+        if st.get("attempt"):   # its run's record carries it, so the watcher confirms it (dispatch's land_att)
+            senv["DISPATCH_ATTEMPT"] = json.dumps(st["attempt"])
+        with common.finish_pick_env(senv, target="dispatch") as (env, fds):
             p = subprocess.Popen(cmd, env=env, pass_fds=fds)
         rc = p.wait()
     except BaseException as e:  # SystemExit from SIGTERM included: the finally below is the point
@@ -5675,6 +5730,9 @@ def wait_for_end(t, st, cmd):
                 traceback.print_exc()
             log("%s run %s %s error session=%s — %s" % (now_iso(), t.repo, t.branch, sid[:8],
                                                          "the outcome could not be recorded; " + "; ".join(notes)))
+            # unless record() closed it first; ST holds the end record() reached, or the one written just above
+            out, gate = st.get("outcome") or "stopped", st.get("gate") if st.get("outcome") else "error"
+            try_end(st.get("attempt"), never_ran(out, gate, why), out, gate, end_tip)
         try:
             stored_end(t, st)
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -5966,10 +6024,8 @@ def record(t, st, log_from, rc, why, notes, *, end_tip=None, held=None):
     # /autofinish's marker has done its job once a run ended: left behind, a `now` marker would
     # have the Stop hook judge the branch again at every later turn's end (E3's note)
     if gate not in REFUSED_GATES:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(os.path.join(t.state_dir, common.AUTOFINISH_OVERRIDE))
-        except OSError:
-            pass
         # the yes at the brief (S7) is used up the same way: left behind it would lift `autofinish: off`
         # and the gates for every later tip of this branch, or a recreated one (landing review, finding 7);
         # a chain relaunch keeps `--by brief` in its own record and needs no brief
@@ -5996,6 +6052,7 @@ def record(t, st, log_from, rc, why, notes, *, end_tip=None, held=None):
             f.write(line + "\n")
     finished_word(st, outcome, gate, pr, line if gate not in REFUSED_GATES else None, fault=host_fault(t, sid, outcome, gate, lines),
                   actor="sweep" if getattr(t, "buried", False) else "session", end_tip=end_tip)
+    try_end(st.get("attempt"), never_ran(outcome, gate, why), outcome, gate, end_tip, ended=ended)   # after the queue's word: it reads it
     try:
         fenced = rotation_row(t, st, outcome, gate, pr) if gate not in REFUSED_GATES else None
     except Exception as e:  # noqa: BLE001 — a lost row is said, never a lost record
@@ -6240,6 +6297,9 @@ def bury(t, why):
             with open(os.path.join(t.common, "claude", RECORD), "a") as f:
                 f.write(died_line + "\n")
             finished_word(st, DIED, None, pr, died_line, actor="sweep", end_tip=end_tip)
+        # a session nobody saw run may have, so its try stays unknown; a yard marks its record before its first `pr` call
+        idle = st.get("by") == YARD and not (st.get("pr_began") or st.get("pr"))
+        try_end(st.get("attempt"), "not-launched" if idle else "", DIED, "yard-died" if idle else "", end_tip, ended=st["ended"])
         try:
             fenced = rotation_row(t, st, DIED, None, pr)
         except Exception as e:  # noqa: BLE001 — a lost row is said, never a lost record
@@ -7387,9 +7447,9 @@ def raise_queued(t, args):
     return 0
 
 
-def hand_back_unread(qid, claim, rc, out, err):
+def hand_back_unread(qid, claim, rc, out, err, attempt=None):
     """Hand QID back when its claim word (`mine`, or the yard's `started` or `unstart`) could not tell: RC 4 (its write went unanswered
-    or lost the lease at every ask) or 5 (its bound or a crash). Exit 0, the hand-back said."""
+    or lost the lease at every ask) or 5 (its bound or a crash). ATTEMPT, its try, ends with it. Exit 0, the hand-back said."""
     # queue-claim-finish-mine (2026-11-26) and queue-fire-race (2026-12-15): the claim may still be this job's, so it
     # goes back queued by its own conditional word, held for this Mac's next claim and any host's (dispatch's
     # claim_back), never read as stale and left `claimed` with no run until the sweep's stall. A word that lost the
@@ -7401,9 +7461,11 @@ def hand_back_unread(qid, claim, rc, out, err):
     contended = CONTENDED_HEAD in (out or "")
     said = (CONTENDED_HEAD + " … " + said[-(160 - len(CONTENDED_HEAD) - 3):]) if contended else said[-160:]
     why = "the queue did not authorize %s (%s); the next step waits for a run to end" % (qid, said)
+    code = "queue-contended" if contended else "queue-unread"
     brc, bout, berr = queue_word("refused", qid, *claim, "--why", why[:300], "--start-held",
-                                 "--cls", "wait", "--code", "queue-contended" if contended else "queue-unread",
+                                 "--cls", "wait", "--code", code,
                                  *(("--contended",) if contended else ()))
+    try_end(attempt, "refused", "handed-back", code)
     if brc == 0 and ": queued" in bout:
         print("queued again: %s — claimable at this Mac's next claim, and by any host with room (dispatch --queue)" % why)
     else:
@@ -7430,9 +7492,11 @@ def queued_main(argv):
     if not label:
         print("autofinish-run queued: the claim's launchd job's verb (DISPATCH_LABEL unset)", file=sys.stderr)
         return 2
+    args = argparse.Namespace(queue=a.qid, by="sweep")   # what try_open reads, until the start's own below
     rc, out, err = queue_word("mine", a.qid, "--label", label, "--json")
     if rc in (4, 5):
-        return hand_back_unread(a.qid, ["--label", label], rc, out, err)
+        try_open(args, os.path.realpath(a.repo), a.branch)
+        return hand_back_unread(a.qid, ["--label", label], rc, out, err, args.attempt)
     if rc:
         print("== a stale queue job: %s is not this job's claim now (%s); not running" % (a.qid, (out or err or "exit %d" % rc)[-200:]))
         queue_word("unreserve", a.qid, "--label", label)
@@ -7443,6 +7507,9 @@ def queued_main(argv):
         e = {}
     f, tip = e.get("finish") or {}, str(e.get("tip") or "")
     repo = os.path.realpath(a.repo)
+    # the claim is this job's: its try, whatever stops it from here (queue-root-cause S33)
+    args.by, args.entry_actor, args.queue_entry = f.get("by") or "sweep", e.get("actor"), e
+    try_open(args, repo, a.branch)
 
     def back(word, why, cls=None, code=None, wait_s=0):
         # CLS and CODE name a refusal's class for the ledger's settle (S4); a classless one reads `unknown`, which
@@ -7457,6 +7524,7 @@ def queued_main(argv):
             if verdict == "landed":
                 print("== %s; already landed (%s)" % (why, proof))
                 queue_word("landed", a.qid, "--label", label, "--why", "%s; %s" % (why, proof))
+                try_end(args.attempt, "not-launched", "handed-back", "landed")
                 return 0
             why += "; not proved landed (%s)" % proof
         print("FAILED: %s; %s" % (why, "handed back to the queue" if word == "refused" else "not running"))
@@ -7472,6 +7540,10 @@ def queued_main(argv):
             qrc, qout, qerr = res if isinstance(res, tuple) and len(res) == 3 else (None, "", "")
             said = (str(qout or qerr or "").strip().splitlines() or ["queue exit %s" % qrc])[-1]
             print("== handed back (%s): %s" % (code, said[:200]))
+        try_end(args.attempt, "not-launched" if code == "crash" else "refused", "handed-back",
+                code or ("refused-for-good" if word == "failed" else REFUSED),
+                # a worktree behind the queued tip says where it stood before this claim, never where a run left the branch
+                wt="" if getattr(args, "stale_to", None) else getattr(args, "worktree", ""))
         return 0
     if e.get("branch") != a.branch or not tip:
         return back("failed", "the job's branch %s is not its entry's (%s)" % (a.branch, e.get("branch")))
@@ -7561,7 +7633,10 @@ def queued_main(argv):
                 bury(here, died)
     except Exception:   # noqa: BLE001 — the start's own refusal judges what is left
         traceback.print_exc()
+    if args.attempt:
+        args.attempt["tip"] = tip   # its worktree stands: the commit it starts from
     args = argparse.Namespace(
+        attempt=args.attempt, queue_entry=e,
         worktree=wt, rule=f.get("rule") or "C", by=f.get("by") or "sweep", merge=bool(f.get("merge")),
         hold=bool(f.get("hold")), digest=f.get("digest") or None, session=own, on="here",
         why_session=e.get("by"),   # reporting provenance survives a peer claim; lock ownership remains local
@@ -12447,6 +12522,7 @@ def yard_tool(t, sid, *argv):
     try:
         _yard_pr_mark(t, sid, pgid=p.pid)   # the group first: reading its start can take seconds
         _yard_pr_mark(t, sid, pgid=p.pid, proc_start=_proc_start(p.pid))
+        try_ran(t, sid)
         end = time.time() + limit
         while True:
             try:
@@ -12550,7 +12626,18 @@ def _yard_take_back(t, args, sid, claim, why, before, taken):
         return None
     print("%s; the yard's take-back was not confirmed (%s); /finish was not started" % (why, err or out or rc))
     touch_lock(t)
-    return hand_back_unread(args.queue, claim, rc, "\n".join(x for x in (out, said) if x), err)
+    return hand_back_unread(args.queue, claim, rc, "\n".join(x for x in (out, said) if x), err, getattr(args, "attempt", None))
+
+
+def run_try(t, args, st, kind):
+    """The run ST's try, in its record: the claim's, or a direct landing's, which opens here."""
+    if not getattr(args, "attempt", None) or args.attempt.get("closed"):
+        args.attempt = None
+        if not args.queue:
+            try_open(args, t.primary, t.branch, t, kind)
+    if args.attempt:
+        args.attempt.update(kind=kind, tip=t.tip, session=st["session"])
+        st["attempt"] = args.attempt
 
 
 def yard_try(t, args, hold):
@@ -12606,9 +12693,11 @@ def yard_try(t, args, hold):
         rc, out, err = queue_word_held(t, "started", args.queue, "--session", sid, "--keep-slot", *past, *claim)
         if rc in (4, 5):   # it could not tell, or lost the lease to other hosts' writes: no refusal of this host's
             touch_lock(t)
-            return hand_back_unread(args.queue, claim, rc, out, err)
+            return hand_back_unread(args.queue, claim, rc, out, err, getattr(args, "attempt", None))
         if rc:
             return refuse(t, args, "the queue did not authorize the yard's start (%s)" % (err or out or rc))
+    run_try(t, args, st, YARD)
+    t.yard_attempt = args.attempt
     write_state(t, st)
     with contextlib.suppress(OSError):   # a line lost to a full disk leaves no unended record a sweep would bury
         log("%s run %s %s started session=%s tip=%s rule=%s by=%s account=- actor=session — %s: %s" % (
@@ -12659,6 +12748,10 @@ def yard_try(t, args, hold):
             # the start judged and read origin at the old tip; origin holds the restacked head (remote_heads read it),
             # so enqueue's and judged_stop's tip checks follow it, never a TipMoved on the yard's own move (fix round 2)
             t.tip = t.judged = t.origin_tip = move_to
+        # the yard's try ends here, and /finish's is its own: the claim's opens now, a direct one with its record (start_here)
+        try_end(args.attempt, "not-launched", "handed-back", "yard-declined", move_to or st.get("stop_head") or t.tip)
+        if args.queue:
+            try_open(args, t.primary, t.branch, t)
         t.deadline, t.reserve = time.time() + getattr(t, "budget", SEND_BUDGET), budget[1]
         touch_lock(t)
         print("autofinish-run: the yard hands %s to /finish — %s" % (t.branch, why), file=sys.stderr)
@@ -12834,6 +12927,7 @@ def yard_record(t, st, first):
     # where the yard left origin: its start before it readied the pull request, else only the head it read back
     end = st.get("end_tip") or st.get("stop_head") or (None if st.get("ready_head") else t.tip)
     finished_word(st, st["outcome"], st.get("gate"), st.get("pr"), line, end_tip=end)
+    try_end(st.get("attempt"), "" if st.get("pr") else "not-launched", st["outcome"], st.get("gate"), end, ended=st["ended"])
 
 
 def start(t, args):
@@ -13265,6 +13359,7 @@ def start_here(t, args, prev, by, via):
             st.update(queue_job_id=args.queue_job_id, queue_lease_n=args.queue_lease_n)
         if getattr(args, "queue_entry_tip", None):
             st["queue_entry_tip"] = args.queue_entry_tip
+        run_try(t, args, st, "finish")
         write_state(t, st)
     except Exception:  # noqa: BLE001  # cq: broad-except re-raises: the hand-over note's reads (handover.facts) raise
         # more than OSError, and every one leaves nothing started: the road, the hold and the answers given back
@@ -13272,6 +13367,7 @@ def start_here(t, args, prev, by, via):
             lander_spend(t, args, -1, sid, restore=True)   # nothing ran, no record: the road and stop_for given back
         give_back_hold(t)
         stored_end(t, dict(st, outcome="never-started", gate=REFUSED))
+        try_end(st.get("attempt"), "not-launched", gate="crash", wt=t.path)
         raise
     try:
         write_targets(t, sid, targets)
@@ -13300,10 +13396,12 @@ def start_here(t, args, prev, by, via):
         give_back_hold(t)
         give_back(t, sid, before, st)
         stored_end(t, dict(st, outcome="never-started", gate=REFUSED))
+        try_end(st.get("attempt"), "detach", gate="waiter", wt=t.path)
         print("autofinish-run: %s did not start — %s; the lock is given back" % (t.branch, e), file=sys.stderr)
         log("%s run %s %s never-started gate=%s session=%s tip=%s rule=%s by=%s — the detach failed: %s" % (
             st["ended"], t.repo, t.branch, REFUSED, sid[:8], t.tip[:7], args.rule, by, e))
         return 1
+    args.attempt = None   # the waiter's to end now, never queued_main's
     # What happened is dispatch's to say (night-landings finding 1): `started` only once its header is in the
     # log, never at the detach. The waiter records the end of a refusal itself
     bound = verdict_bound(t)

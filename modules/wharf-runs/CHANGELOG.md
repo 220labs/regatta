@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- queue-root-cause S33 (2026-12-24): a landing's tries leave receipts in `attempts.jsonl` too, direct, claimed from the
+  queue, resumed or run by the yard: `attempt`, `confirmed` once its session is seen to take its prompt (or the yard's
+  first `pr` call starts), then `ended` with the outcome, gate and end commit, or `failed` where nothing ran (a refused
+  claim or start, a failed detach, a job that never loaded). `kind` says `finish` or `yard`, and the new `by` who started
+  it. A yard that goes back to `/finish` ends its try, and `/finish`'s is one of its own. No landing's course changes.
 - attended-review-split S12 (2026-12-24, docs/attended-review-split-2026-12-22.md): an attended review loop may end `cap`,
   `held` or `diverging`, and then only the user's word opens another. The end writes `stop` on the branch's round ref, or
   is refused; `build-review start` reads it there, origin's copy first, and `start --go-on "<the user's words>"` answers

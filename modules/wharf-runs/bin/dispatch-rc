@@ -5542,7 +5542,7 @@ def ran(path, st):
             if cur.get("merge_for") and not cur.get("prompted"):   # a merge run: its build's launcher reads this mark
                 cur["prompted"] = st["prompted"] = int(t or time.time())
                 save(path, cur)
-            if not isinstance(cur.get("attempt"), dict):   # a landing, a probe, a run from before S18
+            if not isinstance(cur.get("attempt"), dict):   # a probe, a start no landing made, a run from before S18
                 return
             if HERE not in sys.path:
                 sys.path.insert(0, HERE)   # cq: path-load the sibling, as the launcher's own readers do

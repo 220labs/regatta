@@ -2135,8 +2135,11 @@ queue_word() {
 # queue-root-cause S18: each try to start a build leaves its receipts in attempts.jsonl beside this log (bin/attempts.py's
 # header): `attempt` here, `confirmed` where the child is seen to run (dispatch-rc's watcher, run-vendor), and one last
 # line at attempt_close, from the run's record. The words below stay for a person; no report counts them. A `--start`
-# writes none: a landing's receipts are autofinish-run's. Nothing here ever stops a run.
-att=""; att_tip=""; att_actor=""; att_entry=""; early=""
+# writes none: a landing's receipts are autofinish-run's, whose try (DISPATCH_ATTEMPT) goes in the run's record for the
+# watcher to confirm (S33), and no further: never into the session. Nothing here ever stops a run.
+att=""; att_tip=""; att_actor=""; att_entry=""; early=""; land_att=""
+[ "$start" = 0 ] || land_att="${DISPATCH_ATTEMPT:-}"
+unset DISPATCH_ATTEMPT
 attempt_kind() { if [ -n "${remedy_code:-}" ]; then echo remedy; elif vendor_pending; then echo vendor; else echo build; fi; }
 attempt_open() {   # [ENTRY]: the claimed entry as `mine --entry` or `--peek` printed it, kept for a retry in this job
   [ "$start$probe$dry" = 000 ] || return 0
@@ -7467,6 +7470,7 @@ chain_record() {
   [ -n "$life" ] && crec+=(life="$life")
   [ -n "$fromq" ] && crec+=(queue="$fromq" queue_job="${DISPATCH_LABEL:-}")
   [ -z "${att:-}" ] || crec+=(attempt="$att" start_tip="${att_tip:-}")   # what its later receipts are written from
+  [ -z "$land_att" ] || crec+=(attempt="$land_att")   # a landing's, its start commit in it already
   # the put (overhead-roi S1, R19): when the work was asked for, from the fired job's plist on both roads — the claimed
   # queue entry's `put_at` (dispatch-queue's start_job) or the one-shot's own write (no queue home) — so trim measures a
   # landing's wall from its run record on whichever host ran it; a claimed finish's start (--queued) carries it too,
@@ -7544,7 +7548,7 @@ if "arm" in st:   # the builder rotation arm, a JSON object (chain_record)
         st.pop("arm"); st.pop("arm_source", None)
 if "attempt" in st:   # the receipt of its try (attempt_open), a JSON object, with the commit the run started from
     try:
-        st["attempt"] = dict(json.loads(st["attempt"]), tip=st.pop("start_tip", ""))
+        st["attempt"] = dict(json.loads(st["attempt"]), **({"tip": st.pop("start_tip")} if "start_tip" in st else {}))
     except ValueError:
         st.pop("attempt")
 json.dump(st, open(sys.argv[1], "w"), indent=1)' "$state" "$@"; }

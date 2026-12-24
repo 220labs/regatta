@@ -15140,6 +15140,7 @@ class VendorYardTests(unittest.TestCase):
         self.assertEqual(self.entry["session"], sid)
         self.tools.append(verb)
         self.count_slots(verb)
+        self.af.try_ran(tree, sid)   # as yard_tool says once `pr` started
         if verb == "ready":
             return 0, "https://github.com/test/repo/pull/7"
         if verb == "restack" and self.scenario in ("fallback", "unstart-unread", "unstart-lost-reply", "unstart-contended",
@@ -15278,15 +15279,54 @@ class VendorYardTests(unittest.TestCase):
         )
         state_path = str(Path(self.tree.state_dir) / "autofinish.json")
         with patch.dict(os.environ, {"AUTOFINISH_PR": str(wrapper),
-                                     "YARD_SEEN_STATE": state_path, "YARD_SEEN_OUT": str(seen)}):
+                                     "YARD_SEEN_STATE": state_path, "YARD_SEEN_OUT": str(seen)}), \
+                patch.object(self.af, "LOGS", str(self.root / "logs")):
+            args = SimpleNamespace(queue=self.qid, by="typed", entry_actor="tick", queue_entry=self.entry)
+            self.af.try_open(args, str(self.wt), self.branch, self.tree, "yard")
+            self.tree.yard_attempt = args.attempt
+            with patch.object(self.af.subprocess, "Popen", side_effect=OSError("no fork")):
+                self.assertEqual(self.af.yard_tool(self.tree, "yard-tool-sid", "ready")[0], self.af.YARD_NOSTART)
+            self.assertEqual(self.receipts()[0], ["0:attempt:yard"])
+            self.af.yard_tool(self.tree, "yard-tool-sid", "ready")
             rc, _ = self.af.yard_tool(self.tree, "yard-tool-sid", "ready")
         self.assertEqual(rc, 0)
+        self.assertEqual(self.receipts()[0], ["0:attempt:yard", "0:confirmed:yard"], "once, for two calls and none that did not start")
         got = json.loads(seen.read_text())
         self.assertEqual(got["pr_pgid"], got["pgid"])
         self.assertEqual(got["pgid"], got["pid"])
         self.assertEqual(got["began"], "ready")
         self.assertNotIn("pr_pgid", self.af.read_state(self.tree))
         self.assertEqual(self.af.read_state(self.tree)["pr_began"], "ready")   # outlives the call: `pr` is written later
+
+    def receipts(self):
+        """The yard's receipts as words, each try numbered (attempts.py; queue-root-cause S33), and its rows."""
+        rows = [json.loads(x) for x in (self.root / "logs" / "attempts.jsonl").read_text().splitlines()]
+        ids = list(dict.fromkeys(r["attempt"] for r in rows))
+        return [":".join([str(ids.index(r["attempt"])), r["event"], r["kind"]] + [r[k] for k in ("outcome", "gate") if r.get(k)])
+                for r in rows], rows
+
+    def test_a_yards_receipts(self):
+        done = ["0:attempt:finish", "0:confirmed:yard"]
+        handed = done + ["0:ended:yard:handed-back:yard-declined", "1:attempt:finish"]
+        fresh = copy.deepcopy(self.entry)
+        for scenario, want in (("land", done + ["0:ended:yard:launched"]), ("stop", done + ["0:ended:yard:stopped:held"]),
+                               ("fallback", handed), ("decline", ["0:attempt:finish"]),
+                               ("start-contended", ["0:attempt:finish", "0:failed:finish:refused:queue-contended"]),
+                               ("unstart-readback-unread", done + ["0:ended:yard:handed-back:queue-unread"]),
+                               ("put-back-fails", done + ["0:ended:yard:handed-back:crash"])):
+            with self.subTest(scenario=scenario):
+                shutil.rmtree(self.root / "logs", ignore_errors=True)
+                self.entry.clear()
+                self.entry.update(copy.deepcopy(fresh), actor="tick")
+                self.words, self.tools, self.sessions, self.imported = [], [], [], []
+                (Path(self.tree.state_dir) / self.af.STATE).unlink(missing_ok=True)
+                with patch.object(self.af, "LOGS", str(self.root / "logs")):
+                    self.run_claim(scenario)
+                got, rows = self.receipts()
+                self.assertEqual(got, want)
+                self.assertEqual({(r["by"], r["lease_n"], r["store"]) for r in rows}, {("tick", 1, "fleet")})
+                if scenario == "land":
+                    self.assertEqual((rows[-1]["tip"], rows[-1]["end_tip"]), (self.tip, self.tip))
 
     def test_yard_decline_starts_and_finishes_the_claude_session(self):
         self.run_claim("decline")
@@ -15714,6 +15754,16 @@ class VendorYardTests(unittest.TestCase):
                 line = self.bury_unbegun(lambda *a, rc=rc: (rc, "", "no store 'gone'"), queue_label="yard-job")
                 self.assertEqual(bool(line and "no store 'gone'" in line), ends)
                 self.assertEqual(bool(self.af.read_state(self.tree).get("ended")), ends)
+
+    def test_a_yard_buried_before_its_first_pr_call_never_ran(self):
+        for began, want in ((None, ["0:attempt:yard", "0:failed:yard:not-launched:yard-died"]), ("ready", ["0:attempt:yard"])):
+            shutil.rmtree(self.root / "logs", ignore_errors=True)
+            with self.subTest(began=began), patch.object(self.af, "LOGS", str(self.root / "logs")), \
+                    patch.object(self.af, "comment", return_value=(None, "")):
+                args = SimpleNamespace(queue=self.qid, by="typed", entry_actor="tick", queue_entry=self.entry)
+                self.af.try_open(args, str(self.wt), self.branch, self.tree, "yard")
+                self.bury_unbegun(lambda *a: (0, "", ""), queue_label="yard-job", attempt=args.attempt, pr_began=began)
+                self.assertEqual(self.receipts()[0], want)
 
     def test_bury_keeps_its_lock_fresh_and_leaves_another_starts(self):
         lock = Path(self.tree.state_dir) / self.af.START_LOCK

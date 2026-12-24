@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""The receipts of each try to start a build (queue-root-cause S18): attempts.py's writer, its readers of a run record and
+"""The receipts of each try to start a build (queue-root-cause S18) or a landing (S33): attempts.py's writer, its readers of a run record and
 of the queue's `ended` word, and the watcher's, run-vendor's and dispatch-queue's calls into it. The fire paths' own cases
 are test_dispatch.sh's (`rcpt`). Run by test_queue.sh. No network, launchd or login; every name is synthetic."""
+import argparse
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -279,7 +280,7 @@ class Callers(Case):
         before = Path(self.rec).read_text()
         Path(self.rec).write_text(json.dumps({"session": SID, "mode": "rc", "log": os.path.join(self.d, "x.log")}))
         rc.coin_row(self.rec, st, True)
-        self.assertEqual(len(self.lines()), 2, "a run that carries no attempt (a landing's) gets no receipt")
+        self.assertEqual(len(self.lines()), 2, "a run that carries no attempt gets no receipt")
         self.assertNotEqual(before, Path(self.rec).read_text())
 
     def test_a_run_whose_mark_met_a_full_disk_still_ended(self):
@@ -307,7 +308,6 @@ class Callers(Case):
         with mock.patch.object(q, "logdir", return_value=Path(self.d)), \
                 mock.patch.dict(os.environ, {"DISPATCH_QUEUE_JOB": QID + " claimers-own"}):
             q.failed_receipt(QID, e, "laptop", "load")
-            q.failed_receipt(QID, dict(e, kind=q.FINISH), "laptop", "load")
             with mock.patch.object(q, "event") as ev:
                 q.failed_receipt(QID, {}, "laptop", "load")
         a, f = self.lines()
@@ -321,6 +321,244 @@ class Callers(Case):
         f = self.lines()[-1]
         self.assertEqual([f.get(k) for k in ("outcome", "gate", "job_id", "lease_n")], ["refused", "scope", None, None],
                          "never the claimer's own job")
+        with mock.patch.object(q, "logdir", return_value=Path(self.d)):
+            q.failed_receipt(QID, dict(e, kind=q.FINISH, finish={"by": "handed"}), "laptop", "load")
+            q.failed_receipt(QID, dict(e, kind=q.FINISH, finish={"by": "chain"}, actor=None), "laptop", "load")
+        for f, by in ((self.lines()[-3], "tick"), (self.lines()[-1], "tick")):
+            self.assertEqual([f[k] for k in ("event", "outcome", "gate", "kind", "by")], ["failed", "detach", "load", "finish", by])
+
+
+class Landings(Case):
+    """autofinish-run's tries (S33): a claim's own job through its real queued_main and start_here, the rest stood in for."""
+
+    def setUp(self):
+        super().setUp()
+        self.af = Callers.tool("autofinish-run")
+        self.wt, self.words, self.waiter = os.path.join(self.d, "wt"), [], []
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.git = lambda *a: subprocess.run(["git", "-C", self.d, "-c", "user.name=t", "-c", "user.email=t@t", *a], env=env,
+                                             check=True, capture_output=True, text=True).stdout.strip()
+        self.git("init", "-q", "-b", "main", self.wt)
+        self.git("-C", self.wt, "commit", "-q", "--allow-empty", "-m", "one")
+        self.git("-C", self.wt, "checkout", "-q", "-b", BR)
+        self.t = self.af.Tree(self.wt)
+        self.t.runlog, self.t.ladder = os.path.join(self.d, "day.log"), (None, None, False, None)
+        self.entry = dict(ENTRY, branch=BR, tip=self.t.tip, finish={"by": "handed", "rule": "C"}, put_at=1)
+
+    def word(self, *argv):
+        self.words.append(argv[0])
+        return (0, json.dumps(self.entry), "") if argv[0] == "mine" else (0, "queue x: queued", "")
+
+    @contextlib.contextmanager
+    def stubs(self, detach=None, verdict="started", **over):
+        af = self.af
+
+        def held(_name, t, args, _log):
+            if detach:
+                raise detach
+            self.waiter.append(json.loads(json.dumps(args[0])))   # as the waiter's spec hands it over
+        with contextlib.ExitStack() as s:
+            for name, val in dict(dict(account_pick=(None, None, "x"), end_warm=None, use_account=None, draw_arm=(None, "rotation off: no key"),
+                                  pre_landing_size=None, open_sessions=[], start_hold_reason=None, stored_write=None,
+                                  start_cmd=["true"], await_verdict=(verdict, "no room"), verdict_bound=1, hold_started=None, give_back_hold=None,
+                                  lander_after_start=None, log=None, stored_end=None, claimed_worktree=(self.entry["tip"], (self.wt, 0, None)),
+                                  finish_prompt="p", self_host="laptop"), **over).items():
+                s.enter_context(mock.patch.object(af, name, return_value=val))
+            s.enter_context(mock.patch.object(af, "LOGS", self.d))
+            s.enter_context(mock.patch.object(af, "queue_word", side_effect=self.word))
+            s.enter_context(mock.patch.object(af, "detach", side_effect=held))
+            s.enter_context(mock.patch.object(af.common, "autofinish_landings", return_value=True))
+            s.enter_context(mock.patch.object(af, "run_main", side_effect=lambda a: af.start_here(self.t, a, None, a.by, "")))
+            s.enter_context(mock.patch.dict(os.environ, {"DISPATCH_LABEL": "job"}))
+            s.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            s.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            yield
+
+    def claim(self, **kw):
+        with self.stubs(**kw):
+            self.assertEqual(self.af.queued_main([QID, "--repo", self.wt, "--branch", BR]), 0)
+
+    def end(self, outcome, gate, lines=("x",), runs=(), end_tip=None, why=None, finished=None):
+        """The waiter's record() of the run START_HERE detached, its read_outcome OUTCOME at GATE."""
+        af, st = self.af, self.waiter[-1]
+        if finished:
+            self.word_said(st["session"], **finished)
+        with self.stubs(), contextlib.ExitStack() as s:
+            for name, val in dict(read_outcome=(outcome, None, gate, list(lines)), stop_doc_line="", comment=(None, ""), landing_fields={},
+                                  automerge_at_end=None, landing_size_stamps={}, host_fault=None, rotation_row=None,
+                                  push_sent=None, record_launched_heads=None, kick_backlog=None).items():
+                s.enter_context(mock.patch.object(af, name, return_value=val))
+            s.enter_context(mock.patch.object(af, "run_records", side_effect=lambda sid, **_: iter([("p", r) for r in runs])))
+            af.record(self.t, st, 0, 0, why, [], end_tip=end_tip)
+        return self.lines()[-1]
+
+    def word_said(self, sid, **kw):
+        with open(os.path.join(self.d, "queue.jsonl"), "a") as f:
+            f.write(json.dumps(dict({"event": "finished", "session": sid}, **kw)) + "\n")
+
+    def seen(self):
+        """The watcher sees the session take its prompt, from the run record dispatch wrote of the try."""
+        rc, st = Callers.tool("dispatch-rc"), self.waiter[-1]
+        run = dict(session=st["session"], mode="rc", log=self.t.runlog, started=100, attempt=st["attempt"])
+        Path(self.rec).write_text(json.dumps(run))
+        with mock.patch.object(rc, "say"):
+            rc.coin_row(self.rec, run, True)
+        return json.loads(Path(self.rec).read_text())
+
+    def shape(self):
+        return [":".join([x["event"]] + [x[k] for k in ("outcome", "gate") if x.get(k)]) for x in self.lines()]
+
+    def test_a_queued_landing_that_stops_at_a_gate_past_its_start(self):
+        self.claim()
+        st = self.af.read_state(self.t)
+        self.assertEqual(st["attempt"]["attempt"], self.lines()[0]["attempt"], "in its record on disk, for a burial")
+        run = self.seen()
+        got = self.end("stopped", "G1", runs=[run], end_tip=T3, finished={"outcome": "held", "gate": "G4", "tip": T2, "result": "parked"})
+        self.assertEqual(self.shape(), ["attempt", "confirmed", "ended:held:G4"], "the queue's word, not the run's")
+        self.assertEqual([got[k] for k in ("tip", "end_tip", "kind", "store", "job_id", "lease_n", "actor", "by", "session")],
+                         [self.t.tip, T2, "finish", "fleet", "j1", 4, "tick", "tick", st["session"]])
+        self.assertEqual({(x["attempt"], x["by"], x["kind"]) for x in self.lines()}, {(got["attempt"], "tick", "finish")})
+        self.assertEqual([k for k in self.lines()[0] if k in ("tip", "session")], [], "no worktree yet as its claim was read")
+
+    def test_a_resumed_landing_keeps_its_entrys_initiator(self):
+        self.entry.update(actor="person", lease_n=9, resumed_from="older-put", resumed_at=5)
+        self.claim()
+        got = self.end("launched", None, runs=[self.seen()], end_tip=T3)
+        self.assertEqual(self.shape(), ["attempt", "confirmed", "ended:launched"])
+        self.assertEqual([got[k] for k in ("by", "actor", "lease_n", "end_tip")], ["person", "person", 9, T3])
+
+    def test_a_detach_that_fails(self):
+        self.claim(detach=OSError("fork"))
+        self.assertEqual(self.shape(), ["attempt", "failed:detach:waiter"], "once, though the claim is handed back after it")
+        self.assertEqual(self.words, ["mine", "refused"])
+        self.assertEqual(self.lines()[-1]["end_tip"], self.t.tip)
+
+    def test_a_start_dispatch_refused_and_its_retry(self):
+        self.claim(verdict="refused")
+        self.assertEqual(self.shape(), ["attempt"], "the waiter's to end, never the claim's job's too")
+        got = self.end("never-started", "refused")
+        self.claim()
+        self.end("never-started", "refused", why="the waiter ended: signal 143")
+        self.claim()
+        self.end("never-started", "never-started")
+        self.assertEqual(self.shape(), ["attempt", "failed:refused:refused", "attempt", "failed:not-launched:refused",
+                                        "attempt", "failed:unstart:never-started"])
+        self.assertNotIn("end_tip", got, "where nothing was captured: unknown, never the start's")
+        self.assertEqual(len({x["attempt"] for x in self.lines()}), 3)
+
+    def test_a_claim_refused_before_any_start(self):
+        with mock.patch.object(self.af, "start_here", side_effect=lambda t, a, *_: self.af.refuse(t, a, "no account may run this now")):
+            self.claim()
+        with mock.patch.object(self.af, "start_here", side_effect=KeyError("x")):
+            self.claim()
+        self.entry["branch"] = "claude/other"
+        self.claim()
+        self.assertEqual(self.shape(), ["attempt", "failed:refused:account-limits", "attempt", "failed:not-launched:crash",
+                                        "attempt", "failed:refused:refused-for-good"])
+        self.assertEqual({x["by"] for x in self.lines()}, {"tick"})
+
+    def test_a_claim_word_that_could_not_tell(self):
+        with mock.patch.object(self, "word", side_effect=lambda *a: (4, self.af.CONTENDED_HEAD, "")):
+            self.claim()
+        with mock.patch.object(self, "word", side_effect=lambda *a: (3, "moved", "")):
+            self.claim()
+        self.assertEqual(self.shape(), ["attempt", "failed:refused:queue-contended"], "and a stale job's is no try of its own")
+        self.assertEqual([k for k in self.lines()[0] if k in ("by", "actor")], [], "its entry never read: unknown")
+
+    def test_a_claim_lost_to_another_host_is_no_stop_of_its_own(self):
+        for key, word, said in (("lease_lost", "lease-lost", "moved"), ("lost_queue", "claim-lost", "another job")):
+            self.claim()
+            self.end("stopped", "no-landing", runs=[dict(self.seen(), **{key: True})], finished={"result": said, "outcome": "stopped"})
+            self.assertEqual(self.shape()[-1], "ended:" + word)
+        self.claim()
+        self.end("launched", None, runs=[dict(self.seen(), lease_lost=True)], finished={"result": "moved", "outcome": "launched"})
+        self.assertEqual(self.shape()[-1], "ended:launched", "it launched before its lease moved")
+
+    def test_a_try_closed_by_another_process_stays_closed(self):
+        self.direct()
+        a = json.loads(json.dumps(self.waiter[-1]["attempt"]))
+        self.end("stopped", "G1", runs=[self.seen()])
+        self.assertIsNone(attempts.close_landing(self.d, a, outcome="died", ran=1))
+        self.assertEqual(self.shape(), ["attempt", "confirmed", "ended:stopped:G1"])
+
+    def test_a_refusal_before_a_stale_worktree_moved(self):
+        self.entry.update(tip=T2, finish={"by": "handed", "rule": "C", "from": "buildbox"})
+        with mock.patch.object(self.af, "start_here", side_effect=lambda t, a, *_: self.af.refuse(t, a, "no account may run this now")):
+            self.claim()
+        got = self.lines()[-1]
+        self.assertEqual((got["event"], got["tip"], got.get("end_tip")), ("failed", T2, None), "nothing ran, so nothing moved")
+
+    def test_a_queued_branch_already_landed(self):
+        gone = self.af.gone_branch(BR)
+        judge = mock.Mock(judge=lambda *a, **kw: ("landed", "on main", None))
+        self.claim(claimed_worktree=(self.t.tip, (None, 2, gone)), load_bin=judge)
+        self.assertEqual((self.words, self.shape()), (["mine", "landed"], ["attempt", "failed:not-launched:landed"]))
+
+    def test_a_record_that_could_not_be_written(self):
+        with mock.patch.object(self.af, "write_state", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.direct()
+        self.assertEqual(self.shape(), ["attempt", "failed:not-launched:crash"])
+
+    def test_an_end_that_could_not_be_recorded(self):
+        self.direct()
+        self.seen()
+        st = self.waiter[-1]
+        with self.stubs(), mock.patch.object(self.af, "record", side_effect=OSError("disk full")), \
+                mock.patch.object(self.af, "write_bundle", return_value="x"), mock.patch.object(self.af, "start_env", return_value=dict(os.environ)), \
+                mock.patch.object(self.af.signal, "signal"):
+            self.af.wait_for_end(self.t, st, ["true"])
+        self.assertEqual(self.shape(), ["attempt", "confirmed", "ended:stopped:error"])
+
+    def test_an_end_recorded_in_part_keeps_its_own_word(self):
+        af = self.af
+        for outcome, gate, want in (("launched", None, "ended:launched"), ("stopped", "G4", "ended:stopped:G4"),
+                                    ("never-started", "refused", "failed:refused:refused")):
+            self.direct()
+            if outcome != "never-started":
+                self.seen()
+
+            def torn(t, st, *_a, end=(outcome, gate), **_kw):   # the end is on disk, and what follows it raises
+                st.update(outcome=end[0], gate=end[1], ended=af.now_iso())
+                af.write_state(t, st)
+                raise OSError("disk full")
+            with self.subTest(outcome=outcome), self.stubs(), mock.patch.object(af, "record", side_effect=torn), \
+                    mock.patch.object(af, "write_bundle", return_value="x"), mock.patch.object(af.signal, "signal"), \
+                    mock.patch.object(af, "start_env", return_value=dict(os.environ)):
+                af.wait_for_end(self.t, self.waiter[-1], ["true"])
+                self.assertEqual(self.shape()[-1], want)
+
+    def direct(self, **kw):
+        args = argparse.Namespace(by="override", rule="C", merge=False, hold=False, session=None, dry=False, queue=None, sent=False,
+                                  sent_from=None, road=None, priority=None)
+        with self.stubs(**kw), mock.patch.object(self.af, "landing_actor", return_value="sweep"):
+            return self.af.start_here(self.t, args, None, "override", "")
+
+    def test_a_direct_landing(self):
+        self.assertEqual(self.direct(), 0)
+        got = self.end("stopped", "G1", runs=[self.seen()], end_tip=T2)
+        self.assertEqual(self.direct(detach=OSError("fork")), 1)
+        self.assertEqual(self.shape(), ["attempt", "confirmed", "ended:stopped:G1", "attempt", "failed:detach:waiter"])
+        self.assertEqual([got[k] for k in ("store", "by", "actor", "tip", "end_tip")], ["direct", "sweep", "sweep", self.t.tip, T2])
+        self.assertNotIn("lease_n", got)
+
+    def test_a_reply_nobody_confirmed_is_proof_it_ran(self):
+        self.direct()
+        self.end("stopped", "no-landing", runs=[{"started": 77, "session": self.waiter[-1]["session"]}])
+        self.assertEqual(self.shape(), ["attempt", "confirmed", "ended:stopped:no-landing"])
+        self.assertEqual(self.lines()[1]["t"], 77)
+
+    def test_a_buried_run(self):
+        for ran, want in ((True, ["attempt", "confirmed", "ended:died"]), (False, ["attempt"])):
+            with self.subTest(ran=ran):
+                Path(self.d, attempts.NAME).unlink(missing_ok=True)
+                self.direct()
+                if ran:
+                    self.seen()
+                with self.stubs(), mock.patch.object(self.af, "comment", return_value=(None, "")), \
+                        mock.patch.object(self.af, "landing_size_stamps", return_value={}), \
+                        mock.patch.object(self.af, "rotation_row", return_value=None):
+                    self.assertTrue(self.af.bury(self.t, "gone"))
+                self.assertEqual(self.shape(), want, "one nobody saw run is unknown, never a failure")
 
 
 if __name__ == "__main__":

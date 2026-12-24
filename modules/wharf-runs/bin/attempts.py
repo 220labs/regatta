@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""attempts — the receipts of each try to start a run and what became of it (queue-root-cause S18, R16, G2, G6).
+"""attempts — the receipts of each try to start a run and what became of it (queue-root-cause S18, S33, R16, G2, G6).
 
   attempts.py open  --log LOG --repo DIR --branch B --kind K [--qid STORE:KEY] [--actor WORD] [--tip SHA]
                       stdin: the claimed entry as JSON, or nothing. Writes `attempt`, prints the attempt as JSON
@@ -30,6 +30,11 @@ in one second stay two. One with neither end (a power loss, a watcher that died)
 the queue store the claim is in, `direct` with no claim. `tip` is the commit the branch stood at before the run (on no
 line written before the launcher has its worktree),
 `gate` the code word of what stopped it. No line holds free text. An observation: nothing reads these to allow anything.
+
+A landing's lines (S33) are autofinish-run's, `kind` finish or yard (a landing with no session), and `by` names who started
+it, one of ACTORS as `actor` is. A claimed one opens at its claim, whatever then stops it; a direct one as its run record
+is written, so what its caller's checks refuse is a put refused, no try. A session's `confirmed` is its watcher's, as a
+build's; a yard's is its first `pr` call. A yard that goes back to /finish ends its try, and /finish's is one of its own.
 """
 import argparse
 import contextlib
@@ -45,9 +50,11 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 NAME = "attempts.jsonl"
 VERSION = 1
 EVENTS = ("attempt", "confirmed", "failed", "ended")
-FIELDS = ("attempt", "session", "store", "repo", "branch", "job_id", "lease_n", "actor", "tip", "kind")
+FIELDS = ("attempt", "session", "store", "repo", "branch", "job_id", "lease_n", "actor", "by", "tip", "kind")
 END_FIELDS = ("outcome", "gate", "end_tip")
 ACTORS = ("person", "session", "tick", "sweep")   # dispatch-queue's
+LAUNCHED = ("launched", "landed")   # the core's LAUNCHED_OUTCOMES
+LANDINGS = ("finish", "yard")   # a landing's kinds: its try says which, never its run record's mode
 SHA = re.compile(r"[0-9a-f]{40}")
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 TAIL = 1 << 20   # bytes of queue.jsonl read back for a session's end: its word was written moments before
@@ -66,7 +73,7 @@ def write(folder, event, t=None, **fields):
         if k in ("outcome", "gate") and v:
             v = str(v).replace(" ", "-")   # the ledger's own words hold spaces: `no result`, `cap fix-round`
         if v in (None, "") or (k in ("tip", "end_tip") and not SHA.fullmatch(str(v))) \
-                or (k in ("outcome", "gate") and not WORD.fullmatch(str(v))) or (k == "actor" and v not in ACTORS):
+                or (k in ("outcome", "gate") and not WORD.fullmatch(str(v))) or (k in ("actor", "by") and v not in ACTORS):
             continue
         row[k] = v
     try:
@@ -103,14 +110,15 @@ def last_dict(text):
     return {}
 
 
-def start(folder, repo, branch, kind, qid="", entry=None, actor="", tip="", env=None):
+def start(folder, repo, branch, kind, qid="", entry=None, actor="", tip="", env=None, by=""):
     """Write a new try's `attempt` and return its fields, which its run record carries as `attempt`. A claim's initiator,
-    job and lease are ENTRY's, else the job's environment's (`DISPATCH_QUEUE_JOB`, `DISPATCH_QUEUE_LEASE`)."""
+    job and lease are ENTRY's, else the job's environment's (`DISPATCH_QUEUE_JOB`, `DISPATCH_QUEUE_LEASE`). BY: who started a
+    landing."""
     env, entry = os.environ if env is None else env, as_dict(entry)
     job = str(env.get("DISPATCH_QUEUE_JOB") or "").split() + [""] * 3
     lease = str(env.get("DISPATCH_QUEUE_LEASE") or "").split() + [""] * 2
     n = lease[1] if lease[0] == qid else job[2] if job[0] == qid else ""
-    row = {"attempt": uuid.uuid4().hex[:16], "repo": repo, "branch": branch, "kind": kind, "tip": tip}
+    row = {"attempt": uuid.uuid4().hex[:16], "repo": repo, "branch": branch, "kind": kind, "tip": tip, "by": by}
     if qid:
         row.update(store=qid.partition(":")[0], actor=entry.get("actor"),
                    job_id=entry.get("job_id") or (job[1] if job[0] == qid else ""),
@@ -136,12 +144,14 @@ def confirm(st, t=None):
 
 def run_fields(st):
     """The fields of ST's lines: its attempt's, with the session and the kind the run came to have."""
-    kind = "build" if st.get("mode") != "vendor" else "remedy" if st.get("remedy") else "vendor"
-    return dict(as_dict(st.get("attempt")), session=st.get("session"), kind=kind)
+    a = as_dict(st.get("attempt"))
+    kind = a["kind"] if a.get("kind") in LANDINGS else "build" if st.get("mode") != "vendor" else \
+        "remedy" if st.get("remedy") else "vendor"
+    return dict(a, session=st.get("session"), kind=kind)
 
 
-def queue_word(folder, session):
-    """The queue's last `ended` event of SESSION on this host, or {}."""
+def queue_word(folder, session, event="ended"):
+    """The queue's last EVENT of SESSION on this host (`finished` is a landing's), or {}."""
     try:
         with open(os.path.join(folder, "queue.jsonl"), "rb") as f:
             f.seek(max(0, os.fstat(f.fileno()).st_size - TAIL))
@@ -150,17 +160,17 @@ def queue_word(folder, session):
         return {}
     want = str(session or "?").encode()
     for line in reversed(lines):
-        if want in line and b'"ended"' in line:
+        if want in line and b'"%s"' % event.encode() in line:
             with contextlib.suppress(ValueError, RecursionError):
                 got = json.loads(line)
-                if isinstance(got, dict) and got.get("event") == "ended" and got.get("session") == session \
-                        and got.get("result") not in ("moved", "stale", "gone"):   # a word the queue did not take
+                if isinstance(got, dict) and got.get("event") == event and got.get("session") == session \
+                        and got.get("result") not in ("moved", "stale", "gone", "another job"):   # a word the queue did not take
                     return got
     return {}
 
 
-def seen_running(folder: str, attempt: str) -> bool:
-    """Whether the try ATTEMPT has its `confirmed` line, for a run record whose save of the mark failed."""
+def seen_running(folder: str, attempt: str, events: tuple = ("confirmed",)) -> bool:
+    """Whether the try ATTEMPT has a line of EVENTS: `confirmed`, for a run record whose save of the mark failed."""
     try:
         with open(os.path.join(folder, NAME), "rb") as f:
             f.seek(max(0, os.fstat(f.fileno()).st_size - TAIL))
@@ -168,9 +178,9 @@ def seen_running(folder: str, attempt: str) -> bool:
     except OSError:
         return False
     for line in lines:
-        if attempt.encode() in line and b'"confirmed"' in line:
+        if attempt.encode() in line:
             got = last_dict(line.decode("utf-8", "replace"))
-            if got.get("event") == "confirmed" and got.get("attempt") == attempt:
+            if got.get("event") in events and got.get("attempt") == attempt:
                 return True
     return False
 
@@ -247,6 +257,35 @@ def close(folder, attempt, record="", kind="", tip="", cls="", code="", wt="", s
         return "failed" if write(folder, "failed", **row) else None
     row.update(outcome=said.get("outcome") or said.get("closing") or record_word(st), gate=said.get("code") or held, end_tip=end)
     return "ended" if write(folder, "ended", t=st["ended"], **row) else None
+
+
+def close_landing(folder, a, runs=(), failed="", outcome="", gate="", tip="", ran=None, t=None):
+    """Write the last line of the landing's try A, once, and return its event, or None where what became of it is not known.
+    RUNS: dispatch's records of its session, which carry the watcher's mark. RAN: when it ran, by its caller's own evidence.
+    OUTCOME, GATE and TIP say its end where the queue's `finished` word does not; FAILED how it failed if nothing ran, ""
+    where that is not known."""
+    if not as_dict(a).get("attempt") or a.get("closed"):
+        return None
+    a["closed"] = True
+    if seen_running(folder, a["attempt"], ("ended", "failed")):
+        return None   # closed by another process, whose mark this record never had
+    seen = seen_running(folder, a["attempt"])
+    marks = [m.get("confirmed") for m in [a] + [as_dict(as_dict(r).get("attempt")) for r in runs] if m.get("attempt") == a["attempt"]]
+    at = next((m for m in marks if m), ran)
+    if at and not seen:
+        seen = True
+        write(folder, "confirmed", t=at, **a)
+    if not seen and not failed:
+        return None
+    said = queue_word(folder, a["session"], "finished") if a.get("session") else {}
+    event = "ended" if seen else "failed"
+    # the queue took no word: a run stopped as its claim went to another host is no stop of its own, but a launch is one
+    if seen and not said and outcome not in LAUNCHED:
+        for lost in (w for w in map(record_word, runs) if w in ("lease-lost", "claim-lost")):
+            outcome, gate = lost, ""
+    row = dict(a, outcome=(said.get("outcome") or outcome) if seen else failed, gate=said.get("gate") or gate,
+               end_tip=said.get("tip") or tip)
+    return event if write(folder, event, t=t, **row) else None
 
 
 def main(argv=None):

@@ -244,7 +244,7 @@ import json, sys
 st = json.load(open(sys.argv[1]))
 keys = ["started", "session", "tip", "by", "rule", "window", "account", "ended", "outcome", "pr", "gate", "launched_by"]
 # pre_size: the start's merge base, tip and stamps, kept on disk for a bury or a record after a fast-forward (work-sizing S4)
-ok = (list(st) == keys + ["pre_size"] and isinstance(st["pre_size"], dict) and st["session"] == sys.argv[2] and st["tip"] == sys.argv[3] and st["by"] == "sweep"
+ok = (list(st) == keys + ["pre_size", "attempt"] and isinstance(st["pre_size"], dict) and st["session"] == sys.argv[2] and st["tip"] == sys.argv[3] and st["by"] == "sweep"
       and st["rule"] == "A" and st["window"] == "finish-demo" and st["ended"] is None and st["outcome"] is None
       and st["pr"] is None and st["gate"] is None and st["started"] and st["launched_by"] == "claude-code:owner-launch")
 print("ok" if ok else st)
@@ -254,8 +254,16 @@ check "$(field outcome)" "stopped" "the state after the end: stopped"
 check "$(field gate)" "G4" "  at G4 (step 4 named in the ⚠ line)"
 check "$(field pr)" "7" "  on the branch's PR"
 check "$(python3 -c 'import json, sys; print(list(json.load(open(sys.argv[1]))))' "$STATE")" \
-      "['started', 'session', 'tip', 'by', 'rule', 'window', 'account', 'ended', 'outcome', 'pr', 'gate', 'launched_by', 'base', 'base_tip', 'hold_cause', 'size_pair', 'band', 'split_band', 'band_version', 'landing_road', 'split_landing_road', 'pre_size']" \
+      "['started', 'session', 'tip', 'by', 'rule', 'window', 'account', 'ended', 'outcome', 'pr', 'gate', 'launched_by', 'base', 'base_tip', 'hold_cause', 'size_pair', 'band', 'split_band', 'band_version', 'landing_road', 'split_landing_road', 'pre_size', 'attempt']" \
       "  still the contract's keys, base/tip and work-sizing S4 stamps and the start's pre_size once ended (no push read: no pushed)"
+# rcpt [N]: the last N receipts (attempts.py, queue-root-cause S33), a word each, how many tries they are, then the last's fields
+rcpt() { python3 -c '
+import json, sys
+rows = [json.loads(x) for x in open(sys.argv[1])][-int(sys.argv[2]):]
+print(" ".join(":".join([r["event"]] + [r[k] for k in ("outcome", "gate") if r.get(k)]) for r in rows), len({r["attempt"] for r in rows}),
+      *(str(rows[-1].get(k)) for k in sys.argv[3:]))' "$LOGS/attempts.jsonl" "$@" 2>&1; }
+check "$(rcpt 3 kind store by session tip)" "attempt confirmed ended:stopped:G4 1 finish direct sweep $SID $TIP" \
+  "its receipts: one try, confirmed by the session's own watcher, ended at its gate (queue-root-cause S33)"
 has "$T/api.log" '"method": "POST", "path": "/repos/test/repo/issues/7/comments"' "the stop posted as a PR comment through the api"
 has "$T/api.log" '⚠ step 4 — 2 open items' "  carrying the ⚠ block"
 hasnt "$T/api.log" "WAITING FOR YOU" "  without the closing line"
@@ -1059,6 +1067,7 @@ has "$T/out" "rc=1" "the detach failed: exit 1"
 check "$(cmp -s "$LOCK" "$T/lock.before" && echo restored || echo changed)" "restored" "  the previous lock restored, byte for byte"
 check "$(field outcome)/$(field gate)" "never-started/refused" "  the state ended never-started at refused: nothing ran"
 check "$([ -f "$SL" ] && echo kept || echo gone)" "gone" "  the start lock freed"
+check "$(rcpt 2 end_tip)" "attempt failed:detach:waiter 1 $(git -C "$W" rev-parse HEAD)" "  its receipts: a try that never ran, once"
 af --dry > /dev/null 2>&1; check "$?" "0" "  and that tip may start again"
 rm -f "$LOCK"
 python3 - "$B/autofinish-run" "$W" <<'EOF' > /dev/null 2>&1
