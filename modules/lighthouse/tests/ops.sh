@@ -610,6 +610,54 @@ ghans '{"repos/acme/alpha/issues?state=all": [0, [
 ing > "$T/out" 2>&1; check "$(new event number kind label)" "edited 2 stall stall
 reopened 1 contact contact" "a relabel is an edit with the new kind; a closed issue open again is reopened"
 
+echo "ops ingest: the records of helm's issues writer (queue-issues S10) are no intake"
+ghans '{"repos/acme/alpha/issues?state=all": [0, [
+   {"id": 107, "number": 7, "state": "open", "created_at": "2099-01-03T00:00:00Z", "updated_at": "2099-01-03T00:00:00Z", "html_url": "https://github.com/acme/alpha/issues/7", "labels": [{"name": "bug"}], "user": {"login": "owner1"}, "author_association": "OWNER", "body": "seven"},
+   {"id": 105, "number": 5, "state": "open", "created_at": "2099-01-03T00:00:00Z", "updated_at": "2099-01-03T00:00:00Z", "html_url": "https://github.com/acme/alpha/issues/5", "labels": [{"name": "job"}, {"name": "queued"}], "user": {"login": "owner1"}, "author_association": "OWNER", "body": "Job <!-- helm-issues job k -->"},
+   {"id": 106, "number": 6, "state": "open", "created_at": "2099-01-03T00:00:00Z", "updated_at": "2099-01-03T00:00:00Z", "html_url": "https://github.com/acme/alpha/issues/6", "labels": [{"name": "jobs-day"}], "user": {"login": "owner1"}, "author_association": "OWNER", "body": "Jobs <!-- helm-issues job k -->"},
+   {"id": 108, "number": 8, "state": "open", "created_at": "2099-01-03T00:00:00Z", "updated_at": "2099-01-03T00:00:00Z", "html_url": "https://github.com/acme/alpha/issues/8", "labels": [{"name": "ship"}], "user": {"login": "owner1"}, "author_association": "OWNER", "body": "Ship <!-- helm-issues job k -->"}]],
+ "repos/acme/alpha/issues/comments": [0, [
+   {"id": 9003, "issue_url": "https://api.github.com/repos/acme/alpha/issues/5", "html_url": "https://github.com/acme/alpha/issues/5#issuecomment-9003", "created_at": "2099-01-03T00:00:00Z", "updated_at": "2099-01-03T00:00:00Z", "user": {"login": "owner1"}, "author_association": "OWNER", "body": "put"}]], "repos/acme/beta/": [0, []]}'
+ing > "$T/out" 2>&1; check "$(new event number)" "opened 7" "a job's, a day's and a ship's issue open no card and the writer's comment is no row; the bug beside them is a card"
+ghans '{"repos/acme/alpha/issues?state=all": [0, [
+   {"id": 107, "number": 7, "state": "open", "created_at": "2099-01-03T00:00:00Z", "updated_at": "2099-01-04T00:00:00Z", "html_url": "https://github.com/acme/alpha/issues/7", "labels": [{"name": "Step"}, {"name": "planned"}], "user": {"login": "owner1"}, "author_association": "OWNER", "body": "seven <!-- helm-issues step k -->"}]],
+ "repos/acme/alpha/issues/comments": [0, [
+   ]], "repos/acme/beta/": [0, []]}'
+ing > "$T/out" 2>&1; check "$(new event number kind)" "dropped 7 bug" "a card relabelled step, in any case, is dropped"
+check "$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))["repos"]["alpha"]; print(sorted(r["open"]), r["records"])' "$ST")" "['1', '2', '4'] ['5', '6', '7', '8']" "…the open set holds no record, and the state remembers their numbers"
+ghans '{"repos/acme/alpha/issues?state=all": [0, [
+   ]],
+ "repos/acme/alpha/issues/comments": [0, [
+   {"id": 9004, "issue_url": "https://api.github.com/repos/acme/alpha/issues/5", "html_url": "https://github.com/acme/alpha/issues/5#issuecomment-9004", "created_at": "2099-01-05T00:00:00Z", "updated_at": "2099-01-05T00:00:00Z", "user": {"login": "owner1"}, "author_association": "OWNER", "body": "claimed"},
+   {"id": 9005, "issue_url": "https://api.github.com/repos/acme/alpha/issues/2", "html_url": "https://github.com/acme/alpha/issues/2#issuecomment-9005", "created_at": "2099-01-05T00:00:00Z", "updated_at": "2099-01-05T00:00:00Z", "user": {"login": "owner1"}, "author_association": "OWNER", "body": "note"}]], "repos/acme/beta/": [0, []]}'
+ing > "$T/out" 2>&1; check "$(new event number)" "comment 2" "a comment on a record the issues' read missed is no row; a card's still is"
+ghans '{"repos/acme/alpha/issues?state=all": [0, [
+   {"id": 111, "number": 11, "state": "open", "created_at": "2099-01-05T01:00:00Z", "updated_at": "2099-01-05T01:00:00Z", "html_url": "https://github.com/acme/alpha/issues/11", "labels": [{"name": "bug"}, {"name": "job"}], "user": {"login": "owner1"}, "author_association": "OWNER", "body": "the nightly job fails"}]],
+ "repos/acme/alpha/issues/comments": [0, [
+   {"id": 9007, "issue_url": "https://api.github.com/repos/acme/alpha/issues/50", "html_url": "https://github.com/acme/alpha/issues/50#issuecomment-9007", "created_at": "2099-01-05T01:00:00Z", "updated_at": "2099-01-05T01:00:00Z", "user": {"login": "owner1"}, "author_association": "OWNER", "body": "put <!-- moves 2099-01-05/mac-a:1 uids x -->"},
+   {"id": 9008, "issue_url": "https://api.github.com/repos/acme/alpha/issues/2", "html_url": "https://github.com/acme/alpha/issues/2#issuecomment-9008", "created_at": "2099-01-05T01:00:00Z", "updated_at": "2099-01-05T01:00:00Z", "user": {"login": "stranger1"}, "author_association": "NONE", "body": "put <!-- moves 2099-01-05/mac-a:1 uids x -->"},
+   {"id": 9009, "issue_url": "https://api.github.com/repos/acme/alpha/issues/11", "html_url": "https://github.com/acme/alpha/issues/11#issuecomment-9009", "created_at": "2099-01-05T01:00:00Z", "updated_at": "2099-01-05T01:00:00Z", "user": {"login": "owner1"}, "author_association": "OWNER", "body": "it ends in <!-- moves 2099-01-05/mac-a:1 uids x --> twice"},
+   {"id": 9010, "issue_url": "https://api.github.com/repos/acme/alpha/issues/4", "html_url": "https://github.com/acme/alpha/issues/4#issuecomment-9010", "created_at": "2099-01-05T01:00:00Z", "updated_at": "2099-01-05T01:00:00Z", "user": {"login": "owner1"}, "author_association": "OWNER", "body": "it ends in <!-- moves 2099-01-05/mac-a:1 uids x --> twice"}]], "repos/acme/beta/": [0, []]}'
+ing > "$T/out" 2>&1; check "$(new event number | sort)" "comment 11
+comment 2
+comment 4
+opened 11" "a repo's own bug labelled job is a card; the writer's comment on an issue opened since the issues' read is no row, a stranger's with its marker is one, and so is an owner's that quotes it on a card, new or held"
+ghans '{"repos/acme/alpha/issues?state=all": [0, [
+   {"id": 111, "number": 11, "state": "closed", "created_at": "2099-01-05T01:00:00Z", "updated_at": "2099-01-05T02:00:00Z", "html_url": "https://github.com/acme/alpha/issues/11", "labels": [{"name": "bug"}, {"name": "job"}], "user": {"login": "owner1"}, "author_association": "OWNER", "body": "the nightly job fails"}]],
+ "repos/acme/alpha/issues/comments": [0, []], "repos/acme/beta/": [0, []]}'
+ing > "$T/out" 2>&1; check "$(new event number)" "closed 11" "…and closes as one"
+ghans '{"repos/acme/alpha/issues?state=all": [0, [
+   {"id": 107, "number": 7, "state": "open", "created_at": "2099-01-03T00:00:00Z", "updated_at": "2099-01-06T00:00:00Z", "html_url": "https://github.com/acme/alpha/issues/7", "labels": [{"name": "bug"}], "user": {"login": "owner1"}, "author_association": "OWNER", "body": "seven"}]],
+ "repos/acme/alpha/issues/comments": [0, [
+   {"id": 9006, "issue_url": "https://api.github.com/repos/acme/alpha/issues/7", "html_url": "https://github.com/acme/alpha/issues/7#issuecomment-9006", "created_at": "2099-01-06T00:00:00Z", "updated_at": "2099-01-06T00:00:00Z", "user": {"login": "owner1"}, "author_association": "OWNER", "body": "again"}]], "repos/acme/beta/": [0, []]}'
+ing > "$T/out" 2>&1; check "$(new event number)" "reopened 7
+comment 7" "a record that lost its label is a card again, its comments rows"
+ghans '{"repos/acme/alpha/issues?state=all": [0, [
+   {"id": 107, "number": 7, "state": "closed", "created_at": "2099-01-03T00:00:00Z", "updated_at": "2099-01-07T00:00:00Z", "html_url": "https://github.com/acme/alpha/issues/7", "labels": [{"name": "bug"}], "user": {"login": "owner1"}, "author_association": "OWNER", "body": "seven"}]],
+ "repos/acme/alpha/issues/comments": [0, [
+   ]], "repos/acme/beta/": [0, []]}'
+ing > "$T/out" 2>&1; check "$(new event number)" "closed 7" "…and closes as one"
+
 echo "ops intake: the open issues, for the board"
 smp intake --json > "$T/out" 2>&1
 check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["why"], [(c["kind"], c["repo"], c["number"], c["author"], c["scope"]) for c in d["open"]])' "$T/out")" \
@@ -650,12 +698,15 @@ python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); a["/graphql"]=[200,
                              {"__typename": "ProjectV2ItemFieldTextValue", "text": "the issue title", "field": {"name": "Title"}}]}},
   {"id": "PVTI_2", "type": "ISSUE", "createdAt": "2026-10-25T10:00:00Z", "updatedAt": "2026-10-26T10:00:00Z",
    "content": {"__typename": "Issue", "number": 7, "url": "https://github.com/acme/other/issues/7", "issueState": "OPEN", "body": "x", "authorAssociation": "NONE",
-               "author": {"login": "z"}, "repository": {"nameWithOwner": "acme/secret"}, "labels": {"nodes": []}}, "fieldValues": {"nodes": []}}]}}}}}]; json.dump(a, open(sys.argv[1], "w"))' "$T/answers.json"
+               "author": {"login": "z"}, "repository": {"nameWithOwner": "acme/secret"}, "labels": {"nodes": []}}, "fieldValues": {"nodes": []}},
+  {"id": "PVTI_3", "type": "ISSUE", "createdAt": "2026-10-25T10:00:00Z", "updatedAt": "2026-10-26T10:00:00Z",
+   "content": {"__typename": "Issue", "number": 3, "url": "https://github.com/acme/alpha/issues/3", "issueState": "OPEN", "body": "a step <!-- helm-issues step k -->", "authorAssociation": "OWNER",
+               "author": {"login": "owner1"}, "repository": {"nameWithOwner": "acme/alpha"}, "labels": {"nodes": [{"name": "planned"}, {"name": "step"}]}}, "fieldValues": {"nodes": []}}]}}}}}]; json.dump(a, open(sys.argv[1], "w"))' "$T/answers.json"
 printf '%s\n' user/acme/3 > "$(cfg_own lighthouse/ops-projects)"
 sed -i.bak 's/, "yard": "[^"]*"//' "$T/repos.json" && rm -f "$T/repos.json.bak"
 ing > "$T/out" 2>&1
 check "$(new event project item repo number kind state author fields | grep '^item')" "item user/acme/3 PVTI_1 alpha 2 bug open member {'Status': 'Todo'}" \
-  "an item with its fields (no text field), its issue's repo, kind and author; a fenced scope's item skipped"
+  "an item with its fields (no text field), its issue's repo, kind and author; a fenced scope's item and a step's record skipped"
 check "$(grep -c 'the issue title' "$T/logs/intake.jsonl")" "0" "…no text field's value in a row"
 check "$(python3 -c 'import json,sys; c=[json.loads(l) for l in open(sys.argv[1])]; g=[x for x in c if x["url"].endswith("/graphql")]; b=json.dumps(g[-1]["body"]); print(g[-1]["headers"]["Authorization"] == "Bearer " + sys.argv[2], "mutation" in b, "projectV2(number" in b)' "$T/calls" "$TOK")" \
   "True False True" "…read with the owner's token in the header, a query, never a mutation"
@@ -717,7 +768,7 @@ ghans '{"repos/acme/alpha/issues?state=open": [0, [
    {"id": 401, "number": 9, "state": "open", "created_at": "2026-10-22T10:00:00Z", "updated_at": "2026-10-22T10:00:00Z", "html_url": "https://github.com/acme/inbox/issues/9",
     "labels": [], "user": {"login": "beacon-app[bot]"}, "author_association": "NONE", "body": "Hi, write to jane@example.com"},
    {"id": 402, "number": 10, "state": "open", "created_at": "2026-10-22T10:00:00Z", "updated_at": "2026-10-22T10:00:00Z", "html_url": "https://github.com/acme/inbox/issues/10",
-    "labels": [{"name": "bug"}], "user": {"login": "beacon-app[bot]"}, "author_association": "NONE", "body": "your form is broken, call 555"}]],
+    "labels": [{"name": "bug"}, {"name": "job"}], "user": {"login": "beacon-app[bot]"}, "author_association": "NONE", "body": "your form is broken, call 555"}]],
  "repos/acme/alpha/issues?sort=updated&direction=desc": [0, [{"id": 299, "number": 7, "state": "closed", "updated_at": "2026-10-25T08:00:00Z"}]],
  "repos/acme/logbook/issues?sort=updated&direction=desc": [0, [{"id": 301, "number": 5, "state": "open", "updated_at": "2026-10-22T10:00:00Z"}]],
  "repos/acme/inbox/issues?sort=updated&direction=desc": [0, [{"id": 402, "number": 10, "state": "open", "updated_at": "2026-10-22T10:00:00Z"}]]}'

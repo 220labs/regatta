@@ -1,8 +1,9 @@
-"""Queue-issues S3 and S7 to S9: job and step issues, lines and states, refusals and lost answers against an in-memory GitHub, with private config."""
+"""Queue-issues S3 and S7 to S10: job and step issues, lines and states, refusals and lost answers against an in-memory GitHub, with private config."""
 import datetime as dt
 import json
 import os
 from pathlib import Path
+import plistlib
 import subprocess
 import re
 import sys
@@ -21,7 +22,7 @@ ENV = patch.dict(os.environ, {"REGATTA_CONFIG": SANDBOX.name, "HOME": SANDBOX.na
                               "CLAUDE_REPOS_JSON": str(Path(SANDBOX.name) / "registry.json")})
 ENV.start()
 for _k in ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "CLAUDE_HOOK_NO_GITHUB",
-           "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "PLAN_NO_GH", "HELM_MACHINE_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "HELM_ISSUES_STATE", "HELM_ISSUES_DQ"):
+           "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_SESSION_ATTENDED", "PLAN_NO_GH", "HELM_MACHINE_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "HELM_ISSUES_STATE", "HELM_ISSUES_DQ"):
     os.environ.pop(_k, None)
 
 import issues  # noqa: E402
@@ -42,6 +43,8 @@ class Hub:
 
     def __init__(self):
         self.issues, self.calls, self.fail, self.gone = {}, [], [], {}   # gone: {number: what each call on it answers}
+        self.queries, self.now = [], lambda: T0   # each listing's query; GitHub's clock
+        self.said = []   # every comment's body, in turn
 
     def request(self, method, url, headers, body=None):
         u = urllib.parse.urlsplit(url)
@@ -55,25 +58,43 @@ class Hub:
                 return st, {"message": "no"}, hdrs
         base = "/repos/%s/issues" % REPO
         if method == "GET" and path == base:
-            q = urllib.parse.parse_qs(u.query)
-            hits = [self.view(n) for n in sorted(self.issues, reverse=True) if q["labels"][0] in self.issues[n]["labels"]]
-            at = 100 * (int(q["page"][0]) - 1)
-            return 200, hits[at:at + 100], {}
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+            self.queries.append(q)
+            hits = [self.view(n) for n in sorted(self.issues, reverse=True) if q["labels"] in self.issues[n]["labels"]
+                    and q.get("state", "open") in ("all", self.issues[n]["state"]) and self.issues[n]["updated_at"] >= q.get("since", "")]
+            if "after" in q:   # its cursor: opaque, and good for this listing alone
+                assert "page" not in q, q
+                at = int(q["after"].partition("=")[2])
+            else:
+                at = 100 * (int(q.get("page", 1)) - 1)
+            link = {}
+            if len(hits) > at + 100:
+                link = {"link": '<https://elsewhere.example/repositories/1/issues?per_page=100&labels=%s&after=%s&page=2>; rel="next"'
+                        % (q["labels"], urllib.parse.quote("Y3Vyc29y=%d" % (at + 100)))}
+            return 200, hits[at:at + 100], link
         if method == "POST" and path == base:
             n = len(self.issues) + 1
             self.issues[n] = {"number": n, "id": 1000 + n, "title": body["title"], "body": body["body"],
                               "labels": list(body.get("labels") or []), "state": "open", "state_reason": None,
-                              "comments": [], "subs": [], "updated_at": "2026-11-14T20:00:00Z"}
+                              "comments": [], "subs": [], "created_at": self.stamp(), "updated_at": self.stamp()}
             return 201, self.view(n), {}
+        if method == "GET" and path == base + "/comments":
+            q = urllib.parse.parse_qs(u.query)
+            assert (q["sort"], q["direction"]) == (["created"], ["desc"]), q
+            at = 100 * (int(q["page"][0]) - 1)
+            return 200, [{"body": b} for b in self.said[::-1][at:at + 100]], {}
         m = re.fullmatch(re.escape(base) + r"/(\d+)(/comments|/sub_issues)?", path)
         if not m or int(m.group(1)) not in self.issues:
             return 404, {"message": "Not Found"}, {}
         if int(m.group(1)) in self.gone:
             return self.gone[int(m.group(1))], {"message": "gone"}, {}
         it = self.issues[int(m.group(1))]
+        if method != "GET":
+            it["updated_at"] = self.stamp()
         if m.group(2) == "/comments":
             if method == "POST":
                 it["comments"].append(body["body"])
+                self.said.append(body["body"])
                 return 201, {"id": len(it["comments"])}, {}
             at = 100 * (int(urllib.parse.parse_qs(u.query)["page"][0]) - 1)
             return 200, [{"body": b} for b in it["comments"][at:at + 100]], {}
@@ -91,16 +112,20 @@ class Hub:
             if "labels" in body:
                 it["labels"] = list(body["labels"])   # GitHub's PATCH replaces the whole set
             if body.get("state", it["state"]) != it["state"]:   # GitHub ignores a state_reason with no change of state
-                it["state"], it["state_reason"] = body["state"], body.get("state_reason")
+                it["state"], it["state_reason"] = body["state"], body.get("state_reason") if body["state"] == "closed" else "reopened"
+                it["closed_at"] = self.stamp() if body["state"] == "closed" else None
         elif method != "GET":
             raise AssertionError("unexpected GitHub call: %s %s" % (method, path))
         return 200, self.view(it["number"]), {}
 
+    def stamp(self):
+        return dt.datetime.fromtimestamp(self.now(), dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     def view(self, n):
         it = self.issues[n]
         return {"number": n, "id": it["id"], "title": it["title"], "body": it["body"], "state": it["state"],
-                "labels": [{"name": x} for x in it["labels"]], "updated_at": it.get("updated_at"),
-                "created_at": it.get("created_at") or it.get("updated_at"), "state_reason": it.get("state_reason")}
+                "labels": [{"name": x} for x in it["labels"]], "updated_at": it["updated_at"],
+                "created_at": it["created_at"], "closed_at": it.get("closed_at"), "comments": len(it["comments"]), "state_reason": it.get("state_reason")}
 
     def find(self, kind, key):
         tag = "<!-- helm-issues %s %s -->" % (kind, key)
@@ -137,6 +162,7 @@ class Base(unittest.TestCase):
         self.hub = Hub()
         self.rows, self.fresh = [], True   # FRESH False: the queue's home does not answer
         self.clock = [T0 + 100]
+        self.hub.now = lambda: self.clock[0]
         self.out = []
         self.err = []
         self.guarded = set()
@@ -148,17 +174,18 @@ class Base(unittest.TestCase):
                   patch.object(w, "now", lambda: self.clock[0]),
                   patch.object(w.time, "sleep", lambda s: None),
                   patch.object(w, "this_host", lambda: "mac-a"),
+                  patch.object(w, "AWAY", 10 ** 9),   # a case's passes stand minutes apart: TestAway asks it as it is
                   patch.object(w.helmlib, "guard_unread", lambda *a, **k: False),
                   patch.object(w.helmlib, "guarded", lambda repo, **k: repo in self.guarded)):
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(self.tmp.cleanup)
 
-    def run_pass(self):
-        return w.run_pass(out=self.out.append, err=self.err.append)
+    def run_pass(self, dry=False):
+        return w.run_pass(dry=dry, out=self.out.append, err=self.err.append)
 
-    def state(self):
-        return json.loads(Path(self.tmp.name, "state", "state.json").read_text())
+    def state(self, dry=False):
+        return json.loads(Path(self.tmp.name, "state", "dry.json" if dry else "state.json").read_text())
 
     def arm(self, rows=()):
         """The first pass at T0 (the cursor at the tip), the clock then at T0 + 100."""
@@ -173,9 +200,10 @@ class TestArming(Base):
     def test_first_pass_arms_at_the_tip_and_writes_nothing(self):
         self.rows = [put(0, T0, "e0"), L(1, T0 + 5, "claim", id="e0", state="claimed", claimed_by="node-a")]
         self.assertEqual(self.run_pass(), 0)
-        self.assertEqual(self.hub.calls, [])
-        self.assertEqual(self.state()["jobs"], {})
+        self.assertEqual({c[:2] for c in self.hub.calls}, {("GET", "/repos/%s/issues%s" % (REPO, x)) for x in ("", "/comments")})   # the rebuild's reads
+        self.hub.calls.clear()
         st = self.state()
+        self.assertEqual((st["jobs"], st["days"], st["steps"]), ({}, {}, {}))
         self.assertEqual(st["cursor"], {DAY + "/mac-b": 2})
         self.assertEqual(st["ids"], {"e0": {"job": "acme-app|claude/mac-b/2026-11-14-harbour-s3|build", "at": T0,
                                             "steps": []}})
@@ -314,7 +342,7 @@ class TestStateFile(Base):
         self.assertEqual(self.run_pass(), 0)
         self.assertIn("armed at the log's tip", self.out[-1])
         self.assertEqual(self.state()["repo"], REPO)
-        self.assertEqual(self.state()["days"], {})
+        self.assertEqual([d["n"] for d in self.state()["days"].values()], [1])   # read again from its marker, no other repo's number
 
 
 class TestRealGuards(Base):
@@ -2556,6 +2584,19 @@ class TestLostAnswers(StepBase):
                     self.assertEqual(len(self.reads(self.JOB, "open", None, ["job", "running"])["comments"]), 1)
                     self.assertEqual(self.state()["creating"], {})
 
+    def test_a_lost_create_is_found_whatever_this_hosts_clock_says(self):
+        for ahead, after in (300, 300), (86400, 0):   # ahead still, and right again
+            with self.subTest(ahead=ahead):
+                self.setUp()
+                at = self.clock[0]
+                self.hub.now = lambda at=at: at
+                self.losing("POST", r"/issues$", "answer")
+                self.clock[0] = at + ahead - 100   # `add` moves it on
+                self.assertEqual(self.add(("put", "e1", self.ON3)), 5)
+                self.clock[0] = at + after + 60
+                self.assertEqual(self.run_pass(), 0)
+                self.assertEqual(sorted(it["labels"][0] for it in self.hub.issues.values()), ["job", "step"])
+
     def test_a_lost_create_is_found_after_another_keys_create(self):
         self.losing("POST", r"/issues$", "answer")
         self.assertEqual(self.add(("put", "e1", self.ON3)), 5)
@@ -3322,6 +3363,1013 @@ class TestQueueHome(StateBase):
 def tearDownModule():
     ENV.stop()
     SANDBOX.cleanup()
+
+
+class TestRebuild(StepBase):
+    """A host with no state: the map comes back from the issues' own markers and the log, and nothing is written."""
+
+    LOST = ("newest_at", "seen", "said", "follow", "gone", "left")   # what no issue says, or says to the second
+
+    def lose_state(self):
+        (Path(self.tmp.name) / "state" / "state.json").unlink()
+
+    def rearm(self, code_=0):
+        """A new host's first pass; what it wrote to GitHub."""
+        self.lose_state()
+        self.hub.calls.clear()
+        self.assertEqual(self.run_pass(), code_)
+        return self.hub.writes()
+
+    def rows_of(self, st):
+        return {k: {key: {f: v for f, v in row.items() if f not in self.LOST} for key, row in st[k].items()} for k in ("jobs", "steps", "days")}
+
+    def life(self):
+        """A step's build ended and its landing running; a job of no step running, another ended."""
+        self.add(("put", "e1", self.ON3), ("start", "e1", self.RUNS), self.ENDS, ("put", "f1", dict(kind="finish")), ("start", "f1", self.RUNS),
+                 ("put", "o1", dict(branch="claude/one")), ("start", "o1", self.RUNS),
+                 ("put", "o2", dict(branch="claude/two")), ("depart", "o2", dict(action="removed", state="running", why="its run ended")))
+
+    def test_the_map_comes_back_as_it_stood_and_nothing_is_written(self):
+        self.life()
+        before = self.state()
+        self.assertEqual(self.rearm(), [])
+        self.assertEqual(self.rows_of(self.state()), self.rows_of(before))
+        self.assertEqual(self.state()["branch_steps"], before["branch_steps"])
+        self.assertEqual(self.state()["ids"], before["ids"])
+        self.assertIn("4 job(s), 1 step(s) and 1 day(s)", self.out[-1])
+        for _ in range(2):   # nor does the pass after it: GitHub says what the map does
+            self.clock[0] += 60
+            self.assertEqual(self.run_pass(), 0)
+        self.assertEqual(self.hub.writes(), [])
+
+    def test_the_log_forgotten_the_map_still_comes_back(self):
+        self.life()
+        before = self.rows_of(self.state())
+        self.rows = []
+        self.assertEqual(self.rearm(), [])
+        got = self.rows_of(self.state())
+        for j in list(before["jobs"].values()) + list(got["jobs"].values()):   # by the issue's birth, and no entry
+            j.pop("put"), j.pop("entry")
+        self.assertEqual(got, before)
+        self.assertEqual(self.state()["steps"][self.S3]["newest"], self.FIN)
+        self.rows = [L(0, T0 + 5000, "put", id="e9", kind="build", repo="acme-app", branch=self.BR, state="queued")]
+        self.clock[0] = T0 + 5100   # a fix round naming no step: the same issue, the same step
+        self.run_pass()
+        self.reads(self.JOB, "open", None, ["job", "queued"])
+        self.assertEqual(self.step(self.S3)["subs"], [self.job()["id"], self.job(self.FIN)["id"]])
+
+    def test_a_held_put_that_took_the_key_is_held_no_more(self):
+        self.add(("put", "e1", self.ON3), ("start", "e1", self.RUNS),
+                 ("held", "e2", dict(live_id="e1", kind="build", steps=[self.DOC + " S4"])), self.ENDS, ("claim", "e2", dict(state="claimed")))
+        before = self.state()
+        self.assertNotIn("held", before["ids"]["e2"])
+        self.assertEqual(self.rearm(), [])
+        self.assertEqual(self.state()["ids"], before["ids"])
+
+    def test_a_put_the_log_kept_alone_follows_the_steps_its_jobs_issue_names(self):
+        self.add(("put", "e1", self.ON3), self.ENDS, ("put", "e2", {}))
+        self.rows.append(L(3, T0 + 40, "start", id="e2", state="running"))
+        self.rows = self.rows[2:]   # the put that named the step is forgotten
+        self.assertEqual(self.rearm(), [])
+        self.run_pass()
+        self.assertEqual(self.step(self.S3)["labels"], ["step", "running"])
+
+    def test_a_landing_put_after_the_log_forgot_its_build_hangs_from_its_step(self):
+        self.add(("put", "e1", self.ON3), self.ENDS)
+        self.rows = []
+        self.rearm()
+        self.rows = [put(0, T0 + 5000, "f1", kind="finish")]
+        self.clock[0] = T0 + 5100
+        self.run_pass()
+        self.assertEqual(self.step(self.S3)["subs"], [self.job()["id"], self.job(self.FIN)["id"]])
+
+    def test_a_step_a_job_moved_from_hears_nothing_again(self):
+        self.add(("put", "e1", self.ON3), ("start", "e1", self.RUNS), ("put", "e2", self.ON4), ("start", "e2", self.RUNS))
+        self.assertEqual(self.rearm(), [])
+        self.run_pass()
+        self.assertEqual(self.hub.writes(), [])
+
+    def test_a_step_its_newest_job_leaves_takes_the_word_of_one_the_log_forgot(self):
+        self.add(("put", "o1", dict(branch="claude/one", **self.ON3)), ("start", "o1", self.RUNS), ("put", "e1", self.ON3))
+        self.assertEqual(self.step(self.S3)["labels"], ["step", "queued"])
+        self.rows = []
+        self.rearm()
+        self.rows = [put(0, T0 + 5000, "e9", **self.ON4)]
+        self.clock[0] = T0 + 5100
+        self.run_pass()
+        self.assertEqual(self.step(self.S3)["labels"], ["step", "running"])
+
+    def test_a_day_no_job_hangs_from_closes(self):
+        self.hub.request("POST", "http://h/repos/%s/issues" % REPO, {}, {   # the old host ended before its job's create
+            "title": "Jobs", "labels": ["jobs-day"], "body": "Jobs\n\n" + w.key_line("jobs-day", DAY)})
+        self.assertEqual(self.rearm(), [])
+        self.run_pass()
+        self.assertEqual(self.day()["state"], "closed")
+
+    def test_an_end_no_writer_saw_is_owed_to_the_next_pass(self):
+        self.add(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.rows.append(L(2, T0 + 30, "depart", id="e1", action="removed", state="running", why="its run ended"))
+        self.assertEqual(self.rearm(), [])
+        self.assertEqual(self.state()["jobs"][self.JOB]["owed"], [False, None, "completed"])
+        said = len(self.job()["comments"])
+        self.run_pass()
+        self.reads(self.JOB, "closed", "completed", ["job"])
+        self.assertEqual(len(self.job()["comments"]), said)   # its state alone: the line was the old host's to write
+
+    def test_a_job_follows_its_newest_puts_steps(self):
+        self.add(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.rows += [put(2, T0 + 30, "e2", **self.ON4), L(3, T0 + 40, "start", id="e2", state="running")]
+        self.assertEqual(self.rearm(), [])
+        self.assertIsNone(self.step(self.S4))   # its issue too is the next pass's
+        self.run_pass()
+        self.assertEqual((self.step(self.S3)["subs"], self.step(self.S4)["subs"]), ([], [self.job()["id"]]))
+        self.assertEqual((self.step(self.S3)["labels"], self.step(self.S4)["labels"]), (["step", "planned"], ["step", "running"]))
+        self.assertIn(self.S4, self.job()["body"])
+
+    def test_a_job_on_two_steps_and_one_whose_line_a_person_took_out(self):
+        both = [self.DOC + " S3", self.DOC + " S4"]
+        self.add(("put", "e1", dict(steps=both)), ("put", "o1", dict(branch="claude/one")))
+        one = "acme-app|claude/one|build"
+        self.job(one)["body"] = "A person's words.\n\n<!-- helm-issues job %s -->" % one
+        self.rows = []
+        self.assertEqual(self.rearm(), [])
+        jobs = self.state()["jobs"]
+        self.assertEqual((jobs[self.JOB]["steps"], jobs[self.JOB]["parent"]), ([self.S3, self.S4], 1))
+        self.assertEqual((jobs[one]["steps"], jobs[one]["day"], jobs[one]["open"]), ([], DAY, True))
+
+    def test_a_person_words_with_another_mark_are_no_issue_of_the_map(self):
+        body = "Job: like one\n\n<!-- helm-issues step acme-app:docs/x.md#S1 -->"
+        self.hub.request("POST", "http://h/repos/%s/issues" % REPO, {}, {"title": "x", "labels": ["job", "bug"], "body": body})
+        self.assertEqual(self.rearm(), [])
+        self.assertEqual((self.state()["jobs"], self.state()["steps"]), ({}, {}))
+
+    def test_keys_with_odd_characters_come_back_whole(self):
+        br = "claude/50%-@x-->y"
+        self.add(("put", "e1", dict(branch=br)))
+        self.assertEqual(self.rearm(), [])
+        self.assertEqual(list(self.state()["jobs"]), ["acme-app|%s|build" % br])
+        for key in "a%b", "@x>%40", "%253E":
+            self.assertEqual(w.key_of(w.mark_key(key)), key)
+
+    def test_of_two_issues_with_one_key_the_newest_is_it(self):
+        for _ in range(2):
+            self.hub.request("POST", "http://h/repos/%s/issues" % REPO, {}, {
+                "title": "Job", "labels": ["job", "running"], "body": "Job\n\n" + w.key_line("job", self.JOB)})
+        self.hub.issues[1]["updated_at"] = "2026-11-20T00:00:00Z"
+        self.rearm()
+        self.assertEqual(self.state()["jobs"][self.JOB]["n"], 2)
+
+    def test_a_listing_is_read_to_its_end_by_githubs_cursor(self):
+        for i in range(250):
+            self.hub.request("POST", "http://h/repos/%s/issues" % REPO, {}, {
+                "title": "Job", "labels": ["job", "running"], "body": "Job\n\n" + w.key_line("job", "acme-app|b%d|build" % i)})
+        self.hub.queries.clear()
+        self.rearm()
+        self.assertEqual(len(self.state()["jobs"]), 250)
+        self.assertEqual(sum("after" in q for q in self.hub.queries), 4)   # two listings of jobs, two pages past the first
+        real = self.hub.request
+
+        def bare(*a, **kw):
+            st, data, hdrs = real(*a, **kw)
+            return st, data, {"link": '<https://h/x?page=2>; rel="next"'} if hdrs else hdrs
+        with patch.object(issues, "request", bare):   # more to come and no cursor: never read as the end
+            self.rearm(5)
+        self.assertFalse(Path(self.tmp.name, "state", "state.json").exists())
+
+    def test_a_closed_job_untouched_for_sixty_days_stays_out(self):
+        self.life()
+        self.hub.find("job", "acme-app|claude/two|build")["updated_at"] = "2026-09-01T00:00:00Z"
+        self.hub.find("job", "acme-app|claude/one|build")["updated_at"] = "2026-09-01T00:00:00Z"   # open: in, however old
+        self.rearm()
+        self.assertEqual({k.split("|")[1] for k in self.state()["jobs"]}, {self.BR, "claude/one"})
+
+    def test_a_cut_rebuild_keeps_no_state_and_the_next_pass_arms_again(self):
+        self.life()
+        self.lose_state()
+        for n in range(4):   # whichever listing it is cut in
+            real, seen = self.hub.request, []
+
+            def cut(method, url, *a):
+                seen.append(url)
+                return (502, None, {}) if len(seen) == n + 1 else real(method, url, *a)
+            with patch.object(issues, "request", cut):
+                self.assertEqual(self.run_pass(), 5)
+            self.assertFalse(Path(self.tmp.name, "state", "state.json").exists())
+        self.assertEqual(self.run_pass(), 0)
+        self.assertEqual(len(self.state()["jobs"]), 4)
+
+    def test_a_cut_arming_keeps_githubs_not_before(self):
+        self.lose_state()
+        self.hub.fail.append(("GET", r"/issues$", 429, {"retry-after": "600"}))
+        self.assertEqual(self.run_pass(), 5)
+        self.hub.calls.clear()
+        self.clock[0] += 60
+        self.assertEqual(self.run_pass(), 0)
+        self.assertEqual(self.hub.calls, [])   # none inside retry-after, though nothing was armed
+        self.assertIn("waiting: GitHub asked", self.out[-1])
+        self.clock[0] += 541
+        self.assertEqual(self.run_pass(), 0)
+        self.assertTrue(Path(self.tmp.name, "state", "state.json").exists())
+
+    def test_githubs_limits_outlive_the_map(self):
+        path = Path(self.tmp.name, "state", "state.json")
+        st = dict(self.state(), repo="acme/other", not_before=int(self.clock[0]) + 600, asked=int(self.clock[0]), content=[int(self.clock[0])] * 7)
+        path.write_text(json.dumps(st))
+        self.hub.calls.clear()
+        self.assertEqual((self.run_pass(), self.hub.calls), (0, []))
+        self.assertIn("waiting: GitHub asked", self.out[-1])
+        self.clock[0] += 601
+        self.run_pass()
+        self.assertEqual((self.state()["repo"], len(self.state()["content"])), (REPO, 7))
+
+    def test_a_job_a_person_closed_stays_closed(self):
+        self.add(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, self.job()["number"]), {}, {"state": "closed", "state_reason": "not_planned"})
+        self.assertEqual(self.rearm(), [])
+        self.run_pass()
+        self.assertEqual(self.job()["state"], "closed")
+        self.add(("put", "e2", self.ON3))
+        self.assertEqual(self.job()["state"], "open")
+
+    def test_a_step_a_person_opened_again_stays_open(self):
+        self.add(("put", "e1", self.ON3), ("put", "o1", dict(branch="claude/one", **self.ON4)))
+        self.words["S3"] = "done"
+        self.sweep()
+        number = self.step(self.S4)["number"]
+        self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, number), {}, {"state": "closed"})   # too early, by hand
+        for n in number, self.step(self.S3)["number"]:
+            self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, n), {}, {"state": "open"})
+        self.words["S4"] = "done"
+        self.assertEqual(self.rearm(), [])
+        self.sweep()
+        self.assertEqual((self.step(self.S3)["state"], len(self.step(self.S3)["comments"])), ("open", 1))
+        self.assertEqual(self.step(self.S4)["state"], "closed")
+
+    def test_a_job_touched_long_after_its_day_closed_keeps_its_day(self):
+        self.add(("put", "o1", dict(branch="claude/one")), ("depart", "o1", dict(action="removed", state="running", why="its run ended")))
+        self.clock[0] += 70 * 86400
+        self.hub.find("job", "acme-app|claude/one|build")["updated_at"] = self.hub.stamp()
+        self.rows = []
+        self.rearm()
+        self.rows = [put(0, self.clock[0], "o2", branch="claude/one", day="2027-01-24")]
+        self.run_pass()
+        self.assertEqual(len([i for i in self.hub.issues.values() if "jobs-day" in i["labels"]]), 1)
+
+    def test_a_job_with_no_parent_to_be_found_ends_no_pass(self):
+        self.add(("put", "e1", self.ON3))
+        self.job().update(body="A person's words.\n\n" + w.key_line("job", self.JOB), comments=[])
+        self.rows = []
+        self.rearm()
+        self.assertEqual(self.run_pass(), 0)
+        self.assertEqual([c for c in self.hub.writes() if c[1].endswith("/issues/%d" % self.job()["number"]) or "/sub_issues" in c[1]], [])
+
+    def test_a_job_with_no_comment_yet_is_hung_again(self):
+        self.add(("put", "e1", self.ON3))
+        self.job()["comments"].clear()   # the old host ended between its create and its hang
+        self.step(self.S3)["subs"].clear()
+        self.assertEqual(self.rearm(), [])
+        self.run_pass()
+        self.assertEqual(self.step(self.S3)["subs"], [self.job()["id"]])
+
+    def test_a_step_closed_with_its_doc_done_is_left_alone(self):
+        self.add(("put", "e1", self.ON3), self.ENDS)
+        self.words["S3"] = "done"
+        self.sweep()
+        self.assertEqual(self.step(self.S3)["state"], "closed")
+        self.assertEqual(self.rearm(), [])
+        self.sweep()
+        self.assertEqual(self.hub.writes(), [])
+        self.assertTrue(self.state()["steps"][self.S3]["settled"])
+
+    def test_a_closed_step_whose_doc_reads_undone_costs_no_read(self):
+        self.add(("put", "e1", self.ON3), self.ENDS)
+        self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, self.step(self.S3)["number"]), {}, {"state": "closed"})
+        self.words["S3"] = "wip"
+        self.rows = []
+        self.rearm()
+        self.hub.calls.clear()
+        for _ in range(3):
+            self.sweep()
+        self.assertEqual(self.hub.calls, [])
+
+    def test_a_step_the_sweep_closed_costs_no_read_where_its_doc_is_not_read(self):
+        self.add(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.words["S3"] = "done"
+        self.sweep()
+        self.words.clear()   # the new host has no clone of it
+        self.rearm()
+        self.run_pass()
+        self.hub.calls.clear()
+        for _ in range(3):
+            self.sweep()
+        self.assertEqual(self.hub.calls, [])
+
+    def test_a_step_the_old_host_still_owed_its_label_reads_planned(self):
+        self.add(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.hub.fail.append(("PATCH", r"/issues/%d$" % self.step(self.S3)["number"], 502, {}))
+        self.add(("put", "e2", self.ON4))
+        self.assertEqual(self.step(self.S3)["labels"], ["step", "running"])
+        self.rearm()
+        self.sweep()
+        self.assertEqual(self.step(self.S3)["labels"], ["step", "planned"])
+
+    def test_a_job_put_again_before_the_old_hosts_late_close_opens(self):
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS), self.ENDS)
+        i = len(self.rows)   # stamped before the close, read by no pass of the old host's
+        self.rows += [put(i, self.clock[0] - 20, "e2"), L(i + 1, self.clock[0] - 10, "start", id="e2", state="running")]
+        self.assertEqual(self.rearm(), [])
+        self.run_pass()
+        self.assertEqual((self.job()["state"], self.job()["labels"]), ("open", ["job", "running"]))
+
+    def test_a_finished_job_a_person_opened_again_stays_open(self):
+        self.add(("put", "e1", self.ON3), ("start", "e1", self.RUNS), self.ENDS)
+        self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, self.job()["number"]), {}, {"state": "open"})
+        self.assertEqual(self.rearm(), [])
+        for _ in range(2):
+            self.run_pass()
+        self.assertEqual((self.job()["state"], self.hub.writes()), ("open", []))
+        self.add(("put", "e2", self.ON3), ("start", "e2", self.RUNS), ("depart", "e2", dict(action="removed", state="running", why="its run ended")))
+        self.assertEqual(self.job()["state"], "closed")
+
+    def test_an_end_no_writer_saw_closes_a_job_put_again(self):
+        """Its issue reads reopened too, by the writer's own hand: its live label tells it from a person's."""
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS), self.ENDS)
+        self.add(("put", "e2", {}), ("start", "e2", self.RUNS))
+        self.assertEqual((self.job()["state"], self.job()["state_reason"]), ("open", "reopened"))
+        i = len(self.rows)
+        self.rows += [L(i, self.clock[0], "depart", id="e2", action="removed", state="running", why="its run ended")]
+        self.rearm()
+        self.run_pass()
+        self.assertEqual(self.job()["state"], "closed")
+
+    PARKS = ("set", "e2", dict(state="parked", park_code="ask", fields=["state"]))
+
+    def by_hand(self, **kw):
+        self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, self.job()["number"]), {}, kw)
+
+    def moves(self, *lines):
+        """LINES no writer saw, then a new host's arming and two passes of it."""
+        for move, eid, kw in lines:
+            i = len(self.rows)
+            self.rows.append(put(i, self.clock[0], eid, **kw) if move == "put" else L(i, self.clock[0], move, id=eid, **kw))
+        self.clock[0] += 60
+        self.assertEqual(self.rearm(), [])
+        for _ in range(2):
+            self.run_pass()
+        return self.job()["state"], self.job()["state_reason"], self.job()["labels"]
+
+    def test_an_end_no_writer_saw_closes_a_job_put_again_and_parked(self):
+        """Its issue reads reopened and `stopped`, both the writer's own words."""
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS), self.ENDS)
+        self.add(("put", "e2", {}), ("start", "e2", self.RUNS), self.PARKS)
+        self.assertEqual((self.job()["state_reason"], self.job()["labels"]), ("reopened", ["job", "stopped"]))
+        self.assertEqual(self.moves(("depart", "e2", dict(action="removed", state="parked", why="cancelled"))), ("closed", "not_planned", ["job", "stopped"]))
+        self.assertEqual(self.day()["state"], "closed")
+
+    def test_a_parked_job_a_person_closed_stays_closed(self):
+        self.add(("put", "e2", {}), ("start", "e2", self.RUNS), self.PARKS)
+        self.by_hand(state="closed", state_reason="not_planned")
+        self.assertEqual(self.moves(), ("closed", "not_planned", ["job", "stopped"]))
+        self.assertEqual(self.hub.writes(), [])
+
+    def test_a_line_that_gives_no_state_opens_no_job_a_person_closed(self):
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS))
+        self.by_hand(state="closed", state_reason="not_planned")
+        self.clock[0] += 60
+        self.assertEqual(self.moves(("set", "e1", dict(state="running", fields=["priority"]))), ("closed", "not_planned", ["job", "running"]))
+
+    def test_a_job_a_person_closed_opens_at_its_next_state_on_a_new_host_too(self):
+        for on, parent in ({}, self.day), (self.ON3, lambda: self.step(self.S3)):
+            with self.subTest(on=on):
+                self.setUp()
+                self.add(("put", "e1", on), ("claim", "e1", dict(state="claimed", claimed_by="n")))
+                self.by_hand(state="closed", state_reason="completed")
+                self.assertEqual(self.moves(), ("closed", "completed", ["job", "claimed"]))
+                self.add(("start", "e1", self.RUNS))
+                self.assertEqual((self.job()["state"], self.job()["labels"], parent()["state"]), ("open", ["job", "running"], "open"))
+                if on:
+                    self.assertEqual(self.step(self.S3)["labels"], ["step", "running"])
+
+    def test_a_job_a_person_closed_after_its_unseen_end_drops_its_live_label(self):
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS))
+        i = len(self.rows)
+        self.rows.append(L(i, self.clock[0], self.ENDS[0], id="e1", **self.ENDS[2]))
+        self.clock[0] += 5
+        self.by_hand(state="closed", state_reason="not_planned")
+        self.assertEqual(self.moves(), ("closed", "not_planned", ["job"]))
+        self.assertNotIn("open", [(b or {}).get("state") for _, _, b in self.hub.writes()])
+
+    def test_a_job_a_person_opened_again_closes_at_a_newer_runs_end(self):
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS), self.ENDS)
+        self.by_hand(state="open")
+        self.clock[0] += 300
+        self.assertEqual(self.moves(("put", "e2", {}), ("start", "e2", self.RUNS), ("depart", "e2", dict(action="removed", state="running", why="failed on its host"))),
+                         ("closed", "not_planned", ["job", "stopped"]))
+
+    def test_the_reason_a_person_closed_a_job_with_stays(self):
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS), self.ENDS)
+        self.by_hand(state="open")
+        self.by_hand(state="closed", state_reason="not_planned")
+        self.assertEqual(self.moves(), ("closed", "not_planned", ["job"]))
+
+    def test_a_close_cut_between_its_two_writes_is_owed_to_a_new_host(self):
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS), ("depart", "e1", dict(action="removed", state="running", why="failed on its host")))
+        self.reads(self.JOB, "closed", "not_planned", ["job", "stopped"])
+        real, seen = self.hub.request, []
+
+        def cut(method, url, headers, body=None):   # opened to be closed with another reason, and the close not answered
+            seen.append(body if method == "PATCH" and body.get("state") else None)
+            return (502, None, {}) if (body or {}).get("state") == "closed" and any(b and b["state"] == "open" for b in seen) else real(method, url, headers, body)
+        with patch.object(issues, "request", cut):
+            self.assertEqual(self.add(("word", "e1", dict(state="ended", outcome="launched", why="its run ended: launched"))), 5)
+        self.assertEqual(self.job()["state"], "open")
+        self.assertEqual(self.moves(), ("closed", "completed", ["job"]))
+
+    def test_an_open_job_without_a_label_that_nobody_opened_again_closes(self):
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS))
+        self.job()["labels"] = ["job"]
+        i = len(self.rows)
+        self.rows += [L(i, self.clock[0], "depart", id="e1", action="removed", state="running", why="its run ended")]
+        self.rearm()
+        self.run_pass()
+        self.assertEqual(self.job()["state"], "closed")
+
+    def test_a_job_a_person_closed_opens_on_a_newer_put(self):
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS))
+        self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, self.job()["number"]), {}, {"state": "closed"})
+        self.clock[0] += 60
+        i = len(self.rows)
+        self.rows += [put(i, self.clock[0], "e2"), L(i + 1, self.clock[0] + 1, "start", id="e2", state="running")]
+        self.clock[0] += 60
+        self.rearm()
+        self.run_pass()
+        self.assertEqual((self.job()["state"], self.job()["labels"]), ("open", ["job", "running"]))
+
+    def test_a_wait_met_while_arming_for_another_repo_is_kept(self):
+        path = Path(self.tmp.name, "state", "state.json")
+        path.write_text(json.dumps(dict(self.state(), repo="acme/other")))
+        self.hub.fail.append(("GET", r"/issues$", 429, {"retry-after": "600"}))
+        self.assertEqual(self.run_pass(), 5)
+        self.hub.calls.clear()
+        self.clock[0] += 60
+        self.assertEqual((self.run_pass(), self.hub.calls), (0, []))
+        self.clock[0] += 541
+        self.assertEqual((self.run_pass(), self.state()["repo"]), (0, REPO))
+
+    def test_an_open_day_with_no_open_job_closes(self):
+        self.add(("put", "o1", dict(branch="claude/one")), ("depart", "o1", dict(action="removed", state="running", why="its run ended")))
+        self.day().update(state="open")
+        self.assertEqual(self.rearm(), [])
+        self.run_pass()
+        self.assertEqual(self.day()["state"], "closed")
+
+    def test_a_guarded_repos_lines_are_caught_up_and_never_written(self):
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS))
+        self.rows.append(L(2, T0 + 30, "depart", id="e1", action="removed", state="running", why="its run ended"))
+        self.guarded.add("acme-app")
+        self.assertEqual(self.rearm(), [])
+        self.run_pass()
+        self.assertEqual([c for c in self.hub.writes() if "/issues/2" in c[1]], [])
+        self.guarded.clear()
+        self.run_pass()
+        self.reads(self.JOB, "closed", "completed", ["job"])
+
+
+class TestAway(StepBase):
+    """No pass here for a while: the ships repo says whether another host wrote meanwhile."""
+
+    def setUp(self):
+        super().setUp()
+        p = patch.object(w, "AWAY", 90)
+        p.start()
+        self.addCleanup(p.stop)
+        self.path = Path(self.tmp.name, "state", "state.json")
+
+    def there(self):
+        """The other host's state folder."""
+        return patch.dict(os.environ, {"HELM_ISSUES_STATE": str(Path(self.tmp.name, "state-b"))})
+
+    def test_a_role_that_comes_back_writes_nothing_again(self):
+        self.add(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        with self.there():   # no pass ran here meanwhile: this host was down
+            self.assertEqual(self.run_pass(), 0)
+            self.add(("put", "x1", dict(branch="claude/x1")), ("put", "y1", dict(branch="claude/y1", **self.ON4)))
+        self.clock[0] += 100
+        self.hub.calls.clear()
+        for _ in range(2):
+            self.assertEqual(self.run_pass(), 0)
+        self.assertEqual(self.hub.writes(), [])
+        self.assertIn("another host wrote", " ".join(self.out))
+        self.assertEqual(len(self.state()["jobs"]), 3)
+        self.assertTrue(self.path.with_name("state.left.json").exists())
+
+    def test_a_misread_host_name_loses_no_line(self):
+        self.add(("put", "e1", self.ON3))
+        away = patch.object(w._common(), "role_host", lambda *a, **k: ("skip", "mac-b", "skipped: the desk runs on mac-b"))
+        for i, (wrong, code_) in enumerate(((patch.object(w, "this_host", lambda: "kernel-name"), 3), (away, 0))):
+            with wrong:
+                self.assertEqual(self.add(("put", "o%d" % i, dict(branch="claude/o%d" % i))), code_)
+            self.clock[0] += 100
+            self.assertEqual(self.run_pass(), 0)
+            self.assertEqual(self.job("acme-app|claude/o%d|build" % i)["labels"], ["job", "queued"])
+
+    def test_it_is_asked_after_a_gap_alone_and_of_the_newest_job_comment(self):
+        self.add(("put", "e1", self.ON3))
+        self.hub.said += ["a person's words", "quoted <!-- moves x/mac-z:9 uids 12ab --> in a line"]
+        ask, *touched = [("GET", "/repos/%s/issues%s" % (REPO, x)) for x in ("/comments", "", "", "")]   # and the issues touched since, by kind
+        for gap, asked in (89, 0), (90, 1), (89, 0):
+            self.hub.calls.clear()
+            self.clock[0] += gap
+            self.assertEqual(self.run_pass(), 0)
+            self.assertEqual([c[:2] for c in self.hub.calls], [ask, *touched] * asked)
+        self.hub.said += ["words"] * 100   # past a page of them
+        self.clock[0] += 90
+        self.hub.calls.clear()
+        self.run_pass()
+        self.assertEqual([c[:2] for c in self.hub.calls], [ask, ask, *touched])
+
+    def test_its_own_comment_whose_save_was_lost_is_no_other_hosts(self):
+        self.add(("put", "e1", self.ON3))
+        real = self.hub.request
+
+        def lost(method, url, headers, body=None):
+            got = real(method, url, headers, body)
+            return (0, None, {}) if method == "POST" and url.endswith("/comments") else got
+        with patch.object(issues, "request", lost):
+            self.assertEqual(self.add(("start", "e1", self.RUNS)), 5)
+        self.clock[0] += 100
+        self.assertEqual(self.run_pass(), 0)
+        self.assertFalse(self.path.with_name("state.left.json").exists())
+        self.assertEqual(len(self.job()["comments"]), 2)
+
+    def test_a_wait_met_as_it_asks_is_kept_and_then_it_asks_again(self):
+        self.add(("put", "e1", self.ON3))
+        self.clock[0] += 100
+        self.hub.fail.append(("GET", r"/issues/comments$", 429, {"retry-after": "600"}))
+        self.assertEqual(self.run_pass(), 5)
+        self.hub.calls.clear()
+        self.clock[0] += 60
+        self.assertEqual((self.run_pass(), self.hub.calls), (0, []))
+        self.assertIn("waiting: GitHub asked", self.out[-1])
+        self.clock[0] += 541
+        self.assertEqual((self.run_pass(), len(self.hub.calls)), (0, 4))
+
+    def log(self, *lines):
+        """LINES the queue wrote, and no pass read yet."""
+        for move, eid, kw in lines:
+            i = len(self.rows)
+            self.rows.append(put(i, self.clock[0], eid, **kw) if move == "put" else L(i, self.clock[0], move, id=eid, **kw))
+            self.clock[0] += 1
+
+    def go(self, *hosts, code_=0):
+        """A pass on each of HOSTS in turn, `a` this one, 100 s apart."""
+        for h in hosts:
+            self.clock[0] += 100
+            with self.there() if h == "b" else patch.dict(os.environ):
+                self.assertEqual(self.run_pass(), code_, self.err)
+
+    def twice(self):
+        """The places two comments name, and the keys two issues hold."""
+        places = [x for b in self.hub.said for m in [w.MOVES_RE.search(b)] if m for x in m.group(1).split()]
+        keys = [m for it in self.hub.issues.values() for m in re.findall("<!-- helm-issues .+? -->", it["body"])]
+        return sorted({x for x in places + keys if (places + keys).count(x) > 1})
+
+    def test_a_step_another_host_opened_with_no_comment_is_not_made_again(self):
+        self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.go("a")
+        self.log(("put", "e2", self.ON4), ("start", "e2", self.RUNS))
+        self.go("b", "b")   # it arms past both, then moves the job to S4: its state's word, no line's
+        self.assertEqual((len(self.job()["comments"]), self.step(self.S4)["labels"]), (1, ["step", "running"]))
+        self.go("a", "a")
+        self.assertEqual((self.twice(), len(self.job()["comments"])), ([], 2))
+        self.assertEqual((self.step(self.S3)["labels"], self.step(self.S4)["labels"]), (["step", "planned"], ["step", "running"]))
+
+    def test_a_job_another_host_closed_with_no_comment_opens_for_its_next_run(self):
+        self.log(("put", "e1", {}), ("start", "e1", self.RUNS))
+        self.go("a")
+        self.log(self.ENDS)
+        self.go("b", "b")
+        self.assertEqual(self.job()["state"], "closed")
+        self.log(("put", "e2", {}), ("start", "e2", self.RUNS))
+        self.go("a", "a")
+        self.assertEqual((self.job()["state"], self.job()["labels"], self.day()["state"]), ("open", ["job", "running"], "open"))
+
+    def test_a_job_another_host_opened_before_it_was_stopped_is_not_made_again(self):
+        self.log(("put", "o1", dict(branch="claude/old")))
+        self.go("a", "b")
+        self.log(("put", "e1", {}))
+        self.hub.fail.append(("POST", r"/comments$", 403, {}))
+        self.go("b", code_=5)
+        self.go("a")
+        self.assertEqual((self.twice(), len(self.job()["comments"])), ([], 1))
+        self.assertEqual(self.state()["jobs"][self.JOB]["parent"], self.day()["number"])
+
+    def test_a_job_a_person_closed_while_no_pass_ran_stays_closed_till_its_state_changes(self):
+        self.log(("put", "e1", {}), ("start", "e1", self.RUNS))
+        self.go("a")
+        self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, self.job()["number"]), {}, {"state": "closed", "state_reason": "completed"})
+        self.log(("set", "e1", dict(state="running", fields=["priority"])))
+        self.go("a", "a")
+        self.assertEqual(self.job()["state"], "closed")
+        self.log(("set", "e1", dict(state="parked", park_code="ask", fields=["state"])))
+        self.go("a")
+        self.assertEqual((self.job()["state"], self.job()["labels"]), ("open", ["job", "stopped"]))
+
+    def test_whose_the_newest_comment_is_is_told_by_its_tag(self):
+        """b arms past a line a then writes last: its place alone would read as b's own."""
+        self.log(("put", "o1", dict(branch="claude/a1")), ("put", "q1", dict(branch="claude/z9")))
+        self.go("a")
+        self.log(("start", "o1", self.RUNS), ("start", "q1", self.RUNS))
+        self.go("b")
+        self.log(("depart", "o1", dict(action="removed", state="running", why="its run ended")))
+        self.go("a", "b", "b")
+        self.assertEqual(self.twice(), [])
+
+    def test_a_host_armed_after_weeks_with_no_comment_keeps_its_state(self):
+        self.log(("put", "o1", dict(branch="claude/old")))
+        self.go("a")
+        self.clock[0] += 15 * 86400
+        self.rows = []   # past the log's days
+        self.go("b")
+        self.rows = [put(0, self.clock[0], "e1", day="2026-11-29")]
+        self.go("b", "b")
+        self.assertEqual(self.job()["labels"], ["job", "queued"])
+        self.assertFalse(Path(self.tmp.name, "state-b", "state.left.json").exists())
+
+    def test_its_newest_comment_deleted_leaves_an_older_one_to_know_it_by(self):
+        self.log(("put", "e1", {}))
+        self.go("a")
+        self.log(("start", "e1", self.RUNS))
+        self.go("a")
+        self.hub.said.pop()
+        self.go("a")
+        self.assertFalse(self.path.with_name("state.left.json").exists())
+
+
+class TestPrune(StepBase):
+    DAYS = 86400
+
+    def later(self, days):
+        self.clock[0] += days * self.DAYS
+        self.rows = []   # the log keeps 14 days
+        self.assertEqual(self.run_pass(), 0)
+        return self.state()
+
+    def test_a_step_keeps_its_newest_jobs_word_once_that_job_is_pruned(self):
+        self.add(("put", "o1", dict(branch="claude/one", **self.ON3)), ("start", "o1", self.RUNS),
+                 ("set", "o1", dict(state="parked", park_code="ask", fields=["state"])))
+        self.add(("put", "n1", dict(branch="claude/two", **self.ON3)), ("start", "n1", self.RUNS),
+                 ("depart", "n1", dict(action="removed", state="running", why="its run ended: lost", outcome="lost")))
+        self.assertEqual(self.step(self.S3)["labels"], ["step", "lost"])
+        self.clock[0] += 61 * 86400
+        self.run_pass()
+        self.assertEqual(list(self.state()["jobs"]), ["acme-app|claude/one|build"])
+        self.add(("depart", "o1", dict(action="removed", state="parked", why="cancelled")))
+        self.assertEqual(self.step(self.S3)["labels"], ["step", "lost"])
+
+    def test_closed_jobs_leave_the_map_after_sixty_days(self):
+        self.add(("put", "o1", dict(branch="claude/one")), ("depart", "o1", dict(action="removed", state="running", why="its run ended")),
+                 ("put", "o2", dict(branch="claude/two")), ("put", "e1", self.ON3), self.ENDS)
+        self.assertEqual(len(self.later(59)["jobs"]), 3)
+        st = self.later(2)
+        self.assertEqual(list(st["jobs"]), ["acme-app|claude/two|build"])   # open: however old
+        self.assertEqual(list(st["days"]), [DAY])   # the day it hangs from
+        self.assertEqual((list(st["steps"]), st["branch_steps"]), ([self.S3], {}))
+        two = self.hub.find("job", "acme-app|claude/two|build")
+        self.rows = [L(0, self.clock[0], "depart", day="2027-01-14", id="o2", action="removed", state="running", why="its run ended")]
+        self.run_pass()
+        self.assertEqual(two["state"], "closed")   # its entry is known still
+        st = self.later(61)
+        self.assertEqual((st["jobs"], st["days"]), ({}, {}))
+
+    def test_a_closed_job_that_owes_a_word_stays(self):
+        self.add(("put", "e1", self.ON3), ("start", "e1", self.RUNS), self.ENDS)
+        path = Path(self.tmp.name, "state", "state.json")
+        st = self.state()
+        st["jobs"][self.JOB]["owed"] = [False, "stopped", "completed"]
+        path.write_text(json.dumps(st))
+        self.guarded.add("acme-app")   # it waits for the guard to lift
+        self.assertEqual(list(self.later(61)["jobs"]), [self.JOB])
+        self.guarded.clear()
+        self.assertEqual(self.later(0)["jobs"], {})
+        self.reads(self.JOB, "closed", "completed", ["job", "stopped"])
+
+    def test_a_create_tried_again_never_takes_a_pruned_jobs_issue(self):
+        self.add(("put", "o1", dict(branch="claude/one")), ("depart", "o1", dict(action="removed", state="running", why="its run ended")))
+        self.later(61)
+        old = self.hub.find("job", "acme-app|claude/one|build")
+        self.rows = [put(0, self.clock[0], "o2", branch="claude/one", day="2027-01-14")]
+        real = self.hub.request
+
+        def lost(method, url, headers, body=None):   # never reached GitHub
+            return (0, None, {}) if method == "POST" and "job" in ((body or {}).get("labels") or []) else real(method, url, headers, body)
+        with patch.object(issues, "request", lost):
+            self.assertEqual(self.run_pass(), 5)
+        self.assertEqual(self.run_pass(), 0)
+        self.assertNotEqual(self.state()["jobs"]["acme-app|claude/one|build"]["n"], old["number"])
+        self.assertEqual(old["state"], "closed")
+
+    def test_the_id_prune_drops_the_oldest_puts_but_an_open_jobs(self):
+        with patch.object(w, "IDS_MAX", 3):
+            self.add(*[("put", "o%d" % i, dict(branch="claude/b%d" % i)) for i in range(5)],
+                     *[("depart", "o%d" % i, dict(action="removed", state="running", why="its run ended")) for i in range(1, 5)])
+            self.assertEqual(sorted(self.state()["ids"]), ["o0", "o3", "o4"])   # o0's job is open
+
+
+class TestDryAndReport(StepBase):
+    LINES = (("put", "e1", StepBase.ON3), ("start", "e1", StepBase.RUNS), StateBase.ENDS, ("put", "f1", dict(kind="finish")),
+             ("put", "o1", dict(branch="claude/one")), ("start", "o1", StepBase.RUNS),
+             ("depart", "o1", dict(action="removed", state="running", why="its run ended")))
+
+    def dry(self, *lines):
+        """The next LINES, and a dry pass over them: the (method, path) of what it would write, in order."""
+        with patch.object(self, "run_pass", lambda: 0):
+            self.add(*lines)
+        self.out.clear()
+        self.assertEqual(self.run_pass(dry=True), 0)
+        return [tuple(x.split(" ")[1:3]) for x in self.out if x.startswith("would ")]
+
+    def test_a_dry_run_says_what_a_real_pass_writes_and_sends_nothing(self):
+        self.clock[0] = T0 - 200   # armed before the first line
+        for env in ({"CLAUDE_UNATTENDED": "1"}, {}):   # any caller, on any host, with no key armed and no token
+            with patch.dict(os.environ, env), patch.object(w, "this_host", lambda: "mac-c"), patch.object(w, "machine_token", lambda *a: self.fail("no token")):
+                (self.cfg / "helm/issues-armed").write_text("no\n")
+                self.assertEqual(self.dry(), [])
+        self.hub.calls.clear()
+        before = self.state()
+        would = [self.dry(line) for line in self.LINES]
+        self.assertEqual(self.hub.calls, [])
+        self.assertEqual(self.state(), before)   # its own cursor and map
+        self.assertIn("(dry run: nothing written)", self.out[-1])
+        (self.cfg / "helm/issues-armed").write_text("yes\n")
+        rows, self.rows, real = self.rows, [], []
+        for row in rows:
+            self.rows.append(row)
+            self.hub.calls.clear()
+            self.clock[0] += 100
+            self.assertEqual(self.run_pass(), 0)
+            real.append([c[:2] for c in self.hub.writes()])
+        shape = [[(m, re.sub(r"\d+", "N", p)) for m, p in x] for x in would]
+        self.assertEqual(shape, [[(m, re.sub(r"\d+", "N", p)) for m, p in x] for x in real])
+        self.assertTrue(all(would))
+
+    def test_a_dry_run_needs_no_issues_host_and_a_ships_repo(self):
+        (self.cfg / "helm/issues-host").unlink()
+        self.assertEqual((self.run_pass(dry=True), self.run_pass()), (0, 3))
+        (self.cfg / "helm/ships-repo").unlink()
+        self.assertEqual(self.run_pass(dry=True), 3)
+
+    def test_a_dry_run_forgets_the_issues_its_map_forgot(self):
+        self.clock[0] = T0 - 100
+        self.dry()
+        self.assertTrue(self.dry(*self.LINES))
+        self.clock[0] += 61 * 86400
+        self.rows = []
+        self.run_pass(dry=True)
+        self.clock[0] += 61 * 86400
+        self.run_pass(dry=True)
+        st = self.state(dry=True)
+        on = {str(r["n"]) for k in ("jobs", "days", "steps") for r in st[k].values()}
+        self.assertLess(len(st["made"]), 5)
+        self.assertLessEqual(set(st["made"]), on)
+
+    def report(self, **kw):
+        got = []
+        self.assertEqual(w.report(as_json=True, out=got.append, **kw), 0)
+        return json.loads(got[0])
+
+    def test_report_reads_the_call_record(self):
+        self.assertEqual(self.report()["lines"], 0)
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS))   # lines 10 s and 20 s after T0, written at T0 + 200
+        r = self.report()
+        self.assertEqual((r["lines"], r["g2_median_min"], r["g2_p90_min"]), (2, 3, 190 / 60))   # nearest rank
+        self.assertEqual((r["g3_content_peak_hour"], r["g4_mentions"], r["g5_model_calls"]), (3, 0, 0))   # a day, a job, a comment
+        self.assertEqual(r["calls"], len(self.hub.calls) + 5)   # and the arming's five listings
+        self.assertEqual(r["g3_calls_a_day"], r["calls"])   # under a day old: one day's
+        self.clock[0] += 4 * 86400
+        self.assertAlmostEqual(self.report()["g3_calls_a_day"], r["calls"] / 4, delta=0.1)
+        self.assertEqual(self.report(days=1)["calls"], 0)
+        self.assertEqual(w.report(out=self.out.append), 0)
+        self.assertIn("G2 minutes from a move to its line: median 3, p90 3.167", self.out[-4])
+        self.assertEqual(w.report(days=0, err=self.err.append), 2)
+
+    def test_the_report_counts_no_refused_try(self):
+        self.hub.fail.append(("POST", r"/comments$", 422, {}))
+        self.add(("put", "e1", {}))
+        r = self.report()
+        self.assertEqual((r["lines"], r["g2_median_min"], r["g3_content_peak_hour"]), (0, None, 2))
+        self.assertGreater(r["g3_calls_per_job_median"], 0)
+
+    def test_a_comment_whose_answer_was_lost_is_a_line_all_the_same(self):
+        self.add(("put", "e1", {}))
+        real = self.hub.request
+
+        def lost(method, url, headers, body=None):
+            got = real(method, url, headers, body)
+            return (0, None, {}) if method == "POST" and url.endswith("/comments") else got
+        with patch.object(issues, "request", lost):
+            self.add(("start", "e1", self.RUNS))
+        self.assertEqual(self.report()["lines"], 1)
+        self.run_pass()
+        r = self.report()
+        self.assertEqual((r["lines"], r["calls"]), (2, len(self.hub.calls) + 5))   # found, not sent again: no call of its own
+
+    def test_a_write_answered_and_not_saved_is_counted_once(self):
+        self.add(("put", "e1", {}))
+        real = w.Writer.record
+
+        def dies(writer, **row):
+            real(writer, **row)
+            if row.get("lag"):
+                raise Dies()
+        with patch.object(w.Writer, "record", dies), patch.object(w.Writer, "save", lambda x, save=w.Writer.save: None if isinstance(sys.exc_info()[1], Dies) else save(x)):
+            self.assertRaises(Dies, self.add, ("start", "e1", self.RUNS))
+        self.assertEqual(self.report()["lines"], 2)
+        self.run_pass()
+        self.assertIsNone(self.state()["pending"])
+        r = self.report()
+        self.assertEqual((r["lines"], r["g3_content_peak_hour"]), (2, 4))   # a day, a job, two comments
+
+    def test_an_issue_found_after_its_lost_answer_is_in_the_peak(self):
+        real = self.hub.request
+
+        def lost(method, url, headers, body=None):
+            got = real(method, url, headers, body)
+            return (0, None, {}) if method == "POST" and url.endswith("/issues") and "job" in body["labels"] else got
+        with patch.object(issues, "request", lost):
+            self.assertEqual(self.add(("put", "e1", {})), 5)
+        self.assertEqual(self.run_pass(), 0)
+        self.assertEqual(self.report()["g3_content_peak_hour"], 3)   # a day, a job, a comment
+
+    def test_a_full_record_is_set_aside_and_still_read(self):
+        with patch.object(w, "RECORD_MAX", 1):
+            self.add(("put", "e1", {}))
+        self.assertTrue(Path(self.tmp.name, "state", "writes.jsonl.1").exists())
+        self.assertGreater(self.report()["calls"], 1)
+        with open(Path(self.tmp.name, "state", "writes.jsonl"), "a") as f:
+            f.write('{"at": 17')   # cut by a kill
+        self.assertGreater(self.report()["calls"], 1)
+
+
+LAUNCHER = """import json, sys
+from pathlib import Path
+d = Path(sys.argv[1]); verb = sys.argv[2]
+on = d / "on"; log = d / "log"
+log.write_text((log.read_text() if log.exists() else "") + verb + "\\n")
+def take(name):
+    f = d / name
+    n = int(f.read_text()) if f.exists() else 0
+    if n: f.write_text(str(n - 1))
+    return n
+if verb == "print":
+    if take("silent"): sys.exit(1)
+    if on.exists() and (d / "leaving").exists() and not take("leaving"):
+        on.unlink(); (d / "leaving").unlink()
+    if on.exists(): sys.exit(0)
+    print('Bad request.\\nCould not find service "x" in domain', file=sys.stderr); sys.exit(113)
+if verb == "bootout":
+    if not (d / "leaving").exists() and on.exists(): on.unlink()
+if verb == "bootstrap":
+    if on.exists() or take("refuse"):
+        print("Bootstrap failed: 5: Input/output error", file=sys.stderr); sys.exit(5)
+    on.write_bytes(Path(sys.argv[4]).read_bytes())
+"""
+
+
+class TestTimer(Base):
+    def setUp(self):
+        super().setUp()
+        self.d = Path(self.tmp.name, "launcher")
+        self.d.mkdir()
+        (self.d / "lc.py").write_text(LAUNCHER)
+        lc = self.d / "lc"
+        lc.write_text("#!/bin/sh\nexec '%s' '%s' '%s' \"$@\"\n" % (sys.executable, self.d / "lc.py", self.d))
+        lc.chmod(0o755)
+        self.plist = Path(self.tmp.name, "agents", w.TIMER_LABEL + ".plist")
+        for p in (patch.dict(os.environ, {"HELM_LAUNCH_DIR": str(self.plist.parent), "HELM_LAUNCHCTL": str(lc), "CLAUDE_CODE_SESSION_ATTENDED": "1"}),
+                  patch.object(w.Launcher, "refusal", lambda s: None)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def timer(self, mode):
+        return w.timer(mode, out=self.out.append, err=self.err.append)
+
+    def word(self, name, n):
+        (self.d / name).write_text(str(n))
+
+    def on(self):
+        return (self.d / "on").exists()
+
+    def test_the_plist_runs_the_pass_every_minute(self):
+        with patch.dict(os.environ, {"CLAUDE_UNATTENDED": "1"}):   # a print: any caller's
+            self.assertEqual(self.timer("plist"), 0)
+        p = plistlib.loads(self.out[0].encode())
+        self.assertEqual((p["Label"], p["StartInterval"], p["RunAtLoad"]), (w.TIMER_LABEL, 60, True))
+        self.assertEqual(p["ProgramArguments"][-2:], ["issues", "pass"])
+        self.assertTrue(p["ProgramArguments"][1].endswith("/modules/helm/libexec/helm"))
+        self.assertEqual(p["EnvironmentVariables"]["REGATTA_CONFIG"], SANDBOX.name)
+        self.assertNotIn("CLAUDE_UNATTENDED", p["EnvironmentVariables"])
+
+    def test_installed_checked_and_removed(self):
+        self.assertEqual((self.timer("check"), self.out[-1]), (0, "timer: off"))
+        self.assertEqual(self.timer("install"), 0)
+        self.assertEqual((self.on(), self.timer("check")), (True, 0))
+        self.assertTrue(self.out[-1].startswith("timer: loaded"))
+        self.assertEqual(self.timer("install"), 0)   # again: in its own place
+        (self.d / "on").unlink()
+        self.timer("check")
+        self.assertIn("written but not loaded", self.out[-1])
+        self.assertEqual((self.timer("remove"), self.on(), self.plist.exists()), (0, False, False))
+        self.word("silent", 1)
+        self.timer("check")
+        self.assertIn("did not answer", self.out[-1])
+
+    def test_an_unattended_caller_and_another_host_load_nothing(self):
+        for name in "CLAUDE_UNATTENDED", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS":
+            with patch.dict(os.environ, {name: "1"}):
+                self.assertEqual((self.timer("install"), self.timer("remove")), (6, 6))
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ATTENDED": "0"}):
+            self.assertEqual(self.timer("install"), 6)
+        for tty, rc in (False, 6), (True, 0):   # a cron job's, an ssh's: no marker, and no terminal either
+            os.environ.pop("CLAUDE_CODE_SESSION_ATTENDED", None)
+            with patch.object(w.sys, "stdin", type("In", (), {"isatty": lambda s, tty=tty: tty})()):
+                self.assertEqual((self.timer("install"), self.timer("remove")), (rc, rc))
+        os.environ["CLAUDE_CODE_SESSION_ATTENDED"] = "1"
+        with patch.object(w, "this_host", lambda: "mac-c"):
+            self.assertEqual(self.timer("install"), 3)
+        for verdict, rc in ("skip", 3), ("closed", 3), ("standby", 0), ("run", 0):
+            with patch.object(w._common(), "role_host", lambda *a, **k: (verdict, "mac-a", "desk: %s" % verdict)), \
+                    patch.object(w, "config", lambda: (REPO, "mac-a", None)):
+                self.assertEqual(self.timer("install"), rc, verdict)
+            self.assertEqual(self.on(), rc == 0)
+
+    def test_a_job_slow_to_leave_is_waited_for(self):
+        self.timer("install")
+        self.word("leaving", 3)
+        self.assertEqual((self.timer("install"), self.on()), (0, True))
+        self.word("leaving", 1000)
+        old = self.plist.read_bytes()
+        with patch.object(w, "UNLOAD_WAIT", 2):
+            self.assertEqual((self.timer("install"), self.timer("remove")), (1, 1))
+        self.assertIn("may yet", self.err[-1])
+        self.assertEqual(self.plist.read_bytes(), old)   # nothing changed under a job that stays
+
+    def test_a_failed_install_puts_the_old_job_back(self):
+        self.word("refuse", 2)
+        self.assertEqual((self.timer("install"), self.plist.exists(), self.on()), (1, False, False))
+        self.word("refuse", 1)   # one refusal passes
+        self.assertEqual(self.timer("install"), 0)
+        old = plistlib.dumps({"Label": w.TIMER_LABEL, "ProgramArguments": ["old"]})
+        self.plist.write_bytes(old)
+        self.word("refuse", 2)
+        self.assertEqual(self.timer("install"), 1)
+        self.assertEqual((self.plist.read_bytes(), (self.d / "on").read_bytes()), (old, old))
+        self.assertIn("the job before it runs again", self.err[-1])
+
+    def test_a_plist_that_does_not_write_leaves_the_old_job_running(self):
+        old = plistlib.dumps({"Label": w.TIMER_LABEL, "ProgramArguments": ["old"]})
+        self.timer("install")
+        self.plist.write_bytes(old)
+
+        def full(*a):
+            raise OSError(28, "No space left on device")
+        with patch.object(w.os, "replace", full):
+            self.assertEqual(self.timer("install"), 1)
+        self.assertEqual((self.plist.read_bytes(), (self.d / "on").read_bytes()), (old, old))
+        self.assertIn("No space left", self.err[-1])
+
+    def test_a_first_install_the_launcher_never_confirms_leaves_no_job(self):
+        real, answers = w.Launcher.loaded, [False, None, None]
+        with patch.object(w.Launcher, "loaded", lambda s: answers.pop(0) if answers else real(s)):
+            self.assertEqual(self.timer("install"), 1)
+        self.assertEqual((self.on(), self.plist.exists()), (False, False))
+        answers = [False] + [None] * 100
+        with patch.object(w, "UNLOAD_WAIT", 2), patch.object(w.Launcher, "loaded", lambda s: answers.pop(0) if answers else real(s)):
+            self.assertEqual(self.timer("install"), 1)
+        self.assertTrue(self.plist.exists())   # it may be loaded: its plist stays, and the line says so
+        self.assertIn("may be loaded all the same", self.err[-1])
+
+
+class TestCommandLine(unittest.TestCase):
+    HELM = BIN.parent / "libexec" / "helm"
+
+    def helm(self, *a, **env):
+        with tempfile.TemporaryDirectory(prefix="iw-cli-") as d:
+            r = subprocess.run([sys.executable, str(self.HELM), "issues", *a], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                               env=dict(os.environ, HELM_ISSUES_STATE=d, HELM_LAUNCH_DIR=d, HELM_LAUNCHCTL="/usr/bin/false", **env))
+        return r.returncode, r.stdout, r.stderr
+
+    def test_each_verb_reaches_its_function(self):
+        self.assertEqual(json.loads(self.helm("report", "--json", "--days", "2")[1])["days"], 2)
+        self.assertEqual(plistlib.loads(self.helm("timer", "--plist")[1].encode())["Label"], w.TIMER_LABEL)
+        self.assertIn("did not answer", self.helm("timer", "--check")[1])
+        self.assertEqual(self.helm("timer", "--install", CLAUDE_UNATTENDED="1")[0], 6)
+        self.assertEqual(self.helm("timer")[0], 2)
+        (Path(SANDBOX.name) / "helm").mkdir(exist_ok=True)
+        (Path(SANDBOX.name) / "helm/ships-repo").unlink(missing_ok=True)
+        rc, _, said = self.helm("pass", "--dry-run", CLAUDE_UNATTENDED="1")
+        self.assertEqual((rc, "unattended" in said), (3, False), said)   # asked for its ships repo, not for a person
+        self.assertEqual(self.helm("pass", CLAUDE_UNATTENDED="1")[0], 3)
 
 
 if __name__ == "__main__":

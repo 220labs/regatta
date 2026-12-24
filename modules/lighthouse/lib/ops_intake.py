@@ -1,5 +1,5 @@
 """ops_intake — extra intake sources (beacon sink, logbook, public twins), oldest-reconciled polling order,
-and `ops intake --check` (read-only reconcile age and unread check).
+`ops intake --check` (read-only reconcile age and unread check), and helm's records, which are no intake.
 
 Moved out of bin/ops to keep it under quality's giant line.
 """
@@ -12,6 +12,63 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 RECONCILE_STALE_MULT = 2  # reconcile age past RECONCILE * N is flagged stale by `ops intake --check`
+# helm's issues writer files a ship's, a step's and a job's record in the logbook (docs/queue-issues-2026-11-14.md):
+# a record asks nobody anything, so it is no card and no classify row. The label alone is no proof: another repo may
+# use the word `job` for its own bugs, so the issue holds the writer's marker too
+RECORD_LABELS = ("ship", "step", "job", "jobs-day")
+RECORD_MARKS = ("<!-- helm-issues ", "<!-- moves ")   # an issue's own (and a step's closing comment's), a job comment's
+WRITERS = ("OWNER", "MEMBER", "COLLABORATOR")   # a stranger who types a marker hides nothing
+RECORDS_KEPT = 2000  # the record numbers a repo's state remembers, the newest
+
+
+def is_record(labels: Any, body: Any) -> bool:
+    """Whether an issue of LABELS (REST's rows or plain names) and BODY is a record: one of RECORD_LABELS, in any case,
+    and the writer's marker."""
+    names = [x.get("name") if isinstance(x, dict) else x for x in labels or []]
+    return RECORD_MARKS[0] in str(body or "") and any(isinstance(n, str) and n.lower() in RECORD_LABELS for n in names)
+
+
+def comment_issue(c: Dict[str, Any]) -> Optional[str]:
+    """The number of the issue comment row C stands on, or None."""
+    n = str(c.get("issue_url") or "").rstrip("/").rpartition("/")[2]
+    return n if n.isdigit() else None
+
+
+def dropped_row(
+    base: Dict[str, Any], o: Dict[str, Any], state: Optional[str] = None, updated: Optional[int] = None
+) -> Dict[str, Any]:
+    """The row of card O, which leaves the open set though GitHub told no close of it: its metadata, kept."""
+    kept = {k: o.get(k) for k in ("number", "kind", "label", "created", "author", "body_sha", "url")}
+    return dict(base, event="dropped", state=state, updated=updated, **kept)
+
+
+def says_record(c: Dict[str, Any]) -> bool:
+    """Whether comment C is one the writer put on a record, by its marker: on a record opened since the issues' read, no
+    number says so yet."""
+    return c.get("author_association") in WRITERS and any(m in str(c.get("body") or "") for m in RECORD_MARKS)
+
+
+def split_records(
+    issues: List[Dict[str, Any]], comments: List[Dict[str, Any]], opened: Dict[str, Any], known: Any
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str], List[Tuple[Dict[str, Any], Dict[str, Any]]]]:
+    """(issues, comments, records, gone): one repo's read without helm's records. RECORDS is KNOWN, the numbers the
+    repo's state remembers, with this read's: the writer comments on a record between the issues' read and the
+    comments', and that comment is no row either. An issue read without its label or marker is a record no more. GONE holds each
+    (issue, card) that was a card before its label came: it leaves OPENED here, and the caller says so."""
+    records = {str(n) for n in known or () if str(n).isdigit()}
+    keep, gone = [], []
+    for i in issues:
+        n = str(i.get("number"))
+        if is_record(i.get("labels"), i.get("body")):
+            records.add(n)
+            if n in opened:
+                gone.append((i, opened.pop(n)))
+        else:
+            records.discard(n)
+            keep.append(i)
+    cards = {*opened, *(str(i.get("number")) for i in keep)}   # no record: a comment there may quote a marker
+    comments = [c for c in comments if comment_issue(c) not in records and (comment_issue(c) in cards or not says_record(c))]
+    return keep, comments, sorted(records, key=int)[-RECORDS_KEPT:], gone
 
 
 def beacon_sink(common: Any) -> Optional[str]:

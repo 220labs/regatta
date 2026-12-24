@@ -1561,12 +1561,13 @@ def repo_rows(key, slug, scope, rs, issues, comments, me, now, still=None, bots=
         issues, top_i, edge_i = advance(issues, since, rs.get("edge"))
         comments, top_c, edge_c = advance(comments, csince or since, rs.get("comments_edge"))
         after = {"since": top_i, "edge": edge_i, "comments_since": top_c, "comments_edge": edge_c}
+    if default_kind != "contact":   # the sink's issues are contacts whatever a label says
+        issues, comments, after["records"], gone = ops_intake.split_records(issues, comments, opened, rs.get("records"))
+        rows += [ops_intake.dropped_row(base, o, i.get("state"), epoch(i.get("updated_at"))) for i, o in gone]
     kinds = {n: (o.get("kind"), o.get("label")) for n, o in opened.items()}
     by_issue = {}
     for c in comments:
-        m = str(c.get("issue_url") or "").rstrip("/").rsplit("/", 1)
-        if len(m) == 2 and m[-1].isdigit():
-            by_issue.setdefault(m[-1], []).append(c)
+        by_issue.setdefault(ops_intake.comment_issue(c), []).append(c)
     touched = set()
     for i in issues:
         n = str(i.get("number"))
@@ -1620,17 +1621,14 @@ def repo_rows(key, slug, scope, rs, issues, comments, me, now, still=None, bots=
         # an open card GitHub no longer lists as open, untouched by this pass's read: deleted, transferred, or closed
         # where `since` never showed it. Its row keeps the card's metadata; the card goes
         for n in sorted(set(opened) - still - touched, key=lambda x: int(x) if x.isdigit() else 0):
-            o = opened.pop(n)
-            rows.append(dict(base, event="dropped", state=None, updated=None,
-                             **{k: o.get(k) for k in ("number", "kind", "label", "created", "author", "body_sha", "url")}))
+            rows.append(ops_intake.dropped_row(base, opened.pop(n)))
         after["reconciled"] = int(now)
     elif not first and rs.get("reconciled"):
         # a first pass read the open set whole and keeps its own stamp: an empty repo stays a first pass every
         # pass, and the old stamp written back would age it past `ops intake --check`'s stale bound
         after["reconciled"] = rs["reconciled"]
     for c in comments:
-        m = str(c.get("issue_url") or "").rstrip("/").rsplit("/", 1)
-        n = m[-1] if len(m) == 2 and m[-1].isdigit() else None
+        n = ops_intake.comment_issue(c)
         kind, label = kinds.get(n, ("other", None))
         rows.append(dict(base, event="comment" if (c.get("created_at") or "") > (csince or since or "") else "comment-edited",
                          number=int(n) if n else None, comment=c.get("id"), kind=kind, label=label,
@@ -1836,6 +1834,8 @@ def ingest(now=None, only=None, openings=None):
                     rslug, url = "", None
                 else:
                     url = c.get("url")
+                if ops_intake.is_record((c.get("labels") or {}).get("nodes"), c.get("body")):
+                    continue   # helm's record of a ship, a step or a day's jobs: no intake item
                 kind, label = kind_of((c.get("labels") or {}).get("nodes")) if c.get("__typename") == "Issue" else ("other", None)
                 rows.append(dict(base, event="item", project=spec, item=it.get("id"), type=it.get("type"),
                                  repo=key, slug=rslug or None, scope=name, number=c.get("number"), kind=kind, label=label,

@@ -103,7 +103,11 @@
                                      #   Steps views, no auto-add filter taking job, machine account collaborator, and
                                      #   the machine token's project scope: ok, made, owed or FAIL); --create under the
                                      #   owner's login creates them
-    helm issues pass                 # jobs and queue-line comments; attended and helm/issues-armed=yes until S5
+    helm issues pass [--dry-run]     # jobs and queue-line comments; attended and helm/issues-armed=yes until S5
+                                     #   --dry-run prints each write instead: any host, no token, a cursor and map of its own
+    helm issues report [--json] [--days N]   # G2 to G5 from the writer's own record of its calls (default 7 days)
+    helm issues timer --plist | --check | --install | --remove
+                                     # the 60-second job: loaded on the issues host alone, never by an unattended caller
 
 ship: a noun here (one launch or feature); the merge is a launch. A task is a step's execution (a
 step is its description in a blueprint; `wharf apply` makes one task per step, naming it with
@@ -1960,7 +1964,15 @@ def main(argv=None):
     g = is_setup.add_mutually_exclusive_group()
     g.add_argument("--check", action="store_true"); g.add_argument("--create", action="store_true")
     is_setup.add_argument("--json", action="store_true")
-    isp.add_parser("pass", help="write jobs' queue lines (attended, armed issues host only until S5)")
+    ps = isp.add_parser("pass", help="write jobs' queue lines (attended, armed issues host only until S5)")
+    ps.add_argument("--dry-run", action="store_true", dest="dry", help="print each write; nothing is sent, on any host")
+    rp = isp.add_parser("report", help="G2 to G5 from the writer's record of its calls")
+    rp.add_argument("--json", action="store_true")
+    rp.add_argument("--days", type=float, default=7, metavar="N")
+    tm = isp.add_parser("timer", help="the 60-second job of `helm issues pass`")
+    how = tm.add_mutually_exclusive_group(required=True)
+    for mode in ("plist", "check", "install", "remove"):
+        how.add_argument("--" + mode, action="store_const", const=mode, dest="mode")
     # the skipper's session verbs (S4), the tick's --start and --stop (S5), the listener's --line (S7)
     s = sp.add_parser("skipper"); g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--hold", action="store_true"); g.add_argument("--renew", metavar="PLAN")
@@ -2076,11 +2088,14 @@ def main(argv=None):
         import doc_watch
         return doc_watch.command(a)
     if a.cmd == "issues":
-        if a.issues_cmd == "pass":
+        if a.issues_cmd in ("pass", "report", "timer"):
             import issues_writer
-            return issues_writer.run_pass()
+            if a.issues_cmd == "pass":
+                return issues_writer.run_pass(dry=a.dry)
+            return issues_writer.timer(a.mode) if a.issues_cmd == "timer" else issues_writer.report(as_json=a.json, days=a.days)
         if a.issues_cmd != "setup":
-            print("usage: helm issues setup [--check | --create] [--json] | pass", file=sys.stderr)
+            print("usage: helm issues setup [--check | --create] [--json] | pass [--dry-run] | report [--json] [--days N] | "
+                  "timer --plist | --check | --install | --remove", file=sys.stderr)
             return 2
         import issues
         return issues.run_setup(create=a.create, as_json=a.json)

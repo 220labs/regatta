@@ -19,6 +19,23 @@
 - queue-root-cause S5: the Engine room's queue digest counts built work and landings beside the parks
   (`built now N, landing now N`), where it dropped both. `bin/tug_score.py` reads the lander's put (`land`) as a landing.
 
+- queue-issues S10: `helm issues pass` starts on a new host, or for another ships repo, with the map read back from GitHub.
+  The arming lists the `step`, `jobs-day` and `job` issues and reads each row back from the issue's own marker, label and
+  text, then folds the log's lines over it and writes nothing: an end no writer saw, or a move to the newest put's steps,
+  is owed to the next pass. A rebuild cut short keeps no state and arms again, inside the time GitHub asked to wait. Lists
+  are followed by GitHub's cursor, as it refuses a page number past 10,000 rows. A closed job that owes nothing leaves the
+  map 60 days after its last word, a closed day with its last job, and entry ids past 5,000 by age, never an open job's.
+  `pass --dry-run` runs on any host with no token, on a cursor and a map of its own, and prints each write a real pass
+  would make. `helm issues report [--json] [--days N]` reads the delay of each line and the calls a day, a job and an hour
+  from the writer's own record (`writes.jsonl`); a refused try is no line. `helm issues timer --plist | --check | --install
+  | --remove` is the 60-second job: installed on the issues host alone (a standby of its role too), never by an unattended
+  caller, and a failed install puts the job before it back, bar one the launcher is slow to let go. After 90 seconds
+  with no pass on a host, the next one there reads the ships repo's newest job comment: where another host wrote it, this
+  host's state goes aside (`state.left.json`) and the map is rebuilt; where it is its own, the cursor stays and the issues
+  touched since go into the map. So a role that comes back writes nothing twice, and a host that was only down loses no
+  line. An issue a person closed or reopened stays so on a new host until a line changes the job's state: it is told by a
+  state no line of the log ever gave the job.
+
 - keel-table-options S4: a decision whose options are written only as a table's rows says so on its card. The poll sets
   `table_only` on the row of each open item keel's `table_options` names, on a doc's own item and on one an `Ask:`
   trailer names; the board's card then reads "No buttons yet: …" under the question and keeps its words box. No row is

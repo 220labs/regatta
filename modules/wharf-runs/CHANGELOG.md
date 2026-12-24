@@ -42,6 +42,9 @@
   ask, and one more fetch in the stores' pass where that earlier mark ran out meanwhile; on a nearly full disk each ask
   may also make room and fetch again. Each failed ask is said (`ask` 1 or 2), and its breaker stays owed. A Mac that
   went into a DarkWake since the first ask probes nothing.
+- `clock check` takes the issues writer's 60-second pass (`dev.regatta.helm.issues`, queue-issues S10) for a script job by
+  default, as it does helm's other two.
+
 - queue-root-cause S39 (2026-12-24): on a builder row the claim asks for room before it takes a Codex build too, drawn or
   typed, with S38's holds as they are. It reads the last reading of the builder's one Codex home, whatever its age
   (`vendorlib.codex_room`); the hold's live read, at the first hold and once an hour, is `account`'s `probe_codex`. The

@@ -1,6 +1,7 @@
-"""helm issues pass — a job's queue lines and state under its step's or its day's issue (queue-issues S3 and S7 to S9).
+"""helm issues pass, report, timer — a job's queue lines and state under its step's or its day's issue (queue-issues S3, S7 to S10).
 
-The first pass arms its cursor at the moves log's tip with an empty issue map.
+The first pass arms its cursor at the moves log's tip, its issue map read back from
+the ships repo's issues (a dry run's starts empty).
 Later passes write one comment per job, with file/index markers and no mentions.
 A job's issue carries its queue state as one label (the issue is read first, so a
 person's labels stay), closes at its entry's end by the outcome the line says and
@@ -16,8 +17,12 @@ is let go of while the repo still answers by name (Gone; a job's row stays witho
 so its steps still hear its lines, and its next put opens it anew), and a 422 is that write's
 alone (Refused: a create's lines are counted, a state is tried for SETTLE_TRIES passes).
 A create and a comment are recorded before they are sent, so one whose answer was lost
-is found by its marker, never sent twice. The rebuild on a new host and the timer are
-S10's. Until S5 the command refuses unattended callers and requires helm/issues-armed=yes.
+is found by its marker, never sent twice. A host with no state (the key moved there) or one
+of another ships repo rebuilds the map from the issues' own markers as it arms, and
+catches it up with the log, writing nothing (rebuild, catch_up). `pass --dry-run` prints
+what a pass would write, with a cursor and a map of its own; `report` reads the writer's own
+record of its calls; `timer` is the 60-second job. Until S5 a real pass refuses unattended
+callers and requires helm/issues-armed=yes.
 """
 import copy
 import datetime as dt
@@ -28,8 +33,10 @@ import heapq
 import html
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
+import plistlib
 import posixpath
 import re
 import struct
@@ -56,6 +63,14 @@ ARM_SKEW = 120
 LOOKBACK = 3 * 86400
 PASS_MAX = 600
 DOC_EVERY = 15 * 60   # the open steps' docs on main are read at most this often
+KEEP_CLOSED = 60 * 86400   # a closed job or day stays in the map this long after its last word; a re-put past it opens a new issue
+IDS_MAX = 5000        # entries remembered; the oldest puts go first, never an open job's
+RECORD_MAX = 32 << 20   # bytes of the call record (writes.jsonl) before it is set aside as writes.jsonl.1
+TIMER_LABEL = "dev.regatta.helm.issues"
+INTERVAL = 60         # seconds between the timer's passes
+AWAY = 90             # seconds with no pass here after which another host may have written (overtaken)
+SAID_MAX = 100        # tags of this host's last job comments kept, so one a person deletes leaves another to know it by
+UNLOAD_WAIT = 30      # seconds a job booted out may take to leave the launcher
 SF = "America/Los_Angeles"
 KINDS = {"build": "build", "finish": "landing"}
 OUTCOME_OK = ("launched", "landed", "built", "merged", "done", "clean")
@@ -201,6 +216,10 @@ def code(text, n=200):
     return quiet(" ".join(str(text or "").split()).replace("`", "'"))[:n]
 
 
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
 def key_line(kind, key):
     """An issue's own marker, its key through mark_key(), so quiet() leaves the marker as it is and no key ends it early;
     later marker readers (and wharf's `pr`, for a step) write and read it the same way."""
@@ -211,6 +230,23 @@ def mark_key(key):
     """KEY as a marker holds it: `%`, `@` and `>` percent-encoded, so no key is a mention or ends its HTML comment
     (a branch may hold `-->`)."""
     return str(key).replace("%", "%25").replace("@", "%40").replace(">", "%3E")
+
+
+def key_of(marked):
+    """The key a marker holds, as mark_key() wrote it."""
+    return re.sub("%(25|40|3E)", lambda m: chr(int(m.group(1), 16)), marked)
+
+
+def iso_time(t):
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def iso_epoch(text):
+    """Epoch seconds of GitHub's `2026-11-14T10:00:00Z`; 0 where it does not read."""
+    try:
+        return int(dt.datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp())
+    except ValueError:
+        return 0
 
 
 def fkey(line):
@@ -226,7 +262,10 @@ def mark(line):
 def moves_tag(marks):
     """The marker of a comment holding MARKS, {marker: uid}: the lines' places in the log, then a digest of their uids,
     since a line may take a lost one's place."""
-    return "<!-- moves %s uids %s -->" % (" ".join(marks), hashlib.sha256(json.dumps(marks).encode()).hexdigest()[:12])
+    return "<!-- moves %s uids %s -->" % (" ".join(marks), digest(json.dumps(marks)))
+
+
+MOVES_RE = re.compile(r"<!-- moves ((?:\S+:\d+ )+)uids [0-9a-f]+ -->\s*$")   # moves_tag's, at a comment's end
 
 
 def uids(lines):
@@ -615,11 +654,13 @@ def in_order(lines, took=None, read=None):
 
 
 class Writer:
-    def __init__(self, repo, tok, registry, out=print):
-        self.repo, self.tok, self.out = repo, tok, out
+    def __init__(self, repo, tok, registry, out=print, dry=False):
+        self.repo, self.tok, self.out, self.dry = repo, tok, out, dry
         self.registry, self.guards = registry, {}
         self.dir = state_dir()
-        self.path = self.dir / "state.json"
+        self.path = self.dir / ("dry.json" if dry else "state.json")
+        self.told = {}     # what the rebuild read of an issue and no row holds: a job's close, a step's last touch
+        self.job, self.answered = None, {}   # the job the next call is for (the record's), the last answer's headers
         self.st = self.load()
         self.last_write = None
         self.started = now()
@@ -629,13 +670,13 @@ class Writer:
 
     STATE_TYPES = {"cursor": dict, "sent": list, "jobs": dict, "days": dict, "ids": dict, "steps": dict,
                    "branch_steps": dict, "checked": (int, float), "armed_at": (int, float), "armed_files": list,
-                   "uids": dict, "content": list, "creating": dict, "pending": (dict, type(None)), "not_before": (int, float), "asked": (int, float), "lost": dict, "displaced": dict}
+                   "uids": dict, "content": list, "creating": dict, "pending": (dict, type(None)), "not_before": (int, float), "asked": (int, float), "lost": dict, "displaced": dict, "ran": (int, float), "said": list}
     # what a state written before S8 (the first three) or S9 lacks, and an arming starts with
     EMPTY = {"steps": {}, "branch_steps": {}, "checked": 0,
-             "uids": {}, "content": [], "creating": {}, "pending": None, "not_before": 0, "asked": 0, "lost": {}, "displaced": {}}
+             "uids": {}, "content": [], "creating": {}, "pending": None, "not_before": 0, "asked": 0, "lost": {}, "displaced": {}, "ran": 0, "said": []}
 
     def load(self):
-        """None (arm afresh) only for no state file, or one for another ships repo (S10's re-arm). A file that exists
+        """None (arm afresh) only for no state file, or one for another ships repo (its numbers mean nothing here). A file that exists
         but does not read raises StateUnread: re-arming over it would drop its pending lines and open a second issue
         for a day it already has."""
         try:
@@ -647,7 +688,7 @@ class Writer:
         if not isinstance(d, dict) or d.get("v") != 2:
             raise StateUnread("%s: not a v2 state" % self.path)
         repo = d.get("repo")
-        if not (isinstance(repo, str) and repo):   # no repo names no other ships repo: not S10's re-arm
+        if not (isinstance(repo, str) and repo):   # no repo names no other ships repo: no re-arm
             raise StateUnread("%s: repo does not read" % self.path)
         if repo != self.repo:
             return None
@@ -658,10 +699,53 @@ class Writer:
         return d
 
     def save(self):
+        self.write(self.path, self.st)
+
+    def write(self, path, d):
         self.dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(json.dumps(self.st, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-        os.replace(tmp, self.path)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(d, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+
+    def prune(self):
+        """The map kept to what a later line can still ask for: a closed job owed nothing, and a closed day no job of the
+        map hangs from, leave it KEEP_CLOSED after their last word, a branch's steps with its last job, and entries past
+        IDS_MAX by their put's time, bar the one an open job runs under (a job may stand parked for weeks)."""
+        st, old = self.st, now() - KEEP_CLOSED
+        for k, j in list(st["jobs"].items()):
+            owes = not j["hung"] or any(j.get(x) for x in ("owed", "follow", "left", "moved", "back", "was"))
+            if not (self.has(j)[0] or owes or max(j.get("put") or 0, j.get("seen") or 0) >= old):
+                del st["jobs"][k]
+        first, held = sf_day(old), {j.get("day") for j in st["jobs"].values()}
+        for k, d in list(st["days"].items()):
+            if k < first and k not in held and not d.get("open", True):
+                del st["days"][k]
+        for k in [k for k in st["lost"] if "#" not in k and k < first and k not in st["days"]]:
+            del st["lost"][k]
+        branches = {k.rpartition("|")[0] for k in st["jobs"]}
+        for k in [k for k, b in st["branch_steps"].items() if b["at"] < old and k not in branches]:
+            del st["branch_steps"][k]
+        if self.dry:
+            on = {str(row["n"]) for rows in (st["jobs"], st["days"], st["steps"]) for row in rows.values()}
+            st["made"] = {n: it for n, it in st.get("made", {}).items() if n in on}
+        live = {str(j.get("entry")) for j in st["jobs"].values() if self.has(j)[0]}
+        spare = sorted((r["at"], k) for k, r in st["ids"].items() if k not in live)
+        for _, k in spare[:max(0, len(st["ids"]) - IDS_MAX)]:
+            del st["ids"][k]
+
+    def record(self, **row):
+        """One call in the writer's record, which `report` reads. The pass never ends for a record that does not write."""
+        if self.dry:
+            return
+        path = self.dir / "writes.jsonl"
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            if path.exists() and path.stat().st_size > RECORD_MAX:
+                os.replace(path, self.dir / "writes.jsonl.1")
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(dict({k: v for k, v in row.items() if v is not None}, at=int(now())), sort_keys=True) + "\n")
+        except OSError as e:
+            self.out("helm issues: the call record does not write (%s)" % e.__class__.__name__)
 
     def wait_gap(self):
         """The rest of the second a write keeps from the one before it, waited out."""
@@ -671,22 +755,28 @@ class Writer:
                 time.sleep(min(gap, WRITE_GAP))   # a clock stepped back never stretches the gap
             self.last_write = None
 
-    def call(self, method, path, body=None, content=False, again=False):
+    def call(self, method, path, body=None, content=False, again=False, lag=None, tag=None):
         """One REST call, a write waiting one second after the last (wait_gap). A 403, a 429 or a 422 that says too fast
         keeps the time GitHub asks to wait for and ends the pass; no answer, or any other past 299, ends it too, bar two:
         an issue that is not there raises Gone, once the repo itself answers (and a 404, which may pass, came twice:
-        AGAIN), and a write's 422 raises Refused."""
+        AGAIN), and a write's 422 raises Refused. LAG, a comment's, is how old each of its lines is, and TAG, a create's or
+        a comment's own, what `report` counts once, both for the record."""
         write = method != "GET"
         if write:
             for text in (body or {}).get("body"), (body or {}).get("title"):
                 if text and MENTION_RE.search(text):
                     raise Stop("refused to post a mention")
-            self.wait_gap()
         if content:   # counted as sent: GitHub counts one whose answer is lost
             self.st["content"].append(int(now()))
+        if self.dry:
+            return self.pretend(method, path, body, content)
+        if write:
+            self.wait_gap()
         st, data, hdrs = home.rest(method, path, body, tok=self.tok)
+        self.answered = hdrs or {}
         if write:
             self.last_write = now()
+        self.record(method=method, path=re.sub(r"/\d+(?=/|$)", "/N", path.split("?")[0]), status=st, content=content, job=self.job, lag=lag, tag=tag)
         said = "GitHub answered %s to %s %s" % (st or "nothing", method, path.split("?")[0])
         if st in (403, 429) or (st == 422 and TOO_FAST_RE.search(json.dumps(data))):
             self.st["not_before"], self.st["asked"] = not_before(hdrs or {}), int(now())
@@ -694,7 +784,7 @@ class Writer:
         if st in (301, 404, 410) and re.search(r"/issues/\d+(/|$)", path.split("?")[0]):
             self.repo_answers()
             if st == 404 and not again:
-                return self.call(method, path, body, content, again=True)
+                return self.call(method, path, body, content, again=True, lag=lag, tag=tag)
             raise Gone(said)
         if st == 422 and write:
             raise Refused(said)
@@ -704,6 +794,29 @@ class Writer:
             self.counts["writes"] += 1
             self.counts["content"] += int(content)
         return st, data
+
+    def pretend(self, method, path, body, content):
+        """call() of a dry run: GitHub as its own passes left it. A write is printed and counted, and what it made or
+        changed is kept in the dry state (`made`), so a read of it answers as GitHub would, and every write a real pass
+        makes after that read is counted too. Nothing else is known here: a listing is empty."""
+        made = self.st.setdefault("made", {})
+        m = re.search(r"/issues(?:/(\d+))?(/comments|/sub_issues)?$", path.split("?")[0])
+        n = int(m.group(1) or 0)
+        if method == "GET":
+            return 200, made.get(str(n), {"number": n, "id": n, "state": "open", "labels": []}) if n and not m.group(2) else []
+        self.out("would %s %s %s" % (method, path, json.dumps(body, sort_keys=True)[:300]))
+        self.counts["writes"] += 1
+        self.counts["content"] += int(content)
+        if m.group(2):
+            return 201, {}
+        if not n:
+            n = self.st["made_n"] = self.st.get("made_n", 0) + 1
+            made[str(n)] = {"number": n, "id": n, "state": "open", "state_reason": None}
+        it = made.setdefault(str(n), {"number": n, "id": n, "labels": []})
+        it.update({k: v for k, v in body.items() if k != "labels"})
+        if "labels" in body:
+            it["labels"] = [{"name": x} for x in body["labels"]]
+        return 200, dict(it)
 
     def repo_answers(self):
         """Stop unless the ships repo answers under its own name, its issues on and open to this account: a repo renamed,
@@ -756,14 +869,17 @@ class Writer:
         """{n, id} of a new issue for KIND's KEY. `creating` names it before it is sent and until the caller's save: one
         GitHub made though its answer or that save was lost is found by its marker, never made twice."""
         mine, creating = "%s:%s" % (kind, key), self.st["creating"]
-        hit = self.find_marker(kind, key) if mine in creating else None
-        if not hit:
+        hit = self.find_marker(kind, key, creating[mine] - KEEP_CLOSED // 2) if mine in creating else None
+        if hit:
+            self.record(found=True, status=201, content=True, job=self.job, tag=digest("%s %d" % (mine, creating[mine])))
+        else:
             self.room()
             creating[mine] = int(now())
             self.save()
             try:
                 st, data = self.call("POST", "/repos/%s/issues" % self.repo,
-                                     {"title": title_text(title), "body": quiet(body), "labels": list(labels)}, content=True)
+                                     {"title": title_text(title), "body": quiet(body), "labels": list(labels)}, content=True,
+                                     tag=digest("%s %d" % (mine, creating[mine])))
             except Refused:
                 del creating[mine]   # said no, so none was made
                 raise
@@ -771,14 +887,16 @@ class Writer:
         del creating[mine]
         return {"n": hit["number"], "id": hit["id"]}
 
-    def find_marker(self, kind, key):
-        """The newest issue labelled KIND whose body holds KEY's marker, among the last thousand, or None."""
+    def find_marker(self, kind, key, since):
+        """The newest issue labelled KIND whose body holds KEY's marker, among the last thousand, or None; none made before
+        SINCE, which is an earlier job's of that key, pruned from the map KEEP_CLOSED after its last word: half of that
+        tells the two apart whatever this host's clock says."""
         tag = key_line(kind, key)
         for page in range(1, 11):
             data = self.listed("/repos/%s/issues?state=all&sort=created&direction=desc&labels=%s&per_page=100&page=%d" % (self.repo, kind, page))
             for it in data:
                 if isinstance(it, dict) and tag in str(it.get("body") or "") and "pull_request" not in it and it.get("number") and it.get("id"):
-                    return it
+                    return it if iso_epoch(it.get("created_at")) >= since else None
             if len(data) < 100:
                 break
         return None
@@ -789,18 +907,51 @@ class Writer:
             raise Stop("GitHub answered no list to GET %s" % path.split("?")[0])
         return data
 
-    def comment(self, n, text, tag, **owner):
+    def every(self, query):
+        """The issues a listing of QUERY holds, all of them. By GitHub's cursor: it refuses a `page` past 10,000 rows. The
+        cursor alone is taken from its link, on this same path: a token goes to no address an answer names."""
+        after = ""
+        while True:
+            yield from self.listed("/repos/%s/issues?per_page=100&%s%s" % (self.repo, query, after))
+            link = self.answered.get("link") or ""
+            if 'rel="next"' not in link:
+                return
+            m = re.search(r'[?&]after=([^&>]+)[^>]*>;\s*rel="next"', link)
+            if not m:   # never read as the last page: the issues past it would be opened again
+                raise Stop("GitHub named no cursor for the rest of the issues of %s" % query)
+            after = "&after=" + m.group(1)
+
+    def comment(self, n, text, tag, lag=None, **owner):
         """TEXT on issue N, ending in TAG. `pending` names it, with OWNER (recover's), before it is sent and until the
         caller's save after it, so one whose answer or save was lost is found by its tag, never sent twice."""
         self.room()
-        self.st["pending"] = dict(owner, n=n, tag=tag)
+        self.st["pending"] = dict(owner, n=n, tag=tag, lag=lag)
         self.save()
         try:
-            self.call("POST", "/repos/%s/issues/%d/comments" % (self.repo, n), {"body": text + "\n" + tag}, content=True)
+            self.call("POST", "/repos/%s/issues/%d/comments" % (self.repo, n), {"body": text + "\n" + tag}, content=True, lag=lag, tag=digest(tag))
         except (Gone, Refused):
             self.st["pending"] = None   # said no, so nothing was posted
             raise
         self.st["pending"] = None
+        self.said(tag)
+
+    def said(self, tag):
+        """TAG, a job comment's, stands in the ships repo by this host's hand: overtaken tells another host's by it."""
+        if MOVES_RE.search(tag):
+            self.st["said"] = [digest(tag), *self.st["said"]][:SAID_MAX]
+
+    def commented(self, n, tag):
+        """Whether a comment of issue N holds TAG; False where the issue is gone."""
+        try:
+            for page in range(1, 101):
+                data = self.listed("/repos/%s/issues/%d/comments?per_page=100&page=%d" % (self.repo, n, page))
+                if any(tag in str(c.get("body") or "") for c in data if isinstance(c, dict)):
+                    return True
+                if len(data) < 100:
+                    break
+        except Gone:
+            pass
+        return False
 
     def recover(self):
         """A comment an earlier pass sent and never knew the end of: where its tag stands on the issue its lines are
@@ -809,20 +960,14 @@ class Writer:
         p = self.st["pending"]
         if not p:
             return
-        found = False
-        try:
-            for page in range(1, 101):
-                data = self.listed("/repos/%s/issues/%d/comments?per_page=100&page=%d" % (self.repo, p["n"], page))
-                found = any(p["tag"] in str(c.get("body") or "") for c in data if isinstance(c, dict))
-                if found or len(data) < 100:
-                    break
-        except Gone:
-            pass
+        found = self.commented(p["n"], p["tag"])
         j, s = self.st["jobs"].get(p.get("job")), self.st["steps"].get(p.get("step"))
         if found and s:
             s.pop("say", None)
         elif found and j:
+            self.record(found=True, status=201, content=True, job=p["job"], lag=p.get("lag"), tag=digest(p["tag"]))
             self.wrote(j, p["lines"])
+            self.said(p["tag"])
         elif j:
             j.update(p["before"], back=True)
         self.st["pending"] = None
@@ -955,18 +1100,248 @@ class Writer:
             self.save()
         return s
 
-    def arm(self, rows):
-        """Start at the tip with an empty issue map; remember puts only to identify later lines."""
+    def held(self):
+        """GitHub's limits as a cut arming, or the state another took the place of, kept them (`arming.json`: no state holds them)."""
+        try:
+            return limits(json.loads((self.dir / "arming.json").read_text(encoding="utf-8")))
+        except (OSError, ValueError, RecursionError):
+            return limits(None)
+
+    def waits(self, kept, save):
+        """Whether the not-before time KEPT holds still; one a clock that ran ahead kept, and is right again, holds as
+        long from now (SAVE keeps that)."""
+        if now() < kept["asked"] - CLOCK_SKEW:
+            wait, kept["asked"] = kept["not_before"] - kept["asked"], int(now())
+            kept["not_before"] = kept["asked"] + wait
+            save()
+        if kept["not_before"] > now():
+            self.out("helm issues: waiting: GitHub asked for no request before %s" % sf_time(kept["not_before"]))
+            return True
+        return False
+
+    def overtaken(self):
+        """Whether another host wrote job comments since this one's last pass: the role went there and came back. This
+        state's cursor is old then, and would write their lines again. Asked only where no pass ran here for AWAY, of the
+        newest job comment in the ships repo, by its tag. A host that was merely down, or once misread its own name, finds
+        its own comment there and keeps its cursor, and takes in what else changed meanwhile (changed)."""
+        st = self.st
+        if self.dry or not st or 0 <= now() - st["ran"] < AWAY or now() < st["not_before"]:
+            return False
+        heard = self.heard()
+        if heard and heard[0] not in st["said"] and heard[0] != digest((st["pending"] or {}).get("tag") or ""):
+            return True
+        self.changed()
+        return False
+
+    def heard(self):
+        """The tags' digests of the ships repo's newest job comments, the newest first: those of the first page with one."""
+        for page in range(1, 11):
+            data = self.listed("/repos/%s/issues/comments?sort=created&direction=desc&per_page=100&page=%d" % (self.repo, page))
+            tags = [MOVES_RE.search(str(c.get("body") or "")) for c in data if isinstance(c, dict)]
+            if any(tags) or len(data) < 100:
+                return [digest(m.group(0).strip()) for m in tags if m][:SAID_MAX]
+        return []
+
+    def changed(self):
+        """The issues touched since this host's last pass, taken into its map: another host may have made one or written a
+        state and been stopped before its first comment. One the map lacks goes in, so none is made twice. A job known here
+        and found in another state is `apart`: its row keeps what the log said, and the next line that changes its state
+        writes that, whatever the row holds (take); until then it stays as it was found, a person's doing or a
+        writer's. The hour more covers a clock that is off by less."""
+        st, since = self.st, "&since=" + iso_time(min(self.st["ran"], now()) - 3600)
+        found = self.marked((kind, "state=all" + since) for kind in ("step", "jobs-day", "job"))
+        for kind, k in ("step", "steps"), ("jobs-day", "days"), ("job", "jobs"):
+            at = {x: {r["n"]: key for key, r in st[x].items()} for x in ("steps", "days")}
+            for key, it in found[kind].items():
+                row = st[k].get(key)
+                if "%s:%s" % (kind, key) in st["creating"] or row and (row["n"] or 0) > it["number"]:
+                    continue   # this host's own, its answer lost (create finds it); or an older one of that key
+                new = self.step_row(key, it) if k == "steps" and not row else self.day_row(it) if k == "days" else self.row(it)
+                if k == "jobs":
+                    new = self.job_row(key, it, at["steps"], at["days"])
+                if not row:
+                    st[k][key] = new
+                elif k == "jobs":
+                    if row["n"] != new["n"]:   # its jobs, and it, hang from the new one's parent
+                        row.update({x: new[x] for x in ("n", "id", "parent", "day", "steps", "hung")}, apart=True)
+                    elif self.has(row) != self.has(new):
+                        row["apart"] = True
+                else:
+                    row.update({x: new[x] for x in ("n", "id", "state" if k == "steps" else "open")})
+
+    def below(self, m):
+        """Whether marker M's place is one the cursor has passed."""
+        k, _, i = m.rpartition(":")
+        return int(i) < self.st["cursor"].get(k, 0)
+
+    def start(self, rows, fresh):
+        """The first pass here: the state saved only once the rebuild is whole, so a cut one arms again, rather than
+        keeping a map whose missing issues would be opened a second time."""
+        if not self.dry:
+            leave(self.dir)   # a state for another ships repo, or one another host overtook, if one stands
+        kept = limits(None) if self.dry else self.held()
+        if self.waits(kept, lambda: self.write(self.dir / "arming.json", kept)):
+            return 0
+        if not fresh:
+            raise Stop("the queue's home did not answer; the arming waits for the log's own tip")
+        try:
+            self.arm(rows, kept)
+        except Stop:
+            self.write(self.dir / "arming.json", limits(self.st))
+            raise
+        self.prune()
+        self.st["ran"] = int(now())
+        self.save()
+        self.out("armed at the log's tip: %d file(s); %d job(s), %d step(s) and %d day(s) in the map" % tuple(
+            len(self.st[k]) for k in ("cursor", "jobs", "steps", "days")))
+        return 0
+
+    def arm(self, rows, kept):
+        """Start at the log's tip, the map rebuilt from the ships repo's issues; the log's lines are read to identify
+        later ones and to catch that map up, never written."""
         cursor = {}
         for x in rows:
             k = fkey(x)
             cursor[k] = max(cursor.get(k, 0), x["index"] + 1)
         self.st = {"v": 2, "repo": self.repo, "armed_at": int(self.started) - ARM_SKEW, "cursor": cursor,
                    "armed_files": sorted(cursor), "sent": [], "jobs": {}, "days": {}, "ids": {}, **copy.deepcopy(self.EMPTY)}
-        ordered = in_order([x for x in rows if not x.get("malformed")])
+        self.st.update(kept)
+        if not self.dry:   # a dry run holds no token: its map is its own passes'
+            self.st["said"] = self.heard()
+            self.rebuild()
+        rows = [x for x in rows if not x.get("malformed")]
+        ordered = in_order(rows)
         self.learn_all(ordered)
         for x in ordered:   # once every put and held put is learned: a departure comes before the put it makes room for
             self.key_taken(x)
+        self.catch_up(rows)
+
+    def rebuild(self):
+        """The map from the markers of the ships repo's issues: every step's and day's, and the jobs' that are open or had a
+        word within KEEP_CLOSED. Of two issues with one key (a job put again long after it left the map) the newest is it."""
+        since = "&since=" + iso_time(now() - KEEP_CLOSED)
+        found = self.marked((("step", "state=all"), ("jobs-day", "state=all"), ("job", "state=all" + since), ("job", "state=open")))
+        for key, it in found["step"].items():
+            self.st["steps"][key] = self.step_row(key, it)
+            self.told[key] = iso_epoch(it.get("updated_at"))
+        for day, it in found["jobs-day"].items():
+            self.st["days"][day] = self.day_row(it)
+        at = {k: {r["n"]: key for key, r in self.st[k].items()} for k in ("steps", "days")}
+        for job, it in found["job"].items():
+            self.st["jobs"][job] = self.job_row(job, it, at["steps"], at["days"])
+            self.told[job] = (iso_epoch(it.get("closed_at")), it.get("state_reason") == "reopened")
+
+    def marked(self, queries):
+        """{kind: {key: issue}} of the issues QUERIES, (kind, query) pairs, list that hold the writer's marker."""
+        found = {"step": {}, "jobs-day": {}, "job": {}}
+        for kind, query in queries:
+            for it in self.every("labels=%s&%s" % (kind, query)):
+                m = re.search("<!-- helm-issues %s (.+?) -->" % kind, str(it.get("body") or "")) if isinstance(it, dict) else None
+                if not m or "pull_request" in it or not (it.get("number") and it.get("id")):
+                    continue
+                old = found[kind].get(key_of(m.group(1)))
+                if not old or old["number"] < it["number"]:
+                    found[kind][key_of(m.group(1))] = it
+        return found
+
+    def step_row(self, key, it):
+        """Step KEY's row from its issue IT. One a person opened again after the sweep closed it stays open; a closed one
+        costs the sweep one read, once its doc is done."""
+        settled = it.get("state") == "open" and it.get("state_reason") == "reopened" and self.commented(
+            it["number"], "<!-- helm-issues closed %s " % mark_key(key))
+        return dict(self.row(it), newest=None, newest_at=0, **({"settled": True} if settled else {}))
+
+    def day_row(self, it):
+        d = self.row(it)
+        return {"n": d["n"], "id": d["id"], "open": d["open"], "left": True}   # it may close with no open job
+
+    @staticmethod
+    def row(it):
+        """What a step's and a job's row share, from its issue IT as GitHub lists it."""
+        names = [str(x.get("name")).lower() for x in it.get("labels") or [] if isinstance(x, dict)]
+        return {"n": it["number"], "id": it["id"], "open": it.get("state") == "open",
+                "state": next((x for x in names if x in home.STATE_NAMES), None)}
+
+    def job_row(self, job, it, steps, days):
+        """JOB's row from its issue IT: where it hangs as the writer's own line of its body says it (job_body), by the
+        numbers of the STEPS and DAYS found. `put` is the issue's birth until a put the log still holds says better; `seen`
+        its last touch. One with no comment yet may have been cut before its hang, which is asked for again."""
+        j, born = self.row(it), iso_epoch(it.get("created_at"))
+        head = "\n" + str(it.get("body") or "").replace("\r\n", "\n").partition(key_line("job", job))[0]
+        what = head[head.rfind("\nJob: "):].strip().partition("\n")[0].rpartition(" · implements ")[2]
+        named, on = [], re.findall(r"`([^`]+)`(?: \(#(\d+)\))?", what)
+        for text, n in on:
+            text = text.replace("\u200b", "")   # code()'s break
+            key = steps.get(int(n or 0)) or next((k for k in steps.values() if code(k, 400).replace("\u200b", "") == text), text)
+            if re.fullmatch(r"[^:]+:.+#S\d+", key) and key not in named:
+                named.append(key)
+        listed = re.search(r"listed in #(\d+)", what)
+        parent = int((on[0][1] if on else listed and listed.group(1)) or 0) or None
+        day = None if named else days.get(parent) or sf_day(born)
+        if not (named or parent):   # a person took the line out: its birthday's, where that day has an issue
+            parent = (self.st["days"].get(day) or {}).get("n")
+            day = day if parent else None
+        j.update(reason=None if j["open"] else it.get("state_reason"), put=born, seen=iso_epoch(it.get("updated_at")), steps=named,
+                 day=day, parent=parent, entry=None, gone=[],
+                 hung=not (parent and j["open"] and it.get("comments") == 0))
+        if named and j["state"]:
+            j["said"] = j["state"]
+        return j
+
+    def catch_up(self, rows):
+        """The rebuilt map brought up to ROWS, the log as it stands, with no write: each job folds its own lines, so what
+        no writer wrote (an end while none ran, a move to its newest put's steps) is owed for the next pass, and each
+        step knows its newest job. An entry whose line named no step, nor any of its branch before it in the log, follows
+        what its job's issue says, or, of a job with none, its branch's newest."""
+        jobs, steps = self.st["jobs"], self.st["steps"]
+        branches = {}
+        for job, j in sorted(jobs.items(), key=lambda kv: (kv[1]["put"], kv[0])):
+            if j["steps"]:
+                branches[job.rpartition("|")[0]] = {"steps": list(j["steps"]), "at": j["put"]}
+        for rec in self.st["ids"].values():
+            if rec.get("steps") == []:
+                rec["steps"] = list((jobs.get(rec["job"]) or branches.get(rec["job"].rpartition("|")[0]) or rec)["steps"])
+        for branch, b in branches.items():
+            self.st["branch_steps"].setdefault(branch, b)
+        groups, took = {}, took_from(rows)
+        for x in rows:
+            groups.setdefault(self.job_known(x), []).append(x)
+        for job, j in jobs.items():
+            if job in groups:
+                seen = []
+                self.take(job, j, in_order(groups[job], took), seen)
+                self.took_key(j)
+                if self.by_hand(job, j, seen):
+                    want = j.pop("owed")
+                    if not (j["open"] or want[0]):   # closed both ways: the person's reason, the log's label
+                        self.owe(j, (False, want[1], j["reason"]))
+                    elif want[0]:   # the row says what the log does, as on a host that never moved: a later line moves it from there
+                        j.update(zip(("open", "state", "reason"), want))
+                # the steps it only went through had its words, and a closed one takes none
+                on = [k for k in self.steps_of(j["entry"]) or j["steps"] if (steps.get(k) or {}).get("open", True)]
+                j["follow"] = {k: v for k, v in (j.get("follow") or {}).items() if k in on}
+            for k in j["steps"]:
+                s = steps.get(k)
+                if s and (j["put"], job) > (s["newest_at"], s["newest"] or ""):
+                    s.update(newest=job, newest_at=j["put"])
+        for key, s in steps.items():
+            # its last job moved away and the pass ended before its label: one no job of the map names, touched since the
+            # jobs left out of it
+            if s["open"] and not s["newest"] and s["state"] not in (None, "planned", "stopped", "lost") and self.told[key] >= now() - KEEP_CLOSED:
+                s["want"] = "planned"
+
+    def by_hand(self, job, j, seen):
+        """Whether a person, not a writer, left JOB's rebuilt issue as GitHub holds it, where the log says otherwise. SEEN is
+        each state the job's lines gave it, in turn, with its time: an issue in one of them is where a writer stopped,
+        and is owed the rest. In any other, a closed one stays closed until a line newer than its close changes the job's
+        state, as on a host that never moved; an open one stays where GitHub says it was opened again and its label is
+        the one its last end left it: any other means no writer wrote that end."""
+        if not j.get("owed") or self.has(j) in [state for state, _ in seen]:
+            return False
+        closed, again = self.told[job]
+        if j["open"]:
+            return not j["owed"][0] and again and j["state"] == j["owed"][1]
+        return max((at for i, (state, at) in enumerate(seen) if not i or state != seen[i - 1][0]), default=0) <= closed
 
     def learn_all(self, lines):
         """LINES learned until none names a new entry: one stamped before the line that makes its live entry known (a
@@ -1115,18 +1490,15 @@ class Writer:
                 c += 1
             cursor[k] = c
 
-        def below(m):
-            k, _, i = m.rpartition(":")
-            return int(i) < cursor.get(k, 0)
         # the days this pass reads alone (read_since, whatever files stand now: one missing may come back): an older line
         # is never read again, while one lost from a day in reach leaves its place to the next line there. A line the
         # arming passed, or a state from before S9, takes the uid that stands there now. A pass that read nothing prunes
         # nothing: its clock may be days ahead
         first = min([self.since, *(k.partition("/")[0] for k in by)]) if by else ""
         self.st["uids"] = {m: u for m, u in old.items() if m.partition("/")[0] >= first}
-        self.st["uids"].update({m: u for m, u in at.items() if m not in old and isinstance(u, str) and below(m)})
+        self.st["uids"].update({m: u for m, u in at.items() if m not in old and isinstance(u, str) and self.below(m)})
         self.st["displaced"] = {k: sorted(set(us)) for k, us in self.st["displaced"].items() if k.partition("/")[0] >= first}
-        self.st["sent"] = sorted(m for m in sent if not below(m))
+        self.st["sent"] = sorted(m for m in sent if not self.below(m))
 
     def pending_rows(self, rows):
         sent = set(self.st["sent"])
@@ -1151,18 +1523,8 @@ class Writer:
         """The lines written of ROWS, those past the cursor. FRESH False (the queue's home did not answer): `read_at`
         stays, so an outage's lines are still read after it, however long it was."""
         if self.st is None:
-            if not fresh:
-                raise Stop("the queue's home did not answer; the arming waits for the log's own tip")
-            self.arm(rows)
-            self.save()
-            self.out("armed at the log's tip: %d file(s), empty issue map" % len(self.st["cursor"]))
-            return 0
-        if now() < self.st["asked"] - CLOCK_SKEW:   # kept by a clock that ran ahead, and is right again: as long from now
-            wait, self.st["asked"] = self.st["not_before"] - self.st["asked"], int(now())
-            self.st["not_before"] = self.st["asked"] + wait
-            self.save()
-        if self.st["not_before"] > now():
-            self.out("helm issues: waiting: GitHub asked for no request before %s" % sf_time(self.st["not_before"]))
+            return self.start(rows, fresh)
+        if self.waits(self.st, self.save):
             return 0
         try:
             self.recover()
@@ -1212,12 +1574,16 @@ class Writer:
             for job, lines in groups.items():
                 if now() - self.started > PASS_MAX:
                     raise Stop("the pass ran %d s" % PASS_MAX)
+                self.job = job
                 self.write_job(job, in_order(lines, took, read))
+            self.job = None
             if fresh:
                 self.st["read_at"] = int(min([self.started] + waits))   # a line still waiting is read again
             self.doc_sweep()
         finally:
             self.advance(rows)
+            self.prune()
+            self.st["ran"] = int(now())
             self.save()
         return self.counts["lines"]
 
@@ -1375,7 +1741,8 @@ class Writer:
         self.take(job, j, lines)
         marks = uids(lines)
         try:
-            self.comment(j["n"], "\n".join(line_text(x) for x in lines), moves_tag(marks), job=job, lines=marks, before=before)
+            self.comment(j["n"], "\n".join(line_text(x) for x in lines), moves_tag(marks),
+                         lag=[max(0, int(now() - x["at"])) for x in lines], job=job, lines=marks, before=before)
             self.wrote(j, marks)
         except Refused:   # locked, or a body GitHub will not take: the state they leave is written all the same
             self.refuse(lines)
@@ -1394,23 +1761,29 @@ class Writer:
     def has(j):
         return j.get("open", True), j.get("state", "queued"), j.get("reason")
 
-    def take(self, job, j, lines):
-        want = self.fold(job, j, lines)
+    def take(self, job, j, lines, seen=None):
+        seen, base = [] if seen is None else seen, tuple(j.get("was") or j.get("owed") or self.has(j))
+        want = self.fold(job, j, lines, seen)
         j.pop("was", None)
+        j["seen"] = int(now())
         self.owe(j, want)
+        if j.get("apart") and any(state != base for state, _ in seen):   # GitHub's issue is not as the row has it (changed)
+            del j["apart"]
+            j["owed"] = list(want)
 
     def took_key(self, j):
         j.pop("back", None)
         (self.st["ids"].get(str(j.get("entry"))) or {}).pop("held", None)
 
-    def fold(self, job, j, lines):
+    def fold(self, job, j, lines, seen=None):
         """(open, label, reason) that LINES, in order, leave the job in, from the state it is owed or has. `j["entry"]`
         is the entry the job runs under and `j["gone"]` those another entry replaced: a line of one, its put
         included, sorted late (another host's line in the same second, or its clock ahead) says nothing of the job.
         `j["put"]` is when that entry took the key, and `j["follow"]` the label each step it follows is owed: the last
         one a line gives while the job is on that step, or `planned` where the job closes with its work not done and no
         label (removed from the queue before it ran), or as completed after a landing or a `stopped` or `lost`: nothing runs, and the
-        step's doc or keyword closes it if it is done. Folding the same lines again gives the same state."""
+        step's doc or keyword closes it if it is done. Folding the same lines again gives the same state. SEEN, a list, takes the state each line
+        that says one leaves the job in, and the line's time."""
         want_open, label, reason = j.get("was") or j.get("owed") or self.has(j)
         gone = j.setdefault("gone", [])
 
@@ -1454,6 +1827,8 @@ class Writer:
                 want_open, label, reason = False, lb and says(lb), close   # stopped or lost stays on a closed job; no other state does
             elif lb and want_open:
                 label = says(lb)
+            if seen is not None and (lb or close):
+                seen.append(((want_open, label, reason), x["at"]))
         return want_open, label, reason
 
     def owe(self, j, want):
@@ -1468,7 +1843,7 @@ class Writer:
         """JOB placed, its owed state written, then its day's and its steps'. The issue is read first: the PATCH replaces
         its label set, and what GitHub holds, not the map, says whether to send the state (a person may have closed it). GitHub ignores a
         `state_reason` sent with no change of state, so a close whose reason moved is opened and closed again. The write gap is waited out before the read, and the
-        labels go in the first write after it: a label a person adds meanwhile is lost only within that one round trip."""
+        labels go with each write after it: a label a person adds meanwhile is lost only within that round trip or two."""
         try:
             self.place(job, j)
             if j.get("owed") and j["n"]:
@@ -1491,8 +1866,9 @@ class Writer:
         is_open = data.get("state") != "closed"
         try:
             if not (want_open or is_open) and data.get("state_reason") != reason:
-                self.set_issue(j["n"], open_=True, labels=labels)
-                is_open, labels = True, None
+                # `queued` until the close lands: cut here, it reads as the writer's opening (by_hand), never a person's
+                self.set_issue(j["n"], open_=True, labels=["job"] + person_labels(data, own=("job",)) + ["queued"])
+                is_open = True
             self.set_issue(j["n"], open_=want_open if want_open != is_open else None, reason=reason, labels=labels)
             j.pop("tries", None)
         except Refused:
@@ -1547,7 +1923,8 @@ class Writer:
     def step_moves(self, key, job, label, put):
         """Whether JOB is step KEY's newest, which it is from here on."""
         s, jobs = self.step_issue(key), self.st["jobs"]
-        rank = {n: (key in ((jobs.get(n) or {}).get("steps") or []), at, n) for n, at in ((s["newest"] or "", s["newest_at"]), (job, put))}
+        # a newest one pruned since stays the newest till a later put
+        rank = {n: (n not in jobs or key in (jobs[n].get("steps") or []), at, n) for n, at in ((s["newest"] or "", s["newest_at"]), (job, put))}
         if s["newest"] not in (None, job) and rank[job] < rank[s["newest"]]:
             return False
         s.update(newest=job, newest_at=put)
@@ -1659,7 +2036,9 @@ class Writer:
         """Every state an earlier pass left owed, before this pass's lines; a repo guarded since stays unwritten."""
         for job, j in sorted(self.st["jobs"].items()):
             if (j.get("owed") or j.get("follow") or j.get("left") or j.get("moved") or not j["hung"] or self.strays(j) or self.astray(j)) and not self.guarded(job):
+                self.job = job
                 self.settle(job, j)
+        self.job = None
         for day in sorted(self.st["days"]):
             self.day_follow(day)
 
@@ -1734,27 +2113,82 @@ def read_since(st):
     return max(now() - ARM_LOOKBACK, min(now() - LOOKBACK, last - LOOKBACK))
 
 
-def run_pass(out=print, err=None):
-    """Exit 3: not armed/attended/on its host; 4: unread input; 5: GitHub ended the pass."""
-    err = err or (lambda m: print(m, file=sys.stderr))
-    if home.unattended() or os.environ.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"):
+def limits(d):
+    """What state D holds of GitHub's limits on the account, which outlive any map: none where it does not read."""
+    try:
+        return {"not_before": int(d["not_before"]), "asked": int(d["asked"]), "content": [int(t) for t in d.get("content") or []]}
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return {"not_before": 0, "asked": 0, "content": []}
+
+
+def leave(d):
+    """The state in folder D, if one stands, out of the way as `state.left.json`, GitHub's limits kept in `arming.json`."""
+    try:
+        text = (d / "state.json").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return
+    try:
+        kept = limits(json.loads(text))
+    except (ValueError, RecursionError):
+        kept = limits(None)
+    (d / "arming.json").write_text(json.dumps(kept) + "\n", encoding="utf-8")
+    os.replace(d / "state.json", d / "state.left.json")
+
+
+def no_person():
+    """What says no person is at this command, or None. No marker proves nobody: an ssh, a cron job and a launchd job
+    carry none, so without the CLI's word a terminal has to stand on stdin."""
+    if by_itself() or os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "1":
+        return by_itself()
+    try:
+        return None if sys.stdin and sys.stdin.isatty() else "no terminal on stdin"
+    except (OSError, ValueError):
+        return "stdin does not read"
+
+
+def by_itself():
+    """What says no person started this process, or None: the unattended markers, dispatch's own, and a session the CLI
+    itself calls unattended."""
+    return home.unattended() or next((n for n, bad in (("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", None), ("CLAUDE_CODE_SESSION_ATTENDED", "0"))
+                                      if os.environ.get(n) and bad in (None, os.environ[n])), None)
+
+
+def may_write(out, err):
+    """(ships repo, None) where a real pass may run here, else (None, its exit code), said."""
+    if by_itself():
         err("helm issues: pass refuses an unattended caller until S5")
-        return 3
+        return None, 3
     verdict, _home, line = _common().role_host("desk")
     if verdict in ("standby", "skip"):   # its timer stays loaded there: one line, no failure, armed or not
         out("helm issues: %s" % line)
-        return 0
+        return None, 0
+    repo, host, unset = config()
     armed, why = home.config_read_key("helm/issues-armed")
     if why or armed != ["yes"]:
         err("helm issues: pass is not armed (helm/issues-armed); S5 arms it")
-        return 3
-    repo, host, why = config()
-    if why:
-        err("helm issues: %s" % why)
-        return 4 if why.startswith("refused:") else 3   # a closed role is a registry that does not read
+        return None, 3
+    if unset:
+        err("helm issues: %s" % unset)
+        return None, 4 if unset.startswith("refused:") else 3   # a closed role is a registry that does not read
     if this_host() != host:
         err("helm issues: this is %s; the writer runs on %s (helm/issues-host) alone" % (this_host(), host))
-        return 3
+        return None, 3
+    return repo, None
+
+
+def run_pass(dry=False, out=print, err=None):
+    """Exit 3: not armed/attended/on its host; 4: unread input; 5: GitHub ended the pass. DRY runs anywhere and for any
+    caller: it holds no token and asks GitHub nothing."""
+    err = err or (lambda m: print(m, file=sys.stderr))
+    if dry:
+        repo, _host, why = config()
+        if not repo:
+            err("helm issues: %s" % why)
+            return 3
+    else:
+        repo, code_ = may_write(out, err)
+        if not repo:
+            return code_
     try:
         registry, torn = _common().read_registry()
         registry = {} if registry is None else registry
@@ -1769,23 +2203,32 @@ def run_pass(out=print, err=None):
     if unread:
         err("helm issues: the guard list does not read; nothing written")
         return 4
-    tok = machine_token(registry)
-    if not tok:
+    tok = None if dry else machine_token(registry)
+    if not (dry or tok):
         err("helm issues: no machine token here (or the registry does not read); nothing written")
         return 4
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)
-    with open(d / "pass.lock", "a") as lock:
+    with open(d / ("dry.lock" if dry else "pass.lock"), "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             out("helm issues: a pass is running")
             return 0
         try:
-            w = Writer(repo, tok, registry, out=out)
+            w = Writer(repo, tok, registry, out=out, dry=dry)
         except StateUnread as e:
             err("helm issues: the state does not read (%s); nothing written" % e)
             return 4
+        try:
+            if w.overtaken():
+                out("helm issues: another host wrote since the last pass here: the map is read back from the issues")
+                leave(d)
+                w = Writer(repo, tok, registry, out=out)
+        except Stop as e:
+            w.save()   # with the time GitHub asked to wait
+            err("helm issues: the pass ended: %s" % e)
+            return 5
         try:
             rows, fresh = read_moves(read_since(w.st))
         except Stop as e:
@@ -1798,8 +2241,224 @@ def run_pass(out=print, err=None):
             return 5
         c = w.counts
         if n or any(c[k] for k in ("writes", "unknown", "guarded", "skipped", "refused")):
-            out("helm issues: %d line(s) written in %d write(s) (%d content); %d of jobs this writer never saw put; %d of guarded repos skipped%s" % (
+            out("helm issues: %d line(s) written in %d write(s) (%d content); %d of jobs this writer never saw put; %d of guarded repos skipped%s%s" % (
                 c["lines"], c["writes"], c["content"], c["unknown"] + c["skipped"], c["guarded"],
-                "; %d refused (an issue gone or locked, or a write GitHub will not take)" % c["refused"] if c["refused"] else ""))
+                "; %d refused (an issue gone or locked, or a write GitHub will not take)" % c["refused"] if c["refused"] else "", " (dry run: nothing written)" if dry else ""))
         return 0
 
+
+def pct(xs, p):
+    """The nearest-rank percentile P of XS, None of none."""
+    return sorted(xs)[max(0, math.ceil(p * len(xs)) - 1)] if xs else None
+
+
+def call_rows(since):
+    """The calls the writer recorded from SINCE on, the set-aside file's first."""
+    rows = []
+    for name in "writes.jsonl.1", "writes.jsonl":
+        try:
+            text = (state_dir() / name).read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            continue
+        for line in text.splitlines():
+            try:
+                x = json.loads(line)
+            except (ValueError, RecursionError):
+                continue   # a line cut by a kill
+            if isinstance(x, dict) and type(x.get("at")) is int and x["at"] >= since:
+                rows.append(x)
+    return rows
+
+
+def report(as_json=False, days=7, out=print, err=None):
+    """G2 to G5 over the last DAYS days, from the writer's own record of its calls. Exit 4: it does not read."""
+    err = err or (lambda m: print(m, file=sys.stderr))
+    if not days > 0:
+        err("helm issues report: --days takes a number above 0")
+        return 2
+    try:
+        rows = call_rows(now() - days * 86400)
+    except OSError as e:
+        err("helm issues report: the call record does not read (%s)" % e)
+        return 4
+    calls = [x for x in rows if not x.get("found")]   # one found after its lost answer is that call's, landed
+    landed = {}   # a refused try wrote no line; one found by its marker after its save alone was lost is there twice
+    for i, x in enumerate(rows):
+        if x.get("content") and 200 <= (x.get("status") or 0) < 300:
+            landed.setdefault(x.get("tag") or i, x)
+    landed = list(landed.values())
+    lags = [v / 60 for x in landed for v in x.get("lag") or []]
+    per_job, hours = {}, {}
+    for x in calls:
+        if x.get("job"):
+            per_job[x["job"]] = per_job.get(x["job"], 0) + 1
+    for x in landed:
+        hours[x["at"] // 3600] = hours.get(x["at"] // 3600, 0) + 1
+    span = max(1, (now() - min(x["at"] for x in rows)) / 86400) if rows else 1   # a writer armed yesterday has one day to divide by
+    res = {"days": days, "calls": len(calls), "lines": len(lags),
+           "g2_median_min": pct(lags, 0.5), "g2_p90_min": pct(lags, 0.9), "g2_p95_min": pct(lags, 0.95), "g2_p99_min": pct(lags, 0.99),
+           "g3_calls_a_day": round(len(calls) / span, 1), "g3_calls_per_job_median": pct(list(per_job.values()), 0.5),
+           "g3_content_peak_hour": max(hours.values(), default=0), "g4_mentions": 0, "g5_model_calls": 0}
+    if as_json:
+        out(json.dumps(res, sort_keys=True))
+        return 0
+
+    def f(k):
+        return "-" if res[k] is None else "%.4g" % res[k]
+    out("helm issues report: the last %g day(s), %d call(s), %d line(s) written (%s)" % (days, len(calls), len(lags), state_dir() / "writes.jsonl"))
+    out("G2 minutes from a move to its line: median %s, p90 %s (targets 2, 5); p95 %s, p99 %s (watch 10, 20)" % tuple(
+        f("g2_%s_min" % k) for k in ("median", "p90", "p95", "p99")))
+    out("G3 calls a day %s (target 1600); a job, median %s (15); content writes in the peak hour %s (100 of 500)" % (
+        f("g3_calls_a_day"), f("g3_calls_per_job_median"), f("g3_content_peak_hour")))
+    out("G4 mentions 0: a write that holds one is refused before it is sent")
+    out("G5 model calls 0: the writer calls none")
+    return 0
+
+
+def module_dir():
+    """The module in the main checkout: a worktree's own goes when its branch lands (as install.sh names it)."""
+    here = Path(__file__).resolve().parent.parent
+    try:
+        r = subprocess.run(["git", "-C", str(here), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return here
+    top = Path(r.stdout.strip()) if r.returncode == 0 else here
+    return top.parent / "modules" / "helm" if top.name == ".git" and (top.parent / "modules" / "helm").is_dir() else here
+
+
+def timer_plist():
+    """The timer's job: a pass every INTERVAL seconds, with the config and the registry of whoever installs it, since a
+    scheduled job inherits none of its installer's environment."""
+    env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:%s/.local/bin" % Path.home()}
+    env.update({k: os.environ[k] for k in ("REGATTA_CONFIG", "REGATTA_HOME", "CLAUDE_REPOS_JSON", "HELM_ISSUES_STATE") if os.environ.get(k)})
+    log = str(state_dir() / "timer.log")
+    return dict({"Label": TIMER_LABEL, "ProgramArguments": ["/usr/bin/python3", str(module_dir() / "libexec" / "helm"), "issues", "pass"],
+                 "StartInterval": INTERVAL, "RunAtLoad": True, "EnvironmentVariables": env,
+                 "StandardOutPath": log, "StandardErrorPath": log}, **_common().launchd_session_keys())
+
+
+class Launcher:
+    """The timer's job in launchd, or in systemd's user manager through wharf-runs' systemd-launchctl."""
+
+    def __init__(self):
+        self.lc = os.environ.get("HELM_LAUNCHCTL") or str(sys.platform != "darwin" and helmlib.peer("systemd-launchctl") or "launchctl")
+        self.path = Path(os.environ.get("HELM_LAUNCH_DIR") or Path.home() / "Library" / "LaunchAgents") / (TIMER_LABEL + ".plist")
+        self.domain = _common().launchd_domain()
+        self.absent = self.lc == "launchctl" and sys.platform != "darwin" and not os.environ.get("HELM_LAUNCHCTL")
+
+    def run(self, *a):
+        try:
+            r = subprocess.run([self.lc, *a], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            return r.returncode, (r.stderr or r.stdout or "").strip()[:200]
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return 127, e.__class__.__name__
+
+    def loaded(self):
+        """True, False, or None where the launcher did not answer: that is no word that the job is gone."""
+        rc, said = self.run("print", "%s/%s" % (self.domain, TIMER_LABEL))
+        return True if rc == 0 else False if "could not find" in said.lower() else None
+
+    def refusal(self):
+        """Why wharf-runs' jobguard keeps this process off the launcher (a scratch HOME's job never reaches the real one)."""
+        guard = helmlib.peer("jobguard.py")
+        if not guard:
+            return "wharf-runs' jobguard.py is not installed; no job is loaded or removed without it"
+        try:
+            r = subprocess.run([sys.executable, str(guard), "check", self.lc, str(self.path), "--timed"], capture_output=True, text=True,
+                               timeout=60, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return "jobguard did not answer (%s)" % e.__class__.__name__
+        return (r.stderr or r.stdout).strip()[:200] or "refused by jobguard" if r.returncode else None
+
+    def unload(self):
+        """The job out of the launcher: a bootout returns before it is gone, and one that failed may leave it. False where
+        it may be there still."""
+        self.run("bootout", "%s/%s" % (self.domain, TIMER_LABEL))
+        for _ in range(UNLOAD_WAIT * 2):
+            if self.loaded() is False:
+                return True
+            time.sleep(0.5)
+        return False
+
+    def load(self, data):
+        """DATA the job's plist, loaded where none is; else why not."""
+        try:
+            if not self.path.exists() or self.path.read_bytes() != data:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_name(self.path.name + ".tmp")
+                tmp.write_bytes(data)
+                os.replace(tmp, self.path)
+        except OSError as e:
+            return "its plist does not write (%s)" % e
+        for wait in 2, 0:   # launchd may refuse one just booted out: once more
+            _, said = self.run("bootstrap", self.domain, str(self.path))
+            if self.loaded():   # asked, whatever the word: a launcher that timed out may have loaded it
+                return None
+            time.sleep(wait)
+        return "%s bootstrap failed: %s" % (self.lc, said)
+
+
+def timer(mode, out=print, err=None):
+    """`helm issues timer --plist | --check | --install | --remove`. Exit 1: the launcher; 3: not the issues host; 6: an
+    unattended caller, who installs and removes nothing. A failed install puts back the job that was there, bar one the launcher took too long
+    to let go, which the line says."""
+    err = err or (lambda m: print(m, file=sys.stderr))
+    if mode == "plist":
+        out(plistlib.dumps(timer_plist()).decode().rstrip("\n"))
+        return 0
+    job = Launcher()
+    if mode == "check" and job.absent:
+        out("timer: wharf-runs' systemd-launchctl is not installed; no job is loaded here without it")
+        return 0
+    if mode == "check":
+        on = job.loaded()
+        out("timer: " + ("loaded (%s, every %d s)" % (TIMER_LABEL, INTERVAL) if on else "%s did not answer" % job.lc if on is None else
+                         "its plist is written but not loaded (%s)" % job.path if job.path.exists() else "off"))
+        return 0
+    if no_person():
+        err("helm issues timer: refused, an unattended caller (%s): the owner puts it on or takes it off" % no_person())
+        return 6
+    if mode == "install":
+        verdict, _home, line = _common().role_host("desk")
+        if verdict in ("skip", "closed"):   # a standby loads it too: its passes skip until the role moves there
+            err("helm issues timer: %s" % line)
+            return 3
+        _repo, host, why = config()
+        if why or (not verdict and this_host() != host):
+            err("helm issues timer: %s" % (why or "this is %s; the timer goes on %s (helm/issues-host)" % (this_host(), host)))
+            return 3
+    why = job.refusal()
+    if why:
+        err("helm issues timer: %s" % why)
+        return 1
+    if mode == "install":   # all that can fail before the old job goes
+        try:
+            state_dir().mkdir(parents=True, exist_ok=True)   # its log's folder: the launcher makes none
+            was, new = job.path.read_bytes() if job.path.exists() else None, plistlib.dumps(timer_plist())
+        except OSError as e:
+            err("helm issues timer: %s; nothing changed" % e)
+            return 1
+    if not job.unload():
+        err("helm issues timer: %s has not left the launcher after %d s and may yet; its plist stays as it is (%s): ask `timer "
+            "--check`, and run this again" % (TIMER_LABEL, UNLOAD_WAIT, job.path))
+        return 1
+    if mode == "remove":
+        if job.path.exists():
+            job.path.unlink()
+        out("helm issues: removed %s" % TIMER_LABEL)
+        return 0
+    why = job.load(new)
+    if why:
+        if not job.unload():   # it may have loaded and not said so
+            why += "; the job may be loaded all the same: `timer --check`, then `timer --remove`"
+        elif not was:
+            job.path.unlink(missing_ok=True)
+        elif job.load(was):
+            why += "; the job before it did not load again (%s)" % job.path
+        else:
+            why += "; the job before it runs again"
+        err("helm issues timer: %s" % why)
+        return 1
+    out("helm issues: the timer is loaded (%s, every %d s): %s" % (TIMER_LABEL, INTERVAL, job.path))
+    return 0

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `ops ingest` takes helm's records for no intake (queue-issues S10): an issue labelled `ship`, `step`, `job` or `jobs-day`
+  that holds the writer's marker, in a repo or a Project, opens no card and writes no row, and its number is kept so a comment
+  on it writes none either. The label alone, a repo's own word, hides nothing. A card that becomes a record is dropped with a
+  row; one that stops being one is a card again. beacon's sink is left out of the rule:
+  a visitor's contact is one whatever its labels say.
+
 - `libexec/overlay` places the standing jobs by the registry's `roles` (carried from the overlay's own
   installer). `--config` writes a clock job spelled `night:<job>` once per host of the night's list and `yard:evolve-<scope>`
   on that scope's yard, and leaves the file as it was where no line names a host; before, it wrote both as spelled and `--check`
