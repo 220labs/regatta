@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Taking an iMessage chat off a list (imessage-book-split S6): `disallow_imessage(caller, unit, name=, key=)` takes the key off one
+  contact of an attended caller's own list on the book; the contact stays where it has another channel. `comms contact remove
+  --channel C` removes the handle by the same step: it now refuses one that changed since it was read, and reads the file back. `API` stays 1.
 - Listing an iMessage chat (imessage-book-split S5): `allow_imessage(caller, unit, key=, title=)` adds one `confirm` contact by a chat's
   key to a list on the book, in an attended caller's own list, under a free name, and reads it back; a chat listed already is
   left as it is. `comms contact add`, `propose` and `accept` refuse `--channel imessage` and name `imessage-rig allow`: a typed

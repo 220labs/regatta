@@ -1743,6 +1743,25 @@ def set_contact_send(book: Mapping[str, Any], caller: Any, *, name: str, send: s
     return dict(hit)
 
 
+def take_handle(book: Mapping[str, Any], live: Mapping[str, Any], channel: str) -> bool:
+    """Take one channel off `live`, a contact as the caller read it, and the whole contact where that was its last,
+    which it answers; then read the file back. Refused where the file no longer holds that contact there with that
+    very handle. The caller holds the book's lock."""
+    target_path, anchor = _book_target_path(book, live["_file"])
+    raw = _load_raw_book_for_edit(target_path, live["_file"], anchor)
+    idx = _raw_entry_of(raw, live)
+    handles = raw["contacts"][idx].get("handles")
+    if not isinstance(handles, dict) or handles.get(channel) != live["handles"][channel]:
+        raise Refused("refused: the book changed since it was read; run it again")
+    del handles[channel]
+    if not handles:
+        raw["contacts"].pop(idx)
+    _save_raw_book(target_path, raw, live["_file"], anchor, book)
+    if _load_raw_book_for_edit(target_path, live["_file"], anchor) != raw:
+        raise Refused("refused: the book was written, and does not read back as written")
+    return not handles
+
+
 def remove_contact(
     book: Mapping[str, Any],
     caller: Any,
@@ -1765,21 +1784,13 @@ def remove_contact(
     target_path, anchor = _book_target_path(book, file_scope)
     _hm, _cfg, st_dir, _pj = resolve_roots(book=book)
     with file_lock(st_dir / "comms" / ".book.lock"):
-        raw = _load_raw_book_for_edit(target_path, file_scope, anchor)
-        idx = _raw_entry_of(raw, c)
-        hit = raw["contacts"][idx]
         if channel:
-            handles = hit.get("handles") or {}
-            if channel not in handles:
-                raise Refused("refused: %s has no %s handle" % (c["name"], channel))
-            del handles[channel]
-            removed_all = not handles
-            if removed_all:
-                raw["contacts"].pop(idx)
+            removed_all = take_handle(book, c, channel)
         else:
-            raw["contacts"].pop(idx)
+            raw = _load_raw_book_for_edit(target_path, file_scope, anchor)
+            raw["contacts"].pop(_raw_entry_of(raw, c))
             removed_all = True
-        _save_raw_book(target_path, raw, file_scope, anchor, book)
+            _save_raw_book(target_path, raw, file_scope, anchor, book)
     return {"name": c["name"], "removed_all": removed_all, "channel": channel}
 
 

@@ -2,10 +2,13 @@
 
 ## Unreleased
 
+- `disallow` on the contact book (imessage-book-split S6): on a list that is on the book, `disallow` takes one contact's key off it, by
+  the contact's name, `#N` or a title, once the chat has left the store too. Another chat of the same title stays listed. An
+  old list is edited as before.
 - `allow` on the contact book (imessage-book-split S5): on a list that is on the book, `allow` lists the chat by its key, by `#N` or
   by a title only one visible unlisted chat has, under a name of its own (`Harbour (2)` where one is taken), so a person who
-  shares a name can be listed. It needs a session that says it is attended, or a terminal. `disallow` still refuses there, and
-  an old list is edited as before.
+  shares a name can be listed. It needs a session that says it is attended, or a terminal. An old list is
+  edited as before.
 
 - The view (imessage-book-split S4): `chats` and `read` ask `comms` where each list is. One on the contact book lists and
   hides a chat by its key alone, hides the other chats of the same Contacts card too, and shows its contact's name; one that

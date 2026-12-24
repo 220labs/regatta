@@ -49,7 +49,13 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
   listed person's second address, can be listed by `#N`. In a scope, `allow` of a chat that a shared contact lists closes that
   shared contact, its mail and other handles too: the scope's book stands. Here an attended caller is one `comms` calls attended: a
   session that says it is, or a terminal. While the shared list is on the book, `allow` in a scope still on its old
-  list refuses and names the migration. `disallow` does not edit a list on the book yet.
+  list refuses and names the migration.
+- **`disallow` on the contact book** takes one contact's key off the caller's own list, through `comms`'s
+  `disallow_imessage`: by the contact's name in any case, its chat in the store, hidden by a scope or gone, else by `#N` or a title. A
+  contact with another channel stays. A title two visible chats have, two names shown alike once a number in them is masked, and a `#N`
+  that two contacts list refuse, and so does the name of an entry with no key or closed by its own file; where another contact still lists a chat
+  this caller sees, the line it prints names it. A chat a scope
+  lets go shows outside again.
 - **Scopes and lists**, for a list not on the book:
   - `self` (a 1:1 chat whose sole participant is one of your own addresses) is built in and `public`;
     `read --chat self` reads every such chat, merged by time.

@@ -1494,6 +1494,13 @@ class ImessageEntry(NamedTuple):
     name: str  # to show: a closed contact's is masked
     grants: tuple[str, ...]  # the scopes it lists the chat in; none for a contact its own file closes
     hides: tuple[str, ...]  # the confidential scopes: whoever is outside one of them must not see the chat
+    overridden: bool = False  # its own file grants, and `imessage_units` found the contact closed by a scope's book
+
+    @property
+    def in_file(self) -> bool:
+        """Whether its own file lists a chat by it. An edit goes by this and not by `grants`, which tells what a
+        confidential scope's book closes."""
+        return bool(self.grants) or self.overridden
 
     def __repr__(self) -> str:
         return "ImessageEntry(position=%d, keyed=%s)" % (self.position, self.key is not None)
@@ -1633,7 +1640,7 @@ def imessage_units(
             continue
         entries = imessage_entries(book["_raw"][unit], unit, reg)
         out[unit] = ImessageUnit(answer, None, tuple(
-            e if unit != PUBLIC or e.position - 1 in live else e._replace(grants=()) for e in entries))
+            e if unit != PUBLIC or e.position - 1 in live else e._replace(grants=(), overridden=bool(e.grants)) for e in entries))
     return out
 
 
@@ -1662,6 +1669,28 @@ def _free_name(title: str, kind: str, rows: Sequence[object]) -> str:
     raise Refused("refused: no free name for the chat's contact")
 
 
+_LISTS_MOVED = "refused: the chat lists changed since they were read; run it again"
+
+
+def _list_editor(caller: Caller, unit: str) -> str | None:
+    """Who may edit a list on the book: an attended caller, and only its own. Answers the list's file, as a
+    contact's `_file` has it."""
+    if caller.kind not in ("open", "conf") or unit != (caller.scope if caller.confidential else PUBLIC):
+        raise Refused("refused: this caller cannot edit that chat list")
+    if not caller.attended:
+        raise Refused("refused: unattended: a chat list is edited on the owner's word")
+    return None if unit == PUBLIC else unit
+
+
+def _units_in_force(caller: Caller, unit: str, roots: Mapping[str, Any]) -> dict[str, ImessageUnit]:
+    """Every list as it reads now, for an edit of `unit` on the book."""
+    units = imessage_units(caller.reg, **roots)
+    if unit not in units or units[unit].answer != comms_switch.BOOK or any(
+            u.answer == comms_switch.REFUSE for u in units.values()):
+        raise Refused("refused: that chat list is not on the book, or a list does not read")
+    return units
+
+
 def allow_imessage(
     caller: Caller,
     unit: str,
@@ -1682,35 +1711,28 @@ def allow_imessage(
     Every list on the book is read again under the book's lock, and the written one read back. The refusals name no
     scope, chat or key, and a chat another scope's book hides by now reads as a changed list. A list still old is not
     read here: the rig judges those before it asks."""
-    if caller.kind not in ("open", "conf") or unit != (caller.scope if caller.confidential else PUBLIC):
-        raise Refused("refused: this caller cannot edit that chat list")
-    if not caller.attended:
-        raise Refused("refused: unattended: a chat is listed on the owner's word")
+    file_scope = _list_editor(caller, unit)
     if not isinstance(key, str) or not (GROUP.fullmatch(key) or PERSON_KEY.fullmatch(key)):
         raise Refused("refused: the chat has no key to list it by")
     kind = "group" if GROUP.fullmatch(key) else "person"
-    file_scope = None if unit == PUBLIC else unit
     roots: dict[str, Any] = {"config_dir": config_dir, "projects_dir": projects_dir, "home": home, "env": env}
     hm, cfg, st_dir, pj = comms_state.resolve_roots(state_dir=state_dir, **roots)
     at = {"raw_reg": caller.reg, "_paths": {"home": hm, "config": cfg, "state": st_dir, "projects": pj}}
     with comms_state.file_lock(st_dir / "comms" / ".book.lock"):
-        units = imessage_units(caller.reg, **roots)
-        if unit not in units or units[unit].answer != comms_switch.BOOK or any(
-                u.answer == comms_switch.REFUSE for u in units.values()):
-            raise Refused("refused: that chat list is not on the book, or a list does not read")
+        units = _units_in_force(caller, unit, roots)
         if any(e.key in (None, key) for u in units.values() for e in u.entries if any(s != file_scope for s in e.hides)):
-            raise Refused("refused: the chat lists changed since they were read; run it again")
+            raise Refused(_LISTS_MOVED)
         listed = next((e.name for e in units[unit].entries if e.grants and e.key == key), None)
         if listed is not None:
             return ImessageListed(listed, False)
         held = load_book(reg=caller.reg, include_state=False, **roots)
         # A scope's book closes a shared contact of its key whatever its switch record says, so the row would list nothing.
         if file_scope is None and any(ch == IMESSAGE and _same_handle(ch, key, h) for _scope, ch, h in held["scope_handles"]):
-            raise Refused("refused: the chat lists changed since they were read; run it again")
+            raise Refused(_LISTS_MOVED)
         path, anchor = comms_state._book_target_path(at, file_scope)
         raw = comms_state._load_raw_book_for_edit(path, file_scope, anchor)
         if not comms_switch.on_book(raw, IMESSAGE):
-            raise Refused("refused: the chat lists changed since they were read; run it again")
+            raise Refused(_LISTS_MOVED)
         shared = [] if file_scope is None else [
             c for c in held["contacts"] if c["_file"] is None and c["handles"].get(IMESSAGE) != key]
         name = _free_name(title, kind, [*raw["contacts"], *shared])
@@ -1720,6 +1742,42 @@ def allow_imessage(
         if not any(e.grants and (e.key, e.name) == (key, name) for e in imessage_units(caller.reg, **roots)[unit].entries):
             raise Refused("refused: the contact was written, and does not list the chat as the book reads back")
     return ImessageListed(name, True)
+
+
+def disallow_imessage(
+    caller: Caller,
+    unit: str,
+    *,
+    name: str,
+    key: str,
+    config_dir: str | Path | None = None,
+    state_dir: str | Path | None = None,
+    projects_dir: str | Path | None = None,
+    home: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[str, ...]:
+    """Take the iMessage key off one contact of a list on the book: the one of `unit`, the caller's own, that lists
+    a chat as `name` by `key`, both as the caller read them (`ImessageEntry`). The contact stays where it has another
+    channel, and no other contact is touched, one of the same key neither: those that still list the chat are the
+    answer, by name. One a scope's book closes goes like any other, and is never in the answer.
+
+    The lists are read again under the book's lock, and once more after the write. An entry that is not there as it
+    was read is refused, in words that tell nothing of another scope's."""
+    file_scope = _list_editor(caller, unit)
+    roots: dict[str, Any] = {"config_dir": config_dir, "projects_dir": projects_dir, "home": home, "env": env}
+    hm, cfg, st_dir, pj = comms_state.resolve_roots(state_dir=state_dir, **roots)
+    at = {"raw_reg": caller.reg, "_paths": {"home": hm, "config": cfg, "state": st_dir, "projects": pj}}
+    with comms_state.file_lock(st_dir / "comms" / ".book.lock"):
+        entries = _units_in_force(caller, unit, roots)[unit].entries
+        entry = next((e for e in entries if e.in_file and (e.name, e.key) == (name, key)), None)
+        if entry is None:
+            raise Refused(_LISTS_MOVED)
+        comms_state.take_handle(
+            at, {"_file": file_scope, "_index": entry.position - 1, "name": name, "handles": {IMESSAGE: key}}, IMESSAGE)
+        left = [e for e in _units_in_force(caller, unit, roots)[unit].entries if e.key == key]
+        if any(e.in_file and e.name == name for e in left):
+            raise Refused("refused: the contact was written, and still lists the chat as the book reads back")
+    return tuple(e.name for e in left if e.grants)
 
 
 # ---------------------------------------------------------------- R13: is the sender who the From line says

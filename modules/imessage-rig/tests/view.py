@@ -465,6 +465,147 @@ def allow_cases(w: World) -> None:
                 [(2, True)])
 
 
+def disallow_cases(w: World) -> None:
+    """`disallow` on the book: one contact's key goes, from the caller's own list, its chat in the store or not."""
+    def said(caller: str, *refs: str) -> list[tuple[int, str]]:
+        got = [w.run(caller, "disallow", ref) for ref in refs]
+        return [(rc, (out + err).strip()) for rc, out, err in got]
+
+    def held(unit: str) -> list[str]:
+        return [r["name"] for r in json.loads(w.book[unit].read_text())["contacts"] if "imessage" in r["handles"]]
+
+    def change(sql: str, *values: object) -> None:
+        with sqlite3.connect(w.root / "chat.db") as c:
+            c.execute(sql, values)
+        c.close()
+
+    def gone(rowid: int) -> None:
+        for sql in ("chat_message_join where chat_id", "chat_handle_join where chat_id", "chat where ROWID"):
+            change("delete from %s = ?" % sql, rowid)
+
+    def missing(caller: str, *refs: str) -> bool:
+        """Whether each reads byte for byte as a chat no one has."""
+        got = [(rc, text.replace(repr(ref), "REF")) for ref, (rc, text) in zip(refs, said(caller, *refs))]
+        return set(got) == {(2, "imessage-rig: no such chat REF — `imessage-rig chats` lists them")}
+
+    harbours = {unit: [contact(name, unit, group_key("grp_harbour_%d" % n)) for name, n in (("Harbour", HARBOUR_1), ("Harbour (2)", HARBOUR_2))]
+                for unit in ("public", "acme")}
+    w.put("public", "acme")
+    with saved(w):
+        suite.check("by a contact's name in any case, by number, and one acme lists too", said("open", "jane example", "#3", "both listed", "Nobody"), [
+            (0, "disallowed Jane Example (person) from public"), (0, "disallowed Climbing (group) from public"),
+            (0, "disallowed Both Listed (person) from public"),
+            (2, "imessage-rig: no such chat 'Nobody' — `imessage-rig chats` lists them")])
+        suite.check("they are unlisted, and nothing else went", ({n: (w.seen("open") or {}).get(n) for n in (2, 3)}, held("public")),
+                    ({2: "unlisted", 3: "unlisted"}, []))
+        suite.check("one name on an iMessage and an SMS row is one contact", said("acme", "Sam Sample"), [(0, "disallowed Sam Sample (person) from acme")])
+        suite.check("once acme lets go, the chat shows outside again", [(w.seen("open") or {}).get(n) for n in (SAM, SAM_SMS, 5)], ["unlisted", "unlisted", None])
+
+    for away in (False, True):
+        state = "its chat %s the store" % ("gone from" if away else "in")
+        w.put("public", "acme")
+        w.put_book("acme", harbours["acme"])
+        store = (w.root / "chat.db").read_bytes()
+        if away:
+            gone(HARBOUR_1)
+            suite.check("the store has one Harbour left", [n for n in (w.seen("acme") or {}) if n in (HARBOUR_1, HARBOUR_2)], [HARBOUR_2])
+        suite.check("one of two groups of one title, %s: only the named contact goes" % state, (said("acme", "Harbour"), held("acme")),
+                    ([(0, "disallowed Harbour (group) from acme")], ["Harbour (2)"]))
+        suite.check("and the other stays hidden outside: " + state,
+                    [(w.seen("open") or {}).get(n) for n in (HARBOUR_1, HARBOUR_2)], [None if away else "unlisted", None])
+        if away:
+            w.put_book("acme", harbours["acme"][1:])
+            w.put_book("public", harbours["public"][:1])
+            suite.check("a shared contact whose chat is gone goes by its name", (said("open", "Harbour"), held("public")),
+                        ([(0, "disallowed Harbour (group) from public")], []))
+            (w.root / "chat.db").write_bytes(store)
+        else:
+            rc, text = said("acme", "Harbour")[0]
+            suite.check("a second time, the title two chats have refuses with both numbers",
+                        (rc, "#64" in text, "#65" in text, held("acme")), (2, True, True, ["Harbour (2)"]))
+
+    w.put("public", "acme")
+    w.put_book("public", harbours["public"])
+    w.put_book("acme", harbours["acme"][:1])
+    suite.check("a contact whose chat acme lists goes by its name, never the one listed whose chat has that title",
+                (said("open", "Harbour"), held("public")), ([(0, "disallowed Harbour (group) from public")], ["Harbour (2)"]))
+    w.put_book("public", [contact("Jane Example", "public", "Jane Example"), contact("Jay", "public", person_key(suite.JANE_PHONE))])
+    suite.check("nor does one with no key give way to a title", ([(rc, "lists no chat" in t) for rc, t in said("open", "Jane Example")], held("public")),
+                ([(2, True)], ["Jane Example", "Jay"]))
+    for dead in ("Jane Example", "JANE EXAMPLE"):
+        w.put_book("public", [contact(dead, "public", suite.JANE_PHONE), contact("jane example", "public", person_key(suite.JANE_PHONE))])
+        suite.check("one that lists a chat goes before a closed one of its name, " + dead, (said("open", "Jane Example"), len(held("public"))),
+                    ([(0, "disallowed jane example (person) from public")], 1))
+    for label, key, scope in (("a scope's", person_key(suite.JANE_PHONE), "acme"), ("one of a chat a scope hides", person_key(suite.SAM_PHONE), "public"),
+                              ("one of a chat not in the store", person_key("+1" + "5550009999"), "public")):
+        w.put("public", "acme")
+        w.put_book("public", [contact("Jay", "public", key), contact("Secret Deal", scope, key)])
+        suite.check("another contact of the key is not named: " + label, said("open", "Jay"), [(0, "disallowed Jay (person) from public")])
+
+    w.put("public", "acme")
+    four = [contact("Port", "public", group_key("grp_harbour_64")), contact("Pier", "public", group_key("grp_harbour_65")),
+            contact("Season 2024-25 (2)", "public", group_key("grp_climbing")), contact("Season 2024-25 (3)", "public", person_key(suite.JANE_PHONE))]
+    w.put_book("public", four)
+    for n in (2, 3):
+        change("update chat set display_name = ? where ROWID = ?", "Dock 555 000 000%d" % n, 62 + n)
+    shown = {c["id"]: c["name"] for c in json.loads(w.run("open", "chats", "--json")[1])}
+    kept = w.book["public"].read_bytes()
+    got = said("open", "Dock (number hidden)", shown[3])
+    suite.check("titles, or contacts' names, alike once masked: the typed one refuses, and nothing goes",
+                ([rc for rc, _ in got], "#64, #65" in got[0][1], "name one by its chat's id" in got[1][1], w.book["public"].read_bytes() == kept),
+                ([2, 2], True, True, True))
+    w.put_book("public", [contact("Dock (number hidden)", "public", group_key("grp_harbour_64")), contact("Season 2024-25 (3)", "public", person_key(suite.JANE_PHONE))])
+    kept = w.book["public"].read_bytes()
+    suite.check("a typed number is not masked: another number's contact, shown alike, never goes for it",
+                (missing("open", "Dock 555 000 0003", "dock 555  000 0003", "Season 2024-25 (2)"), w.book["public"].read_bytes() == kept), (True, True))
+    w.put_book("public", four)
+    suite.check("each by its number", (said("open", "#65", "#3"), held("public")), (
+        [(0, "disallowed Pier (group) from public"), (0, "disallowed %s (group) from public" % shown[3])], ["Port", "Season 2024-25 (3)"]))
+    for n, title in ((HARBOUR_1, "Book Club"), (HARBOUR_2, "Book  Club")):
+        change("update chat set display_name = ? where ROWID = ?", title, n)
+    w.put_book("acme", [contact("Book Club", "acme", group_key("grp_harbour_64")), contact("Book  Club", "acme", group_key("grp_harbour_65"))])
+    suite.check("a title that differs in its spaces alone is another chat: a second time, its neighbour stays, and hidden", (
+        said("acme", "Book  Club", "Book  Club"), held("acme"), (w.seen("open") or {}).get(HARBOUR_1)), (
+        [(0, "disallowed Book  Club (group) from acme"), (2, "imessage-rig: Book  Club (#65) is not listed in acme")], ["Book Club"], None))
+    for n in (HARBOUR_1, HARBOUR_2):
+        change("update chat set display_name = 'Harbour' where ROWID = ?", n)
+
+    w.put("public", "acme")
+    mail = contact("Jane Example", "public", person_key(suite.JANE_PHONE))
+    mail["handles"]["mail"] = JANE_MAIL
+    w.put_book("public", [mail, contact("Jay", "public", person_key(suite.JANE_PHONE)), contact("Crew", "public", group_key("grp_climbing"))])
+    rc, text = said("open", "#2")[0]
+    suite.check("a chat two contacts list: by number it names both and takes neither", (rc, "(Jane Example, Jay)" in text, held("public")),
+                (2, True, ["Jane Example", "Jay", "Crew"]))
+    suite.check("by name one goes, and the line says the chat is listed still; its mail stays",
+                (said("open", "Jane Example"), (w.seen("open") or {}).get(2), json.loads(w.book["public"].read_text())["contacts"][0]["handles"]),
+                ([(0, "disallowed Jane Example (person) from public; the same chat is still on that list as Jay")], "public", {"mail": JANE_MAIL}))
+    suite.check("then its number finds the other", (said("open", "#2"), held("public")), ([(0, "disallowed Jay (person) from public")], ["Crew"]))
+    suite.check("a scope lets no shared or unlisted chat go", said("acme", "Crew", "#9"), [
+        (2, "imessage-rig: Crew (#3) is not listed in acme"), (2, "imessage-rig: Unlisted Friend (#9) is not listed in acme")])
+    mail["handles"] = {"imessage": person_key(suite.JANE_PHONE), "mail": JANE_MAIL}
+    w.put_book("public", [mail])
+    w.put_book("acme", [{**contact("Pat", "acme", ""), "handles": {"mail": JANE_MAIL}}])
+    suite.check("one closed by a scope's book through its mail goes by its chat's number too, which shows as unlisted",
+                ((w.seen("open") or {}).get(2), said("open", "#2"), held("public")), ("unlisted", [(0, "disallowed Jane Example (person) from public")], []))
+
+    w.put("public", "acme")
+    w.put_book("public", [*BOOK["public"], contact("Samuel", "public", person_key(SAM_MAIL))])
+    before = {unit: path.read_bytes() for unit, path in w.book.items() if path.exists()}
+    suite.check("another scope's entry answers as a missing name, its number, name and title",
+                [missing(caller, "Sam Sample", "Acme launch", "#%d" % SAM, "#5", "#%d" % SAM_ADDRESS) for caller in ("open", "beta")], [True] * 2)
+    refused = [w.run(caller, "disallow", *args, **more) for caller, args, more in (
+        ("open", ("#1",), {}), ("open", ("self",), {}), ("open", ("#2", "--scope", "own"), {}), ("acme", ("#5", "--scope", "public"), {}),
+        ("mixed", ("#2",), {}), ("both", ("#2",), {}), ("open", ("#2",), {"CLAUDE_UNATTENDED": "1"}), ("open", ("#2",), {"CLAUDE_CODE_SESSION_ATTENDED": "0"}))]
+    suite.check("yourself, another list, a mixed or an unattended caller: refused", [r[0] for r in refused], [2] * 8)
+    suite.check("and no book was written", {unit: path.read_bytes() for unit, path in w.book.items() if path.exists()}, before)
+    suite.check("a shared contact whose chat a scope hides goes as one whose chat is gone", said("open", "Samuel"), [(0, "disallowed Samuel (person) from public")])
+    w.put_book("acme", [contact("Sam Sample", "acme", "Sam Sample")])
+    suite.check("closed by a keyless entry of acme's: a contact's name still goes, and nothing else can be told",
+                (said("open", "Jane Example"), [(rc, "closed to this caller" in t) for rc, t in said("open", "#3", "Jane Example")], held("public")),
+                ([(0, "disallowed Jane Example (person) from public")], [(2, True)] * 2, ["Climbing", "Both Listed"]))
+
+
 @contextlib.contextmanager
 def saved(w: World) -> Iterator[dict[str, str]]:
     before = {unit: path.read_text() for unit, path in w.old.items()}
@@ -504,10 +645,6 @@ def refusal_cases(w: World) -> None:
     w.book["beta"].write_text("{")
     refused("public on the book, and a scope's book that does not read", "open")
 
-    w.put("public", "acme")
-    with saved(w):
-        got = [w.run(caller, "disallow", "#2") for caller in ("open", "acme")]
-        suite.check("no entry goes from a list on the book yet", [(rc, "contact book" in err) for rc, _, err in got], [(2, True)] * 2)
     w.put("public")
     rc, _, err = w.run("acme", "allow", "#9")
     suite.check("an old list beside a public one on the book takes no new entry", (rc, "comms migrate --rig imessage" in err), (2, True))
@@ -539,7 +676,7 @@ def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="imessage-view-")).resolve()
     try:
         w = World(root)
-        for cases in (mix_cases, key_cases, old_list_cases, name_cases, sender_cases, edit_cases, allow_cases, refusal_cases, never_switched_cases):
+        for cases in (mix_cases, key_cases, old_list_cases, name_cases, sender_cases, edit_cases, allow_cases, disallow_cases, refusal_cases, never_switched_cases):
             cases(w)
         said = "".join(w.said)
         found = [x for x in (*(r["handles"]["imessage"] for rows in BOOK.values() for r in rows), SAM_MAIL, suite.SAM_PHONE)
