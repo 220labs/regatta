@@ -98,6 +98,21 @@
   `tests/test_handover.sh` at random; its new case, a verdict longer than a pipe holds, fails every time without the fix.
 - `check` runs lighthouse's private-name scan (`libexec/private_names.py`) on the machine beside CI, which has no overlay's
   list; a vendor build's check leaves it to the landing, as it does the publish gate (coding-scope S4).
+- answer-road-redo S8 (2026-12-24): an answer that wakes a parked finish now queues what the answer asks for. A question
+  the dispatch brief asked, or a `Redesign?` hit still standing, becomes a `--resumed` build in the same entry (same job,
+  next step); a doc's answer queues the finish again. A finish whose branch moved by answer commits alone keeps its
+  vendor build's evidence and its place, and its claim goes on at the new tip: `answerspast.py` judges the move by its
+  diff, bounded, and reads anything it cannot prove as moved. A parked tip origin never held is kept, on the host that
+  holds it, and refused for now where none is known to; one origin held and lost is landed by no answer. A repo with no
+  forge reads its local branch. A store or round ref that does not read, or did not fetch,
+  refuses the resume for now and leaves the park as it was. Two hand-back codes, `store-unread` and `apply-retry`, back
+  off and park at the fifth like the others, for builds and finishes, each with its row in `holdcode`'s table; the sweep of any host that may run the entry wakes
+  the park once it reads the store, and for `apply-retry` each waiting answer's doc history too, and holds off for a
+  while a parking host other than itself. `dispatch` hands a build back under
+  `store-unread` where it said `stored-wait`. A landing's entry says which commit it runs at from the
+  answer that woke it, and again from its start, so one run per tip, a cancel and the bound on a tip's deaths hold for
+  that commit too. A build that takes a landing's place keeps its pin
+  only where a build may hold one (a login's, a declared reason, the owner's repin, forge none), else prefers that host.
 - queue-root-cause S17 (2026-12-24): a stop says the commit it stopped at. The moves log's line of a settle, a landing's
   result, an expiry, a sweep's end or a park carries `tip`, and the `ended` and `finished` events, the park itself
   (`park.tip`) and its card's event carry the same one: the commit the run's own record or proof names, else the one its

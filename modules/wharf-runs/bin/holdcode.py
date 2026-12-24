@@ -265,6 +265,12 @@ for _code, _wake, _cause, _proof in (
         ("tip-held", "tip-moved", "a refusal no wait fixes holds this tip", "origin's branch off this tip")):
     _add(_code, 0, SWEEP_ACT, _cause, _proof, "it settles superseded" if _code == "tip-held" else "the same landing again",
          handler="handback_woken", wake=_wake, on="finish")
+# the answers' two, a build's as well as a landing's (answer-road-redo S8)
+_add("store-unread", 0, SWEEP_ACT, "the answer store did not read where it started",
+     "a host that may run it reads the answer store", "the same step again", handler="handback_woken", wake="store-reads")
+_add("apply-retry", 0, SWEEP_ACT, "a stored answer did not apply yet",
+     "the answer store and each waiting answer's doc history read", "the same step again", handler="handback_woken",
+     wake="store-reads")
 # built work, and what looks like it
 _add("land|no-handover", 7, LANDER, "its landing is not put yet", "the build proved on origin, landings on at its host",
      "the lander puts its landing", handler="land_put_step", wake="landed", deadline=None, on="build")

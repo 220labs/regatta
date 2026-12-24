@@ -1709,6 +1709,12 @@ def queue_hold(repo, branch):
     return queue_holds().why(repo, branch, here=host(), finish_holds=True)
 
 
+def tip_spent(tomb, tip):
+    """Whether finish tombstone TOMB says TIP had its one run: its own tip or its `ran_tip`, where an entry kept at its
+    tip past answers ran or was to run (answer-road-redo S8). A run that died is retried once."""
+    return tip in (tomb.get("tip"), tomb.get("ran_tip")) and (tomb.get("outcome") != DIED or int(tomb.get("died_n") or 1) >= 2)
+
+
 def queue_ended(repo, branch):
     """BRANCH's finish tombstone in dispatch's queue (queue_holds' ended(): its tip, where it ran, its outcome), or
     None — none, or a reader that cannot tell (why() holds the branch then)."""
@@ -3018,7 +3024,7 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
     # queue's word on every host, as this worktree's own same-tip stop is (autofinish-run's put is refused alike).
     # A run that died is retried once, by its tombstone too
     tomb = queue_ended(repo, branch)
-    if tomb and tomb.get("tip") == tip and (tomb.get("outcome") != DIED or int(tomb.get("died_n") or 1) >= 2):
+    if tomb and tip_spent(tomb, tip):
         return (f"skip: its finish on this tip ran on {tomb.get('ran_on') or '?'} "
                 f"({tomb.get('outcome') or 'its end not recorded yet'}{' ' + tomb['gate'] if tomb.get('gate') else ''}) — waits for a new commit")
 

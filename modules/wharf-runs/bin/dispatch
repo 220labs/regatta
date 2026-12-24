@@ -6256,8 +6256,9 @@ stored_call() {   # [--write|--end]: helm's ask stored; stored_rc its exit, stor
   stored_wait=$(printf '%s\n' "$out" | sed -n 's/^wait //p')
   printf '%s\n' "$out" | sed -n 's/^wrote /== the answer store: wrote /p'
 }
-stored_back() {   # WHY: a --resumed entry handed back for now (the cap's waiting words, this host skipping it the hour)
-  set_fail_class wait stored-wait
+stored_back() {   # WHY: a --resumed entry handed back for now (the cap's waiting words), under the queue's hand-back code
+  # for an unread store: this host skipped, longer at each repeat, and the entry parked at the bound until it reads
+  set_fail_class wait store-unread
   queue_refused "a resumed entry's answers wait in the store, and $1 on $self_host — the next step waits for a run to end and for the store to read" skip \
     || echo "FAILED: a resumed entry's answers wait in the store, and $1; the next step waits for a run to end"
   exit 1

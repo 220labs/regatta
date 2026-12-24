@@ -1101,4 +1101,195 @@ check(open(q.__file__).read().count("turn = held_vendor_turn(e, h)"), 1, "the sw
 PY
 grp s7turn "ask-resume-road S7: the sweep's held re-judge turns a held-pinned vendor entry to the Claude road (56)"
 
+fixture_finish_ready   # a finish pinned here is judged as on a Mac, whatever host runs the suite
+LEDGER_CFG="$(cfg_own wharf-runs/queue-ledger)"; export LEDGER_CFG
+mkdir -p "$T/af-state"; echo "{\"by\": \"t\", \"ts\": 1}" > "$T/af-state/landings"; export AUTOFINISH_STATE_DIR="$T/af-state"
+printf 'buildbox:printer only it reaches it\n' > "$(cfg_own wharf-runs/pin-reasons)"
+mkrepo bay
+git init -q -b main "$T/cove"; mkdir -p "$T/cove/.claude"; echo '{"forge": "none"}' > "$T/cove/.claude/workflow.json"
+(cd "$T/cove" && git add -A && git commit -qm init)
+part s8 <<'PY'
+# answer-road-redo S8: what wakes a parked finish decides what is queued in its place, the job and its count kept
+BAY, COVE = (str(q.Path(T, n).resolve()) for n in ("bay", "cove"))
+BRIEF = "docs/handoff/2026-11-23-rs.md"
+
+
+def g(repo, *a):
+    return subprocess.run(["git", "-C", repo] + list(a), capture_output=True, text=True, check=True).stdout.strip()
+
+
+def commit(repo, name):
+    """One more commit on BR in REPO, which stays checked out on main; its sha."""
+    g(repo, "checkout", "-q", BR)
+    with open(os.path.join(repo, name), "w") as f:
+        f.write(name + "\n")
+    g(repo, "add", name)
+    g(repo, "commit", "-qm", name)
+    g(repo, "checkout", "-q", "main")
+    return g(repo, "rev-parse", BR)
+
+
+def parked(repo, tip, **kw):
+    e = {"id": "fin-1", "key": q.key_of(repo, BR), "repo": q.repo_word(repo), "branch": BR, "topic": q.topic_of(BR), "kind": "finish",
+         "tip": tip, "finish": {"by": "handed", "rule": "C"}, "needs": ["finish-queue", "keep"], "args": [], "env": {}, "mode": "",
+         "state": "parked", "outcome": "stopped", "ended_at": 900, "priority": "normal", "queued_at": 1, "event_at": 1, "put_at": 1,
+         "by": "s-build", "from": "laptop", "prefer": "", "host": "", "attempts": 1, "session": "", "job_id": "job-s8", "step": 2,
+         "step_since": 1, "history": [{"i": 1, "n": 1, "step": 2, "outcome": "stopped", "cls": "person", "code": "ask", "host": "laptop"}],
+         "lease_n": 3, "park": {"reason": "asked D1", "cls": "person", "code": "ask", "wake": "answer", "at": 900, "by": "laptop"}}
+    e.update(kw)
+    return e
+
+
+def woken(repo, tip, rows=None, env=None, flags=(), **kw):
+    """(exit, stderr, entry) of a resume over a finish of REPO's BR parked at TIP, ROWS waiting in the store."""
+    reset()
+    put(parked(repo, tip, **kw))
+    if rows:
+        rc, out, err = add(rows, repo=repo)
+        assert rc == 0, err
+    rc, out, err = resume(*flags, repo=repo, env=env)
+    return rc, err, cur(key=q.key_of(repo, BR))
+
+
+g(BAY, "branch", "-q", BR)
+one = commit(BAY, "one")
+subprocess.run(["git", "--git-dir=%s.git" % BAY, "fetch", "-q", BAY, "+refs/heads/%s:refs/heads/%s" % (BR, BR)], check=True)
+g(BAY, "fetch", "-q", "origin")
+rc, err, e = woken(BAY, one, [row()])
+check((rc, e.get("kind"), e["state"], e.get("tip"), e["job_id"], e["step"]), (0, "finish", "queued", one, "job-s8", 2),
+      "a doc's answer: the finish again, at its tip %s" % err[-160:])
+rc, err, e = woken(BAY, one, [row(rel=BRIEF)])
+check((rc, e.get("kind"), e["state"], e["args"], e["job_id"], e["step"], "tip" in e, "park" in e),
+      (0, None, "queued", ["--resumed"], "job-s8", 3, False, False),
+      "the dispatch brief's answer: a --resumed build, the same job's next step %s" % err[-160:])
+check((q.bad_args(e), resume(repo=BAY)[0], cur(key=q.key_of(BAY, BR))["id"] == e["id"]), (None, 0, True),
+      "  a claim takes it, and the outbox's second resume keeps it")
+rc, err, e = woken(BAY, one, [row(), row("D2", rel=BRIEF)])
+check((rc, e.get("kind"), e["step"]), (0, None, 3), "both waiting: the build, which applies both")
+hits = "%s/round-hit" % T
+with open(hits + ".py", "w") as f:
+    f.write("""import importlib.machinery, os, sys, types
+q = importlib.machinery.SourceFileLoader("dq", os.environ["QB"]).load_module()
+hit, why, synced = os.environ["S8_HIT"] or None, os.environ["S8_WHY"] or None, os.environ["S8_SYNCED"]
+q._build_review = lambda: types.SimpleNamespace(open_hit=lambda wt, br: (hit, [], why),
+                                                _SYNCED={(sys.argv[sys.argv.index("--repo") + 1], sys.argv[sys.argv.index("--branch") + 1]): synced})
+try:
+    sys.exit(q.main(sys.argv[1:]))
+except q.Refused as x:
+    print(x, file=sys.stderr)
+    sys.exit(x.code)
+""")
+real_qb = QB
+for label, hit, why, synced, want in (("a standing Redesign? hit, a doc's answer: the build", "a" * 40, "", "yes", (0, None, 3)),
+                                      ("a round ref that did not fetch: refused for now, the parked finish as it was", "", "", "failed", (4, "finish", 2)),
+                                      ("  one whose record does not read: the same", "", "no such commit", "yes", (4, "finish", 2))):
+    reset()
+    before = parked(BAY, one)
+    put(before)
+    add([row()], repo=BAY)
+    was = cur(key=q.key_of(BAY, BR))
+    QB = hits + ".py"
+    rc, out, err = resume(repo=BAY, env={"S8_HIT": hit, "S8_WHY": why, "S8_SYNCED": synced})
+    QB = real_qb
+    e = cur(key=q.key_of(BAY, BR))
+    check((rc, e.get("kind"), e["step"]), want, "%s %s" % (label, err.strip()[-160:]))
+    if rc:
+        check(e == was, True, "  not one field of it moved")
+# the row its own build took, that build settled into the landing in place (freed_at, never a put_at of its own)
+reset()
+put(parked(BAY, one, put_at=q.now() - 1000, freed_at=q.now() + 60))
+add([row(rel=BRIEF)], repo=BAY)
+key = rows_of(repo=BAY)[1][0]["k"]
+run("answers", "took", "--repo", BAY, "--branch", BR, "--key", key, "--entry", "old-build")
+add([row()], repo=BAY)
+rc, out, err = resume(repo=BAY)
+e = cur(key=q.key_of(BAY, BR))
+check((rc, e.get("kind"), e["step"]), (0, "finish", 2), "a brief's row the landing's own build took is acted on: a doc's answer wakes the landing %s" % err[-160:])
+# a person's pin of the landing stays the job's: the build goes there, and no other host's worktree takes it over
+typed = dict(host="buildbox", pin_kind="typed", pin_why="printer: only it reaches it")
+rc, err, e = woken(BAY, one, [row(rel=BRIEF)], **typed)
+check((rc, e.get("kind"), e.get("host"), e.get("pin_kind"), e.get("pin_why")), (0, None, "buildbox", "typed", typed["pin_why"]),
+      "a landing pinned by a person: its build is pinned there too %s" % err[-160:])
+# a pin that said where to land (the ladder's) names no host for the build, which may need what that host lacks
+ladder = dict(host="laptop", pin_kind="typed", pin_why="a mode yolo launch is judged by this host's plans")
+rc, err, e = woken(BAY, one, [row(rel=BRIEF)], flags=("--needs", "codex"), **ladder)
+check((rc, e.get("kind"), e["state"], e.get("host") or "", e.get("prefer"), e.get("pin_why")), (0, None, "queued", "", "laptop", None),
+      "a landing pinned by the ladder: its build is not, and goes where codex is %s" % err[-200:])
+settled = dict(host="laptop", pinned_why=ladder["pin_why"])   # the same pin, as a build settled into its landing carries it
+rc, err, e = woken(BAY, one, [row(rel=BRIEF)], flags=("--needs", "codex"), **settled)
+check((rc, e.get("kind"), e["state"], e.get("host") or "", e.get("prefer")), (0, None, "queued", "", "laptop"),
+      "  nor where a settled build's landing carries that pin %s" % err[-200:])
+rc, err, e = woken(BAY, one, [row()], **ladder)
+check((rc, e.get("kind"), e.get("host")), (0, "finish", "laptop"), "  the landing itself keeps that pin %s" % err[-160:])
+# origin's branch rewritten off the parked tip: no answer builds on that, whatever pin the landing holds
+g(BAY, "branch", "-q", "off", "main")
+g(BAY, "checkout", "-q", "off")
+g(BAY, "commit", "-q", "--allow-empty", "-m", "off")
+g(BAY, "checkout", "-q", "main")
+force = ["git", "--git-dir=%s.git" % BAY, "fetch", "-q", BAY]
+subprocess.run(force + ["+refs/heads/off:refs/heads/" + BR], check=True)
+for said, pin in (("no pin", {}), ("a person's pin", typed), ("the ladder's pin", ladder), ("the ladder's, settled", settled), ("a login's pin", dict(host="buildbox", pin_kind="login", account="acct-a"))):
+    rc, err, e = woken(BAY, one, [row(rel=BRIEF)], **pin)
+    check((rc, e.get("kind"), e["state"], "moved off its parked finish" in err), (4, "finish", "parked", True),
+          "a branch rewritten off the parked tip, %s: no build, the park as it was %s" % (said, err[-160:]))
+subprocess.run(force + ["+refs/heads/%s:refs/heads/%s" % (BR, BR)], check=True)
+# origin behind the parked tip: the parked one stands, pinned here where this clone's worktree holds it
+two = commit(BAY, "two")
+g(BAY, "worktree", "add", "-q", T + "/wt-bay", BR)
+rc, err, e = woken(BAY, two, [row()])
+check((rc, e.get("kind"), e.get("tip"), e.get("host")), (0, "finish", two, "laptop"),
+      "origin behind the parked tip: the finish at the parked tip, pinned to the host that holds it %s" % err[-200:])
+rc, err, e = woken(BAY, two, [row(rel=BRIEF)])
+check((rc, e.get("kind"), e["args"], e.get("host")), (0, None, ["--resumed"], "laptop"),
+      "  the brief's answer: the build pinned there too, never one that starts from origin's older tip %s" % err[-200:])
+theirs = {"finish": {"by": "handed", "rule": "C", "from": "buildbox"}}
+rc, err, e = woken(BAY, two, [row(rel=BRIEF)], **typed, **theirs)
+check((rc, e.get("host"), e.get("pin_why")), (0, "buildbox", typed["pin_why"]), "  a person's pin to the host that put the landing stands, origin behind or not")
+for said, rows in (("the brief's answer", [row(rel=BRIEF)]), ("a doc's", [row()])):
+    rc, err, e = woken(BAY, two, rows, **typed)
+    check((rc, e.get("kind"), e["state"], "no host is known to hold" in err), (4, "finish", "parked", True),
+          "  a pin to a host nothing says holds the commits, %s: refused for now, the park as it was %s" % (said, err[-160:]))
+rc, err, e = woken(BAY, two, [row()], finish={"by": "handed", "rule": "C", "origin_has_tip": True})
+check((rc, e["state"], "moved off its parked finish" in err), (4, "parked", True), "  commits somebody took back from origin: no answer lands them %s" % err[-160:])
+rc, err, e = woken(BAY, two, [row(rel=BRIEF)], **dict(ladder, host="buildbox"), **theirs)
+check((rc, e.get("host"), e.get("pin_kind") or "", "origin lacks" in str(e.get("pinned_why"))), (0, "buildbox", "", True),
+      "  the ladder's pin then says which host holds the commits: the build is held there %s" % err[-160:])
+# a guarded resume: the answer waits in the worktree here
+gd = g(T + "/wt-bay", "rev-parse", "--absolute-git-dir") + "/claude"
+os.makedirs(gd, exist_ok=True)
+
+
+def guarded(rows, **kw):
+    reset()
+    put(parked(BAY, two, **kw))
+    with open(gd + "/pending-answers.jsonl", "w") as f:
+        f.write("".join(json.dumps(dict(r, t=1)) + "\n" for r in rows))
+    rc, out, err = resume("--on-here", repo=BAY)
+    return rc, cur(key=q.key_of(BAY, BR)), err
+
+
+for said in ("on", "off"):
+    with open(os.environ["LEDGER_CFG"], "w") as f:
+        f.write(said + "\n")
+    rc, e, err = guarded([row(rel=BRIEF)])
+    check((rc, e.get("kind"), e.get("host"), "keep" in e["needs"]), (0, None, "laptop", True),
+          "a guarded resume on the brief's answer, the ledger switch %s: the build, held here %s" % (said, err[-200:]))
+rc, e, err = guarded([row(rel=BRIEF)], **typed)
+check((rc, e.get("kind"), "pinned elsewhere" in err), (7, "finish", True), "  of a landing a person pinned elsewhere: refused for good, as a doc's is")
+rc, e, err = guarded([row(), dict(row("D7", rel=BRIEF), lost=True)])
+check((rc, e.get("kind")), (0, "finish"), "  a brief's row its doc refused already waits for its notice alone: the landing %s" % err[-200:])
+os.remove(gd + "/pending-answers.jsonl")
+g(BAY, "worktree", "remove", "--force", T + "/wt-bay")
+rc, err, e = woken(BAY, two, [row(rel=BRIEF)])
+check((rc, e.get("kind"), e["state"]), (4, "finish", "parked"), "  with no worktree at the tip: refused for now, the park as it was")
+# forge none: no origin to ask, the local branch is the run's copy, and a build goes where the finish was
+g(COVE, "branch", "-q", BR)
+none = commit(COVE, "one")
+for rows, want, said in (([row()], (0, "finish", "queued", none, "laptop"), "a doc's answer: the finish, at the local tip"),
+                         ([row(rel=BRIEF)], (0, None, "queued", None, "laptop"), "the brief's answer: a build on the finish's host")):
+    rc, err, e = woken(COVE, none, rows, host="laptop", pinned_why="forge none")
+    check((rc, e.get("kind"), e["state"], e.get("tip"), e.get("host")), want, "forge none, %s %s" % (said, err[-200:]))
+PY
+grp s8 "answer-road-redo S8: a parked finish's wake: a build for the brief's answer, the finish for a doc's, forge none too"
+
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

@@ -398,6 +398,9 @@ is_row(settled(running(), "ended"), "land-ended", 0, "owner", "an end that prove
 for code, wake in q.HANDBACK_WAKES.items():
     e = running("finish", state=q.PARKED, park={"code": code, "cls": q.HANDBACK_CLS, "wake": wake})
     is_row(e, code, 0, "sweep", "a hand-back at %s" % code)
+for code in ("store-unread", "apply-retry"):
+    e = running("build", state=q.PARKED, park={"code": code, "cls": q.HANDBACK_CLS, "wake": q.HANDBACK_WAKES[code]})
+    is_row(e, code, 0, "sweep", "a build's hand-back at %s" % code)
 d = hc.describe(running(state="queued", after=["claude/laptop/2026-12-21-gone"]), None)
 ok((d["row"], d["kind"], d["actor"]) == ("after", 8, "skipper"), "  a job behind a dead predecessor: kind 8, the skipper's")
 ok(hc.describe(running(state="queued"), None) is None, "  a queued job with no park and no predecessor has no row")

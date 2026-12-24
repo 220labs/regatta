@@ -3341,8 +3341,8 @@ ok(len(wake_argv) == 4, "  its words read by lander wake's own parser (%s)" % wa
 ok(set(q.HANDBACK_WAKES) == set(q.HANDBACK_SAID) and set(q.HANDBACK_WAKES.values()) == set(q.HANDBACK_WAKE_SAID),
    "every hand-back code says its cause and its wake")
 ok(set(af.HANDBACK_CODES) == set(q.HANDBACK_WAKES) and set(af.WAKE_CODES) == {c for c, w in q.HANDBACK_WAKES.items()
-                                                                                if w != "tip-moved"},
-   "autofinish-run's hand-back codes are the queue's, and lander wake reads every one origin does not (%s)"
+                                                                                if w not in ("tip-moved", "store-reads")},
+   "autofinish-run's hand-back codes are the queue's, and lander wake reads every one neither origin nor the answer store does (%s)"
    % (af.HANDBACK_CODES,))
 # vendor-pending-carry (2026-12-16): a put of another step sheds the pending state; the same step, rank aside, keeps it.
 for ledger_entry, state in ((True, "queued"), (False, "queued"), (False, "ended")):
@@ -4739,6 +4739,579 @@ ok(rc_tomb == 0 and got_tomb.get("state") == "queued" and got_tomb.get("kind") !
    and "mac" in (got_tomb.get("needs") or []),
    "queue-root-cause S3: guarded --on-here resume over ended ledger finish tombstone probes and queues fallback build (%s, %s)"
    % (rc_tomb, got_tomb))
+
+# answer-road-redo S8: a tip moved by answers alone, a parked finish's answer that is a build's, and the two hand-back
+# codes of an answer that could not be applied. A real clone with a real origin, the doc's boxes written by keel's merge
+KEEL8 = q.common.load_source("keel_s8", str(q.common.tool("keel")))
+ASK8 = q.common.load_source("asklib_s8", str(q.common.tool("asklib.py")))
+PAST8 = q.common.load_source("answerspast", str(B / "answerspast.py"))
+OWN8 = "Relayed from %s (%s, chat, 2026-12-24): " % (ASK8.owner(), ASK8.owner())
+SKIP8 = "Relayed from sk-1 (skipper, 2026-12-24): "
+W8, O8, BR8, DOC8 = own(T / "s8"), own(T / "s8.git"), "claude/laptop/2026-12-24-s8", "docs/x.md"
+DOC8_TEXT = """# Plan
+
+- **D1 — Which road.** One of two.
+  - A — the short one
+  - B — the long one
+
+  Reversible: yes
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D2 — Drop the old data.** It does not come back.
+  - A — drop it
+  - B — keep it
+
+  Reversible: no
+  ➤ Recommended: B
+  ➤ Answer:
+
+## After
+
+Some prose.
+"""
+
+
+def g8(*args, wt=None):
+    return subprocess.run(["git", "-C", str(wt or W8), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def commit8(msg, files=()):
+    for rel, text in dict(files).items():
+        (W8 / rel).parent.mkdir(parents=True, exist_ok=True)
+        (W8 / rel).write_text(text)
+        g8("add", "--", rel)
+    g8("commit", "-q", "--allow-empty", "-m", msg)
+    return g8("rev-parse", "HEAD")
+
+
+def origin8(at):
+    """The origin's branch at commit AT, and this clone's reading of it."""
+    g8("fetch", "-q", str(W8), "+refs/heads/*:refs/heads/*", wt=O8)
+    g8("update-ref", "refs/heads/" + BR8, at, wt=O8)
+    g8("fetch", "-q", "origin")
+
+
+def answered8(items, text=None):
+    return KEEL8.merge(text or (W8 / DOC8).read_text(), {"items": items}, today="2026-12-24")[0]
+
+
+for p in (W8, O8):
+    if p.exists():
+        shutil.rmtree(p)
+subprocess.run(["git", "init", "-q", "--bare", str(O8)], check=True)
+subprocess.run(["git", "init", "-q", "-b", "main", str(W8)], check=True)
+g8("remote", "add", "origin", str(O8))
+commit8("one", {"code.py": "x = 1\n", DOC8: DOC8_TEXT})
+g8("checkout", "-q", "-b", BR8)
+base8 = commit8("the build", {"code.py": "x = 2\n"})
+SAID8 = "Answer: docs/x.md %s relayed\n\nAsk-Answered: docs/x.md#%s"
+d1_8 = commit8(SAID8 % ("D1", "D1"), {DOC8: answered8({"D1": SKIP8 + "A"})})
+ok(q.answers_past(str(W8), base8, d1_8) and PAST8.why_not(str(W8), base8, d1_8) is None,
+   "answers_past: one answer commit, a skipper's on a reversible item (%s)" % PAST8.why_not(str(W8), base8, d1_8))
+d2_8 = commit8(SAID8 % ("D2", "D2"), {DOC8: answered8({"D2": OWN8 + "B"})})
+ok(q.answers_past(str(W8), base8, d2_8), "  two of them, the owner's on a Reversible: no item (%s)" % PAST8.why_not(str(W8), base8, d2_8))
+# an item an earlier answer reopened: keel writes its own `Picked.` line under the box with the owner's pick
+g8("checkout", "-q", "-B", "s8-case", base8)
+none8 = commit8(SAID8 % ("D1", "D1"), {DOC8: answered8({"D1": OWN8 + "neither, ask me again"})})
+text8 = answered8({"D1": OWN8 + "B"})
+picks8 = {}
+for label8, body8 in (("the pick", text8), ("one more line", text8.replace("Some prose.", "Other prose.")),
+                      ("other words on keel's line", text8.replace("> **Picked.** B", "> **Picked.** B, and drop the old data too"))):
+    g8("reset", "-q", "--hard", none8)
+    picks8[label8] = PAST8.why_not(str(W8), none8, commit8(SAID8 % ("D1", "D1"), {DOC8: body8}))
+g8("checkout", "-q", BR8)
+ok("> **Picked.** B" in text8 and picks8["the pick"] is None, "  the owner's pick on a reopened item, keel's own line with it (%s)" % picks8["the pick"])
+ok(all("outside the answers" in str(picks8[x]) for x in list(picks8)[1:]), "  never with one more edit, or other words on that line (%s)" % picks8)
+ok("outside the answers" in str(PAST8.why_not(str(W8), base8, none8)), "  nor an answer that reopens its item, which is still open")
+ok(not q.answers_past(str(W8), d2_8, base8) and not q.answers_past(str(W8), base8, base8)
+   and not q.answers_past(str(W8), base8, "f" * 40) and not q.answers_past(str(W8), "", d1_8),
+   "  never backwards, nowhere, to a commit git lacks or from no tip")
+
+
+def branch8(msg, files):
+    """The verdict on one more commit over the build, made on a branch of its own."""
+    g8("checkout", "-q", "-B", "s8-case", base8)
+    at = commit8(msg, {f: v() if callable(v) else v for f, v in files.items()})
+    why = PAST8.why_not(str(W8), base8, at)
+    g8("checkout", "-q", BR8)
+    return why
+
+
+D1A = lambda: answered8({"D1": SKIP8 + "A"})   # noqa: E731
+for said, msg, files, word in (
+        ("a commit with the trailer that edits other text of the doc", SAID8 % ("D1", "D1"),
+         {DOC8: lambda: D1A().replace("Some prose.", "Other prose.")}, "outside the answers"),
+        ("  or the item's own options", SAID8 % ("D1", "D1"),
+         {DOC8: lambda: D1A().replace("the short one", "the shorter one")}, "outside the answers"),
+        ("  or answers an item it does not name", SAID8 % ("D1", "D1"),
+         {DOC8: lambda: answered8({"D2": OWN8 + "B"}, D1A())}, "outside the answers"),
+        ("  or edits code beside the answer", SAID8 % ("D1", "D1"), {DOC8: D1A, "code.py": "x = 3\n"}, "other files"),
+        ("  or adds a file", SAID8 % ("D1", "D1"), {DOC8: D1A, "docs/y.md": "y\n"}, "adds, removes"),
+        ("  or names an item and answers nothing", SAID8 % ("D1", "D1"), {DOC8: DOC8_TEXT + "\n"}, ""),
+        ("an answer with no trailer", "Answer: docs/x.md D1", {DOC8: D1A}, "no answer commit"),
+        ("a non-owner line on a Reversible: no item", SAID8 % ("D2", "D2"),
+         {DOC8: lambda: answered8({"D2": SKIP8 + "A"})}, "not the owner's"),
+        ("a code commit", "fix", {"code.py": "x = 4\n"}, "no answer commit")):
+    why8 = branch8(msg, files)
+    ok(why8 is not None and word in why8, "%s: not past (%s)" % (said, why8))
+was8 = base8
+for first8, then8, want8 in ((OWN8 + "B", SKIP8 + "A", False), ("B", SKIP8 + "A", False), (OWN8 + "B", OWN8 + "A", True), (SKIP8 + "B", SKIP8 + "A", True)):
+    g8("checkout", "-q", "-B", "s8-case", was8)
+    one8 = commit8("asked", {DOC8: DOC8_TEXT.replace("➤ Answer:", "➤ Answer: " + first8, 1)})
+    two8 = commit8(SAID8 % ("D1", "D1"), {DOC8: DOC8_TEXT.replace("➤ Answer:", "➤ Answer: " + then8, 1)})
+    g8("checkout", "-q", BR8)
+    why8 = PAST8.why_not(str(W8), one8, two8)
+    ok((why8 is None) is want8, "%s's answer over %s: %s (%s)" % ("the owner" if then8.startswith(OWN8) else "a skipper",
+       "theirs" if first8.startswith(OWN8) else "one typed in the box" if first8 == "B" else "a skipper's", "past" if want8 else "not past", why8))
+g8("checkout", "-q", "-B", "s8-side", base8)
+commit8("side", {"other.py": "o\n"})
+g8("checkout", "-q", "-B", "s8-case", d1_8)
+g8("merge", "-q", "--no-ff", "-m", SAID8 % ("D1", "D1"), "s8-side")
+ok("merge" in (PAST8.why_not(str(W8), base8, g8("rev-parse", "HEAD")) or ""), "a merge carrying the trailer: not past")
+g8("checkout", "-q", BR8)
+with patch.object(PAST8, "MAX_COMMITS", 1):
+    ok("more than 1" in (PAST8.why_not(str(W8), base8, d2_8) or ""), "more commits than the bound: not past")
+with patch.object(PAST8, "_git", side_effect=PAST8.NotPast("git did not answer")):
+    ok(PAST8.why_not(str(W8), base8, d1_8) == "git did not answer", "a git that does not answer: not past")
+
+# the claim: a queued finish whose branch moved by answers alone goes on at the new tip, its evidence judged at its own
+origin8(d2_8)
+ok(af.answered_tip(str(W8), BR8, base8) == d2_8 and af.answered_tip(str(W8), BR8, d2_8) is None,
+   "autofinish-run's answered_tip: the answers' tip, none where the branch never moved")
+for label8, fin8, code8, want8 in (("answers alone", {}, 0, d2_8), ("a merge yes", {"merge": True, "by": "typed"}, 0, None),
+                                   ("answers, the lander's start for the stop it judged", {"by": "lander"}, 0, None),
+                                   ("answers, a chain's", {"by": "chain"}, 0, None),
+                                   ("answers, then this host's own wait", {}, 4, None),
+                                   ("an answer committed here, pinned and not pushed", {"from": "laptop"}, "ahead", d2_8)):
+    words8, ran8 = [], []
+    ent8 = {"branch": BR8, "tip": base8, "host": "laptop" if code8 == "ahead" else "", "finish": dict({"by": "sweep", "rule": "A", "origin_has_tip": True, "from": "buildbox"}, **fin8)}
+
+    def word8(verb, *a):
+        words8.append(verb)
+        return (0, json.dumps(ent8), "") if verb == "mine" else (0, "", "")
+
+    def wt8(repo, branch, tip, **kw):
+        if tip == base8:
+            return (None, 4, "ahead of origin") if code8 == "ahead" else (None, 5, "origin's branch is not at the queued tip")
+        return (str(W8), 0, None) if code8 in (0, "ahead") else (None, code8, "busy")
+
+    with patch.dict(os.environ, DISPATCH_LABEL="s8-job"), patch.object(af, "queue_word", side_effect=word8), \
+            patch.object(af, "self_host", return_value="laptop"), patch.object(af, "queued_worktree", side_effect=wt8), \
+            patch.object(af, "read_state", return_value=None), patch.object(af, "run_main", side_effect=lambda a: ran8.append(a) or 0), \
+            contextlib.redirect_stdout(io.StringIO()):
+        af.queued_main(["fleet:s8", "--repo", str(W8), "--branch", BR8])
+    ok([(a.queued_tip, a.queue_entry_tip) for a in ran8] == ([(want8, base8)] if want8 else []) and words8[1:] == ([] if want8 else ["refused" if code8 else "failed"]),
+       "  a claim whose branch moved by %s: %s (%s, %s)" % (
+           label8, "runs at the new tip" if want8 else "handed back" if code8 else "ends as before", ran8 and ran8[0].queued_tip[:7], words8))
+
+# the host's own worktree still at the tip, the answer committed on origin alone (helm's owner intake): moved on, never ended
+g8("checkout", "-q", "--detach", d2_8)
+g8("worktree", "add", "-q", "-B", BR8, str(T / "s8-own"), base8)
+for label8, held8, fin8, want8 in (("its own put", {"own": True, "pinned": False}, {"by": "handed"}, d2_8), ("a pin here", {"own": False, "pinned": True}, {"by": "handed"}, d2_8),
+                                   ("a merge yes", {"own": True, "pinned": False}, {"by": "typed", "merge": True}, base8)):
+    g8("reset", "-q", "--hard", base8, wt=T / "s8-own")
+    with patch.object(af, "lock_refusal", return_value=None), contextlib.redirect_stdout(io.StringIO()):
+        got8 = af.claimed_worktree(str(W8), BR8, base8, fin8, dict(held8, sent=False, origin_held=True))
+    ok(got8[0] == want8 and got8[1][1] == 0 and g8("rev-parse", "HEAD", wt=T / "s8-own") == want8,
+       "  an answer on origin alone, %s: the worktree %s (%s)" % (label8, "goes on to it" if want8 == d2_8 else "stays at the tip", got8))
+g8("worktree", "remove", "--force", str(T / "s8-own"))
+# a vendor build's evidence the hand-over judges at the worktree's or origin's own tip: the claim ends as before, for its true cause
+gone8 = (None, 5, "origin's branch is not at the queued tip")
+for label8, run8, rec8, want8 in (("ordinary evidence", {}, {}, d2_8), ("a docs-only receipt", {"review_mode": "docs_only"}, {}, base8),
+                                  ("a free receipt", {"review_mode": "free"}, {}, base8),
+                                  ("a land-split's", {}, {"review": {"outcome": "land-split"}}, base8)):
+    e8 = {"tip": base8, "build_record": dict({"run": dict({"tip": base8}, **run8)}, **rec8)}
+    with patch.object(af, "queued_worktree", side_effect=lambda r, b, tip, **kw: gone8 if tip == base8 else (str(W8), 0, None)), \
+            contextlib.redirect_stdout(io.StringIO()):
+        got8 = af.claimed_worktree(str(W8), BR8, base8, {"by": "handed"}, {"own": False, "pinned": False, "sent": True, "origin_held": True}, e8)
+    ok(got8 == ((d2_8, (str(W8), 0, None)) if want8 == d2_8 else (base8, gone8)),
+       "  a branch moved by answers under %s: the claim %s (%s)" % (label8, "goes on there" if want8 == d2_8 else "ends at the queued tip", got8))
+g8("checkout", "-q", BR8)
+g8("reset", "-q", "--hard", d2_8)
+
+# the queue finds that run by the entry's own tip, which its record keeps through write_state's contract
+ok("queue_entry_tip" in af.OPTIONAL_KEYS, "  the run's record keeps the entry's tip")
+gd8 = Path(g8("rev-parse", "--absolute-git-dir")) / "claude"
+gd8.mkdir(exist_ok=True)
+fin_e8 = dict(ljob("s8"), kind=q.FINISH, repo=str(W8), branch=BR8, tip=base8, session="s8-run", running_on="laptop", lease_n=2)
+yard8 = {"by": "yard", "queue": "fleet:s8", "session": "s8-run", "tip": d2_8, "queue_job_id": fin_e8["job_id"], "queue_lease_n": 2}
+g8("update-ref", "refs/heads/s8-main", d2_8)
+for kept8 in (True, False):
+    tip8 = {"queue_entry_tip": base8} if kept8 else {}
+    with patch.object(q, "repo_path", return_value=W8), patch.object(q, "worktree_read", return_value=(0, str(W8))), \
+            patch.object(q, "_main_of_clone", return_value="s8-main"), patch.object(q.common, "forge", return_value="none"):
+        (gd8 / "autofinish.json").write_text(json.dumps(dict(yard8, by="handed", ended="x", outcome="launched", **tip8)))
+        proof8 = q.finish_main_proof(fin_e8, "laptop")
+        ok(q.ran_past(fin_e8, "s8-run") == (d2_8 if kept8 else None) and q.ran_past(fin_e8, "other") is None,
+           "  the tip it ran at is %s" % ("read for the entry" if kept8 else "its own tip: nothing to say"))
+    ok((proof8 or {}).get("tip") == (base8 if kept8 else None),
+       "  a landing with no pull request %s (%s)" % ("is proved at the entry's tip" if kept8 else "at a tip the entry never had is not", proof8))
+    ok((q.run_entry_tip(dict(yard8, **tip8)) == base8) is kept8, "  the yard's record %s" % ("matches it" if kept8 else "without it does not"))
+(gd8 / "autofinish.json").unlink()
+
+# the resume's tip: origin behind the parked tip keeps the parked one; forge none reads the local branch
+origin8(d1_8)
+got8 = [q._finish_resume_tip(str(W8), BR8, False, {"tip": t8}) for t8 in (d2_8, d1_8, base8)]
+ok(got8 == [(d2_8, False), (d1_8, True), (d1_8, True)],
+   "a parked tip ahead of a lagging origin stays; origin at it or past it is origin's (%s)" % (got8,))
+ok([q._finish_resume_tip(str(W8), BR8, False, {"tip": t8, "finish": {"origin_has_tip": True}}) for t8 in (d2_8, d1_8)] == [("", None), (d1_8, True)],
+   "  one origin held and lost was taken back by somebody: no answer lands it again")
+g8("checkout", "-q", "-B", "s8-case", base8)
+off8 = commit8("another line", {"code.py": "x = 9\n"})
+g8("checkout", "-q", BR8)
+ok(q._finish_resume_tip(str(W8), BR8, False, {"tip": off8}) == ("", None), "  a branch rewritten off it: refused as before")
+# a clone that never saw the parked tip, whose push failed on its own host: the entry's pin says who holds it
+C8 = own(T / "s8-clone")
+subprocess.run(["git", "clone", "-q", "--single-branch", "-b", BR8, "file://%s" % O8, str(C8)], check=True, capture_output=True)
+far8 = {"tip": d2_8, "host": "buildbox", "finish": {"by": "handed", "from": "buildbox"}}
+ok(q.git_in(str(C8), "cat-file", "-e", d2_8)[0] != 0 and q._finish_resume_tip(str(C8), BR8, False, far8) == (d2_8, False)
+   and q.lagging_pin(str(C8), BR8, far8, "laptop") == {}, "  answered from a clone that lacks the parked tip: kept for the host that put and holds it")
+try:
+    said8 = "taken %s" % q.lagging_pin(str(C8), BR8, dict(far8, host=""), "laptop")
+except q.Refused as x8:
+    said8 = str(x8)
+ok("no host is known" in said8, "    and refused for now with no pin to say who does (%s)" % said8[:90])
+shutil.rmtree(C8)
+with patch.object(q, "held_here", return_value="its worktree here holds commits origin lacks"):
+    ok(q.lagging_pin(str(W8), BR8, {"tip": d2_8}, "laptop").get("host") == "laptop"
+       and q.lagging_pin(str(W8), BR8, {"tip": d2_8, "host": "laptop"}, "laptop") == {},
+       "  such a wake is pinned to the host that holds the tip, one pinned there already left alone")
+    for label8, kw8, from8, out8 in (("a finish pinned to the host that put it", {}, "buildbox", {}),
+                                     ("a build in its place", {"build": True}, "buildbox", {"host": "buildbox", "pinned_why": q.LACKED_COMMITS, "prefer": ""}),
+                                     ("a finish pinned to a host that did not put it", {}, "laptop", "no host is known"),
+                                     ("a build in its place", {"build": True}, "laptop", "no host is known")):
+        try:
+            said8 = q.lagging_pin(str(W8), BR8, {"tip": d2_8, "host": "buildbox", "finish": {"by": "handed", "from": from8}}, "laptop", **kw8)
+        except q.Refused as x8:
+            said8 = str(x8)
+        ok(said8 == out8 if isinstance(out8, dict) else out8 in said8, "  %s: %s" % (label8, "taken there" if from8 == "buildbox" else "refused for now"))
+    try:
+        q.lagging_pin(str(W8), BR8, {"tip": off8}, "laptop")
+        said8 = "taken"
+    except q.Refused as x8:
+        said8 = "%s %s" % (x8.code, x8)
+    ok(said8.startswith("%d " % q.FOR_NOW) and "no host is known" in said8, "  and refused for now where none is known to (%s)" % said8[:90])
+    sent8 = {"tip": d2_8, "finish": {"by": "handed", "from": "buildbox"}}
+    for label8, kw8, out8 in (("a finish another host put, which a claim here reads from origin", {}, "no host is known"),
+                              ("  a build in its place, which a claim here takes from its branch", {"build": True}, "laptop")):
+        try:
+            said8 = q.lagging_pin(str(W8), BR8, sent8, "laptop", **kw8)["host"]
+        except q.Refused as x8:
+            said8 = str(x8)
+        ok(out8 in said8, "%s: %s" % (label8, "pinned here" if kw8 else "refused for now"))
+    g8("checkout", "-q", "main")
+    try:
+        said8 = "taken %s" % q.lagging_pin(str(W8), BR8, {"tip": d2_8}, "laptop")
+    except q.Refused as x8:
+        said8 = str(x8)
+    g8("checkout", "-q", BR8)
+    ok("no host is known" in said8, "  and where only the branch here holds the tip, no worktree of it (%s)" % said8[:90])
+with patch.object(q, "no_origin", return_value=True):
+    ok(q._finish_resume_tip(str(W8), BR8, False, {"tip": base8}) == (d2_8, False), "  forge none: the local branch's tip")
+
+# the reducer: a vendor build's evidence rides past answers alone, at the tip it vouches for, and goes with any other move
+ev8 = lambda mode: {"run": {"mode": "vendor", "agent": "codex", "session": "s8", "ended": 700, "outcome": "clean", "tip": SHA3,   # noqa: E731
+                            "branch": "claude/laptop/2026-11-25-ev8", "repo": REPO, "review_mode": mode}, "review": None, "gates": []}
+ASKED8 = {"reason": "asked D1", "cls": "person", "code": "ask", "wake": "answer", "at": 800, "by": "laptop"}
+
+
+def park8(topic, fin=None, park=None, **kw):
+    return {"repo--" + topic: dict(dict(ljob(topic, kind=q.FINISH, tip=SHA3, finish=fin or {"by": "handed", "rule": "C"},
+                                             needs=["finish-queue", "keep"]), state="parked", outcome="stopped", ended_at=800,
+                                        park=dict(ASKED8, **(park or {}))), **kw)}
+
+
+def wake8(E, topic, **kw):
+    e = E["repo--" + topic]
+    return run(E, dict({"op": "resume", "key": "repo--" + topic, "repo": e["repo"], "branch": e["branch"], "copy_id": topic + "-c",
+                        "from": "laptop", "at": 900}, **kw))
+
+
+for past8, mode8, want8 in ((True, "finish_only", (SHA3, True)), (False, "finish_only", ("d" * 40, False)),
+                            (True, "docs_only", ("d" * 40, False)), (True, "land_split", ("d" * 40, False))):
+    E = park8("ev8", build_record=ev8(mode8))
+    if mode8 == "land_split":
+        E["repo--ev8"]["build_record"]["review"] = {"outcome": "land-split"}
+    r = wake8(E, "ev8", tip="d" * 40, origin_has_tip=True, **({"answers_past": True} if past8 else {}))
+    e8 = E["repo--ev8"]
+    ok(r == (True, "queued") and (e8["tip"], "build_record" in e8) == want8 and (mode8 == "land_split" or q.bad_args(e8) is None),
+       "a parked finish woken past %s, its evidence %s: %s (%s, %s)" % (
+           "answers alone" if past8 else "a code commit", mode8, "kept at its tip" if want8[1] else "cleared", r, q.bad_args(e8)))
+for fin8, past8, want8 in (({"by": "typed", "rule": "C"}, True, True), ({"by": "typed", "rule": "C"}, False, False),
+                           ({"by": "typed", "rule": "C", "merge": True}, True, False)):
+    E = park8("ty8", fin=fin8)
+    r = wake8(E, "ty8", tip="d" * 40, origin_has_tip=True, **({"answers_past": True} if past8 else {}))
+    ok(r[0] is want8, "  a typed finish%s past %s: %s (%s)" % (" with a merge yes" if fin8.get("merge") else "",
+                                                              "answers alone" if past8 else "a commit", "woken" if want8 else "stays", r))
+
+for label8, kw8, tip8 in (("its run launched at the answers' tip", {"head": "d" * 40, "pr": 7}, "d" * 40),
+                          ("its run launched and recorded no head", {}, "d" * 40), ("a later commit", {"head": "d" * 40, "pr": 7}, "b" * 40)):
+    E = park8("ev8", build_record=ev8("finish_only"), **dict(kw8, outcome="launched"))
+    r = wake8(E, "ev8", tip=tip8, origin_has_tip=True, answers_past=True)
+    ok(r[0] is (tip8 != "d" * 40) and (r[0] or "its landing launched" in r[1]), "  a landing kept at its tip, its pull request up, %s: %s (%s)" % (
+        label8, "woken" if r[0] else "stays", r))
+
+# that tip rides on the ended entry, so the one-run-per-tip rule holds the commit its run stopped on, and a new one starts
+E = {"repo--rt8": dict(ljob("rt8", kind=q.FINISH, tip=SHA3, finish={"by": "sweep", "rule": "A"}, needs=["finish-queue", "keep"]),
+                       state="running", running_on="laptop", session="rt8-s", lease_n=1, claimed_at=800)}
+r = run(E, {"op": "finish-result", "key": "repo--rt8", "job_id": E["repo--rt8"]["job_id"], "n": 1, "session": "rt8-s", "outcome": "stopped",
+            "gate": "tests", "at": 900, "ran_tip": "d" * 40})
+e8 = E["repo--rt8"]
+ok(r[0] and e8["state"] == "parked" and e8["ran_tip"] == "d" * 40 and e8["tip"] == SHA3, "a landing stopped at the answers' tip: its entry says so (%s)" % (r,))
+for at8, held8 in (("d" * 40, True), ("b" * 40, False)):
+    E2 = copy.deepcopy(E)
+    r = run(E2, {"op": "put", "key": "repo--rt8", "entry": dict(ljob("rt8", id="rt8-put2", kind=q.FINISH, tip=at8, finish={"by": "sweep", "rule": "A"},
+                                                                   needs=["finish-queue", "keep"]), put_at=950)})
+    ok(("ran " in r[1]) is held8 and ("ran_tip" in E2["repo--rt8"]) is held8, "  a put of %s: %s (%s)" % (
+        "the commit it ran" if held8 else "a newer one", "refused, one run per tip" if held8 else "taken, the old run's words gone", r))
+
+# each road that holds one run per tip reads the commit the run went at, from its start on (the fix round's findings 1-3)
+D8, SWEEP8 = "d" * 40, {"by": "sweep", "rule": "A"}
+
+
+def ran8(topic, tip=SHA3, ran=D8):
+    """{key: entry}, TOPIC's landing at TIP started on laptop at RAN through the start's own op."""
+    k = "repo--" + topic
+    E = {k: ljob(topic, kind=q.FINISH, tip=tip, finish=dict(SWEEP8), needs=["finish-queue", "keep"], state="claimed",
+                 running_on="laptop", claimed_by="laptop", session="", lease_n=1, claimed_at=800, ran_tip="e" * 40)}
+    r = run(E, {"op": "start", "key": k, "host": "laptop", "session": topic + "-s", "at": 810, "job_id": E[k]["job_id"], "n": 1,
+                **({"ran_tip": ran} if ran else {})})
+    assert r == (True, "running"), r
+    return E, k
+
+
+def put8(E, k, tip, by=None):
+    topic = E[k]["topic"]
+    return run(E, {"op": "put", "key": k, "entry": dict(ljob(topic, id="%s-p%s" % (topic, tip[:3]), kind=q.FINISH, tip=tip,
+                                                             finish=by or dict(SWEEP8), needs=["finish-queue", "keep"]), put_at=950)})
+
+
+E, k = ran8("st8")
+E2, k2 = ran8("st9", ran=None)
+ok(E[k]["ran_tip"] == D8 and "ran_tip" not in E2[k2], "a landing's start says the commit it went at past its tip, and clears an older run's")
+st8 = {"session": "st8-s", "tip": D8, "queue_entry_tip": SHA3}
+for label8, state8, flag8, want8 in (("its landing record", st8, "", D8), ("a yard's own word, no record yet", {}, D8, D8),
+                                     ("a word that is no commit", {}, "HEAD", None), ("a start at the entry's own tip", dict(st8, tip=SHA3, queue_entry_tip=None), "", None)):
+    E3, k3 = ran8("st8")
+    E3[k3].update(state="claimed", session="", job="lab")
+    E3[k3].pop("ran_tip")
+    store3 = SimpleNamespace(view=lambda: (E3, None), do=lambda ops, why, defer=True: [run(E3, o)[1] for o in ops])
+    with patch.object(q, "finish_state", return_value=state8):
+        r = q.fire_started(store3, k3, {}, argparse.Namespace(session="st8-s", qid="fleet:" + k3, label="lab", job_id=E3[k3]["job_id"],
+                                                              lease_n=1, ran_tip=flag8), "laptop")
+    ok(r == "running" and E3[k3].get("ran_tip") == want8, "  read at the start from %s: %s (%s)" % (label8, (want8 or "none")[:7], r))
+for label8, road8, word8 in (("a person's cancel", "cancelled", "ran ddddddd on laptop: cancelled"), ("a landing", "landed", "ran ddddddd: landed")):
+    E, k = ran8("dn8")
+    E[k].update(state="done", ran_on="laptop", proof={"road": road8, "by": "laptop"}, done_at=900, ended_at=900)
+    got8 = [put8(copy.deepcopy(E), k, t8) for t8 in (D8, SHA3, "b" * 40)]
+    ok([g[0] for g in got8] == [False, False, True] and got8[0][1] == word8, "after %s the commit its run went at is held as its tip is, a newer one free (%s)" % (label8, got8))
+E, k = ran8("en8")
+r = run(E, q.end_op(k, E[k], {"session": "en8-s"}, at=900, tip=""))
+ok(E[k]["state"] == "ended" and not E[k].get("outcome"), "a run's end word before its outcome: the tombstone (%s)" % (r,))
+got8 = [put8(copy.deepcopy(E), k, t8) for t8 in (D8, "b" * 40)]
+ok(got8[0][0] is False and "its end not recorded yet" in got8[0][1] and got8[1][0], "  a put of the commit that ran is held in that gap, a newer one free (%s)" % got8)
+with patch.object(q, "repo_path", return_value=W8), patch.object(q, "no_origin", return_value=False):
+    for at8, want8 in ((D8, False), (SHA3, False), ("b" * 40, True)):
+        with patch.object(q, "origin_tip", return_value=at8):
+            ok(q.tomb_spent(dict(E[k], branch=BR8)) is want8, "  its tombstone past its time, origin at %s: %s" % (at8[:7], "gone" if want8 else "kept"))
+
+
+# a woken landing names the answers' commit from the resume on, before its run starts
+ev9 = lambda topic: json.loads(json.dumps(ev8("finish_only")).replace("2026-11-25-ev8", "2026-11-25-" + topic))   # noqa: E731
+for label8, by8, moves8, word8 in (
+        ("cancelled while queued", "handed", (), "cancelled"), ("cancelled while claimed", "handed", ("claimed",), "cancelled"),
+        ("still queued", "handed", None, "queued already"), ("a typed one still queued", "typed", None, "queued already")):
+    for put_by in ("sweep", "lander", "handed", "chain"):
+        E8 = park8("wk8", fin={"by": by8, "rule": "C"}, build_record=ev9("wk8"), died_n=1)
+        r = wake8(E8, "wk8", tip=D8, answers_past=True)
+        e8 = E8["repo--wk8"]
+        assert r == (True, "queued") and (e8["tip"], q.finish_at(e8), e8.get("died_n")) == (SHA3, D8, None) and q.bad_args(e8) is None, (r, e8)
+        if moves8 is not None:
+            e8.update({"state": "claimed", "claimed_by": "laptop", "running_on": "laptop", "claimed_at": 910} if moves8 else {})
+            run(E8, {"op": "cancel", "key": "repo--wk8", "cond": {"id": e8["id"]}, "job_id": e8["job_id"], "person": True, "by": "laptop"})
+        before8 = copy.deepcopy(E8)
+        r = put8(E8, "repo--wk8", D8, by={"by": put_by, "rule": "C"})
+        ok(r[0] is False and word8 in r[1] and E8 == before8, "a landing woken past answers, %s: a %s's put of the answers' commit changes nothing (%s)" % (label8, put_by, r[1]))
+E8 = park8("wd8", build_record=ev9("wd8"), died_n=1, ran_tip=D8)
+wake8(E8, "wd8", tip=D8, answers_past=True)
+ok(E8["repo--wd8"].get("died_n") == 1, "  its deaths are the commit's it runs at: one that died there keeps the count, a new one starts at none")
+sweep8 = importlib.machinery.SourceFileLoader("sweep_keeps8", str(B / "autofinish")).load_module()
+ok([sweep8.tip_spent(dict(E[k], outcome="stopped"), t8) for t8 in (D8, SHA3, "b" * 40)] == [True, True, False]
+   and [sweep8.tip_spent(dict(E[k], outcome="died", died_n=n8), D8) for n8 in (1, 2)] == [False, True],
+   "  autofinish's sweep asks the same of a tombstone: both commits had their run, a death its one retry")
+line8 = q.yard_end_line(E[k], {"ended": "2026-12-18T12:00:00+00:00"}, "died", 1)
+ok(" died %s ddddddd " % E[k]["branch"] in line8, "  the line of a death the sweep settles names the commit that ran (%s)" % line8)
+hold8 = {"hold": "mode is ask", "hold_from": "s-orig", "keel_hold": True, "launched_by": "skipper", "handover": True}
+(gd8 / "autofinish.json").write_text(json.dumps(dict(hold8, tip=SHA3, session="s-orig", ended="2026-11-13T10:05:00+00:00", outcome="stopped")))
+with patch.object(q, "repo_path", return_value=W8), patch.object(q, "worktree_of", return_value=str(W8)):
+    for at8 in ("10:20", "10:40"):
+        q.tomb_state(dict(E[k], outcome="stopped", ran_on="buildbox"), "2026-11-13T%s:00+00:00 stopped x held" % at8, "laptop")
+        got8 = json.loads((gd8 / "autofinish.json").read_text())
+        ok(got8["tip"] == D8 and {f: got8.get(f) for f in hold8} == hold8, "  its end at %s keeps this host's hold, whichever of its commits the record names" % at8)
+(gd8 / "autofinish.json").unlink()
+
+
+def deaths8(tip, ran):
+    """How many runs a landing gets that dies each time, the sweep putting the branch's tip again after each."""
+    E, k = ran8("dd8", tip=tip, ran=ran)
+    for n in range(1, 9):
+        run(E, {"op": "finish-result", "key": k, "job_id": E[k]["job_id"], "n": E[k]["lease_n"], "session": E[k]["session"],
+                "outcome": "died", "gate": "", "at": 900 + n * 10})
+        if not put8(E, k, D8)[0]:
+            return n
+        E[k].update(state="claimed", running_on="laptop", claimed_by="laptop", lease_n=E[k]["lease_n"] + 1, claimed_at=905 + n * 10)
+        r = run(E, {"op": "start", "key": k, "host": "laptop", "session": "dd8-s%d" % n, "at": 906 + n * 10, "job_id": E[k]["job_id"], "n": E[k]["lease_n"]})
+        assert r == (True, "running"), r
+    return None
+
+
+ok(deaths8(SHA3, D8) == deaths8(D8, None) == q.DIED_MAX, "a commit that crashes gets %d runs, whether the entry was at it or behind it by answers (%s, %s)" % (
+    q.DIED_MAX, deaths8(SHA3, D8), deaths8(D8, None)))
+
+# the reducer: an answer that is a build's to act on takes the parked finish's place, the same job
+fb8 = lambda topic, **kw: ljob(topic, id=topic + "-fb", job_id="job-fresh", **dict({"needs": ["mac"], "args": ["--needs", "mac"]}, **kw))   # noqa: E731
+E = park8("ab8", step=3, history=[{"i": 1, "n": 1, "step": 3, "outcome": "stopped", "cls": "unfinished"}], lease_n=4)
+r = wake8(E, "ab8", as_build=True, fallback=fb8("ab8"))
+e8 = copy.deepcopy(E["repo--ab8"])
+ok(r == (True, "queued") and "kind" not in e8 and e8["args"].count("--resumed") == 1 and e8["job_id"] == "job-ab8" and e8["step"] == 4
+   and e8["lease_n"] == 4 and e8["needs"] == ["keep", "mac"] and not {"tip", "finish", "park", "outcome", "build_record"} & set(e8)
+   and q.bad_args(e8) is None,
+   "a build takes the parked finish's place: --resumed, the same job, its next step, nothing of the landing (%s, %s)" % (r, e8))
+ok(wake8(E, "ab8", as_build=True, fallback=fb8("ab8")) == (False, "queued") and E["repo--ab8"] == e8, "  its replay moves nothing")
+E = park8("vb8", vendor_snapshot_behind=True)
+r = wake8(E, "vb8", as_build=True, fallback=fb8("vb8"))
+ok(r == (True, "queued") and E["repo--vb8"].get("vendor_snapshot_behind") is True and "vendor_snapshot_behind" not in e8,
+   "  a vendor worktree's unsaved work, marked on the landing, stays marked on the build (%s)" % (r,))
+for label8, kw8, op8, word in (
+        ("replayed from before the park", {}, {"queued_op_at": 700}, "parked after this answer"),
+        ("whose pull request is up", {"outcome": "launched"}, {}, "launched"),
+        ("whose end is not recorded yet", {"park": {"code": "finish-pending", "at": q.now()}, "ended_at": q.now()}, {}, "not recorded"),
+        ("whose commits another host holds", {"host": "buildbox", "pinned_why": "commits origin lacks"}, {}, "held on buildbox")):
+    E = park8("no8", **kw8)
+    before8 = copy.deepcopy(E)
+    r = wake8(E, "no8", as_build=True, fallback=fb8("no8"), **op8)
+    ok(r[0] is False and word in r[1] and E == before8, "  one %s stays parked (%s)" % (label8, r))
+for rank8 in ("force", "high", "low"):
+    E = park8("rk8", priority=rank8)
+    wake8(E, "rk8", as_build=True, fallback=fb8("rk8", args=["--needs", "mac", "--priority", "high"]))
+    ok(E["repo--rk8"]["priority"] == rank8 and E["repo--rk8"]["args"][-3:] == ["--priority", rank8, "--resumed"] and q.bad_args(E["repo--rk8"]) is None, "  at the landing's rank, %s" % rank8)
+for label8, pin8, kept8 in (
+        ("a declared reason's pin", {"pin_kind": "typed", "pin_why": "printer: only it reaches it"}, True),
+        ("the owner's repin", {"pin_kind": "typed", "pin_why": q.REPIN_WHYS[0]}, True),
+        ("a login's pin", {"pin_kind": "login", "account": "acct-a"}, True),
+        ("the ladder's pin", {"pin_kind": "typed", "pin_why": "a mode yolo launch is judged by this host's plans"}, False),
+        ("the ladder's pin as a settled build's landing carries it", {"pinned_why": "a mode yolo launch is judged by this host's plans"}, False),
+        ("a pin with no reason", {"pin_kind": "typed"}, False)):
+    fb9 = fb8("tp8", prefer="laptop")
+    with patch.object(q, "pin_reasons", return_value={"printer"}):
+        held8 = q.pin_build(fb9, park8("tp8", host="buildbox", **pin8)["repo--tp8"])
+    got8 = {f: fb9.get(f) for f in ("host", "prefer", "pin_kind", "pin_why", "account") if fb9.get(f)}
+    ok(held8 is False and got8 == (dict(pin8, host="buildbox") if kept8 else {"prefer": "buildbox"}), "  %s: %s (%s)" % (
+        label8, "the build's too" if kept8 else "the landing's alone, the build prefers that host", got8))
+    ok(q.bad_args(dict(fb9, args=[*fb9["args"], "--resumed"])) is None, "    a claim takes it")
+t8 = lambda *lad, **kw: SimpleNamespace(ladder=(*lad, None), **kw)   # noqa: E731
+whys8 = [af.ladder_stay(t, argparse.Namespace(rule=rule), by) for t, rule, by in (
+    (t8("a binary", None, False), "C", "sweep"), (t8(None, None, True), "C", "sweep"), (t8(None, "yolo", False), "C", "sweep"),
+    (t8(None, None, False), "C", "ship"), (t8(None, None, False), "M", "sweep"), (t8(None, None, False), "C", "brief"),
+    (t8(None, None, False), "C", "handed"), (t8(None, None, False), "C", "lander"), (t8(None, None, False, chain_holds=True), "C", "chain"))]
+bad8 = [w for w in whys8 + ["the prepared brief's evidence is on this host"]
+        if not w or q.parked_work_held_on(q.landing_pin_typed({"host": "laptop", "pinned_why": w}), {}) is not None]
+ok(not bad8, "  every reason autofinish-run keeps a landing on its host for reads as the landing's own pin (%s)" % bad8)
+ok(all(q.parked_work_held_on(q.landing_pin_typed({"host": "laptop", "pinned_why": w}), {}) == "laptop" for w in (
+    q.LACKED_COMMITS, "commits origin lacks", "diverged work: local a, origin b", "forge none: the repo has no remote, so this host alone holds it")),
+   "  and work origin lacks, or a repo with no origin, as held there still")
+E = park8("ph8", host="buildbox", pinned_why="commits origin lacks")
+r = wake8(E, "ph8", as_build=True, fallback=fb8("ph8", host="buildbox", pinned_why="commits origin lacks"))
+E9 = park8("pl8", park={"cls": q.HANDBACK_CLS, "code": "store-unread", "wake": "store-reads"}, host="buildbox", pinned_why=whys8[2])
+r9 = wake8(E9, "pl8", as_build=True, fallback=fb8("pl8", prefer="buildbox"))
+ok(r9 == (True, "queued") and not E9["repo--pl8"].get("host") and E9["repo--pl8"]["prefer"] == "buildbox", "  a hand-back's park gives the build the ladder's pin back no more than another's (%s)" % (r9,))
+ok(r == (True, "queued") and E["repo--ph8"]["host"] == "buildbox", "  and goes where the build is pinned to that host (%s)" % (r,))
+
+# the two codes: five hand-backs from one host park a finish and a build alike, with a wake the sweep proves
+b8 = {"wait": 600, "wait_max": 7200, "park": 5}
+for kind8 in (q.FINISH, None):
+    for code8 in ("store-unread", "apply-retry"):
+        E, k = {"repo--hb8": ljob("hb8", **({"kind": q.FINISH, "tip": SHA3, "finish": {"by": "handed", "rule": "C"}} if kind8 else
+                                            {"args": ["--resumed"], "vendor_wake": "its CI is green", "continue": True}))}, "repo--hb8"
+        waits8 = []
+        if kind8:
+            E[k]["ran_tip"] = D8   # woken past answers: the card names the commit it goes at
+        for i in range(5):
+            at8 = 10000 + 10000 * i
+            E[k].update(state="claimed", claimed_by="laptop", claimed_at=at8, job="lab", lease_n=i + 1, not_before=0, refused_by={}, refused_until={})
+            op8 = q.settle_op(k, E[k], {}, "failed", "wait", code8, "the store did not read", at=at8, until=0, fields={})
+            op8.update(handback=b8, host="laptop", by="laptop")
+            r = run(E, op8)
+            waits8.append("parked" if E[k]["state"] == "parked" else ((E[k].get("refused_until") or {}).get("laptop") or 0) - at8)
+        pk8 = E[k].get("park") or {}
+        ok(waits8 == [600, 1200, 2400, 4800, "parked"] and (pk8.get("cls"), pk8.get("code"), pk8.get("wake")) ==
+           (q.HANDBACK_CLS, code8, "store-reads"),
+           "%s handed back under %s: 10 minutes doubling, the fifth parks (%s, %s)" % ("a finish" if kind8 else "a build", code8, waits8, pk8))
+        if kind8:
+            ok(" on ddddddd:" in str(pk8.get("reason")) and pk8.get("tip") != D8, "  its card names the commit it goes at (%s)" % pk8.get("reason"))
+        E[k].update(requeued_from="buildbox", requeued_at=300)
+        r = run(E, {"op": "unpark", "key": k, "wake": "store-reads", "job_id": E[k]["job_id"], "at": 99000})
+        ok((E[k].get("requeued_from"), E[k].get("requeued_at")) == ((None, None) if kind8 else ("buildbox", 300)),
+           "  %s" % ("a landing's requeue marks go" if kind8 else "a cut build is still known to have started: no re-draw of its step"))
+        ok(r == (True, "queued") and "handbacks" not in E[k] and ("--resumed" in (E[k].get("args") or [])) is (not kind8),
+           "  its wake queues the same step, its count afresh (%s)" % (r,))
+        ok(kind8 or (E[k].get("vendor_wake"), E[k].get("continue")) == ("its CI is green", True), "  what the build's next run resumes stands")
+
+
+def store8(rows=(), fail=None):
+    def read(word, branch):
+        if fail:
+            raise fail
+        return list(rows)
+    return patch.object(q, "answers_store", return_value=SimpleNamespace(rows=read))
+
+
+_low8 = lambda e: str(e.get("host") or "").lower()   # noqa: E731
+hp8 = lambda code, by="laptop": dict(ljob("s8"), repo=str(W8), branch=BR8, state="parked",   # noqa: E731
+                                     park={"reason": "r", "cls": q.HANDBACK_CLS, "code": code, "wake": "store-reads", "by": by, "at": 1, "tip": ""})
+row8 = {"rel": DOC8, "item": "D1", "line": SKIP8 + "A"}
+with patch.object(q, "repo_path", return_value=W8):
+    with store8([row8]):
+        ok(all(q.handback_woken(hp8(c), "laptop") for c in ("store-unread", "apply-retry")), "the store reads again: both parks wake")
+        with patch.object(q, "eligibility", side_effect=lambda e, h, feats=None: "pinned" if _low8(e) not in ("", h) else None):
+            ok(q.handback_woken(hp8("store-unread", "buildbox"), "laptop"), "  by any host that may run it: the store is the fleet's")
+            ok(q.handback_woken(dict(hp8("store-unread", "buildbox"), host="buildbox"), "laptop") is None, "  never by one that may not")
+        off8 = q.store_hold_off(hp8("store-unread", "buildbox"), "laptop", 1000)
+        E = {"repo--s8": hp8("store-unread", "buildbox")}
+        r = run(E, dict({"op": "unpark", "key": "repo--s8", "wake": "store-reads", "job_id": E["repo--s8"]["job_id"], "at": 1000}, **off8))
+        ok(r == (True, "queued") and E["repo--s8"]["refused_until"].get("buildbox", 0) > 1000
+           and not q.store_hold_off(hp8("store-unread"), "laptop", 1000), "  which holds off the one that could not read it (%s)" % off8)
+        with patch.object(q.common, "load_source", return_value=SimpleNamespace(nopick_holds=Mock(side_effect=SystemExit("no history")))):
+            ok(q.handback_woken(hp8("apply-retry"), "laptop") is None and q.handback_woken(hp8("store-unread"), "laptop"),
+               "  a row whose history never reads keeps an apply-retry park, or it would wake and park again without end")
+    for fail8 in (q.Unreachable("away"), q.Torn("torn"), q.Refused("no home", q.FOR_NOW)):
+        with store8(fail=fail8):
+            ok(q.handback_woken(hp8("store-unread"), "laptop") is None, "  a store that does not read keeps it (%s)" % type(fail8).__name__)
+
+# what the answer asks for: the brief's own question or a standing Redesign? hit is a build's; a doc's item is the finish's
+brm8 = lambda hit=None, why=None, synced=True: SimpleNamespace(open_hit=lambda wt, br: (hit, [], why), _SYNCED={(str(W8), BR8): synced})   # noqa: E731
+for label8, rel8, br8, want8 in (("the dispatch brief", "docs/handoff/2026-12-24-s8.md", brm8(), True), ("a doc's item", DOC8, brm8(), False),
+                                 ("an owner stop's -ask.md", "docs/handoff/2026-12-24-s8-ask.md", brm8(), False),
+                                 ("a doc's item, a Redesign? hit standing", DOC8, brm8("a" * 40), True)):
+    with store8([dict(row8, rel=rel8)]), patch.object(q, "_build_review", return_value=br8):
+        ok(q.answer_wants_build(str(W8), BR8, False) is want8, "an answer to %s: %s" % (label8, "a build" if want8 else "the finish again"))
+for taken8, want8 in ((50, False), (150, True)):
+    with store8([dict(row8, rel="docs/handoff/2026-12-24-s8.md", taken={"entry": "old", "host": "laptop", "at": taken8}), row8]), \
+            patch.object(q, "_build_review", return_value=brm8()):
+        ok(q.answer_wants_build(str(W8), BR8, False, 100, "old") is False, "a brief's row the parked finish's own run took: the finish again")
+        ok(q.answer_wants_build(str(W8), BR8, False, 100, "other") is want8, "a brief's row taken %s the parked finish was put: %s" % (
+            "after" if want8 else "before", "a build" if want8 else "acted on by the build that handed it over"))
+for label8, st8, br8 in (("a store that does not read", store8(fail=q.Unreachable("away")), brm8()),
+                         ("a round ref that does not read", store8([row8]), brm8(why="no commit")),
+                         ("origin's round ref not fetched", store8([row8]), brm8(synced="failed"))):
+    with st8, patch.object(q, "_build_review", return_value=br8):
+        try:
+            said8 = "answered %s" % q.answer_wants_build(str(W8), BR8, False)
+        except q.Refused as x8:
+            said8 = "%s %s" % (x8.code, x8)
+    ok(said8.startswith("%d " % q.FOR_NOW), "  %s: refused for now (%s)" % (label8, said8[:80]))
 
 reset()
 # work-sizing S2: the hosts ref hangs while the queue ref answers. One put losing two leases waits for the work's copy once.

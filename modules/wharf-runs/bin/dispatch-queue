@@ -395,9 +395,10 @@ writes these fields until every live host reads LEDGER_PROTOCOL (ledger_ready, f
 Hosts counted once, hand-backs bounded (S4 of docs/park-prevention-2026-12-06.md, its D3-B): a host or lost end spends
 the step's budget once per host (queue_blame's HOST_ONCE), every one still counted toward the ceiling of ten. A claimed landing
 autofinish-run hands back unstarted for a cause no host waits out names its code (HANDBACK_WAKES: a stuck lander key, a
-pull request another road holds, a hold with no record, a tip held): one repeating its code from one host (on one
+pull request another road holds, a hold with no record, a tip held; and a build's as a landing's, an answer store that
+did not read or a stored answer that did not apply yet): one repeating its code from one host (on one
 tip, bar HANDBACK_TIPLESS) skips that host 10 minutes, doubled up to 2 hours, and the fifth parks it (class `handback`) with the code's wake, which
-the sweep proves (handback_woken: the key reset, the hold lifted, the label gone; origin off the tip supersedes it) and a
+the sweep proves (handback_woken: the key reset, the hold lifted, the label gone, the store reading again; origin off the tip supersedes it) and a
 person's put, or a landing put of another tip where the cause is a tip's, brings in hand; the bounds are `limits` rows
 (HANDBACK_LIMITS), and a woken park counts afresh. A tip held is the claimer's own cause
 (HANDBACK_CLAIMER): its fifth holds that host off a week and parks only an entry pinned to it, so the putter lands it;
@@ -4860,6 +4861,18 @@ def drop_held(e):
         e.pop("pinned_why", None)
 
 
+def finish_at(cur):
+    """The commit finish CUR runs at: past its own tip where the branch moved by answers alone (ran_tip, which the resume
+    that woke it writes, then its run's start: answer-road-redo S8), else its tip."""
+    return cur.get("ran_tip") or cur.get("tip")
+
+
+def finish_ran(cur, tip):
+    """Whether TIP is one finish CUR stands for, which one run per tip holds: its own, or the one it runs at, before that
+    run starts too (a cancel of a woken landing holds the commit the branch is at)."""
+    return tip in (cur.get("tip"), finish_at(cur))
+
+
 def tomb_holds(new, cur):
     """Why finish NEW may not start on the tombstone CUR of the same tip, or None (one run per tip, the queue's
     alone): a run that died is started again (autofinish's sweep retries a died tip once, its died_twice), a
@@ -4880,7 +4893,7 @@ def tomb_holds(new, cur):
         return None
     if not out and person and now() - _num(cur.get("ended_at")) >= UNSAID_S:
         return None   # its end never written (a waiter killed, a word lost): past a run's longest life, a person's word
-    return "ran %s on %s: %s" % ((cur.get("tip") or "")[:7], cur.get("ran_on") or "?",
+    return "ran %s on %s: %s" % ((finish_at(cur) or "")[:7], cur.get("ran_on") or "?",
                                  "cancelled" if out == "cancelled" else ("%s %s" % (out, cur.get("gate") or "")).strip()
                                  + (" %d times" % _num(cur.get("died_n")) if out == "died" else "")
                                  if out else "its end not recorded yet")
@@ -4962,8 +4975,7 @@ def tomb_state(e, line, h):
     f = e.get("finish") or {}
     base_cur = (cur.get("prev_stop") if cur.get("ended") and cur.get("gate") in ("refused", "no-detach")
                 and isinstance(cur.get("prev_stop"), dict) else cur)
-    same_tip = bool(e.get("tip") and e.get("tip") in {
-        x for x in (base_cur.get("tip"), base_cur.get("pushed"), base_cur.get("end_tip")) if x})
+    same_tip = any(finish_ran(e, x) for x in (base_cur.get("tip"), base_cur.get("pushed"), base_cur.get("end_tip")) if x)
     by_val = f.get("chain_by") or f.get("by")
     owed = [x for x in (f.get("owed") or []) if isinstance(x, str) and x]
     # A handed claim's entry owns its waivers, including none (enqueue omits an empty list). Only a legacy
@@ -4973,7 +4985,7 @@ def tomb_state(e, line, h):
     cur_hold = base_cur.get("hold") if same_tip and isinstance(base_cur.get("hold"), str) and base_cur.get("hold") else None
     hold_str = cur_hold or ("the keel holds it (--hold)" if f.get("hold") else None)
     st = {"started": cur.get("started") if cur.get("session") == e.get("session") else ended, "session": e.get("session") or e.get("finish_session") or None,
-          "tip": e.get("tip"), "by": by_val, "rule": f.get("rule"), "window": None, "account": None, "ended": ended,
+          "tip": finish_at(e), "by": by_val, "rule": f.get("rule"), "window": None, "account": None, "ended": ended,
           "outcome": e.get("outcome"), "pr": e.get("pr"), "gate": e.get("gate"), "host": e.get("ran_on")}
     launcher = f.get("launched_by") or (base_cur.get("launched_by") if same_tip else None)
     if launcher:   # a chain or lander relaunch from here keeps it (autofinish-run)
@@ -5041,9 +5053,9 @@ def tomb_spent(e):
         rc, here = git_in(str(repo), "rev-parse", "-q", "--verify", "refs/heads/%s^{commit}" % e["branch"])
         if rc not in (0, 1):
             return False   # a timeout or no git says nothing about the branch: kept, as origin that does not answer
-        return (here.strip() if rc == 0 else "") != e.get("tip")
+        return not finish_ran(e, here.strip() if rc == 0 else "")
     up = origin_tip(str(repo), e["branch"])
-    return up is not None and up != e.get("tip")
+    return up is not None and not finish_ran(e, up)
 
 
 def end_op(k, e, cond, outcome=None, why=None, at=None, closing=None, fields=None, tip=None):
@@ -5330,7 +5342,9 @@ def handback_woken(e, h):
     any host that holds the repo. `lander-reset` and `hold-gone`: autofinish-run's `lander wake` says the cause in the
     putting host's lander.json is gone, read there alone (another host never reads it: autofinish-run's `sent`
     claims), or that host retired, its store gone with it. `label-gone`: the same verb on the pull request's label,
-    judged by the host the park names, as park_spent judges. A read that does not answer keeps the park."""
+    judged by the host the park names, as park_spent judges. `store-reads`: the answer store reads again (store_wake), on
+    any host that may run the entry: the store is the fleet's, so a read elsewhere says the cause was the parking host's
+    alone, which the wake then holds off (store_hold_off). A read that does not answer keeps the park."""
     pk = _as_dict(e.get("park"))
     code, wake = pk.get("code"), pk.get("wake")
     if pk.get("cls") != HANDBACK_CLS or code not in HANDBACK_WAKES or HANDBACK_WAKES[code] != wake:
@@ -5343,6 +5357,8 @@ def handback_woken(e, h):
             return None
     elif wake == "label-gone" and by not in ("", "-", h.lower()) and by not in retired_hosts():
         return None
+    elif wake == "store-reads" and by != h.lower() and eligibility(e, h, features()):
+        return None
     repo = repo_path(e.get("repo") or "/nonexistent")
     branch = str(e.get("branch") or "")
     if not (repo / ".git").exists() or not BRANCH_OK.fullmatch(branch):
@@ -5351,10 +5367,58 @@ def handback_woken(e, h):
         tip = str(pk.get("tip") or e.get("tip") or "")
         at = origin_tip(str(repo), branch)
         return "origin's %s is at %s, off the held tip %s" % (branch, at[:7], tip[:7]) if at and tip and at != tip else None
+    if wake == "store-reads":
+        return store_wake(str(repo), branch, code)
     # another host's label-gone judgement reads the label alone: its own lander.json is not the putter's store, and a
     # stray hold record there proves nothing of the park (the landing's build review, round 4)
     return lander_wake(str(repo), branch, code, finish_hold_reason(e) if code == "pr-held" else None,
                        label_only=code == "hold-no-record" and by != h.lower())
+
+
+def store_hold_off(e, h, t):
+    """{hold_off, hold_until} for a `store-reads` wake of parked job E that host H proved and another host parked: that one
+    could not read what H can, so it leaves the entry to the others as long as one hand-back wait lasts at most. {} else."""
+    pk = _as_dict(e.get("park"))
+    by = _low(pk.get("by"))
+    if pk.get("wake") != "store-reads" or by in ("", "-", _low(h)):
+        return {}
+    return {"hold_off": by, "hold_until": t + queue_limit("wharf-runs/handback-wait-max")}
+
+
+def store_wake(repo, branch, code):
+    """The `store-reads` wake of BRANCH's hand-back park, proved on this host, or None: helm's `ask` is here and the answer
+    store reads (answer-road-redo S8). For `apply-retry` the store alone proves little, as it read when the answer did not
+    apply: a row whose doc history keel cannot read (ask's UNREAD) would wake at every sweep and park again, so each
+    waiting row's history must read too, on the branch here or as origin's was last fetched."""
+    if not common.tool("ask"):
+        return None
+    try:
+        rows = answers_store().rows(repo_word(repo), branch)
+        if code == "apply-retry" and any(history_unread(repo, branch, rel) for rel in sorted(row_rels(rows))):
+            return None
+    except (Exception, SystemExit):   # noqa: BLE001  # cq: broad-except any read that fails proves nothing: the park stays
+        return None
+    return "the answer store reads again on this host"
+
+
+def row_rels(rows):
+    """The docs answer ROWS are for."""
+    return {str(r["rel"]) for r in rows if isinstance(r, dict) and r.get("rel")}
+
+
+def history_unread(repo, branch, rel):
+    """Whether keel can read doc REL's no-pick history on neither BRANCH here nor its origin copy, as ask's held_nopick
+    asks it. A branch neither names is unread."""
+    keel = common.load_source("queue_keel", str(common.tool("keel")))
+    for ref in ("refs/heads/" + branch, "refs/remotes/origin/" + branch):
+        if git_in(repo, "rev-parse", "-q", "--verify", ref + "^{commit}")[0] != 0:
+            continue
+        try:
+            keel.nopick_holds(Path(repo), ref, rel)
+            return False
+        except (Exception, SystemExit):   # noqa: BLE001  # cq: broad-except keel's Stop or a git error: this ref does not read
+            continue
+    return True
 
 
 def finish_hold_reason(e):
@@ -7434,18 +7498,23 @@ HISTORY_KEEP = 30        # attempts kept on the entry (the moves log holds the r
 #                   lander.json                                                 ended for the next road to take over
 #   hold-no-record  `lander-hold` on the pull request with no record (orphan)   label-gone: `lander-hold` off it
 #   tip-held        a refusal no wait fixes on this tip (chain_refusal's)       tip-moved: origin's branch off this tip
+# and, for a build as for a landing, its answers' (answer-road-redo S8):
+#   store-unread    the answer store did not read at the claim's start          store-reads: a host that may run it reads it
+#   apply-retry     a stored answer that may pass at a later apply              store-reads, and each waiting row's doc
+#                                                                                 history reads (store_wake)
 # a host's eligibility word for a handed finish while its own landing switch is off (eligibility, claimable): a hold
 # that arming any host's switch releases, so it runs no unclaimed clock (unclaimed_sweep_op; logbook #3427)
 LANDINGS_OFF_SAID = "a handed finish cannot run here (the landing switch is off here: bin/autofinish arm --landings)"
 HANDBACK_WAKES = {"stuck-key": "lander-reset", "pr-held": "hold-gone", "hold-no-record": "label-gone",
-                  "tip-held": "tip-moved"}
+                  "tip-held": "tip-moved", "store-unread": "store-reads", "apply-retry": "store-reads"}
 # a pull request's hold, not a tip's: a new tip neither makes nor clears it, so its count outlasts the tip and a put of
 # another tip leaves its park (the build review's round 1: such a put would have run five more claims and parked again)
 HANDBACK_PR = ("pr-held", "hold-no-record")
 # every cause a new tip neither makes nor clears: the pull request's holds, and a stuck lander key, which is the
 # branch's (`<repo>/<branch>`), cleared by a reset or a person's start only (round 2); a stuck key's park still wakes on
-# a put from another host, whose claim reads its own store, never the stuck one (parked_put)
-HANDBACK_TIPLESS = HANDBACK_PR + ("stuck-key",)
+# a put from another host, whose claim reads its own store, never the stuck one (parked_put). The answers' two too: the
+# store is no commit's, and a build's entry holds no tip
+HANDBACK_TIPLESS = HANDBACK_PR + ("stuck-key", "store-unread", "apply-retry")
 # a cause only the claimer meets: its own stop record on the tip, on a claim of another host's put (claim_final ends the
 # putter's own claim of it as final), so the putter may still start the tip. At the park count that host alone is held
 # off, as long as any wait (STEP_WAIT_MAX), and the entry parks only where it is pinned to that host: a fleet park held
@@ -7454,9 +7523,12 @@ HANDBACK_CLAIMER = ("tip-held",)
 HANDBACK_SAID = {"stuck-key": "its lander key is stuck past the lander's caps",
                  "pr-held": "another lander road holds its pull request",
                  "hold-no-record": "its pull request carries `lander-hold` with no record",
-                 "tip-held": "a refusal no wait fixes holds this tip"}
+                 "tip-held": "a refusal no wait fixes holds this tip",
+                 "store-unread": "the answer store did not read there",
+                 "apply-retry": "a stored answer did not apply yet"}
 HANDBACK_WAKE_SAID = {"lander-reset": "its lander key is reset", "label-gone": "`lander-hold` is off its pull request",
-                      "hold-gone": "the other road's hold is lifted or ended", "tip-moved": "its branch moves off this tip"}
+                      "hold-gone": "the other road's hold is lifted or ended", "tip-moved": "its branch moves off this tip",
+                      "store-reads": "the answer store and its rows' history read again"}
 HANDBACK_CLS = "handback"   # the park's class: a hand-back's, woken by its cause, never only by a person
 # the bounds, each a plain queue limit (R17; queue_blame.py's LIMIT_SPECS, `dispatch-queue limit`): the waits in seconds
 # (600 doubled up to 7200, R13's "from 10 minutes to 2 hours"), the count in hand-backs (the fifth parks)
@@ -7740,7 +7812,7 @@ def finish_tip_moved(new, cur):
     """A landing NEW of another tip over the finish CUR: fresh, as apply_op's fresh_tip makes it. parked_put reads it
     for a put over a finish's park (a hand-back park's tip-moved wake, park-prevention S4), so the old tip's expiries
     never count toward the new tip's step-expiries (the landing review, 2026-12-20)."""
-    return new.get("kind") == cur.get("kind") == FINISH and bool(new.get("tip")) and new.get("tip") != cur.get("tip")
+    return new.get("kind") == cur.get("kind") == FINISH and bool(new.get("tip")) and not finish_ran(cur, new["tip"])
 
 
 def ledger_carry(new, cur, op, fresh=False):
@@ -8012,6 +8084,20 @@ def parked_work_held_on(cur, park):
         held = cur.get("running_on") or cur.get("ran_on") or (park.get("by") if park.get("by") not in (None, "", "-")
                                                                else None) or "its-builder"
     return held
+
+
+# how autofinish-run's reasons for landing on one host begin (its ladder_stay, and a prepared brief's evidence)
+LANDING_PINS = ("the landing ladder holds it (", "a mode ", "a rule M ", "a --by ", "the prepared brief's evidence is on this host")
+
+
+def landing_pin_typed(cur):
+    """Parked landing CUR with the pin its own ladder set read as the put road writes it, typed: a build settled into its
+    landing records the same reason as `pinned_why` with no kind (ledger_to_finish), which alone would read as work origin
+    lacks. CUR itself otherwise."""
+    why = str(cur.get("pinned_why") or "")
+    if cur.get("host") and not cur.get("pin_kind") and why.startswith(LANDING_PINS + (LANDER_HOLD_PIN,)):
+        return dict(cur, pin_kind="typed", pin_why=why, pinned_why="")
+    return cur
 
 
 def done_take(cur: dict[str, Any], new: dict[str, Any]) -> bool:
@@ -8671,7 +8757,7 @@ def parked_put(entries, k, cur, new, op):
     else:
         ledger_restart(new, person)
     handback_carry(park, cur, new, person)
-    if new.get("kind") == FINISH and cur.get("kind") == FINISH and new.get("tip") == cur.get("tip") and cur.get("died_n"):
+    if new.get("kind") == FINISH and cur.get("kind") == FINISH and finish_ran(cur, new.get("tip")) and cur.get("died_n"):
         new["died_n"] = cur["died_n"]
     new["step"] = (_whole(cur.get("step")) or 1) + (new.get("kind") != cur.get("kind"))
     entries[k] = new
@@ -8701,12 +8787,12 @@ def ledger_put(entries, k, cur, new, op):
         # died tip's retry, the lander's road, a chain's relaunch and a person's /finish are never refused `busy parked`
         # (S2's build review); S8 turns it into landing or parked
         return None
-    if st == DONE and new.get("kind") == FINISH and cur.get("kind") == FINISH and new.get("tip") == cur.get("tip"):
+    if st == DONE and new.get("kind") == FINISH and cur.get("kind") == FINISH and finish_ran(cur, new.get("tip")):
         # one run per tip (tomb_holds): a landing cancelled or landed holds its tip for a person, as today's tombstone
         # does, whichever word made it done
         road = _as_dict(cur.get("proof")).get("road")
         if road == "landed":
-            return False, "ran %s: landed" % (cur.get("tip") or "")[:7]   # no caller starts a landed tip again
+            return False, "ran %s: landed" % (finish_at(cur) or "")[:7]   # no caller starts a landed tip again
         # a cancel holds the tip for a person whatever gate its run stopped at (a chain's no-landing relaunch included)
         why = tomb_holds(new, dict(cur, outcome=road or cur.get("outcome") or "done",
                                    gate=None if road == "cancelled" else cur.get("gate")))
@@ -8724,7 +8810,7 @@ def ledger_put(entries, k, cur, new, op):
         if cur.get("kind") == FINISH and park_of(cur).get("wake") == "lander":
             # tomb_holds judges a stopped landing's same tip as it judged today's tombstone; a person-class park (a
             # spent budget, head moved, branch-gone) is R6's alone, so a person's put clears it (round 2)
-            why = tomb_holds(new, cur) if new.get("kind") == FINISH and new.get("tip") == cur.get("tip") \
+            why = tomb_holds(new, cur) if new.get("kind") == FINISH and finish_ran(cur, new.get("tip")) \
                 and (not op.get("answer") or cur.get("outcome") in common.LAUNCHED_OUTCOMES) else None
             if why and cur.get("outcome") in common.LAUNCHED_OUTCOMES:
                 # a launch that parked again (a conflicted, closed or timed-out PR, a proof missing) is no landing that
@@ -8824,6 +8910,9 @@ def ledger_start_op(cur, op):
     # park-prevention S4: a run started, so the hand-backs before it repeat nothing a later claim meets: the episode
     # ends here, whatever road ends the run (a requeue, a tombstone)
     cur.pop("handbacks", None)
+    cur.pop("ran_tip", None)
+    if op.get("ran_tip"):
+        cur["ran_tip"] = op["ran_tip"]   # from the start on, so no end, whoever writes it, leaves the commit unsaid
     return True, "running"
 
 
@@ -9037,7 +9126,7 @@ def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
     for f in ("after", "arm_need", "after_clear_at", "stranded_since", "arm_busy_since", "arm_shut_since", "vendor_retries", "vendor_started", "vendor_retry_why",
               "vendor_retry_built", "vendor_limit_built", "vendor_pending_retries", "vendor_pending_built",
               "vendor_pending_at", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why",
-              "vendor_snapshot", "vendor_snapshot_completion", "vendor_snapshot_behind",
+              "vendor_snapshot", "vendor_snapshot_completion", "vendor_snapshot_behind", "ran_tip",
               "vendor_wake", "woke", "base_woke", "woke_n", "wake_carded", "remedy", "remedy_at", "remedies", "land_put",
               "account", "prefer_off", "prefer_why", "resumed_from", "resumed_at", *VENDOR_WAIT_FIELDS):
         cur.pop(f, None)   # resumed_from: the build's answer was its own, never a resumed landing's
@@ -9582,8 +9671,8 @@ def settle_wait(cur, op, code, t, host):
     if hb and hb["n"] >= hb["park"] and not held_off:
         # park-prevention S4 (R13): one host's park-count-th hand-back of one code parks with that code's wake,
         # which the sweep proves; the step's budget is untouched (a wait spends none)
-        ledger_park(cur, t, "handed back %d times on %s: %s; it wakes once %s" % (
-            hb["n"], hb["tip"][:7] or "its tip", HANDBACK_SAID[code], HANDBACK_WAKE_SAID[HANDBACK_WAKES[code]]),
+        ledger_park(cur, t, "handed back %d times%s: %s; it wakes once %s" % (
+            hb["n"], " on " + (str(finish_at(cur) or "")[:7] or "its tip") if cur.get("kind") == FINISH else "", HANDBACK_SAID[code], HANDBACK_WAKE_SAID[HANDBACK_WAKES[code]]),
             HANDBACK_CLS, code, host, wake=HANDBACK_WAKES[code], why=op.get("park_why"))
         cur["park"]["tip"] = hb["tip"]
         if op.get("keep_on"):
@@ -9934,12 +10023,18 @@ def ledger_unpark(cur, op, st, t):
     else:
         # a person's word starts the step afresh: no earlier wake's resume word or count (the S2 build review);
         # an answer's wake is no CI resume, so an earlier CI wake's resume word goes (its count stays the step's)
-        for f in ("vendor_wake",) + (("woke_n",) if op.get("person") else ()):
+        # But a hand-back's wake: its claims were never runs, so what the next one resumes stands (answer-road-redo S8)
+        handed_back = not op.get("person") and op.get("wake") in HANDBACK_WAKES.values()
+        for f in (() if handed_back else ("vendor_wake",)) + (("woke_n",) if op.get("person") else ()):
             cur.pop(f, None)
-        if not op.get("person") and op.get("wake") in HANDBACK_WAKES.values():
+        if handed_back:
+            went_on = bool(cur.get("continue"))
             # park-prevention S4: a hand-back wake proved its cause gone; the claims that handed back were never runs,
-            # so no queue-stuck count carries past it (the landing's build review, round 4)
+            # so no queue-stuck count carries past it (the landing's build review, round 4). A cut build's requeue marks
+            # stand: they say its step already started, which the sweep's re-draw asks (redraw_op)
+            cut = {f: cur[f] for f in ("requeued_from", "requeued_at") if cur.get(f) and cur.get("kind") != FINISH}
             step_fresh(cur)
+            cur.update(cut)
     if op.get("person"):
         # Like a person's put over a park, this answer starts afresh: earlier refusals cannot card the new word
         # as queue-stuck, and its place and put grace start at the answer, including on outbox replay.
@@ -9974,6 +10069,9 @@ def ledger_unpark(cur, op, st, t):
         # park-prevention S4: a hand-back park woken where a run of the branch is live (a person's own start reset
         # its key): held to that host, as a queued settle keeps keep_on, so no host starts the branch beside it
         cur["running_on"] = op["keep_on"]
+    if op.get("hold_off"):   # the host that could not read what the waking one can (store_hold_off)
+        cur["refused_by"] = dict(_as_dict(cur.get("refused_by")), **{op["hold_off"]: t})
+        cur["refused_until"] = dict(_as_dict(cur.get("refused_until")), **{op["hold_off"]: _whole(op.get("hold_until"))})
     return True, "queued"
 
 
@@ -10155,16 +10253,20 @@ def resume_copy(cur, op):
             if f in cur:
                 new[f] = copy.deepcopy(cur[f])
         if op.get("tip"):
-            new["tip"] = op["tip"]
+            if not (op.get("answers_past") and evidence_rides(cur)):
+                new["tip"] = op["tip"]
+            elif op["tip"] != new.get("tip"):
+                new["ran_tip"] = op["tip"]   # where the landing goes on, known before its run starts
             if "origin_has_tip" in op and isinstance(new.get("finish"), dict):
                 if op.get("origin_has_tip"):
                     new["finish"]["origin_has_tip"] = True
                 else:
                     new["finish"].pop("origin_has_tip", None)
+        if cur.get("died_n") and finish_ran(cur, finish_at(new)):   # a commit that never ran has no deaths
+            new["died_n"] = cur["died_n"]
         if new.get("tip") == cur.get("tip"):
-            for f in ("died_n", "build_record"):
-                if f in cur:
-                    new[f] = copy.deepcopy(cur[f])
+            if "build_record" in cur:
+                new["build_record"] = copy.deepcopy(cur["build_record"])
         else:
             # a moved tip (a descendant: cmd_resume's _finish_resume_tip checks it) is nothing a person approved: a
             # person's or a ship's merge right stays with the tip it was given at (ledger_resume refuses those), and
@@ -10174,6 +10276,7 @@ def resume_copy(cur, op):
                     new["finish"].pop(f, None)
                 if new["finish"].get("by") in ("yolo", "dnd"):
                     new["finish"].pop("owed", None)
+    new.update(_as_dict(op.get("tip_pin")))   # the host that holds a parked tip origin lacks (lagging_pin)
     if cur.get("state") == RELAYED:
         if not new.get("host") and cur.get("ran_on"):
             new["prefer"] = _low(cur.get("ran_on"))   # the host it ran on first, as a --next prefers its run's
@@ -10186,6 +10289,18 @@ def resume_copy(cur, op):
         keep_host_activity(new, cur)
     keep_behind(new, cur)
     return new
+
+
+def evidence_rides(cur):
+    """Whether parked finish CUR's build evidence outlives a move by answer commits alone (answers_past; R6): the entry
+    keeps the tip the evidence vouches for, and its claim goes on at the answers' tip (autofinish-run's answered_tip). A
+    docs-only or free receipt is judged again on the worktree's own tip (vendorhandover's _checked_lane), which refuses
+    it there, and a land-split's holds only while origin is at its tip (split_stands), so those go with the move until
+    answer-road-redo S10 gives the judge both tips."""
+    rec = _as_dict(cur.get("build_record"))
+    run = _as_dict(rec.get("run"))
+    split = run.get("land_split") is not None or _as_dict(rec.get("review")).get("outcome") == "land-split"
+    return bool(run) and run.get("tip") == cur.get("tip") and run.get("review_mode") not in ("docs_only", "free") and not split
 
 
 def resume_shape(new, op, capped):
@@ -10272,6 +10387,8 @@ def resume_op(entries, op, cur):
             return False, "in hand"
         elif st0 == PARKED or (cur.get("kind") != FINISH and cur.get("state") in LIVE):
             # a parked landing wakes on its answer (keeping kind, tip and finish rights); a live finish is still in hand
+            if op.get("as_build") and cur.get("kind") == FINISH:
+                return resume_build(entries, op, cur)
             return ledger_resume(entries, op, cur)
         elif cur.get("state") != "queued" and cur.get("kind") != FINISH:
             return False, "busy %s (a ledger job)" % st0
@@ -10322,16 +10439,67 @@ def resume_op(entries, op, cur):
 
 
 
+def resume_build(entries, op, cur):
+    """answer-road-redo S8 (R7): the answer that wakes parked landing CUR asks for a build (cmd_resume's
+    answer_wants_build), so OP's fallback takes its place, --resumed: the same job, a step of its own with a fresh budget,
+    as parked_put makes a build over a finish. The landing's own rights, tip, needs and stop stay behind. Refused for now
+    where the landing is no such park: an answer older than the park, an end not recorded yet, a pull request still up, or
+    commits on a host the build is not pinned to."""
+    park = park_of(cur)
+    if not isinstance(op.get("fallback"), dict):
+        return False, "gone"
+    since = parked_since(op, cur)
+    if since:
+        return False, since
+    if park.get("code") == "finish-pending" and now() - _num(cur.get("ended_at") or park.get("at")) < UNSAID_S:
+        return False, "busy parked: %s (its end not recorded yet)" % park.get("reason")
+    if cur.get("outcome") in common.LAUNCHED_OUTCOMES:
+        return False, "busy parked: %s (its landing launched: a person's /finish takes it)" % park.get("reason")
+    new = copy.deepcopy(op["fallback"])
+    held = parked_work_held_on(landing_pin_typed(cur), park)
+    if held and _low(held) != _low(new.get("host")):
+        return False, "busy parked: %s (its work is held on %s, which origin lacks)" % (park.get("reason"), held)
+    new["id"] = op["copy_id"]
+    ledger_carry(new, cur, op, True)
+    step_fresh(new)
+    ledger_restart(new, True)
+    new["step"] = (_whole(cur.get("step")) or 1) + 1
+    new["lease_n"] = max(ledger_lease(cur, op), _whole(new.get("lease_n")))
+    new["needs"] = keep_needs(new.get("needs"))
+    new["priority"] = cur.get("priority") or new.get("priority") or "normal"   # the job's rank, as a woken landing keeps it
+    new["args"] = _rank_args(new.get("args"), new["priority"])
+    new["wip_step"] = False
+    for f in ("wip_hold", "wip_unjudged"):
+        new.pop(f, None)
+    if park.get("cls") == HANDBACK_CLS:
+        handback_keep_held(new, landing_pin_typed(cur), place=False)   # the host a run of the branch is live on
+    why = resume_shape(new, op, True)
+    if why:
+        return False, why
+    keep_behind(new, cur)   # a vendor worktree's unsaved work is the job's to remember, as the landing's own wake keeps it
+    entries[op["key"]] = new
+    return True, "queued"
+
+
+def parked_since(op, cur):
+    """Why an answer replayed from the outbox does not wake parked job CUR: it is the word as it stood when written, and a
+    park set after it is newer. None otherwise."""
+    park = park_of(cur)
+    if op.get("queued_op_at") and \
+            _num(park.get("at") or cur.get("relayed_at") or cur.get("ended_at")) > _num(op["queued_op_at"]):
+        return "busy parked: %s (parked after this answer was written)" % park.get("reason")
+    return None
+
+
 def ledger_resume(entries, op, cur):
     """S3: the resume op over the ledger job CUR, parked (its answer the park's wake) or live (the copy recorded as the
     job's waiting replacement): the copy is the same job, its id, lease number, step and attempts carried, never a
     fresh job (R6); a park's waits go, its budget kept (the answer is a wake, not a person's restart)."""
     k = op["key"]
     live = cur.get("state") in LIVE
-    if not live and op.get("queued_op_at") and \
-            _num(park_of(cur).get("at") or cur.get("relayed_at") or cur.get("ended_at")) > _num(op["queued_op_at"]):
-        # an answer replayed from the outbox is the word as it stood when written: a park set after it is newer
-        return False, "busy parked: %s (parked after this answer was written)" % park_of(cur).get("reason")
+    since = None if live else parked_since(op, cur)
+    if since:
+        return False, since
     park = park_of(cur)
     if cur.get("kind") == FINISH and not live:
         # a parked landing wakes on its answer only as parked_put would let a put through (the landing review of S3):
@@ -10347,12 +10515,18 @@ def ledger_resume(entries, op, cur):
             return False, "busy parked: %s (put by the %s: a person's /finish takes it)" % (park.get("reason"), fin["by"])
         if park.get("code") == "finish-pending" and now() - _num(cur.get("ended_at") or park.get("at")) < UNSAID_S:
             return False, "busy parked: %s (its end not recorded yet)" % park.get("reason")
-        if not moved and cur.get("outcome") in common.LAUNCHED_OUTCOMES:
+        # an entry kept at its tip past answers says by its heads and ran_tip which commit its run launched at; with none, any
+        # answers-only move may be that one
+        ran_ats = owned_heads(cur) | set(sha_list([cur.get("ran_tip")]))
+        ran_at = moved and (op["tip"] in ran_ats or (op.get("answers_past") and evidence_rides(cur) and not ran_ats))
+        if (not moved or ran_at) and cur.get("outcome") in common.LAUNCHED_OUTCOMES:
             # its pull request is up: the wake would drop the record its merge is proved by, for a start the same-tip
             # rule refuses for good
             return False, "busy parked: %s (its landing launched on this tip: a new commit or a person's /finish takes it)" \
                 % park.get("reason")
-        if moved and (fin.get("by") in FINISH_PERSON + ("ship",) or fin.get("merge")):
+        # a person's start holds past answers alone, which change no line it was given for (R6); a merge yes never
+        if moved and (fin.get("merge") or fin.get("by") == "ship"
+                      or (fin.get("by") in FINISH_PERSON and not op.get("answers_past"))):
             return False, "busy parked: %s (its tip moved past the one a person approved: a person's /finish lands it)" \
                 % park.get("reason")
         held = parked_work_held_on(cur, park) if moved else None
@@ -10574,16 +10748,17 @@ def _apply_op(entries, op):
             # a finish's tombstone (finish-as-task): one run per tip. Another tip, or a build, takes its place.
             # A relayed build (ask-resume-road S1) holds no run either: any put of the branch replaces it
             tomb = cur_fin and cur.get("state") == "ended"   # only a finish owns a per-tip tombstone
-            why = tomb and fin and new.get("tip") == cur.get("tip") and tomb_holds(new, cur)
+            again = tomb and fin and finish_ran(cur, new.get("tip"))
+            why = again and tomb_holds(new, cur)
             if why:
                 return False, why
-            if tomb and fin and new.get("tip") == cur.get("tip") and cur.get("died_n"):
+            if again and cur.get("died_n"):
                 new["died_n"] = cur["died_n"]   # the retry carries the count of the tip's deaths
             if ledger(cur):
                 # S3: a ledger finish's tombstone (ledger_put leaves it to these rules): the same job goes on, its lease
                 # number, step and attempts carried, never a fresh job that resets them (R6)
                 ledger_carry(new, cur, op, True)
-                if tomb and fin and new.get("tip") == cur.get("tip") and cur.get("died_n"):
+                if again and cur.get("died_n"):
                     # a person's put restarts the step (ledger_restart pops died_n): the tip's deaths still count, as
                     # parked_put keeps them, or the sweep would retry a crashing tip again by itself
                     new["died_n"] = cur["died_n"]
@@ -10617,13 +10792,13 @@ def _apply_op(entries, op):
             # its finish is live (claimed, waiting, running): never a second start of the branch's landing,
             # from any host, the one running it included (the --next road below would queue one behind it)
             return False, "busy %s on %s (a finish)" % (cur.get("state"), cur.get("running_on") or "?")
-        if fin and cur_fin and cur.get("state") == "queued" and new.get("tip") == cur.get("tip") \
+        if fin and cur_fin and cur.get("state") == "queued" and finish_ran(cur, new.get("tip")) \
                 and not ((new.get("finish") or {}).get("by") in FINISH_PERSON and not new.get("unattended")):
             # the same tip queued already: the finish in hand, its rights and place kept — a sweep's put never lowers a
             # person's yes. A person's own put (attended) replaces it below, its rights the person's
             return False, "queued already (by %s)" % ((cur.get("finish") or {}).get("by") or "?")
         # another tip of a queued finish, or another kind: the old entry's refusals and pin say nothing of it
-        fresh_tip = (fin and cur_fin and new.get("tip") != cur.get("tip")) or fin != cur_fin
+        fresh_tip = (fin and cur_fin and not finish_ran(cur, new.get("tip"))) or fin != cur_fin
         if cur.get("state") == "queued":
             # a queued entry another live session put is that session's step: replacing it unasked loses its
             # waiter (the contract's Replacing). Judged here, inside the CAS round, against the entry the round
@@ -12928,13 +13103,13 @@ def put_tip(e, here, held, repo):
 
 
 def at_tip(e, here=None, held=None, repo=None, ended=False):
-    """{AT_TIP: the commit} for an op that puts or wakes entry E, or {} where it is not known (S16): a finish's own tip,
+    """{AT_TIP: the commit} for an op that puts or wakes entry E, or {} where it is not known (S16): the commit a finish runs at,
     else branch_tip's. HERE defaults to runs_here, HELD to the entry's own pinned_why on this host, but a parked one's,
     which no sweep judges again. That and a typed pin's held work are not judged (held_here would ask origin), so a
     diverged checkout under one is unknown. Never raises, and never reads E's park: a wake that inherited the stop's tip would always say nothing changed."""
     try:
         if e.get("kind") == FINISH:
-            tip = str(e.get("tip") or "")
+            tip = str(finish_at(e) or "")
         else:
             here = runs_here(e, host_name()) if here is None else here
             held = e.get("pinned_why") if held is None and here and e.get("state") != PARKED else held
@@ -20854,9 +21029,18 @@ def resume_refused(why, code):
                    "end and for that to clear (helm's outbox retries it)" % why, FOR_NOW)
 
 
+def answers_past(repo, old, new):
+    """answerspast.py's verdict, the one a claimed finish's start asks too; a reader that does not load is no proof."""
+    try:
+        return common.load_source("answerspast", str(HERE / "answerspast.py")).answers_past(repo, old, new)
+    except (Exception, SystemExit):   # noqa: BLE001  # cq: broad-except not past: the evidence goes, as for any commit
+        return False
+
+
 def _finish_resume_tip(repo, branch, guarded, cur=None):
     """(tip, origin_has_tip) of BRANCH when waking a parked finish; (None, None) if unread; ("", None) when the branch
-    moved off the parked tip (no descendant of it: a rewrite, which no answer lands; the landing review of S3)."""
+    moved off the parked tip (no descendant of it, or behind it once origin held it: a rewrite, which no answer lands;
+    the landing review of S3)."""
     cur_tip = (cur or {}).get("tip") or ""
     if guarded or no_origin(repo):
         rc, here = git_in(repo, "rev-parse", "-q", "--verify", "refs/heads/%s^{commit}" % branch)
@@ -20869,9 +21053,123 @@ def _finish_resume_tip(repo, branch, guarded, cur=None):
     up = origin_tip(repo, branch)
     if not (up and len(up) == 40):
         return None, None
-    if not cur_tip or up == cur_tip:
+    if not cur_tip or up == cur_tip or origin_holds(repo, branch, cur_tip, at=up):
         return up, True
-    return (up, True) if origin_holds(repo, branch, cur_tip, at=up) else ("", None)
+    if _as_dict((cur or {}).get("finish")).get("origin_has_tip") is True:
+        return "", None   # origin held the parked tip and no longer does: somebody took those commits back
+    # origin behind the parked tip, which it never held (the landing's own push failed): the parked tip holds more, so it
+    # stays (R7), and the claim needs a host that holds it (cmd_resume). A clone that lacks the commit cannot compare them:
+    # lagging_pin takes it only where the entry's pin names the host that put it
+    if git_in(repo, "cat-file", "-e", cur_tip + "^{commit}")[0] != 0:
+        return cur_tip, False
+    return (cur_tip, False) if git_in(repo, "merge-base", "--is-ancestor", up, cur_tip)[0] == 0 else ("", None)
+
+
+def brief_rel(branch, rel):
+    """Whether REL is BRANCH's own dispatch brief, docs/handoff/[<date>-]<topic>.md, never an owner stop's `-ask.md`."""
+    topic = topic_of(branch)
+    return bool(topic) and bool(re.fullmatch(r"docs/handoff/(?:\d{4}-\d{2}-\d{2}-)?%s\.md" % re.escape(topic), str(rel)))
+
+
+def waiting_rels(repo, branch, guarded, put_at=0, own=None):
+    """The docs the answers waiting for BRANCH are in: the store's rows (none with no queue home) and, for a GUARDED
+    resume, whose answers wait in the worktree here, its pending rows. A row an entry took before PUT_AT, when the
+    parked finish began, was the build's that handed it over, and one OWN, the finish's entry, took is its run's: acted
+    on, though the store keeps it while origin lacks its doc (a curated branch holds no brief). A store that does not read is refused for now."""
+    rels = set()
+    if home():
+        try:
+            rels = row_rels(r for r in answers_store().rows(repo_word(repo), branch)
+                            if not 0 < _num(_as_dict(r.get("taken")).get("at")) < _num(put_at)
+                            and not (own and _as_dict(r.get("taken")).get("entry") == own))
+        except (Unreachable, Torn) as x:
+            raise resume_refused("the answer store did not read (%s), so what the parked finish's answer asks for cannot be "
+                                 "told" % x, FOR_NOW)
+    if guarded:
+        try:
+            for x in worktrees_of(repo):
+                gd = tree_git_dir(x["path"])
+                # a `lost` row its doc refused waits for its notice alone (helm's ask)
+                rels |= row_rels(r for r in pending_rows(Path(gd) / "claude", branch, x["branch"]) if not r.get("lost")) if gd else set()
+        except (OSError, ValueError, RuntimeError) as x:
+            raise resume_refused("the answers waiting in its worktree here did not read (%s)" % x, FOR_NOW)
+    return rels
+
+
+def answer_wants_build(repo, branch, guarded, put_at=0, own=None):
+    """Whether the answer that wakes BRANCH's parked finish, entry OWN begun at PUT_AT, is a build's to act on (answer-road-redo S8, R7): a waiting row
+    answers the branch's dispatch brief (a Cap park's or a hand-over's question), or an armed `Redesign?` hit stands on its
+    round ref, where the finish would only stop again. Any other answer is a doc's, and the finish itself goes on. A store
+    or a round ref that does not read, origin's copy included (build-review answers from this host's then, often none), is
+    refused for now, and the park stays as it was."""
+    if any(brief_rel(branch, rel) for rel in waiting_rels(repo, branch, guarded, put_at, own)):
+        return True
+    try:
+        br = _build_review()
+        hit, _, why = br.open_hit(repo, branch)
+        if not why and br._SYNCED.get((str(repo), branch)) == "failed":
+            why = "origin's round ref did not fetch"
+    except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except a reader that fails is no "no question"
+        hit, why = None, "%s: %s" % (type(x).__name__, x)
+    if why:
+        raise resume_refused("the round ref did not read (%s), so whether a Redesign? question stands cannot be told" % why,
+                             FOR_NOW)
+    return bool(hit)
+
+
+def pin_build(fallback, cur):
+    """FALLBACK, the build taking parked finish CUR's place, pinned where the job is, and whether that is for commits
+    origin lacks: the host holding them, else the finish's own pin where the queue keeps one on a build (a login's, or a
+    typed one undeclared_pin takes: forge none, the owner's repin, a declared reason). Any other typed pin said where to
+    land (the ladder's plans, a lander's caps, `--on here`), never where to build: the build prefers that host, as
+    dispatch demotes a pin with no declared reason."""
+    cur = landing_pin_typed(cur)
+    held = parked_work_held_on(cur, park_of(cur))
+    if held == "its-builder":
+        raise resume_refused("the parked finish's commits are on a host its entry does not name, and origin lacks them", FOR_NOW)
+    if held:
+        fallback.update(host=_low(held), pin_kind="", prefer="",
+                        pinned_why=str(cur.get("pinned_why") or "") or LACKED_COMMITS)
+        fallback.pop("pin_why", None)
+    elif cur.get("host"):
+        pins = ("host", "pin_kind", "pin_why", "pinned_why") + (("account", "account_why") if cur.get("pin_kind") == "login" else ())
+        mine = {f: cur[f] for f in pins if cur.get(f)}
+        if undeclared_pin(dict(mine, branch=cur.get("branch"))):
+            if not fallback.get("host"):
+                fallback["prefer"] = _low(cur["host"])
+        else:
+            for f in pins:
+                fallback.pop(f, None)
+            fallback.update(mine, prefer="")
+            if mine.get("account"):   # bad_args takes a login only where the arguments name it too
+                fallback["args"] = strip_login_args(fallback.get("args")) + ["--account", mine["account"]]
+    return bool(held)
+
+
+LACKED_COMMITS = "the parked finish's commits, which origin lacks"   # a build's held pin, taking the finish's place
+
+
+def lagging_pin(repo, branch, cur, h, build=False):
+    """{host, pinned_why} for parked finish CUR whose tip origin lacks, or a BUILD in its place: the host that holds the
+    tip, {} for a finish pinned there already. This host H holds it where its worktree of the branch is at the tip; a pin
+    to another host is taken only where that host put the finish. Refused for now where no host is known to, as a claim
+    elsewhere ends it for good, or builds on origin's older tip. So does a claim of a finish another host put, which
+    reads origin alone (autofinish-run's `sent`), never a BUILD's."""
+    to, sent = _low(cur.get("host")), _low(_as_dict(cur.get("finish")).get("from"))
+    if to not in ("", _low(h)):
+        need = LACKED_COMMITS if to == sent else None
+    else:
+        try:
+            at_it = any(x["branch"] == branch and git_in(x["path"], "rev-parse", "HEAD") == (0, cur.get("tip")) for x in worktrees_of(repo))
+            need = held_here(repo, branch) if at_it and (build or sent in ("", _low(h))) else None
+        except Exception as x:   # noqa: BLE001  # cq: broad-except no verdict on this worktree
+            raise resume_refused("its worktree here could not be judged (%s: %s)" % (type(x).__name__, x), FOR_NOW)
+    if not need:
+        raise resume_refused("busy parked: origin is behind its parked finish's tip %s, which no host is known to hold"
+                             % str(cur.get("tip") or "")[:12], FOR_NOW)
+    if to and not build:
+        return {}
+    return {"host": to or h, "pinned_why": need, "prefer": ""}
 
 
 def cmd_resume(a, ctx):
@@ -20969,9 +21267,19 @@ def cmd_resume(a, ctx):
         # a spawn out of the scope, in its store: judged as one at claim (claim_refusal), as cmd_enqueue marks it
         fallback["spawn"] = True
     absent = cur is None or cur.get("state") == "ended" or done_job   # a live finish was refused above
+    # a parked finish whose answer is a build's to act on: judged below as the build the round queues, in the same entry
+    as_build = parked_finish and answer_wants_build(
+        repo, a.branch, guarded, max(_num(cur.get("put_at")), _num(cur.get("freed_at"))), cur.get("id"))   # freed_at: its build settled into it
+    pin, held = {}, False
     op = {"op": "resume", "key": k, "repo": repo_word(repo), "branch": a.branch, "copy_id": eid, "ceiling": ceiling,
           "from": h, "at": t, "fallback": fallback}
-    if parked_finish:
+    if as_build:
+        held = pin_build(fallback, cur)
+        fallback["needs"] = keep_needs(fallback.get("needs"))   # a ledger job's, whatever the switch reads now: judged with it
+        op["as_build"] = True
+    if parked_finish and not (as_build and (guarded or held or no_origin(repo))):
+        # a build goes where its commits are too: held there, or judged by origin's tip as the finish is, pinned or not.
+        # A guarded one builds where its answers wait, and one with no origin on the only copy there is
         ftip, forigin = _finish_resume_tip(repo, a.branch, guarded, cur)
         if ftip == "":
             raise resume_refused("busy parked: the branch moved off its parked finish's tip %s (a person's /finish "
@@ -20979,11 +21287,20 @@ def cmd_resume(a, ctx):
         if ftip is None:
             # queued at the parked tip, the claim would end it for good where the answer's commit moved the branch
             raise resume_refused("busy parked: the tip of its parked finish's branch did not read", FOR_NOW)
-        op.update(tip=ftip, origin_has_tip=forigin)
+        if ftip == cur.get("tip") and not forigin and not guarded and not no_origin(repo):
+            pin = lagging_pin(repo, a.branch, cur, h, build=as_build)
+    if as_build:
+        if pin and _low(fallback.get("host")) != _low(pin["host"]):   # the build's own pin stands where it is that host's
+            fallback.update(pin, pin_kind="")
+            fallback.pop("pin_why", None)
+    elif parked_finish:
+        op.update(tip=ftip, origin_has_tip=forigin, **({"tip_pin": pin} if pin else {}))
+        if cur.get("tip") and ftip != cur["tip"] and answers_past(repo, cur["tip"], ftip):
+            op["answers_past"] = True
     if seed_n:
         op["seed_n"] = seed_n
     if not guarded:
-        target = fallback if absent else cur
+        target = fallback if absent or as_build else dict(cur, **pin)
         enqueue_target = dict(target, needs=[n for n in (target.get("needs") or []) if n != LANDINGS_NEED]) \
             if LANDINGS_NEED in (target.get("needs") or []) else target
         feats = features()
@@ -21037,8 +21354,8 @@ def cmd_resume(a, ctx):
             raise resume_refused("its worktree here could not be judged (%s: %s)" % (type(x).__name__, x), FOR_NOW)
         if not need:
             raise resume_refused("a guarded resume (--on here) found nothing waiting in its worktree here", FOR_NOW)
-        target = fallback if absent else cur
-        probe = resume_copy(dict(cur, state=RELAYED), op) if parked_finish else copy.deepcopy(target)
+        target = fallback if absent or as_build else cur
+        probe = resume_copy(dict(cur, state=RELAYED), op) if parked_finish and not as_build else copy.deepcopy(target)
         op.update(held={"host": h, "why": need})
         why = resume_shape(probe, dict(op, judged_needs=None), True)
         if why:
@@ -21063,10 +21380,10 @@ def cmd_resume(a, ctx):
                 shared = store
                 store = Local("_spawn") if spawn else Local(store.scope)
                 fallback.pop("spawn", None)
-    if parked_finish:
+    if parked_finish and not as_build:
         op[AT_TIP] = ftip
     else:   # with no entry of the branch anywhere, no other host is known to hold its run
-        op.update(at_tip(fallback if absent else cur, guarded or cur is None or runs_here(cur, h),
+        op.update(at_tip(fallback if absent or as_build else cur, guarded or cur is None or runs_here(cur, h),
                          need if guarded else None, repo))
     if shared is not None:
         # through local_fallback_put, which reserves the branch in the scope's shared store (the absent case's move) or
@@ -21107,7 +21424,7 @@ def cmd_resume(a, ctx):
         r = res[0] if res else "gone"
     qid = "%s:%s" % (store.name, k)
     out = {"key": k, "qid": qid, "store": store.name, "result": r, "offline": getattr(store, "offline", None),
-           "ceiling": ceiling, "where": where, "fallback": fsaid if (r == "queued" and absent) else None}
+           "ceiling": ceiling, "where": where, "fallback": fsaid if (r == "queued" and (absent or as_build)) else None}
     event("resumed", key=qid, host=h, branch=a.branch, result=r, ceiling=ceiling, guarded=guarded or None,
           entry_id=eid, offline=out["offline"], by=op_actor(op), **tip_said(op))
     print(json.dumps(out))
@@ -23591,7 +23908,7 @@ def _sweep(a, ctx, vendor_rescued=()):
                         # wakes a later park of the job (the build review's round 2)
                         wop = {"op": "unpark", "key": k, "wake": pk.get("wake"), "job_id": e.get("job_id"),
                                "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(e.get("park"))},
-                               "at": t, "why": woke, **at_tip(e)}
+                               "at": t, "why": woke, **at_tip(e), **store_hold_off(e, h, t)}
                         # read the records again, after the wake was proved: a person's start that reset the key
                         # during this pass wrote its record before the reset (the build review's narrow round)
                         if branch_live_here(k, records()):
@@ -23750,7 +24067,8 @@ def _sweep(a, ctx, vendor_rescued=()):
                     if st != "running":
                         # a run's start ends its hand-back episode, as fire_started's (park-prevention S4; the
                         # landing's build review, round 5: a started word lost after the record kept the count)
-                        f.update(state="running", session=rec.get("session"), started=rec.get("started"), handbacks=None)
+                        f.update(state="running", session=rec.get("session"), started=rec.get("started"), handbacks=None,
+                                 ran_tip=ran_past(e, rec.get("session")) if e.get("kind") == FINISH else None)
                     ops.append({"op": "set", "key": k, "fields": f, "cond": cond})
                 elif rec:
                     # its run started and its claude is gone with no end recorded (a crash, a reboot). An old-style
@@ -25181,7 +25499,7 @@ def cmd_list(a, ctx):
                 # ask-resume-road S1: no host claims it; the skipper's answer starts the branch again
                 bits.append("ran on %s, relayed %s: waits for an answer" % (e.get("ran_on") or "?", ago(e.get("relayed_at"))))
             if e.get("state") == "ended":
-                bits.append("ran %s on %s: %s" % (str(e.get("tip") or "?")[:7], e.get("ran_on") or "?",
+                bits.append("ran %s on %s: %s" % (str(finish_at(e) or "?")[:7], e.get("ran_on") or "?",
                                                   e.get("outcome") or "its end not recorded yet") + (" %s" % e["gate"] if e.get("gate") else ""))
             if e.get("vendor_end_session"):
                 bits.append("vendor %s: %s; %s" % (e.get("outcome"), e.get("end_why"), e.get("vendor_next")))
@@ -25332,7 +25650,7 @@ def _yard_state(qid, e):
     except ValueError:
         return YARD_TORN
     if (not isinstance(st, dict) or st.get("by") != "yard"
-            or st.get("queue") != qid or st.get("session") != e["session"] or st.get("tip") != e.get("tip")
+            or st.get("queue") != qid or st.get("session") != e["session"] or run_entry_tip(st) != e.get("tip")
             or st.get("queue_job_id") != e.get("job_id") or st.get("queue_lease_n") != e.get("lease_n")):
         return None
     return st
@@ -25394,7 +25712,7 @@ def yard_end_line(e, st, out, t):
         detail = "#%s" % st["pr"] if st.get("pr") else ""
     else:
         detail = "%s its yard ended and its word to the queue was lost" % (
-            str(e.get("tip") or "")[:7] if out == "died" else st.get("gate") or "no-gate")
+            str(finish_at(e) or "")[:7] if out == "died" else st.get("gate") or "no-gate")
     return ("%s %s %s %s" % (at, out, e.get("branch"), detail)).rstrip()[:500]
 
 
@@ -28121,6 +28439,9 @@ def fire_started(s, k, cond, a, h, ctx=None):
             if ledger(e):
                 op.update(job_id=e["job_id"], n=_whole(e.get("lease_n")))
                 op["cond"].update(job_id=e["job_id"], lease_n=_whole(e.get("lease_n")))
+            ran = getattr(a, "ran_tip", "") or ran_past(e, a.session) if e.get("kind") == FINISH else None
+            if ran != e.get("tip") and SHA_RE.fullmatch(str(ran or "")):
+                op["ran_tip"] = ran
             return s.do([op], "running %s on %s" % (k, h), defer=False)[0]
         except Unreachable as x:
             if retry and start_retry(s, x, "started", a.qid, down=not getattr(a, "no_retry_down", False)):
@@ -28957,8 +29278,10 @@ def prepared_here(claude, wt, branch):
     return "its brief is restorable only here: a preparation receipt, its loop not ended (overhead-s7)"
 
 
-def pending_intake_here(claude, branch, checked_out_branch):
-    """Rotated intake stays on its recorded branch, even after this worktree checks out another."""
+def pending_rows(claude, branch, checked_out_branch):
+    """The answer rows waiting for BRANCH in a worktree's git dir CLAUDE, a torn line as {}. Rotated intake stays on its
+    recorded branch, even after this worktree checks out another."""
+    out = []
     # the pending file and helm ask's rotated batches (its BATCH_PREFIX), never a prune's `<file>.<pid>` leftover
     for path in [claude / "pending-answers.jsonl"] + sorted(claude.glob("pending-answers.batch-*")):
         try:
@@ -28973,12 +29296,17 @@ def pending_intake_here(claude, branch, checked_out_branch):
                 row = json.loads(line)
             except ValueError:
                 if checked_out_branch == branch:   # legacy pending files were judged by presence alone
-                    return True
+                    out.append({})
                 continue   # a torn line in a tree on another branch: apply skips it too, and it names no owner
             owner = row.get("branch") if isinstance(row, dict) else None
             if (owner or checked_out_branch) == branch:
-                return True
-    return False
+                out.append(row if isinstance(row, dict) else {})
+    return out
+
+
+def pending_intake_here(claude, branch, checked_out_branch):
+    """Whether an answer waits for BRANCH in a worktree's git dir CLAUDE (pending_rows)."""
+    return bool(pending_rows(claude, branch, checked_out_branch))
 
 
 def tree_git_dir(wt):
@@ -29077,6 +29405,21 @@ def origin_verdict(repo, wt, branch, tip, local_need, unread, checked_out, quiet
     return need if up else need + "; " + GONE_MARK
 
 
+def worktrees_of(repo):
+    """[{path, branch}] of REPO's registered worktrees, the branch "" where none is checked out; RuntimeError when git
+    does not list them."""
+    rc, listing = git_in(repo, "worktree", "list", "--porcelain", timeout=20)
+    if rc != 0:
+        raise RuntimeError("git worktree list exit %s in %s" % (rc, repo))
+    trees = []
+    for ln in listing.splitlines():
+        if ln.startswith("worktree "):
+            trees.append({"path": ln[len("worktree "):], "branch": ""})
+        elif ln.startswith("branch refs/heads/") and trees:
+            trees[-1]["branch"] = ln[len("branch refs/heads/"):]
+    return trees
+
+
 def held_here(repo, branch, prepared_only=False, quiet=False):
     """Why the next step of BRANCH needs this host's copy of it (S12), or None: commits current origin lacks, uncommitted
     work, answers waiting in any worktree's pending-answers file or retained batches (their branch fields survive a
@@ -29087,18 +29430,8 @@ def held_here(repo, branch, prepared_only=False, quiet=False):
     one raises, and the callers keep a held pin rather than read "nothing held"."""
     if not (Path(repo) / ".git").exists():
         return None
-    rc, listing = git_in(repo, "worktree", "list", "--porcelain", timeout=20)
-    if rc != 0:
-        raise RuntimeError("git worktree list exit %s in %s" % (rc, repo))
-    wt, cur, trees = None, None, []
-    for ln in listing.splitlines():
-        if ln.startswith("worktree "):
-            cur = {"path": ln[len("worktree "):], "branch": ""}
-            trees.append(cur)
-        elif ln.startswith("branch refs/heads/") and cur:
-            cur["branch"] = ln[len("branch refs/heads/"):]
-            if cur["branch"] == branch:
-                wt = cur["path"]
+    trees = worktrees_of(repo)
+    wt = next((x["path"] for x in reversed(trees) if x["branch"] == branch), None)
     unread = []   # reads that failed: a positive reason found after one still stands; "nothing held" never does
     local_need = None   # local state cannot hide a divergent branch's reconciliation hold
     claudes = {}
@@ -30338,7 +30671,7 @@ def finish_result(entries, k, cur, op):
         out = "launched"   # the legacy spelling still needs this finish's verified completion proof
     gate = str(op.get("gate") or "")
     fields = {"finish_session": sid, "finish_result_session": sid, "ran_on": c.get("running_on"),
-              "ended_at": t, "outcome": out, "gate": gate, "line": op.get("line") or None}
+              "ended_at": t, "outcome": out, "gate": gate, "line": op.get("line") or None, "ran_tip": op.get("ran_tip") or cur.get("ran_tip")}
     if out == "died":
         fields["died_n"] = _whole(c.get("died_n")) + (cur.get("outcome") != "died")
         fields.update(died_unpin(cur))   # P6: the run's own word of its death lets go of a lander-hold pin too
@@ -30462,6 +30795,21 @@ def finish_stop_tip(e, sid, *known):
     return said if said or (st and (st.get("ended") or not mine)) else stop_tip(e)
 
 
+def run_entry_tip(st):
+    """The tip of the queue entry that landing record ST was started for: its own `queue_entry_tip` where the claim went on
+    past answer commits (answer-road-redo S8: the entry keeps the tip its evidence vouches for), else the run's tip."""
+    return st.get("queue_entry_tip") or st.get("tip")
+
+
+def ran_past(e, sid):
+    """The tip finish run SID of entry E went at, by its record on this host, where that is past the entry's own
+    (run_entry_tip), or None."""
+    st = finish_state(e) or {}
+    if not e.get("tip") or st.get("session") != sid or st.get("queue_entry_tip") != e["tip"]:
+        return None
+    return st["tip"] if SHA_RE.fullmatch(str(st.get("tip") or "")) else None
+
+
 def finish_main_proof(e, h):
     """A non-GitHub finish's own recorded final head, verified on its authoritative main."""
     owner = e.get("running_on") or e.get("claimed_by") or e.get("ran_on")
@@ -30474,7 +30822,7 @@ def finish_main_proof(e, h):
     if fg not in ("none", "git"):
         return None
     st = finish_state(e) or {}
-    if (st.get("session") != sid or st.get("tip") != e.get("tip")
+    if (st.get("session") != sid or run_entry_tip(st) != e.get("tip")
             or not st.get("ended") or st.get("outcome") not in common.LAUNCHED_OUTCOMES):
         return None
     head = st.get("end_tip") or st.get("tip")
@@ -30761,6 +31109,9 @@ def cmd_finished(a, ctx):
               "session": a.session, "outcome": a.outcome, "gate": a.gate, "pr": a.pr,
               "head": getattr(a, "head", ""), "heads": sha_list(getattr(a, "heads", "") or ""),
               "line": a.line, "at": now(), "cond": {"id": e.get("id")}}
+        ran = ran_past(e, a.session)
+        if ran:
+            op["ran_tip"] = ran
         if a.outcome in common.LAUNCHED_OUTCOMES and not a.pr:
             op["main_proof"] = finish_main_proof(dict(e, session=a.session), h)   # E may hold no session (the match)
         op.update(at_tip(e) if a.outcome in NOTHING_RAN else   # nothing ran: it stands at the tip it was given
@@ -31788,6 +32139,7 @@ def main(argv=None):
             sp.add_argument("--restamp", action="store_true")
         if v == "started":
             sp.add_argument("--keep-slot", action="store_true")
+            sp.add_argument("--ran-tip", default="")
         if v == "landed":
             sp.add_argument("--tip", default="")
         if v == "brief-needs":

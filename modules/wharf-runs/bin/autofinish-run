@@ -746,6 +746,9 @@ OPTIONAL_KEYS += ("hold_cause", "size_pair", "first_review_pair", "planned_pair"
 # pre_size: the start's merge base, tip and stamps (pre_landing_size), kept on disk so a waiter-died bury or a record
 # after a fast-forward merge or the worktree's removal still reads the pre-merge sizes
 OPTIONAL_KEYS += ("pre_size",)
+# queue_entry_tip (answer-road-redo S8): the queue entry's own tip where this run started past it, at the tip of the
+# answers committed since: the queue finds the run by it (dispatch-queue's run_entry_tip)
+OPTIONAL_KEYS += ("queue_entry_tip",)
 LAND_BY = ("yolo", "dnd")   # the mode launches (skipper-modes S3b): `--by` names the mode, plan.json decides
 PERSON_BY = ("override", "typed")   # a person's own launch: mode ask does not hold it (landing())
 MERGE_BY = PERSON_BY + ("ship",)   # whose yes --merge may carry: a person's, or the keel's for a ship (the header)
@@ -797,8 +800,8 @@ RESTACK_RED = "<!-- pr-restack red=%s -->"
 RESTACK_RED_FROM = "<!-- pr-restack red-from=%s -->"
 RESTACK_RERUN = "<!-- pr-restack rerun=%s -->"
 # park-prevention S4: the hand-backs of a claimed finish whose cause no host waits out, each a code dispatch-queue's
-# HANDBACK_WAKES names with its wake (a case compares the two)
-HANDBACK_CODES = ("stuck-key", "pr-held", "hold-no-record", "tip-held")
+# HANDBACK_WAKES names with its wake (a case compares the two); the last two are its answers' (answer-road-redo S8)
+HANDBACK_CODES = ("stuck-key", "pr-held", "hold-no-record", "tip-held", "store-unread", "apply-retry")
 REFUSAL_LOG_S = 3600   # a same-tip refusal is logged once an hour per branch; every one is counted in lander.json
 # the usage-limit end, as `autofinished` keeps it: `You've hit your 5-hour limit · resets 9pm` (and weekly/session:
 # S4_RE's windows, which `account pick` judges; an Opus/Sonnet/Fable or bare limit stays out, revision 10).
@@ -7455,7 +7458,7 @@ def queued_main(argv):
                 return 0
             why += "; not proved landed (%s)" % proof
         print("FAILED: %s; %s" % (why, "handed back to the queue" if word == "refused" else "not running"))
-        extra = ("--skip-hour",) if word == "refused" and (login_wait(why) or code == "store-unread") else ()
+        extra = ("--skip-hour",) if word == "refused" and login_wait(why) else ()
         if cls:
             extra += ("--cls", cls) + (("--code", code) if code else ())
         if wait_s > 0:
@@ -7483,17 +7486,18 @@ def queued_main(argv):
     sent = bool(f.get("from")) and str(f["from"]).lower() != me
     fresh = time.time() - float(e.get("put_at") or 0) < OWN_FRESH_S   # the put's caller is still at the handover
     pinned = not sent and str(e.get("host") or "").lower() == me
-    wt, code, why = queued_worktree(repo, a.branch, tip, own=not sent and fresh, pinned=pinned, sent=sent,
-                                    origin_held=f.get("origin_has_tip") is True)
+    held_at = {"own": not sent and fresh, "pinned": pinned, "sent": sent, "origin_held": f.get("origin_has_tip") is True}
+    etip = tip   # the entry's tip, which its fix round's word and a vendor build's evidence vouch for
+    tip, (wt, code, why) = claimed_worktree(repo, a.branch, tip, f, held_at, e)
     if not wt:
         wcls = None if code in (2, 5) else ("wait", "worktree-busy") if code == 3 else ("host", "worktree") if code == 4 else (None, None)
         return back("failed" if code in (2, 5) else "refused", why, *(wcls or ()))
-    if fr_judge and not fix_round_claim(wt, a.branch, tip, f):
+    if fr_judge and not fix_round_claim(wt, a.branch, etip, f):
         return back("refused", "the landing switch is off on this Mac (bin/autofinish arm --landings)", "arm", "landings-off")
     if "build_record" in e:
         try:
             import vendorhandover
-            vendorhandover.receive(e["build_record"], wt, a.branch, tip)
+            vendorhandover.receive(e["build_record"], wt, a.branch, etip)
         except ValueError as ex:
             return back("failed", "vendor evidence is invalid (%s)" % ex)
         except OSError as ex:
@@ -7543,6 +7547,7 @@ def queued_main(argv):
         why_session=e.get("by"),   # reporting provenance survives a peer claim; lock ownership remains local
         priority=e.get("priority") if e.get("priority") in ("high", "force") else None, dry=False,
         queue=a.qid, job=label, queue_job_id=e.get("job_id"), queue_lease_n=e.get("lease_n"),
+        queue_entry_tip=etip if etip != tip else None,
         vendor_yard=vendor_ho and f.get("by") == HANDED, sent=sent, sent_from=f["from"] if sent else None,
         road=f.get("road") if f.get("by") == "lander" else None, entry_land_by=f.get("land_by"),
         entry_chain_by=f.get("chain_by") if f.get("by") == "chain" else None,
@@ -7991,6 +7996,43 @@ def worktree_of(repo, branch):
         elif line == "branch refs/heads/" + branch:
             return path
     return None
+
+
+def answered_tip(repo, branch, tip):
+    """Where BRANCH is now, on origin as queued_worktree just fetched it, else here (forge none), when that is the queued TIP
+    plus answer commits alone (answerspast.py: every line outside the answered boxes the same), or None."""
+    for ref in ("refs/remotes/origin/", "refs/heads/"):
+        at = git(repo, "rev-parse", "--verify", "--quiet", ref + branch)
+        if at and at != tip and load_bin("answerspast.py").answers_past(repo, tip, at):
+            return at
+    return None
+
+
+def claimed_worktree(repo, branch, tip, f, held_at, e=None):
+    """(the commit a claim of a finish with rights F at TIP goes at, queued_worktree's answer there): TIP, or where the
+    branch is when that is TIP plus answer commits alone (answer-road-redo S8). A merge yes is for the tip it was given
+    at, and a lander's or a chain's start for the stop it was put for, so those end as before. So does entry E's vendor
+    evidence of a kind judged at the worktree's or origin's own tip (the queue's evidence_rides)."""
+    wt, code, why = got = queued_worktree(repo, branch, tip, **held_at)
+    if f.get("merge") or f.get("by") in ("chain", "lander") or why == gone_branch(branch):
+        return tip, got
+    if wt:
+        if not (held_at["own"] or held_at["pinned"]):
+            return tip, got   # origin was read there, at the tip
+        # taken as this host's own with origin unread, where an answer may be committed on origin alone: the start's
+        # tip gate would end the job for it
+        if quiet_git(repo, "fetch", "-q", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (branch, branch), timeout=60)[0]:
+            return tip, got
+    elif not (code == 5 or (code == 4 and held_at["pinned"])):
+        return tip, got   # 4 for an entry pinned here: its worktree may be ahead of origin by an answer not pushed
+    if e and "build_record" in e and not load_bin("dispatch-queue").evidence_rides(e):
+        return tip, got
+    past = answered_tip(repo, branch, tip)
+    at_past = queued_worktree(repo, branch, past, **held_at) if past else (None, 5, why)
+    if at_past[1] == 5:
+        return tip, got
+    print("== the branch is at %s, the queued tip %s plus answer commits alone: the finish goes on there" % (past[:7], tip[:7]))
+    return past, at_past
 
 
 def queued_worktree(repo, branch, tip, own=False, pinned=False, sent=False, origin_held=False):
@@ -11301,7 +11343,7 @@ def lander_cmd(argv):
     return rc
 
 
-WAKE_CODES = ("stuck-key", "pr-held", "hold-no-record")   # the HANDBACK_CODES whose cause this tool reads (tip-held: origin's)
+WAKE_CODES = ("stuck-key", "pr-held", "hold-no-record")   # the HANDBACK_CODES whose cause this tool reads (tip-held: origin's; the answers' two: the queue's own store)
 
 
 def hold_wake(primary, branch, h, reason=None, row=None):
@@ -12533,13 +12575,15 @@ def yard_try(t, args, hold):
           "pre_size": pre_landing_size(t, t.tip)}
     claim, taken = [], []
     if args.queue:
-        st.update(queue=args.queue, queue_label=args.job)
+        st.update(queue=args.queue, queue_label=args.job, queue_entry_tip=getattr(args, "queue_entry_tip", None))
         claim = ["--label", args.job]
         if getattr(args, "queue_job_id", None):
             st.update(queue_job_id=args.queue_job_id, queue_lease_n=args.queue_lease_n)
             claim += ["--job-id", args.queue_job_id, "--lease-n", str(args.queue_lease_n)]
-        # --keep-slot: a yard has no run record to count, and the /finish it may fall back to needs the claim's slot
-        rc, out, err = queue_word_held(t, "started", args.queue, "--session", sid, "--keep-slot", *claim)
+        # --keep-slot: a yard has no run record to count, and the /finish it may fall back to needs the claim's slot;
+        # --ran-tip: nor a landing record yet, which says where a run past its entry's tip went
+        past = ["--ran-tip", t.tip] if st["queue_entry_tip"] else []
+        rc, out, err = queue_word_held(t, "started", args.queue, "--session", sid, "--keep-slot", *past, *claim)
         if rc in (4, 5):   # it could not tell, or lost the lease to other hosts' writes: no refusal of this host's
             touch_lock(t)
             return hand_back_unread(args.queue, claim, rc, out, err)
@@ -13193,6 +13237,8 @@ def start_here(t, args, prev, by, via):
                         queue=(args.queue, args.job) if args.queue else None)
         if getattr(args, "queue_job_id", None):
             st.update(queue_job_id=args.queue_job_id, queue_lease_n=args.queue_lease_n)
+        if getattr(args, "queue_entry_tip", None):
+            st["queue_entry_tip"] = args.queue_entry_tip
         write_state(t, st)
     except Exception:  # noqa: BLE001  # cq: broad-except re-raises: the hand-over note's reads (handover.facts) raise
         # more than OSError, and every one leaves nothing started: the road, the hold and the answers given back

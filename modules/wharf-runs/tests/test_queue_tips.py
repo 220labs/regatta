@@ -199,6 +199,7 @@ class Tips(unittest.TestCase):
              "tip": "a" * 40, "park": {"tip": "b" * 40}}
         self.assertEqual(self.q.at_tip(e), {})
         self.assertEqual(self.q.at_tip(dict(e, kind="finish")), {self.q.AT_TIP: "a" * 40})
+        self.assertEqual(self.q.at_tip(dict(e, kind="finish", ran_tip="b" * 40)), {self.q.AT_TIP: "b" * 40})
         self.assertEqual(self.q.at_tip(dict(e, kind="finish", tip="abc")), {})
         with patch.object(self.q, "branch_tip", side_effect=OSError("gone")):
             self.assertEqual(self.q.at_tip(e), {})

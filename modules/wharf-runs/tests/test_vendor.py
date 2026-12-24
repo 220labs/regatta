@@ -14897,7 +14897,8 @@ class VendorYardTests(unittest.TestCase):
             stack.enter_context(patch.object(af, "queue_word", side_effect=self.word))
             stack.enter_context(patch.object(af, "self_host", return_value="laptop"))
             stack.enter_context(patch.object(af.common, "autofinish_landings", return_value=True))
-            stack.enter_context(patch.object(af, "queued_worktree", return_value=(str(self.wt), 0, None)))
+            stack.enter_context(patch.object(af, "queued_worktree", side_effect=lambda repo, branch, tip, **kw: (
+                (str(self.wt), 0, None) if tip == self.tip else (None, 5, "origin moved past the queued tip"))))
             stack.enter_context(patch.object(vendorhandover, "receive", side_effect=received))
             stack.enter_context(patch.object(af, "run_main", side_effect=start))
             stack.enter_context(patch.object(af, "landing", return_value=(None, "default", None)))
@@ -14920,6 +14921,20 @@ class VendorYardTests(unittest.TestCase):
             stack.enter_context(patch.object(af, "start_here", side_effect=self.session))
             stack.enter_context(patch.dict(os.environ, DISPATCH_LABEL="yard-job", HANDOVER_OWED=""))
             self.assertEqual(af.queued_main([self.qid, "--repo", str(self.wt), "--branch", self.branch]), 0)
+
+    def test_a_yard_past_its_entrys_tip_says_where_it_went_from_its_start(self):
+        # answer-road-redo S8: the branch moved by answers alone; no landing record stands yet as the yard starts
+        self.entry["tip"], seen = "a" * 40, []
+        self.entry["build_record"] = {"run": {"tip": "a" * 40}}   # evidence that rides: it vouches for the entry's tip
+        tool = self.tool
+
+        def ready(tree, sid, verb, *args):
+            seen.append((self.entry["tip"], self.entry.get("ran_tip")))
+            return tool(tree, sid, verb, *args)
+        with patch.object(self, "tool", side_effect=ready), patch.object(self.af, "answered_tip", return_value=self.tip):
+            self.run_claim()
+        self.assertEqual(self.words, ["mine", "started", "finished"])
+        self.assertEqual(seen[0], ("a" * 40, self.tip))
 
     def test_covered_vendor_claim_launches_without_a_claude_session(self):
         self.run_claim()
