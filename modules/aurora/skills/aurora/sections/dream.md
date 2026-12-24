@@ -3,7 +3,7 @@
 Weekly consolidation: read the week's prompts, memory, bulletin and inbox; propose ONE
 reviewed change to the always-loaded layer (me/, rules/) plus memory clean-up, and a
 mechanism for every correction the owner had to repeat. Was the `/dream` skill until 2026-10-03
-(the layer's docs/record/regatta-2026-10-03.md); `/aurora dream` runs it on its own, `--days N`
+(regatta's docs/record/regatta-2026-10-03.md); `/aurora dream` runs it on its own, `--days N`
 widens the window. `<regatta>`, `<vault>` and the rest: the aurora skill's "Where things are".
 
 **With `--scope <scope>`** this file is not the one: read `sections/evolve-scope.md` beside it
@@ -14,7 +14,8 @@ in the vault's `inbox/upstream/<scope>.md` (knowledge-layers S5, Evolve S5).
 The shape is Anthropic's "dreaming" for Managed Agents (the layer's DESIGN.md F2): read past sessions
 and the current memory, write a *reorganised* version for human approval, never edit the
 live layer directly. Here that means: **this section writes one proposal file and its
-records (step 4: the log line, the bulletin prune), nothing else.** `/embark` walks the owner through it and applies what is approved. Scheduled for Sunday
+records (step 4: the log line, the bulletin prune), nothing else** in the vault or any checkout; the
+only other files are section 3's scratch copies of proposed rule text, in a private `mktemp -d` folder. `/embark` walks the owner through it and applies what is approved. Scheduled for Sunday
 night (DESIGN section 8); safe to run by hand any time.
 
 ## 1. Gather — bounded, in this order
@@ -89,7 +90,42 @@ Then read:
 6. **Ventures.** For each file in `<vault>/ventures/`: which gate is it at, how
    long has it sat there, what does this week's digest say about it?
 
-## 3. Write the proposal — one file, nothing else
+## 3. Write the proposal — one file, nothing else (bar scratch copies outside the vault)
+
+For **every memory file a proposed diff deletes**, run
+`<module>/bin/memory-diff <memory file> <file with proposed text> --destination <destination rule path>`
+before writing the deletion.
+Compare the original memory against the rule text after the proposed promotion: materialise that
+text in a file inside a new folder from `mktemp -d` (memory text is personal, and that folder is its owner's alone; remove it
+after the comparison where the run may) if it is not on disk yet (never under `<vault>` or a checkout:
+the vault's SessionEnd hook commits and pushes whatever it holds), never feed the diff itself to the tool. `--destination`
+names the rule's original logical path (the primary-checkout absolute path for an absolute pointer,
+or its knowledge-root relative path), independent of the scratch or worktree file supplying text.
+For a merge, name the surviving memory's logical path and compare against its proposed text.
+Exit 0 permits a retirement after reading both for
+meaning; a pointer-only memory may retire too. Exit 1 prints each sentence, bullet or heading with content
+words the destination lacks: propose a **trim** keeping all those parts and their needed context,
+with the project's `MEMORY.md` index line kept. Retain unmatched headings as context in the trim.
+If the trim needs the owner's choice, propose keeping
+the whole memory and list every unmatched part for that choice. Exit 2 or a missing tool:
+propose keeping the file and its index line, with the comparison failure listed.
+**No rule replaces it** (stale, contradicted, or about work that is over): there is no destination to
+compare with, so the whole memory is unmatched. List every sentence, bullet and heading of it, with the reason to
+retire it, and ask; the owner's approval (A, or B with a note) of an item that lists those parts deletes the file and its index
+line. Until then the file stays.
+Do not silently delete any unmatched material. Dates, numbers and exemptions count as content;
+word presence alone does not prove the rule means the same thing. `/embark` repeats this check
+against the approved text, since it may differ from this proposal.
+
+Record each comparison in "Memory clean-up": memory and destination links, exit code, each
+unmatched part on its own bullet as memory-diff prints it (a heading's `#` markers stripped, never
+a raw heading: one would end the section early and leave the parts after it out of the vault's hold), and the proposed `retire / trim / merge / move-to-rules`
+outcome (or `keep — comparison unavailable`; with no destination, `retire — no rule replaces it`, every part listed).
+Every listed part opens with its `<path>:<line>:`, those of a memory no rule replaces included, never with its own
+text: a bullet opening `D2 —` reads as a second D2, and `keel parse` refuses the dream. A D-item approving this clean-up must name
+"Memory clean-up" in quotes so the sitting's memo copies the results under that item, and carries
+`Vault only: yes`: memory is the vault's own, and its quoted sentences may be personal or a
+household's, which regatta's view of the memo never holds for this section.
 
 `<vault>/dreams/<yyyy-mm-dd>.md`:
 
@@ -110,7 +146,7 @@ archived by the session-start hook (coding-on-workflow D4–D6, 2026-09-26)>
 
 ## Branches
 <per repo, from `repos --branches`: launched — count and the proof each rests on; **launched but
-not finished** — its own list: each branch whose docs on main still hold open items (the
+not finished** — its own list: each branch whose own added open items are still open on main (the
 "open items: docs/x.md (N)" suffix), with the files, so the owner decides whether the work is done
 or only merged; probably launched — the hint each rests on, with its `pickup review` line: the owner's
 call, pick up or `pickup archive --confirmed`, which no agent runs; not on main — the count and
@@ -142,7 +178,8 @@ the classifier archived this week>
 <one block per correction: quotes, sessions, the mechanism, where it would live, effort>
 
 ## Memory clean-up
-<per project: merge / retire / move-to-rules, one line each>
+<per project: merge / retire / trim / move-to-rules; each deleted memory's comparison, destination,
+exit code and every unmatched part, kept in the file with its index line or listed for the owner>
 
 ## Inbox
 <item → destination>
@@ -168,7 +205,7 @@ The sitting's memo is built from this file by code (aurora's `bin/embark-memo`, 
 `weekly-run` after the sextant), so three things are read as written:
 - A section an item rests on is named in the item in quotes ("D1's diff"), or in its title
   ("Memory clean-up"): the memo copies that section under the item, which then carries its own
-  context. A diff stays in its own `###` section, never in the item: a fence ends a keel item.
+  context ("Memory clean-up" in the vault's copy only: regatta's view counts it instead). A diff stays in its own `###` section, never in the item: a fence ends a keel item.
 - An item about a venture or the household links its `ventures/` file or says `Vault only: yes`:
   the memo, in regatta, leaves it out with a one-line pointer, and it is answered here.
 - Numbers cells read `<now> (<last week>)` where they compare: the memo adds the arrow.
@@ -184,7 +221,7 @@ it must include the cut that pays for it.
 - Commit: `<regatta> knowledge-commit <vault-name> -m "Dream: <date>"`. Everything
   the dream writes is a vault record (`dreams/`, `log.md`, `bulletin.md`), written
   in place in the primary; the straight form commits only records and names anything else it
-  left (the layer's docs/record/personal-on-workflow-2026-09-29.md). A proposal that changes `me/` is applied by
+  left (docs/record/personal-on-workflow-2026-09-29.md). A proposal that changes `me/` is applied by
   `/embark`, through a reviewed PR — never here.
 
 ## 5. Report

@@ -1,0 +1,166 @@
+"""comms_switch — which list a rig reads: the switch record in a unit's book file, and this host's memory of it.
+
+`commslib.rig_source` is the one caller of `source`: it finds the unit's book file and hands `source` a reader of it.
+A unit is one list: the public one, or one confidential scope's. The memory keeps a lost book from bringing
+an outdated old list back; it names a scope by a digest alone. A memory whose folder does not read may hold any
+list, so it refuses them all, on a host that never switched one too. Stdlib only, Python 3.9+.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+from typing import Any, Callable, Mapping, NamedTuple
+
+import comms_state
+from comms_state import PUBLIC, Refused
+
+RIGS = ("imessage", "telegram")
+MEMORY_REL = Path("comms") / "on-book.json"
+LOCK_REL = Path("comms") / ".on-book.lock"
+OLD, BOOK, REFUSE = "old", "book", "refuse"
+_NONE, _UNREAD, _LEGACY, _BOOK, _OTHER = "none", "unread", "legacy", "book", "other"
+
+# A unit's book file as `(object, None)`, `(None, the reason in full)` or, with no file, `(None, None)`.
+Reader = Callable[[], "tuple[Mapping[str, Any] | None, str | None]"]
+
+
+class Source(NamedTuple):
+    """`answer` is `old`, `book` or `refuse`; `why` says what is wrong. It names no scope or chat,
+    and no path but the memory's own."""
+
+    answer: str
+    why: str | None = None
+
+
+def memory_key(unit: str) -> str:
+    if unit == PUBLIC:
+        return PUBLIC
+    return hashlib.sha256(unit.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def _valid_record(rec: object) -> bool:
+    if not isinstance(rec, dict) or type(rec.get("v")) is not int or rec["v"] != 1:
+        return False
+    applied = rec.get("applied", {})
+    return rec.get("source") in (_BOOK, _LEGACY) and isinstance(applied, dict) and all(
+        type(n) is int and n > 0 for n in applied.values())
+
+
+def _record(read: Reader, rig: str) -> tuple[str, str | None]:
+    data, err = read()
+    if err is not None:
+        return _UNREAD, err
+    if data is None or "switched" not in data:
+        return _NONE, None
+    switched = data["switched"]
+    if isinstance(switched, dict) and rig not in switched:
+        return _NONE, None
+    rec = switched[rig] if isinstance(switched, dict) else None
+    if not _valid_record(rec):
+        return _OTHER, "the book's switch record is not one this comms reads"
+    return str(rec["source"]), None
+
+
+def on_book(data: Mapping[str, Any] | None, rig: str) -> bool:
+    """Whether a unit's book file, as already read, records the rig's list on the book."""
+    return _record(lambda: (data, None), rig)[0] == _BOOK
+
+
+def _read_memory(cfg: Path) -> dict[str, Any]:
+    """The memory, empty when there is none; Refused when it is there and does not read."""
+    path = cfg / MEMORY_REL
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        if comms_state.anchor_unreadable(path.parent):
+            raise Refused("comms/on-book.json cannot be accessed (its folder does not read)")
+        return {"v": 1}
+    except OSError as e:
+        raise Refused("comms/on-book.json cannot be accessed (%s)" % (e.strerror or type(e).__name__))
+    ok, err = comms_state.is_plain_0600(path)
+    if not ok and not (err or "").startswith("mode "):  # a loose mode still reads; the next write mends it
+        raise Refused("comms/on-book.json %s" % (err or "went away"))
+    try:
+        mem = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        raise Refused("comms/on-book.json does not read")
+    if not isinstance(mem, dict) or type(mem.get("v")) is not int or mem["v"] != 1 or not all(
+            isinstance(mem.get(r, []), list) and all(isinstance(k, str) for k in mem.get(r, [])) for r in RIGS):
+        raise Refused("comms/on-book.json does not read")
+    return mem
+
+
+def _unremembered(state: str, why: str | None, fault: str) -> Source:
+    """The answer when the memory cannot be read or written: `legacy` opens the old list whatever the memory
+    holds; for any other record, a memory that does not read may hold this unit."""
+    return Source(OLD if state == _LEGACY else REFUSE, "; ".join(w for w in (why, fault) if w))
+
+
+def _unwritten(state: str, why: str | None, e: Exception) -> Source:
+    fault = str(e).replace("refused: ", "", 1) if isinstance(e, Refused) else (
+        getattr(e, "strerror", None) or type(e).__name__)
+    return _unremembered(state, why, "comms/on-book.json cannot be written (%s)" % fault)
+
+
+def _answer(state: str, why: str | None, seen: bool) -> Source:
+    if state == _OTHER:
+        return Source(REFUSE, why)
+    if state == _BOOK:
+        return Source(BOOK)
+    if state == _LEGACY:
+        return Source(OLD)
+    if seen:
+        return Source(REFUSE, "this list is on the book, and %s" % (why or "the book holds no record of it"))
+    return Source(OLD, why)
+
+
+def _settle(cfg: Path, rig: str, key: str, read: Reader, first: str) -> Source:
+    """Bring the memory in line with the record, judged again under the lock, and answer by that later reading.
+
+    `first` is what the caller read before it waited: a `book` that is gone or torn by now was seen all the same."""
+    with comms_state.file_lock(cfg / LOCK_REL):
+        state, why = _record(read, rig)
+        try:
+            mem = _read_memory(cfg)
+        except Refused as e:
+            return _unremembered(state, why, str(e))
+        try:
+            units = set(mem.get(rig, []))
+            seen = key in units
+
+            def save(rows: set[str]) -> None:
+                mem[rig] = sorted(rows)
+                comms_state.write_atomic_0600(cfg / MEMORY_REL, json.dumps(mem, indent=2) + "\n")
+
+            if state == _LEGACY and seen:
+                save(units - {key})
+                # A call that met the list on the book again may have trusted the row just cleared.
+                state, why = _record(read, rig)
+                if state != _LEGACY:
+                    save(units)
+            elif not seen and state != _LEGACY and _BOOK in (state, first):
+                save(units | {key})
+                seen = True
+        except (Refused, OSError) as e:
+            return _unwritten(state, why, e)
+        return _answer(state, why, seen)
+
+
+def source(cfg: Path, rig: str, unit: str, read: Reader) -> Source:
+    """The switch table. The memory is written before `book` is answered; a list never switched writes nothing."""
+    key = memory_key(unit)
+    state, why = _record(read, rig)
+    try:
+        seen = key in _read_memory(cfg).get(rig, [])
+    except Refused as e:
+        return _unremembered(state, why, str(e))
+    if seen and state in (_NONE, _UNREAD):  # read before another call's switch, the memory after it: look again
+        state, why = _record(read, rig)
+    if (state == _BOOK and not seen) or (state == _LEGACY and seen):
+        try:
+            return _settle(cfg, rig, key, read, state)
+        except (Refused, OSError) as e:  # the lock itself
+            return _unwritten(state, why, e)
+    return _answer(state, why, seen)

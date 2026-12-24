@@ -1,0 +1,29 @@
+# Changelog — imessage-rig
+
+## Unreleased
+
+- The view (imessage-book-split S4): `chats` and `read` ask `comms` where each list is. One on the contact book lists and
+  hides a chat by its key alone, hides the other chats of the same Contacts card too, and shows its contact's name; one that
+  cannot be read there refuses, and its old file never stands in. `allow` and `disallow` refuse a list on the book for now.
+  No verb moves a list, so nothing changes on a Mac where none was moved but one `owed` line in `check` for a book file that
+  does not read; where the `comms` folder of the config dir cannot be read, every verb but `check` refuses, since it may
+  hold the memory of a moved list.
+
+- Keys (imessage-book-split S3): with `comms` loaded, every chat carries its key on the contact book and the Contacts cards
+  its handle is on, in memory only; no list is read from the book yet. Without `comms` the rig works as before, except on a Mac
+  that has seen an iMessage list on the book, or whose record of that does not read: there every verb but `check` refuses. The
+  header now says that a person's key on the book is a digest of the number, which can be guessed.
+
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
+
+- code-quality S6: `lib/find_core.py` is `modules/regatta/templates/find_core.py` byte-for-byte (the core's parity case).
+- `read` (S8): `bin/imessage-rig read --chat NAME|#N|self` with `--last`, `--since`, `--all`
+  (tapbacks and group events) and `--json`, decoding `text` and `attributedBody` via
+  a sibling 220 Labs tool's `body_of` under its MIT notice (dropping `U+FFFC` and matched LRO+PDF pairs while
+  keeping emoji joiners), printing messages as one-line data under R6's non-instruction header,
+  showing unnamed group senders as `(number hidden)`, and enforcing `Lists`' read rules.
+- First release (S2): `modules/imessage-rig/` with `check`, `chats` (`--unlisted`, `--match`), `allow`
+  and `disallow` over a read-only Messages store (`chat.db`, column map under that tool's MIT
+  notice) and Contacts store (`AddressBook-v22.abcddb`), scoped by the core's registry (`Caller`
+  and `Lists` with shared `public` entries and confidential `.regatta/imessage-rig.json` anchor
+  lists). No phone number, e-mail address or chat guid is ever printed or stored in a list.

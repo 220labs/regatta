@@ -78,9 +78,11 @@ v1.4.227) on 2026-10-17, checked again against the installed 1.4.229 bundle on 2
   picks one login per app, not per repo — but the account guard's, on every prompt, before any
   model call (tenancy: an Orca login no row names is no tenant's). A repo sits in one scope's group only: an Orca repo is in
   one group, where a VS Code scope file lists it in every window.
-- **Pairing goes one way**: the Mac at the keyboard drives the always-on one's Orca, never the
-  reverse — work flows to the server, and a link back would fail whenever the laptop sleeps.
-  PAIRS and each node folder's orca-pair declare it, and `check` expects exactly those.
+- **Pairing goes where PAIRS says**: first one way, the Mac at the keyboard driving the always-on
+  one's Orca (work flows to the server); since 2026-11-15 the owner's overlay pairs both Macs both
+  ways, so the always-on Mac's kick has an orca road to the laptop (a link to a sleeping laptop
+  fails, and the kick logs it). PAIRS and each node folder's orca-pair declare it, and `check`
+  expects exactly those.
 - **Worktrees**: Orca's default base is origin/HEAD and its default home ~/orca/workspaces; the
   workflow starts a branch from local `main` inside <repo>/.claude/worktrees/, where the
   checkpoint hook, the locks and sync.py look. `worktreeBasePath` places `<base>/<name>` only while
@@ -119,6 +121,7 @@ import tempfile
 import time
 import urllib.parse
 import uuid
+import xml.parsers.expat
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -804,7 +807,8 @@ def serve_agent():
         try:
             with open(path, "rb") as f:
                 pl = plistlib.load(f)
-        except Exception:
+        except (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError,
+                xml.parsers.expat.ExpatError):
             continue
         args = " ".join(str(a) for a in pl.get("ProgramArguments") or [pl.get("Program") or ""])
         if "orca" in args.lower() and re.search(r"(^|\s)(--)?serve(\s|$)", args) and pl.get("Label"):

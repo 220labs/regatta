@@ -3,7 +3,7 @@
 # HOME, config dir, registry and vault, every name made up. `node` is confidential (anchor
 # node-knowledge, repo `sec`, its word list naming PLUMWORD), `pub` open (anchor pub-knowledge, repo
 # `open`), `bare` an anchor with no `records` (none needed: a pull request lands the dream), `np` one
-# whose in_place lacks dreams/, `ghost` an anchor not cloned. where says what
+# whose in_place lacks dreams/, `ne` one that has dreams/ but not evolve/ (evolve where refuses it), `sealq` its confidential twin, `ghost` an anchor not cloned. where says what
 # the pass reads and when it may not run; check holds a confidential scope's repos, paths and words;
 # record (Evolve S2) puts the dream on the anchor's records branch, pushed with a ready pull request
 # (SCOPE_PASS_PR stands in for GitHub), and the draft — its heading made
@@ -12,10 +12,12 @@
 # says which; weekly-run --scope runs it with a stand-in session. No network, no `claude`, no real
 # repo touched (knowledge-commit and account are stand-ins).
 #   bash modules/aurora/tests/scope-pass.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 S="$D/bin/scope-pass"; W="$D/bin/weekly-run"
-T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+T="$(mktemp -d)" && [ -n "$T" ] && T="$(cd "$T" && pwd -P)" || exit 2
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT; [ -n "${KEEP:-}" ] && echo "scratch $T"
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ATLAS[A-Za-z0-9_]*\)=.*/\1/p; s/^\(WEEKLY[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 export HOME="$T/u" REGATTA_CONFIG="$T/config" ACCOUNTS_FILE="$T/no-accounts.json" CLAUDE_REPOS_JSON="$T/repos.json" \
@@ -23,23 +25,27 @@ export HOME="$T/u" REGATTA_CONFIG="$T/config" ACCOUNTS_FILE="$T/no-accounts.json
        GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 unset AURORA_SECTIONS AURORA_TODAY AURORA_HOUR
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
+  broke check "$@" && { fails=$((fails+1)); return; }
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
 P="$T/u/projects"; V="$T/vault"; day=$(date +%F)
-mkdir -p "$REGATTA_CONFIG/atlas" "$REGATTA_CONFIG/aurora" "$P/sec/docs" "$P/open" "$T/u/.claude/projects"
+mkdir -p "$(cfg_own atlas)" "$(cfg_own aurora)" "$P/sec/docs" "$P/open" "$T/u/.claude/projects"
 # the weekly jobs run on this host (weekly-run's host rule: aurora/host; no scope here names a yard)
-python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$D/../regatta/hooks" > "$REGATTA_CONFIG/aurora/host"
-printf 'vlt\n%s\n' "$V" > "$REGATTA_CONFIG/atlas/vault"
+python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$D/../regatta/hooks" > "$(cfg_own aurora/host)"
+printf 'vlt\n%s\n' "$V" > "$(cfg_own atlas/vault)"
 newrepo() {  # newrepo <dir> <in_place json or ""> [records json] — a git repo on main, its workflow committed
   mkdir -p "$1"; git -C "$1" init -q -b main
   [ -n "$2" ] && { mkdir -p "$1/.claude"; printf '{"checkpoint": true, "main": "main", "in_place": %s, "records": %s}\n' "$2" "${3:-[]}" > "$1/.claude/workflow.json"; }
   git -C "$1" add -A; git -C "$1" commit -q --allow-empty -m init
 }
 newrepo "$V" '["inbox/", "dreams/", "log.md"]'
-newrepo "$P/node-knowledge" '["memory/", "dreams/"]' '["dreams/"]'
+newrepo "$P/node-knowledge" '["memory/", "dreams/", "evolve/"]' '["dreams/"]'
 newrepo "$P/pub-knowledge" ""
-newrepo "$P/bare-anchor" '["memory/", "dreams/"]'
+newrepo "$P/bare-anchor" '["memory/", "dreams/", "evolve/"]'
+newrepo "$P/ne-knowledge" '["memory/", "dreams/"]'
+newrepo "$P/sealq-knowledge" '["memory/", "dreams/"]'
 newrepo "$P/nw-knowledge" '["dreams/"]' '["dreams/"]'
 newrepo "$P/np-knowledge" '["memory/"]' '["dreams/"]'
 host=$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$D/../regatta/hooks")
@@ -52,14 +58,17 @@ unrecord() {  # unrecord <anchor> — today's records branch gone, here and on i
 mkdir -p "$P/node-knowledge/memory/sec" "$P/node-knowledge/dreams" "$P/pub-knowledge/dreams" "$V/memory/open"
 printf '# the node'"'"'s own names; `node` too, which the scope'"'"'s own name overrides\nPLUMWORD\nnode\nPlum Orchard\nre:TKT-[0-9]+  # every ticket id\n\n' > "$P/node-knowledge/.claude/words.txt"
 git -C "$P/node-knowledge" add -A; git -C "$P/node-knowledge" commit -qm words
+printf 'SEALWORD\n' > "$P/sealq-knowledge/.claude/words.txt"; git -C "$P/sealq-knowledge" add -A; git -C "$P/sealq-knowledge" commit -qm words
 cat > "$CLAUDE_REPOS_JSON" <<'EOF'
-{"repos": {"node-knowledge": {}, "sec": {}, "pub-knowledge": {}, "open": {}, "bare-anchor": {}, "ghost-knowledge": {}, "nw-knowledge": {}, "np-knowledge": {}},
+{"repos": {"node-knowledge": {}, "sec": {}, "pub-knowledge": {}, "open": {}, "bare-anchor": {}, "ghost-knowledge": {}, "nw-knowledge": {}, "np-knowledge": {}, "ne-knowledge": {}, "sealq-knowledge": {}},
  "scopes": {"node": {"file": "n", "repos": ["node-knowledge", "sec"], "confidential": true},
             "pub": {"file": "p", "repos": ["pub-knowledge", "open"]},
             "bare": {"file": "b", "repos": ["bare-anchor"]},
             "ghost": {"file": "g", "repos": ["ghost-knowledge"]},
             "nw": {"file": "w", "repos": ["nw-knowledge"], "confidential": true},
             "np": {"file": "q", "repos": ["np-knowledge"]},
+            "ne": {"file": "e", "repos": ["ne-knowledge"]},
+            "sealq": {"file": "z", "repos": ["sealq-knowledge"], "confidential": true},
             "globby": {"file": "x", "repos": ["sec*"], "confidential": true},
             "seat": {"file": "s", "repos": ["node-knowledge"], "confidential": true, "login": "seat-login"}}}
 EOF
@@ -96,6 +105,7 @@ check "$(wh pub confidential) $(wh pub memory) $(wh pub words) $(wh pub login)" 
 check "$(wh pub ready)" "yes" "  no workflow.json in the anchor: nothing denies the record"
 "$S" where bare >/dev/null 2>&1; check "$? $(wh bare ready)" "0 yes" "an anchor with no records list: ready (a pull request lands the dream, not autofinish)"
 "$S" where np >/dev/null 2>&1; check "$? $(wh np ready | grep -c 'dreams/ is not in np-knowledge.s in_place')" "1 1" "an anchor whose in_place lacks dreams/: not ready (the session's draft would be denied in the checkout)"
+"$S" where ne >/dev/null 2>&1; check "$? $(wh ne ready)" "0 yes" "an anchor with dreams/ but not evolve/: scope-pass's own rule passes it (evolve's refusal is weekly-run's to ask)"
 check "$(wh np ready | grep -c 'add "dreams/" to its "in_place" list on a claude/\* branch')" 1 "  naming the exact edit, not only a command that reports ok on an existing anchor"
 check "$(wh node records-branch)" "$rb" "  the records branch: claude/<host>/<day>-scope-pass, no term of the scope"
 check "$(wh ghost ready | grep -c 'not cloned here')" 1 "an anchor not cloned here: not ready"
@@ -109,10 +119,18 @@ ck() { printf '%s\n' "$1" > "$f"; "$S" check node "$f" > "$T/ck.out" 2>&1; echo 
 check "$(ck 'U1. A hook beats a third line of prose — rules/engineering.md')" "0 " "a generalised line: clean"
 check "$(ck 'Learned in the node scope, three sessions')" "0 " "  the scope's name alone is allowed (the file carries it), even where its word list holds it"
 check "$(ck 'Seen in sec twice')" "1 repo " "a member repo by name: held"
-check "$(ck 'see node-knowledge/docs/x.md')" "1 repo " "  the anchor by name"
+check "$(ck 'see node-knowledge/docs/x.md')" "1 path repo " "  the anchor by name, and a path of it"
 check "$(ck 'insecure secrets')" "0 " "  a repo name inside a longer word is not a hit (word edges)"
 check "$(ck "read $P/sec/docs/a.md")" "1 path repo " "a path of the scope's: held"
 t='~'; check "$(ck "read $t/projects/sec/docs/a.md")" "1 path repo " "  its ~ form"
+# a tilde before a digit is an approximate number, and a ~word with no such login no home: neither is a path,
+# even from a cwd in the scope's checkout, which realpath would resolve a relative word against (seed-from-scope)
+check "$(cd "$P/sec" && ck "about line ${t}3820, and ${t}40 lines after")" "0 " "  a tilde before a digit (about a number): no path, from a cwd in the scope"
+check "$(cd "$P/sec" && ck "see ${t}acct-a/notes and ${t}acct-zz")" "0 " "  a ~word with no home folder behind it: no path either"
+check "$(cd "$P/sec" && ck "read $t/projects/sec/docs/a.md")" "1 path repo " "  while a real ~/ path of the scope's still is"
+check "$(cd "$T" && ck "in ${t}acct-a/.claude/projects/$(printf %s "$P/sec" | sed 's/[^A-Za-z0-9]/-/g')--claude-worktrees-gone/a.jsonl" | sed 's/repo //')$(grep -c ": names path ${t}acct-a/" "$T/ck.out")" "1 path 1" \
+  "  and a ~word path holding the scope's slug is matched by its parts, never against the cwd (round 1's item 10)"
+check "$(printf 'see ~a\000b here\n' > "$f"; "$S" check node "$f" > /dev/null 2> "$T/err"; echo "$? $(grep -c Traceback "$T/err")")" "0 0" "  a NUL after a tilde: no traceback (round 1's item 11)"
 check "$(ck "in $T/u/.claude/projects/$(printf %s "$P/sec" | sed 's/[^A-Za-z0-9]/-/g')--claude-worktrees-gone/a.jsonl")" "1 path repo " \
   "  a login's project folder of a removed worktree (its slug names the repo too)"
 check "$(ck 'the plumword client')" "1 word " "a word of the node's list, case-blind: held"
@@ -220,6 +238,107 @@ printf 'sec and PLUMWORD\n' > "$f"; "$S" check pub "$f" > /dev/null; check $? 0 
 head -c 40 "$CLAUDE_REPOS_JSON" > "$T/torn.json"
 CLAUDE_REPOS_JSON="$T/torn.json" "$S" check node "$f" > /dev/null 2>&1; check $? 2 "a torn registry: exit 2, never a pass"
 "$S" check nw "$f" > /dev/null 2> "$T/err"; check "$? $(grep -c 'no .claude/words.txt' "$T/err")" "2 1" "a confidential scope with no word list: exit 2 — a scan without its names would pass them"
+"$S" check nw "$f" --json > "$T/nw.json" 2> /dev/null
+check "$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v["scan"], v["code"])' "$T/nw.json")" "error no-words" \
+  "  its --json says so by a code, which a caller tests in place of the text"
+
+echo "check — a path written out from a repo's name (names-open S7)"
+# A registry of its own: `sec` with its GitHub name, a repo whose GitHub name is not its key, one whose slug re-spells
+# its key, one that shares the scope's name. Names are terms still, so a row asserts the hit's kind, never the exit.
+forms="$T/forms.json"
+h=/home   # apart from the login: the publish gate reads the two together as a machine's path
+python3 - "$CLAUDE_REPOS_JSON" "$forms" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["repos"].update({"sec": {"github": "acme/sec"}, "kit-local": {"github": "https://GitHub.com/pkg/kit.git"}, "my_app": {}, "node": {}})
+d["scopes"]["node"]["repos"] += ["kit-local", "my_app", "node"]
+json.dump(d, open(sys.argv[2], "w"))
+PY
+rows() {  # rows <kind> <line…> — one check over all the lines: `all`, `none`, the lines on each side, or `no scan`
+  local kind=$1; shift
+  printf '%s\n' "$@" > "$f"; CLAUDE_REPOS_JSON="$forms" "$S" check node "$f" > "$T/rows.out" 2>&1
+  python3 - "$T/rows.out" "$kind" "$@" <<'PY'
+import re, sys
+rows, out = sys.argv[3:], open(sys.argv[1]).read()
+hit = {int(n) for n in re.findall(r"^.*?:(\d+): names %s " % sys.argv[2], out, re.M)}
+held, clear = [r for i, r in enumerate(rows, 1) if i in hit], [r for i, r in enumerate(rows, 1) if i not in hit]
+ran = re.search(r"^clean: |^\d+ line\(s\) of .* name confidential scope", out, re.M) and "Traceback" not in out
+print("no scan" if not ran else "all" if not clear else "none" if not held else "held: %s; not: %s" % (held, clear))
+PY
+}
+check "$(rows path 'sec\client-plan' 'sec&#47;docs/plan.md' '<code>sec</code>/docs/client-plan.md' 'sec</b>/docs/plan.md')" all \
+  "a separator escaped or a tag inside the path: held as a path"
+check "$(rows path 'moved from node-knowledge -> sec docs/client-plan.md' "node-knowledge's sec docs/client-plan.md" '`node-knowledge` `sec` docs/plan.md' \
+  '**sec**: sec docs/plan.md' "sec: sec's docs/client-plan.md" 'node-knowledge sec docs/plan.md' '[sec](https://github.com/acme/sec) docs/plan.md' \
+  '[sec](https://github.com/acme/sec): docs/plan.md' 'sec         docs/client-plan.md' '| sec | docs/client-plan.md |' '[sec](<docs/client-plan.md>)' \
+  'sec, docs/client-plan.md')" none "  a path only beside the name: no path hit (the listing's and the judge's; the name alone holds it here)"
+check "$(rows path 'node-knowledge/docs/x.md' '../sec/docs/a.md' '/srv/x/projects/sec/docs/a.md' 'https://github.com/acme/sec/blob/main/docs/a.md' \
+  'sec:docs/a.md' 'sec@main:docs/a.md' 'acme/sec:docs/a.md' 'sec:README.md' 'sec@main:Makefile' 'sec:claude/x/2026-11-01-retry:docs/a.md' \
+  '`sec`/docs/plan.md' '**sec**/docs/plan.md' '_sec_/docs/plan.md' '"sec"/docs/plan.md' '`sec`:docs/plan.md' 'sec.git/docs/plan.md' 'sec%2Fdocs%2Fplan.md' \
+  'sec/%28draft%29.md' '<a href="https://github.com/acme/sec/blob/main/docs/plan.md">it</a>' 'x?to=acme/sec/pull/1&at=sec/docs/plan.md' \
+  'https://github.com/acme/sec/tree/claude/x/2026-11-01-retry/docs/plan.md' '-srv-x-projects-sec--claude-worktrees-a/1.jsonl' \
+  '_sec/docs/plan.md_' '__sec__/docs/plan.md' '_sec:docs/plan.md_' '_sec/docs/plan.md holds it_' '-sec/docs/plan.md' '...sec/docs/plan.md' 'sec/wiki' \
+  '{"url":"https:\/\/github.com\/acme\/sec\/blob\/main\/docs\/plan.md"}' 's/sec\/docs\/plan.md/x/' '"changes:\n\tsec/docs/plan.md"' \
+  '-srv-x-projects-ſec/1.jsonl' 'claude/x/2026-11-01-retry:sec/docs/plan.md' '--srv-x-projects-sec/1.jsonl' '_sec/src/__init__.py_' '${DIR:-sec/docs/plan.md}' \
+  'sec:R&D/plan.md' 'sec:notes–v2.md' 'https://github.com/acme/sec/tree/Q&A/docs/plan.md' 'https://github.com/acme/sec/compare/a...b→sec/docs/plan.md' \
+  '{"t":"\"sec\"/docs/plan.md"}' 'sec\a\plan.md' 'sec\документы\план.md' 'src/github.com/acme/sec/tree/plan.md' 'docs/claude/sec/2026-12-23-client/plan.md' \
+  'docs/claude/sec/2026-12-23-client-plan.md' 'sec@main:2026' '«sec»/docs/plan.md')" all \
+  "  the name and a slash or a colon, a GitHub file page, a transcript's slug, marks read through: held"
+check "$(rows path 'https://github.com/acme/sec/pull/12, sec/node-knowledge, sec/ and sec.' 'https://github.com/acme/sec/pull/12/files#r1' \
+  'https://github.com/acme/sec/#readme' 'https://github.com/acme/sec/tree/main' 'sec/claude/h1/2026-12-15-topic, sec/commit/0a1b2c3d' 'git''@github.com:acme/sec.git' \
+  'on sec:claude/x/2026-11-01-retry, sec:retry, **sec:** a retry, sec: docs' 'sec:https://github.com/acme/sec' 'https://github.com/acme/sec/issues' \
+  'https://github.com/acme/sec/releases/tag/v1' 'https://github.com/acme/sec/compare/main...x' 'https://github.com/acme/sec/tree/v1.2' \
+  'https://github.com/acme/sec/pull/12—merged' 'https://ci.test/?pr=https://github.com/acme/sec/pull/12&x=1' 'sec:1.2.3' 'sec@192.0.2.1:8080' \
+  'Branch: claude/sec/2026-12-23-topic' '{"b":"see \"https://github.com/acme/sec/pull/12\""}' 'run it --with-sec')" none \
+  "  its address, a pull request, a branch, a commit, another of its names: names, no path"
+check "$(rows path '“...sec/docs/plan.md”' 'a|-sec/docs/plan.md|' '<!--sec/docs/plan.md-->' '-`sec`/docs/plan.md' '-<b>sec</b>/docs/plan.md' \
+  'sec:docs/plan.md→https://x.test/1' 'acme/sec@main:docs/plan.md=https://x.test' 'sec:docs/' '--Volumes-w-projects-sec/1.jsonl' \
+  '{"t":"see \u201csec/docs/plan.md\u201d"}' 'sec\@types\index.d.ts' 'sec:C#/plan.md' 'sec/#inbox/plan.md' 'sec/node-knowledge—client-merger.md' \
+  'sec/node-knowledge+notes.md' 'sec/+page.svelte' 'sec/.git' 'sec/claude/notes/2026-12-15-client-plan.md' 'sec:2026/plan.md' 'sec:/docs/plan.md' \
+  'sec/issues/12+client-merger.md' 'docs/claude/sec/2026-12-23-R&D-plan.md' 'acme/sec@main:/data/clients.csv' 'sec/+page.svelte:42' 'sec/+Client-Merger' \
+  '{"path":"sec\\\u0434\u043e\u043a\\plan.md"}' 'sec\u0026#47;docs/plan.md' 'sec/claude/notes/2026-12-15-client.sqlite' \
+  'sec/\ud83d\ude80-plan.md' 'sec/\u200bplan.md' '{"u":"https://x.test","p":"sec\notes\plan.md"}' '-home-sec-projects-sec/1.jsonl' '-home-my-app/1.jsonl' \
+  '-Users-x-home-sec-docs/1.jsonl' 'sec/pull/12%20notes.md' 'sec/%1Bcdocs' \
+  'sec/pull/12，notes.md' 'sec:2026-12-24-notes.md' 'sec@sha256:docs/a.md' 'sec/pulls/12/notes.md' 'vscode://file/C:/src/sec\reports\q3.md' '_sec/docs/_draft.md_' \
+  'sec/claude/h1/2026-12-24-names~2/docs/a.md' "$h/sec/docs/plan.md" "$h/sec/projects/sec/docs/a.md" 'sec:/bin/x.sh')" all \
+  "  the same with a mark, a lead, an address, a hash or another name around it: held"
+check "$(rows path 'https://github.com/acme/sec/pull/12'\''s diff' 'sec/commit/0a1b2c3d’s message' 'https://github.com/acme/sec/pull/12<br>merged' \
+  '`https://github.com/acme/sec/pull/12`merged' '**claude/sec/2026-12-23-topic**' 'main...claude/sec/2026-12-23-topic' 'claude/sec/2026-12-23-topic—done' \
+  '_github.com/acme/sec/pulls_' 'https://github.com/acme/sec/compare/main...claude%2Fh1%2F2026-12-15-x+y' 'https://github.com/acme/sec/&x=1' \
+  'https://github.com/acme/sec/pull/12→merged' 'https://github.com/acme/sec/pull/12%29' 'https://github.com/acme/sec/pull/12#a/b' \
+  'https://github.com/acme/sec/commit/0a1b2c3d..0a1b2c3e' 'http://sec:8080/health' 'sec:/etc/hosts' 'sec:~acct-a/.claude/x.json' 'sec:done→https://x.test' \
+  'sec/pull/12→https://x.test' '-no-sec' '{name}-my-sec/docs/plan.md' '${NAME}-dev-sec' '-Users-x-projects-open--claude-worktrees-starter-sec/1.jsonl' \
+  "Anna's-sec/docs/a.md" 'sec\$HOME' 'https://github.com/acme/sec/#/route' 'https://github.com/acme/sec/pull/12/#a/b' 'docker run -v sec:/data x' \
+  '{"b":"see https://github.com/acme/sec/pull/12.\nThen"}' '{"b":"https://github.com/acme/sec/issues\r\nThen"}' 'claude/sec/2026-12-23-topic\nNext' \
+  'acme/sec/pull/12\n' 'https://github.com/acme/sec/pull/12%20ok' 'https://github.com/acme/sec/pull/12…ok' 'https://github.com/acme/sec/pull/12。' \
+  'see:github.com/acme/sec/issues' '-home-sec-projects-open/1.jsonl' '-Users-sec-projects-open/1.jsonl' \
+  'https://github.com/acme/sec/pull/12，x' 'https://github.com/acme/sec/pull/12（merged）' 'https://github.com/acme/sec/pull/12\' 'ghcr.io/acme/sec@sha256:0a1b2c3d4e5f' \
+  '{"dependencies":{"sec":"^1.2.3"}}' 'sec:0.35s' '{"sec":"2026-12-24T10:00:00.123Z"}' 'gh api repos/acme/sec/pulls/12' 'https://api.github.com/repos/acme/sec/pulls' \
+  '{"b":"https:\/\/github.com\/acme\/sec\/pull\/12\nThen"}' '_sec/docs/__init__.py' 'sec_/docs/a.md' 'claude/sec/2026-12-24-names~2' 'claude/sec/2026-12-24-names@{u}' \
+  'sec/commit/0a1b2c3d~1' "$h/sec/projects/open/docs/x.md" '~sec/projects/open/x' 'sec:/run/secrets' 'sec:/dev/null')" none \
+  "  a page, a branch, a flag, a port, a system path or a topic with a mark, a clause or a possessive on it: no path"
+check "$(rows path 'sec-web/docs/x.md' 'sec.config.js' 'my_sec/docs/a.md and _sec/docs/a.md' 'x_ y_ z_ _sec/docs/a.md' 'parsec/docs/a.md' 'sec_web/docs/x.md' 'docs/sec-notes.md' 'my-sec/docs/a.md' '<client>-sec/docs/a.md, {x}-sec/docs/a.md')$(rows path "sec: \`$t/.ssh/config\`" "sec:$t/.ssh/config")" nonenone \
+  "  a longer name that holds it, a home folder's file: no path of it"
+new=('pkg/kit/docs/plan.md' 'https://github.com/pkg/kit/blob/main/a.md' 'kit/docs/plan.md' 's&#101;c/docs/plan.md' '%73ec/docs/plan.md' 's&#101;c/docs/plan.md &#'"$(printf '9%.0s' $(seq 1 5000))"';' 'in -srv-x-projects-my-app/1.jsonl' 'my\_app/docs/plan.md')
+check "$(rows path "${new[@]}") $(rows repo "${new[@]}")" "all none" "a GitHub name that is not the key, an encoded name, a slug that re-spells the key: held by the form alone"
+check "$(rows path 'node/docs/plan.md') $(rows repo 'node/docs/plan.md') $(rows path 'the node scope, node-wide')" "all none none" "  a path of the repo that shares the scope's name, which a plain check never holds as a name"
+python3 - "$f" <<'PY'
+import sys
+open(sys.argv[1], "w").write("\n\n".join(["docs/a.md in " + "/" * 60000, "docs/a.md in " + "x/" * 40000, "a <b>" + "<b>" * 30000, "sec " + ". " * 40000,
+                                           "`a`" + ":1" * 40000 + " x", "[a](" + "x" * 40000, "sec/" * 40000, "sec@" * 40000, "-_a" * 40000, "\\" * 60000 + "a", "&#" + "9" * 5000 + ";",
+                                           "claude/a/2026-12-23-" + "_" * 60000 + "~x", "|" * 60000, "sec/" + "&" * 60000,
+                                           "done" + "<br />" * 5000 + " x", "claude/a/2026-12-23-" + "-" * 60000 + "~x", "claude/a/2026-12-23-" + "." * 60000 + "~x",
+                                           "claude/a/2026-12-23-x" + "~" * 60000, "sec:" + "1." * 30000 + "x"]) + "\n")
+PY
+cat > "$T/long.py" <<'PY'
+import subprocess, sys
+try:
+    r = subprocess.run([sys.argv[1], "check", "node", sys.argv[2]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    print(r.returncode, "read" if b"name confidential scope" in r.stdout and b"Traceback" not in r.stdout else "died")
+except subprocess.TimeoutExpired:
+    print("hung")
+PY
+check "$(CLAUDE_REPOS_JSON="$forms" python3 "$T/long.py" "$S" "$f")" "1 read" "long runs of slashes, folders, tags, dots, colons and names: read to the end inside 60 s"
 
 echo "check --judge --json — a brief leaving the node (confidential-reach S5)"
 # The judge is the gate's scope.brief row, read from a table of the suite's own; `claude` is a stand-in
@@ -236,7 +355,7 @@ case " $* " in *" -p "*) ;; *) echo "claude stand-in: no -p" >&2; exit 2 ;; esac
 case " $* " in *" --json-schema "*) ;; *) echo "claude stand-in: no --json-schema" >&2; exit 2 ;; esac
 in=$(cat); echo call >> "$(dirname "$0")/claude.calls"; printf '%s\n' "$in" > "$(dirname "$0")/claude.prompt"
 case "$in" in *Larkspur*) v=leak;; *) v=clean;; esac
-printf '{"type": "result", "is_error": false, "total_cost_usd": 0.004, "structured_output": {"text": "%s"}}\n' "$v"
+printf '{"type": "result", "is_error": false, "total_cost_usd": 0.004, "modelUsage": {"claude-haiku-5-5": {}, "claude-sonnet-5-6": {}}, "structured_output": {"text": "%s"}}\n' "$v"
 EOF
 chmod +x "$T/claude"
 export GATE_LOG="$T/gate.jsonl"
@@ -245,8 +364,22 @@ key() { python3 -c 'import json, sys; d = json.loads(sys.stdin.read().strip().sp
 printf 'Task: add a retry to the uploader\nWhy: the nightly job drops a file now and then\n' > "$f"
 out=$(J); check "$? $(echo "$out" | key scan judge site provider model)" "0 clean clean scope.brief claude sonnet" "a clean brief: the scan and the judge both clean, exit 0"
 check "$(echo "$out" | key sha256)" "$(shasum -a 256 "$f" | cut -d' ' -f1)" "  the sha256 of the bytes judged"
+check "$(echo "$out" | key model_served) $(tail -1 "$GATE_LOG" | key model model_served)" "['claude-sonnet-5-6'] sonnet ['claude-sonnet-5-6']" \
+  "  asked by alias, the id that served in the verdict and in the gate's log, the CLI's own Haiku calls left out"
 check "$(echo "$out" | key cost_usd) $(wc -l < "$T/claude.calls" | tr -d ' ')" "0.004 1" "  its cost, one judge call"
 check "$(grep -c '"site": "scope.brief"' "$GATE_LOG")" 1 "  logged as the gate logs every classify"
+grep -q 'owner who runs these agent sessions' "$T/claude.prompt"; check $? 1 "  no owner named where the config names none"
+# the owner and the fleet are named to the judge from the config dir (fleet_context), a name of the node's left out
+mkdir -p "$(cfg_own regatta)" "$(cfg_own lighthouse)"
+printf 'Robin Avery\n' > "$(cfg_own regatta/owner)"
+printf 'studio\nplumword-agent\n' > "$(cfg_own lighthouse/hosts)"
+printf '{"accounts": [{"label": "acct-b", "home": "~acct-b/.claude"}, {"label": "sec-seat"}]}\n' > "$T/fleet-accounts.json"
+out=$(ACCOUNTS_FILE="$T/fleet-accounts.json" J); check "$? $(echo "$out" | key judge)" "0 clean" "a brief with an owner and a fleet configured: judged"
+check "$(grep -c 'named Robin Avery\.' "$T/claude.prompt") $(grep -c 'host names: [a-z0-9., -]*studio' "$T/claude.prompt") $(grep -c 'logins are acct-b, ~acct-b/.claude\.' "$T/claude.prompt") $(grep -c "home folder is $HOME " "$T/claude.prompt")" "1 1 1 1" \
+  "  the judge is told the owner's name, the fleet's hosts and logins and the home folder"
+check "$(grep -ic 'plumword-agent\|sec-seat' "$T/claude.prompt")" 0 "  never a host or login the scan's terms hit (a word of the node, a repo)"
+grep -q 'not the confidential project.s client' "$T/claude.prompt"; check $? 0 "  and asked to read the owner's own tooling as clean (JUDGE_ASK)"
+rm -f "$(cfg_own regatta/owner)" "$(cfg_own lighthouse/hosts)"
 printf 'Task: add a retry to the uploader\nWhy: the Larkspur depot drops a file now and then\n' > "$f"
 out=$(J); check "$? $(echo "$out" | key scan judge)" "1 clean leak" "a brief the scan passes and the judge calls a leak: exit 1"
 grep -q 'judge (claude, sonnet): leak' "$T/judge.err"; check $? 0 "  said on stderr"
@@ -277,6 +410,150 @@ out=$("$S" check node "$f" --json 2>/dev/null); check "$? $(echo "$out" | key sc
 printf 'Task: x\n' > "$f"
 out=$(GATE_TABLE="$T/models.json" CLAUDE_BIN="$T/claude" "$S" check nw "$f" --judge --json 2>/dev/null); check "$? $(echo "$out" | key scan judge)" "2 error None" "  no word list: exit 2 before any judge"
 out=$("$S" check node "$f" --json 2>/dev/null); check "$? $(echo "$out" | key scan judge)" "0 clean None" "--json without --judge: the scan's verdict alone"
+
+echo "the judge's reason, and the owner's fleet in its context (scope-judge-override)"
+# a stand-in that answers {label, reason} per id when the schema asks for a reason, as claude -p does with
+# --json-schema, and refuses a schema without one; Quince makes its reason name the node's word
+cat > "$T/rclaude" <<'EOF'
+#!/bin/sh
+case " $* " in *'"reason"'*) ;; *) echo "rclaude: no reason in the schema" >&2; exit 2 ;; esac
+in=$(cat); echo call >> "$(dirname "$0")/claude.calls"; printf '%s\n' "$in" > "$(dirname "$0")/claude.prompt"
+case "$in" in
+  *Larkspur*) v=leak; why="names the Larkspur depot, a client site" ;;
+  *Quince*) v=leak; why="the Quince job is PLUMWORD's" ;;
+  *Juniper*) v=clean; why="peerbox is the owner's host" ;;
+  *Hazel*) v=clean; why="${RREASON:-a generic engineering task}" ;;
+  *) v=clean; why="a generic engineering task" ;;
+esac
+printf '{"type": "result", "is_error": false, "total_cost_usd": 0.004, "structured_output": {"text": {"label": "%s", "reason": "%s"}}}\n' "$v" "$why"
+EOF
+chmod +x "$T/rclaude"
+mkdir -p "$(cfg_own wharf-runs)"; printf 'peerbox:peerbox-claude\n' > "$(cfg_own wharf-runs/ssh)"
+python3 - "$CLAUDE_REPOS_JSON" "$T/fleet-repos.json" "$P" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["repos"]["open"]["hosts"] = ["laptop-x", "plumword-box"]
+d["repos"]["vmrepo"] = {"hosts": ["clientvm-c"]}   # a repo the confidential scope lists by its absolute path
+d["scopes"]["node"]["repos"].append(sys.argv[3] + "/vmrepo")
+d["scopes"]["pub"]["berths"] = ["runner-y"]
+d["scopes"]["node"]["berths"] = ["clientvm-a"]   # a host only the confidential scope names
+d["repos"]["sec"]["hosts"] = ["clientvm-b"]      # and one only its repo names
+json.dump(d, open(sys.argv[2], "w"))
+PY
+RJ() { CLAUDE_REPOS_JSON="$T/fleet-repos.json" CB="$T/rclaude" J; }
+printf 'Task: add the laptop to the berths lists\nWhy: the runner said: permission denied\n' > "$f"
+out=$(RJ); check "$? $(echo "$out" | key judge reason)" "0 clean a generic engineering task" "a clean brief: the verdict carries the judge's one-line reason"
+grep -q 'judge (claude, sonnet): clean — a generic engineering task' "$T/judge.err"; check $? 0 "  said on stderr beside the label"
+grep -q "go by these host names: .*laptop-x.*peerbox.*peerbox-claude.*runner-y" "$T/claude.prompt"; check $? 0 \
+  "  the context names the owner's fleet: wharf-runs/ssh's peers and aliases, the registry's hosts and berths"
+grep -q "$host" "$T/claude.prompt"; check $? 0 "  and this host's own name"
+check "$(grep -ic plumword "$T/claude.prompt")" 0 "  a host name the node's scan refuses never reaches the judge as clean"
+check "$(grep -c clientvm "$T/claude.prompt")" 0 "  nor one only a confidential scope or its repos list, a repo it names by path included (the landing review)"
+grep -q "private network addresses" "$T/claude.prompt"; check $? 0 "  the question calls private addresses and tool errors clean"
+# lighthouse/hosts and the accounts file never re-admit what only the confidential scope keeps (round 3's item 3)
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["scopes"]["node"]["login"] = "tenant-seat"; json.dump(d, open(sys.argv[2], "w"))' "$T/fleet-repos.json" "$T/fleet-repos-login.json"
+mkdir -p "$(cfg_own lighthouse)"; printf 'studio\nclientvm-a\nclientvm-b\n' > "$(cfg_own lighthouse/hosts)"
+printf '{"accounts": [{"label": "acct-b", "home": "~acct-b/.claude"}, {"label": "tenant-seat", "home": "~tseat/.claude"}]}\n' > "$T/fleet-accounts2.json"
+out=$(CLAUDE_REPOS_JSON="$T/fleet-repos-login.json" ACCOUNTS_FILE="$T/fleet-accounts2.json" CB="$T/rclaude" J); check "$? $(echo "$out" | key judge)" "0 clean" "lighthouse/hosts and accounts naming the confidential scope's own hosts and login: judged"
+check "$(grep -c 'host names: [a-z0-9., -]*studio' "$T/claude.prompt") $(grep -c 'clientvm' "$T/claude.prompt") $(grep -c 'tenant-seat\|tseat' "$T/claude.prompt") $(grep -c 'logins are acct-b' "$T/claude.prompt")" "1 0 0 1" \
+  "  the judge is told studio and acct-b, never a host or login only the confidential scope keeps"
+# nor the confidential scope's own node (the core's node folders: `<name>-agent`), nor a held name in another case (round 4's item 11)
+mkdir -p "$(cfg_own wharf-runs/nodes/nodebox)"; printf 'node\n' > "$(cfg_own wharf-runs/nodes/nodebox/scope)"
+printf 'nodebox\n' > "$(cfg_own wharf-runs/nodes/nodebox/name)"; printf 'nodebox-ssh\n' > "$(cfg_own wharf-runs/nodes/nodebox/ssh)"
+printf 'studio\nNodebox-Agent\nClientVM-A\n' > "$(cfg_own lighthouse/hosts)"
+out=$(CLAUDE_REPOS_JSON="$T/fleet-repos-login.json" ACCOUNTS_FILE="$T/fleet-accounts2.json" CB="$T/rclaude" J); check "$? $(echo "$out" | key judge)" "0 clean" "lighthouse/hosts naming the scope's own node and a held host in capitals: judged"
+check "$(grep -c 'host names: [a-z0-9., -]*studio' "$T/claude.prompt") $(grep -ic 'nodebox\|clientvm' "$T/claude.prompt")" "1 0" "  neither told to the judge as the owner's"
+rm -rf "$(cfg_own wharf-runs/nodes)"
+rm -f "$(cfg_own lighthouse/hosts)"
+# nor a login lighthouse's tenancy gives a tenant other than the owner's, the vault's (the landing review)
+printf 'my-vault\n' > "$(cfg_own lighthouse/vault)"
+printf '{"accounts": [{"label": "acct-b", "home": "~acct-b/.claude"}, {"label": "acct-c"}, {"label": "acct-d"}]}\n' > "$T/fleet-accounts3.json"
+printf '{"own": {"repos": ["my-vault", "tools-*"], "logins": ["acct-b"]}, "emp": {"repos": ["work-*"], "logins": ["acct-c"], "confined": {"acct-d": ["work-x"]}}}\n' > "$T/tenants.json"
+out=$(TENANTS_FILE="$T/tenants.json" ACCOUNTS_FILE="$T/fleet-accounts3.json" CB="$T/rclaude" J); check "$? $(echo "$out" | key judge)" "0 clean" "a tenants file with another tenant's seats: judged"
+check "$(grep -c 'logins are acct-b' "$T/claude.prompt") $(grep -c 'acct-c\|acct-d' "$T/claude.prompt")" "1 0" "  the owner tenant's login told, never another tenant's (its logins or its confined)"
+printf '{"own": {"repos": ["tools-*"], "logins": ["acct-b"]}, "emp": {"repos": ["work-*"], "logins": ["acct-c"]}}\n' > "$T/tenants-noown.json"
+out=$(TENANTS_FILE="$T/tenants-noown.json" ACCOUNTS_FILE="$T/fleet-accounts3.json" CB="$T/rclaude" J)
+check "$(grep -c 'acct-b\|acct-c' "$T/claude.prompt") $(grep -c 'logins are acct-d' "$T/claude.prompt")" "0 1" "  no tenant holding the vault: every tenant's members held, a login in no tenant still told"
+printf '{"own": ' > "$T/tenants-torn.json"
+out=$(TENANTS_FILE="$T/tenants-torn.json" ACCOUNTS_FILE="$T/fleet-accounts3.json" CB="$T/rclaude" J); check "$? $(echo "$out" | key judge) $(grep -c "fleet's own logins" "$T/claude.prompt")" "0 clean 0" \
+  "  a tenants file that will not read: no login told"
+rm -f "$(cfg_own lighthouse/vault)"
+# nor a home folder the scan's terms hit (a run's user named after the scope, on its own node: the landing review)
+mkdir -p "$T/node"; for e in "$T/u"/* "$T/u"/.[!.]*; do [ -e "$e" ] && ln -s "$e" "$T/node/"; done   # the same projects, behind a home of that name
+out=$(HOME="$T/node" ACCOUNTS_FILE="$T/fleet-accounts3.json" CB="$T/rclaude" J); check "$? $(echo "$out" | key judge) $(grep -c 'home folder is' "$T/claude.prompt")" "0 clean 0" \
+  "a home folder holding the scope's name: never told the judge as the owner's"
+printf 'Task: retry the Hazel job\n' > "$f"
+hf=$HOME   # the home folder as the judge is told it (the gate reads a home path in the text, so never spelt with its slash)
+out=$(RREASON="reads $hf" ACCOUNTS_FILE="$T/fleet-accounts2.json" RJ); check "$? $(echo "$out" | key reason | cut -c1-8) $(echo "$out" | grep -c "$hf")" "0 withheld 0" \
+  "a reason naming the home folder the brief never held: withheld, as every name the judge was told"
+out=$(RREASON="acct-b is the fleet's login" ACCOUNTS_FILE="$T/fleet-accounts2.json" RJ); check "$? $(echo "$out" | key reason | cut -c1-8)" "0 withheld" "  and a login"
+printf 'Task: add a retry to the uploader\nWhy: the Larkspur depot drops a file now and then\n' > "$f"
+out=$(RJ); check "$? $(echo "$out" | key judge reason)" "1 leak names the Larkspur depot, a client site" "a leak: exit 1, its reason in the verdict"
+grep -q 'leak — names the Larkspur depot, a client site' "$T/judge.err"; check $? 0 "  and on stderr"
+printf 'Task: retry the Quince job\n' > "$f"
+printf 'Task: retry the Juniper job\n' > "$f"
+out=$(RJ); check "$? $(echo "$out" | key judge) $(echo "$out" | key reason | cut -c1-8) $(echo "$out" | grep -c peerbox)" "0 clean withheld 0" \
+  "a reason naming a fleet host the brief never named: withheld from the verdict (the landing review)"
+# the fleet an open repo with no lists inherits (the core's repo_host_policy; scope-hosts-readers): lighthouse/hosts and
+# wharf-runs' node folders are still named once the open scopes' hosts and berths are gone, less a confidential scope's
+# own node (`node-agent`, message_peers' rule), which is never called the owner's
+mkdir -p "$(cfg_own lighthouse)" "$(cfg_own wharf-runs/nodes/yardx)"
+printf 'listedbox\nnode-agent\nclientvm-a\n' > "$(cfg_own lighthouse/hosts)"
+echo yardx-alias > "$(cfg_own wharf-runs/nodes/yardx/ssh)"
+python3 - "$T/fleet-repos.json" "$T/bare-repos.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["repos"]["open"].pop("hosts", None)
+d["scopes"]["pub"].pop("berths", None)
+json.dump(d, open(sys.argv[2], "w"))
+PY
+printf 'Task: add the laptop to the berths lists\n' > "$f"
+CLAUDE_REPOS_JSON="$T/bare-repos.json" CB="$T/rclaude" J > /dev/null
+grep -q "go by these host names: .*listedbox.*peerbox.*yardx-agent" "$T/claude.prompt"; check $? 0 \
+  "  the open lists gone: the context still names the fleet they inherit (lighthouse/hosts, a node folder's peer)"
+check "$(grep -c 'node-agent' "$T/claude.prompt")" 0 "  never a confidential scope's own node, though lighthouse/hosts lists it"
+check "$(grep -c clientvm "$T/claude.prompt")" 0 "  nor a host only the confidential scope names, though lighthouse/hosts lists it (the landing review)"
+# The final judge context also names placement's ssh peers and this host independently of confidential_only:
+# once the open lists go, a confidential scope's berths do not turn the owner's Macs into client-only hosts.
+python3 - "$T/bare-repos.json" "$host" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["scopes"]["node"]["berths"] += ["peerbox", sys.argv[2]]
+json.dump(d, open(p, "w"))
+PY
+rm -f "$T/claude.prompt"   # the run above left one that would answer for this run's
+CLAUDE_REPOS_JSON="$T/bare-repos.json" CB="$T/rclaude" J > /dev/null; check $? 0 "  owner hosts in confidential berths: judged"
+grep -q "go by these host names: .*peerbox.*peerbox-claude" "$T/claude.prompt"; check $? 0 \
+  "  a peer in confidential berths remains an owner host with no open hosts or berths lists"
+grep -q "$host" "$T/claude.prompt"; check $? 0 "  this host in confidential berths remains in the final context too"
+check "$(grep -c clientvm "$T/claude.prompt")" 0 "  the same context still excludes the confidential-only VM"
+rm -f "$(cfg_own lighthouse/hosts)" "$(cfg_own wharf-runs/nodes/yardx/ssh)"; rmdir "$(cfg_own wharf-runs/nodes/yardx)"
+printf 'Task: retry the Quince job\n' > "$f"
+out=$(RJ); check "$? $(echo "$out" | key judge)" "1 leak" "a reason that names the node's word"
+check "$(echo "$out" | grep -ic plumword) $(echo "$out" | key reason | cut -c1-8)" "0 withheld" "  is withheld from the verdict, which goes into an open repo"
+check "$(grep -c PLUMWORD "$T/judge.err")" 1 "  and said on stderr, inside the node"
+printf 'Why: the Larkspur depot\n' > "$f"
+out=$(J); check "$? $(echo "$out" | key judge reason)" "1 leak None" "a judge that gives a bare label: still read, its reason None"
+grep -q 'leak (it gave no reason)' "$T/judge.err"; check $? 0 "  said so on stderr"
+
+echo "the way out (shared-queue-scopes S4): a seed's tail from a host named after the scope reaches the judge; the host's name is still a hit"
+# pickup's tail as a seed out of this suite's scope `node` sends it from a host named node-agent: the host is `host`
+# there (outbound_host: `node` is the scope's own name), so the scan passes it and the judge reads it
+tail=$(printf '\nBranch: claude/host/2026-11-27-claim-order\nSeeded-By: confidential:0a1b2c3d/abcdef12 on host\n')
+printf 'Task: change the claim order in the open repo queue\nWhy: an entry waited two days on the laptop, and the queue refused the other host its claim\n%s\n' "$tail" > "$f"
+: > "$T/claude.calls"
+out=$(RJ); check "$? $(echo "$out" | key scan judge) $(wc -l < "$T/claude.calls" | tr -d ' ')" "0 clean clean 1" "a brief about the sender's own queue, its tail naming the host \`host\`: the scan passes it to the judge"
+grep -q "Seeded-By: confidential:0a1b2c3d/abcdef12 on host" "$T/claude.prompt"; check $? 0 "  the judge reads the tail as sent"
+grep -q "the agents and runners on them" "$T/claude.prompt"; check $? 0 \
+  "  beside main's clean list of the owner's own machines and tooling (the S4 probe: that list passes such a brief as it stands)"
+printf 'Task: change the claim order\nWhy: an entry waited two days on the laptop while the Larkspur depot shipped 3,260 parcels\n%s\n' "$tail" > "$f"
+out=$(RJ); check "$? $(echo "$out" | key judge)" "1 leak" "  a client figure planted among the tooling: still judged"
+for h in node-agent Node-Agent; do
+  : > "$T/claude.calls"
+  printf 'Task: change the claim order\nWhy: an entry waited on the %s host\n' "$h" > "$f"
+  out=$(RJ); check "$? $(echo "$out" | key scan judge) $(wc -l < "$T/claude.calls" | tr -d ' ')" "1 hits None 0" "a brief naming the host $h: a scan hit, no judge"
+done
 unset GATE_LOG
 
 echo "record and proof"
@@ -301,6 +578,7 @@ printf 'U1. x\n' > "$P/node-knowledge/dreams/$day-upstream.md"
 inbox node "$day" "A check beats a rule" "Name the tier first"
 out=$("$S" record node); check $? 0 "a clean pass: exit 0"
 grep -q "weekly review is about to send these lines out" "$T/claude.prompt"; check $? 0 "  judged with scope.upstream's question (UP_CONTEXT), not the brief's"
+grep -q "go by these host names\|owner's home folder is" "$T/claude.prompt"; check $? 1 "  without the brief's fleet context (the upstream judge's revision is unchanged)"
 check "$(git -C "$P/node-knowledge" show "$rb:dreams/$day.md" | head -1)" "# Dream — node — $day" "  the dream on the anchor's records branch (kl-s5 D1-B), past a pre-commit that refuses main"
 check "$(git -C "$P/node-knowledge" log -1 --format=%s "$rb") $(git -C "$P/node-knowledge" diff --name-only main "$rb" | tr '\n' ' ')" \
   "Dream: node $day (scope-pass record) dreams/$day-receipt.json dreams/$day.md " "  committed there, the dream and its receipt alone"
@@ -436,6 +714,38 @@ out=$(SCOPE_PASS_SCAN_SECONDS=1 "$S" proof node --day "$d6" 2>/dev/null); check 
   "  a pattern's hit before it stalls is kept by the fallback read: LEAKED, never LAUNCHED"
 cp "$T/words.keep4" "$P/node-knowledge/.claude/words.txt"
 git -C "$V" checkout -q "$today_vault" -- inbox/upstream/node.md; git -C "$V" commit -qam "today's file again"
+# names-open R13: a day judged clean before the scan read these forms (here: before the scope held their repos) stays
+# what it was, though check and record now hold each
+python3 - "$forms" "$T/before.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["scopes"]["node"]["repos"] = ["node-knowledge"]; json.dump(d, open(sys.argv[2], "w"))
+PY
+d7=2026-02-15; dream node "$d7"; inbox node "$d7" "${new[@]}"
+CLAUDE_REPOS_JSON="$T/before.json" "$S" record node --day "$d7" > /dev/null 2>&1; rc=$?
+was=$(CLAUDE_REPOS_JSON="$T/before.json" "$S" proof node --day "$d7"); now=$(CLAUDE_REPOS_JSON="$forms" "$S" proof node --day "$d7"); rc="$rc $?"
+check "$rc $([ "$was" = "$now" ] && echo same) $(echo "$now" | cut -d' ' -f1)" "0 5 same WAITING" "recorded bytes that write a path out in a form only this scan reads: proof unchanged, never LEAKED"
+d8=2026-02-22; dream node "$d8"; inbox node "$d8" "${new[@]}"
+CLAUDE_REPOS_JSON="$forms" "$S" record node --day "$d8" > /dev/null 2> "$T/err"
+check "$? $(grep -c "held — ${#new[@]} line" "$T/err")" "3 1" "  a new draft with them: held whole, exit 3, never 4"
+check "$(python3 - "$S" <<'PY'
+import importlib.util, signal, sys
+from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_loader("scope_pass", SourceFileLoader("scope_pass", sys.argv[1]))
+sp = importlib.util.module_from_spec(spec); spec.loader.exec_module(sp)
+info = {"scope": "node", "confidential": True, "members": ["sec", "my_app", "kit-local"], "anchor-name": "node-knowledge", "words": None,
+        "match": lambda p: False, "repo-names": ["sec", "acme/sec", "my_app", "kit-local", "pkg/kit", "kit"]}
+sp.terms = lambda *a: []   # as once the names are no terms: what the forms alone tell proof
+print(*(int(sp.leak_hits(info, t)) for t in ("**sec**/docs/plan.md", "acme/sec:docs/a.md", "s&#101;c/docs/a.md", "pkg/kit/a.md", "-srv-x-my-app/1", "sec, docs/a.md", "ſec/docs/a.md")))
+names = sp.form_reader(["_ops", "notes"])   # a name with an underscore of its own, and one that begins as an entity does
+print(*(int(any(map(names, sp.tokens(t)))) for t in ("__ops_/docs/a.md", "_ops/docs/a.md", "x&&notes/bin/deploy", "ops/docs/a.md")))
+signal.alarm(30)   # each name is looked for once a line: once a token took 8,000 of them half a minute
+print(int(sp.leak_hits(info, " ".join("s&#101;c/docs/a%d.md" % i for i in range(20000)))), *(c for t in sp.tokens("sec/%1Bcdocs%C2%9B") for c in t if c < " " or "\x7f" <= c < "\xa0"))
+PY
+)" "1 1 0 0 0 0 1
+1 1 1 0
+0" "  proof's read counts a form by a name main's terms hold, plainly written, and no other"
+git -C "$V" checkout -q "$today_vault" -- inbox/upstream/node.md; git -C "$V" commit -qam "today's file once more"
 dream pub "$day"; inbox pub "$day" "open named, as an open scope may"
 pubmain=$(git -C "$P/pub-knowledge" rev-parse main)
 "$S" record pub > /dev/null; check "$? $("$S" proof pub | cut -d' ' -f1)" "0 MISSING" "an open scope: its names go up, the global dream reads it whole anyway"
@@ -483,6 +793,28 @@ echo "CONFIG=\${CLAUDE_CONFIG_DIR:-default} SECTIONS=\$sections PWD=\$PWD" >> "$
 true
 EOF
 chmod +x "$T/fake-claude"
+# evolve where's refusal, asked by weekly-run after the proof loop: no session, one bulletin line
+out=$("$W" aurora --scope ne --dry-run); check "$? $(echo "$out" | grep -c "evolve refuses it: not ready — evolve/ not in the anchor's in_place")" "0 1" "weekly-run --dry-run on a scope evolve refuses: says so, from evolve where"
+sl0=$(wc -l 2>/dev/null < "$T/sessions.log" || echo 0)
+WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope ne > /dev/null 2>&1; rc=$?
+check "$rc $(grep -c "^FAILED scope ne .*(evolve where ne says why) (evolve/ not in the anchor's in_place" "$T/logs/$day-aurora-ne.log")" "1 1" "weekly-run on a scope evolve refuses: exit 1, FAILED naming evolve's reason"
+check "$(wc -l 2>/dev/null < "$T/sessions.log" || echo 0)" "$sl0" "  no session started"
+check "$(grep -c "weekly-run aurora --scope ne $day: not ready (evolve where ne says why)\. Log: " "$V/bulletin.md")" 1 "  one bulletin line, a pointer: evolve's reason stays in the log"
+WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope sealq > /dev/null 2>&1; rc=$?
+check "$rc $(grep -c "^FAILED scope sealq .*evolve/ not in the anchor's in_place" "$T/logs/$day-aurora-sealq.log")" "1 1" "a confidential scope evolve refuses: exit 1, its reason in the log"
+check "$(grep -c "weekly-run aurora --scope sealq $day: not ready (evolve where sealq says why)" "$V/bulletin.md") $(grep -c 'sealq-knowledge' "$V/bulletin.md")" "1 0" \
+  "  its bulletin line a pointer that never names the anchor (evolve's reason holds its workflow.json path)"
+# a recorded day ranks above evolve's refusal: proof's WAITING ends the run before evolve where is asked
+git init -q --bare "$T/ne-origin.git"; git -C "$P/ne-knowledge" remote add origin "$T/ne-origin.git"
+mkdir -p "$P/ne-knowledge/dreams"; dream ne "$day"; inbox ne "$day" "A line for upstream"
+"$S" record ne > /dev/null 2>&1; check "$?" 0 "  ne's day recorded (its pull request ready)"
+b0=$(wc -l < "$V/bulletin.md"); rm -f "$T/logs/$day-aurora-ne.log"
+WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope ne > /dev/null 2>&1; rc=$?
+check "$rc $(grep -c 'already, before this run' "$T/logs/$day-aurora-ne.log") $(grep -c '^FAILED scope ne' "$T/logs/$day-aurora-ne.log")" "0 1 0" \
+  "  weekly-run on that day: exit 0, its proof, no evolve refusal"
+check "$(wc -l < "$V/bulletin.md") $(wc -l 2>/dev/null < "$T/sessions.log" || echo 0)" "$b0 $sl0" "  no bulletin line, no session"
+unrecord "$P/ne-knowledge"; git -C "$T/ne-origin.git" update-ref -d "refs/heads/$rb"
+git -C "$V" rm -q inbox/upstream/ne.md; : > "$V/log.md"; git -C "$V" commit -qam "undo ne's day"
 for r in node pub; do unrecord "$P/$r-knowledge"; done
 git -C "$V" rm -q inbox/upstream/node.md inbox/upstream/pub.md; : > "$V/log.md"; git -C "$V" commit -qam "undo today"
 rm -f "$lg"
@@ -580,19 +912,153 @@ check "$(grep -c 'SECTIONS=dream --scope seat' "$T/sessions.log")" 0 "  no sessi
 printf '#!/bin/sh\necho "{\\"skipped\\": [[\\"seat-login\\", \\"week at 99%%\\"]]}"\nexit 3\n' > "$T/acct"; chmod +x "$T/acct"
 WEEKLY_ACCOUNT="$T/acct" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1; check $? 1 "its login has no room: exit 1"
 grep -q "^FAILED scope seat $day: its login seat-login cannot run it now (seat-login: week at 99%)" "$lg"; check $? 0 "  saying why, never another seat"
-check "$(grep -c "Aurora's scope pass did not run" "$V/bulletin.md")" 2 "  one bulletin line each refusal"
+check "$(grep "Aurora's scope pass did not run" "$V/bulletin.md" | grep -c -- '--scope seat ')" 2 "  one bulletin line each refusal"
 check "$(grep -c 'week at 99' "$V/bulletin.md")" 0 "  account's reasons in the log alone (they can name the anchor)"
 printf '#!/bin/sh\necho "{\\"account\\": \\"primary\\", \\"env\\": {\\"CLAUDE_CONFIG_DIR\\": \\"%s/other-dir\\"}}"\n' "$T" > "$T/acct"; chmod +x "$T/acct"
 WEEKLY_ACCOUNT="$T/acct" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1; check $? 1 "account pick answers another login: exit 1"
 grep -q "^FAILED scope seat $day: confidential, and its login seat-login could not be proved here — not run on another seat (account pick chose primary)" "$lg"; check $? 0 "  never on that seat"
 check "$(grep -c 'other-dir' "$T/sessions.log")" 0 "  no session started there"
-printf '#!/bin/sh\necho "$*" > "%s/acct.args"\necho "{\\"account\\": \\"seat-login\\", \\"env\\": {\\"CLAUDE_CONFIG_DIR\\": \\"%s/seat-dir\\"}}"\n' "$T" "$T" > "$T/acct"; chmod +x "$T/acct"
-WEEKLY_ACCOUNT="$T/acct" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1
+printf '{"account": "seat-login", "env": {"CLAUDE_CONFIG_DIR": "%s/seat-dir"}}\n' "$T" > "$T/.account-pick.last"
+cat > "$T/acct" <<EOF
+#!/bin/sh
+echo "\$*" > "$T/acct.args"
+echo "account: logins.json: Drive config read timed out after 20 s; using its last good local copy" >&2
+cat "$T/.account-pick.last"
+EOF
+chmod +x "$T/acct"
+python3 - "$CLAUDE_REPOS_JSON" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d["scopes"]["seat"]["confidential"] = False
+json.dump(d, open(p, "w"))
+PY
+CLAUDE_CONFIG_DIR="$T/caller-dir" WEEKLY_ACCOUNT="$T/acct" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1
 check "$(cat "$T/acct.args")" "pick --repo $P/node-knowledge --json" "account pick --repo <anchor>"
-check "$(grep 'SECTIONS=dream --scope seat' "$T/sessions.log" | tail -1 | cut -d' ' -f1)" "CONFIG=$T/seat-dir" "  the session runs in the picked login's config dir"
+check "$(grep 'SECTIONS=dream --scope seat' "$T/sessions.log" | tail -1 | cut -d' ' -f1)" "CONFIG=$T/seat-dir" "  an open scope runs in the copy's picked login after a Drive timeout, never the caller's login"
+grep -q '== account stderr: .*Drive config read timed out' "$lg"; check $? 0 "  the timeout warning stays in the log, outside the parsed JSON"
 
 cp "$P/node-knowledge/.claude/words.txt" "$T/words.bak"; printf 'Before\n' >> "$P/node-knowledge/.claude/words.txt"
 "$S" record node > /dev/null 2> "$T/err"; rc=$?
 check "$([ "$rc" -ne 0 ] && echo refused || echo "passed $rc")" refused "bytes a complete receipt names, and a word added since: the scan still runs and refuses (the third review)"
 cp "$T/words.bak" "$P/node-knowledge/.claude/words.txt"
+echo "weekly-run --scope on a vendor (2026-12-18): aurora/scope-pass-harness names it, wharf-runs' harness runs it"
+# The stand-in harness: `run` writes what the section writes, as fake-claude does, records it and answers a session
+# id; `status` reads completed. Its words and what it was handed go to harness.log.
+cat > "$T/fake-harness" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = run ]; then
+  echo "ARGS \$*" >> "$T/harness.log"
+  echo "ENV CONFIG=\${CLAUDE_CONFIG_DIR:-default} TOKEN=\${CLAUDE_CODE_OAUTH_TOKEN:-unset}" >> "$T/harness.log"
+  echo "BY \${DISPATCH_LAUNCHED_BY-unset}" >> "$T/harness.log"
+  if [ -n "\${FAKE_HARNESS_WAIT_ONCE:-}" ] && [ ! -e "\$FAKE_HARNESS_WAIT_ONCE" ]; then
+    : > "\$FAKE_HARNESS_WAIT_ONCE"; echo "harness: 3 runs are busy of 3; the next step waits for a run to end" >&2; exit 2
+  fi
+  [ -n "\${FAKE_HARNESS_RC:-}" ] && { echo "\${FAKE_HARNESS_WORDS:-harness: a stand-in refusal}" >&2; exit "\$FAKE_HARNESS_RC"; }
+  [ -n "\${FAKE_HARNESS_SLEEP:-}" ] && sleep "\$FAKE_HARNESS_SLEEP"   # a start that takes a while (agy's init wait)
+  d=\$(date +%F); a="$P/pub-knowledge"; mkdir -p "\$a/dreams"
+  printf '# Dream — pub — %s\n\nP1. x — AGENTS.md\n' "\$d" > "\$a/dreams/\$d.md"
+  printf '# Upstream — pub — %s (1 lines)\n\nU1. A generalised line — rules/x.md\n' "\$d" > "\$a/dreams/\$d-upstream.md"
+  "$S" record pub > /dev/null 2>&1
+  echo '{"session_id": "conv-pass1", "harness": "agy"}'
+elif [ "\$1" = status ]; then
+  [ -n "\${FAKE_HARNESS_UNREAD:-}" ] && exit 1
+  printf '{"session_id": "%s", "state": "completed"}\n' "\$2"
+elif [ "\$1" = stop ]; then
+  echo "STOP \$2" >> "$T/harness.log"
+fi
+EOF
+chmod +x "$T/fake-harness"
+unpub() {  # today's pub pass undone: its records branch, its dream, its vault inbox file and log line
+  unrecord "$P/pub-knowledge"; rm -f "$P/pub-knowledge/dreams/$day"*
+  git -C "$V" rm -q --ignore-unmatch inbox/upstream/pub.md
+  grep -v 'scope pub:' "$V/log.md" > "$T/log.md"; cp "$T/log.md" "$V/log.md"; git -C "$V" commit -qam "undo pub" > /dev/null 2>&1; true
+}
+printf 'agy\n' > "$(cfg_own aurora/scope-pass-harness)"
+printf 'gemini-4-neon-xhigh\n' > "$(cfg_own aurora/scope-pass-model)"
+printf 'xhigh\n' > "$(cfg_own aurora/scope-pass-effort)"
+printf 'acct-g\n' > "$(cfg_own aurora/scope-pass-account)"
+lg="$T/logs/$day-aurora-pub.log"
+out=$("$W" aurora --scope pub --dry-run); check $? 0 "--dry-run with a vendor named: exit 0"
+echo "$out" | grep -qF "  2 dream   agy, model gemini-4-neon-xhigh, effort xhigh, login acct-g: harness run --harness agy --mode pass from $P/pub-knowledge"
+check $? 0 "  names the harness, the model, the effort and the login, and the road it starts"
+unpub; rm -f "$lg" "$T/harness.log"; n0=$(grep -c 'scope pub' "$T/sessions.log")
+REGATTA_BUILD_AGENT= CODEX_THREAD_ID= CODEX_SESSION_ID= AGY_SESSION_ID= ANTIGRAVITY_CONVERSATION_ID= GEMINI_SESSION_ID= CLAUDE_CODE_SESSION_ID=typed \
+  CLAUDE_CODE_OAUTH_TOKEN=tk WEEKLY_HARNESS="$T/fake-harness" WEEKLY_PASS_POLL=0.2 WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1
+check "$?" 1 "a pass on agy in an anchor nothing lands from: exit 1, as on Claude"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no Claude session started"
+check "$(grep '^ARGS ' "$T/harness.log" | sed 's/--timeout [0-9]*/--timeout N/')" "ARGS run --harness agy --mode pass --cwd $P/pub-knowledge --prompt-file $T/logs/$day-aurora-pub.pass-prompt.md --name evolve-pub --json --timeout N --model gemini-4-neon-xhigh --effort xhigh --account acct-g --account-why aurora/scope-pass-account" \
+  "  harness run --mode pass from the anchor, the prompt by file, the model, effort and login the keys name"
+check "$(grep '^ENV ' "$T/harness.log")" "ENV CONFIG=default TOKEN=unset" "  the caller's token never reaches the vendor"
+check "$(grep '^BY ' "$T/harness.log")" "BY claude-code:typed" "  the session that typed it named as its launcher"
+grep -q "^== pass on agy: run conv-pass1 ended completed" "$lg"; check $? 0 "  waited for to its end, through harness status"
+grep -q '^== record: {"session_id": "conv-pass1", "state": "completed"}' "$lg"; check $? 0 "  the run's record in the log"
+grep -q "^MISSING dreams/$day.md on pub-knowledge's main: .* has no origin" "$lg"; check $? 0 "  then scope-pass proof, as after a Claude pass"
+pf="$T/logs/$day-aurora-pub.pass-prompt.md"
+check "$(head -1 "$pf")" "# Evolve pass: scope pub, $day" "  the prompt: the section for this scope and day"
+check "$(grep -cE '<scope>|<date>' "$pf")" "0" "  its scope and date filled in"
+grep -q "^## The section, followed to its end (sections/evolve-scope.md)" "$pf"; check $? 0 "  the aurora skill's evolve-scope section in it"
+grep -q "^The vault ($V) is walled for you" "$pf"; check $? 0 "  telling the vendor the vault is walled, its reads recorded as not read"
+unpub; rm -f "$lg" "$T/harness.log" "$T/wait-once"
+FAKE_HARNESS_WAIT_ONCE="$T/wait-once" WEEKLY_HARNESS="$T/fake-harness" WEEKLY_PASS_POLL=0.2 "$W" aurora --scope pub > /dev/null 2>&1
+grep -q "^== pass on agy: refused for now, again in 0.2s" "$lg"; check $? 0 "a pass the run cap holds: waited for, not FAILED"
+check "$(grep -c '^ARGS ' "$T/harness.log")" "2" "  and started again once a run ended"
+grep -q "^== pass on agy: run conv-pass1 ended completed" "$lg"; check $? 0 "  then waited for to its end"
+unpub; rm -f "$lg"
+FAKE_HARNESS_RC=2 FAKE_HARNESS_WORDS="harness: 3 runs are busy of 3; the next step waits for a run to end" WEEKLY_CAP=1 \
+  WEEKLY_HARNESS="$T/fake-harness" WEEKLY_PASS_POLL=0.5 "$W" aurora --scope pub > /dev/null 2>&1
+check "$?" 1 "a pass the run cap holds past the cap: exit 1"
+grep -q "^FAILED scope pub $day: the agy pass did not start within the cap (harness run exit 2, refused for now)" "$lg"
+check $? 0 "  FAILED as refused for now, never by rule"
+unpub; rm -f "$lg" "$T/harness.log"
+FAKE_HARNESS_UNREAD=1 WEEKLY_HARNESS="$T/fake-harness" WEEKLY_PASS_POLL=0.1 "$W" aurora --scope pub > /dev/null 2>&1
+check "$?" 1 "a pass whose record never reads: exit 1"
+grep -q "^STOP conv-pass1" "$T/harness.log"; check $? 0 "  stopped through harness stop"
+grep -q "^FAILED scope pub $day: the agy pass conv-pass1 unread (harness status found no record three times), and harness stop did not end it: nothing recorded" "$lg"
+check $? 0 "  and nothing recorded over a run not known to have ended"
+unpub; rm -f "$lg" "$T/harness.log"
+# a TERM while harness run is still starting the pass: bash runs the trap once the start returns, before the id is read
+# (traps-portable); the trap reads it from the start's answer and stops that run (the landing review, 2026-12-18)
+FAKE_HARNESS_SLEEP=2 WEEKLY_HARNESS="$T/fake-harness" WEEKLY_PASS_POLL=0.2 "$W" aurora --scope pub > /dev/null 2>&1 &
+wpid=$!
+# up to 30 s for the start: the road to the pass (evolve open, the snapshot, the login) took past 5 s on a Linux node,
+# and a TERM before the start meets no pass to stop (the landing review, 2026-12-19)
+for _ in $(seq 1 300); do grep -q '^ARGS ' "$T/harness.log" 2>/dev/null && break; sleep 0.1; done
+kill -TERM "$wpid"; wait "$wpid"; rc=$?
+check "$rc" 143 "a TERM while the pass is starting: weekly-run ends 143"
+grep -q "^STOP conv-pass1" "$T/harness.log"; check $? 0 "  and stops the run its start answered, never leaves it running"
+unpub; rm -f "$lg" "$T/harness.log"
+# a start slower than the trap's grace (agy's can take 70 s): the trap runs at once, never after the start, and ends
+# inside launchd's 20 s ExitTimeOut, stopping the run by its name (the landing review, 2026-12-19)
+FAKE_HARNESS_SLEEP=40 WEEKLY_HARNESS="$T/fake-harness" WEEKLY_PASS_POLL=0.2 "$W" aurora --scope pub > /dev/null 2>&1 &
+wpid=$!
+for _ in $(seq 1 300); do grep -q '^ARGS ' "$T/harness.log" 2>/dev/null && break; sleep 0.1; done
+t0=$SECONDS; kill -TERM "$wpid"; wait "$wpid"; rc=$?; dt=$((SECONDS - t0))
+check "$rc" 143 "a TERM while a slow start runs: weekly-run ends 143"
+ok=1; if [ "$dt" -lt 15 ]; then ok=0; fi; check "$ok" 0 "  inside launchd's ExitTimeOut, never waiting the start out (took ${dt}s)"
+grep -q "^STOP evolve-pub" "$T/harness.log"; check $? 0 "  and stops the run by its name, its start having answered no id"
+unpub; rm -f "$lg"
+FAKE_HARNESS_RC=2 WEEKLY_HARNESS="$T/fake-harness" WEEKLY_PASS_POLL=0.2 "$W" aurora --scope pub > /dev/null 2>&1
+check "$?" 1 "a pass the harness refuses: exit 1"
+grep -q "^FAILED scope pub $day: the agy pass did not start (harness run exit 2, refused by rule)" "$lg"; check $? 0 "  FAILED, saying so"
+grep -q "^== harness: harness: a stand-in refusal" "$lg"; check $? 0 "  the harness's own words in the log"
+# a weekly-run started inside a weekly-run section (WEEKLY_RUN inherited): the session words that would refuse it at
+# harness are dropped by weekly-run itself, so it refuses its own vendor road (the landing review, 2026-12-19)
+rm -f "$T/harness.log"
+out=$(WEEKLY_RUN=aurora WEEKLY_HARNESS="$T/fake-harness" "$W" aurora --scope pub --dry-run)
+check "$? $(echo "$out" | grep -c "refused: scope pub's pass on agy: started inside weekly-run aurora (a nested run starts no vendor pass)")" "1 1" \
+  "a nested weekly-run (WEEKLY_RUN set): its vendor pass refused in one line"
+check "$(cat "$T/harness.log" 2>/dev/null | grep -c '^ARGS ')" "0" "  the harness never asked"
+printf 'bogus\n' > "$(cfg_own aurora/scope-pass-harness)"
+out=$("$W" aurora --scope pub --dry-run); check "$? $(echo "$out" | grep -c "refused: scope pub's pass: aurora/scope-pass-harness names 'bogus', not claude, agy or codex")" "1 1" \
+  "a harness key naming no harness: refused in one line"
+printf 'agy\ncodex\n' > "$(cfg_own aurora/scope-pass-harness)"
+out=$("$W" aurora --scope pub --dry-run); check "$? $(echo "$out" | grep -c "aurora/scope-pass-harness holds 'agy codex', not one word")" "1 1" \
+  "  a key of two words: refused"
+printf 'codex\n' > "$(cfg_own aurora/scope-pass-harness)"; rm -f "$(cfg_own aurora/scope-pass-account)"
+out=$("$W" aurora --scope pub --dry-run); echo "$out" | grep -qF "  2 dream   codex, model gemini-4-neon-xhigh, effort xhigh, login the pick of account: harness run --harness codex --mode pass"
+check $? 0 "  codex, no login named: the pick names it"
+printf 'claude\n' > "$(cfg_own aurora/scope-pass-harness)"
+out=$("$W" aurora --scope pub --dry-run); echo "$out" | grep -qF '  2 dream   claude -p "/aurora dream --scope pub"'; check $? 0 "  claude: the claude -p pass, as before"
+rm -f "$(cfg_own aurora/scope-pass-harness)" "$(cfg_own aurora/scope-pass-model)" "$(cfg_own aurora/scope-pass-effort)"
+out=$("$W" aurora --scope pub --dry-run); echo "$out" | grep -qF '  2 dream   claude -p "/aurora dream --scope pub"'; check $? 0 "  no key: the claude -p pass"
+
 echo; [ "$fails" -eq 0 ] && echo "scope-pass: all ok" || { echo "scope-pass: $fails failed"; exit 1; }

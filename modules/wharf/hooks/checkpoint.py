@@ -130,6 +130,7 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -141,6 +142,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # a test) gets the ImportError and decides for itself.
 CORE_MISSING = ("regatta core not found — clone the regatta repo, then write the config dir "
                 "(the core's install.sh, or the overlay's bootstrap.sh --config)")
+nolookup = None
 try:
     sys.path.insert(1, str(Path(__file__).resolve().parent.parent / "lib"))
     import core_path  # noqa: E402
@@ -148,12 +150,20 @@ try:
     core_path.add()
     import common  # noqa: E402 — host name and the GitHub client, shared with sync.py and bin/pr
     common.OWNER_TTL, common.landed_pr  # an out-of-step core fails here, before a judgement, not halfway through one
+    try:   # the NAS root (no_lookup, below); a core from before it has none, and every path is looked up as before
+        import nolookup  # noqa: E402
+    except ImportError:
+        nolookup = None
     core_error = None
 except Exception as exc:  # not ImportError alone: a syntax error, an unreadable file or a missing
     # name in the core killed the hook the same way (exit 1, read as allow; B1 finish review)
     if __name__ != "__main__":
         raise
     common, core_error = None, exc
+try:
+    import run_gh  # noqa: E402 — the gh read lists beside this file (runs-gh-split S2): vendor_denied's words road
+except Exception:  # cq: broad-except a run_gh that will not import leaves every gh call to the reader, denied
+    run_gh = None
 
 SUMMARY_NAME = "commit-summary.md"
 MAX_DERIVED_LEN = 1200  # cap on a chat-response-derived summary — see derive_summary()
@@ -181,7 +191,9 @@ OWNER_TTL = common.OWNER_TTL if common else None  # an owner idle this long has 
 # push holds the lock); a failure
 # (offline, a branch of the same name pushed from the other machine) is one note, never a
 # retry loop and never --force (bar the side ref the mid-turn child writes, WIP_NS). The Bash guard below is for Claude's commands; this push is
-# the hook's own subprocess and goes through the repo's pre-push like any other.
+# the hook's own subprocess and goes through the repo's pre-push like any other. Without GitHub
+# (common.forge, github-optional S3): on `git` the push stands and no PR is looked for; on `none`
+# nothing is pushed and nothing said, as with no origin at all.
 PUSH_EVERY = 600
 PUSH_TIMEOUT = 30
 # /finish sets `finishing` to stand the hook down while it rewrites history, and removes it
@@ -200,7 +212,7 @@ DEDUPE_WINDOW = 5  # seconds — see already_handled()
 TRAILER = "Co-Authored-By:"
 DEFAULT_TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
 BUSY_MARKERS = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")
-WRITE_TOOLS = {"Edit", "Write", "NotebookEdit"}
+WRITE_TOOLS = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
 # Bash that changes a checkout's git state is recognised by verb (MUTATING_VERBS below, per
 # simple command). Best-effort: arbitrary shell writes can't be recognised, but these are the
 # ones sessions actually run. A project adds its own live-system writers (deploy scripts)
@@ -233,7 +245,7 @@ CD_PREFIX_RE = re.compile(r"^\s*cd\s+(?!-)([^\s;&|]+)")
 # old prefix let `git --a --a …` split each token twice, so eighteen took 15 s and sixty hung the
 # hook (found testing D6, 2026-09-25).
 _OPT_VALUE = r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])\S*"
-_OPT_WITH_ARG = r"(?:-C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix)"
+_OPT_WITH_ARG = r"(?:-C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix|--attr-source|--shallow-file)"
 GIT_PREFIX = (r"\bgit[\"']?(?:\s+(?:" + _OPT_WITH_ARG + r"\s+" + _OPT_VALUE
               + r"|(?!" + _OPT_WITH_ARG + r"(?:\s|$))-[^\s=\"']+(?:=" + _OPT_VALUE + r")?))*\s+")
 # Moving `main` is the owner's act alone (rule: git-workflow, "Everywhere"). An agent may push its
@@ -259,6 +271,15 @@ SAFE_PUSH_RE = re.compile(
     r"(?:\s+(?:-u|--set-upstream|--force-with-lease(?:=\S+)?|-q|--quiet|-n|--dry-run))*"
     r"\s+[\w.@-]+"                                  # the remote
     r"(?:\s+(?:HEAD:)?(?:refs/heads/)?claude/[\w./-]+)+\s*$")
+# The one shape that may push main, and only where lib/main_push.py's forge_gate admits it: a repo
+# whose main commits `"forge": "git"` in .claude/workflow.json, to a remote that is not GitHub
+# (github-optional A2, the owner, 2026-10-24). Named in full like SAFE_PUSH_RE: an explicit remote and
+# `main` alone (or main:main), no force, no other ref. The text cannot see shas; pre-push, which asks
+# the same judge, holds the rest (local main itself, a fast-forward, the whole check passed).
+MAIN_PUSH_RE = re.compile(
+    r"^\s*git(?:\s+-C\s+(\S+))?\s+push(?:\s+(?:-q|--quiet))*"
+    r"\s+([\w.@-]+)"                                # the remote
+    r"\s+(?:refs/heads/)?main(?::(?:refs/heads/)?main)?\s*$")
 # A branch that tracks a remote ref is a loaded gun: VS Code's Sync pushes a branch onto
 # whatever it tracks, and the pre-push guard trusts the button as the owner's click. On 2026-09-24
 # `git checkout -b claude/… origin/main` set that upstream and one click fast-forwarded
@@ -303,10 +324,23 @@ ROOT = "."
 # either name (unattended_mark), is also refused what dispatch's launch-time `denied=(…)` list refuses a
 # Claude run (vendor_denied), since a Codex or Antigravity run never reads Claude's permission rules.
 VENDOR = ""
+# Where a vendor run's session started (vendor_hook's `regatta_start`, from the CLI's own record), set by main(): the
+# gh fence judges "inside a confidential scope" by it, never by the call's workdir, which the model names (R10).
+START = []
+GH_READ_HINT = (" A read of GitHub passes as one plain gh command and nothing else on the line: `gh pr view|list|checks|"
+                "diff|status`, `gh run view|list|watch`, `gh issue view|list`, or `gh api repos/<owner>/<name>/…`, "
+                "each flag on the read list, with no pipe, redirect, chain, `cd`, variable or glob; gh's own `--jq` "
+                "and `--limit` stand in for a pipe to jq, head or tail (runs-gh-split S2).")
+# the refusals the hint answers: a text that is no plain gh command, or one off the lists; a fence's, a registry's or a
+# crash's refusal names its own cause, and a plain read would meet it too
+GH_SHAPE_HITS = ("gh", "gh (no read verb on the list)", "gh (a flag off the read list)",
+                 "gh api (the endpoint comes first and starts repos/<owner>/<name>)")
 # dispatch's denied list, verb by verb, judged on each simple command's words (a commit message that
 # mentions `pr merge` is a word, never a verb): (what the refusal names, a test of the words). The
-# Claude rules are prefixes (`Bash(gh:*)`) or substrings (`Bash(*bin/pr merge*)`); this reads the verb
-# itself, so `git -C x push` and `env X=1 gh …` are caught too. wharf's test_checkpoint.sh reads the list
+# Claude rules are prefixes (`Bash(git push:*)`) or substrings (`Bash(*bin/pr merge*)`), and a Claude run's gh rules
+# come from hooks/run_gh.py; this reads the verb itself, so `git -C x push` and `env X=1 gh …` are caught too. gh
+# (runs-gh-split S2): a text that is one plain gh command is judged by run_gh's read lists alone (gh_read); any other
+# gh command is denied whole, as before. wharf's test_checkpoint.sh reads the list
 # from wharf-runs' dispatch and fails on an entry no test here covers.
 # kick, --kick and dispatch-rc kick-listen: dispatch-queue S8 added them to dispatch's list (landed beside this
 # rule, which then failed its own count on main; build-review's landing, 2026-10-31). kicked, the receiver, is on
@@ -317,14 +351,159 @@ DISPATCH_FLAGS = ("--claim", "--poll", "--requeue", "--kick", "--queue-finish", 
 DISPATCH_RC_VERBS = {"kick-listen"}
 
 
+_GH = {}   # one hook process's fence, remotes and deadline, each read once
+# Every git call the gh road makes shares one deadline, well under vendor_hook's 25 s for the guards together: a guard
+# still working at that budget reads as no answer, which allows the call (the build review: three 9.5 s git calls let
+# a fenced read through). Past it, a call is refused.
+GH_BUDGET = 12.0
+
+
+def _gh_git(args, cwd):
+    """`git -C CWD ARGS` within the gh road's deadline, in the C locale (gh_remotes reads git's English), stdin closed;
+    raises TimeoutError once the deadline is spent."""
+    left = _GH.setdefault("deadline", time.monotonic() + GH_BUDGET) - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("the gh road's git deadline")
+    return subprocess.run(["git", "-C", cwd] + args, capture_output=True, stdin=subprocess.DEVNULL, timeout=left,
+                          env=dict(os.environ, LC_ALL="C", LANGUAGE="C"))
+
+
+def _start_key(start):
+    """START's git top level in START's own spelling (git prints the real path: a linked temp folder on a Mac reads as
+    its target), as dispatch keys its fence on the repo; START itself where git names none. A git past the deadline
+    raises: the caller denies."""
+    try:
+        top = _gh_git(["rev-parse", "--show-toplevel"], start).stdout.decode("utf-8", "replace").strip()
+    except TimeoutError:
+        raise   # an OSError too: a spent deadline would otherwise key the raw start, which a glob may read as inside
+    except (OSError, ValueError):
+        top = ""
+    cand = start
+    while top:
+        if os.path.realpath(cand) == os.path.realpath(top):
+            return cand
+        if os.path.dirname(cand) == cand:
+            break
+        cand = os.path.dirname(cand)
+    return top or start
+
+
+def _registry():
+    """One hook process's read of the scope registry, shared by the git prefilter and gh_fence (one read judges all)."""
+    if "registry" not in _GH:
+        _GH["registry"] = common.read_registry()
+    return _GH["registry"]
+
+
+def gh_fence():
+    """run_gh's confidential fence for this vendor run, from one read of the registry (None: no read passes). Keyed
+    on the run's start (START), never the call's workdir (R10): a run with several starts is fenced by every scope one
+    of them is outside, and a run with none counts as inside no scope, as secrets_guard's fence counts it."""
+    if "fence" not in _GH:
+        starts = [s for s in START if isinstance(s, str) and os.path.isabs(s)]
+        read = _registry()   # once, every start judged against it (AGENTS.md's registry trap)
+        if not read[1] and not common.confidential_scopes(reg=read[0] if read[0] is not None else {}):
+            _GH["fence"] = run_gh.OPEN   # no confidential scope: no fence, whatever the start, and no git call to key it
+            return _GH["fence"]
+        fences = [run_gh.gh_fence(common, _start_key(s), read) for s in starts] or [run_gh.gh_fence(common, "", read)]
+        _GH["fence"] = None if any(f is None for f in fences) else (
+            any(f[0] for f in fences), frozenset().union(*(f[1] for f in fences)))
+    return _GH["fence"]
+
+
+def gh_remotes():
+    """What names the repository gh reads in ROOT, the call's workdir: `git remote -v` (git's url rewrite applied) and
+    every `remote.*.gh-resolved` key, which gh takes its base repository from and `git remote -v` never prints (probe
+    17). Raises where git cannot answer (a workdir that does not exist, bytes that are no UTF-8): the caller denies."""
+    if "remotes" not in _GH:
+        out = []
+        for args in (["remote", "-v"], ["config", "--get-regexp", r"^remote\..*\.gh-resolved$"]):
+            r = _gh_git(args, os.path.abspath(ROOT))
+            # `config --get-regexp` exits 1 with nothing to say when no key matches; outside a checkout gh reads no
+            # remote either
+            if r.returncode and not (args[0] == "config" and r.returncode == 1 and not r.stderr) \
+                    and b"not a git repository" not in r.stderr:
+                raise RuntimeError("git %s exited %d" % (args[0], r.returncode))
+            out.append(r.stdout.decode("utf-8"))
+        _GH["remotes"] = "\n".join(out)
+    return _GH["remotes"]
+
+
+def gh_read(command):
+    """None when COMMAND is not one plain gh command (main's reader below judges it); else run_gh's verdict, the whole
+    verdict: its refusal, or "" for a read. In probe 17's order: the words by the lists first, before git or the
+    registry is read; then the fence; then, where one is drawn, the checkout's remotes. Any exception is a denial
+    (R15): a hook that crashed here would let the call through."""
+    if run_gh is None or not isinstance(command, str):
+        return None
+    try:
+        words = run_gh.plain(command)
+        if words is None:
+            return None
+        why = run_gh.read_denied(words)
+        if why:
+            return why
+        fence, text = gh_fence(), command + "\nGH_REPO=" + os.environ.get("GH_REPO", "")
+        why = run_gh.read_denied(words, fence, text)
+        if why or not fence[0] or not fence[1]:   # no slug to find: the remotes could only add a git failure
+            return why or ""
+        return run_gh.read_denied(words, fence, text, gh_remotes()) or ""
+    except Exception as e:  # cq: broad-except a read that cannot be judged is refused, never passed
+        return "gh (the read could not be judged: %s)" % type(e).__name__
+
+
+# git verbs that never reach a URL nor set one themselves. A local verb can still carry one (`rebase --exec`, `bisect
+# run`, `-c diff.x.textconv=…`), so its text is judged too (R8: a git command that names a fenced slug), but first
+# against every confidential slug, from the registry alone: a commit that names none pays no git call, and a fence that
+# cannot be judged never refuses a local verb (a commit stays free). Every other verb, an unknown word (an alias, or a
+# global option git_verb reads as the verb) included, is judged and refused when it cannot be: `remote`, `config` and
+# `clone` set the repository gh reads, and `fetch`, `pull`, `ls-remote` or `archive --remote` read a confidential
+# repository through git itself (the narrow round; the fix round)
+GIT_LOCAL_VERBS = frozenset((
+    "add", "am", "apply", "bisect", "blame", "branch", "cat-file", "check-attr", "check-ignore", "checkout",
+    "cherry", "cherry-pick", "clean", "commit", "commit-tree", "count-objects", "describe", "diff", "diff-files",
+    "diff-index", "diff-tree", "for-each-ref", "format-patch", "fsck", "gc", "grep", "hash-object", "init", "log",
+    "ls-files", "ls-tree", "merge", "merge-base", "mv", "name-rev", "notes", "range-diff", "read-tree", "rebase",
+    "reflog", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "shortlog", "show", "show-ref", "stash",
+    "status", "switch", "symbolic-ref", "tag", "update-index", "update-ref", "var", "version", "whatchanged",
+    "worktree", "write-tree"))
+
+
+def git_slug(command, words):
+    """The refusal for a git command whose text names a slug of a confidential scope this run is outside, or None (gh
+    reads its repository from the remotes a `git remote add` writes, a fetch reads the repository itself, and a local
+    verb may run either). A fence that will not read judges nothing here, as on main; a crash refuses, but for a local
+    verb (GIT_LOCAL_VERBS), which a crash passes."""
+    if run_gh is None:
+        return None
+    text = command + "\n" + " ".join(words)
+    local = git_verb(words)[0] in GIT_LOCAL_VERBS
+    try:
+        # every confidential slug, whatever the start (no git call): a local verb that names none is done here
+        if local and not run_gh.slug_denied(text, run_gh.gh_fence(common, "", _registry())):
+            return None
+        return run_gh.slug_denied(text, gh_fence())
+    except Exception as e:  # cq: broad-except a git line that cannot be judged is refused, never passed
+        return None if local else "git (the fence could not be judged: %s)" % type(e).__name__
+
+
 def vendor_denied(command):
     """The first verb of dispatch's launch-time deny list that COMMAND runs, as text, or None."""
+    # gh (runs-gh-split S2): a text that is one plain gh command is judged by run_gh's lists, and that is the whole
+    # verdict; every other text meets the reader below, where any gh command is `gh`, as before
+    gh = gh_read(command)
+    if gh is not None:
+        return gh or None
     for words, _, _ in simple_commands(command):
         if not words or words[0] in ("(", ")"):
             continue
         base = [os.path.basename(w) for w in words]
         if base[0] == "git" and git_verb(words)[0] == "push":
             return "git push"
+        if base[0] == "git":
+            slug = git_slug(command, words)
+            if slug:
+                return slug
         if base[0] in ("gh", "ssh"):
             return base[0]
         if any(w.endswith("scripts/deploy.py") for w in words[:2]):
@@ -356,6 +535,425 @@ def ready_undo(command):
             return "gh pr ready --undo"
         if "api" in words and any("convertPullRequestToDraft" in w for w in words):
             return "gh api … convertPullRequestToDraft"
+    return None
+
+
+RUNNER_TOKEN_EP_RE = re.compile(r"actions/runners/(?:registration|remove)-token\b", re.I)
+RUNNER_TOKEN_BRACE_RE = re.compile(
+    r"actions/runners/\{[^{}\s]*(?:registration|remove)[^{}\s]*\}(?:-token)?\b", re.I
+)
+VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+GH_SAFE_SUBCMDS = frozenset({"pr", "issue", "run", "search", "repo"})
+RUNNER_TOKEN_SAFE = frozenset({
+    "grep", "egrep", "fgrep", "rg", "ag", "ack", "git", "cat", "head", "tail", "less", "more",
+    "echo", "printf", "wc", "diff", "comm", "sort", "uniq", "tr", "cut", "awk", "gawk", "mawk",
+    "sed", "ls", "stat", "file", "test", "[", "[[", "ci-provider",
+})
+RUNNER_TOKEN_SHELLS = frozenset({
+    "bash", "sh", "zsh", "dash", "ksh", "ash", "python", "python2", "python3",
+    "node", "nodejs", "ruby", "perl", "php", "eval", "xargs",
+})
+RUNNER_TOKEN_NET = frozenset({"curl", "wget", "gh", "ssh", "scp", "http", "https", "xh", "fetch"})
+
+
+def _collect_vars(text: str) -> dict:
+    """Retain every possible simple binding; later assignments cannot erase earlier requests."""
+    out = {}
+    for m in re.finditer(r"(?:^|[\s;&|('\"])([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&|\"'()]+)", text):
+        val = m.group(2)
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        values = out.setdefault(m.group(1), [])
+        if val not in values:
+            values.append(val)
+    for m in re.finditer(r"\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([^;\n|&]+)", text):
+        vals = [w.strip("\"'") for w in m.group(2).split() if w.strip("\"'")]
+        if vals:
+            out[m.group(1)] = list(dict.fromkeys(out.get(m.group(1), []) + vals))
+    return out
+
+
+def _merged_vars(text: str, vars_map: dict) -> dict:
+    merged = {key: list(values) for key, values in vars_map.items()}
+    for key, values in _collect_vars(text).items():
+        merged[key] = list(dict.fromkeys(merged.get(key, []) + values))
+    return merged
+
+
+def _expand_vars(text: str, vars_map: dict) -> list:
+    """Expand `$VAR` / `${VAR}` across bindings (skipping unbound earlier variables). Past 512
+    candidates the expansion is unread: the guard stays closed only where the text or a value it
+    could take names `runners` (an ordinary loop is no request; finish review of runner-add)."""
+    merged = _merged_vars(text, vars_map)
+    results = [text]
+    for _ in range(6):
+        next_set, changed = [], False
+        for cur in results:
+            m = next((hit for hit in VAR_REF_RE.finditer(cur)
+                      if (hit.group(1) or hit.group(2)) in merged), None)
+            if not m:
+                next_set.append(cur)
+                continue
+            changed = True
+            key = m.group(1) or m.group(2)
+            for v in merged[key]:
+                next_set.append(cur[:m.start()] + v + cur[m.end():])
+                if len(next_set) > 512:
+                    words = (text + " " + " ".join(v for values in merged.values() for v in values)).lower()
+                    if "actions/runners" in words or ("runners" in words and re.search(r"registration|remove", words)):
+                        # an unread expansion that could form the endpoint keeps the guard closed; `actions-runners`,
+                        # the runner folder, alone does not (round 3: a loop listing it over ssh was denied)
+                        return ["actions/runners/registration-token"]
+                    return [text]
+        results = next_set
+        if not changed:
+            break
+    return results
+
+
+def _token_endpoint_hit(text: str, vars_map: dict) -> str:
+    """Return matched runner token endpoint string in text, or '' if none."""
+    for cand in _expand_vars(text, vars_map):
+        norm = urllib.parse.unquote(urllib.parse.unquote(cand))
+        norm = re.sub(r"""['"]\s*(?:\+\s*)?['"]""", "", norm)
+        norm = re.sub(r"/{2,}", "/", norm).replace("/./", "/")
+        m = RUNNER_TOKEN_EP_RE.search(norm) or RUNNER_TOKEN_BRACE_RE.search(norm)
+        if m:
+            return m.group(0)
+    return ""
+
+
+def _extract_substitutions(text: str, heredoc: bool = False, spans: object = None) -> list:
+    """Return command strings inside `$(...)`, `<(...)`, `>(...)`, and backticks outside single quotes;
+    `spans`, a list, also gets each one's (start, end) in `text`."""
+    out, i, n, in_sq, in_dq = [], 0, len(text), False, False
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and not in_sq and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_dq and not heredoc:
+            in_sq = not in_sq
+            i += 1
+            continue
+        if ch == '"' and not in_sq and not heredoc:
+            in_dq = not in_dq
+            i += 1
+            continue
+        if not in_sq and text[i:i + 2] in (("$(",) if heredoc else ("$(", "<(", ">(")):
+            q_stack, start, j = [[False, False]], i + 2, i + 2
+            while j < n and q_stack:
+                sq, dq = q_stack[-1]
+                ch_j = text[j]
+                if ch_j == "\\" and not sq:
+                    j += 2
+                    continue
+                if ch_j == "'" and not dq:
+                    q_stack[-1][0] = not sq
+                elif ch_j == '"' and not sq:
+                    q_stack[-1][1] = not dq
+                elif not sq and text[j:j + 2] in ("$(", "<(", ">("):
+                    q_stack.append([False, False])
+                    j += 2
+                    continue
+                elif not sq and not dq:
+                    if ch_j == "(":
+                        q_stack.append([False, False])
+                    elif ch_j == ")":
+                        q_stack.pop()
+                j += 1
+            if not q_stack:
+                out.append(text[start:j - 1])
+                if spans is not None:
+                    spans.append((i, j))
+                i = j
+                continue
+        if not in_sq and ch == "`":
+            j = text.find("`", i + 1)
+            if j != -1:
+                out.append(text[i + 1:j])
+                if spans is not None:
+                    spans.append((i, j + 1))
+                i = j + 1
+                continue
+        i += 1
+    return out
+
+
+def _fold_quoted_newlines(text: str) -> str:
+    """Turn each newline inside a substitution or a quoted word into a space, so the line passes read a
+    multi-line commit message or PR body (`-m "$(cat <<'EOF' …)"`, `--body '…'`) as the one word it is,
+    never its lines as commands (the landing review of 2026-12-06). The text stays: the outer passes still
+    match an endpoint it holds, and the recursion has judged each substitution on its own. A `#` comment
+    opens no quote."""
+    spans: list = []
+    _extract_substitutions(text, spans=spans)
+    chars = list(text)
+    for start, end in spans:
+        for k in range(start, end):
+            if chars[k] == "\n":
+                chars[k] = " "
+    i, n, quote = 0, len(chars), None
+    while i < n:
+        ch = chars[i]
+        if quote:
+            if ch == "\n":
+                chars[i] = " "
+            elif ch == "\\" and quote == '"' and i + 1 < n and chars[i + 1] != "\n":
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch == "\\":
+            i += 1
+        elif ch == "<" and RUNNER_HEREDOC_RE.match(text, i):
+            # a heredoc delimiter's quotes are its own (`<<"a\"`): they open no word across lines
+            i = RUNNER_HEREDOC_RE.match(text, i).end()
+            continue
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "#" and (i == 0 or chars[i - 1].isspace() or chars[i - 1] in ";&|()"):
+            while i < n and chars[i] != "\n":
+                i += 1
+            continue
+        i += 1
+    return "".join(chars)
+
+
+RUNNER_HEREDOC_RE = re.compile(r'''(?<!<)(<<-?)\s*((?:\\[^\n]|'[^']*'|"[^"]*"|[\w-])+)''')
+
+
+def _runner_heredoc_matches(line: str) -> list:
+    """Find redirections outside header quotes, leaving quoted shell payloads for recursion."""
+    matches, i, single, double = [], 0, False, False
+    while i < len(line):
+        char = line[i]
+        if char == "\\" and not single:
+            i += 2
+            continue
+        if char == "'" and not double:
+            single = not single
+        elif char == '"' and not single:
+            double = not double
+        elif not single and not double:
+            if char == "#" and (i == 0 or line[i - 1].isspace() or line[i - 1] in ";&|()"):
+                break
+            if line.startswith("$((", i) or line.startswith("((", i):
+                # arithmetic: its `<<` is a shift, never a heredoc that would hide the lines after it
+                depth, j = 0, i
+                while j < len(line):
+                    if line[j] == "(":
+                        depth += 1
+                    elif line[j] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    j += 1
+                i = j + 1
+                continue
+            match = RUNNER_HEREDOC_RE.match(line, i)
+            if match:
+                matches.append(match)
+                i = match.end()
+                continue
+        i += 1
+    return matches
+
+
+def _runner_heredocs(command: str) -> tuple:
+    """Separate bodies from commands and retain whether each delimiter suppresses expansion."""
+    lines, pairs, kept, i = command.split("\n"), [], [], 0
+    while i < len(lines):
+        line = lines[i]
+        kept.append(line)
+        i += 1
+        for match in _runner_heredoc_matches(line):
+            raw = match.group(2)
+            try:
+                term = shlex.split(raw)[0]
+            except (ValueError, IndexError):
+                # a delimiter shlex cannot split (`"a\"`): bash reads it unquoted, near enough here,
+                # and a crash would end the hook with no decision (finish review of runner-add)
+                term = raw.replace("\\", "").replace("'", "").replace('"', "")
+            body = []
+            while i < len(lines) and (lines[i].lstrip("\t") if match.group(1) == "<<-" else lines[i]) != term:
+                body.append(lines[i])
+                i += 1
+            if i < len(lines):
+                kept.append(lines[i])
+            i += 1
+            pairs.append((line, "\n".join(body), any(char in raw for char in "'\"\\")))
+    return "\n".join(kept), pairs
+
+
+def _split_line_units(line: str) -> list:
+    """Split `line` on sequential operators into lists of true `|`/`|&` pipeline stage token lists."""
+    units, cur = [], []
+    for tok in tokenize(line):
+        if tok in OPERATORS:
+            if cur:
+                units.append(cur)
+                cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        units.append(cur)
+    out = []
+    for unit in units:
+        stages, stage = [], []
+        for tok in unit:
+            if tok in ("|", "|&"):
+                if stage:
+                    stages.append(stage)
+                    stage = []
+            else:
+                stage.append(tok)
+        if stage:
+            stages.append(stage)
+        if stages:
+            out.append(stages)
+    return out
+
+
+def _is_unsafe_runner_exe(exe: str) -> bool:
+    """True when exe is a shell, interpreter, or command runner rather than a plain text reader."""
+    return exe in RUNNER_TOKEN_SHELLS or exe.startswith("python3.")
+
+
+def _is_risky_token_stage(words: list) -> bool:
+    """True when a command stage can hit GitHub or run a shell/interpreter (skips safe `gh` subcommands)."""
+    cleaned = strip_wrappers(list(words))
+    if not cleaned:
+        return False
+    exe = os.path.basename(cleaned[0])
+    if exe == "gh":
+        return "api" in cleaned[1:] or not any(v in cleaned[1:] for v in GH_SAFE_SUBCMDS)
+    return _is_unsafe_runner_exe(exe) or exe in RUNNER_TOKEN_NET
+
+
+def _extract_shell_payloads(text: str) -> list:
+    """Extract single-level `-c` and `eval` payload strings from parsed commands in `text`."""
+    payloads = []
+    for line in text.split("\n"):
+        for stages in _split_line_units(line):
+            for raw in stages:
+                words = strip_wrappers(list(raw))
+                if not words:
+                    continue
+                exe = os.path.basename(words[0])
+                if exe in SHELLS:
+                    idx = next((k for k, w in enumerate(words[1:], 1) if SHELL_C_CLUSTER_RE.match(w)), None)
+                    if idx is not None and idx + 1 < len(words):
+                        payloads.append(words[idx + 1])
+                elif words[0] == "eval" and len(words) > 1:
+                    payloads.append(" ".join(words[1:]))
+    return payloads
+
+
+def _strip_arith(text: str) -> str:
+    """Replace `$((…))` and `((…))` with `0`: the shared tokenizer reads an arithmetic `<<` as a heredoc
+    and drops every word after it, which would hide a token request on a later line (finish review)."""
+    out, i, quote = [], 0, None
+    while i < len(text):
+        ch = text[i]
+        # quoted text is data to the shell: `python3 -c 'run(("gh", …))'` keeps its words (round 3)
+        if quote:
+            if ch == quote:
+                quote = None
+            elif ch == "\\" and quote == '"' and i + 1 < len(text):
+                out.append(ch)
+                i += 1
+                ch = text[i]
+            out.append(ch)
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if text.startswith("$((", i) or text.startswith("((", i):
+            depth, j = 0, i
+            while j < len(text):
+                if text[j] == "(":
+                    depth += 1
+                elif text[j] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if j < len(text):
+                out.append("0")
+                i = j + 1
+                continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def runner_token_cmd(command: str, depth: int = 0, parent_vars: object = None) -> object:
+    """Describe a Bash call asking GitHub for a runner registration or remove token, or None."""
+    if not command or depth > 4:
+        return None
+    no_hd, heredocs = _runner_heredocs(command)
+    no_hd = re.sub(r"(\|&|\|(?!\|))[ \t]*\n\s*", r"\1 ", _strip_arith(no_hd).replace("\\\n", " "))
+    vars_map = dict(parent_vars) if isinstance(parent_vars, dict) else {}
+    for key, values in _collect_vars(no_hd).items():
+        vars_map[key] = list(dict.fromkeys(vars_map.get(key, []) + values))
+    for hdr, body, quoted in heredocs:
+        if not quoted:
+            for sub in _extract_substitutions(body, heredoc=True):
+                sub_hit = runner_token_cmd(sub, depth + 1, vars_map)
+                if sub_hit:
+                    return sub_hit
+        hdr_cmds = [w for w, _, _ in simple_commands(hdr) if w and w[0] not in ("(", ")")]
+        if any(_is_risky_token_stage(w) for w in hdr_cmds):
+            if any(os.path.basename(w[0]) in SHELLS or w[0] == "eval" for w in hdr_cmds):
+                sub_hit = runner_token_cmd(body, depth + 1, vars_map)
+                if sub_hit:
+                    return sub_hit
+            else:
+                ep = _token_endpoint_hit(body, vars_map)
+                if ep:
+                    return ep
+    for payload in _extract_shell_payloads(no_hd):
+        sub_hit = runner_token_cmd(payload, depth + 1, vars_map)
+        if sub_hit:
+            return sub_hit
+    for sub in _extract_substitutions(no_hd):
+        sub_hit = runner_token_cmd(sub, depth + 1, vars_map)
+        if sub_hit:
+            return sub_hit
+    folded = _fold_quoted_newlines(no_hd)
+    for line in folded.split("\n"):
+        for stages in _split_line_units(line):
+            if len(stages) > 1 and any(_is_risky_token_stage(st) for st in stages[1:]):
+                pipe_text = " ".join(tok for st in stages for tok in st)
+                ep = _token_endpoint_hit(pipe_text, vars_map)
+                if ep:
+                    return ep
+    for words, _, _ in simple_commands(folded, heredocs_stripped=True):
+        if not words or words[0] in ("(", ")"):
+            continue
+        exe = os.path.basename(words[0])
+        if exe == "gh":
+            if _is_risky_token_stage(words):
+                ep = _token_endpoint_hit(" ".join(words), vars_map)
+                if ep:
+                    return f"gh …/{ep}"
+            continue
+        if exe in RUNNER_TOKEN_SAFE:
+            if exe in ("awk", "gawk", "mawk", "sed"):
+                joined = " ".join(words)
+                if "system(" in joined or (
+                    exe != "sed" and re.search(r'\|\s*"?(?:/usr)?(?:/bin)?/(?:sh|bash)\b|\|\s*"?(?:sh|bash)\b', joined)
+                ):
+                    ep = _token_endpoint_hit(joined, vars_map)
+                    if ep:
+                        return f"{exe} …/{ep}"
+            continue
+        ep = _token_endpoint_hit(" ".join(words), vars_map)
+        if ep:
+            return f"{exe} …/{ep}"
     return None
 
 
@@ -412,8 +1010,17 @@ WRAPPER_OPT_WITH_ARG = {  # a wrapper's options that take their own argument, so
     "xargs": {"-n", "-I", "-P", "-L", "-s", "-E", "-d", "-J", "--max-args", "--max-procs", "--max-lines"},
     "env": {"-u", "-C", "-S", "--unset", "--chdir"}, "caffeinate": {"-t", "-w"}, "sudo": {"-u", "-g", "-C", "-D", "-h"}}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+# a shell's option cluster holding `c` (or `n`): main's test (one dash, any letters or digits: zsh's `-1c`) minus long
+# options, so `--norc`, `--noexec` and `--rcfile` are no cluster (ci-line-every-repo's review, rounds 1 and 3)
+SHELL_C_CLUSTER_RE = re.compile(r"-(?!-)\S*c")
+# Plus clusters cancel noexec; its effective state is read in option order.
+SHELL_N_CLUSTER_RE = re.compile(r"[-+](?![-+])\S*n")
 UNRESOLVABLE_RE = re.compile(r"[$`]")
-GIT_OPT_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+# The same options as _OPT_WITH_ARG, read off words: one missing in either makes its argument the verb, and the write
+# behind it nobody's. Not `--super-prefix`, which git takes for no verb judged here. `--exec-path` alone takes no argument
+# (git prints the path and stops); skipping a word there hides nothing.
+GIT_OPT_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source",
+                    "--shallow-file", "--exec-path"}
 # Options of the verbs below that take their own argument, so it is never read as a ref.
 VERB_OPT_WITH_ARG = {"-m", "--mainline", "-s", "--strategy", "-X", "--strategy-option", "-S",
                      "--gpg-sign", "--onto", "--exec"}
@@ -425,6 +1032,36 @@ APPLIERS = {"apply", "am"}  # git verbs that turn a piped diff into content
 NOT_APPLYING = {"--check", "--dry-run", "--stat", "--numstat", "--summary"}  # …unless they only look
 
 
+def _claude_ref_name(ref: str) -> str:
+    """`claude/...` from a full `refs/heads/claude/...` ref name, or '' for anything else."""
+    if not ref or not ref.startswith("refs/heads/claude/"):
+        return ""
+    name = ref[len("refs/heads/"):]
+    if len(name) <= len("claude/") or any(ch.isspace() for ch in name) or ".." in name:
+        return ""
+    return name
+
+
+def _has_cherry_pick(gitdir: Path) -> bool:
+    """True when `gitdir` holds a cherry-pick in progress: single-commit CHERRY_PICK_HEAD, or a
+    paused multi-commit `sequencer/` that is not a revert."""
+    try:
+        if (gitdir / "CHERRY_PICK_HEAD").is_file():
+            return True
+        seq = gitdir / "sequencer"
+        if not seq.is_dir() or (gitdir / "REVERT_HEAD").exists():
+            return False
+        todo = seq / "todo"
+        if todo.is_file():
+            lines = [ln.strip() for ln in todo.read_text().splitlines()
+                     if ln.strip() and not ln.strip().startswith("#")]
+            if lines and all(ln.startswith("revert ") for ln in lines):
+                return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 class CarryContext:
     """One checkout the command acts in: the session's cwd, or the target of a leading `cd`
     or `git -C`. Lazy — most commands never need a git call."""
@@ -433,6 +1070,7 @@ class CarryContext:
         self.root = Path(root)
         self._branch, self._gitdir, self._top, self._wts = branch, gitdir, None, None
         self._main = main
+        self._linked, self._op_branch = None, None
 
     @property
     def main(self):
@@ -455,6 +1093,99 @@ class CarryContext:
         return self._gitdir
 
     @property
+    def is_linked_worktree(self) -> bool:
+        """True when this checkout is a linked worktree (its git dir differs from the repo's
+        common git dir), never the primary checkout."""
+        if self._linked is None:
+            try:
+                c = self.run("rev-parse", "--path-format=absolute", "--git-common-dir")
+                gd = str(self._gitdir) if self._gitdir is not None else self.run("rev-parse", "--absolute-git-dir")
+                self._linked = bool(c and gd) and Path(gd).resolve() != Path(c).resolve()
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                self._linked = False
+        return self._linked
+
+    @property
+    def op_branch(self) -> str:
+        """The claude/* branch a detached linked worktree is rebasing or cherry-picking, or ''.
+
+        Git detaches HEAD during a rebase and records `refs/heads/<branch>` in
+        `rebase-merge/head-name` or `rebase-apply/head-name`; a cherry-pick on a detached worktree
+        leaves `CHERRY_PICK_HEAD` or `sequencer/` while `@{-1}` names the branch it detached from.
+        The primary checkout and a detached HEAD with no operation in progress always answer ''."""
+        if self._op_branch is None:
+            self._op_branch = self._read_op_branch()
+        return self._op_branch
+
+    def _read_op_branch(self) -> str:
+        try:
+            if self.branch or not self.is_linked_worktree:
+                return ""
+            gd = self.gitdir
+            # git's own reading (wt_status_check_rebase): once rebase-apply/ exists it is the only
+            # directory read, an `applying` there is an am session with no branch, and a
+            # rebase-merge/ beside it is stale; a stale head-name never names the branch.
+            apply_dir, merge_dir = gd / "rebase-apply", gd / "rebase-merge"
+            head_file = None
+            if apply_dir.is_dir():
+                if (apply_dir / "applying").exists():
+                    return ""
+                head_file = apply_dir / "head-name"
+            elif merge_dir.is_dir():
+                head_file = merge_dir / "head-name"
+            if head_file is not None:
+                try:
+                    head = head_file.read_text().strip()
+                except FileNotFoundError:
+                    return ""
+                except (OSError, ValueError):
+                    return ""
+                name = _claude_ref_name(head)
+                # git holds a branch it is rebasing: another checkout holding it means stale metadata
+                if name and self._held_elsewhere(name):
+                    return ""
+                return name
+            if _has_cherry_pick(gd):
+                ref = self.run("rev-parse", "--verify", "--quiet", "--symbolic-full-name", "@{-1}")
+                name = _claude_ref_name(ref)
+                # git does not hold a branch a worktree detached from: another worktree may have it now
+                if name and self._held_elsewhere(name):
+                    return ""
+                return name
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return ""
+        return ""
+
+    def _held_elsewhere(self, name: str) -> bool:
+        """True when a checkout other than this one holds `name` as git counts it for a second
+        checkout (HEAD on it, a rebase of it, a bisect from it), or when the common dir cannot be
+        read; any other read error raises, and `_read_op_branch` answers '' for it."""
+        c = self.run("rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not c:
+            return True
+        common, mine, ref = Path(c), self.gitdir.resolve(), f"refs/heads/{name}"
+        wts = common / "worktrees"
+        dirs = [common] + (sorted(d for d in wts.iterdir() if d.is_dir()) if wts.is_dir() else [])
+        held = (("HEAD", {f"ref: {ref}"}), ("rebase-merge/head-name", {ref}),
+                ("rebase-apply/head-name", {ref}), ("BISECT_START", {name, ref}))
+        for d in dirs:
+            if d.resolve() == mine:
+                continue
+            for rel, says in held:
+                try:
+                    if (d / rel).read_text().strip() in says:
+                        return True
+                except FileNotFoundError:
+                    continue
+        return False
+
+    @property
+    def effective_branch(self) -> str:
+        """Attached HEAD branch, else the claude/* branch of an in-progress rebase/cherry-pick
+        in a linked worktree."""
+        return self.branch or self.op_branch
+
+    @property
     def toplevel(self):
         if self._top is None:
             top = self.run("rev-parse", "--show-toplevel")
@@ -463,7 +1194,8 @@ class CarryContext:
 
     @property
     def own(self):
-        return {self.branch, f"origin/{self.branch}"}
+        b = self.effective_branch
+        return {b, f"origin/{b}"}
 
     def worktrees(self):
         """[(path, branch)] of the repo's worktrees, deepest path first — they live under the
@@ -494,6 +1226,9 @@ class CarryContext:
         p = Path(os.path.expanduser(tok))
         if not p.is_absolute():
             p = self.root / p
+        p = nas_form(p)
+        if p is None:   # no worktree of the workflow's lives on the NAS
+            return None
         try:
             p = p.resolve()
         except OSError:
@@ -606,13 +1341,18 @@ def strip_wrappers(words):
     return words
 
 
-def simple_commands(command):
+def simple_commands(command, heredocs_stripped=False, preserve_shell_parses=False):
     """Every simple command in `command`, in order, as (words, writes a file, a later stage of
     its pipeline applies): words with redirects, keywords and wrappers removed. Knowing the
     pipeline tells `git show <ref>:<p> | git apply` (a carry) from `git show <ref>:<p> | head`
     (a read). A `bash -c '…'` / `sh -c` / `eval` payload is parsed as its own command. A `(` or
-    `)` is yielded as a one-word marker, so a caller can scope a `cd` to its subshell."""
-    for line in strip_heredocs(command).split("\n"):
+    `)` is yielded as a one-word marker, so a caller can scope a `cd` to its subshell.
+    With preserve_shell_parses, a parse-only shell keeps its payload inside its own command
+    instead of emitting the payload's commands as executions."""
+    # heredocs_stripped: the caller removed the bodies by its own, quote-aware reading; a second pass by
+    # HEREDOC_RE would take a `<<WORD` in a comment or string, or a `<<END-X` start, as a heredoc never closed
+    # and drop every later line (runner_token_cmd; the landing's review round 2)
+    for line in (command if heredocs_stripped else strip_heredocs(command)).split("\n"):
         units, current = [], []
         for t in tokenize(line):
             if t in OPERATORS:
@@ -651,13 +1391,16 @@ def simple_commands(command):
             for n, (words, sink) in enumerate(parsed):
                 if words and os.path.basename(words[0]) in SHELLS:
                     # `bash -c '…'`, `bash -lc`, `sh -xc`: the payload is the first word after
-                    # an option cluster holding `c`
-                    i = next((k for k, w in enumerate(words[1:], 1) if w.startswith("-") and "c" in w[1:]), None)
+                    # an option cluster holding `c` — SHELL_C_CLUSTER_RE: a long option that holds a `c`
+                    # (`--noexec`, `--norc`, `--rcfile`) is no cluster (ci-line-every-repo's review)
+                    i = next((k for k, w in enumerate(words[1:], 1) if SHELL_C_CLUSTER_RE.match(w)), None)
                     if i is not None and i + 1 < len(words):
-                        yield from simple_commands(words[i + 1])
-                        continue
+                        parse_only = preserve_shell_parses and shell_parse_only(words[1:i + 1])
+                        if not parse_only:
+                            yield from simple_commands(words[i + 1], preserve_shell_parses=preserve_shell_parses)
+                            continue
                 if words and words[0] == "eval":
-                    yield from simple_commands(" ".join(words[1:]))
+                    yield from simple_commands(" ".join(words[1:]), preserve_shell_parses=preserve_shell_parses)
                     continue
                 yield words, sink, any(is_applier(w) for w, _ in parsed[n + 1:])
 
@@ -699,15 +1442,47 @@ def positionals(args, with_arg=VERB_OPT_WITH_ARG):
     return result
 
 
+def no_lookup(path: "str | os.PathLike") -> bool:
+    """True when `path` (absolute) lies under the NAS root, the config dir's `lighthouse/nas`: the hook judges it by
+    its text and never stats, resolves or runs git there. On 2026-10-11 one wedged share left every lookup into it
+    asleep in the kernel and the session waiting on its hooks (the home repo's NAS-hang record, its D1 A). The rule
+    is the core's hooks/nolookup.py, which lighthouse's secrets_guard shares. The NAS holds no checkout of the
+    workflow's, so such a path is judged as one outside every checkout. True too for a path that only passes
+    through the root on the way (`<root>/x/../../y`): nas_form() gives the text the hook may look up instead."""
+    return nolookup is not None and nolookup.under(path)
+
+
+def nas_form(path: "str | os.PathLike") -> "str | os.PathLike | None":
+    """`path` as the hook may look it up: itself off the NAS root; where it only passes through the root on the way,
+    its text with each passage cut out and the parts outside kept as typed (the core's nolookup.fold), so the lookup
+    never walks the share and a link before or after a passage still resolves; None where the path ends under the
+    root, which is judged by its text alone (no_lookup)."""
+    if not no_lookup(path):
+        return path
+    folded = nolookup.fold(path, os.path.realpath)
+    if folded is None:
+        return None
+    return Path(folded) if isinstance(path, Path) else folded
+
+
+# whitelisted()'s answer for a shape whose folder lies under the NAS root: every step is git there, in no checkout of
+# the workflow's, so the step is allowed and nothing is claimed or recorded (no_lookup)
+NAS_SHAPE = ("nas", [])
+
+
 def resolve_dir(base_root, path):
     """The directory `path` names from `base_root`, or None when it cannot be known here — a
     `$VAR` or backtick, `cd` with no argument, `cd -`, a path that does not exist, a symlink
-    loop. The caller then judges by the session's own checkout, as the hook always did."""
+    loop, a folder under the NAS root (no_lookup). The caller then judges by the session's own
+    checkout, as the hook always did."""
     if not path or UNRESOLVABLE_RE.search(path):
         return None
     p = Path(os.path.expanduser(path))
     if not p.is_absolute():
         p = Path(base_root) / p
+    p = nas_form(p)
+    if p is None:
+        return None
     try:
         p = p.resolve()
     except (OSError, RuntimeError):  # 3.9 raises RuntimeError on a symlink loop
@@ -839,7 +1614,8 @@ def claim(state, session, branch, withdraw=False):
     if held_by_other(old, session):
         return False
     keep = not withdraw and old and old.get("session") == session and old.get("handover")
-    common.write_owner(state, session, branch, handover=old["handover"] if keep else None)
+    common.write_owner(state, session, branch, handover=old["handover"] if keep else None,
+                       handover_by=old.get("handover_by") if keep else None)
     return True
 
 
@@ -863,8 +1639,11 @@ def is_write(tool, tool_input, toplevel, branch, merging):
     if tool not in WRITE_TOOLS:
         return False
     path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+    look = nas_form(os.path.expanduser(path)) if path else path
+    if look is None:
+        return False   # under the NAS root: outside every checkout, never resolved
     try:  # the scratchpad, auto-memory etc. live outside the checkout and stay writable
-        Path(path).resolve().relative_to(toplevel)
+        Path(look).resolve().relative_to(toplevel)
     except ValueError:
         return False
     return not (branch == MAIN and merging)  # conflict-resolution edit mid-merge
@@ -881,7 +1660,10 @@ def is_write(tool, tool_input, toplevel, branch, merging):
 # `cd <X> && git <verb> <args>` (one or more such git steps, or one live-script step) or
 # `git -C <X> <verb> <args>`, where X is a literal existing path — a claude/* worktree of an
 # opted-in repo whose lock is free or ours, or an un-opted / no-workflow repo — and no part
-# holds a separator, an expansion, a heredoc, a git-dir override, `-c`, or a second `git`.
+# holds a separator (a newline inside closed quotes is text, not one), an expansion, a heredoc, a git-dir override, `-c`, or a second `git`
+# (one inside a plain path, `rules/git-x.md`, is a name: git_count). One hidden behind an `&&` in quotes
+# is judged by both checkouts, X and the session's (and_in_quotes), never by the folder a `cd` in the quotes
+# names: from a worktree a write into the primary still passes that way, as it does with no `cd` in front.
 # Only then is the write judged against X (its lock claimed, carries recorded there).
 # Since D8 (same day) X may also be an opted-in checkout on its main, which makes the shape
 # DENY what the baseline allowed from a worktree (`cd <primary> && git commit`); launching there
@@ -897,9 +1679,38 @@ FLOOR_RE = re.compile(GIT_PREFIX + r"(commit|switch|checkout|reset|merge|rebase|
 PULL_FF_RE = re.compile(GIT_PREFIX + r"pull\b[^;&|\n]*--ff-only")  # --ff-only on the pull's own args
 STEP_END_RE = re.compile(r"[;&|\n]")  # where one git step's own arguments end, for PULL_FF_RE
 # Nothing of this may appear in a whitelisted command's parts (split on `&&`): separators, an
-# expansion, a heredoc, a git-dir override, `-c`. Anything so shaped is the baseline's.
-FORBIDDEN_IN_SHAPE_RE = re.compile(r"[;|&\n`]|\$\(|<<|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|--git-dir|--work-tree|\s-c\s")
+# expansion, a heredoc, a git-dir override, `-c`. Anything so shaped is the baseline's. A newline
+# inside quotes the whole command closes (a multi-line `-m`) is folded to a space first
+# (`_fold_shape_quoted_newlines`); any other newline is still a separator.
+FORBIDDEN_IN_SHAPE_RE = re.compile(r"[;|&\n`]|\$\(|<<|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|--git-dir|--work-tree|--config-env|\s-c\s")
 GIT_WORD_RE = re.compile(r"\bgit\b")
+# One shell word as typed, its quotes kept: `-x"git add"` is one word. A quote that never closes takes the rest.
+RAW_WORD_RE = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])+|["'\\].*""", re.ASCII | re.DOTALL)
+# A word that is only a path: plain characters, bare or in one pair of quotes, no option. Not one that may be a
+# program (its last part `git-…` with no extension, or ending in the word: `rebase --exec` runs `/x/git-commit`,
+# `foreach` `/x/git` or `x-git commit`), nor one through a bare repo (`x.git`: `-C` there has no checkout to judge,
+# while `x/.git` is judged by x, as after a `cd`).
+PATH_WORD_RE = re.compile(r"""(["']?)
+    (?!(?:[\w~/.-]*/)?git-[\w-]*\1\Z)
+    (?![\w~/.-]*(?<!\.)\bgit\1\Z)
+    (?![\w~/.-]*[\w~.-]\.git(?:/|\1\Z))
+    [\w~/.][\w~/.-]*\1""", re.ASCII | re.VERBOSE)
+# An unquoted `<` or `>`: the shell opens that file from the session's folder, whatever `-C` names.
+REDIRECT_RE = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^"'\\<>])*[<>]""", re.DOTALL)
+# A tree or file named like a git command (`git --attr-source commit status`): the hook took the name for the verb until
+# it learnt these options, and denied. Refused outright, as is one that starts like an option, so that learning them
+# lifted no denial. (`--config-env branch.x=VAR` is a setting's name.) Only behind a `git`: a grep may name the option.
+VERB_AS_ARG_RE = re.compile(
+    GIT_PREFIX + r"(--(?:attr-source|shallow-file|config-env(?!\s+[\"']?[\w-]+[.=]))\s+[\"']?(?:-|(?:"
+    + "|".join(sorted(MUTATING_VERBS | {"push", "branch", "update-ref", "worktree"})) + r")(?![\w-])))")
+VERB_AS_ARG_REASON = ("⛔ `%s` names a tree or a file like a git command or an option, and this hook will not guess which "
+                      "it is. Name it another way: a sha, `refs/heads/<name>` or `./<file>`.")
+# What and_in_quotes reads: a quoted string (`$'…'` escapes its quotes; `$$'…'` is the pid and a plain string), an
+# escaped character, a `#` that starts a comment, a quote that never closes. Everything else is stepped over.
+QUOTING_RE = re.compile(r"""(?P<text>\$'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|'[^']*')|\$\$|\\."""
+                        r"""|(?P<comment>(?:\A|[ \t\n;&|()<>])\#)|(?P<open>["'])""", re.DOTALL)
+QUOTED_AND_HINT = ("\n(An `&&` inside quotes with a git after it may be a second git command, so this checkout has to allow "
+                   "the write too. If it is only a commit message, put it in a file: `git commit -F <file>`.)")
 # Deleting a claude/* branch, or any worktree, is never an agent's act (the owner's D1, 2026-09-25):
 # a branch proved launched is archived by sync.py at session start and pruned a week later
 # (coding-on-workflow D4–D6, 2026-09-26), and a merged branch goes by itself — GitHub deletes the
@@ -1079,22 +1890,152 @@ class Target(CarryContext):
         return (self.gitdir / "MERGE_HEAD").exists()
 
 
+def push_marker(pdir):
+    """The /move marker of pdir's checkout, read three ways for the push guard alone: (marker, None)
+    when there, (None, None) when absent, (None, why) when it cannot be read or its place resolved.
+    common.moved() reads the third as no marker, right for a write (never a stuck worktree over a bad
+    file) and wrong for a push: a --force-with-lease from a moved worktree would rewind the tip the
+    branch went on with, so the guard denies on it (docs/code-quality-2026-11-09.md S1). A failure to find
+    the git dir (a git call that timed out, a folder that raises) is no marker's fault: it raises, and the
+    caller denies it with the retry-once text (the S1-S3 landing review). A git dir git could not find at all
+    falls back to `<checkout>/.git`, a worktree's file, so the read meets NotADirectoryError: no marker, as on
+    main, and git refuses that push itself (the landing's second review)."""
+    f = Path(Target(pdir).state) / common.MOVED_FILE
+    try:
+        text = f.read_text()
+    except (FileNotFoundError, NotADirectoryError):
+        return None, None
+    except (OSError, ValueError) as e:   # ValueError: UnicodeDecodeError on a binary file
+        return None, f"{f} cannot be read ({type(e).__name__}: {e})"
+    try:
+        m = json.loads(text)
+    except (ValueError, RecursionError) as e:   # RecursionError: a marker nested past the decoder's depth
+        return None, f"{f} is not JSON ({type(e).__name__}: {e})"
+    if not isinstance(m, dict):
+        return None, f"{f} holds no JSON object"
+    return m, None
+
+
+def _fold_shape_quoted_newlines(text: str) -> "str | None":
+    """Replace literal newlines inside properly closed single- or double-quoted strings with spaces,
+    returning None on an unclosed quote, double-quoted backslash-newline line continuation,
+    parameter expansion (`${...}`) or arithmetic (`$[...]`) outside single quotes, ANSI-C/locale
+    quoting (`$'...'`, `$"..."`), or any unquoted `#` (an escaped blank or a `\\v` before it makes
+    bash read a word where a comment looks likely). The output keeps the input's length. Unquoted
+    newlines stay as `\\n` so FORBIDDEN_IN_SHAPE_RE still rejects multi-command lines."""
+    out = []
+    i, n, quote = 0, len(text), None
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+                out.append(ch)
+            elif ch == "\n":
+                out.append(" ")
+            else:
+                out.append(ch)
+        elif quote == '"':
+            if ch == "\\" and i + 1 < n:
+                if text[i + 1] == "\n":
+                    return None  # line continuation can split $( or --work-tree across lines
+                out.append(ch)
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == "$" and i + 1 < n and text[i + 1] in ("{", "["):
+                return None  # ${...} and $[...] nest quotes and desync flat quote tracking
+            if ch == '"':
+                quote = None
+                out.append(ch)
+            elif ch == "\n":
+                out.append(" ")
+            else:
+                out.append(ch)
+        else:
+            if ch == "\\" and i + 1 < n and text[i + 1] != "\n":
+                out.append(ch)
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == "$" and i + 1 < n and text[i + 1] in ("{", "[", "'", '"'):
+                return None  # ${...}, $[...], $'...' or $"..." has its own quoting/escape rules
+            if ch in ("'", '"'):
+                quote = ch
+                out.append(ch)
+            elif ch == "#":
+                return None  # whether bash starts a comment here depends on word state the fold does not keep
+            else:
+                out.append(ch)
+        i += 1
+    if quote is not None:
+        return None
+    return "".join(out)
+
+
+def git_count(part: str) -> int:
+    """How often `git` stands in `part` where it may be a command. whitelisted() reads one verb, so a second git
+    (`rebase --exec "git -C <Y> commit"`, `submodule foreach git …`, `<(git …)`) would be a write nobody judges.
+    Only a whole word that is plainly a path is excused: `git add rules/git-x.md` was denied as if it ran git twice.
+    In a quoted string of several words every `git` counts, a commit message's too: an `--exec` looks the same.
+    Beside a redirect nothing is excused: `git -C <Y> show <ref>:f > rules/git-x.md` writes in the session's checkout."""
+    if REDIRECT_RE.match(part):
+        return len(GIT_WORD_RE.findall(part))
+    return sum(len(GIT_WORD_RE.findall(w)) for w in RAW_WORD_RE.findall(part) if not PATH_WORD_RE.fullmatch(w))
+
+
+def and_in_quotes(command: str) -> bool:
+    """True when whitelisted()'s split on `&&` cuts inside a quoted string, or a quote never closes. Each half then
+    shows one git, and `cd <Y> && git rebase --exec "cd <X> && git commit" main` read as two steps in Y. The shape
+    is kept, for its denials (D8, Y's lock): judge_bash asks the session's checkout as well. Handing the command to the
+    baseline instead would allow `cd <primary> && git commit -m "a && git b"` from a worktree. A comment ends the
+    reading: the apostrophe of `# don't` opens nothing."""
+    for m in QUOTING_RE.finditer(command):
+        if m["comment"]:
+            return False
+        if m["open"] or "&&" in (m["text"] or ""):
+            return True
+    return False
+
+
 def whitelisted(command, cwd):
     """(Target X, [(verb, the step's text)]) when the WHOLE command is one of the two D4
     shapes — `cd <X> && git <verb> <args> [&& git <verb> <args> …]` or `git -C <X> <verb>
-    <args>` — with X a literal, existing path that is a claude/* worktree of an opted-in repo,
-    an un-opted / no-workflow repo, or an opted-in checkout on its main. None for anything
-    else: that is the baseline's.
+    <args>` — with X a literal, existing path that is a claude/* worktree of an opted-in repo
+    (attached, or a linked worktree mid-rebase or mid-cherry-pick on one), an un-opted /
+    no-workflow repo, or an opted-in checkout on its main. None for anything else: that is the
+    baseline's.
 
     The last kind is the owner's D8 (2026-09-25), the shape's deny side: from a worktree, `cd
     <primary> && git commit` was judged by the session's own checkout and allowed. Judged by X,
     it is a write on X's main — denied, bar launching (a merge, `pull --ff-only`, resolving a
     merge in progress). `pushd`, `(cd …)` and `GIT_DIR=` stay the baseline's, as before."""
+    fold = "\n" in command
+    if fold:
+        # Bash carries quote and comment state across the `&&` split below, so the fold is judged on
+        # the whole command first. The fold keeps the text's length, so its `&&` split lines up with
+        # the raw parts: a newline it leaves inside a part (unquoted) is a separator, while one
+        # beside an `&&` is stripped with the part, as before the fold. A command the fold refuses
+        # (a `#`, `${`, an unclosed quote…) is judged as before the fold: its raw parts, where any
+        # newline left inside a part is a separator, so D8 and the lock keep every deny they had.
+        whole = _fold_shape_quoted_newlines(command.strip())
+        if whole is None:
+            fold = False
+        elif any("\n" in q.strip() for q in whole.split("&&")):
+            return None
     parts = [p.strip() for p in command.strip().split("&&")]
-    if any(not p or FORBIDDEN_IN_SHAPE_RE.search(p) for p in parts):
-        return None
+    checked_parts = []
+    for p in parts:
+        if not p:
+            return None
+        checked = _fold_shape_quoted_newlines(p) if fold and "\n" in p else p
+        if checked is None or FORBIDDEN_IN_SHAPE_RE.search(checked):
+            return None
+        checked_parts.append(checked)
     steps = []
     if parts[0].startswith("cd "):
+        if "\n" in parts[0]:
+            return None
         try:
             cd_words = shlex.split(parts[0])
         except ValueError:
@@ -1102,33 +2043,38 @@ def whitelisted(command, cwd):
         if len(cd_words) != 2 or len(parts) < 2:
             return None
         xpath = cd_words[1]
-        for p in parts[1:]:
-            words = tokenize(p)
+        for p, cp in zip(parts[1:], checked_parts[1:]):
+            words = tokenize(cp)
             if not words:
                 return None
-            if words[0] != "git" or len(GIT_WORD_RE.findall(p)) != 1:
+            if words[0] != "git" or git_count(p) != 1:
                 return None  # D4 is about git writes; a script keeps the baseline (sixth review)
             verb, args, cdirs = git_verb(words)
             if cdirs or verb is None:
                 return None
             steps.append((verb, p))
     elif parts[0].startswith("git ") and len(parts) == 1:
-        p = parts[0]
-        if len(GIT_WORD_RE.findall(p)) != 1:
+        p, cp = parts[0], checked_parts[0]
+        if git_count(p) != 1:
             return None
-        verb, args, cdirs = git_verb(tokenize(p))
+        verb, args, cdirs = git_verb(tokenize(cp))
         if len(cdirs) != 1 or verb is None:
             return None
+        if "\n" in p and git_verb(tokenize(p))[2] != cdirs:
+            return None  # a newline inside the -C path itself: the folded path is not the folder git runs in
         xpath, steps = cdirs[0], [(verb, p)]
     else:
         return None
     if UNRESOLVABLE_RE.search(xpath):
         return None
+    xp = Path(os.path.expanduser(xpath))
+    if nas_form(xp if xp.is_absolute() else Path(cwd) / xp) is None:
+        return NAS_SHAPE
     xdir = resolve_dir(cwd, xpath)
     if xdir is None:
         return None
     x = Target(xdir)
-    if x.workflow is not None and not (x.branch.startswith("claude/") or x.branch == x.main
+    if x.workflow is not None and not (x.effective_branch.startswith("claude/") or x.branch == x.main
                                        or (not x.branch and detached_primary(x.toplevel))):
         return None  # an opted-in checkout on some other branch (detached, a person's own): the baseline's
     return x, steps
@@ -1152,7 +2098,7 @@ def decide(target, verb, session, step="", via=None):
         return "deny", pinned_reason(target.toplevel, target.main, via)
     went = target.moved
     if went:
-        return "deny", common.moved_reason(went, target.branch)
+        return "deny", common.moved_reason(went, target.effective_branch)
     if target.locked_out(session):
         return "deny", lock_reason(target.owner, target.toplevel, target.main, target.state)
     return "allow", None
@@ -1306,10 +2252,15 @@ def cd_dirs(command, cwd):
     here, dirs = cwd, []
     for words, _, _ in simple_commands(command):
         if words and words[0] in ("cd", "pushd"):
-            d = resolve_dir(here, next((w for w in words[1:] if not w.startswith("-")), None))
+            arg = next((w for w in words[1:] if not w.startswith("-")), None)
+            d = resolve_dir(here, arg)
             if d is not None:
                 here = str(d)
                 dirs.append(d)
+            elif arg and not UNRESOLVABLE_RE.search(arg):
+                there = os.path.join(here, os.path.expanduser(arg))
+                if nas_form(there) is None:   # under the NAS root: its text, so a later relative cd starts there
+                    here = os.path.normpath(there)
     return dirs
 
 
@@ -1396,7 +2347,9 @@ def in_records(path):
     """True when `path` (a Write/Edit target) is under a record folder, links resolved."""
     if not path:
         return False
-    p = os.path.realpath(os.path.expanduser(path))
+    p = os.path.expanduser(path)
+    look = nas_form(p)
+    p = os.path.normpath(p) if look is None else os.path.realpath(look)   # the NAS root's by its text alone
     if p.endswith(AF_STATE) or p.endswith(AF_YES) or AF_YES[1] + "/" in p:
         return True
     return any(p == r or p.startswith(r.rstrip("/") + "/") for r in map(os.path.realpath, record_roots()))
@@ -1423,6 +2376,9 @@ FORCE_DIR = "Library/Caches/run-seed/force"
 # force or a mode included, which a fired job then runs (S4's second review); and force_mark.py run by hand,
 # which writes the mark from whatever prompt it is fed
 QUEUE_DIRS = ("Library/Caches/run-seed/queue", "Library/Caches/run-seed/queue-local")
+# the overrule mark (scope-judge-override, 2026-11-19): the same hook writes overrule/<session> from the owner's
+# typed "overrule"/"override", and `pickup seed --from --override` reads it to pass the brief judge's leak
+OVERRULE_DIR = "Library/Caches/run-seed/overrule"
 
 
 def force_root():
@@ -1433,9 +2389,11 @@ def in_force(path):
     """True when `path` (a Write/Edit target) is under the force mark's folder, links resolved."""
     if not path:
         return False
-    p = os.path.realpath(os.path.expanduser(path))
+    p = os.path.expanduser(path)
+    look = nas_form(p)
+    p = os.path.normpath(p) if look is None else os.path.realpath(look)   # the NAS root's by its text alone
     home = os.environ.get("HOME") or str(Path.home())
-    for r in [force_root()] + [os.path.join(home, d) for d in QUEUE_DIRS]:
+    for r in [force_root()] + [os.path.join(home, d) for d in QUEUE_DIRS + (OVERRULE_DIR,)]:
         r = os.path.realpath(r)
         if p == r or p.startswith(r.rstrip("/") + "/"):
             return True
@@ -1444,7 +2402,7 @@ def in_force(path):
 
 def force_re():
     home = os.environ.get("HOME") or str(Path.home())
-    alts = [h + "/" + re.escape(d) for d in (FORCE_DIR,) + QUEUE_DIRS for h in (re.escape(home), "~", r"\$HOME", r"\$\{HOME\}")]
+    alts = [h + "/" + re.escape(d) for d in (FORCE_DIR,) + QUEUE_DIRS + (OVERRULE_DIR,) for h in (re.escape(home), "~", r"\$HOME", r"\$\{HOME\}")]
     alts.append(r"[^\s\"'<>|;&]*force_mark\.py")
     return re.compile("(?:" + "|".join(alts) + r")(?:/[^\s\"'<>|;&]*)?(?![\w.-])")
 
@@ -1482,7 +2440,15 @@ def ssh_split(words):
     return words[:i + 1], lines
 
 
-def force_reason(what):
+def force_reason(what, command=None):
+    w = str(what)
+    # the matched write decides; the whole command only where WHAT was cut before its folder (80 characters)
+    if "run-seed/overrule" in w or ("run-seed/" not in w and "run-seed/overrule" in str(command or "")
+                                    and not re.search(r"run-seed/(?:force|queue)", str(command or ""))):
+        return (f"⛔ `{what}` writes the overrule mark by hand (`{OVERRULE_DIR}` under HOME): it stands for the owner "
+                f"saying \"override\" of the brief judge's leak in their own message, so only wharf-runs' force_mark hook writes it, from "
+                f"the owner's typed message, and only `pickup seed --from --override` spends it. Reading it is fine; to "
+                f"pass a judge's leak, ask the owner.")
     return (f"⛔ `{what}` writes the force mark by hand (`{FORCE_DIR}` under HOME): it stands for the owner asking for \"force\", "
             f"in any wording, so only wharf-runs' force_mark hook writes it, from the owner's typed message, and only dispatch "
             f"spends it. Reading it is fine; to dispatch at the force rank, ask the owner.")
@@ -1559,19 +2525,174 @@ FIND_RUNS = {"-exec", "-execdir", "-ok", "-okdir"}  # a find that runs something
 CHECKERS = {"py_compile", "compileall", "pyflakes", "ruff", "mypy"}  # `python3 -m <it>` only reads
 
 
-def unattended_live(command, cwd):
-    """The reason an unattended run may not run this command, or None."""
-    if not unattended_mark():
+# A suite of the check line that the PR's CI runs, started by hand in any session (ci-line-every-repo,
+# 2026-11-11; a Claude build ran one on the laptop at load 436 that day): wharf-runs' bin/check would hand it to
+# the PR's CI, so run by hand it only loads the host. Denied: a shell (or a direct exec)
+# running a `.sh` file that is the script of a check-line command CI's line covers — share.sh's `line` text
+# holding the command (regatta), or `.github/ci/line` declaring it exactly — read as check reads them: attended,
+# the checkout's; unattended, the check line and declaration from origin/main (else main). share.sh is always
+# the checkout's. A run is that command when it runs the same script with the same arguments, however the path is spelt: `--list-shards`, a
+# `--shard`, or a branch's `--strict` the check line on main lacks are other commands. Only a script in the run's
+# own checkout (the top of the hook's cwd) counts: another repo's suite is no check of this branch, and its check
+# could take no CI for it. Allowed: every command CI does not cover (check's UNRUN lines, which a run is told to
+# run by hand), `bash -n` (a parse), a single case file and any reader. Narrow on purpose: it adds a denial and lifts none,
+# and a read it cannot make (no AGENTS.md, a git error, a share.sh that fails) denies nothing — this guards a
+# habit, not intent (the header), and must never turn a broken read into fallback_bash's deny of every `.sh`.
+SHARE_LINE_TIMEOUT = 20
+
+
+def shell_parse_only(options):
+    """Effective noexec state, in option order: `+n` and `+o noexec` restore execution."""
+    parse_only = False
+    options = iter(options)
+    for option in options:
+        if option in ("-o", "+o"):
+            if next(options, None) == "noexec":
+                parse_only = option == "-o"
+        elif option in ("--rcfile", "--init-file", "-O", "+O"):
+            next(options, None)
+        elif option == "--noexec":
+            parse_only = True
+        elif SHELL_N_CLUSTER_RE.match(option):
+            parse_only = option.startswith("-")
+    return parse_only
+
+
+def check_line_suites(top):
+    """{real path: {its arguments: command}} of the `.sh` scripts whose check-line command CI's line covers, for
+    the repo at top level `top`; {} when anything cannot be read."""
+    try:
+        ref = None
+        if unattended_mark():
+            ref = "origin/main"
+            if subprocess.run(["git", "-C", top, "rev-parse", "-q", "--verify", ref + ":AGENTS.md"],
+                              capture_output=True, text=True, timeout=10).returncode != 0:
+                ref = "main"
+
+        def show(path):
+            if ref is None:
+                return Path(top, path).read_text()
+            r = subprocess.run(["git", "-C", top, "show", f"{ref}:{path}"], capture_output=True, text=True, timeout=10)
+            return r.stdout if r.returncode == 0 else None
+
+        line = next((l for l in (show("AGENTS.md") or "").splitlines() if l.startswith("- check:")), "")
+        m = re.match(r"- check: `([^`]+)`", line)
+        if not m:
+            return {}
+        cmds = [c.strip() for c in m.group(1).split(" && ") if c.strip()]
+        share = os.path.join(top, ".github/ci/share.sh")
+        if os.path.isfile(share):
+            r = subprocess.run(["bash", share, "line", top], capture_output=True, text=True,
+                               timeout=SHARE_LINE_TIMEOUT)
+            text = r.stdout if r.returncode == 0 else ""
+            covered = [c for c in cmds if text and c in text]
+        else:
+            declared = {l.strip() for l in (show(".github/ci/line") or "").splitlines()
+                        if l.strip() and not l.strip().startswith("#")}
+            covered = [c for c in cmds if c in declared]
+        suites = {}
+        for c in covered:
+            try:
+                words = shlex.split(c)
+            except ValueError:
+                words = c.split()
+            i = script_at(words)
+            if i is not None:
+                f = os.path.realpath(os.path.join(top, os.path.expanduser(words[i])))
+                suites.setdefault(f, {}).setdefault(suite_args(words[i + 1:]), c)
+        return suites
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def script_at(words):
+    """The index of the `.sh` script `words` run, as a shell's first operand or as the program itself; None for
+    any other command (a lint naming a script, a shell's parse), so a check-line command and a run are read alike."""
+    if not words:
         return None
-    shed = UNATTENDED_SHED_RE.search(QUOTED_RE.sub(lambda m: "" if m.group(0) in ("''", '""') else "Q", command))
-    if shed:
-        return (f"⛔ Unattended run ({unattended_mark()}): `{shed.group(0).strip()}` "
-                f"sheds what marks this run unattended — the mode's raise refusal and the merge gates read it, "
-                f"so only the owner may run that. Leave it as an open item for the owner in your report.")
-    record = record_write(command)
-    if record:
-        return record_reason(record)
-    here, repos, regexes = Path(cwd), {}, {}
+    if os.path.basename(words[0]) in SHELLS:
+        j = 1
+        while j < len(words) and words[j].startswith(("-", "+")):
+            option = words[j]
+            j += 1
+            if option == "--":
+                break
+            if option in ("-o", "+o", "--rcfile", "--init-file", "-O", "+O"):
+                j += 1
+        if j >= len(words) or shell_parse_only(words[1:j]):
+            return None
+    else:
+        j = 0
+    if j is None or not words[j].endswith(".sh") or UNRESOLVABLE_RE.search(words[j]):
+        return None
+    return j
+
+
+def suite_args(args):
+    """A suite's arguments as the guard compares them: digit words dropped, as the fd of `2>&1` reaches the words
+    as one (tokenize splits it off, and simple_commands keeps it, so a guard that reads a number before a redirect
+    keeps it: round 2 of this build's review). A check line names no bare number."""
+    return tuple(w for w in args if not w.isdigit())
+
+
+def ci_suite_run(words, here, top_of, cache, own=None):
+    """(the check-line command, its repo) when `words` run one of check_line_suites with its own arguments, in the
+    repo at top level `own` (the run's checkout), else None."""
+    j = script_at(words)
+    if j is None:
+        return None
+    script = words[j]
+    f = os.path.join(str(here), os.path.expanduser(script))
+    f = nas_form(f)
+    if f is None:   # no check line's suite lives on the NAS
+        return None
+    f = os.path.realpath(f)
+    if not os.path.isfile(f):
+        return None
+    try:
+        top = top_of(Path(f).parent)
+    except Exception:   # a repo that cannot be read is no suite to deny (the comment above)
+        return None
+    if not top or not own or str(top) != str(own):
+        return None
+    top = str(top)
+    if top not in cache:
+        cache[top] = check_line_suites(top)
+    c = cache[top].get(f, {}).get(suite_args(words[j + 1:]))
+    return (c, top) if c else None
+
+
+def ci_suite_reason(command, top):
+    check = Path(__file__).resolve().parents[2] / "wharf-runs" / "bin" / "check"
+    if not unattended_mark():
+        return (f"⛔ `{command}` is a suite of {top}'s check line covered by its pull request's CI. "
+                f"Run `{check} {top}` (PR CI). To look at one failing case use "
+                f"`{check} {top} --only <its one test file>`; a whole local run is a person's, with its reason: "
+                f"`{check} {top} --local-why TEXT`.")
+    return (f"⛔ Unattended run ({unattended_mark()}): `{command}` is a suite of {top}'s check line that its "
+            f"pull request's CI runs, so started here it only loads this host. Run the "
+            f"check through `{check} {top} --ci --out <dir>` (`nohup … > <dir>.out 2>&1 &`, then poll "
+            f"<dir>/summary): the PR's CI runs it, and a last line `PENDING` is no red: wait ten minutes and start it "
+            f"again; a command CI does not run comes back as an UNRUN line, which you may run by hand. To look at one "
+            f"failing case here, `{check} {top} --only <its one test file>` (a module's whole tests/check.sh is "
+            f"refused).")
+
+
+def unattended_live(command, cwd):
+    """CI-suite refusals for every session; other live-system refusals only when unattended."""
+    marker = unattended_mark()
+    if not marker and ".sh" not in command:
+        return None
+    if marker:
+        shed = UNATTENDED_SHED_RE.search(QUOTED_RE.sub(lambda m: "" if m.group(0) in ("''", '""') else "Q", command))
+        if shed:
+            return (f"⛔ Unattended run ({marker}): `{shed.group(0).strip()}` "
+                    f"sheds what marks this run unattended — the mode's raise refusal and the merge gates read it, "
+                    f"so only the owner may run that. Leave it as an open item for the owner in your report.")
+        record = record_write(command)
+        if record:
+            return record_reason(record)
+    here, repos, regexes, suites = Path(cwd), {}, {}, {}
 
     def repo(d):
         """(primary checkout, top level) of the repo holding folder d, cached per folder."""
@@ -1580,6 +2701,11 @@ def unattended_live(command, cwd):
             repos[d] = (t.common, t.toplevel) if t.common else (None, None)
         return repos[d]
 
+    try:   # the run's own checkout: the only repo whose suites the CI-line guard judges
+        own = repo(nearest_dir(here / "_"))[1]
+    except Exception:
+        own = None
+
     def patterns(common):
         if common not in regexes:
             wf = load_workflow_at(common, None) if common else None
@@ -1587,7 +2713,7 @@ def unattended_live(command, cwd):
                                if wf and wf.get(k)]
         return regexes[common]
 
-    for words, _, _ in simple_commands(command):
+    for words, _, _ in simple_commands(command, preserve_shell_parses=not marker):
         if not words:
             continue
         prog = os.path.basename(words[0])
@@ -1600,6 +2726,11 @@ def unattended_live(command, cwd):
             continue
         if prog.startswith("python") and len(words) > 2 and words[1] == "-m" and words[2] in CHECKERS:
             continue
+        suite = ci_suite_run(words, here, lambda d: repo(d)[1], suites, own)
+        if suite:
+            return ci_suite_reason(*suite)
+        if not marker:
+            continue
         text = " ".join(words)
         hit = CONSENT_FLAG_RE.search(text)
         # nearest_dir takes a file and returns the folder it is in: the cwd as a file in itself
@@ -1607,7 +2738,10 @@ def unattended_live(command, cwd):
         for i, w in enumerate(words):
             if hit or w.startswith("-") or UNRESOLVABLE_RE.search(w):
                 continue
-            f = Path(os.path.realpath(here / os.path.expanduser(w)))
+            look = nas_form(here / os.path.expanduser(w))
+            if look is None:
+                continue   # under the NAS root: judged by the text alone (the command's own regex match above)
+            f = Path(os.path.realpath(look))
             if not f.is_file():
                 if "/" in w:  # not there (yet): its repo still judges the path as typed
                     dirs.append(nearest_dir(f))
@@ -1655,6 +2789,12 @@ def fallback_bash(command, cwd, session, exc):
                              f"it reads as a read and was allowed"}
 
 
+def floor_writes(command: str) -> "list[tuple[str, str]]":
+    """Every `git <verb>` in the raw text, each with its own arguments. The launching exception is decide()'s, per
+    verb (D7): before, one `git merge` anywhere let the whole command through on main."""
+    return [(m.group(1), STEP_END_RE.split(command[m.start():], maxsplit=1)[0]) for m in FLOOR_RE.finditer(command)]
+
+
 def judge_bash(command, cwd, session):
     """D1 first, everywhere. Then either the one whitelisted D4 shape, judged against X, or the
     baseline: the raw text's `git <verb>`s and the session repo's live-write regex, judged
@@ -1665,22 +2805,25 @@ def judge_bash(command, cwd, session):
         return deny(f"{DELETE_REASON}\n(this command: {deleting})")
     forced = record_write(command, force_re())
     if forced:
-        return deny(force_reason(forced))
+        return deny(force_reason(forced, command))
     unattended = unattended_live(command, cwd)
     if unattended:
         return deny(unattended)
+    named = VERB_AS_ARG_RE.search(command)
+    if named:
+        return deny(VERB_AS_ARG_REASON % named.group(1))
     notes, writes = [], []
     session_target = Target(cwd)
     shape = whitelisted(command, cwd)
+    floor = floor_writes(command)
+    if shape and and_in_quotes(command):   # on top of the shape's own judgement, so it only ever adds a denial
+        reasons = [r for v, r in (decide(session_target, verb, session, step) for verb, step in floor) if v == "deny"]
+        if reasons:
+            return deny(reasons[0] + QUOTED_AND_HINT)
+    if shape is NAS_SHAPE:
+        return None   # git steps in a folder under the NAS root: no checkout of the workflow's there (NAS_SHAPE)
     target = shape[0] if shape else session_target
-    if shape:
-        writes = [(verb, step) for verb, step in shape[1] if verb in MUTATING_VERBS]
-    else:
-        # Every `git <verb>` in the raw text, each with its own arguments. The launching exception
-        # is decide()'s, per verb (D7): before, one `git merge` anywhere let the whole command
-        # through on main.
-        writes = [(m.group(1), STEP_END_RE.split(command[m.start():], 1)[0])
-                  for m in FLOOR_RE.finditer(command)]
+    writes = [(verb, step) for verb, step in shape[1] if verb in MUTATING_VERBS] if shape else floor
     # A live-script write keeps the baseline whatever the shape: the session repo's regex, judged
     # against the session's checkout — `cd <unopted> && python3 /abs/home/scripts/deploy.py`
     # deploys the home repo, since deploy.py anchors on its own path (sixth review).
@@ -1717,17 +2860,19 @@ def judge_bash(command, cwd, session):
             tops.add(str(t.toplevel))
             went = t.moved
             if went:
-                return deny(common.moved_reason(went, t.branch))
+                return deny(common.moved_reason(went, t.effective_branch))
             if t.locked_out(session):
                 return deny(lock_reason(t.owner, t.toplevel, t.main, t.state)
                             + f"\n(this command runs inline code, which can write anything: `{inline[:80]}`)")
     if not writes:
+        record_bash_branch_sessions(command, cwd, session)
         return None
     via = cwd if shape and target.toplevel != session_target.toplevel else None
     for verb, step in writes:
         verdict, reason = decide(target, verb, session, step, via)
         if verdict == "deny":
             return deny(reason)
+    record_bash_branch_sessions(command, cwd, session)
     if target.workflow is None or target.branch == target.main:
         return None  # no gate there, or a launch on main: the primary checkout takes no lock
     owner = target.owner
@@ -1735,7 +2880,12 @@ def judge_bash(command, cwd, session):
     target._branch, note = adopt_spawned(target.toplevel, target.branch, target.main, quiet=True)
     if note:
         notes.append(note)
-    claim(target.state, session, target.branch)
+    claim(target.state, session, target.effective_branch)
+    if (shape and not _cd_with_option(command)) or not _any_cd(command):
+        # with a cd judge_bash's shape did not read (`cd X; git commit`, `cd X && git commit && echo`, and its
+        # `cd -P dir`/`cd -- dir`), the target is the folder left: the recorder above follows the cd and records
+        # the step where it runs (the second landing review, 2026-11-26)
+        record_branch_session(target.state, target.toplevel, target.effective_branch, session)
     if owner and owner.get("session") != session:
         notes.append(f"🔒 took over {target.toplevel} from {took_from(owner)}")
     if shape:
@@ -1745,6 +2895,142 @@ def judge_bash(command, cwd, session):
         if added:
             notes.append("↩ carries " + ", ".join(f"{b} ({k})" for k, _, b in added) + " — recorded for /finish")
     return {"systemMessage": " · ".join(notes)} if notes else None
+
+
+PUSH_OPT_WITH_ARG = {"--repo", "--receive-pack", "--exec", "-o", "--push-option"}
+
+
+def _raw_step_dir(base_raw, path):
+    if not path or UNRESOLVABLE_RE.search(path):
+        return None
+    exp = os.path.expanduser(path)
+    raw = os.path.normpath(exp if os.path.isabs(exp) else os.path.join(str(base_raw), exp))
+    if no_lookup(raw):   # folded: a folder under the NAS root ends the walk, as one that does not resolve
+        return None
+    try:
+        res = Path(raw).resolve()
+    except (OSError, RuntimeError):
+        return None
+    return Path(raw) if res.is_dir() else None
+
+
+def _top_arg_for(t, raw_dir):
+    if raw_dir is not None:
+        for anc in [raw_dir] + list(raw_dir.parents):
+            try:
+                if anc.resolve() == t.toplevel:
+                    return anc
+            except OSError:
+                break
+    return t.toplevel
+
+
+def _any_cd(command):
+    """Whether COMMAND holds a literal cd or pushd."""
+    return any(words and os.path.basename(words[0]) in ("cd", "pushd") for words, _, _ in simple_commands(command))
+
+
+def _cd_with_option(command):
+    """Whether a literal cd/pushd in COMMAND carries an option word."""
+    return any(words and os.path.basename(words[0]) in ("cd", "pushd") and any(w.startswith("-") for w in words[1:])
+               for words, _, _ in simple_commands(command))
+
+
+def _recordable(t, session):
+    """A checkout a git step may be recorded in: readable, not another session's, not moved, and on the workflow (a
+    repo that never opted in, or carries .claude/no-workflow, gets no .git/claude/ and no row; the landing review,
+    2026-11-26)."""
+    return (bool(t.run("rev-parse", "--show-toplevel")) and not t.locked_out(session) and not t.moved
+            and t.workflow is not None)
+
+
+def _record_git_step(verb, args, g_raw, session):
+    """Record (session, repo, claude/* branch) for one allowed git simple command in G_RAW."""
+    if verb == "branch" and any(a in ("-m", "-M", "--move") for a in args):
+        pos = [a for a in args if not a.startswith("-")]
+        dest = (pos[-1][len("refs/heads/"):] if pos and pos[-1].startswith("refs/heads/") else (pos[-1] if pos else ""))
+        if dest.startswith("claude/") and not UNREADABLE_NAME_RE.search(dest):
+            t = Target(g_raw)
+            if _recordable(t, session):
+                t.state.mkdir(parents=True, exist_ok=True)
+                record_branch_session(t.state, _top_arg_for(t, g_raw), dest, session)
+    elif verb == "push" and not any(a in ("-n", "--dry-run") for a in args):
+        pos = positionals(args, PUSH_OPT_WITH_ARG) or []
+        t = None
+        for rs in pos[1:]:
+            rhs = (rs.split(":", 1)[1] if ":" in rs else rs).lstrip("+")
+            rhs = rhs[len("refs/heads/"):] if rhs.startswith("refs/heads/") else rhs
+            if not rhs.startswith("claude/") or UNREADABLE_NAME_RE.search(rhs):
+                continue
+            if t is None:
+                t = Target(g_raw)
+                if not _recordable(t, session):
+                    break
+                t.state.mkdir(parents=True, exist_ok=True)
+            record_branch_session(t.state, _top_arg_for(t, g_raw), rhs, session, kind="push")
+    elif verb in ("switch", "checkout") and any(a in ("-b", "-B", "-c", "-C") for a in args):
+        dest = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-b", "-B", "-c", "-C")), "")
+        if dest.startswith("claude/") and not UNREADABLE_NAME_RE.search(dest):
+            t = Target(g_raw)
+            if _recordable(t, session):
+                t.state.mkdir(parents=True, exist_ok=True)
+                record_branch_session(t.state, _top_arg_for(t, g_raw), dest, session)
+    elif verb in MUTATING_VERBS:
+        t = Target(g_raw)
+        if not _recordable(t, session):
+            return
+        # record only: a spawned worktree-* is adopted by judge_bash's own adopt/claim (or its own session),
+        # never here, or that adopt then reads a renamed branch under its cached name
+        if t.effective_branch.startswith("claude/"):
+            t.state.mkdir(parents=True, exist_ok=True)
+            record_branch_session(t.state, _top_arg_for(t, g_raw), t.effective_branch, session)
+
+
+def record_bash_branch_sessions(command, cwd, session):
+    """Walk simple_commands on an allowed Bash invocation to record cross-dir git steps.
+    Best effort: any error here is swallowed, so a recording never turns an allowed write into a deny."""
+    try:
+        _record_bash_steps(command, cwd, session)
+    except Exception:  # cq: broad-except a recording never changes the verdict
+        return
+
+
+def _record_bash_steps(command, cwd, session):
+    if VENDOR or not session or session == "unknown" or os.environ.get("CLAUDE_HOOK_NO_BRANCH_LOG"):
+        return
+    cur_raw = _raw_step_dir(".", str(cwd)) or Path(str(cwd))
+    stack = []
+    for words, _, _ in simple_commands(command):
+        if not words:
+            continue
+        if words == ["("]:
+            stack.append(cur_raw)
+            continue
+        if words == [")"]:
+            cur_raw = stack.pop() if stack else cur_raw
+            continue
+        name = os.path.basename(words[0])
+        if name in ("cd", "pushd") and len(words) > 1:
+            # the first word that is no option, as cd_dirs reads it (`cd -P dir`, `cd -- dir`); a cd that does not
+            # resolve leaves the rest of the call's folder unknown, so nothing after it is recorded
+            arg = next((w for w in words[1:] if not w.startswith("-")), None)
+            nxt = _raw_step_dir(cur_raw, arg) if arg is not None else None
+            if nxt is None:
+                return
+            cur_raw = nxt
+            continue
+        if name != "git":
+            continue
+        verb, args, cdirs = git_verb(words)
+        if not verb:
+            continue
+        g_raw = cur_raw
+        for cdir in cdirs:
+            g_raw = _raw_step_dir(g_raw, cdir)
+            if g_raw is None:
+                break
+        if g_raw is not None:
+            _record_git_step(verb, args, g_raw, session)
 
 
 def remember_claim(session_target, target, session):
@@ -1775,10 +3061,12 @@ SAME_CHECKOUT = object()
 
 def nearest_dir(path):
     """The existing directory a file would be written into — Write creates missing folders, so
-    walk up to the first one that exists. None for a relative or unreadable path."""
+    walk up to the first one that exists. None for a relative or unreadable path, or one under the NAS root
+    (no_lookup)."""
     try:
         p = Path(os.path.expanduser(path))
-        if not p.is_absolute():
+        p = nas_form(p) if p.is_absolute() else None
+        if p is None:
             return None
         d = p.parent
         while not d.is_dir():
@@ -1799,6 +3087,24 @@ def in_place_entries(workflow):
             if isinstance(e, str) and e.strip("/") and e.strip("/") not in (".", "..")]
 
 
+def main_route(toplevel, records):
+    """"pr" or "vault" for a checkout's in-place `records` (this checkout's workflow.json, the same list the note names,
+    sync.py's untracked overlay included), judged at origin's main (else the local one) by wharf's own libexec/pr's
+    entries_route, the judge `pr route` prints: "vault" when one is a file git tracks there that its .gitignore does
+    not ignore (knowledge-commit's repos), "pr" for git-ignored local state (a scope's knowledge home, a plain PR repo).
+    "vault" when it cannot be told, today's note. In-process: no Python started per prompt."""
+    try:
+        r = next((ref for ref in (f"origin/{MAIN}", MAIN)
+                  if subprocess.run(["git", "-C", str(toplevel), "rev-parse", "-q", "--verify", f"{ref}^{{commit}}"],
+                                    capture_output=True, timeout=10).returncode == 0), None)
+        if r is None or not records or common is None:
+            return "vault"
+        pr = common.load_source("checkpoint_pr_route", str(Path(__file__).resolve().parent.parent / "libexec" / "pr"))
+        return "pr" if pr.entries_route(r, list(records), cwd=str(toplevel))[0] == "pr" else "vault"
+    except (Exception, SystemExit):  # noqa: BLE001  # cq: broad-except a judge that fails keeps the vault's note
+        return "vault"
+
+
 def in_place_rel(workflow, rel):
     """Whether a path relative to the repo's top level is one of its in-place records."""
     return any(rel == e or rel.startswith(e + "/") for e in in_place_entries(workflow))
@@ -1807,10 +3113,11 @@ def in_place_rel(workflow, rel):
 def in_place(workflow, toplevel, path):
     """Whether `path` (absolute, symlinks allowed — auto-memory reaches the vault through a
     link in ~/.claude/projects) is an in-place record of the checkout at `toplevel`."""
-    if not in_place_entries(workflow) or not path:
+    look = nas_form(os.path.expanduser(path)) if path else None
+    if not in_place_entries(workflow) or look is None:
         return False
     try:
-        rel = Path(os.path.expanduser(path)).resolve().relative_to(Path(toplevel).resolve())
+        rel = Path(look).resolve().relative_to(Path(toplevel).resolve())
     except (ValueError, OSError, RuntimeError):
         return False
     return in_place_rel(workflow, rel.as_posix())
@@ -1831,14 +3138,43 @@ def gated_dirt(workflow):
     return [p for p in paths if not in_place_rel(workflow, p.rstrip("/"))]
 
 
+def in_git_dir(path, cwd="."):
+    """True when `path` is `.git` or lies inside a `.git` directory, before or after symlink resolution."""
+    if not isinstance(path, str) or not path:
+        return False
+    raw = os.path.expanduser(path)
+    norm = os.path.abspath(raw if os.path.isabs(raw) else os.path.join(cwd or ".", raw))
+    if ".git" in os.path.normpath(norm).split(os.sep):
+        return True
+    if no_lookup(norm):   # abspath folded its `..`: only a path that ends under the root
+        return False   # under the NAS root the text decides, as above
+    try:
+        real = os.path.realpath(norm)
+    except (OSError, ValueError):   # a NUL or a lone surrogate: fail closed, as an unreadable path does
+        return True
+    return ".git" in os.path.normpath(real).split(os.sep)
+
+
+def git_dir_reason(path):
+    return (f"⛔ `{path}` is inside a `.git` directory — git's own config, hooks and refs are never "
+            "edited directly by a file tool.")
+
+
 def handle_file_write(tool_input, cwd, session):
     """None (allow), a deny, or SAME_CHECKOUT when the file is in the session's own checkout."""
     path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+    if in_git_dir(path, str(cwd)):
+        return deny(git_dir_reason(path))
+    if path and nas_form(os.path.join(str(cwd), os.path.expanduser(path))) is None:
+        return None   # under the NAS root: outside every checkout, and a lookup there can freeze (no_lookup)
     d = nearest_dir(path)
     if d is None:
         return SAME_CHECKOUT
     target = Target(d)
     if not target.run("rev-parse", "--show-toplevel"):
+        if (target.run("rev-parse", "--is-inside-git-dir") == "true"
+                and target.run("rev-parse", "--is-bare-repository") != "true"):
+            return deny(git_dir_reason(path))
         return None  # not in a repo: the scratchpad, a download, nothing to gate
     session_target = Target(cwd)
     if session_target.run("rev-parse", "--show-toplevel") and target.toplevel == session_target.toplevel:
@@ -1856,14 +3192,19 @@ def handle_file_write(tool_input, cwd, session):
         return deny(pinned_reason(target.toplevel, target.main, via=cwd, workflow=target.workflow))
     went = target.moved
     if went:
-        return deny(common.moved_reason(went, target.branch))
+        return deny(common.moved_reason(went, target.effective_branch))
     if target.locked_out(session):
         return deny(lock_reason(target.owner, target.toplevel, target.main, target.state))
-    if not target.branch.startswith("claude/"):
-        return None  # a person's own branch: not the workflow's to lock
+    if not target.effective_branch.startswith("claude/"):
+        return None  # a person's own branch, or another session's spawned worktree-*: not ours to lock
     owner = target.owner
     target.state.mkdir(parents=True, exist_ok=True)
-    claim(target.state, session, target.branch)
+    claim(target.state, session, target.effective_branch)
+    try:
+        raw_dir = _raw_step_dir(".", os.path.dirname(os.path.expanduser(path)))
+        record_branch_session(target.state, _top_arg_for(target, raw_dir), target.effective_branch, session)
+    except Exception:  # cq: broad-except broad-silent a recording never changes the verdict
+        pass
     remember_claim(session_target, target, session)
     if owner and owner.get("session") != session:
         return {"systemMessage": f"🔒 took over {target.toplevel} from {took_from(owner)}"}
@@ -2147,6 +3488,117 @@ def derive_summary(response):
     return text
 
 
+def _branch_repo_key(toplevel):
+    """Repository key for TOPLEVEL: main checkout via git_checkout first, preserving symlinked PROJECTS keys."""
+    raw = str(toplevel)
+    try:
+        top_res = Path(raw).resolve()
+    except OSError:
+        top_res = Path(raw)
+    spellings = [raw]
+    if ROOT:
+        try:
+            exp_root = Path(os.path.normpath(os.path.expanduser(str(ROOT))))
+            for anc in [exp_root] + list(exp_root.parents):
+                if anc.resolve() == top_res:
+                    if str(anc) not in spellings:
+                        spellings.append(str(anc))
+                    break
+        except OSError:
+            pass
+    main_co = common.git_checkout(raw) if common else None
+    try:
+        is_linked_wt = bool(main_co) and Path(main_co).resolve() != top_res
+    except OSError:
+        is_linked_wt = bool(main_co) and main_co != str(top_res)
+    k_main = common.repo_key(main_co) if (common and main_co) else None
+    if k_main and not k_main.startswith("/"):
+        return k_main
+    if common:
+        for sp in spellings:
+            if "/.claude/worktrees/" in sp or not is_linked_wt:
+                k = common.repo_key(sp)
+                if k and not k.startswith("/"):
+                    return k
+    if k_main:
+        return k_main
+    if common:
+        for sp in spellings + [str(top_res)]:
+            k = common.repo_key(sp)
+            if k:
+                return k
+    return str(main_co or top_res).split("/.claude/worktrees/", 1)[0]
+
+
+def record_branch_session(state, toplevel, branch, session, kind="write"):
+    """Append (session, repo, branch, ts, kind) to <usage_data>/<host>/branch-sessions.jsonl once per
+    (session, branch, kind class) in this worktree, detached so a stale NAS mount never stalls a hook. A child
+    whose own key another child is writing exits at once (its per-key lock), so a blocked data file holds one
+    waiting child per key; one with another key waits up to 15 s for the marker's lock, then exits, so a second key
+    in one Bash call (a checkout -b then a branch -m) is written after the first, never dropped. KIND is `write` (a commit, a claim, a
+    branch made or renamed) or `push`: trim fences a landing on a confidential session's writes, never its push."""
+    if VENDOR or not state or not session or session == "unknown" or not branch or not branch.startswith("claude/"):
+        return
+    if os.environ.get("CLAUDE_HOOK_NO_BRANCH_LOG"):
+        return
+    try:
+        marker = Path(state) / "branch-sessions-recorded"
+        kind = "push" if kind == "push" else "write"
+        key = f"{session}\t{branch}" + ("\tpush" if kind == "push" else "")
+        if marker.is_file() and key in marker.read_text(encoding="utf-8", errors="ignore").splitlines():
+            return
+        ur = common.tool("usage-report") if common else None
+        if not ur:
+            return
+        repo_val = _branch_repo_key(toplevel)
+        ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        script = (
+            "import sys\n"
+            "sys.path[:] = [p for p in sys.path if p not in ('', '.')]\n"
+            "import fcntl, hashlib, json, pathlib, time\n"
+            "import importlib.machinery, importlib.util\n"
+            "m = pathlib.Path(sys.argv[6])\n"
+            "m.parent.mkdir(parents=True, exist_ok=True)\n"
+            "k = m.with_name(m.name + '.' + hashlib.sha256(sys.argv[7].encode()).hexdigest()[:12] + '.lock')\n"
+            "kfh = k.open('a')\n"
+            "try:\n"
+            "    fcntl.flock(kfh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "except OSError:\n"
+            "    sys.exit(0)\n"
+            "with m.open('a+', encoding='utf-8') as mfh:\n"
+            "    end = time.monotonic() + 15\n"
+            "    while True:\n"
+            "        try:\n"
+            "            fcntl.flock(mfh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "            break\n"
+            "        except OSError:\n"
+            "            if time.monotonic() > end:\n"
+            "                sys.exit(0)\n"
+            "            time.sleep(0.1)\n"
+            "    mfh.seek(0)\n"
+            "    if sys.argv[7] in mfh.read().splitlines():\n"
+            "        sys.exit(0)\n"
+            "    spec = importlib.util.spec_from_loader('usage_report', importlib.machinery.SourceFileLoader('usage_report', sys.argv[1]))\n"
+            "    ur = importlib.util.module_from_spec(spec)\n"
+            "    spec.loader.exec_module(ur)\n"  # cq: path-load the detached child loads usage-report by its path
+            "    f = ur.data_dir() / ur.this_host() / 'branch-sessions.jsonl'\n"
+            "    f.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    row = {'session': sys.argv[2], 'repo': sys.argv[3], 'branch': sys.argv[4], 'ts': sys.argv[5], 'kind': sys.argv[8]}\n"
+            "    with f.open('a', encoding='utf-8') as fh:\n"
+            "        fh.write(json.dumps(row) + '\\n')\n"
+            "    mfh.write(sys.argv[7] + '\\n')\n"
+        )
+        p = subprocess.Popen(
+            [sys.executable, "-B", "-c", script, str(ur), session, repo_val, branch, ts, str(marker), key, kind],
+            cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        if os.environ.get("CHECKPOINT_BRANCH_LOG_WAIT"):
+            p.wait(timeout=30)
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, TypeError, AttributeError):
+        return
+
+
 def checkpoint(summary_path, prompts, fallback, claude_made_it, session, response=""):
     """Commit everything. Returns (note for the user, whether a commit was made)."""
     git("add", "-A")
@@ -2164,6 +3616,11 @@ def checkpoint(summary_path, prompts, fallback, claude_made_it, session, respons
         derived = True
     message = build_message(summary, prompts, fallback, claude_made_it, session)
     git("commit", "-q", "-F", "-", input=message)
+    gd = git("rev-parse", "--absolute-git-dir", check=False).stdout.strip()
+    tl = git("rev-parse", "--show-toplevel", check=False).stdout.strip()
+    br = git("symbolic-ref", "--quiet", "--short", "HEAD", check=False).stdout.strip()
+    if gd and tl and br:
+        record_branch_session(Path(gd) / "claude", Path(tl), br, session)
     if summary_path:
         summary_path.unlink(missing_ok=True)
     sha = git("rev-parse", "--short", "HEAD").stdout.strip()
@@ -2185,8 +3642,8 @@ def open_wip_pr(branch, session):
     """A `WIP:` pull request for a branch on its first push, so the work is readable on a
     phone — a branch alone is a name in a list. Returns its URL or None. Quiet on every
     failure: no token, no GitHub remote, offline, or a PR already open."""
-    if os.environ.get("CLAUDE_HOOK_NO_GITHUB"):
-        return None
+    if os.environ.get("CLAUDE_HOOK_NO_GITHUB") or forge_here() != "github":
+        return None  # forge `git`: a plain remote holds the branch, and there is no PR to open (S3)
     slug = common.repo_slug(git("remote", "get-url", "origin", check=False).stdout.strip())
     tok = common.token() if slug else None
     if not tok or common.find_pr(slug, branch, tok):
@@ -2197,6 +3654,22 @@ def open_wip_pr(branch, session):
             f"WIP before this is ready to merge.\n\nOpened by wharf's `hooks/checkpoint.py`.")
     pr = common.open_pr(slug, branch, MAIN, f"WIP: {topic}", body, tok)
     return pr.get("html_url") if pr else None
+
+
+_FORGE = {}
+
+
+def forge_here():
+    """This checkout's forge (common.forge, github-optional): `none` | `git` | `github`, read once per
+    checkout and main a run (sync.py tends several checkouts in one process). A fault reads `github`,
+    today's path: the push and the PR lookup then behave as before S3."""
+    key = (str(ROOT), MAIN)
+    if key not in _FORGE:
+        try:
+            _FORGE[key] = common.forge(ROOT, MAIN)
+        except Exception:  # noqa: BLE001  # cq: broad-except a reader's fault never costs the push
+            _FORGE[key] = "github"
+    return _FORGE[key]
 
 
 def offered(state):
@@ -2278,6 +3751,8 @@ def publish(state, branch, session, force=False, lock_wait=PUSH_TIMEOUT + 5, hol
         return None
     if git("remote", "get-url", "origin", check=False).returncode != 0:
         return None
+    if forge_here() == "none":
+        return None  # the repo says it has no remote to use (github-optional S3): no push, and no note
     first = not has_upstream(branch)
     marker = state / "pushed"
     if not first:
@@ -2375,16 +3850,22 @@ def push_error(stderr):
 # (3) a rewrite's race with the child had to be fenced by reading command text (REWRITE_RE). A side
 # ref is none of a branch: no PR, no automerge, no CI, and not a name branch scanners (autofinish,
 # pickup, sync, helm's board) read as work. The child force-pushes it (`+<sha>:refs/wip/<branch>`):
-# it holds only this checkout's newest head, which a rewrite is allowed to replace. The branch itself
+# it holds only this checkout's newest head, which a rewrite is allowed to replace. A vendor launcher's
+# snapshot (wharf-runs' vendorcheckpoint.py, through publish_wip's head=) is pushed under an explicit lease
+# instead (`--force-with-lease=<ref>:<the remote it last saw>`), never forced, so an old host never replaces a
+# successor's work; work that loses the lease, or that a restore cannot apply, goes to an immutable sibling,
+# `refs/wip/claude/recovery-<sha>` (an absent-ref lease). The branch itself
 # is pushed by the Stop, SessionEnd and `push --end` alone, as before, never forced, and the
 # `pushed` marker and `@{u}` stay the real branch's, so the Stop's paging of the answer docs needs no
 # memory of the mid-turn push. Every repo's pre-push template allows `refs/wip/claude/**` (a push,
 # never a deletion); a repo whose copy predates that refuses the child, which logs it once per HEAD.
 # A rebase or merge under way, /finish, /move and another session's lock still stop the child
 # (push_held, re-judged under the push lock).
-# Recovering from a side ref (nothing reads it back; the branch is the Stop's): after a host's death,
-# `git fetch origin +refs/wip/<branch>:refs/remotes/wip/<branch>` and branch from it. Nothing prunes
-# it, and it keeps the last mid-turn head, one a later amend dropped too (TODO.md [run-push-followups] (ab)).
+# Recovering from a side ref: a Claude run's is read back by hand (the branch is the Stop's): after a host's death,
+# `git fetch origin +refs/wip/<branch>:refs/remotes/wip/<branch>` and branch from it. A vendor build's next run
+# reads its snapshot back itself (vendorcheckpoint's restore) and retires it to the branch's head once the work is
+# committed; a recovery ref is read by hand. Nothing prunes either, and a Claude side ref keeps the last mid-turn
+# head, one a later amend dropped too (issue [run-push-followups] (ab)).
 WIP_NS = "refs/wip/"
 WIP_PUSHED = "wip-pushed"   # the HEAD the side ref was last offered at (its mtime: the PUSH_EVERY spacing)
 MIDTURN_OFF_ENV = "CLAUDE_HOOK_NO_MIDTURN_PUSH"   # the suites: no detached push behind every Bash case
@@ -2418,7 +3899,7 @@ def end_held(state):
     return None
 
 
-def push_held(state, session):
+def push_held(state, session, side_ref=False):
     """Why this checkout's branch must not be pushed now, or None: the same holds SessionEnd's
     push keeps (a rebase or merge under way, /finish rewriting it, the branch moved on, another
     session's lock). `session` None skips the lock."""
@@ -2433,7 +3914,7 @@ def push_held(state, session):
         pass
     if common.moved(state):
         return "it moved on elsewhere (/move)"
-    why = end_held(state)
+    why = None if side_ref else end_held(state)
     if why:
         return why
     owner = read_owner(state)
@@ -2706,35 +4187,52 @@ def wip_offered(state):
         return ""
 
 
-def publish_wip(state, branch, session, lock_wait):  # session None: push_held skips the lock check, as on the other road
+def publish_wip(state, branch, session, lock_wait, *, head=None, spaced=True, expected=None, recovery=False):  # session None skips the owner check
     """The mid-turn child's push (D1-B): this checkout's HEAD onto origin's `refs/wip/<branch>`, forced (the
     side ref holds the newest head only, which a rewrite may replace), never the branch, its upstream or
     its `pushed` marker. Returns (exit code, one line). 0 when it pushed, had nothing to add or stepped back
     (WIP_PUSHED inside PUSH_EVERY, another push of this checkout under way); 3 when it did not push (held,
     refused, timed out). The HEAD is marked offered before the attempt, so a refusing origin (a repo whose
-    pre-push predates the side ref) is tried again at the next commit, not every PUSH_EVERY for a turn."""
+    pre-push predates the side ref) is tried again at the next commit, not every PUSH_EVERY for a turn.
+    A supplied head is a vendor launcher's off-branch snapshot object; spaced=False is its final offer.
+    Neither moves the branch or index. Its recovery side ref bypasses only END_HELD, which still holds
+    the branch back from a ready PR, and spacing is judged again under the shared push lock.
+    expected supplies an explicit remote lease ('' requires absence). recovery writes an immutable,
+    content-addressed sibling ref when a vendor's old work conflicts with a successor's side ref."""
+    if forge_here() == "none":
+        return 0, "not pushed: this repo's forge is none"  # as publish(): no remote to use (github-optional S3)
+    snapshot = head is not None   # a caller-made commit-tree object: never move HEAD or the builder's index
     ref = origin_ref(branch)
-    head = git("rev-parse", "HEAD", check=False).stdout.strip()
-    if not ref or not head:
+    head = head or git("rev-parse", "HEAD", check=False).stdout.strip()
+    target = WIP_NS + "claude/recovery-" + head if recovery else wip_ref(branch)
+    if recovery and (not snapshot or expected != ""):
+        return 3, "not pushed: a recovery ref requires a snapshot and an absent-ref lease"
+    if (not ref and not snapshot) or not head:
         return 3, f"not pushed: {branch} is not on origin"
     marker = state / WIP_PUSHED
     try:
-        if time.time() - marker.stat().st_mtime < PUSH_EVERY:
+        if spaced and time.time() - marker.stat().st_mtime < PUSH_EVERY:
             return 0, f"not pushed: {branch} was offered within PUSH_EVERY"
     except OSError:
         pass
-    if git("rev-list", "--count", f"{ref}..HEAD", check=False).stdout.strip() in ("", "0"):
+    if not snapshot and git("rev-list", "--count", f"{ref}..HEAD", check=False).stdout.strip() in ("", "0"):
         return 0, f"nothing to push: origin has {branch} at {head[:8]}"
     lock = push_lock(state, lock_wait)
     if lock is None:
         return 0, f"↷ push of {branch} stepped back: another push from this checkout is under way"
     try:
-        why = push_held(state, session)  # last, under the lock: a rebase or /finish begun since still stops it
+        if spaced and marker.exists() and time.time() - marker.stat().st_mtime < PUSH_EVERY:
+            return 0, f"not pushed: {branch} was offered within PUSH_EVERY"
+        why = push_held(state, session, side_ref=snapshot)  # an END_HELD branch still permits its recovery side ref
         if why:
             return 3, f"not pushed: {branch} — {why}"
         marker.write_text(head + "\n")
         try:
-            r = subprocess.run(["git", "push", "-q", "origin", f"+{head}:{wip_ref(branch)}"], cwd=ROOT,
+            lease = [f"--force-with-lease={target}:{expected}"] if expected is not None else []
+            spec = f"{head}:{target}" if lease else f"+{head}:{target}"
+            # no terminal and no stdin: a credential prompt or a helper reading stdin must fail, never wait out the timeout
+            r = subprocess.run(["git", "push", "-q", *lease, "origin", spec], cwd=ROOT, stdin=subprocess.DEVNULL,
+                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
                                capture_output=True, text=True, timeout=PUSH_TIMEOUT)
         except subprocess.TimeoutExpired:
             return 3, f"⚠ push of {branch} to its side ref timed out — origin unreachable?"
@@ -2742,7 +4240,7 @@ def publish_wip(state, branch, session, lock_wait):  # session None: push_held s
         lock.close()
     if r.returncode:
         return 3, f"⚠ push of {branch} to its side ref failed: {push_error(r.stderr)[:160]}"
-    return 0, f"pushed {branch} to {wip_ref(branch)}: {head[:8]}"
+    return 0, f"pushed {branch} to {target}: {head[:8]}"
 
 
 def offer_stamp(state):
@@ -2771,7 +4269,7 @@ def push_later(top, state, session):
 # Why (2026-09-28): a session on the other Mac rendered for hours on the pre-filled answers of
 # a memo in another repo, because the owner's real answers sat uncommitted on the laptop's
 # `main`, where the old rule (a doc merged to main before asking) had put the doc. Answers now
-# travel as commits on the doc's own branch (`/keel`, D2 of docs/feedback-2026-09-29.md):
+# travel as commits on the doc's own branch (`/keel`, D2 of docs/record/feedback-2026-09-29.md):
 # a commit that adds answer lines (or any line to a doc that has them) is pushed now, not in
 # PUSH_EVERY, and when it asks something the reply must carry the doc's hand-over line (`keel line`;
 # since 2026-10-07, the GitHub edit URL before) — blocked once when it does not (`stop_hook_active`
@@ -2948,7 +4446,7 @@ def sheep_pages(branch, docs):
         try:  # the mirror's address while one runs (memo's chat_page); the plain URL on any failure
             memo = _memo_module()
             shown = {d: memo.chat_page(u) for d, u in pages.items()}
-        except Exception:
+        except Exception:  # cq: broad-silent memo's mirror page is a peer's: the plain URL on any failure
             pass
     note = ("🐑 " + ", ".join(f"{d} → {u}" for d, u in shown.items())) if pages else None
     if failed:
@@ -3001,19 +4499,35 @@ def answer_link_block(branch, docs, data):
         path = Path(top) / rel
         try:
             probs = memo.line_findings(reply, path)
-        except Exception:
+        except Exception:  # cq: broad-silent memo's line findings are a peer's: a reply it cannot judge gets no block
             continue
         if probs:
             missing.append(f"{rel}: " + "; ".join(probs[:3])
                            + f" (python3 {shown_tool('keel')} line {shlex.quote(str(path))})")
     if not missing:
         return None
+    pass_text = ("the lookout's pass (every 15 min from helm's ask poll) hails this session on a Save, a GitHub "
+                 "answer or new comments, so no wait is needed")
+    try:
+        # what `keel line` itself says wakes the session (keel's line_wake_text, lookout-realtime S4: the watch where
+        # it reads the page, the pass where only it does), one text for every doc, else sheep wait; an older keel
+        # without it: the pass where line_lookout_reads holds for each doc, and before that the sheep-wait text
+        said = getattr(memo, "line_wake_text", None)
+        if said:
+            texts = {said(Path(top) / rel) for rel in docs}
+            wake = texts.pop() if len(texts) == 1 else (pass_text if None not in texts else None)
+        else:
+            reads = getattr(memo, "line_lookout_reads", lambda _doc: False)
+            wake = pass_text if all(reads(Path(top) / rel) for rel in docs) else None
+    except Exception:
+        wake = None
+    wake = wake or (f"run `python3 {shown_tool('keel')} sheep wait <doc>` as a background shell when the "
+                    "session should go on after the owner's Save or comments there")
     return ("This turn's commit asks the owner D-items, and the doc is on GitHub now. End your reply "
             "with the doc's hand-over line, exactly as `keel line <doc>` prints it — "
             "[course or local](…) | [github](…) | [space](…) — [<file>](<absolute path>#L1); a part it leaves "
             "out comes with its reason on stderr: say that, never build the link (skill /keel). The course link "
-            f"is the doc's mirrored page — run `python3 {shown_tool('keel')} sheep wait <doc>` as a background shell when the "
-            "session should go on after the owner's Save or comments there — or keel serve's where the doc has "
+            f"is the doc's mirrored page — {wake} — or keel serve's where the doc has "
             f"no page (start `python3 {shown_tool('keel')} serve <doc>` in the background first; `keel line` reuses it): "
             + "; ".join(missing))
 
@@ -3328,7 +4842,7 @@ def adoption_target(tool, tool_input, cwd):
         if not path.is_absolute():
             path = base / path
         root = Path(os.path.normpath(str(path))).parent.parent
-        if no_workflow_reason(root):
+        if not no_lookup(root) and no_workflow_reason(root):   # the NAS holds no checkout (no_lookup)
             return root
     return None
 
@@ -3364,6 +4878,28 @@ def main_checkout():
     return Path(common).parent.resolve() if common.endswith("/.git") else None
 
 
+def main_push_ok(cmd):
+    """True when CMD is MAIN_PUSH_RE's shape and lib/main_push.py's forge_gate admits its repo and
+    remote (A2), from an attended session, in a repo whose pre-push carries the A2 door. Anything
+    unread is False: the deny stands, as it did before A2. An unattended run lands main through
+    `pr merge` alone, whose gates (held_launch, the sweep's gate, strays) a hand push would skip; and
+    without the door no hook holds the fast-forward and A3 (the 2026-11-24 landing review)."""
+    m = MAIN_PUSH_RE.match(cmd)
+    if not m or PUSH_BYPASS_RE.search(cmd) or unattended_mark():
+        return False
+    try:
+        repo = resolve_dir(ROOT, m.group(1)) if m.group(1) else Path(ROOT)
+        if not repo:
+            return False
+        import main_push  # wharf's lib/, on the path since core_path's import above
+        if main_push.door_ready(repo):
+            return False
+        url = main_push.remote_url(repo, m.group(2))
+        return bool(url) and main_push.forge_gate(repo, url, main_push.tracking_main(repo, m.group(2))) is None
+    except Exception:  # noqa: BLE001  # cq: broad-except anything unread keeps the deny
+        return False
+
+
 def already_handled(state, event, raw):
     """True when another copy of this hook already took this exact event. A session can have
     the hook wired twice — user-wide and through a project's own leftover wiring (a shim) —
@@ -3395,6 +4931,8 @@ def main():
     data = json.loads(raw)
     cli = data.get("regatta_cli")
     VENDOR = cli if isinstance(cli, str) and cli not in ("", "claude-code") else ""
+    st = data.get("regatta_start")
+    START[:] = st if isinstance(st, list) else [st] if isinstance(st, str) else []
     # cwd first: after EnterWorktree the session runs in the worktree, while
     # CLAUDE_PROJECT_DIR may still name the checkout it was started from.
     ROOT = data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "."
@@ -3404,7 +4942,7 @@ def main():
     if event == "PreToolUse" and data.get("tool_name") == "Bash":
         cmd = QUOTED_RE.sub("''", (data.get("tool_input") or {}).get("command", ""))
         if PUSH_RE.search(cmd) and not (
-                SAFE_PUSH_RE.match(cmd) and not PUSH_BYPASS_RE.search(cmd)):
+                SAFE_PUSH_RE.match(cmd) and not PUSH_BYPASS_RE.search(cmd)) and not main_push_ok(cmd):
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason":
@@ -3424,13 +4962,28 @@ def main():
             # The allowed shape, but never from a worktree whose branch moved: origin holds the
             # target's newer tip, and a --force-with-lease from the old tab would rewind it.
             c = re.search(r"-C\s+(\S+)", cmd)
+            crashed = None
             try:
                 pdir = resolve_dir(ROOT, c.group(1)) if c else Path(ROOT)
-                went = common.moved(Target(pdir).state) if pdir else None
-            except Exception:
-                went = None
+                went, why = push_marker(pdir) if pdir else (None, None)
+            except Exception as e:   # a crash refuses the push, never passes it unjudged, and says it was no marker
+                went, why, crashed = None, None, f"{type(e).__name__}: {e}"
             if went:
                 print(json.dumps(deny(common.moved_reason(went)), ensure_ascii=False))
+                return
+            if crashed:
+                print(json.dumps(deny(
+                    f"⛔ The push's checkout could not be judged ({crashed}), so whether its branch went on "
+                    "elsewhere is unknown and the push is refused. No marker file is involved: a git call that "
+                    "timed out on a loaded Mac is the usual cause. Retry once; if it fails again, tell the owner."),
+                    ensure_ascii=False))
+                return
+            if why:
+                print(json.dumps(deny(
+                    f"⛔ This checkout's /move marker cannot be read: {why}. Whether its branch went on "
+                    "elsewhere is unknown, and a push from a moved worktree rewinds the tip it went on with, "
+                    "so the push is refused. Writes here are not. Leave the file as it is and tell the owner: "
+                    "`/move` writes it and settles it, as `pickup` does."), ensure_ascii=False))
                 return
         if TRACK_RE.search(cmd) and not NO_TRACK_RE.search(cmd):
             print(json.dumps({"hookSpecificOutput": {
@@ -3449,22 +5002,43 @@ def main():
 
         # the raw text: QUOTED_RE blanked `bash -c '<script>'`, whose script simple_commands parses as its own
         hit = VENDOR and unattended_mark() and vendor_denied((data.get("tool_input") or {}).get("command", ""))
+        if hit and hit.startswith("git ("):
+            why = ("The scope registry or this checkout could not be read in time, so a git command that may reach "
+                   "a remote is refused; try it again." if "could not be judged" in hit else
+                   "gh reads its repository from this checkout's remotes, and git can fetch one itself, so a git "
+                   "command of a run outside a confidential scope may not name one of its repositories (runs-gh-split "
+                   "S2; a dispatched Claude run's rules from hooks/run_gh.py deny the same). Leave the remotes as they "
+                   "are.")
+            print(json.dumps(deny(
+                f"⛔ Unattended {VENDOR} run ({unattended_mark()}): `{hit}`. {why} Commits and the other local git "
+                "commands that name no such repository are unaffected."), ensure_ascii=False))
+            return
         if hit:
             print(json.dumps(deny(
                 f"⛔ Unattended {VENDOR} run ({unattended_mark()}): `{hit}` is on the list a dispatched Claude run "
-                "is denied at its launch (dispatch's `denied=(…)`: pushes, GitHub, ssh, deploys, merging or "
+                "is denied at its launch (dispatch's `denied=(…)`: pushes, GitHub but its reads, ssh, deploys, merging or "
                 f"readying a pull request, the queue's verbs), and this hook is the same rule in {VENDOR}'s own "
                 "socket (docs/codex-agy-gaps-2026-10-29.md, D2-A). Commit on the claude/* branch and stop there; "
-                "the checkpoint pushes and /finish lands it."), ensure_ascii=False))
+                "the checkpoint pushes and /finish lands it." + (GH_READ_HINT if run_gh and hit in GH_SHAPE_HITS else "")),
+                ensure_ascii=False))
             return
         undo = ready_undo((data.get("tool_input") or {}).get("command", ""))
         if undo:
             print(json.dumps(deny(
                 f"⛔ `{undo}` puts a ready pull request back to draft, and readying it again reruns `check` on the "
                 "same stale merge ref (#434, an hour lost, 2026-11-04). A PR whose required check is red on a base "
-                "main has moved past is wharf's `pr restack <N>`: it rebases it onto main to a new tip, or reruns "
-                "its failed jobs once where main has not moved; the armed sweep runs it each tick. A draft is "
-                "/finish's to ready."), ensure_ascii=False))
+                "main has moved past is wharf's `pr restack <N>` (rebases onto main); where main has not moved, "
+                "use `pr rerun <N>` (reruns failed required CI jobs once, sharing `pr restack`'s claim); the armed "
+                "sweep runs `pr restack` each tick. A draft is /finish's to ready."), ensure_ascii=False))
+            return
+        tok_hit = runner_token_cmd((data.get("tool_input") or {}).get("command", ""))
+        if tok_hit:
+            print(json.dumps(deny(
+                f"⛔ `{tok_hit}` asks GitHub for a runner token directly — the road is `ci-provider --runner "
+                f"{'remove' if 'remove' in tok_hit else 'add'}`, the owner's to run (an unattended run is refused "
+                "it; its --dry-run shows the plan; a runner is a container in one shared Linux VM or host, never a "
+                "VM per runner)."),
+                ensure_ascii=False))
             return
         if CONFIRMED_RE.search(cmd):
             print(json.dumps({"hookSpecificOutput": {
@@ -3499,20 +5073,24 @@ def main():
             if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
                 try:  # a commit made earlier in this turn goes out now (the mid-turn section above)
                     midturn_push(session, (data.get("tool_input") or {}).get("command", ""))
-                except Exception:
-                    pass  # a push is never worth a tool call
+                except Exception:  # cq: broad-silent a push is never worth a tool call
+                    pass
             return
         if data.get("tool_name") in WRITE_TOOLS:
             try:  # a commit followed by a long stretch of edits goes out too (the mid-turn section)
                 midturn_push(session)
-            except Exception:
+            except Exception:  # cq: broad-silent a push is never worth a tool call
                 pass
             ti = data.get("tool_input") or {}
-            if in_force(ti.get("file_path") or ti.get("notebook_path")):
-                print(json.dumps(deny(force_reason(ti.get("file_path") or ti.get("notebook_path"))), ensure_ascii=False))
+            wp = ti.get("file_path") or ti.get("notebook_path")
+            if in_git_dir(wp, str(ROOT)):
+                print(json.dumps(deny(git_dir_reason(wp)), ensure_ascii=False))
                 return
-            if unattended_mark() and in_records(ti.get("file_path") or ti.get("notebook_path")):
-                print(json.dumps(deny(record_reason(ti.get("file_path") or ti.get("notebook_path"))), ensure_ascii=False))
+            if in_force(wp):
+                print(json.dumps(deny(force_reason(wp)), ensure_ascii=False))
+                return
+            if unattended_mark() and in_records(wp):
+                print(json.dumps(deny(record_reason(wp)), ensure_ascii=False))
                 return
             try:
                 out = handle_file_write(data.get("tool_input") or {}, ROOT, session)
@@ -3552,7 +5130,8 @@ def main():
         if branch == MAIN and in_place(workflow, toplevel, ti.get("file_path") or ti.get("notebook_path")):
             return  # a record written in place (the dream's dreams/, the log): no lock, no checkpoint
         if went:
-            print(json.dumps(deny(common.moved_reason(went, branch)), ensure_ascii=False))
+            eff_branch = branch or Target(toplevel, branch=branch, gitdir=state.parent).op_branch
+            print(json.dumps(deny(common.moved_reason(went, eff_branch)), ensure_ascii=False))
         elif locked_out:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -3567,7 +5146,9 @@ def main():
         else:
             taking_over = owner and owner.get("session") != session
             branch, note = adopt_spawned(toplevel, branch, MAIN, quiet=True)
-            claim(state, session, branch)
+            eff_branch = branch or Target(toplevel, branch=branch, gitdir=state.parent).op_branch
+            claim(state, session, eff_branch)
+            record_branch_session(state, toplevel, eff_branch, session)
             notes = ([note] if note else []) + (
                 [f"🔒 took over this checkout from {took_from(owner)}"] if taking_over else [])
             if notes:
@@ -3575,7 +5156,13 @@ def main():
         return
 
     if event == "SessionEnd":
+        # the attached branch on purpose, never eff_branch: a mid-rebase HEAD is no proof of the branch's tip
         if owner and owner.get("session") == session:
+            if branch.startswith("claude/") and not locked_out and not went:
+                record_branch_session(state, toplevel, branch, session)
+            save = getattr(common, "save_owner_head", None)
+            if save:
+                save(state, session, branch, git("rev-parse", "HEAD", check=False).stdout.strip())
             (state / "owner.json").unlink(missing_ok=True)
         if not push_held(state, session):
             # whatever the last turn left unpushed; a SessionEnd hook has seconds, not the Stop's minute
@@ -3587,8 +5174,8 @@ def main():
                 # more and, armed, started. SessionEnd cannot wait, hence the detached child.
                 try:
                     spawn_autofinish("--worktree", str(toplevel), "--after", str(AUTOFINISH_AFTER), "--log")
-                except Exception:
-                    pass  # the sweep is the other trigger; a session end never fails over this
+                except Exception:  # cq: broad-silent the sweep is the other trigger; a session end never fails over this
+                    pass
         return
 
     gitdir = state.parent
@@ -3606,6 +5193,7 @@ def main():
     adopted = None
     if dirty and not busy and not locked_out and not went and event == "Stop":  # a write no PreToolUse saw (`echo >`)
         branch, adopted = adopt_spawned(toplevel, branch, MAIN)
+    eff_branch = branch or Target(toplevel, branch=branch, gitdir=state.parent).op_branch
     can_commit = branch.startswith("claude/") and not busy and dirty and not locked_out and not went
     mine = owner and owner.get("session") == session
     if went and mine:
@@ -3647,7 +5235,7 @@ def main():
         except Exception as exc:  # a note is never worth the prompt
             af_running, af_note, af_context = False, f"⚠ autofinish note failed: {exc}", None
         if went:  # every prompt, so a tab still open on the old machine says where the work went (R4)
-            why = common.moved_reason(went, branch)
+            why = common.moved_reason(went, eff_branch)
             notes.append(why)
             context = why + " Tell the user, and don't work around it: no edits, commits or deploys in this checkout."
         elif locked_out:
@@ -3657,11 +5245,11 @@ def main():
                 notes.append(f"🔒 read-only here — session {owner['session'][:8]} owns this checkout "
                              f"({owner.get('branch')}). Writes will be refused; use a worktree.")
             context = lock_reason(owner, toplevel, state=state)
-        elif mine and owner.get("branch") != branch:
+        elif mine and owner.get("branch") != eff_branch:
             notes.append(f"⚠ branch changed under this session: it was on {owner.get('branch')}, "
-                         f"checkout is now on {branch or 'a detached HEAD'}")
+                         f"checkout is now on {eff_branch or 'a detached HEAD'}")
             context = (f"The checked-out branch changed between turns: was {owner.get('branch')}, "
-                       f"now {branch}. Something outside this session switched it. Confirm with "
+                       f"now {eff_branch}. Something outside this session switched it. Confirm with "
                        f"the user which branch this work belongs on before writing anything.")
         if branch.startswith("claude/") and not locked_out and not went:
             spent = landed(state, branch, ask=False)  # the kept yes only: no lookup per prompt
@@ -3679,7 +5267,17 @@ def main():
                          f"or confirm with the user this is deliberate.")
         if not locked_out and branch == MAIN:
             records = in_place_entries(workflow)
-            if records:  # the dream and the vault's own sessions write these on main, by design
+            if records and main_route(toplevel, records) == "pr":
+                # a scope's knowledge home: in_place git-ignored, a plain PR repo by `pr route`, so
+                # knowledge-commit (the layer's and the vault's alone) would refuse it
+                worktree_note = (f"This checkout is on {MAIN}. Its in-place records "
+                                 f"({', '.join(records)}) are written here directly; git ignores "
+                                 f"them, so nothing commits them (`pr route`: pr — a plain PR "
+                                 f"repo, never knowledge-commit). Anything else needs a worktree "
+                                 f"first (rule: git-workflow): git worktree add "
+                                 f".claude/worktrees/<topic> -b {branch_recipe()} {MAIN}, then "
+                                 f"EnterWorktree. Other writes here are denied.")
+            elif records:  # the dream and the vault's own sessions write these on main, by design
                 worktree_note = (f"This checkout is on {MAIN}. Its in-place records "
                                  f"({', '.join(records)}) are written here directly and "
                                  f"committed by the hooks or `knowledge-commit "
@@ -3712,10 +5310,19 @@ def main():
             # Only a prompt the owner typed withdraws a hand-over: a background task finishing arrives
             # here as a <task-notification> "prompt" too, and must not lock the new tab out.
             typed = not (data.get("prompt") or "").lstrip().startswith(("<task-notification", "<agent-message"))
-            if owner.get("handover") and typed:
+            # a dispatch's hand-over (dispatch's hand_lock, typed-send Do 4) is never taken back by a prompt: the
+            # run it handed the worktree to may not have written yet, and taking it back locked that run out
+            # (evolve-meta-cadence, 2026-10-31); the run's first write takes it, as any next writer's does. Bounded
+            # by OWNER_TTL from the hand-over: a send whose run the fleet started on another host never comes here,
+            # and an unbounded tag left this worktree free to any writer for the rest of the session (the landing's
+            # review, 2026-11-25); a mark whose time does not read is past the bound, main's untagged behaviour
+            handed_at = owner.get("handover")
+            by_dispatch = (owner.get("handover_by") == "dispatch" and isinstance(handed_at, (int, float))
+                           and not isinstance(handed_at, bool) and now - handed_at < OWNER_TTL)
+            if owner.get("handover") and typed and not by_dispatch:
                 notes.append("↩ hand-over withdrawn: this session writes here again, so the tab it opened "
                              "would be locked out — close that one")
-            claim(state, session, owner.get("branch"), withdraw=typed)  # heartbeat; the branch moves only at Stop
+            claim(state, session, owner.get("branch"), withdraw=typed and not by_dispatch)  # heartbeat; the branch moves only at Stop
         # a locked-out panel woken by another session (autofinish-run notify's SendMessage) did no
         # work here: queued, it would be quoted as a `Prompt:` in the next commit, as if the owner typed it
         if not (locked_out and (data.get("prompt") or "").lstrip().startswith("<agent-message")):
@@ -3768,7 +5375,9 @@ def main():
                 notes.append(f"⚠ changes made but NOT checkpointed — branch '{branch}' is neither "
                              f"main nor claude/*. Switch to main or a claude/* branch to go on.")
         if mine:
-            claim(state, session, branch)  # the turn's own branch changes are legitimate
+            claim(state, session, eff_branch)  # the turn's own branch changes are legitimate
+            if eff_branch.startswith("claude/") and not locked_out and not went:
+                record_branch_session(state, toplevel, eff_branch, session)
         af_declared = af_now = af_live = False
         if branch.startswith("claude/") and not locked_out and not went:
             try:  # the launcher's idle clock, and the reply it judges (autofinish section above)
@@ -3863,7 +5472,19 @@ def in_git_tree(path, cwd):
     The file need not exist yet. Stdlib only, no git call — core_missing() trusts nothing else."""
     # resolve(): ~/.claude/rules and the like are links into a checkout (non-strict on 3.9)
     p = Path(cwd or ".", os.path.expanduser(path or "")).resolve()
-    return any((d / ".git").exists() for d in (p, *p.parents))
+    for d in (p, *p.parents):
+        marker = d / ".git"
+        try:
+            if marker.is_dir():
+                # Codex's sandbox places empty .git directories at writable roots, including /tmp. They hold no
+                # checkout; any populated directory still counts, even broken metadata with no valid HEAD.
+                if next(marker.iterdir(), None) is not None:
+                    return True
+            elif marker.exists() or marker.is_symlink():
+                return True   # worktree files, a broken link included: unknown still refuses a write
+        except OSError:
+            return True   # metadata we cannot inspect could be a checkout
+    return False
 
 
 def core_missing(exc):
@@ -3894,9 +5515,11 @@ def core_missing(exc):
         hit = (deletion_in(cmd) or RAW_DELETE_RE.search(cmd) or "worktree remove" in cmd
                or any(v != "pull" for v in verbs) or ("pull" in verbs and not PULL_FF_RE.search(cmd))
                or PUSH_ANY_RE.search(cmd) or inline
+               or runner_token_cmd(cmd)
                or (unattended_mark() and CONSENT_FLAG_RE.search(cmd)))
     elif tool in WRITE_TOOLS:
-        hit = in_git_tree(ti.get("file_path") or ti.get("notebook_path"), cwd)
+        wp = ti.get("file_path") or ti.get("notebook_path")
+        hit = in_git_dir(wp, cwd) or in_git_tree(wp, cwd)
     else:
         hit = False
     if hit:
@@ -3910,6 +5533,9 @@ if __name__ == "__main__":
             print(f"not pushed: {CORE_MISSING} ({core_error})", flush=True)
             sys.exit(3)  # a refusal's code: 1 is a crash's
         sys.exit(push_verb(sys.argv[2:]))
+    # whatever the locale: a path is read by its own bytes, and a refusal that cannot be encoded reads as an allow
+    sys.stdin.reconfigure(encoding=sys.getfilesystemencoding(), errors="surrogateescape")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if core_error is not None:
         try:
             core_missing(core_error)

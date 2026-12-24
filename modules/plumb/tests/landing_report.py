@@ -1,0 +1,1196 @@
+"""Observation fidelity, paging and CLI; timestamps never establish head visits."""
+import contextlib
+import functools
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import itertools
+import json
+import os
+from pathlib import Path
+import random
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+loader = importlib.machinery.SourceFileLoader("landing_report", str(Path(__file__).parents[1] / "bin/landing-report"))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+report = importlib.util.module_from_spec(spec)
+loader.exec_module(report)
+START, END = "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"
+PR = {"number": 7, "createdAt": "2026-01-01T00:00:00Z", "mergedAt": START,
+      "mergeCommit": {"oid": "landed"}, "headRefOid": "observed-now", "headRefName": "topic/a",
+      "closedAt": START, "isCrossRepository": False, "commits": {"totalCount": 1}}
+RUN = {"id": 9, "run_attempt": 1, "head_sha": "old", "created_at": START,
+       "run_started_at": None, "updated_at": END, "conclusion": "success", "event": "pull_request", "head_branch": "topic/a",
+       "pull_requests": []}
+REPLAY_PEERS = all((Path(__file__).parents[3] / "modules" / p).is_file() for p in
+                   ("keel/bin/keel", "wharf/bin/list-merge", "wharf/lib/core_path.py"))
+
+
+class Observations(unittest.TestCase):
+    def setUp(self):
+        self.run_command = report.run
+        guard = patch.object(report, "run", side_effect=AssertionError("unexpected external command"))
+        guard.start()
+        self.addCleanup(guard.stop)
+
+    def api(self, runs=(), pulls=(PR,)):
+        api = report.GitHub("sample/repo")
+        api._base = "main"
+        api.pulls = lambda until: iter(pulls)
+        api.pages = lambda endpoint, key, **k: iter([{"sha": "old"}, {"sha": "new"}] if key is None else
+                                                  [r for r in runs if r.get("head_sha") == k["head_sha"]])
+        api.activity = lambda ref: iter([])
+        return api
+
+    def test_permutations_delays_repeated_heads_and_unlinked(self):
+        rows = [RUN, dict(RUN, id=8, head_sha="new"), dict(RUN, id=6, created_at=END),
+                dict(RUN, id=5, event="push"), dict(RUN, id=4, head_branch="other")]
+        for order in itertools.permutations(rows):
+            out = report.observe(self.api(order), START, END)
+            p = out["pulls"][0]
+            self.assertEqual(p["headRefOid"], "observed-now")
+            self.assertEqual(p["mergeCommit"], {"oid": "landed"})
+            self.assertCountEqual(p["runs"], [{k: r.get(k) for k in report.FIELDS} for r in rows[:3]])
+            self.assertEqual(out["unknown_counts"]["tied_created_at"], 2)
+            self.assertNotIn("completed_at", p["runs"][0])
+            self.assertEqual((out["unknown_counts"]["other_event"], out["unknown_counts"]["other_head_ref"]), (1, 1))
+            self.assertEqual((out["heads_read"], out["head_runs"]), (2, 5))
+            self.assertTrue(all(out[g]["value"] == "unknown" for g in ("G1", "G2", "G3", "G4")))
+
+    def test_empty_missing_times_and_attempts(self):
+        self.assertEqual(report.observe(self.api(), START, END)["unknown_counts"]["no_linked_runs"], 1)
+        # The list row carries attempt 1's created_at; each attempt's own endpoint is read instead.
+        api = self.api([dict(RUN, run_attempt=3, created_at=START)])
+        attempts = [dict(RUN, run_attempt=1, created_at=None), dict(RUN, run_attempt=2, created_at=END),
+                    dict(RUN, run_attempt=3, created_at="2026-01-04T00:00:00Z")]
+        with patch.object(api, "api", side_effect=attempts) as call:
+            out = report.observe(api, START, END)
+        self.assertEqual([c.args[0] for c in call.call_args_list],
+                         [f"repos/sample/repo/actions/runs/9/attempts/{n}" for n in (1, 2, 3)])
+        self.assertEqual([(r["run_attempt"], r["created_at"]) for r in out["pulls"][0]["runs"]], [(2, END)])
+        self.assertEqual(out["unknown_counts"]["missing_created_at"], 1)
+        self.assertEqual(out["unknown_counts"]["after_until"], 1)
+        self.assertEqual(out["unknown_counts"]["tied_created_at"], 0)
+        self.assertEqual(set(report.observe(self.api(pulls=[]), START, END)["unknown_counts"]), set(report.REASONS))
+        self.assertEqual(report.observe(self.api(pulls=[]), START, END)["landings"], 0)
+        self.assertEqual(report.observe(self.api(), END, END)["landings"], 0)
+
+    def test_creation_paging_window_and_missing_merge(self):
+        api = report.GitHub("sample/repo")
+        calls = []
+        def gql(endpoint, **fields):
+            if "defaultBranchRef" in fields["query"]:
+                return {"data": {"repository": {"defaultBranchRef": {"name": "trunk"}}}}
+            calls.append(fields["query"])
+            nodes = [dict(PR, mergedAt=None)] if len(calls) == 1 else [PR, dict(PR, number=8, mergedAt=END, mergeCommit=None),
+                    dict(PR, number=9, createdAt="2026-01-04T00:00:00Z")]
+            return {"data": {"repository": {"pullRequests": {"nodes": nodes,
+                    "pageInfo": {"hasNextPage": len(calls) == 1, "endCursor": "next"}}}}}
+        with patch.object(api, "api", side_effect=gql), patch.object(api, "pages", return_value=iter([])), \
+                patch.object(api, "activity", return_value=iter([])):
+            out = report.observe(api, START, END)
+        self.assertEqual((out["landings"], out["base"]), (2, "trunk"))
+        self.assertIn('baseRefName:"trunk"', calls[0])
+        self.assertIn('after:"next"', calls[1])
+        self.assertIn("field:CREATED_AT", calls[0])
+        self.assertNotIn("states:", calls[0])
+        for field in ("headRefName", "closedAt", "isCrossRepository", "commits{totalCount}",
+                      "first:commits(first:1){nodes{commit{authoredDate parents(first:1)", "last:commits(last:1){nodes{commit{authoredDate"):
+            self.assertIn(field, calls[0])
+        self.assertIsNone(list(self.api(pulls=[dict(PR, mergedAt=None)]).pulls(END))[0]["mergedAt"])
+
+    def test_rest_paging_cap_and_stalls(self):
+        api = report.GitHub("sample/repo")
+        api._base = "main"
+        first = [dict(RUN, id=i, created_at=f"2026-01-02T00:{i // 60:02d}:{i % 60:02d}Z") for i in range(100)]
+        for last in (dict(RUN, id=100, created_at=END), first[-1]):
+            with patch.object(api, "api", side_effect=[
+                    {"total_count": 101, "workflow_runs": first}, {"total_count": 101, "workflow_runs": [last]}]):
+                if last["id"] == 100:
+                    self.assertEqual(len(list(api.pages("actions/runs", "workflow_runs", head_sha="old"))), 101)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "pagination"):
+                        list(api.pages("actions/runs", "workflow_runs", head_sha="old"))
+        for count, rows in ((1000, []), (100, first)):
+            with patch.object(api, "api", return_value={"total_count": count, "workflow_runs": rows}):
+                with self.assertRaises(RuntimeError):
+                    list(api.pages("actions/runs", "workflow_runs"))
+        commits = [{"sha": str(i)} for i in range(250)]
+        with patch.object(api, "api", side_effect=[commits[:100], commits[100:200], commits[200:]]):
+            self.assertEqual(len(list(api.pages("pulls/7/commits", None))), 250)
+        page = {"nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": "stuck"}}
+        with patch.object(api, "api", return_value={"data": {"repository": {"pullRequests": page}}}):
+            with self.assertRaises(RuntimeError):
+                list(api.pulls(END))
+
+    def test_cli_json_text_errors_and_input(self):
+        argv = ["landing-report", "sample/repo", "--since", START, "--until", END]
+        def answer(args):
+            if args[2] == "graphql" and "defaultBranchRef" in args[4]:
+                return json.dumps({"data": {"repository": {"defaultBranchRef": {"name": "main"}}}}).encode()
+            if args[2] == "graphql":
+                page = {"nodes": [PR], "pageInfo": {"hasNextPage": False}}
+                return json.dumps({"data": {"repository": {"pullRequests": page}}}).encode()
+            query = parse_qs(urlsplit(args[2]).query)
+            if "/commits?" in args[2]:
+                return b'[{"sha":"old"}]'
+            if "/activity?" in args[2]:
+                self.assertIn("--include", args)
+                self.assertEqual(query["ref"], ["refs/heads/topic/a"])
+                return b'HTTP/2.0 200 OK\r\n\r\n[]'
+            self.assertEqual(query["head_sha"], ["old"])
+            self.assertEqual(set(query), {"head_sha", "per_page", "page"})
+            return json.dumps({"total_count": 1, "workflow_runs": [RUN]}).encode()
+        for flag in (["--json"], []):
+            with patch.object(sys, "argv", argv + flag), patch.object(report, "run", side_effect=answer), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(report.main(), 0)
+            self.assertIn("unknown", out.getvalue())
+            self.assertIn('"base": "main"' if flag else "landings into main", out.getvalue())
+            if flag:
+                self.assertEqual(json.loads(out.getvalue())["pulls"][0]["runs"][0]["head_sha"], "old")
+        for failure in (b'{"errors":[{"message":"denied"}]}', b'not json'):
+            with patch.object(report, "run", return_value=failure), patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(report.main(), 2)
+                self.assertIn("unread", err.getvalue())
+        # A repository that states no default branch (an empty repo) is unread, never a quiet window.
+        api = report.GitHub("sample/repo")
+        with patch.object(api, "api", return_value={"data": {"repository": {"defaultBranchRef": None}}}):
+            with self.assertRaisesRegex(RuntimeError, "default branch"):
+                report.observe(api, START, END)
+        with patch.object(report.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"", b"denied")):
+            with self.assertRaises(RuntimeError):
+                self.run_command(["gh"])
+        for bad in ("2026-01-01", "0001-01-01T00:00:00+01:00"):
+            with self.assertRaises(ValueError):
+                report.timestamp(bad)
+
+    def test_activity_heads_and_provenance(self):
+        rows = [{"id": n, "activity_type": kind, "before": before, "after": after, "timestamp": when}
+                for n, kind, before, after, when in [(1, "branch_creation", "0" * 40, "early", "2025-12-30T00:00:00Z"),
+                    (2, "push", "early", "ordinary", PR["createdAt"]),
+                    (3, "force_push", "ordinary", "gone", START), (4, "push", "gone", "old", START),
+                    (5, "push", "old", "future", END)]]
+        runs = [dict(RUN, id=n, head_sha=sha) for n, sha in enumerate(("early", "ordinary", "gone", "old", "future"))]
+        for activity in (rows, list(reversed(rows))):
+            api = self.api(runs)
+            api.activity = lambda ref: iter(activity)
+            out = report.observe(api, START, END)
+            p = out["pulls"][0]
+            self.assertCountEqual([r["head_sha"] for r in p["runs"]], ["early", "ordinary", "gone", "old"])
+            self.assertEqual(len(p["heads"]["gone"]), 2)
+            self.assertCountEqual(p["heads"]["ordinary"], [
+                {"activity_type": "push", "side": "after", "timestamp": PR["createdAt"]},
+                {"activity_type": "force_push", "side": "before", "timestamp": START}])
+            self.assertEqual(p["heads"]["new"], [{"activity_type": "commits", "timestamp": None}])
+            self.assertEqual(out["unknown_counts"]["partial_push_activity"], 0)
+        for row in (rows[1], dict(rows[0], timestamp=START)):
+            api.activity = lambda ref: iter([row])
+            self.assertEqual(report.observe(api, START, END)["unknown_counts"]["partial_push_activity"], 1)
+
+    def test_reused_refs_forks_and_commit_ceiling(self):
+        later = dict(PR, number=8, createdAt=START, mergedAt=END, closedAt=END)
+        future = dict(RUN, created_at="2026-01-04T00:00:00Z")
+        self.assertEqual(report.observe(self.api([future], [PR, later]), START, END)["unknown_counts"]["after_until"], 1)
+        for merged, closed in ((END, END), (None, None), (None, END)):
+            out = report.observe(self.api([RUN], [PR, dict(later, mergedAt=merged, closedAt=closed)]), START, END)
+            self.assertEqual(out["pulls"][0]["runs"], [])
+            self.assertEqual(out["unknown_counts"]["shared_head_ref"], 1)
+            self.assertEqual(out["heads_read"], 2)
+            if merged:
+                self.assertEqual(out["pulls"][1]["runs"][0]["id"], RUN["id"])
+        api = self.api([dict(RUN, head_branch="main")], [dict(PR, isCrossRepository=True, headRefName="main")])
+        api.activity = lambda ref: self.fail("fork activity must not read the base ref")
+        self.assertEqual(report.observe(api, START, END)["unknown_counts"]["cross_repository"], 1)
+        for count in (250, 251):
+            out = report.observe(self.api([dict(RUN, created_at="2025-12-31T00:00:00Z")],
+                                        [dict(PR, commits={"totalCount": count})]), START, END)
+            self.assertEqual(out["unknown_counts"]["commits_capped"], int(count > 250))
+            self.assertEqual(out["unknown_counts"]["missing_push_activity"], 1)
+            self.assertEqual(out["unknown_counts"]["before_open"], 1)
+
+    def test_fork_runs_survive_base_ref_reuse(self):
+        fork = dict(PR, isCrossRepository=True, mergedAt=END, closedAt=END)
+        for closed in (None, END):
+            with self.subTest(base_closed=closed):
+                def answer(endpoint, **fields):
+                    if endpoint == "graphql":
+                        query = fields["query"]
+                        if "defaultBranchRef" in query:
+                            return {"data": {"repository": {"defaultBranchRef": {"name": "main"}}}}
+                        first = "after:null" in query
+                        nodes = [fork] if first else [dict(PR, number=8, createdAt=START, mergedAt=None, closedAt=closed)]
+                        return {"data": {"repository": {"pullRequests": {"nodes": nodes,
+                                "pageInfo": {"hasNextPage": first, "endCursor": "later"}}}}}
+                    path = urlsplit(endpoint).path
+                    if path == "repos/sample/repo/pulls/7/commits":
+                        return [{"sha": RUN["head_sha"]}]
+                    self.assertEqual(path, "repos/sample/repo/actions/runs")
+                    self.assertEqual(parse_qs(urlsplit(endpoint).query)["head_sha"], [RUN["head_sha"]])
+                    return {"total_count": 1, "workflow_runs": [RUN]}
+                api = report.GitHub("sample/repo")
+                with patch.object(api, "api", side_effect=answer):
+                    out = report.observe(api, START, END)
+                self.assertEqual([r["id"] for r in out["pulls"][0]["runs"]], [RUN["id"]])
+                self.assertEqual(out["unknown_counts"]["shared_head_ref"], 0)
+                self.assertEqual(out["unknown_counts"]["cross_repository"], 1)
+
+    def test_activity_cursor_and_identity_guards(self):
+        row = {"id": 1}
+        def response(rows, cursor=None):
+            link = f'Link: <https://api.github.com/repos/sample/repo/activity?after={cursor}>; rel="next"\r\n' if cursor else ""
+            return ("HTTP/2.0 200 OK\r\n" + link + "\r\n" + json.dumps(rows)).encode()
+        api = report.GitHub("sample/repo")
+        with patch.object(report, "run", side_effect=[response([row], "next"), response([{"id": 2}])]) as call:
+            self.assertEqual(list(api.activity("topic/a")), [row, {"id": 2}])
+            self.assertEqual(parse_qs(urlsplit(call.call_args_list[1].args[0][2]).query)["after"], ["next"])
+            self.assertTrue(all("page=" not in c.args[0][2].replace("per_page=", "size=") for c in call.call_args_list))
+        for responses in ([response([row], "stuck"), response([{"id": 2}], "stuck")],
+                          [response([row], "next"), response([row])]):
+            with patch.object(report, "run", side_effect=responses), self.assertRaisesRegex(RuntimeError, "pagination"):
+                list(api.activity("topic/a"))
+        with patch.object(report, "run", return_value=response({"message": "denied"})), self.assertRaises(RuntimeError):
+            list(api.activity("topic/a"))
+
+
+@unittest.skipUnless(REPLAY_PEERS, "replay cases need the optional keel and wharf peers")
+class SourceRepo(unittest.TestCase):
+    def setUp(self):
+        source = Path(__file__).parents[3]
+        tmp = tempfile.TemporaryDirectory(prefix="landing-case-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.repo = self.root / "repo: quoted"
+        self.repo.mkdir()
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        clean = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}  # the host's own config decides nothing
+        self.env.update(clean)
+        hosts = patch.dict(os.environ, clean)
+        hosts.start()
+        self.addCleanup(hosts.stop)
+        self.git("init", "-q")
+        for key, value in (("user.name", "fixture"), ("user.email", "fixture@example.test"), ("commit.gpgsign", "false"),
+                           ("maintenance.auto", "false"), ("gc.auto", "0")):  # else git 2.54 repacks behind a commit, mid-case
+            self.git("config", key, value)
+        for module in ("regatta", "keel"):
+            shutil.copytree(source / "modules" / module, self.repo / "modules" / module,
+                            ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        for name in ("bin/list-merge", "lib/core_path.py"):
+            path = self.repo / "modules/wharf" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / "modules/wharf" / name, path)
+        self.write(".claude-plugin/marketplace.json", "{}")
+        self.write(".gitattributes", "TODO.md merge=union\ndocs/**/*.md merge=keel\ndocs/traps/traps-*.md merge=traps\n")
+        self.plan = "# Plan\nStatus: answered — 0 of 0 decisions answered · action plan: 0 of 1 step done\n\n## Action plan\n\n- **S1 — Build** · session `worker` · after: — · status: not started\n"
+        self.paths = ("TODO.md", "docs/traps/traps-fixture.md", "code\nodd\r", "docs/plan.md")
+        for path, text in zip(self.paths, ("# Items\n\n- [seed] Seed\n", "# Rules\n\n- seed\n", "zero\n", self.plan)):
+            self.write(path, text)
+        self.old = self.commit()
+        self.write("TODO.md", "# Items\n\n- [window] Window\n- [seed] Seed\n")
+        self.write(self.paths[1], "# Rules\n\n- window\n- seed\n")
+        self.write(self.paths[2], "one\n")
+        self.write(self.paths[3], self.plan.replace("Status: answered", "Status: building"))
+        self.base = self.commit()
+        self.tips = []
+        for path, text in zip((*self.paths, "new.txt"), (
+                "# Items\n\n- [own] Own\n- [window] Window\n- [seed] Seed\n", "# Rules\n\n- own\n- window\n- seed\n",
+                "two\n", self.plan.replace("not started", "done 2026-01-02 claude/test/step").replace("Status: answered", "Status: built"),
+                "new\n")):
+            self.git("checkout", "-q", "--detach", self.base)
+            self.write(path, text)
+            self.tips.append(self.commit())
+        self.git("update-ref", "refs/replay/pinned", self.base)
+
+    def git(self, *args):
+        return report.run(["git", "-C", str(self.repo), *args], env=self.env).decode().strip()
+
+    def write(self, name, text):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def state(self):
+        return {str(p.relative_to(self.repo)): hashlib.sha256(p.read_bytes()).hexdigest() for p in self.repo.rglob("*") if p.is_file()}
+
+
+class Replays(SourceRepo):
+    def test_geometry_drivers_pin_and_source_unchanged(self):
+        self.write("modules/wharf/bin/list-merge", "raise Exception('working copy must never run')\n")
+        self.write("modules/keel/bin/keel", "raise Exception('enclosing copy must never run')\n")
+        self.write(".gitattributes", "* merge=union\n")
+        self.write(".git/info/attributes", "* merge=union\n")
+        self.git("config", "merge.union.driver", "exit 0")
+        before = self.state()
+        with tempfile.TemporaryDirectory(dir=self.repo) as root:
+            r = report.Replay(self.repo, "refs/replay/pinned", root)
+            self.git("update-ref", "refs/replay/pinned", self.tips[-1])
+            self.assertEqual(r.main, self.base)
+            for i, tip in enumerate(self.tips):
+                plain, driven = r.merge(self.base, self.old, tip), r.merge(self.base, self.old, tip, True)
+                self.assertEqual(plain["state"], "clean" if i == 4 else "conflict")
+                self.assertEqual(driven["state"], "conflict" if i == 2 else "clean", (i, driven))
+                self.assertEqual(plain["paths"], [] if i == 4 else [self.paths[i]])
+                self.assertEqual(r.git("cat-file", "-t", driven["tree"]), b"tree\n")
+            tree = r.merge(self.base, self.old, self.tips[1], True)["tree"]
+            self.assertIn(b"- own", r.git("show", tree + ":docs/traps/traps-fixture.md"))
+            self.git("update-ref", "refs/replay/pinned", self.base)
+        self.assertEqual(self.state(), before)
+
+    def test_orphan_and_component_companions(self):
+        doc, entry = "docs/deck-alpha-2026-01-01.md", "docs/deck-2026-01-01.md"
+        body = "# Alpha\nStatus: answered — 0 of 0 decisions answered · built by entry S1 (0 of 1 done)\n\nfirst\n\nmiddle\n\nlast\n"
+        for component in (False, True):
+            self.git("checkout", "-q", "--detach", self.base)
+            self.write(doc, body)
+            if component:
+                self.write(entry, self.plan + "\n[Alpha](deck-alpha-2026-01-01.md)\n")
+            base = self.commit()
+            self.write(doc, body.replace("first", "ours first"))
+            old = self.commit()
+            self.git("checkout", "-q", "--detach", base)
+            self.write(doc, body.replace("last", "theirs last"))
+            if component:
+                self.write(entry, (self.repo / entry).read_text().replace("not started", "done").replace("0 of 1", "1 of 1").replace("Status: answered", "Status: built"))
+            tip, before = self.commit(), self.state()
+            with tempfile.TemporaryDirectory(dir=self.root) as root:
+                r = report.Replay(self.repo, base, root)
+                merged = r.merge(base, old, tip, True)
+                self.assertEqual(merged["state"], "clean", component)
+                text = r.git("show", merged["tree"] + ":" + doc).decode()
+                self.assertIn("ours first", text)
+                self.assertIn("theirs last", text)
+                self.assertIn("built by entry S1 (%d of 1 done)" % component, text)
+            self.assertEqual(self.state(), before)
+
+    def test_unmergeable_set_keeps_its_entry_conflicted(self):
+        # The component conflicts, so keel's set merge reads unknown and falls back to ours on disk, as in a clone.
+        doc, entry = "docs/deck-alpha-2026-01-01.md", "docs/deck-2026-01-01.md"
+        body = "# Alpha\nStatus: answered — 0 of 0 decisions answered · built by entry S1 (0 of 1 done)\n\nfirst\n\nmiddle\n\nlast\n"
+        plan = self.plan + "\n[Alpha](deck-alpha-2026-01-01.md)\n\npara one\n\npara two\n\npara three\n"
+        self.git("checkout", "-q", "--detach", self.base)
+        self.write(doc, body)
+        self.write(entry, plan)
+        base = self.commit()
+        self.write(doc, body.replace("middle", "ours middle"))
+        self.write(entry, plan.replace("para one", "ours one"))
+        old = self.commit()
+        self.git("checkout", "-q", "--detach", base)
+        self.write(doc, body.replace("middle", "theirs middle"))
+        self.write(entry, plan.replace("para three", "theirs three"))
+        tip, before = self.commit(), self.state()
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            r = report.Replay(self.repo, base, root)
+            merged = r.merge(base, old, tip, True)
+            self.assertEqual((merged["state"], sorted(merged["paths"])), ("conflict", sorted([doc, entry])))
+            self.assertEqual(self.state(), before)
+            # The next driven merge starts from its own ours, a file standing where a folder was included.
+            self.git("checkout", "-q", "--detach", self.old)
+            (self.repo / "docs/plan.md").unlink()
+            self.write("docs/plan.md/inner", "x\n")
+            nested, bare = self.commit(), self.git("commit-tree", r.empty, "-m", "bare")
+            for ours in (nested, self.old, bare, old):
+                r.merge(ours, ours, ours, True)
+                held = {str(p.relative_to(root)) for p in (Path(root) / "docs").rglob("*") if p.is_file()}
+                self.assertEqual(held, {n for n in self.git("ls-tree", "-r", "--name-only", ours, "docs/").splitlines()})
+                self.assertEqual((Path(root) / "docs").exists(), ours != bare)
+            self.assertEqual((Path(root) / doc).read_text(), body.replace("middle", "ours middle"))
+
+    def test_conflict_naming_no_path(self):
+        self.git("checkout", "-q", "--detach", self.base)
+        for name in ("a/1", "a/2"):
+            self.write(name, name + "\n")
+        base = self.commit()
+        for name in ("b", "c"):
+            (self.repo / name).mkdir()
+        self.git("mv", "a/1", "b/1")
+        self.git("mv", "a/2", "c/2")
+        old = self.commit()
+        self.git("checkout", "-q", "--detach", base)
+        self.write("a/3", "three\n")
+        tip = self.commit()
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            r = report.Replay(self.repo, base, root)
+            for drivers in (False, True):
+                got = r.merge(base, old, tip, drivers)
+                self.assertEqual((got["state"], got["paths"]), ("conflict", []), drivers)
+                self.assertEqual(r.git("cat-file", "-t", got["tree"]), b"tree\n")
+
+    def test_pinned_driver_fallbacks_and_older_signatures(self):
+        driver = "modules/wharf/bin/list-merge"
+        original = (self.repo / driver).read_text()
+        self.git("checkout", "-q", "--detach", self.base)
+        self.write("docs/note.md", "first\n\nmiddle\n\nlast\n")
+        base = self.commit()
+        self.write("docs/note.md", "ours\n\nmiddle\n\nlast\n")
+        old = self.commit()
+        self.git("checkout", "-q", "--detach", base)
+        self.write("docs/note.md", "first\n\nmiddle\n\ntheirs\n")
+        tip = self.commit()
+        for mode in ("failed", "not-executable", "no-keel", "no-traps"):
+            with self.subTest(mode=mode):
+                self.git("checkout", "-q", "--", driver)
+                self.git("checkout", "-q", "--detach", self.base)
+                text = original
+                if mode == "failed":
+                    text = text.replace("def main(argv):", "def main(argv):\n    return 2")
+                elif mode == "no-keel":
+                    text = text.replace("def driver_line(me, plan=False, traps=False):",
+                                        "def driver_line(me, traps=False):\n    plan = False")
+                elif mode == "no-traps":
+                    text = text.replace("def driver_line(me, plan=False, traps=False):",
+                                        "def driver_line(me, plan=False):\n    traps = False")
+                self.write(driver, text)
+                if mode == "not-executable":
+                    (self.repo / driver).chmod(0o644)
+                pinned = self.commit()
+                # The checked-out helper cannot supply the pinned driver's configuration.
+                self.write(driver, "raise Exception('working helper must never load')\n")
+                before = self.state()
+                with tempfile.TemporaryDirectory(dir=self.root) as root:
+                    r = report.Replay(self.repo, pinned, root)
+                    for drivers in (False, True):
+                        merged = r.merge(base, old, tip, drivers)
+                        self.assertEqual(merged["state"], "clean")
+                        self.assertEqual(r.git("show", merged["tree"] + ":docs/note.md"), b"ours\n\nmiddle\n\ntheirs\n")
+                    union = r.merge(self.base, self.old, self.tips[0], True)
+                    self.assertEqual(union["state"], "clean")
+                    for i in (1, 3):
+                        plain = r.merge(self.base, self.old, self.tips[i])
+                        driven = r.merge(self.base, self.old, self.tips[i], True)
+                        if mode in ("failed", "not-executable") or (mode == "no-keel" and i == 3) or (mode == "no-traps" and i == 1):
+                            self.assertEqual(driven["state"], plain["state"], (mode, i))
+                            self.assertEqual(driven["paths"], plain["paths"])
+                        else:
+                            self.assertEqual(driven["state"], "clean", (mode, i))
+                self.assertEqual(self.state(), before)
+                self.write(driver, text)
+
+    def test_absent_root_tree_reads_unknown(self):
+        absent = "0" * 39 + "1"
+        fake = []
+        for side in ("old", "tip"):
+            body = self.root / ("commit-" + side)
+            body.write_text("tree %s\nparent %s\nauthor a <a> 0 +0000\ncommitter a <a> 0 +0000\n\n%s\n" % (absent, self.base, side))
+            fake.append(self.git("hash-object", "-t", "commit", "-w", "--literally", str(body)))
+        before = self.state()
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            r = report.Replay(self.repo, self.base, root)
+            for drivers in (False, True):
+                for pair in ((fake[0], self.old, self.tips[0]), (self.base, fake[0], self.tips[0]),
+                             (self.base, self.old, fake[1]), (self.base, *fake)):
+                    with self.subTest(drivers=drivers, pair=pair):
+                        got = r.merge(*pair, drivers=drivers)
+                        self.assertEqual((got["state"], got["tree"], got["paths"]), ("unknown", None, []))
+                        self.assertIn("tree object unavailable", got["reason"])
+        self.assertEqual(self.state(), before)
+
+    def test_hostile_environment_missing_objects_and_unread_merges(self):
+        before = self.state()
+        with patch.dict(os.environ, {"GIT_DIR": "/absent", "GIT_WORK_TREE": "/absent", "GIT_INDEX_FILE": "/absent",
+                "GIT_OBJECT_DIRECTORY": "/absent", "GIT_ALTERNATE_OBJECT_DIRECTORIES": "/absent", "GIT_ATTR_SOURCE": "HEAD",
+                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "merge.union.driver", "GIT_CONFIG_VALUE_0": "exit 0",
+                "GITHEAD_" + "1" * 40: "stray", "PYTHONOPTIMIZE": "2", "PYTHONINSPECT": "1",
+                "GIT_TRACE": str(self.repo / "trace.log"), "GIT_TRACE2_EVENT": str(self.repo / "events.log"),
+                "GIT_TRACE_PERFORMANCE": str(self.repo / "performance.log")}):
+            report.git_floor()
+            with tempfile.TemporaryDirectory(dir=self.root) as root:
+                r = report.Replay(self.repo, self.base, root)
+                self.assertEqual(r.merge(self.base, self.old, "0" * 40)["state"], "unknown")
+                self.assertEqual(r.merge(self.base, self.old, self.tips[2], True)["state"], "conflict")
+                self.assertEqual(r.merge(self.base, self.old, self.tips[0], True)["state"], "clean")
+                for status, output in ((128, b""), (1, b"junk\0path\0\0"), (1, self.base.encode() + b"\0\0"),
+                                       (0, self.base.encode() + b"\0junk\0")):
+                    bad = subprocess.CompletedProcess([], status, output, b"broken")
+                    with patch.object(report, "bounded", return_value=bad), self.assertRaises(RuntimeError):
+                        r.merge(self.base, self.old, self.tips[0])
+        self.assertEqual(self.state(), before)
+        with patch.object(report, "run", return_value=b"git version 2.40.0"), self.assertRaisesRegex(RuntimeError, "git 2.43"):
+            report.git_floor()
+
+    def test_default_conflict_style_decides_the_verdict(self):
+        # diff3 style keeps a hunk both sides wrote alike, so forcing it would conflict where a clone merges clean.
+        shas = []
+        for letters in ("edddcc", "edbdcc", "edbdccfec"):
+            self.git("checkout", "-q", "--detach", shas[0] if shas else self.base)
+            self.write("docs/note.md", "".join(c + "\n" for c in letters))
+            shas.append(self.commit())
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            self.assertEqual(report.Replay(self.repo, self.base, root).merge(*shas, drivers=True)["state"], "clean")
+
+    def test_drivers_start_beside_a_home_reading_python_shim(self):
+        shims, home = self.root / "shims", self.root / "home"
+        shims.mkdir()
+        home.mkdir()
+        (home / ".tool-versions").write_text("python\n")
+        shim = shims / "python3"
+        shim.write_text('#!/bin/sh\n[ -f "$HOME"/.tool-versions ] || exit 126\nexec "%s" "$@"\n' % sys.executable)
+        shim.chmod(0o755)
+        with patch.dict(os.environ, {"HOME": str(home), "PATH": str(shims) + os.pathsep + os.environ["PATH"]}), \
+                tempfile.TemporaryDirectory(dir=self.root) as root:
+            r = report.Replay(self.repo, self.base, root)
+            self.assertEqual([r.merge(self.base, self.old, tip, True)["state"] for tip in self.tips],
+                             ["clean", "clean", "conflict", "clean", "clean"])
+            # PATH cuts the interpreter's entry at a colon, so PATH's own python3 serves: one that cannot start is refused.
+            for code in ("126", "1"):
+                split = Path(root) / ("a:" + code)
+                split.mkdir()
+                shim.write_text(shim.read_text().replace("exit 126", "exit " + code))
+                with self.assertRaisesRegex(RuntimeError, "cannot start here"):
+                    report.Replay(self.repo, self.base, split)
+
+    def test_caller_trust_and_relative_root(self):
+        home = self.root / "home"
+        home.mkdir()
+        sanitized = report.git_environment
+        # Git's own switch: every repository reads as another user's.
+        with patch.object(report, "git_environment", lambda: dict(sanitized(), GIT_TEST_ASSUME_DIFFERENT_OWNER="1")), \
+                patch.dict(os.environ, {"HOME": str(home), "XDG_CONFIG_HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
+                                        "GIT_CONFIG_GLOBAL": str(home / "gitconfig"), "GIT_CONFIG_COUNT": "0", "GIT_CONFIG_PARAMETERS": ""}):
+            # Started inside a repository whose own config, or an includeIf on it, would trust every folder.
+            here = (self.root / "here").resolve()
+            report.run(["git", "init", "-q", str(here)], env=self.env)
+            report.run(["git", "-C", str(here), "config", "safe.directory", "*"], env=self.env)
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(here)
+            (home / "all").write_text("[safe]\n\tdirectory = *\n")
+            for config, why in (("", "dubious ownership"), ("[safe]\n\tdirectory = *\n\tdirectory =\n", "dubious ownership"),
+                                ('[includeIf "gitdir:%s/"]\n\tpath = all\n' % here, "dubious ownership"), ("[safe\n", "bad config")):
+                (home / "gitconfig").write_text(config)
+                with tempfile.TemporaryDirectory(dir=self.root) as root, self.assertRaisesRegex(RuntimeError, why):
+                    report.Replay(self.repo, self.base, root)
+            (home / "gitconfig").write_text("[include]\n\tpath = trust\n")
+            (home / "trust").write_text('[safe]\n\tdirectory = "%s"\n' % self.repo.resolve())
+            with tempfile.TemporaryDirectory(dir=self.root) as root:
+                r = report.Replay(self.repo, self.base, os.path.relpath(root))
+                self.assertEqual(r.merge(self.base, self.old, self.tips[0], True)["state"], "clean")
+
+    def test_failed_and_timed_out_merges_leave_nothing(self):
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            root = Path(tmp)
+            r = report.Replay(self.repo, self.base, root)
+
+            def torn(files, dest, commit):
+                (dest / "docs").mkdir()
+                (dest / "docs/plan.md").write_text("half\n")
+                raise OSError("no space")
+            with patch.object(r, "write", torn), self.assertRaises(OSError):
+                r.merge(self.base, self.old, self.tips[0], True)
+            self.assertFalse((root / "docs").exists())
+            started, late = root / "started", root / "late"
+            r.drivers = {"union": "touch started; sleep 3; touch late; exit 0"}
+            r.limit, wait = 0, subprocess.Popen.communicate
+
+            def expire(p, input=None, timeout=None):  # the merge's limit passes once its driver runs, whatever the load
+                if "merge-tree" not in p.args:
+                    return wait(p, input, timeout)
+                end = time.monotonic() + 60
+                while not started.exists() and time.monotonic() < end:
+                    time.sleep(0.02)
+                raise subprocess.TimeoutExpired(p.args, timeout)
+            with patch.object(subprocess.Popen, "communicate", expire), self.assertRaises(subprocess.TimeoutExpired):
+                r.merge(self.base, self.old, self.tips[0], True)
+            self.assertTrue(started.exists(), "the driver never ran, so the case proves nothing")
+            time.sleep(max(0, started.stat().st_mtime + 4 - time.time()))
+            self.assertFalse(late.exists())
+            self.assertFalse((root / "docs").exists())
+
+    def test_terminated_report_leaves_no_scratch_and_no_driver(self):
+        self.git("checkout", "-q", "--detach", self.base)
+        driver = "modules/wharf/bin/list-merge"
+        text = (self.repo / driver).read_text().replace("def main(argv):", "def main(argv):\n    if len(argv) < 2:\n        return 2\n"
+                "    import pathlib, tempfile, time\n    tempfile.mkdtemp()\n    pathlib.Path(%r).write_text('')\n    time.sleep(3)\n    pathlib.Path(%r).write_text('')"
+                % (str(self.root / "started"), str(self.root / "late")))
+        self.write(driver, text)
+        pinned = self.commit()
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        p = subprocess.Popen([sys.executable, str(Path(__file__).parents[1] / "bin/landing-report"), "sample/repo", "--since", START,
+                              "--until", END, "--repo", str(self.repo), "--main", pinned, "--pair", self.base, self.old, self.tips[0]],
+                             env=dict(self.env, TMPDIR=str(scratch)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        started, end = self.root / "started", time.monotonic() + 60
+        while not started.exists() and p.poll() is None and time.monotonic() < end:
+            time.sleep(0.02)
+        p.terminate()
+        p.send_signal(signal.SIGHUP)  # a second ending signal must not cut the first one's cleanup short
+        self.assertIn(p.wait(60), (-signal.SIGTERM, -signal.SIGHUP))
+        self.assertTrue(started.exists(), "the driver never ran, so the case proves nothing")
+        self.assertEqual(list(scratch.iterdir()), [], "a killed driver's temporary files count too")
+        time.sleep(max(0, started.stat().st_mtime + 4 - time.time()))
+        self.assertFalse((self.root / "late").exists())
+
+    def test_signal_as_a_child_starts_leaves_nothing(self):
+        start, sent = subprocess.Popen.__init__, []
+        self.addCleanup(signal.signal, signal.SIGINT, signal.getsignal(signal.SIGINT))
+        signal.signal(signal.SIGINT, signal.default_int_handler)  # a background shell hands it down ignored
+        children = {"init": lambda a: "init" in a, "env": lambda a: a[0] == "env", "merge-tree": lambda a: "merge-tree" in a,
+                    "list-merge": lambda a: a[0].endswith("/list-merge"), "driver_line": lambda a: a[:2] == [sys.executable, "-c"]}
+        for word, picks in children.items():
+            def started(p, argv, *args, picks=picks, **kw):
+                start(p, argv, *args, **kw)
+                if not sent and picks(argv):
+                    sent.append(argv)
+                    os.kill(os.getpid(), signal.SIGINT)
+            with self.subTest(word=word), tempfile.TemporaryDirectory(dir=self.root) as outer:
+                sent.clear()
+                with patch.object(subprocess.Popen, "__init__", started), patch.object(tempfile, "tempdir", outer), \
+                        self.assertRaises(KeyboardInterrupt):
+                    report.replay_pairs(self.repo, self.base, [(self.base, self.old, self.tips[0])])
+                time.sleep(0.3)  # a child left alive would write the folder back
+                self.assertEqual((len(sent), os.listdir(outer), report.ended), (1, [], []))
+                self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+    def test_driver_lines_keep_a_percent_path_and_name_a_load_failure(self):
+        with tempfile.TemporaryDirectory(dir=self.root) as outer:
+            for name in ("a%Lb", "a%%b"):
+                root = Path(outer) / name
+                root.mkdir()
+                r = report.Replay(self.repo, self.base, root)
+                self.assertEqual([r.merge(self.base, self.old, tip, True)["state"] for tip in self.tips],
+                                 ["clean", "clean", "conflict", "clean", "clean"], name)
+            self.git("checkout", "-q", "--detach", self.base)
+            self.write("modules/wharf/bin/list-merge", "#!/usr/bin/env python3\nimport no_such_module\n")
+            broken = self.commit()
+            with tempfile.TemporaryDirectory(dir=outer) as root, self.assertRaisesRegex(RuntimeError, "no_such_module"):
+                report.Replay(self.repo, broken, root)
+
+    def test_snapshot_ignores_export_attributes_and_host_attributes(self):
+        self.git("checkout", "-q", "--detach", self.base)
+        self.write("docs/.gitattributes", "kept.md export-ignore\nstamp.md export-subst\n")
+        self.write("docs/kept.md", "kept\n")
+        self.write("docs/stamp.md", "$Format:%H$\n")
+        tip = self.commit()
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            r = report.Replay(self.repo, self.base, root)
+            r.unpack(tip, "docs/", self.root / "out")
+            self.assertEqual((self.root / "out/docs/kept.md").read_text(), "kept\n")
+            self.assertEqual((self.root / "out/docs/stamp.md").read_text(), "$Format:%H$\n")
+            with self.assertRaises(RuntimeError):  # git names no system attributes file to read
+                r.git("var", "GIT_ATTR_SYSTEM")
+
+    def test_partial_clone_is_never_fetched_into(self):
+        aware = report.git_environment
+
+        def unaware():  # git 2.43.0 upstream: GIT_NO_LAZY_FETCH means nothing to it
+            env = aware()
+            del env["GIT_NO_LAZY_FETCH"]
+            return env
+        self.git("config", "uploadpack.allowFilter", "true")
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        partial = self.root / "partial"
+        report.run(["git", "clone", "-q", "--no-checkout", "--filter=blob:none", self.repo.as_uri(), str(partial)], env=self.env)
+        self.git("checkout", "-q", "--detach", self.base)
+        self.write("new.txt", "later\n")
+        absent = self.commit()
+        store = sorted((partial / ".git/objects").rglob("*"))
+        with patch.object(report, "git_environment", unaware), tempfile.TemporaryDirectory(dir=self.root) as root, \
+                self.assertRaises(RuntimeError):
+            report.Replay(partial, absent, root)
+        self.assertEqual(sorted((partial / ".git/objects").rglob("*")), store)
+
+    def test_quoted_store_full_oids_and_a_git_the_moved_home_stops(self):
+        odd = self.root / "odd\x01\t\"\\clone"
+        report.run(["git", "clone", "-q", "--bare", str(self.repo), str(odd)], env=self.env)
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            r = report.Replay(odd, self.base, root)
+            self.assertEqual(r.merge(self.base, self.base, self.base)["state"], "clean")
+            r.oid = 64  # a sha256 repository's ids, of which these would be short prefixes
+            with self.assertRaisesRegex(ValueError, "full commit OIDs"):
+                r.merge(self.base, self.old, self.tips[0])
+        shims, home = self.root / "shims", self.root / "home"
+        shims.mkdir()
+        home.mkdir()
+        (home / "ready").touch()
+        (shims / "git").write_text('#!/bin/sh\n[ -f "$HOME"/ready ] || { echo no version set >&2; exit 126; }\nexec "%s" "$@"\n' % shutil.which("git"))
+        (shims / "git").chmod(0o755)
+        with patch.dict(os.environ, {"HOME": str(home), "PATH": str(shims) + os.pathsep + os.environ["PATH"]}), \
+                tempfile.TemporaryDirectory(dir=self.root) as root, self.assertRaisesRegex(RuntimeError, "no version set"):
+            report.Replay(self.repo, self.base, root)
+
+    def test_missing_companion_is_unread_and_conflict_paths_name_given_commits(self):
+        self.git("checkout", "-q", "--detach", self.base)
+        self.write("e/z", "one\n")
+        base = self.commit()
+        (self.repo / "e/z").unlink()
+        self.write("e/z/inner", "ours\n")
+        old = self.commit()
+        self.git("checkout", "-q", "--detach", base)
+        self.write("e/z", "theirs\n")
+        self.write("docs/companion.md", "only the tip has this\n")
+        tip = self.commit()
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            r = report.Replay(self.repo, self.base, root)
+            plain, driven = r.merge(base, old, tip), r.merge(base, old, tip, True)
+            self.assertEqual((plain["state"], plain["paths"]), ("conflict", ["e/z~" + tip]))
+            self.assertEqual((driven["state"], driven["paths"]), ("conflict", plain["paths"]))
+            self.assertEqual(r.git("show", driven["tree"] + ":" + driven["paths"][0]), b"theirs\n")
+            self.assertTrue(r.built_on(base, old, tip, driven["paths"]), "old holds a folder there: the window made the file")
+            self.assertFalse(r.built_on(old, base, tip, ["e/z~" + base]), "old holds that file: not the window's")
+            oid = self.git("rev-parse", tip + ":docs/companion.md")
+            (self.repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            r = report.Replay(self.repo, self.base, root)
+            self.assertEqual(r.merge(base, old, tip)["state"], "conflict")
+            with self.assertRaisesRegex(RuntimeError, "docs/ is unavailable"):
+                r.merge(base, old, tip, True)
+
+    def test_damaged_companion_and_missing_link_are_unread(self):
+        self.git("checkout", "-q", "--detach", self.base)
+        (self.repo / "docs/zz.md").write_bytes(random.Random(0).randbytes(200000))
+        (self.repo / "docs/link.md").symlink_to("nowhere-" + "x" * 40)
+        side = self.commit()
+        for name, pair, damage in (("docs/zz.md", (self.base, self.old, side), True), ("docs/link.md", (self.base, side, self.tips[0]), False)):
+            oid = self.git("rev-parse", side + ":" + name)
+            loose = self.repo / ".git/objects" / oid[:2] / oid[2:]
+            data = loose.read_bytes()
+            loose.chmod(0o644)
+            loose.write_bytes(data[:len(data) // 2]) if damage else loose.unlink()
+            with self.subTest(name=name), tempfile.TemporaryDirectory(dir=self.root) as root:
+                got = report.Replay(self.repo, self.base, root).verdict(*pair, drivers=True)
+                self.assertEqual((got["state"], got["tree"]), ("unread", None))
+                self.assertIn("docs/ is unavailable", got["reason"])
+            loose.write_bytes(data)
+
+    def test_unpack_refuses_crafted_paths_and_damaged_blobs(self):
+        def put(kind, data):
+            r = subprocess.run(["git", "-C", str(self.repo), "hash-object", "-t", kind, "-w", "--literally", "--stdin"],
+                               input=data, capture_output=True, env=self.env, check=True)
+            return r.stdout.decode().strip()
+        blob = put("blob", b"escaped\n")
+        up = put("tree", b"100755 victim\0" + bytes.fromhex(blob))
+        docs = put("tree", b"40000 ..\0" + bytes.fromhex(up))
+        crafted = self.git("commit-tree", put("tree", b"40000 docs\0" + bytes.fromhex(docs)), "-m", "crafted")
+        self.git("checkout", "-q", "--detach", self.base)
+        (self.repo / "docs/zz.md").write_bytes(random.Random(0).randbytes(200000))
+        damaged = self.commit()
+        oid = self.git("rev-parse", damaged + ":docs/zz.md")
+        loose = self.repo / ".git/objects" / oid[:2] / oid[2:]
+        data = loose.read_bytes()
+        loose.chmod(0o644)
+        loose.write_bytes(data[:len(data) // 2])
+        victim = self.root / "victim"
+        victim.write_text("mine\n")
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            r = report.Replay(self.repo, self.base, root)
+            with self.assertRaisesRegex(RuntimeError, "invalid path in " + crafted):
+                r.unpack(crafted, "docs/", self.root / "out")
+            self.assertEqual(victim.read_text(), "mine\n")
+            with self.assertRaises(RuntimeError):
+                r.unpack(damaged, "docs/", self.root / "out2")
+
+    def test_cli_records_unknown_goals_and_cleanup(self):
+        args = ["landing-report", "sample/repo", "--since", START, "--until", END, "--repo", str(self.repo),
+                "--main", self.base, "--pair", self.base, self.old, self.tips[0], "--json"]
+        before = self.state()
+        seen = {**{g: {"value": "unknown"} for g in ("G1", "G2", "G3", "G4")}, "limits": []}
+        with patch.object(report, "observe", return_value=seen), patch.object(report.GitHub, "pulls", return_value=iter([])), \
+                patch.object(sys, "argv", args), patch.object(tempfile, "tempdir", str(self.root)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(report.main(), 0)
+            data = json.loads(out.getvalue())
+        self.assertEqual(data["replay"]["main"], self.base)
+        self.assertEqual(data["replay"]["records"][0]["drivers"]["state"], "clean")
+        self.assertEqual([data[g]["value"] for g in ("G1", "G2", "G3", "G4")], [None, None, "unknown", None])
+        with patch.object(tempfile, "tempdir", str(self.root)), patch.object(report.Replay, "merge", side_effect=[
+                RuntimeError("torn"), *[{"state": "clean", "tree": "t", "paths": []}] * 3]):
+            records = report.replay_pairs(self.repo, self.base, [(self.base, self.old, t) for t in self.tips[:2]])["records"]
+        self.assertEqual([(r["plain"]["state"], r["drivers"]["state"]) for r in records], [("unread", "clean"), ("clean", "clean")])
+        self.assertFalse(list(self.root.glob("landing-replay-*")))
+        self.assertEqual(self.state(), before)
+
+
+class Measures(SourceRepo):
+    """Twenty quiet landings, then five an hour holds: list (B), real (C), built on the window (D), clean (A, E)."""
+    DAY = ("2026-01-02T00:00:00Z", "2026-01-02T23:00:00Z")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.built = cls("build")  # one history for every case: they only add commits to it
+        cls.addClassCleanup(cls.built.doCleanups)
+        cls.built.build()
+
+    def setUp(self):
+        vars(self).update({k: v for k, v in vars(self.built).items() if not k.startswith("_")})
+
+    def build(self):
+        super().setUp()
+        self.git("checkout", "-q", "--detach", self.old)
+        self.stamp, self.pulls = 1767000000, []
+        for n in range(20):
+            self.land("2026-01-01T%02d:00:00Z" % n, {"quiet/%d" % n: "quiet\n"})
+        todo, code = "# Items\n\n%s- [seed] Seed\n", self.paths[2]
+        self.a = self.land("2026-01-02T12:00:00Z", {"TODO.md": todo % "- [a] A\n", code: "one\n", "made.txt": "made\n"})
+        self.b = self.land("2026-01-02T12:10:00Z", {"TODO.md": todo % "- [b] B\n- [a] A\n"}, fork=self.a["on"])
+        self.c = self.land("2026-01-02T12:20:00Z", {code: "two\n"})
+        self.d = self.land("2026-01-02T12:30:00Z", {"made.txt": "edited\n"}, {"other.txt": "more\n"})
+        self.e = self.land("2026-01-02T12:40:00Z", {"clean.txt": "clean\n"}, fork="f" * 40)
+        self.main = self.git("rev-parse", "HEAD")
+        (self.root / "shared").mkdir()
+        self.replay = report.Replay(self.repo, self.main, self.root / "shared")
+        self.replay.merge = functools.lru_cache(None)(self.replay.merge)  # full commit ids: the verdict never changes
+
+    def land(self, when, *commits, fork=None):
+        on, own = self.git("rev-parse", "HEAD"), []
+        for files in commits:
+            for name, text in files.items():
+                if text is None:
+                    (self.repo / name).unlink()
+                    with contextlib.suppress(OSError):  # a file may take the emptied folder's name
+                        (self.repo / name).parent.rmdir()
+                else:
+                    self.write(name, text)
+            self.stamp += 60
+            self.git("add", ".")
+            self.git("commit", "-qm", "fixture", "--date", "%d +0100" % self.stamp)
+            own.append(report.dt.datetime.fromtimestamp(self.stamp, report.dt.timezone.utc).isoformat().replace("+00:00", "Z"))
+        pull = {"number": len(self.pulls) + 1, "mergedAt": when, "mergeCommit": {"oid": self.git("rev-parse", "HEAD")},
+                "commits": {"totalCount": len(commits)}, "last": {"nodes": [{"commit": {"authoredDate": own[-1]}}]},
+                "first": {"nodes": [{"commit": {"authoredDate": own[0], "parents": {"nodes": [{"oid": fork or on}]}}}]}}
+        self.pulls.append(pull)
+        return dict(pull, on=on)
+
+    def measure(self, *changed, window=DAY):
+        """The report with some pulls replaced by number, newest listed first: no order is taken from the list."""
+        pulls = {p["number"]: p for p in (*self.pulls, *changed)}
+        return report.measure(self.replay, list(reversed(pulls.values())), *window)
+
+    def counts(self, out, kind="plain"):
+        return {int(k): (v[kind]["count"], v[kind]["judged"], v[kind]["unknown"]) for k, v in out["replayed"]["by_k"].items()}
+
+    def test_hand_counted_rates_and_source_unchanged(self):
+        before = self.state()
+        out = report.measured(self.repo, self.main, self.pulls, *self.DAY)
+        self.assertEqual(out, self.measure())
+        self.assertEqual(self.counts(out), {1: (1, 5, 0), 2: (2, 5, 0), 5: (3, 5, 0), 10: (3, 5, 0), 20: (3, 5, 0)})
+        self.assertEqual(self.counts(out, "drivers"), {1: (0, 5, 0), 2: (1, 5, 0), 5: (1, 5, 0), 10: (1, 5, 0), 20: (1, 5, 0)})
+        self.assertEqual([v["drivers"]["built_on_window"] for v in out["replayed"]["by_k"].values()], [0, 0, 1, 1, 1])
+        self.assertEqual([(out[g]["k"], out[g]["value"], out[g]["total"]) for g in ("G1", "G2", "G4")], [(5, 60, 5), (20, 60, 5), (2, 20, 5)])
+        self.assertEqual({k: out["window"][k] for k in ("median", "max", "judged", "unknown")}, {"median": 2, "max": 4, "judged": 5, "unknown": 0})
+        self.assertEqual({k: out["lag"][k] for k in ("median", "max", "judged", "unknown")}, {"median": 0, "max": 1, "judged": 4, "unknown": 1})
+        self.assertEqual(self.state(), before)
+
+    def test_lag_counts_main_commits(self):
+        fork = self.git("rev-parse", self.a["on"] + "^")
+        late = dict(self.d, first={"nodes": [{"commit": dict(self.d["first"]["nodes"][0]["commit"], parents={"nodes": [{"oid": fork}]})}]})
+        self.assertEqual((self.measure(late)["lag"]["max"]), 4)
+
+    def test_empty_window_and_week_k_zero(self):
+        out = self.measure(window=(END, END))
+        for goal in ("G1", "G2", "G4"):
+            self.assertEqual((out[goal]["value"], out[goal]["judged"], out[goal]["total"]), (None, 0, 0))
+        self.assertEqual((out["G4"]["k"], out["lag"]["median"]), (None, None))
+        out = self.measure(window=(self.a["mergedAt"], self.a["mergedAt"]))
+        self.assertEqual({k: out["G4"][k] for k in ("k", "value", "judged")}, {"k": 0, "value": 0, "judged": 1})
+
+    def test_missing_landing_keeps_its_place_and_the_total(self):
+        out = self.measure(dict(self.b, mergeCommit=None))
+        self.assertEqual(self.counts(out), {1: (0, 3, 2), 2: (0, 2, 3), 5: (0, 1, 4), 10: (0, 1, 4), 20: (0, 1, 4)})
+        self.assertEqual(out["replayed"]["by_k"]["5"]["unknown_reasons"], {"not_on_main": 1, "unplaced_landing_in_window": 3})
+        self.assertEqual((out["G1"]["value"], out["G1"]["total"], out["window"]["unknown"]), (0, 5, 0))
+        # Tied with the missing one, A's own place is unproved too: neither its window nor any k is known.
+        out = self.measure(dict(self.b, mergeCommit=None, mergedAt=self.a["mergedAt"]))
+        self.assertEqual((self.counts(out)[1], out["window"]["unknown"]), ((0, 2, 3), 2))
+
+    def test_equal_times_take_mains_order(self):
+        want = self.measure()
+        tied = self.measure(*(dict(p, mergedAt=self.a["mergedAt"]) for p in (self.b, self.c, self.d, self.e)))
+        self.assertEqual(self.counts(tied), self.counts(want))
+        self.assertEqual(tied["window"], want["window"])
+
+    def test_unproved_ranges(self):
+        def ends(p, first, last):
+            return dict(p, first={"nodes": [{"commit": dict(p["first"]["nodes"][0]["commit"], authoredDate=first)}]},
+                        last={"nodes": [{"commit": {"authoredDate": last}}]})
+        b, c = (p["last"]["nodes"][0]["commit"]["authoredDate"] for p in (self.b, self.c))
+        for name, pull in {"dropped commit": dict(self.c, commits={"totalCount": 2}), "squash": ends(self.c, b, c),
+                           "another landing inside": ends(dict(self.c, commits={"totalCount": 2}), b, c)}.items():
+            with self.subTest(name):
+                out = self.measure(pull)
+                # C itself, then whoever's k-th landing back is C; the content between stays known.
+                self.assertEqual(out["replayed"]["by_k"]["1"]["unknown_reasons"], {"unproved_range": 1, "unproved_predecessor": 1})
+                self.assertEqual(self.counts(out)[5], (2, 4, 1))
+        out = self.measure(dict(self.c, mergeCommit=self.b["mergeCommit"]))  # two PRs, one landing commit
+        self.assertEqual(out["replayed"]["by_k"]["1"]["unknown_reasons"]["not_on_main"], 2)
+        self.git("checkout", "-q", "--detach", self.c["on"])
+        self.write("side.txt", "side\n")
+        side = self.commit()
+        self.git("checkout", "-q", "--detach", self.main)
+        self.git("merge", "-q", "--no-ff", "-m", "merge", side)
+        merged, when = self.git("rev-parse", "HEAD"), self.git("log", "-1", "--format=%aI")
+        out = report.measured(self.repo, merged, [*self.pulls[:-1], ends(dict(self.e, mergeCommit={"oid": merged}), when, when)],
+                              *(self.e["mergedAt"],) * 2)
+        self.assertEqual(out["replayed"]["by_k"]["1"]["unknown_reasons"], {"unproved_range": 1})
+
+    def test_short_history(self):
+        self.pulls = self.pulls[1:]
+        out = self.measure()
+        self.assertEqual((self.counts(out)[20], out["replayed"]["by_k"]["20"]["unknown_reasons"]), ((3, 4, 1), {"short_history": 1}))
+
+    def test_unread_replay_is_unknown_and_exits_2_with_the_report(self):
+        real, api = report.Replay.merge, report.GitHub("sample/repo")
+        def torn(replay, base, old, tip, **kw):
+            if tip == self.c["mergeCommit"]["oid"] and kw.get("drivers"):
+                raise RuntimeError("torn")
+            return real(replay, base, old, tip, **kw)
+        args = ["landing-report", api.slug, "--since", self.DAY[0], "--until", self.DAY[1], "--repo", str(self.repo), "--main", self.main]
+        for merge, code in ((torn, 2), (real, 0)):
+            for flag in (["--json"], []):
+                with patch.object(report.Replay, "merge", merge), patch.object(report.GitHub, "pulls", return_value=iter(self.pulls)), \
+                        patch.object(report, "observe", return_value={"limits": [], "landings": 5, "base": "main"}), patch.object(sys, "argv", args + flag), \
+                        contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(report.main(), code)
+                self.assertEqual("report: torn" in err.getvalue(), code == 2, err.getvalue())
+                self.assertIn("conditional on the judged landings", out.getvalue())
+                if flag:
+                    by_k = json.loads(out.getvalue())["replayed"]["by_k"]["5"]
+                    self.assertEqual((by_k["plain"]["count"], by_k["plain"]["unknown"]), (3, 0))
+                    self.assertEqual((by_k["drivers"]["judged"], by_k["drivers"]["unknown"]), (4, 1) if code else (5, 0))
+
+    def test_shallow_clone_keeps_the_observations(self):
+        shallow = self.root / "shallow"
+        report.run(["git", "clone", "-q", "--bare", "--depth", "3", self.repo.as_uri(), str(shallow)], env=self.env)
+        args = ["landing-report", "sample/repo", "--since", self.DAY[0], "--until", self.DAY[1], "--repo", str(shallow), "--main", "HEAD", "--json"]
+        with patch.object(report.GitHub, "pulls", return_value=iter(self.pulls)), patch.object(sys, "argv", args), \
+                patch.object(report, "observe", return_value={"limits": [], "landings": 5}), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(report.main(), 2)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["landings"], 5)
+        self.assertEqual({data[key]["value"] for key in ("G1", "G2", "G4", "lag", "window", "replayed")}, {"unknown"})
+        self.assertIn("no landing could be measured", err.getvalue())
+
+    def test_a_date_that_does_not_read_costs_no_observation(self):
+        first = self.pulls[0]["first"]["nodes"][0]["commit"]
+        pulls = [dict(self.pulls[0], first={"nodes": [{"commit": dict(first, authoredDate="garbage")}]}), *self.pulls[1:]]
+        args = ["landing-report", "sample/repo", "--since", self.DAY[0], "--until", self.DAY[1], "--repo", str(self.repo), "--main", self.main, "--json"]
+        with patch.object(report.GitHub, "pulls", return_value=iter(pulls)), patch.object(sys, "argv", args), \
+                patch.object(report, "observe", return_value={"limits": [], "landings": 5}), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(report.main(), 2)
+        self.assertEqual((json.loads(out.getvalue())["landings"], json.loads(out.getvalue())["G1"]["value"]), (5, "unknown"))
+
+    def test_the_hour_includes_its_first_second(self):
+        for when, count in (("2026-01-02T11:10:00Z", 1), ("2026-01-02T11:09:59Z", 0)):
+            out = self.measure(dict(self.a, mergedAt=when), window=(self.b["mergedAt"],) * 2)
+            self.assertEqual(out["window"]["median"], count)
+
+    def test_conflicts_nobody_reads_and_renamed_window_files(self):
+        self.pulls = list(self.pulls)
+        self.git("checkout", "-q", "--detach", self.main)
+        listed = report.SET_MERGED
+        for n, files in enumerate(({listed: "seed\n", "b/1": "first\n", "c/2": "second\n"}, {listed: "seed\na\n"}, {listed: "seed\na\nb\n"},
+                                   {"b/1": None, "c/2": None, "a/1": "first\n", "a/2": "second\n"}, {"a/3": "third\n"},
+                                   {"fresh.txt": "fresh\n"}, {"fresh.txt": None, "moved.txt": "fresh\n"})):
+            self.land("2026-01-03T12:%02d:00Z" % n, files)
+        out = report.measured(self.repo, self.git("rev-parse", "HEAD"), self.pulls, "2026-01-03T12:00:00Z", "2026-01-03T12:06:00Z")
+        # One landing back: the list twice, the split directory rename, the renamed file the window made.
+        self.assertEqual((self.counts(out)[1], self.counts(out, "drivers")[1]), ((4, 7, 0), (0, 7, 0)))
+        self.assertEqual(out["replayed"]["by_k"]["1"]["drivers"]["built_on_window"], 1)
+
+    def test_forward_regions(self):
+        rows = {}
+        for name, text in (("old", "s\n\nt\n"), ("base", "s\nwindow\n\nt\n"), ("edits", "s\nedited\n\nt\n"), ("indents", "s\n  window\n\nt\n"),
+                           ("beside", "s\nwindow\nown\n\nt\n"), ("shared", "own\nedited\n\nt\n")):
+            self.git("checkout", "-q", "--detach", rows.get("base", self.main))
+            self.write("note.txt", text)
+            rows[name] = self.commit()
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            r = report.Replay(self.repo, self.main, root)
+            for name, built in (("edits", True), ("indents", True), ("beside", False), ("shared", False)):
+                self.assertEqual(r.merge(rows["base"], rows["old"], rows[name], True)["paths"], ["note.txt"], name)
+                self.assertEqual(r.built_on(rows["base"], rows["old"], rows[name], ["note.txt"]), built, name)
+            self.assertFalse(r.built_on(rows["base"], rows["old"], rows["edits"], []))
+
+    def replayed(self, *landed):
+        """The last landing's driven count and built_on_window, one landing back."""
+        self.pulls = list(self.built.pulls)
+        self.git("checkout", "-q", "--detach", self.main)
+        for n, files in enumerate(landed):
+            last = self.land("2026-01-04T12:%02d:00Z" % n, files)
+        out = report.measured(self.repo, self.git("rev-parse", "HEAD"), self.pulls, *(last["mergedAt"],) * 2)
+        drivers = out["replayed"]["by_k"]["1"]["drivers"]
+        return drivers["count"], drivers["built_on_window"], drivers["judged"]
+
+    def test_window_text_like_a_separator(self):
+        text = "s\n\n%st\n"
+        self.assertEqual(self.replayed({"h.txt": text % ""}, {"h.txt": text % "Title\n=======\nbody\n"},
+                                       {"h.txt": text % "Title\n=======\nbody2\n"}), (0, 1, 1))
+
+    def test_window_text_like_a_separator_in_an_unfinished_crlf_file(self):
+        added = "s\r\nTitle\r\n=======\r\nbody"
+        self.assertEqual(self.replayed({"h.txt": "s\r\n"}, {"h.txt": added}, {"h.txt": added + "2"}), (0, 1, 1))
+
+    def test_window_renames_a_file_and_adds_a_separator(self):
+        text = "".join("line %d\n" % n for n in range(20))
+        added = text + "Title\n=======\nTitle\nwords\n"
+        self.assertEqual(self.replayed({"m/a.md": text}, {"m/a.md": None, "m/b.md": added},
+                                       {"m/b.md": added.replace("words", "words2")}), (0, 1, 1))
+
+    def test_file_holding_marker_examples(self):
+        for base in ("", "||||||| b\nold\n"):
+            text = "<<<<<<< x\nfoo\n" + base + "=======\nbar\n>>>>>>> y\n\nmiddle\n\n"
+            with self.subTest(base=base):
+                self.assertEqual(self.replayed({"g.sh": text}, {"g.sh": text + "win\n"}, {"g.sh": text + "win2\n"}), (0, 1, 1))
+
+    def test_window_or_patch_adds_a_marker_example(self):
+        text, conflict, built = "".join("line %d\n" % n for n in range(20)), (1, 0, 1), (0, 1, 1)
+        for base in ("", "||||||| b\nold\n"):
+            example = "<<<<<<< x\nfoo\n" + base + "=======\nbar\n>>>>>>> y\n"
+            added = text + example + "words\n"
+            for name, was, window, patch_, wanted in (
+                    ("beside the window's example", text, added, added + "own\n", conflict),
+                    ("the words after it edited", text, added, added.replace("words", "words2"), built),
+                    ("the patch's example at the top", text, text + "win\n", example + text + "win2\n", built),
+                    ("the window removed old's example", example + text, text + "win\n", example + text + "win2\n", built)):
+                with self.subTest(name, base=base):
+                    self.assertEqual(self.replayed({"g.sh": was}, {"g.sh": window}, {"g.sh": patch_}), wanted)
+
+    def test_examples_with_a_merges_own_looking_labels(self):
+        text = "".join("line %d\n" % n for n in range(20))
+        for name, ours, was, theirs in (("g.sh", "x", "b", "a" * 40), ("docs/other.md", "HEAD", "base", "theirs")):
+            example = "<<<<<<< %s\nfoo\n||||||| %s\nold\n=======\nbar\n>>>>>>> %s\n" % (ours, was, theirs)
+            added = text + example + "words\n"
+            with self.subTest("beside the window's", file=name):
+                self.assertEqual(self.replayed({name: text}, {name: added}, {name: added + "own\n"}), (1, 0, 1))
+            with self.subTest("the patch's own", file=name):
+                self.assertEqual(self.replayed({name: text}, {name: text + "win\n"}, {name: example + text + "win2\n"}), (0, 1, 1))
+        with self.subTest("a bare opener ends ours"):
+            self.assertEqual(self.replayed({"docs/other.md": "s\n\nmain old\n<<<<<<< HEAD\n\nt\n"}, {"docs/other.md": "s\n\nmain new\n\nt\n"},
+                                           {"docs/other.md": "s\n\npatch\n\nt\n"}), (1, 0, 1))
+
+    def test_every_drivers_file_is_read_from_gits_own_merge(self):
+        for name, head, end in (("TODO.md", "# Items\n\n- [k] Item\n", "\n"), ("docs/traps/traps-other.md", "# Rules\n\n- rule\n", "\n"),
+                                ("docs/other.md", "# Doc\n\nwords\n", "\n"), ("crlf.txt", "s\n\n", "\r\n")):
+            was, window, edited, beside = ((head + more).replace("\n", end) for more in ("", "  win\n", "  win2\n", "  win\n  own\n"))
+            with self.subTest(name):
+                self.assertEqual(self.replayed({name: was}, {name: window}, {name: edited}), (0, 1, 1))
+                if name == "docs/other.md":
+                    self.assertEqual(self.replayed({name: was}, {name: window}, {name: beside}), (1, 0, 1))
+
+    def test_keels_set_is_judged_by_the_member_that_conflicts(self):
+        entry, member = "docs/deck-2026-01-01.md", "docs/deck-alpha-2026-01-01.md"
+        body = "# Alpha\nStatus: answered — 0 of 0 decisions answered · built by entry S1 (0 of 1 done)\n\nfirst\n\n%slast\n"
+        plan = self.plan + "\n[Alpha](deck-alpha-2026-01-01.md)\n\npara one%s\n\nx\n\npara two\n\ny\n\npara three%s\n"
+        for name, own, wanted in (("edited", "win2\n\n", (0, 1, 1)), ("beside", "win\n\nown\n\n", (1, 0, 1))):
+            with self.subTest(name):
+                self.assertEqual(self.replayed({entry: plan % ("", ""), member: body % ""}, {entry: plan % (" w", ""), member: body % "win\n\n"},
+                                               {entry: plan % (" w", " p"), member: body % own}), wanted)
+
+    def test_keels_own_conflict_beside_a_window_edit_of_the_same_date(self):
+        entry, member = "docs/deck-2026-01-01.md", "docs/deck-alpha-2026-01-01.md"
+        body = "# Alpha\nStatus: answered — 0 of 0 decisions answered · built by entry S1 (0 of 1 done)\n\nfirst\n\n%slast\n"
+        step = "- **S%d — %s** · session `worker` · after: — · status: not started\n"
+        pad = "".join("\npara %d\n" % n for n in range(24))
+
+        def plan(top, bottom, steps):  # the window drops S2, the patch adds another lower down: git merges it, keel holds it
+            return ("# Plan\nStatus: answered — 0 of 0 decisions answered · action plan: 0 of %s done\n\n## Action plan\n\n" % steps
+                    + step % (1, "Build") + top + "\n[Alpha](deck-alpha-2026-01-01.md)\n" + pad + bottom)
+        for other in ("docs/other-2026-01-01.md", member):
+            text = body if other == member else "# Q\n\ns\n\n%st\n"
+            with self.subTest(other):
+                self.assertEqual(self.replayed({entry: plan(step % (2, "Second"), "", "2 steps"), member: body % "", other: text % ""},
+                                               {entry: plan("", "", "1 step"), other: text % "win\n\n"},
+                                               {entry: plan("", "\n" + step % (2, "Other"), "2 steps"), other: text % "win2\n\n"}), (1, 0, 1))
+
+    def test_a_drivers_own_conflict_beside_a_window_edit_in_one_file(self):
+        item, pads = "- [k] first\n  a\n  b\n  c\n  last\n", "".join("- [p%d] pad %d\n" % (n, n) for n in range(6))
+        old = "# Items\n\n" + item + pads
+        window = old.replace("first", "first window") + "- [w] window\n"
+        for name, alone in (("TODO.md", (0, 0, 1)), ("docs/traps/traps-other.md", (0, 1, 1))):  # TODO's driver settles [w] alone
+            for last, wanted in (("last patch", (1, 0, 1)), ("last", alone)):
+                with self.subTest(name, last=last):
+                    self.assertEqual(self.replayed({name: old}, {name: window},
+                                                   {name: window.replace("last", last).replace("[w] window", "[w] edited")}), wanted)
+
+    def test_conflict_only_a_driver_reports(self):
+        merge = report.Replay.merge
+
+        def held(replay, base, old, tip, drivers=False, diff3=False):  # one driver conflicts where git merges clean
+            got = merge(replay, base, old, tip, drivers, diff3)
+            return dict(got, state="conflict", paths=[*got["paths"], "TODO.md"]) if drivers else got
+        with patch.object(report.Replay, "merge", held):
+            self.assertEqual(self.replayed({"g.sh": "s\n\nt\n"}, {"g.sh": "s\n\nwin\nt\n"}, {"g.sh": "s\n\nwin2\nt\n"}), (1, 0, 1))
+
+    def test_traps_item_only_its_driver_holds(self):
+        name, item = "docs/traps/traps-other.md", "# Rules\n\n- first\n  a\n  b\n  c\n  last\n"
+        window = item.replace("first", "first of the window")
+        self.assertEqual(self.replayed({name: item}, {name: window, "win.txt": "win\n"},
+                                       {name: window.replace("last", "last of the patch"), "win.txt": "win2\n"}), (1, 0, 1))
+
+    def test_file_added_to_a_folder_the_window_moved(self):
+        was = {"m/a": "alpha\n" * 9, "m/b": "beta\n" * 9}
+        moved = {"m/a": None, "m/b": None, "n/a": was["m/a"], "n/b": was["m/b"]}
+        self.assertEqual(self.replayed(was, moved, {"n/new": "new\n"}), (0, 1, 1))
+
+    def test_files_alike_added_to_folders_the_window_moved(self):
+        was = {"m/a": "alpha\n" * 9, "m/b": "beta\n" * 9, "p/a": "gamma\n" * 9, "p/b": "delta\n" * 9}
+        moved = {**dict.fromkeys(was), **{name.replace("m/", "n/").replace("p/", "q/"): text for name, text in was.items()}}
+        for own in ({"n/new": "", "q/new": ""}, {"aaa/new": "", "n/new": ""}):
+            with self.subTest(own):
+                self.assertEqual(self.replayed(was, moved, own), (0, 1, 1))
+
+    def test_patch_drops_the_nearer_copy_of_a_file_the_window_moved(self):
+        text, other = ("".join(word + " %d\n" % n for n in range(20)) for word in ("line", "kay"))
+        window = {"x/f": None, "x/k": None, "y/f": text + "win a\nwin b\nwin c\n", "y/k": other, "w/f": text + "copy\n"}
+        self.assertEqual(self.replayed({"x/f": text, "x/k": other}, window, {"w/f": None, "y/f": text + "win a\nwin2 b\nwin c\n"}), (1, 0, 1))
+
+    def test_own_line_put_among_the_windows(self):
+        for name in ("C.md", "docs/other.md"):
+            for window, own in (("- w\n\n", "- w\n- own\n\n"), ("b entry\nd entry\n", "b entry\nc own\nd entry\n")):
+                with self.subTest(name, own=own):
+                    self.assertEqual(self.replayed({name: "head\n\ntail\n"}, {name: "head\n\n" + window + "tail\n"},
+                                                   {name: "head\n\n" + own + "tail\n"}), (1, 0, 1))
+
+    def test_a_killed_gits_locks_cost_one_replay(self):
+        for lock in ("git/HEAD.lock", "undone.index.lock"):
+            (self.root / "shared" / lock).touch()
+        self.assertEqual(self.replay.verdict(self.main, self.a["on"], self.main, drivers=True)["state"], "clean")
+        self.assertTrue(self.replay.with_files(self.main, {"made.txt": []}))
+        self.assertFalse(list((self.root / "shared").rglob("*.lock")))
+
+    def test_window_file_where_a_folder_stood(self):
+        self.assertEqual(self.replayed({"p/q": "q\n"}, {"p/q": None, "p": "made\n"}, {"p": "edited\n"}), (0, 1, 1))
+
+    def test_rename_back_onto_mains_name_is_a_conflict(self):
+        text = "".join("line %d\n" % n for n in range(20))
+        self.assertEqual(self.replayed({"m/a.txt": text}, {"m/a.txt": None, "m/b.txt": text.replace("line 5\n", "window\n")},
+                                       {"m/b.txt": None, "m/a.txt": text.replace("line 5\n", "patch\n")}), (1, 0, 1))
+
+    def test_missing_trees_exit_2_and_name_each_reason_once(self):
+        bare = self.root / "treeless"
+        report.run(["git", "clone", "-q", "--bare", "--filter=tree:0", "-c", "uploadpack.allowFilter=true",
+                    "-u", "git -c uploadpack.allowFilter=true upload-pack", self.repo.as_uri(), str(bare)], env=self.env)
+        args = ["landing-report", "sample/repo", "--since", self.DAY[0], "--until", self.DAY[1], "--repo", str(bare), "--main", "HEAD", "--json"]
+        seen = {"main": self.main, "records": [{side: {"state": "unknown", "reason": "gone\n"} for side in ("plain", "drivers")}]}
+        real = report.Replay.__init__
+
+        def start(replay, repo, main, root):  # the drivers come from the whole clone: only the landings' trees are missing
+            real(replay, self.repo, main, root)
+            replay.env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(bare / "objects")
+        with patch.object(report.GitHub, "pulls", return_value=iter(self.pulls)), patch.object(sys, "argv", args), \
+                patch.object(report, "observe", return_value={"limits": [], "landings": 5}), patch.object(report.Replay, "__init__", start), \
+                patch.object(report, "replay_pairs", return_value=seen), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(report.main(), 2)
+        data = json.loads(out.getvalue())
+        self.assertEqual((data["G1"]["value"], data["G1"]["unknown"]), (None, 5))
+        self.assertIn("tree object unavailable", err.getvalue())
+        self.assertEqual((err.getvalue().count("gone"), err.getvalue().count("\n")), (1, 1))
+
+
+if __name__ == "__main__":
+    if REPLAY_PEERS:
+        report.git_floor()  # A missing feature fails once naming git 2.43, never skips.
+    unittest.main()

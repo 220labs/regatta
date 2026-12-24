@@ -20,12 +20,22 @@ whose name a shell would read as more than a name is skipped, since a parse erro
 would fail every Bash command of the session. Prints nothing, always exits 0: a PATH hint must
 never cost a session its start.
 
+It also stamps the session's run record (docs/vendor-github-parity-redo-2026-12-21.md S9): the core's
+run_context writes, for the session's own process, whether it runs unattended (the core's unattended_caller) and
+the session's start folder (CLAUDE_PROJECT_DIR, else the event's cwd), which the gh gate reads back through its
+ancestors (R19). A later start event (compact, clear, resume) carries the folder a `cd` left, and a record keeps every
+folder it was given, so that cwd would fence a confidential repo's own session out of its scope. The session is CLAUDE_PID when it is
+this hook's ancestor and Claude Code's session registry lists it with the same start; else nothing is stamped,
+which reads as the strictest context where no session above it is stamped, and as the sessions above it say where
+one is.
+
     TOOL_PATH_DIRS=a:b   replaces DIRS (the tests)
 """
 import json
 import os
 import re
 import sys
+from pathlib import Path
 
 # Homebrew on Apple silicon, Homebrew on Intel (and most hand installs), Linuxbrew system-wide
 # and per user, then per-user installs (claude itself, pip --user scripts, a static ffmpeg).
@@ -45,11 +55,48 @@ def lines(dirs):
     return "\n".join(out + ["export PATH"]) + "\n"
 
 
-def main():
+def core():
+    """The regatta core's hooks folder on sys.path (lib/find_core.py's places), then its run_context and common."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load lighthouse's lib finds the core, as in every lighthouse hook
+    import find_core
+    find_core.add()
+    import common
+    import run_context
+    return common, run_context
+
+
+def session_pid(rc, procs, env):
+    """CLAUDE_PID when it is this hook's ancestor and the session registry lists it with the same start, else None."""
+    raw = env.get("CLAUDE_PID") or ""
+    if not raw.isdigit():
+        return None
+    pid = int(raw)
+    start = dict(rc.ancestors(None, procs)).get(pid)
+    if not start:
+        return None
+    reg = Path(env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser() / "sessions" / ("%d.json" % pid)
     try:
-        json.load(sys.stdin)   # the event; nothing in it is needed, but read it so the pipe closes cleanly
-    except Exception:
+        e = json.loads(reg.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    listed = isinstance(e, dict) and e.get("pid") == pid and isinstance(e.get("procStart"), str)
+    return pid if listed and " ".join(e["procStart"].split()) == " ".join(start.split()) else None
+
+
+def stamp(event):
+    """Write the session process's run record (header); never raises."""
+    try:
+        common, rc = core()
+        procs = rc.Processes()
+        pid = session_pid(rc, procs, os.environ)
+        if pid:
+            where = os.environ.get("CLAUDE_PROJECT_DIR") or (event.get("cwd") if isinstance(event, dict) else None)
+            rc.stamp(pid, {"unattended": common.unattended_caller(), "folder": where, "session": True}, procs=procs)
+    except Exception:  # cq: broad-silent the hook's boundary: no record reads strictest (or as a stamped session above it), and the session still starts
         pass
+
+
+def path_hint():
     env_file = os.environ.get("CLAUDE_ENV_FILE")
     if not env_file:
         return
@@ -60,9 +107,20 @@ def main():
             f.write(lines(add))
 
 
+def main():
+    try:
+        event = json.load(sys.stdin)
+    except (AttributeError, OSError, RecursionError, TypeError, ValueError):
+        event = None
+    try:
+        path_hint()   # first: the core's import and the stamp never hold up the PATH hint
+    finally:
+        stamp(event)
+
+
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
+    except Exception:  # cq: broad-silent the hook's boundary: a PATH hint never costs a session its start
         pass
     sys.exit(0)

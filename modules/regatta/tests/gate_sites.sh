@@ -6,6 +6,7 @@
 # empty config dir with every GATE_* variable cleared, so only the table beside the gate answers. An `off` row is a
 # row. Reads the tree; writes only a scratch folder. check.sh runs it, as it runs classes.sh.
 #   bash modules/regatta/tests/gate_sites.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
 set -u
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
@@ -13,7 +14,8 @@ W="$M/tests/gate_sites.py"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails+1)); fi; }
+# local check(): prints multi-line got/want on failure (kept as variant of suite.sh)
+check() { broke check "$@" && { fails=$((fails+1)); return; }; if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails+1)); fi; }
 walk() { python3 -I "$W" "$@" 2>&1; }
 
 echo "the walk, on a made-up tree"
@@ -52,6 +54,14 @@ from importlib.machinery import SourceFileLoader
 gate = SourceFileLoader("gate", "x").load_module()
 ROW = ("loader.tuple", 1)
 PY
+cat > "$F/modules/b/hooks/coreload.py" <<'PY'
+gate = common.load_source("gate", os.path.join(CORE_HOOKS, "..", "bin", "gate"))
+ROW = ("core.tuple", 1)
+PY
+cat > "$F/modules/b/hooks/corefb.py" <<'PY'
+gate = _core_load("gate", os.path.join(CORE_HOOKS, "..", "bin", "gate"))
+ROW = ("corefb.tuple", 1)
+PY
 cat > "$F/modules/b/hooks/pathload.py" <<'PY'
 G = P / "bin" / "gate"
 ROW = ("path.tuple", 1)
@@ -66,7 +76,7 @@ resolve("tests.site")
 PY
 printf '#!/bin/sh\necho gate.resolve\\(\\"shell.site\\"\\)\n' > "$F/modules/a/bin/script"
 printf 'resolve("gate.itself")\n' > "$F/modules/regatta/bin/gate"
-check "$(walk scan "$F" | cut -f1 | tr '\n' ' ')" "bare.site const.site dq.site gen.site loader.tuple path.tuple review.site shadow.site sq.site tool.tuple tuple.site wrap.site " \
+check "$(walk scan "$F" | cut -f1 | tr '\n' ' ')" "bare.site const.site core.tuple corefb.tuple dq.site gen.site loader.tuple path.tuple review.site shadow.site sq.site tool.tuple tuple.site wrap.site " \
   "calls (either quote, attribute or bare), constants, and tuples where the gate is loaded, sorted: no comment, docstring, f-string, string, example, file name, tests, shell script or the gate itself"
 check "$(walk scan "$F" | grep -c 'lib.tuple')" 0 "  a tuple in a file that does not load the gate is no site"
 check "$(walk scan "$F" | grep '^dq.site' | cut -f2)" "modules/a/bin/tool:9" "  a site is reported at its call line"
@@ -114,7 +124,7 @@ n=$(echo "$out" | grep -v '^ERROR' | grep -c .)
 [ "$n" -ge 18 ]; check $? 0 "  at least the eighteen sites found when this suite was written ($n)"
 for s in evolve.ask evolve.theme evolve.match keel.comment lighthouse.importance lighthouse.urgency lighthouse.cost lighthouse.clarity \
          plan.stall review-gate.reviewer review-gate.code-review review-gate.merge review-gate.same-shadow \
-         scope.brief scope.upstream sparks.shape sparks.route sparks.redact; do
+         scope.brief scope.upstream sparks.shape sparks.route sparks.propose sparks.redact; do
   echo "$out" | cut -f1 | grep -qx "$s"; check $? 0 "  the walk finds $s"
 done
 check "$(echo "$out" | awk -F'\t' '$1 == "ERROR" || $2 == "no row" || $2 ~ /^error/ || $2 ~ /^ERROR/ {print $1 ": " $2}' | tr '\n' ' ')" "" \
@@ -131,22 +141,24 @@ check "$(row review-gate.merge)" "generate/claude" "review-gate.merge: generate,
 check "$(row review-gate.same-shadow)" "off (when_off skip)" "review-gate.same-shadow: off, skip"
 check "$(row sparks.shape)" "generate/claude" "sparks.shape: generate, claude"
 check "$(row sparks.route)" "generate/claude" "sparks.route: generate, claude"
+check "$(row sparks.propose)" "generate/claude" "sparks.propose: generate, claude"
 check "$(row sparks.redact)" "off (when_off fail)" "sparks.redact: off, fail until a vendor is approved"
 check "$(row scope.upstream)" "classify/claude" "scope.upstream: classify, claude"
 python3 -I - "$M/settings/models.json" <<'PY' > "$T/contracts"
 import json, sys
 s = json.load(open(sys.argv[1]))["sites"]
-want = {"scope.brief": ("claude-sonnet-5-5", "fail"), "plan.stall": ("claude-sonnet-5-5", "fail"),
-        "review-gate.merge": ("claude-opus-5-5", "skip"), "review-gate.same-shadow": (None, "skip"),
-        "sparks.shape": (None, "fail"), "sparks.route": (None, "skip"), "sparks.redact": (None, "fail"),
-        "scope.upstream": ("claude-sonnet-5-5", "fail")}
+want = {"scope.brief": ("sonnet", "fail"), "plan.stall": ("sonnet", "fail"),
+        "review-gate.merge": ("opus", "skip"), "review-gate.same-shadow": (None, "skip"),
+        "sparks.shape": (None, "fail"), "sparks.route": (None, "skip"),
+        "sparks.propose": (None, "skip"), "sparks.redact": (None, "fail"),
+        "scope.upstream": ("sonnet", "fail")}
 for k, (model, off) in want.items():
     r = s.get(k) or {}
     print(k, "ok" if r.get("model") == model and r.get("when_off") == off else "WRONG model=%s when_off=%s" % (r.get("model"), r.get("when_off")))
 r = s.get("review-gate.merge") or {}
 print("review-gate.merge effort", "ok" if r.get("effort") == "medium" else "WRONG %s" % r.get("effort"))
 PY
-check "$(grep -vc ' ok$' "$T/contracts")" 0 "models and when_off as the caller's contract has them (Sonnet 5.5 for the classify rows, Opus 5.5 medium for the merge)"
+check "$(grep -vc ' ok$' "$T/contracts")" 0 "models and when_off as the caller's contract has them (Sonnet for the classify rows, Opus medium for the merge)"
 grep -v ' ok$' "$T/contracts" | sed 's/^/       /'
 mkdir -p "$T/emptycfg"; REGATTA_CONFIG="$T/emptycfg" python3 "$M/bin/gate" check > "$T/gc" 2>&1; check $? 0 "bin/gate check, under an empty config: the module's table validates"
 

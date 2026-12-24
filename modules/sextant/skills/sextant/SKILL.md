@@ -31,7 +31,7 @@ would go and go on without it. `layer` or `vault` MISSING: stop, and say which.
 
 Why it exists: the layer's `DESIGN.md` (its section on this loop). Every previous run: `<layer>/sextant/`.
 It works in two layer worktrees and launches through pull requests like any change to the layer
-(the layer's docs/record/coding-on-workflow-2026-09-25.md) — from an interactive session or
+(docs/record/coding-on-workflow-2026-09-25.md) — from an interactive session or
 unattended (aurora's `weekly-run sextant`, else this module's own runner) alike.
 
 You are auditing a design against the world, not admiring it. Every finding gets a verdict and a
@@ -120,7 +120,7 @@ Then review the layer itself, independent of the findings:
 ## 2b. Ideas — what to do with what <owner> kept
 
 `<ideas>` holds one note per topic from recorded conversations, filed by Sparks (this module's
-`sparks`; the layer's docs/record/ideas-pipeline-2026-10-02.md, D4). <owner> triages them in
+`sparks`; docs/sextant/ideas-pipeline-2026-10-02.md, D4). <owner> triages them in
 ordinary sessions: `status:` is `new`, `kept` or `dropped`. This step is the backstop for when
 <owner> is behind. No notes, or nothing changed since the last run: say so in one line and move on.
 
@@ -134,13 +134,24 @@ ordinary sessions: `status:` is `new`, `kept` or `dropped`. This step is the bac
   files in the entry and leave them for <owner>. No `publish`: proposals live in git only — a launchd
   run cannot rewrite a cloud-drive file another process made, so the drive holds the notes as filed,
   not the proposals.
+- **Redactions** (docs/sextant/idea-redaction-2026-10-04.md E5). A note may show `[redacted: health ·
+  r7f3ak]` where Sparks' redaction step hid a sentence. Carry each marker verbatim into a proposal or
+  `triage.md` line that quotes the passage; never guess, paraphrase or reconstruct what it hides. Never
+  open a `*.redactions.json` sidecar or an archive `.txt` (the verbatim transcript) — not with Read,
+  `cat`, Grep or any script; `redactions show` is <owner>'s alone, in a terminal (D2). Count what waits
+  for review with `<regatta> redactions list` (no model call, never prints an original): count only its
+  `<recorded>  <key>  N note(s), M pending — …` lines (in a session it names a recording by its key's head, never the audio's name); "no recording has pending notes", "no config
+  with redact_approved" and a `waiting in` line count 0; a non-zero exit or a `redactions:` error line
+  is no count: write `redactions: unknown`, never 0. No other `redactions` verb: each prints an
+  original, writes or calls a model, and the job denies them.
 - The entry gets **one** line under For <owner>: counts (kept, new, waiting more than a week,
-  proposals touched) and the folder's name. Never a title or a word of an idea: the layer holds
-  nothing personal.
+  proposals touched, recordings with pending redactions) and the folder's name. Never a title or a
+  word of an idea, nor a redaction's category: the layer holds nothing personal. With any pending, the
+  line ends with `redactions list` in a terminal, then `show`, then `release` or `done` per recording.
 
 ## 2c. Soundings — the queue <owner> filled
 
-A `ready` proposal is sounded where <owner> puts it, every time (the layer's
+A `ready` proposal is sounded where <owner> puts it, every time (regatta's
 docs/record/proposer-2026-10-16.md section 5, D2): *launch now* — `/sounding` at once, in <owner>'s
 session — or Sextant's queue. Nothing is queued unasked: `soundings add` is <owner>'s verb, denied to
 this run. The queue is this module's `soundings` (its `--help` lists the verbs).
@@ -176,7 +187,7 @@ this run. The queue is this module's `soundings` (its `--help` lists the verbs).
 <regatta> knowledge-numbers          # the table, ready to paste
 ```
 
-The table ends with the **Course goals**, one row each for G1–G6 of the layer's
+The table ends with the **Course goals**, one row each for G1–G6 of regatta's
 `docs/design-docs-2026-10-14.md` (baseline, target, now), read through `keel parse`, `keel list
 --json` and `keel open --json` (entry S10). Copy the rows into Numbers as printed. A goal it cannot
 measure yet prints `not measured — <why>`: carry that line, never an estimate. G1 and G5 count the docs
@@ -184,11 +195,11 @@ handed over in the last 28 days, a window the baselines did not record, so read 
 runs, not the first difference. When two goals move the wrong way for two weeks running, that is a
 PROPOSE item to revisit the Course (the entry's Goals section says so).
 
-Below the Course rows come the **Wharf goals**, G1–G5 of the layer's `docs/wharf-on-orca-2026-10-17.md`
+Below the Course rows come the **Wharf goals**, G1–G5 of `docs/wharf-on-orca-2026-10-17.md`
 (the ids repeat the Course's, so carry the table's name with them), each a number followed by its source:
 
 - G1 ships built end to end by `wharf apply` — `plan.json` blueprints with an `orca_run` that wharf
-  marked `ended` (every block ended), counted since the first ship as the target is, this week's beside it.
+  marked `ended` (every step ended), counted since the first ship as the target is, this week's beside it.
 - G2 ship workers' asks that reached <owner> past a live skipper — the attention log's `Relay` rows
   `escalated`, tied to a ship by a worker's session (the skipper's and a launcher's are left out); the
   log has no liveness field, so "live" is read as the ship being open, from its Run's creation.
@@ -210,10 +221,10 @@ The usage rows come from plumb's usage-report; the last seven daily reports are 
 (`where` names it; MISSING: say so in the finding and go on) on the Mac that renders (a cloud-drive
 copy is for <owner>, and a launchd job cannot read the drive). Read their headlines and the "Levers" table of the latest one, and give the
 week's usage one finding: where the budget went, whether a limit or the extra-usage cap was reached and
-what was running when, and which lever moved. Numbers from the reports, never recomputed (the layer's
+what was running when, and which lever moved. Numbers from the reports, never recomputed (regatta's
 usage-report record, D2).
 
-Then the model routing (the layer's docs/record/model-routing-2026-09-30.md section 7, D8):
+Then the model routing (docs/record/model-routing-2026-09-30.md section 7, D8):
 `<regatta> usage-report numbers` prints the week's tier mix — $ and share for main sessions by model,
 `worker`, `sr-worker`, `architect`, `reviewer`, other agents — the Fable-in-main line, and WRONG per 100
 changed lines for branches built with a `worker` against the rest, each with its n. Copy them
@@ -253,7 +264,7 @@ the check, the pull request and the merge are one call; write the worktree path 
 ```
 
 The entry's worktree holds records only and launches on the check. The second one does not.
-Anything but a record (`docs/`, `lessons/`, `sextant/`, `log.md`, `README.md`, `TODO.md`) launches only reviewed (the layer's coding-on-workflow record, D1). Run it without `--review` first: `NOT launched — unreviewed` (`NOT landed` before rename S3) names a diff file. Spawn the `reviewer` agent (`model: "opus"`) on that file, briefed as the refusal says — from another repo the name resolves to that repo's reviewer — fix its WRONGs, save its report in a scratch file, and run the same line again with `--review <report>` after the path.
+Anything but a record (`docs/`, `lessons/`, `sextant/`, `log.md`, `README.md`, `TODO.md`) launches only reviewed (the layer's coding-on-workflow record, D1). Run it without `--review` first: `NOT launched — unreviewed` (`NOT landed` before rename S3) names a diff file. Spawn the `reviewer` agent (`model: "opus"`) on that file, briefed as the refusal says — from another repo the name resolves to that repo's reviewer — its brief naming a report path in the session's scratch folder, which it writes itself, handing back one line (`rm -f` the path before spawning; once it ended, a hand-back whose first line says the write failed and that carries the report after that line is written over the file; else a non-empty file stands; else, the file missing or empty, a hand-back that holds a report (a verdict: block, the no-findings report, or for the code reviewer a JSON list, [] included) is written to the path; else the review did not land: spawn the agent again with no report path and write its final message to the path unless that too is an error, empty or one line (never write a one-line hand-back, an error or an empty reply as a report)) — fix its WRONGs, and run the same line again with `--review <report>` after the path.
 
 A `NOT launched` (or `NOT landed`) line means nothing merged: report it in step 5 with its reason. Under
 aurora's `weekly-run`, the launcher launches an entry the run left behind and names a `-changes`

@@ -14,9 +14,11 @@
 set -u
 M="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ORCA_HOST[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+unset CLAUDE_UNATTENDED   # the other unattended marker, which the loop above never names (AGENTS.md's trap: a suite that tests attended behaviour)
 unset CLAUDE_REPOS_JSON
-export HOME="$T/home" REGATTA_CONFIG="$T/config" CLAUDE_CONFIG_DIR="$T/claude"; mkdir -p "$HOME" "$REGATTA_CONFIG"
+export HOME="$T/home" REGATTA_CONFIG="$T/config" CLAUDE_CONFIG_DIR="$T/claude"; mkdir -p "$HOME" "$(cfg_own)"
 export PYTHONDONTWRITEBYTECODE=1   # no __pycache__ beside the module's tools from this suite's loads, nor a child's
 
 python3 - "$M" "$T" <<'EOF'
@@ -352,16 +354,26 @@ def node_readers(root):
                 out.append(r.as_posix())
     return sorted(out)
 readers = node_readers(M.parent)
-# helm send's yard_alias reads one through orca-host's node_peers, for the send's own yard (node-road,
-# 2026-11-02: a confidential scope's yard by its node folder's ssh, never wharf-runs/ssh); helm's suite holds its cases.
+# helm send's host_alias reads one through orca-host's node_peers, for a node yard's transport (after the core's
+# scope_yard_allowed judges access); helm's suite holds its cases.
 # The core's nodes_here reads one to judge a yard (scopes-node-yard, 2026-11-03: scopes set, regatta check): it gives a
 # node's peer name and scope, never its ssh alias, so nothing reaches a node through it; the core's suite holds its cases
 # The shared message reader takes named-node aliases for hail and helm Talk only; harness.peers()
 # stays placement-only, as test_hail.sh's message-peer cases check.
-check(sorted(set(readers) - {"wharf-runs/bin/yard-node"}) == [   # yard-node: not on the twin
-          "helm/bin/sendlib.py", "regatta/hooks/common.py", "wharf-runs/bin/message_peers.py",
+# plumb's trim reads a confidential scope's node folder's ssh alias only to fence that node off its fleet read,
+# never to reach it (argon-s6-port; trim_argon's fence cases hold it). Neither it nor yard-node is on the twin
+# plumb's usage-report also reads node aliases only to fence confidential nodes and their records out of a push
+# (overhead-roi S2); usage-report.sh covers confidential aliases and unreadable or unaliased node folders.
+# Token delivery reads each node's login fence and ssh alias to deliver credentials, never to place a run; the core's
+# login table reads a node's folder and `name` only to match a token row's `token_skip_hosts` (claude4-token-hosts).
+# Shakedown writes only its isolated controller trial's node folder; modules/shakedown/tests/test_node.py holds the live config unchanged.
+# yard-node's watch (lib/yard_watch.py) reads a node folder's `reset` and `ssh` keys to reset that cloud VM; it places
+# no run (gcp-runner-reset; node.sh's N24 holds its cases).
+check(sorted(set(readers) - {"wharf-runs/bin/yard-node", "wharf-runs/lib/yard_watch.py", "plumb/lib/trimlib.py"}) == [
+          "helm/bin/sendlib.py", "lighthouse/bin/account-tokens", "plumb/bin/usage-report", "regatta/hooks/common.py",
+          "regatta/hooks/login_road.py", "shakedown/bin/shakedown_node.py", "wharf-runs/bin/message_peers.py",
           "wharf-runs/bin/orca-host"],
-      f"  only orca-host, yard-node, helm send, message aliases and the core's yard judge read a node folder: no dispatch, berth, pickup or landing (got {readers})")
+      f"  only orca-host, yard-node, token delivery and its login table, helm send, plumb's fences, message aliases, the core's yard judge and shakedown's trial setup read a node folder: no dispatch, berth, pickup or landing (got {readers})")
 stale = T / "readers" / "wharf-runs" / "bin"
 (stale / "__pycache__").mkdir(parents=True)
 (stale / "orca-host").write_text("NODES = 'wharf-runs/nodes'\n")

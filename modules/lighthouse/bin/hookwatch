@@ -48,6 +48,9 @@ claude/* branch. It is opened ready, for the repo's automerge to land once `chec
 range touches what the design keeps the owner's (the base's `autofinish_leaks`, `in_place` or
 `.claude/workflow.json`): then it opens as a draft, which automerge never lands (finding 1). Nothing
 downstream recognises the shape; the draft is the guard. origin/main past the pin: no PR; a person reverts.
+Without GitHub (no origin, or one not on github.com: no_github, github-optional S3) the pin stands and
+one line says the revert PR needs GitHub: nothing is pushed and gh never runs. On a plain git origin
+the pin still ends by itself as above; with none, `hookwatch unpin` ends it.
 
 Posts: a pin's line is printed, appended to hookwatch.log beside the state, and handed to HOOKWATCH_POST
 (the bulletin or a helm card) once — again only when origin/main moves or a day passes (finding 18);
@@ -422,8 +425,41 @@ def host_word():
     return (os.environ.get("HOOKWATCH_HOST") or socket.gethostname().split(".")[0] or "mac").lower()
 
 
+def no_github(root):
+    """Why the revert PR cannot be opened here, or None when origin is on GitHub (github-optional S3).
+    The core's forge() in small, as this file loads no core: no origin, or an origin whose host is not
+    github.com, an ssh alias resolved with `ssh -G` (offline, through git's own ssh command); a host that cannot be told is let through,
+    and gh then says what it says, as before."""
+    url = git(root, "remote", "get-url", "origin")   # insteadOf applied
+    if not url:
+        return "needs GitHub: no origin here — a person reverts, then `hookwatch unpin`"
+    # the core's _GITHUB_URL_RE: ssh.github.com, any case, the fully qualified `github.com.`
+    on = re.compile(r"(?:^|[@/.])github\.com\.?(?::|/|$)", re.I)
+    if any(on.search(u or "") for u in (url, git(root, "config", "--get", "remote.origin.url"))):
+        return None
+    # git's ssh spellings: ssh://, its git+ssh:// and ssh+git:// aliases, and the scp-like host:path
+    ssh = r"(?:git\+)?ssh(?:\+git)?://"
+    m = re.match(r"^(?:%s)?(?:[^@/]+@)?(\[[^\]]+\]|[^:/]+)[:/]" % ssh, url, re.I)
+    if not m or re.match(r"^[a-z][a-z0-9+.-]*://", url, re.I) and not re.match(ssh, url, re.I):
+        return "needs GitHub: origin is %s — a person reverts, then `hookwatch unpin`" % url
+    try:
+        # through the command git itself would run, as the core's _on_github does
+        cmd = os.environ.get("GIT_SSH_COMMAND") or git(root, "config", "core.sshCommand") or ""
+        argv = shlex.split(cmd) or [os.environ.get("GIT_SSH") or "ssh"]
+        r = subprocess.run([*argv, "-G", m.group(1).strip("[]")], capture_output=True, text=True, timeout=10)
+        names = [l.split(None, 1)[1].strip() for l in r.stdout.splitlines() if l.lower().startswith("hostname ")]
+    except (OSError, ValueError, subprocess.SubprocessError, IndexError):
+        return None
+    if r.returncode or not names or on.search(names[0]):
+        return None
+    return "needs GitHub: origin is %s (%s) — a person reverts, then `hookwatch unpin`" % (url, names[0])
+
+
 def revert_pr(root, head, clean, why):
     """Open the revert PR (D3-B), or say why not. Returns (pr url or None, line)."""
+    gone = no_github(root)
+    if gone:
+        return None, "no revert PR: " + gone
     origin = fetch(root)
     if origin != head:
         return None, "no revert PR: origin/main (%s, fetched) is not the pinned HEAD %s — a person reverts" % (

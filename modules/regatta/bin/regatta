@@ -17,15 +17,29 @@ the shims an old path keeps while its file moves. Stdlib, Python 3.9.
                                 (CLAUDE_CONFIG_DIR set): for a prompt guard (account_guard)
     regatta weekly-host <job> [--scope <scope>]
                                 whether this host runs weekly job <job> (common.weekly_host): its notes,
-                                then its line; exit 0 run, 3 skip, 4 refuse, 5 closed (a scope's
-                                registry does not read) — never 1, a crash's code. The installers ask it
+                                then its line; exit 0 run, 3 skip, 4 refuse, 5 closed (the registry does
+                                not read, or may be an old one), 6 skip as a standby of the job's role (the
+                                job is loaded there) — never 1, a crash's code. The installers ask it
+    regatta role [<role>]       where each role of the registry's `roles` runs, and what this host is to it
+                                (common.role_host). With <role>, its line alone and exit 0 run, 3 skip,
+                                5 closed, 6 standby, 7 no line names it (the job's own key decides)
+    regatta role [<role>] --check
+                                each role's jobs as this host's launchd or systemd holds them: exit 1 where
+                                this host is a role's home and does not hold one, or a line does not read; a
+                                standby without one is a note, and another host's job is that host's to check
     regatta limit list|get|set|unset …
-                                a fleet limit (a run cap, check slots, headroom, the load rule, the week
+                                a fleet limit (a run cap, a claim floor, headroom, the load rule, the week
                                 ceiling) on one host or all, live on each host's next read (libexec/limit)
     regatta session-name [--lead] <verb> <topic…>
                                 the name to give a session (common.session_name): `<verb>-<topic>`, fitted
                                 to regatta/session-name-max (27 by default, a soft target); --lead lets a
                                 topic that opens with a verb keep it. `regatta session-name --verbs` lists them
+    regatta scope-of <marker>   the confidential scope a `confidential:<8 hex>` marker stands for, by this
+                                host's registry (common.scope_of_marker): a brief seeded out of a scope names it
+                                by the marker (its Seeded-By's), and the build session reads it back here. A
+                                Seeded-By value (`<marker>/<session> on <host>`) reads as its marker. Exit 1: no
+                                such scope here (an open one, two sharing the marker); 2: the argument is no marker,
+                                or the registry does not read (stderr says which)
     regatta <name> [args…]      run a tool kept off PATH (C1: `pr`, `helm`) from its module
 
 Why a CLI and not one more name on PATH per tool: a plugin's `bin/` is appended last to the Bash
@@ -33,10 +47,12 @@ PATH, so `/usr/bin/pr` or an installed `helm` would win over a module's (the des
 """
 import json
 import os
+import plistlib
 import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
@@ -210,7 +226,10 @@ def weekly_host_problems():
     """`aurora/host`, the one host the weekly jobs run on (common.weekly_host): a key that names no
     host or several is a finding, and so is a host `lighthouse/hosts` does not list, where that key
     exists — as yard_rows checks yards: no host of the fleet would run the night. Case-blind, as the
-    rule compares. Absent or unreadable is module_problems' (aurora's config-keys lists the key)."""
+    rule compares. Absent or unreadable is module_problems' (aurora's config-keys lists the key). Where the
+    registry's `roles` names the night, that line decides and the key is not judged: role_problems."""
+    if common.role_host("night")[0]:
+        return []
     lines, why = common.config_read("aurora/host")
     if why or lines is None:
         return []
@@ -226,18 +245,122 @@ def weekly_host_problems():
     return []
 
 
+def known_hosts(d):
+    """The hosts this host knows by name, lower-case, D the registry: a repo's `hosts`, the config's own lists, the node
+    folders here. A node only the hosts ref registers is not known here (the core reads no ref)."""
+    out = {h.lower() for r in (d.get("repos") or {}).values() if isinstance(r, dict)
+           for h in (r.get("hosts") if isinstance(r.get("hosts"), list) else []) if isinstance(h, str)}
+    out |= common.configured_hosts()
+    told = common.nodes_here(d)[0] if isinstance(d, dict) else {}   # never raises: a folder that will not tell names none
+    return out | {k.lower() for k in told if isinstance(k, str)}
+
+
+def role_problems():
+    """The registry's `roles` (common.role_host): a role no reader knows (a typo leaves its job on its old key), one
+    closed here, and a host nothing here names (known_hosts, a builder row's own host too). A torn registry is yard_rows'."""
+    reg, torn = common.read_registry()
+    if torn or not reg:
+        return []
+    local = reg.get("roles", {})
+    named = local if isinstance(local, dict) else {common.ROLE_NAMES[0]: None}
+    # and a role with no line here, closed by the first one origin's main holds
+    named = list(named) + [r for r in common.ROLE_NAMES if isinstance(local, dict) and r not in named and common.role_host(r)[0]]
+    known, out = known_hosts(reg), []
+    known |= {common.split_builder_row(h)[0] for h in known}
+    for role in named:
+        hosts, why = common.role_hosts(role)
+        lost = [h for h in hosts or [] if known and h not in known]
+        if role not in common.ROLE_NAMES:
+            out.append("registry: roles names %s, which no job asks for (%s)" % (role, ", ".join(common.ROLE_NAMES)))
+        elif why:
+            out.append("registry: role %s is closed here: %s" % (role, why))
+        elif lost:
+            out.append("registry: role %s names %s, which no repo is cloned on and no host list here names" % (role, ", ".join(lost)))
+    return out
+
+
+# Each role's standing jobs, by name: the words its plist may run it with, a program's file name and then its arguments.
+# Matched by program, never by label, which an install or an overlay may change.
+ROLE_JOBS = {"night": {"aurora": [("weekly-run", "aurora")], "sextant": [("weekly-run", "sextant"), ("sextant-run", "run")],
+                       "tidy": [("tidy", "--scheduled")]},
+             "intake": {"ideas intake": [("sextant-host",), ("sparks-launcher",)]},
+             "rc": {"rc-reap": [("rc-hosts", "--reap")]},
+             "desk": {"ops sample": [("ops", "sample")], "ops ingest": [("ops", "ingest")],
+                      "ops overflow": [("ops", "overflow")], "backlog": [("helm", "backlog", "start")]},
+             "publish": {"helloworld nightly": [("helloworld", "nightly")]}}
+
+
+def plist_jobs():
+    """[(label, argv as file names)] of this login's standing jobs: LaunchAgents' plists, which systemd-launchctl keeps on
+    a node too. One that does not read is left out."""
+    out = []
+    for p in sorted((Path.home() / "Library" / "LaunchAgents").glob("*.plist")):
+        try:
+            d = plistlib.loads(p.read_bytes())
+            out.append((str(d["Label"]), [os.path.basename(str(w)) for w in d.get("ProgramArguments") or []]))
+        except Exception:  # cq: broad-silent a plist parser raises many families; a job that does not read is not held
+            continue
+    return out
+
+
+def job_held(name, ways, jobs):
+    """How this host holds the job NAME, run by any of WAYS (ROLE_JOBS): its label where launchd (systemd on a node) has
+    it loaded, or the clock's automation declared under that name; else None."""
+    lc = os.environ.get("DISPATCH_LAUNCHCTL") or ("launchctl" if sys.platform == "darwin" else common.tool("systemd-launchctl"))
+    for label, argv in jobs if lc else ():
+        # `weekly-run aurora --scope S` is that scope's pass, on its yard: not the night's job
+        if not any(tuple(argv[i:i + len(w)]) == w and argv[i + len(w):i + len(w) + 1] != ["--scope"]
+                   for w in ways for i in range(len(argv))):
+            continue
+        try:
+            if subprocess.run([str(lc), "print", "%s/%s" % (common.launchd_domain(), label)], capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=20).returncode == 0:
+                return label
+        except (OSError, subprocess.SubprocessError):
+            continue
+    declared = [[x.strip().lower() for x in l.split("#", 1)[0].split(":", 1)]
+                for l in common.config_lines("wharf-runs/clock-jobs") or []]
+    return "the clock's, which `clock check` judges" if [common.host_name(), name] in declared else None
+
+
+ROLE_RC = {"run": 0, "skip": 3, "closed": 5, "standby": 6, None: 7}
+
+
+def role(name, checking):
+    """`regatta role [NAME] [--check]` (the header)."""
+    reg, torn = common.read_registry()
+    # a role with no line here is named too where it is closed: origin's main holds its first line, still to be fast-forwarded
+    names = [name] if name else [r for r in common.ROLE_NAMES if torn or common.role_host(r)[0]]
+    if not names and "roles" not in (reg or {}):
+        print("no roles: the registry has no `roles`, so each job's own key names its host")
+        return 0
+    bad, jobs = 0, plist_jobs() if checking else []
+    for r in names:
+        verdict, home, line = common.role_host(r)
+        said = line or ("role %s runs here, on %s" % (r, home) if verdict else
+                        "no line of the registry's roles names %s: its job's own key decides" % r)
+        if not checking:
+            print(said)
+            continue
+        print("  %s  %s" % ("--" if verdict == "closed" else "ok" if verdict == "run" else "..", said))
+        bad += verdict == "closed"
+        for job, ways in ROLE_JOBS[r].items() if verdict in ("run", "standby") else ():
+            held = job_held(job, ways, jobs)
+            print("  %s    %s: %s" % ("ok" if held else "--" if verdict == "run" else "..", job, held or "not loaded here"))
+            bad += verdict == "run" and not held
+    if checking:
+        return 1 if bad else 0
+    return ROLE_RC[common.role_host(name)[0]] if name else 0
+
+
 def yard_rows():
-    """One row per scope of the registry: its yard (the registry's `yard`), or none. A yard is a host
-    `lighthouse/hosts` lists — the fleet's list of Macs, which may list a node too: a host a node here is
-    told as passes only as its own scope's — or a confidential scope's own node
-    (common.scope_yard_hosts' rule: its node folder here, or this host being it), else it is a finding: `wharf
-    apply --yard` would send ships to a host nothing else here knows. One exception, a note: a
-    confidential scope's yard named as a node's peer (`<name>-agent`) that no node here tells at all (no
-    folder gives that peer, nor the shared node's `name`, this host is not it, and nothing failed to read;
-    peers matched case-blind) — another Mac of the fleet,
-    with no folder of that node, where `scopes set` judged it on writing. → the number of findings. No
-    registry, no rows; a registry that does not read is one finding, its rows skipped. One read of the
-    registry, and one of the node folders, judges every row."""
+    """One row per scope of the registry: its yard (the registry's `yard`), or none. Judged by the one rule
+    (common.scope_yard_allowed, with require_known=True): any host with access to the scope — confidential or
+    not, Mac or node — else a finding. One exception, a note (common.untold_node_yard): a berthless scope, open
+    or confidential with no anchor hosts, whose yard is a node's peer (`<name>-agent`) that no node here tells
+    at all and nothing failed to read — another Mac of the fleet without that node's folder. → the number of findings. No registry, no rows;
+    a registry that does not read is one finding, its rows skipped. One read of the registry and one of the
+    node folders judges every row."""
     p = common.repos_json()
     if not p:
         return 0
@@ -246,47 +369,44 @@ def yard_rows():
         print("  --  scopes: %s does not read, so no scope's yard is checked" % p)
         return 1
     reg = reg or {}
-    hosts = common.config_lines("lighthouse/hosts") or []
-    conf = common.confidential_scopes(reg=reg)
-    peers, why, held = common.nodes_here(reg)
+    snap = common._nodes_snapshot(reg)
     bad = 0
     for name, sc in (reg.get("scopes") or {}).items():
         yard = sc.get("yard") if isinstance(sc, dict) else None
-        yard = yard if isinstance(yard, str) and yard else None
-        key = (yard or "").lower()   # a node's peer is matched case-blind, as helm send matches it
-        nodes = [x for x, s in peers.items() if s == name]
-        listed = yard in hosts and peers.get(key, name) == name   # a listed node: its own scope's only
-        if not yard or listed or key in nodes:
-            print("  ok  scope %s yard: %s%s" % (name, yard or "none", " (its own node)" if key in nodes else ""))
+        if yard is not None and not isinstance(yard, str):
+            print("  --  scope %s yard: %r is not a host or null" % (name, yard))
+            bad += 1
             continue
-        told = why or (None if nodes else held.get(name))
-        if name in conf and not told and key not in peers and key.endswith("-" + common.NODE_ROLE):
+        yard = yard.strip() if isinstance(yard, str) and yard.strip() else None
+        if not yard:
+            print("  ok  scope %s yard: none" % name)
+            continue
+        ok, why = common.scope_yard_allowed(name, yard, reg=reg, require_known=True, nodes=snap)
+        if ok:
+            print("  ok  scope %s yard: %s" % (name, yard))
+            continue
+        if common.untold_node_yard(name, yard, reg, nodes=snap):
             print("  ..  scope %s yard: %s, a node no folder here gives (judged where its node folder is)" % (name, yard))
             continue
-        if nodes:
-            more = " nor its own node (%s)" % ", ".join(nodes)
-        elif told and name in conf:
-            more = " nor a node of its told here: %s" % told
-        elif key in peers:
-            more = " — the node of %s here" % (peers[key] or "no scope")
-        else:
-            more = ""
-        mine = [h for h in hosts if peers.get(h.lower(), name) == name]   # the list as this scope may use it
-        print("  --  scope %s yard: %s is not a host lighthouse/hosts lists (%s)%s" % (name, yard, ", ".join(mine) or "it lists none", more))
+        print("  --  scope %s yard: %s" % (name, why))
         bad += 1
     return bad
 
 
 def berth_problems():
     """The registry's `scopes.<name>.berths` (skipper-modes S6): a list of host names, each one a host
-    some repo of the registry is cloned on — the names come from the registry itself, never a list
-    here. A typo would place every run of the scope nowhere."""
+    some repo of the registry lists in its `hosts` or this host's config names (the core's configured_hosts:
+    lighthouse/hosts, wharf/hosts, the dispatch host, the wharf-runs/ssh and features lines) or a node folder
+    here tells — never a list here. A typo would place every run of the scope nowhere. Not the core's
+    repo_host_policy: that policy is made of these berths, so it would vouch for its own typo; the config is
+    what still names every host once the registry drops the open repos' `hosts` (scope-hosts-readers). A node
+    only the hosts ref registers is not known here (the core reads no ref): name it in lighthouse/hosts."""
     p = common.repos_json()
     try:
         d = json.loads(p.read_text(encoding="utf-8")) if p else {}
     except (OSError, ValueError):
         return []
-    known = {h for r in (d.get("repos") or {}).values() if isinstance(r, dict) for h in r.get("hosts") or []}
+    known = known_hosts(d)
     out = []
     for name, sc in (d.get("scopes") or {}).items():
         b = sc.get("berths") if isinstance(sc, dict) else None
@@ -294,8 +414,9 @@ def berth_problems():
             continue
         if not isinstance(b, list) or not all(isinstance(h, str) and h for h in b):
             out.append("registry: scope %s's berths is a list of host names" % name)
-        elif set(b) - known:
-            out.append("registry: scope %s's berths name %s, which no repo is cloned on" % (name, ", ".join(sorted(set(b) - known))))
+        elif {h for h in b if h.lower() not in known}:
+            out.append("registry: scope %s's berths name %s, which no repo is cloned on and no host list here names"
+                       % (name, ", ".join(sorted(h for h in set(b) if h.lower() not in known))))
     return out
 
 
@@ -318,8 +439,66 @@ def rotation_problems():
 
 
 def queue_rows():
-    """The queue's rows: the home and its sweep (sweep_rows), and the kick listener (listener_row)."""
-    return sweep_rows() + listener_row()
+    """The queue's rows: the home and its sweep (sweep_rows), the kick listener (listener_row) and the audit
+    (audit_row)."""
+    return sweep_rows() + listener_row() + audit_row()
+
+
+AUDIT_STALE = 3 * 3600   # a verdict older than this is a note: the sweep writes one at most hourly
+
+
+def audit_row():
+    """The queue's audit (S6 of docs/queue-no-eat-2026-11-16.md): wharf-runs' sweep runs `dispatch-queue audit
+    --no-eat` at most hourly and writes its verdict beside the queue's log (queue-audit.json: counts, no key), read
+    here as text (the core loads no module). A finding (a job that left the queue with no proof) is a finding here;
+    legacy ones (an entry from before the ledger: no proof to judge), no verdict yet, an old one, a store that did
+    not read or one read from this host's last fetch are notes, and "no job eaten" is said only of a pass that read a
+    store fresh and missed none. No home, no row.
+    → the number of findings."""
+    v = (common.config_line("wharf-runs/queue-repo") or "").strip()
+    if not v or v.lower() == "off":
+        return 0
+    p = Path.home() / "Library" / "Logs" / "claude-weekly" / "queue-audit.json"
+    try:
+        d = json.loads(p.read_text())
+        assert isinstance(d, dict) and isinstance(d.get("at"), int) and isinstance(d.get("findings"), int)
+    except (OSError, ValueError, AssertionError):
+        print("  ..  queue audit: no verdict yet (a host that claims writes one hourly; `dispatch-queue audit --no-eat` "
+              "runs it now)")
+        return 0
+    age = int(time.time()) - d["at"]
+    when = "%d min ago" % (max(0, age) // 60) if age < 7200 else "%d h ago" % (age // 3600)
+    unread = [str(x) for x in d.get("unread") or []]
+    if unread:
+        print("  ..  queue audit: %s did not read at the last pass (%s)" % (", ".join(unread[:3]), when))
+    if age > AUDIT_STALE:
+        print("  ..  queue audit: no verdict for %d h (the sweep writes one hourly)" % (age // 3600))
+    legacy = d.get("legacy") if isinstance(d.get("legacy"), int) else 0
+    if legacy:
+        print("  ..  queue audit: %d legacy finding(s): entries from before the ledger, with no proof to judge (%s)"
+              % (legacy, when))
+    if age > AUDIT_STALE and not d["findings"]:
+        return 0   # an old clean verdict says nothing of now: no "no job eaten" (the fix round of S6's build review)
+    if d["findings"]:
+        rules = d.get("rules") if isinstance(d.get("rules"), dict) else {}
+        # an old verdict's findings are a note, as its age is: a host whose sweep stopped writing one (queue-mode
+        # `writes`, a retired host) would otherwise fail on findings long gone (S6's build review, round 2)
+        print("  %s  queue audit: %d finding(s)%s, %s — `dispatch-queue audit --no-eat` names each" % (
+            ".." if age > AUDIT_STALE else "--", d["findings"],
+            " (%s)" % ", ".join("%s %s" % (k, rules[k]) for k in sorted(rules)) if rules else "", when))
+        return 0 if age > AUDIT_STALE else 1
+    if unread or not d.get("stores"):
+        print("  ..  queue audit: no finding in what read, and not every store read (%s)" % when)
+        return 0
+    # a store read from this host's last fetch (the home did not answer) may be days old: no "no job eaten" of it
+    # (the fix round of S6's build review)
+    cached = [str(x) for x in d.get("cached") or []] if isinstance(d.get("cached"), list) else []
+    if cached:
+        print("  ..  queue audit: no finding, but %s read this host's last fetch: the home did not answer (%s)"
+              % (", ".join(cached[:3]), when))
+        return 0
+    print("  ok  queue audit: no job eaten (%s)" % when)
+    return 0
 
 
 def listener_row():
@@ -336,7 +515,7 @@ def listener_row():
     # overlay writes a value one word per line), notes after `#` or `(` cut, a host's first line wins
     text, last = {}, None
     for ln in common.config_lines("wharf-runs/kick-roads") or []:
-        ln = re.split(r"[#(]", ln, 1)[0].strip()
+        ln = re.split(r"[#(]", ln, maxsplit=1)[0].strip()
         if not ln:
             continue
         name, sep, rest = ln.partition(":")
@@ -505,7 +684,7 @@ def check():
             Path(pin["root"]).name if pin.get("root") else "the primary", str(pin["to"])[:12], pin.get("why") or "a hook fault",
             "; revert PR %s" % pin["pr"] if pin.get("pr") else ""))
         bad += 1
-    for problem in berth_problems() + rotation_problems():
+    for problem in berth_problems() + rotation_problems() + role_problems():
         print("  --  %s" % problem)
         bad += 1
     bad += queue_rows()
@@ -513,14 +692,35 @@ def check():
     return 1 if bad else 0
 
 
-WEEKLY_RC = {"run": 0, "skip": 3, "refuse": 4, "closed": 5}   # refusal is never 1 (AGENTS.md Traps)
+WEEKLY_RC = {"run": 0, "skip": 3, "refuse": 4, "closed": 5, "standby": 6}   # refusal is never 1 (AGENTS.md Traps)
 
 
 def weekly_host(job, scope):
-    verdict, line, notes = common.weekly_host(job, scope)
+    verdict, line, notes = common.weekly_verdict(job, scope)
     for said in notes + ([line] if line else []):
         print(said)
     return WEEKLY_RC[verdict]
+
+
+def scope_of(marker):
+    """`regatta scope-of`: the scope a marker stands for (seed-from-scope, 2026-11-11). A brief that must name the
+    scope it changes cannot carry the name out of the scope (pickup's own-name rule), so it carries the marker, and
+    a session on a host whose registry lists the scope reads it back here: the registry in the overlay names every
+    scope already, so the name reaches nothing the open repo's text would."""
+    m = re.match(r"(%s[0-9a-f]{8})(?:/|\s|$)" % re.escape(common.SCOPE_MARK), marker.strip())
+    if not m:
+        print("regatta scope-of: %r is no marker (%s<8 hex>)" % (marker, common.SCOPE_MARK), file=sys.stderr)
+        return 2
+    reg, torn = common.read_registry()   # one parse judges the tear and the scope alike (AGENTS.md's Traps)
+    if torn:
+        print("regatta scope-of: the registry %s cannot be read, so no marker can be" % common.repos_json(), file=sys.stderr)
+        return 2
+    name = common.scope_of_marker(m.group(1), reg=reg or {})
+    if not name:
+        print("regatta scope-of: no confidential scope in this host's registry has the marker %s" % m.group(1), file=sys.stderr)
+        return 1
+    print(name)
+    return 0
 
 
 def main(argv):
@@ -545,6 +745,8 @@ def main(argv):
         return check()
     if cmd == "weekly-host" and rest and not rest[0].startswith("-") and (len(rest) == 1 or (len(rest) == 3 and rest[1] == "--scope" and rest[2])):
         return weekly_host(rest[0], rest[2] if len(rest) == 3 else None)
+    if cmd == "role" and [r for r in rest if r != "--check"] in ([], *([n] for n in common.ROLE_NAMES)):
+        return role(next((r for r in rest if r != "--check"), None), "--check" in rest)
     if cmd == "shim" and len(rest) == 1:
         return shim(rest[0])
     if cmd == "shim" and len(rest) == 2 and rest[0] in ("--hook", "--deny", "--deny-prompt"):
@@ -558,7 +760,9 @@ def main(argv):
     if cmd == "session-name" and len(rest) >= 2 + lead and rest[lead]:
         print(common.session_name(rest[lead], " ".join(rest[1 + lead:]), lead=lead))
         return 0
-    if cmd in ("root", "has", "which", "check", "shim", "weekly-host", "session-name"):
+    if cmd == "scope-of" and len(rest) == 1:
+        return scope_of(rest[0])
+    if cmd in ("root", "has", "which", "check", "shim", "weekly-host", "role", "session-name", "scope-of"):
         print("regatta %s: wrong arguments — `regatta help`" % cmd, file=sys.stderr)
         return 2
     p = common.tool(cmd)

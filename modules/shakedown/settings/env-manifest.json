@@ -1,0 +1,133 @@
+{
+ "about": "What `shakedown env build --dry-run` prints: the owner's once, the ledger's phases, the drop and the bill. No name here is real.",
+ "prices": {
+  "host_usd_hour": 0.13402284,
+  "host_source": "e2-standard-4, on demand, fetched 2026-12-03",
+  "github_team_usd_user_month": 4.0,
+  "github_team_seats": 2,
+  "spacesheep_pro_usd_month": 4.5,
+  "vendor_seats_usd_week": 115.0
+ },
+ "once": [
+  {
+   "what": "a GitHub organization; the machine account invited; fine-grained tokens allowed, and members allowed to delete repositories",
+   "where": "github.com, the owner's browser"
+  },
+  {
+   "what": "a fine-grained token for the organization, which is its resource owner, every repository; Administration (it makes and deletes a repository), Contents, Workflows (a push that carries a workflow file), Pull requests, Issues, Actions, Variables; Commit statuses only if the nightly's rehearsal posts one there",
+   "where": "github.com, signed in as the machine account; then the vault, as shakedown/env-token-secret names it"
+  },
+  {
+   "what": "a spacesheep account of the environment's own, and one full key",
+   "where": "spacesheep.dev sign-up; `spacesheep login`, then `spacesheep keys create --scope full`; then the vault, as shakedown/env-space-secret names it"
+  },
+  {
+   "what": "a cloud project of the environment's own, billing linked, one service account key that may create and delete instances there, kept as one line of base64 (the vault's reader takes no spaces)",
+   "where": "the provider's console or its CLI, in the owner's terminal; then the vault, as shakedown/env-project-secret names it"
+  },
+  {
+   "what": "four keys on the controller: shakedown/env-org, shakedown/env-project, shakedown/env-space, shakedown/logins",
+   "where": "the controller's config dir"
+  },
+  {
+   "what": "the vendor sign-ins: Codex's device flow and Antigravity's sign-in, as each builder, onto the sign-in disk",
+   "where": "a phone or a browser, against a line the build prints"
+  }
+ ],
+ "phases": [
+  {
+   "n": 0,
+   "name": "preflight",
+   "does": "signs in with the organization's token, reads the organization, and proves the token refused on production's private repositories; stops at the first hand step owed (`env check --owed` lists them all)",
+   "verb": "shakedown env check --owed",
+   "exists": "today",
+   "hands": "none",
+   "minutes": 1
+  },
+  {
+   "n": 1,
+   "name": "namespace",
+   "does": "six repositories made where absent: regatta (the tree, pushed from a mirror), overlay and vault (rendered), skiff (seeded), logbook, twin; labels; protection where the plan allows",
+   "verb": "wharf's github-repo --owner; shakedown env render",
+   "exists": "today",
+   "hands": "none",
+   "minutes": 4
+  },
+  {
+   "n": 2,
+   "name": "hosts",
+   "does": "each host from a role profile, in the environment's own config dir on the controller: add, launch, reach",
+   "verb": "yard-node add --role, launch --node",
+   "exists": "add --role today; launch --node S1; a cloud provider S13; the phase S32",
+   "hands": "none",
+   "minutes": 6
+  },
+  {
+   "n": 3,
+   "name": "up",
+   "does": "each host clones the organization's copies, runs the overlay's --config and --hooks, makes its builders",
+   "verb": "yard-node up; node-up.py; builder-host make",
+   "exists": "today, on a GitHub origin; the phase S32",
+   "hands": "none",
+   "minutes": 15
+  },
+  {
+   "n": 4,
+   "name": "logins",
+   "does": "the Claude token logins delivered; the vendor sign-ins read from the sign-in disk",
+   "verb": "account-tokens; builder-host check",
+   "exists": "today; the disk S1, S10; the phase S32",
+   "hands": "none while the disk holds; else two device flows a builder host",
+   "minutes": 3
+  },
+  {
+   "n": 5,
+   "name": "pages",
+   "does": "a sessions-only key minted for each host and delivered; the board's first deploy; the day report's",
+   "verb": "spacesheep keys create --scope sessions; sheep gate through node-up's own line; helm board; plumb day-report",
+   "exists": "the verbs today; their wiring S25",
+   "hands": "none",
+   "minutes": 4
+  },
+  {
+   "n": 6,
+   "name": "jobs",
+   "does": "the overlay's --schedule: each module's own installer, as a user timer",
+   "verb": "install.sh --schedule, through systemd-launchctl",
+   "exists": "seven of fifteen jobs load off a Mac today; the desk's, the nightly's, health's daily pass and the start probe S26",
+   "hands": "none",
+   "minutes": 2
+  },
+  {
+   "n": 7,
+   "name": "verdict",
+   "does": "the organization's repositories and the twins they carry read back; with a host, regatta check, sheep check, builder-host check, the queue's home answers, the board read back; then the fence: the organization's token refused on a production repository, and production's queue and registry naming no environment repository or host",
+   "verb": "shakedown env check",
+   "exists": "today",
+   "hands": "none",
+   "minutes": 5
+  }
+ ],
+ "drop": [
+  "the hosts, by the provider, only those the ledger made",
+  "the spaces the ledger recorded, and each key it minted",
+  "the repositories the ledger made, deleted; one the token may not delete is owed, and the ledger stays",
+  "the controller's state folder, a copy of its ledger kept",
+  "kept: the organization, the three accounts, the vault's credentials, the sign-in disk"
+ ],
+ "hosts": {
+  "namespace_milestone": 0,
+  "first_host": 1,
+  "full": 2
+ },
+ "phases_without_a_host": [
+  0,
+  1,
+  7
+ ],
+ "run_minutes": {
+  "smokes": 15,
+  "three_roads_side_by_side": 50
+ },
+ "soak_hours": 48
+}

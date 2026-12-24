@@ -5,7 +5,8 @@ agent:
 
 - Nothing here names a host, a login, an account or a person, not even in a test: a private value
   is a config-dir key (README), a peer is `common.tool(<name>)`, the overlay is the core's
-  `overlay_root()`. Test names are made up (`work`, `main`, `privy`, `server`).
+  `overlay_root()`. Test names are made up (`work`, `main`, `privy`, `server`). Held off the allowlist until
+  their scrub, the overlay's installer and its suite still do (`libexec/overlay`, `tests/overlay.sh`: docs/allowlist-holds.md).
 - `bin/account` is read at start time by wharf-runs' dispatch and autofinish-run: prove
   `account pick --repo <repo>` and `account limits` through `modules/lighthouse/bin/account` in the main checkout before a change
   lands, or every unattended run stops.
@@ -31,7 +32,23 @@ agent:
   goes through it.
 - A suite moves HOME and pins `REGATTA_CONFIG` to a scratch dir first; one that needs macOS
   (zsh, Apple clang) skips itself elsewhere with one line.
+- A token login needs the same seat in `login_of` and `login_ids`: keep a stored OAuth seat when present,
+  otherwise derive it from the protected token file, including without `.claude.json`, so exhaustion is recorded.
+  A token sign-in fixture also needs a server usage response; the token's presence alone never proves sign-in.
+- Scope-console facts come from `hosts --json --scope` inside the scope, never its public sampler,
+  which gives a confidential run's repo, topic, state and times alone. Shared scope queue ids use the scope marker's hex (`scope=<hex>`),
+  local ids its sanitized name (`local=<word>`); a store or origin only narrows repo membership.
+  A facts reader needs a member clone; only the document writer needs the anchor. Health reads
+  metadata on the yard, else the primary laptop, and emits markers and ages only. Scoped peers come
+  from the scope's own yard, berths or repo hosts, never the fleet's alias lists: a fleet peer outside
+  the scope hears its name and reads unread forever.
+- Login facts belong to the core's `hooks/login_road.py`, including delivery support. Linux agy moves only
+  with HOME: each row's state dir ends in `.gemini`. Orca's unnamed quota card proves only the native-home row;
+  never reuse it for another home. A macOS keychain probe uses metadata only: exit 44 means no item, while an
+  unread keychain is unknown and refuses, never permission to fall back to a file from another login.
 - check: `bash modules/lighthouse/tests/check.sh`.
+- `health` watches macOS `top` MEM, not RSS: compressed/swapped pages can dwarf RSS. Its footprint reader's
+  warn/alarm/blind/n/a use distinct exit codes (10/20/30/40), so Python's crash exit 1 is always a blind watch.
 
 ## beacon, the support part
 

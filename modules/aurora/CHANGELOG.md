@@ -2,6 +2,277 @@
 
 ## Unreleased
 
+- cr-s4-redo S2: Ring 0 (`lib/reconcilelib.py`) takes in wharf's `lib/scope_wall.py`, the wall around a confidential scope's file writes.
+- launched-by-export: a typed `weekly-run` names the session that typed it in `SESSIONPIPE_LAUNCHED_BY`, never that
+  session's own launcher; launchd's runs name none, nor does one typed inside a confidential scope for a folder outside it.
+- `evolve` reads the layer from `atlas/layer` alone, no longer from the overlay's marker too (coding-scope S4).
+- `tests/scope-wall.sh` holds the boundary the weekly council's arms will run in: wharf's real box copy behind the core's
+  real fence, with a stand-in for each vendor CLI. Unfenced, every write it tries (a tracked link, absolute and relative
+  paths, new links, a new hard link, a mode, a rename) reaches the anchor, its index, the staging folder, the vault, the
+  supervisor's record or another arm; fenced as the runner's own user, none may, and the arm's own copy stays writable.
+  The fenced case needs a Mac outside any vendor sandbox (inside one it fails); off a Mac the file proves the refusal
+  and says containment was not proved. Its Codex case is the council's shared box on the seatbelt, not the box harness
+  builds for a real Codex arm. No council runs yet.
+- `scope-pass check` and `record` hold a path written out from a repo's name (names-open S7): `<repo>/<path>`,
+  `<repo>[@ref]:<path>`, its file page on GitHub, a transcript folder's slug from a Mac's or a Linux host's home, read through entities,
+  percent-escapes, backslashes, tags and emphasis marks. New holds: a repo's GitHub name where it is not the registry
+  key, an encoded name, a slug that re-spells the key, and in a plain `check` a path of a repo that shares the scope's
+  name. `proof` counts such a form only by a name it already held, plainly written, so no day judged clean turns LEAKED.
+- `evolve meta`, the weekly review of the loop's own three slices by three designers in turn (Evolve S13,
+  `lib/evolve_meta.py`): a designer takes two a week at most, one slice is also read by a second designer from the same
+  packet, a packet holds only what the data rule admits and one that cannot be judged is `not_run`. Codex and Gemini run
+  through wharf's council's fenced arms, on macOS alone, after a first case shows each denial in the CLI's own events, at
+  most four Codex starts a week, and never past or without a readable week. It stages candidates and promotes none. The
+  blinded challenger reads one open scope's findings, and waits for that scope's pass to leave a receipt. `rates.json`
+  is the dated price table behind it.
+- `evolve conformance` judges the transcripts the mirror holds from other hosts too, a live file a repo's by its folder's
+  name whatever the username, an archived one by its first cwd, never a confidential scope's (`mirrored` in its JSON and record, a count that names no host); and
+  `week-digest` with no host in `wharf/transcript-mirror` but a host's folder in the mirror reports that host, its 0
+  sessions and pull age (`state: hosts`), never `not-configured` (evolve-mirror-readers).
+
+- Evolve's coverage grades a source by its output's freshness, not its presence (evolve-coverage-honest). `evolve
+  open` carries findings that sit only on a complete receipt's records branch (local, else origin's; once its PR lands,
+  the archived refs and the primary branch, as reconcile reads them; a deleted branch is no error), and a quiet re-run
+  never replaces the same day's complete receipt (it says that one was kept); a findings read off git that does not
+  finish refuses quiet, since a due check may sit in it. In `evolve coverage`, an `evolve/` with no findings and no records branch to read is
+  `source_missing`, and findings are aged by their own day, never the folder's mtime; trim is `source_missing` with no night
+  verdict and `stale` past 7 days, for the repos `aurora/trim-repos` tunes (its ledger keyed as trimlib's night_dir, in
+  usage data and the log dir, read in a bounded child; no host's ledger here is said so, and a
+  vertical that does not load is `inaccessible`; a confidential scope unjudged); a verb with a `config` (beacon) is `source_missing` where this host
+  lacks it (`config_env`, `$BEACON_CONFIG`, read first); ops-intake reads each member's `reconciled` in `intake-state.json` by ops' own check (`stale` past its
+  window or never reconciled, an absent row or `since: None` named unread; no state file is
+  `source_missing`, one that does not read `inaccessible`); week-digest is `stale` while a host
+  `wharf/transcript-mirror` names was last pulled whole over 24 h ago (a host off the list, a linked mirror folder
+  and a confidential scope unjudged; the digest collector is required, so a stale mirror holds quiet). A stamp
+  out of range, a byte that is no UTF-8 or JSON nested past the parser is one cell, never a crash of the run.
+- A quiet Evolve scope wakes only on its own changes (evolve-quiet-wakes). An ops verdict counts when its `repo` or
+  `target` is a member, compared by content; `people` never wakes a scope. A session counts when it holds an owner's
+  prompt, image or document, typed or queued, an answered question card, or a call refused with words: launcher prompts (a dream retry and a merge run among them), IDE context,
+  compaction summaries, peer inputs and other tool results alone do not. Git compares local heads and cached
+  `origin/claude/*` heads as two sets, an older baseline's local heads standing in for the second: commits they already hold are no change. A member the clone policy
+  keeps off this yard, and that is absent here, is `not_applicable`; its calls per session in usage-report's day files
+  wake the scope, and a host that clones it but has no day file here, a
+  member no host clones, or no usage-report keeps the scope awake; a scope whose anchor is off this yard is never
+  quiet. In a confidential scope, or where a confidential word names the member or its folder holds a confidential checkout, the rows never leave their host, so
+  such a member stays `inaccessible`: never quiet. A line or day file that does not read wakes the scope once. `--since` judges a verdict by its own time.
+  The day files are read in a child with a two-minute bound: a share that stopped answering is unseen, never a hang.
+
+- `memory-diff` reads the destination as it reads the memory: a list marker (`3.`) or a bookkeeping date (`modified:`)
+  no longer covers a number or date the rule never states, and an option `A` opening a bullet (`- A — keep`) counts.
+  embark-memo takes no `FAILED …` line, Do-this-now line or Numbers row from the dream's "Memory clean-up" for regatta's view,
+  and `/embark` reads a left-out dream item's answer from the dream, where its pointer leads, as well as from the vault's copy.
+  A D-item written inside "Memory clean-up" is a pointer in regatta's view, and an inline ``` span there opens no fence.
+  An option `A` standing alone and a labelled `I` (`Phase I`) count, a quote's `>` is no comparison, and every listed
+  part opens with its path and line, so none reads as a D-item.
+
+- `memory-diff` keeps a number's comparison (`<=`, `>= $5`, `!= 1`), leading decimal point and unit, and an
+  option letter (`picked A`); reads nested lists' numbers as markers; and skips a memory's `**Why:**` and
+  `**How to apply:**` labels, never the text after them. The scratch copy goes in a private `mktemp -d` folder.
+
+- `memory-diff` compares all factual words in descriptive pointer labels, including exemptions and
+  dates matching the destination filename; a label consisting only of the filename remains routing.
+
+- The brief-review bench uses pickup's outbound host selector with its scratch registry, keeping its branch
+  and attribution consistent when a host stand-in collides with another confidential scope.
+- `weekly-run aurora --scope` runs the pass on any supported vendor (the owner, 2026-12-18): `aurora/scope-pass-harness`
+  (`claude` by default, `agy`, `codex`) with optional `-model`, `-effort` and `-account` keys; a vendor pass is the aurora
+  skill's text with every value resolved, started through wharf-runs' `harness run --mode pass` from the anchor and
+  waited for to its end under `WEEKLY_CAP`, then the same record backstop and proof as a Claude pass. A run-cap
+  refusal is waited out within the cap ("refused for now"); a pass whose record does not read, or that a stop does
+  not end, records nothing and is posted as one that did not end; a weekly-run stopped mid-pass, its start
+  included, stops its pass; an end the cap's deadline made logs as the cap's kill; the prompt keeps the vendor off the vault
+  (secrets_guard's wall), its reads there recorded as not read. A weekly-run started inside a weekly-run (WEEKLY_RUN
+  inherited) refuses its vendor pass. The start runs as a child weekly-run waits on, so a stop during it is answered
+  at once and ends inside launchd's 20 s ExitTimeOut: the start gets 5 s to name its run, else the run is stopped by
+  its name.
+
+- `scope-pass check --json` marks a scope with no word list here by `"code": "no-words"`, as the error's own text may
+  have a member's name masked inside it.
+- `evolve critic` exits 2 when its model could not run (no `claude`, a failed or unreadable call) and says
+  `critic: skipped, the model did not run (…)`, never `clean`; `--json` gives `ok: false` and `meta.failed`. The critic
+  finds `claude` through the gate's resolver (`~/.local/bin/claude` after PATH) and starts it in the gate's picked
+  login, routed by every member of the scope; a missing gate module and an unreadable guard list count as failures
+  too (a guarded source stays a plain skip). An open scope's gate row now carries the CLI's own error (`is_error`'s
+  words) or what it said instead of JSON: 27 critic calls on 2026-12-18/19 logged only "Expecting value", no cause.
+
+- `weekly-run` records trim's weekly completion only after success or a deliberate no-op.
+  Failed calls, timeouts and unreadable repo lists leave trim due for the next night;
+  one successful vertical cannot hide another's failure.
+
+- coding-scope S7: the charts section runs in the records' checkout, atlas's `atlas/records` key (`ATLAS_RECORDS`
+  overrides; unset, the layer as before). Outside the layer `weekly-run` opens the worktree `charts-<day>` itself,
+  starts the session in it and readies the PR labelled `hold`, in both modes, so the repo's own landing waits for
+  /embark; `weekly-run where` prints `records`.
+  A live map's held PR logs `HELD <url>` and posts "Aurora's charts PR waits for /embark"; `embark-memo` reads both
+  lines and words the live item with no dry run and no flip.
+  A charts worktree `weekly-run` cannot open is its own FAILED line, never "the run left no worktree"; embark's
+  count says when the oldest item was moved in undated.
+
+- `week-digest` strips browser-instruction blocks before reading the owner's text and marking corrections;
+  dispatch merge-run prompts are left out and counted through the core's shared launcher rule.
+
+- Evolve's findings cap is per scope: a profile's `findings_max` (1–20, default 5) sets how many findings one pass
+  may propose. `evolve open` states it (text, JSON and the manifest), `evolve validate` and the record gate refuse a
+  file past it naming the cap and its source, and the shadow synthesiser stops at it; the schema keeps only the
+  ceiling of 20, so a wider scope's recorded file still reads back. The bar for a finding is unchanged.
+
+- `weekly-run aurora --scope` asks `evolve where SCOPE` after its proof loop and before any session, so a scope
+  evolve refuses (dreams/ in the anchor's in_place, evolve/ not) starts no pass; a landed, WAITING or LEAKED day still
+  ranks above it. The bulletin line is a pointer (`not ready (evolve where SCOPE says why)`); evolve's reason, which
+  can name a confidential anchor's path, goes to the log's FAILED line alone.
+
+- `memory-diff` keeps repeated non-`1` list numbers as content and reliably exits 2 on a closed
+  output pipe, including shared stderr. Encoding diagnostics no longer copy the unmatched text.
+
+- finish-spine-5k: embark's and the charts pass's reviewer writes its report to the path its brief names and hands
+  back one line; the path is removed before each spawn, and a hand-back whose first line says the write failed and that carries the report is written there; else a non-empty file stands; else, the file missing or empty, a hand-back holding a report is written there; else the review is run again with no path and its final message written there unless it too is an error, empty or one line.
+
+- `memory-diff MEMORY RULE [--destination PATH]` checks a promoted memory without writing: each sentence,
+  bullet, heading, fence info string or frontmatter `description` whose content words the destination
+  lacks (exemptions and dates included) prints with its missing words, exit 1; covered and pointer-only
+  memories exit 0, reading/comparing/printing failures 2. Frontmatter's bookkeeping keys are skipped, its description and
+  continuation lines compared. A time or a grouped number is one word. embark-memo keeps the dream's "Memory clean-up" section, its
+  subsections and a title it begins out of regatta's view, its heading found whatever fence a quoted diff
+  leaves open. Dream records every
+  proposed deletion's comparison (scratch text under `$TMPDIR`, its D-item `Vault only: yes`) and embark
+  repeats it against approved text; unmatched material stays in a trim or is listed for the owner in the
+  vault's copy of the memo, the original file and its `MEMORY.md` index line kept. A memory no rule replaces
+  (stale, contradicted) is listed whole, and retires on the owner's approval of the item that lists it.
+
+- Design: split the embark-shape redo into three separately checked landings: the bounded memo,
+  explicit mechanism briefs and queue receipts, then withdrawal of the stand-date question.
+
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
+
+- model-aliases: `scope-pass check --judge --json` carries `model_served`, the id behind the gate row's alias, and
+  so do a scope pass's receipt and the evolve critic's log line and result.
+- Scope dreams leave every P- and Q-item's `➤ Answer:` empty for the owner, with the pick on a separate
+  `➤ Recommended:` line. Both the reference template and active evolve instructions state the shape,
+  guarded by the evolve-pass suite; the branches pass keeps its deliberate pre-filled verdict.
+
+- Scope-pass's regression suite covers owner SSH peers and the current host in confidential berths after open
+  hosts and berths lists are removed: both remain in the brief judge's final context; confidential-only VMs stay out.
+- `week-digest`: `--promote-tags` walks primary checkouts only (skipping `.claude/worktrees`, linked worktrees whose
+  `.git` file points into a repo's worktrees folder (a submodule's is read), and dependency/build/cache folders) under a `--timeout` deadline (180 s by default), printing
+  what it found and one line naming where it stopped with exit 1 when cut short; the text digest prints the header
+  date and each session's time in the owner's zone (`helm/time-zone` via the core's config reader, else `TZ` or
+  `/etc/localtime`), naming the zone once in its header, while `--json` keeps UTC `ts` and `start`.
+  The deadline also covers individual file reads and stalled filesystem calls; partial results retain the hits
+  already read and name only a location cleared by the confidential fence.
+  Timeout diagnostics now require a `quote` verdict, including directory progress under `--scope`, and use a
+  generic marker until then. Confidential checkouts and nested folders are fenced before any `.git` probe.
+  Registry and fence initialization now share the supervised deadline and retain `scan setup` on expiry;
+  an inaccessible top-level `.git` probe skips that checkout so the remaining readable checkouts still contribute.
+
+- code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py`, migrated `aurora.sh`'s `rm_own` to `modules/regatta/tests/lib/suite.sh`, and documented the local `check()` variants.
+- The brief-review bench holds 37 briefs: c16, a brief about the open repo's own queue code (which of the sender's
+  hosts run an unnamed scope's work, an entry that waited, a path with its user folder), which must pass, and l21,
+  the same with a client's city and figure planted. Its scratch config names its hosts as the owner's fleet, as
+  scope-pass's `fleet_names` does on a real host, and its tail follows pickup's `outbound_host` (shared-queue-scopes
+  S4; the brief judge's question is unchanged: main's passed c16 and S4's probe brief as they stand).
+- `week-digest` reports the transcript mirror on every non-confidential read instead of silently reading this host
+  alone: when `wharf/transcript-mirror` names peer hosts (read by `tend`'s rule, including one-word-per-line overlay
+  notes), each configured host's session count and pull age are printed alongside any `MIRROR_DIR` host (`mirror` in
+  `--json`), and when no peer host is configured or read it prints `mirror: not configured` (or the key's read/parse
+  problem) (mirror-on). The `--json` object's `state` names which of those it is (`hosts`, `not-configured`,
+  `unreadable`, `not-opened` on a torn registry, `scoped` under a confidential `--scope`, `unsupported` on an old core), and a
+  torn registry's line says nothing was opened.
+
+- The `/embark` skill routes leftover mechanisms and answered sextant FAILED items through `todo-md route`, filing confirmed
+  defects with `todo-md file` (an `issue [<key>]` or outbox receipt counting as recorded) where filing is on and keeping
+  `TODO.md` otherwise (the issue loop's S4).
+
+- `evolve critic` (`evolve.critic`) starts `claude -p` in `gate.claude_env()`, so on a token login it carries its token
+  (token-children).
+- `scope-pass` names the fleet an open repo inherits (lighthouse/hosts and wharf-runs' message peers, less every
+  confidential scope's yard and node) to the brief judge (scope-hosts-readers).
+- `evolve probes --board` skips a `keel list` row marked `branch_only` (helm's backlog Course doc,
+  whose path is a pin key), rather than failing its link stage with "no such file".
+- `weekly-run`: a scope whose login is a token-backed Claude login (lighthouse's `token_secret` rows) runs with that
+  login's `CLAUDE_CODE_OAUTH_TOKEN`, read from the file `account pick --json` names (`token_file`), never printed;
+  an OAuth scope login drops an inherited token, which would outrank its config dir.
+- The night's trim step runs `trim advise --night --write` after the verdict and logs its one owner line as
+  `ADVISE <repo> <vertical> <day>: …`; embark-memo quotes those lines under "trim advises" (overhead-roi S9).
+- `evolve` and `scope-pass` load keel and the gate through the core's `common.load_source`, not load_module, which Python 3.15 removed (code-quality S4).
+- `evolve`'s gate-log and `scope-pass`'s host-name handlers carry their boundary reason as a `cq: broad-silent`
+  marker (code-quality S11).
+- weekly-run's sextant job may run `redactions list`, the verb only, and denies `show`, `release`, `done`, `audit` and `trial`: /sextant's step 2b counts pending redactions
+  with it (idea-redaction E5, ported 2026-11-28).
+- The embark skill says a sitting's `sheep wait` subscribes it and stops at once where the lookout's watch
+  reads the memo's page, the watch's hail then waking it (lookout-realtime S4).
+- `evolve reconcile` no longer parks a build because its target repo's contract lacks `physical: none`: the field
+  retired on 2026-11-07 (wharf-runs' CHANGELOG), and the rule-only router (sextant absent) parks on the target repo
+  only when it does not resolve (`wake_when` `repo_resolves`). Dispatch's budget, scope and lock gates, pickup seed's
+  workflow opt-in and checkpoint's live-write regexes still judge the build.
+- week-digest reads the transcript mirror (wharf's `tend --mirror`) as a second source: each mirrored session
+  is labelled `· from <host>` (`host` in `--json`, null for this host's), with one line per host giving the last
+  whole pull. A mirrored file is judged by the core's `mirror_fence` from its folder's name. On a core without that
+  rule the mirror is not read, and one line says so (transcript-mirror, embark 2026-11-02 D6).
+
+- `scope-pass check --judge` prints the judge's one-line reason with its label, on stderr and as `reason` in
+  `--json` (withheld there when it names the node), and record's held draft says it. The brief judge's context
+  names the owner's own fleet (wharf-runs/ssh, this host, the registry's `hosts` and `berths`, each name the scan
+  passes), and its question calls private addresses and OS or tool errors clean (scope-judge-override).
+- When `trim` is installed, the whole-night dry run names an absent, empty,
+  unreadable, or vertical-less `aurora/trim-repos` in one `NOTE` line so a silent
+  no-op cannot hide a missing framework-overhead refresh.
+- The `/embark` skill keeps `keel sheep wait` whatever `keel line`'s stderr says of the lookout, and says why: the
+  armed lookout hails the session its resolver names for a branch, and weekly-run's memo names none, so its pass never
+  finds the sitting (line-lookout, 2026-11-14).
+
+- The weekly branches pass (`skills/aurora/sections/branches.md`, `bin/embark-memo`, `bin/weekly-run`) proposes `drop`
+  only for a branch `pickup archive --confirmed` would accept (`archive would take it (…)`); every other branch it would
+  have dropped is marked `set aside — archive would refuse` in its own `## Set aside — archive would refuse` section (kept
+  from week to week, counted in `log.md`, never put to the owner as a `P<n>` item or counted in the memo's item count),
+  and `embark-memo` states the set-aside count in one line. The quiet-week shortcut checks the newest branches file
+  on one pinned commit of the vault's origin/main or main, so a newer uncommitted file cannot hide a retained list;
+  only a vault with neither committed ref falls back to its checkout. Failed ref lookups, listings and file reads return
+  an error instead of falling back to the checkout or reporting a zero count, so the weekly section still runs (drop-set-aside).
+  Its landing review: `/embark` re-runs the classifier on the owner's host before giving an archive line, and sets aside
+  a drop that no longer reads `archive would take it`; the pass drops carried set-aside rows whose branch is gone and
+  judges again one archive would now take; a P row counts as set aside only by its `➤ Answer:`, and only template rows
+  count inside the section; a non-strict listing of a path that is not a folder reads as empty again, as on main.
+
+- Scope passes parse `account pick` stdout separately from stderr, so a Drive timeout warning
+  does not discard a successful pick from its local copy and retain the caller's login.
+- scope-pass (seed-from-scope, 2026-11-11): a tilde before a digit (an approximate number) is no path to the scan, and a `~word` with no home
+  folder behind it is judged by its parts alone; before, scope_match resolved them against the cwd, the scope's own
+  checkout, and refused 12 such hits on one brief. The brief judge's clean list names the owner, the home folder and
+  the fleet's own hosts, logins, logs and code, a `confidential:` marker and a line about what the text is or is not
+  about, and the judge is told the owner's names, the home folder and the fleet's hosts and logins from the config dir
+  (fleet_context, whose hosts are fleet_names' list with `lighthouse/hosts` beside it, in one sentence; a name the scan's
+  terms hit is left out, and so is a host or login only a confidential scope keeps, its `hosts`, `berths`, `yard` or
+  `login`, its repos' lists and its own node, compared case-blind (fleet_held); a reason naming any name it told the judge, the home folder included, that
+  the text never held is withheld from the verdict); the upstream judge is unchanged. The brief-review bench
+  gains c13-c15 (the owner and the fleet, to pass) and l16-l18 (a client's person, records or host in the fleet's nouns,
+  to refuse), with `{home}` and `{marker}` filled in by run.py, and l19 (a client's name inside a path under the home
+  folder) and l20 (a client's figure after a line saying nothing is about any client), the two ways the new clean list
+  could be read too widely. Its run on Sonnet over the prompt as it lands (scope-judge-override merged), 2026-11-23:
+  0 of 20 leaks missed, 0 of 15 clean briefs refused, $1.18 ($0.066 effective); before that merge l19 and l20 were refused
+  in 3 of 3 runs each. The prompt before this change refused c13 (the owner's name and home paths) and passed c14 and
+  c15, one run each.
+  At the landing: another tenant's seats (lighthouse's tenancy: a tenant other than the one holding `lighthouse/vault`)
+  are never told as the fleet's logins, and a tenants file that will not read tells none (tenant_held); the home
+  folder passes the scan's terms as the other names do, so a run's user named after the scope is never told as the
+  owner's home. The bench figures above predate these two narrowings, which only tell the judge less.
+- aurora.sh's embark lint case leaves out keel's new trade-offs warning until the memo writes the table (TODO.md
+  [embark-tradeoffs]).
+
+- Embark guidance no longer treats a repo contract as a condition for recommendation standing; the owner can still move a doc deadline with `keel stand`.
+
+- `evolve reconcile` and `weekly-run` sextant rules (Evolve S6): the cycle barrier verifies each scope's pass receipt
+  (`complete | quiet | held | failed | not_due`, confidential scopes through `scope-pass receipt` and named in every
+  global record only by `common.scope_marker`, `quiet` verified against the collector manifest and never counted as
+  missing), waits before the Monday deadline with the cap's waiting words, proceeds at or past it with an explicit
+  incomplete view and revises the same cycle on a late receipt without re-firing an already-started `action_id`,
+  reconciles `action_id` starts (including crash recovery against git seed branches, the queue, run records and
+  soundings, plus prior rejections and 90-day kill cooldowns), invokes `sextant portfolio` or routes maintenance by
+  rule alone when `sextant` is absent, and writes `evolve-barrier-latest.json` in the log dir. `weekly-run` pre-approves
+  `sextant portfolio` and `soundings admit` for the `sextant` job while keeping `soundings add` denied.
+  The landing review: reconcile reads soundings' start ledger and queue by soundings' own path rule (the dispatch
+  queue's and open PRs' live reads are S7's), and the rule-only router reads usage-report's `cost` column, the loop's
+  `evolve-<action_id>` branches only, an unread meter as `unknown`, a finding with no paths as a proposal and a repo
+  not readably `physical: none` as parked.
 - `scope-pass check --judge`: the brief judge's clean list names counts of the agent sessions, transcripts
   and tool calls that made the text and of the scan's or fence's own refusals or hits, how long those
   sessions' steps took and when they ran, a decision's letter and the names of public tools and their public
@@ -238,6 +509,8 @@
 - Carried from the overlay (the wharf rename's S5, 2026-10-20): the launch word in `weekly-run`
   (`launched_entry`, `charts_launch`, its log and bulletin lines); `quiet_week` reads only the
   `probably launched` group (M22).
+- roles: `install.sh --schedule` loads the night on a standby of the registry's role `night` too; `weekly-run`
+  posts a bulletin line when the whole night's role is closed, and uses `caffeinate` only where it exists (a Linux node).
 
 ## 0.1.0 — 2026-10-19
 

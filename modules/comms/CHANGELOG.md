@@ -1,0 +1,39 @@
+# Changelog — comms
+
+## Unreleased
+
+- Every iMessage list at once (imessage-book-split S4): `imessage_units(reg)` gives, for the public list and each confidential
+  scope's, `rig_source`'s answer and, on the book, its entries, all from one read of the files made after it. A shared contact that a scope's
+  book closes grants nothing. It refuses a list whose file does not read or is not in force, and the public one also where a
+  scope's book does not read or there is not exactly one valid public iMessage account. imessage-rig calls it. `API` stays 1.
+
+- iMessage keys (imessage-book-split S2): `imessage_key(kind, identifier)` makes a chat's key, `group:<12 hex>` or
+  `person:v1:<64 hex>`, or None; `imessage_entries(raw_book, unit, reg)` reads one raw book file and gives each iMessage
+  handle as an `ImessageEntry`: its key or None, its place, name, the scopes it grants to and the scopes it hides from
+  everyone outside. It sees handles the loader drops (another case of the channel, an unknown channel in a scope's book).
+  `contact_problems` accepts a `person:v1:` handle on `imessage` alone; every other channel is judged as before.
+  imessage-rig calls `imessage_key`; no rig calls `imessage_entries` yet. `API` stays 1.
+
+- The switch record (imessage-book-split S1): `rig_source(rig, unit)` answers `old`, `book` or `refuse` for iMessage's and Telegram's lists, from the `switched` record in the unit's book file and this host's memory of it, `comms/on-book.json`, which it writes and clears by itself. A list with neither answers `old`. No rig calls it yet. `API` stays 1.
+
+- Group proposals: `record_proposal(..., kind="group")` lets a rig propose, in process, a `kind: group` contact with a
+  `group:<12 hex>` messenger handle. It refuses an unattended or mixed caller and returns the waiting row when the same
+  group is proposed again. `contact accept` shows the kind and adds the contact as `send=confirm`; `add_contact` takes a
+  group from a terminal alone, joins it to a same-named group contact, never to a person nor beside another contact of the same group. No command line types a
+  `group:` handle. `API` stays 1. A loaded book keeps its closed contacts under `closed_contacts`, for a rig to see
+  what an accept will meet in the file.
+
+- Discord rig S8: `admin_yes`, an optional `YYYY-MM-DD` on a `group` contact (the day a server's admin said yes). A value present that does not read closes the entry; on a person it is dropped with a note. `API` stays 1.
+
+- Robot signature (owner, 2026-12-08): `commslib.signature(scope)`, `sign(text, scope)`, `signoffs()`, `is_household(scope)` and `unsigned_scopes()` give every rig one robot signature (`DEFAULT_SIGNATURE`, `🤖 sent by an agent`, overridden by `comms/signature` with non-blank lines joined by spaces; an empty file turns it off), appended after a blank line and never twice. `scope` is a name, a `Caller`, a `Decision` (its account's scopes), an account entry or a list of those. A household scope keeps its own sign-off, so it is never signed: `comms/signature-unsigned` names the exempt scopes (an empty file leaves none exempt), and when it is absent any registry scope named `household` or listing a non-glob `household` repo is exempt by default. A caller that names no scope (open outside every scope, mixed, torn) signs. A text already ending in a fixed sign-off of another system (`comms/signoffs`, `|`-separated so multi-word loop-guard markers survive the overlay's one-word-per-line split, or one multi-word line each) is left alone (`DEFAULT_UNSIGNED_SCOPES` and `KNOWN_SIGNOFFS` hold no private names). `mentions=False` drops `@` before a handle in the configured signature, for Telegram. A note to self is never signed (the rigs skip it). `API` stays `1`.
+
+- S9 review fixes: card summaries validate and retain pending contact-proposal counts, including accounts with proposals alone, and refuse linked or loosely permissioned managed custody parents without repairing them.
+- S9 review fix: local card summaries carry the scope anchor already resolved by the custody reader, allowing Helm to determine private scope membership without using account keys or thread refs. The anchor is runtime metadata and is never written into `card.json`.
+- S9: adds read-only `card_summaries` for Helm, projecting validated waiting-draft counts and timestamps from `card.json`. `load_book(include_state=False)` skips token permissions and send logs; confidential summaries stay on their berths and retain identity only for Helm's guarded-card scrub.
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
+
+- code-quality S6: `lib/find_core.py` is `modules/regatta/templates/find_core.py` byte-for-byte (the core's parity case).
+- Discord rig S2: adds `discord` accounts and handles at `API = 1`, and messenger `send` to `self` without a contact or returned handle, under the existing scope and daily-cap rules. Missing send permission keeps self notices enabled. Shared books now require a regular file, including an overlay link's target, so a FIFO refuses without blocking.
+- S11: `migrate --check|--apply` previews each messenger rig, counts WhatsApp read reach without names, and imports public accounts and iMessage people/groups under the book lock. Apply requires the owner's terminal, merges handles without replacing policy, refuses invalid/conflicting entries, keeps legacy configs, and writes confidential lists only inside their own scope with 0600/git-excluded custody. Raw configured rig markers keep a closed account from restoring legacy access. An iMessage handle comms reads as the same (case, spacing) merges; inside a confidential scope, the shared WhatsApp and Telegram lines read `skip`, never `ok`. A confidential scope whose checkout is there but does not read (a link whose target moved) is a scope error, never a scope absent from this host, so its handles never drop out of a read=all listing.
+- First release (S3): `modules/comms/` with `lib/commslib.py` (`API = 1`), `lib/find_core.py` and `bin/comms` (`check`, `accounts`, `contacts`). Reads the shared book (`comms/book.json`) and each confidential scope's `.regatta/comms.json`, enforces closed shapes and narrowing defaults, classifies the caller (`torn`, `conf`, `mixed`, `open`) from one registry read, and decides `send`, `reply` (by authentication verdict), `read`, `watch`, `ideas` and terminal hand verbs with per-day send counts handed in. No verb takes or prints an address or a number.
+- S13 (`sender_ok`, custody ledgers, contact verbs and S3 hardening): split custody/state into `lib/comms_state.py` (re-exported by `commslib`); ported `sender_ok`, `one_from` and `authres` (Gmail DMARC/DKIM alignment and Outlook `compauth`/Internal mark, tested across all 33 `headers.json` fixtures, all 190 `cases.csv` rows and all 43 `mutate.py` rule mutations); added 32-byte `comms/salt`, keyed `account_key`/`account_paths` routing confidential state into `.regatta/comms-state/` (0700/0600, git-excluded), `sends.jsonl` send log & daily cap reading, `drafts.jsonl`/`card.json`/`verify_draft` 7-check draft custody, `proposals.json` & `contacts --proposed`, `contact add|set|remove|propose|accept` with `spec/verbs.md`'s terminal/attended gates (`accept` the one place a proposed address shows), `drafts`, `sends --report`, `check`'s R10 placement/custody walk, and all `comms`-owned S3 hardening fixes (leaving the core's `scope_paths`/`read_registry` item open under `[core-scope-worktree]`).

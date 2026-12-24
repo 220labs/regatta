@@ -74,7 +74,7 @@ KNOWN = {
 # with a `stall` ladder and no `question` one still reads a question's rungs from the host row.
 LADDER_KINDS = ("update", "question", "stall")
 LADDER_KEYS = LADDER_KINDS + ("quiet", "cap")
-# every channel a rung may name; a road is bin/ask's push(): charterer (S4), vscode-question and claude-app (S5),
+# every channel a rung may name; a road is bin/ask's push(): charterer (S4), vscode-question and claude-app (S8),
 # telegram (no sender yet) and spacesheep-app (reserved until the app exists) are accepted with no road, and
 # orca-app's probe found no notifying verb (Orca 1.4.245, 2026-11-01): each says why, once per message
 CHANNELS = {"charterer", "vscode-question", "claude-app", "orca-app", "github-issue", "telegram", "banner", "spacesheep-app"}

@@ -179,7 +179,7 @@ def exhausted(d: dict) -> bool:
                            capture_output=True, timeout=5)
             if r.returncode == 0:  # marked only once recorded, so a failed write is tried again
                 open(mark, "w").close()
-        except Exception:
+        except Exception:  # cq: broad-silent the status line never fails over an exhaustion mark
             pass
     return hit
 

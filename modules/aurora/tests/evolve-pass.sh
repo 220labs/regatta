@@ -5,28 +5,34 @@
 # plumb's asks), templates/meeting.md + evolve meetings (repo-committed notes only), hidden-future replay with
 # canary leak detection, and shadow passes on regatta, atlas and film. Scratch paths only; no network, no live claude.
 #   bash modules/aurora/tests/evolve-pass.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 E="$D/bin/evolve"
 SP="$D/bin/scope-pass"
 ASKS="$D/../plumb/bin/asks"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT; [ -n "${KEEP:-}" ] && echo "scratch $T"
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(EVOLVE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ATLAS_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ASKS_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(SCOPE_PASS_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 unset ACCOUNTS_FILE
+export GATE_ACCOUNT=""   # the gate's login walk stays off: these cases judge the critic, not the pick (token_children.py)
 
 export HOME="$T/h" REGATTA_CONFIG="$T/config" GIT_CONFIG_GLOBAL="$T/gitconfig"
-mkdir -p "$T/h/.claude/projects" "$REGATTA_CONFIG/regatta" "$REGATTA_CONFIG/aurora/scopes" "$REGATTA_CONFIG/atlas" "$REGATTA_CONFIG/sextant" "$REGATTA_CONFIG/helm"
+mkdir -p "$T/h/.claude/projects" "$(cfg_own regatta)" "$(cfg_own aurora/scopes)" "$(cfg_own atlas)" "$(cfg_own sextant)" "$(cfg_own helm)"
 printf '[user]\n\tname = t\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
 P="$T/projects"; L="$T/log"
 mkdir -p "$P" "$L"
-printf '%s\n' "$P" > "$REGATTA_CONFIG/regatta/projects"
-printf '%s\n' "$L" > "$REGATTA_CONFIG/regatta/log-dir"
-printf 'testhost\n' > "$REGATTA_CONFIG/regatta/host-name"
-export EVOLVE_STATE="$L/aurora/evolve" ASKS_FINDINGS="$L/evolve/findings" CLAUDE_REPOS_JSON="$REGATTA_CONFIG/repos.json"
+printf '%s\n' "$P" > "$(cfg_own regatta/projects)"
+printf '%s\n' "$L" > "$(cfg_own regatta/log-dir)"
+printf 'testhost\n' > "$(cfg_own regatta/host-name)"
+export USAGE_DATA="$L" USAGE_CONFIG="$T/usage.json" USAGE_HOST=testhost
+export EVOLVE_STATE="$L/aurora/evolve" ASKS_FINDINGS="$L/evolve/findings" CLAUDE_REPOS_JSON="$(cfg_own repos.json)"
 
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
+  broke check "$@" && { fails=$((fails+1)); return; }
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
 cat > "$T/j.py" <<'PY'
@@ -40,12 +46,13 @@ mkrepo() { mkdir -p "$P/$1"; git -C "$P/$1" init -q; printf '# %s\n' "$1" > "$P/
 
 # ---- Setup: layer, vault, regatta, atlas, film, and confidential scope -------------------------------------
 mkrepo layer-repo; mkrepo vault-repo; mkrepo regatta-repo; mkrepo film-prod; mkrepo secret-node
-printf 'layer\n%s\n' "$P/layer-repo" > "$REGATTA_CONFIG/atlas/layer"
-printf 'vault\n%s\n' "$P/vault-repo" > "$REGATTA_CONFIG/atlas/vault"
-printf '%s\n' "$P/layer-repo" > "$REGATTA_CONFIG/regatta/overlay"
-printf 'owner\n' > "$REGATTA_CONFIG/regatta/owner"
-: > "$REGATTA_CONFIG/regatta/guarded"
-: > "$REGATTA_CONFIG/regatta/orca-deny"
+printf 'layer\n%s\n' "$P/layer-repo" > "$(cfg_own atlas/layer)"
+printf 'vault\n%s\n' "$P/vault-repo" > "$(cfg_own atlas/vault)"
+# the overlay is a repo of its own (coding-scope D1-A): the layer is atlas/layer's alone, and every case below reads it there
+mkdir -p "$P/overlay-repo"; printf '%s\n' "$P/overlay-repo" > "$(cfg_own regatta/overlay)"
+printf 'owner\n' > "$(cfg_own regatta/owner)"
+: > "$(cfg_own regatta/guarded)"
+: > "$(cfg_own regatta/orca-deny)"
 mkdir -p "$P/vault-repo/inbox/upstream" "$P/vault-repo/dreams" "$P/vault-repo/evolve"
 printf '# Log\n\n' > "$P/vault-repo/log.md"
 git -C "$P/vault-repo" add -A; git -C "$P/vault-repo" commit -qm "vault init"
@@ -71,7 +78,7 @@ git -C "$P/film-prod" add -A; git -C "$P/film-prod" commit -qm "film anchor prof
 
 mkdir -p "$P/secret-node/.claude" "$P/secret-node/dreams" "$P/secret-node/evolve"
 printf 'ACMECORP\nPROJECTZETA\n' > "$P/secret-node/.claude/words.txt"
-cat > "$REGATTA_CONFIG/aurora/scopes/clientx.json" <<'J'
+cat > "$(cfg_own aurora/scopes/clientx.json)" <<'J'
 {"outcome_classes": {"secret_milestone": {"observation_days": 14}}}
 J
 git -C "$P/secret-node" add -A; git -C "$P/secret-node" commit -qm "secret init"
@@ -85,7 +92,7 @@ cat > "$CLAUDE_REPOS_JSON" <<'J'
             "clientx": {"repos": ["secret-node"], "confidential": true}}}
 J
 
-printf '{"goals": [{"id": "g1"}]}\n' > "$REGATTA_CONFIG/sextant/north-star.json"
+printf '{"goals": [{"id": "g1"}]}\n' > "$(cfg_own sextant/north-star.json)"
 printf '{"time": "%s"}\n' "$(now)" > "$L/ops.jsonl"
 printf '{"time": "%s"}\n' "$(now)" > "$L/ops-verdicts.jsonl"
 printf 'denial\n' > "$L/fence.log"
@@ -110,6 +117,24 @@ lines=$(wc -l < "$D/skills/aurora/sections/evolve-scope.md" | tr -d ' ')
 check "$([ "$lines" -le 180 ] && echo ok || echo "over:$lines")" "ok" "evolve-scope.md is <= 180 lines ($lines)"
 check "$(grep -c 'evolve-scope.md' "$D/skills/aurora/SKILL.md") $(grep -c 'evolve-scope.md' "$D/skills/aurora/sections/dream-scope.md") $(grep -c 'evolve-scope.md' "$D/skills/aurora/sections/dream.md")" \
   "2 3 1" "SKILL.md, dream-scope.md and dream.md alias dream --scope to evolve-scope.md"
+# Scope dream answers belong to the owner; branches.md deliberately pre-fills its verdict instead.
+python3 - "$D/skills/aurora/sections" <<'PY'
+import re, sys
+from pathlib import Path
+
+sections = Path(sys.argv[1])
+for name in ("dream-scope.md", "evolve-scope.md"):
+    text = (sections / name).read_text(encoding="utf-8")
+    assert "`➤ Recommended: <pick>`" in text and "empty `➤ Answer:`" in text, name
+    assert "only the owner fills" in text, name
+    answers = re.findall(r"^[ \t]*➤ Answer:([^\n]*)$", text, re.M)
+    assert all(not answer.strip() for answer in answers), name + ": pre-filled answer"
+dream = (sections / "dream-scope.md").read_text(encoding="utf-8")
+for kind in ("P", "Q"):
+    item = dream.split("\n" + kind + "1.", 1)[1].split("\n## ", 1)[0]
+    assert re.search(r"\n    ➤ Recommended: [^\n]+\n    ➤ Answer:\n", item), kind
+PY
+check "$?" 0 "scope dream P/Q templates separate recommendations from empty owner answers"
 cov=$("$E" coverage --scope regatta --json --no-record)
 check "$(echo "$cov" | j '[c["source"] for c in d["scopes"][0]["cells"] if c["reader"] == "pass" and c["state"] == "unread"]')" "[]" \
   "every reader=pass source in lenses.json is read by the real evolve-scope.md"
@@ -130,7 +155,7 @@ check "$(echo "$cov_a" | j 'd["scopes"][0]["profile_error"], any("knowledge laye
 "$E" where atlas > "$T/where-bad.txt"; check "$? $(grep -c '^ready no — .*knowledge layer' "$T/where-bad.txt")" "1 1" \
   "  evolve where atlas reports ready no naming the knowledge-layer refusal"
 rm -f "$P/layer-repo/.claude/evolve-scope.json"
-printf '{"not_applicable": ["commercial", "meetings"]}\n' > "$REGATTA_CONFIG/aurora/scopes/atlas.json"
+printf '{"not_applicable": ["commercial", "meetings"]}\n' > "$(cfg_own aurora/scopes/atlas.json)"
 "$E" where atlas > "$T/where-atlas.txt"; check "$? $(grep -c '^ready yes$' "$T/where-atlas.txt") $(grep -c '^vault-records true$' "$T/where-atlas.txt")" "0 1 1" \
   "  once moved to <config>/aurora/scopes/atlas.json, atlas is ready and targets vault-records"
 
@@ -163,6 +188,43 @@ python3 "$T/mk_finding.py" "$D/lib" film festival_cut 2026-11-06 2026-W45 "$T/fi
 python3 "$T/mk_finding.py" "$D/lib" regatta festival_cut 2026-11-06 2026-W45 "$T/reg-bad-oc.json"
 "$E" validate findings "$T/reg-bad-oc.json" --quiet > /dev/null; check "$?" 1 "  and refuses that outcome_class on another scope whose profile did not declare it"
 
+# The findings cap: 5 unless the profile's findings_max widens it (1..20; the owner, 2026-12-19)
+echo "findings cap — the default 5, a profile's findings_max, the cap enforced by validate and critic"
+python3 "$T/mk_finding.py" "$D/lib" regatta code 2026-11-06 2026-W45 "$T/reg-one.json"
+cat > "$T/n_findings.py" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["findings"] = d["findings"] * int(sys.argv[2])
+json.dump(d, open(sys.argv[3], "w"))
+PY
+for n in 5 6 10 11; do python3 "$T/n_findings.py" "$T/reg-one.json" "$n" "$T/reg-$n.json"; done
+cap_of() { "$E" coverage --scope regatta --json --no-record | j 'd["scopes"][0]["profile_error"], d["scopes"][0]["manifest"]["findings_cap"]'; }
+check "$(cap_of)" "(False, {'max': 5, 'source': 'default'})" "no findings_max: the manifest states the default cap 5"
+"$E" validate findings "$T/reg-5.json" --scope regatta --quiet; check "$?" 0 "  5 findings hold at the default cap"
+out=$("$E" validate findings "$T/reg-6.json" --scope regatta); rc=$?
+check "$rc $(printf '%s\n' "$out" | grep -c "^findings: 6 above the scope's findings cap 5 (the default")" "1 1" "  6 refused, naming the cap and its source"
+printf '{"findings_max": 10}\n' > "$P/regatta-repo/.claude/evolve-scope.json"
+check "$(cap_of)" "(False, {'max': 10, 'source': 'profile'})" "an anchor profile holding only findings_max: 10 is accepted, and the manifest states it"
+"$E" validate findings "$T/reg-10.json" --scope regatta --quiet; check "$?" 0 "  10 findings hold at cap 10"
+out=$("$E" validate findings "$T/reg-11.json" --scope regatta); rc=$?
+check "$rc $(printf '%s\n' "$out" | grep -c "^findings: 11 above the scope's findings cap 10 (the profile's findings_max)$")" "1 1" "  11 refused at cap 10, naming the profile"
+out=$("$E" validate findings "$T/reg-11.json"); rc=$?
+check "$rc $(printf '%s\n' "$out" | grep -c "cap 10 (the profile")" "1 1" "  the file's own scope sets the cap when --scope is not given"
+crit=$(GATE_EVOLVE_CRITIC_PROVIDER=off "$E" critic "$T/reg-11.json" --scope regatta --json)
+check "$(echo "$crit" | j 'd["ok"], sum("findings cap 10" in x for x in d["deterministic"])')" "(False, 1)" \
+  "  the record gate's deterministic checks refuse 11 too (critic, record)"
+for bad in 0 21 '"10"' true 2.5; do
+  printf '{"findings_max": %s}\n' "$bad" > "$P/regatta-repo/.claude/evolve-scope.json"
+  got=$("$E" coverage --scope regatta --json --no-record | j 'd["scopes"][0]["profile_error"], any("findings_max is no whole number from 1 to 20" in w for w in d["scopes"][0]["manifest"]["why"])')
+  check "$got" "(True, True)" "  findings_max $bad: a profile error naming the key (held, never quiet)"
+done
+"$E" validate findings "$T/reg-5.json" --scope regatta > /dev/null 2>&1; check "$?" 2 "  and validate --scope refuses to judge against a bad profile"
+out=$("$E" validate findings "$T/reg-6.json"); rc=$?
+check "$rc $(printf '%s\n' "$out" | grep -c "cap 5 (the default: the scope's profile cannot be read)$")" "1 1" \
+  "  without --scope, a bad profile is judged at the default and named as the profile's fault"
+rm -f "$P/regatta-repo/.claude/evolve-scope.json"
+check "$(cap_of)" "(False, {'max': 5, 'source': 'default'})" "  the profile gone: back to the default cap"
+
 # ---- 3. evolve where readiness on workflow.json in_place ---------------------------------------------------
 echo "evolve where — workflow.json requires both dreams/ and evolve/ in in_place"
 "$E" where regatta --day 2026-11-06 > "$T/w-reg1.txt"; rc=$?
@@ -177,6 +239,8 @@ echo "evolve open — rotating deep lens, outside: stale vs complete, quiet rece
 op1=$("$E" open regatta --day 2026-11-02 --quiet-exit --json); rc1=$?
 check "$rc1 $(echo "$op1" | j 'd["outside"], d["quiet_ok"]')" "0 ('stale', False)" \
   "first open with no research artefact: outside=stale, not quiet (exit 0)"
+check "$(echo "$op1" | j 'd["findings_cap"]') $(j 'd["findings_cap"]' < "$EVOLVE_STATE/manifests/regatta.opening.json")" \
+  "{'max': 5, 'source': 'default'} {'max': 5, 'source': 'default'}" "  open states the scope's findings cap in its JSON and the opening manifest"
 dl_w1=$(echo "$op1" | j 'd["deep_lens"]')
 dl_w2=$("$E" open regatta --day 2026-11-09 --json | j 'd["deep_lens"]')
 dl_film_w1=$("$E" open film --day 2026-11-02 --json | j 'd["deep_lens"]')
@@ -209,6 +273,10 @@ if "UPSTREAM" in prompt or "confidential project" in prompt:
 else:
     # evolve.critic generate call
     mode = os.environ.get("CRITIC_MODE", "pass")
+    if mode == "error":   # a spent login: the CLI's own error reply
+        print(json.dumps({"is_error": True, "result": "You've hit your weekly limit"})); sys.exit(1)
+    if mode == "empty":   # a CLI that starts and says nothing on stdout
+        print("not signed in", file=sys.stderr); sys.exit(1)
     out = {fid: {"verdict": mode, "reason": "acceptance check does not test intervention" if mode == "drop" else "sound"}
            for fid in schema.get("required", [])}
 print(json.dumps({"is_error": False, "total_cost_usd": 0.012, "structured_output": out}))
@@ -218,10 +286,36 @@ chmod +x "$T/claude-stub.py"
 python3 "$T/mk_finding.py" "$D/lib" regatta code 2026-11-06 2026-W45 "$T/reg-good.json"
 CLAUDE_BIN="$T/claude-stub.py" STUB_LOG="$T/critic-call.json" "$E" critic "$T/reg-good.json" --scope regatta --require-model --json > "$T/critic-ok.json"; check "$?" 0 \
   "evolve critic passes a sound finding through deterministic checks and gate evolve.critic"
-check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("--model" in d["args"], "claude-sonnet-5-5" in d["args"], "owner_minutes" in d["prompt"])' "$T/critic-call.json")" \
-  "True True False" "  uses claude-sonnet-5-5 from models.json and strips owner_minutes preferences from the cold packet"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("--model" in d["args"], "sonnet" in d["args"], "owner_minutes" in d["prompt"])' "$T/critic-call.json")" \
+  "True True False" "  uses sonnet from models.json and strips owner_minutes preferences from the cold packet"
 CLAUDE_BIN="$T/claude-stub.py" CRITIC_MODE=drop "$E" critic "$T/reg-good.json" --scope regatta --json > "$T/critic-drop.json"; check "$?" 1 \
   "  a finding dropped by the blinded critic exits 1 and names its reason"
+for m in error empty; do
+  out=$(CLAUDE_BIN="$T/claude-stub.py" CRITIC_MODE=$m "$E" critic "$T/reg-good.json" --scope regatta 2>&1); rc=$?
+  check "$rc $(printf '%s' "$out" | grep -c 'critic: skipped, the model did not run') $(printf '%s' "$out" | grep -c clean)" "2 1 0" \
+    "  a failing model ($m) exits 2 and says skipped, never clean"
+done
+CLAUDE_BIN="$T/claude-stub.py" CRITIC_MODE=error "$E" critic "$T/reg-good.json" --scope regatta --json > "$T/critic-fail.json"; rc=$?
+check "$rc $(j 'd["ok"], d["meta"]["gate"], d["meta"].get("failed")' < "$T/critic-fail.json")" "2 (False, 'skipped', True)" \
+  "  --json: ok false, the gate skipped and failed"
+GATE_LOG="$T/gate-empty.jsonl" CLAUDE_BIN="$T/claude-stub.py" CRITIC_MODE=empty "$E" critic "$T/reg-good.json" --scope regatta > /dev/null 2>&1
+check "$(grep -c 'not signed in' "$T/gate-empty.jsonl" 2>/dev/null)" 1 "  an open scope's gate row carries what the CLI said instead of JSON"
+GATE_LOG="$T/gate-error.jsonl" CLAUDE_BIN="$T/claude-stub.py" CRITIC_MODE=error "$E" critic "$T/reg-good.json" --scope regatta > /dev/null 2>&1
+check "$(grep -c 'claude -p: You.ve hit your weekly limit' "$T/gate-error.jsonl" 2>/dev/null)" 1 "  …and the CLI's own error reply (a spent login), never a bare parse error"
+# a launchd job's bare PATH, this python3 first (the stub's `env python3` finds it), and no claude
+mkdir -p "$T/py-only" && ln -sf "$(command -v python3)" "$T/py-only/python3"
+if PATH=/usr/bin:/bin command -v claude > /dev/null 2>&1; then
+  echo "skip no claude anywhere: this host has one in /usr/bin or /bin"
+else
+  out=$(PATH="$T/py-only:/usr/bin:/bin" "$T/py-only/python3" "$E" critic "$T/reg-good.json" --scope regatta 2>&1); rc=$?
+  check "$rc $(printf '%s' "$out" | grep -c 'claude not installed')" "2 1" "  no claude anywhere: exit 2, skipped (claude not installed)"
+  # the same guard: a claude in /usr/bin would come before the home folder's link
+  mkdir -p "$T/h/.local/bin" && cp "$T/claude-stub.py" "$T/h/.local/bin/claude" && chmod +x "$T/h/.local/bin/claude"
+  PATH="$T/py-only:/usr/bin:/bin" STUB_LOG="$T/critic-local.json" "$T/py-only/python3" "$E" critic "$T/reg-good.json" --scope regatta > /dev/null 2>&1; rc=$?
+  check "$rc $([ -f "$T/critic-local.json" ] && echo sent || echo unsent)" "0 sent" \
+    "  claude absent from PATH, present in the home folder's .local/bin: found, the critic runs"
+  rm -f "$T/h/.local/bin/claude"
+fi
 
 # Deterministic refusals: blind_spot without sensor, strength with n < 5, missing counterevidence on build
 python3 -c '
@@ -247,7 +341,8 @@ check "$?" 2 "  non-claude provider on evolve.critic is refused (exit 2) for a c
 
 # ---- 6. evolve record: regatta records branch + plumb export, quiet earned, due benefit check wake ---------
 echo 'evolve record — open scope records branch, $ASKS_FINDINGS -> plumb asks, quiet earned and due-check wake'
-"$E" open regatta --day 2026-11-06 > /dev/null
+"$E" open regatta --day 2026-11-06 > "$T/open-reg.txt"
+check "$(grep -c '^findings cap: 5 (default)$' "$T/open-reg.txt")" 1 "open's text names the findings cap the pass works to"
 mkdir -p "$P/regatta-repo/evolve"
 cp "$T/reg-good.json" "$P/regatta-repo/evolve/2026-11-06.findings.json"
 printf '# Evolve — regatta — 2026-11-06\n\nOne validated finding.\n' > "$P/regatta-repo/evolve/2026-11-06.md"
@@ -258,6 +353,23 @@ check "$(git -C "$P/regatta-repo" cat-file -t "$br:evolve/2026-11-06.findings.js
 git -C "$P/regatta-repo" show "$br:evolve/2026-11-06-receipt.json" > "$T/reg-rc.json"
 "$E" validate receipt "$T/reg-rc.json" --quiet; check "$?" 0 "  committed evolve/<day>-receipt.json validates against RECEIPT schema"
 check "$([ -f "$ASKS_FINDINGS/regatta-2026-11-06.json" ] && echo exported)" "exported" "  open scope findings exported to \$ASKS_FINDINGS"
+# carried findings read off the records branch the complete receipt names (Evolve 2026-12-19: 0 while on an open PR)
+cat > "$T/carried.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1] + "/lib")
+import find_core
+sys.path.insert(0, find_core.hooks())
+import common
+ev = common.load_source("evolve_carried", sys.argv[1] + "/bin/evolve")
+_, sc, fence, *_ = ev.resolve_scope_one(sys.argv[2])
+print(ev.reconcile_carried(sc, sys.argv[3], fence)["carried_total"])
+PY
+carried() { python3 "$T/carried.py" "$D" regatta "$1"; }
+check "$(ls "$P/regatta-repo/evolve" | grep -c findings) $(carried 2026-11-07) $(carried 2026-11-06)" "0 1 0" \
+  "  findings only on the records branch are carried the next day (carried_total 1), never on their own day"
+git -C "$P/regatta-repo" update-ref "refs/remotes/origin/$br" "$br"; git -C "$P/regatta-repo" update-ref -d "refs/heads/$br"
+check "$(carried 2026-11-07)" "1" "  with no local branch, origin's copy of it is read"
+git -C "$P/regatta-repo" update-ref "refs/heads/$br" "refs/remotes/origin/$br"; git -C "$P/regatta-repo" update-ref -d "refs/remotes/origin/$br"
 # Verify plumb's asks load_findings() reads the exported file and formats 3-family status
 check "$(ASKS_FINDINGS="$ASKS_FINDINGS" ASKS_STATE="$T/asks-st" python3 -c '
 from importlib.machinery import SourceFileLoader
@@ -274,8 +386,95 @@ print(len(fs), fs[0]["id"], st_word)
 check "$(j 'd["receipt"]["receipt"], d["receipt"]["cost_usd"]' < "$T/q-earned.json") $(grep -c '2026-11-07 evolve --scope regatta: quiet' "$P/vault-repo/log.md")" \
   "('quiet', 0.0) 1" "  writes valid quiet receipt at cost 0.0 and logs quiet in vault/log.md"
 
+# a quiet re-run on the day a pass completed keeps that day's complete receipt: it names the records branch
+cat > "$T/quiet-over.py" <<'PY'
+import json, sys, types
+sys.path.insert(0, sys.argv[1] + "/lib")
+import find_core
+sys.path.insert(0, find_core.hooks())
+import common
+ev = common.load_source("evolve_quiet_over", sys.argv[1] + "/bin/evolve")
+sc = types.SimpleNamespace(label="quiet-over")
+got = []
+for kind in ("quiet", "complete", "quiet"):
+    wrote = ev._write_state_receipt(sc, "2026-11-08", {"receipt": kind})
+    p = ev.state_dir() / "receipts" / "quiet-over" / "2026-11-08-receipt.json"
+    got.append("%s:%s" % (json.load(open(p, encoding="utf-8"))["receipt"], wrote))
+print(" ".join(got))
+PY
+check "$(python3 "$T/quiet-over.py" "$D")" "quiet:True complete:True complete:False" "a quiet receipt never replaces the same day's complete one, and says it was not written"
+qr="$EVOLVE_STATE/receipts/regatta/2026-11-07-receipt.json"; cp "$qr" "$T/q-keep.json"
+printf '{"receipt": "complete", "day": "2026-11-07"}\n' > "$qr"
+check "$("$E" open regatta --day 2026-11-07 --quiet-exit --json | j 'd["receipt"]["receipt"]')|$("$E" record regatta --day 2026-11-07 --quiet)" \
+  "complete|evolve record regatta: the complete receipt of 2026-11-07 is kept" "  and open and record say the complete one was kept, never that quiet was earned"
+# weekly-run's own lines for that exit 3, over what open really prints (its RECEIPT case, run as it stands there)
+sed -n '/^      case "\$out" in$/,/^      esac$/p' "$D/bin/weekly-run" > "$T/receipt-case.sh"
+said() { (scope=regatta day=2026-11-07; out=$("$E" open regatta --day 2026-11-07 --quiet-exit 2>&1); . "$T/receipt-case.sh"); }
+kept_line=$(said); cp "$T/q-keep.json" "$qr"
+check "$(echo "$kept_line" | cut -d: -f1)|$(said | cut -d: -f1)" "RECEIPT complete|RECEIPT quiet" "  the night's log says kept over the complete one, quiet where one was written"
+# a findings read off git that did not finish may hide a due check: never quiet
+cat > "$T/unread.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1] + "/lib")
+import find_core
+sys.path.insert(0, find_core.hooks())
+import common
+ev = common.load_source("evolve_unread", sys.argv[1] + "/bin/evolve")
+ev.carried_recs = lambda sc, home, before, unread=None: unread.append("HEAD:evolve/x") or {}
+sys.exit(ev.main(sys.argv[2:]))
+PY
+python3 "$T/unread.py" "$D" open regatta --day 2026-11-07 --quiet-exit --json > "$T/unread.json"; urc=$?
+check "$urc $(j 'd["quiet_ok"], d["why"]' < "$T/unread.json")" "0 (False, ['a carried findings read did not finish'])" "a carried read that did not finish: open is not quiet, and says why"
+python3 "$T/unread.py" "$D" record regatta --day 2026-11-07 --quiet > /dev/null 2> "$T/unread.err"; urc=$?
+check "$urc $(grep -c 'a carried findings read did not finish' "$T/unread.err")" "1 1" "  and record --quiet refuses"
+# each git read of the carry, killed: HEAD's listing as much as a file's own bytes
+cat > "$T/killed.py" <<'PY'
+import datetime as dt, pathlib, subprocess, sys, types
+sys.path.insert(0, sys.argv[1] + "/lib")
+import find_core
+sys.path.insert(0, find_core.hooks())
+import common
+ev = common.load_source("evolve_killed", sys.argv[1] + "/bin/evolve")
+home = pathlib.Path(sys.argv[2])
+real, verb = subprocess.run, [None]
+def run(cmd, *a, **k):
+    return subprocess.CompletedProcess(cmd, -9, b"", b"") if verb[0] in cmd else real(cmd, *a, **k)
+subprocess.run = run
+sc = types.SimpleNamespace(label="killed", vault_records=False, anchor=home, records_home=None)
+now = dt.datetime.now().astimezone()
+for v in (None, "ls-tree", "show"):
+    verb[0], unread = v, []
+    got = ev.carried_recs(sc, home, ev.LATER, unread)
+    print(v, sorted(got), unread, ev._sense_carried(sc, lambda p: False, now, 8)["state"])
+# an old record in hand while a newer one's read was cut: never graded by the old one's age
+ev.carried_recs = lambda s, h, b, unread=None: unread.append("x:y") or {"2020-01-01": {}}
+print(ev._sense_carried(sc, lambda p: False, now, 8)["state"])
+PY
+mkdir -p "$T/killed/evolve"; git -C "$T/killed" init -q
+kd=$(python3 -c 'import datetime as d; print(d.date.today().isoformat())'); printf '{"findings": []}\n' > "$T/killed/evolve/$kd.findings.json"
+git -C "$T/killed" add -A; git -C "$T/killed" commit -qm f; rm "$T/killed/evolve/$kd.findings.json"
+check "$(python3 "$T/killed.py" "$D" "$T/killed" | tr '\n' '|')" \
+  "None ['$kd'] [] observed|ls-tree [] ['HEAD:evolve/'] inaccessible|show [] ['HEAD:evolve/$kd.findings.json'] inaccessible|inaccessible|" \
+  "a killed ls-tree or show is an unfinished read, never no findings, and an old record in hand never stands for the newest"
+
+python3 "$D/tests/evolve-wakes.py" "$D" "$T" "$P" "$L" || fails=$((fails + 1))
+
 # Merge a routed finding with due benefit_check <= 2026-12-05 and verify quiet is refused on 2026-12-05
-git -C "$P/regatta-repo" merge -q --ff-only "$br"
+# first as GitHub and sync.py leave it: the head gone, the merge on origin's main (or the archive), this HEAD behind
+brsha=$(git -C "$P/regatta-repo" rev-parse "$br"); git -C "$P/regatta-repo" branch -q -D "$br"
+for at in "refs/remotes/origin/main" "refs/archive/$br"; do
+  was=$(git -C "$P/regatta-repo" rev-parse -q --verify "$at"); git -C "$P/regatta-repo" update-ref "$at" "$brsha"
+  check "$(carried 2026-11-07 2>&1)" "1" "  merged, its branch deleted and this checkout behind: carried from ${at%%/main*}"
+  if [ -n "$was" ]; then git -C "$P/regatta-repo" update-ref "$at" "$was"; else git -C "$P/regatta-repo" update-ref -d "$at"; fi
+done
+# origin's default is another branch and the workflow names none: the records PR went to main all the same
+git -C "$P/regatta-repo" update-ref refs/remotes/origin/develop HEAD; wasm=$(git -C "$P/regatta-repo" rev-parse -q --verify refs/remotes/origin/main)
+git -C "$P/regatta-repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/develop; git -C "$P/regatta-repo" update-ref refs/remotes/origin/main "$brsha"
+check "$(carried 2026-11-07 2>&1)" "1" "  origin's default another branch: origin's main is read too, as reconcile reads it"
+git -C "$P/regatta-repo" symbolic-ref -d refs/remotes/origin/HEAD; git -C "$P/regatta-repo" update-ref -d refs/remotes/origin/develop
+if [ -n "$wasm" ]; then git -C "$P/regatta-repo" update-ref refs/remotes/origin/main "$wasm"; else git -C "$P/regatta-repo" update-ref -d refs/remotes/origin/main; fi
+git -C "$P/regatta-repo" merge -q --ff-only "$brsha"
+check "$(carried 2026-11-07 2>&1)" "1" "  merged and its branch deleted: still carried once (from main), the gone branch no error"
 python3 -c '
 import json, sys
 p = sys.argv[1]
@@ -383,13 +582,18 @@ check "$rc_lk $(j 'd["canary_leak"]' < "$T/rep-leak.json")" "1 True" "post-cutof
 
 # ---- 11. Shadow runs on regatta (code), atlas (knowledge/vault) and film (non-code) ------------------------
 echo "evolve shadow — regatta, atlas and film non-destructive shadow passes"
-printf '{"not_applicable": ["commercial"]}\n' > "$REGATTA_CONFIG/aurora/scopes/atlas.json"
+printf '{"not_applicable": ["commercial"]}\n' > "$(cfg_own aurora/scopes/atlas.json)"
 for sc in regatta atlas film; do
   GATE_EVOLVE_CRITIC_PROVIDER=off "$E" shadow --scope "$sc" --day 2026-11-06 --out "$T/sh-$sc" --json > "$T/sh-$sc.json"; rc_s=$?
   "$E" validate findings "$T/sh-$sc/evolve/2026-11-06.findings.json" --scope "$sc" --quiet; rc_v=$?
   check "$rc_s $rc_v $(j 'd["split_needed"], d["findings_count"] == d["findings_with_check"] and d["findings_count"] <= 5' < "$T/sh-$sc.json")" \
     "0 0 (False, True)" "shadow pass on $sc: valid findings (<= 5, every one with a runnable check), split_needed=False"
 done
+printf '{"findings_max": 1}\n' > "$P/regatta-repo/.claude/evolve-scope.json"
+GATE_EVOLVE_CRITIC_PROVIDER=off "$E" shadow --scope regatta --day 2026-11-06 --out "$T/sh-cap1" --json > "$T/sh-cap1.json"; rc_s=$?
+rm -f "$P/regatta-repo/.claude/evolve-scope.json"
+check "$rc_s $(j 'd["findings_count"]' < "$T/sh-cap1.json") $(j 'd["findings_count"] > 1' < "$T/sh-regatta.json")" "0 1 True" \
+  "  the shadow synthesiser stops at the scope's cap (findings_max 1; more than one at the default)"
 
 # ---- 12. The landing review's fixes (S5's finish, 2026-11-07) ----------------------------------------------
 echo "landing review — own session from the environment, --if-drafted, guarded critic, global runs, confidential receipt"
@@ -400,7 +604,7 @@ out=$("$E" record film --day 2026-12-04 --if-drafted 2>&1); rc=$?
 check "$rc $(printf '%s' "$out" | grep -c 'nothing drafted')" "0 1" "record --if-drafted with nothing drafted: exit 0, one line (weekly-run's fallback)"
 
 cp "$REGATTA_CONFIG/regatta/guarded" "$T/guarded.keep"
-printf 'regatta-repo\n' > "$REGATTA_CONFIG/regatta/guarded"
+printf 'regatta-repo\n' > "$(cfg_own regatta/guarded)"
 rm -f "$T/critic-guarded.json"
 CLAUDE_BIN="$T/claude-stub.py" STUB_LOG="$T/critic-guarded.json" "$E" critic "$T/reg-good.json" --scope regatta --json > "$T/crit-g.json"
 check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["meta"]["gate"])' "$T/crit-g.json" 2>/dev/null) $([ -f "$T/critic-guarded.json" ] && echo sent || echo unsent)" \
@@ -412,7 +616,7 @@ CLAUDE_BIN="$T/claude-stub.py" STUB_LOG="$T/critic-guarded2.json" "$E" critic "$
 check "$([ -f "$T/critic-guarded2.json" ] && echo sent || echo unsent)" unsent "  with no --scope the file's own scope is judged, and its guarded source is not sent"
 CLAUDE_BIN="$T/claude-stub.py" "$E" critic "$T/reg-good.json" --scope film --json > /dev/null 2>&1
 check "$?" 2 "  a --scope other than the file's own is refused"
-cp "$T/guarded.keep" "$REGATTA_CONFIG/regatta/guarded"
+cp "$T/guarded.keep" "$(cfg_own regatta/guarded)"
 GATE_LOG="$T/gate-critic.jsonl" CLAUDE_BIN="$T/claude-stub.py" "$E" critic "$T/reg-good.json" --scope regatta --json > /dev/null
 check "$(grep -c '"site": "evolve.critic"' "$T/gate-critic.jsonl" 2>/dev/null)" 1 "  each critic call writes one gate.jsonl row, so the meters see its spend"
 
@@ -420,7 +624,7 @@ check "$(grep -c '"site": "evolve.critic"' "$T/gate-critic.jsonl" 2>/dev/null)" 
 # skipped the anchor's copy left its {log} file unfenced and named it). Declared there, the file is fenced, never named;
 # a torn copy in the anchor is never read, by the scope's own run either.
 cp "$REGATTA_CONFIG/aurora/scopes/clientx.json" "$T/clientx-prof.keep"
-cat > "$REGATTA_CONFIG/aurora/scopes/clientx.json" <<'J'
+cat > "$(cfg_own aurora/scopes/clientx.json)" <<'J'
 {"outcome_classes": {"secret_milestone": {"observation_days": 14}},
  "sources": [{"id": "secret-ledger", "lens": "product", "kind": "path", "at": "{log}/ACMECORP-ledger.jsonl", "fresh_days": 14, "reader": "pass"}]}
 J
@@ -431,7 +635,7 @@ printf '{"sources": "not a list"}\n' > "$P/secret-node/.claude/evolve-scope.json
 "$E" coverage --scope clientx --no-record > "$T/own-cov.txt" 2>&1
 check "$(grep -c 'cannot be read' "$T/own-cov.txt")" 0 "  a torn profile in the confidential anchor is never read, by its own run either"
 rm -f "$P/secret-node/.claude/evolve-scope.json" "$L/ACMECORP-ledger.jsonl"
-cp "$T/clientx-prof.keep" "$REGATTA_CONFIG/aurora/scopes/clientx.json"
+cp "$T/clientx-prof.keep" "$(cfg_own aurora/scopes/clientx.json)"
 
 cat > "$T/vcommit-noop.sh" <<'SH'
 #!/usr/bin/env bash

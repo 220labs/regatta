@@ -1,0 +1,13 @@
+[Unit]
+Description=Fixed CI pool fallback and weekly registration keepalive
+After=network-online.target incus.service
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/garm-floor.env
+ExecStart=/usr/bin/python3 /opt/garm-floor/garm_floor.py /etc/garm-floor.json --apply
+StateDirectory=garm-floor
+RuntimeDirectory=garm-floor
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0077
+TimeoutStartSec=180
