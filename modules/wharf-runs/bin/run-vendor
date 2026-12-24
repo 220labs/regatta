@@ -31,6 +31,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+import attempts
 import buildend
 import vendorlib as v
 from mergeprompt import FILE_BOUND_S, FILE_MARK, ONE_TEST, merge_prompt as _merge_prompt, named, targeted
@@ -1090,14 +1091,17 @@ def merge_note(home, row, drop=False, locked=False):
         v.save(Path(home) / MERGE_LEDGER, (rows if drop else rows + [row])[-200:])
 
 
-def merge_started(msid, since):
+def merge_started(msid, since, took=False):
     """Whether dispatch wrote a run record for session MSID (its --start reached a claude) since SINCE: a start it
-    refused (the run cap, headroom, the login pick, trust) spends no merge run of the cap."""
+    refused (the run cap, headroom, the login pick, trust) spends no merge run of the cap. TOOK: when that session took its
+    prompt instead, by dispatch-rc's own mark (its `ran`), falsy where it is not known to have."""
     runs = Path.home() / "Library/Logs/claude-weekly/run-seed-runs"
     for f in runs.glob("*.json") if runs.is_dir() else []:
         with contextlib.suppress(OSError, ValueError, AttributeError):
-            if f.stat().st_mtime >= since - 5 and json.loads(f.read_text()).get("session") == msid:
-                return True
+            if f.stat().st_mtime >= since - 5:
+                st = json.loads(f.read_text())
+                if st.get("session") == msid:
+                    return st.get("prompted") if took else True
     return False
 
 
@@ -1314,7 +1318,7 @@ def merge_size_why(cli, model, why):
 
 def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, owner, timeout, turn=None, model=None,
               judge=None, held=None, prompt_of=None, message=None, hold_cls=None, remedy_code=None,
-              conversation=None):
+              conversation=None, on_run=None):
     """Settle origin/MAIN's conflict (its sha TIP) with BRANCH through one merge run, or raise MergeHeld with its
     reason (MergeWait where dispatch refused to start a Claude run). On a builder row the run is TURN(prompt, seconds):
     one fresh turn of the builder's own CLI (D1-B), handed the launcher's open merge; elsewhere a Claude run through
@@ -1595,7 +1599,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
                     check_dir.mkdir(exist_ok=True)
                     (check_dir / ".gitignore").write_text("*\n")
                 with file_bound(gd, run_s, ci):
-                    turn(prompt, max(1, run_s), lambda: began.append(1), lambda: ran.append(1), launcher=launcher)
+                    turn(prompt, max(1, run_s), lambda: (began.append(1), on_run and on_run()), lambda: ran.append(1), launcher=launcher)
                 untouched = [f for f in nontext if conflict_state(wt, f) == initial[f]]
                 if untouched:
                     turn_why = "the merge turn left non-text conflicts unchanged: " + named(untouched, 10)[:200]
@@ -1684,6 +1688,10 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
                 raise
         finally:
             _drop_merge_owner(gd, owner, branch, live=bool(ended))
+            if on_run:
+                took = merge_started(msid, started_at, took=True)
+                if took:
+                    on_run(took)
     said = read_verdict(verdict)
     # scratch files the turn staged itself (a `git add -A`) leave the index with them: out of the index before they go,
     # or the proof reads their deletion as a change the run did not stage
@@ -2621,6 +2629,32 @@ def _remedy_fetch(wt: Path, branch: str, main: str) -> None:
     fetch_rounds(wt, branch)
 
 
+def remedy_ran(record, state, at):
+    """The remedy's Claude run took its prompt AT: its receipt, and its mark saved at once."""
+    if attempts.confirm(state, at):
+        remedy_mark(record, state)
+
+
+def remedy_mark(record, state):
+    """The mark of a remedy's receipt into RECORD, whole where it does not read; a receipt costs no remedy its work, so
+    a save that fails is let go. The end's save carries the mark; a ForNow leaves before it, and asks here again."""
+    if (state.get("attempt") or {}).get("confirmed"):
+        with contextlib.suppress(OSError):
+            v.save(record, dict(state, **dict(record_on_disk(record), attempt=state["attempt"])))
+
+
+def _remedy_may_run(code: str) -> None:
+    """Refuses a hold no remedy is for, and for now while remedies are off or on a host that has no Claude login."""
+    if code not in holdcode.REMEDY:
+        raise v.Refused("no remedy for a hold coded %s" % code)
+    if not holdcode.REMEDY_READY:
+        raise ForNow(holdcode.REMEDY_WAIT)
+    only_rows, only_bad = v.common.config_read("wharf-runs/only")
+    if only_bad or only_rows is not None:
+        # any builder row (`wharf-runs/only` present, whatever CLI it names, or unreadable) has no Claude login
+        raise ForNow("a remedy runs on a host with a Claude login, never a builder row")
+
+
 def remedy_launch(a):
     """park-prevention S3 (R9, R10): the one Claude remedy run of a vendor hold coded A.remedy (holdcode.REMEDY), on a
     host with a Claude login, never a builder row. `merge`: origin's main merged by the launcher, a conflict through
@@ -2637,14 +2671,7 @@ def _remedy_run(a: argparse.Namespace, stops: contextlib.ExitStack) -> int:
     """remedy_launch's work. STOPS takes _stops_wait once the remedy is over, till its end is saved: a stop between the
     two would write a pushed remedy as held."""
     code = a.remedy
-    if code not in holdcode.REMEDY:
-        raise v.Refused("no remedy for a hold coded %s" % code)
-    if not holdcode.REMEDY_READY:
-        raise ForNow(holdcode.REMEDY_WAIT)
-    only_rows, only_bad = v.common.config_read("wharf-runs/only")
-    if only_bad or only_rows is not None:
-        # any builder row (`wharf-runs/only` present, whatever CLI it names, or unreadable) has no Claude login
-        raise ForNow("a remedy runs on a host with a Claude login, never a builder row")
+    _remedy_may_run(code)
     wt = Path(a.worktree).resolve()
     branch = v.git(wt, "branch", "--show-current")
     if not branch.startswith("claude/"):
@@ -2679,7 +2706,8 @@ def _remedy_run(a: argparse.Namespace, stops: contextlib.ExitStack) -> int:
             _remedy_fetch(wt, branch, main)
             mode = merge_mode(fire_hint(state), branch, state.get("repo"))   # torn: refused, as in run()
             common_args = dict(cli=a.cli, branch=branch, main=main, topic=state.get("topic") or branch, mode=mode,
-                               record=record, owner=merge_owner, timeout=a.timeout)
+                               record=record, owner=merge_owner, timeout=a.timeout,
+                               on_run=lambda at=None: remedy_ran(record, state, at))
             why = (remedy_merge if code == "merge" else remedy_sandbox)(a, wt, gd, state, branch, code, common_args)
             head = v.git(wt, "rev-parse", "HEAD")
             left = merge_left(wt)
@@ -2697,7 +2725,8 @@ def _remedy_run(a: argparse.Namespace, stops: contextlib.ExitStack) -> int:
             remedy_publish(wt, head, ref)
             outcome, exit_code, held_code = "remedied", 0, None
         except ForNow:
-            raise   # nothing ran: main() ends the record "refused for now" and dispatch hands the entry back
+            remedy_mark(record, state)   # a run whose judge was lost ran, and its mark's own save may have failed
+            raise   # else nothing ran: main() ends the record "refused for now" and dispatch hands the entry back
         except MergeWait as ex:
             raise ForNow(str(ex))   # dispatch refused the remedy run's start: a wait, as for now (merge_run counts it)
         except v.Held as ex:
@@ -3162,7 +3191,15 @@ def run(a):
             """The arm's own turn has the prompt (a build turn's callbacks alone: a merge run and a review are none)."""
             with state_lock:
                 state["turn_started_at"] = time.time()
+                attempts.confirm(state)   # the run's receipt, once (queue-root-cause S18); never raises
                 save_state()
+
+        def child_ran(at=None):
+            """A review or a merge run has its prompt: the run's receipt too, where no turn came first."""
+            with state_lock:
+                if attempts.confirm(state, at):
+                    with contextlib.suppress(OSError):   # a receipt costs no run: STATE keeps the mark for the next save
+                        save_state()
 
         def build_pid(p):
             pid(p)
@@ -4127,7 +4164,12 @@ def run(a):
             nonlocal review_read
             if deadline - time.monotonic() > 0:
                 review_read = True
+                if cli != "antigravity":   # agy is sent the prompt only after its init, and tells its thread just before
+                    child_ran()
             pid(p)
+
+        def review_thread(_t):
+            child_ran()
 
         def landing_read(why):
             """`end`'s --landing-read on a landing round a vendor review process started in (review_read), so
@@ -4371,7 +4413,7 @@ def run(a):
                                          mode=merge_mode(dispatch_mode, branch, state.get("repo")),
                                          files=conflicts, record=record, owner=merge_owner,
                                          timeout=remaining(), turn=merge_turn, model=a.model, judge=merge_judge,
-                                         conversation=state.get("conversation"))
+                                         conversation=state.get("conversation"), on_run=child_ran)
                     except MergeHeld as ex:
                         state["merge_runs"][-1].update(outcome="held", why=str(ex)[:300])
                         save_state()
@@ -4680,7 +4722,7 @@ def run(a):
                     review = vendorreview.review(wt, cli, record.parent / (record.stem + ".review-%d" % n),
                                                  base="origin/" + main, origin=a.origin, model=rmodel,
                                                  role=role, effort=role["effort"],
-                                                 on_pid=review_pid, on_usage=usage, timeout=remaining, intent=brief_text, builder=a.cli,
+                                                 on_pid=review_pid, on_thread=review_thread, on_usage=usage, timeout=remaining, intent=brief_text, builder=a.cli,
                                                  launcher=v.session_lineage.launched_by(v.common, a.cli, state.get("conversation")) or None,
                                                  intent_at=vendorreview.intent_source(wt, brief, state.get("preparation"), env.get("DISPATCH_BRIEF")),
                                                  session=sid, principal=state.get("brief_class") == "principal-worker")
@@ -4786,7 +4828,7 @@ def run(a):
                             review = vendorreview.review(wt, cli, record.parent / (record.stem + ".review-narrow"),
                                                          base="origin/" + main, origin=a.origin, model=rmodel,
                                                          role=role, effort=role["effort"],
-                                                         on_pid=review_pid, on_usage=usage, timeout=remaining, narrow=grant,
+                                                         on_pid=review_pid, on_thread=review_thread, on_usage=usage, timeout=remaining, narrow=grant,
                                                          intent=brief_text, builder=a.cli,
                                                          launcher=v.session_lineage.launched_by(v.common, a.cli, state.get("conversation")) or None,
                                                          intent_at=vendorreview.intent_source(wt, brief, state.get("preparation"), env.get("DISPATCH_BRIEF")),

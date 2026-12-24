@@ -1123,7 +1123,7 @@ for path in (cfg / "wharf-runs/start-floor", cfg / "live/wharf-runs/start-floor"
   [ "$frc" = 3 ] || out="held: below the start floor (force) — the floor judge did not read"
   drop_lock   # a queued return may fetch; never hold the start lock over it
   if [ -n "$fromq" ] && python3 "$Q" refused "$fromq" --label "${DISPATCH_LABEL:-}" --why "$out" --start-held --cls wait --code start-floor "${qctx[@]}"; then
-    q_done
+    q_done; set_fail_class wait start-floor   # for its receipt: the queue has the word already
     echo "queued again: $out — claimable when the floor drops (dispatch --queue)"
   else
     set_fail_class wait start-floor
@@ -1172,6 +1172,7 @@ wip_limit_gate() {
   [ "$wrc" = 3 ] || return 0
   drop_lock
   queue_refused "$wout" hold || { set_fail_class wait wip-limit; echo "FAILED: $wout; the next step waits for a run to end"; }
+  set_fail_class wait wip-limit   # taken back too: its receipt's, after the queue's word
   exit 1
 }
 # The cap read again at the moment a judgement is made (live-limits, 2026-11-01): a landing's old land_queue waited
@@ -2116,6 +2117,56 @@ for w in blueprintlib.plan_size_problems(text, only_ids=ids, count_ids={r["id"] 
   [ "$s_beside" = 0 ] || echo "dispatch: --on here looked at no other host: $smay" >&2
   exit 0
 fi
+vendor_pending() {
+  case "$harness" in codex|agy) return 0;; esac
+  case "$arm_word" in gpt-big:*|gpt-mid:*|argon-high:*|carbon-high:*|neon-high:*|hydrogen-high:*|hydrogen-xhigh:*|neon-xhigh:*) return 0;; esac
+  return 1
+}
+# queue-root-cause S14: the queue actor this caller names (REGATTA_QUEUE_ACTOR), for a leg its environment does not reach
+# (a peer over ssh, a one-shot's plist); nothing for a word off the queue's list or a `person` no attended caller says
+queue_word() {
+  case "${REGATTA_QUEUE_ACTOR:-}" in
+    (person) [ "$wip_unattended" = 1 ] || echo person;;
+    (session|tick|sweep) echo "$REGATTA_QUEUE_ACTOR";;
+  esac
+}
+# queue-root-cause S18: each try to start a build leaves its receipts in attempts.jsonl beside this log (bin/attempts.py's
+# header): `attempt` here, `confirmed` where the child is seen to run (dispatch-rc's watcher, run-vendor), and one last
+# line at attempt_close, from the run's record. The words below stay for a person; no report counts them. A `--start`
+# writes none: a landing's receipts are autofinish-run's. Nothing here ever stops a run.
+att=""; att_tip=""; att_actor=""; att_entry=""; early=""
+attempt_kind() { if [ -n "${remedy_code:-}" ]; then echo remedy; elif vendor_pending; then echo vendor; else echo build; fi; }
+attempt_open() {   # [ENTRY]: the claimed entry as `mine --entry` or `--peek` printed it, kept for a retry in this job
+  [ "$start$probe$dry" = 000 ] || return 0
+  [ -z "${1:-}" ] || att_entry="$1"
+  # a run no claim holds: the word its caller gave, as the queue's own put would read it (--attended is a person's)
+  if [ -z "$fromq$att_actor" ]; then
+    att_actor=$(queue_word)
+    # refused before the caller was judged: unknown, so left out
+    [ -n "$att_actor$early" ] || { [ "$wip_attended" = 1 ] && att_actor=person || att_actor=session; }
+  fi
+  att=$(printf '%s\n' "$att_entry" | python3 "$here/bin/attempts.py" open --log "$log" --repo "${repo:-}" --branch "${branch:-}" \
+    --qid "$fromq" --kind "$(attempt_kind)" --actor "$att_actor" --tip "$att_tip") || att=""
+  return 0
+}
+attempt_close() {   # the try is over: once, whichever road says so first (cleanup is the last)
+  [ -n "$att" ] || return 0
+  python3 "$here/bin/attempts.py" close --log "$log" --attempt "$att" --record "${state:-}" --kind "$(attempt_kind)" \
+    --tip "$att_tip" --cls "${qcls:-}" --code "${qcode:-}" --wt "${wt:-}" --spawned "${qspawned:-0}" \
+    --base-merge "${bm_tip:-${bm_undone:-}}" || :   # a merge still to be taken back, or taken back already; never one kept
+  att=""
+}
+# CLS CODE: a claim refused before its log opens, asked before the word that hands the claim back; or a fired one-shot
+# where there is no queue to take it
+attempt_early() {
+  [ "$dry" = 0 ] || return 0
+  [ -n "$fromq" ] || { [ "$fired" = 1 ] && ! queue_on; } || return 0
+  local m qcls="$1" qcode="$2" log="${DISPATCH_LOG:-}" early=1
+  [ -n "$log" ] || log="$HOME"/Library/Logs/claude-weekly/dispatch.log   # its folder alone is read
+  [ -n "$fromq" ] || { attempt_open; attempt_close; return 0; }
+  m=$(python3 "$Q" mine "$fromq" --label "${DISPATCH_LABEL:-}" --peek "${qctx[@]}" 2>/dev/null)
+  [ $? = 3 ] || { attempt_open "$m"; attempt_close; }   # 3: a stale job's, as at the fire
+}
 origin_refuse() {
   if [ "${origin_now:-0}" = 1 ]; then
     # a torn registry: a wait fixes it, so the cap's waiting words (AGENTS.md's dispatch-refusal trap; a skippered
@@ -2124,6 +2175,7 @@ origin_refuse() {
   else
     echo "dispatch: --origin $origin: $1" >&2
   fi
+  attempt_early host registry
   [ -n "$fromq" ] && [ "$dry" = 0 ] \
     && python3 "$Q" refused "$fromq" --label "${DISPATCH_LABEL:-}" --why "its confidential origin does not read in $self_host's registry" --cls host --code registry "${qctx[@]}" >&2
   [ -n "${DISPATCH_LABEL:-}" ] && { rm_job "$DISPATCH_LABEL"; "$LC" bootout "$DOM/$DISPATCH_LABEL" 2>/dev/null; }
@@ -2657,11 +2709,11 @@ if [ "$start" = 0 ] && [ "$resume_entry" = 0 ]; then
     # reader never blocks one (the build review)
     if [ "$probe" != 1 ] && [ "$cancel" = 0 ] && [ "$brief_needs" != "!" ]; then
       read_afters "$repo" "$ref:$trel" \
-        || { echo "dispatch: $branch's brief $trel — its After: line did not read (landed.py brief-afters failed), so its predecessors cannot be told; not dispatched" >&2; exit 2; }
+        || { echo "dispatch: $branch's brief $trel — its After: line did not read (landed.py brief-afters failed), so its predecessors cannot be told; not dispatched" >&2; attempt_early host after-unread; exit 2; }
     fi
     break
   done
-  if ! why=$(principal_flags); then echo "dispatch: $branch's brief — $why" >&2; exit 2; fi
+  if ! why=$(principal_flags); then echo "dispatch: $branch's brief — $why" >&2; attempt_early job refused-for-good; exit 2; fi
 fi
 # confidential-reach S6: a run that leaves a confidential scope — its caller's directory in one its repo
 # is not, an --origin, or a .review on its branch — starts only from a seed whose review vouches for its
@@ -2789,6 +2841,7 @@ spawn_refuse() {   # WHY — a final refusal fails a claimed entry (dropped, car
     # as AGENTS.md's dispatch-refusal trap asks, so a managed run ending on it is no unrelayed ask
     echo "dispatch: $branch is refused for now: whether it leaves a confidential scope cannot be judged here — $1. End with the WAITING line — the next step waits for a run to end and for that to read; dispatch it again then (confidential-reach S6)" >&2
   fi
+  attempt_early "$spawn_cls" "$spawn_code"
   [ -n "$fromq" ] && [ "$dry" = 0 ] \
     && python3 "$Q" "$([ "$spawn_final" = 1 ] && echo failed || echo refused)" "$fromq" --label "${DISPATCH_LABEL:-}" --why "no review here that vouches for its brief (confidential-reach S6)" --cls "$spawn_cls" --code "$spawn_code" "${qctx[@]}" >&2
   [ -n "${DISPATCH_LABEL:-}" ] && { rm_job "$DISPATCH_LABEL"; "$LC" bootout "$DOM/$DISPATCH_LABEL" 2>/dev/null; }
@@ -3316,11 +3369,13 @@ fi
 case "$brief_needs" in
   '!')  echo "dispatch: $branch's brief $trel is not valid UTF-8, so its needs: line cannot be read; not dispatched: commit it as UTF-8, then dispatch again$brief_stale" >&2
         [ "$fired" = 1 ] && [ -z "$fromq" ] && echo "FAILED: refused for good, its brief $trel is not valid UTF-8; not running"
+        attempt_early job refused-for-good
         [ -n "$fromq" ] && [ "$dry" = 0 ] \
           && python3 "$Q" failed "$fromq" --label "${DISPATCH_LABEL:-}" --why "FAILED: refused for good, its brief $trel is not valid UTF-8" --cls job --code refused-for-good "${qctx[@]}" >&2
         [ -n "${DISPATCH_LABEL:-}" ] && { rm_job "$DISPATCH_LABEL"; "$LC" bootout "$DOM/$DISPATCH_LABEL" 2>/dev/null; }
         exit 2;;
   '!'*) echo "dispatch: $branch's brief — its needs: line (${brief_needs#!}) is not lower-case feature names, a,b (wharf-runs/features names each host's); not dispatched" >&2
+        attempt_early job refused-for-good
         [ -n "$fromq" ] && [ "$dry" = 0 ] \
           && python3 "$Q" failed "$fromq" --label "${DISPATCH_LABEL:-}" --why "FAILED: refused for good, its brief's needs: line is not feature names" "${qctx[@]}" >&2
         [ -n "${DISPATCH_LABEL:-}" ] && { rm_job "$DISPATCH_LABEL"; "$LC" bootout "$DOM/$DISPATCH_LABEL" 2>/dev/null; }
@@ -3337,6 +3392,7 @@ if [ -n "$fromq" ] && [ "$dry" = 0 ] && [ -n "$brief_needs" ]; then
     bnout=${bnout##*$'\n'}   # its verdict is its last line: a warning may come before it
     bnwhy="its brief's needs: line ($brief_needs) is not met here: ${bnout#queue "$fromq": }"
     echo "dispatch: $branch — $bnwhy" >&2
+    attempt_early wait brief-needs
     bnback=$(python3 "$Q" refused "$fromq" --label "${DISPATCH_LABEL:-}" --why "$bnwhy" --cls wait --code brief-needs "${qctx[@]}" 2>&1)
     printf '%s\n' "$bnback" >&2
     case "$bnback" in   # the word's exit 0 does not say the queue took it: its answer does
@@ -3368,6 +3424,7 @@ harness_need=""
 # entry as failed and removes its own plist, as agy_refuse does — its own arguments refuse it, so every host would
 codex_refuse() {
   echo "dispatch: $1" >&2
+  attempt_early job refused-for-good
   [ -n "$fromq" ] && [ "$dry" = 0 ] \
     && python3 "$Q" failed "$fromq" --label "${DISPATCH_LABEL:-}" --why "FAILED: refused for good, $1" --cls job --code refused-for-good "${qctx[@]}" >&2
   [ -n "${DISPATCH_LABEL:-}" ] && { rm_job "$DISPATCH_LABEL"; "$LC" bootout "$DOM/$DISPATCH_LABEL" 2>/dev/null; }
@@ -3393,17 +3450,13 @@ if [ "$harness" = codex ]; then
     needs="$(printf '%s\n' ${needs//,/ } codex | sort -u | paste -sd , -)"
   fi
 fi
-vendor_pending() {
-  case "$harness" in codex|agy) return 0;; esac
-  case "$arm_word" in gpt-big:*|gpt-mid:*|argon-high:*|carbon-high:*|neon-high:*|hydrogen-high:*|hydrogen-xhigh:*|neon-xhigh:*) return 0;; esac
-  return 1
-}
 # --harness agy (the header): what an agy run cannot be, refused here; and its need, so only a host with agy claims it.
 # A one-shot (no queue home, or a queue that refuses) carries the flag alone: its fire path finds no agy and refuses
 # A fired job (a plist, a claimed entry) refused here ends its entry as failed and removes its own plist: its own
 # arguments refuse it, so every host would (the cleanup trap is not set yet; round 3's item 2, the finish review)
 agy_refuse() {
   echo "dispatch: --harness agy $1" >&2
+  attempt_early job refused-for-good
   [ -n "$fromq" ] && [ "$dry" = 0 ] \
     && python3 "$Q" failed "$fromq" --label "${DISPATCH_LABEL:-}" --why "FAILED: refused for good, --harness agy $1" --cls job --code refused-for-good "${qctx[@]}" >&2
   [ -n "${DISPATCH_LABEL:-}" ] && { rm_job "$DISPATCH_LABEL"; "$LC" bootout "$DOM/$DISPATCH_LABEL" 2>/dev/null; }
@@ -3593,14 +3646,6 @@ if [ "$wip_attended" = 0 ] && { [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ] |
    || { [ "$d0" -gt 0 ] && { [ -z "${DISPATCH_LABEL:-}" ] || [ "$d0" -gt 1 ]; }; }; }; then
   wip_unattended=1
 fi
-# queue-root-cause S14: the queue actor this caller names (REGATTA_QUEUE_ACTOR), for a leg its environment does not reach
-# (a peer over ssh, a one-shot's plist); nothing for a word off the queue's list or a `person` no attended caller says
-queue_word() {
-  case "${REGATTA_QUEUE_ACTOR:-}" in
-    (person) [ "$wip_unattended" = 1 ] || echo person;;
-    (session|tick|sweep) echo "$REGATTA_QUEUE_ACTOR";;
-  esac
-}
 # built-park-landing's review (item G): a forced pin (--account L --force) carries to the landing only where the put that
 # forced it was attended: this call's own caller (wip_attended: a session or a terminal, or the one-shot's plist word
 # DISPATCH_WIP_ATTENDED), or, for a queue claim, the entry's force_attended, which the put recorded and start_job
@@ -6428,6 +6473,7 @@ if [ -n "$arm_word" ] && [ "$start$probe$cancel" = 000 ] && [ -z "$fromq" ]; the
       arm_need_rc=0
     else
       echo "FAILED: refused for good — $arm_word: $off_why; a fired one-shot with no queue home has no later fire" >&2
+      attempt_early job refused-for-good
       rm_job "$DISPATCH_LABEL"; "$LC" bootout "$DOM/$DISPATCH_LABEL" 2>/dev/null
       exit 2
     fi
@@ -6867,7 +6913,10 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
   printf '%s\n' "$xml" > "$plist"
   "$LC" bootout "$DOM/$label" 2>/dev/null
   # bootout returns before the old job is gone (rc-hosts met "5: Input/output error" here): retry once
-  "$LC" bootstrap "$DOM" "$plist" 2>/dev/null || { sleep 2; "$LC" bootstrap "$DOM" "$plist"; } || { rm -f "$plist"; echo "dispatch: launchctl bootstrap failed (plist removed)" >&2; exit 1; }
+  "$LC" bootstrap "$DOM" "$plist" 2>/dev/null || { sleep 2; "$LC" bootstrap "$DOM" "$plist"; } || {
+    rm -f "$plist"; echo "dispatch: launchctl bootstrap failed (plist removed)" >&2
+    # with a queue home the one-shot would only have put the build: no try (attempts.py)
+    set_fail_class host load; queue_on || { attempt_open; attempt_close; }; exit 1; }
   own_lock_put   # the one-shot is loaded: the run comes at its fire
   link_put
   echo "scheduled $label for $at (host-local); log $log"
@@ -6937,6 +6986,7 @@ cleanup() {
     python3 "$Q" "$qverb" "$cq" --label "$clab" --why "${qfailwhy:-$(tail -c +$((qlog0 + 1)) "$log" 2>/dev/null | grep '^FAILED' | tail -1 | cut -c1-200)}" ${qfc_args[@]+"${qfc_args[@]}"} "${qctx[@]}" >> "$log" 2>&1 \
       && { [ -n "$fromq" ] && qfreed=1 && qfreed_at=$(date +%s); :; }
   fi
+  [ -z "$att" ] || attempt_close >> "$log" 2>&1   # before the claim below, which may start this branch's next try
   # The slot that word freed (its `failed` drops the claim's reservation) is claimed for here, as a run's end
   # claims (queue_claim: its guards, no probe, no requeued end, the cap of now). Without it the next entry
   # waited for the pending poll, another run's end or the sweep, up to 10 min (claim-after-failed-start,
@@ -7414,6 +7464,7 @@ chain_record() {
   crec+=(max_h="$max_h")   # the lifetime cap's hours, dispatch-rc's watcher's (run_max_s); `life` names a landing's
   [ -n "$life" ] && crec+=(life="$life")
   [ -n "$fromq" ] && crec+=(queue="$fromq" queue_job="${DISPATCH_LABEL:-}")
+  [ -z "${att:-}" ] || crec+=(attempt="$att" start_tip="${att_tip:-}")   # what its later receipts are written from
   # the put (overhead-roi S1, R19): when the work was asked for, from the fired job's plist on both roads — the claimed
   # queue entry's `put_at` (dispatch-queue's start_job) or the one-shot's own write (no queue home) — so trim measures a
   # landing's wall from its run record on whichever host ran it; a claimed finish's start (--queued) carries it too,
@@ -7489,6 +7540,11 @@ if "arm" in st:   # the builder rotation arm, a JSON object (chain_record)
         st["arm"] = json.loads(st["arm"])
     except ValueError:   # never a source without its arm: readers take the pair together
         st.pop("arm"); st.pop("arm_source", None)
+if "attempt" in st:   # the receipt of its try (attempt_open), a JSON object, with the commit the run started from
+    try:
+        st["attempt"] = dict(json.loads(st["attempt"]), tip=st.pop("start_tip", ""))
+    except ValueError:
+        st.pop("attempt")
 json.dump(st, open(sys.argv[1], "w"), indent=1)' "$state" "$@"; }
 
 run_headless() {   # $prompt in $wt — with the start lock held; drops it once the run is recorded
@@ -7542,6 +7598,7 @@ run_headless() {   # $prompt in $wt — with the start lock held; drops it once 
   # the checks this session started and left running have nobody to read them (orphan-check-slot, 2026-12-01): the
   # watcher's finish() stops them on the visible road, this on the headless one
   python3 "$here/bin/dispatch-rc" stop-checks "$state" 2>&1 || true
+  python3 "$here/bin/dispatch-rc" ran "$state" 2>&1 || true   # no watcher saw it start: its transcript says whether it ran
   # session-asks R2: an ask handed past a live skipper is stored on the record, as dispatch-rc's
   # finish() does for a visible run — a headless one never reaches finish()
   python3 "$here/bin/dispatch-rc" ask-guard "$state" || true
@@ -7588,7 +7645,7 @@ arm_redraw() {
   [ -z "${bm_tip:-}" ] || base_unmerge   # the entry goes back to the fleet: no run here took the merge
   if python3 "$Q" vendor-fallback "$fromq" --label "${DISPATCH_LABEL:-}" --arm-dead "$arm_dead" --arm-road "$arm_drop_kind" \
       ${rotates:+--brief-class "$rotates"} --why "its arm $arm_dead was disabled before fire ($arm_drop_why)" "${qctx[@]}"; then
-    q_done; queue_claim; exit 0
+    q_done; set_fail_class wait arm-redrawn; attempt_close; queue_claim; exit 0
   fi
   set_fail_class wait arm-redrawn
   queue_refused "vendor build waits: the queue did not take its re-draw on $self_host" skip \
@@ -7804,7 +7861,7 @@ run_vendor() {
         queue_refused "vendor build waits: the queue did not take its ask park on $self_host" skip \
           || echo "FAILED: the ask park was not put; the next step waits for a run to end"
         exit 1; }
-      q_done; queue_claim; exit 0
+      q_done; attempt_close; queue_claim; exit 0
     fi
   fi
   # park-prevention S3 (R4): a branch whose own name holds a confidential scope's name (holdcode's SCOPE_BRANCH) falls back
@@ -7890,7 +7947,7 @@ run_vendor() {
         queue_refused "vendor build waits: the queue did not take its fallback on $self_host" "$fsk" \
           || echo "FAILED: the vendor fallback was not put; the next step waits for a run to end"
         exit 1; }
-      q_done; queue_claim; exit 0
+      q_done; set_fail_class wait vendor-preflight; attempt_close; queue_claim; exit 0
     fi
     if [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ]; then
       if [ -n "$claude_only${arm_claude_only:-}" ]; then
@@ -8040,6 +8097,7 @@ with open(p + ".tip", "w") as f: json.dump(s, f)
 os.replace(p + ".tip", p)' "$state" "$(git -C "$wt" rev-parse HEAD)" || echo "== the run's record keeps the tip it ended on"
   fi
   queue_ended vendor
+  attempt_close
   # the hand-over first: off the queue it alone writes the `launch` that keeps the report silent on a no-commit hold
   # going to its landing (no-commit-lands); it returns at once for any other end the report speaks of
   # as queue_ended judged it: end_on_main is 0 where it asked no mode (off the queue, a hold)
@@ -8129,6 +8187,7 @@ print(" ".join((why[len(prefix):] if why.startswith(prefix) else why).split()))'
     exit 1
   fi
   queue_ended vendor   # the remedy's record: its end goes back to the arm or parks (remedy_end_op)
+  attempt_close
   # the build's own comment said its remedy is queued: a remedy that held says so on the PR too (a remedied one is silent)
   python3 "$here/bin/run-vendor" "$wt" --cli "$vendor_cli" --record "$state" \
     --origin "${origin_marker:-${origin_held:-}}" --report-end
@@ -9391,7 +9450,8 @@ merge_conflict() {
       qm=$(python3 "$Q" mine "$fromq" --label "${DISPATCH_LABEL:-}" ${qctx[@]+"${qctx[@]}"} 2>&1); qmrc=$?
       queue_unsure "$qmrc" "$qm"
       if [ "$qmrc" != 0 ]; then
-        q_done; echo "== a stale queue job: $fromq is not this job's claim after its merge run (${qm:-exit $qmrc}); not running"
+        q_done; set_fail_class wait claim-moved
+        echo "== a stale queue job: $fromq is not this job's claim after its merge run (${qm:-exit $qmrc}); not running"
         queue_unreserve; exit 0
       fi
     fi
@@ -9462,7 +9522,7 @@ merge_conflict() {
 # where main adds a path since the merge base (the merge would stop on it with no conflict to name; tidy's
 # untracked_in_the_way is the model). The switch is read from a fresh
 # process at each fire, never this shell's startup eval: a job waiting on the start lock opened before an `off`.
-bm_tip=""; bm_pre=""; bm_live=""
+bm_tip=""; bm_pre=""; bm_live=""; bm_undone=""   # bm_undone: the merge base_unmerge took back, for the try's receipt
 base_took() { [ -z "${bm_tip:-}" ] || { bm_live="$bm_tip"; bm_tip=""; }; }     # a session starts on the merge
 base_back() { [ -z "${bm_live:-}" ] || { bm_tip="$bm_live"; bm_live=""; }; }   # ...and ended before any turn
 base_merge() {
@@ -9590,6 +9650,7 @@ base_unmerge() {
     echo "== base merge: kept, $branch moved past it"; return 0
   fi
   if git -C "$wt" reset -q --keep "$bm_pre" 2>/dev/null; then
+    bm_undone="$t"
     echo "== base merge: taken back, no run started on it ($branch at ${bm_pre:0:10} again)"
   else
     echo "== base merge: could not be taken back in $wt (reset --keep refused); the merge stays"
@@ -9629,7 +9690,8 @@ fi
     # this job's to run, and not its to fail either (the review's item 3). Unreadable: not run; the
     # claimer's sweep returns the claim past its lease
     if [ "$dry" = 0 ]; then
-      mine=$(python3 "$Q" mine "$fromq" --label "${DISPATCH_LABEL:-}" "${qctx[@]}" 2>&1); mrc=$?
+      mine=$(python3 "$Q" mine "$fromq" --label "${DISPATCH_LABEL:-}" --entry "${qctx[@]}" 2>&1); mrc=$?
+      [ "$mrc" = 3 ] || attempt_open "$mine"   # 3: not this job's claim, so no try of its own
       queue_unsure "$mrc" "$mine"
       if [ "$mrc" != 0 ]; then
         q_done; echo "== a stale queue job: $fromq is not this job's claim now (${mine:-exit $mrc}); not running"
@@ -9638,7 +9700,8 @@ fi
     fi
   fi
   # a fired one-shot whose origin or spawn the first judgement could not judge (origin_held, spawn_held):
-  # judged once more now, else handed back
+  # judged once more now, else handed back. Its try is open first where no queue will take it, so a refusal is its end
+  [ -n "$fromq" ] || [ "$fired" = 0 ] || queue_on || attempt_open
   if [ -n "${origin_held:-}" ] && ! origin_read_back; then spawn_final=0; spawn_why="its --origin $origin_why"; spawn_back; fi
   if [ -n "${spawn_held:-}" ] && ! spawn_verdict; then spawn_back; fi
   # --at WHEN stays a one-shot; at its fire time it enters the queue (S3), aged from WHEN: ranked against what
@@ -9647,6 +9710,7 @@ fi
     fire_refusals
     queue_fire && exit 0
   fi
+  [ -n "$fromq$att" ] || attempt_open
   unset REGATTA_QUEUE_ACTOR   # the put's own word: what this run and its session say to the queue is theirs (queue-root-cause S14)
   # an agy build's login is the agy adapter's pick (account pick --provider antigravity), at its start: no Claude login
   # the start floor before any login pick: the run as carried (a vendor build meets its CLI's floor)
@@ -9836,7 +9900,8 @@ PY
     mine=$(python3 "$Q" mine "$fromq" --label "${DISPATCH_LABEL:-}" --json "${qctx[@]}" 2>&1); mrc=$?
     queue_unsure "$mrc" "$mine"
     if [ "$mrc" != 0 ]; then
-      q_done; echo "== a stale queue job: $fromq is not this job's claim after its wait (${mine:-exit $mrc}); not running"
+      q_done; set_fail_class wait claim-moved   # the receipt's word alone: the queue is sent none
+      echo "== a stale queue job: $fromq is not this job's claim after its wait (${mine:-exit $mrc}); not running"
       queue_unreserve; exit 0
     fi
     # its last line that reads as an entry: stderr rides along (2>&1), and a warning there is no entry
@@ -9902,6 +9967,7 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._
       host_fail "$branch here has diverged from origin (${sout:-stalecopy exit $src}); not running" diverged; exit 1
     fi
   fi
+  att_tip=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || att_tip=""   # before any base merge: what the branch stood at
   late_needs
   # A landing curates away the brief. Prove this tip before trying to restore or retry the finished build, and before
   # an --after merge: a merge of origin/main made here is no tip origin's landing holds, so it would never read landed
@@ -9917,7 +9983,7 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._
           host_fail "the queue refused this tip's landed proof here (its own judge could not tell); not running" landed-refused
           exit 1
         fi
-        q_done; queue_claim
+        q_done; attempt_close; queue_claim
       fi
       exit 0
     fi
@@ -10343,7 +10409,7 @@ The owner's ask mode (mode ask, skipper-modes S1): nothing answers this run's qu
     exit 1
   fi
   start_floor_gate claude   # the live floor at the start, after the wait, under the start lock
-  if [ "$headless" = 1 ]; then run_headless; queue_ended; stored_end; yolo_launch "$rc"; queue_claim; exit 0; fi
+  if [ "$headless" = 1 ]; then run_headless; queue_ended; stored_end; attempt_close; yolo_launch "$rc"; queue_claim; exit 0; fi
   run_rc "$prompt" "$wt" "run-$rname-$topic"; rc=$?
   if [ "$rc" = 3 ]; then
     # never busy (dispatch-rc NEVER_STARTED): a dialog or a login prompt, the screen's contents above.
@@ -10351,6 +10417,7 @@ The owner's ask mode (mode ask, skipper-modes S1): nothing answers this run's qu
     echo "never started interactively — retrying once, visible again"
     base_back   # no turn ran: the retry takes the merge again, a refusal before it takes it back (queue_refused)
     queue_unstart
+    attempt_close; attempt_open; qspawned=0   # the retry is a try of its own
     # the first try may have marked its entry running: end it, or it reads "running here" for good (S1 has no sweep).
     # No claim on this road: take_lock gave up on a lock another process holds, and a claim would wait on that
     # same lock (the landing review's item 5); the sweep, or the lock holder's own end, claims for this slot
@@ -10378,6 +10445,7 @@ The owner's ask mode (mode ask, skipper-modes S1): nothing answers this run's qu
   # handed back: the entry is queued again under no session, so no end word, and no claim here (host_fail)
   [ -n "$qback" ] || queue_ended rc
   [ -n "$qback" ] || stored_end   # S7's call 3: what origin answers now dropped, a taken row nothing applied noticed
+  attempt_close   # after the queue's word, whose outcome and tip it takes; before a landing moves the branch
   yolo_launch "$rc"
   [ -n "$qback" ] || queue_claim
 } >> "$log" 2>&1

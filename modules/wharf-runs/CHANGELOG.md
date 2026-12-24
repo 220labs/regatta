@@ -66,6 +66,13 @@
   claimed and handed back as before. The branch is asked once an hour, at the end of a pass nobody waits on, and a word
   found stands on disk until a claim takes the entry, so the next free slot is its by rank. An owner sharing its Mac with a builder keeps no slot for an entry the builder's row says it holds
   for a login, until that hold's own lift. A Codex build still claims first (S39).
+- queue-root-cause S18 (2026-12-24): each try to start a build leaves receipts in `attempts.jsonl` beside its run log
+  (`bin/attempts.py`): `attempt`, `confirmed` once its session is seen to take its prompt or its vendor to begin a turn,
+  then `ended` with the outcome, gate and end commit the queue recorded (a vendor build's end now writes the queue's
+  `ended` event too), or `failed` with how it never ran (`refused`,
+  `detach`, `unstart`, `not-launched`). Direct and queued builds, vendor builds and a merge run's remedy, in every store.
+  A retry has an id of its own, so a refusal and the start that follows it in the same second are two tries. A try with
+  no last line is unknown. The run log's words are unchanged, and a landing writes none yet.
 - queue-root-cause S40 (2026-12-24): the queue reads who has room for a build from each host's own word (`takes`, S34).
   `dispatch --queue`'s takers line says `has room` only at a priority the host would start the build's CLI at, else
   `starts <cli> at <priority> or above now` or `starts no <cli> build now`. A row without `takes` keeps the old words, as do

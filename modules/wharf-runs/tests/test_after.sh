@@ -385,7 +385,7 @@ main_edit f-base-main "main moves past the seed"
 bmvars() { here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wtb"; branch="$BR-base"; dforge=github; cache="$T/bmcache"; core="$(cd "$B/../../regatta/hooks" && pwd)"
   rname=repo; topic=base; p_merge=""; bm_tip=""; bm_pre=""; bm_live=""; fromq=""; afters=(); sm_left=0; sm_left_ref=""; mode=ask; self_host=laptop; }
 bm() { [ -z "${BM_WORD:-}" ] || printf '%s\n' "$BM_WORD" > "$(cfg_own wharf-runs/base-merge)"
-  ( bmvars; base_merge "$@"; echo "rc=$? kept=${bm_tip:+yes}"; [ -z "${BM_UNDO:-}" ] || base_unmerge ) > "$T/out" 2>&1
+  ( bmvars; base_merge "$@"; echo "rc=$? kept=${bm_tip:+yes}"; [ -z "${BM_UNDO:-}" ] || { m="$bm_tip"; base_unmerge; [ "${bm_undone:-}" != "$m" ] || echo "undone said"; } ) > "$T/out" 2>&1
   [ -z "${BM_WORD:-}" ] || rm -f "$(cfg_own wharf-runs/base-merge)"; }
 mergehead() { [ -e "$(git -C "$T/wtb" rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean; }
 seed=$(git -C "$T/wtb" rev-parse HEAD)
@@ -404,6 +404,7 @@ main_edit f-base-main "main moves again"
 BM_UNDO=1 bm
 has "$T/out" "== base merge: taken back, no run started on it ($BR-base at ${merged:0:10} again)" "a merge no session took: taken back at exit"
 check "$(git -C "$T/wtb" rev-parse HEAD):$(mergehead)" "$merged:clean" "  the branch at its own tip again, nothing left open"
+has "$T/out" "undone said" "  and the merge is named for the try's receipt, whose record may hold it as the end (queue-root-cause S18)"
 # the mark holds until a session starts: a refusal or hand-back before it takes the merge back before its word
 eval "$(sed -n '/^cleanup() {/,/^}/p; /^queue_claim_lost() {/,/^}/p' "$B/dispatch")"
 main_edit f-base-main "main moves for cleanup"
@@ -1229,6 +1230,21 @@ check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("m
 check "$(sed -n 's/^head=//p' "$T/out")" "$(sed -n 's/^after=//p' "$T/out")" "  the merge a merge run made is never taken back"
 hasnt "$T/out" "taken back" "  …and no line says so"
 check "$(sed -n 's/^pre=//p' "$T/out")" "$BEFORE_CF" "  the spawn judgement reads the tip before it (bm_pre)"
+# 3g2: a claim that moved during its merge run ends the job before any run, and its receipt has the gate (S18)
+cat > "$T/qmoved.py" <<'EOF'
+import sys
+if sys.argv[1] == "mine":
+    print("it is queued"); sys.exit(3)
+EOF
+echo main-v5b > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo main-v5b > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash 5b"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf; fromq=q-s2cf; dry=0; Q="$T/qmoved.py"; qctx=(--host laptop); DISPATCH_LABEL=job-s2cf
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; q_done() { echo Q_DONE; }; queue_unreserve() { echo UNRESERVED; }
+  VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_ACTION=resolve STUB_MERGE_SEEN="$T/merge-seen.json" base_merge; echo "went on" ) > "$T/out" 2>&1; rc=$?
+has "$T/out" "is not this job's claim after its merge run (it is queued); not running" "a claim that moved during its merge run: no run starts"
+has "$T/out" "FAIL_CLASS=wait:claim-moved" "  the receipt's gate is claim-moved"
+hasnt "$T/out" "went on" "  the job ends there"
+check "$rc:$(grep -c '^Q_DONE$\|^UNRESERVED$' "$T/out")" "0:2" "  as a stale job: the queue is sent nothing, its slot is let go"
 # 3h: a merge run that could not tell (a crash, exit 3 from run-vendor's wrapper) is this host's, never a conflict
 echo main-v6 > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
 echo main-v6 > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash 6"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach

@@ -474,6 +474,9 @@ class WipLimitTest(unittest.TestCase):
         )
         self.assertEqual(r_fire.returncode, 1)
         self.assertIn("queued again: held: steprepo has 19 open PRs (limit 15)", flog.read_text())
+        rows = [json.loads(x) for x in flog.with_name("attempts.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["event"], r.get("outcome"), r.get("gate"), r["store"]) for r in rows],
+                         [("attempt", None, None, "fleet"), ("failed", "refused", "wip-limit", "fleet")], "queue-root-cause S18")
         qj3 = subprocess.run(
             ["bash", str(self.bin / "dispatch"), "--queue", "--json"],
             env=self.clean_env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,

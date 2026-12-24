@@ -342,7 +342,7 @@ class LaunchTests(unittest.TestCase):
                 ns = dict(vendorreview=SimpleNamespace(review=lambda *a, **kw: kw, intent_source=lambda *a: {}), wt=root, cli="antigravity",
                           brief=root / "brief.md", env={}, sid="job",
                           record=root / "record", n=1, main="main", a=SimpleNamespace(cli="codex", origin=""),
-                          rmodel="test", review_pid=None, role=role, usage=None, remaining=None, brief_text="brief", grant={},
+                          rmodel="test", review_pid=None, role=role, review_thread=None, usage=None, remaining=None, brief_text="brief", grant={},
                           v=SimpleNamespace(common=common, session_lineage=session_lineage), state={"conversation": "native-builder"})
                 result = eval(compile(ast.Expression(launch), "review-launch", "eval"), ns)
                 self.assertEqual(result["launcher"], "codex:native-builder")
@@ -1423,7 +1423,7 @@ class LaunchTests(unittest.TestCase):
                     MERGE_TRAILER="Merge-run: suites passed", MERGE_VERDICT="MERGED: suites passed",
                     ForNow=RuntimeError, MergeJudgeLost=RuntimeError, MergeWait=RuntimeError, signal=signal,
                     named=lambda files, cap=40: ", ".join(files), interrupted=lambda row: False,
-                    clean_merge_scratch=lambda *a: None)
+                    clean_merge_scratch=lambda *a: None, child_ran=Mock(), merge_started=lambda *a, **k: False)
                 environment = {} if native else {"VENDOR_MERGE_RUN": "fixture-dispatch"}
                 environment["DISPATCH_LAUNCHED_BY"] = "claude-code:caller"
                 with patch.dict(os.environ, environment, clear=True), patch.object(common, "write_owner"):

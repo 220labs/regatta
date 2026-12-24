@@ -45,6 +45,8 @@ echo "the claim asks for login room first (queue-root-cause S4): tests/test_clai
 python3 "$(dirname "$0")/test_claim_admission.py" || exit 1
 echo "the commit a put or a wake found its branch at (queue-root-cause S16): tests/test_queue_tips.py"
 python3 "$(dirname "$0")/test_queue_tips.py" || exit 1
+echo "the receipts of each try to start a build (queue-root-cause S18): tests/test_attempts.py"
+python3 "$(dirname "$0")/test_attempts.py" || exit 1
 echo "the builder kick road (kicklib.kick_builders, ssh_target): tests/test_builder_kick.py"
 python3 "$(dirname "$0")/test_builder_kick.py" || exit 1
 fi   # part 1
@@ -2618,6 +2620,10 @@ check "$?" "1" "P9: a claimed run whose brief's needs this host does not meet: n
 has "$T/bnq.calls" "brief-needs fleet:repo--bn --label $FL --needs feat-a,feat-b" "  …the brief's names given to the queue for its entry, judged there"
 has "$T/bnq.calls" "refused fleet:repo--bn --label $FL --why its brief's needs: line (feat-a,feat-b) is not met here: laptop lacks feat-b --cls wait --code brief-needs" "  …and the claim handed back, a wait"
 has "$T/out" "queued again: its brief's needs: line (feat-a,feat-b) is not met here" "  …said"
+check "$(python3 -c '
+import json, sys
+print([(r["event"], r["store"], r.get("outcome"), r.get("gate")) for r in map(json.loads, open(sys.argv[1])) if r["branch"].endswith("-bn")])' "$HOME"/Library/Logs/claude-weekly/attempts.jsonl)" \
+  "[('attempt', 'fleet', None, None), ('failed', 'fleet', 'refused', 'brief-needs')]" "  …and its try's receipts, a refusal before its log opened (queue-root-cause S18)"
 check "$([ -e "$JD/$FL.plist" ] && echo kept || echo gone)" "gone" "  …its plist removed"
 BNQ_SAID=moved DISPATCH_QUEUE_BIN="$T/bnq" DISPATCH_LABEL=$FL "$B/dispatch" claude/laptop/2026-11-30-bn --repo "$T/repo" --from-queue fleet:repo--bn > "$T/out" 2> "$T/err"
 hasnt "$T/out" "queued again" "  a hand-back the queue answers \`moved\`: never said queued again…"
@@ -3878,7 +3884,7 @@ fi
 
 echo "  dispatch's queue_ended: the screen road passes the closing word; the vendor road its record, and relayed on a RELAYED last reply (S7)"
 check "$(grep -c '\[ -n "\$qback" \] || queue_ended rc$' "$B/dispatch")" "1" "the screen road's end calls queue_ended rc"
-check "$(grep -c 'run_headless; queue_ended; stored_end; yolo_launch' "$B/dispatch") $(grep -c '^  queue_ended vendor$' "$B/dispatch")" "1 1" "  the headless road calls it bare (then S7's store end); the vendor road passes its record"
+check "$(grep -c 'run_headless; queue_ended; stored_end; attempt_close; yolo_launch' "$B/dispatch") $(grep -c '^  queue_ended vendor$' "$B/dispatch")" "1 1" "  the headless road calls it bare (then S7's store end); the vendor road passes its record"
 sed -n '/^requeued_end() {/,/^}/p;/^_head_origin_tip() {/,/^}/p;/^_judge_build_proof() {/,/^}/p;/^_classify_build_end() {/,/^}/p;/^queue_ended() {/,/^}/p' "$B/dispatch" > "$T/qended.sh"
 cat > "$T/qended-run.sh" <<'SH'
 . "$1"

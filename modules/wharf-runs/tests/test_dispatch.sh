@@ -62,6 +62,15 @@ shown() { sed 's/^/         | /' "$1" | awk 'NR <= 20 { print; next } { t[NR % 2
   END { if (NR > 40) print "         | ..."; for (i = (NR > 40 ? NR - 19 : 21); i <= NR; i++) print t[i % 20] }'; }
 has()   { [ -z "${QUIET:-}" ] || return 0; broke has "$@" && { failed+=("broken call: $*"); fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else fail "$3: missing [$2]"; shown "$1"; fi; }
 hasnt() { [ -z "${QUIET:-}" ] || return 0; broke hasnt "$@" && { failed+=("broken call: $*"); fails=$((fails+1)); return; }; if [ ! -f "$1" ]; then fail "$3: no file $1 to read"; elif grep -qF -- "$2" "$1"; then fail "$3: unexpected [$2]"; shown "$1"; else echo "  ok   $3"; fi; }
+# rcpt LOG N: the last N receipts beside LOG (attempts.py, queue-root-cause S18), a word each, then how many tries they are
+rcpt() { python3 -c '
+import json, os, sys
+rows = [json.loads(x) for x in open(os.path.join(os.path.dirname(sys.argv[1]), "attempts.jsonl"))][-int(sys.argv[2]):]
+print(" ".join(":".join([r["event"]] + [r[k] for k in ("outcome", "gate") if r.get(k)]) for r in rows), len({r["attempt"] for r in rows}))' "$1" "$2" 2>&1; }
+rcptf() { python3 -c '
+import json, os, sys
+r = json.loads(open(os.path.join(os.path.dirname(sys.argv[1]), "attempts.jsonl")).read().splitlines()[-1])
+print(" ".join(str(r.get(k)) for k in sys.argv[2:]))' "$@" 2>&1; }   # LOG FIELD…: fields of the last receipt
 # Parts (ci-parallel, dispatch-split, 2026-11-22): this suite is one sequential narrative of about 2,000 assertions, and
 # it ran 1,098 s of the PR check's Linux share on one runner. TEST_DISPATCH_PART=k/n (n from 1 to 4; unset: the whole
 # suite, exactly as before) runs part k of n, and check.sh's shards dispatch-1 to dispatch-4 run the four parts as jobs
@@ -565,6 +574,9 @@ echo "fire (as launchd would), headless"
 REGATTA_QUEUE_ACTOR=tick AUTOFINISH_SWEEP=1 DISPATCH_LOG="$HOME/fixed.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --note "build only" --headless
 L="$HOME/fixed.log"
 has "$L" "== exit 0" "claude ran to the end"
+check "$(rcpt "$L" 3)" "attempt confirmed ended:ended 1" "  its receipts: one try, seen to run, ended (queue-root-cause S18)"
+check "$(rcptf "$L" store kind actor branch job_id)" "direct build tick $BR None" "  a direct build's, with the word its one-shot carried"
+check "$(rcptf "$L" end_tip)" "$(git -C "$T/repo" rev-parse "refs/heads/$BR")" "  and the commit the branch ended at"
 has "$T/claude.calls" "--model opus --effort high" "tier passed"
 has "$T/claude.calls" "claude -p You are an unattended session" "--headless is claude -p"
 has "$T/env.calls" "CLAUDE_UNATTENDED=dispatch" "  its environment read"
@@ -1289,6 +1301,10 @@ CLAUDE_REPOS_JSON="$T/origin-torn.json" DISPATCH_LOG="$T/origin-fired2.log" DISP
 check "$(plr | wc -l | tr -d ' ')" "0" "  handed back six times already: not re-armed again"
 has "$T/origin-fired2.log" "FAILED: a run out of a confidential scope this host could not judge" "  FAILED then, said so"
 hasnt "$T/origin-fired2.log" "refused for good" "  not for good: a later start may judge it"
+check "$(rcpt "$T/origin-fired2.log" 4)" "attempt failed:refused:spawn attempt failed:refused:spawn 2" "  a try no queue takes: each fire's receipts, once, say which gate (queue-root-cause S18)"
+CLAUDE_REPOS_JSON="$T/origin-repos.json" DISPATCH_LOG="$T/early-fired.log" DISPATCH_LABEL=org.example.claude.dispatch.repo.spawn.202612010410 "$B/dispatch" $RB --repo "$T/repo" --headless --harness agy > /dev/null 2> "$T/err"; rc=$?
+check "$([ "$rc" = 0 ] && echo ran || echo refused):$(rcpt "$T/early-fired.log" 2)" "refused:attempt failed:refused:refused-for-good 1" "  one refused before its log opens has its receipts too"
+check "$(rcptf "$T/early-fired.log" store actor)" "direct None" "  its caller not judged yet: left out"
 # the sixth landing review: the re-arm names its label and says its time through dateat — GNU's `date -r` takes a file,
 # so a bare `date -r <epoch>` made the label `<base>.` and the next re-arm overwrote it (AGENTS.md's sed/date trap)
 mkdir -p "$T/gnudate"; DREAL=$(command -v date)
@@ -2010,6 +2026,7 @@ if part_on 2; then
 STUB_RUN=work STUB_LOCK=1 DISPATCH_HOST=laptop CLAUDE_CODE_CHILD_SESSION=1 CLAUDE_CONFIG_DIR="$HOME/.claude-pro" \
   YABAI_OFF=1 DISPATCH_LOG="$HOME/rc.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --note "build only"
 SID=$(field session)
+check "$(rcpt "$HOME/rc.log" 3) $(rcptf "$HOME/rc.log" session)" "attempt confirmed ended:ended 1 $SID" "a visible run's receipts, confirmed by its watcher (S18)"
 # B2 on run_rc's own record call: the chain fields. The types here prove less than they say: watch()
 # has already rewritten the record through typed(); the headless case above is what guards record()
 check "$(python3 -c '
@@ -2217,6 +2234,7 @@ check "$(field background)" "allow" "  and the run's record"
 : > "$T/screen.calls"
 STUB_NOSTART=1 DISPATCH_HOST=buildbox DISPATCH_LOG="$HOME/nostart.log" "$B/dispatch" $BR --repo "$T/repo"
 has "$HOME/nostart.log" "started no claude" "a screen that starts no claude: FAILED…"
+check "$(rcpt "$HOME/nostart.log" 2)" "attempt failed:detach:screen 1" "  its receipts: a detach that failed, once, never confirmed (S18)"
 has "$T/screen.calls" "-S run-repo-demo -X quit" "  …and that screen is quit, not left behind"
 check "$([ -d "$HOME/Library/Caches/run-seed/start.lock" ] && echo held || echo free)" "free" "  the start lock released"
 rm -f "$T/screen.ls"
@@ -2226,6 +2244,7 @@ STUB_RUN=silent DISPATCH_HOST=buildbox DISPATCH_LOG="$HOME/silent.log" "$B/dispa
 has "$HOME/silent.log" "FAILED: never busy" "never busy within the start wait: ended and said so"
 has "$HOME/silent.log" "Do you trust the files" "  with what its screen showed"
 has "$HOME/silent.log" "never started interactively — retrying once, visible again" "  then retried once, visible (never headless, 2026-10-13)"
+check "$(rcpt "$HOME/silent.log" 4)" "attempt failed:unstart:never-started attempt failed:unstart:never-started 2" "  two tries by the receipts, neither confirmed (S18)"
 has "$HOME/silent.log" "FAILED: never started interactively, twice" "  then FAILED"
 check "$(grep -c -- ' -p ' "$T/claude.calls")" "0" "  never as claude -p"
 
@@ -3522,6 +3541,7 @@ own sess-A
 DISPATCH_LAUNCHCTL="$T/launchctl-nobs" op > "$T/out" 2>&1; check "$?" "1" "a put launchd refuses…"
 check "$(lockof)" "sess-A False" "  …takes the mark back: no run comes, and the worktree stays the caller's"
 has "$T/out" "lock taken back: the put was refused" "  …said"
+check "$(rcpt "$HOME"/Library/Logs/claude-weekly/x 2)" "attempt failed:detach:load 1" "  …and its receipts: a job that never loaded (S18)"
 # a stale lock (idle past the TTL, holding nobody out) stays stale through the mark and its undo (round 2's review)
 printf '{"session": "sess-A", "branch": "%s", "seen": 1000}' $NB > "$O"
 DISPATCH_LAUNCHCTL="$T/launchctl-nobs" op > "$T/out" 2>&1
@@ -5799,6 +5819,10 @@ check "$([ -f "$QP" ] && echo kept || echo gone)" "gone" "  its plist went with 
 has "$QLOG" "== from the queue: fleet:repo--demo (normal), " "the job's run says where it came from…"
 has "$QLOG" "s from its job's load" "  …and its load-to-start seconds"
 has "$QLOG" "== exit 0" "  it ran to its end"
+check "$(rcpt "$QLOG" 3) $(rcptf "$QLOG" store)" "attempt confirmed ended:ended 1 fleet" "  its receipts: one try of the claim's (S18)"
+check "$(rcptf "$QLOG" session)" "$(python3 -c '
+import json, os, sys
+print([d for d in map(json.loads, open(os.path.join(os.path.dirname(sys.argv[1]), "queue.jsonl"))) if d.get("event") == "ended"][-1]["session"])' "$QLOG")" "  its session the one the queue's end names"
 check "$(grep -c '^DISPATCH_LOADED_AT=' "$T/env.calls")" "0" "  its session never sees the job's DISPATCH_LOADED_AT (the env -u lists)"
 check "$(qtree)" "" "  its end removed the entry, by compare-and-swap (its session was the entry's)"
 check "$(python3 "$QB" reserved "${QC[@]}")" "0" "  and its reservation went once its record existed"
@@ -7162,6 +7186,7 @@ check "$(hfield repo--stray state host_fails) $(hfield repo--stray failed_on | g
   "a claimed entry whose worktree here is a leftover folder: back to queued, this host's failure counted (it vanished fleet-wide before)"
 check "$(hfield repo--stray refused_by | grep -c laptop)" "1" "  this host skips it the hour, so another host takes it"
 has "$LH" "exists but is not a worktree on claude/laptop/2026-10-02-stray — a failure only laptop meets" "  the log says so, in place of the FAILED line helm would start again"
+check "$(rcpt "$LH" 2 | sed 's/:[a-z-]* 1$/ 1/')" "attempt failed:refused 1" "  its receipts: a try refused before any session (S18)"
 check "$(grep '"card"' "$QJ" | grep -c 'repo--stray')" "0" "  and no card: nothing ended"
 python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-02-stray "${QC[@]}" > /dev/null
 check "$(hfield repo--stray host_fails)" "1" "  a later put of the queued entry keeps the count, or a re-put would reset the cap"

@@ -851,6 +851,12 @@ job=$(qget repo--d2 job)
 echo high > "$SF"
 DISPATCH_LABEL="$job" "$B/dispatch" "$BR-d2" --repo "$T/repo" --from-queue fleet:repo--d2 > "$T/out" 2> "$T/err"
 check "$(qget repo--d2 state)" queued "a floor raised after claim: the fire path returns the entry to queued"
+rcpts() { python3 -c '
+import json, os, sys
+f = sys.argv[1]
+print(" ".join(":".join([r["event"]] + [r[k] for k in ("outcome", "gate") if r.get(k)])
+               for r in map(json.loads, open(f) if os.path.exists(f) else []) if r["branch"].endswith(sys.argv[2])))' "$1" "$2"; }
+check "$(rcpts "$HOME"/Library/Logs/claude-weekly/attempts.jsonl -d2)" "attempt failed:refused:start-floor" "its receipts: a try the floor refused, though the queue took it back (queue-root-cause S18)"
 python3 "$QB" list --json > "$T/out"
 has "$T/out" '"refused_by": {}' "no hour skip after a floor hold"
 echo low > "$SF"
@@ -862,8 +868,10 @@ echo high > "$SF"
 DISPATCH_LOG="$T/floor-direct.log" "$B/dispatch" --start "reply ok" "$T/repo" "floor-test" > "$T/out" 2> "$T/err"
 check "$?" 1 "a direct Claude --start below high: refused"
 has "$T/floor-direct.log" "held: below the start floor (high)" "the direct start says the floor hold"
+check "$(rcpts "$T/attempts.jsonl" "")" "" "  a landing's start writes no receipt here (S33's)"
 DISPATCH_LOG="$T/floor-fired.log" DISPATCH_LABEL=org.example.claude.dispatch.repo.d2.202610280900 "$B/dispatch" "$BR-d2" --repo "$T/repo" > "$T/out" 2> "$T/err"
 has "$T/floor-fired.log" "held: below the start floor (high)" "a fired one-shot with no queue home meets the floor too"
+check "$(rcpts "$T/attempts.jsonl" -d2)" "attempt failed:refused:start-floor" "  its receipts, beside its own log"
 rm -f "$SF"
 echo "priority-carry (the owner, 2026-12-08): a put that names no priority goes on at its branch's rank"
 qreset

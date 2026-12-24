@@ -292,9 +292,12 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            result, an expiry, a park), its `ended` or `finished` event, its park's card
                                            event and the park itself (`park.tip`) say the commit it ended at alike
                                            (stop_tip), and a landing stopped at a gate its `gate`
-    dispatch-queue mine QID [--label L] [--job-id J] [--json]
+    dispatch-queue mine QID [--label L] [--job-id J] [--json|--entry|--peek]
                                            the fired job's check: still its claim? exit 0 yes, 3 no, 4 unreadable;
                                            --json prints the entry on yes (a finish's job reads its rights there);
+                                           --entry prints it as --json does and leaves its arguments unjudged, as a bare
+                                           `mine` does; --peek prints it and grants nothing: it writes nothing, asks the
+                                           home once and is no start permission (a receipt's read, attempts.py)
                                            a ledger entry's (S2) also names its job: --job-id, else the claim's own
                                            DISPATCH_QUEUE_JOB ("QID JOB_ID", start_job's) for this very QID
   CTX: --host H --cap N --jobbin PATH --prefix P [--prefix-previous P0] [--launchctl CMD] [--rch CMD]
@@ -18178,6 +18181,20 @@ def start_job(ctx, store, key, e, label):
     raise Refused("launchctl bootstrap failed: %s" % (r.stderr.strip() or r.returncode), 1)
 
 
+def failed_receipt(qid, e, h, code):
+    """The receipts of a claimed build whose job never loaded, so no dispatch of its own writes them (attempts.py,
+    queue-root-cause S18). A finish's are autofinish-run's. Never raises."""
+    if e.get("kind") == FINISH:
+        return
+    try:
+        att = common.load_source("attempts", str(HERE / "attempts.py"))
+        kind = "remedy" if _as_dict(e.get("env")).get("DISPATCH_REMEDY") else "build" if entry_provider(e) == "claude" else "vendor"
+        att.close(str(logdir()), att.start(str(logdir()), str(repo_path(e["repo"])), e["branch"], kind, qid, e, env={}),
+                  cls="host", code=code)
+    except Exception as x:  # cq: broad-except a receipt costs no claim
+        event("receipt-failed", key=qid, host=h, why="%s: %s" % (type(x).__name__, x))
+
+
 # ---- a slot kept for a slot-share peer (agy-claim-stall, 2026-12-07) ---------------------------------------------
 #
 # A builder user on this Mac (`<host>-gpt`, `<host>-agy`, or a legacy `<host>-codex`, `<host>-antigravity`) shares
@@ -19066,6 +19083,7 @@ def _claim(ctx, out=None):
             # remove that did not (the entry replaced meanwhile, a home that did not answer) leaves the claim to
             # the claimer's sweep past its lease, which claims and judges it again (the third landing review, item 6)
             unreserve(qid, tag)
+            failed_receipt(qid, dict(e, lease_n=claimed_n) if ledger(e) else e, h, "scope")
             drop = {"op": "remove", "key": k, "why": "confidential-reach S6: %s" % why,
                     "cond": {"id": e.get("id"), "state": "claimed", "claimed_by": h, "claimed_at": t}}
             try:
@@ -19095,6 +19113,7 @@ def _claim(ctx, out=None):
                      "confidential-reach S6: %s" % why, say=False)   # stdout may be enqueue's JSON
             drop_landing(qid)
             continue
+        job_e = dict(e, lease_n=claimed_n) if ledger(e) else e
         try:
             if why:
                 raise Refused("confidential-reach S6: %s" % why, 2)
@@ -19123,6 +19142,7 @@ def _claim(ctx, out=None):
             if s_health is not None and ledger(e) and ref_res == "queued":
                 queue_blame().clear_trial_for_key(s_health, k, claimed_n)
             event("start-failed", key=qid, host=h, why=str(x))
+            failed_receipt(qid, job_e, h, "scope" if why else "load")
             drop_landing(qid)
             continue
         drop_landing(qid, claimed=True)
@@ -27660,9 +27680,11 @@ def cmd_mine(a, ctx, retry=True, again=False):
     then the answer is 3, never a grant. AGAIN: this call is such a retry, inside the first one's tally."""
     s, k = split_qid(a.qid)
     h = host_name()
-    start_ask(first=not again)
+    peek = getattr(a, "peek", False)
+    if not peek:
+        start_ask(first=not again)
     try:
-        if isinstance(s, Fleet):
+        if isinstance(s, Fleet) and not peek:
             _FRESH.pop(s.url, None)   # a fired job verifies the current retirement word before starting
             # the outbox first, as cmd_fire does: the start permission's cond is read from the view, which lays
             # the outbox over the home, and do() judges it against the home alone (a deferred `waiting` word
@@ -27696,6 +27718,9 @@ def cmd_mine(a, ctx, retry=True, again=False):
         why = "this claim is being cancelled by its owner"
     elif any(r.get("queue") == a.qid and int(r.get("started") or 0) >= int(e.get("claimed_at") or 0) for r in records()):
         why = "its run started already"
+    elif peek:
+        print(json.dumps(e, sort_keys=True))
+        return 0
     elif ledger(e) and isinstance(e.get("replace"), dict):
         return _mine_replace_settle(a, ctx, s, k, e, h, retry)
     elif getattr(a, "json", False) and bad_args(e):
@@ -27742,7 +27767,8 @@ def cmd_mine(a, ctx, retry=True, again=False):
         if result == "retired":
             print(reason)
             return 3
-    print(why or (json.dumps(e, sort_keys=True) if getattr(a, "json", False) else "mine"))
+    shown = getattr(a, "json", False) or getattr(a, "entry", False)
+    print(why or (json.dumps(e, sort_keys=True) if shown else "mine"))
     return 3 if why else 0
 
 
@@ -29050,6 +29076,9 @@ def _branch_word_ended(s, k, e, off, rec, a, repo, h, vendor_next):
         return vendor_next, False
     apply_lease_identity(a, e, record_tip(op, rec), qid="%s:%s" % (s.name, k))
     result = s.do([op], "vendor ended %s on %s" % (k, h))[0]
+    if settled(result):   # as a Claude build's end is said (cmd_branch_word); its receipt takes these words (attempts.py)
+        event("ended", key="%s:%s" % (s.name, k), host=h, session=a.session, result=result, vendor=True,
+              outcome=op.get("outcome"), cls=op.get("cls"), code=op.get("code"), by=op_actor(op), **tip_said(op))
     if op["op"] == "settle" and result == PARKED and (op.get("outcome") not in ("built", "ended") or asked_built(op)) \
             and not s.offline and not sweep_waked(op):
         park_card(s, k, e, h, op.get("why") or op.get("code") or "its vendor build ended", op["at"], code=op.get("code"))
@@ -32287,6 +32316,8 @@ def main(argv=None):
     m.add_argument("--job-id", default="")   # S2: a ledger entry's job; else the claim's DISPATCH_QUEUE_JOB names it
     m.add_argument("--lease-n", type=int, default=None)   # S5 (R7): a ledger entry's lease number; else DISPATCH_QUEUE_LEASE
     m.add_argument("--json", action="store_true")
+    m.add_argument("--entry", action="store_true", help="print the entry, its arguments not judged")
+    m.add_argument("--peek", action="store_true", help="print the entry; no write and no start permission")
     m.add_argument("--no-retry-down", action="store_true",
                    help="retry a confirmed lost lease only, never a timeout, a busy clone or a 502 (a caller holding a lock)")
     k = sub.add_parser("kick")

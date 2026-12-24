@@ -345,6 +345,7 @@ start=0; probe=0; cancel=0; model=opus; effort=high; needs=""; arm_step=""
 on_coin=1; brief_read=1; model_given=0; effort_given=0; fired=1; LC=launcher; DOM=fixture
 queue_on() { return 1; }
 rm_job() { rm -f "$PROBE_ROOT/job.plist"; }
+attempt_early() { echo "RECEIPT $*"; }
 launcher() {
   [ ! -e "$PROBE_ROOT/job.plist" ] || exit 99
   printf '%s\n' "$*" > "$PROBE_ROOT/bootout"
@@ -374,6 +375,7 @@ launcher() {
                         self.assertEqual((self.root / "bootout").read_text().strip(), "bootout fixture/fixture")
                         self.assertIn("FAILED: refused for good", run.stderr)
                         self.assertNotIn("waits for a run to end", run.stderr)
+                        self.assertIn("RECEIPT job refused-for-good", run.stdout)   # its try's receipts (queue-root-cause S18)
                     if provider == "claude" and not enabled:
                         # with a queue home it goes in with its word: its claim hands it back owed for a re-draw
                         (self.root / "job.plist").touch()

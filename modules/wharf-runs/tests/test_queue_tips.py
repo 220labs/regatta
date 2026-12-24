@@ -836,7 +836,7 @@ class Tips(unittest.TestCase):
         for c in ast.walk(ast.parse(Path(self.qb).read_text(encoding="utf-8"))):
             if isinstance(c, ast.Call) and getattr(c.func, "id", "") == "event" and isinstance(c.args[0], ast.Constant):
                 said[c.args[0].value, any(k.arg is None and "tip_said" in ast.dump(k.value) for k in c.keywords)] += 1
-        self.assertEqual([(said[w, True], said[w, False]) for w in ("ended", "finished")], [(2, 0), (2, 0)])
+        self.assertEqual([(said[w, True], said[w, False]) for w in ("ended", "finished")], [(3, 0), (2, 0)])
 
 
 if __name__ == "__main__":

@@ -5531,12 +5531,37 @@ def login_stop_end(path, st, turn):
     return requeue_limit(path, st, turn["text"], why="login")
 
 
+def ran(path, st):
+    """The run at PATH was seen to take its prompt: its `confirmed` receipt, once, the record marked (attempts.py, S18 of
+    queue-root-cause). Never raises: a receipt not written costs the run nothing."""
+    try:
+        with record_lock(path):
+            cur = load(path)
+            # `claude -p` holds its prompt from its start; the watcher sees the other's as it comes
+            t = cur.get("started") if cur.get("mode") == "headless" else None
+            if cur.get("merge_for") and not cur.get("prompted"):   # a merge run: its build's launcher reads this mark
+                cur["prompted"] = st["prompted"] = int(t or time.time())
+                save(path, cur)
+            if not isinstance(cur.get("attempt"), dict):   # a landing, a probe, a run from before S18
+                return
+            if HERE not in sys.path:
+                sys.path.insert(0, HERE)   # cq: path-load the sibling, as the launcher's own readers do
+            import attempts
+            if attempts.confirm(cur, t):
+                st["attempt"] = cur["attempt"]   # first: where this save fails, the watcher's next one carries the mark
+                save(path, cur)
+    except Exception as e:  # noqa: BLE001  # cq: broad-except the watcher outlives a receipt it could not write
+        say("attempt receipt not written (%s: %s)" % (type(e).__name__, e))
+
+
 def coin_row(path, st, started):
     """The builder rotation's row of a coin run (buildercoin.py's), written here once the start is known: STARTED when
     the run turned busy, else at its never-started end (the start wait passed, or claude ended first), marked so —
     never at the start, where every run that then sat at a first-run dialog wrote a row as if it ran (coin-fixes,
     2026-11-05: agy-road's four Sonnet draws). Once a run: the record keeps `coin_row`. Never raises; a row that cannot
-    be written costs the row alone."""
+    be written costs the row alone. A known start is the run's receipt too, on every run (ran)."""
+    if started:
+        ran(path, st)
     try:
         with record_lock(path):   # the mark's read and save, as the record's other writers (record_lock); never the row's call
             cur = load(path)
@@ -6624,6 +6649,12 @@ if __name__ == "__main__":
         sys.exit(0)
     if verb == "stop-checks" and len(sys.argv) == 3:   # the headless road's end: its session's own checks (finish() here)
         stop_session_checks(load(sys.argv[2]))
+        sys.exit(0)
+    if verb == "ran" and len(sys.argv) == 3:   # the headless road's end: did its session take its prompt (ran)
+        st = load(sys.argv[2])
+        # `claude -p` exits 0 on an answer alone
+        if st.get("end_reason") == "exit 0" or replied(st["session"], st) or last_prompt(st["session"], st):
+            ran(sys.argv[2], st)
         sys.exit(0)
     if verb == "push" and len(sys.argv) == 3:   # the headless watchdog's push before its end (push_run)
         sys.exit(0 if push_run(load(sys.argv[2])) else 3)   # 3: not pushed; 1 stays a crash's

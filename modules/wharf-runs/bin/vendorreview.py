@@ -374,7 +374,7 @@ def refuse(cli, why):
 
 def review(wt, cli, out, base="origin/main", origin="", model=None, effort=None,
            on_pid=None, on_usage=None, timeout=7200, narrow=None, intent="", builder=None, role=None, intent_at=None,
-           session="", principal=False, launcher=None):
+           session="", principal=False, launcher=None, on_thread=None):
     """A review round. INTENT is the build's saved brief, which each review-side prompt carries (with_intent: cut to
     its CLI's cap); INTENT_AT is where it reads whole in WT (intent_source), for a brief that had to be cut. PRINCIPAL:
     the run's class is principal-worker, which a fix round's brief may not say (review-gate reads the brief alone)."""
@@ -396,7 +396,7 @@ def review(wt, cli, out, base="origin/main", origin="", model=None, effort=None,
         raise refuse(cli, why)
     with v.vendor_home(cli, wt) as home:
         return _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout, home, narrow, intent, role,
-                       intent_at=intent_at, session=session, principal=principal, launcher=launcher)
+                       intent_at=intent_at, session=session, principal=principal, launcher=launcher, on_thread=on_thread)
 
 
 def turn_topic(wt):
@@ -452,7 +452,7 @@ def read_prompt(role: str, base: str = "base", wt: str = ".", items: str = "", i
 
 
 def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout, home, narrow=None, intent="", role=None,
-            intent_at=None, session="", principal=False, launcher=None):
+            intent_at=None, session="", principal=False, launcher=None, on_thread=None):
     gate = v.common.tool("review-gate")
     if not gate:
         raise v.Refused("review-gate is absent")
@@ -495,7 +495,7 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
                    else (p.get(key) or {}).get("level") or effort)
         t0 = time.monotonic()
         result = v.role_turn(role, wt, prompt, review=True, origin=origin,
-                        on_pid=on_pid, on_usage=on_usage, timeout=timeout, home=home, effort=planned, launcher=launcher)
+                        on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout, home=home, effort=planned, launcher=launcher)
         secs = time.monotonic() - t0
         ran(efforts, key, planned, result)
         v.save(out / (key + ".role.json"), result["role"])
@@ -518,7 +518,7 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
                 first = text
                 t0 = time.monotonic()
                 again = v.role_turn(role, wt, turn_name(topic, "reformat") + REFORMAT + text, review=True, origin=origin, effort=effort,
-                               on_pid=on_pid, on_usage=on_usage, timeout=timeout, home=home, launcher=launcher)
+                               on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout, home=home, launcher=launcher)
                 secs = time.monotonic() - t0
                 ran(efforts, "reformat", effort, again)
                 v.save(out / "reformat.role.json", again["role"])
@@ -538,7 +538,7 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
                 t0 = time.monotonic()
                 again = v.turn(cli, wt, turn_name(topic, "reformat") + CODE_REFORMAT + text,
                                review=True, origin=origin, model=model, effort="high",
-                               on_pid=on_pid, on_usage=on_usage, timeout=timeout, home=home, launcher=launcher)
+                               on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout, home=home, launcher=launcher)
                 secs = time.monotonic() - t0
                 ran(efforts, "code_reformat", "high", again)
                 turns.append(turn_record("code-reformat", cli, model, "high", again, secs))
@@ -576,7 +576,7 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
                        ([("narrow round's scope", narrow.get("findings") or "")] if narrow else []))
         t0 = time.monotonic()
         result = v.role_turn(role, wt, prompt, review=True, origin=origin, effort=effort,
-                        on_pid=on_pid, on_usage=on_usage, timeout=timeout, home=home, launcher=launcher)
+                        on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout, home=home, launcher=launcher)
         secs = time.monotonic() - t0
         ran(efforts, "verifier", effort, result)
         v.save(out / "verifier.role.json", result["role"])

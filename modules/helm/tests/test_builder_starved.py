@@ -114,6 +114,7 @@ class BuilderStarved(unittest.TestCase):
         tree = ast.parse(source)
         state = self.row("neon-high", mode="vendor", turn_started_at=None, conversation=None)
         namespace = {"state": state, "state_lock": threading.RLock(), "save_state": lambda: None, "env": {},
+                     "attempts": SimpleNamespace(confirm=lambda st: None),
                      "a": SimpleNamespace(cli="antigravity"), "time": SimpleNamespace(time=lambda: self.recent),
                      "v": SimpleNamespace(codex=SimpleNamespace(_pstart=lambda _: "fixture"))}
         for name in ("pid", "turn_began", "build_pid", "thread"):

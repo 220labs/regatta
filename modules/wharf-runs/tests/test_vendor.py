@@ -2790,6 +2790,8 @@ if not what:
 runs = os.path.join(os.environ["HOME"], "Library/Logs/claude-weekly/run-seed-runs")
 os.makedirs(runs, exist_ok=True)
 rec = {"session": opts["--session-id"], "repo": top, "merge_for": os.environ.get("DISPATCH_MERGE_FOR")}
+if not os.environ.get("MERGE_UNPROMPTED"):   # dispatch-rc's mark (ran): its claude took the prompt
+    rec["prompted"] = 1700000000
 if os.environ.get("MERGE_RUN_CONFIG_DIR"):   # dispatch records the login it picked only when it is not the default
     rec["config_dir"] = os.environ["MERGE_RUN_CONFIG_DIR"]
 json.dump(rec, open(os.path.join(runs, "merge-%s.json" % opts["--session-id"]), "w"))
@@ -3650,10 +3652,14 @@ class VendorEndTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=T) as folder:
             root = Path(folder)
             record = root / "run.json"
+            import attempts   # beside vendorlib, on the path
             state = {"turns": 0, "conversation": None, "turn_started_at": None, "started": int(time.time())}
+            state.update(mode="vendor", session="proof", log=str(root / "day.log"),
+                         attempt=attempts.start(str(root), "/r/repo", "claude/laptop/start-proof", "vendor", env={}))
+            receipts = lambda: [json.loads(x)["event"] for x in (root / "attempts.jsonl").read_text().splitlines()]
             save = lambda: v.save(record, state)
             save()
-            ns = {"v": v, "state": state, "state_lock": threading.RLock(), "save_state": save,
+            ns = {"v": v, "state": state, "state_lock": threading.RLock(), "save_state": save, "attempts": attempts,
                   "a": SimpleNamespace(cli="codex", model="fixture", effort="high", origin=""), "wt": root,
                   "checkpoints": SimpleNamespace(during_turn=contextlib.nullcontext), "time": time,
                   "subprocess": subprocess, "deadline": time.monotonic() + 60, "remaining": lambda: 60,
@@ -3668,6 +3674,7 @@ class VendorEndTests(unittest.TestCase):
             save()
             self.assertEqual(state["turns"], 1)
             self.assertIsNone(json.loads(record.read_text())["turn_started_at"])
+            self.assertEqual(receipts(), ["attempt"], "a turn refused before its CLI confirms no run (queue-root-cause S18)")
             # the refusal stays the arm's `failed` in the end row (trim's tally); the null mark tells helm no turn began
             self.assertEqual(self.runner.end_row_started(state["turns"], "new"), "1")
 
@@ -3678,7 +3685,10 @@ class VendorEndTests(unittest.TestCase):
             with patch.object(v, "limits_gate", return_value={}), patch.object(v.codex, "_pstart", return_value="fixture"), \
                     patch.object(v, "turn", side_effect=launched):
                 ns["model_turn"]("build")
+                ns["model_turn"]("fix")
             self.assertIsNone(state["turn_pid"])
+            self.assertEqual(receipts(), ["attempt", "confirmed"], "once a run, however many turns")
+            self.assertGreater(json.loads(record.read_text())["attempt"]["confirmed"], 0)
             self.assertGreater(state["turn_started_at"], 0)
             self.assertEqual(self.runner.end_row_started(state["turn_started_at"], "new"), "1")
             bc = self.runner.v.buildercoin
@@ -8433,6 +8443,103 @@ sys.exit(m.main())
     def remedy(self, code, **env):
         return self.launch("--remedy", code, **dict({"MERGE_CALLS": str(self.root / "merge.calls")}, **env))
 
+    def faulty(self, code, **env):
+        """The remedy CODE, or a build where it is empty, with the fault ENV names met in the launcher's own process."""
+        driver = self.root / "faulty-mark.py"
+        driver.write_text('''import importlib.machinery, importlib.util, os, sys
+sys.path.insert(0, sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("fixture_faulty_mark", sys.argv[1] + "/run-vendor")
+spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+if os.environ.get("MARK_READ_FAILS"):   # the record does not read once, as the remedy saves its receipt's mark
+    ran, disk = m.remedy_ran, m.record_on_disk
+    def remedy_ran(*a):
+        m.record_on_disk = lambda _r: {}
+        try: ran(*a)
+        finally: m.record_on_disk = disk
+    m.remedy_ran = remedy_ran
+if os.environ.get("MARK_SAVE_FAILS"):   # the disk is full once, as the run saves its receipt's mark
+    real, left = m.v.save, [1]
+    def save(path, data):
+        a = data.get("attempt") if isinstance(data, dict) else None
+        if left and isinstance(a, dict) and a.get("confirmed"):
+            left.pop()
+            raise OSError(28, "No space left on device")
+        real(path, data)
+    m.v.save = save
+sys.argv = ["run-vendor"] + sys.argv[2:]
+sys.exit(m.main())
+''')
+        return cmd(sys.executable, driver, B, self.wt, "--cli", "codex", "--record", self.record,
+                   "--brief", self.brief, "--effort", "xhigh", *(["--remedy", code] if code else []),
+                   env=dict(os.environ, MERGE_CALLS=str(self.root / "merge.calls"), **env))
+
+    def receipts(self, run):
+        """RUN (launch or remedy) as dispatch wraps it (queue-root-cause S18): its try opened, then closed from the record."""
+        import attempts   # beside vendorlib, on the path
+        logs = Path(tempfile.mkdtemp(dir=self.root))
+        a = attempts.start(str(logs), str(self.repo), "claude/laptop/build", "vendor", env={})
+        self.record.write_text(json.dumps(dict(self.state(), mode="vendor", log=str(logs / "day.log"), attempt=a)))
+        r = run()
+        attempts.close(str(logs), a, str(self.record), wt=str(self.wt))
+        rows = [json.loads(x) for x in (logs / "attempts.jsonl").read_text().splitlines()]
+        return [x["event"] for x in rows] + [rows[-1].get("outcome"), rows[-1].get("gate")], r.stdout + r.stderr
+
+    def test_receipts_of_a_vendor_run_whose_merge_run_ran_and_of_one_that_started_none(self):
+        self.conflict_on_main()
+        got, out = self.receipts(lambda: self.launch(MERGE_STUB="fail"))
+        self.assertEqual(got, ["attempt", "confirmed", "ended", "held", "merge"], out)
+        self.record.write_text(json.dumps({"session": "second", "repo": str(self.repo), "topic": "build"}))
+        got, out = self.receipts(lambda: self.launch(MERGE_STUB="resolve"))   # the cap: one merge run a main tip
+        self.assertEqual(got, ["attempt", "failed", "refused", "merge"], out)
+
+    def test_receipts_of_a_remedy_that_ran_and_of_one_the_launcher_settled_itself(self):
+        self.claude_row()
+        self.conflict_on_main("g.py")
+        got, out = self.receipts(lambda: self.remedy("merge", MERGE_STUB="resolve"))
+        self.assertEqual(got, ["attempt", "confirmed", "ended", "remedied", None], out)
+        self.record.write_text(json.dumps({"session": "second", "repo": str(self.repo), "topic": "build"}))
+        got, out = self.receipts(lambda: self.remedy("merge", MERGE_STUB="resolve"))   # main is held already
+        self.assertEqual(got, ["attempt", "ended", "remedied", None], out)
+
+    def test_receipts_of_a_remedy_whose_judge_gave_no_result(self):
+        self.claude_row()
+        self.conflict_on_main("g.py")
+        got, out = self.receipts(lambda: self.remedy("merge", MERGE_STUB="resolve", MERGE_JUDGE="crash"))
+        self.assertEqual(got[:3], ["attempt", "confirmed", "ended"], "it ran, whatever its exit asks of the queue: " + out)
+
+    def test_receipts_of_a_remedy_whose_judge_gave_no_result_and_whose_mark_met_a_fault(self):
+        self.claude_row()
+        self.conflict_on_main("g.py")
+        for fault in ("MARK_SAVE_FAILS", "MARK_READ_FAILS"):
+            with self.subTest(fault=fault):
+                self.record.write_text(json.dumps({"session": fault, "repo": str(self.repo), "topic": "build"}))
+                (self.repo / ".git/claude/merge-runs.json").unlink(missing_ok=True)
+                got, out = self.receipts(lambda: self.faulty("merge", MERGE_STUB="resolve", MERGE_JUDGE="crash", **{fault: "1"}))
+                self.assertEqual(got[:3], ["attempt", "confirmed", "ended"], out)
+                self.assertEqual((self.state().get("session"), self.state().get("mode")), (fault, "vendor"), "its record is whole")
+
+    def test_a_remedy_outlives_a_failed_save_of_its_receipts_mark(self):
+        self.claude_row()
+        self.conflict_on_main("g.py")
+        got, out = self.receipts(lambda: self.faulty("merge", MERGE_STUB="resolve", MARK_SAVE_FAILS="1"))
+        self.assertEqual(got, ["attempt", "confirmed", "ended", "remedied", None], out)
+
+    def test_a_build_outlives_a_failed_save_of_its_receipts_mark(self):
+        self.conflict_on_main("g.py")
+        got, out = self.receipts(lambda: self.faulty("", MERGE_STUB="resolve", CLEAN_REVIEWS="1", MARK_SAVE_FAILS="1"))
+        self.assertEqual(got, ["attempt", "confirmed", "ended", "clean", None], out)
+
+    def test_receipts_of_a_merge_run_whose_session_never_took_its_prompt(self):
+        self.conflict_on_main()
+        got, out = self.receipts(lambda: self.launch(MERGE_STUB="fail", MERGE_UNPROMPTED="1"))
+        self.assertEqual(got[:2], ["attempt", "failed"], out)
+
+    def test_receipts_of_a_build(self):
+        got, out = self.receipts(lambda: self.launch(CLEAN_REVIEWS="1"))
+        self.assertEqual(got, ["attempt", "confirmed", "ended", "clean", None], out)
+
     def test_s3_remedies_switched_off_start_nothing(self):
         # every other remedy case runs the shipped launcher, its switch on; this one patches it off in its own process
         self.assertIs(v.common.load_source("remedy_flip_holdcode", B / "holdcode.py").REMEDY_READY, True)
@@ -12692,6 +12799,11 @@ First step description.
     def test_dispatch_retry_keeps_a_drawn_arm_through_its_second_fire(self):
         self.dispatch_failed_retry(drawn=True)
 
+    def last_receipt(self, log):
+        """The last receipt beside LOG (queue-root-cause S18): its event, outcome and gate."""
+        got = json.loads((Path(log).parent / "attempts.jsonl").read_text().splitlines()[-1])
+        return got["event"], got.get("outcome"), got.get("gate")
+
     def test_claimed_entry_whose_arm_is_dead_at_fire_goes_back_with_no_arm_and_no_strike(self):
         self.dead_at_fire()
 
@@ -12898,6 +13010,7 @@ First step description.
                 e = self.queued_entries(qhome)[0]
                 self.assertFalse([x for x in e["history"] if x.get("cls") in ("arm", "host")], json.dumps(e))
                 self.assertFalse(self.audit.exists(), "no vendor turn")
+                self.assertEqual(self.last_receipt(jlog), ("failed", "refused", "vendor-preflight"), text)
                 return
             if bad_config in ("rotation-unread", "odds"):
                 self.assertEqual(r.returncode, 1, text)
@@ -12964,6 +13077,7 @@ First step description.
                 self.assertEqual((e["env"].get("DISPATCH_ARM"), e.get("redraw_owed")), (dead, dead), json.dumps(e))
                 self.assertEqual(e["history"][-1]["code"], "arm-redrawn", json.dumps(e))
                 self.assertFalse([x for x in e["history"] if x.get("cls") in ("arm", "host")], json.dumps(e))
+                self.assertEqual(self.last_receipt(jlog), ("failed", "refused", "arm-redrawn"), text)
                 return
             self.assertIn("builder coin: %s is dead here (%s) — back to the fleet with no arm, today's builder"
                           % (dead, fence), text)
@@ -13079,7 +13193,7 @@ First step description.
                     out.append(e)
         return out
 
-    def s7_vendor_fire(self, rel="docs/x.md", pin=False, ledger=None):
+    def s7_vendor_fire(self, rel="docs/x.md", pin=False, ledger=None, **fire):
         """ask-resume-road S7's call 1 on a builder row: a claimed codex build of a branch whose doc holds an open D1,
         an answer for REL's D1 in the store, the claimed job fired as launchd would. (text, entries, store rows)."""
         import plistlib
@@ -13132,10 +13246,10 @@ First step description.
             self.assertTrue(jobs, r.stdout + r.stderr)
             job = plistlib.loads(jobs[-1].read_bytes())
             jenv = dict(env); jenv.update(job.get("EnvironmentVariables") or {})
-            jenv.update(DISPATCH_LAUNCHCTL=env["DISPATCH_LAUNCHCTL"])
+            jenv.update(DISPATCH_LAUNCHCTL=env["DISPATCH_LAUNCHCTL"], **fire)
             argv = [str(B / "dispatch") if x.endswith("/bin/dispatch") else x for x in job["ProgramArguments"]]
             r = cmd(*argv, env=jenv, timeout=300)
-            jlog = Path(jenv.get("DISPATCH_LOG") or self.log)
+            self.fired_log = jlog = Path(jenv.get("DISPATCH_LOG") or self.log)
             text = r.stdout + r.stderr + (jlog.read_text() if jlog.exists() else "")
             got = cmd(sys.executable, B / "dispatch-queue", "answers", "get", "--repo", self.repo, "--branch", "claude/laptop/build",
                       "--json", env=env, timeout=120)
@@ -13147,6 +13261,14 @@ First step description.
 
     def pending_here(self):
         return (Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude/pending-answers.jsonl").exists()
+
+    def test_receipts_of_a_claim_that_moved_while_its_job_waited(self):
+        q = self.root / "queue-moved"
+        q.write_text("import runpy, sys\nif sys.argv[1] == 'mine' and '--json' in sys.argv:\n    print('it is queued'); sys.exit(3)\n"
+                     "sys.argv[0] = %r\nrunpy.run_path(sys.argv[0], run_name='__main__')\n" % str(B / "dispatch-queue"))
+        text, entries, rows = self.s7_vendor_fire(rel="docs/gone.md", DISPATCH_QUEUE_BIN=str(q))
+        self.assertIn("is not this job's claim after its wait (it is queued); not running", text)
+        self.assertEqual(self.last_receipt(self.fired_log), ("failed", "refused", "claim-moved"), text)
 
     def test_s7_claimed_vendor_fire_with_an_answer_waiting_is_handed_back_to_claude(self):
         text, entries, rows = self.s7_vendor_fire()
@@ -14586,10 +14708,12 @@ state=gemini/'antigravity-cli/conversations'; state.mkdir(exist_ok=True)
 if '--conversation' in flags: assert (state/conv).is_file(), 'lost builder conversation'
 (state/conv).touch()
 def out(x): print(json.dumps(x),flush=True)
+if os.environ.get('EXIT_NO_INIT'): sys.exit(1)
 if os.environ.get('NO_INIT'): time.sleep(30); sys.exit(0)
 out({'event':'init','conversation_id':conv})
 line=sys.stdin.readline()
 if not line: sys.exit(1)
+if os.environ.get('HANG_AFTER_PROMPT'): open(os.environ['AUDIT']+'.prompted','w').close(); time.sleep(60); sys.exit(0)
 assert len(line.encode())<=65536, 'serialized message exceeded the byte guard'
 event=json.loads(line)
 assert event['event']=='user' and event['message']['role']=='user'
@@ -18725,6 +18849,47 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual((calls[0]['relay'],calls[0]['render_dir']),('',''))
         self.assertTrue(Path(calls[0]['tmpdir']).name.startswith('agy-tmp.'),'a temp folder of its own, Chrome or not')
         self.assertNotIn('KEEL_CHROME',calls[0]['prompt'])
+
+    def test_receipts_of_a_landing_review_say_whether_agy_was_sent_its_prompt(self):
+        import attempts
+        (self.wt / "f.py").write_text("other builder's change\n")
+        cmd("git", "-C", self.wt, "commit", "-qam", "builder work")
+        tip = cmd("git", "-C", self.wt, "rev-parse", "HEAD").stdout.strip()
+        self.brief.write_text("# build\n\n## Fix round 2026-12-18\n\nReview: landing antigravity %s\n\nReview it.\n" % tip)
+        cmd("git", "-C", self.wt, "commit", "-qam", "Review: landing round")
+        first = json.loads(self.record.read_text())
+        prompted, real, full = Path(str(self.audit) + ".prompted"), v.save, []
+
+        def stop():   # once the prompt came, never by a cap: that would time the launcher's start too
+            until = time.monotonic() + 240
+            while not prompted.exists():
+                if time.monotonic() > until:
+                    return
+                time.sleep(.05)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        def save(path, data):   # the disk is full once, as the review saves its receipt's mark
+            at = data.get("attempt") if isinstance(data, dict) else None
+            if full and isinstance(at, dict) and at.get("confirmed"):
+                raise OSError(full.pop(), "No space left on device")
+            real(path, data)
+
+        for env, want in (({"EXIT_NO_INIT": "1"}, ["attempt", "failed"]),
+                          ({"HANG_AFTER_PROMPT": "1"}, ["attempt", "confirmed", "ended"]),
+                          ({"FULL_DISK": "1"}, ["attempt", "confirmed", "ended", "clean"])):
+            with self.subTest(env=env):
+                if "HANG_AFTER_PROMPT" in env:
+                    threading.Thread(target=stop, daemon=True).start()
+                full[:] = [28] if "FULL_DISK" in env else []
+                logs = Path(tempfile.mkdtemp(dir=self.root))
+                a = attempts.start(str(logs), str(self.repo), "claude/laptop/build", "vendor", env={})
+                self.record.write_text(json.dumps(dict(first, mode="vendor", log=str(logs / "day.log"), attempt=a)))
+                with patch.object(v, "save", save):
+                    r = self.launch(CLEAN_REVIEWS="1", **env)
+                attempts.close(str(logs), a, str(self.record), wt=str(self.wt))
+                rows = [json.loads(x) for x in (logs / "attempts.jsonl").read_text().splitlines()]
+                self.assertEqual(([x["event"] for x in rows] + [rows[-1].get("outcome")])[:len(want)], want, r.stdout + r.stderr)
+                self.assertEqual(full, [])
 
     def test_no_init_is_bounded_and_reaps_the_cli(self):
         pids=[]
