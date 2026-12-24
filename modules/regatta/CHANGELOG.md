@@ -10,6 +10,7 @@
   worktree in a confidential scope's repo stopped `scopes write` at every session start.
 - `tests/classes.sh` holds a gated `libexec/<name>` tool to `autofinish_exclude` as it does a `bin/<name>` one
   (coding-scope S4: the overlay's installer).
+- `login_road.picked(…, notes=False)` passes `account pick --no-notes`: a plan that may start nothing logs no pick.
 - `common.role_host_heard(role, wait_s)`: `role_host` for a daily job. A missed run starts at a node's boot, where the role is
   closed until the registry's checkout has heard from origin: it fetches that checkout and asks again, for a bounded time.
 - issue-loop S35: `note(…, once=True)` posts nothing where the writer's newest note says that state already, and only

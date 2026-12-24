@@ -470,13 +470,16 @@ def builder_home(provider, label, row_home, home, owner_home=None):
     return native if asked == native else node_home(provider, label, home, occupied=[native])
 
 
-def picked(provider, repo, tool, cached=False, prefer=None):
-    """Metadata only from the common picker; None: no registry, or no enabled codex/antigravity row (the native home)."""
+def picked(provider, repo, tool, cached=False, prefer=None, notes=True):
+    """Metadata only from the common picker; None: no registry, or no enabled codex/antigravity row (the native home).
+    NOTES=False: a pick that may start nothing, so account logs no row for it."""
     args = [str(tool), "pick", "--provider", provider, "--repo", str(repo), "--json"]
     if cached:
         args.append("--cached")
     if prefer:
         args += ["--prefer", prefer]
+    if not notes:
+        args.append("--no-notes")
     reasons = ""
     try:
         r = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
