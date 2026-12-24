@@ -1635,6 +1635,91 @@ def imessage_units(
     return out
 
 
+class ImessageListed(NamedTuple):
+    """What `allow_imessage` answers: the name the chat's contact goes by, and whether this call added it."""
+
+    name: str
+    added: bool
+
+
+_RIG_MASKS = re.compile(r"\+?\d(?:[\s().\- ‐‑]*\d){6,}")  # imessage-rig's NUMBER_RUN: it shows no name holding one
+
+
+def _free_name(title: str, kind: str, rows: Sequence[object]) -> str:
+    """The title, or the first free of `<title> (2)`, `(3)`...; `Group (2)` or `Person (2)` on where comms takes
+    none of those as a name, or the rig would mask it: `Season 2024-25 (2)` holds seven digits. A closed contact's
+    name is taken too: once that one is mended, two of a name would close both."""
+    taken = {_name_key(r.get("name")) for r in rows if isinstance(r, dict)}
+    for base, first in ((title.strip(), 1), (kind.capitalize(), 2)):
+        for n in range(first, first + len(rows) + 1):
+            name = base if n == 1 else "%s (%d)" % (base, n)
+            if _bad_label_text(name) or _RIG_MASKS.search(name):
+                break
+            if _name_key(name) not in taken:
+                return name
+    raise Refused("refused: no free name for the chat's contact")
+
+
+def allow_imessage(
+    caller: Caller,
+    unit: str,
+    *,
+    key: object,
+    title: str,
+    config_dir: str | Path | None = None,
+    state_dir: str | Path | None = None,
+    projects_dir: str | Path | None = None,
+    home: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> ImessageListed:
+    """List one chat on the book, by its key: a new `confirm` contact in the file of `unit`, `public` or the
+    caller's own scope, named after `title`. A chat that list grants already is left as it is. Never merged into a
+    contact of the same name: a name says nothing about whose chat it is. In a scope a live shared contact's name is
+    taken as well, or the new one would stand before it for every channel; one with this key closes, so its is free.
+
+    Every list on the book is read again under the book's lock, and the written one read back. The refusals name no
+    scope, chat or key, and a chat another scope's book hides by now reads as a changed list. A list still old is not
+    read here: the rig judges those before it asks."""
+    if caller.kind not in ("open", "conf") or unit != (caller.scope if caller.confidential else PUBLIC):
+        raise Refused("refused: this caller cannot edit that chat list")
+    if not caller.attended:
+        raise Refused("refused: unattended: a chat is listed on the owner's word")
+    if not isinstance(key, str) or not (GROUP.fullmatch(key) or PERSON_KEY.fullmatch(key)):
+        raise Refused("refused: the chat has no key to list it by")
+    kind = "group" if GROUP.fullmatch(key) else "person"
+    file_scope = None if unit == PUBLIC else unit
+    roots: dict[str, Any] = {"config_dir": config_dir, "projects_dir": projects_dir, "home": home, "env": env}
+    hm, cfg, st_dir, pj = comms_state.resolve_roots(state_dir=state_dir, **roots)
+    at = {"raw_reg": caller.reg, "_paths": {"home": hm, "config": cfg, "state": st_dir, "projects": pj}}
+    with comms_state.file_lock(st_dir / "comms" / ".book.lock"):
+        units = imessage_units(caller.reg, **roots)
+        if unit not in units or units[unit].answer != comms_switch.BOOK or any(
+                u.answer == comms_switch.REFUSE for u in units.values()):
+            raise Refused("refused: that chat list is not on the book, or a list does not read")
+        if any(e.key in (None, key) for u in units.values() for e in u.entries if any(s != file_scope for s in e.hides)):
+            raise Refused("refused: the chat lists changed since they were read; run it again")
+        listed = next((e.name for e in units[unit].entries if e.grants and e.key == key), None)
+        if listed is not None:
+            return ImessageListed(listed, False)
+        held = load_book(reg=caller.reg, include_state=False, **roots)
+        # A scope's book closes a shared contact of its key whatever its switch record says, so the row would list nothing.
+        if file_scope is None and any(ch == IMESSAGE and _same_handle(ch, key, h) for _scope, ch, h in held["scope_handles"]):
+            raise Refused("refused: the chat lists changed since they were read; run it again")
+        path, anchor = comms_state._book_target_path(at, file_scope)
+        raw = comms_state._load_raw_book_for_edit(path, file_scope, anchor)
+        if not comms_switch.on_book(raw, IMESSAGE):
+            raise Refused("refused: the chat lists changed since they were read; run it again")
+        shared = [] if file_scope is None else [
+            c for c in held["contacts"] if c["_file"] is None and c["handles"].get(IMESSAGE) != key]
+        name = _free_name(title, kind, [*raw["contacts"], *shared])
+        raw["contacts"].append({"name": name, **({"kind": kind} if kind == "group" else {}), "scopes": [unit],
+                                "send": "confirm", "handles": {IMESSAGE: key}})
+        comms_state._save_raw_book(path, raw, file_scope, anchor, at)
+        if not any(e.grants and (e.key, e.name) == (key, name) for e in imessage_units(caller.reg, **roots)[unit].entries):
+            raise Refused("refused: the contact was written, and does not list the chat as the book reads back")
+    return ImessageListed(name, True)
+
+
 # ---------------------------------------------------------------- R13: is the sender who the From line says
 
 

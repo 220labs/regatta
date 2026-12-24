@@ -6,6 +6,7 @@ import hashlib
 import json
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -247,6 +248,120 @@ def unit_cases(c: Any, root: Path) -> None:
                 c.imessage_units(shared, config_dir=root / "units" / "other")["acme"].answer, "refuse")
 
 
+def allow_cases(c: Any, root: Path) -> None:
+    """`allow_imessage`: one contact by its key, in the caller's own list, under a name of its own."""
+    cfg, state, anchor = root / "allow" / "config", root / "allow" / "state", root / "allow" / "acme"
+    suite.init_repo(anchor)
+    reg = {"repos": {}, "scopes": {"acme": {"repos": [str(anchor)], "confidential": True}}}
+    files = {"public": cfg / c.BOOK_REL, "acme": anchor / c.SCOPE_BOOK_REL}
+    for path in files.values():
+        path.parent.mkdir(parents=True)
+    me, inside = (c.Caller(word, attended=True, reg=reg) for word in ("open:", "conf:acme"))
+    k1, k2, g1, g2 = person("+1" + "5550000003"), person(MAIL_A), "group:" + "ab12" * 3, "group:" + "0" * 12
+
+    def put(unit: str, rows: list[Any], source: str = "book") -> None:
+        files[unit].write_text(json.dumps({**book(rows, unit), "switched": {"imessage": {"v": 1, "source": source}}, **(
+            {"accounts": [{"id": "messages", "rig": "imessage", "scopes": ["public"]}]} if unit == "public" else {})}))
+        files[unit].chmod(0o600)
+
+    def rows(unit: str = "public") -> list[Any]:
+        return list(json.loads(files[unit].read_text())["contacts"])
+
+    def ask(key: object, title: str = "Harbour", caller: Any = me, unit: str = "public") -> tuple[Any, ...]:
+        try:
+            return tuple(c.allow_imessage(caller, unit, key=key, title=title, config_dir=cfg, state_dir=state))
+        except c.Refused as e:
+            return (str(e),)
+
+    jane = contact("Jane Example", {"mail": MAIL_A})
+    put("public", [jane])
+    put("acme", [])
+    top = {k: v for k, v in json.loads(files["public"].read_text()).items() if k != "contacts"}
+    suite.check("A1 a group and a person are added", [ask(g1), ask(k1, " Sam Sample ")], [("Harbour", True), ("Sam Sample", True)])
+    new = [contact("Harbour", {"imessage": g1}, send="confirm", kind="group"), contact("Sam Sample", {"imessage": k1}, send="confirm")]
+    suite.check("A1 as confirm contacts, by key, the rest of the file as it was",
+                (rows(), {k: v for k, v in json.loads(files["public"].read_text()).items() if k != "contacts"}), ([jane, *new], top))
+    kept = files["public"].read_bytes()
+    suite.check("A2 a second allow says it is listed, whatever the title, and writes nothing",
+                (ask(g1), ask(k1, "Someone Else"), files["public"].read_bytes() == kept), (("Harbour", False), ("Sam Sample", False), True))
+    suite.check("A3 a taken name is numbered, in any case, and joins no contact", [ask(g2, "HARBOUR"), ask(k2, "Jane Example")],
+                [("HARBOUR (2)", True), ("Jane Example (2)", True)])
+    suite.check("A3 the contact of that name keeps its one handle", rows()[0], jane)
+
+    closed = [contact("Harbour", {"imessage": "Harbour"}, ("nowhere",)), contact("harbour (2)", {}), "no object"]
+    put("public", closed)
+    suite.check("A4 a closed contact's name is taken too", ask(g1), ("Harbour (3)", True))
+    put("public", [])
+    titles = ["Harbour @ 7", "Bo\u202eat", suite.PH, "Two\nlines", "", "Unit 555 000"]
+    suite.check("A5 a title comms refuses as a name gets one it takes",
+                [ask("group:%012x" % n, t) for n, t in enumerate(titles)] + [ask(k1, "Sam @ work")],
+                [("Group (%d)" % n, True) for n in range(2, 7)] + [("Unit 555 000", True), ("Person (2)", True)])
+    suite.check("A5 and so does one whose number would make it a phone number", ask(g1, "Unit 555 000"), ("Group (7)", True))
+    suite.check("A5 or one the rig would mask", [ask("group:%012x" % n, t) for n, t in (
+        (20, "Season 2024-25"), (21, "Season 2024-25"), (22, "Unit 12345"), (23, "Unit 12345"))],
+        [("Season 2024-25", True), ("Group (8)", True), ("Unit 12345", True), ("Unit 12345 (2)", True)])
+    keys = [person("+1555%07d" % n) for n in range(8)]
+    put("public", [])
+    with ThreadPoolExecutor(4) as pool:
+        got = list(pool.map(ask, keys))
+    suite.check("A6 eight at once: every one is kept, each under its own name",
+                (sorted(got), sorted(r["handles"]["imessage"] for r in rows())),
+                (sorted([("Harbour", True)] + [("Harbour (%d)" % n, True) for n in range(2, 9)]), sorted(keys)))
+
+    put("public", [contact("Sam Sample", {"imessage": k1})])
+    suite.check("A7 a scope lists a chat in its own book", (ask(k1, "Sam Sample", inside, "acme"), rows("acme"), len(rows())),
+                (("Sam Sample", True), [contact("Sam Sample", {"imessage": k1}, ("acme",), send="confirm")], 1))
+    suite.check("A7 kept 0600 and out of git", (files["acme"].stat().st_mode & 0o777,
+                "/.regatta/comms.json" in (anchor / ".git" / "info" / "exclude").read_text()), (0o600, True))
+    moved = "refused: the chat lists changed since they were read; run it again"
+    suite.check("A8 a chat a scope lists by now is not listed outside, nor is its scope told", ask(k1), (moved,))
+    put("acme", [contact("Sam", {"imessage": "Sam"}, ("acme",))])
+    suite.check("A8 nor any, beside a scope's entry with no key", (ask(g1), ask(g1, "Harbour", inside, "acme")), ((moved,), ("Harbour", True)))
+    for source in ("legacy", None):
+        put("acme", [contact("Harbour", {"imessage": g1}, ("acme",), kind="group")], source or "book")
+        if source is None:
+            files["acme"].write_text(json.dumps({k: v for k, v in json.loads(files["acme"].read_text()).items() if k != "switched"}))
+        kept = files["public"].read_bytes()
+        suite.check("A8 nor one a scope's book holds while its list is off the book (%s), and nothing is written" % (source or "no record"),
+                    (ask(g1), ask(g1), files["public"].read_bytes() == kept), ((moved,), (moved,), True))
+    put("public", [contact("Jane Example", {"mail": MAIL_A, "imessage": k2})])
+    put("acme", [contact("Jane", {"mail": MAIL_A}, ("acme",))])
+    suite.check("A9 a contact another book closes lists nothing: the chat gets one of its own", ask(k2, "Jane Example"), ("Jane Example (2)", True))
+
+    put("public", [jane, contact("Sam Sample", {"imessage": k1, "mail": suite.em("sam", "two.example")})])
+    put("acme", [])
+    suite.check("A9 in a scope a shared contact's name is taken, its own chat's aside",
+                (ask(k2, "Jane Example", inside, "acme"), ask(k1, "Sam Sample", inside, "acme")), (("Jane Example (2)", True), ("Sam Sample", True)))
+
+    put("acme", [])
+    kept = files["public"].read_bytes() + files["acme"].read_bytes()
+    no = "refused: this caller cannot edit that chat list"
+    away, off = (c.Caller(w, attended=False, reg=reg) for w in ("open:", "conf:acme"))
+    mixed, torn = (c.Caller(w, attended=True, reg=reg) for w in ("mixed:", "torn:"))
+    suite.check("A10 only an attended caller, and only its own list",
+                [ask(g1, "X", who, unit)[0] for who, unit in ((mixed, "public"), (torn, "public"), (me, "acme"), (inside, "public"),
+                                                             (inside, "beta"), (away, "public"), (off, "acme"))],
+                [no] * 5 + ["refused: unattended: a chat is listed on the owner's word"] * 2)
+    suite.check("A11 only a key is written", {ask(x)[0] for x in (None, 7, "", "Sam Sample", suite.PH, MAIL_A, g1.upper(), k1 + "0", k1 + "\n")},
+                {"refused: the chat has no key to list it by"})
+    suite.check("A11 and no refusal wrote a file", files["public"].read_bytes() + files["acme"].read_bytes() == kept, True)
+    word = "refused: that chat list is not on the book, or a list does not read"
+    put("acme", [], "legacy")
+    suite.check("A12 a list moved back is not edited", ask(g1, "Harbour", inside, "acme"), (word,))
+    files["acme"].write_text("{")
+    suite.check("A12 nor one beside a scope's book that does not read", ask(g1), (word,))
+    put("acme", [])
+    put("public", [], "gone")
+    kept = files["acme"].read_bytes()
+    suite.check("A12 nor a scope's own beside a public list that refuses", (ask(g1, "Harbour", inside, "acme"),
+                files["acme"].read_bytes() == kept), ((word,), True))
+    put("public", [])
+    with patch.object(c.comms_state, "_load_raw_book_for_edit", lambda *a: {**book([]), "switched": {}}):
+        suite.check("A12 nor one switched back as it was opened", ask(g1), (moved,))
+    with patch.object(c.comms_state, "_save_raw_book", lambda *a, **k: None):
+        suite.check("A13 a write that does not read back refuses", "reads back" in ask(g1)[0], True)
+
+
 def run_tests(root: Path) -> None:
     suite.own_config.own(root, "modules/comms/tests/check.sh")
     sys.path.insert(0, str(suite.MOD / "lib"))
@@ -254,6 +369,7 @@ def run_tests(root: Path) -> None:
     for cases in (key_cases, shape_cases, entry_cases, refusal_cases, loader_cases):
         cases(c)
     unit_cases(c, root)
+    allow_cases(c, root)
 
 
 if __name__ == "__main__":

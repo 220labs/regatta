@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `allow` on the contact book (imessage-book-split S5): on a list that is on the book, `allow` lists the chat by its key, by `#N` or
+  by a title only one visible unlisted chat has, under a name of its own (`Harbour (2)` where one is taken), so a person who
+  shares a name can be listed. It needs a session that says it is attended, or a terminal. `disallow` still refuses there, and
+  an old list is edited as before.
+
 - The view (imessage-book-split S4): `chats` and `read` ask `comms` where each list is. One on the contact book lists and
   hides a chat by its key alone, hides the other chats of the same Contacts card too, and shows its contact's name; one that
   cannot be read there refuses, and its old file never stands in. `allow` and `disallow` refuse a list on the book for now.

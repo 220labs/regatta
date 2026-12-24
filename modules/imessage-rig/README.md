@@ -42,7 +42,14 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
   closes iMessage to outside callers, all but the chat with yourself. With the shared list on the book, a scope
   still on its old list hides a group by its id, and any other entry of its closes in the same way. A list
   there that does not read, or a shared one without exactly one valid public iMessage account, refuses every
-  verb but `check`. `allow` and `disallow` do not edit a list on the book yet.
+  verb but `check`.
+- **`allow` on the contact book** lists a chat by its key, through `comms`'s `allow_imessage`: `#N`, or a title only
+  one visible unlisted chat has. The contact goes by the chat's title, `Harbour (2)` where that name is taken, or
+  `Group (2)` where `comms` takes no such name or its digits would be masked, and the line it prints says so. A person who shares a name, or a
+  listed person's second address, can be listed by `#N`. In a scope, `allow` of a chat that a shared contact lists closes that
+  shared contact, its mail and other handles too: the scope's book stands. Here an attended caller is one `comms` calls attended: a
+  session that says it is, or a terminal. While the shared list is on the book, `allow` in a scope still on its old
+  list refuses and names the migration. `disallow` does not edit a list on the book yet.
 - **Scopes and lists**, for a list not on the book:
   - `self` (a 1:1 chat whose sole participant is one of your own addresses) is built in and `public`;
     `read --chat self` reads every such chat, merged by time.

@@ -989,6 +989,11 @@ def _proposals_in_dir(pdir: Path) -> tuple[list[dict[str, Any]], bool]:
     return out, len(out) == len(data["proposals"])
 
 
+def _proposal_waits(row: Mapping[str, Any]) -> bool:
+    """Whether a proposal still waits for the owner: one for iMessage, recorded before `accept` refused them, does not."""
+    return row.get("status") == "waiting" and row.get("channel") != CHANNEL["imessage"]
+
+
 def _refresh_card_locked(cdir: Path, acct: Mapping[str, Any], *, cur: dt.datetime) -> dict[str, Any]:
     d_rows, d_ok = read_jsonl(cdir / "drafts.jsonl")
     if not d_ok:
@@ -997,7 +1002,7 @@ def _refresh_card_locked(cdir: Path, acct: Mapping[str, Any], *, cur: dt.datetim
     p_rows, p_ok = _proposals_in_dir(cdir)
     if not p_ok:
         raise Refused("refused: proposals.json does not read cleanly")
-    waiting_props = [r for r in p_rows if r.get("status") == "waiting"]
+    waiting_props = [r for r in p_rows if _proposal_waits(r)]
     valid_times = [t for t in (parse_iso_utc(r.get("created_at")) for r in waiting_drafts) if t is not None]
     oldest = min(valid_times) if valid_times else None
     card = {
@@ -1375,6 +1380,12 @@ def validate_contact_name(name: str) -> str:
     return name.strip()
 
 
+def refuse_typed_imessage(channel: str) -> None:
+    """An iMessage contact holds a chat's key, which imessage-rig makes from its store: no typed name enters as one."""
+    if channel == CHANNEL["imessage"]:
+        raise Refused("refused: an iMessage chat is listed with `imessage-rig allow`, never by a typed name")
+
+
 def _validate_contact_input(name: str, channel: str, handle: str, kind: str = "person") -> tuple[str, str]:
     clean_name = validate_contact_name(name)
     if channel not in CHANNELS:
@@ -1416,6 +1427,7 @@ def record_proposal(
     the same group again under the same name returns the waiting row."""
     if caller.kind == "mixed":
         raise Refused("read only")
+    refuse_typed_imessage(channel)
     if kind == "group" and not caller.attended:
         raise Refused("refused: unattended: a group is proposed on the owner's word")
     clean_name, clean_handle = _validate_contact_input(name, channel, handle, kind)
@@ -1520,7 +1532,7 @@ def list_proposals(
         if not ok:
             raise Refused("refused: proposals.json does not read cleanly")
         for r in rows:
-            if r.get("status") != "waiting":
+            if not _proposal_waits(r):
                 continue
             fscope = r.get("file_scope")
             if fscope is not None and not (caller.confidential and caller.scope == fscope):
@@ -1644,6 +1656,7 @@ def add_contact(
 ) -> dict[str, Any]:
     if caller.kind == "mixed":
         raise Refused("read only")
+    refuse_typed_imessage(channel)
     if not caller.attended:
         raise Refused("refused: unattended: propose it")
     if channel == MAIL and not caller.terminal:

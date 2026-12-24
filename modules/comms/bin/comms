@@ -10,6 +10,7 @@
   comms contact remove NAME [--channel C]
   comms contact propose NAME --channel C [--account ID] [--scope public|own|<open>]
   comms contact accept ID
+                                                  add, propose and accept refuse imessage: `imessage-rig allow` lists a chat
   comms drafts [--json]                           waiting drafts per visible account
   comms sends --report [--days N] [--json]        send outcomes and reply-call cost per visible account
   comms migrate --check|--apply                   preview migration, or apply at the owner's terminal
@@ -154,6 +155,7 @@ def cmd_contact_add(a: argparse.Namespace) -> int:
     caller, book = _open_book()
     if caller.kind == "mixed":
         raise commslib.Refused("read only")
+    commslib.comms_state.refuse_typed_imessage(a.channel)
     if not caller.attended:
         raise commslib.Refused("refused: unattended: propose it")
     if a.channel == commslib.MAIL:
@@ -214,6 +216,7 @@ def cmd_contact_accept(a: argparse.Namespace) -> int:
     prop, pdir, acct = commslib.find_proposal(book, caller, a.id)
     if caller.confidential and prop.get("file_scope") is None:
         raise commslib.Refused("read only")
+    commslib.comms_state.refuse_typed_imessage(str(prop["channel"]))
     tier = "own" if prop.get("file_scope") else ",".join(prop.get("scopes") or [commslib.PUBLIC])
     print("id:      %s" % prop["id"])
     print("name:    %s" % _clean_out(str(prop["name"])))

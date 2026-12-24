@@ -96,7 +96,7 @@ class World:
                      **{s: self.repo[s] / ".regatta" / "comms.json" for s in ("acme", "beta")}}
         for path in (self.old["public"], self.book["public"]):
             path.parent.mkdir(parents=True)
-        self.env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "TZ": "UTC", "PYTHONUTF8": "1",
+        self.env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "TZ": "UTC", "PYTHONUTF8": "1", "CLAUDE_CODE_SESSION_ATTENDED": "1",
                     "PYTHONPYCACHEPREFIX": str(root / "pycache"), "REGATTA_CONFIG": str(self.config), "GIT_CONFIG_GLOBAL": str(gitcfg),
                     "REGATTA_STATE": str(root / "state"), "CLAUDE_REPOS_JSON": str(self.registry),
                     "IMESSAGE_RIG_DB": str(root / "chat.db"), "IMESSAGE_RIG_BOOKS": str(root / "books"),
@@ -136,8 +136,8 @@ class World:
                 self.put_book(unit, BOOK[unit])
                 self.old[unit].write_text('{"chats": "torn"}')
 
-    def run(self, caller: str, *args: str) -> tuple[int, str, str]:
-        env = {**self.env, **({"CLAUDE_CODE_SESSION_ID": caller} if caller in ("mixed", "both") else {})}
+    def run(self, caller: str, *args: str, **more: str) -> tuple[int, str, str]:
+        env = {**self.env, **({"CLAUDE_CODE_SESSION_ID": caller} if caller in ("mixed", "both") else {}), **more}
         cwd = self.repo[{"mixed": "open", "both": "acme"}.get(caller, caller)]
         r = subprocess.run([sys.executable, str(suite.TOOL), *args], capture_output=True, encoding="utf-8", env=env,
                            cwd=cwd, timeout=60, stdin=subprocess.DEVNULL)
@@ -360,6 +360,111 @@ def edit_cases(w: World) -> None:
                 [0, 0, 0])
 
 
+def allow_cases(w: World) -> None:
+    """`allow` on the book: the chat meant, by its key, in the caller's own list, under a free name."""
+    def said(caller: str, *refs: str, **more: str) -> list[tuple[int, str]]:
+        got = [w.run(caller, "allow", ref, **more) for ref in refs]
+        return [(rc, (out + err).strip()) for rc, out, err in got]
+
+    def names(caller: str) -> dict[int, str]:
+        return {c["id"]: c["name"] for c in json.loads(w.run(caller, "chats", "--json", "--limit", "99")[1])}
+
+    def titled(rowid: int, title: str) -> None:
+        with sqlite3.connect(w.root / "chat.db") as c:
+            c.execute("update chat set display_name = ? where ROWID = ?", (title, rowid))
+        c.close()
+
+    def handle(rowid: int, text: str) -> None:
+        with sqlite3.connect(w.root / "chat.db") as c:
+            c.execute("update handle set id = ? where ROWID = ?", (text, rowid))
+        c.close()
+
+    w.put("public", "acme")
+    with saved(w):
+        suite.check("by title, by number, then once more", said("open", "Unlisted Friend", "#9", "unlisted friend", "#6", "#%d" % HARBOUR_1),
+                    [(0, "allowed Unlisted Friend (person) in public"), *[(0, "already listed in public: Unlisted Friend (person)")] * 2,
+                     (0, "allowed Yara Example (person) in public"), (0, "allowed Harbour (group) in public")])
+        rows = [{"kind": "person", **r} for r in json.loads(w.book["public"].read_text())["contacts"][3:]]
+        suite.check("they are contacts by key, sent to on a yes", rows, [
+            contact("Unlisted Friend", "public", person_key(suite.UNLISTED_MAIL), send="confirm"),
+            contact("Yara Example", "public", person_key(suite.YARA_PHONE), send="confirm"),
+            contact("Harbour", "public", group_key("grp_harbour_%d" % HARBOUR_1), send="confirm")])
+        suite.check("and listed for every caller", [{n: (s or {}).get(n) for n in (9, 6, HARBOUR_1, HARBOUR_2)} for s in w.all_seen().values()],
+                    [{9: "public", 6: "public", HARBOUR_1: "public", HARBOUR_2: "unlisted"}] * 5)
+        suite.check("inside, allow writes acme's book, which hides the chat outside",
+                    (said("acme", "#9", "NatEight Card", "#%d" % HARBOUR_2),
+                     [[(s or {}).get(n) for n in (9, 10, HARBOUR_2)] for s in (w.seen("acme"), w.seen("open"))]),
+                    ([(0, "allowed Unlisted Friend (person) in acme"), (0, "allowed NatEight Card (person) in acme"),
+                      (0, "allowed Harbour (group) in acme as Harbour (2)")], [["own"] * 3, [None] * 3]))
+        miss, *hidden = said("open", "#999", "#10", "#%d" % HARBOUR_2, "#4")
+        suite.check("outside, a chat acme lists reads as missing", [(rc, re.sub(r"#\d+", "#999", t)) for rc, t in hidden], [miss] * 3)
+
+    w.put("public", "acme")
+    rc, text = said("open", "Harbour")[0]
+    suite.check("a title two unlisted chats have refuses with both numbers", (rc, "#64" in text, "#65" in text), (2, True, True))
+    suite.check("each gets its own name, and a third allow is none", said("open", "#%d" % HARBOUR_2, "Harbour", "Harbour", "Harbour (2)"),
+                [(0, "allowed Harbour (group) in public"), (0, "allowed Harbour (group) in public as Harbour (2)"),
+                 (0, "already listed in public: Harbour (group)"), (0, "already listed in public: Harbour (2) (group)")])
+    suite.check("the names tell them apart", (names("open")[HARBOUR_1], names("open")[HARBOUR_2],
+                w.run("open", "read", "--chat", "Harbour (2)")[1].split(" (group")[0]), ("Harbour (2)", "Harbour", "== #64 Harbour (2)"))
+    suite.check("a title listed once and unlisted once is the unlisted one", said("open", "Climbing"),
+                [(0, "allowed Climbing (group) in public as Climbing (2)")])
+    suite.check("one twin by its number, and the other stays unlisted", (said("open", "#17"), (w.seen("open") or {}).get(18)),
+                ([(0, "allowed Twin (person) in public")], "unlisted"))
+    suite.check("a second address by its number", (said("open", "#62"), names("open")[2]),
+                ([(0, "allowed Jane Example (person) in public as Jane Example (2)")], "Jane Example"))
+    w.put("public", "acme")
+    titled(HARBOUR_2, "HARBOUR")
+    suite.check("the title as typed goes before another case of it: the second allow opens nothing",
+                (said("open", "Harbour", "Harbour"), (w.seen("open") or {}).get(HARBOUR_2)),
+                ([(0, "allowed Harbour (group) in public"), (0, "already listed in public: Harbour (group)")], "unlisted"))
+    titled(HARBOUR_2, "Harbour @ 7")
+    titled(16, "Plumber 555 000 0002")
+    suite.check("a title comms refuses as a name gets one it takes; a number in one stays masked",
+                (said("open", "Harbour @ 7", "Harbour @ 7", "#16"), names("open")[HARBOUR_2]),
+                ([(0, "allowed Harbour @ 7 (group) in public as Group (2)"), (0, "already listed in public: Group (2) (group)"),
+                  (0, "allowed Plumber (number hidden) (group) in public")], "Group (2)"))
+    for title, name in (("Season 2024-25", "Group (2)"), ("Har\u2028bour", "Har bour (2)")):
+        w.put("public", "acme")
+        titled(HARBOUR_1, title)
+        titled(HARBOUR_2, title)
+        second = said("open", "#%d" % HARBOUR_1, "#%d" % HARBOUR_2)[1]
+        suite.check("the name allow prints is the one chats shows and read takes, on one line",
+                    (second, names("open")[HARBOUR_2].replace("\u2028", " "), w.run("open", "read", "--chat", names("open")[HARBOUR_2])[1][:6]),
+                    ((0, "allowed %s (group) in public as %s" % (title.replace("\u2028", " "), name)), name, "== #65"))
+    titled(HARBOUR_1, "Harbour")
+    titled(HARBOUR_2, "Harbour")
+    titled(16, "Climbing")
+
+    w.put("public", "acme")
+    mail = contact("Jane Example", "public", person_key(suite.JANE_PHONE))
+    mail["handles"]["mail"] = JANE_MAIL
+    w.put_book("public", [mail])
+    w.put_book("acme", [{"name": "Jane at work", "kind": "person", "scopes": ["acme"], "handles": {"mail": JANE_MAIL}}])
+    suite.check("a chat whose contact acme's book closes is not called listed: it gets a contact of its own",
+                (said("open", "#2"), (w.seen("open") or {}).get(2)),
+                ([(0, "allowed Jane Example (person) in public as Jane Example (2)")], "public"))
+
+    w.put("public", "acme")
+    biz = "biz desk" + suite.AT + suite.DOMAIN  # a sender on Yara's card whose handle makes no key
+    with sqlite3.connect(w.root / "books" / "AddressBook-v22.abcddb") as b:
+        b.execute("insert into ZABCDEMAILADDRESS values (3, ?)", (biz,))
+    b.close()
+    handle(4, biz)
+    kept = {unit: path.read_bytes() for unit, path in w.book.items() if path.exists()}
+    refused = [("open", ("#1",), {}), ("open", ("self",), {}), ("open", ("#14",), {}), ("open", ("#15",), {}), ("open", ("#13",), {}), ("open", ("#6",), {}),
+               ("open", ("#9", "--scope", "own"), {}), ("acme", ("#9", "--scope", "public"), {}), ("mixed", ("#9",), {}), ("both", ("#9",), {}),
+               ("open", ("#9",), {"CLAUDE_UNATTENDED": "1"}), ("open", ("#9",), {"CLAUDE_CODE_SESSION_ATTENDED": "0"})]
+    got = [w.run(caller, "allow", *args, **more) for caller, args, more in refused]
+    suite.check("a named chat with no key says so", "#6 has no chat identifier" in got[5][2], True)
+    suite.check("yourself, an unnamed chat, a chat with no key, another list, a mixed or unattended caller: refused", [r[0] for r in got], [2] * len(refused))
+    handle(4, suite.YARA_PHONE)
+    suite.check("and no book was written", {unit: path.read_bytes() for unit, path in w.book.items() if path.exists()}, kept)
+    w.put_book("acme", [contact("Sam Sample", "acme", "Sam Sample")])
+    suite.check("closed by a keyless entry of acme's: outside nothing is listed", [(rc, "closed to this caller" in t) for rc, t in said("open", "#9")],
+                [(2, True)])
+
+
 @contextlib.contextmanager
 def saved(w: World) -> Iterator[dict[str, str]]:
     before = {unit: path.read_text() for unit, path in w.old.items()}
@@ -401,8 +506,8 @@ def refusal_cases(w: World) -> None:
 
     w.put("public", "acme")
     with saved(w):
-        got = [w.run(caller, verb, "#9") for caller in ("open", "acme") for verb in ("allow", "disallow")]
-        suite.check("a list on the book is not edited", [(rc, "contact book" in err) for rc, _, err in got], [(2, True)] * 4)
+        got = [w.run(caller, "disallow", "#2") for caller in ("open", "acme")]
+        suite.check("no entry goes from a list on the book yet", [(rc, "contact book" in err) for rc, _, err in got], [(2, True)] * 2)
     w.put("public")
     rc, _, err = w.run("acme", "allow", "#9")
     suite.check("an old list beside a public one on the book takes no new entry", (rc, "comms migrate --rig imessage" in err), (2, True))
@@ -434,7 +539,7 @@ def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="imessage-view-")).resolve()
     try:
         w = World(root)
-        for cases in (mix_cases, key_cases, old_list_cases, name_cases, sender_cases, edit_cases, refusal_cases, never_switched_cases):
+        for cases in (mix_cases, key_cases, old_list_cases, name_cases, sender_cases, edit_cases, allow_cases, refusal_cases, never_switched_cases):
             cases(w)
         said = "".join(w.said)
         found = [x for x in (*(r["handles"]["imessage"] for rows in BOOK.values() for r in rows), SAM_MAIL, suite.SAM_PHONE)

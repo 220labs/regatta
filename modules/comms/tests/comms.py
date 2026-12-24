@@ -2320,11 +2320,11 @@ def _run_s13_drafts_contacts_and_r10(
         b2, unatt_c, name="New Lead", channel="mail", handle=em("lead", "partner.example"),
         display="New Lead", account_id="acct-pub",
     )
-    rc_pr_m, _, _ = run_cli(["contact", "propose", "Msg Pal", "--channel", "imessage"], cwd=lhm, extra_env=unatt_env)
+    rc_pr_m, _, _ = run_cli(["contact", "propose", "Msg Pal", "--channel", "telegram"], cwd=lhm, extra_env=unatt_env)
     _, out_props, _ = run_cli(["contacts", "--proposed", "--json"], cwd=lhm, extra_env=unatt_env)
     props_list = json.loads(out_props)
     rc_add_no_tty, _, _ = run_cli(["contact", "add", "Typed Mail", "--channel", "mail"], cwd=lhm, extra_env=att_env)
-    rc_add_msg, _, _ = run_cli(["contact", "add", "Chat Friend", "--channel", "imessage"], cwd=lhm, extra_env=att_env)
+    rc_add_msg, _, _ = run_cli(["contact", "add", "Chat Friend", "--channel", "telegram"], cwd=lhm, extra_env=att_env)
     rc_set_no_tty, _, _ = run_cli(["contact", "set", "Chat Friend", "--send", "auto"], cwd=lhm, extra_env=att_env)
     rc_acc_no_tty, _, _ = run_cli(["contact", "accept", prop_mail["id"]], cwd=lhm, extra_env=att_env)
     rc_pty_add, _, _ = _run_pty_cli(["contact", "add", "Mail Friend", "--channel", "mail"], lhm, senv, [em("mf", "pub.example")])
@@ -2337,8 +2337,8 @@ def _run_s13_drafts_contacts_and_r10(
     sh_raw["contacts"].append({"name": "No Send Entry", "scopes": ["public"], "handles": {"mail": em("ns", "pub.example")}})
     sh_raw["contacts"].append({"name": "Group Entry", "kind": "group", "scopes": ["public"], "handles": {"imessage": "group:0123456789ab"}})
     (lcfg / "comms" / "book.json").write_text(json.dumps(sh_raw, indent=2), encoding="utf-8")
-    rc_ns_add, out_ns_add, _ = run_cli(["contact", "add", "No Send Entry", "--channel", "imessage"], cwd=lhm, extra_env=att_env)
-    rc_auto_add, out_auto_add, _ = run_cli(["contact", "add", "Auto Pal", "--channel", "imessage"], cwd=lhm, extra_env=att_env)
+    rc_ns_add, out_ns_add, _ = run_cli(["contact", "add", "No Send Entry", "--channel", "telegram"], cwd=lhm, extra_env=att_env)
+    rc_auto_add, out_auto_add, _ = run_cli(["contact", "add", "Auto Pal", "--channel", "telegram"], cwd=lhm, extra_env=att_env)
     rc_grp_add, _, _ = run_cli(["contact", "add", "Group Entry", "--channel", "whatsapp"], cwd=lhm, extra_env=att_env)
     b3 = commslib.load_book(config_dir=lcfg, state_dir=lst, projects_dir=lpj, home=lhm, reg_path=reg_p)
     mf = commslib.find(b3["contacts"], "name", "Mail Friend", open_c)
@@ -2357,8 +2357,8 @@ def _run_s13_drafts_contacts_and_r10(
            ap["send"] if ap else None, ns["send"] if ns else None),
           (0, 2, False, 2, 0, 2, 2, 0, 0, 2, False, 0, True, 0, 0, True, 0, True, 2, "auto", "confirm", True, "confirm", "confirm"))
     _run_group_proposal_cases(commslib, lhm, lcfg, lst, lpj, reg_p, senv, att_c, unatt_c, run_cli)
-    rc_ac_propose, out_ac_pr, _ = run_cli(["contact", "propose", "Sec Chat", "--channel", "imessage"], cwd=lpj / "acme", extra_env=unatt_env)
-    rc_ac_add, _, _ = run_cli(["contact", "add", "Sec Buddy", "--channel", "imessage"], cwd=lpj / "acme", extra_env=att_env)
+    rc_ac_propose, out_ac_pr, _ = run_cli(["contact", "propose", "Sec Chat", "--channel", "telegram"], cwd=lpj / "acme", extra_env=unatt_env)
+    rc_ac_add, _, _ = run_cli(["contact", "add", "Sec Buddy", "--channel", "telegram"], cwd=lpj / "acme", extra_env=att_env)
     acme_raw = json.loads((lpj / "acme" / ".regatta" / "comms.json").read_text(encoding="utf-8"))
     check("confidential contact writes stay in scope book and out of shared book",
           (rc_ac_propose, rc_ac_add, "proposed " in out_ac_pr,
@@ -2476,6 +2476,28 @@ def _run_group_proposal_cases(commslib: Any, lhm: Path, lcfg: Path, lst: Path, l
           (refused(lambda **k: commslib.accept_proposal(load(), term, r_again["id"])),
            commslib.find(load()["contacts"], "name", "Third Name", att_c)),
           ("refused: another contact already holds that group", None))
+    old = commslib.record_proposal(load(), att_c, **{**base, "name": "Old Row", "handle": "group:0123456789ad"})
+    for f in lst.glob("comms/*/proposals.json"):  # one recorded before iMessage was refused
+        data = json.loads(f.read_text(encoding="utf-8"))
+        for r in data["proposals"]:
+            r["channel"] = "imessage" if r["id"] == old["id"] else r["channel"]
+        f.write_text(json.dumps(data), encoding="utf-8")
+    kept, said = book_p.read_text(encoding="utf-8"), []
+    for args in (["add", "Kim Typed"], ["propose", "Kim Typed"]):
+        said += [run_cli(["contact", *args, "--channel", "imessage"], cwd=lhm, extra_env=e) for e in (att_env, {**senv, "REGATTA_UNATTENDED": "1"})]
+    said.append(_run_pty_cli(["contact", "accept", old["id"]], lhm, senv, ["y"]))
+    st = commslib.comms_state
+    folder = next(f.parent for f in lst.glob("comms/*/proposals.json") if old["id"] in f.read_text(encoding="utf-8"))
+    rows = [r for r in st._proposals_in_dir(folder)[0] if r["status"] == "waiting"]
+    shown = [r["id"] for r in st.list_proposals(load(), att_c)]
+    card = st._refresh_card_locked(folder, {"id": "synthetic"}, cur=st.parse_iso_utc(old["created_at"]))
+    (folder / "card.json").unlink()
+    check("an iMessage proposal of before is neither listed nor counted as waiting",
+          (len(rows) > 1, [r["id"] in shown for r in rows if r["channel"] == "imessage"],
+           all(r["id"] in shown for r in rows if r["channel"] != "imessage"), card["waiting_proposals"]), (True, [False], True, len(rows) - 1))
+    check("contact add, propose and accept refuse iMessage and name imessage-rig allow",
+          ([(rc, "imessage-rig allow" in out + err, "handle:" in out) for rc, out, err in said], book_p.read_text(encoding="utf-8") == kept),
+          ([(2, True, False)] * 5, True))
     # leave the book and the waiting list as the cases after this one expect them
     book_p.write_text(was, encoding="utf-8")
     for f in lst.glob("comms/*/proposals.json"):
@@ -2506,7 +2528,7 @@ def _run_s13_review2_regressions(commslib: Any, box: Path, now: dt.datetime) -> 
     reg_p.write_text(json.dumps(s_reg), encoding="utf-8")
     sym_book = commslib.load_book(config_dir=sym_cfg, state_dir=st_link / "newbox" / "state", projects_dir=pj_co, reg_path=reg_p)
     conf_att = commslib.Caller("conf:acme", attended=True, terminal=False, reg=s_reg)
-    added_sym = commslib.add_contact(sym_book, conf_att, name="Sym Buddy", channel="imessage", handle="Sym Buddy")
+    added_sym = commslib.add_contact(sym_book, conf_att, name="Sym Buddy", channel="telegram", handle="Sym Buddy")
     # 2. _tally_send_rows counts road="draft" with exit 2/3 under refused/not_proved, only exit 0/4 as drafted.
     ts_iso = commslib.comms_state.format_iso_utc(now)
     tally = commslib.comms_state._tally_send_rows(
@@ -2520,7 +2542,7 @@ def _run_s13_review2_regressions(commslib: Any, box: Path, now: dt.datetime) -> 
     )
     # 3. Open attended add_contact does not leak or block on confidential scope handles; overlap closes at load_book time.
     open_att = commslib.Caller("open:", attended=True, terminal=False, reg=s_reg)
-    added_open = commslib.add_contact(sym_book, open_att, name="Guess Buddy", channel="imessage", handle="Sym Buddy")
+    added_open = commslib.add_contact(sym_book, open_att, name="Guess Buddy", channel="telegram", handle="Sym Buddy")
     reloaded = commslib.load_book(config_dir=sym_cfg, state_dir=st_link / "newbox" / "state", projects_dir=pj_co, reg_path=reg_p)
     check("review2: symlinked ancestors allowed on custody creation, draft exit 2/3 not drafted, open add_contact has no conf oracle",
           (len(salt_sym), added_sym["name"],
@@ -2569,7 +2591,7 @@ def _run_s13_review3_regressions(commslib: Any, box: Path, now: dt.datetime, run
     # Cf format characters allowed on messenger handles; Cc control chars and mail Cf rejected.
     att_env = {**renv, "CLAUDE_CODE_SESSION_ATTENDED": "1"}
     open_term = commslib.Caller("open:", attended=True, terminal=True, reg=s_reg)
-    rc_zwj, _, _ = run_cli(["contact", "add", "Family \U0001f468\u200d\U0001f469", "--channel", "imessage"], cwd=rhm, extra_env=att_env)
+    rc_zwj, _, _ = run_cli(["contact", "add", "Family \U0001f468\u200d\U0001f469", "--channel", "telegram"], cwd=rhm, extra_env=att_env)
     rc_shy, _, _ = run_cli(["contact", "propose", "Al\xadice", "--channel", "whatsapp"], cwd=rhm, extra_env=renv)
     mail_cf_refused = False
     try:
@@ -2584,10 +2606,10 @@ def _run_s13_review3_regressions(commslib: Any, box: Path, now: dt.datetime, run
 
     # Non-dict handles in book.json never raise AttributeError/TypeError.
     added_mail = commslib.add_contact(book, open_term, name="Clean Mail", channel="mail", handle=em("clean", "pub.example"))
-    added_null = commslib.add_contact(book, open_term, name="Target Null Handles", channel="imessage", handle="Target Null Handles")
+    added_null = commslib.add_contact(book, open_term, name="Target Null Handles", channel="telegram", handle="Target Null Handles")
     bad_target_refused = False
     try:
-        commslib.add_contact(book, open_term, name="Target Bad Handles", channel="imessage", handle="Target Bad Handles")
+        commslib.add_contact(book, open_term, name="Target Bad Handles", channel="telegram", handle="Target Bad Handles")
     except commslib.Refused:
         bad_target_refused = True
 
@@ -2633,7 +2655,7 @@ def _run_s13_review3_regressions(commslib: Any, box: Path, now: dt.datetime, run
     check("review3: caller kind logged, Cf messenger handle allowed, malformed handles refused, locked card.json, single comms dir count",
           (srow["caller"], "acme" in sends_txt,
            rc_zwj, rc_shy, mail_cf_refused, msg_cc_refused,
-           added_mail["name"], added_null["handles"]["imessage"], bad_target_refused,
+           added_mail["name"], added_null["handles"]["telegram"], bad_target_refused,
            errs, final_card["waiting_drafts"], actual_waiting,
            loose_lines),
           ("conf", False,
@@ -2717,7 +2739,7 @@ def _run_landing_review_regressions(commslib: Any, box: Path, now: dt.datetime, 
         setattr(rand, real_hex.__name__, real_hex)
 
     # A confidential scope's proposal is refused off its berths (R10), so check stays clean.
-    rc_off, _, err_off = run_cli(["contact", "propose", "Kim Other", "--channel", "imessage"], cwd=lpj / "gamma", extra_env=lenv)
+    rc_off, _, err_off = run_cli(["contact", "propose", "Kim Other", "--channel", "telegram"], cwd=lpj / "gamma", extra_env=lenv)
 
     # A huge --days is a refusal, not a traceback.
     rc_days, _, err_days = run_cli(["sends", "--report", "--days", "999999999"], cwd=lhm, extra_env=lenv)

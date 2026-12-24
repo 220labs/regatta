@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Listing an iMessage chat (imessage-book-split S5): `allow_imessage(caller, unit, key=, title=)` adds one `confirm` contact by a chat's
+  key to a list on the book, in an attended caller's own list, under a free name, and reads it back; a chat listed already is
+  left as it is. `comms contact add`, `propose` and `accept` refuse `--channel imessage` and name `imessage-rig allow`: a typed
+  name is no key. A proposal for iMessage recorded before can no longer be accepted, and is no longer listed or counted as waiting. `API` stays 1.
+
 - Every iMessage list at once (imessage-book-split S4): `imessage_units(reg)` gives, for the public list and each confidential
   scope's, `rig_source`'s answer and, on the book, its entries, all from one read of the files made after it. A shared contact that a scope's
   book closes grants nothing. It refuses a list whose file does not read or is not in force, and the public one also where a

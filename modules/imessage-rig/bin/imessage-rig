@@ -22,6 +22,7 @@ by its display name plus the first 12 hex of sha256 over its chat identifier. On
 a chat is its key, for a person a digest of the number or address itself. A number's digest can be
 guessed, so a key is guarded as the number is: it stays in memory here, and no output shows it. A list
 that comms says is on the book is read there and never from its old file; one that does not read refuses.
+There `allow` adds a contact by the chat's key, named after its title: `(2)` where the name is taken.
 
 Config: `$REGATTA_CONFIG/imessage-rig/config.json` (public list under `chats`, optional `self`,
 `send`, `ideas`). Confidential scopes' lists: `.regatta/imessage-rig.json` in each scope's anchor
@@ -1795,12 +1796,60 @@ def list_lock(wait: float = 30.0) -> Any:
         fh.close()
 
 
+def resolve_allow_chat(visible: list[dict[str, Any]], ref: str) -> dict[str, Any]:
+    """The chat `allow` lists on the book: `#N`, or a title only one unlisted chat has. Where no unlisted chat has
+    it, a listed one answers to its contacts' names, then its title. An exact name goes before another case of it."""
+    if re.fullmatch(r"#(\d+)", ref.strip()):
+        return resolve_visible_chat(visible, ref)
+
+    chats = [c for c in visible if c["kind"] != "self"]
+    titled = [(c, c["name"]) for c in chats if c["has_name"]]
+    pools = ([(c, name) for c, name in titled if c["tier"] == "unlisted"],
+             [(c, name) for c in chats for name in c.get("contacts") or ()], titled)
+    hits: list[dict[str, Any]] = []
+    for form in (str, str.casefold):
+        for pool in pools:
+            hits = hits or [c for c, name in pool if form(name) == form(ref)]
+    cid = resolve_visible_chat([dict(c, name=ref, has_name=True) for c in hits], ref)["id"]
+    return next(c for c in hits if c["id"] == cid)
+
+
+def _allow_on_book(visible: list[dict[str, Any]], ref: str, scope_label: str) -> int:
+    """List a chat by its key: comms writes the contact, under its own lock and its own rule of who may."""
+    chat = resolve_allow_chat(visible, ref)
+    if chat["kind"] == "self":
+        raise Refused("self is built in and public")
+    if chat["kind"] not in ("person", "group"):
+        raise Refused("#%d is of unsupported chat kind %r" % (chat["id"], chat["kind"]))
+    name, added = shown_name(chat), False
+    if chat["tier"] != ("public" if scope_label == "public" else "own"):
+        if not chat["has_name"]:
+            raise Refused("#%d has no contact or group name: give the sender a card (or name the group) first" % chat["id"])
+        if chat["key"] is None:
+            raise Refused("#%d has no chat identifier to list by" % chat["id"])
+        comms = book_comms()
+        if not callable(getattr(comms, "allow_imessage", None)):
+            raise Refused("comms here is too old to list a chat on its contact book: update it")
+        try:
+            name, added = comms.allow_imessage(comms.caller_scope(config_dir=config_root(), projects_dir=common.PROJECTS), scope_label,
+                                               key=chat["key"], title=chat["name"], config_dir=config_root(), projects_dir=common.PROJECTS)
+        except comms.Refused as e:
+            raise Refused(str(e).replace("refused: ", "", 1))
+    if not added:
+        print("already listed in %s: %s (%s)" % (scope_label, one_line(name), chat["kind"]))
+    else:
+        renamed = "" if name == chat["name"] else " as %s" % one_line(name)
+        print("allowed %s (%s) in %s%s" % (one_line(chat["name"]), chat["kind"], scope_label, renamed))
+    return 0
+
+
 def _list_edit_locked(a: argparse.Namespace, adding: bool, verb: str) -> int:
     role, own_scope, lists, all_chats = open_context(need_all_scopes=True)
     scope_label = _resolve_target_scope(role, own_scope, a.scope, verb)
-    if scope_label in lists["book"]:
+    on_book = scope_label in lists["book"]
+    if on_book and not adding:
         raise Refused("this list is on comms' contact book: `imessage-rig %s` does not edit it there yet" % verb)
-    if adding and "public" in lists["book"]:
+    if not on_book and adding and "public" in lists["book"]:
         raise Refused("scope %s's list is not on the book, and the shared one is: "
                       "`comms migrate --rig imessage --check` first" % scope_label)
     visible, _ = visible_view(all_chats, lists, role, own_scope)
@@ -1810,6 +1859,8 @@ def _list_edit_locked(a: argparse.Namespace, adding: bool, verb: str) -> int:
         # Every chat reads as missing here, so a name would take each entry of that name for one with no chat.
         raise Refused("every chat but the one with yourself is closed to this caller, so no entry can be told from "
                       "another: a list that must hide a chat has an entry with no key")
+    if on_book:
+        return _allow_on_book(visible, a.target, scope_label)
     pool = visible
     if not adding and not re.fullmatch(r"#(\d+)", a.target.strip()):
         target_tier = "public" if scope_label == "public" else "own"
