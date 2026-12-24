@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- sweep-normal-priority (2026-12-24): the queue's sweep job runs at launchd's normal priority (`ProcessType: Standard`), no
+  longer in the background class, where its thousands of git calls ran up to 120 times slower on a loaded Mac and a pass
+  took about an hour. The poll job stays in the background class, and so does the sweep `builder-host make` writes for
+  a Mac's builder user. A host takes the change at its next dispatch, which loads the changed job again and so ends a sweep
+  that is running then; the next one starts within 10 minutes. A Linux node reloads it once too, its priority unchanged.
 - queue-root-cause S33 (2026-12-24): a landing's tries leave receipts in `attempts.jsonl` too, direct, claimed from the
   queue, resumed or run by the yard: `attempt`, `confirmed` once its session is seen to take its prompt (or the yard's
   first `pr` call starts), then `ended` with the outcome, gate and end commit, or `failed` where nothing ran (a refused

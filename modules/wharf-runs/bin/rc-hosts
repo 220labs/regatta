@@ -794,9 +794,9 @@ def hosts_here(host, walking=False):
             # SessionStart hooks at load 124, kept off the performance cores with their I/O throttled,
             # while the same scan took 2.6 s at normal priority (the build Mac, 2026-11-25). Unset, launchd
             # still applies light CPU and I/O limits (launchd.plist(5)), hence Interactive. The reaper below,
-            # the queue's sweep and dispatch-rc's tidier stay Background; dispatch's runs and autofinish set
-            # no ProcessType (Standard), so a host still outranks them. --check FAILs a loaded host still at
-            # Background (low_priority).
+            # the queue's poll and dispatch-rc's tidier stay Background; the queue's sweep is Standard, as are
+            # dispatch's runs and autofinish, which set no ProcessType, so a host still outranks them. --check
+            # FAILs a loaded host still at Background (low_priority).
             "ProcessType": "Interactive",
             "StandardOutPath": str(LOGS / f"{slug}.log"),
             "StandardErrorPath": str(LOGS / f"{slug}.log"),

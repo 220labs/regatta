@@ -30052,9 +30052,14 @@ def job_plist(ctx, label, verb, every):
     """A StartInterval job running `dispatch --VERB` as this host's launchd runs dispatch (program()): the
     queue context is dispatch's to give (the cap, the prefix, the launcher), so the job asks dispatch."""
     log = str(logdir() / "queue-jobs.log")
+    # The sweep is Standard, launchd's default class: its thousands of short git calls ran up to 120 times slower in
+    # the Background class on a loaded Mac, most of why a pass took about an hour (issue [sweep-serial-judge]; the owner,
+    # 2026-12-24). The poll stays Background on purpose (the same yes): its ls-remote is slower there too, but a pass that
+    # times out only waits for the next poll or the sweep.
+    kind = "Standard" if verb == "sweep" else "Background"
     return {"Label": label, "ProgramArguments": program(ctx, ["--" + verb]),
             "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:%s/.local/bin" % Path.home()},
-            "StartInterval": every, "ProcessType": "Background", "StandardOutPath": log, "StandardErrorPath": log}
+            "StartInterval": every, "ProcessType": kind, "StandardOutPath": log, "StandardErrorPath": log}
 
 
 def job_loaded(ctx, label):

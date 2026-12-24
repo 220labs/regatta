@@ -65,8 +65,8 @@ The mapping, per plist:
   - bootout from inside the job itself (dispatch's cleanup, last, as on launchd where it SIGTERMs the
     script) stops without waiting: a blocking stop would wait on its own caller.
 
-What it does not do: launchd's ProcessType alone (dispatch-queue's sweep sets ProcessType=Background on
-macOS, and on a loaded Linux node the sweep stays at normal priority above Nice/LowPriorityIO housekeeping),
+What it does not do: launchd's ProcessType alone (dispatch-queue's poll sets ProcessType=Background, and on a
+loaded Linux node it stays at normal priority above Nice/LowPriorityIO housekeeping),
 or the `system/` domain — no caller here uses it.
 An unknown key is ignored, as launchd ignores one it does not know.
 
@@ -201,7 +201,7 @@ def starts_at_load(p, keep):
 
 def priority_props(p: dict) -> list:
     """Systemd [Service] CPU and I/O priority lines from launchd's Nice and LowPriorityIO keys.
-    ProcessType alone is left unmapped so queue-sweep (ProcessType=Background on macOS) stays above
+    ProcessType alone is left unmapped so the queue's poll (ProcessType=Background) stays above
     heavy housekeeping (Nice >= 10, LowPriorityIO) on a loaded node."""
     props = []
     nice = p.get("Nice")

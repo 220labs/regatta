@@ -482,6 +482,7 @@ python3 "$QB" jobs "${QC[@]}" > "$T/out"
 SW="$LA/org.example.claude.queue-sweep.plist"
 check "$([ -f "$SW" ] && echo yes)" "yes" "a home: the queue-sweep job is installed"
 check "$(pkey "$SW" StartInterval)" "600" "  every 10 min"
+check "$(pkey "$SW" ProcessType)" "Standard" "  at normal priority: the background class made a pass take an hour on a loaded Mac"
 check "$(pkey "$SW" ProgramArguments)" "$B/dispatch --sweep" "  running dispatch --sweep (dispatch holds the queue's context)"
 has "$T/calls" "bootstrap gui/$(id -u) $SW" "  loaded"
 : > "$T/calls"; python3 "$QB" jobs "${QC[@]}" > /dev/null
@@ -611,6 +612,7 @@ python3 "$QB" claim "${QC[@]}" > /dev/null
 check "$(qget repo--p1 state)" "queued" "an entry refused here within the hour: not claimed…"
 check "$([ -f "$PO" ] && echo yes || echo no)" "yes" "  …and the poll stays: room here"
 check "$(pkey "$PO" StartInterval) $(pkey "$PO" ProgramArguments)" "60 $B/dispatch --poll" "  every 60 s, dispatch --poll"
+check "$(pkey "$PO" ProcessType)" "Background" "  still in the background class"
 has "$QL" '"event": "poll-loaded"' "  logged"
 SWHAD=$([ -f "$SW" ] && echo 1); rm -f "$PO"; : > "$LA/org.old.jobs.queue-poll.plist"
 python3 "$QB" jobs "${QC[@]}" --prefix-previous org.old.jobs > /dev/null

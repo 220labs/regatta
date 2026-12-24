@@ -144,7 +144,7 @@ has "$UN/$L2.service" "WorkingDirectory=$T/w d" "  WorkingDirectory= unquoted (a
 hasnt "$UN/$L2.service" 'WorkingDirectory="' "    never in quotes"
 hasnt "$UN/$L2.timer" "Persistent=" "  an interval timer: no Persistent= (OnCalendar only)"
 has "$UN/$L2.service" "KillMode=process" "  its children left alone"
-hasnt "$UN/$L2.service" "Nice=" "  ProcessType Background alone stays at normal CPU priority (queue-sweep stays ahead of housekeeping)"
+hasnt "$UN/$L2.service" "Nice=" "  ProcessType Background alone stays at normal CPU priority (the queue's poll stays ahead of housekeeping)"
 hasnt "$UN/$L2.service" "CPUWeight=" "    no CPUWeight throttling"
 hasnt "$UN/$L2.service" "IOSchedulingClass=" "    no I/O throttling"
 has "$UN/$L2.service" "StandardOutput=append:$T/q.log" "  its log"
