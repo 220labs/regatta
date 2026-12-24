@@ -2753,7 +2753,8 @@ def lint(text, strict=False, path=None):
     - an error: an option-shaped line outside fenced source that no option run reads, or a
       selectable item's parsed choices and rendered buttons disagree (answered items too);
     - an error: an open item whose options are written only as a table's rows (table_options);
-    - an error: a `Reader copy:` head line that is not exact, second or past the head (reader_copy);
+    - an error: a `Reader copy:` head line that is not exact, second or past the head, and in a doc
+      that has one a comment or a code fence that is not on whole lines of its own (reader_copy);
     - an error: a D-item not yet answered whose pick is bare — anything but `none until <probe>`
       or `<letter> … if … else …` — while its text, its options, its Recommended line, or a
       section headed by its id cites an id the doc defines and lists as not verified. `strict`
@@ -8314,13 +8315,87 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
 # (docs/reader-page-2026-12-22.md). Any error keeps its page the author's form.
 READER_COPY_RE = re.compile(r"^Reader copy: (on|private)\s*$")   # space at the line's end is let through: nobody sees it
 READER_LABEL_RE = re.compile(r"^\s*reader\s*copy\s*:", re.I)   # the label at a line's start, in any case and spacing
+READER_HALF_RE = re.compile("<!|<[\u2013\u2014]|-->")   # half a comment's marks, or marks a dash correction broke
+READER_FENCE_RE = re.compile(r"`{3}|~{3}")   # looked for on a line the core reads as no fence: `- ```, `> ```, a span
+MARKS_RE = re.compile("`{3,}|~{3,}|<!-*|<[\u2013\u2014]|-->")   # each such mark whole (markless)
 
 
-def owner_lines(lines, fence, items):
+def reader_lines(lines):
+    """(the lines a reader's copy keeps, each one's index in LINES, [(index, why)]). One forward pass over whole lines that
+    pairs no backtick. Outside a fence a comment starts its line and its first `-->` ends one; its lines are dropped, a
+    fence in it too, and where it held a blank line under text one blank line stays, so what stood apart stays apart. Any
+    other comment mark there is an error, as is a fence that is not whole. A broken comment is one error and its lines are
+    text: a fence that starts among them is a fence, as the core's `fenced` reads it, so the lines kept have one reading."""
+    core, left, raw_idx, errors = _common(), [], [], []
+    fence, told, i, n = None, 0, 0, len(lines)   # told: the lines above it stand in a broken comment, named already
+    while i < n:
+        l = lines[i]
+        mark, why = core.fence_opener(l), None
+        if fence:
+            opener, indent, at = fence
+            if core.fence_closes(l, opener, indent):
+                fence = None
+            elif mark and mark.startswith(opener):   # a stray fence line above has taken this block for its own text
+                why = "a code fence opens inside the one on line %d: close that one first, or give it longer marks" % (at + 1)
+        elif mark:
+            fence = (mark, core.fence_indent(l), i)
+        elif i < told:
+            pass
+        elif l.lstrip().startswith("<!--"):
+            end, at = i, l.find("-->", l.index("<!--") + 4)
+            while at < 0 and end + 1 < n:
+                end += 1
+                at = lines[end].find("-->")
+            body = "\n".join(lines[i:end] + [lines[end][:at] + "--"])   # `<!-->` opens one too, its dashes the close's
+            inner = body.find("<!--", body.index("<!--") + 4)
+            if at < 0:
+                errors.append((i, "the comment opened here never closes: end it with `-->` at a line's end"))
+            elif inner >= 0:
+                errors.append((i, "the comment opened here holds another `<!--`, on line %d: close the first one before it"
+                               % (i + 1 + body.count("\n", 0, inner))))
+            elif lines[end][at + 3:].strip():
+                errors.append((end, "text stands after a comment's `-->`: put it on a line of its own"))
+            else:   # a whole comment
+                blank = next((k for k in range(i, end) if not lines[k].strip()), None)
+                if blank is not None and left and left[-1].strip():
+                    left.append("")
+                    raw_idx.append(blank)
+                i = end + 1
+                continue
+            told = end + 1
+        elif "<!--" in l:
+            why = "a comment starts inside a line: put it on lines of its own, or quote it in a code fence"
+        elif READER_HALF_RE.search(l):
+            why = "half a comment's marks stand as text (`-->`, `<!` or `<` and a long dash): write `<!--` and `-->` on lines " \
+                "of their own, or quote them in a code fence"
+        elif READER_FENCE_RE.search(l):
+            why = "three fence marks stand inside a line: a code fence stands on lines of its own"
+        if why and i >= told:
+            errors.append((i, why))
+        left.append(l)
+        raw_idx.append(i)
+        i += 1
+    if fence:
+        errors.append((fence[2], "the code fence opened here never closes"))
+    return left, raw_idx, errors
+
+
+def markless(s):
+    """S, a line or a table row's label that keel quotes beside a note, as a reader's copy may hold it: a comment, closed in
+    S or not, is the word and a code made from its text, so no word of it is drawn and two rows stay two; any other
+    mark has its signs set apart by no-break spaces, so a row typed `- - >` is still another."""
+    import hashlib
+    s = re.sub(r"(?s)<!--.*?(?:-->|\Z)",
+               lambda m: " (comment %s) " % hashlib.sha256(m.group().encode("utf-8", "replace")).hexdigest()[:6], s)
+    return MARKS_RE.sub(lambda m: "\u00a0".join(m.group()), s).strip()   # the spacing stays: two rows may differ in it alone
+
+
+def owner_lines(raw, lines, raw_idx, fence, items):
     """The indexes of the lines that hold the owner's own words: each answer's, as far as parse reads it; each note's, down
     to its first blank line; and each feedback section's, down to the next D-item. A marker in the doc's head opens one only
-    where a dated note stands straight under it, so a title or a lead line there hides nothing. An item is one with a
-    Recommended or an Answer line: a bare `D9 — …` in the feedback is the owner's."""
+    where a dated note stands straight under it in the doc's own lines (RAW, by RAW_IDX), so a title or a lead line there
+    hides nothing, and a comment between the two parts them. An item is one with a Recommended or an Answer line: a bare
+    `D9 — …` in the feedback is the owner's. The head counts the doc's own lines too."""
     own = set()
     for it in items:
         if it["answer_line"] is not None:
@@ -8329,33 +8404,48 @@ def owner_lines(lines, fence, items):
     for k in notes:
         own.update(range(k, next((j for j in range(k, len(lines)) if not lines[j].strip()), len(lines))))
     starts = [it["start"] for it in items if it["rec_line"] is not None or it["answer_line"] is not None]
+    dated = {raw_idx[k] for k in notes}
     for k in feedback_markers(lines, fence):
         stop = next((s for s in starts if s > k), len(lines))
-        first = next((j for j in range(k + 1, stop) if lines[j].strip()), stop)
-        if k >= KEEL_HEAD or first in notes:
+        first = next((j for j in range(raw_idx[k] + 1, len(raw)) if raw[j].strip()), None)
+        if raw_idx[k] >= KEEL_HEAD or first in dated:
             own.update(range(k, stop))
     return own
 
 
 def reader_copy(text):
     """None for a doc with no `Reader copy:` line, else {"mode": "on" | "private", or None with any error, "line": the
-    first such line's index, "errors": [str]}. Read outside fences and the owner's own words (owner_lines): in the first
-    KEEL_HEAD lines every line that starts with the label, past them an exact one alone, so prose there may start with
-    the words."""
-    lines = text.split("\n")
-    hits = [k for k, l in enumerate(lines) if (READER_LABEL_RE if k < KEEL_HEAD else READER_COPY_RE).match(l)]
-    if hits:   # few docs have such a line: the fences and the owner's words are read for those alone
-        fence = fenced(lines)
-        own = owner_lines(lines, fence, parse(text)[1])
-        hits = [k for k in hits if not fence[k] and k not in own]
+    first such line's index in the doc, "errors": [str], "lines": the lines left without the comments, "raw_idx": each
+    one's index in the doc}. The line is read outside comments, fences and the owner's own words (owner_lines): in the
+    doc's first KEEL_HEAD lines every line that starts with the label, past them an exact one alone, so prose there may
+    start with the words. Only a doc that has one meets the comment rules (reader_lines)."""
+    raw = text.split("\n")
+    if not any((READER_LABEL_RE if k < KEEL_HEAD else READER_COPY_RE).match(l) for k, l in enumerate(raw)):
+        return None   # few docs have such a line: the rest is read for those alone
+    lines, raw_idx, found = reader_lines(raw)
+    fence, twice, items, told = fenced(lines), None, [], list(lines)
+    for _ in range(50):   # a bound: past 50 repeats the items are not read
+        try:
+            items = parse("\n".join(told))[1]
+            break
+        except Stop as e:   # an item twice, which the doc's own parse may not see: half a fence in a comment hides it there
+            m = re.match(r"(\S+) appears twice, at lines (\d+) and (\d+)", str(e))
+            twice, b = twice or m, int(m.group(3)) - 1
+            told[b] = re.sub(r"D\d+", "D%d" % (10 ** 9 + b), told[b], count=1)   # read on under an id of its own
+    own = owner_lines(raw, lines, raw_idx, fence, items)
+    hits = [at for k, at in enumerate(raw_idx) if not fence[k] and k not in own
+            and (READER_LABEL_RE if at < KEEL_HEAD else READER_COPY_RE).match(lines[k])]
+    if twice and not found:   # under a broken comment that error comes first: the item may be one quoted in it
+        a, b = (raw_idx[int(n) - 1] for n in twice.groups()[1:])
+        found.append((b, "%s appears twice, first on line %d: renumber or reword one" % (twice.group(1), a + 1)))
     if not hits:
         return None
-    errors, good = [], None
+    good = None
     for k in hits:
-        m = READER_COPY_RE.match(lines[k])
+        m = READER_COPY_RE.match(raw[k])
         if not m:
             why = "`%s` is not read: write `Reader copy: on` or `Reader copy: private`, at the margin, one plain space after " \
-                "the colon and nothing after the value (prose: wrap it elsewhere)" % lines[k].rstrip()[:60]
+                "the colon and nothing after the value (prose: wrap it elsewhere)" % raw[k].rstrip()[:60]
         elif good:
             why = "a second `Reader copy:` line: keep one, and fence it if it is quoted"
         elif k >= KEEL_HEAD:
@@ -8363,8 +8453,10 @@ def reader_copy(text):
         else:
             good = m
             continue
-        errors.append("reader copy: line %d: %s" % (k + 1, why))
-    return {"mode": good.group(1) if good and not errors else None, "line": hits[0], "errors": errors}
+        found.append((k, why))
+    errors = ["reader copy: line %d: %s" % (at + 1, why) for at, why in sorted(found)]
+    return {"mode": good.group(1) if good and not errors else None, "line": hits[0], "errors": errors,
+            "lines": lines, "raw_idx": raw_idx}
 
 
 # ----------------------------------------------------------------------------- the page
@@ -11653,22 +11745,26 @@ def merge(text, answers, today=None, others=(), judged=None):
     # indent (inside a list item it stays in the item); one the memo moved away from joins the feedback
     stray = []
     placed = 0
+    reader = reader_copy(text) is not None   # it refuses a fence or comment mark inside a line: keel's quotes hold none
     for idx, c in enumerate(answers.get("comments", [])):
         text_ = (c.get("text") or "").strip()
         if not text_:
             continue
-        row = (c.get("row") or "").strip()
-        if row:
-            text_ = "(row “%s”) %s" % (row, text_)
+        row, quote = ((c.get(f) or "").strip() for f in ("row", "quote"))
+        both = ["(row “%s”) %s" % (w, text_) if w else text_ for w in (row, markless(row))]   # as it came, and cleaned
+        if reader:
+            text_, quote = both[1], markless(quote)
+        else:
+            text_ = both[0]
         at = place_note(lines, ctx["anchors"], c, ctx.get("req_at"))
         if at is None:
-            q = (c.get("quote") or "").strip()
-            stray.append(("(on “%s”) " % (q[:80] + ("…" if len(q) > 80 else "")) if q else "") + text_)
+            stray.append(("(on “%s”) " % (quote[:80] + ("…" if len(quote) > 80 else "")) if quote else "") + text_)
             continue
         ind = " " * ctx["anchors"][at]
         body = text_.split("\n")
-        # merged once already (the owner saved again, the store still holds it): not twice
-        mine = re.compile(r"^\*\*%s, [0-9-]+:\*\* " % OWNER_RE + re.escape(body[0].strip()) + "$")
+        # merged once already (the owner saved again, the store still holds it): not twice, whichever label it was saved under
+        said = "|".join(re.escape(b.split("\n")[0].strip()) for b in both)
+        mine = re.compile(r"^\*\*%s, [0-9-]+:\*\* (?:%s)$" % (OWNER_RE, said))
         if any(mine.match(l.strip()) for l in lines[at + 1:at + 1 + 40]):
             continue
         rep = ["", ind + "**%s, %s:** %s" % (OWNER, today, body[0].strip())] + [ind + l.strip() if l.strip() else "" for l in body[1:]]

@@ -2,14 +2,27 @@
 
 ## Unreleased
 
+- In a doc with a `Reader copy:` line, a comment and a code fence stand on lines of their own, and `keel lint` fails any
+  other. A comment starts its line with `<!--` and ends at its first `-->`, which ends a line. Refused, each by its line: one
+  that never closes, holds another or has text after it; a `<!--` inside a line, quoted in backticks too; half a comment's
+  marks (a lone `-->`, `<!`, `<` and a long dash); a fence that never closes or opens inside another; and three fence marks
+  inside a line. So a `<!--` is left only in a fence, at the margin or in a list item (a fence line a list item
+  leaves open is drawn as text there, until the reader's page is drawn). Two limits: a forgotten `-->`
+  takes the text down to the next line that ends in one, unless a `<!--` stands between, and a stray fence line, in a broken
+  comment too, makes what stands under it code, down to the next fence line: a comment there, and the `Reader copy:` line
+  itself, which then counts for nothing and says nothing. The owner's saved words are read by the same rules.
+  The head's 15 lines are the doc's own, comments counted. A D-item that stands twice once the comments are out is an error
+  too. The line and the table row a saved note names are quoted there without fence or comment marks, a comment as `(comment <code>)`. Any other doc keeps
+  its lint (reader-page S6).
+
 - A doc for readers outside the workflow says so in its head: `Reader copy: on` or `Reader copy: private`, at the margin in
   its first 15 lines, outside a code fence and the owner's saved words. Of those, an answer's text past a heading, `---`,
   quoted line or fence, and a note's past its first blank line, still count. A note saved above a list row now has a blank
   line after it. `keel lint` fails the line with another value, case or spacing, with none or with words after it, a second
   one, and an exact one past the head. Such a doc's page stays the author's form, marked `keel-reader` in its source, and
-  `keel build` says why. The line alone inside a comment of several lines still counts. Another spelling (`Readers copy:`,
-  bold, a bullet) is not read: that page is the plain form. The page drawn for readers comes later; until then a good line
-  changes no page (reader-page S5).
+  `keel build` says why. Inside a whole comment the line counts for nothing. Another spelling (`Readers copy:`, bold, a bullet)
+  is not read: that page is the plain form. The page drawn for readers comes later; until then a good line changes no page
+  (reader-page S5).
 
 - `keel options <doc> [--write]` rewrites an open decision whose options are only a table's rows: `- A — …` bullets, the
   table kept under them with its rows led by the letter (a one-column table goes; a table of bare letters gives each
