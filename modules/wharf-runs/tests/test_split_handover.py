@@ -24,6 +24,8 @@ PLAN = ("# Plan (design, 2026-12-22)\n\nStatus: building — 0 of 0 decisions an
         "## Action plan\n\n- **S1 — build it** — the thing · session `sr-worker` | project `shop` · status: not started\n\n"
         "## Open feedback\n")
 # build-review on the full lane, as test_build_review.sh pins it: the trip needs more rounds than a small diff's cap
+ATTENDED_HIT = "round 1 found=2 source=attended session=p armed=B road=ask"
+GO_ON = "continue session=q by=user source=attended"
 FULL = ("import sys\nsys.path.insert(0, %r)\nimport vendorhandover\nm = vendorhandover.review_tool()\n"
         "m.review_lane = lambda wt, head=None, full=False, base=None: {'name': 'full', 'build_loop': True, 'round_cap': None}\n"
         "sys.exit(m.main(sys.argv[1:]))\n" % str(B))
@@ -336,6 +338,12 @@ class SplitHandoverTests(unittest.TestCase):
                           (True, ["round 1 found=2 source=finish session=f", "clean session=f source=finish"]),
                           # and a person's own loop before it (attended-review-split S11)
                           (True, ["round 1 found=2 source=attended session=p", "clean session=p source=attended"]),
+                          (True, ["stop session=p source=attended outcome=held", "continue session=q by=user source=attended"]),
+                          (True, [ATTENDED_HIT, "stop session=p source=attended outcome=diverging", GO_ON,
+                                  "clean session=q source=attended"]),
+                          (False, [ATTENDED_HIT, "stop session=p source=attended outcome=diverging"]),
+                          (False, [GO_ON, ATTENDED_HIT]),
+                          (False, [ATTENDED_HIT.replace("=attended", "=finish"), GO_ON]),
                           # its first trip, gone on by D11-B's rule, then a requeue; never the trip alone, a build's, or
                           # another hit's continue
                           (True, [TRIP, WENT_ON, "round 2 found=1 source=finish session=f"]),

@@ -162,7 +162,9 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 1 under `--
   --phase finish --outcome diverging --why 'D<n> redesign'` and relay it — helm's `bin/ask relay <doc>
   D<n>`. The stop's ⚠ block names D<n> and the relay's line in place of a fix round's brief and dispatch
   (no fix round is written or dispatched); build-review's gate holds every launch until the answer, which
-  starts the branch's next run, and that run acts on it (dispatch's build prompt). Attended or not alike.
+  starts the branch's next run, and that run acts on it (dispatch's build prompt). Attended or not alike, bar one: where
+  the round's line names `start` with `--go-on` (an attended review loop's hit), the user here answers it, by the command
+  that line gives and their own words, and no D-item is written.
   When `redesign` prints `answered` (the owner answered this hit's item already and no build acted on it yet),
   end no record and relay nothing: the stop's ⚠ block says D<n> is answered and the branch's next build run
   acts on it.

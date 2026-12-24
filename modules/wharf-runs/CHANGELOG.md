@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- attended-review-split S12 (2026-12-24, docs/attended-review-split-2026-12-22.md): an attended review loop may end `cap`,
+  `held` or `diverging`, and then only the user's word opens another. The end writes `stop` on the branch's round ref, or
+  is refused; `build-review start` reads it there, origin's copy first, and `start --go-on "<the user's words>"` answers
+  it, a build's `cap` or an armed hit. No round lifts a stop, nor does the rule's own continue. Every divergence trip of
+  such a loop is its user's: it never splits or goes on by rule, and an attended landing that meets its hit is sent to that user. A
+  replay keeps a stop older than the end origin holds as evidence alone, and an end or an
+  answer that never saw origin's newer stop leaves it standing. A vendor's split hand-over stands under an attended stop and its go-on (`tests/test_attended_loop.py`,
+  `tests/test_split_handover.py`).
 - park-wakes-redo S3 (2026-12-24): `dispatch-queue lift --cleared --dry-run [--json]` lists every park in the stores a host
   reaches, oldest first and uncapped: the job, its code, who moves next and by what handler, the proof it needs, the
   move, why it stays, its card's deadline and what the owner owes. It reads committed entries only. A store or entry that

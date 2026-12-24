@@ -305,8 +305,9 @@ def split_stands(wt: str, branch: str, tip: str, run: dict, review: dict) -> "st
     """Why the split REVIEW ended on is not the one that stands for BRANCH at TIP, else None: read afresh on the send
     and on the receipt, from origin where the end proved it there (build-review's split_strict), else from this clone.
     Origin must hold TIP and, on the round ref, the record's own trailer: over the open split-road hit it answers, and
-    under nothing but notes and the landing's own loop, whose finish a requeue claims again with this same evidence: its
-    unarmed rounds, its clean end, and a first trip that went on by rule. The committed section at TIP must say the
+    under nothing but notes and the landing's own loop, whose finish a requeue claims again with this same evidence, or an
+    attended one's: unarmed rounds, a clean end, an attended stop and its go-on (which answers an armed attended round
+    before it), and a first trip that went on by rule. The committed section at TIP must say the
     same; HEAD may be an older copy, which the landing moves only once this is taken. Moves no branch or tracking ref;
     OriginUnread where origin or its objects do not read."""
     br, sp, ref = review_tool(), review["split"], None
@@ -335,9 +336,11 @@ def split_stands(wt: str, branch: str, tip: str, run: dict, review: dict) -> "st
             or any(t.get(k) != sp[k] for k in ("hit", "step")) or br.unquote(str(t.get("doc") or "")) != sp["doc"]
             or str(t.get("from") or "").split(",") != sp["from"]):
         return "vendor land-split evidence: the round ref does not hold the split it names"
-    own = [x for x in ts[cut + 1:] if x["kind"] in ("round", "clean") and x.get("source") in br.NO_BUILD_END]
+    own = [x for x in ts[cut + 1:] if x["kind"] in ("round", "clean", "stop", "continue") and x.get("source") in br.NO_BUILD_END]
     ruled = {x.get("hit"): x for x in ts[cut + 1:] if x["kind"] == "continue" and x.get("by") == "rule"}
     went_on = {br.hit_id(x) for x in own if x.get("road") == "continue"} & set(ruled)   # D11-B: a first trip and its continue
+    word = max((i for i, x in enumerate(ts) if i > cut and x in own and x.get("by") == "user"), default=cut)
+    went_on |= {br.hit_id(x) for x in ts[cut + 1:word] if x.get("source") == br.ATTENDED and x.get("armed")}
     later = next((x for x in ts[cut + 1:] if x["kind"] not in br.SPLIT_NOTES
                   and not (x in own and (not x.get("armed") or br.hit_id(x) in went_on))
                   and not (x["kind"] == "continue" and ruled.get(x.get("hit")) is x and x.get("hit") in went_on)), None)

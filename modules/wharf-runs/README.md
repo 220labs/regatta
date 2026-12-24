@@ -188,8 +188,17 @@ A person's own session can run the same loop before `/finish`, as the phase `att
 (docs/attended-review-split-2026-12-22.md S11). `build-review start CHECKOUT` opens it against the repo's main, and
 refuses, saying why, an unattended caller, a landing, a checkout another session is at work in, an origin that is not
 the registry's `owner_account`'s, and a branch with nothing past main. Then `round`, `narrow`, `cap`, `end` and `show`
-take `--phase attended`, as review-gate's `plan` and `merge` do. The loop ends `clean` or stays open, and `/finish`
-reviews the branch either way. No skill or prompt runs it yet.
+take `--phase attended`, as review-gate's `plan` and `merge` do. `/finish` reviews the branch however the loop ended. No
+skill or prompt runs it yet.
+
+A loop that ends `cap`, `held` or `diverging` writes a `stop` on the branch's round ref, and `start` then opens no other,
+in any session, worktree or clone that reads that ref, until the user says so: `build-review start CHECKOUT --go-on "<their
+words>"` records their words there and opens a loop with a new count (S12). A build's `cap` and an armed divergence hit
+nobody answered ask for the same word. A clean end, a land or a split lifts a stop too; a round never does. A held loop's
+own session may go on with its next round while the cap leaves one, or at the cap to record the green its last round owed on the code it read, but never past another loop's stop. A cap or a held stop never holds a landing. An armed hit does until the go-on,
+"land it as it is" included, or the owner's answer to the `Redesign?` item an unattended run wrote for it. The round ref reaches origin from a `claude/*` branch alone, so a stop on any other branch, or
+one whose push failed, is seen in its own clone only; and where origin's ref does not read, `start` opens on what the clone
+knows and says so. The user's words travel with the ref: whoever reads origin can read them.
 
 Each build loop's end saves `coverage` in its worktree record and durable log: `version: 1`,
 `covered`, `why`, `at` (epoch seconds), `tip`, `base`, `base_tip`, `reviewed`, `code_hash` (the

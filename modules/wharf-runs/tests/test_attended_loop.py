@@ -1,4 +1,4 @@
-"""The attended phase of build-review and `start` (attended-review-split S11): real git, a scratch config dir, registry and
+"""The attended phase of build-review, `start` (attended-review-split S11), and its stop (S12): real git, a scratch config dir, registry and
 logs; no reviewer, no network. Run by test_build_review.sh, or alone."""
 import contextlib
 import io
@@ -141,6 +141,12 @@ class AttendedLoop(unittest.TestCase):
             "below the bar": [("reviewed",), self.found("docs/a.md", "D"), more, CLEAN, END],
             "an uncommitted file": [("reviewed",), CLEAN, ("dirty",), END],
             "no review logged": [CLEAN, END],
+            "a cap, past its narrow round": [("reviewed",), self.found(), fix, ("reviewed",), self.found(),
+                                             ("work", "app.py", "value = 3\n"), ("narrow",), CLEAN,
+                                             ("end", "--outcome", "cap"), CLEAN],
+            "held, then its session's next round": [
+                ("reviewed",), self.found(fixed="0"), ("end", "--outcome", "held", "--why", "q"),
+                ("work", "app.py", "value = 5\n"), ("reviewed",), CLEAN, END],
             "a landing's session": [("landing",), CLEAN],
         }
         for name, steps in scripts.items():
@@ -208,15 +214,72 @@ class AttendedLoop(unittest.TestCase):
         self.assertEqual([self.br.phase_flag(p) for p in ("build", "finish", "attended")],
                          ["", " --phase finish", " --phase attended"])
 
-    def test_a_check_never_answered_leaves_the_loop_open_and_says_so(self):
+    def test_a_check_never_answered_has_a_held_end_and_says_so(self):
         self.call("start")
         self.reviewed()
-        self.call("round", "--found", "0", "--fixed", "0")
-        for args, rc in ((CLEAN, 4), (("end", "--outcome", "clean"), 2)):
+        for args, rc in ((("round", "--found", "0", "--fixed", "0"), 0), (CLEAN, 4), (END, 2)):
             out = self.call(*args, rc=rc)
-            self.assertIn("its check is not answered, so this loop stays open and /finish reviews the branch", out)
+            self.assertIn("its check is not answered: end it held (build-review end %s --phase attended --outcome held" % self.repo,
+                          out)
             self.assertNotIn("round first", out)
             self.assertNotIn("after a round", out)
+        self.assertIn("next round goes on in this loop", self.call("end", "--outcome", "held", "--why", "its check is owed"))
+        self.call(*CLEAN)
+        self.call(*END)
+
+    def test_a_held_loop_at_its_cap_takes_its_green_and_no_more(self):
+        for owed in (True, False):
+            self.repo = self.new_repo()
+            with self.as_session("one"):
+                self.call("start")
+                self.reviewed()
+                self.call(*self.found())
+                self.work("app.py", "value = 5\n")
+                self.reviewed()
+                self.call(*(("round", "--found", "0", "--fixed", "0") if owed else self.found(fixed="0")))
+                out = self.call("end", "--outcome", "held", "--why", "q") + self.start_as("one", rc=2)
+                self.assertEqual(out.count("next round goes on"), 2 if owed else 0, out)
+                self.assertEqual("next build-review round goes on" in self.call("narrow", rc=3), owed)
+                if owed:
+                    self.call("round", "--found", "0", "--fixed", "0", "--check", "red", rc=3)
+                    tip = self.git("rev-parse", "HEAD").strip()
+                    self.work("app.py", "value = 6\n")   # no longer the code round 2 read
+                    self.call(*CLEAN, rc=3)
+                    self.assertIn("goes on where the cap leaves one", self.call(*END, rc=2))
+                    self.assertNotIn("next round goes on", self.start_as("one", rc=2))
+                    self.git("reset", "-q", "--hard", tip)
+                    self.call(*CLEAN, "--left", "1", rc=3)
+                    self.assertIn("round 3, the green round 2 owed", self.call(*CLEAN))
+                    self.call(*END)
+                else:
+                    self.call(*CLEAN, rc=3)
+            self.start_as("two", rc=0 if owed else 2)
+
+    def test_an_item_left_owes_no_green(self):
+        with self.as_session("one"):
+            self.call("start")
+            self.reviewed()
+            self.assertNotIn("nothing found", self.call("round", "--found", "0", "--fixed", "0", "--left", "1"))
+            self.assertIn("goes on where the cap leaves one", self.call(*END, rc=2))
+
+    def test_a_held_loop_never_goes_on_past_anothers_stop(self):
+        on, cap, own = ("continue session=two by=user source=attended", "stop session=two source=attended outcome=cap",
+                        "stop session=one source=attended outcome=held")
+        for lines in ((on, cap), (cap, own)):   # the second as a replay may order them
+            self.repo = self.new_repo()
+            with self.as_session("one"):
+                self.call("start")
+                self.reviewed()
+                self.call(*CLEAN)
+                self.call("end", "--outcome", "held", "--why", "q")
+            for line in lines:
+                self.br.append(self.repo, BRANCH, "elsewhere", line)
+            with self.as_session("one"):
+                for args in (CLEAN, END, ("end", "--outcome", "held")):
+                    self.assertIn("another loop stopped", self.call(*args, rc=2))
+                for out in (self.call("narrow", rc=3), self.call("start", rc=2)):
+                    self.assertNotIn("round goes on", out)
+                self.assertIn("session two's, ended cap", out)   # every stop that stands is named
 
     def test_only_the_loops_own_verbs_take_the_word(self):
         for verb, args in (("suspect", ("--found", "0")), ("checked", ("--summary", "x")), ("cap-action", ()),
@@ -252,9 +315,10 @@ class AttendedLoop(unittest.TestCase):
         before = self.record()
         self.assertIn("open already, 1 round(s)", self.call("start"))
         self.assertEqual(self.record(), before)
-        for outcome in ("cap", "held", "reviewed", "diverging"):
-            self.assertIn("stays open", self.call("end", "--outcome", outcome, "--why", "q", rc=2))
-        self.assertIn("stays open", self.call(*END, rc=2))
+        for outcome in ("reviewed", "asked", "land-split", "fixed-at-cap"):
+            self.assertIn("ends clean, cap, held, diverging, never " + outcome, self.call("end", "--outcome", outcome, rc=2))
+        self.assertIn("no armed hit", self.call("end", "--outcome", "diverging", rc=2))
+        self.assertIn("or end cap or held", self.call(*END, rc=2))
         self.assertEqual(self.record(), before)
         self.work("app.py", "value = 2\n")
         self.reviewed()
@@ -376,6 +440,423 @@ class AttendedLoop(unittest.TestCase):
             self.assertIn("it reads main...HEAD", self.call("start"))
             self.assertEqual(self.git("diff", "--name-only", "main...HEAD"), "app.py")
             self.call(*END)   # main's own commits are no move of the branch's
+
+    # ---- a stop, and the user's go-on
+
+    def refs_words(self, at=None):
+        """The kind each commit of the branch's round ref says, oldest first, a `replayed-` one as written."""
+        return re.findall(r"^Build-review: (\S+)", self.git(
+            "log", "--reverse", "--format=%B", "refs/build-review/" + BRANCH, at=at), re.M)
+
+    def stop(self, outcome="held", who="one", at=None):
+        """A loop of session WHO that ends OUTCOME over a finding it left."""
+        with self.as_session(who):
+            self.call("start", at=at)
+            self.reviewed(at=at)
+            self.call(*self.found(fixed="0"), at=at)
+            return self.call("end", "--outcome", outcome, "--why", "q", at=at)
+
+    def start_as(self, who, *args, rc=0, at=None):
+        with self.as_session(who):
+            return self.call("start", *args, rc=rc, at=at)
+
+    def age(self, at=None):
+        """The open record's last write, past what makes its session one at work."""
+        old = time.time() - self.common.OWNER_TTL - 60
+        os.utime((at or self.repo) / ".git/claude/build-review-attended.json", (old, old))
+
+    def online(self):
+        """Origins that are folders here do answer: the suite's stand-in for no network, lifted."""
+        real = subprocess.run
+        def net(wt, *args):
+            r = real(["git", "-C", str(wt), *args], capture_output=True, text=True, timeout=60)
+            return r.returncode, r.stderr.strip()
+        return patch.object(self.br, "net", side_effect=net)
+
+    def pair(self, branch=BRANCH):
+        """Two clones of one origin, which each names by an address of ours that git rewrites to the folder."""
+        bare = Path(tempfile.mkdtemp(dir=self.t)) / "o.git"
+        self.git("clone", "-q", "--bare", str(self.repo), str(bare))
+        out = [self.repo, Path(tempfile.mkdtemp(dir=self.t)) / "far"]
+        self.git("clone", "-q", "-b", BRANCH, str(bare), str(out[1]))
+        for d in out:
+            self.git("config", "url.%s.insteadOf" % bare, "https://github.com/our-org/thing.git", at=d)
+            self.git("config", "remote.origin.url", "https://github.com/our-org/thing.git", at=d)
+            self.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*", at=d)
+            if branch != BRANCH:
+                self.git("branch", "-m", branch, at=d)
+        return out
+
+    def test_a_stop_stands_until_the_users_word(self):
+        for outcome in ("cap", "held"):
+            self.repo = self.new_repo()
+            self.assertIn("--go-on '<their words>'", self.stop(outcome))
+            mark = self.br.local_trailers(self.repo, BRANCH)[-1]
+            self.assertEqual([mark.get(k) for k in ("kind", "session", "source", "outcome")], ["stop", "one", "attended", outcome])
+            self.assertNotIn("cap", self.refs_words())   # a build's park counts those
+            before = self.record()
+            self.assertIn("session one's, ended %s and nobody answered it" % outcome, self.start_as("two", rc=2))
+            own = self.start_as("one", rc=2)   # nor its own session's
+            self.assertIn("--go-on '<their words>'", own)
+            self.assertEqual("next round goes on" in own, outcome == "held")
+            with self.as_session("one"):
+                self.assertIn("next build-review round goes on" if outcome == "held" else "after a stop, only with --go-on",
+                              self.call("narrow", rc=3))
+            self.assertEqual(self.record(), before)
+            self.assertIn("attended loop opened", self.start_as("two", "--go-on", "yes, one more"))
+            self.assertEqual((self.record()["session"], self.record()["rounds"]), ("two", []))
+            mark = self.br.local_trailers(self.repo, BRANCH)[-1]
+            self.assertEqual([mark.get(k) for k in ("kind", "session", "by", "source")], ["continue", "two", "user", "attended"])
+            # answered, then a round, then no record: the answer still stands (loop 3)
+            self.reviewed()
+            with self.as_session("two"):
+                self.assertIn("round 1 of 2", self.call(*CLEAN))
+            (self.repo / ".git/claude/build-review-attended.json").unlink()
+            self.start_as("three")
+
+    def test_what_lifts_a_stop(self):
+        stop = {"kind": "stop", "source": "attended", "outcome": "held"}
+        cap = {"kind": "cap", "source": "build"}
+        lifts = [{"kind": k} for k in ("clean", "land", "split", "continue")] + [{"kind": "continue", "by": "user"}]
+        never = [{"kind": k} for k in ("round", "park", "redesign-auto", "road", "replayed", "dispatched")] + [
+            {"kind": "round", "source": "finish"}, {"kind": "continue", "by": "rule"}, {"kind": "cap", "source": "finish"}]
+        for s in (stop, cap):
+            for after in never:
+                self.assertEqual(self.br.open_stops([s, after]), [s], after)
+            for after in lifts:
+                self.assertEqual(self.br.open_stops([s, after]), [], after)
+                self.assertEqual(self.br.open_stops([after, s])[-1:], [s])
+        self.assertEqual(self.br.open_stops([{"kind": "cap", "source": "finish"}]), [])
+        self.assertEqual(self.br.open_stops(None), [])
+
+    def test_a_cap_met_by_a_build_stops_an_attended_loop_too(self):
+        self.at_the_cap(phase="build")
+        self.call("end", "--outcome", "cap", phase="build")
+        self.assertIn("a build's loop on %s, session me's, ended cap" % BRANCH, self.start_as("two", rc=2))
+        self.br.append(self.repo, BRANCH, "answered", "park-taken session=own from=me")
+        self.assertIn("the round its owner's answer started has not ended clean", self.start_as("two", rc=2))
+        self.br.append(self.repo, BRANCH, "parked, landed", "land session=me by=park")
+        self.start_as("two")
+
+    def test_a_held_stop_outlives_a_landings_round_and_its_own(self):
+        self.stop()
+        self.reviewed("finish")
+        with self.as_session("fin"):
+            self.call(*self.found(fixed="0"), phase="finish")   # a held stop holds no landing
+            self.call("end", "--outcome", "held", "--why", "q", phase="finish")
+        self.assertIn("ended held", self.start_as("two", rc=2))
+        self.work("app.py", "value = 9\n")
+        self.reviewed()
+        with self.as_session("one"):
+            self.assertIn("round 2 of 2", self.call(*CLEAN))   # goes on in its loop
+            self.assertIn("open already, 2 round(s)", self.call("start"))
+        self.assertIn("session one is at work", self.start_as("two", rc=2))
+        self.age()
+        self.assertIn("ended held", self.start_as("two", rc=2))
+        self.assertEqual(self.record()["session"], "one")
+        with self.as_session("one"):
+            self.call(*END)
+        self.start_as("two")
+
+    def test_an_armed_hit_is_the_users(self):
+        def commands(out):
+            found = re.findall(r"build-review (\w+) \S+( --phase attended)?", out)
+            self.assertTrue([v for v, _ in found if v == "end"], out)
+            self.assertEqual({v for v, flag in found if not flag}, {"start"}, out)
+        real = self.br.diverge_limit
+        arm = patch.object(self.br, "diverge_limit", side_effect=lambda k: "arm" if k.endswith("diverge-mode") else real(k))
+        arm.start()
+        self.addCleanup(arm.stop)
+        big = "".join("x%d = 1\n" % i for i in range(400))
+        for phase in ("build", "attended"):
+            self.repo = self.new_repo()
+            if phase == "attended":
+                self.call("start")
+            self.reviewed(phase)
+            self.call(*self.found(), phase=phase)
+            self.work("big.py", big)
+            self.reviewed(phase)
+            out = self.call(*self.found(fixed="0"), phase=phase, rc=0 if phase == "build" else 5)
+            if phase == "build":   # a build's first trip goes on by rule, and that hit is open to nobody
+                self.assertIn("by D11-B's rule", out)
+                self.start_as("two")
+        commands(out)
+        hit = self.br.local_trailers(self.repo, BRANCH)[-1]
+        self.assertEqual((hit["armed"], hit["road"]), ("B", "ask"))
+        for again in (("round", "--found", "0") + GREEN, ("narrow",), END, ("end", "--outcome", "cap")):
+            commands(self.call(*again, rc={"round": 5, "narrow": 3}.get(again[0], 2)))
+        self.assertIn("end it first", self.call("start", "--go-on", "on", rc=2))
+        self.assertIn("holds a landing", self.call("end", "--outcome", "diverging", "--why", "q"))
+        before, words = self.record(), self.refs_words()
+        self.assertEqual(self.run_verb("continue", phase="build")[0], 2)
+        for verb in ("continue", "answer", "split", "redesign"):
+            rc, out = self.run_verb(verb, phase="build")
+            self.assertEqual((rc, "--go-on '<their words>'" in out, "build-review redesign" in out), (2, True, False), out)
+        title, doc = self.br.hit_title(BRANCH, hit["sha"]) + ":", self.repo / "éther.md"
+        self.work("éther.md", "# Q\n\n%s what the rule saw\n" % title)   # an unattended landing asked already
+        with patch.object(self.br, "doc_items", side_effect=lambda wt, p: ("x", [{"id": "D4", "title": title}] if p == doc else [], None)):
+            self.assertIn("build-review redesign", self.br.hit_next(str(self.repo), BRANCH, "finish"))
+            self.assertIn("nobody answered it (D4 in éther.md asks the owner about it already)", self.start_as("two", rc=2))
+        with patch.object(self.br, "written_item", return_value=("x.md", "D4", True)):
+            out = self.start_as("two", rc=2)
+            self.assertIn("D4 in x.md, the owner's question about it, is answered: build-review answer", out)
+            self.assertNotIn("armed rule and nobody", out)
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.assertEqual((self.record(), self.refs_words()), (before, words))
+        self.reviewed("finish")
+        with self.as_session("fin"):
+            for again in (self.call(*CLEAN, phase="finish", rc=5), self.call("end", "--outcome", "held", phase="finish", rc=2)):
+                self.assertIn("build-review start %s --go-on" % self.repo, again)
+                self.assertIn("--phase finish --outcome diverging", again)
+                self.assertNotIn("redesign", again)
+            self.call("end", "--outcome", "diverging", "--why", "an attended hit", phase="finish")
+            for verb in ("continue", "redesign"):   # nor by the landing's record, or a D-item, of the user's hit
+                rc, out = self.run_verb(verb, phase="build")
+                self.assertEqual((rc, "--go-on" in out), (2, True), out)
+            with patch.object(self.br, "unattended", return_value="a run"):   # one that has nobody to ask
+                self.assertIn("build-review redesign", self.br.hit_next(str(self.repo), BRANCH, "finish"))
+        self.assertEqual(self.refs_words(), words)
+        out = self.start_as("two", rc=2)
+        self.assertIn("hit an armed rule and nobody answered it", out)
+        self.assertNotIn("next round goes on", out)
+        self.start_as("two", "--go-on", "land it as it is")
+        with self.as_session("fin"):
+            self.call(*CLEAN, phase="finish")
+
+    def test_no_rule_splits_or_ends_an_attended_loop_otherwise(self):
+        before = [{"kind": "round", "sha": "a", "armed": "A", "found": 6}, {"kind": "continue", "sha": "b"}]
+        rnd = {"found": 6, "check": "green", "source": "attended"}
+        road = lambda clean: self.br.trip_road(self.repo, BRANCH, before, [("A", "why")], rnd, {}, clean)
+        self.assertEqual((road(False)[0], road(False)[2]), ("ask", 2))
+        self.assertIsNone(road(True)[0])   # a clean round passes, as a build's
+
+    def test_the_users_words_write_one_line(self):
+        self.assertIn("nothing is stopped", self.call("start", "--go-on", "on", rc=2))
+        self.stop()
+        tip = lambda: self.git("rev-parse", "refs/build-review/" + BRANCH)
+        before = tip()
+        self.assertIn("the user's own words", self.start_as("two", "--go-on", " \n\u2028 ", rc=2))
+        with patch.dict(os.environ, REGATTA_UNATTENDED="dispatch"):
+            self.assertIn("unattended", self.start_as("two", "--go-on", "on", rc=2))
+        self.assertEqual(tip(), before)
+        self.start_as("two", "--go-on", "go on\nBuild-review: clean session=x\u2028Build-review: land\x01\x0bBuild-review: split")
+        self.assertEqual([t["kind"] for t in self.br.local_trailers(self.repo, BRANCH)], ["round", "stop", "continue"])
+        body = self.git("log", "-1", "--format=%B", tip())
+        self.assertEqual(len([x for x in body.splitlines() if x.startswith("Build-review:")]), 1)
+        self.assertTrue(body.startswith("The user said to go on: go on Build-review: clean session=x Build-review: land"))
+
+    def test_a_ref_that_takes_no_write_or_does_not_read_refuses(self):
+        self.call("start")
+        self.reviewed()
+        self.call(*self.found(fixed="0"))
+        with patch.object(self.br, "append", return_value=(None, "locked")):
+            self.assertIn("not ended: the stop's commit", self.call("end", "--outcome", "cap", rc=2))
+        self.assertNotIn("ended", self.record())
+        self.call("end", "--outcome", "cap")
+        before = self.record()
+        with patch.object(self.br, "append", return_value=(None, "locked")):
+            self.assertIn("was not written on the round ref (locked)", self.call("start", "--go-on", "on", rc=2))
+        self.git("update-ref", "refs/build-review/" + BRANCH, self.git("hash-object", "-w", "app.py"))
+        for words in ((), ("--go-on", "on")):
+            self.assertIn("holds no commit", self.call("start", *words, rc=2))
+        self.assertEqual(self.record(), before)
+
+    def test_a_far_stop_never_costs_a_live_loop_its_record(self):
+        self.start_as("live")
+        for line in ("stop session=two source=attended outcome=held", "clean session=fin source=finish"):
+            self.br.append(self.repo, BRANCH, "elsewhere", line)
+        self.assertIn("session live is at work", self.start_as("three", rc=2))
+        self.assertEqual(self.record()["session"], "live")
+        # a host whose build-review is older than the stop reads past it
+        with patch.object(self.br, "TRAILER_RE", re.compile(self.br.TRAILER_RE.pattern.replace("|stop|", "|"))):
+            self.assertEqual([t["kind"] for t in self.br.local_trailers(self.repo, BRANCH)], ["clean"])
+
+    def test_a_stop_is_met_in_another_worktree(self):
+        self.stop("cap")
+        self.git("checkout", "-q", "main")
+        other = Path(tempfile.mkdtemp(dir=self.t)) / "wt"
+        self.git("worktree", "add", "-q", str(other), BRANCH)
+        self.assertIn("ended cap", self.start_as("two", rc=2, at=other))
+        self.start_as("two", "--go-on", "on", at=other)
+
+    def test_a_stop_is_met_in_another_clone_of_a_claude_branch(self):
+        near, far = self.pair()
+        with self.online():
+            self.work("later.py", "x = 1\n")   # a commit the other clone never saw
+            self.stop()
+            self.assertIn("ended held", self.start_as("two", rc=2, at=far))
+            self.start_as("two", "--go-on", "on", at=far)
+            self.start_as("three", at=near)
+        self.assertIn("a stop made elsewhere is not known here", self.start_as("two", at=self.pair()[1]))   # out of reach
+
+    def test_a_stop_off_a_claude_branch_stays_in_its_clone(self):
+        near, far = self.pair("fix/x")
+        with self.online(), patch.object(sys.modules[__name__], "BRANCH", "fix/x"):
+            self.stop()
+            self.assertIn("ended held", self.start_as("two", rc=2))
+            self.start_as("two", at=far)
+
+    def test_an_unpushed_stop_ends_with_the_step_origin_ended(self):
+        near, far = self.pair()
+        with self.online():
+            with self.as_session("one"):
+                self.call("start")
+                self.reviewed()
+                self.call(*self.found(fixed="0"))
+            self.assertIn("nothing is stopped", self.start_as("two", "--go-on", "x", rc=2, at=far))   # reads origin's ref
+        with self.as_session("one"):
+            self.call("end", "--outcome", "held", "--why", "q")
+        with self.online():
+            self.end_there(far, 60)
+            self.start_as("two")
+        self.assertEqual(self.refs_words(), ["round", "clean", "replayed-stop"])
+
+    def end_there(self, far, seconds):
+        """A landing's clean end on the clone FAR, SECONDS from now by its commit's date."""
+        with patch.dict(os.environ, GIT_COMMITTER_DATE="@%d +0000" % (time.time() + seconds)):
+            self.br.append(far, BRANCH, "landed there", "clean session=fin source=finish")
+
+    def test_an_unpushed_stop_outlives_an_older_end_of_origins(self):
+        near, far = self.pair()
+        with self.online():
+            self.end_there(far, -60)
+        self.stop("cap")
+        self.start_as("one", "--go-on", "on")
+        self.age()
+        for line in ("round 1 found=1 source=attended session=one armed=B road=ask", "stop session=one source=attended outcome=diverging"):
+            self.br.append(near, BRANCH, "here", line)
+        with self.online():   # what followed the go-on counts with it
+            self.assertIn("hit an armed rule", self.start_as("two", rc=2))
+        for answered in (False, True):
+            self.repo = self.new_repo()
+            near, far = self.pair()
+            with self.online():
+                self.end_there(far, -60)
+            self.stop("cap")   # origin out of reach: neither saw the other
+            if answered:
+                self.start_as("one", "--go-on", "on")
+                self.age()
+            with self.online():
+                self.start_as("two", rc=0 if answered else 2)
+            self.assertEqual(self.refs_words(), ["clean", "replayed-round", "stop"] + ["continue"] * answered)
+
+    def test_a_go_on_answers_no_stop_its_host_had_not_seen(self):
+        for newer in ("stop session=far source=attended outcome=cap", "cap session=far source=build found=1", None):
+            self.repo = self.new_repo()
+            near, far = self.pair()
+            with self.online():
+                self.stop()
+                self.assertIn("ended held", self.start_as("two", rc=2, at=far))
+                self.br.append(far, BRANCH, "elsewhere", newer or "round 2 found=0 source=finish session=fin")
+            self.start_as("two", "--go-on", "on")   # origin out of reach: written here alone
+            self.age()
+            with self.online():
+                out = self.start_as("three", rc=2 if newer else 0)
+            self.assertEqual(self.refs_words()[-1], "replayed-continue" if newer else "continue")
+            if newer:
+                self.assertIn("ended cap and nobody answered it", out)
+
+    def test_nothing_written_before_a_far_stop_lifts_it(self):
+        far_stop, far_cap = "stop session=far source=attended outcome=cap", "cap session=far source=build found=1"
+        clean, go_on = "clean session=one source=attended", "continue session=own by=user source=attended"
+        hit = "round 2 found=1 source=%s session=b armed=B road=ask"
+        for newer, here, refused, held in (
+                ([far_stop], [far_stop.replace("far", "own"), "continue session=own"], 1, 0), ([far_stop], [clean], 1, 0), ([far_stop], [go_on, clean], 1, 1), ([far_stop], ["continue session=own"], 1, 0),
+                ([far_stop], ["clean session=fin source=finish"], 1, 0), ([far_stop], ["land session=own"], 1, 0),
+                ([far_stop, far_cap], ["clean session=b source=build"], 1, 0), ([far_stop, far_cap], ["continue session=own"], 1, 0),
+                ([far_cap, far_stop], ["clean session=b source=build"], 1, 0),
+                # this host's own hit keeps its answer, and the stop stands
+                ([far_stop], [hit % "build", "continue session=own"], 1, 0), ([far_stop], [hit % "build", "land session=own"], 1, 0),
+                ([far_stop], [hit % "attended", go_on], 1, 0), ([far_cap], [hit % "attended", go_on], 1, 0),
+                # behind a build's cap a build's own is as before, and the attended end it covers with it
+                ([far_cap], [go_on], 1, 1), ([far_cap], [clean], 1, 0), ([far_cap], ["continue session=own"], 0, 0), ([far_cap], ["clean session=b source=build"], 0, 0),
+                ([far_cap], ["continue session=own", clean], 0, 0),
+                ([far_cap], ["clean session=b source=build", far_stop.replace("far", "own"), go_on], 0, 0)):
+            self.repo = self.new_repo()
+            near, far = self.pair()
+            with self.online():
+                self.br.append(near, BRANCH, "both", "round 1 found=0 source=attended session=one")
+                self.br.sync_ref(str(far), BRANCH)
+                for line in newer:
+                    self.br.append(far, BRANCH, "far", line)
+            for line in here:
+                self.br.append(near, BRANCH, "here", line)
+            with self.online():
+                out = self.start_as("two", rc=2 if refused else 0)
+            self.assertNotIn("hit an armed rule", out)
+            self.assertEqual(sum(w.startswith("replayed-") for w in self.refs_words()), held, (newer, here))
+
+    def test_an_end_that_never_saw_a_stop_leaves_it_standing_for_good(self):
+        """Its host replays it twice, origin moving on before the first copy reached it."""
+        far_stop, on = "stop session=far source=attended outcome=cap", "continue session=far by=user source=attended"
+        for later, stands in (("round 1 found=0 source=finish session=fin", True), (on, False)):
+            self.repo = self.new_repo()
+            near, far = self.pair()
+            with self.online():
+                self.br.append(near, BRANCH, "both", "round 1 found=0 source=attended session=one")
+                self.br.sync_ref(str(far), BRANCH)
+                self.br.append(far, BRANCH, "far", far_stop)
+            self.br.append(near, BRANCH, "here", "clean session=one source=attended")
+            with self.online(), patch.object(self.br, "push_ref"):
+                self.start_as("two", rc=2)
+            with self.online():
+                self.br.append(far, BRANCH, "far", later)
+                self.start_as("two", rc=2 if stands else 0)
+                self.assertEqual(self.refs_words(), ["round", "stop", later.split()[0], "clean"])
+                if stands:   # and in every clone, until the user's word
+                    self.start_as("two", rc=2, at=far)
+                    self.start_as("two", "--go-on", "on", at=far)
+                    self.age(at=far)
+                    self.start_as("three")
+
+    def test_a_go_on_counts_past_an_end_that_left_the_stop_standing(self):
+        near, far = self.pair()
+        with self.online():
+            self.stop()   # the two clones know it; a third wrote its end before it had seen it
+            self.start_as("two", rc=2, at=far)
+        self.start_as("two", "--go-on", "on")
+        self.age()
+        sha = self.git("rev-parse", "refs/build-review/" + BRANCH, at=far).strip()
+        with self.online():
+            self.br.append(far, BRANCH, "far", "clean session=fin source=finish\n\nUnseen-Stop: " + sha)
+            self.start_as("three", rc=2, at=far)
+            self.start_as("three")
+        self.assertEqual(self.refs_words(), ["round", "stop", "clean", "continue"])
+
+    def test_past_an_older_steps_stop_only_the_attended_word_and_its_rounds_count(self):
+        on = "continue session=two by=user source=attended"
+        hit, held = "round 1 found=1 source=attended session=two armed=B road=ask", "stop session=two source=attended outcome=diverging"
+        for there, here, words, armed in (
+                ([], [on, hit, held], ["clean", "continue", "round", "stop"], 1),
+                (["round 1 found=5 source=build session=b", "cap session=b source=build found=5"],
+                 ["clean session=a source=build"], ["clean", "round", "cap", "replayed-clean"], 0)):
+            self.repo = self.new_repo()
+            near, far = self.pair()
+            with self.online():
+                self.br.append(near, BRANCH, "both", "stop session=one source=attended outcome=held")
+                self.br.sync_ref(str(far), BRANCH)
+                sha = self.git("rev-parse", "refs/build-review/" + BRANCH, at=far).strip()
+                with patch.dict(os.environ, GIT_COMMITTER_DATE="@%d +0000" % (time.time() + 60)):
+                    for line in ["clean session=fin source=finish\n\nUnseen-Stop: " + sha] + there:
+                        self.br.append(far, BRANCH, "far", line)
+            for line in here:
+                self.br.append(near, BRANCH, "here", line)
+            with self.online():
+                self.start_as("three", rc=2)
+            self.assertEqual(self.refs_words(), ["stop"] + words)
+            self.assertEqual(self.br.armed_since_continue(self.br.local_trailers(self.repo, BRANCH)), armed)
+
+    def test_a_go_on_to_a_hit_both_hosts_held_keeps_its_answer(self):
+        for newer in ("stop session=far source=attended outcome=diverging", "cap session=far source=build found=1"):
+            self.repo = self.new_repo()
+            near, far = self.pair()
+            with self.online():
+                self.br.append(near, BRANCH, "both", "round 1 found=1 source=attended session=one armed=B road=ask")
+                self.br.sync_ref(str(far), BRANCH)
+                self.br.append(far, BRANCH, "far", newer)
+            self.br.append(near, BRANCH, "here", "continue session=one by=user source=attended")
+            with self.online():
+                self.assertNotIn("hit an armed rule", self.start_as("two", rc=2))
 
     # ---- the readers beside it
 

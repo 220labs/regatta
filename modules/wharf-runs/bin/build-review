@@ -27,7 +27,7 @@
     build-review cap [<worktree>] [--phase build|finish|attended]
     build-review lane <worktree>
     build-review prompt <worktree> --mode build
-    build-review start <checkout>
+    build-review start <checkout> [--go-on "<the user's words>"]
     build-review narrow <worktree> [--phase build|finish|attended] [--json]
     build-review limit KEY
     build-review review <worktree> --cli codex|antigravity [--out DIR] [--base REF] [--origin MARKER]
@@ -125,7 +125,15 @@ main (base_ref), and refuses by name (lib/review_loop.py's `refusal`: an unatten
 work here, an origin that is not ours, no main, nothing past it). `round`, `narrow` and `end` open none: without this
 session's open record they name `start`. The rounds, the bar and the cap are a build's, and a clean end past a move at the
 cap stands as a build's does, since /finish reviews after it; it touches no prepared brief, no origin intent and no
-coverage. `end` takes `clean` alone, so a loop that cannot end clean stays open; `covers` does not read the record.
+coverage, and `covers` does not read the record. `end` takes `clean`, `cap`, `held` and `diverging`. The last three first
+write `Build-review: stop session=S source=attended outcome=O` on the round ref (S12), or end nothing; it stands in place
+of `cap`, so a build's park never counts it. `start` reads the stop from that ref alone, origin's copy first, never from a
+record or the log: an armed hit nobody answered, or a `stop` or a build's `cap` with no later clean, land, split or
+`continue` but the rule's own (open_stops); no round lifts one. It then opens nothing until the user's word, `--go-on
+"<their words>"`, which writes `continue … by=user source=attended` and opens a loop with a new count. A held loop's own
+session goes on with its next round while the cap leaves one, or to record the green its last round owed on the code it
+read, and never past another loop's stop. Every trip here is the user's (trip_road), never a split or the rule's continue. A
+cap or a held stop holds no landing; an armed hit does, as a build's does, until the go-on.
 `compare` leaves these loops out, and its clean trailer (`source=attended`) ends no step.
 
 `round` refuses a round past the cap with exit 3 and the cap's words, and `end` then takes
@@ -770,6 +778,7 @@ ATTENDED = "attended"   # attended-review-split S11: the loop a person's own ses
 ATTENDED_RECORD = "build-review-attended.json"
 PHASES = ("build", "finish")   # what main's loops over the records read: they never see an attended one
 LOOP_PHASES = PHASES + (ATTENDED,)   # what round, narrow, cap, end and show take
+ATTENDED_ENDS = ("clean", "cap", "held", "diverging")   # all but the clean one write a `stop` (S12)
 NO_BUILD_END = ("finish", ATTENDED)   # the `source` of a clean end that ends no step's build
 LAND_SPLIT = "land-split"   # D11-B's end (rabbit-holes S8): the branch lands, its open findings a new step's
 REVIEWED = "reviewed"   # finish-two-phase S1: nothing found, the check not answered yet; `checked` completes it to clean
@@ -820,15 +829,18 @@ TRAILER = "Build-review:"
 # a landing-held (review-vendors) records a vendor landing review round that ended held/failed before writing a round
 # trailer (e.g. INCOMPLETE coverage, malformed output, fence hit, WAITING FOR without code change), carrying review=landing
 # and patch= so landing-review enforces R3 on that code without affecting rounds_on_branch.
+# a stop (attended-review-split S12) is an attended loop's cap, held or diverging end: it counts nothing and restarts
+# nothing, and holds `start` alone (open_stops)
 # a redesign-auto (early-redesign S7) is an accepted early redesign: the count restarts, the step does not end, and no
 # armed hit is answered (publish_redesign writes none over one)
 REDESIGN = "redesign-auto"
-TRAILER_RE = re.compile(r"^Build-review:\s*(round|cap|clean|continue|land|split|redesign-auto|park-taken|park|road|dispatched|landing-held|replayed-[a-z-]+)(?=\s|$)(.*)$")
+TRAILER_RE = re.compile(r"^Build-review:\s*(round|cap|clean|continue|land|split|redesign-auto|park-taken|park|stop|road|dispatched|landing-held|replayed-[a-z-]+)(?=\s|$)(.*)$")
 LANDING_TRANSIENT = ("usage limit:", "owner unsure:", "host not ready:", "pending CI:")
 RESTARTS = ("clean", "continue", "land", "split", REDESIGN)   # the kinds a count starts after
 STEP_ENDS = ("clean", "land", "split")              # the kinds a step's count ends at
 ANSWERS_HIT = ("continue", "land", "split")         # the kinds that answer an armed hit before them
 REPLAYED_RE = re.compile(r"^Replayed-From: ([0-9a-f]{40,64})\s*$", re.M)   # a commit sync_ref copied onto origin's tip
+UNSEEN_RE = re.compile(r"^Unseen-Stop: ([0-9a-f]{40,64})\s*$", re.M)   # a stop the host of a copied end or answer had not seen
 # The cap's park: one first fix round, then more only while the findings left open fall, up to a hard ceiling.
 # Count `park` trailers since park_start on the round ref, so every host reads one budget and no new store is kept.
 # These bounds belong to the build's park, independently of the lander's own round caps.
@@ -905,12 +917,43 @@ def phase_flag(phase):
 
 def no_more_rounds(wt, last, phase):
     """What a loop refused a further round after LAST, which granted none, does next: end clean, on a green check. An
-    attended loop whose last check is not answered can do neither (`checked` does not take its phase yet)."""
+    attended loop whose last check is not answered has no reviewed end (`checked` does not take its phase yet): held is
+    its way out, and its next round records the green."""
     green = last.get("check") == "green"
+    if phase == ATTENDED and green_waits(wt, last):
+        return ("its check is not answered: end it held (build-review end %s --phase attended --outcome held --why 'its check "
+                "is owed'), and record the next round once the check is green on this code" % wt)
     if phase == ATTENDED and not green:
-        return "its check is not answered, so this loop stays open and /finish reviews the branch"
+        return ("no green check covers this code: its next round goes on where the cap leaves one; else end it held "
+                "(build-review end %s --phase attended --outcome held --why '<what is open>') and tell the user" % wt)
     return "end the record (build-review end %s%s --outcome clean%s)" % (
         wt, phase_flag(phase), "" if green else ", after a round with --check green")
+
+
+def green_waits(wt, rnd):
+    """Whether an attended loop's RND found and left nothing, on the code that still stands, and only its check's answer is
+    missing."""
+    if not rnd or rnd.get("check") or rnd.get("found") or rnd.get("left") or rnd.get("open_s1"):
+        return False
+    read = rnd.get("reviewed") or rnd.get("tip")
+    return bool(read) and branch_moved(wt, read, base_ref(wt, where(wt, ATTENDED)[2])) is False
+
+
+def others_stop(wt, branch, session):
+    """Whether a stop that is not SESSION's own attended one stands on the branch: its held loop goes on past none."""
+    return any((t["kind"], t.get("session")) != ("stop", session) for t in open_stops(local_trailers(wt, branch)))
+
+
+def held_goes_on(wt, d, branch, session):
+    """Whether D is this session's held attended loop with a round to go on with, as `round` judges it: no hit and no other
+    loop's stop stands, and the cap leaves one or, at the cap, the last round owes its green on the code it read."""
+    if not d or (d.get("branch"), d.get("session"), d.get("outcome")) != (branch, session, "held"):
+        return False
+    sync_ref(wt, branch)
+    if armed_round(local_trailers(wt, branch)) or others_stop(wt, branch, session):
+        return False
+    rounds = d.get("rounds") or []
+    return len(rounds) < loop_cap(d, wt, ATTENDED) or green_waits(wt, rounds[-1] if rounds else None)
 
 
 def load(path):
@@ -1678,9 +1721,19 @@ def replace_record(wt, path, old, fresh, branch, repo, session):
     return fresh
 
 
-def no_attended_loop(wt):
-    """What an attended `round`, `narrow` or `end` says with no open record of this session's: none of them opens one."""
-    return "this session keeps no open attended loop on %s: build-review start %s opens one" % (wt, wt)
+def user_road(wt):
+    """What an attended loop's armed hit asks for: the user's word, never a build's Redesign? item or split."""
+    return ("end it (build-review end %s --phase attended --outcome diverging --why '<what the rule saw>'), show the user "
+            "the evidence, and go on only on their word: build-review start %s --go-on '<their words>'" % (wt, wt))
+
+
+def no_attended_loop(wt, held=False):
+    """What an attended `round`, `narrow` or `end` says with no open record of this session's: none of them opens one.
+    HELD: this session's loop ended held, which `narrow` alone does not take up again."""
+    if held:
+        return "this session's attended loop on %s ended held: its next build-review round goes on in it" % wt
+    return ("this session keeps no open attended loop on %s: build-review start %s opens one (after a stop, only with "
+            "--go-on '<the user's words>')" % (wt, wt))
 
 
 def drop_stub(path, session):
@@ -2581,6 +2634,16 @@ def replay(wt, onto, local):
     # one stays, for only its own answer lifts a stop
     given_up = any(t["kind"] == REDESIGN and t["sha"] in new for t in ts)
     used, budget = len(redesigns(ts)), diverge_limit("wharf-runs/early-redesign-max")
+    # nothing written here answers or ends an attended stop of origin's this host had not seen (S12), nor does an attended
+    # loop's word a build's cap: its ends and answers are copied, for they are this host's own rounds', and name the stops
+    # they leave standing (Unseen-Stop, which open_stops reads). A go-on that answers no hit of this host's is held
+    standing = open_stops(ts)
+    unseen, known = [t for t in standing if t["sha"] in new], any(t["sha"] not in new for t in standing)
+    own_hit = bool(hit) and not hold   # a hit both hosts knew is this host's to have answered, as its own is
+    # a stop made after the end origin holds is no part of the step that end closed, and what followed it here answers it
+    ends = [t["sha"] for t in ts if t["kind"] in STEP_ENDS and t["sha"] in new]
+    ended = max((int(git(wt, "log", "-1", "--format=%ct", x) or 0) for x in ends), default=0)
+    kept = False
     tip = onto
     for sha in r.stdout.split():
         body = subprocess.run(["git", "-C", str(wt), "log", "-1", "--format=%P%x00%at%x00%ct%x00%B", sha],
@@ -2593,7 +2656,13 @@ def replay(wt, onto, local):
         msg = msg.rstrip("\n")
         # a park of the step origin ended is copied so too: counted in the next step it would spend its fix round. A
         # split (S8) is held back as a land is: copied live it would answer origin's newer hit and lift its stop
-        m = re.search(r"^Build-review:\s*(round|cap|clean|continue|land|split|redesign-auto|park)(?=\s|$)", msg, re.M)
+        m = re.search(r"^Build-review:\s*(round|cap|clean|continue|land|split|redesign-auto|park|stop)(?=\s|$)", msg, re.M)
+        line = msg[m.start():].split("\n")[0] if m else ""
+        lifts = bool(m) and (m.group(1) in STEP_ENDS or (m.group(1) == "continue" and " by=rule" not in line))
+        behind = lifts and " by=user" in line and bool(unseen) and not own_hit
+        kept = kept or bool(m and m.group(1) == "stop" and int(committed) >= ended)
+        # and an attended loop's word on a stop both hosts knew, which origin's end left standing, still counts
+        past = stale and not (kept and (lifts or m.group(1) == "stop") or known and lifts and " source=attended" in line) if m else False
         redo = bool(m) and m.group(1) == REDESIGN
         old = bool(m) and m.group(1) == "round" and given_up and not re.search(r"^Build-review: round .*\barmed=", msg, re.M)
         vsplit = re.search(r"^Build-review: split .*\bhit=(\S+).*\bagent=", msg, re.M)
@@ -2603,32 +2672,46 @@ def replay(wt, onto, local):
             # another host published this hit's split first and that one stands: both hosts end on a vendor's (agent=),
             # while one a Claude run handed over took the hit, so this host's loop ends held
             continue
-        if m and (stale or (hold and m.group(1) in RESTARTS) or (moved and vsplit) or (redo and (overtaken or used >= budget)) or old):
+        if m and (past or (hold and m.group(1) in RESTARTS) or (moved and vsplit) or (redo and (overtaken or used >= budget)) or old
+                  or behind):
             # copied as `replayed-<kind>`, which counts nothing and restarts nothing, and said
             msg = msg[:m.start()] + "Build-review: replayed-" + msg[m.start() + len("Build-review:"):].lstrip()
             print("build-review: this host's unpushed %s was copied after origin's newer rounds as %s" % (
-                m.group(1), "no round of the step origin ended" if stale else
+                m.group(1), "no round of the step origin ended" if past else
                 "no round of the new count: it reviewed the code an early redesign of origin's gave up" if old else
                 "no split: origin took a round, an answer, a road or an early redesign since it was judged" if moved and vsplit else
                 "no restart: the count runs on from origin's, whose armed hit stands until its own answer" if hold else
+                "no answer to a stop of origin's this host had not seen, which stands until the user's word" if behind else
                 "no restart: origin's count moved on since it was judged" if overtaken else
                 "no restart: the step's early redesigns are spent (%d of %d)" % (used, budget)),
                 file=sys.stderr)
-        elif m and m.group(1) in STEP_ENDS:   # what follows is the next step's: its own budget, its own code
-            used, given_up = 0, False
+        elif lifts:
+            own_hit = False
+            stale = False   # copied live, it opens a new count: what follows is no part of the step origin ended
+            msg += "".join("\nUnseen-Stop: %s\n" % t["sha"] for t in unseen
+                           if t["kind"] == "stop" or " source=attended" in line)
+            unseen = [t for t in unseen if t["kind"] == "stop" or " source=attended" in line]
+            if m.group(1) in STEP_ENDS:   # what follows is the next step's: its own budget, its own code
+                used, given_up = 0, False
+        elif m and m.group(1) == "round" and " armed=" in line:
+            own_hit = True
         elif redo:
             used += 1
         if not re.search(r"^Replayed-After: ", msg, re.M):
             msg += "\nReplayed-After: %s\n" % (parents.split()[0] if parents.split() else "root")
-        msg += "\nReplayed-From: %s\n" % sha
-        c = subprocess.run(["git", "-C", str(wt), "commit-tree", "--no-gpg-sign", tree, "-p", tip, "-F", "-"], input=msg,
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           env=dict(os.environ, **ROUND_REF_IDENTITY, GIT_AUTHOR_DATE="@%s +0000" % authored,
-                                    GIT_COMMITTER_DATE="@%s +0000" % committed))
-        if c.returncode or not c.stdout.strip():
+        tip = copied(wt, tree, tip, msg + "\nReplayed-From: %s\n" % sha, authored, committed)
+        if not tip:
             return None
-        tip = c.stdout.strip()
     return tip
+
+
+def copied(wt, tree, parent, msg, authored, committed):
+    """The sha of one round-ref commit replay writes on PARENT with its original's dates, or None."""
+    c = subprocess.run(["git", "-C", str(wt), "commit-tree", "--no-gpg-sign", tree, "-p", parent, "-F", "-"], input=msg,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       env=dict(os.environ, **ROUND_REF_IDENTITY, GIT_AUTHOR_DATE="@%s +0000" % authored,
+                                GIT_COMMITTER_DATE="@%s +0000" % committed))
+    return None if c.returncode else c.stdout.strip() or None
 
 
 def empty_tree(wt):
@@ -2716,6 +2799,8 @@ def trailers(wt, tip):
                 continue
             kind = "replayed" if m.group(1).startswith("replayed-") else m.group(1)
             t = {"kind": kind, "sha": sha.strip(), "was": REPLAYED_RE.findall(body)}
+            if UNSEEN_RE.search(body):
+                t["unseen"] = UNSEEN_RE.findall(body)
             parents = re.findall(r"^Replayed-After: ([0-9a-f]{40,64}|root)\s*$", body, re.M)
             if parents:
                 t["replay_parent"] = parents[0]
@@ -2913,6 +2998,19 @@ def answered_at(ts, armed_sha):
     if at is None:
         return None
     return next((t["sha"] for t in (ts or [])[at + 1:] if t["kind"] in ANSWERS_HIT), None)
+
+
+def open_stops(ts):
+    """Every `stop` and build's `cap` trailer, oldest first, that no later clean, land or split ended and no one's
+    `continue` answered, bar one a replay says was written before its host had seen the stop (`unseen`). A round lifts none, whoever's it is, nor does the rule's own continue or an early redesign, which
+    are nobody's word."""
+    out = []
+    for t in ts or []:
+        if t["kind"] == "stop" or (t["kind"] == "cap" and t.get("source") != "finish"):
+            out.append(t)
+        elif t["kind"] in STEP_ENDS or (t["kind"] == "continue" and t.get("by") != "rule"):
+            out = [x for x in out if x.get("sha") in t.get("unseen", ())]
+    return out
 
 
 def ref_stop(wt, branch, *, sync=True):
@@ -3231,12 +3329,45 @@ def _marked_no(lines, start, end):
     return False
 
 
+def unattended():
+    """What says nobody is at this caller, else None (AGENTS.md's trap: a person's yes is never taken from such a run)."""
+    common = core()
+    return common.unattended_caller() if common and hasattr(common, "unattended_caller") else (
+        os.environ.get("REGATTA_UNATTENDED") or os.environ.get("CLAUDE_UNATTENDED"))
+
+
+def written_item(wt, branch, hit):
+    """(doc, D<n>, whether it is answered) of the Redesign? item already written for HIT, whichever doc of the branch
+    holds it, else None."""
+    top = git(wt, "rev-parse", "--show-toplevel") or str(wt)
+    for rel in filter(None, (git(top, "grep", "-lzF", "-e", hit_title(branch, hit) + ":", "--", "*.md") or "").split("\0")):
+        it = item_of_hit(doc_items(wt, Path(top) / rel)[1] or [], branch, hit)
+        if it:
+            return rel, it["id"], bool(it.get("answer") and pick_kind(it)[0])
+    return None
+
+
+def users_hit(wt, branch, ts):
+    """Whether the open hit is an attended loop's and its user can be asked here: `start --go-on` answers it. An unattended
+    run cannot run that, so it takes the Redesign? road, whose answer is the owner's word too; once it wrote the item, an
+    attended landing or build takes that road as well. The attended loop itself still asks for the go-on."""
+    return ((armed_round(ts) or {}).get("source") == ATTENDED and not unattended()
+            and not written_item(wt, branch, armed_round_sha(ts)))
+
+
 def hit_next(wt, branch, phase):
     """What a refusal after an armed hit names as the run's next move: on D11-B's split road (S8) the split it owes,
     `split` then `end --outcome land-split`; otherwise the owner's Redesign? road (the landing review's round 1: a
-    split-road hit told to end diverging went to the owner)."""
-    pf = phase_flag(phase)
-    if split_armed_round(local_trailers(wt, branch)):
+    split-road hit told to end diverging went to the owner). An attended loop's is its user's word, for an attended landing
+    or build that meets the hit too: neither owes it a D-item."""
+    if phase == ATTENDED:
+        return user_road(wt)
+    pf, ts = phase_flag(phase), local_trailers(wt, branch)
+    if users_hit(wt, branch, ts):
+        return ("it is an attended loop's hit, which its user answers: end this loop (build-review end %s%s --outcome diverging "
+                "--why 'an attended hit'), show them, and on their word alone run build-review start %s --go-on '<their "
+                "words>'; then this one goes on" % (wt, pf, wt))
+    if split_armed_round(ts):
         return ("its split is owed: build-review split %s%s, then %sbuild-review end %s%s --outcome land-split"
                 % (wt, pf, push_first(wt, branch, phase), wt, pf))
     return ("end it diverging (build-review redesign %s%s, then --outcome diverging --why 'D<n> redesign') and relay "
@@ -3621,9 +3752,10 @@ def flat_loop(step, rc, found, clean):
 def trip_road(wt, branch, ts, hits, rnd, d, clean):
     """(road, hits, trips, why) of this round's trip in arm mode, before its commit: road None (no armed hit: the
     hits, if any, are logged only), `ask` (the owner's Redesign? item, exit 5: D1's road, D11's exceptions, or a branch
-    whose count does not read), `continue` (a first trip: one more cap by D11-B's rule, exit 0) or `split` (a second
-    trip, or rule F: land and split, exit 6); hits with F added where it fired; trips the step's armed rounds with this
-    one; why the road's reason. ts are the round ref's trailers before this round, None where the count is unread."""
+    whose count does not read; every trip of an attended loop, its user's), `continue` (a first trip: one more cap by
+    D11-B's rule, exit 0) or `split` (a second trip, or rule F: land and split, exit 6); hits with F added where it fired;
+    trips the step's armed rounds with this one; why the road's reason. ts are the round ref's trailers before this round,
+    None where the count is unread."""
     if ts is None:
         return ("ask" if hits else None), hits, None, \
             "the branch's count does not read: whose trip it is cannot be told" if hits else ""
@@ -3648,6 +3780,8 @@ def trip_road(wt, branch, ts, hits, rnd, d, clean):
     if not counted:
         return None, hits, trips, logged
     hits = counted
+    if rnd.get("source") == ATTENDED:
+        return "ask", hits, trips + 1, "the user's: an attended loop neither goes on nor splits by a rule"
     why = owners_trip(wt, branch, rnd, d, ts)
     if why:
         return "ask", hits, trips + 1, "the owner's: %s (D11's exception)" % why
@@ -6981,6 +7115,8 @@ def evidence(wt, hits, dv, mode, phase="build", branch=""):
     if mode == "arm" and dv.get("road") == "continue":
         out.append("  next: nothing to do — the loop goes on with one more cap, counted afresh (the rule's continue on the "
                    "round ref); a second trip, or a next loop that does not fall, lands and splits")
+    elif mode == "arm" and phase == ATTENDED:
+        out.append("  next: never repeat this round and fix nothing more; " + user_road(wt))
     elif mode == "arm" and dv.get("road") == "split":
         pf = phase_flag(phase)
         out.append("  next: never repeat this round and fix nothing more; `build-review split %s%s` writes the open findings "
@@ -7583,6 +7719,9 @@ def answer(wt, branch, session, doc=None, item=None, want=None):
         return 6
     top = Path(git(wt, "rev-parse", "--show-toplevel") or wt)
     p = (Path(doc) if os.path.isabs(doc) else top / doc) if doc else doc_of(wt, branch)
+    if users_hit(wt, branch, ts):
+        print("build-review: no Redesign? item is owed: %s" % hit_next(wt, branch, "build"), file=sys.stderr)
+        return 2
     if not p or not p.is_file():
         print("build-review: no doc to read the answer in (give DOC Dn, or a brief docs/handoff/<date>-<topic>.md)",
               file=sys.stderr)
@@ -7644,12 +7783,15 @@ def cont(wt, branch, session, proof=None):
     Exit 0 written, 2 refused."""
     if proof:
         return answer(wt, branch, session, proof[0], proof[1], want="continue")
-    common = core()
-    who = common.unattended_caller() if common and hasattr(common, "unattended_caller") else (
-        os.environ.get("REGATTA_UNATTENDED") or os.environ.get("CLAUDE_UNATTENDED"))
+    who = unattended()
     if who:
         print("build-review: continue stands for the owner's answer, and this caller is unattended (%s): give the "
               "answer as proof, --answer <doc> D<n>" % who, file=sys.stderr)
+        return 2
+    hit, ts, why = open_hit(wt, branch)
+    if not why and users_hit(wt, branch, ts):
+        print("build-review: the open hit is an attended loop's: its answer is the user's words, build-review start %s --go-on "
+              "'<their words>'; nothing recorded" % wt, file=sys.stderr)
         return 2
     recs = [(p, d) for p, d in ((where(wt, ph)[0], load(where(wt, ph)[0])) for ph in PHASES)
             if d and d.get("branch") == branch and d.get("ended") and d.get("outcome") == "diverging"]
@@ -7662,7 +7804,6 @@ def cont(wt, branch, session, proof=None):
               % recs[0][1].get("answered"), file=sys.stderr)
         return 2
     recs = [(p, d) for p, d in recs if d.get("answered_at") != d.get("ended")]
-    hit, ts, why = open_hit(wt, branch)
     if why:
         print("build-review: %s: nothing recorded; try again" % why, file=sys.stderr)
         return 2
@@ -8488,6 +8629,10 @@ def redesign(wt, d, branch, doc):
         if why:
             print("build-review: %s: no evidence to write" % why, file=sys.stderr)
             return 2
+        if hit and users_hit(wt, branch, ts):
+            print("build-review: no Redesign? item is owed: %s" % hit_next(
+                wt, branch, (d or {}).get("phase") or "build"), file=sys.stderr)
+            return 2
         rounds = open_rounds(ts)
         # a vendor's (early-redesign S13): origin must hold the road before the hit is written as a question, or another
         # host would still split it. An earlier try's unproved trailer is proved again, never written twice
@@ -8816,6 +8961,9 @@ def split(wt, branch, phase="build"):
     t = split_armed_round(ts) if not why and hit else None
     if not t:
         bad = _non_split_hit(ts) if not why and hit else None
+        if bad and users_hit(wt, branch, ts):
+            print("build-review: no split to write: %s" % hit_next(wt, branch, phase), file=sys.stderr)
+            return 2
         road = (hit_road(bad, ts) if bad else None) or "the owner's"
         msg = (why or "no armed hit stands since the count's last clean, continue or land" if not bad else
                "an earlier open hit's road is %s, the owner's Redesign? (build-review redesign)" % road
@@ -9438,7 +9586,8 @@ def handing_window(full: list, start: int, end: int) -> "tuple[int, int, str | N
 
 
 def park_start(ts):
-    """Where the branch's park budget counts from: after its last clean, land, split or an answer's continue, never the
+    """Where the branch's park budget counts from: after its last clean, land, split or an answer's continue (the owner's,
+    or the user's `start --go-on`), never the
     rule's own continue (S8: a first trip's `continue … by=rule` answers nobody, so it grants no fresh fix round) nor an
     early redesign, which is no person's answer either."""
     start = 0
@@ -11345,6 +11494,7 @@ def main(argv):
     dp.add_argument("--no-origin", action="store_true")
     st = sub.add_parser("start")
     st.add_argument("worktree", metavar="checkout")
+    st.add_argument("--go-on", metavar="WORDS", help="the user's own words, after a stop: they alone open another loop")
     pt = sub.add_parser("prompt")
     pt.add_argument("worktree")
     pt.add_argument("--mode", choices=("build",), required=True)
@@ -11360,7 +11510,7 @@ def main(argv):
     if a.verb == "start":
         loop = _load_source("review_loop", str(HERE.parent / "lib" / "review_loop.py"))
         try:
-            print("build-review: %s" % loop.start(sys.modules[__name__], a.worktree))
+            print("build-review: %s" % loop.start(sys.modules[__name__], a.worktree, a.go_on))
             return 0
         except ValueError as ex:
             print("build-review: no attended loop opened: %s" % ex, file=sys.stderr)
@@ -11779,7 +11929,7 @@ def main(argv):
         g, why = ((None, "round %d of the branch's count hit an armed rule and no answer followed: %s" % (
                    hit, hit_next(a.worktree, branch, phase))) if hit else
                   narrow_grant(a.worktree, d, repo, phase) if mine else
-                  (None, no_attended_loop(a.worktree) if phase == ATTENDED else
+                  (None, no_attended_loop(a.worktree, held_goes_on(a.worktree, d, branch, session)) if phase == ATTENDED else
                    "this session keeps no open %s loop on %s" % (phase, a.worktree)))
         pf = phase_flag(phase)
         if a.json:
@@ -11910,13 +12060,14 @@ def main(argv):
                   "%s record" % ("the build's" if phase == "build" else "an attended"), file=sys.stderr)
             return 2
     if phase == ATTENDED and a.verb in ("round", "end"):
-        # `start` alone opens this phase's record, past the refusals a round has no reason to ask again
-        if not (d and d.get("branch") == branch and d.get("session", "") == session and not d.get("ended")):
+        # `start` alone opens this phase's record, past the refusals a round has no reason to ask again; a held end is
+        # taken up again by its own session, as a build's is
+        if not (d and d.get("branch") == branch and d.get("session", "") == session
+                and (not d.get("ended") or d.get("outcome") == "held")):
             print("build-review: %s" % no_attended_loop(a.worktree), file=sys.stderr)
             return 2
-        if a.verb == "end" and a.outcome != "clean":
-            print("build-review: an attended loop ends clean and no other way: one that cannot end clean stays open, and "
-                  "/finish reviews the branch", file=sys.stderr)
+        if a.verb == "end" and a.outcome not in ATTENDED_ENDS:
+            print("build-review: an attended loop ends %s, never %s" % (", ".join(ATTENDED_ENDS), a.outcome), file=sys.stderr)
             return 2
     if a.verb == "suspect":
         return suspect(a.worktree, phase, session, a.verdicts, a.found, a.json)
@@ -11989,6 +12140,14 @@ def main(argv):
         # held end, never lift it; a diverging end is taken only after one (the landing review: one more round, or an
         # end diverging and a continue with no hit, lifted the stop or the cap; S1's landing: a cap or held end was
         # still taken after a hit, so the Redesign? question was never asked)
+        if armed and a.verb == "round" and (phase == ATTENDED or users_hit(a.worktree, branch, local_trailers(a.worktree, branch))):
+            print("build-review: round %d of the count, counted from %s, hit an armed rule and no answer followed: no round "
+                  "until the user answers; %s" % (armed[-1], since, hit_next(a.worktree, branch, phase)), file=sys.stderr)
+            return 5
+        if phase == ATTENDED and not armed and same and d.get("outcome") == "held" and others_stop(a.worktree, branch, session):
+            print("build-review: another loop stopped on %s: this held one takes no round and no end until the user answers; "
+                  "build-review start %s --go-on '<their words>'" % (branch, a.worktree), file=sys.stderr)
+            return 2
         if armed and a.verb == "round":
             # a hit on D11-B's split road (S8) owes its split, never the owner's question (the round-1 review)
             if split_armed_round(local_trailers(a.worktree, branch)):
@@ -12161,7 +12320,10 @@ def main(argv):
                 no_narrow, "fix, commit and check only the cap action's items, then cap-action --phase finish --check "
                 "green and narrow again, else end cap" if retry else "end it cap"), file=sys.stderr)
             return 3
-        if n > cap and not narrow:
+        # the green a held loop's last round owed is no new review: taken at the cap too, on the code that round read
+        green_owed = (phase == ATTENDED and reopened and a.check == "green" and not (a.found or a.fixed or a.left or open_s1)
+                      and green_waits(a.worktree, prev))
+        if n > cap and not narrow and not green_owed:
             print("build-review: %d rounds already, the cap%s: fix nothing more in this run; end the record "
                   "(build-review end %s%s --outcome cap) and end naming what is left" % (
                       cap, " and its narrow round" if any(r.get("narrow") for r in d["rounds"])
@@ -12341,7 +12503,8 @@ def main(argv):
         stale =(branch_moved(a.worktree, reviewed, base_ref(a.worktree, repo), prose=prose) is not False) if reviewed else phase == "finish"
         # finish-two-phase S1: nothing found and no colour yet (the check ended PENDING), the code what its review read and
         # no narrow round under way: the loop's reviewed end
-        owed_end = not a.check and not narrow and not stale and grant_count(a.worktree, rnd, repo, phase, prose) == 0
+        owed_end = not a.check and not narrow and not stale and grant_count(a.worktree, rnd, repo, phase, prose) == 0 \
+            and not (phase == ATTENDED and rnd.get("left"))   # an item left is the user's, no green's
         # at the cap, whether the narrow round (the header) follows this one: read on the record as it now stands
         offer = narrow_grant(a.worktree, d, repo, phase)[0] if n == cap and not clean and not narrow else None
         cap_fix = bool(narrow and narrow.get("cap_fix"))   # read before `n < cap`: a cap raised mid-loop (the ninth item)
@@ -12349,11 +12512,10 @@ def main(argv):
         print("build-review: %s recorded%s" % (
               "narrow round %d%s, over %s..%s," % (n, ", past the cap of %d" % cap if n > cap else "", narrow["from"][:9],
                                                    (reviewed or "")[:9])
-              if narrow else "round %d of %d" % (n, cap),
+              if narrow else "round %d, the green round %d owed," % (n, n - 1) if green_owed else "round %d of %d" % (n, cap),
               (" — %d confirmed, none at the bar (%s %s): fix them in passing or file them, no further round reads them; "
                "end it (%s--outcome clean)" % (rnd["wrong"], BAR_KEY, rnd["bar"], own)) if below
-              else (" — nothing found, its check not answered: an attended loop ends on a green check alone, so this one "
-                    "stays open and /finish reviews the branch") if owed_end and phase == ATTENDED
+              else " — nothing found, but " + no_more_rounds(a.worktree, rnd, phase) if owed_end and phase == ATTENDED
               else (" — nothing found, its check not answered: end it (--outcome reviewed), which build-review "
                     "checked completes to clean once a green on this code is read") if owed_end
               else " — the gated fix's one narrow round found %d real: end cap or held, no further fix or round" % a.found
@@ -12404,8 +12566,7 @@ def main(argv):
                   "no round yet" if not last else "found %s, check %s" % (owed, last.get("check")),
                   no_more_rounds(a.worktree, last, phase) if phase == ATTENDED and unanswered
                   else "record that round first, or end " + (
-                      "no other way: a loop that cannot end clean stays open, and /finish reviews the branch"
-                      if phase == ATTENDED else "reviewed: its check is not answered" if unanswered else "cap or held")),
+                      "reviewed: its check is not answered" if unanswered else "cap or held")),
               file=sys.stderr)
         return 2
     if a.outcome == REVIEWED and not (last and owed == 0 and not last.get("check")):
@@ -12528,8 +12689,6 @@ def main(argv):
         if moved is not False:
             print("build-review: not %s: the last round's %s review read %s, and the code at HEAD %s: %s" % (
                       a.outcome, phase, (head or "")[:9] or "no logged head", "differs from it" if moved else "cannot be compared with it",
-                      "a loop that cannot end clean stays open, and /finish reviews the branch" if at_cap and phase == ATTENDED
-                      else "run one more round (it is granted) so the last review reads the tip" if phase == ATTENDED else
                       "end cap: no round is left under the cap to review it" if at_cap else
                       "run one more round (it is granted) so the last review reads the tip, or end cap or held"),
                   file=sys.stderr)
@@ -12583,7 +12742,16 @@ def main(argv):
             # a landing's own loop lands the trip round's fixes with no review after them: say so in the PR body, as
             # fixed-at-cap does (D4-B), never unmarked (the landing review)
             d["pr_block"] = split_block(split_info)
-    if a.outcome == "cap":
+    if phase == ATTENDED and a.outcome != "clean":
+        # the stop `start` reads on any host (open_stops), written first and refused as a clean end's is. In place of `cap`:
+        # parks_since would take an attended loop's counts for a build's
+        sha, why = append(a.worktree, branch, "Attended review loop stopped (%s) after %d round(s)" % (
+            a.outcome, len(d["rounds"])), "stop session=%s source=%s outcome=%s" % (session, phase, a.outcome))
+        if sha is None:
+            print("build-review: not ended: the stop's commit was not written on the round ref (%s); end it again once the "
+                  "ref takes a write" % why, file=sys.stderr)
+            return 2
+    elif a.outcome == "cap":
         # Every capped loop, including an ask-only park, supplies its final confirmed and open counts (parks_since
         # judges the open one). A later unended session's round is no capped result. Retries may repeat this
         # identity; parks_since compares distinct loops.
@@ -12678,6 +12846,12 @@ def main(argv):
           "(the PR body)" if a.outcome == FIXED_AT_CAP else
           ", the trip round's fixes unreviewed: the block below at the top of the landing's report (the PR body)"
           if a.outcome == LAND_SPLIT and d.get("pr_block") else ""))
+    if phase == ATTENDED and a.outcome != "clean":
+        print("next: tell the user what is open and why. %sAnother loop opens on their word alone (build-review start %s "
+              "--go-on '<their words>'); %s" % ("Once they answer, this session's next round goes on in this loop. "
+                                               if held_goes_on(a.worktree, d, branch, session) else "", a.worktree,
+                                               "until then the hit holds a landing too"
+                                               if a.outcome == "diverging" else "/finish reviews the branch either way"))
     if phase == "build":
         print("build-review: coverage %s: %s" % (
             "covered" if d["coverage"]["covered"] else "not covered", d["coverage"]["why"]))

@@ -2,8 +2,8 @@
 
 One template, review-loop.md beside this file, holds the text (docs/attended-review-split-2026-12-22.md S10): dispatch's
 build prompt reads it with dispatch's own values. `start` (S11) opens the loop a person's own session runs, as the phase
-`attended`. The record, the rounds, the verifier's rule, the bar and the cap stay build-review's: `br`, that module, is
-handed in."""
+`attended`; after a stop, only on the user's word (S12). The record, the rounds, the verifier's rule, the bar and the cap
+stay build-review's: `br`, that module, is handed in."""
 
 import os
 from pathlib import Path
@@ -53,20 +53,74 @@ def build_prompt(wt, values):
     return render({"build"}, dict(values, wt=wt, base="origin/" + values["rv_main"]))
 
 
-def start(br, wt):
+def start(br, wt, go_on=None):
     """Open this session's attended loop on the checkout WT, or keep the one it has open with its rounds: what was done,
-    in one line. ValueError names why it refuses."""
+    in one line. After a stop only GO_ON, the user's own words, opens one. ValueError names why it refuses."""
     path, branch, repo = br.where(wt, br.ATTENDED)
     session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     why = refusal(br, wt, path, branch, repo, session)
     if why:
         raise ValueError(why)
     old, base = br.load(path), br.base_ref(wt, repo)
-    if old and old.get("branch") == branch and old.get("session") == session and not old.get("ended"):
+    mine = bool(old) and old.get("branch") == branch and old.get("session") == session and not old.get("ended")
+    if mine and go_on is None:
         return "this session's attended loop on %s is open already, %d round(s) recorded; it reads %s...HEAD" % (
             branch, len(old.get("rounds") or []), base)
+    stop, tip = stopped(br, wt, branch)
+    if go_on is not None:
+        go_on_from(br, wt, branch, session, go_on, stop, tip, mine)
+    elif stop:
+        held = br.held_goes_on(wt, old, branch, session)
+        raise ValueError("%s. Tell the user what is open and why; on their word alone: build-review start %s --go-on "
+                         "'<their words>'%s" % (stop, wt, ", or this session's next round goes on in its held loop" if held
+                                                else ""))
     br.replace_record(wt, path, old, br.fresh_record(wt, branch, repo, session, br.ATTENDED), branch, repo, session)
-    return "attended loop opened on %s; it reads %s...HEAD" % (branch, base)
+    return "attended loop opened on %s; it reads %s...HEAD%s" % (
+        branch, base, "; origin's round ref did not read, so a stop made elsewhere is not known here"
+        if br._SYNCED.get((str(wt), branch)) == "failed" else "")
+
+
+def stopped(br, wt, branch):
+    """(what stopped this branch's reviews and waits for the user's word, or None; the round ref's tip it was read at).
+    The ref alone says it, origin's copy fetched first; ValueError where it does not read."""
+    tip, why = br.sync_ref(wt, branch)
+    ts = br.trailers(wt, tip) if why is None else None
+    if ts is None:
+        raise ValueError("whether a stop stands on %s is unknown: its round ref does not read (%s)" % (
+            branch, why or "git could not read it"))
+    hit, said = br.armed_since_continue(ts), []   # every one that stands: one word of the user's answers them all
+    if hit:
+        item = br.written_item(wt, branch, br.armed_round_sha(ts))
+        said.append("round %d of %s's count hit an armed rule and %s" % (hit, branch, (
+            "%s in %s, the owner's question about it, is answered: build-review answer %s acts on that" % (item[1], item[0], wt)
+            if item[2] else "nobody answered it (%s in %s asks the owner about it already)" % (item[1], item[0]))
+            if item else "nobody answered it"))
+    stops = br.open_stops(ts)
+    last = [t for t in stops if t["kind"] == "cap"][-1:]   # a build's earlier caps had their own fix rounds
+    for stop in [t for t in stops if t["kind"] == "stop" or t in last]:
+        taken = stop["kind"] == "cap" and any(t["kind"] == "park-taken" for t in ts[ts.index(stop):])   # its Cap park answered
+        said.append("%s loop on %s, session %s's, ended %s and %s" % (
+            "an attended" if stop["kind"] == "stop" else "a build's", branch, (stop.get("session") or "?")[:8],
+            stop.get("outcome") or "cap", "the round its owner's answer started has not ended clean" if taken else
+            "nobody answered it"))
+    return "; ".join(said) or None, tip
+
+
+def go_on_from(br, wt, branch, session, words, stop, tip, mine):
+    """The user's WORDS, written on the round ref as the answer to STOP, read at TIP. ValueError where nothing is written."""
+    # one line of plain text: a line break of any kind before a `Build-review:` would write a second trailer
+    said = " ".join("".join(c if c.isprintable() else " " for c in words).split())
+    if not said:
+        raise ValueError("--go-on takes the user's own words")
+    if not stop:
+        raise ValueError("nothing is stopped on %s: run it without --go-on" % branch)
+    if mine:
+        raise ValueError("this session's loop on %s is open still, and %s: end it first (build-review end %s --phase "
+                         "attended --outcome held, or diverging after an armed hit)" % (branch, stop, wt))
+    sha, why = br.append(wt, branch, "The user said to go on: " + said,
+                         "continue session=%s by=user source=%s" % (session, br.ATTENDED), expect=tip)
+    if not sha:
+        raise ValueError("the user's word was not written on the round ref (%s): run it again" % why)
 
 
 def refusal(br, wt, path, branch, repo, session):
