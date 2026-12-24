@@ -194,7 +194,8 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 1 under `--
   topic the branch's own (dispatch finds the brief by it), the build's own `Tier:` line in it (without one the round
   reads as no tier's: a principal build's then loses its rules), a `## Fix round <date>` section appended
   when that file is the seed brief itself, and the brief's last `#` or `##` section either way (each D-item in `agents/architect.md`'s `- **D<n> — …**` line shape, inside that section or under a `## D-list` right after it), so dispatch reads the round as one whose landing was asked already and hands it over whatever the landing switch says (framework-overhead S11) — holding each real finding left, verbatim from the
-  verifier's report, each choice left as a D-item (its options' trade-offs table, `Reversible:`, `➤ Recommended:`, an empty
+  verifier's report, each choice left as a D-item (its options as `- A — …` bullets, the trade-offs table
+  under them, a row per option led by its letter alone, `Reversible:`, `➤ Recommended:`, an empty
   `➤ Answer:`; the shape in `agents/architect.md`) and the picks this run took. Then the first **Do this now** block holds one line, that round's
   dispatch, at the landing's own priority (`priority` in `autofinish.json`), else `high`:
   `<dispatch's path> <branch> --repo <the primary checkout> --priority <it>` — a finish ranks ahead of

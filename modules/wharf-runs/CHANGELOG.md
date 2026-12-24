@@ -90,6 +90,9 @@
   of an unclosed quoted fence takes a settle back, no words below such a fence settle until their quote ends, nor any
   reply below a fence outside the quote that was never closed, and an item a heading, `---` or marker at its text column
   cuts short is open. A vendor build still asks until S5.
+- keel-table-options S3 (2026-12-23): a dispatched run's prompt asks for a D-item's options as `- A — …` bullets, the
+  trade-offs table under them. It asked for "its options' trade-offs table", and builders wrote the options as the
+  table's rows, which keel refuses to hand over.
 - end-mode-pipe (2026-12-23): a run's end takes the first two lines of its verdict by parameter expansion, so no writer is
   left on a closed pipe and no temp file is needed. On a busy CI runner the pipe printed "Broken pipe" and failed
   `tests/test_handover.sh` at random; its new case, a verdict longer than a pipe holds, fails every time without the fix.

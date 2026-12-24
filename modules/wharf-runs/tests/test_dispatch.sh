@@ -913,6 +913,9 @@ grep -q "^ASK_ACCOUNT=$RH/.claude$" "$T/env.calls"; check "$?" "0" "  its login 
 grep -q "^DISPATCH_REPO=$T/repo$" "$T/env.calls"; check "$?" "0" "  and its repo, which bin/helm report records (K6, finding 5)"
 has "$T/claude.calls" "bin/ask apply" "  the prompt applies a pending answer first (finding 2)"
 has "$T/claude.calls" "bin/ask relay <doc> <Dn>" "the prompt carries the three steps instead of an ask"
+# keel-table-options S3: keel refuses an item whose options are only a table's rows, so no prompt may ask for one
+has "$T/claude.calls" "its options as \`- A — …\` bullets, the trade-offs table under them, a row per option led by its letter alone (agents/architect.md" "  a D-item's options are asked for as bullets, the table under them"
+hasnt "$B/dispatch" "its options' trade-offs table" "  and dispatch nowhere asks for the options as a table"
 has "$T/claude.calls" "bin/helm report --task demo" "  and the ship's reports (the stand-in helm)"
 has "$T/claude.calls" "bin/keel step <doc> <S> done --branch" "  and a brief's Steps: are marked done by the run (entry S7, the done prompt)"
 # keel-requirements S7 (D2-B, R13, R15): the two sentences beside `keel step … done`, identical to run-vendor's
@@ -1094,6 +1097,7 @@ print(" ".join("%s:%s" % (k, type(d.get(k)).__name__) for k in ("depth", "pid", 
 : > "$T/claude.calls"
 DISPATCH_HELM= DISPATCH_LOG="$HOME/g22.log" DISPATCH_LABEL=$PL22 "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
 grep -q "ask apply" "$T/claude.calls"; check "$?" "1" "G22, no helm: the prompt names no ask apply"
+has "$T/claude.calls" "its options as \`- A — …\` bullets, the trade-offs table under them" "  and asks for a D-item's options as bullets too (keel-table-options S3)"
 grep -q "helm report" "$T/claude.calls"; check "$?" "1" "  nor a helm report"
 has "$T/claude.calls" "end on the WAITING line naming it" "  a decision it cannot make ends it on WAITING"
 has "$T/claude.calls" "step <doc> <S> done --branch" "  the Steps: line stays"

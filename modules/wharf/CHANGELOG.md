@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- keel-table-options S3 (2026-12-23): the finish skill's review loop asks for a choice's options as `- A — …` bullets,
+  the trade-offs table under them.
 - hook-quoted-split (2026-12-23): on main, the checkpoint hook denies `cd <worktree> && git rebase --exec "cd <primary> &&
   git commit" main`. It split the command at the quoted `&&` too, saw one git in each half and let the write through by
   the worktree's name. A command with an `&&` inside quotes and a git after it now needs the session's own checkout to

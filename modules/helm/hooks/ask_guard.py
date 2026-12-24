@@ -114,7 +114,8 @@ def pretool(data):
            "its scope's skipper (%s)" % sm if sm and scoped else
            "this Mac's skipper (%s)" % sm if sm else "nobody (no skipper): the owner sees it on the board")
     reason = ("This is an unattended run: nobody watches it, so AskUserQuestion is denied. Write the question "
-              "as a D-item in the doc you are writing (its options' trade-offs table, Reversible: yes|no, "
+              "as a D-item in the doc you are writing (its options as `- A — …` bullets, the trade-offs "
+              "table under them, a row per option led by its letter alone, Reversible: yes|no, "
               "➤ Recommended:, an empty ➤ Answer:; the shape in agents/architect.md), "
               "commit it, run `%s/bin/ask relay <doc> <Dn>` — it goes to %s — park what rests on it, "
               "build the rest, and end on the line bin/ask prints (where it says the item stood as recommended, "

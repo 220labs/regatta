@@ -1028,6 +1028,10 @@ PY2
 check "$?" "0" "a mixed round curates and checks before committing its ask brief, then relays, records and ends asked"
 check "$(grep -c 'Stood-Item:' "$M/skills/finish/curate.md")" "2" \
   "a rebuild keeps each Stood-Item: line and step 9 proves it: lost, an item that stood reads open (no-skipper-stands)"
+# keel-table-options S3: keel refuses an item whose options are only a table's rows, so the loop asks for bullets
+tr -s '\n ' '  ' < "$M/skills/finish/review-loop.md" > "$T/loop-line.txt"
+has "$T/loop-line.txt" "its options as \`- A — …\` bullets, the trade-offs table under them, a row per option led by its letter alone" "the loop asks for a choice's options as bullets, the trade-offs table under them"
+lacks "$T/loop-line.txt" "its options' trade-offs table" "  and nowhere for the options as a table"
 if [ -f "$AFR" ]; then
   python3 - "$SK" "$AFR" > "$T/fl.txt" <<'PY2'
 import fnmatch, re, sys

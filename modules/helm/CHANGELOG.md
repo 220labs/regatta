@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- keel-table-options S3 (2026-12-23): the denial an unattended run gets for `AskUserQuestion` asks for the D-item's
+  options as `- A — …` bullets, the trade-offs table under them. Cases: `ask relay` refuses an open item whose options
+  are only a table's rows, and still relays a bulleted item beside an answered one.
 - queue-root-cause S28: `bin/tug_score.py` scores the tug's dry week. `score()` takes the dated predictions, the queue's
   moves log and the pass log, and gives one result per decision, the counts and a verdict (`pass`, `fail`, `repeat` or
   `unread`). A repeated prediction never moves its deadline, a deadline still open at the week's end is counted and not

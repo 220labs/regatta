@@ -21,6 +21,9 @@ echo "ask_guard: an unattended run relays, never asks (session-asks R2, B4)"
 AQ="$T/askq"; mkdir -p "$AQ"
 deny=$(echo '{"tool_name":"AskUserQuestion","tool_input":{}}' | CLAUDE_UNATTENDED=dispatch DISPATCH_MANAGER=m1 python3 "$H/ask_guard.py" pretool)
 check "$(echo "$deny" | python3 -c "import json,sys; d=json.load(sys.stdin)['hookSpecificOutput']; print(d['permissionDecision'], 'bin/ask relay' in d['permissionDecisionReason'], 'your skipper' in d['permissionDecisionReason'])")" "deny True True" "AskUserQuestion denied in a run, with the relay instruction"
+# keel-table-options S3: keel refuses an item whose options are only a table's rows, so the denial asks for bullets
+check "$(echo "$deny" | python3 -c "import json,sys; r=json.load(sys.stdin)['hookSpecificOutput']['permissionDecisionReason']; print('its options as \`- A — …\` bullets, the trade-offs table under them, a row per option led by its letter alone' in r, 'trade-offs table, Reversible' in r)")" "True False" "  the D-item's options are asked for as bullets, the table under them"
+check "$(grep -c "options' trade-offs table" "$H/ask_guard.py")" "0" "  and the hook nowhere asks for the options as a table"
 # rename S5: the new name alone counts as the run's skipper too (a launchd plist from before S5 has only the old)
 deny=$(echo '{"tool_name":"AskUserQuestion","tool_input":{}}' | env -u DISPATCH_MANAGER CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=m1 python3 "$H/ask_guard.py" pretool)
 check "$(echo "$deny" | python3 -c "import json,sys; d=json.load(sys.stdin)['hookSpecificOutput']; print('your skipper (DISPATCH_SKIPPER)' in d['permissionDecisionReason'])")" "True" "  DISPATCH_SKIPPER alone: the deny names the run's own skipper"

@@ -182,6 +182,40 @@ PY
   [ "$fails" = 0 ]
 ); rc=$?
 check "$rc" 0 "blank relay contracts"
+echo "relay: options that are only a table's rows never reach the skipper (keel-table-options S3)"
+(
+  mkdir -p "$T/table-repo/docs"; cd "$T/table-repo" || exit 1
+  git init -q -b main
+  # item N, its options (rows | bullets), its answer
+  item() {
+    printf -- '- **D%s — Which road** (x).\n' "$1"
+    [ "$2" = rows ] || printf '  - A — fast\n  - B — safe\n'
+    printf '\n  | Option | Gets | Outcome when |\n  | --- | --- | --- |\n'
+    if [ "$2" = rows ]; then printf '  | A — fast | a | now |\n  | B — safe | b | later |\n'; else printf '  | A | a | now |\n  | B | b | later |\n'; fi
+    printf '\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:%s\n\n' "$3"
+  }
+  { printf '# t\n\n## Decisions\n\n'; item 1 rows ""; } > docs/open.md
+  { printf '# t\n\n## Decisions\n\n'; item 1 rows " A"; item 2 bullets ""; } > docs/mixed.md
+  git add docs; git commit -qm 'docs'
+  tip=$(git rev-parse HEAD)
+  live table-skipper skipper
+  rel() { env "$E_SKIP"=table-skipper "$B/ask" relay "$@" > "$T/table-relay.out" 2> "$T/table-relay.err"; }
+  : > "$HAIL_LOG"
+  for dry in "" --dry-run; do
+    rel docs/open.md D1 $dry; check "$?" 1 "table-only item: relay $dry refuses"
+    check "$(cat "$T/table-relay.out")" "" "  no hand-over printed"
+    has "$(cat "$T/table-relay.err")" "docs/open.md: keel reads no options in D1 (line 7), only a table's rows" "  keel's refusal, with the item and its table's line"
+  done
+  check "$(git rev-parse HEAD)" "$tip" "  the tip unchanged"
+  check "$([ -e .git/claude/ask.json ] && echo wrote || echo absent) $([ -s "$HAIL_LOG" ] && echo sent || echo quiet)" "absent quiet" "  no ask record, no hail"
+  rel docs/mixed.md D1; check "$?" 1 "an answered table-only item: relay refuses it"
+  has "$(cat "$T/table-relay.err")" "D1 is answered already" "  as answered, never for its table"
+  rel docs/mixed.md D2; check "$?" 0 "an open bulleted item beside it relays"
+  has "$(cat "$T/table-relay.out")" "RELAYED TO" "  with the hand-over line"
+  rm -rf "$T/sess/table-skipper.json" "$T/q"; : > "$HAIL_LOG"
+  [ "$fails" = 0 ]
+); rc=$?
+check "$rc" 0 "table-only relay contracts"
 echo "relay: a keel from before blank_refusal still relays (modules ship apart)"
 printf -- '- **D1 — x**\n' > "$T/old-keel-doc.md"
 out=$(python3 - "$B" "$T/old-keel-doc.md" <<'PY'
