@@ -2594,6 +2594,39 @@ with patch.object(q, "stores", lambda *a, **k: [CvMissed("one", 50), CvMissed("t
 ok(cv_seq == ["ask one", "ask two", "probe", "write two", "ask one", "write one"],
    "  the store that did not read is asked again after the others, and their probe serves it (%s)" % cv_seq)
 
+# a failed verdict dropped because its store's home did not answer (the outage may have failed the probe) serves no other
+# store: the one asked again after it is probed anew, and the dropping store's other breaker on the arm meets no probe
+class CvDropped(CvMissed):
+    contended = False
+
+    def do(self, ops, why, defer=True):
+        if self.name == "two":
+            raise q.Unreachable("could not resolve host")
+        cv_seq.append("write %s %s" % (self.name, ops[0]["ok"]))
+        return ["passed"]
+
+
+def cv_blame_drop(s, **k):
+    st = cv_blame(s)
+    if s.name == "two":
+        qb._h(st, "laptop", "finish:claude").update(state="open", until=s.until)
+    return st
+
+
+for cv_second, cv_want in (((True, "ok"), "write one True"), ((False, "really down"), "write one False")):
+    cv_seq, cv_said_events, cv_verdicts = [], [], iter([(False, "no network"), cv_second])
+    with patch.object(q, "stores", lambda *a, **k: [CvDropped("one", 50), CvDropped("two", 50)]), \
+            patch.object(q, "store_blame", cv_blame_drop), patch.object(q, "cached_ref_moves", lambda *a: []), \
+            patch.object(q, "now", lambda: 100), patch.object(q, "dark_wake", lambda: False), \
+            patch.object(q, "_clone_ready", lambda s: False), patch.object(q, "CANARY_WRITE_BUDGET", 0), \
+            patch.object(q, "event", lambda kind, **kw: cv_said_events.append((kind, kw.get("store"), kw.get("breaker")))), \
+            patch.object(q, "_run_canary_probe", lambda *a: cv_seq.append("probe") or next(cv_verdicts)):
+        q.sweep_canaries(None, "laptop")
+    ok(cv_seq == ["ask one", "ask two", "probe", "ask one", "probe", cv_want]
+       and [x for x in cv_said_events if x[1] == "two"] == [("canary-unread", "two", "laptop|build:claude"),
+                                                            ("canary-unread", "two", "laptop|finish:claude")],
+       "  a failed verdict its own home could not be told is written to no other store (%s %s)" % (cv_seq, cv_said_events))
+
 # a full disk at the sweep's start: room is made before the canary gives up
 cv_room, cv_wrote = [], []
 

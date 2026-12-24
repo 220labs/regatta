@@ -23480,24 +23480,26 @@ def canary_do(s: Any, op: dict[str, Any], why: str, end: float) -> Any:
             time.sleep(random.uniform(0.5, 2))
 
 
-def canary_write(s: Any, op: dict[str, Any], why: str) -> None:
+def canary_write(s: Any, op: dict[str, Any], why: str) -> bool:
     """Write one probe's verdict, for CANARY_WRITE_BUDGET (canary_do): the probe took minutes. One that still cannot be
     written waits in the store's outbox, which this host's next sweep replays (flush_canaries), or its poll where it is
     the fleet's and one runs, while canary_fresh and with the probe's own time: the reducer refuses it where the breaker
     tripped again since. A failed one waits only when the home answered: an outage that stops the write may be what
-    failed the probe, and kept it would double a healthy host's cool-down. The next sweep probes again instead."""
+    failed the probe, and kept it would double a healthy host's cool-down. The next sweep probes again instead. True
+    where the verdict was dropped so: no other store may be told it either (store_canaries)."""
     try:
         canary_event("canary", s, op, result=canary_do(s, op, why, time.monotonic() + CANARY_WRITE_BUDGET), why=op["why"])
     except (Unreachable, Torn) as x:
         if not op["ok"] and isinstance(x, Unreachable) and not s.contended:
             canary_event("canary-unread", s, op, why="failed, but the home did not answer either: %s" % str(x)[:250])
-            return
+            return True
         try:
             s.ob_add(op)
         except OSError as y:   # a full disk takes neither: said with its breaker, and the pass goes on to the next
             canary_event("canary-unread", s, op, why="%s; not kept: %s" % (str(x)[:200], str(y)[:100]))
-            return
+            return False
         canary_event("canary-kept", s, op, why=str(x)[:300])
+    return False
 
 
 def sweep_canaries(ctx: Any, h: str) -> None:
@@ -23542,7 +23544,9 @@ def sweep_canaries(ctx: Any, h: str) -> None:
 
 def store_canaries(ctx: Any, h: str, s: Any, arms: tuple[str, ...], probed: dict[str, tuple[Optional[bool], str, int]]) -> None:
     """Store S's part of sweep_canaries: its kept verdicts written, then each probe it owes. Unreachable or Torn where S
-    does not read, before any probe. PROBED: the pass's verdicts by arm, which serve every store they are fresh for."""
+    does not read, before any probe. PROBED: the pass's verdicts by arm, which serve every store they are fresh for. A
+    failed one S's home could not be told is taken out (canary_write): another store's breaker gets a probe of its own,
+    and S's others on that arm wait for the next sweep, with no second probe for a home that is not answering."""
     flush_canaries(s, CANARY_WRITE_BUDGET)   # a verdict an earlier pass could not write goes first: written, it owes no probe
     try:
         sha = s.fetch()
@@ -23562,9 +23566,14 @@ def store_canaries(ctx: Any, h: str, s: Any, arms: tuple[str, ...], probed: dict
     st_blame = store_blame(s, entries=entries, sha=sha, now_t=t)
     kept = {(o.get("breaker_host"), o.get("breaker_kind")): o for o in s.ob_ops()
             if o.get("op") == "canary" and canary_fresh(o)}
+    dropped: set[str] = set()
     for bh, bk, arm in queue_blame().due_canaries(st_blame, h, arms, t):
         if (bh, bk) in kept:
             canary_event("canary-kept", s, kept[(bh, bk)], why="still unwritten: no second probe while it is fresh")
+            continue
+        if arm in dropped:
+            event("canary-unread", store=s.name, host=h, breaker="%s|%s" % (bh, bk),
+                  why="this pass's failed verdict was dropped: the home did not answer")
             continue
         until = _whole(st_blame["health"]["%s|%s" % (bh, bk)].get("until"))
         if arm not in probed or probed[arm][2] < until:   # another store's cool-down may end after the first probe
@@ -23574,8 +23583,10 @@ def store_canaries(ctx: Any, h: str, s: Any, arms: tuple[str, ...], probed: dict
         if verdict is None:
             event("canary-unread", store=s.name, host=h, breaker="%s|%s" % (bh, bk), why=note)
             continue
-        canary_write(s, {"op": "canary", "breaker_host": bh, "breaker_kind": bk, "ok": verdict, "at": at,
-                         "why": "canary on %s (%s): %s" % (h, arm, note)}, "canary %s|%s by %s" % (bh, bk, h))
+        if canary_write(s, {"op": "canary", "breaker_host": bh, "breaker_kind": bk, "ok": verdict, "at": at,
+                            "why": "canary on %s (%s): %s" % (h, arm, note)}, "canary %s|%s by %s" % (bh, bk, h)):
+            dropped.add(arm)
+            probed.pop(arm)
 
 
 def tip_held_off(e: dict[str, Any], t: int) -> set[str]:
