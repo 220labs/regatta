@@ -15,6 +15,13 @@
   the guard's 5 s, and the fallback that judges by the text alone knew only the checkouts. The guard now reads git's own
   worktree records and runs no git for them. Where the locale is not UTF-8, it now reads a
   call with a non-ASCII path; that read failed, and the call went through.
+- `secrets_guard`: where the registry holds a confidential scope, no session's tools read a Claude login's
+  `history.jsonl`, `file-history/`, `paste-cache/` or `todos/`, which hold every project's text. Read, Grep, Edit, Write
+  and Bash are refused, through a link, a `cd`, a glob or the home or config dir's variable too, from inside the scope as from outside;
+  `ls`, the login's settings, skills and `projects/` stay open. A `cp`, `mv` or recursive walk that names the login's
+  own folder, or one that holds it (the home folder), is refused with them; name the target file instead. `mdfind` is
+  judged as a walk of each `-onlyin` folder, else of the whole disk, so from outside the scope it needs `-onlyin` a
+  folder that holds none of it, and a Codex or Antigravity call one that holds none of atlas's vault (cr-s2-redo S4).
 - `vendor_hook`: a guard's refusal of a Codex or Antigravity call is no longer lost to an encoding, which let the call
   through. A refusal naming a path with a U+2028 or U+0085 was cut in two. Where the locale is not UTF-8, the hook could
   not read a call with a non-ASCII path or print a refusal, nor could the guard it runs, `checkpoint` among them.

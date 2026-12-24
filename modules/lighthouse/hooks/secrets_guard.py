@@ -92,7 +92,7 @@ scope is, and git is judged by the tree it runs in (`-C`, `--git-dir`, `GIT_DIR=
 paths a diff, clone, fetch or `--output=` reads, never by its words, as a grep's pattern is text. A
 walker (`grep -r`, rg, ag, ack, find, du, tree, `ls -R`) is judged by the folders it walks — its
 arguments that exist, else its cwd, unless it reads a pipe — and refused over one that holds the
-scope, counting only the scope's folders this Mac has. A word the shell would expand
+scope, counting only the scope's folders this Mac has. `mdfind` walks each `-onlyin` folder, else the whole disk. A word the shell would expand
 (`<projects>/*/memory`) is expanded here and each match below a fenced folder judged; a match that is
 the folder's own name only names it (`ls -d <projects>/*`, `for r in <projects>/*/`, as a Glob of the
 repos' names), save for a walker or a plain `ls`. A removed worktree's session folder
@@ -104,13 +104,15 @@ Not seen: a path a program builds or a script reads by itself (week-digest, a dr
 passes bound those (S4), not this hook; brace expansion and zsh's recursive `**`; a differently cased
 path on a case-insensitive disk; a glob's matches past the first 2000; chained `-C`; the body of a
 `for` loop over the projects folder and `$(echo <path>)` handed to a reader; listers it does not know
-(`fd`, `mdfind`); a session folder of a subfolder of a checkout (`<slug>-<sub>`, which a sibling
+(`fd`); a session folder of a subfolder of a checkout (`<slug>-<sub>`, which a sibling
 repo's name would also match), in the login dirs and the temp folder alike; a scratch slug over 200
 characters, which Claude Code cuts and hashes; a confidential session's scratch under another
 `CLAUDE_CODE_TMPDIR` than this session's (none set here today).
 
 The fence has one door (since 2026-10-31, fence-start-door): an attended session outside a scope may start a run
 inside it by exactly two commands, write-in only. Their shape, and fence.log's line, are secrets_door.py's.
+
+Where a scope is confidential, each login's text stores are closed to every session, inside or not (LOGIN_STORES).
 
 The other way (since cr-s2-redo S1, 2026-12-23): a session inside a confidential scope is refused a closed list of
 commands that send text out of it. The list, the reader and its accepted misses are secrets_out.py's.
@@ -809,9 +811,10 @@ class Rules:
 
     def __init__(self, dirs: list, literal: object, candidate: object, harmless: set,
                  fence: bool = False, files: bool = False, anchor_grep: bool = False,
-                 custody_git: bool = False, env_names: bool = False, spellings: tuple | list = ()) -> None:
+                 custody_git: bool = False, env_names: bool = False, spellings: tuple | list = (), code: object = None) -> None:
         self.dirs, self.literal, self.candidate, self.harmless, self.fence = dirs, literal, candidate, harmless, fence
         self.spellings = list(spellings)   # code text is matched as text: code_hit also meets entries as found (/var, not /private/var)
+        self.code = code   # a files wall's own pattern for code text, where its literal is tied to the word's start
         self.files = files   # the wall's entries are files (the CLI logins): a word the shell expands is judged by its matches
         self.env_names = env_names   # the secrets wall: a `.env` whose link cannot be looked up is refused by its name
         self.anchor_grep = anchor_grep
@@ -822,6 +825,10 @@ class Rules:
         self.present = [d for d in dirs if there(d)] if fence or files else dirs
         self.dirs_cmp = [_fold(d) for d in dirs]
         self.present_cmp = [_fold(d) for d in self.present]
+
+
+# `${CLAUDE_CONFIG_DIR:-<folder>}`, a login's folder as usually spelled: bash_hit judges it as typed and resolved
+CONFIG_DIR_DEFAULT = re.compile(r"\$\{CLAUDE_CONFIG_DIR:?-((?:[^{}]|\$\{[^{}]*\})*)\}")
 
 
 def joined(path: str, cwd: str) -> str:
@@ -849,7 +856,8 @@ def inside(path: str, cwd: str, r: Rules, follow: bool = True) -> bool:
     if r.literal and r.literal.search(path):
         return True
     if r.files and any(c in path for c in "*?["):   # `cat ~/.codex/auth*`: each match judged, the file itself included
-        if any(_fold(resolve(hit, cwd, follow)) in r.dirs_cmp for hit in expand(path, cwd)):
+        found = [_fold(resolve(hit, cwd, follow)) for hit in expand(path, cwd)]
+        if any(x == d or x.startswith(d + os.sep) for x in found for d in r.dirs_cmp):   # below: a login's store may be a folder
             return True
     if r.fence and any(c in path for c in "*?["):   # a word the shell expands: `cat <projects>/*/memory/x.md`
         # a match below a fenced folder; the folder's own name is a name, as glob_reaches() lets a Glob
@@ -950,7 +958,7 @@ def code_hit(verb, code, cwd, r, depth):
         if r.literal:
             pattern = r.literal.pattern.removeprefix(r"(?:^|/)")
             pattern = pattern.replace(r"(?=$|[\s'\"])", r"(?![A-Za-z0-9._-])")
-            hit = re.search(pattern, code, r.literal.flags)
+            hit = r.code.search(code) if r.code else re.search(pattern, code, r.literal.flags)
             if hit:
                 return f"`{verb}` code that names {hit.group()}"
         homes = _home_prefixes(expanduser("~"), real, TEXT_ONLY)
@@ -959,7 +967,7 @@ def code_hit(verb, code, cwd, r, depth):
             for c in forms:
                 if c in code:
                     return f"`{verb}` code that names {c}"
-    for c in r.candidate.findall(code):
+    for c in dict.fromkeys(r.candidate.findall(code)):   # each once: a word repeated in a long heredoc spent the budget
         if inside(c, cwd, r):
             return f"`{verb}` code that names {c}"
     return None
@@ -1149,6 +1157,13 @@ def fence_hit(verb, rest, args, cwd, r, piped=False):
     if verb in r.harmless:   # echo and printf print what a glob expands to: the scope's file names
         hit = next((a for a in args if any(c in a for c in "*?[") and inside(a, cwd, r)), None)
         return (f"`{verb}` of {hit}" if hit else None), args
+    if verb == "mdfind" and not TEXT_ONLY:   # Spotlight's index; past the budget only a word that names the scope is refused
+        roots = [re.sub(r"^\$(?:PWD\b|\{PWD\})", lambda m: cwd, rest[i + 1]) for i, w in enumerate(rest[:-1]) if w == "-onlyin"] or ["/"]
+        # a word that names no folder here (`"$D"`, `$(…)`, a brace set, "") says nothing of where it looks: the whole disk
+        roots = [w if w and all(there(resolve(m, cwd)) for m in expand(w, cwd)) else "/" for w in roots]
+        hit = next((d for w in roots for d in expand(w, cwd) if inside(d, cwd, r) or holds(d, cwd, r)), None)
+        if hit:
+            return f"`mdfind` over {hit}, which holds the folder", args
     opts = [w for w in rest if w.startswith("-")]
     if (verb in GREPS and args and not any(GREP_PATTERN_OPT.match(o) for o in opts)
             and not (GREP_NO_PATTERN & set(opts))):
@@ -1836,7 +1851,8 @@ def bash_hit(cmd: str, cwd: str, r: Rules, depth: int = 0) -> str | None:
     AGENTS.md's trap says a guard narrowed against a false positive keeps every denial main had, and this one
     narrows nothing on purpose (its one allow is Claude's own Grep, in touches), so main's reader is its floor:
     with it the same run loses none. Deleting it needs that differential run again."""
-    return _parsed_bash_hit(cmd, cwd, r, depth) or _main_bash_hit(cmd, cwd, r, depth)
+    forms = dict.fromkeys((cmd, CONFIG_DIR_DEFAULT.sub(lambda m: "$CLAUDE_CONFIG_DIR" if os.environ.get("CLAUDE_CONFIG_DIR") else m[1], cmd)))   # as typed, then as the variable (its value may hold a space) or the default
+    return next((hit for c in forms if (hit := _parsed_bash_hit(c, cwd, r, depth) or _main_bash_hit(c, cwd, r, depth))), None)
 
 
 def _main_code_hit(verb, code, cwd, r, depth):
@@ -2523,6 +2539,46 @@ class _Helpers:
 HELPERS = _Helpers()
 
 
+# ---- a login's text stores (cr-s2-redo S4, 2026-12-24) ----
+# Claude Code keeps every project's prompts, pastes, todos and edited files' old text here, a confidential scope's
+# among them, and no file says whose it is. So where a scope is confidential they are closed to every session, one
+# inside it included. Walled as the guarded folders are: `ls` and `stat` pass, a `cp` or `mv` into the login's own
+# folder, or one above it, does not (it counts as a walk of it). Accepted misses: `git diff --no-index` and the like,
+# a variable that holds the login's folder (`$d/history.jsonl` in a loop), names a `$(ls …)` hands a reader, `plans/` and
+# `tasks/`. `sessions/`, `session-env/` and `shell-snapshots/` stay open: sessions look themselves up there.
+LOGIN_STORES = ("history.jsonl", "file-history", "paste-cache", "todos")
+_STORES = "|".join(map(re.escape, LOGIN_STORES))
+# at the word's start or after `@`: a login under the home folder or the config-dir variable. Behind any other variable or `$(…)` the folder
+# may be a repo's, whose own `.claude/todos` is its own: there the other three names alone
+STORES_LITERAL = re.compile(
+    r"(?:(?:^|@)(?:(?:~|\$HOME|\$\{HOME\b[^}]*\}|%s)/\.claude[^/\s'\"]*|\$CLAUDE_CONFIG_DIR|\$\{CLAUDE_CONFIG_DIR\b[^}]*\})/(?:%s)"
+    r"|(?:\$\w+|\$\{[^}]*\}|[`)]|^)/\.claude[^/\s'\"]*/(?:%s))(?![A-Za-z0-9._-])" % (
+        "|".join(re.escape(h) for o in own_homes() for h in dict.fromkeys((o, real(o)))), _STORES,
+        "|".join(map(re.escape, LOGIN_STORES[:3]))), _CLI_FLAGS)
+# code that joins a home to `/.claude/history.jsonl`; `todos` stays out, as above
+STORES_CODE = re.compile(r"\.claude[^/\s'\"]*/(?:%s)(?![A-Za-z0-9._-])" % "|".join(map(re.escape, LOGIN_STORES[:3])), _CLI_FLAGS)
+_TOKEN = r"[^\s\x00\ud800-\udfff'\"()\[\]{},;=<>|&`]"
+STORES_CANDIDATE = re.compile(r"(?<!%s)%s*(?:%s)%s*" % (_TOKEN, _TOKEN, _STORES, _TOKEN), _CLI_FLAGS)   # from a token's start: a long one is read once
+STORES_REASON = ("⛔ {what}: a login's prompt history, file history, pastes and todos hold every project's text, a "
+                 "confidential scope's included, so no session's tools read them ({owner}, cr-s2-redo R9). What a session "
+                 "of an open repo said is in its transcript, under the login's `projects/`. Copying a file into the "
+                 "login's folder? Name the target file (`cp x <folder>/x`). Only naming the path? A commit message passes; "
+                 "for a grep pattern or a PR body, pass the text in a file; a scripted edit goes through Edit. Don't retry in another shape.")
+
+
+@_snapshot(lambda: (POLICY, VERDICT_W, TEXT_ONLY), union=True)
+def login_stores() -> list:
+    """Each store of every Claude login, there or not: its real path, and the path it was found by."""
+    homes = dict.fromkeys([str(d) for d in _login_dirs(Path.home())] + claude_homes())
+    return [p for found in _resolved([os.path.join(h, n) for h in homes for n in LOGIN_STORES], real, TEXT_ONLY) for p in found if not p.startswith("/dev/")]
+
+
+def stores_rules() -> "Rules | None":
+    if not any(isinstance(s, dict) and s.get("confidential") is True for s in _registry()[1].values()):
+        return None
+    return Rules(login_stores(), STORES_LITERAL, STORES_CANDIDATE, HARMLESS, files=True, code=STORES_CODE)
+
+
 def fence_log(scope, tool, cwd, session, kind="in"):
     """One line in the log dir's fence.log; a log that cannot be written never stops the refusal. Never from a
     child whose parent gave up on it past the budget. Fallback logging could hit the same stalled filesystem."""
@@ -2755,6 +2811,12 @@ def main(raw=None):
         if r:
             yield r, GUARDED_REASON
         yield cli_logins_rules(), CLI_LOGINS_REASON   # guarded dirs and the CLI logins: with or without Drive
+        try:
+            r = stores_rules()
+        except Exception:   # cq: broad-except a wall that cannot be built costs itself, never vault_wall after it
+            r = None
+        if r:
+            yield r, STORES_REASON
     for r, reason in walls():
         what = touches(tool, inp, cwd, r, data)
         if what:
