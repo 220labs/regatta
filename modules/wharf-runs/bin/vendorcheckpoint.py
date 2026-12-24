@@ -1062,6 +1062,25 @@ def process_gone(pid: int | None, started: str | None = None) -> bool:
     return bool(current and started and current != started)   # an unknown birth remains live
 
 
+def salvage_refusal(state: dict) -> str:
+    """Why a stopped vendor run's worktree may not meet git that runs code (dispatch-rc's salvage_run pushes there as the
+    launcher), or "" where its hooks and config are as the run's last check recorded them. A run that recorded no digest,
+    marked its own worktree unsafe or whose turn still runs (it may write the git dir after this read) is refused, as
+    rescue refuses it. Reads through code_trust alone: no hook, filter or fsmonitor runs."""
+    trust = state.get("checkpoint_trust")
+    if not trust or not isinstance(trust, str):
+        return "the run recorded no git trust digest"
+    if tainted_record(state):
+        return "the run marked its worktree unsafe"
+    if not process_gone(state.get("turn_pid"), state.get("turn_proc_start")):
+        return "its vendor process has not ended yet"
+    try:
+        now = code_trust(state["wt"], legacy=not trust.startswith(TRUST_V2))
+    except (OSError, subprocess.SubprocessError, ValueError) as ex:
+        return "the git dir's config or hooks do not read: %s" % ex
+    return "" if now == trust else "git's code-running config or hooks changed since the run's last check"
+
+
 def merged_save(record: Path, state: dict) -> Callable[[], None]:
     """A save for a reader of another process's record (rescue, requeue): only the keys this process changed, written
     over the record as it is on disk now, and nothing written when nothing changed. A whole stale copy would clobber
@@ -1311,5 +1330,12 @@ if __name__ == "__main__":
         if said:
             print(said)
         sys.exit(0 if said else 1)
-    print("usage: vendorcheckpoint.py spent <worktree> <remote ref>", file=sys.stderr)
+    if sys.argv[1:2] == ["salvage"] and len(sys.argv) == 3:   # a run record on stdin: `clear` and 0, or the refusal and 3
+        import signal
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)   # its own end: dispatch-rc's salvage_run may die while it waits
+        signal.setitimer(signal.ITIMER_REAL, float(sys.argv[2]))
+        said = salvage_refusal(json.load(sys.stdin))
+        print(said or "clear")
+        sys.exit(3 if said else 0)
+    print("usage: vendorcheckpoint.py spent <worktree> <remote ref> | salvage <seconds> < <run record>", file=sys.stderr)
     sys.exit(2)

@@ -4435,10 +4435,47 @@ def _lease_n_of(st, lease_n=None):
     return 0
 
 
+TRUST_WAIT = 120   # s, _salvage_refusal's whole read: seconds on an idle host, a git call 5 s in launchd's background class
+
+
+def _salvage_refusal(st, path=None):
+    """Why ST's worktree may not meet the salvage's git, or "": a vendor turn can write the git dir, so its hooks and
+    config must be what the run recorded (`vendorcheckpoint.py salvage`); any other run's salvage asks nothing. The
+    record at PATH is read again: the launcher may have recorded a later check while it was being stopped. The judge is a
+    child stopped at TRUST_WAIT, as a planted core.hooksPath may name a tree that takes hours to hash. One that does not
+    answer refuses, and never raises: the caller still has the run to end."""
+    if st.get("mode") != "vendor":
+        return ""
+    try:
+        rec = json.dumps(dict(load(path) if path else st, wt=st.get("wt")))
+        p = subprocess.Popen([sys.executable, "-B", os.path.join(HERE, "vendorcheckpoint.py"), "salvage",
+                              str(TRUST_WAIT + 30)], text=True,   # its own limit, for a caller that dies in the wait
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            out, err = p.communicate(rec, timeout=TRUST_WAIT)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                os.killpg(p.pid, signal.SIGKILL)   # its git too
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.wait(timeout=5)   # bounded: a child stuck in the kernel is left behind
+            for f in (p.stdin, p.stdout, p.stderr):
+                with contextlib.suppress(OSError):
+                    f.close()
+            return "its git trust check took over %s s" % TRUST_WAIT
+        if p.returncode == 0 and out == "clear\n":
+            return ""
+        if p.returncode == 3 and out.strip():
+            return out
+        return "its git trust check did not run (exit %s: %s)" % (p.returncode, ((err or out).strip().splitlines() or [""])[-1])
+    except Exception as e:  # cq: broad-except an unread check refuses the push and never costs the end
+        return "its git trust check did not run (%s: %s)" % (type(e).__name__, e)
+
+
 def salvage_run(st, path=None, host=None, lease_n=None, timeout=60):
     """S5 (R10): push unpushed commits of a stopped/stale run to `refs/wip/<branch>--salvage-<n>-<sha[:8]>` so a
     returning host never overwrites `refs/wip/<branch>` or discards its work. The ref names no host: the run's record
-    keeps it as `salvage_host` (node-identity-redo S5). Returns the pushed ref name or None."""
+    keeps it as `salvage_host` (node-identity-redo S5). A vendor run's worktree whose hooks or git config are not as the
+    run recorded them pushes nothing (_salvage_refusal). Returns the pushed ref name or None."""
     wt, branch = st.get("wt"), st.get("branch") or ""
     if st.get("no_push") or not wt or not branch or not os.path.isdir(wt):
         return None
@@ -4446,6 +4483,11 @@ def salvage_run(st, path=None, host=None, lease_n=None, timeout=60):
         wf = json.loads(open(os.path.join(wt, ".claude", "workflow.json")).read())
         if isinstance(wf, dict) and wf.get("forge") == "none":
             return None
+    refused = _salvage_refusal(st, path)   # before any git here: a push runs the hooks and config it finds
+    if refused:
+        say("not salvaging %s: %s; nothing is pushed, its commits stay in %s"
+            % (branch, " ".join(refused.split())[:300], wt))
+        return None
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     try:
         url = subprocess.run(["git", "-C", wt, "config", "--get", "remote.origin.url"],

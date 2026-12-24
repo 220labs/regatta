@@ -57,6 +57,8 @@ echo "the queue's own logbook cards closed on proof, a dead entry put again once
 python3 "$(dirname "$0")/test_queue_closers.py" || exit 1
 echo "a retirement's tailnet step: offline machines named HOST or HOST-<n> deleted (retire-tailnet): tests/test_retire_tailnet.py"
 python3 "$(dirname "$0")/test_retire_tailnet.py" || exit 1
+echo "a vendor run's salvage from a worktree whose hooks or git config changed (salvage-vendor-trust): tests/test_salvage_trust.py"
+python3 "$(dirname "$0")/test_salvage_trust.py" || exit 1
 echo "row-first bounded hosts sample and no-stacking sweep locks (node-sweep-starved): tests/test_sweep_starved.py"
 python3 "$(dirname "$0")/test_sweep_starved.py" || exit 1
 fi   # part 2
