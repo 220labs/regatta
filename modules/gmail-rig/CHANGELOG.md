@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `watch` answers new mail on an account with a `playbook` through comms' reply call (comms-rigs S10). An unattended
+  reply also leaves mail with `List-Unsubscribe`, an empty `Return-Path` or a rig's mark alone, and the day's cap is
+  counted afresh, and the book read again, before each reply. Mail from more than a week before the last pass is listed
+  and not answered. A malformed charset or
+  disposition in a mail's headers no longer ends the verb that reads it. Its test files run alone, without a temp root.
+
 - `install --unschedule --account ID` removes the job of an account that has left the book: it boots out and deletes the one LaunchAgents plist whose job runs `watch --account ID`, refusing on none or several, an id any book entry still holds, a closed one included (a hidden confidential account reads as absent), a registry torn between reads or an unattended caller. The failure issue names the road. The plain `--unschedule` waits for the job to unload before removing its plist. `reply` signs with the reader's environment (a rebase had left it naming a variable the split-out function lacks), refuses on a comms older than the signature before any dry run or reservation, logs a no-inbound refusal and takes a padded `#N`. The spool judges its stored labels by shape, never against today's scrubber, so a comms scrubber change no longer stops every pass; a watch plist too deeply nested to parse, or one plistlib fails on in its other ways (a `<date>` without its `Z`, a stray `<key>`), reads as one that does not read.
 
 - Landing review: a scheduled `watch` files its logbook issue when comms will not load or the pass crashes; mail sent from a send-as alias stays out of the spool; idea notes are checked and written in a bounded child, so a stalled inbox mount refuses the pass instead of holding the account lock; `chats --new` refuses off the account's watch host; `install` refuses `--schedule` with `--unschedule`; `reply` names an empty thread "no inbound message in chat".

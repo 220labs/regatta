@@ -125,7 +125,8 @@ def scan(root):
 
 
 def rows(root, sites):
-    """{site: 'kind/provider' | 'off (…)' | 'no row' | 'error: …'} under an empty config, every GATE_* cleared."""
+    """{site: 'kind/provider' | 'off (…)' | 'no row' | 'error: …'} under an empty config, every GATE_* cleared. A module
+    that ships a table of its own (settings/models.json) answers for the sites its files name; the core's for the rest."""
     with tempfile.TemporaryDirectory() as cfg:
         os.environ["REGATTA_CONFIG"] = cfg
         for k in [k for k in os.environ if k.startswith("GATE_")]:   # GATE_TABLE and every GATE_<SITE>_<KEY>
@@ -136,7 +137,9 @@ def rows(root, sites):
         out = {}
         for s in sorted(sites):
             try:
-                r = gate.resolve(s)
+                own = root.joinpath(*Path(sites[s]).parts[:2], "settings", "models.json")
+                named = own.is_file() and s in json.loads(own.read_text(encoding="utf-8")).get("sites", {})
+                r = gate.resolve(s, table=str(own)) if named else gate.resolve(s)
                 out[s] = "off (when_off skip)" if r is None else "%s/%s" % (r.get("kind"), r.get("provider"))
             except gate.GateOff:   # a row that is off with when_off fail: it exists
                 out[s] = "off (when_off fail)"

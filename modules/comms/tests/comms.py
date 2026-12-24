@@ -1914,6 +1914,7 @@ def _run_sender_and_mutate_tests(
     box.mkdir(parents=True, exist_ok=True)
     shutil.copy2(MOD / "lib" / "commslib.py", box / "commslib.py")
     shutil.copy2(MOD / "lib" / "comms_state.py", box / "comms_state.py")
+    shutil.copy2(MOD / "lib" / "comms_reply.py", box / "comms_reply.py")
     shutil.copy2(MOD / "lib" / "comms_switch.py", box / "comms_switch.py")
     shutil.copy2(MOD / "lib" / "find_core.py", box / "find_core.py")
     resolved_cases = [(c, a, v, acc, fmt(t), fl, exp) for _, c, a, v, acc, t, fl, exp in CASES]

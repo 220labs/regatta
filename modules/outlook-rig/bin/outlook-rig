@@ -963,14 +963,18 @@ class MailReader:
         contact = self.c.contact_by_address(self.book, self.caller, address) if passed and address else None
         if contact:
             return True, contact["name"], ""
-        fields = [v for n, v in pairs if n.lower() == "from"]
+        domain = self.c._scrub_label_part(address.rsplit("@", 1)[-1]) if address else ""
+        return False, self.from_name(m), domain[:40] or "unknown"
+
+    def from_name(self, m):
+        """The name a message's own From shows, whoever the book says wrote it."""
+        fields = [v for n, v in mail_headers(m) if n.lower() == "from"]
         try:
             display = email.utils.parseaddr(fields[0])[0] if len(fields) == 1 else ""
             display = str(email.header.make_header(email.header.decode_header(display)))
         except (ValueError, LookupError, UnicodeError, RecursionError, email.errors.MessageError):  # a bad charset too
             display = ""
-        domain = self.c._scrub_label_part(address.rsplit("@", 1)[-1]) if address else ""
-        return False, self.c.sender_label(display, "")[:40] or "unknown", domain[:40] or "unknown"
+        return self.c.sender_label(display, "")[:40] or "unknown"
 
     def matches(self, m, chat):
         if chat == "self":
@@ -1080,25 +1084,37 @@ def read_mail(c, account_id, *, chat, last=20, since="", json_out=False):
         raise Refused("chat is unlisted; read requires a listed message")
     rows = []
     for m in sorted(selected, key=mail_stamp)[-last:]:
-        doc = reader.get("me/messages/" + url.quote(m["id"], safe=""), {"$select": META_FIELDS + ",subject,body"},
-                         allowed=lambda: reader.matches(m, chat), missing_ok=True)
-        if doc is None:
-            continue  # deleted between discovery and body read
-        mail_metadata(doc)
-        if doc["parentFolderId"] in reader.hidden:
-            continue  # moved to Deleted Items or Junk between discovery and body read (ids are immutable)
-        if doc["id"] != m["id"] or doc["conversationId"] != m["conversationId"]:
-            raise Refused("Graph returned a mismatched message")
-        if doc["isDraft"] or not reader.matches(doc, chat):
-            raise Refused("message is no longer readable")
-        subject = "" if doc.get("subject") is None else doc["subject"]  # Graph's schema lets it be null
-        if not isinstance(subject, str):
-            raise Refused("Graph returned an invalid subject")
-        _, name, domain = reader.sender(doc)
-        rows.append(dict(sender=name, domain=domain, at=math.ceil(mail_stamp(doc)), subject=mail_text(subject, c),
-                         text=mail_text(mail_body(doc), c, multiline=True)))
+        doc = full_message(reader, m, chat)
+        if doc is not None:
+            rows.append(mail_row(reader, doc))
     emit_mail(rows, json_out)
     return 0
+
+
+def full_message(reader, m, chat):
+    """A message with its body, asked for only while it may be read; None once it is deleted or junk."""
+    doc = reader.get("me/messages/" + url.quote(m["id"], safe=""), {"$select": META_FIELDS + ",subject,body"},
+                     allowed=lambda: reader.matches(m, chat), missing_ok=True)
+    if doc is None:
+        return None  # deleted between discovery and body read
+    mail_metadata(doc)
+    if doc["parentFolderId"] in reader.hidden:
+        return None  # moved to Deleted Items or Junk between discovery and body read (ids are immutable)
+    if doc["id"] != m["id"] or doc["conversationId"] != m["conversationId"]:
+        raise Refused("Graph returned a mismatched message")
+    if doc["isDraft"] or not reader.matches(doc, chat):
+        raise Refused("message is no longer readable")
+    return doc
+
+
+def mail_row(reader, doc):
+    """One message as `read` and the reply call see it: names, no address, scrubbed text."""
+    subject = "" if doc.get("subject") is None else doc["subject"]  # Graph's schema lets it be null
+    if not isinstance(subject, str):
+        raise Refused("Graph returned an invalid subject")
+    _, name, domain = reader.sender(doc)
+    return dict(sender=name, domain=domain, at=math.ceil(mail_stamp(doc)), subject=mail_text(subject, reader.c),
+                text=mail_text(mail_body(doc), reader.c, multiline=True))
 
 
 def check_shapes(c, account_id, json_out):
@@ -1526,7 +1542,8 @@ def send_draft(c, account_id, *, draft_ref, dry_run=False):
 
 
 def automatic_mail(reader, m):
-    """R25: own, automatic, bulk or list mail is never answered (`Auto-Submitted: no` is a person's)."""
+    """R25: own, automatic, bulk or list mail is never answered (`Auto-Submitted: no` is a person's). An unattended
+    caller leaves more alone (comms' `machine_mail`)."""
     if reader.own_sent(m) or m["parentFolderId"] == reader.sent:
         return True
     own = reader.c._addr_key(reader.acct["address"])
@@ -1537,6 +1554,11 @@ def automatic_mail(reader, m):
             return True
     except RecursionError:
         return True
+    if not reader.caller.attended:
+        if not hasattr(reader.c, "machine_mail"):
+            raise Refused("comms here predates the unattended reply rule: update comms; nothing sent")
+        if reader.c.machine_mail(pairs):
+            return True
     for name, value in pairs:
         key, val = name.lower(), value.strip().lower()
         if key == "auto-submitted" and val != "no" or key == "list-id" or key == "precedence" and val in ("bulk", "list", "junk"):
@@ -1544,16 +1566,24 @@ def automatic_mail(reader, m):
     return False
 
 
-def inbound(reader, chat):
-    """The thread `#N` and its newest message that is not the account's own: one snapshot for every check."""
+def age(m):
+    """Orders a thread, one way for messages of the same instant too."""
+    return mail_stamp(m), m["id"]
+
+
+def inbound(reader, chat, answers=""):
+    """The thread `#N` and its newest message that is not the account's own: one snapshot for every check. With
+    `answers`, a thread whose newest message of anyone's is another one is refused."""
     thread = reader.refs(ref=chat)
-    rows = [m for m in reader.messages(thread)
+    messages = list(reader.messages(thread))
+    if answers and (not messages or max(messages, key=age)["id"] != answers):
+        raise Refused("a newer message came while the reply was written")
+    rows = [m for m in messages
             if not reader.own_sent(m) and m["parentFolderId"] != reader.sent and not reader.from_own(m)]
-    return thread, (max(rows, key=mail_stamp) if rows else None)
+    return thread, (max(rows, key=age) if rows else None)
 
 
-def reservation(reader, thread, *, dry_run):
-    """R25: one unattended reply attempt per thread a day, reserved before the provider is called."""
+def reservations(reader):
     data = dict(v=1, threads={})
     if os.path.lexists(reader.custody.path("replies.json")):
         reader.custody.validate("replies.json")  # a custody fault stays named as one
@@ -1567,17 +1597,29 @@ def reservation(reader, thread, *, dry_run):
         raise Refused("replies.json has an invalid shape")
     for key in rows:
         graph_id(key)
-    now = time.time()
-    if thread in rows and now - rows[thread] < 86400:
+    return rows
+
+
+def reserved(reader, thread):
+    """R25: whether the thread had an unattended reply attempt in the last day."""
+    rows = reservations(reader)
+    return thread in rows and time.time() - rows[thread] < 86400
+
+
+def reservation(reader, thread, *, dry_run):
+    """One unattended reply attempt per thread a day, reserved before the provider is called."""
+    if reserved(reader, thread):
         raise Refused("this thread already had an unattended reply attempt in the last day")
     if not dry_run:
-        data["threads"] = {k: v for k, v in rows.items() if now - v < 7 * 86400}
-        data["threads"][thread] = now  # kept after an unproved attempt: a retry can never send twice
-        reader.custody.write("replies.json", data)
+        now = time.time()  # kept after an unproved attempt: a retry can never send twice
+        rows = {k: v for k, v in reservations(reader).items() if now - v < 7 * 86400}
+        reader.custody.write("replies.json", dict(v=1, threads={**rows, thread: now}))
 
 
-def reply(c, account_id, *, chat, text, dry_run=False, reader=None):
-    """Answer `#N`. A caller already inside `reader.exclusive()` (a watch pass) hands that reader over."""
+def reply(c, account_id, *, chat, text, dry_run=False, reader=None, answers=""):
+    """Answer `#N`. A caller already inside `reader.exclusive()` (a watch pass) hands that reader over, and with
+    `answers` the id of the message its text was written for: once a newer one stands in the thread, another person's or
+    the owner's own answer, nothing is sent."""
     chat = chat.strip()
     if not re.fullmatch(r"#[1-9][0-9]{0,19}", chat):
         raise Refused("reply --chat takes #N")
@@ -1596,7 +1638,12 @@ def reply(c, account_id, *, chat, text, dry_run=False, reader=None):
         raise Refused(message)
 
     with reader.exclusive(dry_run=dry_run):
-        thread, newest = inbound(reader, chat)
+        try:
+            thread, newest = inbound(reader, chat, answers)
+        except Refused as exc:
+            if not answers:
+                raise
+            refuse(str(exc))
         if newest is None:
             refuse("no inbound message in chat")
         if automatic_mail(reader, newest):

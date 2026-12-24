@@ -1507,18 +1507,20 @@ class MailReader:
         contact = self.comms.contact_by_address(self.book, self.caller, proven) if passed and proven else None
         if contact:
             return True, str(contact["name"]), ""
-        fields = [value for name, value in pairs if name.lower() == "from"]
+        raw_dom = addr.rsplit("@", maxsplit=1)[-1] if addr else ""
+        clean_dom = (self.comms._scrub_label_part(raw_dom)
+                     if hasattr(self.comms, "_scrub_label_part") else _mail_text(raw_dom, self.comms))
+        return False, self.from_name(message), _mail_text(clean_dom, self.comms)[:40] or "unknown"
+
+    def from_name(self, message: Mapping[str, Any]) -> str:
+        """The name a message's own From shows, whoever the book says wrote it."""
+        fields = [value for name, value in _mail_headers(message) if name.lower() == "from"]
         display = email.utils.parseaddr(fields[0])[0] if len(fields) == 1 else ""
         try:
             display = str(email.header.make_header(email.header.decode_header(display)))
         except (ValueError, LookupError, UnicodeError, email.errors.HeaderParseError):
             display = ""
-        raw_dom = addr.rsplit("@", maxsplit=1)[-1] if addr else ""
-        clean_dom = (self.comms._scrub_label_part(raw_dom)
-                     if hasattr(self.comms, "_scrub_label_part") else _mail_text(raw_dom, self.comms))
-        dom_out = _mail_text(clean_dom, self.comms)[:40] or "unknown"
-        display = str(self.comms.sender_label(display, ""))
-        return False, display[:40] or "unknown", dom_out
+        return str(self.comms.sender_label(display, ""))[:40] or "unknown"
 
     def own_sent(self, message: Mapping[str, Any]) -> bool:
         return ("SENT" in message.get("labelIds", [])
@@ -1774,8 +1776,11 @@ def _is_attachment_part(part: Mapping[str, Any], headers: Sequence[tuple[str, st
         if name.lower() == "content-disposition":
             probe = email.message.Message()
             probe["Content-Disposition"] = value
-            if probe.get_content_disposition() == "attachment":
-                return True
+            try:
+                if probe.get_content_disposition() == "attachment":
+                    return True
+            except (TypeError, ValueError, LookupError):
+                return True  # what it says cannot be read, so the part is not shown
     return False
 
 
@@ -1804,7 +1809,10 @@ def _mail_body(part: Mapping[str, Any], *, _depth: int = 0) -> str:
             raw = base64.b64decode(data + "=" * (-len(data) % 4), altchars=b"-_", validate=True)
         except (ValueError, TypeError):
             raise Refused("Gmail returned an invalid text body")
-        charset = mime.get_content_charset() or "utf-8"
+        try:
+            charset = mime.get_content_charset() or "utf-8"
+        except (TypeError, ValueError, LookupError):  # Python's parser fails on a malformed RFC 2231 charset
+            charset = "utf-8"
         try:
             text = raw.decode(charset, "replace")
         except (LookupError, TypeError, ValueError):
@@ -1838,6 +1846,19 @@ def _mail_body(part: Mapping[str, Any], *, _depth: int = 0) -> str:
                 fallback = text
         return fallback
     return "\n".join(text for text in (_mail_body(p, _depth=_depth + 1) for p in parts) if text)
+
+
+def _unseen_parts(part: Mapping[str, Any], *, _depth: int = 0) -> bool:
+    """Whether a payload `_mail_body` has read holds a part it leaves out: an attachment, a picture, a sealed body.
+    That one stops at an alternative's first text, so what stands beside it may be nested to any depth."""
+    if _depth > _MAX_MIME_DEPTH or not isinstance(part, dict):
+        return True
+    if _is_attachment_part(part, _mail_headers({"payload": part})):
+        return True
+    if part.get("parts"):
+        return not isinstance(part["parts"], list) or any(_unseen_parts(p, _depth=_depth + 1) for p in part["parts"])
+    mtype = str(part.get("mimeType") or "").strip().lower()
+    return mtype not in ("text/plain", "text/html") and not mtype.startswith("multipart/")
 
 
 def _parse_since_ms(since: str) -> int:
@@ -1879,21 +1900,32 @@ def cmd_read(commslib: ModuleType, account_id: str, *, chat: str, last: int = 20
         selected = reader.select_contact_messages(want_self=False, contact_addr=mail_handle, last=last, cutoff=cutoff)
     rows = []
     for m in selected:
-        doc = reader.get("messages/" + _mail_id(m["id"]), {"format": "full", "fields": "id,payload"})
-        if doc.get("id") != m["id"] or not isinstance(doc.get("payload"), dict):
-            raise Refused("Gmail returned an invalid message")
-        _, name, domain = reader.sender(m)
-        pairs = _mail_headers(doc)
-        subject = next((v for n, v in pairs if n.lower() == "subject"), "")
-        try:
-            subject = str(email.header.make_header(email.header.decode_header(subject)))
-        except (ValueError, LookupError, UnicodeError, email.errors.HeaderParseError):
-            subject = ""
-        rows.append({"sender": name, "domain": domain, "at": _mail_stamp(m),
-                     "subject": _mail_text(subject, commslib),
-                     "text": _mail_text(_mail_body(doc["payload"]), commslib, multiline=True)})
+        doc = _full_message(reader, m)
+        if doc is None:
+            raise Refused("Gmail read failed (HTTP 404)")
+        rows.append(_mail_row(reader, m, doc))
     _emit_mail(rows, json_out)
     return 0
+
+
+def _full_message(reader: MailReader, m: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A message with its body, None once it is gone. The caller has settled that it may be read."""
+    doc = reader.get("messages/" + _mail_id(m["id"]), {"format": "full", "fields": "id,payload"}, missing_ok=True)
+    if doc is not None and (doc.get("id") != m["id"] or not isinstance(doc.get("payload"), dict)):
+        raise Refused("Gmail returned an invalid message")
+    return doc
+
+
+def _mail_row(reader: MailReader, m: Mapping[str, Any], doc: Mapping[str, Any]) -> dict[str, Any]:
+    """One message as `read` and the reply call see it: names, no address, scrubbed text."""
+    _, name, domain = reader.sender(m)
+    subject = next((v for n, v in _mail_headers(doc) if n.lower() == "subject"), "")
+    try:
+        subject = str(email.header.make_header(email.header.decode_header(subject)))
+    except (ValueError, LookupError, UnicodeError, email.errors.HeaderParseError):
+        subject = ""
+    return {"sender": name, "domain": domain, "at": _mail_stamp(m), "subject": _mail_text(subject, reader.comms),
+            "text": _mail_text(_mail_body(doc["payload"]), reader.comms, multiline=True)}
 
 
 _DRAFT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -2662,9 +2694,11 @@ def _reply_selected(
     started = time.monotonic() if started is None else started
     commslib, caller, book, acct = reader.comms, reader.caller, reader.book, reader.acct
     pairs = _mail_headers(newest)
+    # The day's sends as they stand now, not as the book had them when this caller loaded it.
+    today = commslib.sends_today_count(acct, book=book, env=reader.env)
     dec = commslib.decide(
         book, caller, "reply", acct["id"], {"headers": pairs},
-        {"can_send": _token_has_compose(reader.token)},
+        {"can_send": _token_has_compose(reader.token), "sends_today": -1 if today is None else today},
     )
     verdict = str(dec)
     if verdict not in ("send", "draft"):

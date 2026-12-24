@@ -105,6 +105,10 @@ JSON
 check "$(walk rows "$F" | cut -f1,2 | tr '\t\n' ': ')" \
   "has.none:no row has.off:off (when_off skip) has.offfail:off (when_off fail) has.row:classify/claude " \
   "a row, an off row (skip and fail) and a site with no row, told apart"
+mkdir -p "$F/modules/a/settings"
+printf '{"sites": {"has.none": {"kind": "generate", "provider": "claude", "model": "m"}}}\n' > "$F/modules/a/settings/models.json"
+check "$(walk rows "$F" | cut -f1,2 | tr '\t\n' ': ' | cut -d' ' -f1)" "has.none:generate/claude" "  a site its own module's table holds has its row there"
+rm -f "$F/modules/a/settings/models.json"
 cat > "$F/modules/regatta/settings/models.json" <<'JSON'
 {"sites": {"has.row": {"kind": "bogus"}}}
 JSON

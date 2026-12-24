@@ -30,6 +30,20 @@ rig, scope, the validated scope anchor, draft and contact-proposal counts and up
 Helm uses the anchor for private scope membership and removes it before shared export.
 Missing summaries or two zero counts add no card; malformed summaries refuse.
 
+## The reply call
+
+An account of a mail rig with a `playbook` (the path of a plain text or Markdown file with your instructions for that mailbox) has its new mail answered by its scheduled job. For each thread with new mail, `watch` makes one model call that holds that thread and the playbook and nothing else: no tool, no settings, no memory file. Of the thread it holds only the messages the person being answered wrote or got (From, To or Cc), under the names those messages show, never your book's. The answer is the text of a reply, or the word for no reply, and it goes the way of any unattended reply: `decide` sends it, drafts it or refuses it.
+
+- One call per thread a day, whatever came of it, never a second one for the same message, and at most 100 a day per account. The attempts are in `reply-calls.json` beside the send log.
+- Nothing is sent or drafted once a newer message, yours included, has come while the text was written.
+- No call where you wrote last, where the newest message may not be read under the account's `read`, or for automatic mail. An unattended caller also leaves mail with `List-Unsubscribe`, an empty `Return-Path` or a rig's own mark unanswered.
+- No call from a `watch` run by hand: mail that such a pass finds is listed and never answered.
+- The model is the `comms.reply` row of `settings/models.json`, through the core's gate. To turn the calls off, take `playbook` out of the account in the book, or copy that file to the config dir's `comms/models.json` with the row's `provider` set to `off`; a `GATE_COMMS_REPLY_PROVIDER` you export does not reach the scheduled job. The login is the one lighthouse's `account pick` names for the account's scope; with none a confidential account makes no call, and any other uses the job's own login.
+- Dates, amounts and other numbers may be masked in what the model sees, and attachments are not shown; it is told so, and to stay silent where the answer depends on one.
+- A call that fails ends that pass's calls, and so do a damaged record of the attempts and a change of the account in the book; the mail stays listed. An answer that is cut or over 8,000 characters is dropped, for its own thread alone. Each call is a row of the send log, and `sends --report` sums their number and list cost.
+- A pass holds its account until its replies are made, up to two minutes a thread. Meanwhile gmail-rig refuses a send from that account, naming the lock, and outlook-rig waits.
+- `check` names a playbook that is missing, empty or over 16,000 characters, or a damaged `reply-calls.json`, on the host that watches the account.
+
 ## Moving existing messenger configs
 
 `comms migrate --check` writes nothing and reports `ok`, `owed` or `FAIL` per rig (inside a confidential scope, `skip` for the shared

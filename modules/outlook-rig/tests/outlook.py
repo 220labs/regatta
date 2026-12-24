@@ -1,4 +1,5 @@
 """Socket-free Microsoft stand-in: real urllib processors, callback handler, book and custody."""
+import atexit
 import base64
 import hashlib
 import http.client
@@ -6,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,7 +23,27 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "modules/regatta/tests"))
 import own_config  # noqa: E402
-own_config.own(sys.argv.pop(1), "outlook-rig/tests/check.sh")
+
+
+def suite_root():
+    """The temp root check.sh hands over; run alone, one of its own with the environment check.sh sets."""
+    if len(sys.argv) > 1:
+        return sys.argv.pop(1)
+    root = os.path.realpath(tempfile.mkdtemp(prefix="outlook-rig."))
+    atexit.register(shutil.rmtree, root, True)
+    for name in list(os.environ):
+        if name.startswith(("CLAUDE", "REGATTA", "DISPATCH", "OUTLOOK_RIG_")) or name.lower().endswith("_proxy"):
+            del os.environ[name]
+    os.environ.pop("AUTOFINISH_CALLER_UNATTENDED", None)
+    os.environ.update(HOME=root + "/hm", REGATTA_CONFIG=root + "/cfg", REGATTA_STATE=root + "/state", TMPDIR=root,
+                      GIT_CONFIG_GLOBAL=root + "/gitconfig")
+    os.mkdir(root + "/hm")
+    Path(root, "gitconfig").write_text("[user]\n\tname = Test\n\temail = test" + "@" + "example.invalid\n[init]\n\tdefaultBranch = main\n")
+    tempfile.tempdir = None  # it was read before TMPDIR moved
+    return root
+
+
+own_config.own(suite_root(), "outlook-rig/tests/check.sh")
 sys.path.insert(0, str(ROOT / "modules/regatta/hooks"))
 import common  # noqa: E402
 o = common.load_source("outlook_test_tool", str(Path(__file__).parents[1] / "bin/outlook-rig"))

@@ -14,3 +14,4 @@ mkdir -p "$HOME"
 printf '[user]\n\tname = Test\n\temail = test%sexample.invalid\n[init]\n\tdefaultBranch = main\n' '@' > "$GIT_CONFIG_GLOBAL"
 python3 "$D/outlook.py" "$T"
 python3 "$D/watching.py" "$T" </dev/null
+python3 "$D/replying.py" "$T" </dev/null

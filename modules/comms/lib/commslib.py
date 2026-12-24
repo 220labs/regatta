@@ -36,7 +36,9 @@ if "common" not in sys.modules:
     sys.path.insert(0, find_core.hooks())  # cq: path-load the core's hooks dir holds common
 import common  # noqa: E402
 import comms_state  # noqa: E402
+import comms_reply  # noqa: E402
 import comms_switch  # noqa: E402
+from comms_reply import NoCall, closed_account, machine_mail, mail_cpu, reply_calls, same_account  # noqa: E402,F401
 from comms_state import (  # noqa: E402
     ADDRESS,
     BOOK_REL,
@@ -1738,6 +1740,15 @@ def _header_pairs(headers: object) -> list[tuple[str, str]] | None:
     return pairs
 
 
+def on_message(pairs: Any, address: str) -> bool:
+    """Whether `address` stands in a message's From, To or Cc: its holder has seen what the message says."""
+    fields = [value for name, value in pairs if name.lower() in ("from", "to", "cc")]
+    try:
+        return _addr_key(address) in {_addr_key(found) for _name, found in email.utils.getaddresses(fields) if found}
+    except (ValueError, TypeError, LookupError, RecursionError):
+        return False
+
+
 def one_from(headers: Sequence[Sequence[str]]) -> str | None:
     """The message's one From address, A-Z lowered, or None: two From fields, two mailboxes, or none."""
     pairs = _header_pairs(headers)
@@ -2423,6 +2434,7 @@ def check_report(
         sh_c = sum(1 for c in book["contacts"] if not is_conf(c))
         checks.append("ok    comms/book.json: %d accounts, %d contacts" % (sh_a, sh_c))
     ready = _append_scope_file_checks(book, caller, checks, findings) and ready
+    book["finding_rows"] += _playbook_rows(book)
     ready = _append_shape_checks(book, caller, checks, findings) and ready
     ready = comms_state.check_r10_custody(book, caller, checks, findings) and ready
     def_r = sum(1 for a in book["accounts"] if sees(caller, a) and a.get("_default_read"))
@@ -2475,6 +2487,21 @@ def _append_scope_file_checks(
         checks.append("FAIL  scope books: %s" % msg)
         findings.append({"file": "confidential", "entry": None, "why": msg})
     return ok
+
+
+def _playbook_rows(book: Mapping[str, Any]) -> list[tuple[Any, str, str, frozenset[str]]]:
+    """Finding rows where the host's job answers no mail: a playbook, or the record of the attempts, does not read."""
+    rows = []
+    for a in book["accounts"]:
+        if a.get("playbook") and str(a.get("watch") or "").strip().lower() == common.host_name().strip().lower():
+            try:
+                comms_reply.read_playbook(a["playbook"])
+                comms_reply.check_ledger(book, a)
+            except comms_state.Refused:
+                continue  # the account's custody has its own line
+            except comms_reply.NoCall as exc:
+                rows.append((a["_file"], a["_label"], "%s: no reply call" % exc, frozenset()))
+    return rows
 
 
 def _append_shape_checks(

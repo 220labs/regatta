@@ -12,6 +12,12 @@
   book closes grants nothing. It refuses a list whose file does not read or is not in force, and the public one also where a
   scope's book does not read or there is not exactly one valid public iMessage account. imessage-rig calls it. `API` stays 1.
 
+- The reply call (comms-rigs S10): `reply_calls(book, caller, acct, threads, read=, send=)` makes one model call with no
+  tools per new mail thread of an account with a `playbook`, once a day a thread and at most 100 a day, and hands the text
+  to the rig's own reply. Its model is the `comms.reply` row of the new `settings/models.json`, its login the account's
+  scope's. `machine_mail(headers)` names mail no unattended caller answers. `check` names a playbook that does not read.
+  `API` stays 1.
+
 - iMessage keys (imessage-book-split S2): `imessage_key(kind, identifier)` makes a chat's key, `group:<12 hex>` or
   `person:v1:<64 hex>`, or None; `imessage_entries(raw_book, unit, reg)` reads one raw book file and gives each iMessage
   handle as an `ImessageEntry`: its key or None, its place, name, the scopes it grants to and the scopes it hides from

@@ -1,4 +1,5 @@
-"""Outlook polling over a delta link per folder, idea intake and each account's job. No model call (Course S10 owns it).
+"""Outlook polling over a delta link per folder, idea intake and each account's job,
+and the threads comms' reply call answers.
 
 `o` is bin/outlook-rig's own namespace, set by its `watcher()` before any call here: one set of provider, custody and
 refusal names, however that file was loaded."""
@@ -35,6 +36,7 @@ IDEA_FIELDS = ("id,conversationId,receivedDateTime,parentFolderId,isDraft,from,i
 DEAD_LINK = {"syncstatenotfound", "syncstateinvalid", "errorinvalidsyncstatedata", "resyncrequired"}
 KEPT = 5000  # the newest filed ideas, and the newest acknowledged mail, that a replayed change is checked against
 LATE = 7 * 86400  # seconds before the last good pass past which mail is old: it outlasts both of those lists
+REPLY_MESSAGES = 10  # the newest of a thread a reply call reads
 NOTES = 100  # idea notes one child writes, and the ledger then records, at a time
 SKEW = 300  # seconds the mailbox's clock may run behind this host's
 STALE = 2 * 3600  # seconds without a good pass, at one each 15 minutes, past which `check` calls the watch owed
@@ -540,6 +542,92 @@ def _reader(c, account_id, verb, *, dry_run):
     return o.MailReader(c, acct["id"], refresh=not dry_run)
 
 
+def _was_on(reader, m, address):
+    """Whether `address` wrote a message or stands in its To or Cc, by Graph's own fields: a sent copy has no headers."""
+    rows = [m.get("from"), *(m.get("toRecipients") or []), *(m.get("ccRecipients") or [])]
+    found = [(r.get("emailAddress") or {}).get("address") for r in rows if isinstance(r, dict)]
+    return reader.c._addr_key(address) in {reader.c._addr_key(a) for a in found if isinstance(a, str)}
+
+
+def _reply_rows(reader, thread, chat):
+    """The message to answer and what of its thread both the caller may read and the one being answered was on, or None
+    where nothing is to be answered: the owner wrote last, or the newest message is unreadable here, automatic or
+    without one From."""
+    messages = sorted(reader.messages(thread, select=o.META_FIELDS + ",toRecipients,ccRecipients"), key=o.age)
+    newest = messages[-1] if messages else None
+    if newest is None or not reader.matches(newest, chat) or o.automatic_mail(reader, newest):
+        return None
+    try:
+        if o.reserved(reader, thread):
+            return None
+    except o.Refused as exc:
+        raise reader.c.NoCall(str(exc)) from None  # a damaged record ends the replies, not the watch
+    address = reader.c.one_from(o.mail_headers(newest))
+    if address is None:
+        return None
+    rows, seen = [], [m for m in messages if reader.matches(m, chat) and (m is newest or _was_on(reader, m, address))]
+    for m in seen[-REPLY_MESSAGES:]:
+        doc = o.full_message(reader, m, chat)  # a failed read ends the pass, its links kept
+        if doc is None and m is newest:
+            return None
+        if doc is not None:
+            sent = doc["parentFolderId"] == reader.sent and not o.mail_headers(doc)  # from a send-as alias too
+            role = "owner" if sent or _own_words(reader, doc) else "contact" if reader.sender(doc)[0] else "unknown"
+            try:
+                attached = bool(o.attachment_ids(reader, doc["id"]))
+            except o.Refused:
+                attached = True  # a listing that fails is no reason to stop the pass: the call is told to be careful
+            try:
+                # The book's name for a contact is the owner's own, and the text goes to that contact.
+                sender = "self" if role == "owner" else reader.from_name(doc)
+                with reader.c.mail_cpu(o.Refused("a message took too long to read")):
+                    rows.append({**o.mail_row(reader, doc), "role": role, "sender": sender, "attached": attached})
+            except o.Refused:
+                return None  # a body that cannot be shown is never answered as if it were empty
+    return newest["id"], rows
+
+
+def _answer(reader, refs):
+    """comms' reply calls over the pass's new mail, `refs` being its threads' `#N`. The caller holds watch.lock."""
+    c, acct, chosen = reader.c, reader.acct, {}
+    if not refs or not acct.get("playbook"):
+        return {}
+    if not hasattr(c, "reply_calls") or not hasattr(c, "sign"):
+        print("outlook-rig: no reply calls: comms here predates them", file=sys.stderr)
+        return {}
+    o.send_settings()
+
+    def renew():
+        """The book as it stands now: the owner may have switched the replies off since the pass began. That alone ends
+        the calls; a token that does not refresh, or a book caught half written, fails the pass, its links kept."""
+        try:
+            now = o.resolve_account(c, acct["id"], "read")[2]
+        except o.Refused as exc:
+            raise c.closed_account(exc) from None
+        c.same_account(acct, now)
+        reader.authorize()
+
+    def read(thread):
+        renew()
+        found = _reply_rows(reader, thread, refs[thread])
+        if found is None:
+            return None
+        chosen[thread] = found[0]
+        return found[1]
+
+    def send(thread, text):
+        try:
+            renew()
+            return o.reply(c, acct["id"], chat=refs[thread], text=text, reader=reader, answers=chosen[thread])
+        except (o.Refused, c.Refused, OSError) as exc:
+            code = 3 if isinstance(exc, o.Unproved) else 2
+            print("outlook-rig: a reply %s: %s" % ("may have gone" if code == 3 else "was not made", o.scrub(exc)),
+                  file=sys.stderr)
+            return code
+
+    return c.reply_calls(reader.book, reader.caller, acct, list(refs), read=read, send=send)
+
+
 def _pass(reader, *, dry_run, resync, backfill, ideas_only):
     custody, name = reader.custody, "ideas-cursor.json" if ideas_only else "cursor.json"
     cursor = _cursor(custody, name)
@@ -573,7 +661,7 @@ def _pass(reader, *, dry_run, resync, backfill, ideas_only):
     spool = [] if ideas_only else [row for row in _spool(custody) if row["message"] not in known]
     known |= {row["message"] for row in spool}
     notes, fresh = _prepare(reader, changes, cfg, ideas["filed"], known, floor, max(floor, ideas_since or 0))
-    c, acct, book = reader.c, reader.acct, reader.book
+    c, acct, book, replies = reader.c, reader.acct, reader.book, {}
     waiting = c.list_drafts(acct, status="waiting", book=book)
     drafts = [] if ideas_only else [(row["n"], o.draft_status(reader, row)) for row in waiting]
     drafts = [(n, status) for n, status in drafts if status != "waiting"]
@@ -600,14 +688,17 @@ def _pass(reader, *, dry_run, resync, backfill, ideas_only):
             listed, sender, domain = reader.sender(m)
             spool.append(dict(chat=refs[m["conversationId"]], message=m["id"], at=math.ceil(o.mail_stamp(m)),
                               sender=o.mail_text(sender, c), domain=o.mail_text(domain, c), listed=listed))
-        _save_spool(custody, spool)
         for n, status in drafts:
             c.update_draft_status(acct, int(n), status, book=book)
         c.refresh_card(acct, book=book)
+        # Before the spool: a message it holds is no longer new to the pass that repeats this one after a failure.
+        replies = _answer(reader, {m["conversationId"]: refs[m["conversationId"]] for m in sorted(fresh, key=o.mail_stamp)})
+        _save_spool(custody, spool)
     custody.write(name, dict(v=1, host=_host(c), folders=links, since=since, ideas=ideas_since,
                              at=max(started, since)))  # last: a failed pass repeats
-    print(f"{len(notes)} ideas filed, {len(fresh)} new mail, 0 drafts made, "
-          f"{sum(status == 'sent' for _, status in drafts)} sent, {len(waiting) - len(drafts)} waiting")
+    made, sent = replies.get("drafted", 0), replies.get("sent", 0)
+    print(f"{len(notes)} ideas filed, {len(fresh)} new mail, {made} drafts made, "
+          f"{sum(status == 'sent' for _, status in drafts) + sent} sent, {len(waiting) - len(drafts) + made} waiting")
     return 0
 
 
@@ -1228,6 +1319,7 @@ def check_state(c, caller, book, acct):
         _ideas_state(custody)
         _spool(custody)
         _acknowledged(custody)
+        o.reservations(SimpleNamespace(custody=custody))
         label = LABEL + custody.paths["key"]
         if str(acct.get("watch") or "").strip().lower() != _host(c):
             return True, lines  # left_job looks for one that still stands

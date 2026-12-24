@@ -2,6 +2,7 @@
 """Selected Gmail read responses, CLI/book policy and output custody, without sockets."""
 from __future__ import annotations
 
+import atexit
 import base64
 import copy
 import email
@@ -13,7 +14,9 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 import unittest
 import urllib.parse
@@ -31,6 +34,24 @@ DRAFT_READ_SCOPES = READ_SCOPES | {COMPOSE_SCOPE}
 SEND_SCOPES = {COMPOSE_SCOPE, "https://www.googleapis.com/auth/gmail.send",
                "https://www.googleapis.com/auth/gmail.modify", "https://mail.google.com/"}
 DRAFT_WRITE_SCOPES = {COMPOSE_SCOPE, "https://www.googleapis.com/auth/gmail.modify", "https://mail.google.com/"}
+
+
+def suite_root():
+    """The temp root check.sh hands over; run alone, one of its own with the environment check.sh sets."""
+    if len(sys.argv) > 1:
+        return Path(sys.argv.pop(1))
+    root = Path(tempfile.mkdtemp(prefix="gmail-rig-check.")).resolve()
+    atexit.register(shutil.rmtree, root, True)
+    for name in list(os.environ):
+        if name.startswith(("REGATTA", "CLAUDE", "DISPATCH", "GMAIL_RIG_", "SSH_")) or name.lower().endswith("_proxy"):
+            del os.environ[name]
+    os.environ.pop("AUTOFINISH_CALLER_UNATTENDED", None)
+    for name, folder in (("REGATTA_CONFIG", "cfg"), ("REGATTA_STATE", "st"), ("HOME", "u")):
+        os.environ[name] = str(root / folder)
+        (root / folder).mkdir()
+    (root / "gitconfig").write_text("[user]\n\tname = Test\n\temail = test" + AT + "example.com\n[init]\n\tdefaultBranch = main\n")
+    os.environ["GIT_CONFIG_GLOBAL"] = str(root / "gitconfig")
+    return root
 
 
 class ReadMailbox:
@@ -1190,7 +1211,7 @@ class Reading(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    ROOT = Path(sys.argv.pop(1))
+    ROOT = suite_root()
     sys.path.insert(0, str(HERE.parents[1] / "regatta/tests"))
     import own_config
     own_config.own(ROOT, "modules/gmail-rig/tests/check.sh")

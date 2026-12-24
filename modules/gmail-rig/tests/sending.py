@@ -17,7 +17,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from reading import COMPOSE_SCOPE, READ_SCOPE, ReadMailbox
+from reading import COMPOSE_SCOPE, READ_SCOPE, ReadMailbox, suite_root
 
 HERE = Path(__file__).resolve().parent
 AT = "@"
@@ -931,7 +931,7 @@ class SendingSuite(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    ROOT = Path(sys.argv.pop(1))
+    ROOT = suite_root()
     sys.path.insert(0, str(HERE.parents[1] / "regatta/tests"))
     import own_config
     own_config.own(ROOT, "modules/gmail-rig/tests/check.sh")

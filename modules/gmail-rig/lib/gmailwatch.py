@@ -1,4 +1,4 @@
-"""Gmail polling, idea intake and account jobs. No model call (Course S10 owns it)."""
+"""Gmail polling, idea intake, account jobs, and the threads comms' reply call answers."""
 from __future__ import annotations
 
 import datetime as dt
@@ -26,6 +26,8 @@ from xml.parsers.expat import ExpatError
 
 import gmaillib as g
 
+REPLY_MESSAGES = 10  # the newest of a thread a reply call reads
+LATE = 7 * 86400  # seconds before the last pass past which mail is not answered: an import brings years-old messages
 HISTORY_FIELDS = "history(id,messagesAdded/message(id,threadId),labelsAdded(message(id,threadId),labelIds)),nextPageToken,historyId"
 
 
@@ -234,7 +236,12 @@ def _history(reader: g.MailReader, cursor: dict[str, Any], name: str,
 
 
 def automatic_mail(reader: g.MailReader, message: Mapping[str, Any]) -> bool:
-    """R25: S10 must check this before either drafting or sending a reply."""
+    """R25, checked before a reply is drafted or sent. An unattended caller leaves more alone (comms' `machine_mail`)."""
+    if not reader.caller.attended:
+        if not hasattr(reader.comms, "machine_mail"):
+            raise g.Refused("comms here predates the unattended reply rule: update comms; nothing sent")
+        if reader.comms.machine_mail(g._mail_headers(message)):
+            return True
     if reader.comms.one_from(g._mail_headers(message)) == reader.comms._addr_key(reader.acct["address"]):
         return True
     for name, value in g._mail_headers(message):
@@ -243,6 +250,30 @@ def automatic_mail(reader: g.MailReader, message: Mapping[str, Any]) -> bool:
                 or key == "precedence" and val in ("bulk", "list", "junk")):
             return True
     return False
+
+
+def _reservations(reader: g.MailReader) -> dict[str, float]:
+    attempts = _json(reader, "replies.json", {"v": 1, "threads": {}})
+    if (type(attempts.get("v")) is not int or attempts["v"] != 1 or set(attempts) != {"v", "threads"}
+            or not isinstance(attempts.get("threads"), dict)
+            or any(not isinstance(k, str) or not re.fullmatch(r"[a-fA-F0-9]+", k)
+                   or type(v) not in (int, float) or not math.isfinite(v) or v < 0
+                   for k, v in attempts["threads"].items())):
+        raise g.Refused("replies.json has an invalid shape")
+    return attempts["threads"]
+
+
+def _reserved(reader: g.MailReader, tid: str) -> bool:
+    """R25: whether the thread had an unattended reply attempt in the last day."""
+    rows = _reservations(reader)
+    return tid in rows and time.time() - rows[tid] < 86400
+
+
+def _reserve(reader: g.MailReader, tid: str) -> None:
+    """Before the provider is called: an interrupted or unproved attempt cannot be repeated."""
+    now = time.time()
+    _save(reader, "replies.json", {"v": 1, "threads": {
+        **{k: v for k, v in _reservations(reader).items() if now - v < 7 * 86400}, tid: now}})
 
 
 def cmd_reply(comms: ModuleType, account_id: str, *, chat: str, text: str, dry_run: bool = False) -> int:
@@ -269,21 +300,10 @@ def cmd_reply(comms: ModuleType, account_id: str, *, chat: str, text: str, dry_r
             raise g.Refused("no inbound message in chat")
         if automatic_mail(reader, inbound[-1]):
             raise g.Refused("automatic, bulk or own mail is never answered")
-        attempts = _json(reader, "replies.json", {"v": 1, "threads": {}})
-        if (type(attempts.get("v")) is not int or attempts["v"] != 1 or set(attempts) != {"v", "threads"}
-                or not isinstance(attempts.get("threads"), dict)
-                or any(not isinstance(k, str) or not re.fullmatch(r"[a-fA-F0-9]+", k)
-                       or type(v) not in (int, float) or not math.isfinite(v) or v < 0
-                       for k, v in attempts["threads"].items())):
-            raise g.Refused("replies.json has an invalid shape")
-        now = time.time()
-        if not caller.attended and tid in attempts["threads"] and now - attempts["threads"][tid] < 86400:
+        if _reserved(reader, tid) and not caller.attended:
             raise g.Refused("this thread already had an unattended reply attempt in the last day")
         if not dry_run and not caller.attended:
-            # Reserve before calling the provider: an interrupted/unproved attempt cannot be repeated.
-            attempts["threads"] = {k: v for k, v in attempts["threads"].items() if now - v < 7 * 86400}
-            attempts["threads"][tid] = now
-            _save(reader, "replies.json", attempts)
+            _reserve(reader, tid)
         return g._reply_selected(reader, tid, inbound[-1], text=text, dry_run=dry_run, started=started)
 
 
@@ -556,6 +576,97 @@ def _backfill(reader: g.MailReader, cfg: tuple[Path, str, str] | None, limit: in
     return {mid: (tid, False) for mid, (tid, _) in selected.items()}
 
 
+def _live(reader: g.MailReader, tid: str) -> list[dict[str, Any]]:
+    """A thread's messages as they stand now, newest last, without Spam and Trash."""
+    fetched = reader._fetch_thread(tid, missing_ok=True)
+    return [m for m in fetched[0]["messages"] if not {"SPAM", "TRASH"} & set(m.get("labelIds") or [])] if fetched else []
+
+
+def _reply_rows(reader: g.MailReader, tid: str) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+    """The message to answer and what of its thread both the caller may read and the one being answered was on, or None
+    where nothing is to be answered: the owner wrote last, or the newest message is unreadable here, automatic or
+    without one From."""
+    messages = _live(reader, tid)
+    newest = messages[-1] if messages else None
+    if newest is None or "SENT" in (newest.get("labelIds") or []) or automatic_mail(reader, newest):
+        return None
+    try:
+        if _reserved(reader, tid):
+            return None
+    except g.Refused as exc:
+        raise reader.comms.NoCall(str(exc)) from None  # a damaged record ends the replies, not the watch
+    address = reader.comms.one_from(g._mail_headers(newest))
+    readable = reader.readable_messages({"messages": messages})
+    if address is None or newest not in readable:
+        return None
+    rows = []
+    for m in [m for m in readable if m is newest or reader.comms.on_message(g._mail_headers(m), address)][-REPLY_MESSAGES:]:
+        try:
+            doc = g._full_message(reader, m)  # a failed read ends the pass, its cursor kept
+        except RecursionError:
+            return None  # nested past this Python's JSON decoder, on every later pass too: never shown, so not answered
+        if doc is None and m is newest:
+            return None
+        if doc is not None:
+            try:
+                role = ("owner" if "SENT" in (m.get("labelIds") or [])  # a send-as alias too
+                        else "contact" if reader.sender(m)[0] else "unknown")
+                # The book's name for a contact is the owner's own, and the text goes to that contact.
+                sender = "self" if role == "owner" else reader.from_name(m)
+                with reader.comms.mail_cpu(g.Refused("a message took too long to read")):
+                    rows.append({**g._mail_row(reader, m, doc), "role": role, "sender": sender,
+                                 "attached": g._unseen_parts(doc["payload"])})
+            except g.Refused:
+                return None  # a body that cannot be shown is never answered as if it were empty
+    return newest, rows
+
+
+def _renew(reader: g.MailReader) -> None:
+    """The book as it stands now: a pass may last minutes, and the owner may have taken a permission back meanwhile."""
+    try:
+        caller, book, acct = g.resolve_account(reader.comms, reader.acct["id"], "read", reader.env)
+    except g.Refused as exc:
+        raise reader.comms.closed_account(exc) from None
+    reader.comms.same_account(reader.acct, acct)
+    reader.caller, reader.book, reader.acct = caller, book, acct
+
+
+def _answer(reader: g.MailReader, threads: list[str]) -> Mapping[str, int]:
+    """comms' reply calls over the pass's new mail. The caller holds the account's watch.lock."""
+    comms = reader.comms
+    if not threads or not reader.acct.get("playbook"):
+        return {}
+    if not hasattr(comms, "reply_calls") or not hasattr(comms, "sign") or not g._token_has_compose(reader.token):
+        print("gmail-rig: no reply calls: comms here predates them, or the sign-in cannot draft", file=sys.stderr)
+        return {}
+    g._timeout_seconds(reader.env)
+    g._send_wait_seconds(reader.env)
+    chosen: dict[str, dict[str, Any]] = {}
+
+    def read(tid: str) -> list[dict[str, Any]] | None:
+        _renew(reader)
+        found = _reply_rows(reader, tid)
+        if found is None:
+            return None
+        chosen[tid] = found[0]
+        return found[1]
+
+    def send(tid: str, text: str) -> int:
+        try:
+            _renew(reader)
+            if [m["id"] for m in _live(reader, tid)[-1:]] != [chosen[tid]["id"]]:
+                raise g.Refused("a newer message came while the reply was written")
+            _reserve(reader, tid)
+            return g._reply_selected(reader, tid, chosen[tid], text=text)
+        except (g.Refused, comms.Refused, OSError) as exc:
+            code = getattr(exc, "code", 2)
+            print("gmail-rig: a reply %s: %s" % ("may have gone" if code == 3 else "was not made", refusal_text(exc, comms)),
+                  file=sys.stderr)
+            return code
+
+    return comms.reply_calls(reader.book, reader.caller, reader.acct, threads, read=read, send=send, env=reader.env)
+
+
 def _pass(reader: g.MailReader, *, dry_run: bool, resync: bool, backfill: int, ideas_only: bool) -> int:
     name = "ideas-cursor.json" if ideas_only else "cursor.json"
     cursor = _cursor(reader, name)
@@ -607,9 +718,12 @@ def _pass(reader: g.MailReader, *, dry_run: bool, resync: bool, backfill: int, i
         for n, status in drafts:
             reader.comms.update_draft_status(reader.acct, n, status, book=reader.book, env=reader.env)
         reader.comms.refresh_card(reader.acct, book=reader.book, env=reader.env)
+    floor = ((cursor["at"] if cursor else time.time()) - LATE) * 1000
+    replies = {} if ideas_only else _answer(reader, [tid for tid, m in inbound if g._mail_stamp(m) >= floor])
     waiting = len(reader.comms.list_drafts(reader.acct, status="waiting", book=reader.book, env=reader.env))
     _save(reader, name, {"v": 1, "host": g._host_name(reader.comms.common), "history_id": newest, "at": time.time()})
-    print(f"{len(notes)} ideas filed, {len(inbound)} new mail, 0 drafts made, {sum(s == 'sent' for _, s in drafts)} sent, {waiting} waiting")
+    print(f"{len(notes)} ideas filed, {len(inbound)} new mail, {replies.get('drafted', 0)} drafts made, "
+          f"{sum(s == 'sent' for _, s in drafts) + replies.get('sent', 0)} sent, {waiting} waiting")
     return 0
 
 
@@ -1154,6 +1268,7 @@ def check_state(comms: ModuleType, caller: Any, book: dict[str, Any], acct: dict
         _ideas_state(reader)
         _spool(reader)
         _acknowledged(reader)
+        _reservations(reader)
         watch_host = acct.get("watch", "")
         if not isinstance(watch_host, str):
             raise g.Refused("watch host must be text")

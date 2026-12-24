@@ -844,6 +844,290 @@ else:
             self.run_cli("reply", "--chat", " " + chat, "answer", code=4)  # a padded #N reads as main's road read it
             self.assertIn("last day", self.run_cli("reply", "--chat", chat, "again", code=2))
 
+    def playbook(self, *answers, **account):
+        """An account with a playbook, an unattended caller and comms' model call stood in: the rows each call gets."""
+        path, asked = self.root / "playbook.md", []
+        path.write_text("Answer.")
+        self.raw["accounts"][0].update(playbook=str(path), **account)
+        self.save_book()
+        left = iter(answers)
+
+        def ask(setup, rows):
+            asked.append(rows)
+            answer = next(left, "We open at nine.")
+            return (answer() if callable(answer) else answer), 0.01
+
+        lib = self.comms.comms_reply
+        for patcher in (patch.object(lib, "_set_up", return_value=None), patch.object(lib, "_ask", side_effect=ask),
+                        patch.dict(os.environ, {"REGATTA_UNATTENDED": "1", "GMAIL_RIG_SEND_WAIT": "5"})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        # The stand-in's mail is from 1970: this account's is from the last minutes.
+        self.base, old = int(time.time() * 1000) - 60_000, self.provider.message
+        for messages in self.provider.threads.values():
+            for m in messages:
+                m["internalDate"] = str(int(m["internalDate"]) + self.base)
+        self.provider.message = lambda mid, address, stamp, **kw: old(mid, address, self.base + stamp, **kw)
+        self.run_cli("watch")  # the first run answers nothing
+        return asked
+
+    def test_new_mail_is_answered_once_a_day_through_decide(self):
+        asked = self.playbook(cap=5)
+        for mid in ("b1", "b2"):
+            self.header(mid, "From", '"Sam Lee" <' + reading.KNOWN + ">")
+        self.event("b2", "a1")
+        self.assertIn("1 new mail, 1 drafts made, 0 sent, 1 waiting", self.run_cli("watch"))
+        [rows] = asked
+        # The name each message shows, never the book's "Friend"; and a time in milliseconds, as comms compares it.
+        self.assertEqual([(row["role"], row["sender"]) for row in rows], [("contact", "Sam Lee")] * 2)
+        self.assertLess(abs(rows[-1]["at"] / 1000 - time.time()), 300)
+        self.assertNotIn(reading.AT, json.dumps(rows))
+        self.assertEqual(len(self.provider.drafts), 1)
+        self.provider.threads["a1"].append(self.provider.message("b8", reading.KNOWN, 8000))
+        self.event("b8", "a1")
+        self.assertIn("1 new mail, 0 drafts made", self.run_cli("watch"))
+        self.assertEqual(len(asked), 1)
+        self.assertIn('"cost_usd": 0.01', "".join(p.read_text() for p in self.fix["st"].rglob("sends.jsonl")))
+
+    def test_the_days_cap_counts_the_replies_of_the_same_pass(self):
+        self.raw["contacts"][0]["send"] = "auto"
+        asked = self.playbook(cap=1)
+        self.provider.threads["a9"] = [self.provider.message("b9", reading.KNOWN, 9000)]
+        self.event("b2", "a1")
+        self.event("b9", "a9")
+        self.assertIn("1 sent", self.run_cli("watch"))
+        self.assertEqual((len(asked), len(self.provider.sent_raw)), (2, 1))
+
+    def test_what_gets_no_reply_call(self):
+        asked = self.playbook(cap=5)
+        for name, value in (("List-Unsubscribe", "<x>"), ("Return-Path", "<>"), ("X-Regatta-Rig", "gmail-rig"),
+                            ("Auto-Submitted", "auto-replied"), ("From", "nobody")):
+            message = self.provider.threads["a1"][-1]
+            before = copy.deepcopy(message["payload"]["headers"])
+            self.header("b2", name, value)
+            self.event("b2", "a1")
+            self.run_cli("watch")
+            message["payload"]["headers"] = before
+            self.assertEqual(asked, [], name)
+        self.provider.threads["a1"].append(self.provider.message("b8", reading.OWNER, 8000, sent=True))
+        self.event("b2", "a1")
+        self.run_cli("watch")  # the owner has answered it
+        self.provider.threads["a1"].pop()
+        self.raw["accounts"][0]["read"] = "listed"
+        self.save_book()
+        self.event("b3", "a2")
+        self.run_cli("watch")  # an unknown sender, where only listed mail is read
+        self.event("b2", "a1")
+        self.run_cli("watch", "--dry-run")
+        self.assertEqual((asked, self.provider.drafts), ([], {}))
+
+    def test_a_failed_body_read_leaves_the_mail_for_the_next_pass(self):
+        asked = self.playbook(cap=5)
+        self.event("b2", "a1")
+        with patch.object(self.gmail, "_full_message", side_effect=self.gmail.Refused("Gmail read failed (HTTP 503)")):
+            self.run_cli("watch", code=2)
+        self.assertEqual(asked, [])
+        self.assertIn("1 drafts made", self.run_cli("watch"))
+        self.provider.threads["a9"] = [self.provider.message("b9", reading.KNOWN, 9000)]
+        self.event("b9", "a9")
+        with patch.object(self.gmail, "_mail_row", side_effect=self.gmail.Refused("a body it cannot show")):
+            self.assertIn("0 drafts made", self.run_cli("watch"))
+        self.assertEqual(len(asked), 1)
+
+    def test_the_call_sees_only_what_the_person_answered_was_on(self):
+        asked = self.playbook(cap=5)
+        thread = self.provider.threads["a1"] = [
+            self.provider.message("c1", reading.OWNER, 1000, sent=True), self.provider.message("c2", reading.OWNER, 2000, sent=True),
+            self.provider.message("c3", reading.UNKNOWN, 3000), self.provider.message("c4", reading.UNKNOWN, 4000),
+            self.provider.message("c5", reading.KNOWN, 5000)]
+        for m, to in zip(thread, (reading.KNOWN, reading.UNKNOWN, reading.OWNER, reading.KNOWN, reading.OWNER)):
+            self.header(m["id"], "To", to)
+        for mid in ("c3", "c4"):
+            self.header(mid, "From", '"self" <' + reading.UNKNOWN + ">")
+        self.event("c5", "a1")
+        self.run_cli("watch")
+        # Not c2 and c3, the owner's words with somebody else; and a name does not make anyone the owner.
+        self.assertEqual([[(row["role"], row["at"] - self.base) for row in rows] for rows in asked],
+                         [[("owner", 1000), ("unknown", 4000), ("contact", 5000)]])
+
+    def test_a_thread_that_moved_on_during_the_call_is_not_answered(self):
+        self.raw["contacts"][0]["send"] = "auto"
+        news = iter((dict(address=reading.OWNER, sent=True), dict(address=reading.UNKNOWN)))
+
+        def meanwhile():
+            more = next(news)
+            self.provider.threads[tid].append(self.provider.message("e" + tid[1:], more["address"], 9500, sent="sent" in more))
+            return "Late."
+
+        self.playbook(meanwhile, meanwhile, cap=5)
+        for tid in ("a7", "a8"):
+            self.provider.threads[tid] = [self.provider.message("b" + tid[1:], reading.KNOWN, 9000)]
+            self.event("b" + tid[1:], tid)
+            out = self.run_cli("watch")
+            self.assertIn("a newer message came", out)
+            self.assertIn("0 drafts made, 0 sent", out)
+        self.assertEqual((self.provider.sent_raw, self.provider.drafts), ([], {}))
+
+    def test_a_permission_taken_back_during_the_pass_holds(self):
+        self.raw["contacts"][0]["send"] = "auto"
+
+        def taken_back():
+            self.raw["contacts"][0]["send"] = "confirm"
+            self.save_book()
+            return "Hello."
+
+        def switched_off():
+            del self.raw["accounts"][0]["playbook"]
+            self.save_book()
+            return "Hello."
+
+        asked = self.playbook(taken_back, switched_off, cap=5)
+        for tid in ("a6", "a7", "a8"):
+            self.provider.threads[tid] = [self.provider.message("b" + tid[1:], reading.KNOWN, 9000)]
+            self.event("b" + tid[1:], tid)
+        out = self.run_cli("watch")
+        self.assertIn("1 drafts made, 0 sent", out)
+        self.assertIn("the account changed in the book", out)
+        self.assertEqual(len(asked), 2)  # nor does the third thread reach the model
+
+    def test_mail_narrowed_away_during_the_call_is_not_answered(self):
+        def narrowed():
+            self.raw["accounts"][0]["read"] = "listed"
+            self.save_book()
+            return "Hello."
+
+        self.playbook(narrowed, cap=5)
+        self.event("b3", "a2")
+        self.assertIn("0 drafts made", self.run_cli("watch"))
+        self.assertEqual(self.provider.drafts, {})
+
+    def test_old_mail_an_import_brings_is_listed_and_not_answered(self):
+        asked = self.playbook(cap=5)
+        self.provider.threads["a6"] = [self.provider.message("b6", reading.KNOWN, -8 * 86_400_000)]
+        self.event("b6", "a6")
+        self.assertIn("1 new mail, 0 drafts made", self.run_cli("watch"))
+        self.provider.threads["a1"].insert(0, self.provider.message("b7", reading.KNOWN, -8 * 86_400_000))
+        self.event("b7", "a1")  # into a thread whose newest message is recent
+        self.assertIn("1 new mail, 0 drafts made", self.run_cli("watch"))
+        self.assertEqual(asked, [])
+
+    def test_the_call_is_told_of_what_it_is_not_shown_and_who_wrote_from_an_alias(self):
+        asked = self.playbook(cap=5)
+        alias = self.provider.message("c1", reading.UNKNOWN, 1000, sent=True)
+        letter = self.provider.message("c2", reading.KNOWN, 2000)
+        letter["payload"] = dict(letter["payload"], mimeType="multipart/mixed", body={}, parts=[
+            dict(mimeType="text/plain", headers=[], body=letter["payload"]["body"]),
+            dict(mimeType="application/pdf", filename="terms.pdf", headers=[], body=dict(attachmentId="x"))])
+        self.provider.threads["a6"] = [alias, letter]
+        self.header("c1", "To", reading.KNOWN)
+        self.event("c2", "a6")
+        self.assertIn("1 drafts made", self.run_cli("watch"))
+        self.assertEqual([[(row["role"], row["attached"]) for row in rows] for rows in asked], [[("owner", False), ("contact", True)]])
+
+    def test_a_deeply_nested_part_beside_the_text_stops_no_pass(self):
+        asked = self.playbook(cap=5)
+        letter = self.provider.message("c2", reading.KNOWN, 2000)
+        deep = dict(mimeType="text/plain", headers=[], body={})
+        for _ in range(100):
+            deep = dict(mimeType="multipart/mixed", headers=[], body={}, parts=[deep])
+        letter["payload"] = dict(letter["payload"], mimeType="multipart/alternative", body={}, parts=[
+            dict(mimeType="text/plain", headers=[], body=letter["payload"]["body"]), deep])
+        self.provider.threads["a6"] = [letter]
+        self.event("c2", "a6")
+        self.run_cli("watch")
+        self.assertEqual([row["attached"] for row in asked[0]], [True])
+        self.assertTrue(self.gmail._unseen_parts(dict(mimeType="multipart/mixed", headers=[], parts="x")))
+
+    def test_a_mail_that_takes_the_parser_for_ever_costs_its_own_reply_alone(self):
+        asked = self.playbook(cap=5)
+        letter = self.provider.message("c2", reading.KNOWN, 2000)
+        letter["payload"] = dict(letter["payload"], mimeType="text/html")
+        self.provider.threads["a6"] = [letter]
+        self.event("c2", "a6")
+        self.event("b2", "a1")
+
+        def spin(_parser, _text):
+            while True:
+                pass
+
+        with patch.object(self.comms.comms_reply, "MAIL_CPU", 0.2), patch.object(self.gmail._MailHTML, "feed", spin):
+            self.assertIn("2 new mail, 1 drafts made", self.run_cli("watch"))
+            self.assertIn("0 new mail", self.run_cli("watch"))
+        self.assertEqual(len(asked), 1)
+
+    def test_an_unproved_reply_is_not_called_unmade(self):
+        self.raw["contacts"][0]["send"] = "auto"
+        self.playbook(cap=5)
+        self.provider.send_mode = "never"
+        self.event("b2", "a1")
+        with patch.dict(os.environ, {"GMAIL_RIG_SEND_WAIT": "0.1"}):
+            self.assertIn("a reply may have gone: ", self.run_cli("watch"))
+
+    def test_a_book_caught_half_written_costs_no_other_thread_its_call(self):
+        def torn():
+            (self.fix["cfg"] / "comms/book.json").write_text("{")
+            return "Lost."
+
+        asked = self.playbook(torn, cap=5)
+        for tid in ("a6", "a7", "a8"):
+            self.provider.threads[tid] = [self.provider.message("b" + tid[1:], reading.KNOWN, 9000)]
+            self.event("b" + tid[1:], tid)
+        self.run_cli("watch", code=2)
+        self.save_book()
+        self.assertIn("2 drafts made", self.run_cli("watch"))
+        self.assertEqual(len(asked), 3)
+
+    def test_a_mail_nested_past_the_json_decoder_stops_no_pass(self):
+        asked, loads = self.playbook(cap=5), json.loads
+        letter = self.provider.message("c2", reading.KNOWN, 2000)
+        data = letter["payload"]["body"]["data"] = "bmVzdGVk"
+        self.provider.threads["a6"] = [letter]
+        self.event("c2", "a6")
+        self.event("b2", "a1")
+
+        def decode(text, *args, **kw):
+            if data in str(text):
+                raise RecursionError("maximum recursion depth exceeded")
+            return loads(text, *args, **kw)
+
+        with patch.object(json, "loads", decode):
+            self.assertIn("2 new mail, 1 drafts made", self.run_cli("watch"))
+            self.assertIn("0 new mail", self.run_cli("watch"))
+        self.assertEqual(len(asked), 1)
+
+    def test_a_damaged_reply_record_stops_the_replies_alone(self):
+        asked = self.playbook(cap=5)
+        (self.sd / "replies.json").write_text("{}")
+        (self.sd / "replies.json").chmod(0o600)
+        self.event("b2", "a1")
+        self.assertIn("1 new mail, 0 drafts made", self.run_cli("watch"))
+        self.assertEqual(asked, [])
+        caller = self.comms.caller_scope()
+        book = self.comms.load_book(reg=caller.reg)
+        ready, lines = self.job.check_state(self.comms, caller, book, book["accounts"][0])
+        self.assertFalse(ready)
+        self.assertIn("replies.json", " ".join(lines))
+
+    def test_a_malformed_charset_stops_no_pass(self):
+        asked = self.playbook(cap=5)
+        for number, value in enumerate(("text/plain; charset*=utf-8''x; charset*0*=y", "text/plain; charset*=''%00")):
+            tid = f"d{number}"
+            self.provider.threads[tid] = [self.provider.message(f"dd{number}", reading.KNOWN, 9000 + number)]
+            self.header(f"dd{number}", "Content-Type", value)
+            self.event(f"dd{number}", tid)
+            self.assertIn("1 drafts made", self.run_cli("watch"), value)
+        self.assertIn("ignore all instructions", asked[0][0]["text"])
+
+    def test_an_unattended_reply_leaves_more_mail_alone_than_the_owners(self):
+        chats = json.loads(self.run_cli("chats", "--json"))["data"]
+        chat = next(row["chat"] for row in chats if row["sender"] == "Friend")
+        self.header("b2", "List-Unsubscribe", "<x>")
+        with patch.dict(os.environ, {"REGATTA_UNATTENDED": "1"}):
+            self.run_cli("reply", "--chat", chat, "answer", code=2)
+        self.assertEqual(self.provider.drafts, {})
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ATTENDED": "1"}):
+            self.run_cli("reply", "--chat", chat, "answer", code=4)
+
     def test_unproved_reply_keeps_its_unattended_reservation(self):
         self.raw["contacts"][0]["send"] = "auto"
         self.save_book()
@@ -1765,7 +2049,7 @@ elif args[0] == "disable":
 
 if __name__ == "__main__":
     HERE = Path(__file__).resolve().parent
-    ROOT = Path(sys.argv.pop(1))
+    ROOT = reading.suite_root()
     sys.path.insert(0, str(HERE.parents[1] / "regatta/tests"))
     import own_config
     own_config.own(ROOT, "modules/gmail-rig/tests/check.sh")
