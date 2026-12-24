@@ -192,7 +192,8 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 1 under `--
 - **A review stop hands on its fix round, never a plain build** (unattended, the same step): before
   the ⚠ block, commit the fix round's brief on the branch — `docs/handoff/<today>-<topic>.md`, the
   topic the branch's own (dispatch finds the brief by it), the build's own `Tier:` line in it (without one the round
-  reads as no tier's: a principal build's then loses its rules), a `## Fix round <date>` section appended
+  reads as no tier's: a principal build's then loses its rules), its `Steps:` and `Ship:` lines where it has them, as written, and
+  beside a `Built in:` line that one and its `Review:` line too (without them a ship step's round is told nothing of its step), a `## Fix round <date>` section appended
   when that file is the seed brief itself, and the brief's last `#` or `##` section either way (each D-item in `agents/architect.md`'s `- **D<n> — …**` line shape, inside that section or under a `## D-list` right after it), so dispatch reads the round as one whose landing was asked already and hands it over whatever the landing switch says (framework-overhead S11) — holding each real finding left, verbatim from the
   verifier's report, each choice left as a D-item (its options as `- A — …` bullets, the trade-offs table
   under them, a row per option led by its letter alone, `Reversible:`, `➤ Recommended:`, an empty

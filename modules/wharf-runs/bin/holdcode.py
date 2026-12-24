@@ -12,7 +12,10 @@ Every held, capped or spent vendor end carries one code of a closed table, and e
     ask         the builder asked a person (a D-item, a relay)    wake `answer`: the owner's or skipper's answer wakes it
     no-commit   a fresh build turn returned with HEAD unchanged   the owner (no retry, no wake; noop-build-split S1);
                                                                   on a branch with its own build, its landing when
-                                                                  the hand-over proves it (no-commit-lands)
+                                                                  the hand-over proves it (no-commit-lands);
+                or a return that left a carry file it was       the owner alone
+                handed uncommitted, or did nothing and
+                whose stamp failed (ship-other-project-redo)
     prompt-cap  a review-side prompt passes its CLI's message cap  the owner (no retry: the same text never fits;
                 with the brief cut to nothing                     vendorreview.PromptTooLarge, intent-over-cap)
     other       anything else                                     the owner

@@ -19,6 +19,8 @@ BIN, SCRATCH, SHIPREPO = (Path(a).resolve() for a in sys.argv[1:4])
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "regatta/tests"))
 import own_config  # noqa: E402
 own_config.own(str(SCRATCH), "test_ship.sh")   # it moves the queue home's key aside: only ever its suite's own
+sys.path.insert(0, str(BIN))
+import shipforeign  # noqa: E402
 FAR, ORIGIN = SHIPREPO.parent / "farrepo", SCRATCH / "origin.git"
 DAY, DOC = datetime.date.today().isoformat(), "docs/afar-2026-12-04.md"
 ARG_MAX, NOTE_MAX = 131072, 65536   # what Linux refuses as one argument; shipforeign's own cap, written again
@@ -60,13 +62,15 @@ def registry(scopes):
     os.environ["CLAUDE_REPOS_JSON"] = str(path)
 
 
-def seed(topic):
-    """A branch of the far clone, here and on its origin, whose brief points S2 at the other clone's doc."""
+def seed(topic, repo=FAR):
+    """A branch of REPO, here and on its origin: by default the far clone's, whose brief points S2 at the other clone's
+    doc; one MORE gives a whole brief for (a return's) holds that."""
     branch, at = "claude/laptop/%s-%s" % (DAY, topic), SCRATCH / ("afar-" + topic)
-    git(FAR, "worktree", "add", "-q", "-b", branch, at, "origin/main")
-    commit(at, {"docs/handoff/%s-%s.md" % (DAY, topic): "# afar S2, built here\nTask: build S2 of shiprepo %s\nTier: "
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "worktree", "add", "-q", "-b", branch, at, "origin/main")
+    commit(at, {"docs/handoff/%s-%s.md" % (DAY, topic): MORE[topic] if repo != FAR else "# afar S2, built here\nTask: build S2 of shiprepo %s\nTier: "
                 "worker\nShip: shiprepo:%s S2 (queued whole)\n%s" % (DOC, DOC, MORE.get(topic, ""))}, "Seed: " + topic, branch)
-    git(FAR, "worktree", "remove", at)
+    git(repo, "worktree", "remove", at)
     return branch
 
 
@@ -79,13 +83,13 @@ def started(run):
     return out, json.loads(seen.read_text()) if seen.exists() else None
 
 
-def one_shot(topic, *flags, **more):
+def one_shot(topic, *flags, repo=FAR, **more):
     """TOPIC's branch fired as a one-shot, with no queue home: started()'s pair."""
-    branch, log = seed(topic), SCRATCH / ("afar-%s.log" % topic)
+    branch, log = seed(topic, repo), SCRATCH / ("afar-%s.log" % topic)
 
     def run():
-        env = dict(os.environ, DISPATCH_LOG=str(log), DISPATCH_LABEL="org.example.claude.dispatch.farrepo." + topic, **more)
-        ran = subprocess.run([str(BIN / "dispatch"), branch, "--repo", str(FAR), *flags], env=env, text=True,
+        env = dict(os.environ, DISPATCH_LOG=str(log), DISPATCH_LABEL="org.example.claude.dispatch.%s.%s" % (repo.name, topic), **more)
+        ran = subprocess.run([str(BIN / "dispatch"), branch, "--repo", str(repo), *flags], env=env, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         return ran.stdout + (log.read_text(encoding="utf-8", errors="replace") if log.exists() else "")
     home, off = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/queue-repo", SCRATCH / "afar-queue-repo"
@@ -96,26 +100,28 @@ def one_shot(topic, *flags, **more):
         off.rename(home)
 
 
-def fire(topic):
-    return one_shot(topic, "--headless")
+def fire(topic, repo=FAR):
+    return one_shot(topic, "--headless", repo=repo)
 
 
-def screened(topic):
+def screened(topic, repo=FAR, held=DOC):
     """An interactive start in a stand-in screen that notes its script's mode and runs it: (the mode, what stands
-    at the script's path after the end, whether the run was given the doc), or the dispatch's own words where no screen was started."""
+    at the script's path after the end, whether the run was given HELD), or the dispatch's own words where no screen was started."""
     noted, stub = SCRATCH / "afar-runner", SCRATCH / "afar-screen"
     # once the script is gone, the topic's next run writes its own under the same name, which this run's end must leave
     stub.write_text("#!/bin/sh\n[ \"$1\" = -U ] || exit 0\nshift 3\n{ ls -l \"$2\" | cut -c1-10; echo \"$2\"; } > '%s'\n"
                     "( \"$@\"; n=0; while [ -e \"$2\" ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done\n"
                     "[ -e \"$2\" ] || echo next > \"$2\" ) > /dev/null 2>&1 &\n" % noted, encoding="utf-8")
     stub.chmod(0o755)
-    out, seen = one_shot(topic, DISPATCH_SCREEN=str(stub), DISPATCH_OPEN="true", DISPATCH_YABAI="true",
+    if noted.exists():
+        noted.unlink()
+    out, seen = one_shot(topic, repo=repo, DISPATCH_SCREEN=str(stub), DISPATCH_OPEN="true", DISPATCH_YABAI="true",
                          DISPATCH_POLL="0.2", DISPATCH_START_WAIT="2")
     if not noted.exists():
         return out[-900:]
     mode, runner = noted.read_text(encoding="utf-8").splitlines()
     left = Path(runner)
-    return mode, left.read_text(encoding="utf-8")[:40] if left.exists() else "nothing", DOC in max((seen or {"args": [""]})["args"], key=len)
+    return mode, left.read_text(encoding="utf-8")[:40] if left.exists() else "nothing", held in max((seen or {"args": [""]})["args"], key=len)
 
 
 def failed(out):
@@ -193,20 +199,82 @@ case("the step itself stamped done: refused for good", (failed(out), seen), (
     "FAILED: refused for good, shiprepo:%s S2 is stamped S2 (done) on origin's main already; not running — nothing to "
     "build" % DOC, None))
 
+print("  the return, in the doc's own repo: given what its build left, it commits that and the stamp (S3)")
+commit(pusher, {DOC: doc(extra="  - a part\n")}, "S2 open again", "main")
+BUILD, LEFT, KEEL = "claude/laptop/%s-built-s2" % DAY, "docs/ship-carry/afar-2026-12-04/S3-from-S2.md", BIN.parents[1] / "keel/bin/keel"
+git(FAR, "worktree", "add", "-q", main_far, "-b", BUILD, "origin/main")
+commit(main_far, {LEFT: "the index is `i`,\nby name\n"}, "the build, landed", "main")
+git(FAR, "worktree", "remove", main_far)
+MORE["back-s2"] = MORE["back-rc-s2"] = MORE["back-crash-s2"] = MORE["back-unread-s2"] = shipforeign.return_brief(
+    {"repo": str(SHIPREPO), "doc": DOC, "main": "main", "slug": "afar"}, {"id": "S2", "what": "part 2"}, "farrepo", BUILD)
+out, seen = fire("back-s2", SHIPREPO)
+prompt = max((seen or {"args": [""]})["args"], key=len)
+AT = "docs/afar-2026-12-04/carry/S3-from-S2.md"
+case("its run starts, handed the file the build left", ("===== {0}: begins =====\nthe index is `i`,\nby name\n===== {0}: ends =====".format(
+    AT) in prompt, out[-600:] if seen is None else ""), (True, ""))
+case("  never told to build the step", ("This branch builds S2" in prompt, "build nothing of it here" in prompt), (False, True))
+case("  an interactive one's script, which holds that file, is this login's alone and gone too",
+     screened("back-rc-s2", SHIPREPO, "the index is `i`"), ("-rw-------", "next\n", True))
+at = next((Path(x[len("worktree "):]) for x in git(SHIPREPO, "worktree", "list", "--porcelain").splitlines()
+           if x.startswith("worktree ") and x.endswith("back-s2")), None)
+stamp = next((x for x in prompt.split("`") if x.startswith("python3 %s step %s S2 done " % (KEEL, DOC)) and "--note" in x), "false")
+
+
+def gate():
+    return subprocess.run([sys.executable, str(KEEL), "landing", str(at)], capture_output=True, text=True, stdin=subprocess.DEVNULL).returncode
+
+
+git(at, "fetch", "-q", "origin")
+before = gate()
+(at / AT).parent.mkdir(parents=True, exist_ok=True)
+(at / AT).write_text("the index is `i`,\nby name\n", encoding="utf-8")
+ran = subprocess.run(["sh", "-c", stamp], cwd=at, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+git(at, "add", "-A")
+git(at, "commit", "-qm", "S2 comes home")
+case("keel's landing gate refuses the branch unstamped, and passes it once the note's own command stamped it", (
+    before != 0, ran.returncode, gate()), (True, 0, 0))
+case("  the stamp naming the build", "status: done %s claude/laptop/%s-back-s2 — built in farrepo:%s" % (DAY, DAY, BUILD) in (
+    at / DOC).read_text(encoding="utf-8"), True)
+git(SHIPREPO, "worktree", "remove", "--force", at)
+(FAR / ".claude/no-workflow").write_text("why\n")   # an F gone from origin holds the run at its --after already
+out, seen = fire("back-unread-s2", SHIPREPO)
+(FAR / ".claude/no-workflow").unlink()
+case("an F that may not be read here now: refused for now, never a run without the files", (failed(out).split(" (")[0], failed(out).endswith(
+    "): the next step waits for a run to end; not running"), seen), ("FAILED: refused for now, %s S2's build did not read here" % DOC, True, None))
+
+MORE["back-lost-s2"] = MORE["back-s2"].replace("Built in: farrepo:%s\n" % BUILD, "")
+RAW = "claude/laptop/%s-back-lost-s2-raw" % DAY   # the backup a preparation keeps, its brief whole
+git(SHIPREPO, "worktree", "add", "-q", "-b", RAW, SCRATCH / "back-lost", "origin/main")
+commit(SCRATCH / "back-lost", {"docs/handoff/%s-back-lost-s2.md" % DAY: MORE["back-s2"]}, "Seed: back-lost-s2", RAW)
+out, seen = fire("back-lost-s2", SHIPREPO)
+case("a return's later brief that lost its Built in: line: refused for good, never told to build the step here", (failed(out), seen), (
+    "FAILED: refused for good, S2 of %s was built in another project, but the brief carries no `Built in: farrepo:%s` line: add it beside "
+    "its Ship: line, commit it, and dispatch the branch again; not running" % (DOC, BUILD), None))
+git(SHIPREPO, "worktree", "remove", "--force", SCRATCH / "back-lost")
+
 print("  a doc that does not read, and one that may not be read")
 commit(pusher, {DOC: doc()}, "the doc again", "main")
 # a python3 whose shipqueue.py `step` crashes, as a broken module would: in the home's own bin, which dispatch puts first
 borrow = Path.home() / ".local/bin/python3"
 borrow.parent.mkdir(parents=True, exist_ok=True)
-borrow.write_text("#!/bin/sh\ncase \"$*\" in *'shipqueue.py step '*) exit 1;; esac\nexec '%s' \"$@\"\n" % sys.executable)
+borrow.write_text("#!/bin/sh\ncase \"$*\" in *'shipqueue.py note '*back-quoted*) exit 1;; *back-quoted*) ;; *'shipqueue.py step '*) exit 1;; esac\nexec '%s' \"$@\"\n" % sys.executable)
 borrow.chmod(0o755)
 try:
     out, seen = fire("afar-crash-s2")
+    back = fire("back-crash-s2", SHIPREPO)
+    MORE["back-quoted-s2"] = "# afar S2\nTask: build S2 of %s\nTier: worker\nShip: %s S2 (queued whole)\n\n```\nBuilt in: farrepo:%s\n```\n" % (
+        DOC, DOC, BUILD)
+    quoted = fire("back-quoted-s2", SHIPREPO)
 finally:
     borrow.unlink()
 case("a Ship: line whose reader crashed: refused for now by its spelling, never a run without the doc", (failed(out), seen), (
     "FAILED: refused for now, docs/handoff/%s-afar-crash-s2.md's doc did not read here (shipqueue.py step exit 1): the next "
     "step waits for a run to end; not running" % DAY, None))
+case("  a return's alike", (failed(back[0]), back[1]), (
+    "FAILED: refused for now, docs/handoff/%s-back-crash-s2.md's build did not read here (shipqueue.py step exit 1): the next "
+    "step waits for a run to end; not running" % DAY, None))
+case("  a plain step that only quotes a Built in: line is no return: its note crashed, it runs without one, as main has it", (
+    failed(quoted[0]) if quoted[1] is None else "ran", "the run starts without it" in quoted[0]), ("ran", True))
 registry({"qz-sealed": {"confidential": True, "repos": ["shiprepo"]}})
 out, seen = fire("afar-split-s2")
 case("scopes apart: refused for good", (failed(out), seen), (

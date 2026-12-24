@@ -61,6 +61,8 @@ def tidy(root):
 
 
 S2_DOC = "docs/foo-2026-12-01.md"   # the Course doc of the pipeline S2 cases (s2_course)
+RETURN_BRIEF = ("# x S1\nSteps: S1 of %s\nShip: %s S1 (queued whole)\nBuilt in: farrepo:claude/laptop/x\n"
+                "Review: finish only\n" % (S2_DOC, S2_DOC))
 
 
 class RemedySlotTests(unittest.TestCase):
@@ -10036,6 +10038,16 @@ sys.exit(m.main())
                     self.assertIn("no vendor turn: the ship note holds " + why, r.stderr)
         self.assertFalse(self.audit.exists(), "no vendor turn reads it")
 
+    def test_a_returns_note_no_turn_may_carry_falls_back_at_preflight(self):
+        # ship-other-project-redo S3: a step built in another clone and closed here is given the files that build left
+        self.brief.write_text("# x S2\nShip: docs/x.md S2 (queued whole)\nBuilt in: farrepo:claude/laptop/x\nReview: finish only\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "a return's brief").returncode, 0)
+        room = v.MESSAGE_CAP - self.rv_room()
+        for note, code in (("a carry file", 0), ("x" * room, 0), ("x" * (room + 1), 3)):
+            r = self.launch("--preflight", "--coin", DISPATCH_SHIP_DOC="docs/x.md S2 claude/laptop/x", DISPATCH_SHIP_NOTE=note)
+            self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        self.assertIn("no vendor turn: the ship note holds more than a vendor's prompt has room for", r.stderr)
+
     def test_a_far_ship_note_too_large_hides_no_open_question(self):
         # dispatch parks the entry on the owner's ask by these words; the note's would queue a Claude run with nothing to do
         self.cap_answer("")
@@ -10062,7 +10074,8 @@ sys.exit(m.main())
         turns = [c["prompt"] for c in self.calls() if c["mode"] in ("build", "resume")]
         self.assertEqual(["THE-FAR-DOC" in p for p in turns], [True, False], "the fix turn's conversation holds it")
         self.assertIn("write no brief for a later step", turns[1])
-        self.assertIn("name it in this final answer, and say again there what later steps", turns[1])
+        self.assertIn("name it in this final answer, and say again there what later steps of that doc must know, where this repo's "
+                      "check refused the carry file", turns[1])
 
     def test_a_far_ship_note_past_the_room_stops_no_landing_round(self):
         (self.wt / "f.py").write_text("bad\n")
@@ -13979,6 +13992,140 @@ sys.exit(m.main())
                 self.s2_done(self.wt,"blocked","--why",ch*2000,"--note",ch*2000)
                 got,why=be.read(self.wt,head)
                 self.assertEqual(((got or {}).get("outcome"),(got or {}).get("why")),("blocked",ch*2000),why)
+
+    def idle_return(self, note, want, more="", held=(), on_main=False, moved=False):
+        """A return whose one turn commits nothing, given NOTE, its branch holding the files HELD: it ends WANT, and its step is stamped where that is clean. MOVED: main moves meanwhile and is merged, as check merges it."""
+        def idle(n, wt, prompt):
+            if moved:
+                new = v.git(wt, "commit-tree", "-p", "origin/main", "-m", "moved", "origin/main^{tree}")
+                for args in (("push", "-q", "origin", new + ":refs/heads/main"), ("fetch", "-q", "origin"),
+                             ("merge", "-q", "--no-ff", "--no-edit", "origin/main")):
+                    v.git(wt, *args)
+            self.s2_done(wt); return "Nothing to commit."
+        def before():
+            self.s2_course()
+            for path in held:
+                (self.wt / path).parent.mkdir(parents=True, exist_ok=True)
+                (self.wt / path).write_text("t\n")
+                self.assertEqual(cmd("git", "-C", self.wt, "add", path).returncode, 0)
+                self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "carry").returncode, 0)
+            if on_main:   # main's own copies, none of the branch's work
+                self.assertEqual(cmd("git", "-C", self.wt, "push", "-q", "origin", "HEAD:refs/heads/main").returncode, 0)
+        s = self.s2_go(idle, brief=RETURN_BRIEF + more, pre=before, extra=(patch.dict(
+            os.environ, DISPATCH_SHIP_NOTE=note, DISPATCH_SHIP_DOC=S2_DOC + " S1 claude/laptop/build"),))
+        self.assertEqual((s["outcome"], s.get("hold_code")), (want, None if want == "clean" else "no-commit"), s["end_reason"])
+        line = next(x for x in v.git(self.wt, "show", "HEAD:" + S2_DOC).splitlines() if x.startswith("- **S1"))
+        self.assertEqual(("status: done" in line, "built in farrepo:claude/laptop/x" in line), (want == "clean",) * 2, line)
+
+    def test_a_return_handed_no_carry_file_is_stamped_with_no_commit(self):
+        # ship-other-project-redo S3: it has nothing to commit, and the launcher's stamp, its build named, is its work
+        self.idle_return("It left no carry file there.", "clean")
+
+    def test_a_return_that_left_its_carry_file_uncommitted_is_held(self):
+        self.idle_return("===== docs/x/carry/S2-from-S1.md: begins =====\nt\n===== docs/x/carry/S2-from-S1.md: ends =====", "held")
+
+    def test_a_return_run_again_over_its_committed_carry_file_is_stamped(self):
+        # a `red` end asks for a second dispatch: its run finds the files there, and docs alone are no build to land
+        note = "".join("===== {0}: begins =====\nt\n===== {0}: ends =====\n".format("docs/x/carry/S%d-from-S1.md" % n) for n in (2, 3))
+        self.idle_return(note, "clean", held=("docs/x/carry/S2-from-S1.md", "docs/x/carry/S3-from-S1.md"))
+
+    def test_a_return_run_again_with_one_carry_file_missing_is_held(self):
+        note = "".join("===== {0}: begins =====\nt\n===== {0}: ends =====\n".format("docs/x/carry/S%d-from-S1.md" % n) for n in (2, 3))
+        self.idle_return(note, "held", held=("docs/x/carry/S2-from-S1.md",))
+
+    def test_a_return_over_an_older_copy_of_its_carry_file_is_held(self):
+        # main's own copy stands at the path: the build's text did not come home
+        self.idle_return("===== {0}: begins =====\nnew\n===== {0}: ends =====".format("docs/x/carry/S2-from-S1.md"), "held",
+                         held=("docs/x/carry/S2-from-S1.md",), on_main=True)
+
+    def carried_return(self, turns, want, brief=RETURN_BRIEF, shape=None):
+        """A return handed S2's and S3's carry files whose one turn makes a commit for each of TURNS, the first writing the
+        files it names and the next removing them: it ends WANT, S3's file named where that is a hold."""
+        paths = ["docs/x/carry/S%d-from-S1.md" % n for n in (2, 3)]
+        note = "".join("===== {0}: begins =====\nt\n===== {0}: ends =====\n".format(p) for p in paths)
+        def turn(n, wt, prompt):
+            for i, group in enumerate(turns):
+                for p in (paths[k] for k in group):
+                    (wt / p).parent.mkdir(parents=True, exist_ok=True)
+                    (wt / p).unlink() if i else (wt / p).write_text("t\n")
+                self.assertEqual(cmd("git", "-C", wt, "add", "-A", "docs/x").returncode, 0)
+                self.assertEqual(cmd("git", "-C", wt, "commit", "-qm", "carry").returncode, 0)
+            self.s2_done(wt); return "Done."
+        s = self.s2_go(turn, brief=brief, shape=shape, pre=self.s2_course, extra=(patch.dict(
+            os.environ, DISPATCH_SHIP_NOTE=note, DISPATCH_SHIP_DOC=S2_DOC + " S1 claude/laptop/build"),))
+        self.assertEqual((s["outcome"], paths[1] in s["end_reason"]), (want, want == "held"), s["end_reason"])
+
+    def test_a_return_that_committed_one_of_its_carry_files_is_held(self):
+        self.carried_return([(0,)], "held")
+
+    def test_a_return_on_the_loop_road_that_left_a_carry_file_is_held(self):
+        # a rest brief that lost its Review: line: no launcher stamp there, and no clean end either
+        self.carried_return([(0,)], "held", RETURN_BRIEF.replace("Review: finish only\n", ""), "loop")
+
+    def test_a_return_on_the_loop_road_whose_first_check_was_red_is_held_too(self):
+        # code beside the carry files, so a round is reviewed, and the fix turn leaves S3's file out again
+        import vendorreview
+        paths = ["docs/x/carry/S%d-from-S1.md" % n for n in (2, 3)]
+        note = "".join("===== {0}: begins =====\nt\n===== {0}: ends =====\n".format(p) for p in paths)
+        def turn(n, wt, prompt):
+            (wt / paths[0]).parent.mkdir(parents=True, exist_ok=True)
+            (wt / paths[0]).write_text("t\n")
+            (wt / "f.py").write_text("turn %d\n" % n)
+            self.assertEqual(cmd("git", "-C", wt, "add", "-A").returncode, 0)
+            self.assertEqual(cmd("git", "-C", wt, "commit", "-qm", "turn").returncode, 0)
+            self.s2_done(wt); return "Done."
+        verdicts = self.root / "return-verdicts"
+        verdicts.write_text("NO_FINDINGS\n")
+        review = dict(found=0, raised=0, open_s1=False, at_bar=0, verdicts=str(verdicts), cli="codex", model="m", efforts={})
+        s = self.s2_go(turn, brief=RETURN_BRIEF.replace("Review: finish only\n", ""), shape="loop", pre=self.s2_course, extra=(
+            patch.dict(os.environ, DISPATCH_SHIP_NOTE=note, DISPATCH_SHIP_DOC=S2_DOC + " S1 claude/laptop/build",
+                       CHECK_FAIL_ONCE=str(self.root / "return-checked")),
+            patch.object(vendorreview, "review", side_effect=lambda *a, **k: dict(review))))
+        self.assertEqual((s["outcome"], paths[1] in s["end_reason"], len(self.prompts)), ("held", True, 2), s["end_reason"])
+
+    def test_a_return_on_the_loop_road_with_its_files_home_ends_clean(self):
+        self.carried_return([(0, 1)], "clean", RETURN_BRIEF.replace("Review: finish only\n", ""), "loop")
+
+    def test_a_plain_builds_fix_turn_is_not_told_it_closes_a_step(self):
+        def turn(n, wt, prompt):
+            (wt / "f.py").write_text("turn %d\n" % n)
+            self.assertEqual(cmd("git", "-C", wt, "commit", "-qam", "turn").returncode, 0)
+            self.s2_done(wt); return "Done."
+        self.s2_go(turn, brief="Build it.\nBuilt in: Rust\nReview: finish only\n", extra=(patch.dict(os.environ, CHECK_RC="1"),))
+        self.assertEqual((len(self.prompts), "built in another repo" in self.prompts[1]), (2, False))
+
+    def test_a_return_that_took_a_carry_file_out_again_is_stamped(self):
+        # as its check asked: no missing one
+        self.carried_return([(0, 1), (1,)], "clean")
+
+    def unstamped_return(self, moved):
+        real = subprocess.run
+        def run(a, *k, **kw):
+            if isinstance(a, (list, tuple)) and str(a[0]).endswith("/keel") and a[1] == "step":
+                raise subprocess.TimeoutExpired(a, kw["timeout"])
+            return real(a, *k, **kw)
+        with patch.object(subprocess, "run", side_effect=run):
+            self.idle_return("It left no carry file there.", "held", moved=moved)
+
+    def test_a_return_whose_only_work_the_stamp_failed_is_held_over_a_merged_main_too(self):
+        self.unstamped_return(True)
+
+    def test_a_return_whose_only_work_the_stamp_failed_is_held(self):
+        self.unstamped_return(False)
+
+    def test_a_returns_fix_round_that_fixed_nothing_is_held(self):
+        self.idle_return("A finding on one is fixed there.", "held", "\n## Fix round 2026-12-04\n\nFix it.\n")
+
+    def test_a_returns_fix_turn_is_not_told_to_commit_its_files_as_they_stand(self):
+        def turn(n, wt, prompt):
+            (wt / "f.py").write_text("turn %d\n" % n)
+            self.assertEqual(cmd("git", "-C", wt, "commit", "-qam", "turn").returncode, 0)
+            self.s2_done(wt); return "Done."
+        note = "===== docs/x/carry/S2-from-S1.md: begins =====\nTHE-CARRY\n===== docs/x/carry/S2-from-S1.md: ends ====="
+        self.s2_go(turn, brief=RETURN_BRIEF, pre=self.s2_course, extra=(patch.dict(
+            os.environ, DISPATCH_SHIP_NOTE=note, DISPATCH_SHIP_DOC=S2_DOC + " S1 claude/laptop/build", CHECK_RC="1"),))
+        self.assertEqual(["THE-CARRY" in p for p in self.prompts], [True, False])
+        self.assertIn("change in one only what the check names", self.prompts[1])
 
     def test_s2_a_step_named_in_prose_stays_the_builders(self):
         self.s2_go(self.s2_built,brief="Build S1 of %s.\nReview: finish only\n" % S2_DOC,pre=self.s2_course)

@@ -30,9 +30,11 @@ owner: "I want all steps of the ship to be queued when we start the build").
         A brief whose `Ship:` line spells its doc `R:<path>` (a step built in another project) is given the doc itself,
         whole, as R's origin/<main> holds it now (shipforeign.py), which the run cannot reach: exit 8, the reason
         printed, when that did not read here (another host or try may), 9 when no retry mends it. No such note is a
-        reason not to start the run.
-    shipqueue.py step BRIEFFILE
-        `<doc> <Sn>` from a brief's `Ship:` line; exit 3 when it has none, 1 when the brief does not read.
+        reason not to start the run. So with one that has a `Built in: F:<branch>` line (the return of such a step, in the
+        doc's own repo): it is given the carry files that build left on F's origin/<main>, and the stamp to make.
+    shipqueue.py step BRIEFFILE [--built]
+        `<doc> <Sn>` from a brief's `Ship:` line (--built: the word of its `Built in:` line, "" for an empty one, which
+        makes it a return); exit 3 when it has none, 1 when the brief does not read.
     shipqueue.py fired WORKTREE BRIEFFILE
         The brief's text with its Tier: line taken from the step's session as WORKTREE's doc reads it at fire (dispatch's
         tier_run reads it), so a later step whose tier an earlier one raised runs at it; exit 3 when it cannot (no Ship:
@@ -52,7 +54,8 @@ owner: "I want all steps of the ship to be queued when we start the build").
         `/pickup --fresh`), and for a continuation, a brief whose Steps: names this step alone that is not the one
         the run started from (BLOB, the run's DISPATCH_BRIEF; with none, a brief with no Ship: line), all of which
         --next dispatches as before; exit 4 when it cannot tell; exit 5 (dispatch refuses) for a continuation with no
-        Ship: line, whose fresh run would start with no ship context. The brief this run started from (BLOB, compared
+        Ship: line, whose fresh run would start with no ship context, and for the rest of a return with no `Built in:`
+        line, whose run would build the step here. The brief this run started from (BLOB, compared
         with the newest brief's stored blob) read again is no restart: exit 0. A branch no ship marks (a plain chain)
         exits 0 too, nothing scheduled, when its newest brief's Steps: names a step that a ship seed not landed builds
         (here or on origin), whatever that seed's After: line waits on (ship-queue's fix round).
@@ -105,6 +108,7 @@ STEP_LINE = re.compile(r"^(?P<ind>\s*)[-*]\s+\*\*S(?P<n>\d+)\s*[—–-]")
 CARRY_RE = re.compile(r"^(?P<ind>\s+)[-*]\s+(?:\*\*)?carry(?:\*\*)?\s*:\s*(?:\*\*)?\s*(?P<text>.*)$", re.I)
 BULLET_RE = re.compile(r"^(?P<ind>\s*)[-*]\s+")
 SHIP_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?Ship(?:\*\*)?:(?:\*\*)?\s*`?(?P<doc>[^\s`]+)`?\s+(?P<step>S\d+)\b", re.M)
+BUILT_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Built in(?:\*\*)?:(?:\*\*)?[ \t]*`?(?P<word>[^\s`]*)`?(?P<rest>.*)$", re.M)
 AFTER_RE = re.compile(r"^(?:(?P<doc>[\w-]+)\s+)?(?P<id>[SDG])(?P<n>\d+)$")   # keel_derive's after: reading
 KEEL_STEP_CMD_RE = re.compile(r"\bkeel\s+step\s+`?(?P<doc>[^\s`<>]+\.md)`?\s+(?P<id>S\d+)\b")   # keel's, kept identical
 PLAN_HEAD = re.compile(r"^(?P<h>#{1,6})\s+(?:\d+(?:\.\d+)*\.?\s+)?[*_]*action plan\b", re.I)   # keel's action_plan()
@@ -1799,6 +1803,55 @@ def show(head, rows, dry):
     return "\n".join(out)
 
 
+def find_build(root: Path, word: tuple, topic: str, entries: list, built: str = "") -> tuple:
+    """(state, branch, why) of the build of a step built in another project, in that project's clone ROOT, as its refs were
+    last fetched (the states of docs/ship-other-project-redo-2026-12-21/states.md; R8). WORD is the step as the build's
+    Ship: line spells it, (repo, path, step); TOPIC the step's; ENTRIES the queue's, the finished ones too; BUILT the branch
+    the return's `Built in:` line names, which is the build whatever else holds the topic. Without it a branch of the
+    topic is one only by a brief with that very word, never by a commit or its topic alone. The state is one of
+        moving (a queue entry, or work of its own), seed (neither), landed
+        gone, unknown       named by BUILT, no ref left here or on origin: not proved landed, or this host cannot tell
+        unproved, finished  not named by BUILT: a branch or an entry of the topic is no proved build (WHY says what it
+                            lacks), whatever proved one stands beside it; an entry that ended, and no branch
+        none                nothing holds the topic"""
+    refs, name = branch_refs(root), root.name
+    mine = [e for e in entries if _entry_matches_step(e, name, topic)]
+
+    def over(e: dict) -> bool:   # a finish's tombstone (entry_holds) is an ended entry too
+        return entry_done(e) or e.get("state") == "ended" and not entry_holds(e)
+    live = [e for e in mine if not over(e)]
+    if not built:
+        pat = re.compile(r"claude/[^/]+/\d{4}-\d{2}-\d{2}-%s" % re.escape(topic))
+        of_topic = [n for _, n in sorted((t, n) for n, (t, _) in refs.items() if pat.fullmatch(n))]
+
+        def proves(n: str) -> bool:
+            texts = [t for at in ("refs/remotes/origin/", "refs/heads/") for t in briefs_at(root, at + n, topic) or []]
+            return any(shipforeign.ship_word(brief_ship(t)) == word for t in texts + _intent_briefs(root, n, topic))
+        proved = [n for n in of_topic if proves(n)]
+        stray = [n for n in of_topic if n not in proved]
+        queued = [e.get("branch") or "" for e in live]
+        if stray:
+            return "unproved", stray[-1], "%s in %s has the step's topic, but its brief has no `Ship: %s:%s %s` line" % (
+                (stray[-1], name) + word)
+        for b in queued:
+            if b not in proved:
+                return "unproved", b, "a queue entry of %s holds the step's topic for %s, which no brief here proves its build" % (
+                    name, b or "no branch")
+        if not proved:
+            return ("finished", mine[-1].get("branch"), "a finished queue entry of %s has the step's topic (%s)" % (
+                name, mine[-1].get("branch") or topic)) if mine else ("none", None, "")
+        built = queued[-1] if queued else proved[-1]
+    v = landed_verdict(root, built)
+    if v == "landed":
+        return v, built, ""
+    if built not in refs:
+        return ("gone" if v == "gone" else "unknown"), built, ""
+    at_queue = any(not over(e) and e.get("branch") == built and _entry_repo_matches(e, name) for e in entries)
+    if at_queue or any(e.get("branch") in (None, "", built) for e in live):
+        return "moving", built, ""
+    return ("seed" if seed_only(root, built, landed.main_name(root)) else "moving"), built, ""
+
+
 def _recover_open_seed(top: Path, head: dict, r: dict, dispatch: Path, text: str) -> Optional[tuple]:
     """When `pickup seed` says the step's branch is already open (pushed after plan() or run under --no-fetch) and
     that branch holds only Seed:/Brief: commits and its brief names the step, return ("queued"|"held"|"put", branch); else None."""
@@ -2189,6 +2242,23 @@ def brief_ship(text):
     return (m.group("doc"), m.group("step")) if m else None
 
 
+def brief_built(text: str) -> Optional[str]:
+    """The word of a return's `Built in: F:<branch>` line as written, a sentence's closing mark apart ("" for an empty one:
+    shipforeign's built_in judges it), or None for a brief with no such line. A line that names no `claude/` branch, has no colon in its first word and goes on past it, a closing `(…)` aside, is prose."""
+    for m in BUILT_RE.finditer(own_lines(text)):
+        word, rest = m.group("word", "rest")
+        if ":" in word or "claude/" in word + rest or re.fullmatch(r"\s*(\([^)]*\))?\s*", rest):
+            return word.rstrip(".,;")
+    return None
+
+
+def returns(text: str) -> bool:
+    """Whether the brief TEXT is a return's: a step's of its own repo's doc, with a `Built in:` line. One whose
+    Ship: line names another repo's is a build, whatever else it holds, as note() has it."""
+    ship = brief_ship(text)
+    return ship is not None and shipforeign.ship_word(ship) is None and brief_built(text) is not None
+
+
 def fix_round(text):
     """True when the brief's last section is a fix round: build-review park's `## Build fix round` (`###` under a
     landing's fix round), or a stopped landing's `## Fix round`: handover.any_fix_round, the one judge."""
@@ -2235,6 +2305,69 @@ def queued_after(repo, mine, newest):
     return None
 
 
+def return_fixing(text: str) -> bool:
+    """Whether a return's brief TEXT is on a fix round, a cut one handed back (`## Continue from here`) included."""
+    import handover  # noqa: PLC0415
+    return fix_round(text) or handover.fixes_owed(text)
+
+
+def unhomed(wt: Path, text: str, note: str) -> list:
+    """The carry files NOTE hands the return's run in WT on the brief TEXT that did not come home: HEAD does not hold the
+    build's text there (main's own older copy is not it), and no commit of the branch wrote or removed the file: one it wrote
+    otherwise, or took out, may be a mend, which only the landing's review can tell."""
+    files = shipforeign.handed(note) if returns(text) else {}
+    try:
+        own = shipforeign.brought(wt, list(files)) if files else {}
+    except shipforeign.Unread:
+        own = {}   # its files are judged by their text alone
+    shown = {p: git(wt, "show", "HEAD:" + p) for p in files if p not in own}
+    return [p for p, r in shown.items() if r.returncode or r.stdout.rstrip("\n") != files[p]]
+
+
+def only_stamps(wt: Path, text: str, note: str) -> bool:
+    """Whether a return's run in WT on the brief TEXT, given NOTE, has the stamp alone left: every file it was handed came
+    home. A fix round is there to change something."""
+    return bool(returns(text) and note) and not return_fixing(text) and not unhomed(wt, text, note)
+
+
+def run_built(repo: str, ref: str, topic: str, started: str, found: tuple) -> str:
+    """The `Built in:` word of FOUND's step, (doc, step), where the branch REF is its return: off the brief its run started
+    from (the blob STARTED), or any of TOPIC at its tip, its -raw backup, its own commits since origin/<main> (one rewritten in
+    place) or, for a host with none, its published intent, fetched here; "" where none has one. A doc is the same however
+    its path is spelled. A fetch that fails refuses no ordinary step: the copy here is read."""
+    def same(ship):
+        a, b = (os.path.normpath(os.path.expanduser(s[0])) for s in (ship, found))
+        return ship[1] == found[1] and (_doc_is(a, b) or _doc_is(b, a))
+
+    def first(texts):
+        for t in texts:
+            if returns(t) and same(brief_ship(t)):
+                try:
+                    shipforeign.built_in(brief_built(t))
+                except shipforeign.Final:   # refused at its own fire, so no return ever ran on it: taking the line out mends it
+                    continue
+                return brief_built(t)
+        return ""
+    texts = [git(repo, "cat-file", "blob", started).stdout] if started else []
+    for r in (ref, ref + "-raw"):
+        texts += briefs_at(repo, r, topic) or []
+    if not first(texts):
+        for sha in git(repo, "log", "--format=%H", ref, "^refs/remotes/origin/" + landed.main_name(repo), "--", "docs/handoff").stdout.split():
+            texts += briefs_at(repo, sha, topic) or []
+    word, name = first(texts), re.sub(r"^refs/(?:heads|remotes/origin)/", "", ref)
+    if word or not name.startswith("claude/"):
+        return word
+    git(repo, "fetch", "-q", "--no-tags", "origin", "+refs/build-intent/{0}:refs/build-intent-origin/{0}".format(name), timeout=60)
+    return first(_intent_briefs(repo, name, topic))
+
+
+def lost_built(wt: Path, found: tuple) -> str:
+    """run_built's word for the branch of the worktree WT, whose newest brief names FOUND's step and has no such line."""
+    name = git(wt, "branch", "--show-current").stdout.strip()
+    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", name.rsplit("/", 1)[-1])
+    return run_built(str(wt), "refs/heads/" + name, topic, "", found) if name else ""
+
+
 def cmd_next_guard(repo, ref, topic, ship="", started=""):
     briefs = briefs_at(repo, ref, topic)
     if briefs is None:
@@ -2277,6 +2410,13 @@ def cmd_next_guard(repo, ref, topic, ship="", started=""):
         return NEXT_NOT
     newest = briefs[-1] if briefs else None
     own = bool(started) and newest is not None and newest_blob(repo, ref, topic) == started
+    if newest is not None and not own and continues(newest, found) and brief_built(newest) is None:
+        built = run_built(repo, ref, topic, started, found)
+        if built:   # the rest of a return, whose fresh run would be told to build in this repo what another built
+            print("%s continues %s of %s, built in another project, but carries no `Built in: %s` line: its run would be "
+                  "told to build the step here. Add that line beside its Ship: line, commit it, and run --next again"
+                  % (mine, found[1], found[0], built))
+            return NEXT_REFUSE
     if newest is not None and brief_ship(newest) == found and continues(newest, found) and not own:
         return NEXT_NOT   # the step's own seed brief: a (re)start of this step (`/pickup --fresh`), --next as before
     if newest is not None and continues(newest, found) and (not own if started else not brief_ship(newest)):
@@ -2288,6 +2428,14 @@ def cmd_next_guard(repo, ref, topic, ship="", started=""):
                   "--next again" % (mine, found[1], found[0], found[0], found[1]))
             return NEXT_REFUSE
         return NEXT_NOT   # the rest of the same step, written by this run, in a fresh run: --next as before
+    far = shipforeign.ship_word(found)
+    if far:   # a build: its doc, and any `dispatch --ship` of it, are the other repo's
+        print("%s is %s of %s, a step of a ship of the %s repo: nothing scheduled. Its later steps are that repo's to queue, "
+              "once %s's own branch there lands. Leave what they must know in %s/%s/<that step>-from-%s.md, remove the next "
+              "brief this run committed, and end as a last step does; only a brief that names %s alone (the rest of this same "
+              "step) and carries its Ship: line is --next'ed"
+              % (mine, found[1], found[0], far[0], found[1], shipforeign.SHIP_CARRY, Path(far[1]).stem, found[1], found[1]))
+        return NEXT_SHIP
     print("%s is %s of %s, a ship queued whole (dispatch --ship): nothing scheduled. Its later steps wait on the queue "
           "already, each on its after:; one held then (an unanswered D, a human step) is queued by `dispatch --ship %s` "
           "run again. Leave what they must know as carry notes, remove the next brief this run committed (keel "
@@ -2301,9 +2449,11 @@ def ship_tier(text, read):
     """The tier ("" for none) the step a Ship: brief names holds in its doc's who:, or None (no Ship: line, a doc READ
     gives as None, no such step); keel parse failing raises Stop. READ(doc) is the doc's text: fired() reads the
     worktree's, review-gate's principal_brief the doc at HEAD, so the tier a run is given at fire is the tier its
-    review is planned at, though the committed brief keeps the tier copied at ship time (the fifth landing review)."""
+    review is planned at, though the committed brief keeps the tier copied at ship time (the fifth landing review). None
+    for a step built in another project, its build's brief and its return's alike: each one's own Tier: line stands (R13 of
+    docs/ship-other-project-redo-2026-12-21.md)."""
     found = brief_ship(text)
-    if not found:
+    if not found or shipforeign.ship_word(found) or brief_built(text) is not None:
         return None
     doc, sid = found
     body = None
@@ -2545,7 +2695,8 @@ def note(wt, brief, vendor=False, ref=None):
     commit too: what the worktree will hold once run-vendor merged it. A step of another clone's doc is given that doc
     (shipforeign.build_note), as its origin/<main> reads now whatever REF, this repo's commit, says. A doc grown past
     the cap since the build never refuses its landing review round: a vendor is given none (""), as run-vendor's
-    ship_note_fence has it, and a Claude run, which takes one on the owner's answer alone, shipforeign.short_note."""
+    ship_note_fence has it, and a Claude run, which takes one on the owner's answer alone, shipforeign.short_note. A step
+    built in another clone and closed here is given what that build left (shipforeign.return_note)."""
     far = far_step(wt, brief)
     if far:
         ship, root, sha, text, _ = far
@@ -2561,9 +2712,10 @@ def note(wt, brief, vendor=False, ref=None):
                 raise
             return shipforeign.short_note(ship, sha)
     try:
-        found = brief_ship(Path(brief).read_text(encoding="utf-8", errors="replace"))
+        text = Path(brief).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+    found, built = brief_ship(text), brief_built(text)
     if not found:
         return None
     doc, sid = found
@@ -2571,6 +2723,15 @@ def note(wt, brief, vendor=False, ref=None):
     if placed is None and (os.path.expanduser(doc).startswith("/") or ".." in Path(doc).parts):
         return None   # never another checkout's doc and carry folder (the fix round's build review), as fired() reads it
     doc = placed or doc
+    if built is not None:
+        import handover  # noqa: PLC0415
+        if vendor and handover.landing_review(text):
+            return shipforeign.round_note(doc, sid, built)
+        return shipforeign.return_note(wt, doc, sid, built, KEEL, vendor, return_fixing(text))
+    lost = lost_built(wt, found)
+    if lost:   # a return's later brief, a stopped landing's fix round written by hand: never told to build the step here
+        raise shipforeign.Final("%s of %s was built in another project, but the brief carries no `Built in: %s` line: add it "
+                                "beside its Ship: line, commit it, and dispatch the branch again" % (sid, doc, lost))
     docfile = Path(wt) / doc
     shown = git(wt, "show", "%s:%s" % (ref, doc)) if ref else None
     if shown is not None and shown.returncode == 0:
@@ -2617,6 +2778,20 @@ WAITS_SELF = 7   # `waits`: the step itself is stamped done or superseded on ori
 FAR_UNREAD, FAR_FINAL = 8, 9   # `note` and `waits`: another clone's doc did not read here now; refused for good (reason said)
 
 
+def cmd_step(brief: str, built: bool) -> int:
+    """Print BRIEF's step as `<doc> <Sn>`, or with BUILT the word of its `Built in:` line."""
+    try:
+        text = Path(brief).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 1
+    ship = brief_ship(text)
+    found = brief_built(text) if built else "%s %s" % ship if ship else None
+    if found is None:
+        return NO_SHIP
+    print(found)
+    return 0
+
+
 def main(argv):
     import argparse
     p = argparse.ArgumentParser(prog="shipqueue.py")
@@ -2639,6 +2814,7 @@ def main(argv):
     c.add_argument("step")
     st = sub.add_parser("step")
     st.add_argument("brief")
+    st.add_argument("--built", action="store_true", help="the word of its Built in: line instead")
     nt = sub.add_parser("note")
     nt.add_argument("worktree")
     nt.add_argument("brief")
@@ -2685,14 +2861,7 @@ def main(argv):
         if a.cmd == "waits":
             return cmd_waits(a.worktree, a.brief, a.ref)
         if a.cmd == "step":
-            try:
-                found = brief_ship(Path(a.brief).read_text(encoding="utf-8", errors="replace"))
-            except OSError:
-                return 1
-            if not found:
-                return NO_SHIP
-            print("%s %s" % found)
-            return 0
+            return cmd_step(a.brief, a.built)
         try:
             return cmd_next_guard(a.repo, a.ref, a.topic, a.ship, a.started)
         except Exception as e:   # cq: broad-except a crashed guard reads could-not-tell

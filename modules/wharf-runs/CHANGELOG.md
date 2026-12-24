@@ -203,6 +203,18 @@
   A check that passes but leaves files behind holds the split, its hit open; a stopped hand-over keeps a
   principal-worker run's row for the typed `/finish`. An end origin never answers leaves the review record open: a held
   end would have published the split with no landing queued.
+- ship-other-project-redo S3 (2026-12-24): the return of a ship's step built in another project. A brief in the doc's
+  repo with a `Built in: F:<branch>` line is told at its fire to build nothing: it is handed each
+  `docs/ship-carry/<stem>/S<m>-from-S<n>.md` its build left on F's origin/main, to commit under the doc's own `carry/`,
+  and the `keel step … --note "built in F:<branch>" --stamp` to run. Past 64 KB the largest files are named by path and
+  commit instead, and one the branch committed in an earlier run is named and not given again, so a mend or a removal of
+  it stands; a fix round is handed the ones the run before it missed. A vendor's return that left a file it was handed uncommitted, or whose stamp failed with nothing else done,
+  is held for a person.
+  An F that does not read here refuses the fire for now. A build's note now asks for its carries in that
+  folder, or in its closing reply where its repo's check refuses the path. `ship_tier` answers nothing for either brief,
+  so each one's own `Tier:` line stands; `--next` tells a build no `--ship` command of another repo's doc. A later brief of
+  a return that kept its `Ship:` line and lost its `Built in:` line is refused, by `--next` and at the fire, never built in the doc's repo. The two briefs' texts (`build_brief`, `return_brief`) and the
+  finder of a build (`find_build`) are in place, and the ship calls none of them yet: a foreign step is held as before.
 - no-skipper-stands: `build-review prepare` names each item keel's stand closed in the curated commit (`Stood-Item:
   <doc>#D<n> <hash>`), and the hand-over judge (`handover.stood`) reads it, so an item that stood mid-build (`keel stand
   --now`) no longer reads open once the build is curated, on any host, an item in the removed brief included. An item rewritten since reads open.

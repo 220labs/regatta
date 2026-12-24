@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ship-other-project-redo S3 (2026-12-24): a stopped landing's fix-round brief carries the build's `Steps:` and `Ship:` lines,
+  and a return's `Built in:` and `Review:` lines, beside its `Tier:` line (`/finish`'s review loop).
 - attended-review-split S11 (2026-12-24): `review-gate plan` and `merge` take `--phase attended`, for the loop
   `build-review start` opens. It is routed as a build's, and a docs-only branch keeps its reviewer.
 - keel-table-options S3 (2026-12-23): the finish skill's review loop asks for a choice's options as `- A — …` bullets,

@@ -895,13 +895,16 @@ def far_ship() -> bool:
 
 def ship_note_fence(a: argparse.Namespace, wt: Path) -> str:
     """holdcode's SHIP_NOTE when a far_ship note would be refused as part of any turn's prompt: too large beside the
-    launcher's own text, or holding a credential's shape or a confidential scope's name. "" for every other run, a
-    vendor landing review round included: it is given no such note (closing_prompt), so none may send it to Claude. A
-    scan or a registry that does not read is a wait (ForNow), as branch_fence's."""
+    launcher's own text, or holding a credential's shape or a confidential scope's name; so with a return's, which holds
+    the carry files another clone's build left (shipqueue's brief_built). "" for every other run, a
+    vendor landing review round included: it is given no such text (closing_prompt; return_note), so none may send it to
+    Claude. A scan or a registry that does not read is a wait (ForNow), as branch_fence's."""
     import handover
-    if not far_ship() or a.brief and handover.landing_review(effective_brief(a, wt)[1]):
-        return ""
+    import shipqueue
     note = os.environ.get("DISPATCH_SHIP_NOTE", "")
+    text = effective_brief(a, wt)[1] if (note or far_ship()) and a.brief else ""
+    if not (far_ship() or shipqueue.returns(text)) or handover.landing_review(text):
+        return ""
     why = holdcode.leaks(note)
     if why.startswith("the "):   # a scan that could not judge, not what it found
         raise ForNow("the ship note could not be judged: " + why)
@@ -2960,6 +2963,7 @@ def run(a):
     # Evaluated before `Review: finish only` so an earlier finish-only line on the branch never overrides a trailing
     # landing review section.
     import handover
+    import shipqueue
     landing = handover.landing_review(brief_text)
     if landing and a.cli != landing[0]:
         raise v.Refused("landing review brief asks for %s, not %s" % (landing[0], a.cli))
@@ -4001,7 +4005,15 @@ def run(a):
                 # this turn's answer replaces the last one, and next_ready keeps a rewritten brief it names alone
                 if not landing:
                     note += (" A brief for the rest of this step itself, this brief's Ship: line in it, is allowed: name "
-                             "it in this final answer, and say again there what later steps of that doc must know.")
+                             "it in this final answer, and say again there what later steps of that doc must know, where this "
+                             "repo's check refused the carry file.")
+            elif fix and not landing and state["conversation"] and shipqueue.returns(brief_text):
+                # a return's note tells its run to commit each file as it stands: not beside a check that refuses one
+                note = ("This branch closes a step built in another repo: build nothing of it here. Commit any carry file given "
+                        "above in this conversation that is still missing, and change in one only what the check names. "
+                        "Name again in this final answer each carry file not brought home, or that none came. Write no brief "
+                        "for a later step; one for the rest of this step itself, with this brief's Steps:, Ship:, Built in: and "
+                        "Review: lines, is allowed: name it in this final answer.")
             return ((note + " " if note else
                      "If a next step is needed, write its brief "
                      "and name it in your final answer; the launcher schedules it after a clean end. ")
@@ -4021,12 +4033,28 @@ def run(a):
                        "The launcher's network, step-stamp and review rules still hold. " % tool
                        + FOREGROUND + principal_prompt + closing_prompt(fix=True) + "\n" + text)
 
+        def return_held(why: str) -> None:
+            """End a return's run for a person to look at, as a turn that committed nothing ends (no_commit)."""
+            held = v.Held(why)
+            held.code = "no-commit"
+            raise held
+
+        def homed() -> None:
+            """Hold a return that left a carry file it was handed uncommitted: a commit of some is no word that the rest came.
+            Asked before every stamp and every clean end or review of the loop road, whose return stamps by itself."""
+            missing = shipqueue.unhomed(wt, brief_text, ship_note)
+            if missing:
+                return_held("a return's builder left what it was handed uncommitted: " + ", ".join(missing))
+
         def stamp():
             """The brief's Course steps marked done once a free build's check is green (keel step --stamp), committed
             and pushed by the launcher; skips steps already done/superseded, refuses paths escaping the worktree or
             crossing symlinks, stages all validated nested set members together, restores targets on non-zero keel
             exit, and refuses any uncommitted files left behind."""
+            homed()
             pairs = buildend.brief_steps(brief_text, wt)
+            built_in = shipqueue.returns(brief_text) and shipqueue.brief_built(brief_text)   # a return's step says where it was built (return_note's command)
+            noted = ["--note", "built in " + built_in] if built_in else []
             keel = v.common.tool("keel")
             if not pairs or not keel:
                 return
@@ -4088,7 +4116,7 @@ def run(a):
                     with contextlib.suppress(OSError):
                         before[t] = (wt_real / t).read_bytes()
                 try:
-                    r = subprocess.run([str(keel), "step", rel, sid_, "done", "--branch", branch, "--stamp"], cwd=str(wt),
+                    r = subprocess.run([str(keel), "step", rel, sid_, "done", "--branch", branch, *noted, "--stamp"], cwd=str(wt),
                                        env=env, capture_output=True, text=True, timeout=STAMP_TIMEOUT_S)
                 except subprocess.TimeoutExpired as ex:   # a failed stamp, its half write restored below
                     r = subprocess.CompletedProcess(ex.cmd, 124, "", "keel did not answer in %d s" % STAMP_TIMEOUT_S)
@@ -4143,6 +4171,13 @@ def run(a):
             if v.git(wt, "status", "--porcelain"):
                 raise v.Refused("check left uncommitted changes")
             stamp()
+            # the stamp was all the work this run had: with none made it did nothing
+            own = v.git(wt, "rev-list", "--no-merges", "HEAD", "^" + base_tip, "^refs/remotes/origin/" + v.main_name(wt)).split() if base_tip else []
+            if stamps and not set(own) - set(state.get("claims_only") or []):   # check may have merged a moved main: none of its work
+                bad = [x for x in state.get("stamps") or [{"exit": -1, "said": "no keel, or no step to stamp"}]
+                       if x.get("exit") and not x.get("skipped")]
+                if bad:
+                    return_held("the builder committed nothing, and the step was not stamped: %s" % str(bad[0].get("said"))[:200])
             if not finish_only:
                 gated = gated_why()
                 if gated:
@@ -4596,8 +4631,12 @@ def run(a):
                     v.limits_gate(a.cli, wt, first_ask())
             else:
                 refused = build_turn(prompt)
+            # a return whose branch holds each carry file it was handed, or was handed none, commits nothing: free_end's
+            # check, then the launcher's stamp, are its work
+            stamps = (finish_only and refused is None and resuming is not None and shipqueue.only_stamps(wt, brief_text, ship_note)
+                      and buildend.brief_steps(brief_text, wt))
             # a claims-only launcher commit is no work of the build's (commit_claims, built_since)
-            if (not landing and not built_since(base_tip, v.git(wt, "rev-parse", "HEAD"))
+            if (not landing and not stamps and not built_since(base_tip, v.git(wt, "rev-parse", "HEAD"))
                     and not resuming and not restored):
                 # no-commit-lands (2026-12-21): a fresh turn (no retry or wake word from the queue, and no limit or
                 # pending word over a build; a limit or CI wait that built nothing sends no word) on a branch whose own
@@ -4698,9 +4737,12 @@ def run(a):
                                         continue
                                 state["docs_lane"] = vendorhandover.docs_lane(wt, v.git(wt, "rev-parse", "HEAD"))
                                 state["review_mode"] = "docs_only"
+                            homed()
                             outcome, why, exit_code = "clean", "check clean; the review is /finish's", 0
                             break
                         continue
+                    if green:
+                        homed()
                     if started_free and green:
                         # a hash-assigned free build switched to the review loop still owes its launcher-owned step
                         # stamps once check is green, before the review reads HEAD (a top-level doc like PLAN.md is
@@ -4737,6 +4779,8 @@ def run(a):
                         # an S3 the bar counts (class-a's class A) is fixed too: `found` leaves S3s out
                         fix_turn(Path(review["verdicts"]).read_text() + ("" if green else check_failures()))
                         green = check()
+                        if green:
+                            homed()
                         if started_free and green:
                             if v.git(wt, "status", "--porcelain"):
                                 raise v.Refused("check left uncommitted changes")

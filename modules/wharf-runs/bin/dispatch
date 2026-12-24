@@ -187,6 +187,8 @@
 #               A brief whose Ship: line spells its doc R:<path> builds a step of another clone's doc (bin/shipforeign.py):
 #               its run is given that doc whole and judged on R's origin/<main>; where that does not read here the fire is
 #               refused for now, and for good where no retry mends it (the clones' scopes apart, a note past 64 KiB).
+#               One in the doc's repo with a `Built in: F:<branch>` line is that step's return: its run is given the carry
+#               files the build left on F's origin/<main> and the stamp to make, and is refused in the same two ways.
 #               The run of a step
 #               so queued (its brief's Ship: line) is given its carry notes, which steps before it landed (a `carry:`
 #               sub-bullet under its entry, or a file <stem>/carry/S<n>-from-S<m>.md beside the doc, one per writer so two
@@ -4991,13 +4993,13 @@ host_fail() {   # WHY [CODE] — the text after `FAILED: `
 # ship-other-project-redo S2: the fire of a step of another clone's doc (`Ship: R:<path> S<n>`), whose note is the builder's
 # only copy of its task. RC is shipqueue.py's (note, waits), SAID what it printed: 0 returns, 9 is refused for good, and
 # anything else (8 did not read here, a crash) is this host's failure for now, never a run without the doc
-ship_far_judged() {   # RC SAID
+ship_far_judged() {   # RC SAID [WHAT]: WHAT did not read, its doc by default
   local why; why=$(printf '%s\n' "$2" | tail -n 1)
   case "$1" in
     0) return 0;;
     9) set_fail_class job refused-for-good
        echo "FAILED: refused for good, $why; not running";;
-    *) host_fail "refused for now, $ship_at's doc did not read here (${why:-shipqueue.py exit $1}): the next step waits for a run to end; not running" ship-source;;
+    *) host_fail "refused for now, $ship_at's ${3:-doc} did not read here (${why:-shipqueue.py exit $1}): the next step waits for a run to end; not running" ship-source;;
   esac
   exit 1
 }
@@ -8312,10 +8314,10 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   if [ -n "${4:-}" ]; then sname=$(session_label "${name%-probe}" probe); else sname=$(session_label "$name"); fi
   runner="$cache/$scr.sh"; pidf="$cache/$scr.$sid.pid"
   rm -f "$pidf.claude" "$pidf.exit" "$pidf.exit.tmp"   # no evidence from an earlier start
-  # a ship_far run's prompt holds another clone's doc whole, and this cache is walled by no confidential scope's fence: the
+  # a ship_far run's prompt holds another clone's doc whole, a return's (ship_back) that clone's carry files, and this cache is walled by no confidential scope's fence: the
   # script is this login's alone from its first byte, and gone once the run started (bash keeps reading the open file).
   # runner_mine: cleanup's word that it still stands; every run of the topic shares the name, the next one's included
-  if [ "${ship_far:-0}" = 1 ]; then rm -f "$runner"; runner_mine="$runner"; gone=", removed since"; (umask 077; runner_text "$1" "$2" "$sname" "$pidf" > "$runner")
+  if [ "${ship_far:-0}${ship_back:-0}" != 00 ]; then rm -f "$runner"; runner_mine="$runner"; gone=", removed since"; (umask 077; runner_text "$1" "$2" "$sname" "$pidf" > "$runner")
   else runner_text "$1" "$2" "$sname" "$pidf" > "$runner"; fi
   qspawned=1   # the screen's run may start claude during the pid poll below, before cpid is read
   TERM=xterm-256color LANG="${LANG:-en_US.UTF-8}" "$S" -U -dmS "$scr" /bin/bash "$runner" || { rc_screen_fail "screen did not start"; return 1; }
@@ -10032,20 +10034,29 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._
   # predecessor), is given the carry notes earlier steps left for it, writes its own for later steps, and never
   # --next's a later step. The marker rides the chain for the session's own --next (its brief may be gone by then:
   # preparation removes it), and the vendor road's note for run-vendor's prompt
-  ship_at=""; ship_note=""
+  ship_at=""; ship_note=""; built_re='^[[:space:]*-]*Built in[*]*:'
   # exit 3 is no Ship: line; any other failure could not tell, said in the run's log, never read as "no ship" alone
   ship_at=$(python3 "$here/bin/shipqueue.py" step "$brief" 2>/dev/null); shrc=$?
   case "$shrc" in 0|3) ;; *)
     # another clone's doc by the line's own spelling: never a run without it (ship_far_judged)
     if grep -qE '^[^:]*Ship[*]*:[*[:space:]`]*[^/[:space:]`]+:' "$brief"; then ship_at="$rel"; ship_far_judged "$shrc" "shipqueue.py step exit $shrc"; fi
+    if grep -qE "$built_re" "$brief"; then ship_at="$rel"; ship_far_judged "$shrc" "shipqueue.py step exit $shrc" "build"; fi
     echo "dispatch: could not read $brief's Ship: line (shipqueue.py step exit $shrc): the run starts with no ship note" >&2;; esac
   if [ "$shrc" = 0 ] && [ -n "$ship_at" ]; then
     ship_note=$(python3 "$here/bin/shipqueue.py" note "$wt" "$brief" ${sm_left_ref:+--ref "$sm_left_ref"} 2>/dev/null); nrc=$?
     # a colon before any slash: another clone's doc (shipforeign.py's ship_word)
     ship_far=0; case "$ship_at" in *:*) case "${ship_at%%:*}" in */*) ;; *) ship_far=1; ship_far_judged "$nrc" "$ship_note";; esac;; esac
+    # its return, in the doc's repo (`Built in: F:<branch>`): the note holds what that build left in the other clone
+    # the grep takes a quoted line too, so shipqueue.py is asked: its exit 3 is no such line, any other but 0 cannot tell
+    ship_back=0
+    if [ "$ship_far" = 0 ] && grep -qE "$built_re" "$brief"; then
+      python3 "$here/bin/shipqueue.py" step "$brief" --built > /dev/null 2>&1; [ "$?" = 3 ] || ship_back=1; fi
+    # 9 with no such line: a return's brief that lost it (note()'s lost_built), refused for good as one that has it
+    if [ "$ship_back" = 1 ] || [ "$nrc" = 9 ]; then ship_far_judged "$nrc" "$ship_note" "build"; fi
     [ "$nrc" = 0 ] || echo "dispatch: could not write $brief's ship note (shipqueue.py note exit $nrc): the run starts without it" >&2
     ship_vnote=$(python3 "$here/bin/shipqueue.py" note "$wt" "$brief" --vendor ${sm_left_ref:+--ref "$sm_left_ref"} 2>/dev/null); nrc=$?
     [ "$ship_far" = 0 ] || ship_far_judged "$nrc" "$ship_vnote"
+    [ "$ship_back" = 0 ] || ship_far_judged "$nrc" "$ship_vnote" "build"
     chain+=(DISPATCH_SHIP_DOC="$ship_at $branch" DISPATCH_SHIP_NOTE="$ship_vnote")
     # the queue fired it once its after: branches landed, but a predecessor can land part done (a wip or blocked
     # stamp): never build on one (the landing review of 2026-12-04, its pick A). Only exit 6 with a step named refuses:

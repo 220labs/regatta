@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """ship-other-project-redo's cases that need no fire: which clones a step of a ship may be built in (shipforeign.admit),
 the crossing that reads one (shipforeign.cross), the `Ship: R:<path>` word, the hold each names in the plan (S1), and
-what a build there is told and judged by (S2: shipqueue.py's `note` and `waits`; the fires are ship_foreign_fire.py's).
-test_ship.sh builds
-the scratch HOME, its `shiprepo` and the stand-in names, then runs this:
+what a build there is told and judged by (S2: shipqueue.py's `note` and `waits`; the fires are ship_foreign_fire.py's);
+then the two briefs, the finder and the return's note (S3). test_ship.sh builds the scratch HOME, its `shiprepo` and the stand-in names, then runs this:
 
     ship_foreign.py BIN SCRATCH SHIPREPO
 
@@ -352,7 +351,8 @@ case("its carry notes at that commit alone, the entry's and the folder's", carri
      ["- from S1: the table lives in lib/table.py", "- from S2: the index is by name"])
 case("  neither this repo's doc nor a dirty checkout's text", [x for x in ("This repo's own doc", "dirty", "S2's alone") if x in note], [])
 for text in ("This branch builds S3 of shiprepo:%s, a step of a ship queued whole" % FIRE, "Quote each one in your record",
-             "name in your closing reply what later steps of that doc must know", "no `dispatch --next` for one and no `dispatch --ship`"):
+             "in the file docs/ship-carry/fire-2026-12-03/<that step>-from-S3.md of this repo", "Where this repo's own check refuses "
+             "that path, write none and say it in your closing reply", "no `dispatch --next` for one and no `dispatch --ship`"):
     case("  it says: %s" % text[:60], text in note, True)
 rc, vendor = fire("note", "shiprepo:%s S3" % FIRE, "--vendor")
 case("the vendor form is that note, the brief to name and the hand-over sentence", (rc, vendor.startswith(note[:-2]), vendor[
@@ -473,5 +473,358 @@ del os.environ["SHIP_KEEL"]
 case("a keel no python here can read is this host's failure, never the doc's", [rc for rc, _ in got], [8, 8])
 shutil.rmtree(SHIPREPO / FIRE[:-3])
 (SHIPREPO / FIRE).unlink()
+
+print("  the two briefs, committed by the real `pickup seed`, F holding a doc of its own at that path (S3)")
+put(doc(two="not started"), "the doc, S2 open")
+git(SHIPREPO, "fetch", "-q", "origin")
+git(SHIPREPO, "worktree", "prune")
+S2 = "claude/laptop/2026-12-03-fire-s2"
+HEAD = {"repo": str(SHIPREPO), "doc": FIRE, "main": "main", "slug": "fire"}
+ROW = {"id": "S3", "what": "part 3", "tier": "sr-worker", "waits": [("S2", S2)], "topic": "fire-s3"}
+WORD = ("shiprepo", FIRE, "S3")
+
+
+def seeded(repo, topic, text):
+    """The branch the real `pickup seed` makes in REPO of TEXT, and the brief it committed, or what it said."""
+    given = SCRATCH / "fire-seed.md"
+    given.write_text(text, encoding="utf-8")
+    ran = subprocess.run([str(BIN / "pickup"), "seed", topic, "--file", str(given), "--repo", str(repo), "--no-start",
+                          "--no-blueprint", "--no-route", "--base-origin"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    branch = next((x.split()[1] for x in ran.stdout.splitlines() if x.startswith("seeded claude/")), None)
+    if not branch:
+        return None, ran.stdout[-300:] + ran.stderr[-600:]
+    return branch, q.briefs_at(repo, "refs/remotes/origin/" + branch, topic)[-1]
+
+
+def worked(text):
+    """The steps a seeded brief's own `Work:` header names, and the brief below it."""
+    head, _, rest = (text or "").partition("\n")
+    return (json.loads(head[len("Work: "):])["members"], rest) if head.startswith("Work: ") else (None, text)
+
+
+sent = f.build_brief(HEAD, ROW)
+build, kept = seeded(far, "fire-s3", sent)
+case("the build's is seeded in F as written, no absolute path in it", (*worked(kept), str(SCRATCH) in kept), (["shiprepo:%s#S3" % FIRE], sent, False))
+case("  its Ship: word is the crossing's, and no reader takes F's own doc for its step", (
+    f.ship_word(q.brief_ship(kept)), q._brief_steps(kept, FIRE), q.brief_built(kept)), (WORD, set(), None))
+case("  it waits on its predecessor's branch in R", f.landed.brief_afters(
+    [x for x in kept.splitlines() if x.startswith("After: ")][0], str(far)), ["shiprepo:" + S2])
+bare = f.build_brief(HEAD, dict(ROW, tier="", waits=[]))
+case("  with no tier and no wait, neither line", [x for x in bare.splitlines() if x.startswith(("Tier:", "After:"))], [])
+sent = f.return_brief(HEAD, ROW, "farrepo", build)
+back, kept = seeded(SHIPREPO, "fire-s3", sent)
+case("the return's is seeded in R as written", worked(kept), ([FIRE + "#S3"], sent))
+case("  it is the step's row there, naming its build and waiting on it alone", (
+    q._brief_steps(kept, FIRE), q.brief_built(kept), f.landed.brief_afters("\n".join(
+        x for x in kept.splitlines() if x.startswith("After: ")), str(SHIPREPO))), ({"S3"}, "farrepo:" + build, ["farrepo:" + build]))
+for text, want in (("Built in: `farrepo:claude/x/y`\n", "farrepo:claude/x/y"), ("- **Built in:** farrepo:claude/x/y (S3)\n",
+                   "farrepo:claude/x/y"), ("Built in:\nTier: worker\n", ""), ("    Built in: a:claude/x\n", None),
+                   ("```\nBuilt in: a:claude/x\n```\n", None), ("It was Built in: a\n", None)):
+    case("  %r reads %r" % (text, want), q.brief_built(text), want)
+
+print("  the tier: each brief's own line, never the doc's at that path (R13)")
+gate = f.landed._mod("review_gate", BIN.parents[1] / "wharf/bin/review-gate")
+STEP3 = LINE % (3, 3, "S1", "not started")
+put(doc(two="not started").replace(STEP3, STEP3.replace("`worker`", "`principal-worker`")), "S3 principal in the doc")
+push(far, {FIRE: FAR.replace("`worker`", "`principal-worker`")}, "a principal step in F's own doc")
+for repo, name in ((far, build), (SHIPREPO, back)):
+    git(repo, "fetch", "-q", "origin")
+    at = SCRATCH / ("tier-" + repo.name)
+    git(repo, "worktree", "add", "-q", at, name)
+    git(at, "merge", "-q", "--no-edit", "origin/main")
+    brief = next((at / "docs/handoff").glob("*-fire-s3.md"))
+    case("%s's: the fire and review-gate's reader both take the brief's line" % repo.name, (
+        q.fired(at, brief), gate.principal_brief(str(at), "origin/main")), (None, None))
+    text = brief.read_text(encoding="utf-8")
+    case("  where the same brief with neither word follows the doc there", q.ship_tier("\n".join(
+        x for x in text.replace("Ship: shiprepo:", "Ship: ").splitlines() if not x.startswith("Built in:")),
+        lambda d, at=at: (at / d).read_text(encoding="utf-8")), "principal-worker")
+    git(repo, "worktree", "remove", "--force", at)
+
+print("  the finder: a build is one by the return's Built in: line, or by the exact Ship: word alone (R8)")
+OTHER = "claude/desk/2026-12-04-fire-s3"
+
+
+def entry(branch, state="queued", **more):
+    return dict({"repo": str(far), "branch": branch, "topic": "fire-s3", "state": state}, **more)
+
+
+def found(*entries, built="", word=WORD, topic="fire-s3"):
+    return q.find_build(far, word, topic, list(entries), built)[:2]
+
+
+def branch_of(name, files, message="Seed: x"):
+    """A branch of F's origin at main with FILES committed on it, fetched."""
+    at = SCRATCH / "far-branch"
+    git(far, "worktree", "add", "-q", "--detach", at, "origin/main")
+    for path, text in files.items():
+        (at / path).parent.mkdir(parents=True, exist_ok=True)
+        (at / path).write_text(text, encoding="utf-8")
+    git(at, "add", "-A")
+    git(at, "commit", "-qm", message)
+    git(at, "push", "-q", "origin", "HEAD:refs/heads/" + name)
+    git(far, "worktree", "remove", "--force", at)
+    git(far, "fetch", "-q", "origin")
+
+
+BRIEF = "docs/handoff/2026-12-04-fire-s3.md"
+case("nothing of the topic", found(topic="fire-s4", word=WORD[:2] + ("S4",)), ("none", None))
+case("a finished entry alone", found(entry(OTHER, "ended", topic="fire-s4"), topic="fire-s4"), ("finished", OTHER))
+case("the exact word on an open seed", found(), ("seed", build))
+case("  with its entry", found(entry(build)), ("moving", build))
+case("  a parked ledger job's too", found(entry(build, "parked", job_id="j1")), ("moving", build))
+case("  a cancelled one, or a plain one ended, is none", found(entry(build, "ended", job_id="j1", outcome="cancelled"),
+                                                             entry(build, "ended")), ("seed", build))
+case("  a landed finish's tombstone is no live entry", (found(entry(OTHER, "ended", job_id="j1", kind="finish", outcome="launched",
+     topic="fire-s4"), topic="fire-s4"), found(entry(build, "ended", job_id="j1", kind="finish", outcome="launched"), built=build)),
+     (("finished", OTHER), ("seed", build)))
+case("  another project's of the same topic is not read", found(entry(OTHER, repo=str(SHIPREPO))), ("seed", build))
+case("an entry whose branch no brief proves holds, beside a proved build", found(entry(OTHER)), ("unproved", OTHER))
+for word in (("shiprepo", FIRE, "S2"), ("shiprepo", "docs/fire-2026-12-02.md", "S3"), ("plainrepo", FIRE, "S3")):
+    case("a brief of %s:%s %s is no build of this step" % word, found(word=word), ("unproved", build))
+branch_of(OTHER, {BRIEF: "# Fire S3, by hand\nTask: build S3 of shiprepo %s\n" % FIRE})
+state, name, why = q.find_build(far, WORD, "fire-s3", [], "")
+case("a hand-made branch of the topic holds, named with the line its brief lacks", (state, name, "no `Ship: shiprepo:%s S3` line"
+     % FIRE in why), ("unproved", OTHER, True))
+case("  but not where the return names its build", found(built=build), ("seed", build))
+branch_of("claude/desk/2026-12-05-fire-s3", {BRIEF: f.build_brief(HEAD, ROW)})
+git(far, "push", "-q", "origin", ":" + OTHER)
+git(far, "fetch", "-q", "--prune", "origin")
+SECOND = "claude/desk/2026-12-05-fire-s3"
+case("of two proved builds the queue's entry names the one", (found(entry(build)), found(entry(SECOND))), (
+    ("moving", build), ("moving", SECOND)))
+git(far, "push", "-q", "origin", ":" + SECOND)
+git(far, "fetch", "-q", "--prune", "origin")
+receipt = {"receipt": {"branch": OTHER, "brief_path": BRIEF, "intent": f.build_brief(HEAD, ROW)}}
+branch_of(OTHER, {"lib/x.py": "x = 1\n"}, "the work")
+(SCRATCH / "intent.json").write_text(json.dumps(receipt), encoding="utf-8")
+blob = git(far, "hash-object", "-w", SCRATCH / "intent.json").strip()
+tree = subprocess.run(["git", "-C", str(far), "mktree"], input="100644 blob %s\tintent.json\n" % blob, check=True,
+                      capture_output=True, text=True).stdout.strip()
+git(far, "update-ref", "refs/build-intent-origin/" + OTHER, git(far, "commit-tree", "-m", "intent", tree).strip())
+case("a build whose brief preparation removed is proved by its saved intent, and its work is moving", found(built="") if not git(
+    far, "push", "-q", "origin", ":" + build) and not git(far, "update-ref", "-d", "refs/heads/" + build) and not git(
+        far, "fetch", "-q", "--prune", "origin") else None, ("moving", OTHER))
+with patch.object(q, "landed_verdict", return_value="landed"):
+    case("one that landed, its branch still open", found(), ("landed", OTHER))
+for verdict, want in (("gone", "gone"), ("unknown", "unknown"), ("waiting", "unknown"), ("landed", "landed")):
+    with patch.object(q, "landed_verdict", return_value=verdict):
+        case("the return's build with no ref left, landed.py reads %s" % verdict, found(built=build), (want, build))
+git(far, "push", "-q", "origin", ":" + OTHER)
+git(far, "fetch", "-q", "--prune", "origin")
+
+print("  the return's note: what the build left on F's origin/main, and the stamp")
+at = SCRATCH / "fire-return"
+git(SHIPREPO, "worktree", "add", "-q", at, back)
+brief, LEFT = next((at / "docs/handoff").glob("*-fire-s3.md")), "docs/ship-carry/fire-2026-12-03/"
+
+
+def returned(*flags, more="", built=""):
+    given = SCRATCH / "return-brief.md"
+    text = brief.read_text(encoding="utf-8")
+    given.write_text((text.replace("Built in: farrepo:" + build, "Built in: " + built) if built else text) + more, encoding="utf-8")
+    ran = subprocess.run([sys.executable, str(BIN / "shipqueue.py"), "note", str(at), str(given), *flags],
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return ran.returncode, ran.stdout.rstrip("\n")
+
+
+rc, note = returned()
+case("no carry file is a plain note", (rc, "It left no carry file under %s there" % LEFT in note, "=====" in note), (0, True, False))
+STAMP = "python3 %s step %s S3 done --branch %s --note 'built in farrepo:%s' --stamp" % (q.KEEL, FIRE, back, build)
+for text in ("S3 was built in the farrepo repo on %s, which has landed there" % build, "build nothing of it here", "`%s`" % STAMP,
+             "run `dispatch --ship %s` once more" % FIRE):
+    case("  it says: %s" % text[:60].replace(str(q.KEEL), "<keel>"), text in note, True)
+rc, vendor = returned("--vendor")
+case("the vendor form: the same with no --ship to run, and the hand-over sentence", (
+    rc, "`%s`" % STAMP in vendor, "dispatch --ship %s" % FIRE in vendor, "S3 is this branch's last step" in vendor), (0, True, False, True))
+push(far, {LEFT + "S10-from-S3.md": "ten\n", LEFT + "S4-from-S3.md": "the table\nis `t`\n", LEFT + "S4-from-S2.md": "S2's\n",
+           LEFT + "README.md": "none\n", "docs/ship-carry/other/S4-from-S3.md": "another doc's\n"}, "carries")
+sha = git(far, "rev-parse", "HEAD").strip()
+git(far, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+rc, note = returned()
+case("each file this step left for a later one, by its number, as F's origin holds it now", [
+    x for x in note.splitlines() if x.startswith("=====")], ["===== docs/fire-2026-12-03/carry/%s-from-S3.md: %s =====" % (n, x)
+                                                            for n in ("S4", "S10") for x in ("begins", "ends")])
+case("  its text whole, the commit named", ("begins =====\nthe table\nis `t`\n=====" in note, "read at %s" % sha in note), (True, True))
+ROUND = "\n## Fix round 2026-12-04\n\nReview: landing codex %s\n" % ("a" * 40)
+PLAIN = "\n## Fix round 2026-12-04\n\nS4 names no table.\n"
+CUT = "\n## Continue from here (requeued from buildbox)\n\nIts commits stand.\n"
+gone.rename(ORIGINS / "moved.git")
+unread, landing = returned(), [returned("--vendor", more=x) for x in (ROUND, PLAIN, PLAIN + CUT)]
+own_round = [returned("--vendor", more=x, built=y) for x, y in ((ROUND, ""), (ROUND, "farrepo"))]
+(ORIGINS / "moved.git").rename(gone)
+case("an F that does not fetch: for now, whatever an older fetch left", (unread[0], unread[1].startswith(
+    "project farrepo: its origin/main did not fetch here: ")), (8, True))
+case("  a fix round's alike, a vendor's, a plain one or a cut one: the run before it may have missed a file", [
+    rc for rc, _ in landing], [0, 8, 8])
+case("  a vendor's landing review round reads nothing there and is handed nothing: it builds nothing, and holds on nothing", (
+    own_round[0][0], "=====" in own_round[0][1], "built in the farrepo repo on %s: build nothing" % build in own_round[0][1],
+    "fixed under %s." % CARRY in own_round[0][1], own_round[1][0]), (0, False, True, True, 9))
+case("  given what the branch lacks once F reads", [
+    (rc, "S4-from-S3.md: begins" in x, "`%s`" % STAMP in x, "A finding on a carry file is fixed under %s." % CARRY in x) for rc, x in (
+        returned("--vendor", more=y) for y in (PLAIN, PLAIN + CUT))], [(0, True, True, True)] * 2)
+case("  a first run cut and handed back is given them again", "S4-from-S3.md: begins" in returned(more=CUT)[1], True)
+with patch.object(f, "git", failing("S4-from-S3.md")):
+    case("a carry file that does not read: for now, never a note without it", said(lambda: q.note(at, brief)),
+         "Unread: project farrepo: the carry files S3's build left did not read here")
+for line, want in (("Built in: Python 3.9, stdlib only", None), ("Built in: Python (3.9), stdlib only", None), ("- Built in: farrepo:claude/x/y — landed", "farrepo:claude/x/y"), ("Built in: farrepo:claude/x/y.", "farrepo:claude/x/y"),
+                   ("Built in: 3 parts: a, b\nBuilt in: `farrepo:claude/x/y` (landed)", "farrepo:claude/x/y"), ("Built in:", "")):
+    case("`%s` is read as %r" % (line.splitlines()[0], want), q.brief_built("Ship: x S1\n%s\nmore\n" % line), want)
+for line, word in (("farrepo: claude/x/y", "farrepo:"), ("farrepo claude/x/y", "farrepo"), ("claude/x/y — landed there", "claude/x/y")):
+    case("`Built in: %s`, misspelled: for good, never read as prose" % line, returned(built=line), (
+        9, "Built in: %s names no build: another project's branch is spelled F:claude/…" % word))
+TWO = "Ship: shiprepo:%s S3\nBuilt in: farrepo:claude/x/y\n" % FIRE
+case("a brief with both lines is a build, whose doc is no carry file to bring home", (q.returns(TWO), q.unhomed(
+    at, TWO, "===== a at b: begins =====\nx\n===== a at b: ends =====")), (False, []))
+for more in ("", ROUND, PLAIN):
+    given = SCRATCH / "return-lost.md"
+    given.write_text(brief.read_text(encoding="utf-8").replace("Built in: farrepo:%s\n" % build, "") + more, encoding="utf-8")
+    case("a return's later brief that lost its Built in: line%s: for good, never told to build the step here" % (", a fix round" * bool(more)),
+         said(lambda: q.note(at, given)), "Final: S3 of %s was built in another project, but the brief carries no `Built in: farrepo:%s` "
+         "line: add it beside its Ship: line, commit it, and dispatch the branch again" % (FIRE, build))
+for spelled in ("./" + FIRE, str(at / FIRE)):
+    given.write_text(brief.read_text(encoding="utf-8").replace("Built in: farrepo:%s\n" % build, "").replace(
+        "Ship: %s S3" % FIRE, "Ship: %s S3" % spelled), encoding="utf-8")
+    case("  its doc spelled %s alike" % spelled.replace(str(at), "<this checkout>"), said(lambda: q.note(at, given)).split(":")[0], "Final")
+for word in ("nowhere", "claude/x/y", "nest/inner:claude/x/y", "`"):
+    case("`Built in: %s`: for good, never a run told to build the step here" % word, returned(built=word), (
+        9, "Built in: %s names no build: another project's branch is spelled F:claude/…" % (word.strip("`") or "(nothing)")))
+registry(sealed("farrepo"))
+case("scopes apart since the ship: for good", returned()[0], 9)
+registry({"repos": {}, "scopes": {}})
+at_bytes = SCRATCH / "far-bytes"
+git(far, "worktree", "add", "-q", "--detach", at_bytes, "origin/main")
+(at_bytes / LEFT / "S7-from-S3.md").write_bytes(b"caf\xe9\n")
+(at_bytes / LEFT / "S8-from-S3.md").write_bytes(b"one\r\ntwo\r\n")
+git(at_bytes, "add", "-A")
+git(at_bytes, "commit", "-qm", "bytes")
+git(at_bytes, "push", "-q", "origin", "HEAD:refs/heads/main")
+git(far, "worktree", "remove", "--force", at_bytes)
+rc, note = returned()
+case("one that is no UTF-8 text is named by path and commit, never handed over changed", (
+    rc, "S7-from-S3.md: begins" in note, "not UTF-8 text: %sS7-from-S3.md, in the farrepo repo at " % LEFT in note, "\ufffd" in note,
+    "S8-from-S3.md: begins =====\none\ntwo\n=====" in note), (0, False, True, False, True))
+git(far, "fetch", "-q", "origin")
+git(far, "merge", "-q", "--ff-only", "origin/main")
+push(far, {LEFT + "S7-from-S3.md": "seven\n"}, "text again")
+push(far, {LEFT + "S5-from-S3.md": "x" * f.NOTE_MAX, LEFT + "S6-from-S3.md": "é" * (f.NOTE_MAX // 3)}, "carries past the cap")
+rc, note = returned()
+rc2, vendor = returned("--vendor")
+case("past the cap the largest is named by path and commit, the rest given, and it stamps", (
+    rc, "%sS5-from-S3.md, in the farrepo repo at %s" % (LEFT, git(far, "rev-parse", "HEAD").strip()) in note, "stamp the step all the "
+    "same" in note, "S4-from-S3.md: begins" in note, "S6-from-S3.md: begins" in note, len(note.encode()) <= f.NOTE_MAX), (0,) + (True,) * 5)
+case("  the vendor form holds the same files", (rc2, "S6-from-S3.md: begins" in vendor, "xxx" in vendor), (0, True, False))
+tip = git(at, "rev-parse", "HEAD").strip()
+push(pusher, {CARRY + "S10-from-S3.md": "an older ten\n"}, "main's own copy of one")
+git(at, "fetch", "-q", "origin")
+git(at, "merge", "-q", "--no-edit", "origin/main")
+for name in ("S4", "S5"):
+    (at / CARRY / ("%s-from-S3.md" % name)).write_text("mended\n", encoding="utf-8")
+git(at, "add", "-A")
+git(at, "commit", "-qm", "brought home, then mended")
+HELD = "an earlier run of this branch committed %sS4-from-S3.md, %sS5-from-S3.md: keep each as the branch has it" % (CARRY, CARRY)
+for name, args in (("again", {}), ("again after a cut", {"more": CUT})):
+    for flags in ((), ("--vendor",)):
+        rc, note = returned(*flags, **args)
+        case("dispatched %s, a file the branch committed is named and never given over its mend, one past the cap too%s" % (
+            name, " (vendor)" * len(flags)), (rc, HELD in note, "the table" in note, "Not given here" in note, "`%s`" % STAMP in note), (
+                0, True, False, False, True))
+rc, note = returned(more=PLAIN)
+case("  a fix round keeps what the branch committed, and is given the one its first run missed", (
+    rc, HELD in note, sorted(f.handed(note)), sorted(q.unhomed(at, brief.read_text(encoding="utf-8") + PLAIN, note))), (
+        0, True, *[[CARRY + "%s-from-S3.md" % n for n in ("S10", "S6", "S7", "S8")]] * 2))
+rc, note = returned()
+case("  main's older copy of another is no work of this branch: the build's is given", "S10-from-S3.md: begins =====\nten\n" in note, True)
+case("  nor is that copy the file brought home", (f.handed(note)[CARRY + "S10-from-S3.md"], q.only_stamps(at, brief.read_text(
+    encoding="utf-8"), note)), ("ten", False))
+case("  a marker line quoted in a carry file is that file's text", f.handed(
+    "===== a: begins =====\n===== b: begins =====\nx\n===== a: ends ====="), {"a": "===== b: begins =====\nx"})
+git(at, "rm", "-q", CARRY + "S4-from-S3.md")
+git(at, "commit", "-qm", "taken out again")
+for flags in ((), ("--vendor",)):
+    rc, note = returned(*flags)
+    case("  one the branch committed and then removed is named so, never handed again%s" % (" (vendor)" * len(flags)), (
+        rc, "removed %sS4-from-S3.md: do not commit it again" % CARRY in note, "S4-from-S3.md: begins" in note), (0, True, False))
+whole = git(at, "rev-parse", "HEAD").strip()
+git(at, "branch", "-f", back + "-raw", whole)
+git(at, "reset", "-q", "--soft", "origin/main")
+git(at, "commit", "-qm", "curated")
+rc, note = returned()
+case("  and still once a preparation squashed the branch, its backup beside it", (
+    rc, "removed %sS4-from-S3.md: do not commit it again" % CARRY in note, "S4-from-S3.md: begins" in note, q.unhomed(at, brief.read_text(
+        encoding="utf-8"), "===== {0}: begins =====\nx\n===== {0}: ends =====".format(CARRY + "S4-from-S3.md"))), (0, True, False, []))
+git(at, "branch", "-D", back + "-raw")
+git(at, "reset", "-q", "--hard", whole)
+FULL_NOTE = "".join("===== {0}: begins =====\n{1}\n===== {0}: ends =====\n".format(CARRY + n, t) for n, t in (
+    ("S4-from-S3.md", "removed since"), ("S5-from-S3.md", "mended since"), ("S10-from-S3.md", "ten"), ("S6-from-S3.md", "six")))
+case("  what did not come home: main's older copy and one with no file, never a mended or a removed one", q.unhomed(at, brief.read_text(
+    encoding="utf-8"), FULL_NOTE), [CARRY + "S10-from-S3.md", CARRY + "S6-from-S3.md"])
+for verb in ("log", "ls-tree"):
+    with patch.object(f, "git", failing(verb)), patch.object(f, "left_carries", return_value={LEFT + "S4-from-S3.md": "x"}):
+        case("  a branch that does not read (%s): for now, never as one that committed or removed something" % verb, said(
+            lambda: q.note(at, brief)).split(":")[0], "Unread")
+git(at, "reset", "-q", "--hard", tip)
+git(at, "commit", "-q", "--allow-empty", "-m", "its own")
+git(at, "merge", "-q", "--no-commit", "--no-ff", "origin/main")
+(at / CARRY).mkdir(parents=True, exist_ok=True)
+(at / CARRY / "S4-from-S3.md").write_text("mended\n", encoding="utf-8")
+git(at, "add", "-A")
+git(at, "commit", "-qm", "over a half merge")
+case("  one committed over a half merge is the branch's own too, and main's merged copy is not", (
+    len(git(at, "log", "-1", "--format=%P").split()), f.brought(at, [CARRY + "S4-from-S3.md", CARRY + "S10-from-S3.md"])), (
+        2, {CARRY + "S4-from-S3.md": True}))
+git(at, "reset", "-q", "--hard", tip)
+
+print("  --next on either branch: nothing scheduled, or the rest of the step with every line its run needs")
+
+
+def guard(repo, ref, *flags):
+    ran = subprocess.run([sys.executable, str(BIN / "shipqueue.py"), "next-guard", str(repo), ref, "fire-s3", *flags],
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return ran.returncode, ran.stdout
+
+
+def rest(text):
+    """The return's branch with TEXT as its newest brief, the seed's own replaced."""
+    brief.write_text(text, encoding="utf-8")
+    git(at, "add", "-A")
+    git(at, "commit", "-qm", "the rest")
+
+
+seed = git(at, "rev-parse", "HEAD:" + str(brief.relative_to(at))).strip()
+ref, own = "refs/heads/" + back, brief.read_text(encoding="utf-8")
+case("a return's own brief, read again by its run", guard(SHIPREPO, ref, "--started", seed)[0], q.NEXT_SHIP)
+lacks = "".join(x for x in own.splitlines(True) if not x.startswith("Built in:")) + "The rest.\n"
+rest(lacks)
+rc, said_ = guard(SHIPREPO, ref, "--started", seed)
+case("the rest of a return with no Built in: line is refused, the line named", (rc, "`Built in: farrepo:%s`" % build in said_),
+     (q.NEXT_REFUSE, True))
+case("  at its fire too, the seed rewritten in place with no backup of it", said(lambda: q.note(at, brief)).split(":")[0], "Final")
+git(at, "checkout", "-q", "--detach")   # the seed curated away, as on a host that never prepared the branch: its intent alone says
+git(SHIPREPO, "branch", "-f", back, "origin/main")
+git(at, "checkout", "-q", back)
+brief.parent.mkdir(parents=True, exist_ok=True)
+rest(lacks)
+case("  no brief of it here or published: an ordinary step", q.lost_built(at, (FIRE, "S3")), "")
+(SCRATCH / "intent.json").write_text(json.dumps({"receipt": {"branch": back, "brief_path": str(brief.relative_to(at)), "intent": own}}),
+                                     encoding="utf-8")
+blob = git(at, "hash-object", "-w", SCRATCH / "intent.json").strip()
+tree = subprocess.run(["git", "-C", str(at), "mktree"], input="100644 blob %s\tintent.json\n" % blob, check=True,
+                      capture_output=True, text=True).stdout.strip()
+git(at, "push", "-q", "origin", "%s:refs/build-intent/%s" % (git(at, "commit-tree", "-m", "intent", tree).strip(), back))
+case("  its published intent names the build on a host that holds neither the seed nor a backup", (
+    said(lambda: q.note(at, brief)).startswith("Final: S3 of %s was built in another project" % FIRE), guard(SHIPREPO, ref, "--started", "")[0]),
+     (True, q.NEXT_REFUSE))
+with patch.object(q, "git", wraps=q.git) as asked:
+    case("  and a branch of no build-intent's name asks origin nothing", (q.run_built(str(at), "HEAD", "fire-s3", "", (FIRE, "S3")), [
+        c for c in asked.call_args_list if "fetch" in c.args]), ("", []))
+git(at, "push", "-q", "origin", ":refs/build-intent/" + back)
+rest(own + "The rest.\n")
+case("  and scheduled with it", guard(SHIPREPO, ref, "--started", seed)[0], q.NEXT_NOT)
+branch_of(build, {"docs/handoff/2026-12-09-fire-s3.md": "# next\nSteps: S4 of %s\n" % FIRE})
+rc, said_ = guard(far, "refs/remotes/origin/" + build, "--ship", "shiprepo:%s S3 refs/remotes/origin/%s" % (FIRE, build))
+case("a build is told where its carries go, and no command that cannot run from there", (
+    rc, "docs/ship-carry/fire-2026-12-03/<that step>-from-S3.md" in said_, "dispatch --ship" in said_), (q.NEXT_SHIP, True, False))
+git(SHIPREPO, "worktree", "remove", "--force", at)
 print("foreign: %s" % ("%d failed" % fails if fails else "all passed"))
 sys.exit(1 if fails else 0)
