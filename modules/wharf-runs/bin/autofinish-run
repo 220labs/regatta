@@ -272,7 +272,8 @@ auto-merge request then ({merge_method, enabled_by}), so a census classes a DONE
 A limit stop goes back at once (framework overhead S12, docs/framework-overhead-2026-11-12.md): a run's own end
 (wait_for_end's `limit_reput`) that stopped at `no-landing` on a named usage-limit window, with the relaunch gate on
 (relaunch_gate_off: `armed` or `landings`), starts the relaunch the tick's S4 would start later; a lifetime-cap cut
-(CUT_WORDS, finish-turn-end) goes back the same way, by the fleet road alone, no login skipped. Origin holding the tip: `--by chain --skip-login
+or unexpected busy quit (CUT_WORDS, QUIT_WORDS) goes back the same way, by the fleet road alone, no login skipped.
+Origin holding the tip: `--by chain --skip-login
 <the run's login>`, which puts a finish in the fleet queue with `skip` in its rights (a chain finish's only), and the
 claiming host's pick leaves those logins out whichever host claims it; origin lacking the tip, which only this host can
 land: `--by lander --road limit` here, whose limit_pick already leaves the stopped login out. Nothing for a login stop, a
@@ -439,7 +440,7 @@ refusals and both write:
     An older never-started record reads its lost claim through its run record (queue-claim-dead).
     `--by chain` (the tick, orchestration B3) is judged by chain_refusal() instead:
     it relaunches only a tip whose last run stopped at `no-landing` with the network, sleep, a login's
-    usage limit or dispatch's lifetime cap (CUT_WORDS: only on a tip not relaunched before) as the branch's last autofinished line
+    usage limit, dispatch's lifetime cap or an unexpected busy quit (CUT_WORDS, QUIT_WORDS: only on a tip not relaunched before) as the branch's last autofinished line
     (S4), at most CHAIN_RELAUNCHES times per tip (counted in
     `<git dir>/claude/autofinish-chain.json`), and a yolo launch it relaunches stays a yolo one;
   - the login (work-account E5, as `dispatch --account auto`; joined early on the owner's word,
@@ -853,8 +854,8 @@ NAME_RE = re.compile(r"^claude/(?:[a-z0-9-]+/)?\d{4}-\d{2}-\d{2}-(?P<topic>.+)$"
 # windows `account pick` judges, by name (5-hour, weekly, session): an Opus, Sonnet or Fable week, a credit
 # or spend limit is no row's verdict, so a relaunch would go back to the same login and stop at once (S5); the
 # bare "You've hit your limit" is Claude Code's extra-usage-rejected form, any window, so it stays out.
-# The last alternative is CUT_WORDS, which record() writes itself (below).
-S4_RE = re.compile(r"^(?:API Error\b|Your computer went to sleep|.{0,60}\bECONNREFUSED\b|You(?:'|’)ve hit your (?:5-hour |weekly |session )limit\b|Cut at its lifetime cap while still at work\b)")
+# The last alternatives are CUT_WORDS and QUIT_WORDS, which record() writes itself (below).
+S4_RE = re.compile(r"^(?:API Error\b|Your computer went to sleep|.{0,60}\bECONNREFUSED\b|You(?:'|’)ve hit your (?:5-hour |weekly |session )limit\b|Cut at its lifetime cap while still at work\b|Session quit by itself while still at work\b)")
 LOGIN_RE = re.compile(r"Not logged in|/login\b|OAuth token|authentication_error", re.I)
 CHAIN = "autofinish-chain.json"   # {"tip", "sessions"}: the chain relaunches on that tip (chain_refusal)
 CHAIN_RELAUNCHES = 2                 # D4 = C (the owner, 2026-10-14): two retries per step, a launch's tip included
@@ -867,9 +868,12 @@ CHAIN_RELAUNCHES = 2                 # D4 = C (the owner, 2026-10-14): two retri
 # (S4_RE's last alternative, and stalls.py's NET_RE): relaunched on its tip only while the tip's chain relaunches of any
 # cause number under CUT_RELAUNCHES, as a cut on a tip already relaunched once says the work outruns the cap there (a
 # relaunch after a network stop counts too: it fails closed, to the owner's card main gave every cut). The cap stays:
-# it is the only end of a session that never goes idle.
+# it ends a session that never goes idle.
 CUT_WORDS = "Cut at its lifetime cap while still at work"
-CUT_RE = re.compile(r"^" + re.escape(CUT_WORDS) + r"\b")
+# An unexpected busy exit takes the same budget and gates, but keeps its own cause in every report. A person's own quit
+# (/exit, Ctrl-D twice, Ctrl-C and out: claude 2.1.358 exits 0 for each) is none: cut_reason parks it.
+QUIT_WORDS = "Session quit by itself while still at work"
+CUT_RE = re.compile(r"^(?:" + re.escape(CUT_WORDS) + "|" + re.escape(QUIT_WORDS) + r")\b")
 CUT_RELAUNCHES = 1
 # any Claude Code usage-limit opener (helm stalls' LIMIT_RE): a per-model or bare limit is no cut, and no S4 either
 ANY_LIMIT_RE = re.compile(r"^You(?:'|\u2019)ve hit your (?:[A-Za-z0-9_-]+ )?limit\b", re.I)
@@ -1192,7 +1196,7 @@ def chain_refusal(t, prev, claimed=False):
     """Why the tick may not relaunch this tip, or None (orchestration B3, chain-manager
     E3, D4 = C). The one refusal it lifts — no retry on the same tip — only for the one cause it is
     for: the last run on this very tip stopped at `no-landing` and the branch's last autofinished
-    line says the network, sleep, a login's usage limit or dispatch's lifetime cap stopped it (S4_RE, anchored at the stop text's
+    line says the network, sleep, a login's usage limit, lifetime cap or unexpected busy quit stopped it (S4_RE, anchored at the stop text's
     start, as bin/stalls.py's NET_RE: a WAITING line that quotes an API error is not one — R4). A usage
     limit is the login's, not the branch's: the relaunch picks its login afresh, and a pick no row passes
     refuses before any session, which spends no relaunch (queue-followthrough, 2026-11-01). At most
@@ -1220,13 +1224,15 @@ def chain_refusal(t, prev, claimed=False):
     gate, _, text = (last_stop(t) or "").partition(" ")
     if gate != "no-landing" or not S4_RE.match(text) or LOGIN_RE.search(text):
         return Refusal("the branch's last autofinished line is no network, sleep or usage-limit stop, nor a lifetime-cap "
-                       "cut — no chain relaunch", for_tip=True)
+                       "cut or unexpected busy quit — no chain relaunch", for_tip=True)
     # a relaunch put here and claimed here was counted at its put: that count is this start's own (round 3)
     spent = len(started) - (1 if claimed else 0)
     if CUT_RE.match(text) and spent >= CUT_RELAUNCHES:
-        return Refusal("cut at the lifetime cap with %d chain relaunch%s of any cause on this tip already (%s): a cut is "
+        cause = "session quit by itself while still at work" if text.startswith(QUIT_WORDS) else "cut at the lifetime cap"
+        stop = "a quit" if text.startswith(QUIT_WORDS) else "a cut"
+        return Refusal("%s with %d chain relaunch%s of any cause on this tip already (%s): %s is "
                        "relaunched only on a tip not relaunched before — raised, not retried"
-                       % (len(started), "" if len(started) == 1 else "es", ", ".join(s[:8] for s in started)), for_tip=True)
+                       % (cause, len(started), "" if len(started) == 1 else "es", ", ".join(s[:8] for s in started), stop), for_tip=True)
     if spent >= CHAIN_RELAUNCHES:
         return Refusal("%d chain relaunches on this tip already (%s) — raised, not retried" % (
             len(started), ", ".join(s[:8] for s in started)), for_tip=True)
@@ -4787,6 +4793,31 @@ def transcript(sid):
     return _find(extra) if extra else None
 
 
+def interrupted(sid):
+    """Whether the session's last user row is Claude Code's own mark of a person's Ctrl-C or Esc: nobody answered it, so
+    a quit after it is that person's, whatever its exit status. A transcript that does not read says False."""
+    last = ""
+    try:
+        with open(transcript(sid), errors="replace") as f:
+            for line in f:
+                if '"user"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict) or rec.get("type") != "user" or rec.get("isSidechain") or rec.get("isMeta"):
+                    continue
+                content = (rec.get("message") or {}).get("content")
+                if isinstance(content, list):
+                    content = "\n".join(str(c.get("text") or "") for c in content
+                                        if isinstance(c, dict) and c.get("type") == "text")
+                last = content if isinstance(content, str) else ""
+    except (OSError, TypeError):
+        return False
+    return last.lstrip().startswith("[Request interrupted by user")
+
+
 def last_reply(sid):
     """The session's last assistant text (a subagent's sidechain is not the session's), or None."""
     text = None
@@ -5153,21 +5184,30 @@ def read_outcome(t, sid, log_from):
     # the gate tokens are persisted, so they keep their word; /finish's text says either (rename S4)
     gate = "nothing-to-land" if ("Nothing to land" in text or "Nothing to launch" in text) else "no-landing"
     cut = cut_reason(rec, text) if gate == "no-landing" else None
+    if cut == "claude exited by itself" and interrupted(sid):
+        cut = None   # a person stopped it: never relaunched
     if cut:
-        return "stopped", None, gate, ["%s (%s)" % (CUT_WORDS, cut)] + lines[-1:]
+        words = QUIT_WORDS if cut == "claude exited by itself" else CUT_WORDS
+        return "stopped", None, gate, ["%s (%s)" % (words, cut)] + lines[-1:]
     return "stopped", None, gate, lines[-1:]
 
 
 def cut_reason(rec, text):
-    """dispatch-rc's end reason when it ended this run at its lifetime cap (`max lifetime …`, its watcher's MAX_AGE end)
+    """dispatch-rc's end reason for a lifetime cut or an unsolicited quit last observed busy,
     and the last reply is no stop of another class, else None. A reply the network, sleep or a usage limit ended is
     that class's own road (S4_RE, a limit's re-put picking another login; ANY_LIMIT_RE, a per-model or bare limit, a
     person's card), one a login ended is a person's, and one that ends on a closing line ended its turn: the cap fires
     whatever the session's status, inside the idle minute (or the idle window) a closing line waits, so a cut is only
     a reply that never closed — the four of 2026-11-21/22 each ended on a progress line, mid-tool-call. LOGIN_RE reads
-    the last line, the one record() files and judges: a login named above it is still a cut, one on it is not."""
-    reason = str((rec or {}).get("end_reason") or "")
-    if not reason.startswith("max lifetime"):
+    the last line, the one record() files and judges: a login named above it is still a cut, one on it is not.
+    A quit that exited 0 is a person's own (/exit, Ctrl-D twice), so it parks; a crash or a signal exits non-zero, and
+    a status nobody recorded says nothing, so that quit keeps its relaunch."""
+    rec = rec or {}
+    reason = str(rec.get("end_reason") or "")
+    quit_busy = reason == "claude exited by itself" and rec.get("last_status") == "busy" and not rec.get("ending")
+    if quit_busy and (rec.get("process_exit") or {}).get("status") == 0:
+        return None
+    if not reason.startswith("max lifetime") and not quit_busy:
         return None
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     first, last = (lines[0], lines[-1]) if lines else ("", "")
@@ -5363,7 +5403,7 @@ def comment(t, st, outcome, gate, lines):
             "\n\n" + fix_round_line(t, st) if outcome == "stopped" and gate in ("G1", "G1r") and findings_left(t, st)
             else "") + (
             "\n\n%s The transcript is session `%s` on %s." % (
-                cut_retry_line(t, st) if outcome == "stopped" and gate == "no-landing" and lines and CUT_RE.match(lines[0])
+                cut_retry_line(t, st, lines[0]) if outcome == "stopped" and gate == "no-landing" and lines and CUT_RE.match(lines[0])
                 else limit_retry_line(t, st, lines[0]) if outcome == "stopped" and gate == "no-landing" and lines
                 and LIMIT_RE.search(lines[0]) and not LOGIN_RE.search(lines[0])
                 else "The lander retries after the shared main-red helm card clears." if gate == "main-red"
@@ -5374,11 +5414,12 @@ def comment(t, st, outcome, gate, lines):
     return post_comment(s, pr, body)
 
 
-def cut_retry_line(t, st):
+def cut_retry_line(t, st, text=CUT_WORDS):
     """What a cut's PR comment says comes next: a relaunch only where chain_refusal would allow one (the tip's
     relaunches unspent) and the re-put's own gates read open now (the relaunch gate; origin holding HEAD as its tip
     ref here says it; no git operation mid-way); else that it is the owner's. Read at the stop, before the re-put:
     the board's card says what happened after."""
+    lead = "The session quit by itself while still at work" if text.startswith(QUIT_WORDS) else "The lifetime cap cut a run still at work"
     try:
         spent = chain_spent(t, st)
         head = git(t.path, "rev-parse", "HEAD")
@@ -5386,18 +5427,15 @@ def cut_retry_line(t, st):
         busy = any(os.path.exists(os.path.join(t.gitdir, m)) for m in GIT_BUSY)
         gate_off = relaunch_gate_off()
     except Exception:  # noqa: BLE001 — an unread state promises nothing
-        return ("The lifetime cap cut a run still at work; whether a relaunch follows did not read here: the board's "
-                "card says.")
+        return "%s; whether a relaunch follows did not read here: the board's card says." % lead
     if len(spent) >= CUT_RELAUNCHES:
-        return ("The lifetime cap cut a run still at work, and this tip was relaunched before: nothing retries it. A new "
-                "commit can be started again.")
+        return ("%s, and this tip was relaunched before: nothing retries it. A new commit can be started again." % lead)
     if gate_off or busy or not head or head != origin:
-        return ("The lifetime cap cut a run still at work, but its worktree is not one a relaunch takes here (%s): "
+        return ("%s, but its worktree is not one a relaunch takes here (%s): "
                 "nothing retries it by itself. A new commit can be started again." % (
-                    "the relaunch gate is off" if gate_off else "a git operation is mid-way" if busy
+                    lead, "the relaunch gate is off" if gate_off else "a git operation is mid-way" if busy
                     else "origin lacks its HEAD"))
-    return ("The lifetime cap cut a run still at work: it is relaunched once on this tip (a chain relaunch into the "
-            "fleet); a second cut waits for a new commit.")
+    return ("%s: it is relaunched once on this tip (a chain relaunch into the fleet); a second such stop waits for a new commit." % lead)
 
 
 def limit_retry_line(t, st, text):
@@ -5737,8 +5775,8 @@ def _reput_run(cmd, env, cwd):
 
 
 def limit_reput(t, st):
-    """A landing stopped by a login's usage limit, or cut at dispatch's lifetime cap while still at work (CUT_WORDS,
-    finish-turn-end), goes back to the fleet at once. A cut skips no login and takes the fleet road only: where origin
+    """A landing stopped by a login's usage limit, lifetime cut or unexpected busy quit (CUT_WORDS,
+    QUIT_WORDS), goes back to the fleet at once. A cut or quit skips no login and takes the fleet road only: where origin
     lacks the tip it is left to the tick or the owner, and a git operation in progress in the worktree (a rebase the cut
     stopped) leaves either kind alone.
     A limit stop (overhead S12): the run's own end
@@ -5789,7 +5827,8 @@ def limit_reput(t, st):
         argv = ["--by", "chain", "--rule", rule] + [x for l in skip for x in ("--skip-login", l)]
         if skip and until:
             argv += ["--skip-until", str(int(until))]
-        how = ("chain relaunch into the fleet, a lifetime-cap cut" if cut
+        how = ("chain relaunch into the fleet, a session quit by itself while still at work" if text.startswith(QUIT_WORDS)
+               else "chain relaunch into the fleet, a lifetime-cap cut" if cut
                else "chain relaunch into the fleet, skipping %s" % (skip[0] if skip else "no login"))
     elif cut:
         return declined("origin lacks the tip, and the limit road is a login's: the tick's or the owner's")

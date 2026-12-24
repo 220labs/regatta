@@ -13,7 +13,7 @@ What it may do (A1/A2), everything else raised (A3, a card and a line, nothing c
          "the tick's retry, as for a run gone"), while younger than helm/s3-max-age-h (48 h) and unlanded; raised
          when its last reply ended on a closing line or its D-items are open asks; skipped and logged otherwise
     S2   a step whose --next the run cap refused: its next step started once the cap has room
-    S4   a launch stopped by the network, sleep, a usage limit or the lifetime cap: `autofinish-run <worktree> --by chain`
+    S4   a launch stopped by the network, sleep, a usage limit, the lifetime cap or an unexpected busy quit: `autofinish-run <worktree> --by chain`
          (on a usage limit: `--skip-login <stopped login>`, or `--by lander --road limit` when origin lacks HEAD)
     S1   an Orca step whose worker exited with no worker_done: `harness retry <dispatch>`, which is
          Orca's `worker-start --task --retry-of` with the same placement — the Task's spec is its
@@ -963,12 +963,10 @@ def act(s, dec, t):
                 "why": "%s timed out after %d s — counted as spent" % (shown[0], tool_timeout(s, what))}
     if rc != 0:
         err_last = last_line(err, limit=None)
-        why_tail = (err_last or last_line(out) or "no output")[:200]
-        if dec.get("what") == "relaunch" and rc in (8, 9):
-            return {"action": "raise", "road_spent": True, "rc": rc, "cmd": shown,
-                    "why": "%s refused it (exit %s): %s — raised" % (shown[0], rc, why_tail)}
-        line = {"action": "refused", "tool": shown[0], "rc": rc,
-                "why": "%s refused it (exit %s): %s" % (shown[0], rc, why_tail)}
+        refusal = err_last or last_line(out, limit=None) or "no output"
+        line = lander_tick.retry_refusal(shown, rc, refusal, what == "relaunch")
+        if line.get("road_spent"):
+            return line
         if dec.get("what") == "relaunch" and NO_ACCOUNT_RE.match(err_last):
             line["no_account"] = True   # Memory.refusals skips it: the next tick asks the pick again
         elif (dec.get("what") == "relaunch" and err_last.endswith(": the limit road waits")) or (

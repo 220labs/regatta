@@ -3324,12 +3324,19 @@ PY
   check "$(python3 "$T/net_re.py" "$B/stalls.py" "Cut at its lifetime cap while still at work (max lifetime 8.0 h)" \
     "⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — Cut at its lifetime cap while still at work")" \
     "[True, False]" "  NET_RE: a landing cut at dispatch's lifetime cap is S4 (finish-turn-end); quoted in a WAITING line it is not"
+  check "$(python3 "$T/net_re.py" "$B/stalls.py" "Session quit by itself while still at work (claude exited by itself)" \
+    "⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — Session quit by itself while still at work")" \
+    "[True, False]" "  NET_RE: an unexpected busy quit is S4, but a quote is not"
   check "$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import importlib.machinery as m, sys
 sys.path.insert(0, sys.argv[1])
 import stalls
 af = m.SourceFileLoader("af_cut", sys.argv[2]).load_module()
-print(bool(stalls.CUT_RE.match(af.CUT_WORDS)), bool(stalls.NET_RE.match(af.CUT_WORDS)), bool(af.S4_RE.match(af.CUT_WORDS)))' "$B" "$(src autofinish-run)" 2>&1 | tail -1)" \
+assert stalls.NET_RE.pattern == af.S4_RE.pattern
+for words in (af.CUT_WORDS, af.QUIT_WORDS):
+    assert stalls.CUT_RE.match(words) and stalls.NET_RE.match(words) and af.S4_RE.match(words)
+assert stalls.GONE_ENDS.match("claude exited by itself")
+print(True, True, True)' "$B" "$(src autofinish-run)" 2>&1 | tail -1)" \
     "True True True" "  stalls' CUT_RE and NET_RE, and autofinish-run's S4_RE, all read autofinish-run's CUT_WORDS"
   cat > "$T/no_account.py" <<'PY'
 import sys
@@ -9286,6 +9293,21 @@ lrows, _ = stalls.judge_launches("testhost", set(), 2000000000)
 by_top = {r["topic"]: (r["class"], r["rule"]) for r in lrows}
 print("launches:", by_top["opus-lim"], by_top["bare-lim"], by_top["win-lim"], by_top["wait-lim"], by_top["login-lim"])
 print("cuts:", by_top["cut-even"], by_top["cut-ahead"])
+# Feed the actual launch reader both wordings on the same fixture, retaining its origin/worktree gates.
+from pathlib import Path
+record = Path(sys.argv[2]) / ".git/claude/autofinished"
+before = record.read_text()
+try:
+    record.write_text(before.replace("Cut at its lifetime cap while still at work (max lifetime 8.0 h)",
+                                     "Session quit by itself while still at work (claude exited by itself)"))
+    quits, _ = stalls.judge_launches("testhost", set(), 2000000000)
+    by_quit = {r["topic"]: r for r in quits}
+    assert by_quit["cut-even"]["class"] == "S4" and "quit by itself" in by_quit["cut-even"]["rule"]
+    headline = stalls.title(by_quit["cut-even"], 2000000000)
+    assert "session quit by itself" in headline and "lifetime" not in headline, headline
+    assert by_quit["cut-ahead"]["class"] == "S5" and "lifetime" not in by_quit["cut-ahead"]["rule"]
+finally:
+    record.write_text(before)
 
 # 2. judge_runs + dispatch_cmd: S1 build limit stop gets limit=True and re-dispatches unpinned with --account auto
 raw = {

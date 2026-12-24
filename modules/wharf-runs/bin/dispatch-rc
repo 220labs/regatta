@@ -82,6 +82,9 @@
                                a headless run's end: stop the checks its session started that still run
                                (their --out in its own scratch folder; stop_session_checks, which every
                                visible run's end runs in finish())
+    dispatch-rc headless-exit STATE STATUS CUT
+                               record the headless parent's observed wait status under the same lock as
+                               finish(); CUT is 1 for a lifetime cut, 0 otherwise
     dispatch-rc arrange        even out the tiles on the claude desktop (yabai's --balance)
     dispatch-rc kick-listen install|remove|status [--shared DIR]
                                the sheep road's listener on this host (S8 of docs/dispatch-queue-2026-10-25.md;
@@ -4787,7 +4790,7 @@ def lands_after(st, rec=None):
 
 @contextlib.contextmanager
 def record_lock(path):
-    """The record's writers that read, judge and save it (finish, the watcher's poll, end_run's `ending`)
+    """The record's writers that read, judge and save it (finish, headless_exit, the poll, end_run's `ending`)
     hold this, so none saves a copy it read before another's end record. A separate inode: save() replaces
     the record, so locking the record itself would let a later opener pass the lock. Keep this file;
     unlinking it would create the same race. A lock file that cannot be made (a folder this login may not write)
@@ -4812,6 +4815,7 @@ def finish(path, st, reason, closing=None):
     with record_lock(path):
         if not _finish_once(path, st, reason, closing):
             return
+    reason = st.get("end_reason") or reason   # an ending request may have won inside the lock
     # every caller calls this once claude is gone, so the session's own checks have no reader left; outside the
     # record's lock, as it waits up to CHECK_STOP_WAIT for them to go
     stop_session_checks(st)
@@ -4820,6 +4824,43 @@ def finish(path, st, reason, closing=None):
     # a requeued run (S10) hands its slot to nobody here: its Mac is about to sleep, or its owner said so by hand
     if watcher_gone(st) and not st.get("probe") and not str(reason).startswith("requeued") and not st.get("lease_lost"):
         queue_claim("its run ended with no watcher (%s)" % reason, st["ended"])
+
+
+def headless_exit(path, status, cut=False):
+    """Publish an observed wait status without racing a requested end's cleanup and final save."""
+    with record_lock(path):
+        st = load(path)
+        if cut:
+            st["cut"] = {"headless": True}
+        if not st.get("ended"):
+            st.update(ended=int(time.time()),
+                      end_reason=st.get("ending") or ("max lifetime cap" if cut else "exit %d" % status))
+        st["process_exit"] = {"status": status, "source": "wait"}
+        save(path, st)
+
+
+def process_exit(st):
+    """The runner's shell status, if it had a chance to publish it. A watcher is not claude's
+    parent, so a gone pid supplies no wait status. Allow the foreground runner a second to reap
+    and publish before quitting its screen. Shell statuses above 128 are kept verbatim: they
+    alone cannot distinguish a signal from an explicit exit of the same value."""
+    path = st.get("exit_file")
+    if not isinstance(path, str) or not path:
+        return None
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            with open(path, "rb") as f:
+                value = f.read(16)
+            if not re.fullmatch(rb"[0-9]{1,3}\n?", value) or int(value) > 255:
+                return None
+            return {"status": int(value), "source": "runner"}
+        except ValueError:
+            return None
+        except OSError:
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.05)
 
 
 def _finish_once(path, st, reason, closing):
@@ -4832,8 +4873,15 @@ def _finish_once(path, st, reason, closing):
             st["lease_lost"] = True
         if cur.get("salvage_ref") and not st.get("salvage_ref"):
             st.update({k: cur[k] for k in ("salvage_ref", "salvage_host") if k in cur})
+        if cur.get("ending"):
+            st["ending"] = cur["ending"]
+            if reason == "claude exited by itself":
+                reason = cur["ending"]
     except (OSError, ValueError):
         pass
+    status = process_exit(st)
+    if status is not None:
+        st["process_exit"] = status
     if st.get("screen"):
         # the window before the screen (close_window's note): every caller has closed it already,
         # this is the fallback for a path that did not
@@ -6568,6 +6616,10 @@ if __name__ == "__main__":
         sys.exit(rc)
     if verb == "ask-guard" and len(sys.argv) == 3:
         sys.exit(store_ask_guard(sys.argv[2]))
+    if (verb == "headless-exit" and len(sys.argv) == 5 and sys.argv[3].isdecimal()
+            and 0 <= int(sys.argv[3]) <= 255 and sys.argv[4] in ("0", "1")):
+        headless_exit(sys.argv[2], int(sys.argv[3]), sys.argv[4] == "1")
+        sys.exit(0)
     if verb == "stop-checks" and len(sys.argv) == 3:   # the headless road's end: its session's own checks (finish() here)
         stop_session_checks(load(sys.argv[2]))
         sys.exit(0)

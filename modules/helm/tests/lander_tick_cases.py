@@ -1,11 +1,15 @@
 """stuck-ships S3's cases (test_lander_tick.sh sets the scene: the stand-ins, the state dirs, the env).
     python3 lander_tick_cases.py <helm bin> <scratch dir>"""
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 B, T = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(B))
@@ -380,6 +384,65 @@ r = run_tick([net])
 s, line = dec_of(r, BRANCHES["net"], "lander")
 check(((line or {}).get("lander"), "lifetime-cap cut" in (line or {}).get("why", "")), ("stuck", True),
       "a cut's cap text sets the lander's key stuck, named as a cut's")
+# A quit shares that cap, but neither its refusal nor its board card claims a lifetime cut.
+afr0.lander_update(afr0.lander_key(str(R), BRANCHES["net"]), lambda e: e.update(state=None))
+fresh_log()
+reset_calls()
+quit_stop = dict(net, rule="session quit by itself while still at work")
+stalls_tick.append(dict(stalls_tick.base_line(quit_stop, NOW - 3600), action="dry", why="seen"))
+rcs(chain={"rc": 3, "err": "autofinish-run: not starting x — session quit by itself while still at work with 1 chain "
+                          "relaunch of any cause on this tip already (abcd1234): a quit is relaunched only on a tip "
+                          "not relaunched before — raised, not retried"})
+r = run_tick([quit_stop])
+s, line = dec_of(r, BRANCHES["net"], "lander")
+why = (line or {}).get("why", "")
+check(((line or {}).get("lander"), "session quit by itself while still at work" in why,
+       "CUT_RELAUNCHES" in why, "lifetime" not in why), ("stuck", True, True, True),
+      "a second unexpected quit parks on the cut's shared budget, with its own board wording")
+# Use the launcher's actual refusal, including a branch long enough to push the cap beyond the display cut.
+long_branch = "claude/testhost/2026-12-24-recover-a-landing-that-quit-while-waiting-for-ci"
+for n, (branch, stream) in enumerate(((long_branch, "err"), (long_branch + "-again", "err"),
+                                     (long_branch + "-" + "x" * 130, "out"))):
+    wt = str(R / ".claude" / "worktrees" / ("quit-long-%d" % n))
+    git("worktree", "add", "-q", "-b", branch, wt, "main", cwd=R)
+    tip = git("rev-parse", "HEAD", cwd=wt)
+    stopped = dict(net, branch=branch, worktree=wt, key=["testhost", branch, tip], run=tip, tip=tip)
+    prev = {"ended": True, "tip": tip, "outcome": "stopped", "gate": "no-landing"}
+    target = SimpleNamespace(branch=branch, tip=tip)
+    stderr = io.StringIO()
+    with patch.object(afr0, "last_stop", return_value="no-landing " + afr0.QUIT_WORDS), \
+            patch.object(afr0, "chain_spent", return_value=["abcd1234"]), contextlib.redirect_stderr(stderr):
+        refusal = afr0.chain_refusal(target, prev)
+        rc = afr0.refuse(target, SimpleNamespace(by="chain", dry=True), refusal)
+    check((rc, bool(lander_tick.CHAIN_CAP_RE.search(stderr.getvalue()[:200]))), (3, False),
+          "a long branch's real quit refusal loses its cap marker in the display excerpt")
+    if stream == "out":
+        check("session quit by itself" in stderr.getvalue()[:200], False,
+              "  the longest branch also hides the quit cause, which the input stall does not name")
+    fresh_log()
+    reset_calls()
+    stalls_tick.append(dict(stalls_tick.base_line(stopped, NOW - 3600), action="dry", why="seen"))
+    rcs(chain={"rc": rc, stream: stderr.getvalue()})
+    r = run_tick([stopped])
+    ls, line = dec_of(r, branch, "lander")
+    why = (line or {}).get("why", "")
+    check(((ls or {}).get("key"), (line or {}).get("lander"), "CUT_RELAUNCHES" in why,
+           "session quit by itself while still at work" in why, "lifetime" not in why),
+          (["lander", "proj", branch], "stuck", True, True, True),
+          "the complete launcher-to-tick path preserves a long branch's quit cap and cause")
+    check(["lander", "stuck", "--worktree", wt] in [c["argv"] for c in calls("autofinish-run")], True,
+          "  the tick sets that long branch's lander key stuck on its first refusal")
+    landing = dec_of(r, branch, "landing")[1] or {}
+    check((landing.get("action"), landing.get("chain_cap"), landing.get("chain_quit")), ("refused", "cut", True),
+          "  the bounded refusal retains the semantic budget and quit cause")
+afr0.lander_update(afr0.lander_key(str(R), BRANCHES["net"]), lambda e: e.update(state="stuck"))
+fresh_log()
+reset_calls()
+rcs()
+r = run_tick([quit_stop])
+why = dec_of(r, BRANCHES["net"], "lander")[1]["why"]
+check(("session quit by itself while still at work" in why, "lifetime" not in why), (True, True),
+      "a later tick keeps the quit's wording while its key stays stuck")
 # the store reads the key stuck: the chain is not tried at all
 afr = lander_tick.afr_mod()
 afr.lander_update(afr.lander_key(str(R), BRANCHES["net"]), lambda e: e.update(state="stuck"))

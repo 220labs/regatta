@@ -7537,15 +7537,7 @@ run_headless() {   # $prompt in $wt — with the start lock held; drops it once 
   # /dev/null); a cut under way defers it, is waited for, and then sends no TERM of its own
   # an end already recorded (dispatch --end) stays
   local hcut=0; [ -f "$state.cut" ] && { hcut=1; rm -f "$state.cut"; }
-  python3 -I -B -c 'import json, os, sys, time
-p, rc_s, hcut_s = sys.argv[1:4]
-s = json.load(open(p))
-if hcut_s == "1":
-    s["cut"] = {"headless": True}
-if not s.get("ended"):
-    s.update(ended=int(time.time()),
-             end_reason=s.get("ending") or ("max lifetime cap" if hcut_s == "1" else "exit " + rc_s))
-t = "%s.%d.tmp" % (p, os.getpid()); json.dump(s, open(t, "w"), indent=1); os.replace(t, p)' "$state" "$rc" "$hcut"
+  python3 "$here/bin/dispatch-rc" headless-exit "$state" "$rc" "$hcut"
   # the checks this session started and left running have nobody to read them (orphan-check-slot, 2026-12-01): the
   # watcher's finish() stops them on the visible road, this on the headless one
   python3 "$here/bin/dispatch-rc" stop-checks "$state" 2>&1 || true
@@ -8153,7 +8145,8 @@ machine() {   # $host, and $shown: the name as the config keys spell it (regatta
 }
 # The runner: written out because screen takes one command line. It strips every CLAUDE* variable
 # a calling session would hand down (a child marker turns transcript saving off — probed
-# 2026-10-04) and the plist's, then becomes claude itself, so the pid it records is claude's.
+# 2026-10-04) and the plist's, then stays as claude's parent to collect its
+# exit status; its /bin/sh child records its own pid and becomes claude, so the pid recorded is claude's.
 # CLAUDE_CONFIG_DIR and CLAUDE_CODE_OAUTH_TOKEN stay: they say which account runs it (bin/account).
 # The prompt goes first: --allowedTools/--disallowedTools take every word after them.
 # The session's name (the owner, 2026-11-01: "easy to follow"): the core's session_name, `<verb>-<topic>`
@@ -8180,14 +8173,19 @@ session_label() {   # TOPIC [probe]
 runner_text() {   # PROMPT DIR SESSION-NAME PIDFILE — with $sid set; claude-host writes claude's pid to PIDFILE.claude
   echo '#!/bin/bash'
   echo 'unset REGATTA_BUILD_AGENT SESSIONPIPE_LAUNCHED_BY DISPATCH_LAUNCHED_BY CODEX_THREAD_ID CODEX_SESSION_ID AGY_SESSION_ID ANTIGRAVITY_CONVERSATION_ID GEMINI_SESSION_ID'
-  printf 'echo $$ $PPID > %q\n' "$4"   # claude (exec'd below) and its SCREEN master
   echo 'for v in $(env | sed -n "s/^\(CLAUDE[A-Z_]*\)=.*/\1/p"); do case $v in CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN) ;; *) unset "$v";; esac; done'
   echo 'unset REGATTA_QUEUE_ACTOR AUTOFINISH_SWEEP DISPATCH_LABEL DISPATCH_QUEUE_JOB DISPATCH_QUEUE_LEASE DISPATCH_QUEUE_SPAWN DISPATCH_LOG DISPATCH_YEAR DISPATCH_LOADED_AT DISPATCH_EVENT_AT DISPATCH_PUT_AT DISPATCH_MERGE_QID DISPATCH_ORIGIN DISPATCH_PIN DISPATCH_HOST_PIN DISPATCH_HOST_PREFER DISPATCH_HOST_PREFER_TYPED DISPATCH_SPAWN_HELD DISPATCH_QUEUE_HERE DISPATCH_NEEDS DISPATCH_SKIPPER DISPATCH_MANAGER DISPATCH_SKIPPER_ACCOUNT DISPATCH_MANAGER_ACCOUNT DISPATCH_SHIP DISPATCH_PLAN DISPATCH_PLAN_SPACE DISPATCH_TASK ASK_ACCOUNT DISPATCH_SKIPPER_HOST DISPATCH_MANAGER_HOST DISPATCH_SKIPPER_TYPED DISPATCH_SKIPPER_SCOPE DISPATCH_SCOPE DISPATCH_REPO DISPATCH_MODE DISPATCH_MERGE_FOR'
   # a vendor build's merge run (run-vendor's merge_run): its checkpoint pushes nothing, whatever the run does, so only
   # the launcher, once it proved the merge, decides what reaches origin (merge-hold-heal round 3)
   [ "$start" = 1 ] && [ -n "${DISPATCH_MERGE_FOR:-}" ] && echo 'export CLAUDE_HOOK_NO_PUSH=1'
   printf 'cd %q || exit 1\n' "$2"
-  printf 'exec env'
+  # Keep a foreground parent to collect the shell's actual status. The child publishes its own pid and
+  # the screen master's pid before exec, retaining the same tty and claude-host pid-file protocol.
+  # sh adds no second BASH_ENV startup; the parent's status capture also survives an inherited errexit.
+  # One group, so bash has parsed the lines after claude before it starts it: this script's path is the topic's, and a
+  # later run writing it in place would otherwise have its text run by this one's bash (traps-portable).
+  echo '{ exit_status=0'
+  printf '/bin/sh -c %q sh "$PPID" %q env' 'echo $$ "$1" > "$2"; shift 2; exec "$@"' "$4"
   local hw; hw=($(hpf_env "$4.claude"))
   # No --remote-control (the owner, 2026-12-05: "I never connect to them that way"): a run is reached by its
   # window, its screen and VS Code's side panel. Until then every OAuth run opened a Remote Control session
@@ -8211,7 +8209,9 @@ runner_text() {   # PROMPT DIR SESSION-NAME PIDFILE — with $sid set; claude-ho
   [ "$(deny_prompting)" = off ] && rsettings='{"remoteControlAtStartup":false}'
   printf ' %q' "${renv[@]}" "${chain[@]}" ${hw[@]+"${hw[@]}"} "${CL[@]}" "$1" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} --model "$model" --effort "$effort" \
     --permission-mode auto -n "$3" --settings "$rsettings" --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}"
-  echo
+  echo ' || exit_status=$?'
+  printf 'printf "%%s\\n" "$exit_status" > %q && mv -f %q %q\n' "$4.exit.tmp" "$4.exit.tmp" "$4.exit"
+  echo 'exit "$exit_status"; }'
 }
 
 rc_screen_fail() {   # WHY — screen failed to start after queue_start_fence; hand back a claimed finish or build cleanly
@@ -8251,7 +8251,7 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   # a probe's screen ends -probe: its session is probe-<topic>, a topic that only ends in -probe keeps it
   if [ -n "${4:-}" ]; then sname=$(session_label "${name%-probe}" probe); else sname=$(session_label "$name"); fi
   runner="$cache/$scr.sh"; pidf="$cache/$scr.$sid.pid"
-  rm -f "$pidf.claude"   # claude-host's answer of an earlier run must not be read as this one's
+  rm -f "$pidf.claude" "$pidf.exit" "$pidf.exit.tmp"   # no evidence from an earlier start
   # a ship_far run's prompt holds another clone's doc whole, and this cache is walled by no confidential scope's fence: the
   # script is this login's alone from its first byte, and gone once the run started (bash keeps reading the open file).
   # runner_mine: cleanup's word that it still stands; every run of the topic shares the name, the next one's included
@@ -8264,7 +8264,7 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   [ -z "${runner_mine:-}" ] || rm -f "$runner_mine"; runner_mine=""
   [ -s "$pidf" ] || { base_back; "$S" -S "$scr" -X quit >/dev/null 2>&1; rc_screen_fail "the run's screen started no claude ($runner$gone); its screen quit"; return 1; }
   read -r cpid spid < "$pidf"
-  cpid=$(pid_of_claude "$cpid" "$pidf.claude")   # the runner exec'd claude-host, whose child is claude
+  cpid=$(pid_of_claude "$cpid" "$pidf.claude")   # the runner's child exec'd claude-host, whose child is claude
   # A run with a caller of its own (--start: bin/autofinish-run's /finish) ends as soon as it is
   # idle, as every run did before 2026-10-06: nobody picks a launch up again, so a warm cache buys
   # nothing, and autofinish-run waits for this watcher to return — an hour of that would hold a
@@ -8278,7 +8278,7 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   local idle_for=""; { [ "$start" = 1 ] || [ "$yolo" = 1 ] || [ "$mode" = dnd ]; } && idle_for=600
   why_probe="${4:-}"; chain_record
   record mode=rc background="$bgeff" branch="$branch" repo="$repo" topic="$topic" session="$sid" ${lresume:+resumed_from="$lresume"} pid="$cpid" proc_start="$(pstart "$cpid")" \
-    started="$(date +%s)" log="$log" screen="$scr" screendir="$SCREENDIR" runner="$runner" \
+    started="$(date +%s)" log="$log" screen="$scr" screendir="$SCREENDIR" runner="$runner" exit_file="$pidf.exit" \
     title="$title" wt="$2" screen_pid="$spid" ${4:+probe=1} ${4:+${acct_label:+probe_login="$acct_label"}} ${idle_for:+idle="$idle_for"} "${crec[@]}" \
     ${CLAUDE_CONFIG_DIR:+config_dir="$CLAUDE_CONFIG_DIR"} ${acct_label:+login="$acct_label"}   # the run's registry: dispatch-rc's registry_dirs; login: the pick's label, the default login's included (the Engine room's row)
   drop_lock
@@ -8297,7 +8297,7 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   # no caffeinate here since 2026-10-06: the watcher holds one only while the session is busy
   # (dispatch-rc's hold_awake), so the warm hour it now waits out does not keep the Mac awake
   python3 "$here/bin/dispatch-rc" watch "$state"; local rc=$?
-  rm -f "$pidf"
+  rm -f "$pidf" "$pidf.exit" "$pidf.exit.tmp"
   return $rc
 }
 

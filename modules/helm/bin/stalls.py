@@ -126,10 +126,10 @@ GUARDED = helmlib.GUARDED
 # autofinished's stop text that means the network, sleep or a login's usage limit, anchored at its start
 # (R4: a WAITING line that quotes an API error must not match); a limit is the login's, and the relaunch
 # picks a login afresh (only the named windows the pick judges: autofinish-run's S4_RE comment). "Not logged in"
-# is a person's (S5, auth-required). The last alternative is autofinish-run's CUT_WORDS: a landing dispatch's lifetime
-# cap cut while still at work, relaunched once (finish-turn-end); its curated tip is the stop's own, as a limit's is.
-NET_RE = re.compile(r"^(?:API Error\b|Your computer went to sleep|.{0,60}\bECONNREFUSED\b|You(?:'|’)ve hit your (?:5-hour |weekly |session )limit\b|Cut at its lifetime cap while still at work\b)")
-CUT_RE = re.compile(r"^Cut at its lifetime cap while still at work\b")
+# is a person's (S5, auth-required). The last alternatives are autofinish-run's CUT_WORDS and QUIT_WORDS:
+# a lifetime cut or unexpected busy quit, relaunched once; its curated tip is the stop's own, as a limit's is.
+NET_RE = re.compile(r"^(?:API Error\b|Your computer went to sleep|.{0,60}\bECONNREFUSED\b|You(?:'|’)ve hit your (?:5-hour |weekly |session )limit\b|Cut at its lifetime cap while still at work\b|Session quit by itself while still at work\b)")
+CUT_RE = re.compile(r"^(?:Cut at its lifetime cap while still at work|Session quit by itself while still at work)\b")
 LOGIN_RE = re.compile(r"Not logged in|/login\b|OAuth token|authentication_error", re.I)
 # any Claude Code usage-limit end, anchored at its start (R4: a WAITING line quoting a limit is no limit stop): a build
 # stop it matches is the owner's S6, live or ended, unless LOGIN_LIMIT_RE names its window: then S1 with `limit: True`, a
@@ -1914,6 +1914,8 @@ def judge_launches(host, live_branches, now, asked=frozenset(), queued=None, que
                 prev = _run_record(wt) if wt else None
                 lim = bool(LIMIT_RE.match(text))
                 cut = bool(CUT_RE.match(text))   # re-put at its waiter's end too, its curated end_tip its own
+                quit_busy = text.startswith("Session quit by itself while still at work")
+                cause = "session quit by itself while still at work" if quit_busy else "cut at the lifetime cap"
                 refused_prev = bool(prev and prev.get("ended") and prev.get("gate") in helmlib._common().REFUSED_GATES)
                 stop_prev = (prev.get("prev_stop") if isinstance(prev.get("prev_stop"), dict) else None) if refused_prev else prev
                 meta_prev = stop_prev or prev
@@ -1950,19 +1952,19 @@ def judge_launches(host, live_branches, now, asked=frozenset(), queued=None, que
                         _hold(held_out, repo.name, branch)
                         continue   # the check the cap cut still runs: a relaunch would run a second beside it
                     if alive:
-                        stalls.append(_stall("S5", host, st, None, "cut at the lifetime cap, its check (pid %s) still running %.1f h on: for the owner"
-                                             % (alive, (now - since) / 3600.0 if since is not None else float("nan")), ev + ["worktree %s" % wt], now, since, **kw))
+                        stalls.append(_stall("S5", host, st, None, "%s, its check (pid %s) still running %.1f h on: for the owner"
+                                             % (cause, alive, (now - since) / 3600.0 if since is not None else float("nan")), ev + ["worktree %s" % wt], now, since, **kw))
                         continue
                     busy = _git_busy(wt) if cut else None
                     if busy:
-                        stalls.append(_stall("S5", host, st, None, "cut at the lifetime cap with a git %s mid-way: for the owner" % busy,
+                        stalls.append(_stall("S5", host, st, None, "%s with a git %s mid-way: for the owner" % (cause, busy),
                                              ev + ["worktree %s" % wt], now, since, **kw))
                         continue
                     if cut and ot != tip:
                         # a cut whose head origin lacks (ahead: its push held back on a ready PR; apart: a rebase not
                         # pushed): `--by chain` would push a half-done head before any hold, or meet "neither holds the
                         # other"; the waiter's re-put leaves it alone too (autofinish-run's limit_reput)
-                        stalls.append(_stall("S5", host, st, None, "cut at the lifetime cap with work origin lacks: for the owner",
+                        stalls.append(_stall("S5", host, st, None, "%s with work origin lacks: for the owner" % cause,
                                              ev + ["worktree %s" % wt], now, since, **kw))
                         continue
                     curated = bool(lim and ran_here and tip and (
@@ -1975,7 +1977,8 @@ def judge_launches(host, live_branches, now, asked=frozenset(), queued=None, que
                             extra["curated"] = True
                         if (stop_prev or {}).get("account"):
                             extra["af_account"] = stop_prev["account"]
-                    stalls.append(_stall("S4", host, st, None, "stopped: the network, sleep, a usage limit or the lifetime cap", ev + ["worktree %s" % wt],
+                    rule = cause if quit_busy else "stopped: the network, sleep, a usage limit or the lifetime cap"
+                    stalls.append(_stall("S4", host, st, None, rule, ev + ["worktree %s" % wt],
                                          now, since, **extra, **kw))
             else:
                 rule = "login" if LOGIN_RE.search(text) else \
@@ -3130,6 +3133,8 @@ def title(s, now):
         what = "ended %s ago, its edits wait" % _ago(s.get("since"), now)
     elif s["class"] == "S1":
         what = "usage limit; its process still live" if s.get("live") and s.get("limit") else what % _ago(s.get("since"), now)
+    elif s["class"] == "S4" and (s.get("rule") or "").startswith("session quit by itself"):
+        what = "launch's session quit by itself while still at work"
     elif s["class"] == "S5" and s.get("key_kind") == "step" and s.get("rule") == "login":
         # a build step's sign-out not put back (signout-midrun-edges d): no launch, no gate; the login named unless guarded
         what = "its login %swas signed out; sign it in" % ("%s " % s["login"] if s.get("login") and not s.get("guarded") else "")

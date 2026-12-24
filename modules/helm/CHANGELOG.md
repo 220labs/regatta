@@ -32,6 +32,7 @@
   held item takes the same shapes. New: `--json` (one object per row: `applied`, `dropped`, `may_pass_next_time`,
   `will_recur`), `--repo` and `--branch`, and `ASK_NO_ADOPT=1`. `tests/test_apply_rows.sh`.
 
+- finish-quit-relaunch (2026-12-24): the board recognizes unexpected busy landing quits and names their cause when their shared cut retry budget is spent; the lander's refusal classifier retains the cap and cause from either output stream before long branch names shorten the displayed refusal.
 - vendor-starved (2026-12-18, landed by merge-vendor-starved): one raised S6 card per positive-weight builder arm drawn
   in 24 hours without a started turn across local and peer records or the queue, with its latest refusal. A fallback is
   demand for its drawn arm. A redraw is demand for the arm it brings in alone: the replaced arm keeps the entry's own

@@ -62,6 +62,7 @@
   the second; room on a host's row, a hand-back and a lost start clear neither. `dispatch --queue` says `on <arm> N
   min without a start`. `wharf-runs/redraw-shut` and `wharf-runs/redraw-busy` are declared for the re-draw of a later
   step: no build moves yet (`tests/redraw_cases.py`).
+- finish-quit-relaunch (2026-12-24): a landing that quits unexpectedly while busy shares the lifetime cut's one relaunch per tip (a person's own quit, exit 0 or after an interrupt, parks as before), reports its own cause, and retains observed shell exit statuses, including when a headless exit races requested-end cleanup.
 - `node-identity-redo` S6 (2026-12-24): with `wharf-runs/neutral-side-refs` on (off by default), a ship's pins and a
   requeue push no host name. Each pin is stored as `{branch: "claude/host/<rest>", key}`, one this clone cannot resolve
   as it was stored, and the clone keeps `{key: branch}` in `claude/ship-picks.json`; a store written before the switch

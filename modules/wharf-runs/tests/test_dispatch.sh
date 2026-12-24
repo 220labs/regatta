@@ -1397,12 +1397,12 @@ has "$T/err" "cannot be told (fails closed)" "  saying why"
 # the fired spawn's own worktree, made above: as git lists it
 WTS=$(git -C "$T/repo" worktree list --porcelain | sed -n 's/^worktree //p' | grep '/spawn$' | head -1)
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$WTS" "finish · spawn" --dry-run > "$T/out" 2>&1; check "$?" "0" "a --start on a reviewed spawn's worktree: judged and let through"
-check "$(python3 -c 'import shlex, sys; line = next((l for l in open(sys.argv[1]) if l.startswith("exec env ")), ""); toks = shlex.split(line); vals = [toks[i + 1] for i, t in enumerate(toks) if t == "--settings" and i + 1 < len(toks)]; print(len(vals), *vals)' "$T/out")" \
+check "$(python3 -c 'import shlex, sys; line = next((l for l in open(sys.argv[1]) if l.startswith(("exec env ", "/bin/sh -c "))), ""); toks = shlex.split(line); vals = [toks[i + 1] for i, t in enumerate(toks) if t == "--settings" and i + 1 < len(toks)]; print(len(vals), *vals)' "$T/out")" \
   '1 {"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}' \
   "  and started with no inward --settings: its one merges Remote Control off and denyInsteadOfPrompting"
 printf 'off\n' > "$(cfg_own wharf-runs/deny-prompting)"
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$WTS" "finish · spawn" --dry-run > "$T/out" 2>&1; check "$?" "0" "  with wharf-runs/deny-prompting off"
-check "$(python3 -c 'import shlex, sys; line = next((l for l in open(sys.argv[1]) if l.startswith("exec env ")), ""); toks = shlex.split(line); vals = [toks[i + 1] for i, t in enumerate(toks) if t == "--settings" and i + 1 < len(toks)]; print(len(vals), *vals)' "$T/out")" \
+check "$(python3 -c 'import shlex, sys; line = next((l for l in open(sys.argv[1]) if l.startswith(("exec env ", "/bin/sh -c "))), ""); toks = shlex.split(line); vals = [toks[i + 1] for i, t in enumerate(toks) if t == "--settings" and i + 1 < len(toks)]; print(len(vals), *vals)' "$T/out")" \
   '1 {"remoteControlAtStartup":false}' "  its one --settings keeps Remote Control off and drops denyInsteadOfPrompting"
 rm -f "$(cfg_own wharf-runs/deny-prompting)"
 (cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$T/wt-stale" "finish · stale" --dry-run > /dev/null 2> "$T/err"); check "$?" "2" "  a --start from inside the node on an unvouched tree: refused"
@@ -2060,6 +2060,7 @@ check "$([ -n "$wclose" ] && [ -n "$squit" ] && [ "$wclose" -lt "$squit" ] && ec
   "  and before the screen quit: once the shell has exited Terminal keeps the window and the close fails (window 16350, 2026-10-05)"
 has "$HOME/rc.log" "would not close" "  a close yabai refuses says a sheet is holding it, and which window"
 check "$(field end_reason)" "idle 11 min" "  the end in the run's state"
+check "$(field process_exit)" "{'status': 0, 'source': 'runner'}" "  an idle end retains the runner exit too"
 "$B/dispatch" --status > "$T/out"
 has "$T/out" "vscode://anthropic.claude-code/open?session=$SID" "--status: the VS Code link"
 has "$T/out" "ended" "  ended"
@@ -2093,8 +2094,98 @@ check "$(wc -c < "$T/open.calls" | tr -d ' ')" "0" "the build Mac: no window"
 [ -n "$CP" ] && kill -TERM "$CP" 2>/dev/null
 wait_run "$RS" "$CP"
 check "$(field end_reason)" "claude exited by itself" "a session that exits is recorded as such"
+check "$(field process_exit)" "{'status': 0, 'source': 'runner'}" "  its foreground runner kept the actual shell exit status"
 check "$([ -f "$LOCK" ] && echo kept || echo gone)" "kept" "  another session's worktree lock is left alone"
 rm -f "$LOCK"
+
+# SIGKILL is safe for a stand-in on macOS (no crash dialog), and its shell wait status stays raw.
+STUB_RUN=busy DISPATCH_HOST=buildbox DISPATCH_LOG="$T/killed.log" "$B/dispatch" $BR --repo "$T/repo" > "$T/killed.out" 2>&1 &
+RS=$!; CP=$(await_stub busy)
+check "$?" "0" "a signal-exit fixture starts"
+[ -n "$CP" ] && kill -KILL "$CP" 2>/dev/null
+wait_run "$RS" "$CP"
+check "$(field process_exit)" "{'status': 137, 'source': 'runner'}" "  the observed 137 is kept, with no inferred signal"
+check "$(field end_reason)" "claude exited by itself" "  exit evidence leaves the reason's protocol intact"
+bash "$B/../tests/test_dispatch_exit.sh"
+check "$?" "0" "  a headless publisher waits for requested-end cleanup before saving its observed status"
+cat > "$T/process-exit.py" <<'PY'
+import importlib.machinery, os, shlex, subprocess, sys, threading, time
+from pathlib import Path
+from unittest.mock import patch
+d = importlib.machinery.SourceFileLoader("rc_process_exit", sys.argv[1]).load_module()
+path = os.path.join(sys.argv[2], "process-exit.status")
+assert d.process_exit({}) is None
+assert d.process_exit({"exit_file": path}) is None  # a missing runner supplied no evidence
+for value in (None, 1, [], "\0"):
+    assert d.process_exit({"exit_file": value}) is None, value
+for value in (b"", b"unfinished", b"-9", b"256", b"0\n23", b"9" * 100, b"\xff\n", b"0" + b" " * 64 + b"23"):
+    open(path, "wb").write(value)
+    assert d.process_exit({"exit_file": path}) is None, value
+for value in (0, 23, 137, 255):
+    open(path, "w").write(str(value) + "\n")
+    assert d.process_exit({"exit_file": path}) == {"status": value, "source": "runner"}
+os.unlink(path)
+def delayed():
+    time.sleep(0.1)
+    with open(path + ".tmp", "w") as f:
+        f.write("23\n")
+    os.replace(path + ".tmp", path)
+writer = threading.Thread(target=delayed)
+writer.start()
+try:
+    assert d.process_exit({"exit_file": path}) == {"status": 23, "source": "runner"}
+finally:
+    writer.join()
+# A request arriving after the last watcher poll still owns the end reason under the record lock.
+record = os.path.join(sys.argv[2], "process-exit-record.json")
+st = {"session": "quit-finish", "last_status": "busy"}
+d.save(record, dict(st, ending="ended by dispatch --end (was busy)"))
+with patch.object(d, "free_lock"), patch.object(d, "ask_guard", return_value=None), patch.object(d, "say"):
+    assert d._finish_once(record, st, "claude exited by itself", None)
+got = d.load(record)
+assert got["end_reason"] == got["ending"] == "ended by dispatch --end (was busy)"
+assert "process_exit" not in got
+# Run the generated foreground wrapper with harmless commands. BASH_ENV is read once,
+# and even a startup hook enabling errexit cannot discard the child's nonzero status.
+statusfile = Path(sys.argv[4])
+assert str(statusfile).endswith(".exit")
+pidfile = Path(str(statusfile)[:-5])
+assert os.path.commonpath((str(pidfile), sys.argv[2])) == sys.argv[2]
+stub = Path(sys.argv[2]) / "claude"
+before_stub = stub.read_bytes()
+before_runner = Path(sys.argv[3]).read_bytes()
+counter = Path(sys.argv[2]) / "startup-count"
+hook = Path(sys.argv[2]) / "startup-env"
+hook.write_text("printf '%s\\n' read >> " + shlex.quote(str(counter)) + "\nset -e\n")
+env = dict(os.environ, BASH_ENV=str(hook))
+for key in ("POSIXLY_CORRECT", "SHELLOPTS"):
+    env.pop(key, None)
+try:
+    for status in (0, 1):
+        stub.write_text("#!/bin/sh\nexit %d\n" % status)
+        counter.unlink(missing_ok=True)
+        result = subprocess.run(["/bin/bash", sys.argv[3]], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == status, result.stderr
+        assert counter.read_text().splitlines() == ["read"]
+        assert statusfile.read_text() == str(status) + "\n"
+    # a later run of the topic writing the script in place while claude runs: none of its text is run by this bash
+    marker = Path(sys.argv[2]) / "runner-overwritten"
+    stub.write_text("#!/bin/sh\nyes %s | head -n 4000 > %s\nexit 7\n" % (
+        shlex.quote(": > " + shlex.quote(str(marker))), shlex.quote(sys.argv[3])))
+    result = subprocess.run(["/bin/bash", sys.argv[3]], env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 7 and statusfile.read_text() == "7\n", result.stderr
+    assert not marker.exists()
+finally:
+    Path(sys.argv[3]).write_bytes(before_runner)
+    stub.write_bytes(before_stub)
+    for evidence in (pidfile, statusfile, Path(str(statusfile) + ".tmp")):
+        evidence.unlink(missing_ok=True)
+print("process exit evidence passed")
+PY
+check "$(python3 "$T/process-exit.py" "$B/dispatch-rc" "$T" "$(field runner)" "$(field exit_file)" 2>&1 | tail -1)" "process exit evidence passed" \
+  "exit evidence: exact statuses, delayed publication, malformed evidence, startup hooks, and a requested-end race"
 
 printf '\t4242.run-repo-demo\t(Detached)\n' > "$T/screen.ls"
 DISPATCH_HOST=buildbox DISPATCH_LOG="$HOME/twice.log" "$B/dispatch" $BR --repo "$T/repo"
@@ -2231,6 +2322,7 @@ has "$T/out" "not pushing claude/merge-x before its end: a vendor build's merge 
 STUB_HANG=1 DISPATCH_MAX_H=0.0005 DISPATCH_LOG="$HOME/maxh2.log" "$B/dispatch" $BR --repo "$T/repo" --headless
 has "$HOME/maxh2.log" "still running after 0.0005 h (DISPATCH_MAX_H)" "  a headless one too"
 has "$T/claude.calls" "TERM -p" "  its claude -p got SIGTERM"
+check "$(field process_exit)" "{'status': 143, 'source': 'wait'}" "  the headless parent keeps its observed wait status"
 grep -qE "push before its end: (pushed|nothing to push: origin has) $BR" "$HOME/maxh2.log"; check "$?" "0" "  its branch pushed before the TERM, the outcome logged"
 # the cut's push under way when the session ends by itself (vendor-flakes' review, round 5): the run's end waits for the
 # push, the push's children keep TERM at its default (a command trap, never `trap '' TERM`), and the cut sends no
@@ -5185,7 +5277,7 @@ has "$T/out" " go --resume $OLD --model" "the visible path takes --resume the sa
 "$B/dispatch" --start go "$T/repo" "finish · vendor-hooks-names" --dry-run > "$T/out" 2>/dev/null
 has "$T/out" "-n finish-vendor-hooks-names " "a landing's session is finish-<topic>, never the run-finish every landing shared"
 hasnt "$T/out" "--remote-control" "  and no Remote Control"
-check "$(python3 -c 'import shlex, sys; line = next((l for l in open(sys.argv[1]) if l.startswith("exec env ")), ""); toks = shlex.split(line); vals = [toks[i + 1] for i, t in enumerate(toks) if t == "--settings" and i + 1 < len(toks)]; print(len(vals), *vals)' "$T/out")" \
+check "$(python3 -c 'import shlex, sys; line = next((l for l in open(sys.argv[1]) if l.startswith(("exec env ", "/bin/sh -c "))), ""); toks = shlex.split(line); vals = [toks[i + 1] for i, t in enumerate(toks) if t == "--settings" and i + 1 < len(toks)]; print(len(vals), *vals)' "$T/out")" \
   '1 {"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}' \
   "  and its dry-run interactive launch carries both --settings keys in one JSON"
 "$B/dispatch" --start go "$T/repo" "principal-council-fences-round-two" --dry-run > "$T/out" 2>/dev/null

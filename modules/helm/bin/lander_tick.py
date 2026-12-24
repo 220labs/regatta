@@ -548,6 +548,18 @@ def raised_stuck(mem, s):
                for ln in mem.by_ident.get(stalls_tick.ident(lander_stall(s, "")), []))
 
 
+def retry_refusal(cmd, rc, text, relaunch=False):
+    """Classify a complete retry refusal before bounding the displayed text, for chain_stuck's reader."""
+    why = "%s refused it (exit %s): %s" % (cmd[0], rc, text[:200])
+    if relaunch and rc in (DEAD_ROAD_RC, STUCK_RC):
+        return {"action": "raise", "road_spent": True, "rc": rc, "cmd": cmd, "why": why + " — raised"}
+    line = {"action": "refused", "tool": cmd[0], "rc": rc, "why": why}
+    if relaunch and CHAIN_CAP_RE.search(text):
+        line["chain_cap"] = "cut" if "of any cause" in text else "chain"
+        line["chain_quit"] = "session quit by itself" in text.lower()
+    return line
+
+
 def chain_stuck(s, line, capped, already, mode_now, write, mem=None):
     """For an S4 stall (an API-error end, today's chain relaunch): when decide() spent its RETRIES on the landing key
     (CAPPED), the chain relaunch answered `chain_refusal`'s cap text, or this Mac's store already reads the key stuck
@@ -555,7 +567,8 @@ def chain_stuck(s, line, capped, already, mode_now, write, mem=None):
     and the lander's key is raised `stuck` instead (set by `lander stuck` once, armed) — never a raise on the landing
     key. None otherwise; else (the landing line, the lander stall, its line)."""
     why = str(line.get("why") or "")
-    text_cap = line.get("action") == "refused" and bool(CHAIN_CAP_RE.search(why))
+    text_cap = line.get("action") == "refused" and (line.get("chain_cap") in ("cut", "chain")
+                                                  or bool(CHAIN_CAP_RE.search(why)))
     road_spent = line.get("road_spent") and line.get("rc") in (DEAD_ROAD_RC, STUCK_RC)
     if road_spent and line.get("rc") == DEAD_ROAD_RC:
         ls = lander_stall(s, "the limit road can never hold here (DEAD_ROAD_RC) — the owner's")
@@ -578,11 +591,14 @@ def chain_stuck(s, line, capped, already, mode_now, write, mem=None):
             landing.update(would="wait", why=note)
         else:
             landing.update(action="wait", why=note)
-    cut_cap = text_cap and "of any cause" in why
+    cut_cap = text_cap and (line.get("chain_cap") == "cut" or "of any cause" in why)
     rule = "stuck: the %s relaunches are spent on this tip (%s)" % (
         "usage-limit road's" if road_spent else "lifetime-cap cut's" if cut_cap else "API-error end's",
         "CUT_RELAUNCHES" if cut_cap else "CHAIN_RELAUNCHES" if text_cap else "the tick's RETRIES" if capped
         else "the store reads it stuck")
+    if line.get("chain_quit") or "session quit by itself" in (why + " " + str(s.get("rule") or "")).lower():
+        rule = ("stuck: the session quit by itself while still at work; its relaunches are spent on this tip (%s)"
+                % ("CUT_RELAUNCHES" if cut_cap else "the tick's RETRIES" if capped else "the store reads it stuck"))
     ls = lander_stall(s, rule, lander_state="stuck")
     lline = {"action": "raise", "lander": "stuck", "why": rule}
     if st_rc is not None:

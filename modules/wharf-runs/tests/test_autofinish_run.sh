@@ -1322,7 +1322,7 @@ cp "$STATE" "$T/state.before"
 af --dry > "$T/out" 2>&1; check "$?" "0" "--dry exits 0"
 has "$T/out" "would write $STATE" "  names the state it would write"
 has "$T/out" "would write $LOCK: session" "  and the lock"
-has "$T/out" "exec env REGATTA_UNATTENDED=dispatch CLAUDE_UNATTENDED=dispatch" "  dispatch's dry run: the runner's exec line, the marker under both names (vendor-fence)"
+has "$T/out" "env REGATTA_UNATTENDED=dispatch CLAUDE_UNATTENDED=dispatch" "  dispatch's dry run: the runner command carries the marker under both names (vendor-fence)"
 has "$T/out" "-n finish-demo " "  with the whole claude command line"
 check "$(wc -c < "$T/claude.calls" | tr -d ' ')" "0" "  starts nothing"
 check "$(cmp -s "$STATE" "$T/state.before" && echo same || echo changed)" "same" "  writes no state"
@@ -1612,6 +1612,43 @@ check "$(field tip)/$(field by)/$(field gate)" "$CTIP/chain/no-landing" "    and
 has "$T/api.log" "this tip was relaunched before: nothing retries it" "    its comment says no relaunch follows"
 af --dry --by chain > "$T/out" 2>&1; check "$?" "3" "  a second relaunch of a cut is refused: once per tip, never a loop"
 has "$T/out" "a cut is relaunched only on a tip not relaunched before" "    saying why"
+echo "  a session quitting mid-work gets the same one relaunch, with its own words"
+next_tip "chain: an unexpected busy quit"; QTIP=$(git -C "$W" rev-parse HEAD); rm -f "$CHAINF"; : > "$T/api.log"
+for by in sweep chain; do
+  STUB_RUN=working STUB_REPLY="$T/progress.txt" af --rule D --by "$by" > "$T/out" 2>&1
+  check "$?" "0" "  the $by run starts"
+  CP=$(stub_pid)
+  sid=$(field session)
+  for _ in $(seq 1 150); do
+    grep -qs '"last_status": "busy"' "$LOGS"/run-seed-runs/*."${sid:0:8}".json && break
+    sleep 0.2
+  done
+  [ -n "$CP" ] && kill -KILL "$CP" 2>/dev/null   # a crash: the stub's own TERM trap exits 0, a person's quit (below)
+  ended
+  check "$(field tip)/$(field gate)" "$QTIP/no-landing" "    its unexpected quit stops on the same tip"
+  check "$(tail -1 "$CD/claude/autofinished" | cut -d' ' -f4-)" \
+    "no-landing Session quit by itself while still at work (claude exited by itself)" "    the record says quit, without a lifetime cap"
+done
+has "$T/api.log" "The session quit by itself while still at work" "  the PR comment says how it stopped"
+hasnt "$T/api.log" "lifetime cap" "    no lifetime-cap claim in either comment"
+has "$T/api.log" "this tip was relaunched before: nothing retries it" "  the second quit parks"
+af --dry --by chain > "$T/out" 2>&1; check "$?" "3" "  a second quit cannot buy another relaunch"
+has "$T/out" "session quit by itself while still at work with 1 chain relaunch" "    the refusal names the quit and the shared count"
+next_tip "chain: a person's own quit"; PTIP=$(git -C "$W" rev-parse HEAD); rm -f "$CHAINF"
+STUB_RUN=working STUB_REPLY="$T/progress.txt" af --rule D --by sweep > "$T/out" 2>&1
+check "$?" "0" "  a run a person will quit starts"
+CP=$(stub_pid); sid=$(field session)
+for _ in $(seq 1 150); do
+  grep -qs '"last_status": "busy"' "$LOGS"/run-seed-runs/*."${sid:0:8}".json && break
+  sleep 0.2
+done
+[ -n "$CP" ] && kill -TERM "$CP" 2>/dev/null   # the stub exits 0, as claude does on /exit
+ended
+check "$(field tip)/$(field gate)" "$PTIP/no-landing" "    its quit, exit 0 while busy, stops on its tip"
+check "$(tail -1 "$CD/claude/autofinished" | cut -d' ' -f4- | cut -c1-10)" "no-landing" "    its line is a plain stop's"
+check "$(tail -1 "$CD/claude/autofinished" | grep -c "quit by itself")" "0" "    and is recorded as no unexpected quit"
+af --dry --by chain > "$T/out" 2>&1; check "$?" "3" "    so the chain never relaunches it"
+has "$T/out" "no chain relaunch" "    the refusal says it is no such stop"
 printf "You've hit your 5-hour limit · resets 9:20pm (America/Los_Angeles)\n" > "$T/cut-limit.txt"
 next_tip "chain: a cut on a limit's turn"; rm -f "$CHAINF"
 STUB_RUN=working DISPATCH_FINISH_MAX_H=0.002 STUB_REPLY="$T/cut-limit.txt" af --rule D --by sweep > /dev/null 2>&1; ended
@@ -1744,6 +1781,64 @@ for txt in ("Two open items.\n\nSAM, THIS SESSION IS WAITING FOR YOU — two ope
 assert af.cut_reason({"end_reason": "idle 61 min"}, "Still polling.") is None
 assert af.cut_reason(dict(R, cut={"limit": "You've hit your 5-hour limit"}), "Still polling.") is None
 assert af.S4_RE.match(af.CUT_WORDS) and af.CUT_RE.match(af.CUT_WORDS)
+# A spontaneous quit needs an observed busy status, no requested ending, and the cap's same exclusions.
+Q = {"end_reason": "claude exited by itself", "last_status": "busy"}
+assert af.cut_reason(Q, "Still polling.") == Q["end_reason"]
+assert af.cut_reason(Q, "The OAuth token cases.\nStill polling.")
+for status in (None, "idle", "waiting", "no record"):
+    assert af.cut_reason(dict(Q, last_status=status), "Still polling.") is None, status
+assert af.cut_reason(dict(Q, ending="ended by dispatch --end"), "Still polling.") is None
+# a person's own quit exits 0 (/exit, Ctrl-D twice) and parks; a crash, a signal or an unrecorded status is unexpected
+assert af.cut_reason(dict(Q, process_exit={"status": 0, "source": "runner"}), "Still polling.") is None
+for status in (1, 129, 137, 143):
+    assert af.cut_reason(dict(Q, process_exit={"status": status, "source": "runner"}), "Still polling.") == Q["end_reason"], status
+assert af.cut_reason(dict(Q, end_reason="ended by dispatch --end (was busy)"), "Still polling.") is None
+for txt in ("API Error: 500", "Your computer went to sleep", "ECONNREFUSED at the API",
+            "You've hit your weekly limit", "You've hit your Opus limit", "You've hit your limit",
+            "Progress.\nYou've hit your session limit", "Not logged in · Please run /login",
+            "SAM, THIS SESSION IS WAITING FOR YOU — answer needed",
+            "⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — CI"):
+    assert af.cut_reason(Q, txt) is None, txt
+QUIT = "no-landing " + af.QUIT_WORDS + " (claude exited by itself)"
+assert go(t.tip, stop=QUIT) and tail(calls[0]) == ["--by", "chain", "--rule", "D"], calls
+assert go("0" * 40, stop=QUIT) is None and not calls
+with patch.object(af, "last_stop", return_value=QUIT), patch.object(af, "chain_spent", return_value=[]):
+    assert af.chain_refusal(t, dict(done, tip=t.tip)) is None
+with patch.object(af, "last_stop", return_value=QUIT), patch.object(af, "chain_spent", return_value=["prior-network"]):
+    assert "1 chain relaunch" in af.chain_refusal(t, dict(done, tip=t.tip))
+# Both kinds spend the same budget, including the claim already counted at enqueue.
+with patch.object(af, "last_stop", return_value=CUT), patch.object(af, "chain_spent", return_value=["prior-quit"]):
+    assert af.chain_refusal(t, dict(done, tip=t.tip))
+    assert af.chain_refusal(t, dict(done, tip=t.tip), claimed=True) is None
+with patch.object(af, "run_record", return_value=("p", Q)), patch.object(af, "last_reply", return_value="Still polling."):
+    outcome, pr, gate, lines = af.read_outcome(t, sid, 0)
+    assert (outcome, gate) == ("stopped", "no-landing") and lines[0].startswith(af.QUIT_WORDS), lines
+# Ctrl-C, then out: the transcript's last user row says a person stopped it; one they answered since is no quit's
+import json, os, tempfile
+def user_row(content, **kw):
+    return json.dumps(dict({"type": "user", "message": {"role": "user", "content": content}}, **kw)) + "\n"
+STOPPED = user_row([{"type": "text", "text": "[Request interrupted by user for tool use]"}])
+RESULT = user_row([{"type": "tool_result", "tool_use_id": "t1", "content": "[Request interrupted by user] quoted"}])
+fd, rows = tempfile.mkstemp()
+os.close(fd)
+try:
+    for text, asked in ((STOPPED, True), (user_row("[Request interrupted by user]"), True), (RESULT, False),
+                        (STOPPED + user_row("go on"), False), (user_row("go on") + STOPPED + user_row("x", isMeta=True), True),
+                        (user_row("go on") + user_row("[Request interrupted by user]", isSidechain=True), False), ("{torn\n", False)):
+        with open(rows, "w") as f:
+            f.write(text)
+        with patch.object(af, "transcript", return_value=rows), patch.object(af, "run_record", return_value=("p", Q)), \
+                patch.object(af, "last_reply", return_value="Still polling."):
+            assert af.interrupted(sid) is asked, text
+            assert af.read_outcome(t, sid, 0)[3][0].startswith(af.QUIT_WORDS) is not asked, text
+finally:
+    os.unlink(rows)
+with patch.object(af, "transcript", return_value=None):
+    assert af.interrupted(sid) is False
+with patch.object(af, "chain_spent", return_value=[]), patch.object(af, "relaunch_gate_off", return_value=None), \
+        patch.object(af, "git", return_value=t.tip):
+    line = af.cut_retry_line(t, st, af.QUIT_WORDS)
+    assert "quit by itself" in line and "relaunched once" in line and "lifetime" not in line, line
 # the comment says what comes next
 head = t.tip
 with patch.object(af, "chain_spent", return_value=["s1"]):
