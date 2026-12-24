@@ -751,6 +751,12 @@ def agybuild_mod() -> Any:
     return agybuild
 
 
+def vendorlib_mod() -> Any:
+    agybuild_mod()   # puts this folder on the path
+    import vendorlib
+    return vendorlib
+
+
 def agy_here():
     """The agy this host would run, or None: none installed (harness_adapters/agy.py's exe()), or one the builder would
     refuse before any login is asked — on Linux a uid outside the builder's wall (agybuild.builder_wall),
@@ -15960,7 +15966,7 @@ CAPACITY_RE = re.compile(r"(week \d|5h \d|cooling down until|locked by)")
 ADMIT_DROP = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ACCOUNT_OVERDRAW_PICK", "REGATTA_FINISH_PICK_FD")
 ADMIT_BUDGET = 15   # s: one cached pick, as login_here's read
 ADMIT_LIVE_BUDGET = 120   # s: the hour's live pick, whose rows each may probe; each row's answer is cached as it lands
-ADMIT_ASK_S = 60   # s: a pass's asks of its held agy builds' branches, all together (admission_branches)
+ADMIT_ASK_S = 60   # s: a pass's asks of its held vendor builds' branches, all together (admission_branches)
 # under cache(): one file per entry, its mtime the last ask of its branch, its text ADMIT_WORD from an ask that found a
 # word for the fire until a claim takes the entry
 ADMIT_ASKED_KEY = "branch-asked"
@@ -15981,7 +15987,7 @@ _ADMIT_KEYS = {}
 _ADMIT_DUE = []
 _ADMIT_ROOM = set()
 _ADMIT_SLOW = []   # a cached pick timed out this pass: no later ask waits on the tool again
-_ADMIT_ASKS = {}   # qid -> each agy build this pass held, whose branch admission_branches asks
+_ADMIT_ASKS = {}   # qid -> each vendor build this pass held, whose branch admission_branches asks
 _ADMIT_CLEAR = {}   # qid -> the mark whose word let this pass judge it free (branch_word): ended once claimed
 _ADMIT_PASSED = {}   # qid -> _claim's candidate this pass held: what admission_release lets go of
 
@@ -16016,35 +16022,38 @@ def yard_road():
     return p.returncode == 0 and p.stdout.strip() == "yard"
 
 
-AGY_BUILD = "antigravity build"   # the purpose of an agy build's walk (admission_ask), in the words of its hold
+# the purpose of a vendor build's walk (admission_ask), in the words of its hold
+AGY_BUILD = "antigravity build"
+CODEX_BUILD = "codex build"
+VENDOR_BUILDS = {"antigravity": AGY_BUILD, "codex": CODEX_BUILD}
 
 
 def accounts_file() -> Path:
     return Path(os.environ.get("ACCOUNTS_FILE") or common.CONFIG / "lighthouse" / "accounts.json")
 
 
-def agy_walk_here() -> bool:
-    """True on a builder row, whose agy fire walks the builder's own homes (agybuild.identity): make's receipt, and no
-    accounts registry, which the fire would ask instead."""
+def builder_walk_here() -> bool:
+    """True on a builder row, whose vendor fire goes by the builder's own homes (agybuild.identity, vendorlib's
+    codex_limits): make's receipt, and no accounts registry, which the fire would ask instead."""
     return os.path.lexists(common.CONFIG / "wharf-runs/builder-source") and not accounts_file().is_file()
 
 
 def admission_ask(e):
     """(repo, purpose, overdraw, bound, chrome, skip) of the fire's own walk for E, or None where the claim asks nothing first: a
-    codex arm, or an agy one off a builder row (its fire judges a home of its own, which no `account pick` here answers
-    for: a spent plan still claims, and settles as a wait that skips this host an hour; an agy build on a builder row,
-    drawn or typed, asks AGY_BUILD of that walk, agybuild's builder_room, one at any priority, bar under the owner's
-    draw-override `claude`, where its fire on a spent plan turns it to Claude at once, a landing review round's alone
-    claiming and waiting as before), a login the fire takes by name (`--login-pin`, `--force`, a
+    vendor arm off a builder row (its fire judges a home of its own, which no `account pick` here answers
+    for: a spent plan still claims, and settles as a wait that skips this host an hour; a vendor build on a builder row,
+    drawn or typed, asks its VENDOR_BUILDS purpose of that home, one at any priority, bar under the owner's
+    draw-override `claude`, where a fire whose pre-flight fails turns it to Claude at once, an agy build's on a spent
+    plan among them: a landing review round's, and a codex build's on a spent plan, claim and wait as before), a login the fire takes by name (`--login-pin`, `--force`, a
     finish's carried login: `account limits` judges it at fire time), a vendor build's handed landing on a yard host (it lands
     with no session, so no login; a yard that declines picks one at the start), or an entry no reader can judge."""
     args = e.get("args") if isinstance(e.get("args"), list) else []
     fin = e.get("kind") == FINISH
     cli = "claude" if fin else entry_provider(e)
     if cli != "claude":
-        if cli != "antigravity" or not isinstance(e.get("repo"), str) or not agy_walk_here() or coin_mod().claude_override():
+        if cli not in VENDOR_BUILDS or not isinstance(e.get("repo"), str) or not builder_walk_here() or coin_mod().claude_override():
             return None
-        return (str(repo_path(e["repo"])), AGY_BUILD, False, False, False, ())
+        return (str(repo_path(e["repo"])), VENDOR_BUILDS[cli], False, False, False, ())
     if any(f == "--force" for f, _ in arg_items(args)) or (fin and _as_dict(e.get("finish")).get("login")):
         return None
     if fin and "build_record" in e and _as_dict(e.get("finish")).get("by") == "handed" and yard_road():
@@ -16082,9 +16091,12 @@ def login_pick(repo, purpose, overdraw, bound, chrome=False, skip=(), live=False
     there, so it passes here; `--no-notes`: an answer that may start nothing writes none of the walk's, lift's or lend's
     drain.jsonl rows (the fire's own pick does), only that a login's own work was starved, which a hold keeps from the
     fire. A cached pick that times out answers for the rest of the pass: a hung tool costs one budget, not one an ask.
-    An agy build's walk (AGY_BUILD) has no `account pick`: agybuild answers in this process, in the same shape."""
-    if purpose == AGY_BUILD:
+    A vendor build's walk (VENDOR_BUILDS) has no `account pick`: agybuild, or vendorlib for codex, answers in this
+    process, in the same shape."""
+    if purpose in VENDOR_BUILDS.values():
         try:
+            if purpose == CODEX_BUILD:
+                return vendorlib_mod().codex_room(live=live)
             agy = agybuild_mod()
             got = agy.builder_room(repo, live=live, budget=ADMIT_LIVE_BUDGET)
             if got and got[0] == 3:
@@ -16322,7 +16334,7 @@ def arm_stopped(e):
 
 
 def fire_first(qid, e):
-    """True where an agy build's fire has something to do before it asks a login's limits, so a spent plan holds it back
+    """True where a vendor build's fire has something to do before it asks a login's limits, so a spent plan holds it back
     from nothing: a branch no vendor turn may read by its name (it turns to Claude), a stopped arm, a branch's word. Left
     out, so refused only once the plan has room: what the vendor fence says of the tree or the repo (a tracked .codex/ or
     .gemini/ path, a public repo) and a brief turned principal since its put."""
@@ -16330,7 +16342,7 @@ def fire_first(qid, e):
 
 
 def branch_word(qid, e):
-    """True where the last ask of an agy build's branch found a word for its fire (admission_branches). Kept on disk, so
+    """True where the last ask of a vendor build's branch found a word for its fire (admission_branches). Kept on disk, so
     a pass that asks nothing, or one after the pass that found it filled its slots, gives E the next slot by its rank."""
     mark = branch_mark(qid, e)
     try:
@@ -16343,7 +16355,7 @@ def branch_word(qid, e):
 
 
 def branch_asks(e, end):
-    """True where an agy build's fire has a word on E's own branch that no spent plan may hide (run-vendor asks it before
+    """True where a vendor build's fire has a word on E's own branch that no spent plan may hide (run-vendor asks it before
     the login's limits, dispatch's stored_vendor before that): an answer in the
     store (one marked taken too, which the fire writes again where its run ended without applying it), a Redesign? or Cap
     park question only the owner or a Claude run acts on. The fire then parks the entry on its ask or turns it to Claude.
@@ -16369,7 +16381,7 @@ def branch_asks(e, end):
 
 
 def admission_branches():
-    """True when a branch of an agy build this pass held has a word for its fire (branch_asks): that entry's hold ends and
+    """True when a branch of a vendor build this pass held has a word for its fire (branch_asks): that entry's hold ends and
     claim() judges the pass again, as does each pass after until a claim takes the entry (branch_word). Beside
     admission_refresh, never inside the pass: a claim somebody waits on asks nothing, so its entries stay held for the
     sweep or the poll. Each branch is asked once a SKIP, the one asked longest ago first and all of them within
@@ -16432,13 +16444,13 @@ def admission_hold(qid, e, h, store=None):
     hand-back, no attempt), its cause kept for this pass's line; else None. Not for an entry the claim would drop for
     good (claim_refusal's final word, judged only where a hold would stand, and once while it stands, as a scope's
     shared store fetches for it): it is claimed and dropped as before, its
-    card at once; nor for an agy build whose fire has something to do before it asks a login (fire_first). Never raises: an ask that fails claims as before."""
+    card at once; nor for a vendor build whose fire has something to do before it asks a login (fire_first). Never raises: an ask that fails claims as before."""
     try:
         was = _ADMIT_KEYS.get(qid)   # this pass's first look, on a re-run
         _ADMIT_KEYS[qid] = None
         ask = admission_ask(e)
         w = admission_wait(e, h) if ask and ask not in _ADMIT_ROOM else None
-        if not w or (ask[1] == AGY_BUILD and fire_first(qid, e)):
+        if not w or (ask[1] in VENDOR_BUILDS.values() and fire_first(qid, e)):
             return None
         if e.get("kind") != FINISH:
             if not was:
@@ -16453,7 +16465,7 @@ def admission_hold(qid, e, h, store=None):
         return None
     if due <= t:
         _ADMIT_DUE.append((ask, cause))
-    if purpose == AGY_BUILD:
+    if purpose in VENDOR_BUILDS.values():
         _ADMIT_ASKS[qid] = e
     _ADMIT_KEYS[qid] = dict(admission_words(qid, purpose, cause, rows, lift), ask=ask, until=hold_until(due, lift, t),
                             repo=e["repo"], host=e.get("host"), id=e.get("id"))   # login_holds asks the fence of them again
@@ -16550,7 +16562,7 @@ def lift_said(lift):
 def capacity_why(cause, held):
     """The words of CAUSE's capacity hold HELD: the purpose, each row's refusal, the lift."""
     return "no login here has room for %s now (%s) — %s" % (
-        {"finish": "a landing", AGY_BUILD: "an " + AGY_BUILD}.get(held["purpose"], "a build"),
+        {"finish": "a landing", AGY_BUILD: "an " + AGY_BUILD, CODEX_BUILD: "a " + CODEX_BUILD}.get(held["purpose"], "a build"),
         "; ".join("%s: %s" % (lbl, w) for lbl, w in held["skipped"])[:400], lift_said(held["lift"]))
 
 

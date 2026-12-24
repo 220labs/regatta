@@ -3657,7 +3657,7 @@ class VendorEndTests(unittest.TestCase):
                   "a": SimpleNamespace(cli="codex", model="fixture", effort="high", origin=""), "wt": root,
                   "checkpoints": SimpleNamespace(during_turn=contextlib.nullcontext), "time": time,
                   "subprocess": subprocess, "deadline": time.monotonic() + 60, "remaining": lambda: 60,
-                  "home": None, "usage": None, "thread": None, "free": False}
+                  "home": None, "usage": None, "thread": None, "free": False, "first_ask": lambda: True}
             for node in callbacks:
                 exec(textwrap.dedent(ast.get_source_segment(source, node)), ns)
             exec(textwrap.dedent(ast.get_source_segment(source, model_turn)), ns)
@@ -5640,6 +5640,41 @@ sys.exit(m.main())
         for said in ("Disk quota exceeded", "insufficient_quota", "RESOURCE_EXHAUSTED: Quota exceeded for model",
                      "429 Too Many Requests"):
             self.assertIsNone(v.limit_words(said), "a disk, a billing account or a per-minute rate is no spent plan: " + said)
+
+    def test_a_spent_codex_plan_waits_before_the_first_turn_alone(self):
+        # queue-root-cause S39: the fire asks the claim's reader before its first turn (exit 4: dispatch hands the build
+        # back for the hour, no turn spent). The turns after it are the server's to stop: a build in hand is not cut
+        launcher = v.common.load_source("vendor_fixture_first_turn", B / "run-vendor")
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=90)
+        with patch.object(v, "codex_limits", return_value=("locked by Codex (seven_day); resets ?", None)):
+            self.assertEqual(launcher.run(args), 4)
+        s = self.state()
+        self.assertEqual((s["outcome"], s["turns"], s["limit"]), ("limit", 0, "codex login: locked by Codex (seven_day); resets ?"))
+        self.assertFalse(self.audit.exists(), "no turn")
+        with patch.object(v, "codex_limits", return_value=None) as asked:
+            self.assertEqual(launcher.run(args), 0)
+        self.assertEqual((self.state()["outcome"], self.state()["turns"], asked.call_count), ("clean", 2, 1))
+
+    def test_a_codex_landing_round_asks_its_plan_before_its_review_alone(self):
+        # its first turn is a review: a spent plan waits before it, and one that nears a ceiling meanwhile keeps its fix turn
+        (self.wt / "f.py").write_text("other builder's change\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "builder work").returncode, 0)
+        tip = v.git(self.wt, "rev-parse", "HEAD")
+        self.brief.write_text("# build\n\n## Fix round 2026-12-18\n\nReview: landing codex %s\n\nReview the whole diff.\n" % tip)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "Review: landing round").returncode, 0)
+        launcher = v.common.load_source("vendor_fixture_landing_ask", B / "run-vendor")
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=90)
+        spent = ("locked by Codex (seven_day); resets ?", None)
+        with patch.object(v, "codex_limits", return_value=spent):
+            self.assertEqual(launcher.run(args), 4)
+        self.assertEqual((self.state()["outcome"], self.audit.exists()), ("limit", False), "no review turn")
+        with patch.object(v, "codex_limits", side_effect=[("", None), spent, spent]) as asked, \
+                patch.dict(os.environ, FIND_UNTIL_NARROW="1"):
+            launcher.run(args)
+        self.assertEqual((asked.call_count, self.state()["outcome"]), (1, "clean"), self.state().get("end_reason"))
+        self.assertGreater(self.state()["turns"], 0, "its fix turn ran")
 
     def reviewer_preflight_end(self, why):
         launcher = v.common.load_source("vendor_fixture_reviewer_preflight", B / "run-vendor")
@@ -16857,7 +16892,7 @@ class AntigravityTests(unittest.TestCase):
 
     def test_a_host_not_ready_stop_mid_build_ends_limit_with_its_own_code(self):
         # the launcher's end for HostNotReady beside OwnerUnsure's: outcome `limit`, class `wait`, never `held`. Here,
-        # not in the Codex cases: limits_gate is an agy build's own step, so a Codex build never reaches the patch
+        # not in the Codex cases: a Codex build asks limits_gate about its own plan alone, never a reviewer
         with patch.object(v, 'limits_gate', side_effect=v.HostNotReady("declared antigravity reviewer not ready on this host: x")):
             r = self.launch()
         s = json.loads(self.record.read_text())

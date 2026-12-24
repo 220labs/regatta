@@ -13,6 +13,16 @@
   ask, and one more fetch in the stores' pass where that earlier mark ran out meanwhile; on a nearly full disk each ask
   may also make room and fetch again. Each failed ask is said (`ask` 1 or 2), and its breaker stays owed. A Mac that
   went into a DarkWake since the first ask probes nothing.
+- queue-root-cause S39 (2026-12-24): on a builder row the claim asks for room before it takes a Codex build too, drawn or
+  typed, with S38's holds as they are. It reads the last reading of the builder's one Codex home, whatever its age
+  (`vendorlib.codex_room`); the hold's live read, at the first hold and once an hour, is `account`'s `probe_codex`. The
+  build is held only where that reading says spent: the week or the 5-hour window at 100 %, a limit the server says is
+  reached, or a ceiling the host's own limits set. A home whose probe never answered claims as before, and a spent
+  reading that names no reset holds for two hours. `run-vendor` asks the same reader before a Codex build's first turn
+  (`limits_gate`), a landing round's review and a start merge's turn among them, so a spent plan is a wait there and no
+  failed turn; later turns are the server's to stop. A reading older than the home's sign-in file is none, and a full
+  5-hour window ends its hold at its own reset, though the server's "limit reached" locks the week with it. The host's
+  `takes` drops `codex` while a hold stands. Under draw-override `claude` a Codex build claims as before.
 - queue-root-cause S36 (2026-12-24, D3-B): a build whose drawn vendor arm does not start it is drawn again among the arms
   with room. Past `wharf-runs/redraw-shut` (30 min with the arm's breakers open) or `wharf-runs/redraw-busy` (2 h without
   a start) the dispatch host's sweep moves it, by the odds of its brief, to an arm some host says it would start a

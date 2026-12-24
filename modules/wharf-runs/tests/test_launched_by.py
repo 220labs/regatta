@@ -1400,7 +1400,7 @@ class LaunchTests(unittest.TestCase):
                     os=os, sys=sys, time=time, contextlib=contextlib, Path=Path, re=re, subprocess=fake_subprocess,
                     v=vendor, a=SimpleNamespace(cli=cli, model="test", effort="high", origin=""),
                     state=state, state_lock=threading.Lock(), env={}, save_state=Mock(), turn_began=Mock(),
-                    merge_owner=owner, wt=root, gd=root / "git", branch="branch", main="main", record=root / "record",
+                    merge_owner=owner, first_ask=lambda: True, wt=root, gd=root / "git", branch="branch", main="main", record=root / "record",
                     dispatch_mode="default", remaining=lambda: 1000, merge_mode=lambda *a: "default",
                     merge_left=lambda *a: None, git_id=Mock(side_effect=RuntimeError("conflict")),
                     unmerged=lambda *a: ["f"], planmerge=SimpleNamespace(settle=lambda *a: False),

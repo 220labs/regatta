@@ -3562,6 +3562,13 @@ def run(a):
                        for role, e in (review.get("efforts") or {}).items() if e["planned"] != e["run"]]
             return ["efforts: " + " / ".join(lowered)] if lowered else []
 
+        plan_asked: "list[bool]" = []   # this fire's own, never the record's: a later fire may take that up
+
+        def first_ask() -> bool:
+            """True once a fire: at its first turn, whichever kind it is, a build's, a merge's or a landing round's review."""
+            plan_asked.append(True)
+            return len(plan_asked) == 1
+
         def model_turn(prompt):
             if free and buildend.tokens(state["cost"]) > ceiling:
                 # before a turn, never after one: a finished turn's result and edits still count
@@ -3569,7 +3576,7 @@ def run(a):
                                    % ("{:,}".format(buildend.tokens(state["cost"])), "{:,}".format(ceiling)))
             if not state["conversation"]:
                 prompt = v.role_prompt({"site": "vendor.build", "fallback": "other"}, prompt)
-            ident = v.limits_gate(a.cli, wt)
+            ident = v.limits_gate(a.cli, wt, first_ask())
             state["turns"] += 1
             with checkpoints.during_turn():
                 try:
@@ -3853,7 +3860,7 @@ def run(a):
             merge, its cost the build's, its conversation its own (never one the build resumes), and no build turn of
             the arm's (`turns` counts those: a hold at the start merge stays a hold before any turn). STARTED is told
             once the model has the merge: a refusal before that spends no merge run. SPAWNED is told at its CLI's pid."""
-            ident = v.limits_gate(a.cli, wt)
+            ident = v.limits_gate(a.cli, wt, first_ask())
             state["merge_turns"] = (state.get("merge_turns") or 0) + 1
             save_state()
             try:
@@ -4543,6 +4550,8 @@ def run(a):
                       "for %s)" % (landing[0], landing[1][:12]))
                 if recovered:
                     print("== " + recovered, flush=True)
+                if a.cli == "codex":   # its first turn is the review, whose pre-flight judges an agy login's limits alone
+                    v.limits_gate(a.cli, wt, first_ask())
             else:
                 refused = build_turn(prompt)
             # a claims-only launcher commit is no work of the build's (commit_claims, built_since)

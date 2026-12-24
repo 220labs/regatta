@@ -77,6 +77,28 @@ if not os.path.exists("quota.json"):
 print(open("quota.json").read())
 '''
 
+# a builder's codex: `app-server` answers rateLimits/read from limits.json in its CODEX_HOME, or says it is signed out
+CODEX_STUB = r'''#!/usr/bin/env python3
+import json, os, sys
+if sys.argv[1:] != ["app-server", "--disable", "plugins"]:
+    sys.exit("usage: codex")
+home = os.environ["CODEX_HOME"]
+with open(os.environ["CODEX_CALLS"], "a") as f:
+    f.write(home + "\n")
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("method") == "account/rateLimits/read":
+        try:
+            out = {"result": json.load(open(os.path.join(home, "limits.json")))}
+        except OSError:
+            out = {"error": {"code": -32600, "message": "codex account authentication required"}}
+    elif "id" in m:
+        out = {"result": {}}
+    else:
+        continue
+    print(json.dumps(dict(out, id=m["id"])), flush=True)
+'''
+
 
 class Admission(unittest.TestCase):
     @classmethod
@@ -1031,15 +1053,18 @@ class Admission(unittest.TestCase):
         self.cached(self.builder()["a"], 99)
         self.assertEqual(q.admission_ask(e)[1], q.AGY_BUILD)
         self.assertEqual(q.admission_ask(dict(e, priority="low")), q.admission_ask(e), "one walk at any priority")
-        self.assertIsNone(q.admission_ask(self.entry(args=["--harness", "codex"])), "codex: S39's")
+        codex = self.entry(args=["--harness", "codex"])
+        self.assertEqual(q.admission_ask(codex)[1], q.CODEX_BUILD)
         self.assertIsNone(q.admission_ask(dict(e, repo=None)))
         config = Path(self.scratch.name) / "config"
         (config / "lighthouse").mkdir()
         (config / "lighthouse/accounts.json").write_text("{}")
         self.assertIsNone(q.admission_ask(e), "a registry here: the fire asks `account pick`")
+        self.assertIsNone(q.admission_ask(codex))
         (config / "lighthouse/accounts.json").unlink()
         (config / "wharf-runs/builder-source").unlink()
         self.assertIsNone(q.admission_ask(e), "the owner's host has no builder home")
+        self.assertIsNone(q.admission_ask(codex))
 
     def test_a_standing_agy_hold_says_no_antigravity(self):
         q, t, two = self.q, int(time.time()), self.agy_entries()
@@ -1215,6 +1240,184 @@ class Admission(unittest.TestCase):
         self.assertEqual(len(list((q.cache() / q.ADMIT_SAID_KEY).iterdir())), 1, "  the old day's marks are gone")
         self.assertEqual(say(t + 86400), (0, ""), "a pass with no holds says nothing")
         self.assertEqual(q._ADMIT_HELD, {})
+
+    # ---- a builder row's codex build (queue-root-cause S39): the same holds, over the builder's one Codex home ----
+
+    def codex(self):
+        """This host as a builder row with a Codex home and a stand-in CLI. Returns the home."""
+        t = Path(self.scratch.name)
+        self.builder()
+        (t / "codex").write_text(CODEX_STUB)
+        (t / "codex").chmod(0o755)
+        home = t / ".codex"
+        home.mkdir()
+        os.environ.pop("CODEX_HOME", None)
+        os.environ.update(ACCOUNT_CODEX=str(t / "codex"), CODEX_CALLS=str(t / "codex.calls"))
+        return home
+
+    def codex_cached(self, home, week, lift=1800, age=3 * 3600, locked=()):
+        now, locked = time.time(), locked or ["seven_day"] * (week == 100)   # as parse_codex reads a full window
+        (home / "usage-probe.json").write_text(json.dumps({"at": now - age, "from": now - age, "limits": {
+            "plan": "prolite", "email": self.mail("a"), "locked": locked, "kinds": ["seven_day"], "seven_day": week,
+            "seven_day_resets": lift and now + lift, "five_hour": None, "five_hour_resets": None}}))
+
+    def test_a_full_five_hour_window_ends_a_codex_hold_at_its_own_reset(self):
+        """The server's "limit reached" locks the week with it, at 40 %: that reset is days off."""
+        q, t, one, home = self.q, int(time.time()), {"fleet:tide--typed": self.codex_entries()["fleet:tide--typed"]}, self.codex()
+
+        def reading(five):
+            now = time.time()
+            (home / "usage-probe.json").write_text(json.dumps({"at": now - 3600, "from": now - 3600, "limits": {
+                "plan": "plus", "email": self.mail("a"), "locked": ["five_hour", "seven_day"], "kinds": ["five_hour", "seven_day"],
+                "seven_day": 40, "seven_day_resets": now + 5 * 86400, "five_hour": 100, "five_hour_resets": now + five}}))
+        reading(7200)
+        self.assertEqual(self.run_pass(t, one), [])
+        self.assertTrue(t + 7140 <= q.admission_holds()["fleet:tide--typed"]["lift"] <= t + 7320, q.admission_holds())
+        reading(-5)
+        self.assertEqual(self.run_pass(t + 1, one, no_live_pick=True), list(one))
+
+    def test_another_sign_in_ends_a_codex_hold(self):
+        t, one, home = int(time.time()), {"fleet:tide--typed": self.codex_entries()["fleet:tide--typed"]}, self.codex()
+        signin = home / "auth.json"
+        signin.write_text("{}")
+        os.utime(signin, (t - 86400, t - 86400))
+        self.codex_cached(home, 100, lift=5 * 86400)
+        self.assertEqual(self.run_pass(t, one), [])
+        os.utime(signin, (t - 60, t - 60))
+        self.assertEqual(self.run_pass(t + 60, one, no_live_pick=True), list(one))
+
+    def codex_answers(self, home, week, lift=1800, **more):
+        (home / "limits.json").write_text(json.dumps({"rateLimits": dict({"planType": "prolite", "primary": {
+            "usedPercent": week, "windowDurationMins": 10080, "resetsAt": int(time.time() + lift)}}, **more)}))
+
+    def codex_probes(self):
+        calls = Path(self.scratch.name) / "codex.calls"
+        return len(calls.read_text().splitlines()) if calls.exists() else 0
+
+    def codex_entries(self):
+        return {"fleet:tide--drawn": self.entry(arm_need="codex", needs=["codex"], attempts=0),
+                "fleet:tide--typed": self.entry(args=["--harness", "codex"], needs=["codex"], attempts=0, priority="high")}
+
+    def test_a_spent_codex_plan_holds_the_claim(self):
+        """Drawn or typed: no claim, one live read a SKIP; one that does not answer leaves the cached reading standing;
+        one that finds room is claimed in that pass, though the last answer was a window at 100 %."""
+        q, t, two, said = self.q, int(time.time()), self.codex_entries(), []
+        two["fleet:tide--drawn"].update(arm_need=None, env={"DISPATCH_ARM": "gpt-big:3:2099-01-01:0"})
+        self.assertEqual({q.entry_provider(e) for e in two.values()}, {"codex"})
+        home = self.codex()
+        self.codex_cached(home, 100, lift=6 * 3600)
+        self.codex_answers(home, 100, lift=6 * 3600)
+        with patch.object(q, "event", lambda kind, **k: said.append((kind, k))), \
+                patch.object(q, "arm_stopped", return_value=False):
+            self.assertEqual(self.run_pass(t, two), [])
+            self.assertEqual(self.codex_probes(), 1, "its first hold reads the plan live")
+            self.assertEqual(self.run_pass(t + 60, two), [])
+            self.assertEqual(self.codex_probes(), 1)
+            self.codex_cached(home, 100, lift=6 * 3600)
+            self.assertEqual(self.run_pass(t + q.SKIP + 60, two), [], "still spent")
+            self.assertEqual(self.codex_probes(), 2)
+            (home / "limits.json").unlink()
+            self.codex_cached(home, 100, lift=6 * 3600)
+            self.assertEqual(self.run_pass(t + 2 * q.SKIP + 120, two), [], "signed out: the cached reading stands")
+            self.assertEqual(self.codex_probes(), 3)
+            self.assertEqual({e["attempts"] for e in two.values()}, {0})
+            hold = q.admission_holds()["fleet:tide--typed"]
+            self.assertTrue(hold["said"].startswith("no login has room (codex build: "), hold)
+            self.assertEqual(sorted(q.login_holds(t + 2 * q.SKIP + 121)), sorted(two), "and on this host's row")
+            self.codex_answers(home, 20)
+            self.assertEqual(self.run_pass(t + 3 * q.SKIP + 180, two), list(two), "a live read that finds room")
+        kind, words = said[0]
+        self.assertEqual((kind, words["cause"], words["keys"]), ("capacity-wait", "codex build: codex locked", sorted(two)))
+        self.assertIn("no login here has room for a codex build now (codex: ", words["why"])
+        self.assertNotIn(self.mail("a"), json.dumps(said))
+        self.assertTrue(t + 6 * 3600 - 60 <= words["lift"] <= t + 6 * 3600 + 120, words)
+        self.assertEqual((q.admission_holds(), self.picks()), ({}, []), "no `account pick` was asked")
+        self.assertFalse((home / "exhaustion.jsonl").exists(), "a record would outlast the server's own later answer")
+
+    def test_a_codex_hold_ends_at_its_lift(self):
+        q, t, two, home = self.q, int(time.time()), self.codex_entries(), self.codex()
+        self.codex_cached(home, 100, lift=1800)
+        self.assertEqual(self.run_pass(t, two), [])
+        until = q.admission_holds()["fleet:tide--typed"]["until"]
+        self.assertTrue(t + 1740 <= until <= t + 1920, until - t)
+        self.codex_cached(home, 100, lift=-5)
+        self.assertEqual(self.run_pass(until, two)[-1:], ["fleet:tide--typed"])
+
+    def test_a_codex_claim_goes_on_where_the_home_may_have_room(self):
+        t, two, home = int(time.time()), {"fleet:tide--typed": self.codex_entries()["fleet:tide--typed"]}, self.codex()
+        self.assertEqual(self.run_pass(t, two), list(two), "its probe never answered")
+        self.codex_cached(home, 20)
+        self.assertEqual(self.run_pass(t + 1, two), list(two))
+        self.codex_cached(home, None)
+        self.assertEqual(self.run_pass(t + 2, two), list(two), "a reading that names no window")
+        self.assertEqual(self.codex_probes(), 0, "the claim's first ask starts no codex")
+        self.codex_cached(home, 40, lift=0, locked=["seven_day"])
+        self.assertEqual(self.run_pass(t + 3, two), list(two), "a lock that names no reset, 3 h old: signed out since")
+        self.codex_cached(home, 40, lift=0, locked=["seven_day"], age=3600)
+        self.assertEqual(self.run_pass(t + 4, two), [], "a young one holds")
+        with patch.object(self.q.coin_mod(), "claude_override", return_value=True):
+            self.assertEqual(self.run_pass(t + 5, two), list(two), "draw-override `claude`: its fire judges, as before")
+
+    def test_a_question_on_the_branch_is_claimed_past_a_spent_codex_plan(self):
+        q, t, one = self.q, int(time.time()), {"fleet:tide--typed": self.codex_entries()["fleet:tide--typed"]}
+        self.codex_cached(self.codex(), 100, lift=5 * 86400)
+        said = [3, ""]
+        asked = self.asks(lambda b: said)
+        self.assertEqual((self.run_pass(t, one), len(asked)), ([], 1))
+        said[:] = 0, "a Redesign? question stands"
+        self.assertEqual((self.run_pass(t + q.SKIP + 60, one), len(asked)), (list(one), 2))
+        with patch.object(q.hold_mod(), "branch_scope", return_value="no vendor turn"):
+            self.assertEqual(self.run_pass(t + q.SKIP + 120, one, no_live_pick=True), list(one))
+
+    def test_a_standing_codex_hold_says_no_codex(self):
+        q, t, one = self.q, int(time.time()), {"fleet:tide--typed": self.codex_entries()["fleet:tide--typed"]}
+        self.codex_cached(self.codex(), 100, lift=6 * 3600)
+        self.run_pass(t, one)
+        with patch.object(q, "eligibility", return_value=None), patch.object(q, "host_arms_here", return_value=("claude", "codex")), \
+                patch.object(q.rc_mod(), "builder_refusal", return_value=None), patch.object(q.rc_mod(), "builder_total", return_value=None):
+            self.assertEqual(self.said(one, busy=0, t=t + 1)[0], {"claude": "low"})
+
+    def test_a_codex_fire_asks_the_claims_reader_before_its_first_turn(self):
+        """A spent plan is a wait there. What cannot be read starts the turn, as before; the launcher's stop stays one."""
+        v, home = self.q.vendorlib_mod(), self.codex()
+        gate = lambda first=True: v.limits_gate("codex", str(self.clone), first)
+        self.assertIsNone(gate(), "signed out: its pre-flight's word")
+        self.codex_answers(home, 99)
+        self.assertIsNone(gate(), "the server still serves it")
+        (home / "usage-probe.json").unlink()
+        self.codex_answers(home, 100)
+        self.assertIsNone(gate(False), "a later turn: the server's own words stop it")
+        self.assertEqual(self.codex_probes(), 2)
+        with self.assertRaisesRegex(v.LimitStop, "^codex login: locked by Codex"):
+            gate()
+        self.assertEqual(self.codex_probes(), 3)
+        self.assertEqual(v.codex_room()[0], 3, "the fire's reading is the next claim's")
+        (home / "limits.json").unlink()
+        self.codex_cached(home, 100, age=600)
+        with self.assertRaises(v.LimitStop, msg="no answer: a reading this young stands"):
+            gate()
+        self.codex_cached(home, 100, age=v.agybuild.SLOT_FRESH + 60)
+        self.assertIsNone(gate(), "an older one does not")
+        self.codex_cached(home, None, age=5)
+        self.assertIsNone(gate(), "a reading that names no window is no spent plan")
+        self.codex_cached(home, 100, age=600)
+        self.codex_answers(home, 1, primary=None)
+        with self.assertRaises(v.LimitStop, msg="nor does such an answer replace a young one"):
+            gate()
+        self.codex_cached(home, 100, age=600)
+        self.codex_answers(home, 40, rateLimitReachedType="primary")
+        with self.assertRaisesRegex(v.LimitStop, "locked by Codex"):
+            gate()
+        self.codex_cached(home, 100)
+        acct = SimpleNamespace(**vars(v.common.load_source("codex_stop_account", str(v.common.tool("account")))))
+        acct.probe_codex = lambda a: (_ for _ in ()).throw(v.Refused("launcher stopped by signal 15"))
+        with patch.object(v.common, "load_source", return_value=acct), self.assertRaisesRegex(v.Refused, "launcher stopped"):
+            gate()
+        registry = Path(self.scratch.name) / "config/lighthouse/accounts.json"
+        registry.parent.mkdir()
+        registry.write_text("{}")
+        self.codex_answers(home, 100)
+        self.assertIsNone(gate(), "a registry here: login_env's live pick judged the row")
 
 
 if __name__ == "__main__":

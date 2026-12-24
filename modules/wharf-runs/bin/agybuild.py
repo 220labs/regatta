@@ -453,10 +453,7 @@ def _builder_own_limits_gate(home=None, refs=None, stale=None, cached=False):
     refused = None
     if not ok:
         refused = (LimitsHeld if person else LimitsSpent)("own login: %s" % why)
-        # a lock prints the week's reset where its own window has none (account's judge), which is no end of that lock
-        named = any(lim.get(w + "_resets") for w in lim.get("locked") or []) if str(why).startswith("locked by") \
-            else _DATED_RE.search(str(why))
-        refused.undated_at = None if named else at
+        refused.undated_at = undated(why, lim, at)
     elif owner_bar:
         refused = (LimitsHeld if selected["why"].startswith(OWNER_PERSON_WHY) else LimitsSpent)(owner_bar)
         refused.owner = True
@@ -542,6 +539,14 @@ HOME_TRIED = "room-read.tried"   # in a home, its mtime the last live read begun
 # hold, so an older one is a home that no longer does (signed out), and nothing else would end its hold
 UNDATED_S = 2 * 3600
 _DATED_RE = re.compile(r"(?:resets|cooling down until) [A-Z]")   # account's when(), "?" where the reading names no time
+
+
+def undated(why: str, lim: Dict[str, Any], at: float) -> Optional[float]:
+    """AT, when reading LIM was taken, where its refusal WHY (account's judge) names no reset, else None. A lock prints the
+    week's reset where its own window has none, which is no end of that lock."""
+    named = any(lim.get(w + "_resets") for w in lim.get("locked") or []) if str(why).startswith("locked by") \
+        else _DATED_RE.search(str(why))
+    return None if named else at
 
 
 def _home_tried(home: Path) -> float:

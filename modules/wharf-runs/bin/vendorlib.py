@@ -194,7 +194,8 @@ class Tainted(Held):
 
 
 class LimitStop(Held):
-    """A usage limit stopped the turn (account-drain S5, R16): Antigravity's limits gate where the login's own reading
+    """A usage limit stopped the turn (account-drain S5, R16): a Codex fire's own reading before its first turn
+    (codex_limits), Antigravity's limits gate where the login's own reading
     says spent (agybuild.LimitsSpent: a ceiling or cooldown judge() refuses; the builder's own unknown reading, or the
     owner's fence refusing, stays a plain Held a person reads; the owner's fence unable to say is OwnerUnsure below) or the vendor's own words for a spent plan (LIMIT_RE).
     A Held, so every road that keeps a hold keeps it; run-vendor's end reads it as `limit`, and the queue puts the
@@ -604,9 +605,77 @@ def vendor_home(cli, wt):
         raise Refused(str(ex)) from ex
 
 
-def limits_gate(cli, wt):
+def codex_limits(cached: bool = False) -> "tuple[str, float | None] | None":
+    """(judge()'s words of the builder's own Codex login where it is spent, "" where it has room; when a reading whose
+    refusal names no reset was taken, else None), or None where nothing here can tell: a host that is no builder row, or
+    has an accounts registry (login_env's live pick judged the row there), no home, no answer, a reading that names no
+    window. The one reader of the claim's ask (codex_room) and the fire's (limits_gate): `account`'s probe_codex on the
+    one home a codex builder has, judged by the default bars, as an agy home without bars of its own is. A probe that
+    fails, or names no window, leaves a reading SLOT_FRESH old at most; one older than the home's sign-in file may be
+    another login's, so it is none. Where a window is full, that window alone is the lock: the server's "limit reached"
+    locks every window the plan has (parse_codex), and the week's reset is no end of a full 5-hour window. CACHED
+    reads the last reading alone, whatever its age, and starts no codex. No exhaustion record is written: a Codex one
+    stands until its window's reset, whatever the server says since."""
+    receipt = common.CONFIG / "wharf-runs/builder-source"
+    registry = Path(os.environ.get("ACCOUNTS_FILE") or common.CONFIG / "lighthouse/accounts.json")
+    if not os.path.lexists(receipt) or registry.is_file():
+        return None
+    try:
+        tool = common.tool("account")
+        if not tool:
+            return None
+        acct = common.load_source("codex_builder_account", str(tool))
+        a = {"label": "builder-codex", "provider": "codex", "home": acct.run_home("codex"), "rules": {"drain": False}}
+
+        def full(lim):   # before rolled(), which would leave the week's lock behind at the 5-hour reset
+            locks = [w for w in lim.get("locked") or [] if (lim.get(w) or 0) >= 100]
+            return dict(lim, locked=locks) if locks else lim
+
+        c, started = acct.read_cache(a), acct.now()
+        with contextlib.suppress(OSError):
+            if c and acct.login_road().signin_path("codex", a["home"]).stat().st_mtime > c["at"]:
+                c = None
+        age = started - c["at"] if c else -1
+        lim, at = (acct.rolled(full(c["limits"])), c["at"]) if age >= 0 and (cached or age < acct.CACHE_S) else (None, None)
+        if lim is None and not cached and a["home"].is_dir():
+            lim, at = acct.probe_codex(a), acct.now()
+            if lim and lim["kinds"]:
+                acct._write_probe_cache(a, lim, at, started)
+                lim = full(lim)
+            else:
+                lim, at = (acct.rolled(full(c["limits"])), c["at"]) if 0 <= age <= agybuild.SLOT_FRESH else (None, None)
+        if lim is None:
+            return None
+        ok, why = acct.judge(a, lim, acct.now(), at=at)
+        if not ok and agybuild.PERSON_REFUSAL_RE.match(str(why)):
+            return None
+        return ("", None) if ok else (str(why), agybuild.undated(why, lim, at))
+    except Refused:
+        raise   # the launcher's stop, raised by its signal handler while the probe ran: never an unread plan
+    except Exception:  # cq: broad-except a peer or a reading that does not read is no verdict: the turn starts, as before
+        return None
+
+
+def codex_room(live: bool = False) -> "tuple[int, dict] | None":
+    """The builder's own Codex home as the queue's claim asks it before it takes a codex build, in agybuild.builder_room's
+    shape (queue-root-cause S39): (0, {}) room, (3, {"skipped": [["codex", why]]}) spent, None where it cannot tell and
+    the claim goes on. Cached unless LIVE, which probes (about 36 s at most, inside the claim's ADMIT_LIVE_BUDGET). A
+    spent reading that names no reset holds for UNDATED_S alone. The words go on the host's row, so no login is named."""
+    got = codex_limits(cached=not live)
+    if got is None or (got[1] is not None and time.time() - got[1] > agybuild.UNDATED_S):
+        return None
+    return (3, {"skipped": [["codex", got[0]]]}) if got[0] else (0, {})
+
+
+def limits_gate(cli, wt, first=False):
     """Enforce Antigravity spending ceilings before a turn; holds with judge()'s words or fail-closed on no reading
-    (LimitStop: the queue puts the build back, account-drain S5)."""
+    (LimitStop: the queue puts the build back, account-drain S5). A Codex build is asked before its fire's FIRST turn
+    alone, and only a reading that says spent stops it: a wait, not a failed turn. Past that turn the server's own words
+    stop it (LIMIT_RE), so a build near a ceiling still finishes."""
+    if cli == "codex" and first:
+        spent = codex_limits()
+        if spent and spent[0]:
+            raise LimitStop("codex login: " + spent[0])
     if cli == "antigravity":
         try:
             return agybuild.identity(wt)
