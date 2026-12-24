@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `libexec/overlay` places the standing jobs by the registry's `roles` (carried from the overlay's own
+  installer). `--config` writes a clock job spelled `night:<job>` once per host of the night's list and `yard:evolve-<scope>`
+  on that scope's yard, and leaves the file as it was where no line names a host; before, it wrote both as spelled and `--check`
+  then failed. `--schedule` loads the night's, the intake's and the reaper's jobs by their lists, a laptop on the night's list
+  the tidy census alone. `--check` fails a home without its jobs and only notes a standby's. The new `--role-home ROLE HOST
+  --cut DATE` moves a home, with what the new one must not begin again. A registry with no line for a role keeps it on its
+  old key (`aurora/host`, the intake config's `host`).
 - `vendor_hook` looks nothing up for a Codex or Antigravity write typed under the NAS root (`lighthouse/nas`). Its own
   `.git` refusal resolved every path with `realpath` before the guards ran, so a wedged share froze a vendor session
   that secrets_guard and checkpoint would have left alone. It now asks the core's `hooks/nolookup.py`, as they do: `.git`
