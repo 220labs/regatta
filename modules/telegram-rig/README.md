@@ -23,7 +23,7 @@ session of your account that one host holds. That session can also take ideas fr
 | `install.sh` | schedules the 15-minute intake job (`--check`, `--schedule`, `--unschedule`, `--dry-run`) via launchd on macOS or a systemd user timer on Linux |
 | `requirements.txt` | the user road's pins: Telethon, rsa and pyasn1 by version and sha256 |
 | `skills/telegram/SKILL.md` | `/telegram`: send to yourself, pull ideas, and keep third-party message rules |
-| `tests/check.sh` | the suite: a stub Bot API on the loopback address, a fake of the user API in place of Telethon, and `install.sh` on a scratch home; macOS and Linux |
+| `tests/check.sh` | the suite: a stub Bot API on the loopback address, a fake of the user API in place of Telethon, `install.sh` on a scratch home, and which list each verb runs on (`tests/book.py`); macOS and Linux |
 | `tests/live.sh` | opt-in, attended, never in the check: the real adapter on your account (five chats, Saved Messages read, one send there proved) |
 
 ## The bot road: how Telegram is reached, and its limits
@@ -100,7 +100,8 @@ then installs one standing 15-minute job: a launchd agent (`dev.regatta.telegram
 Library/LaunchAgents on macOS, or a systemd user timer under `.config/systemd/user` on Linux. Use `install.sh --check`
 to inspect readiness and job state, `install.sh --schedule --dry-run` to preview without writing, and `install.sh --unschedule`
 to remove it. The job runs the main checkout's tool, so `--schedule` refuses while it differs from the one its
-checks ran (land the branch first). On Linux the timer needs linger to run with nobody logged in: `--schedule` turns
+checks ran (land the branch first). It also refuses where Telegram is on the comms book and the job would not find
+a comms that knows the switch, as this session does; before the switch that is one `owed` line. On Linux the timer needs linger to run with nobody logged in: `--schedule` turns
 it on, or names the `sudo loginctl enable-linger` line. `--check` also reads the job's last run and owes a failed one.
 
 **Saved Messages instead.** On a host with its own user session (set up below), add `"chats": ["self"]`
@@ -219,6 +220,27 @@ On the Mac you sit at, in your own terminal:
    verification on, it asks for that password too.
 5. `telegram-rig chats`, then `telegram-rig read --chat self`. `bash tests/live.sh` proves the whole road,
    ending with one message to your Saved Messages.
+
+## On the comms book
+
+Until the shared comms book holds a switch record for Telegram, everything above holds and `check` says nothing
+about it, but for one `owed` line where a book is there and cannot be read, or an installed comms does not answer. Each of `send --self`, `ideas`, `chats`, `read` and `send --to` first asks comms (`rig_source`) which
+list it is on, before it opens a credential or calls Telegram:
+
+| comms answers | What runs |
+| --- | --- |
+| the old list | everything, as above |
+| the book | `send --self` and `ideas`, with exactly one valid public Telegram account on the book and a caller outside every confidential scope (`--report` included); `chats`, `read` and `send --to` refuse: the book holds no Telegram chats yet |
+| it cannot tell (a switched list whose book is lost or torn, a record it does not read) | nothing but `check`, which fails and says why |
+
+`setup`, `api set`, `login`, `bot set` and `bot pair` never ask. The rig still needs no comms: where comms is absent
+or does not load, the old rules hold, unless this host has seen the list on the book (`comms/on-book.json` in the
+config dir); then all five refuse. The question is put in a process of its own, which the rig stops waiting for after
+20 seconds (`chats`, `read`, `send --to` and `ideas` on Saved Messages start again under the venv's python and ask
+twice), because the shared book may be a link into a drive that never answers a scheduled job; no answer counts
+as a comms that does not load, but if a call holds comms' switch lock at that moment, all five refuse. A
+`comms/on-book.json` that does not read may hold any list, so it refuses all five too, on a host never switched as well, unless the
+book's own record says the list went back (`legacy`).
 
 ## The roads not taken, for the record
 

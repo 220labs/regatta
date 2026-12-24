@@ -95,7 +95,8 @@ Each host remembers which lists it has seen on the book, in `$REGATTA_CONFIG/com
 stands there as a digest). `rig_source` writes it by itself before it first answers `book`, and clears the list's row
 when the record reads `legacy`. A remembered list whose book is lost or torn then refuses, and its outdated old list
 does not come back; a scope not in the registry, or whose checkout is not on this host, answers `old` all the same. Without a record or a memory the answer is `old` and nothing is written. A memory that cannot be read, or whose folder
-cannot, may hold any list: all refuse but one whose record reads `legacy`. imessage-rig asks through `imessage_units`; telegram-rig does not ask yet.
+cannot, may hold any list: all refuse but one whose record reads `legacy`. imessage-rig asks through `imessage_units`;
+telegram-rig asks before each verb that sends or reads.
 
 ## Rules
 

@@ -31,6 +31,9 @@ An unattended run (a dispatched session, a scheduled job) may send only to the u
 run `ideas`; `bot set`, `bot pair`, `api set` and `login` are the owner's on a terminal, and `chats`,
 `read` and `send --to` refuse unattended.
 
+On the comms book (`check` says so) only `send --self` and `ideas` run, from a session outside every confidential
+scope; `chats`, `read` and `send --to` refuse. Say so, and look for no other road.
+
 ## Read
 
 ```

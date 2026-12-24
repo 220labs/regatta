@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The comms book (imessage-book-split S13): `send --self`, `ideas`, `chats`, `read` and `send --to` ask comms' switch
+  before a credential or a request. Nothing changes until Telegram's list is switched, but for one `owed` line in
+  `check` where the book, or a comms that is installed, does not answer. A book that never answers also costs each
+  such verb 20 seconds, 40 where it starts again under the venv's python, and a `comms/on-book.json` that does not
+  read refuses all five. On the book `send --self` and `ideas` need one valid public account and a caller outside
+  every confidential scope, and the other three refuse; a switched list that does not read refuses all five. `setup`,
+  `api set`, `login` and `bot` never ask. comms is asked in a process the rig stops waiting for after 20 seconds, so a
+  book behind a drive that never answers cannot hang the scheduled intake. Where the job would not find
+  a comms that knows the switch, as this session does, `install.sh --schedule` says so as `owed`, and refuses once the list is on the book. A
+  plugin's job outside the default config folder now names that folder: run `install.sh --schedule` once more there.
+
 - Saved Messages intake (S8): set `ideas.chats` to `["self"]` on a host with its own session, then run
   `check --as-job` and `ideas --dry-run`. The first run starts the cursor at the newest message and files
   nothing (`ideas --backfill N`, attended, files the last N); later runs of the existing schedule read text

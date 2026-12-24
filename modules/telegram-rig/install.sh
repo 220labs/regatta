@@ -2,13 +2,17 @@
 # telegram-rig's shell and scheduler face: the standing 15-minute ideas intake job.
 #
 #   install.sh --check                 readiness (`telegram-rig check`) and whether the job is loaded
-#   install.sh --schedule [--dry-run]  check (`--as-job` and `ideas --dry-run`), write the standing job
+#   install.sh --schedule [--dry-run]  check (`--as-job`, `ideas --dry-run`, and whether the job would find a
+#                                      comms that knows the switch, as this session does: `owed` on the old
+#                                      list, refused on the book), write the standing job
 #                                      (every 15 min: launchd in the home folder's Library/LaunchAgents on
 #                                      macOS, a systemd user timer under .config/systemd/user on Linux)
 #                                      and load it; --dry-run prints the job definition and touches nothing
 #   install.sh --unschedule [--dry-run]
 #                                      unload/disable the standing job and remove its files
 #   install.sh --dry-run               same as --schedule --dry-run
+#
+# A plugin's job outside the default config folder names that folder (CLAUDE_CONFIG_DIR).
 #
 # From a linked worktree the installed job names the main checkout's bin/telegram-rig so /finish
 # removing the worktree never breaks the schedule. The pre-checks run this checkout's tool, so
@@ -86,8 +90,9 @@ case "$os" in
   *) echo "telegram-rig: install.sh supports macOS (launchd) and Linux (systemd user timer), not $os" >&2; exit 2 ;;
 esac
 
-render_job() {  # <mode>: "plist" | "service" | "timer" | "check-plist" | "check-systemd" | "log-dir"
-  python3 - "$1" "$os" "$label" "$main_tool" "$plist" "$service" "$timer" <<'PY'
+render_job() {  # <mode>: "plist" | "service" | "timer" | "check-plist" | "check-systemd" | "finds-comms" | "log-dir"
+  # -I: nothing imports from the caller's folder
+  python3 -I - "$1" "$os" "$label" "$main_tool" "$plist" "$service" "$timer" <<'PY'
 import os, plistlib, sys, xml.parsers.expat
 mode, os_name, label, tool, plist_path, svc_path, tmr_path = sys.argv[1:8]
 env = os.environ
@@ -108,6 +113,36 @@ job_env["REGATTA_STATE"] = state_base
 for k in ("TELEGRAM_RIG_HOST", "TELEGRAM_RIG_BOT_API", "TELEGRAM_RIG_TIMEOUT"):
     if env.get(k):
         job_env[k] = env[k]
+
+def plugin_home(real):
+    """The config folder a plugin's tool finds the core and comms through, or None: a checkout's needs none, nor does
+    one in the default folder. Read off the tool's own path; the caller's variable only where `plugins` links to a folder that
+    does not say."""
+    default = os.path.realpath(os.path.join(home, ".claude", "plugins"))
+    at = os.path.dirname(real)
+    while at != os.path.dirname(at):
+        if os.path.basename(at) == "plugins" and os.path.isfile(os.path.join(at, "installed_plugins.json")):
+            return None if at == default else os.path.dirname(at)
+        at = os.path.dirname(at)
+    own = env.get("CLAUDE_CONFIG_DIR") and os.path.realpath(os.path.expanduser(env["CLAUDE_CONFIG_DIR"]))
+    linked = own and os.path.realpath(os.path.join(own, "plugins"))
+    return own if linked and linked != default and real.startswith(linked + os.sep) else None
+
+plugins = plugin_home(os.path.realpath(tool))
+if plugins:
+    job_env["CLAUDE_CONFIG_DIR"] = plugins
+if mode == "finds-comms":  # prints which list Telegram is on where this session finds comms and the job, in its own folder and environment, does not
+    import subprocess
+    load = ("import importlib.machinery as m, importlib.util as u, sys; l = m.SourceFileLoader('rig', sys.argv[1]); "
+            "t = u.module_from_spec(u.spec_from_loader('rig', l)); l.exec_module(t); t.load_comms().rig_source; sys.stdout.write(t.which_list()['source'])")  # cq: path-load the rig itself, whose name has no .py
+    def loads(python, **kw):
+        """The list's source, or "" where no comms that knows the switch loads."""
+        r = subprocess.run([python, "-I", "-B", "-c", load, tool], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=60, **kw)
+        return r.stdout.decode() if r.returncode == 0 else ""
+    source = loads(sys.executable)
+    print(source if source and not loads(py, cwd="/", env=job_env) else "")
+    sys.exit(0)
 argv = [py, tool, "ideas"]
 plist = {
     "Label": label,
@@ -336,6 +371,15 @@ if ! tool_current; then
 fi
 "$self_tool" check --as-job
 "$self_tool" ideas --dry-run
+unfound=$(render_job finds-comms)
+if [ -n "$unfound" ]; then
+  why="this session finds a comms that knows the switch and the scheduled job would not (a plugin of one project, or a core only \$REGATTA_HOME names, or an older comms): install comms for the user, or run install.sh from the core's checkout"
+  if [ "$unfound" != old ]; then
+    echo "telegram-rig: $why" >&2
+    exit 1
+  fi
+  echo "owed  before Telegram is switched to the comms book: $why"
+fi
 
 log_dir=$(render_job log-dir)
 mkdir -p "$log_dir"

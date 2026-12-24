@@ -14,7 +14,7 @@
   `contact_problems` accepts a `person:v1:` handle on `imessage` alone; every other channel is judged as before.
   imessage-rig calls `imessage_key`; no rig calls `imessage_entries` yet. `API` stays 1.
 
-- The switch record (imessage-book-split S1): `rig_source(rig, unit)` answers `old`, `book` or `refuse` for iMessage's and Telegram's lists, from the `switched` record in the unit's book file and this host's memory of it, `comms/on-book.json`, which it writes and clears by itself. A list with neither answers `old`. No rig calls it yet. `API` stays 1.
+- The switch record (imessage-book-split S1): `rig_source(rig, unit)` answers `old`, `book` or `refuse` for iMessage's and Telegram's lists, from the `switched` record in the unit's book file and this host's memory of it, `comms/on-book.json`, which it writes and clears by itself. A list with neither answers `old`. telegram-rig calls it (S13). `API` stays 1.
 
 - Group proposals: `record_proposal(..., kind="group")` lets a rig propose, in process, a `kind: group` contact with a
   `group:<12 hex>` messenger handle. It refuses an unattended or mixed caller and returns the waiting row when the same
