@@ -11,6 +11,14 @@
   says how to go on: `git commit -F <file>`. Git's `--attr-source`, `--shallow-file` and `--config-env` with a separate
   argument no longer hide a write, a push or a `claude/*` deletion from the hook; an argument named like a git command
   or an option (`--attr-source commit`) is refused.
+- `scopes border` (cr-s2-redo S8, 2026-12-24): what still leaves a confidential scope on this machine, as three counts
+  with no name or path. Attention rows that keep the scope's words, over every month file; commands the fence refused on
+  the way out (`out`) or let through unread (`out?`) in 7 days; and sessionpipe outbox files of 7 days that name the scope
+  in more than status. An open scope's rows are never counted, nor is the outbox of a scope that publishes `all`. A row or
+  a file whose folder is gone from outside the projects folder is said beside its count, since whose it was cannot be
+  told. No registry, or one that does not read, is one line and exit 1; a log that does not is said as `not counted`,
+  never as 0, and exits 1 too. No session start runs it: it asks git about each folder and reads the week's outbox, under
+  a minute on a busy Mac. Cases: `tests/border_cases.py`.
 - cr-s4-redo S6 (2026-12-24): beside the wall, each member's rules file sets `remoteControlAtStartup: false` and, in `env`,
   `DISABLE_ERROR_REPORTING`, `DISABLE_BUG_COMMAND` and `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY`, each `"1"`. One set otherwise is
   left, with a `⚠` that names the key. A wall that comes down takes back only the values that are its own. An `env` that is no

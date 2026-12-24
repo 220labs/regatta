@@ -858,6 +858,7 @@ out=$(SC check 2>&1); rc=$?
 if [ $rc -eq 0 ] && printf '%s' "$out" | grep -q "confidential: sec (lab)"; then echo "  ok   …with memory/ → exit 0, the flag and login named"
 else echo "  FAIL scopes check with memory/ (rc $rc): $out"; fails=$((fails+1)); fi
 SC list | grep -q '^sec \[confidential, login lab\]' && echo "  ok   scopes lists the flag" || { echo "  FAIL scopes list"; fails=$((fails+1)); }
+python3 "$(dirname "$0")/border_cases.py" "$B/scopes" || fails=$((fails+1))
 cp "$F/repos.json" "$F/before.json"
 SC set sec --confidental >/dev/null 2>&1; rc1=$?; SC set sec --confidential --login --no-login >/dev/null 2>&1; rc2=$?; SC set sec >/dev/null 2>&1; rc3=$?
 if [ "$rc1 $rc2 $rc3" = "2 2 2" ] && cmp -s "$F/repos.json" "$F/before.json"; then echo "  ok   scopes set: a misspelt flag, a flag as the login, no change asked → exit 2, nothing written"

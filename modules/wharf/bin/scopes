@@ -57,6 +57,14 @@
   scopes configure        the checklist: every scope, its flag and login; at a terminal, toggle
                           by number and save through `set`
   scopes paths SCOPE      the paths the fence keeps out for SCOPE (the core's scope_paths)
+  scopes border           what still leaves a confidential scope on this machine, as three counts with no name
+                          or path (confidential-reach S2's G5): attention rows that keep the scope's words,
+                          commands the fence refused on the way out (`out`) or could not read (`out?`) in 7
+                          days, and sessionpipe outbox files written in 7 days that name the scope in more than
+                          status. A row or a file from a folder now gone, outside the projects folder, is said
+                          beside its count: whose it was cannot be told. Exit 1, in one line, with no registry or
+                          one that does not read; 1 too when a log does not, said as not counted, never as 0. A
+                          command only: no session start runs it
   scopes set SCOPE --sheep-publish pages|status|all --sheep-team SLUG | --no-sheep
                           name a confidential scope's publishing policy and Team on the owner's
                           account, or remove the block (no Team; sessions send status); both values required together
@@ -134,6 +142,8 @@ both Macs; a folder missing on this Mac is left out of the file, with a note.
 
 Python 3.9, stdlib only.
 """
+import collections
+import concurrent.futures
 import datetime
 import fcntl
 import fnmatch
@@ -1507,6 +1517,211 @@ def write_walls(sealed, repos, base, dry, only=None, src=None):
     return out
 
 
+BORDER_DAYS = 7   # the window of the fence's rows and the outbox files
+BLANKED = "(confidential)"   # plumb's attention.CONFIDENTIAL: the word a blanked row keeps
+# Where a folder's name and a slug end in a turn's prose, as keel's sheep_gate reads them (_text_rules): a full stop or
+# Markdown's underscore closes one, a word character after either goes on with a longer name.
+FOLDER_END = r"(?!_*(?:[^\W_]|-|\._*[^\W_]|\.\{))"
+SLUG_END = r"(?!_*(?:[^\W_]|\._*[^\W_]|\.\{))"
+CWD = re.compile(r'"cwd":\s*("(?:[^"\\]|\\.)*")')   # a field of the event: one quoted in its text has its quotes escaped
+
+
+def border_missing(path):
+    """Raises where PATH, which a read just found missing, is reached through a link whose target is away: that log is
+    somewhere and did not read. One plainly not there is a machine with no log yet."""
+    if any(q.is_symlink() and not q.exists() for q in (path, *path.parents)):
+        raise FileNotFoundError
+
+
+def border_listed(folder):
+    """FOLDER's entries, sorted; none when it is not there (border_missing)."""
+    try:
+        return sorted(folder.iterdir())
+    except FileNotFoundError:
+        border_missing(folder)
+        return []
+
+
+def border_gone(cwd):
+    """Whether CWD is a folder no longer here and outside the projects folder: a worktree git has forgotten, a temporary
+    folder, whose scope nothing on this machine can tell now. sessionpipe writes the home folder as `~`."""
+    cwd, base = os.path.expanduser(cwd), os.path.realpath(common.PROJECTS)
+    return not os.path.isdir(cwd) and not any(common._under(q, b) for q in (cwd, os.path.realpath(cwd))
+                                              for b in (str(common.PROJECTS), base))
+
+
+def border_attention(conf, reg):
+    """(rows, unplaced): the attention rows, over every month file, that keep their words and were written from a scope
+    of CONF, and those whose folder is gone (border_gone). A row is placed by the core's resolver on its `cwd`, each
+    folder judged once and eight at a time: that asks git (28 s one by one over a Mac's 795)."""
+    box = Path(os.environ.get("ATTENTION_LOG_DIR") or common.LOG_DIR / "attention")
+    rows = collections.Counter()
+    for f in border_listed(box) if conf else []:
+        if f.suffix != ".jsonl":
+            continue
+        with f.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                cwd = r.get("cwd") if isinstance(r, dict) and r.get("detail") not in (None, "", BLANKED) else None
+                if isinstance(cwd, str) and cwd:
+                    rows[cwd] += 1
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        placed = {cwd for cwd, scope in zip(rows, pool.map(common.scope_resolver(reg), rows)) if scope}
+    return sum(rows[c] for c in placed), sum(n for c, n in rows.items() if c not in placed and border_gone(c))
+
+
+def border_fence(conf, reg, since):
+    """(`out`, `out?`) rows of the fence's log since SINCE. A row of five fields is from before the kind: inward. A row
+    whose scope the registry now has as open is left out; one whose scope it no longer lists still counts."""
+    was_open = set(reg.get("scopes") or {}) - set(conf)
+    n = {"out": 0, "out?": 0}
+    log = common.LOG_DIR / "fence.log"
+    try:
+        fh = log.open(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        border_missing(log)
+        return 0, 0
+    with fh:
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 6 or f[5] not in n or f[1] in was_open:
+                continue
+            try:
+                n[f[5]] += datetime.datetime.strptime(f[0], "%Y-%m-%dT%H:%M:%S%z").timestamp() >= since
+            except ValueError:
+                continue
+    return n["out"], n["out?"]
+
+
+def border_unlisted(conf, reg):
+    """[Path]: the checkouts the scopes CONF take that scope_paths leaves out: a literal entry the registry does not
+    list, and what an entry takes (the core's entry_takes: an absolute glob too, and its `*` crosses a `/`) of the
+    registry's repos, the projects folder's folders and the checkouts one level below them; each with its linked
+    worktrees, by git's own records."""
+    base, listed = common.PROJECTS, reg.get("repos") or {}
+    entries = [e for sc in conf.values() for e in sc.get("repos") or []]   # strings: a registry with others reads torn
+    here = [q for q in border_listed(base) if q.is_dir()]
+    if any(is_glob(e) for e in entries):   # listed, never globbed: a glob reads a folder that will not list as empty
+        here += [q for top in here for q in border_listed(top) if (q / ".git").exists()]
+    keys = {str(q.relative_to(base)) for q in here} | {e for e in entries if not is_glob(e) and not e.startswith("/")}
+    tops = [base / k for k in sorted(keys | set(listed)) if any(common.entry_takes(e, k) for e in entries)]
+    # a main checkout's alone: from a plain folder the records' reader climbs to whatever repo is around it, and from a
+    # linked worktree it names the main checkout, which may be an open repo's
+    return tops + [Path(t) for top in tops if (top / ".git").is_dir() for t in common.worktree_records(top)]
+
+
+def border_names(conf, reg):
+    """A pattern for any folder of the scopes CONF or its transcripts' slug, in lower-case text, or None. A folder ends
+    at a boundary (`projects/know` is not in `projects/knowledge`); a slug may go on with `-`, as a removed worktree's
+    does, but not into the slug of an open repo beside it (`know-base`)."""
+    roots, slugs = set(), set()
+    for p in [p for name in conf for p in common.scope_paths(name, reg=reg)] + border_unlisted(conf, reg):
+        for q in {str(p), os.path.realpath(p)}:
+            roots.add(q.lower())
+            if q.startswith(str(Path.home()) + os.sep):
+                roots.add("~" + q[len(str(Path.home())):].lower())
+            slugs.add(common.project_slug(q).lower())
+    taken = {k for sc in conf.values() for k in members(sc, reg.get("repos") or {})}
+    others = {common.project_slug(q).lower() for k in reg.get("repos") or {} if k not in taken
+              for q in (str(common.PROJECTS / k), os.path.realpath(common.PROJECTS / k))} - slugs
+    # one under another adds nothing, and each costs a pass over the text; a slug stays where an open repo's stands
+    # between the two, since the shorter one's pattern stops at that one
+    roots = {r for r in roots if not any(r.startswith(o + os.sep) for o in roots)}
+    slugs = {g for g in slugs if not any(g.startswith(o + "-") and not any(x.startswith(o + "-") and g.startswith(x + "-")
+                                                                          for x in others) for o in slugs)}
+    pats = [re.escape(r) + FOLDER_END for r in roots]
+    pats += [re.escape(g) + SLUG_END + "".join("(?!" + re.escape(o[len(g):]) + SLUG_END + ")" for o in sorted(others)
+                                               if o.startswith(g + "-")) for g in slugs]
+    return re.compile("|".join(sorted(pats))) if pats else None
+
+
+def border_outbox(conf, reg, since):
+    """(files, unplaced): sessionpipe's outbox files written since SINCE that name a scope of CONF in more than status,
+    and those that hold more than status, name none and are of a session one of whose folders is gone (border_gone): a
+    status session's events carry its folder, branch and title by design (keel's sheep_gate.status_only, Claude Code's
+    alone), and a scope that publishes `all` sends its sessions whole. Without keel no session is a status one: every
+    line is judged."""
+    named = border_names({n: sc for n, sc in conf.items() if common.scope_sessions(sc) != "all"}, reg)
+    state = os.environ.get("SESSIONPIPE_STATE")   # where keel's sheep finds it (its state_dir)
+    box = Path(state or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "sessionpipe") / "outbox"
+    if named is None:
+        return 0, 0
+    gate = common.tool("sheep_gate.py")
+    status_only = getattr(common.load_source("sheep_gate", str(gate)), "status_only", None) if gate else None
+
+    def judge(f):
+        """(1, 0) for a file that names a scope in more than status, (0, 1) for one nothing can place, else (0, 0)."""
+        folders, known, names, more = set(), set(), False, False
+        status = status_only if f.parent.name == "claude-code" else None
+        with f.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                names = names or named.search(line.lower()) is not None   # once named, a later line may be the one beyond
+                if more and not names and known.issuperset(CWD.findall(line)):
+                    continue   # nothing new to read: spares the parse
+                try:
+                    event = json.loads(line)
+                    beyond = not (status and status(event))
+                except (ValueError, RecursionError):
+                    event, beyond = None, True   # a torn line is no status event
+                if names and beyond:
+                    return 1, 0
+                more = more or beyond
+                session = event.get("session") if isinstance(event, dict) else None
+                cwd = session.get("cwd") if isinstance(session, dict) else None
+                if isinstance(cwd, str):   # a session may move: each folder counts, a tool's own `cwd` input never
+                    folders.add(cwd)
+                    known.add(json.dumps(cwd, ensure_ascii=False))
+        return 0, int(more and any(border_gone(c) for c in folders))
+    n, unplaced = 0, 0
+    for folder in border_listed(box):
+        try:
+            files = [f for f in border_listed(folder) if f.suffix == ".jsonl"]
+        except NotADirectoryError:
+            continue
+        for f in files:
+            try:
+                got = judge(f) if f.stat().st_mtime >= since else (0, 0)
+            except FileNotFoundError:
+                continue   # sessionpipe pruned it meanwhile
+            n, unplaced = n + got[0], unplaced + got[1]
+    return n, unplaced
+
+
+def border(now=None):
+    """(lines, exit code): `scopes border`'s three counts, never a name or a path, an error's included."""
+    reg, torn = common.read_registry()
+    if torn:
+        return ["border: the registry does not read, so nothing was counted"], 1
+    if reg is None:   # no file: which folders are confidential cannot be told, and 0 would say they were judged
+        return ["border: no registry here, so nothing was counted"], 1
+    conf, since = common.confidential_scopes(reg=reg), (now or time.time()) - BORDER_DAYS * 86400
+
+    def fence():
+        out, unread = border_fence(conf, reg, since)
+        return f"{out + unread} ({out} refused, {unread} passed unread)"
+
+    def placed(count, what):
+        n, unplaced = count
+        return f"{n} (and {unplaced} {what} a folder now gone, not placed)" if unplaced else str(n)
+    counts = (("attention row(s) keep a confidential session's words",
+               lambda: placed(border_attention(conf, reg), "from")),
+              (f"command(s) that send a confidential scope's text out, {BORDER_DAYS} days", fence),
+              (f"sessionpipe outbox file(s) name a confidential scope in more than status, {BORDER_DAYS} days",
+               lambda: placed(border_outbox(conf, reg, since), "of a session in")))
+    lines, code = [], 0
+    with concurrent.futures.ThreadPoolExecutor(len(counts)) as pool:   # at once: one waits on git, one reads the outbox
+        for what, job in [(what, pool.submit(count)) for what, count in counts]:
+            try:
+                lines.append(f"border: {job.result()} {what}")
+            except Exception as e:  # cq: broad-except a traceback would print the names and paths this command leaves out
+                lines.append(f"border: not counted ({type(e).__name__}) {what}")
+                code = 1
+    return lines, code
+
+
 def drive_limits(name):
     """A scope just flagged confidential: lighthouse's `drive-limits apply --scope NAME` on the registry
     this call wrote (a worktree's copy, live only once it lands), so each of its repos' folders in the
@@ -1855,6 +2070,10 @@ def filter_outside_faults(bad: list, data: dict, repos: dict, scopes: dict, only
 
 def main(argv):
     cmd = argv[0] if argv else "list"
+    if argv == ["border"]:   # before the registry's own parse, whose errors name its path
+        lines, code = border()
+        print("\n".join(lines))
+        return code
     data = registry_data()
     repos, scopes, names = registry(data=data)
     if cmd in ("list", "-l"):
