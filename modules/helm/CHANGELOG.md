@@ -32,8 +32,8 @@
   caller, and a failed install puts the job before it back, bar one the launcher is slow to let go. After 90 seconds
   with no pass on a host, the next one there reads the ships repo's newest job comment: where another host wrote it, this
   host's state goes aside (`state.left.json`) and the map is rebuilt; where it is its own, the cursor stays and the issues
-  touched since go into the map. So a role that comes back writes nothing twice, and a host that was only down loses no
-  line. An issue a person closed or reopened stays so on a new host until a line changes the job's state: it is told by a
+  touched since go into the map. So a role that comes back does not write the other host's lines again, bar one case
+  S5's carry note names, and a host that was only down loses no line. An issue a person closed or reopened stays so on a new host until a line changes the job's state: it is told by a
   state no line of the log ever gave the job.
 
 - keel-table-options S4: a decision whose options are written only as a table's rows says so on its card. The poll sets
