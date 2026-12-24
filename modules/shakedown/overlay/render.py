@@ -214,6 +214,11 @@ def render(verb: str, overlay: Path, cfg: Path, home: Path) -> int:
                 values[k] = ((overlay / value[1:]).read_text().rstrip("\n") if value.startswith("@")
                              else value.format_map(fields))
             keep_lane(cfg, values)
+            # node-up writes a host's own row before this runs: a second host keeps its own, not the spec's first one.
+            row = cfg / "wharf-runs/host"
+            own = row.read_text().split() if row.is_file() else []
+            if own:
+                values.update({"wharf-runs/host": own[0], "wharf-runs/run-cap": own[0] + ":2"})
             registry = json.loads((overlay / "repos.json").read_text())
             rows = json.loads((overlay / "accounts.json").read_text())["accounts"]
             for row in rows:

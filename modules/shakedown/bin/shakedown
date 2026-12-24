@@ -20,7 +20,7 @@
         allowed unattended, since it reaches no host and no forge
     shakedown env build [--hosts N] [--tree REF] [--wordlist FILE] [--state-dir DIR] [--dry-run]
         make the environment phase by phase from its ledger, resuming a cut build; --hosts 0 is the namespace alone
-        (hosts join in S32); --dry-run prints every phase, every owed hand step and the bill
+        and N the cloud hosts beside it, two by default; --dry-run prints every phase, every owed hand step and the bill
     shakedown env check [--owed [--hosts N]] [--json] [--state-dir DIR]
         read back what the ledger made, the twins it proves and the fence both ways; --owed: the hand steps alone
     shakedown env drop [--state-dir DIR] [--dry-run]
@@ -708,12 +708,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     selected = [(name, mod) for name, _, mod in rows]
     if not selected:
         raise Refused("no scenarios support target %s" % args.target)
-    unavailable = getattr(R.load_target(args.target), "UNAVAILABLE_REASON", None)
-    if unavailable and not args.fixture:
-        raise R.TargetError(unavailable)
+    if args.tree is None and (args.target != "env" or args.fixture):
+        args.tree = "main"
     sdir = state_dir(args.state_dir)
     if args.dry_run:
-        wall_min, night_max, mem_floor = _resolve_run_bounds(args, None)
+        env_host = R.load_target("env").dry_run(args, sdir, sys.modules[__name__]) if args.target == "env" and not args.fixture else ""
+        wall_min, night_max, mem_floor = _resolve_run_bounds(args, None)   # after it: env brings a ceiling of its own
         node_name = validate_node_name(args.node or read_config_key("node") or DEFAULT_NODE)
         lines = [
             "dry-run: run",
@@ -726,6 +726,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         ]
         if args.target == "live":
             lines[2] = "  production queue; main's canary slots; rows: %s" % (read_config_key("live-rows") or "unset")
+        elif env_host:
+            lines[2] = "  host: " + env_host
         sys.stdout.write("\n".join(lines) + "\n")
         return EXIT_OK
     if args.fixture:
@@ -832,7 +834,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--only", help="comma-separated scenario names to run")
     p_run.add_argument("--keep", action="store_true", help="keep the guest standing after the run")
     p_run.add_argument("--reuse", action="store_true", help="reuse an existing guest instead of launching")
-    p_run.add_argument("--tree", default="main", help="git ref under test (default: main)")
+    p_run.add_argument("--tree", help="git ref under test (default: main; env runs the commit it was built from)")
     p_run.add_argument("--node", help="guest name")
     p_run.add_argument("--wall-min", type=int, help="wall-clock limit in minutes (R16)")
     p_run.add_argument("--night-max", type=float, help="cost ceiling in USD (R16)")

@@ -348,7 +348,7 @@ class Truth:
 
 
 def run(args, selected, sdir, cli):
-    if args.tree != "main" or args.keep or args.reuse or args.node:
+    if args.tree not in (None, "main") or args.keep or args.reuse or args.node:
         raise cli.Refused("live tests main only; node, keep and reuse do not apply")
     ssh = cli._read_config_path(cli.config_dir() / "wharf-runs/ssh", keep_lines=True) or ""
     listed = rows(cli.read_config_key("live-rows") or "", ssh)

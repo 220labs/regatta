@@ -295,6 +295,15 @@ print(json.dumps(out))
         self.bootstrap("--config")
         self.assertEqual((opened.read_text().strip(), queue.read_text()), ("", "trial-org/logbook\n"))
 
+    def test_a_second_host_keeps_the_row_node_up_wrote(self):
+        self.bootstrap("--config")
+        first = self.read("wharf-runs/dispatch-host")
+        self.assertEqual((self.read("wharf-runs/host"), self.read("wharf-runs/run-cap")), (first, first + ":2"))
+        (self.cfg / "wharf-runs/host").write_text("second-agent\n")
+        self.bootstrap("--config")
+        self.assertEqual((self.read("wharf-runs/host"), self.read("wharf-runs/run-cap")), ("second-agent", "second-agent:2"))
+        self.assertEqual(self.read("wharf-runs/dispatch-host"), first)   # the first host stays the dispatch host
+
     def test_only_tracked_templates_render_and_no_published_file_spells_the_sentinel(self):
         words = (self.overlay / "wordlist.txt").read_text().split()
         self.assertIn(E.SENTINEL, words)

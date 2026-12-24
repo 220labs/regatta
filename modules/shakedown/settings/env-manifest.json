@@ -22,11 +22,11 @@
    "where": "spacesheep.dev sign-up; `spacesheep login`, then `spacesheep keys create --scope full`; then the vault, as shakedown/env-space-secret names it"
   },
   {
-   "what": "a cloud project of the environment's own, billing linked, one service account key that may create and delete instances there, kept as one line of base64 (the vault's reader takes no spaces)",
+   "what": "a cloud project of the environment's own, billing linked, one service account key that may make and delete instances, disks, networks, subnets and firewall rules there and read guest attributes (Compute Admin covers them), kept as one line of base64 (the vault's reader takes no spaces)",
    "where": "the provider's console or its CLI, in the owner's terminal; then the vault, as shakedown/env-project-secret names it"
   },
   {
-   "what": "four keys on the controller: shakedown/env-org, shakedown/env-project, shakedown/env-space, shakedown/logins",
+   "what": "five keys on the controller: shakedown/env-org, shakedown/env-project, shakedown/env-controller (its own public IPv4 address, as a /32: the only one a host lets in), shakedown/env-space, shakedown/logins",
    "where": "the controller's config dir"
   },
   {
@@ -58,25 +58,25 @@
    "name": "hosts",
    "does": "each host from a role profile, in the environment's own config dir on the controller: add, launch, reach",
    "verb": "yard-node add --role, launch --node",
-   "exists": "add --role today; launch --node S1; a cloud provider S13; the phase S32",
+   "exists": "today",
    "hands": "none",
    "minutes": 6
   },
   {
    "n": 3,
    "name": "up",
-   "does": "each host clones the organization's copies, runs the overlay's --config and --hooks, makes its builders",
+   "does": "the organization's token and the Claude token logins delivered, over host keys the provider vouched for; each host clones the organization's copies, runs the overlay's --config and --hooks, makes its builders",
    "verb": "yard-node up; node-up.py; builder-host make",
-   "exists": "today, on a GitHub origin; the phase S32",
+   "exists": "today; the builders' clones and sign-ins S23",
    "hands": "none",
    "minutes": 15
   },
   {
    "n": 4,
    "name": "logins",
-   "does": "the Claude token logins delivered; the vendor sign-ins read from the sign-in disk",
+   "does": "the organization's token and each Claude token login delivered again, which wires its login dir; the vendor sign-ins read from the sign-in disk",
    "verb": "account-tokens; builder-host check",
-   "exists": "today; the disk S1, S10; the phase S32",
+   "exists": "today; the vendor sign-ins S10, S23",
    "hands": "none while the disk holds; else two device flows a builder host",
    "minutes": 3
   },
@@ -103,7 +103,7 @@
    "name": "verdict",
    "does": "the organization's repositories and the twins they carry read back; with a host, regatta check, sheep check, builder-host check, the queue's home answers, the board read back; then the fence: the organization's token refused on a production repository, and production's queue and registry naming no environment repository or host",
    "verb": "shakedown env check",
-   "exists": "today",
+   "exists": "today; sheep check and the board S25",
    "hands": "none",
    "minutes": 5
   }
@@ -118,7 +118,10 @@
  "hosts": {
   "namespace_milestone": 0,
   "first_host": 1,
-  "full": 2
+  "full": 2,
+  "env-zone": "us-central1-a",
+  "env-machine": "e2-standard-4",
+  "env-boot": "50GB"
  },
  "phases_without_a_host": [
   0,

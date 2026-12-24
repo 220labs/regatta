@@ -14,9 +14,10 @@ export HOME="$T/hm" REGATTA_CONFIG="$T/config" REGATTA_STATE="$T/state" GIT_CONF
 mkdir -p "$HOME" "$(cfg_own)" "$REGATTA_STATE"
 printf '[user]\n\tname = CI\n\temail = ci%sexample.invalid\n[init]\n\tdefaultBranch = main\n' '@' > "$GIT_CONFIG_GLOBAL"
 echo "== shakedown"
-# The ledger's cases mostly wait on git: three parts beside the others, each output kept whole and printed at the end.
+# The ledger's cases mostly wait on git: three parts, and the hosts' three, beside the others, each output kept whole and printed at the end.
 pids=""
 for k in 1 2 3; do TEST_BUILD_PART="$k/3" python3 "$D/test_build.py" "$T" > "$T/build.$k" 2>&1 & pids="$pids $!"; done
+for k in 4 5 6; do TEST_BUILD_PART="$((k - 3))/3" python3 "$D/test_hosts.py" "$T" > "$T/build.$k" 2>&1 & pids="$pids $!"; done
 trap '[ -z "$pids" ] || kill $pids 2>/dev/null; wait; rm -rf "$T"' EXIT
 python3 "$D/test_shakedown.py" "$T" || exit $?
 python3 "$D/test_targets.py" "$T" || exit $?

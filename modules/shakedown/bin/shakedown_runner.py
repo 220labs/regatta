@@ -865,6 +865,10 @@ class LiveNode:
             return self._run_yard_node(cmd, cleanup=cleanup)
         return self._run_on_node(cmd, cleanup=cleanup)
 
+    def tool_env(self) -> dict[str, str]:
+        """What yard-node runs under: the trial's config dir and reach, never the controller's."""
+        return dict(os.environ, REGATTA_CONFIG=str(self.trial_config), YARD_NODE_SSH_CONFIG=str(self.ssh_dir / "ssh_config"))
+
     def _run_yard_node(self, cmd: str, cleanup: bool = False) -> str:
         parts = shlex.split(cmd)[1:]
         is_up = bool(parts and parts[0] == "up")
@@ -886,9 +890,7 @@ class LiveNode:
             before_up = getattr(self, "before_up", None)
             if before_up is not None:
                 before_up()
-        env = dict(os.environ)
-        env["REGATTA_CONFIG"] = str(self.trial_config)
-        env["YARD_NODE_SSH_CONFIG"] = str(self.ssh_dir / "ssh_config")
+        env = self.tool_env()
         timeout_s = self._effective_drive_timeout(cleanup)
         try:
             r = subprocess.run(

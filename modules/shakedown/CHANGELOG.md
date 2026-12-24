@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- test-env S32: `env build` makes, brings up and signs in cloud hosts from its ledger, resumes a cut launch, and `env drop`
+  removes them first; six more twins are proven on every host. `run --target env` is real: provision, install and queue on
+  the first host, against the organization's own logbook. New key `shakedown/env-controller`. A cloud key changed
+  while a host stands is named, with both values, and the build goes on with the host as it is. A ledger built before this with
+  no host names its host row without `-agent`: `env drop` and build again before asking for hosts.
+
 - test-env S21: `env build`, `env check` and `env drop` over a GitHub organization of the environment's own. A resumable ledger makes six private repositories through wharf's `github-repo --owner`; the check reads back 12 twins and the fence both ways; the drop deletes by the ledger's ids alone. `build` and `drop` refuse a marked caller, and a build with hosts waits for S32 (`--dry-run` prints the whole plan and its bill). Cases run wharf's real `github-repo` against a GitHub of folders.
 
 - S20's landing review, second pass: `--hooks` wires every login before it copies a rule, and one login's `rules` it cannot write stops no other; the vault is registered as a knowledge repository, so its records can be pushed to main; a hand-typed pause (`Off`, or `off` with a comment under it) holds as `off` does; config files are replaced whole, never truncated in place; the spec refuses a login labelled `walk` and a `granted_at` without its time; `--schedule` also refuses a headless session that carries no unattended marker.

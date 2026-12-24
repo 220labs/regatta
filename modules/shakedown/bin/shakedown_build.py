@@ -2,7 +2,7 @@
 
 The ledger, `<state>/env/ledger.json`, is the only list of what the environment made: a build resumes from it and a
 drop reads nothing else. A repository is written there before GitHub is asked for it, so a build cut between the two
-finds its own again and never takes over another's. Hosts, pages and jobs join in S32, S25 and S26.
+finds its own again and never takes over another's. Its hosts are shakedown_hosts.py's; pages and jobs join in S25 and S26.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import base64
 import contextlib
 import datetime as dt
 import fcntl
+import functools
 import json
 import netrc
 import os
@@ -24,8 +25,10 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import shakedown_env as E
+import shakedown_hosts as H
 import shakedown_node as N
 import shakedown_runner as R
+from shakedown_hosts import Owed, Red
 
 NIGHT_MAX, WEEK_MAX = 30.0, 10.0   # until S24 sets shakedown/env-max from a measured run
 PUSH_TIMEOUT_S = 2400
@@ -55,14 +58,6 @@ TWINS = {
     "the bulletin; memory; the weekly log": ("vault", ("bulletin.md", "memory/.gitkeep", "log.md")),
     "usage data and the cost ratio": ("overlay", ("cost-ratio.json",)),
 }
-
-
-class Owed(Exception):
-    """A step only the owner's hands can take is missing."""
-
-
-class Red(Exception):
-    """The phase failed; nothing it did not make was touched."""
 
 
 def now() -> str:
@@ -153,7 +148,7 @@ def locked(state: Path) -> Iterator[None]:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise ValueError("another env build or drop is running under " + str(state)) from None
+            raise ValueError("another env build, env drop or run --target env is running under " + str(state)) from None
         yield
 
 
@@ -182,8 +177,9 @@ def secret(cli: Any, key: str, spec: str) -> str:
 
 
 def once(cli: Any, hosts: int) -> list[tuple[str, str]]:
-    """(`ok`, `owed` or `later`, what is missing) a hand step, from the controller's config and vault; no network."""
-    keys = {k: bool(cli.read_config_key(k)) for k in ("env-org", "env-project", "env-space", "logins")}
+    """(a word, what is missing) a hand step, from the controller's config and vault; no network. `later`: only a host
+    needs it; `host`: only a host can say, so it is never counted as owed here."""
+    keys = {k: bool(cli.read_config_key(k)) for k in ("env-org", "env-project", "env-controller", "env-space", "logins")}
     out = {1: "" if keys["env-org"] else "shakedown/env-org is unset"}
     for key, default, n in CREDENTIALS:
         try:
@@ -193,9 +189,9 @@ def once(cli: Any, hosts: int) -> list[tuple[str, str]]:
             out[n] = str(e)
     needed = keys if hosts else ("env-org", "logins")
     out[5] = ", ".join("shakedown/" + k for k in needed if not keys[k])
-    out[6] = "read on the hosts, never from here"
-    later = () if hosts else (3, 4, 6)
-    return [("later" if n in later and out[n] else "owed" if out[n] else "ok", out[n]) for n in sorted(out)]
+    out[6] = "`env check` asks each host for it (builder-host check)" if hosts else "read on the hosts, never from here"
+    later = {6: "host"} if hosts else {3: "later", 4: "later", 6: "later"}
+    return [(later.get(n, "owed") if out[n] else "ok", out[n]) for n in sorted(out)]
 
 
 def once_lines(steps: list[dict[str, str]], state: list[tuple[str, str]]) -> list[str]:
@@ -203,7 +199,7 @@ def once_lines(steps: list[dict[str, str]], state: list[tuple[str, str]]) -> lis
     for i, (step, (word, why)) in enumerate(zip(steps, state), 1):
         lines += ["  %-5s %d  %s" % (word, i, step["what"]), "           where: %s" % step["where"]]
         if why:
-            lines.append("           %s: %s" % ("missing" if word == "owed" else "a host needs it", why))
+            lines.append("           %s: %s" % (dict(owed="missing", host="read there").get(word, "a host needs it"), why))
     return lines
 
 
@@ -211,9 +207,12 @@ def manifest(cli: Any) -> dict[str, Any]:
     return json.loads((cli.module_root() / "settings/env-manifest.json").read_text(encoding="utf-8"))
 
 
-def bill(m: dict[str, Any], hosts: int, minutes: int) -> list[str]:
+def bill(m: dict[str, Any], hosts: int, minutes: int, machine: str) -> list[str]:
     if not hosts:
         return ["", "the bill (real money, list)", "  the namespace: no host                        0.00 USD"]
+    if machine != m["hosts"]["env-machine"]:
+        return ["", "the bill (real money, list)", "  not known: a price is kept for %s alone, and shakedown/env-machine is %s" %
+                (m["hosts"]["env-machine"], machine)]
     p, hour = m["prices"], m["prices"]["host_usd_hour"]
     smokes = minutes + m["run_minutes"]["smokes"]
     roads = smokes + m["run_minutes"]["three_roads_side_by_side"]
@@ -233,7 +232,7 @@ def plan(cli: Any, hosts: int) -> str:
                   "            exists: %s · hands: %s · about %d min" % (p["exists"], p["hands"], p["minutes"])]
     lines += ["", "phases: %d; minutes to a verdict, planned: %d" % (len(phases), minutes),
               "", "shakedown env drop:"] + ["  " + d for d in m["drop"]]
-    return "\n".join(lines + bill(m, hosts, minutes)) + "\n"
+    return "\n".join(lines + bill(m, hosts, minutes, cli.read_config_key("env-machine") or m["hosts"]["env-machine"])) + "\n"
 
 
 # ---------------------------------------------------------------- the fence
@@ -284,15 +283,16 @@ def apart(cli: Any, org: str) -> None:
     slugs, unread = production(cli)
     for where, why in unread.items():
         raise ValueError("production's %s does not say which repository it is (%s), so nothing shows it is another "
-                         "owner's; nothing touched" % (where, why))
+                         "owner's; no repository touched" % (where, why))
     if any(slug.lower().startswith(org + "/") for slug in slugs) or naming(registry(cli), org):
         raise ValueError("shakedown/env-org names an owner production uses; the environment needs one of its own")
 
 
-def naming(value: Any, org: str, node: str | None = None) -> list[str]:
-    """The strings in VALUE, keys included, that name a repository of ORG or the host NODE: bare, under a domain, or
-    as one of its builder rows (`<host>-<vendor>`). Another host's `<node>-2` is no hit."""
-    host = r"|%s(?:-(?:claude|cc|codex|gpt|antigravity|agy))?(?![\w-])" % re.escape(node) if node else ""
+def naming(value: Any, org: str, *nodes: str) -> list[str]:
+    """The strings in VALUE, keys included, that name a repository of ORG or one of the hosts NODES: bare, under a domain,
+    as its guest's row (`<host>-agent`) or as one of that row's builders (`-<vendor>`). Another host's `<node>-2` is no hit."""
+    host = r"|(?:%s)(?:-agent)?(?:-(?:claude|cc|codex|gpt|antigravity|agy))?(?![\w-])" % "|".join(
+        map(re.escape, nodes)) if nodes else ""
     rx = re.compile(r"(?<![\w.-])(?:%s/%s)" % (re.escape(org), host), re.I)
     found, left = set(), [value]
     while left:
@@ -323,18 +323,19 @@ class Verdict:
             self.rows.append(dict(group=group, what=what, verdict="blocked", got=str(e)))
 
     def text(self) -> str:
-        words = {"green": "ok", "red": "FAIL", "blocked": "blocked"}
+        words = {"green": "ok", "red": "FAIL", "blocked": "blocked", "owed": "owed"}
         lines = ["  %-8s%-11s%s%s" % (words[r["verdict"]], r["group"], r["what"], ": " + r["got"] if r["got"] else "")
                  for r in self.rows]
         twins = [r["verdict"] for r in self.rows if r["group"] == "twin"]
-        return "\n".join(lines + ["  twins proven: %d of the %d a namespace holds" % (twins.count("green"), len(twins))])
+        return "\n".join(lines + ["  twins proven: %d of the %d it should hold by now" % (twins.count("green"), len(twins))])
 
     def settle(self) -> str:
         for word, error in (("red", Red), ("blocked", R.Blocked)):
             bad = [r for r in self.rows if r["verdict"] == word]
             if bad:
                 raise error("%d %s, first: %s %s" % (len(bad), word, bad[0]["what"], bad[0]["got"]))
-        return "%d rows green" % len(self.rows)
+        owed = sum(r["verdict"] == "owed" for r in self.rows)
+        return "%d rows green%s" % (len(self.rows) - owed, ", %d owed" % owed if owed else "")
 
 
 def token_refused(v: Verdict, cli: Any, forge: Forge) -> None:
@@ -363,17 +364,17 @@ def token_refused(v: Verdict, cli: Any, forge: Forge) -> None:
             raise R.Blocked("no config key and no origin names a private one, so nothing was proven")
 
 
-def production_silent(v: Verdict, cli: Any, org: str, node: str) -> None:
+def production_silent(v: Verdict, cli: Any, org: str, nodes: list[str]) -> None:
     """Production's registry, queue and host lists name nothing of the environment's."""
     with v.group("fence", "production's registry names nothing of it") as row:
-        hits = naming(registry(cli), org, node)
+        hits = naming(registry(cli), org, *nodes)
         row(not hits, ", ".join(hits))
     with v.group("fence", "production's queue names nothing of it") as row:
         home = cli._read_optional_config_file("wharf-runs/queue-repo")
         if not home:
             raise R.Blocked("wharf-runs/queue-repo is unset")
         entries, _ = R._fetch_queue_snapshot(home, include_logs=False)
-        hits = naming(entries, org, node)
+        hits = naming(entries, org, *nodes)
         row(not hits, ", ".join(hits) or "%d entries" % len(entries))
     with v.group("fence", "production's host lists name nothing of it") as row:
         hits, read = [], []
@@ -381,7 +382,7 @@ def production_silent(v: Verdict, cli: Any, org: str, node: str) -> None:
             text = cli._read_config_path(cli.config_dir() / key, keep_lines=True)
             if text:
                 read.append(key)
-                hits += [key + ": " + x for x in naming(text.splitlines(), org, node)]
+                hits += [key + ": " + x for x in naming(text.splitlines(), org, *nodes)]
         if not read:
             raise R.Blocked("no host list is set, so nothing was read")
         row(not hits, ", ".join(hits) or "read " + ", ".join(read))
@@ -397,11 +398,21 @@ class Environment:
         self.cli, self.ledger = cli, ledger
         self.org: str = ledger.data["org"]
 
+    @functools.cached_property
+    def hosts_made(self) -> H.Hosts:
+        return H.Hosts(self.cli, self.ledger, self.credential)
+
+    def credential(self, key: str) -> str:
+        """Today's key says where a credential is kept, since one may move after the build; its default place stands in,
+        and for the organization's token the place the ledger was made with."""
+        default = {k: d for k, d, _ in CREDENTIALS}[key]
+        if key == CREDENTIALS[0][0]:
+            default = self.ledger.data["token_secret"]
+        return secret(self.cli, key, self.cli.read_config_key(key) or default)
+
     def sign_in(self) -> str:
-        """The organization's token out of the vault, its login read back. No other credential is used on its side.
-        Today's key says where it is kept, since a token may move after the build; the ledger's place stands in."""
-        key = CREDENTIALS[0][0]
-        self.forge = Forge(secret(self.cli, key, self.cli.read_config_key(key) or self.ledger.data["token_secret"]))
+        """The organization's token out of the vault, its login read back. No other credential is used on its side."""
+        self.forge = Forge(self.credential(CREDENTIALS[0][0]))
         code, me = self.forge.api("user")
         if code != 200:
             raise Owed("step 2: the organization's token reads HTTP %d on its own login" % code)
@@ -447,8 +458,10 @@ class Environment:
                 row(good and found["private"], "" if good and found["private"] else "absent" if not found
                     else "public" if good else "not the one the ledger made")
         self.twins(v, repos, unread)
+        if self.hosts_made.standing():
+            self.hosts_made.verdict(v)
         token_refused(v, self.cli, self.forge)
-        production_silent(v, self.cli, self.org, data["spec"]["node"])
+        production_silent(v, self.cli, self.org, sorted({H.first(data), *H.rows_of(data)}))
         return v
 
     def twins(self, v: Verdict, repos: dict[str, dict[str, Any]], unread: set[str]) -> None:
@@ -518,9 +531,9 @@ class Environment:
 
 
 class Build(Environment):
-    def __init__(self, cli: Any, ledger: Ledger, wordlist: Path | None) -> None:
+    def __init__(self, cli: Any, ledger: Ledger, wordlist: Path | None, count: int = 0) -> None:
         super().__init__(cli, ledger)
-        self.wordlist, self.folders = wordlist, ledger.base / "repos"
+        self.wordlist, self.folders, self.count = wordlist, ledger.base / "repos", count
 
     def preflight(self) -> tuple[str, str]:
         login = self.sign_in()
@@ -530,6 +543,10 @@ class Build(Environment):
         fence = Verdict(self.cli)
         token_refused(fence, self.cli, self.forge)
         fence.settle()   # before anything is made with a token that reaches further than it should
+        if self.count:
+            self.hosts_made.ready()
+        elif self.hosts_made.standing():   # asked for none: `hosts` lets go of what was never brought up, and needs no more
+            self.hosts_made.activate()
         self.ledger.data["login"] = login
         return "ok", "the token signs in, the organization exists, and no private production repository reads"
 
@@ -541,13 +558,24 @@ class Build(Environment):
         made = [name for name in E.REPOSITORIES if self.place(name)]
         return ("made", ", ".join(made)) if made else ("ok", "six repositories stand")
 
+    def hosts(self) -> tuple[str, str]:
+        return self.hosts_made.hosts(self.count)
+
+    def up(self) -> tuple[str, str]:
+        return self.hosts_made.up()
+
+    def logins(self) -> tuple[str, str]:
+        return self.hosts_made.logins()
+
     def verdict(self) -> tuple[str, str]:
         v = self.rows()
         print(v.text())
         return "ok", v.settle()
 
     def run(self) -> int:
-        for n, name in ((0, "preflight"), (1, "namespace"), (7, "verdict")):
+        over_hosts = ((2, "hosts"), (3, "up"), (4, "logins")) if self.count else (
+            (2, "hosts"),) if self.hosts_made.standing() else ()
+        for n, name in ((0, "preflight"), (1, "namespace"), *over_hosts, (7, "verdict")):
             began = time.monotonic()
             try:
                 (word, why), code = getattr(self, name)(), 0
@@ -556,7 +584,7 @@ class Build(Environment):
             self.ledger.phase(name, word, why, time.monotonic() - began)
             print("  %-5s %d %-9s %s" % (word, n, name, why), flush=True)
             if code:
-                print("run env build again to resume; the ledger: %s" % self.ledger.path)
+                print("run env build --hosts %d again to resume; the ledger: %s" % (self.count, self.ledger.path))
                 return code
         return 0
 
@@ -744,7 +772,12 @@ class Build(Environment):
 # ---------------------------------------------------------------- the verbs
 
 
-def begin(args: argparse.Namespace, cli: Any, ledger: Ledger) -> None:
+def ceiling(cli: Any) -> float:
+    """What one run may spend, in USD: the environment's own key, else the night's, else the default."""
+    return cli.read_positive_float("env-max") or cli.read_positive_float("night-max") or NIGHT_MAX
+
+
+def begin(args: argparse.Namespace, cli: Any, ledger: Ledger, hosts: int) -> None:
     """The ledger to build on: the one that stands, or a new one where nothing was made yet."""
     org, labels = cli.read_config_key("env-org"), (cli.read_config_key("logins") or "").split()
     missing = [k for k, v in (("shakedown/env-org", org), ("shakedown/logins", labels)) if not v]
@@ -759,22 +792,27 @@ def begin(args: argparse.Namespace, cli: Any, ledger: Ledger) -> None:
             raise ValueError("the ledger holds %s: `env drop` it before another organization" % held["org"])
         if args.tree and cli._verify_tree_ref(cli.module_root().parents[1], args.tree) != held["commit"]:
             raise ValueError("the ledger holds commit %s: `env drop`, or leave --tree out" % held["commit"][:9])
+        if set(held["logins"].values()) != set(labels):   # the hosts are sent the ledger's
+            raise ValueError("the ledger holds the logins %s, and shakedown/logins says %s: set the key back, or `env drop` and "
+                             "build again" % (" ".join(held["logins"].values()), " ".join(labels)))
+        H.names(held, hosts)
         return
     place = kept_at(CREDENTIALS[0][0], cli.read_config_key(CREDENTIALS[0][0]) or CREDENTIALS[0][1])
     stamp = now()
     # The render is scanned against production's words, which hold its login names: the environment's are its own,
-    # and `logins` maps each to the controller's label it stands for (S32's delivery reads it).
+    # and `logins` maps each to the controller's label whose token stands behind it (shakedown_hosts.py delivers it).
     logins = {"%s-login-%d" % (org[:28], i): label for i, label in enumerate(labels, 1)}
     spec = E.specification(dict(
-        owner=org, node=cli.read_config_key("env-node") or org[:36] + "-1", logins=list(logins), granted_at=stamp,
-        night_max=cli.read_positive_float("env-max") or cli.read_positive_float("night-max") or NIGHT_MAX,
+        owner=org, node=(cli.read_config_key("env-node") or org[:30].rstrip("-") + "-1") + H.AGENT, logins=list(logins), granted_at=stamp,
+        night_max=ceiling(cli),
         week_max=cli.read_positive_float("env-week-max") or WEEK_MAX))
     tree = args.tree or "main"
     commit = cli._verify_tree_ref(cli.module_root().parents[1], tree)
     for folder in ("render", "repos"):   # a pass that made nothing left them
         shutil.rmtree(ledger.base / folder, ignore_errors=True)
-    ledger.data = dict(version=1, org=org, tree=tree, commit=commit, hosts=0, started=stamp, spec=spec, logins=logins,
+    ledger.data = dict(version=1, org=org, tree=tree, commit=commit, hosts={}, started=stamp, spec=spec, logins=logins,
                        token_secret=place, phases={}, repos={})
+    H.names(ledger.data, hosts)   # a name no cloud takes is refused before anything is made
     ledger.save()
 
 
@@ -791,13 +829,13 @@ def build(args: argparse.Namespace, cli: Any) -> int:
     if args.dry_run:
         sys.stdout.write(plan(cli, hosts))
         return 0
-    if hosts:
-        raise ValueError("hosts join in test-env S32: `env build --hosts 0` makes the namespace")
     state = state_of(args, cli)
+    if hosts:
+        H.dialled(state)
     with locked(state):
         ledger = Ledger(state)
-        begin(args, cli, ledger)
-        return Build(cli, ledger, Path(args.wordlist).expanduser() if args.wordlist else None).run()
+        begin(args, cli, ledger, hosts)
+        return Build(cli, ledger, Path(args.wordlist).expanduser() if args.wordlist else None, hosts).run()
 
 
 def check(args: argparse.Namespace, cli: Any) -> int:
@@ -830,6 +868,11 @@ def drop(args: argparse.Namespace, cli: Any) -> int:
     state = state_of(args, cli)
     if args.dry_run:
         ledger = standing(state)
+        for name, row in H.rows_of(ledger.data).items():
+            if row["state"] == "dropped":
+                print("  would keep %s's sign-in disk, if one was made: %s" % (name, "; ".join(row["disks"])))
+            else:
+                print("  would drop the host %s (%s) and keep its sign-in disk, if one was made: %s" % (name, row["state"], "; ".join(row["disks"])))
         for name, row in ledger.data["repos"].items():
             if row.get("state") not in (None, "dropped"):   # as `remove` skips them
                 print("  would delete %s/%s (%s)" % (ledger.data["org"], name, row["state"]))
@@ -837,16 +880,21 @@ def drop(args: argparse.Namespace, cli: Any) -> int:
         return 0
     with locked(state):
         ledger = standing(state)
-        later = [k for k in ("hosts", "disks", "spaces", "keys") if ledger.data.get(k)]
+        later = [k for k in ("spaces", "keys") if ledger.data.get(k)]
         if later:
             raise ValueError("the ledger names %s this drop cannot remove; nothing touched" % ", ".join(later))
-        apart(cli, ledger.data["org"].lower())
+        H.rows_of(ledger.data)
         return remove(Environment(cli, ledger))
 
 
 def remove(env: Environment) -> int:
-    """Delete what the ledger made, a repository at a time; the state folder goes once nothing of it is left."""
-    ledger, unread, code = env.ledger, [], 0
+    """Delete what the ledger made, the hosts first, then a repository at a time; the state folder goes once nothing of it
+    is left."""
+    ledger, unread = env.ledger, []
+    code = env.hosts_made.drop()   # on the project's key alone: a token that no longer reads keeps no host running
+    if code:
+        return code
+    apart(env.cli, env.org.lower())   # it guards the deletes below; the hosts have the ledger and yard-node's own marks
     env.sign_in()
     reads = False   # the token still reads this organization, so a 404 says gone
     for name, row in ledger.data["repos"].items():

@@ -25,6 +25,7 @@ ORG = "qz-env"
 NAMES = ["regatta", "overlay", "vault", "skiff", "logbook", "twin"]
 # What a build runs or renders, and no more: a small checkout keeps each push and pack short.
 PARTS = ("shakedown/bin", "shakedown/overlay", "shakedown/vault", "shakedown/skiff", "shakedown/settings",
+         "shakedown/scenarios", "shakedown/targets", "atlas/hooks",
          "helloworld/bin", "helloworld/lib", "regatta/hooks", "regatta/lib", "regatta/settings", "lighthouse/lib",
          "lighthouse/bin/account-tokens", "wharf/bin/github-repo", "wharf/lib", "wharf/templates/code/git-hooks")
 
@@ -449,20 +450,23 @@ class LedgerTests(unittest.TestCase):
         for marker in ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED"):
             for verb in (("build", "--hosts", "0"), ("drop",)):
                 self.assertIn(marker, self.env_verb(*verb, want=2, **{marker: "1"}))
-        self.assertIn("S32", self.env_verb("build", want=2))
         none = self.env_verb("build", "--hosts", "0", "--dry-run", CLAUDE_UNATTENDED="1")
         self.assertIn("phases: 3; minutes to a verdict, planned: 10", none)
         self.assertIn("later 6", none)
         two = self.env_verb("build", "--dry-run")
         self.assertIn("phases: 8; minutes to a verdict, planned: 40", two)
         self.assertRegex(two, r"a build, three roads and a drop +0\.47 USD")
-        self.assertIn("shakedown/env-project, shakedown/env-space", two)
+        self.assertIn("shakedown/env-project, shakedown/env-controller, shakedown/env-space", two)
         self.env_verb("check", "--owed", "--hosts", "0")
         (self.cfg / "regatta/secrets/shakedown-env.env").unlink()
         self.assertIn("missing: shakedown/env-token-secret", self.env_verb("check", "--owed", "--hosts", "0", want=3))
         self.assertIn("owed  0 preflight", self.build(want=3))
         self.assertEqual(self.held()["phases"]["preflight"]["state"], "owed")
         self.assertEqual(self.calls(""), [])
+
+    def test_a_bare_build_asks_for_hosts_and_makes_nothing_until_their_keys_are_set(self):
+        self.assertIn("shakedown/env-project is unset", self.env_verb("build", want=3))
+        self.assertEqual(self.made(), [])
 
     def test_the_fence_stops_a_build_before_it_makes_anything(self):
         self.world(wide=True)   # a token that reads production
@@ -501,7 +505,7 @@ class LedgerTests(unittest.TestCase):
         said = self.env_verb("check", want=3)
         self.assertRegex(said, r"blocked fence +the token is refused on production's helm/logbook-repo")
         self.assertIn("twins proven: 12 of the 12", said)
-        self.assertIn("nothing touched", self.build(want=2))
+        self.assertIn("no repository touched", self.build(want=2))
         away.unlink()
         self.key("helm/logbook-repo", "qz-prod/queue")
         repos = self.world()["repos"]
@@ -558,7 +562,7 @@ class LedgerTests(unittest.TestCase):
     def test_two_builds_never_share_a_ledger(self):
         self.state.mkdir()
         with B.locked(self.state):
-            self.assertIn("another env build or drop is running", self.build(want=2))
+            self.assertIn("another env build, env drop or run --target env is running", self.build(want=2))
         self.assertFalse((self.state / "env").exists())
 
     def test_the_twins_are_the_surface_maps(self):

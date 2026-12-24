@@ -58,11 +58,11 @@ invented profile and empty bulletin, memory, dreams, ideas, log and reports, wit
 `env build --hosts 0` makes the namespace: six private repositories in a GitHub organization the owner opened for it,
 through wharf's `github-repo --owner`, under the organization's token alone. `regatta` is the tested commit with its
 history, packed from this checkout into a mirror in the state folder; `overlay` and `vault` are one render, kept;
-`skiff` is the seed; `logbook` and `twin` hold a README. Hosts join in S32: until then a build with hosts is refused,
-while `--dry-run` prints all eight phases, the owner's hand steps and the bill.
+`skiff` is the seed; `logbook` and `twin` hold a README. `--dry-run` prints all eight phases, the owner's hand steps
+and the bill.
 
 The ledger, `<state>/env/ledger.json`, lists what was made. Each phase ends `ok`, `made`, `owed` (a hand step is missing)
-or `FAIL`; run the same line again to resume. A resume keeps the ledger's commit wherever `main` has moved to, and makes
+or `FAIL`; run the same line again to resume, `--hosts` included: a bare `env build` asks for two hosts. A resume keeps the ledger's commit wherever `main` has moved to, and makes
 nothing twice. A repository the ledger did not make is never pushed to, whatever its name. Before anything is made, the
 organization's credential must be refused on production's own private repositories (the queue's home, the logbook, this
 checkout's origin), each read first with the controller's own, since a 404 on a mistyped name proves nothing. A public
@@ -70,20 +70,56 @@ one is skipped, as any credential reads it; an address that names no github.com 
 `insteadOf` rule, an `http.extraHeader` or a `.netrc` entry for github.com that would send the push past the organization's
 token, under a credential of this login's.
 
-`env check` reads the environment back and writes nothing, so any caller may run it: each repository by its id, the
-twins of production's surfaces a namespace holds, and the fence both ways. A row it cannot read, or that rests on one, is
-blocked: never green, never red.
+`env check` reads the environment back and writes nothing outside the state folder (its reach folders, and the logs and
+token cache gcloud keeps under `<state>/env/gcloud`), so any caller may run it: each repository by its id, the
+twins of production's surfaces a namespace and its hosts hold, and the fence both ways. A row it cannot read, or that rests on one, is
+blocked: never green, never red. So is one that rests on a command a host did not finish in time; a tool missing there is red.
 `env check --owed` lists the hand steps alone, from the controller's config and vault, without the network (`--json`:
 as rows; `--hosts` goes with it alone).
 
-`env drop` deletes the repositories the ledger made, by id, and then the state folder; the ledger's copy stays in
+With hosts (`--hosts N`, two by default) three phases follow the namespace, each host in turn, by `bin/shakedown_hosts.py`:
+
+1. **hosts**: `yard-node add --role shakedown`, then `launch --node` on Google Cloud, in the environment's own project. The
+   ledger names the host before the provider is asked. A launch that was cut is dropped by yard-node's own marks and made
+   again; an instance of that name the ledger did not make stops the build, untouched.
+2. **up**: the organization's token and the Claude token logins are delivered, over host keys the provider vouched for
+   (`yard-node` pins them; a host with none gets no token), then `yard-node up`: its clones need the one, `up` the other.
+3. **logins**: the organization's token and each login are delivered again, now that the host holds the core that wires a
+   login dir.
+
+A build that asks for fewer hosts than stand lets go of each surplus one that was never brought up, or is gone from the
+project, and says so; one that is up stays. `--hosts 0` over a ledger that holds hosts runs that phase alone. A host's sign-in disk outlives it, in its own zone: after `env-zone` changed,
+the build stops, `owed`, until that disk is deleted by hand (it prints the command) or the zone is set back. A zone the
+project does not list is refused before any host has a row. A host that stands keeps the machine, boot disk, zone, project
+and controller address it was launched with: where a key says otherwise now, the build warns, naming the key and both
+values, and goes on. To apply it, delete the instance and build again, or `env drop`. While the host's sign-in disk stands
+in the old zone, that host is not made in a new one: where no sign-in on it is wanted, delete the disk by hand too.
+
+All of it runs under `<state>/env/`: its config dir, one reach folder per host, an ssh key and a gcloud folder signed in
+with the project's service account key. gcloud keeps that key in `<state>/env/gcloud`, private to this login, until
+`env drop` removes the folder: never sync or share the state folder. A build with hosts refuses one whose path holds a space
+or another character ssh cannot dial with. The controller's own config, ssh config and
+gcloud account are never written, nor read for a host beyond the keys below. A project that one of production's node
+folders names is refused. `env check` then proves six more twins on every host the ledger holds (`regatta check`, the
+credentials it keeps, the queue's home, the provider's word that it runs, the logins, and node-up's tidy pass, whose
+repositories must all be the organization's); a host that does not answer is blocked, a wrong answer red. `builder-host check`
+is shown beside them and counts for nothing until test-env S23 signs the builders in.
+
+`run --target env` drives the first host as the build left it: the three smokes, on the environment's `skiff` and its
+logbook's queue. It launches and drops nothing, holds the ledger's lock, and refuses `--node`, `--keep`, `--reuse` and a
+`--tree` other than the built commit (`main` too, once it has moved). A build road is blocked there until S23.
+
+`env drop` drops the hosts first, each read back from the provider, and keeps their sign-in disks (`<host>-signins`, each
+named, those of a host a build let go too); each is tried, on the project's key alone, and one that does not go keeps every repository. It then deletes the repositories the ledger made, by id, and
+the state folder; the ledger's copy stays in
 `<state>/env-ledgers/`. It reads the ledger alone, never today's config, for what to delete (where the token is kept is
 today's key), and reads each delete back. A repository GitHub will not let it delete is `owed` and keeps the ledger; so
 does a drop where every read is a 404 and nothing shows the organization is still readable. One that reads 404 while
 others read is taken as deleted, and named.
 
 The render's names are the environment's own: logins are `<org>-login-N`, since the publish scan holds the controller's
-labels, and the ledger's `logins` maps each to the label it stands for.
+labels, and the ledger's `logins` maps each to the label it stands for. A build over a standing ledger refuses other
+labels in `shakedown/logins`: set the key back, or `env drop` and build again.
 
 ## Scenarios
 
@@ -108,7 +144,7 @@ The three shared build scenarios, `build-claude`, `build-codex` and `build-agy`,
 
 ## Targets
 
-`--target` defaults to `node`. Each adapter lives in `targets/<name>.py`; its `run(args, selected, state, cli)` owns setup, repository selection, truth readers and the red's destination. `node.py` wraps the existing guest adapters and memory/cleanup behavior. Its real build methods stay blocked until S5 (Claude) and S9 (vendors). A bare node run leaves those roads out (`ROADS_BUILT` in `targets/node.py` names the built ones); a typed `--only` runs one, blocked. The `live` adapter runs production builds in the canary slots; `env` refuses runs, including dry runs, until S32. `list` and `report` work for all three now.
+`--target` defaults to `node`. Each adapter lives in `targets/<name>.py`; its `run(args, selected, state, cli)` owns setup, repository selection, truth readers and the red's destination. `node.py` wraps the existing guest adapters and memory/cleanup behavior. Its real build methods stay blocked until S5 (Claude) and S9 (vendors). A bare node run leaves those roads out (`ROADS_BUILT` in `targets/node.py` names the built ones); a typed `--only` runs one, blocked. The `live` adapter runs production builds in the canary slots; `env` runs the smokes on the environment's first host. `list` and `report` work for all three now.
 
 `--fixture` explicitly selects offline stand-ins, so all three targets and build roads can be tested before those adapters ship. Its command table answers `seed-build <road>` and `start-build <road>`; its truth table holds `build.<road>.merged` and `build.<road>.file`. Successful command output never proves a landing. Fixture reports carry `stand_in: true` and a visible stand-in label; latest reports retain that label. Automated readers must skip these records.
 
@@ -165,6 +201,10 @@ The environment's own keys, beside `logins` (whose labels it maps) and, for a ho
   `shakedown-env.env:GH_TOKEN`, `:SPACESHEEP_KEY`, `:PROJECT_KEY`), as `<file>:<KEY>` or a file name with its suffix;
   any other value is refused unshown. A service account key is kept as one line of base64
 - `env-node`: its first host's name (default `<org>-1`)
+- `env-project`: the Google Cloud project its hosts run in, one of its own; `env-project-secret` (`<file>:<KEY>`) is where its
+  service account key is kept, as one line of base64
+- `env-controller`: this controller's public IPv4 address as a `/32`, the only one a host lets in over ssh
+- `env-zone`, `env-machine`, `env-boot`: where a host runs, its type and its boot disk (defaults in `settings/env-manifest.json`)
 - `env-max`: the run's USD ceiling (default `night-max`, else 30)
 - `env-week-max`: each login's week, percent (default 10)
 

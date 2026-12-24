@@ -35,6 +35,13 @@ def delivery_tool(root: Path) -> Any:
     return mod
 
 
+def token_row(walk: dict[str, Any], label: str) -> dict[str, Any]:
+    hits = [r for r in walk["accounts"] if r.get("label") == label and r.get("enabled", True)]
+    if len(hits) != 1 or hits[0].get("provider", "claude") != "claude" or not hits[0].get("token_secret"):
+        raise ValueError("shakedown/logins: %s must name one enabled Claude token row" % label)
+    return hits[0]
+
+
 def settings(cli: Any, node: str, hv: str, root: Path) -> dict[str, Any]:
     """Read only named inputs. Never copy a config tree or the live account walk wholesale."""
     repo = checked_repo(cli.read_config_key("repo"))
@@ -42,13 +49,8 @@ def settings(cli: Any, node: str, hv: str, root: Path) -> dict[str, Any]:
     if not labels or any(not LABEL.fullmatch(x) for x in labels) or len(set(labels)) != len(labels):
         raise ValueError("shakedown/logins must name distinct Claude token login labels")
     walk = json.loads((cli.config_dir() / "lighthouse/accounts.json").read_text())
-    selected = []
-    for label in labels:
-        hits = [r for r in walk["accounts"] if r.get("label") == label and r.get("enabled", True)]
-        if len(hits) != 1 or hits[0].get("provider", "claude") != "claude" or not hits[0].get("token_secret"):
-            raise ValueError("shakedown/logins: %s must name one enabled Claude token row" % label)
-        selected.append({"label": label, "provider": "claude", "home": "~/.claude-" + label,
-                         "token_secret": hits[0]["token_secret"]})
+    selected = [{"label": label, "provider": "claude", "home": "~/.claude-" + label,
+                 "token_secret": token_row(walk, label)["token_secret"]} for label in labels]
     required = {}
     for key in ("home", "wharf-runs/node/ssh-keys", "wharf-runs/node/user"):
         value = cli._read_config_path(cli.config_dir() / key, keep_lines=(key == "wharf-runs/node/ssh-keys"))

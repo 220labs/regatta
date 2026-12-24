@@ -75,14 +75,13 @@ class TargetTests(unittest.TestCase):
         self.assertEqual(result[0]["verdict"], "blocked")
         self.assertEqual(driver.ran, [])
 
-    def test_unimplemented_targets_refuse_without_reading_node_config_or_writing(self):
-        for target, step in (("env", "S32"),):
-            for flags in ((), ("--dry-run",)):
-                r = self.run_cli("run", "--target", target, *flags)
-                self.assertEqual(r.returncode, 2, r.stderr)
-                self.assertIn(step, r.stderr)
-                self.assertEqual(list(self.state.iterdir()), [])
-                self.assertEqual(list(self.cfg.iterdir()), [])
+    def test_env_without_a_ledger_refuses_and_writes_nothing(self):
+        for flags in ((), ("--dry-run",)):
+            r = self.run_cli("run", "--target", "env", *flags)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("ledger is absent", r.stderr)
+            self.assertEqual(list(self.state.iterdir()), [])
+            self.assertEqual(list(self.cfg.iterdir()), [])
 
     def test_each_build_uses_only_the_target_interface_and_ground_truth(self):
         for target in R.TARGET_NAMES:
