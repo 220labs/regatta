@@ -175,6 +175,8 @@
   model <name> could not be confirmed` settles as a wait on this host alone (`wait:vendor-preflight`, this host skipped
   for an hour), as a failed `agy models` call does: no arm strike and no held row, at both pre-flights. A model that
   `is absent from its catalog` keeps the arm fault.
+- test-env S32 (2026-12-23): a `gcp` launch reads the guest's ssh host keys from the provider (guest attributes) and pins them
+  in its reach, `StrictHostKeyChecking yes`; it trusted the first key met. A guest that publishes none is refused and undone.
 - codex-catalog-bundled (2026-12-23): Codex's pre-flight refreshes a missing, unreadable or stale model catalog once,
   within 30 seconds. Only a freshly saved catalog proves a model absent, since `codex debug models` exits 0 when its
   fetch fails; a failed refresh says so, unless the bundled catalog shows the model. A matching saved catalog starts

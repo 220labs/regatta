@@ -1694,7 +1694,9 @@ attached service account to issue credentials. Project SSH keys are blocked and 
 `tailscale` and `nfs` values refuse launch. Credentials for provisioning stay on the controller.
 
 `YARD_NODE_SSH_CONFIG` and its per-node `known_hosts` remain the reach, both mode 0600;
-`up --node` uses the same `ssh -F` road. Launch waits for SSH and clean cloud-init completion.
+`up --node` uses the same `ssh -F` road. After the first boot, launch reads the guest's host keys through the provider
+(guest attributes, `hostkeys/`), writes them there and sets `StrictHostKeyChecking yes`; a guest that published none is
+refused and undone. Launch waits for SSH and clean cloud-init completion.
 Drop verifies provider ownership descriptions and the instance's ephemeral label, waits out a
 related pending provider operation (`YARD_NODE_CREATE_WAIT`, 300 seconds here, within the
 launch/drop bound) and refuses if it still runs, and removes only that instance,
