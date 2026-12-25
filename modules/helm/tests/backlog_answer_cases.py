@@ -903,6 +903,47 @@ def cases(course):
                             rows.transition(self.state, i["identity"], dict(event="choose", by="course", id="gone%d" % n, at=at, choice="go",
                                                                             offer=self.idea_row(i)["offer"]))
 
+        def released_go(self, i, tag):
+            """The owner's release and a Go on newer pages."""
+            at = self.idea_row(i)["stop"]["at"] + 1
+            rows.transition(self.state, i["identity"], dict(event="release", by="course", id="freed" + tag, at=at))
+            self.next_page()
+            rows.transition(self.state, i["identity"], dict(event="choose", by="course", id="gone" + tag, at=at, choice="go",
+                                                            offer=self.idea_row(i)["offer"]))
+            self.next_page()
+
+        def test_a_yes_refused_under_a_hold_makes_no_stop_said_again_newer(self):
+            """Saves of the first page, in order; "go" is the owner's release and Go on newer pages. The last Save is an old tab's."""
+            for steps in (("not now", "go", "A", "not now", "go", "not now"), ("hold", "A", "hold", "go", "hold"), ("hold", "A", "go", "hold")):
+                with self.subTest(steps=steps):
+                    self.setUp()
+                    i, row = self.idea_page()
+                    saves = iter(self.saves(*(("Sam", {row["id"]: w}) for w in steps if w != "go")))
+                    for n, step in enumerate(steps):
+                        if step == "go":
+                            self.assertTrue(self.held(i), "step %d" % n)
+                            self.released_go(i, str(n))
+                        else:
+                            self.pull_events([next(saves)])
+                            self.next_page()
+                    self.assertEqual(self.idea_row(i)["state"], "go")
+
+        def test_a_yes_and_a_stop_pulled_again_after_a_failed_commit_leave_the_stop_a_resend(self):
+            i, row = self.idea_page()
+            hold, yes, stop, late = self.saves(*(("Sam", {row["id"]: w}) for w in ("hold", "A", "not now", "not now")))
+            self.pull_events([hold])
+            self.next_page()
+            self.released_go(i, "1")
+            with patch.object(self.keel, "plumb_commit", side_effect=OSError(28, "full")), self.assertRaises(OSError):
+                self.pull_events([yes, stop])
+            self.state = c.load()   # the next pass starts from the disk
+            self.pull_events([yes, stop])
+            self.next_page()
+            self.assertEqual(self.held(i), "ambiguous")
+            self.released_go(i, "2")
+            self.pull_events([late])
+            self.assertEqual(self.idea_row(i)["state"], "go")
+
         def test_a_stop_on_an_unread_note_is_kept_until_it_reads(self):
             i, row = self.ledger()
             tip, state = self.state["cursor"], self.state

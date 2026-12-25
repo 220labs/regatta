@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- idea-start S2, its tail (2026-12-25): the README says that an idea's words said again hold it as a change of mind only
+  until the idea is released. Four more cases of an old tab's Save after a refused yes; no answer reads differently.
 - park-wakes-redo S7 (2026-12-25): a skipper's brief says what to do with an ASK about a parked job (its doc reads
   `queue:<store>:<key>`): no `ask answer`, as no D-item stands behind it, but one item in the owner's D-list with the remedy or redo.
   `asklib.no_scope_road(repo, bound)` says, with no ssh, why a host has no road to a scope's skipper.

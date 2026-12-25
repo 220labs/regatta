@@ -98,8 +98,9 @@ def said(ident, answer):
 def typed(state, ident, targets, answer, word, at, over=False):
     """Stop TARGETS by the words typed on question IDENT: "new", "stands" where they already did, or None. Words an idea took before
     and has moved on from (released, stopped elsewhere, or asked about since) are an open tab's resend: they say nothing new.
-    Said again after other words on the same number (words that stop, or a yes that refused_yes() kept) they are a change of
-    mind, a stop of its own. A plain hold on the release question of the standing stop answers it: the question keeps its number, and its box the hold. While that question is
+    Said again after other words on the same number (words that stop, until the idea is released, or a yes that refused_yes()
+    kept) they are a change of mind, a stop of its own. A plain hold on the release question of the standing stop answers it:
+    the question keeps its number, and its box the hold. While that question is
     still the leased one, its words said again after its release stop anew. OVER: the box shows a release that no pass
     may have read, and these words are later than it."""
     base, heard = said(ident, answer), None
