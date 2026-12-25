@@ -45,7 +45,8 @@
                                      #   --dry-run writes nothing; refused (2) while helm/adopt says off. The tick runs
                                      #   it on a scope's yard after wharf's: dry while helm/adopt says dry, acting on on
     helm orphans [--json]           # open hold PRs with no live queue entry, each classified from its branch's docs
-                                     #   with its head's age and why (bin/orphanlib.py, held-orphans-steps S1, S6–S8);
+                                     #   with its head's age and why, an unexplained hold, and how many of its lines main or
+                                     #   a later PR holds already (bin/orphanlib.py, held-orphans-steps S1, S3, S6–S8);
                                      #   writes nothing; exit 3 where a repo or a branch did not read
     helm tug --dry --project SCOPE [--peek] [--json]   # the dry tug (bin/tug.py, queue-root-cause S2): each step's next
                                      #   move, mover and deadline, logged here; moves nothing. --peek: printed alone
@@ -1035,16 +1036,18 @@ def cmd_adopt(a):
 
 def cmd_orphans(a):
     """`helm orphans`: each open hold PR here that no live queue entry speaks for, classified from its branch's docs with
-    its head's age and why (bin/orphanlib.py). Writes nothing. Exit 0 with every repo and branch read whole, 3 with one
-    unread, or with the guard unread and none judged."""
+    its head's age and why, whether its hold is unexplained and where its lines stand already (bin/orphanlib.py). Writes nothing. Exit 0
+    with every repo and branch read whole, 3 with one unread, or with the guard unread and none judged; an overlap that
+    did not read changes neither."""
     import orphan_reads
     import orphanlib
     try:
         dl = float(os.environ.get("STALLS_DEADLINE") or 0)
     except ValueError:
         dl = 0
+    dl, trees = dl or time.time() + orphan_reads.DEADLINE, {}
     try:
-        res = orphanlib.report(*orphan_reads.sweep(dl or None))
+        res = orphanlib.report(*orphan_reads.sweep(dl), overlap=lambda row, shot: orphan_reads.overlap(row, shot, dl, trees))
     except orphanlib.Unread as e:
         res = {"rows": [], "unread": [orphanlib.public_unread(e)], "read": 0, "skipped": 0, "unreached": 0,
                "lines": ["orphans: no repo judged (%s)" % e]}

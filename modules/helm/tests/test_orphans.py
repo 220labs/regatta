@@ -1,4 +1,4 @@
-"""The held orphans' read rule and `helm orphans` (bin/orphanlib.py, bin/orphan_reads.py; held-orphans-steps S1, S6–S8):
+"""The held orphans' read rule and `helm orphans` (bin/orphanlib.py, bin/orphan_reads.py; held-orphans-steps S1, S3, S6–S8):
 every input against every fault on a fake, the classes on built snapshots, the readers over their tools' raw output, and
 the verb. A stub queue, a stub GitHub answer, scratch checkouts and mirrors; nothing leaves the machine."""
 import ast
@@ -140,7 +140,7 @@ def fake(**faults):
 
 def pull(n=7, branch=B, labels=("hold",), **more):
     return dict({"number": n, "head": {"ref": branch, "sha": SHA}, "labels": [{"name": x} for x in labels],
-                 "draft": True}, **more)
+                 "draft": True, "body": "What it does.\n\n" + COMMON.CI_HOLD_NOTE}, **more)
 
 
 def entry(branch=B, repo="demo", state="done", **more):
@@ -197,7 +197,7 @@ class Rule(unittest.TestCase):
             ("unowned", 0, "no item of its own and no fix round"),
             ("unowned", 0, "no item of its own and no fix round")])
         self.assertIn("demo #1 claude/x/1: waits-on-owner — 2 item(s) open in the docs it changed; head 3 d old, "
-                      "no queue entry", rep["lines"])
+                      "no queue entry; overlap not read", rep["lines"])
         self.assertIn("orphans: 1 waits-on-owner, 2 unowned", rep["lines"])
 
     def test_the_table_is_closed(self):
@@ -565,7 +565,8 @@ class Read(unittest.TestCase):
                 ("HTTP none", (0, None)), ("HTTP 502", (502, {"message": "x"})), ("HTTP 200", (200, {})),
                 ("no head", [pull(), pull(head=None)]), ("no head", [pull(head={"ref": B})]), ("no head", [None]),
                 ("no labels", [dict(pull(), labels=None)]), ("no labels", [dict(pull(), labels=[{}])]),
-                ("no number", [pull(n=None)])):
+                ("no number", [pull(n=None)]), ("no body", [pull(body=7)]),
+                ("no body", [{k: v for k, v in pull().items() if k != "body"}])):
             with self.subTest(words=words, page=page):
                 self.pages = [page]
                 self.unread("prs", words)
@@ -595,6 +596,18 @@ class Read(unittest.TestCase):
     def test_a_ready_pr(self):
         self.pages = [[pull(1, draft=False), pull(2, "claude/box/2026-12-01-two", labels=(), draft=False)]]
         self.assertEqual([r.number for r in lib.classify(self.got())], [1])
+
+    def test_whose_hold_it_is(self):
+        self.registry({"repos": {"demo": {"github": "example/demo"}}, "scopes": {}})
+        for body, labels, held in (
+                (COMMON.HOLD_NOTE, ("hold",), ""), ("x\n\n" + COMMON.CI_HOLD_NOTE, ("hold",), ""), (None, ("hold",), "hold"),
+                ("Hold this one, please.", ("hold",), "hold"), (COMMON.CI_HOLD_NOTE, ("hold", "lander-hold"), "lander-hold"),
+                (None, ("lander-hold", "hold"), "lander-hold")):
+            with self.subTest(body=body, labels=labels):
+                self.pages = [[pull(labels=labels, body=body)]]
+                (rc, out), row = self.verb(), json.loads(self.verb("--json")[1])["rows"][0]
+                self.assertEqual((rc, row["class"], row["owner_hold"]), (0, "unowned", held))
+                self.assertEqual("owner-hold (%s)" % held in out if held else "owner-hold" not in out, True, out)
 
     # ---- guard
 
@@ -689,7 +702,7 @@ class Read(unittest.TestCase):
                 self.assertNotIn(branch, bad.because)
                 rc, out = self.verb()
                 self.assertEqual(rc, 3)
-                self.assertIn("demo #7 %s: unread — head: %s; head's age not read, %s\n" % (
+                self.assertIn("demo #7 %s: unread — head: %s; head's age not read, %s; " % (
                     branch, bad.because, "its last entry is done" if branch == B else "no queue entry"), out)
                 self.assertIn("in 4 repo(s) read; 0 repo(s) unread\norphans: ", out)
                 rep = json.loads(self.verb("--json")[1])
@@ -1052,7 +1065,8 @@ class Read(unittest.TestCase):
         self.assertEqual((T / "queue.calls").read_text(), "list --all --json\n")   # once a pass, and the one verb asked
         lines = out.splitlines()
         self.assertEqual(rc, 0)
-        self.assertRegex(lines[0], r"^demo #7 %s: unowned — no item of its own and no fix round; head \d+ d old, its last entry is done$" % B)
+        self.assertRegex(lines[0], r"^demo #7 %s: unowned — no item of its own and no fix round; head \d+ d old, its last entry is done; "
+                                   r"0 of the 1 lines it adds are on main$" % B)
         self.assertEqual(lines[-2:], [
             "orphans: 4 hold PR(s) with no live queue entry in 4 repo(s) read; 0 repo(s) unread",
             "orphans: 4 unowned"])
@@ -1081,9 +1095,36 @@ class Read(unittest.TestCase):
         for text in said[-2:]:
             for secret in ("sealed", "transcripts", BRIEF, "cap-park", "redesign", "disagree"):
                 self.assertNotIn(secret, text)
+        self.pages = [[pull(labels=("hold", "lander-hold"))]]
+        with patch.object(reads, "overlap", side_effect=AssertionError) as hint:
+            self.registry(dict(REGISTRY, repos={n: REGISTRY["repos"][n] for n in ("sealed", "transcripts")}))
+            said += [self.verb()[1], self.verb("--json")[1]]
+        hint.assert_not_called()
         for text in said:
+            for line in (x for x in text.splitlines() if x.startswith("a ")):
+                self.assertNotRegex(line, "owner-hold|overlap|lines it")
             for name in ("sealed", "transcripts"):
                 self.assertNotIn(name, text)
+
+    def test_a_hint_that_does_not_read_changes_nothing_else(self):
+        later = "claude/box/2026-12-01-later"
+        self.pages = [[pull(), pull(9, later, head={"ref": later, "sha": "0" * 40}, labels=())]]
+        self.registry({"repos": {"demo": {"github": "example/demo"}}, "scopes": {}})
+        rc, out = self.verb()
+        self.assertEqual((rc, out.count("; 0 of the 1 lines it adds are on main, overlap not read on 1 later PR(s)\n")), (0, 1), out)
+        some, seen = {"where": "main", "lines": 0, "of": 1, "standing": 0, "unread": []}, []
+        with patch.object(reads, "_tree", side_effect=OSError):
+            rc, out = self.verb()
+            self.assertEqual((rc, out.count("; overlap not read\n")), (0, 1), out)
+            seen.append((None, json.loads(self.verb("--json")[1])))
+        seen.append((dict(some, unread=[9]), json.loads(self.verb("--json")[1])))
+        self.pages[0].pop()
+        seen.append((some, json.loads(self.verb("--json")[1])))
+        for want, d in seen:
+            self.assertEqual(d["rows"][0].pop("overlap"), want)
+            d["rows"][0].pop("age_s"), d.pop("lines")
+        self.assertEqual(seen[0][1], seen[1][1])
+        self.assertEqual(seen[1][1], seen[2][1])
 
     def test_a_second_key_opens_no_closed_repo(self):
         for name, mark in (("sealed", "confidential"), ("transcripts", "guarded")):
@@ -1124,6 +1165,124 @@ class Read(unittest.TestCase):
                 rc, out = self.verb("--json")
                 d = json.loads(out)
                 self.assertEqual((rc, d["skipped"], [u["repo"] for u in d["unread"]]), (3, 0, ["other"]))
+
+
+class Hint(unittest.TestCase):
+    """R17's overlap on a finished row, over a real mirror."""
+    START = {"a.py": "first line\nold line\n", "gone.py": "dead one\ndead two\n"}
+    MINE = {"a.py": "first line\nnew one\nnew two\n}\n"}   # adds two lines worth a count, removes one
+
+    def shot(self, mine, main=None, others=()):
+        """demo's PR 7 with MINE on it, OTHERS ((number, files, labels)) beside it, and main gone on to MAIN since."""
+        self.addCleanup(put, "demo", B, {"tool.py": "pass"})
+        self.addCleanup(put, "demo", "main", {"README.md": "one"})
+        put("demo", "main", self.START)
+        prs = [lib.PR(7, B, put("demo", B, mine), ("hold",))]
+        for n, files, labels in others:
+            branch = "claude/box/2026-12-01-n%d" % n
+            prs.append(lib.PR(n, branch, put("demo", branch, files), labels))
+        tip = put("demo", "main", self.START, *[main] if main else [])
+        return dataclasses.replace(shot(prs), mirror=lib.Mirror(tip))
+
+    def hint(self, snapshot, deadline=None):
+        row, = (r for r in lib.classify(snapshot) if r.number == 7)
+        return reads.overlap(row, snapshot, deadline or soon(), {})
+
+    def test_where_most_of_it_stands(self):
+        half, whole = {"a.py": "first line\nold line\nnew one\n"}, {"a.py": "new two\r\nnew one\n"}
+        for name, main, others, want in (
+                ("main", half, (), ("main", 1, 2, 1)), ("nowhere", None, (), ("main", 0, 2, 1)),
+                ("a later hold PR", half, [(8, half, ("hold",)), (9, whole, ("hold",))], (9, 2, 2, 0)),
+                ("a later ready PR", None, [(9, whole, ())], (9, 2, 2, 0)),
+                ("an earlier PR", half, [(3, whole, ("hold",))], ("main", 1, 2, 1)),
+                ("main before a PR that ties", whole, [(9, whole, ())], ("main", 2, 2, 0)),
+                ("the first of two", None, [(9, half, ()), (8, half, ())], (8, 1, 2, 1)),
+                ("another path", {"b.py": whole["a.py"]}, (), ("main", 0, 2, 1))):
+            with self.subTest(name):
+                self.assertEqual(self.hint(self.shot(self.MINE, main, others)), lib.Overlap(*want))
+
+    def forked(self, mine, landed, nine, *after):
+        """The hint of PR 7 with MINE, where main took LANDED, PR 9 left it there with NINE, and main went on to AFTER."""
+        self.shot(mine)
+        put("demo", "main", self.START, landed)
+        nine = lib.PR(9, "claude/box/2026-12-01-n9", put("demo", "claude/box/2026-12-01-n9", nine), ())
+        tip = put("demo", "main", self.START, landed, *after)
+        seven = lib.PR(7, B, git("demo", "rev-parse", "refs/heads/" + B).decode().strip(), ("hold",))
+        return self.hint(dataclasses.replace(shot([seven, nine]), mirror=lib.Mirror(tip)))
+
+    def test_a_later_pr_is_named_for_what_it_adds_itself(self):
+        got = self.forked(self.MINE, {"a.py": "first line\nnew one\nnew two\n"}, {"z.py": "its own\n"},
+                          {"a.py": "first line\nnew one\nnew two, edited\n"})
+        self.assertEqual(got, lib.Overlap("main", 1, 2, 0))   # 9 holds both, and wrote neither
+        lines = ["line %d\n" % n for n in range(5)]
+        for landed, want in ((2, (9, 5, 5, 2)), (3, ("main", 3, 5, 2))):   # 9 adds the rest, and holds all five
+            with self.subTest(landed=landed):
+                got = self.forked({"a.py": "".join(lines)}, {"a.py": self.START["a.py"] + "".join(lines[:landed])},
+                                  {"a.py": self.START["a.py"] + "".join(lines)})
+                self.assertEqual(got, lib.Overlap(*want))
+
+    def test_what_is_left_out(self):
+        text = "a line of its own\n"
+        lists = ("TODO.md", ".helloworld/allowlist.txt", "CHANGELOG.md", "modules/x/CHANGELOG.md", "docs/" + "handoff/a.md")
+        self.assertEqual(self.hint(self.shot(dict.fromkeys(lists, text), dict.fromkeys(lists, text))), lib.Overlap("main", 0, 0, 0))
+        near = ("docs/TODO.md", "x/.helloworld/allowlist.txt", "MYCHANGELOG.md", "docs/a.md")
+        self.assertEqual(self.hint(self.shot(dict.fromkeys(near, text), dict.fromkeys(near, text))), lib.Overlap("main", 4, 4, 0))
+        binary = {"b.bin": "\0one line\n", "a.py": "\0first line\n"}   # one new, one that was text
+        self.assertEqual(self.hint(self.shot(binary, binary)), lib.Overlap("main", 0, 0, 0))
+        self.assertEqual(self.hint(self.shot(self.MINE, {"a.py": "\0\nnew one\n"})), lib.Overlap("main", 0, 2, 0))
+
+    def test_a_removal_that_stands(self):
+        gone = {"gone.py": None}
+        got = self.hint(self.shot(gone))
+        self.assertEqual(got, lib.Overlap("main", 0, 0, 2))
+        self.assertEqual(lib.overlap_said(got), "it adds no line to look for, 2 it removes still on main")
+        self.assertEqual(self.hint(self.shot(gone, gone)), lib.Overlap("main", 0, 0, 0))
+        self.assertEqual(lib.overlap_said(lib.Overlap(9, 2, 3, 1)), "2 of the 3 lines it adds are on #9, 1 it removes still on #9")
+
+    def test_a_read_that_fails(self):
+        snapshot, real = self.shot(self.MINE, others=[(9, self.START, ())]), subprocess.run
+        self.assertEqual(self.hint(snapshot).of, 2)
+        self.assertIsNone(self.hint(snapshot, time.time() + 0.5))
+        # a head the mirror lacks, though the branch's ref stands there at another commit
+        seven, nine = snapshot.prs
+        self.assertIsNone(self.hint(dataclasses.replace(snapshot, prs=(seven._replace(sha="0" * 40), nine))))
+        carrier = lib.PR(8, B, seven.sha, ())
+        got = self.hint(dataclasses.replace(snapshot, prs=(seven, carrier, nine._replace(sha="0" * 40))))
+        self.assertEqual(got, lib.Overlap(8, 2, 2, 0, (9,)))
+        self.assertEqual(lib.overlap_said(got), "2 of the 2 lines it adds are on #8, overlap not read on 1 later PR(s)")
+
+        def harm(verb, fault):
+            def run(cmd, *a, **kw):
+                if verb in cmd and fault == "timeout":
+                    raise subprocess.TimeoutExpired(cmd, 1)
+                r = real(cmd, *a, **kw)
+                if verb in cmd:
+                    r.returncode = 1 if fault == "exit" else r.returncode
+                    r.stdout = r.stdout[:-9] if fault == "cut" else r.stdout
+                return r
+            return patch.object(subprocess, "run", run)
+        for verb, fault in [(v, f) for v in ("merge-base", "ls-tree", "--batch") for f in ("exit", "timeout")] + [("--batch", "cut")]:
+            with self.subTest(verb=verb, fault=fault), harm(verb, fault):
+                self.assertIsNone(self.hint(snapshot))
+        lost = git("demo", "rev-parse", snapshot.prs[0].sha + ":a.py").decode().strip()
+        blob = helmlib.ask_mirror(PROJECTS / "demo") / "objects" / lost[:2] / lost[2:]
+        kept = blob.read_bytes()
+        self.addCleanup(blob.write_bytes, kept)
+        blob.unlink()
+        self.assertIsNone(self.hint(snapshot))
+
+    def test_the_pass_lists_a_commit_once(self):
+        snapshot, seen, real = self.shot(self.MINE, others=[(8, self.MINE, ("hold",)), (9, self.START, ())]), [], subprocess.run
+
+        def run(cmd, *a, **kw):
+            seen.append(cmd[5])
+            return real(cmd, *a, **kw)
+        trees = {}
+        with patch.object(subprocess, "run", run):
+            for row in lib.classify(snapshot):
+                self.assertIsNotNone(reads.overlap(row, snapshot, soon(), trees))
+        self.assertEqual({v: seen.count(v) for v in seen}, {"merge-base": 2, "ls-tree": 3, "cat-file": 2})
+        # 7 and 8 hold one commit here, as main and their base do
 
 
 if __name__ == "__main__":

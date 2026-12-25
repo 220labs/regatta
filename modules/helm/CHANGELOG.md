@@ -92,6 +92,14 @@
   dropped, no other field moves, and beside a keel without the detector nothing is flagged. The flag is in a board's
   version and not in a card's hash, so no snoozed card wakes.
 
+- held-orphans-steps S3: a row of `helm orphans` says where the branch's `hold` is unexplained and where its work stands already.
+  `owner-hold` (`owner_hold` in `--json`) names a `lander-hold`, or a `hold` no tool's note in the PR's body explains.
+  `overlap` counts the lines the branch adds that main has in the same files, or a later open PR where that adds more of
+  them itself, and the lines it removes that still stand there. Neither changes a class or the exit code, and a fenced
+  repo's row shows neither. A read that fails prints "overlap not read"; a later PR that does not list is
+  counted so and the rest compared, as the mirror trails GitHub by minutes and never holds a fork's head. An open PR that comes with no body field
+  leaves its repo unread.
+
 - held-orphans-steps S8: `helm orphans` gives every readable row its final class and reason (`waits-on-owner`, `retired`,
   `run-owed`, `answered` or `unowned`) and prints the per-class breakdown after the totals. Closed, non-void standing
   answers about the branch (generated `Redesign?`/`Cap park:` titles naming it, and ordinary items in its topic's dated

@@ -1,8 +1,9 @@
-"""Held orphans, the rule (held-orphans-steps S1, S6, S7, S8): an open `hold` PR no live queue entry speaks for, judged
+"""Held orphans, the rule (held-orphans-steps S1, S3, S6–S8): an open `hold` PR no live queue entry speaks for, judged
 on one snapshot of its repo that was read whole, or not judged at all.
 
     gather(repo, reads, deadline)   a whole Snapshot, or the Unread that names the input and why
     classify(snapshot)              one Row a candidate, with its class, from the snapshot alone
+    report(results, …, overlap)     what `helm orphans` says; OVERLAP adds a hint to a finished row, and no input to it
 
 An input is the repo's or, by OF_BRANCH, one branch's own. The first that does not read stops the repo; the second is
 kept in the snapshot as its Unread, and stops that branch's row alone.
@@ -14,7 +15,7 @@ here writes a queue entry, a PR or a card; `helm orphans` prints what classify s
 import re
 import time
 from dataclasses import dataclass
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, Union
 
 import adoptlib
 
@@ -38,6 +39,7 @@ class PR(NamedTuple):
     branch: str
     sha: str
     labels: tuple
+    owner_hold: str = ""   # "lander-hold", or a "hold" no note in its body explains
 
 
 class Mirror(NamedTuple):
@@ -113,6 +115,17 @@ class Row(NamedTuple):
     entry: Optional[str]   # its newest entry's state, None with no entry
     why: str   # why no live entry speaks for it
     fence: Optional[str]
+    owner_hold: str   # its PR's; it changes no class
+
+
+class Overlap(NamedTuple):
+    """How much of a branch's own work stands on main, or in the later open PR that itself adds more of it. A hint in
+    words: no class, no exit code and no card rests on it."""
+    where: Union[str, int]   # "main", or a later open PR's number
+    lines: int   # how many of the lines the branch adds stand there, each in its own file
+    of: int   # how many it adds
+    standing: int   # how many of the lines it removes still stand there
+    unread: tuple = ()   # the later PRs that did not read: any of them may hold more
 
 
 def whole(value, kind):
@@ -253,21 +266,22 @@ def classify(snapshot):
         age = None if isinstance(head, Unread) else max(0, snapshot.at - head.at)
         why = "no queue entry" if e is None else "its last entry is %s%s" % (e.state, " (%s)" % e.said if e.said else "")
         rows.append(Row(snapshot.repo, pr.number, pr.branch, pr.sha, *judge(pr.branch, head, docs[pr.number]),
-                        age, e.state if e else None, why, snapshot.guard.fence))
+                        age, e.state if e else None, why, snapshot.guard.fence, pr.owner_hold))
     return tuple(rows)
 
 
 # ---- the report -------------------------------------------------------------------------------------------
 
-def public(row):
+def public(row, hint=None):
     """ROW as the report shows it: a confidential or guarded repo's by its class, its age, its entry's state and its mark
-    alone. The age is the head's, None where that did not read."""
+    alone. The age is the head's, None where that did not read. HINT: its Overlap, None where that did not read."""
     age = None if row.age is None else int(row.age)
     if row.fence:
         return {"fence": row.fence, "class": row.kind, "age_s": age, "entry": row.entry}
     return {"repo": row.repo, "pr": row.number, "branch": row.branch, "head": row.sha, "class": row.kind,
             "input": row.input, "because": row.because, "answer": row.answer, "open": row.waits,
-            "age_s": age, "entry": row.entry, "why": row.why}
+            "age_s": age, "entry": row.entry, "why": row.why, "owner_hold": row.owner_hold,
+            "overlap": hint and hint._asdict()}
 
 
 def public_unread(u):
@@ -284,13 +298,25 @@ def age_said(s):
     return "head %s old" % ("%d d" % (s // 86400) if s >= 2 * 86400 else "%d h" % (s // 3600) if s >= 7200 else "%d min" % (s // 60))
 
 
-def report(results, skipped=0, unreached=0):
+def overlap_said(o):
+    """An Overlap in words, None too."""
+    if o is None:
+        return "overlap not read"
+    where = "main" if o.where == "main" else "#%d" % o.where
+    said = "%d of the %d lines it adds are on %s" % (o.lines, o.of, where) if o.of else "it adds no line to look for"
+    return "".join((said, ", %d it removes still on %s" % (o.standing, where) if o.standing else "",
+                    ", overlap not read on %d later PR(s)" % len(o.unread) if o.unread else ""))
+
+
+def report(results, skipped=0, unreached=0, overlap=lambda row, snapshot: None):
     """What `helm orphans` says of RESULTS, gather's answer for each repo: {"rows", "unread", "read", "skipped",
     "unreached", "lines"}. SKIPPED: the repos cloned here that the registry gives no GitHub address. UNREACHED: the
-    confidential scopes whose queue has no store here, where a spawn on an open repo may sit unseen."""
+    confidential scopes whose queue has no store here, where a spawn on an open repo may sit unseen. OVERLAP: asked for
+    the hint of each row that may name its repo, once every class stands."""
     unread = [public_unread(r) for r in results if isinstance(r, Unread)]
     shots = [r for r in results if not isinstance(r, Unread)]
-    rows = [public(row) for s in shots for row in classify(s)]
+    judged = [(row, s) for s in shots for row in classify(s)]
+    rows = [public(row, None if row.fence else overlap(row, s)) for row, s in judged]
     lines = []
     for r in rows:
         if "fence" in r:
@@ -299,9 +325,11 @@ def report(results, skipped=0, unreached=0):
         else:
             why = "%s: %s" % (r["input"], r["because"]) if r["input"] else r["because"]
             said = "standing answer: " if r["open"] else ""   # beside an open item, the answer is another item's
-            lines.append("%s #%d %s: %s — %s%s; %s, %s" % (
+            lines.append("%s #%d %s: %s — %s%s; %s, %s; %s%s" % (
                 r["repo"], r["pr"], r["branch"], r["class"], why,
-                " (%s%s)" % (said, r["answer"]) if r["answer"] else "", age_said(r["age_s"]), r["why"]))
+                " (%s%s)" % (said, r["answer"]) if r["answer"] else "", age_said(r["age_s"]), r["why"],
+                "owner-hold (%s), " % r["owner_hold"] if r["owner_hold"] else "",
+                overlap_said(r["overlap"] and Overlap(**r["overlap"]))))
     for u in unread:
         who = u.get("repo") or ("a repo" if u["fence"] == "unknown" else "a %s repo" % u["fence"])
         lines.append("%s: unread, none of its PRs judged (%s: %s)" % (who, u["input"], u["why"]))

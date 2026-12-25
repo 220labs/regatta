@@ -1,6 +1,7 @@
-"""Held orphans, the readers (held-orphans-steps S1, S6, S7, S8): one for each name in orphanlib.INPUTS, and the sweep
-over the repos cloned here. Every reader returns its value or raises; none returns less than it was asked for, because a
-candidate is judged by what is *not* there (no live entry), so a row dropped here would make one up.
+"""Held orphans, the readers (held-orphans-steps S1, S3, S6–S8): one for each name in orphanlib.INPUTS, the sweep over
+the repos cloned here, and `overlap`, a hint on a finished row that is no input. Every reader returns its value or raises;
+none returns less than it was asked for, because a candidate is judged by what is *not* there (no live entry), so a row
+dropped here would make one up.
 
 What a raise says is printed for a confidential or guarded repo too, so no message here names a repo, a scope, a branch
 or an address. The sweep writes nothing: git's config, the registry, `dispatch-queue list`, GitHub's pulls and the ask
@@ -14,6 +15,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 
 import adoptlib
@@ -37,6 +39,8 @@ READ_VARS = {"GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "1", "GIT_NO_REP
 PINS = {"log.follow": "false", "log.showSignature": "false", "i18n.logOutputEncoding": "UTF-8",
         "core.quotePath": "false", "diff.renameLimit": "0", "safe.bareRepository": "all"}
 PARTIAL = re.compile(r"remote\..*\.(promisor|partialclonefilter)|extensions\.partialclone")   # helmlib.mirror_partial's
+# files every branch writes in, whose shared lines say nothing of whose work a line is
+LISTS = re.compile(r"docs/handoff/|TODO\.md$|\.helloworld/allowlist\.txt$|(?:.*/)?CHANGELOG\.md$", re.S)
 STAMPS = ("event_at", "done_at", "ended_at", "put_at", "queued_at")
 
 
@@ -75,11 +79,11 @@ def _mirror(repo):
     return helmlib.ask_mirror(helmlib._common().PROJECTS / repo)
 
 
-def _git(repo, deadline, *args, ok=(0,)):
-    """(exit, stdout as bytes) of a read-only git in REPO's mirror. Raises for an exit not in OK."""
+def _git(repo, deadline, *args, ok=(0,), said=b""):
+    """(exit, stdout as bytes) of a read-only git in REPO's mirror, with SAID on its stdin. Raises for an exit not in OK."""
     with _mirror_env():
         r = subprocess.run(["git", "-C", str(_mirror(repo)), "--git-dir", "."] + list(args),
-                           capture_output=True, timeout=_left(deadline, GIT_S), stdin=subprocess.DEVNULL)
+                           capture_output=True, timeout=_left(deadline, GIT_S), input=said)
     if r.returncode not in ok:
         _raise("git %s in the ask poll's mirror: exit %d" % (args[0], r.returncode))
     return r.returncode, r.stdout
@@ -389,12 +393,24 @@ def _pr(x):
     branch, sha = _text(head, "ref"), _text(head, "sha")
     if not branch or not sha:
         _raise("an open PR came with no head")
-    labels = x.get("labels")
+    labels, body = x.get("labels"), x.get("body", 0)
     if not isinstance(labels, list) or not all(_text(n, "name") for n in labels):
         _raise("an open PR came with no labels")
     if not isinstance(x.get("number"), int):
         _raise("an open PR came with no number")
-    return orphanlib.PR(x["number"], branch, sha, tuple(n["name"] for n in labels))
+    if body is not None and not isinstance(body, str):   # GitHub's empty one is null
+        _raise("an open PR came with no body")
+    names = tuple(n["name"] for n in labels)
+    return orphanlib.PR(x["number"], branch, sha, names, _owner_hold(names, body or ""))
+
+
+def _owner_hold(labels, body):
+    """The label R8 calls an owner's hold, "" for none: `lander-hold`, or a `hold` that no note of the core's in the body
+    explains. A tool may have set either (a held launch, the lander): it says the PR is held, not who held it."""
+    if "lander-hold" in labels:
+        return "lander-hold"
+    return orphanlib.HOLD if orphanlib.HOLD in labels and not any(
+        note in body for note in helmlib._common().HOLD_NOTES) else ""
 
 
 def _here(repo):
@@ -435,3 +451,84 @@ def sweep(deadline=None):
     except adoptlib.Unread:
         unreached = 0   # the queue is unread for every repo a scope could hide, or no repo was read at all
     return results, skipped, unreached
+
+
+# ---- the overlap hint -------------------------------------------------------------------------------------
+
+def overlap(row, shot, deadline, trees):
+    """The orphanlib.Overlap of ROW, a finished row of the Snapshot SHOT, or None where a read of it failed: a hint costs
+    no row its class. A later PR whose head or fork point does not list is named as unread and the rest compared: the
+    mirror trails GitHub by minutes and never holds a fork's head, so one such PR would leave every older row of a busy
+    repo without a hint. A timeout costs the whole hint. TREES: a dict the caller keeps for the pass, as rows share main and the later PRs."""
+    try:
+        return _overlap(row, shot, deadline, trees)
+    except Exception:   # noqa: BLE001  # cq: broad-except any fault here is a hint not read, and the report says so
+        return None
+
+
+def _overlap(row, shot, deadline, trees):
+    main = shot.mirror.base
+
+    def of(sha):
+        """The commit's files, and those where it left main."""
+        if (row.repo, main, sha) not in trees:
+            trees[row.repo, main, sha] = _git(row.repo, deadline, "merge-base", main, sha)[1].decode().strip()
+        return _tree(row.repo, deadline, sha, trees), _tree(row.repo, deadline, trees[row.repo, main, sha], trees)
+    new, old = of(row.sha)
+    # a later PR alone, as work moves forward and two branches never each hold the other's, and only what it adds itself:
+    # one that left main before main changed a landed line would hold more of the work than main does
+    places, unread = [("main", _tree(row.repo, deadline, main, trees), {})], []
+    for pr in (pr for pr in sorted(shot.prs) if pr.number > row.number):
+        try:
+            places.append((pr.number, *of(pr.sha)))
+        except adoptlib.Unread:   # never another commit in its place, such as its ref's in the mirror
+            unread.append(pr.number)
+    paths = [p for p in set(old) | set(new) if old.get(p) != new.get(p) and not LISTS.match(p)]
+    blobs = _lines(row.repo, deadline, {t[p] for t in [old, new] + [t for _, *both in places for t in both]
+                                          for p in paths if p in t})
+
+    def at(tree, path):
+        """The lines of PATH there, None for a binary."""
+        return blobs[tree[path]] if path in tree else frozenset()
+    paths = [p for p in paths if at(old, p) is not None and at(new, p) is not None]
+    adds, removes = {p: at(new, p) - at(old, p) for p in paths}, {p: at(old, p) - at(new, p) for p in paths}
+    best, most = None, -1
+    for where, tree, had in places:
+        _left(deadline, GIT_S)
+        there = {p: at(tree, p) or frozenset() for p in paths}
+        own = sum(len(adds[p] & there[p] - (at(had, p) or frozenset())) for p in paths)
+        if own > most:   # main first, then the earliest PR that adds more; what stands there is counted whole
+            most, best = own, orphanlib.Overlap(
+                where, sum(len(adds[p] & there[p]) for p in paths), sum(map(len, adds.values())),
+                sum(len(removes[p] & there[p]) for p in paths), tuple(unread))
+    return best
+
+
+def _tree(repo, deadline, sha, trees):
+    """{path: blob} of the commit SHA. The listing says what is not there: `cat-file --batch` calls a blob the mirror
+    lost and a path the commit never had by one word."""
+    if (repo, sha) not in trees:
+        rows = [row.split(b"\t", 1) for row in _git(repo, deadline, "ls-tree", "-r", "-z", sha)[1].split(b"\0") if row]
+        trees[repo, sha] = {sys.intern(os.fsdecode(path)): sys.intern(meta.split()[2].decode())
+                            for meta, path in rows if meta.split()[1] == b"blob"}   # the rest are submodules
+    return trees[repo, sha]
+
+
+def _lines(repo, deadline, blobs):
+    """{blob: its lines, None for a binary} in one read. A line of three characters or fewer is left out: a brace or a
+    blank stands everywhere."""
+    blobs, got, at = sorted(blobs), {}, 0
+    out = _git(repo, deadline, "cat-file", "--batch", said="".join(b + "\n" for b in blobs).encode())[1]
+    for blob in blobs:
+        head, _, _ = out[at:at + 200].partition(b"\n")
+        words = head.split()
+        if words[:2] != [blob.encode(), b"blob"]:
+            _raise("the ask poll's mirror lacks a version of a file")
+        start = at + len(head) + 1
+        at = start + int(words[2]) + 1
+        if len(out) < at:
+            _raise("the ask poll's mirror gave a file cut short")
+        text = out[start:at - 1]
+        got[blob] = None if b"\0" in text else frozenset(
+            line.rstrip() for line in text.split(b"\n") if len(line.strip().decode("utf-8", "replace")) > 3)
+    return got
