@@ -100,6 +100,11 @@ open-scope clone under the projects folder. Confidential and unscoped repos are 
 written (the core's scope rule, failing closed on any unreadable or malformed registry).
 `REGATTA_CLONE_DRIVERS_SWEEP=inline` runs the sweep in place; any other non-empty value disables it.
 
+`lib/openplace.py` says whether a folder lies in an open checkout (`snapshot()`, then `place(folder, snapshot)`): git must
+name a registered open repo for it, no confidential entry may take it by any spelling, and the guard list must not withhold
+it. A folder that is gone or unreadable is never open, and nothing below `lighthouse/nas` is looked up. No tool calls it yet:
+the transcript mirror's push will.
+
 `scopes write`, which every session start runs, also walls each member of a confidential scope it may write: the
 member's `.claude/settings.local.json` gets one `Edit(//path)` deny per other entry of the projects folder, and one on
 itself (`lib/scope_wall.py`). It guards against accidents, not intent. These pass it: a script that opens files itself,
