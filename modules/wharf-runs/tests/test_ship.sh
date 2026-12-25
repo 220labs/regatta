@@ -3220,6 +3220,9 @@ check "$(tail -n 1 "$T/foreign")" "foreign: all passed" "every case of ship_fore
 echo "a build of another repo's step, fired: given that doc, judged against it, or refused in its words (ship-other-project-redo S2)"
 python3 "$(dirname "$0")/ship_foreign_fire.py" "$B" "$T" "$R" 2>&1 | tee "$T/foreign-fire"
 check "$(tail -n 1 "$T/foreign-fire")" "foreign fire: all passed" "every case of ship_foreign_fire.py"
+echo "a step in another project, shipped: its build and its return seeded, queued, and met again (ship-other-project-redo S4)"
+python3 "$(dirname "$0")/ship_foreign_plan.py" "$B" "$T" "$R" 2>&1 | tee "$T/foreign-plan"
+check "$(tail -n 1 "$T/foreign-plan")" "foreign plan: all passed" "every case of ship_foreign_plan.py"
 echo "the single-repo ship, byte for byte as main printed it before any step went elsewhere (ship-other-project-redo G4)"
 check "$(python3 "$(dirname "$0")/ship_golden.py" "$B" "$T")" "same" "ship_golden.txt: the plan, the ship, its briefs and its puts"
 

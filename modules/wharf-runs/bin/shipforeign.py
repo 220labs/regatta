@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""shipforeign — a ship's step built in another project (docs/ship-other-project-redo-2026-12-21.md, S1 to S3): which
+"""shipforeign — a ship's step built in another project (docs/ship-other-project-redo-2026-12-21.md, S1 to S4): which
 clones qualify, the one road by which another clone's text may be read, and the briefs and the notes of the step's two
 branches, the build in the project's clone and the return in the doc's. shipqueue.py imports it; it is no command.
 
@@ -23,6 +23,8 @@ projects folder, as `--after F:<branch>` spells a repo already.
     built_in(word)          (project, branch) of a return's `Built in: F:<branch>`, the one record of its build
     brought(wt, paths)      which of PATHS a return's branch wrote or removed: a carry file among them is not given it again
     return_note(...)        the paragraph a return's run is given: the carry files its build left, and the stamp
+    clone_of(repo, named)   the clone the plan seeds a step's build in, admitted, for the projects its who: names
+    paired(...)             the plan's state of a step from its return's and its build's (the doc's states.md)
 
 Unread is a failure of this host or this moment (no clone here, an origin that does not answer, a registry that does not
 read): another host or the next try may read it. Final is not: the two repos' confidential scopes differ (Apart), a word
@@ -31,13 +33,17 @@ holds a step on either; a fire refuses for now on the first and for good on the 
 
 Python 3.9, stdlib; the core through landed.py.
 """
+import contextlib
 import datetime
 import json
+import os
 import re
 import shlex
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))   # cq: path-load the sibling landed.py reader
@@ -48,6 +54,7 @@ NAME_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]*")   # one folder name, as la
 PUBLIC_KEY = "wharf-runs/public-repos"   # the config key harness's public_repo reads
 NOTE_MAX = 65536   # a build's note, in bytes: half of what Linux takes as one argument; dispatch's own prompt has the rest
 SHIP_CARRY = "docs/ship-carry"   # where a build leaves its carry files, in its own repo: <stem>/S<m>-from-S<n>.md
+UNBUILT = ("none", "finished")   # find_build's words for a step with no build in F: the ship seeds one
 FETCH_TRIES = 2   # another session's fetch of the same clone holds the ref's lock for a moment
 
 
@@ -471,14 +478,223 @@ def elsewhere(repo: Path, named: List[str]) -> List[str]:
     return [] if own.issuperset(named) else named
 
 
-def hold_why(repo: Path, named: List[str]) -> str:
-    """Why the plan holds a session step whose who: names the projects NAMED (`elsewhere`'s). An admitted one keeps the
-    hold every foreign step had: the ship seeds none yet (S4 of the doc above)."""
+def clone_of(repo: Path, named: List[str]) -> Path:
+    """The clone a step of a doc in REPO is built in, admitted, NAMED the projects its who: names (`elsewhere`'s); or Unread
+    or Final."""
     if len(named) > 1:
         # one run builds in one clone: the first project's part built and the step stamped would drop the rest
-        return "projects %s: a step builds in one project, so split it into a step for each" % ", ".join(named)
+        raise Final("projects %s: a step builds in one project, so split it into a step for each" % ", ".join(named))
+    root = admit(repo, named[0])
+    if git(root, "remote", "get-url", "origin").returncode:
+        raise Unread("project %s has no origin: a build's landing and its carry files are read there" % named[0])
+    return root
+
+
+def no_word(branch: str, repo: str, sid: str) -> str:
+    """Why BRANCH of the doc's repo REPO holds step SID, which another project builds: it names no build (R5)."""
+    return ("%s in %s names %s, which builds in another project, but its brief has no `Built in: F:<branch>` line: stamp the step "
+            "if it is built, or close that branch" % (branch, repo, sid))
+
+
+def no_branch(step: dict, repo: str, named: list) -> str:
+    """Why STEP, whose status is no `not started` and names no branch of the doc's repo REPO, is held; NAMED its projects elsewhere."""
+    word, held = step.get("status") or "unread", re.search(r"claude/[\w./-]+", step.get("status_text") or "")
+    if not named or not held:
+        return "status %s names no branch" % word
+    return ("status %s names %s, which is no branch of %s: a step built in %s is stamped by its return, so set the status back to "
+            "`not started`, and a build whose brief has the step's exact `Ship:` line is adopted" % (
+                word, held.group().rstrip(".,;)"), repo, " and ".join(named)))
+
+
+def tips_of(top: Path, branch: str) -> tuple:
+    """BRANCH's two refs, the newer tip first: origin's where it holds the local one (another host refreshed it; plan()
+    fetched only the remote-tracking refs), else the local one, which may be ahead (round 5's second review)."""
+    loc, rem = "refs/heads/" + branch, "refs/remotes/origin/" + branch
+    have_loc, have_rem = (git(top, "rev-parse", "--verify", "--quiet", r).returncode == 0 for r in (loc, rem))
+    newer = have_rem and (not have_loc or git(top, "merge-base", "--is-ancestor", loc, rem).returncode == 0)
+    return (rem, loc) if newer else (loc, rem)
+
+
+def left_behind(repo: Path, name: str) -> bool:
+    """Whether REPO's local branch NAME is a copy of one gone from origin: its own, never another it was cut from and tracks."""
+    r = git(repo, "for-each-ref", "--format=%(upstream) %(upstream:track)", "refs/heads/" + name)
+    return r.returncode == 0 and r.stdout.strip() == "refs/remotes/origin/%s [gone]" % name
+
+
+def ever_merged(repo: Path, name: str) -> bool:
+    """Whether GitHub lists a merged pull request of REPO's branch NAME, whatever its head or base, or did not say: landed.py's
+    `gone` is no word that such a branch never landed (a copy with a later commit, or one merged into its stack)."""
     try:
-        admit(repo, named[0])
-    except (Unread, Final) as e:
-        return str(e)
-    return "project %s, not %s" % (named[0], Path(repo).name)
+        return any(p.get("merged_at") for p in landed._prs(str(repo), name) or [])
+    except landed.Unknown:
+        return True
+
+
+def seed_refused(pickup: Path, repo: Path, topic: str, brief: str) -> str:
+    """Why `pickup seed` would refuse BRIEF as TOPIC's branch of REPO, or "": its own dry run, so each of its gates is asked
+    (keel's hold and the doc's page too) before the step's build is seeded in another clone."""
+    with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as f:
+        f.write(brief)
+        f.flush()
+        try:
+            r = subprocess.run([str(pickup), "seed", topic, "--file", f.name, "--repo", str(repo), "--no-start", "--no-blueprint",
+                                "--no-route", "--base-origin", "--dry-run"], capture_output=True, text=True, errors="replace",
+                               timeout=300, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as e:
+            return "pickup seed did not answer: %s" % e
+    said = [x.strip() for x in (r.stderr or r.stdout).splitlines() if x.strip()]
+    return (said or ["pickup seed said nothing (exit %d)" % r.returncode])[-1] if r.returncode else ""
+
+
+def open_there(root: Path, word: str) -> bool:
+    """Whether the build WORD (F:<branch>) is a branch of the origin of F's clone ROOT, asked now."""
+    project, branch = built_in(word)
+    return names_clone(project, root) and git(root, "fetch", "-q", "--refmap=", "origin", "+refs/heads/{0}:refs/remotes/origin/{0}".format(
+        branch), timeout=60).returncode == 0
+
+
+def checked_out(repo: Path) -> Optional[List[str]]:
+    """The branches REPO's worktrees stand on, one a stopped rebase or a bisect left detached too (git lists no branch for it,
+    and the operation's own record names it): work may go on there, whatever origin has closed. None where git did not answer."""
+    listed = git(repo, "worktree", "list", "--porcelain")
+    if listed.returncode:
+        return None
+    said = listed.stdout
+    found = re.findall(r"^branch refs/heads/(\S+)$", said, re.M)
+    for at in re.findall(r"^worktree (.+)\nHEAD \S+\ndetached$", said, re.M):
+        gitdir = git(at, "rev-parse", "--absolute-git-dir")
+        if gitdir.returncode:
+            if os.path.lexists(at):
+                return None
+            continue   # its folder is gone, and any work in it
+        for kept in ("rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"):
+            try:
+                name = (Path(gitdir.stdout.rstrip("\n")) / kept).read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            found.append(name[len("refs/heads/"):] if name.startswith("refs/heads/") else name)
+    return found
+
+
+def leftover(root: Path, name: str) -> str:
+    """What more to say of branch NAME of the project's clone ROOT, which holds a step no return stands for: "" unless it is a copy of one closed on origin."""
+    return ("; origin has closed it and a copy is left in %s: stamp the step if that branch built it, else delete the copy" % root.name
+            if left_behind(root, name) else "")
+
+
+def paired(state: str, there: str, word: str, why: str, alone: bool) -> Tuple[str, str]:
+    """(state, why) of a foreign step's row (states.md): STATE its return's own, `seed` for none yet; THERE and WHY
+    find_build's answer on its build WORD (F:<branch>); ALONE, no person behind this run. Only a queued or live return, and
+    a step nothing stands for, passes a build that is neither landed nor on its way."""
+    if state == "live" or there in ("moving", "landed", "none"):
+        return state, ""
+    if there == "finished":
+        return ("held", why + ": run --ship attended to seed it anew") if alone else (state, why + ": seeded anew")
+    if there == "unproved":
+        return "held", why
+    if there == "seed":
+        return "held", "its build %s is seeded and has no queue entry: put it (`dispatch %s --repo <projects>/%s`), then run --ship again" % (
+            word, word.split(":")[1], word.split(":")[0])
+    if there == "gone":
+        return "held", "its build %s is gone from its origin and never landed%s" % (word, why)
+    said = "this host cannot tell whether its build %s, gone from its origin, landed%s" % (word, why)
+    return (state if state == "queued" else "held"), said
+
+
+def build_lines(repo: str, row: dict) -> str:
+    """The plan's lines on ROW's build, REPO the doc's: the return waits on it alone, and one still to be seeded waits on
+    the step's predecessors, branches of REPO (R6)."""
+    said = "\n         waits on: its build %s:%s (%s)" % (row["project"], row["build"], (
+        "seed+queue" if row["build_state"] in UNBUILT else row["build_state"]) if row["state"] == "seed" else row["build_state"])
+    if row["state"] == "seed" and row["build_state"] in UNBUILT:
+        said += "\n         the build waits on: %s" % (", ".join("%s:%s (%s)" % (repo, b, i) for i, b in row["waits"]) or "—")
+    return said
+
+
+def carry_files(docfile: Path, sid: str, shown: Optional[Dict[str, str]] = None) -> List[str]:
+    """[text] of <doc's folder>/<stem>/carry/SID-from-S<m>.md, by the writing step's number. SHOWN, {name: text}, is
+    the folder at another commit (carry_at), whose copy of a file wins over the worktree's."""
+    d = Path(docfile).parent / Path(docfile).stem / "carry"
+    texts = {}
+    for f in d.glob("%s-from-S*.md" % sid.upper()):
+        with contextlib.suppress(OSError):
+            texts[f.name] = f.read_text(encoding="utf-8", errors="replace")
+    return carry_lines(dict(texts, **(shown or {})))
+
+
+def carry_lines(texts: Dict[str, str]) -> List[str]:
+    """[text] of the carry files TEXTS, {name: text}, by the writing step's number, each folded to one line."""
+    found = []
+    for name, text in texts.items():
+        m = re.match(r"^S\d+-from-S(\d+)\.md$", name)
+        if m:
+            body = " ".join(x.strip() for x in text.splitlines() if x.strip())
+            if body:
+                found.append((int(m.group(1)), "from S%s: %s" % (m.group(1), body) if not body.lower().startswith("from s") else body))
+    return [t for _, t in sorted(found)]
+
+
+def carry_at(wt: Path, ref: str, doc: str, sid: str, strict: bool = False) -> Dict[str, str]:
+    """{name: text} of DOC's carry files for step SID at commit REF. STRICT: one that does not read raises
+    Unread, never reads as none."""
+    folder = "%s/carry" % (Path(doc).parent / Path(doc).stem).as_posix()
+    listed = git(wt, "ls-tree", "-z", "--name-only", ref, "%s/" % folder)
+    out, failed = {}, listed.returncode
+    for p in (listed.stdout.split("\0") if listed.returncode == 0 else []):
+        if re.match(r"^%s-from-S\d+\.md$" % re.escape(sid.upper()), os.path.basename(p)):
+            shown = git(wt, "show", "%s:%s" % (ref, p))
+            if shown.returncode == 0:
+                out[os.path.basename(p)] = shown.stdout
+            failed = failed or shown.returncode
+    if strict and failed:
+        raise Unread("%s: its carry files did not read here" % doc)
+    return out
+
+
+def show(head: dict, rows: List[dict], dry: bool) -> str:
+    """The plan as a ship prints it: a line or more for each step, and the count. DRY: nothing is seeded."""
+    out = ["ship %s in %s, as origin/%s reads it (%s): %d steps"
+           % (head["doc"], Path(head["repo"]).name, head["main"], head["base"], len(rows))]
+    word = {"seed": "seed+queue", "put": "queue", "queued": "queued", "live": "live", "done": "done", "held": "held"}
+    for r in rows:
+        waits = ", ".join("%s (%s)" % (b, i) for i, b in r["waits"]) or "—"
+        line = "  %-4s %-10s %s" % (r["id"], word[r["state"]], r["what"])
+        if r["branch"] and r["state"] != "done":
+            line += "\n         branch %s" % r["branch"]
+        if r["state"] in ("seed", "put", "queued", "live"):
+            line += build_lines(Path(head["repo"]).name, r) if r.get("project") else "\n         waits on: %s" % waits
+        if r["why"]:
+            line += "\n         (%s)" % r["why"]
+        out.append(line)
+    n = {k: sum(1 for r in rows if r["state"] == k) for k in word}
+    out.append("%s %d, queue %d; %d queued or live already, %d done, %d held"
+               % ("would seed and queue" if dry else "seed and queue", n["seed"], n["put"], n["queued"] + n["live"],
+                  n["done"], n["held"]))
+    return "\n".join(out)
+
+
+def closing(failed: list, doc: str, rows: Sequence[dict] = ()) -> str:
+    """A ship run's last line, a closing line of its kind (the core's marks): the queue goes on without anyone (naming
+    what stays held), the owner settles what stopped it or what holds every step, or nothing is left."""
+    c = landed.core()
+    wait = c.marked("waiting", c.WAITING_PREFIX) if c else "🛑 THIS SESSION IS WAITING FOR YOU — "
+    if failed:
+        return "%sdispatch --ship %s stopped short: settle what it named, then run it again" % (wait, doc)
+    held = ["%s (%s)" % (r["id"], r["why"] or "held") for r in rows if r["state"] == "held"]
+    going = any(r["state"] in ("put", "queued", "live") for r in rows)
+    if held and not going:
+        # a held step built in another project may have one of its two branches on the queue
+        said = "no step of %s can go on" if any(r.get("far") for r in rows) else "nothing of %s is queued"
+        return "%s%s, every open step is held: %s — then run dispatch --ship again" % (wait, said % doc, "; ".join(held))
+    if not going:
+        idle = c.marked("idle", c.IDLE_PREFIX) if c else "✅ THIS SESSION IS WAITING FOR NOTHING — "
+        return "%severy step of %s is done or superseded: nothing to queue" % (idle, doc)
+    # a step held on an unanswered D-item or a human part waits on the owner's move: the owner's mark (the landing review)
+    owners = [h for r, h in zip([r for r in rows if r["state"] == "held"], held)
+              if "not answered" in (r["why"] or "") or r["why"] == "a human step"]
+    if owners:
+        return "%sthe ship %s is queued, but these wait on you: %s — then run dispatch --ship again" % (
+            wait, doc, "; ".join(owners))
+    pre = c.marked("pending", c.PENDING_PREFIX) if c else "⏳ THIS SESSION IS WAITING FOR SOMETHING — "
+    return "%sthe ship %s is queued; its steps start as their waits land (dispatch --ship)%s" % (
+        pre, doc, ("; held until their run of --ship: " + "; ".join(held)) if held else "")

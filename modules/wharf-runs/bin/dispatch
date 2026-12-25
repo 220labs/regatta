@@ -180,8 +180,11 @@
 #               session), and put on the queue at once, its brief's After: line naming the branches of the steps its
 #               `after:` names that are not done — so each waits until those land (--after, below) and its run merges
 #               origin/<main> first, which brings the step's text as the steps before it left it. One stall holds only what
-#               depends on it, and independent steps run side by side. A `human` step, another project's, one after an
-#               unanswered D or after a held step stays off the queue, named. Run twice, nothing is duplicated: a step's
+#               depends on it, and independent steps run side by side. A `human` step, one after an
+#               unanswered D or after a held step stays off the queue, named. A step of another project F (`| project F`)
+#               is two branches: its build, seeded and put in F's clone, and its return, the step's own branch in the doc's
+#               repo, which waits on that build and which later steps wait on; it is held, named, where F's clone does not
+#               qualify or read, its size is outside the step rule with no --size-why, or its two branches are not a pair. Run twice, nothing is duplicated: a step's
 #               branch is found by its status or its topic, a seed with no entry is put again. --dry-run prints the plan
 #               (step, branch, what it waits on). bin/shipqueue.py does the work; --repo defaults to the doc's own repo.
 #               A brief whose Ship: line spells its doc R:<path> builds a step of another clone's doc (bin/shipforeign.py):
@@ -2383,7 +2386,7 @@ never = ("--skip ", "--only ", "project ", "a human step", "no session ")   # no
 picks = d["head"].get("picks") or {}
 out = {r["id"] for r in d["steps"] if r["id"] in (picks.get("skip") or [])
        or picks.get("only") is not None and r["id"] not in picks["only"]}
-ids = {r["id"] for r in d["steps"] if r["id"] not in out
+ids = {r["id"] for r in d["steps"] if r["id"] not in out and not r.get("far")   # one built in another project is held alone
        and (r["state"] == "queued" or r["state"] == "held" and not r["why"].startswith(never))}
 text = subprocess.run(["git", "-C", d["head"]["repo"], "show", "refs/remotes/origin/%s:%s" % (d["head"]["main"], sys.argv[2])],
                       capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout

@@ -1264,6 +1264,81 @@ def plan_size_problems(text, only_ids=None, count_ids=None, keyed=False):
     return _record_warnings(records, only_ids=only_ids, count_ids=count_ids, keyed=keyed)
 
 
+# A ship's --size-why names the doc and the steps it let through, `<reason> [sized 1a2b3c4d: S1=1250 S3=none]` (the
+# doc's tag, sized_tag, then _record_warnings' keys: the step and its `lines:` as read then), so a later plain re-ship of
+# that doc borrows it for those very steps alone: a step held behind a D-item when the owner gave the reason, or one
+# resized or added since, is refused as any other (the landing review: a borrowed reason had let through a 1,250-line
+# step nobody was shown), and so is a step of another doc whose bare key matches by chance (a pinned branch's entry
+# from another ship: the narrow round).
+SIZED_RE = re.compile(r"\s*\[sized(?: ([0-9a-f]{8}))?:([^\]]*)\]\s*$")
+
+
+def sized_tag(rel):
+    """The doc's tag in a stamp: the first 8 hex of sha256 of its repo-relative path."""
+    return hashlib.sha256((rel or "").encode("utf-8")).hexdigest()[:8]
+
+
+def sized_keys(why, rel):
+    """The step keys a recorded --size-why let through for the doc REL; an unstamped reason (a branch put's own), or
+    one stamped for another doc or with no tag, lets none."""
+    m = SIZED_RE.search(why or "")
+    return set(m.group(2).split()) if m and m.group(1) == sized_tag(rel) else set()
+
+
+def sized_stamp(why, keys, rel):
+    """WHY with its stamp replaced by KEYS for the doc REL, the reason cut to keep the whole within --size-why's 2,000
+    characters."""
+    reason = SIZED_RE.sub("", why or "").strip()
+    tail = (" [sized %s: %s]" % (sized_tag(rel), " ".join(sorted(keys)))) if keys else ""
+    return reason[:2000 - len(tail)] + tail
+
+
+def ship_sizes(text, rows, entries, rname, rel):
+    """(the step rule's problems as (key, warning) pairs, the reason this ship recorded, ship_why's). The rule judges what this run puts
+    alone (seed or put, after the picks and the holds): never a step already queued or live, another project's (far_fit
+    holds that row alone), a human one or one a pick leaves out; the one-code-step exemption counts every open code step in the plan (all non-done rows), so
+    holding, queueing or excluding peers never exempts an under-300 step."""
+    problems = plan_size_problems(
+        text,
+        only_ids={r["id"] for r in rows if r.get("state") in ("seed", "put") and not r.get("project")},
+        count_ids={r["id"] for r in rows if r.get("state") != "done"},
+        keyed=True,
+    )
+    return problems, ship_why(rows, entries, rname, rel)
+
+
+def ship_why(rows, entries, rname, rel):
+    """The --size-why this ship recorded, or "", read back from its live
+    entries: a step's run ends with a plain `dispatch --ship DOC`, which would be refused over the very steps the
+    owner's --size-why let through. Only an entry whose branch this plan proved one of its rows' counts (a step's build
+    in another project too): another doc of the same slug (a redesign under a new date) never lends its reason, while a
+    pinned or elsewhere-discovered branch with another topic still lends its own. Every carrier's stamp counts
+    (sized_stamp joins them on the first carrier's reason); what it lets through is cmd_queue's to judge, step by step."""
+    own = {(rname, r["branch"]) for r in rows if r.get("branch") and (r.get("state") in ("queued", "live", "put") or r.get("project"))}
+    own |= {(r["project"], r["build"]) for r in rows if r.get("project") and r.get("build_state") != "unproved"}
+    whys = [str(e["size_why"]) for e in entries if (Path(str(e.get("repo") or "")).name, e.get("branch")) in own
+            and str(e.get("size_why") or "").strip()]
+    return sized_stamp(whys[0], set().union(*(sized_keys(w, rel) for w in whys)), rel) if whys else ""
+
+
+def topo(rows: list) -> list:
+    """A ship's ROWS in the order of dependence, by their `waits`."""
+    done, out = set(), []
+    while len(out) < len(rows):
+        moved = False
+        for r in rows:
+            if r["id"] in done:
+                continue
+            if all(i in done or i not in {x["id"] for x in rows} for i, _ in r["waits"]):
+                done.add(r["id"])
+                out.append(r)
+                moved = True
+        if not moved:   # plan() holds a cycle; never loop on one
+            out += [r for r in rows if r["id"] not in done]
+            break
+    return out
+
+
 def plan_lines(path, steps, warnings, sizes=()):
     """`wharf check <doc>`'s print: one line per step with its size, then plan_steps' warnings."""
     sized = [s for s in steps if s[2] is not None]

@@ -259,7 +259,7 @@ for text, want in (
         ("—", []), ("–", []), ("(none)", []), ("", [])):
     case("  project %s" % text, q.projects_of("`worker` in the project a, b | project %s | —" % text), want)
 
-print("  the plan: each foreign step held as before, its reason named")
+print("  the plan: a foreign step in a project that is admitted is judged by its branches there, any other held, the reason named")
 NAMED = ("project `farrepo` | —", "project `farrepo` | project `shiprepo`", "project `norepo` | —",
          "project `nest/inner` | —", "project `plainrepo` | —", "project `shiprepo` | project `shiprepo`",
          "project — | —", "project `shiprepo` | —", "project `farrepo` + `shiprepo` | —", "project `shiprepo` (its docs) | —")
@@ -274,7 +274,7 @@ def why():
 
 
 TWO = "projects farrepo, shiprepo: a step builds in one project, so split it into a step for each"
-WHY = ["project farrepo, not shiprepo", TWO, "project norepo has no clone in the projects folder",
+WHY = ["claude/laptop/2026-12-02-far-s1 in farrepo has the step's topic, but its brief has no `Ship: shiprepo:%s S1` line" % DOC, TWO, "project norepo has no clone in the projects folder",
        "project nest/inner is no bare name: a project is a clone directly under the projects folder",
        "project plainrepo is not on the worktree workflow", "seed", "seed", "waits on S1, held", TWO, "seed"]
 case("admitted, two projects, no clone, nested, off the workflow; its own repo and `—` seed", why(), WHY)
@@ -400,7 +400,7 @@ for name, words in (("the commit's tree", ("ls-tree",)), ("the doc's text", (":"
     with patch.object(f, "git", failing(*words)):
         case("%s does not read: for now" % name, said(lambda: f.source(wt, ("shiprepo", FIRE, "S3"))).split(":")[0], "Unread")
 for name, word in (("the carry folder", "/carry/"), ("a carry file", "S3-from-S2.md")):
-    with patch.object(q, "git", failing(word)):
+    with patch.object(f, "git", failing(word)):
         case("%s does not read: for now, never a note without it" % name, said(lambda: q.note(wt, SCRATCH / "fire-brief.md")),
              "Unread: %s: its carry files did not read here" % FIRE)
 with patch.object(q, "KEEL", SCRATCH / "no-keel"):

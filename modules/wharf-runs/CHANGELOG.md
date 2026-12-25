@@ -92,6 +92,21 @@
   part of the log, a step that never started included. The identity comes from the brief's `Ship:` line, or from
   `dispatch --ship` for a brief without one, and stays through a held `--next` or `--replace`, a resume, a retry, the
   build's landing and a ship run again. No gate reads it (`tests/test_queue_cohort.py`).
+- ship-other-project-redo S4 (2026-12-24): `dispatch --ship` seeds and queues a step that names another project, where it
+  held it before. The step gets two branches: the build, in that project's clone, waiting on its predecessors' branches in
+  the doc's repo, and the return, in the doc's repo, waiting on the build; later steps wait on the return. Both are seeded
+  and on origin before either is put. A build that stands already is adopted by its brief's exact `Ship:` line, and only its
+  return is seeded; any other branch or queue entry of the step's topic there holds the step, named, a finished entry an
+  unattended ship only. A branch of the doc's repo whose brief lacks `Built in:` holds it too. A clone that does not
+  qualify or fetch, or a queue store that does not read, holds that project's steps and never a queued return; a step
+  outside the step-size rule, or a build's note past 64 KiB, holds its own row, and `--size-why` lets the size through. A
+  build seed with no queue entry holds its step until S5, and so does a return with no entry whose step the doc has moved
+  back home. A build gone from its origin is judged with its merged pull request asked, so one another host landed never
+  reads as lost, one whose merged request proves no landing holds the step as untold, and a copy left here of a branch closed on origin holds the step only where
+  a worktree stands on it, it landed and may be this step's, or it has the name to be seeded and this run cannot take it up again. A step whose return `pickup seed` would refuse (an answer that picks no option, a page not taken in) is held before its build is seeded, and `--dry-run` holds it too (not with `--no-fetch`: that question asks origin). A return another host queued meanwhile is
+  held where it names another build, or one its project's origin does not show, with no build seeded beside it. `--at` refuses a step built elsewhere whose size passes by a borrowed reason alone. Of two builds with the word and no entry, one that landed or
+  holds work is taken before a later empty seed (issue [find-build-newest]). A ship with no such step prints, seeds
+  and puts what it did, to the byte (`ship_golden.py`); `tests/ship_foreign_plan.py`.
 - park-wakes-redo S3 (2026-12-24): `dispatch-queue lift --cleared --dry-run [--json]` lists every park in the stores a host
   reaches, oldest first and uncapped: the job, its code, who moves next and by what handler, the proof it needs, the
   move, why it stays, its card's deadline and what the owner owes. It reads committed entries only. A store or entry that
