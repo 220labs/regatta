@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- send-host-text (2026-12-25): a lookout take's `host:` line, and its acted mark's, names a host called after a
+  confidential scope by the core's `own_word` in an open repo: a stand-in with that host's own mark, so two such hosts
+  never claim each other's take. A scope's own repo, an ordinary host and an older core keep the real name. Readers know a
+  host by either name (`take_is_ours`). Where the scope registry does not read, no first take is made; a take already on
+  origin is renewed and marked acted under the word it has (`host_word_saves.py`). A session is told once of a seed
+  whose marks carry two words of one host.
 - `paste-paths --stop-hook` checks the last message's prose in workflow checkouts for `\bthe manager(?: sessions?)?\b`
   and appends a `say skipper` correction after main's findings, preserving order, the six-finding limit, relays and
   resend rules. Live shown corrections in `found[:6]` are logged once per kind through plumb's `attention.record` as

@@ -24936,8 +24936,8 @@ def claim_holds(key, pin, tids, here):
 # ---- the take (lookout-realtime S7; R10, G6): one host acts per event -------------------------------------------------
 # Before a hail, a wake or a seed the actor creates the event's take on the doc's origin, `refs/lookout/<branch>/h<doc>/
 # <event key>/<n>` (the branch is claude/*, so wharf's pre-push row `refs/lookout/claude/**` takes it, creation only): an
-# orphan commit of the empty tree naming its host, how, who (the session's first eight, or the seed) and when, pushed
-# leased on its absence, so git makes it once. Of two hosts racing one event one wins; the other stands down and writes
+# orphan commit of the empty tree naming its host (take_word), how, who (the session's first eight, or the seed) and when,
+# pushed leased on its absence, so git makes it once. Of two hosts racing one event one wins; the other stands down and writes
 # nothing — no claim, no Save taken in, no hail, no seed — quietly GATED while the take is not acted on, so it may succeed
 # it, and `skipped: taken by <host>` once `…/acted` shows. The lease: a take TAKE_LEASE old with no `acted` lets the next
 # actor create n+1, so a host that took and slept never holds the event; a detached start re-reads its take before it acts
@@ -25068,18 +25068,70 @@ def take_age(t, now=None):
     return max(0, (now_ts() if now is None else now) - t["at"])
 
 
+def _host_word_error() -> object:
+    try:
+        return getattr(_common(), "HostWordError", ())
+    except ImportError:
+        return ()
+
+
+def take_word(top: object, here: str, known: str = "") -> str:
+    """HERE as a take ref's `host:` line in TOP may name it: the core's own_word (a stand-in with HERE's own mark in an
+    open repo when HERE names a confidential scope, so two such hosts never take each other's take as their own; else HERE
+    itself), or HERE on a core from before the rule. Where the scope registry cannot be judged: KNOWN, the word this take
+    already carries on origin, else the core's HostWordError."""
+    try:
+        fn = getattr(_common(), "own_word", None)
+    except ImportError:
+        return here
+    if fn is None:
+        return here
+    try:
+        return fn(top, here)
+    except (OSError, RuntimeError, ValueError) as e:   # a core from before HostWordError covered a bad entry raises these as they are
+        if known:
+            return known
+        told = _host_word_error()
+        if told and not isinstance(e, told):   # its own words may name the entry: only its kind is said
+            raise told("the scope registry holds an entry that cannot be judged (%s)" % type(e).__name__) from None
+        raise
+
+
+def take_known(state: dict, here: str) -> str:
+    """The word HERE's own newest take has in STATE ({prefix: {n: take}}, as origin holds them), or "" where none is
+    HERE's: what a renewal or an acted mark keeps when the registry cannot be judged."""
+    return next((h for takes in state.values() if takes
+                 for h in (takes[max(takes)].get("host") or "",) if take_is_ours(h, here)), "")
+
+
+def take_is_ours(host: str, here: str) -> bool:
+    """True when a take's `host:` line names HERE: HERE itself (an ordinary host, a scope's own repo, a take of an older
+    copy), or a stand-in with HERE's mark, which a registry edit never changes. No registry read: this judges every take."""
+    h, me = (host or "").strip().lower(), (here or "").strip().lower()
+    if not (h and me):
+        return False
+    if h == me:
+        return True
+    try:
+        common = _common()
+    except ImportError:
+        return False
+    is_standin, own_mark = getattr(common, "is_standin", None), getattr(common, "own_mark", None)
+    return bool(is_standin and own_mark and is_standin(h) and h.endswith("-" + own_mark(me)))
+
+
 def take_holder(takes, acted, here, now=None):
     """Who holds the event, on origin's takes: (verdict, take) — `acted` (another host acted: no successor comes), `held`
     (another host's live take, not acted on yet), `ours` (this host's act, or its live take), `free` (none, or the newest
     past its lease with no act: the next actor, this host included, creates the next one)."""
     if acted:
-        return ("ours" if acted["host"].lower() == here.lower() else "acted"), acted
+        return ("ours" if take_is_ours(acted["host"], here) else "acted"), acted
     if not takes:
         return "free", None
     t = takes[max(takes)]
     if take_age(t, now) >= take_lease(t):
         return "free", t
-    return ("ours" if t["host"].lower() == here.lower() else "held"), t
+    return ("ours" if take_is_ours(t["host"], here) else "held"), t
 
 
 def take_stand(ev, verdict, t, was):
@@ -25134,14 +25186,16 @@ def take_own(top, prefixes, state, t):
     ns = [max(state.get(p) or {0: 0}) for p in prefixes]
     return {"prefixes": list(prefixes), "ns": ns, "refs": ["%s/%d" % (p, n) for p, n in zip(prefixes, ns)],
             "prefix": prefixes[0], "n": ns[0], "ref": "%s/%d" % (prefixes[0], ns[0]), "top": str(top),
-            "lease": take_lease(t), "at": float(t.get("at") or now_ts()), "who": t.get("who") or "", "event": t.get("event") or ""}
+            "lease": take_lease(t), "at": float(t.get("at") or now_ts()), "who": t.get("who") or "", "event": t.get("event") or "",
+            "word": t.get("host") or ""}
 
 
-def take_text(prefix, n, here, how, who, lease=None, event=None):
+def take_text(prefix, n, word, how, who, lease=None, event=None):
     """A take's message; `event` the event's kind (answer, save, talk, request), which S8's notice reads: a talk or a
-    request seed builds nothing on the doc's branch, so its session is never told to stop."""
+    request seed builds nothing on the doc's branch, so its session is never told to stop. WORD is this
+    host as the repo may name it (take_word)."""
     return "lookout take %s of %s\n\nhost: %s\nhow: %s\nwho: %s\nat: %.3f\ntake: %s\nlease: %d\n%s" % (
-        n, prefix[len(TAKE_NS):], here, how, who or "-", now_ts(), n, lease or take_knob("LEASE", TAKE_LEASE),
+        n, prefix[len(TAKE_NS):], word, how, who or "-", now_ts(), n, lease or take_knob("LEASE", TAKE_LEASE),
         "event: %s\n" % event if event else "")
 
 
@@ -25173,16 +25227,22 @@ def take_push(top, refs, texts):
     return not r.returncode, ((r.stderr or "") + (r.stdout or "")).strip()
 
 
-def take_make(top, prefixes, state, here, how, who, lease=None, event=None):
+def take_make(top, prefixes, state, here, how, who, lease=None, event=None, known=""):
     """The next take on every prefix still to take (each one past its newest), made in one atomic push: (made, git's
-    words, take); `event` the event's kind, written on it (take_text)."""
+    words, take); `event` the event's kind, written on it (take_text); `known` a renewal's word (take_word), else the one
+    this host's newest take in `state` has (a start file or a row an older copy wrote keeps none)."""
     prefixes = [p for p in prefixes if p in state] or list(prefixes)
     ns = [max(state.get(p) or {0: 0}) + 1 for p in prefixes]
     refs = ["%s/%d" % (p, n) for p, n in zip(prefixes, ns)]
     lease = lease or take_knob("LEASE", TAKE_LEASE)
-    made, said = take_push(top, refs, [take_text(p, n, here, how, who, lease, event) for p, n in zip(prefixes, ns)])
+    try:
+        word = take_word(top, here, known or take_known(state, here))
+    except _host_word_error() as e:
+        return False, str(e), None
+    made, said = take_push(top, refs, [take_text(p, n, word, how, who, lease, event) for p, n in zip(prefixes, ns)])
     return made, said, ({"prefixes": list(prefixes), "ns": ns, "refs": refs, "prefix": prefixes[0], "n": ns[0], "ref": refs[0],
-                         "top": str(top), "lease": lease, "at": now_ts(), "who": who or "", "event": event or ""} if made else None)
+                         "top": str(top), "lease": lease, "at": now_ts(), "who": who or "", "event": event or "",
+                         "word": word} if made else None)
 
 
 def take_said(said):
@@ -25241,15 +25301,24 @@ def lookout_take(ev, here, how, who, event=None):
 def take_acted(top, take, here, how):
     """`<prefix>/acted` on every prefix once this host acted on its take: no successor comes. (debt, double): debt why a
     push failed for a cause that passes (the next pass pushes it again: take_owed), double the host that acted too —
-    final, never retried (S10's G6 reads it)."""
+    final, never retried (S10's G6 reads it). The act is done, so a registry that tore since the take holds nothing back:
+    the mark carries the take's own word, read from origin where TAKE keeps none (an older copy wrote it)."""
+    try:
+        word = take_word(top, here, take.get("word") or "")
+    except _host_word_error() as e:
+        state = {p: take_read(top, p)[0] for p in take["prefixes"]}
+        own = {p: {n: state[p][n]} for p, n in zip(take["prefixes"], take["ns"]) if n in state[p]}   # a successor's may stand above
+        word = take_known(own, here) or take_known(state, here)
+        if not word:
+            return str(e)[:120], None
     debt, double = None, None
     for p, n in zip(take["prefixes"], take["ns"]):
-        made, said = take_push(top, ["%s/%s" % (p, TAKE_ACTED)], [take_text(p, n, here, how, take.get("who") or "",
+        made, said = take_push(top, ["%s/%s" % (p, TAKE_ACTED)], [take_text(p, n, word, how, take.get("who") or "",
                                                                             event=take.get("event") or None)])
         if made:
             continue
         _, acted, err = take_read(top, p)
-        if acted and acted["host"].lower() != here.lower():
+        if acted and not take_is_ours(acted["host"], here):
             double = acted["host"]
         elif not acted:
             debt = take_said(said) if not err else err[:120]
@@ -25264,7 +25333,7 @@ def take_owe(row, take, here, how):
     debt, double = take_acted(take["top"], take, here, how)
     row = dict(row, take_double=double) if double else row
     return dict(row, take_acted=debt, take_top=take["top"], take_how=how, take_refs=take["refs"], take_who=take.get("who") or "",
-                take_event=take.get("event") or "") if debt else row
+                take_event=take.get("event") or "", take_word=take.get("word") or "") if debt else row
 
 
 TAKE_PAID = "lookout-take-paid.json"   # the owed `acted` pushes paid since (take_owed), so no row is logged again
@@ -25292,7 +25361,8 @@ def take_owed(here):
                                and Path(r["take_top"]).is_dir() and all(x.rpartition("/")[2].isdigit() for x in refs)):
             continue
         take = {"prefixes": [x.rpartition("/")[0] for x in refs], "ns": [int(x.rpartition("/")[2]) for x in refs],
-                "who": str(r.get("take_who") or ""), "event": str(r.get("take_event") or "")}
+                "who": str(r.get("take_who") or ""), "event": str(r.get("take_event") or ""),
+                "word": str(r.get("take_word") or "")}
         debt, _ = take_acted(r["take_top"], take, here, r.get("take_how") or "?")
         if debt is None:
             paid[sig] = round(now_ts(), 3)
@@ -25349,7 +25419,7 @@ def take_recheck(req, ev, how):
         return take_gate(ev, "its take could not be read again before the act (%s)" % err[:120], {})
     if v == "free":   # this host's take aged (it slept), or lapsed: renewed, or lost to a successor
         made, said, take = take_make(top, tk["prefixes"], state, here, how, tk.get("who") or "", tk.get("lease"),
-                                     tk.get("event") or None)   # its who and event kept (S8 reads a seed's)
+                                     tk.get("event") or None, tk.get("word") or "")   # its who and event kept (S8 reads a seed's)
         if made:
             req["take"] = take
             return None
@@ -25377,7 +25447,7 @@ def take_keep(req, how):
     v, _, state, err = take_view(top, tk["prefixes"], here)
     if not err and v == "free":
         made, _, take = take_make(top, tk["prefixes"], state, here, how, tk.get("who") or "", tk.get("lease"),
-                                  tk.get("event") or None)
+                                  tk.get("event") or None, tk.get("word") or "")
         if made:
             req["take"] = take
 
@@ -29882,8 +29952,24 @@ def moved_told():
         except ValueError:
             continue
         if isinstance(r, dict) and r.get("verdict") in MOVED_DONE:
-            told.add(str(r.get("sig")))
+            told.add(moved_same(str(r.get("sig"))))
     return told
+
+
+def moved_same(sig: str) -> str:
+    """A notice's `sig` with its host as that host's mark: one host's name and its stand-ins are one (a registry edit, or
+    an update between two of a seed's marks, changes the word). The host as written with a core from before own_mark."""
+    key, _, rest = sig.partition("\0")
+    host, sep, topic = rest.partition("\0")
+    try:
+        common = _common()
+    except ImportError:
+        return sig
+    is_standin, own_mark = getattr(common, "is_standin", None), getattr(common, "own_mark", None)
+    if not (sep and is_standin and own_mark):
+        return sig
+    m = re.search(r"-(x[0-9a-f]{8})$", host) if is_standin(host) else None
+    return "%s\0%s\0%s" % (key, m.group(1) if m else own_mark(host), topic)
 
 
 def moved_host(t):
@@ -29949,17 +30035,18 @@ def moved_notices(top, branches, refs, here, wk=None):
         # the seed's topic: the act's who, else its take's, only in seed_topic's shape (a renewal or a paid act may carry none)
         topic = next((w for w in (t.get("who"), took.get("who")) if SEED_TOPIC_RE.match(str(w or ""))), None)
         sig = "%s\0%s\0%s" % (key, t["host"].lower(), topic or prefix)   # one event's thread takes share its topic
-        if sig in seen:
+        same = moved_same(sig)
+        if same in seen:
             continue
         # the event's kind as its take says it (a thread's take of an answer event says answer), else the key's
         event = next((str(x).lower() for x in (t.get("event"), took.get("event")) if str(x or "").lower() in
                       MOVED_TOLD + ("talk", "request")), kind if kind in MOVED_TOLD else "thread")
         shown = dict(t, who=topic, host=moved_host(t), take=n if n.isdigit() else "?")
         if event not in MOVED_TOLD:   # said once, after the events told: another prefix of the same seed may say answer
-            quiet.setdefault(sig, "moved: %s took %s's %s event for a fresh run (seed %s) — no notice: a %s run builds "
+            quiet.setdefault(same, "moved: %s took %s's %s event for a fresh run (seed %s) — no notice: a %s run builds "
                                   "nothing on %s" % (shown["host"], key, event, topic or "unnamed", event, b))
             continue
-        seen.add(sig)
+        seen.add(same)
         runs = run_records() if runs is None else runs
         line = moved_tell(top, b, key, prefix, event, shown, took, here, runs, sig)
         if line:
@@ -29977,7 +30064,7 @@ def moved_tell(top, b, key, prefix, kind, acted, took, here, runs, sig):
     state_dir().mkdir(parents=True, exist_ok=True)
     with open(state_dir() / (MOVED_LOG + ".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if sig in moved_told():
+        if moved_same(sig) in moved_told():
             return None
         ref = next(((top, r) for r in ("refs/heads/" + b, "refs/remotes/origin/" + b)
                     if git(top, "rev-parse", "-q", "--verify", r, check=False).returncode == 0), None)
