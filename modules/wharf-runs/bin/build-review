@@ -4439,7 +4439,7 @@ def retire_prepared(wt, branch, repo, d, receipt, lands):
                 head = build_reviewed_head(os.path.basename(repo), branch, d["ended"] + 60)
                 if head:
                     loop["rounds"][-1]["reviewed"] = head
-            if prepared_evidence(wt) == receipt:
+            if landingready.same_preparation(prepared_evidence(wt), receipt):
                 landing = landingready.landing_evidence(wt, receipt, loop)
         except (landingready.Refused, OSError, ValueError, subprocess.SubprocessError) as ex:
             print(unpublished % ex, file=sys.stderr)
@@ -4451,6 +4451,10 @@ def retire_prepared(wt, branch, repo, d, receipt, lands):
         print("build-review: %s" % why, file=sys.stderr)
         if landing:
             print(unpublished % "the same push carries it", file=sys.stderr)
+        return
+    why = landingready.pin_here(wt, branch, receipt)
+    if why:
+        print("build-review: %s" % why, file=sys.stderr)
 
 
 def publish_checked(wt, branch, repo, d):

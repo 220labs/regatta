@@ -20,7 +20,9 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 B = Path(__file__).resolve().parents[1] / "bin"
 sys.path.insert(0, str(B))
+import handover
 import landingready as ready
+import shipqueue
 br = importlib.machinery.SourceFileLoader("ready_review", str(B / "build-review")).load_module()
 planner = importlib.machinery.SourceFileLoader("ready_planner", str(B.parents[1] / "wharf/bin/review-gate")).load_module()
 queue = importlib.machinery.SourceFileLoader("ready_queue", str(B / "dispatch-queue")).load_module()
@@ -92,6 +94,22 @@ class LandingReadyTests(unittest.TestCase):
 
     def prepare(self, **kw):
         return ready.prepare(self.wt, "origin/main", MESSAGE, self.brief, **kw)
+
+    def steps_brief(self, more=""):
+        """The brief with the words an intent keeps as written: a step, a host, a home and a tailnet. Its text."""
+        text = ("Build the intended change on studio.\nSteps: S1 of docs/plan.md\nAfter: claude/studio/2026-11-13-first\n\n"
+                "See /Users" + "/sam/notes.md and node-a.tail1." + "ts.net.\n" + more)
+        self.brief.write_text(text)
+        self.plan_doc(("S1", "not started"), ("S2", "not started"))
+        self.commit("a brief that names its step")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/" + self.branch)
+        return text
+
+    def neutral(self, word):
+        (self.t / "config" / ready.siderefs.SWITCH).write_text(word + "\n")
+        p = patch.object(sys.modules["common"], "CONFIG", self.t / "config")
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_prepares_publishes_and_keeps_intent_and_backup(self):
         (self.repo / "b.py").write_text("unrelated = True\n")
@@ -646,9 +664,8 @@ class LandingReadyTests(unittest.TestCase):
         record = json.loads((self.gd / "build-review.json").read_text())
         record["preparation"] = dict(record["preparation"], tip="0" * 40)
         (self.gd / "build-review.json").write_text(json.dumps(record))
-        receipt = json.loads((self.gd / "landing-ready.json").read_text())
-        receipt.pop("intent_ref")   # unpublished (D2-C's ref carries a published one to every host)
-        (self.gd / "landing-ready.json").write_text(json.dumps(receipt))
+        # the end took intent_ref off with origin's intent (D2-C's ref carries a published one to every host)
+        self.assertNotIn("intent_ref", ready.read_receipt(self.gd / "landing-ready.json"))
         self.assertIn("restorable only here", queue.prepared_here(self.gd, self.wt, self.branch) or "")
 
     def test_the_put_time_spawn_readers_find_a_prepared_builds_review(self):
@@ -1760,6 +1777,36 @@ class LandingReadyTests(unittest.TestCase):
         self.assertNotEqual(again["raw"], self.raw)
         self.assertIn(self.raw, self.heads(landing["bundle"]["bundle"]))
 
+    def test_a_second_retire_keeps_the_landings_evidence(self):
+        # the ended record was saved before its receipt lost intent_ref: the two are one preparation
+        d = self.end_clean()
+        self.assertIn("intent_ref", d["preparation"])
+        self.assertNotIn("intent_ref", br.prepared_evidence(self.wt))
+        before = self.origin_intent()
+        br.retire_prepared(self.wt, self.branch, str(self.repo), d, d["preparation"], lands=True)
+        self.assertEqual((self.origin_intent(), "landing" in self.carried()), (before, True))
+
+    def test_checked_leaves_an_accepted_tip_accepted(self):
+        self.unspawn()
+        self.end_reviewed()
+        self.run_git(self.repo, "commit", "-q", "--allow-empty", "-m", "main moves")
+        self.run_git(self.repo, "push", "-q", "origin", "main")
+        ready.prepare(self.wt, "origin/main", MESSAGE)   # its own live intent, which `checked` retires
+        pr = br._load_source("retained_pr_checked", str(B.parents[1] / "wharf/libexec/pr"))
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.wt)
+        record = dict(version=1, branch=self.branch, session="finisher", tip=self.git("rev-parse", "HEAD"),
+                      preparation=br.prepared_evidence(self.wt))
+        self.assertIn("intent_ref", record["preparation"])
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "finisher"}):
+            before = pr.validate_accepted_strays(record, self.branch)
+            self.check_green()
+            self.assertNotIn("intent_ref", br.prepared_evidence(self.wt))
+            self.assertEqual(pr.validate_accepted_strays(record, self.branch), before)
+            for other in (dict(record["preparation"], raw="0" * 40), None):
+                with self.assertRaisesRegex(ValueError, "no longer matches"):
+                    pr.validate_accepted_strays(dict(record, preparation=other), self.branch)
+
     def test_checked_keeps_a_later_briefs_live_intent(self):
         self.end_reviewed()
         path = self.gd / "build-review.json"
@@ -2476,9 +2523,9 @@ class LandingReadyTests(unittest.TestCase):
         # the D3-A round's build review, item 6: a stop the push ended in, or one during publish_intent, was swallowed
         # and prepare returned success; now the publication runs whole, the published receipt is written, then Stopped
         real = ready.publish_intent
-        def stopping(wt, receipt, identity=()):
+        def stopping(wt, receipt):
             ready.STOP.append(15)
-            return real(wt, receipt, identity)
+            return real(wt, receipt)
         self.addCleanup(ready.STOP.clear)
         with patch.object(ready, "publish_intent", side_effect=stopping), \
                 self.assertRaisesRegex(ready.Stopped, "signal 15 once published"):
@@ -3237,6 +3284,7 @@ class LandingReadyTests(unittest.TestCase):
         self.assertTrue(d["preparation"]["intent_ref"])
         commit = self.origin_intent()
         self.assertNotEqual(commit, d["preparation"]["intent_ref"])
+        self.assertNotIn("intent_ref", ready.read_receipt(self.gd / "landing-ready.json"))
         # its obligations alone ride on (round 1's build review, item 7): nothing restores from it, another host's next
         # preparation carries them
         self.assertEqual(self.git("ls-tree", "--name-only", commit), ready.CARRIED_FILE)
@@ -3268,17 +3316,116 @@ class LandingReadyTests(unittest.TestCase):
         self.assertFalse((self.gd / "build-review.json").exists())
 
     def test_a_held_end_retires_it_too_and_a_lost_lease_is_said(self):
-        self.prepare()
+        mine = self.prepare()["intent_ref"]
         self.run_review("end", str(self.wt), "--outcome", "held")
         self.assertEqual(self.git("ls-tree", "--name-only", self.origin_intent()), ready.CARRIED_FILE)
         # another host's newer preparation replaced origin's copy: this clone's end leaves it
-        mine = json.loads((self.gd / "landing-ready.json").read_text())["intent_ref"]
         self.git("update-ref", ready.intent_ref(self.branch), mine)
         self.republish(ready.fetch_intent(self.wt, self.branch)[1] or {"receipt": {}, "bundle": {}})
         theirs = self.origin_intent()
         self.assertNotIn(theirs, ("", mine))
-        self.assertIn("not retired", ready.retire_intent(self.wt, self.branch) or "")
-        self.assertEqual(self.origin_intent(), theirs)
+        # a retire origin refused leaves the receipt's word on it: origin still restores the brief
+        path = self.gd / "landing-ready.json"
+        ready.write_receipt(path, dict(ready.read_receipt(path), intent_ref=mine))
+        self.assertIn("not retired", ready.retire_and_pin(self.wt, self.branch) or "")
+        self.assertEqual((self.origin_intent(), ready.read_receipt(path)["intent_ref"]), (theirs, mine))
+
+    def test_an_intents_commits_name_no_login_host_or_branch(self):
+        rel, text = self.brief.relative_to(self.wt).as_posix(), self.steps_brief()
+        leak, who = "sam" + "@studio.tail1." + "ts.net", "%s <%s>" % ready.INTENT_IDENTITY
+        key = ready.siderefs.branch_key(self.branch)
+        def held(name):   # the commit object, whole, and its one file
+            commit = self.origin_intent()
+            self.assertEqual(self.git("ls-tree", "--name-only", commit), name)
+            return self.git("cat-file", "commit", commit), json.loads(self.git("show", "%s:%s" % (commit, name)))
+        self.neutral("on")
+        env = {"GIT_%s_%s" % (a, b): v for a in ("AUTHOR", "COMMITTER") for b, v in (("NAME", "studio-agent"), ("EMAIL", leak))}
+        with patch.dict(os.environ, env):
+            d = ready.prepare(self.wt, "origin/main", MESSAGE, self.brief, identity=("studio-agent", leak))
+            live, data = held(ready.INTENT_FILE)
+            self.assertIsNone(ready.retire_intent(self.wt, self.branch, receipt=d))
+        receipt = data["receipt"]
+        self.assertEqual((receipt.get("branch"), receipt["branch_key"], receipt["intent"]), (None, key, text))
+        self.assertEqual((d["branch"], ready.read_receipt(self.gd / "landing-ready.json")["branch"]), (self.branch,) * 2)
+        ended, data = held(ready.CARRIED_FILE)
+        self.assertEqual(data, {"branch_key": key, "carried": [[rel, text]]})
+        for commit, subject in ((live, "Build-intent: prepared"), (ended, "Build-intent: ended")):
+            head, _, message = commit.partition("\n\n")
+            self.assertEqual(message, subject)
+            self.assertEqual([re.sub(r" \d+ \S+$", "", l) for l in head.splitlines()[1:]], ["author " + who, "committer " + who])
+
+    def test_another_host_adopts_and_carries_with_the_switch_on_and_off(self):
+        text, rel = self.steps_brief(), self.brief.relative_to(self.wt).as_posix()
+        d = self.prepare()
+        wt, gd = self.other_host()
+        base = self.run_git(wt, "rev-parse", "HEAD")
+        for word, key in (("off", "branch"), ("on", "branch_key")):
+            with self.subTest(switch=word):
+                self.neutral(word)
+                ready.publish_intent(self.wt, d)
+                for name in (ready.INTENT_FILE, ready.CARRIED_FILE):
+                    data = json.loads(self.git("show", "%s:%s" % (self.origin_intent(), name)))
+                    self.assertEqual({"branch", "branch_key"} & set(data.get("receipt") or data), {key})
+                    self.assertEqual(ready.fetch_carried(wt, self.branch), [(rel, text)])
+                    self.assertEqual(shipqueue._intent_briefs(wt, self.branch, "ready"), [text])   # the ship planner's reader
+                    if name == ready.INTENT_FILE:
+                        rc, out = self.restore_at(wt)
+                        self.assertEqual(rc, 0, out)
+                        self.assertEqual(self.run_git(wt, "show", "HEAD:" + rel), text.strip())
+                        self.assertEqual(ready.read_receipt(gd / "landing-ready.json")["branch"], self.branch)
+                        self.assertIsNone(ready.retire_intent(self.wt, self.branch, receipt=d))
+                self.run_git(wt, "reset", "-q", "--hard", base)
+                (gd / "landing-ready.json").unlink()
+
+    def test_an_earlier_briefs_open_item_holds_the_landing_on_another_host(self):
+        # R12: the item travels as its brief's own text, and the hand-over there judges it in its mode, on its own main
+        ask = "\n- **D%d — Which %s**\n  - A — one\n  - B — two\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n"
+        settled = ask % (2, "day") + "\n  > **Done.** Landed: A\n"
+        text, rel = self.steps_brief(ask % (1, "name") + settled), self.brief.relative_to(self.wt).as_posix()
+        def on_main(body, subject):
+            (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / rel).write_text(body)
+            self.run_git(self.repo, "add", "docs")
+            self.run_git(self.repo, "commit", "-qm", subject)
+            self.run_git(self.repo, "push", "-q", "origin", "main")
+        on_main(text, "a reply settled D2")
+        self.git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        self.git("merge", "-q", "--no-edit", "origin/main")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/" + self.branch)
+        d = self.prepare()
+        self.assertIsNone(ready.retire_and_pin(self.wt, self.branch, d))
+        nxt = self.wt / "docs/handoff/2026-11-15-ready.md"
+        nxt.parent.mkdir(parents=True, exist_ok=True)
+        nxt.write_text("The next step.\nSteps: S2 of docs/plan.md\n")
+        self.commit("the next brief")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/" + self.branch)
+        wt, _ = self.other_host()
+        self.assertEqual(ready.prepare(wt, "origin/main", MESSAGE, wt / nxt.relative_to(self.wt))["carried"], [[rel, text]])
+        held = lambda mode: handover.facts(wt, self.branch, "origin/main", keel=br.keel(), on_main=mode == "default")["open"]
+        self.assertEqual((held("default"), held("yolo")), ([rel + " D1"], [rel + " D1", rel + " D2"]))
+        on_main(text.replace(settled, ask % (2, "day")), "D2 is asked again")
+        self.run_git(wt, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        self.assertEqual(held("default"), [rel + " D1", rel + " D2"])
+
+    def test_an_end_that_records_no_loop_pins_the_step_here(self):
+        # a vendor's docs-only end: no ended loop says the brief is spent, so once origin's copy is retired the receipt
+        # itself must stop sending the next step to a host that would find nothing
+        path = self.gd / "landing-ready.json"
+        d = self.prepare()
+        self.assertIsNone(queue.prepared_here(self.gd, self.wt, self.branch))
+        # a clone whose word on origin's intent is gone cannot retire it: the receipt keeps naming it, and that is said
+        ref = ready.intent_ref(self.branch)
+        self.git("update-ref", "-d", ref)
+        self.assertIn("not retired on origin", ready.retire_and_pin(self.wt, self.branch, d) or "")
+        self.assertEqual((self.origin_intent(), ready.read_receipt(path)["intent_ref"]), (d["intent_ref"],) * 2)
+        self.git("update-ref", ref, d["intent_ref"])
+        with patch.object(ready, "write_receipt", side_effect=OSError(28, "No space left on device")):
+            self.assertIn("this host's receipt still names it", ready.retire_and_pin(self.wt, self.branch, d) or "")
+        self.assertIsNone(ready.retire_and_pin(self.wt, self.branch, d))
+        self.assertNotIn("intent_ref", d)
+        self.assertEqual(ready.read_receipt(path), d)
+        self.assertEqual(ready.fetch_intent(self.wt, self.branch), (None, None))
+        self.assertIn("restorable only here", queue.prepared_here(self.gd, self.wt, self.branch) or "")
 
     def test_sync_archive_drops_the_published_intent(self):
         sys.path.insert(0, str(B.parents[1] / "wharf/hooks"))

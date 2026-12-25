@@ -153,6 +153,9 @@ class SplitRoadCases:
         tip = git(self.wt, "rev-parse", "HEAD")
         self.assertEqual((self.origin_tip(), s["tip"], git(self.wt, "status", "--porcelain")), (tip, tip, ""))
         self.assertRegex(self.trailers()[-1], r"^split .*step=S2 ")
+        # the land-split end left the landing's evidence on origin, and nothing after it retires the intent again
+        ref = git(self.wt, "ls-remote", "origin", "refs/build-intent/" + git(self.wt, "branch", "--show-current")).split()[0]
+        self.assertIn("landing", json.loads(git(self.wt, "show", ref + ":carried.json")))
         cfg = {"REGATTA_CONFIG": str(self.root / "cfg")}
         spec = self.root / "spec.json"
         with patch.dict(os.environ, cfg), contextlib.redirect_stdout(io.StringIO()) as said:

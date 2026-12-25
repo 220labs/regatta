@@ -2665,7 +2665,7 @@ ok(got_wt == [rb_tip, None, None, None, rb_tip],
    "held-host probe: worktree dirt on the branch, detached or on another branch never reads clean for a pin that names it (%s)" % (got_wt,))
 for why_wt, want_wt in (("uncommitted work in its worktree here", True), ("commits origin lacks in its worktree here (%s)" % hr_brief[:10], True),
                         ("its worktree here could not be judged", True), ("diverged work: here 1234567, origin 7654321", True),
-                        ("its brief is restorable only here: a preparation receipt, its loop not ended (overhead-s7)", True),
+                        ("its brief is restorable only here: a preparation receipt whose intent origin does not carry (overhead-s7)", True),
                         ("commits origin lacks in its branch here (%s); %s" % (hr_brief[:10], q.WT_UNREAD_MARK), True), ("commits origin lacks in its branch here (%s)" % hr_brief[:10], False)):
     with patch.object(q, "_fetch_ref_sha", side_effect=_hr_fetch("")), patch.object(q, "no_origin", return_value=False), \
             patch.object(q, "_probe_held_host_tip", return_value=None) as m_wt:

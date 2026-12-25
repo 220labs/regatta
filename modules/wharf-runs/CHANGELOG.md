@@ -15,6 +15,14 @@
 - ci-wait-auth-blip (2026-12-24): a CI wait rides out a GitHub sign-in refused after an earlier read of the same check
   was answered, for up to 15 minutes inside its window, unless the refusal names a missing permission or SAML; a write
   is still asked once, and an auth refusal that ends a check names its HTTP status (`tests/test_check_ci.sh`).
+- node-identity-redo S11 (2026-12-25): a build's published intent names no login, host or branch in its commit.
+  `refs/build-intent/<branch>` is committed as `regatta build intent`, an `.invalid` address, unsigned and under a fixed
+  subject, whatever `GIT_*` names the caller holds; under `wharf-runs/neutral-side-refs` its payload, live or ended, names
+  the branch by `branch_key`. The briefs in it, and the source commits in its bundles, stay as written, so any host adopts a stopped build and the next
+  preparation carries an earlier brief's open item whole. Once origin's intent is retired, `intent_ref` leaves this host's
+  receipt (`retire_and_pin`), after a vendor's docs-only clean end too, which until now retired nothing and left the
+  spent brief restorable on any host. Receipts are compared without `intent_ref`, so a second retire keeps the
+  `landing` key.
 - queue-root-cause S33 (2026-12-24): a landing's tries leave receipts in `attempts.jsonl` too, direct, claimed from the
   queue, resumed or run by the yard: `attempt`, `confirmed` once its session is seen to take its prompt (or the yard's
   first `pr` call starts), then `ended` with the outcome, gate and end commit, or `failed` where nothing ran (a refused

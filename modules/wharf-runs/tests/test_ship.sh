@@ -1071,7 +1071,7 @@ from pathlib import Path
 lr = SourceFileLoader("lr", str(Path(sys.argv[1]) / "landingready.py")).load_module()
 res = lr.prepare(Path(sys.argv[2]), "origin/main", "hand work\n\nPrepared hand.\n\nCo-Authored-By: t <t@t>\n",
                  brief=Path(sys.argv[3]), identity=("t", "t@t"))
-lr.retire_intent(Path(sys.argv[2]), res["branch"], identity=("t", "t@t"), receipt=res)
+lr.retire_intent(Path(sys.argv[2]), res["branch"], receipt=res)
 PY
 git -C "$OTHER" checkout -q --detach
 "$B/dispatch" --ship docs/chain-2026-11-22.md --repo "$R" --dry-run > "$T/out" 2>&1; check "$?" "0" "  --ship --dry-run exits 0 (live intent.json)"
@@ -1090,7 +1090,7 @@ from pathlib import Path
 lr = SourceFileLoader("lr", str(Path(sys.argv[1]) / "landingready.py")).load_module()
 wt = Path(sys.argv[2])
 rec = json.loads(Path(sys.argv[4]).read_text())
-err = lr.retire_intent(wt, sys.argv[3], identity=("t", "t@t"), receipt=rec)
+err = lr.retire_intent(wt, sys.argv[3], receipt=rec)
 assert err is None, err
 PY
 check "$(git --git-dir="$T/origin.git" ls-tree --name-only "refs/build-intent/$PS1")" "carried.json" "  origin's build-intent ref holds carried.json after retire_intent()"

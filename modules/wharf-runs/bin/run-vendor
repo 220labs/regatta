@@ -4969,6 +4969,14 @@ def run(a):
                                     save_state()
                     elif outcome == "cap":
                         why = "%s; no cap park: the end was not pushed" % why
+                elif outcome == "clean" and not diverged and state.get("preparation"):
+                    # a clean end that records no ended loop (the change came down to docs once prepared): nothing else
+                    # says the brief is spent, so origin's copy is retired and the receipt stops naming it. A split
+                    # (diverged) ended its loop: its retire is done, with the landing's evidence in it
+                    said = vendorhandover.preparation_tool().retire_and_pin(wt, branch, state["preparation"])
+                    if said:
+                        print("run-vendor: " + said, file=sys.stderr)
+                    save_state()
             # claims_wait: a claims-only commit a clean end still holds back (a last no-change turn whose lines close
             # nothing of their own, an in_place repo's or one under no curation) reaches origin now, as every other
             # end's push carries it; a refusal keeps the clean outcome, its lines lost closing nothing (claims_wait)

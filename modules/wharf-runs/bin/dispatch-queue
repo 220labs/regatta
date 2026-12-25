@@ -29632,7 +29632,8 @@ def prepared_here(claude, wt, branch):
     in this worktree's git dir (`build-review restore-brief`). Since D2-C the preparation publishes that intent to
     origin's per-branch ref and any host's fire adopts it, so a receipt that records it published (`intent_ref`) needs
     no pin while the branch's tip here lacks the brief; one whose publication failed keeps D1-B's pin. So: a receipt of
-    this branch, and the branch's tip here without its brief and either its intent unpublished or its loop ended on that
+    this branch, and the branch's tip here without its brief and either its intent unpublished (or retired by an end that
+    recorded no loop, a vendor's docs-only one: node-identity-redo S11) or its loop ended on that
     preparation (the end retires the intent ref: the landing review's fix A), or a brief restored here that origin's tip
     lacks (another host would restore its own copy beside it). Published or still preparing alike: a later preparation that was refused leaves its
     receipt preparing on a raw tip the first one already took the brief off (round 1's review). A receipt or record
@@ -29673,7 +29674,7 @@ def prepared_here(claude, wt, branch):
     # D2-C: origin's intent ref carries this preparation, so any host's fire restores the brief
     if re.fullmatch(r"[0-9a-f]{40}", str(receipt.get("intent_ref") or "")):
         return None
-    return "its brief is restorable only here: a preparation receipt, its loop not ended (overhead-s7)"
+    return "its brief is restorable only here: a preparation receipt whose intent origin does not carry (overhead-s7)"
 
 
 def pending_rows(claude, branch, checked_out_branch):

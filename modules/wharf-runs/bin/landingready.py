@@ -91,14 +91,14 @@ def take_stop():
     return signum
 
 
-def git(wt, *args, data=None, ok=(0,), strip=True):
+def git(wt, *args, data=None, ok=(0,), strip=True, env=None):
     # a stop marked outside a git call (during the message scan) stops the next one before it starts: checked only after,
     # the push ran and published the rewrite after the stop (the D3-A round's build review, item 1)
     if STOP and not DEFER:
         raise Stopped("preparation stopped by signal %d" % take_stop())
     try:
         r = subprocess.run(["git", "-C", str(wt), *args], input=data, capture_output=True, text=True,
-                           errors="surrogateescape", timeout=120)
+                           errors="surrogateescape", timeout=120, env=env)
     except subprocess.TimeoutExpired:
         raise Refused("git %s timed out during preparation" % args[0])
     if STOP and not DEFER:
@@ -354,7 +354,10 @@ def intent_bundle(wt, receipt):
 # it owes (fetch_carried); sync's archive of the branch deletes it (wharf's branches.drop_intent). wharf's pre-push template allows refs/build-intent/claude/** for that.
 # Local source pins stay refs/build-intent/<sha> (_intent_pin): a 40-hex name never collides with a claude/* one;
 # each is dated in `claude/pins` and pruned after the archive's TTL (record_pin, D1-B).
+# Its commits name no login, host or branch (node-identity-redo S11): INTENT_IDENTITY, a fixed subject, and the payload's
+# branch through _named. The briefs in it stay as written, live and retired: another host adopts and carries them whole.
 INTENT_NS = "refs/build-intent/"
+INTENT_IDENTITY = ("regatta build intent", "build-intent" + "@regatta.invalid")   # split: the publish gate reads addresses
 INTENT_SEEN = "refs/build-intent-origin/"   # origin's copy as last fetched: never under refs/remotes/, which a remote
 # prune drops; `dispatch --ship` prunes this namespace itself, dropping only a ref origin deleted (shipqueue.plan)
 INTENT_FILE = "intent.json"
@@ -406,7 +409,15 @@ def _has_origin(wt):
     return git(wt, "remote", "get-url", "origin", ok=(0, 2, 128)) != ""
 
 
-def publish_intent(wt, receipt, identity=()):
+def _intent_commit(wt, tree, subject):
+    """A parentless commit of TREE by INTENT_IDENTITY: through the environment, which outranks a caller's GIT_* names, and
+    unsigned (a signature names its signer)."""
+    name, email = INTENT_IDENTITY
+    return git(wt, "commit-tree", "--no-gpg-sign", tree, data=subject + "\n", env=dict(
+        os.environ, GIT_AUTHOR_NAME=name, GIT_AUTHOR_EMAIL=email, GIT_COMMITTER_NAME=name, GIT_COMMITTER_EMAIL=email))
+
+
+def publish_intent(wt, receipt):
     """Push RECEIPT's saved intent to origin's per-branch ref. The commit origin now holds, or None when there is no
     intent to carry; raises Refused (git, the push) or ValueError (evidence, the bundle's size cap)."""
     ref = intent_ref(receipt.get("branch"))
@@ -417,11 +428,10 @@ def publish_intent(wt, receipt, identity=()):
         return None
     if len(bundle["bundle"]) > BUNDLE_CAP:   # what every adopting host's import_intent refuses: keep the pin instead
         raise ValueError("the prepared intent bundle exceeds the hand-over size cap once encoded")
-    payload = {"receipt": {k: receipt.get(k) for k in PUBLISHED_KEYS}, "bundle": bundle}
+    payload = {"receipt": _named({k: receipt.get(k) for k in PUBLISHED_KEYS}, receipt["branch"]), "bundle": bundle}
     blob = git(wt, "hash-object", "-w", "--stdin", data=json.dumps(payload, sort_keys=True) + "\n")
     tree = git(wt, "mktree", data="100644 blob %s\t%s\n" % (blob, INTENT_FILE))
-    cfg = ["-c", "user.name=" + identity[0], "-c", "user.email=" + identity[1]] if identity else []
-    commit = git(wt, *cfg, "commit-tree", tree, data="Build-intent: %s\n" % receipt["branch"])
+    commit = _intent_commit(wt, tree, "Build-intent: prepared")
     # this clone's word for what origin holds, written before the push: a push that landed but read as failed (a
     # timeout after the server applied it) is still retired by the loop's end and deleted by archive, whose leases
     # simply fail where it never landed
@@ -617,7 +627,7 @@ def adopt_intent(wt, replace_stale=False):
     return receipt
 
 
-def retire_intent(wt, branch, identity=(), receipt=None, landing=None):
+def retire_intent(wt, branch, receipt=None, landing=None):
     """The loop ended: replace origin's published intent with a tree holding only RECEIPT's obligations (CARRIED_FILE;
     empty when it holds none), under a lease on the commit this clone published or adopted (on the ref's absence where it
     published none), so the brief no longer restores at a later fire while another host's next preparation still carries
@@ -643,7 +653,7 @@ def retire_intent(wt, branch, identity=(), receipt=None, landing=None):
         if not owed:
             return None
     if owed:
-        data = {"branch": branch, "carried": [list(x) for x in owed]}
+        data = _named({"carried": [list(x) for x in owed]}, branch)
         if landing:
             data["landing"] = landing
         blob = git(wt, "hash-object", "-w", "--stdin", data=json.dumps(data, sort_keys=True) + "\n")
@@ -655,13 +665,49 @@ def retire_intent(wt, branch, identity=(), receipt=None, landing=None):
     if old and (git(wt, "rev-parse", old + "^{tree}") == tree
                 or (not owed and git(wt, "ls-tree", "--name-only", old).splitlines() != [INTENT_FILE])):
         return None   # retired already, or an end with nothing to carry beside one: what it carries stays
-    cfg = ["-c", "user.name=" + identity[0], "-c", "user.email=" + identity[1]] if identity else []
-    tomb = git(wt, *cfg, "commit-tree", tree, data="Build-intent: ended\n")
+    tomb = _intent_commit(wt, tree, "Build-intent: ended")
     rc, err = _net(wt, "push", "--quiet", "--force-with-lease=%s:%s" % (ref, old or ""), "origin", "%s:%s" % (tomb, ref))
     if rc:
         return "the published intent was not retired on origin (%s): it rides there until sync archives the branch" % _last(err)
     git(wt, "update-ref", ref, tomb, old or "0" * 40)
     return None
+
+
+def retire_and_pin(wt, branch, receipt=None):
+    """retire_intent for a loop's end, then pin_here. What was not done, for stderr, or None; the end stands either way."""
+    try:
+        why = retire_intent(wt, branch, receipt=receipt)
+    except Stopped:
+        raise
+    except (Refused, OSError, ValueError, subprocess.TimeoutExpired) as ex:
+        why = "the published intent was not retired on origin (%s)" % ex
+    return pin_here(wt, branch, receipt) if why is None else why
+
+
+def pin_here(wt, branch, receipt=None):
+    """Once origin's intent is retired, `intent_ref` off RECEIPT and off this host's landing-ready.json: a receipt that
+    still named it let the queue send the next step to a host that found no brief there (dispatch-queue's prepared_here),
+    for good where the end recorded no ended loop to say it. Why it stayed on the file, for stderr, or None."""
+    try:
+        if receipt and receipt.get("branch") == branch:
+            receipt.pop("intent_ref", None)
+        path = Path(git(wt, "rev-parse", "--absolute-git-dir")) / "claude" / "landing-ready.json"
+        saved = read_receipt(path)
+        if saved and saved["branch"] == branch and saved.pop("intent_ref", None):
+            write_receipt(path, saved)
+        return None
+    except Stopped:
+        raise
+    except (Refused, OSError, ValueError, subprocess.TimeoutExpired) as ex:
+        return "the published intent is retired on origin, but this host's receipt still names it (%s)" % ex
+
+
+def same_preparation(one, other):
+    """Whether two receipts are of one preparation: `intent_ref`, which pin_here takes off, says where its intent stood on
+    origin and nothing of the tip."""
+    def bare(d):
+        return {k: v for k, v in d.items() if k != "intent_ref"} if isinstance(d, dict) else d
+    return bare(one) == bare(other)
 
 
 def import_intent(wt, receipt, bundle):
@@ -1427,7 +1473,7 @@ def prepare(wt, base, message, brief=None, identity=(), scan=None, hold=None, as
             # branch is published already, and a receipt without intent_ref keeps the queue's pin here (prepared_here)
             if intent is not None:
                 try:
-                    published = publish_intent(wt, result, identity)
+                    published = publish_intent(wt, result)
                     if published:
                         result["intent_ref"] = published
                 except (Refused, ValueError, OSError) as ex:

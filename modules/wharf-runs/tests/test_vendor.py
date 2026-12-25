@@ -5244,6 +5244,21 @@ class VendorTests(SplitRoadCases, unittest.TestCase):
         self.assertEqual((rec["outcome"], bool(rec["ended"]), rec.get("rounds") or []), ("held", True, []), rec)
         self.assertTrue(self.brief.exists())
 
+    def test_a_docs_only_clean_end_after_preparation_retires_the_published_intent(self):
+        # it records no ended loop, so the receipt itself must stop saying origin restores the brief
+        full, docs = {"name": "full", "build_loop": True, "round_cap": None}, {"name": "docs", "build_loop": False, "judge": None}
+        r = self.drive(self.root / "drive.log", lane=[full, docs], DOCS_BUILD="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        state = self.state()
+        self.assertEqual((state["outcome"], state["review_mode"]), ("clean", "docs_only"))
+        self.assertTrue(state["preparation"]["intent"])
+        gd = Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude"
+        for receipt in (state["preparation"], json.loads((gd / "landing-ready.json").read_text())):
+            self.assertNotIn("intent_ref", receipt)
+            self.assertNotIn("intent_unpublished", receipt)   # it was published, then retired
+        ref = v.git(self.wt, "ls-remote", "origin", "refs/build-intent/" + v.git(self.wt, "branch", "--show-current")).split()[0]
+        self.assertEqual(v.git(self.wt, "ls-tree", "--name-only", ref).strip(), "carried.json")
+
     def test_red_check_fix_leaving_large_docs_closes_the_record(self):
         r = self.launch(FIX_TO_DOCS="1", CHECK_FAIL_ONCE=str(self.root / "checked"))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

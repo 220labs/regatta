@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- node-identity-redo S11 (2026-12-25): a tip `pr strays --accept-prepared` took stays accepted once `build-review checked`
+  takes `intent_ref` off the same preparation.
 - ship-other-project-redo S3 (2026-12-24): a stopped landing's fix-round brief carries the build's `Steps:` and `Ship:` lines,
   and a return's `Built in:` and `Review:` lines, beside its `Tier:` line (`/finish`'s review loop).
 - attended-review-split S11 (2026-12-24): `review-gate plan` and `merge` take `--phase attended`, for the loop
