@@ -158,6 +158,21 @@ class Observations(unittest.TestCase):
         self.assertEqual(go(rest, spent, left(0, 9), spent), (str(spent), [605], 3))  # once, never a loop
         for other in ("gh: You have exceeded a secondary rate limit (HTTP 403)", "gh: bad gateway (HTTP 502)"):
             self.assertEqual(go(rest, RuntimeError(other)), (other, [], 1))
+        # Refused reply headers win over a rate_limit endpoint that claims budget remains (2026-12-25).
+        refused = subprocess.CompletedProcess([], 1, b"HTTP/1.1 200 Connection established\r\n\r\nHTTP/2.0 403 Forbidden\r\n"
+                                              b"X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1600\r\n\r\n{}",
+                                              b"gh: API rate limit exceeded for user ID 1. (HTTP 403)\n")
+        ok = subprocess.CompletedProcess([], 0, b"HTTP/2.0 200 OK\r\n\r\n[]", b"")
+        wrong_ep = subprocess.CompletedProcess([], 0, left(4933, 4933), b"")
+        calls = []
+        def fake_sub(argv, **kw):
+            calls.append(argv)
+            return wrong_ep if argv[:3] == ["gh", "api", "rate_limit"] else refused if len(calls) == 1 else ok
+        with patch.object(report, "run", self.run_command), patch.object(report.subprocess, "run", side_effect=fake_sub), \
+                patch.object(report.time, "sleep") as slept, patch.object(report.time, "time", return_value=1000), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(rest(), [])
+        self.assertEqual(([c.args[0] for c in slept.call_args_list], len(calls), "--include" in calls[0]), ([605], 2, True))
 
     def test_cli_json_text_errors_and_input(self):
         argv = ["landing-report", "sample/repo", "--since", START, "--until", END]
@@ -226,8 +241,8 @@ class Observations(unittest.TestCase):
             self.assertCountEqual([r["head_sha"] for r in p["runs"]], ["early", "ordinary", "gone", "old"])
             self.assertEqual(len(p["heads"]["gone"]), 2)
             self.assertCountEqual(p["heads"]["ordinary"], [
-                {"activity_type": "push", "side": "after", "timestamp": PR["createdAt"]},
-                {"activity_type": "force_push", "side": "before", "timestamp": START}])
+                {"id": 2, "activity_type": "push", "side": "after", "timestamp": PR["createdAt"]},
+                {"id": 3, "activity_type": "force_push", "side": "before", "timestamp": START}])
             self.assertEqual(p["heads"]["new"], [{"activity_type": "commits", "timestamp": None}])
             self.assertEqual(out["unknown_counts"]["partial_push_activity"], 0)
         for row in (rows[1], dict(rows[0], timestamp=START)):
@@ -391,6 +406,165 @@ class Observations(unittest.TestCase):
             self.assertIn('after:"next"', call.call_args_list[1].kwargs["query"])
         with patch.object(api, "api", return_value=page([], "stuck")), self.assertRaisesRegex(RuntimeError, "advance"):
             list(api.replacements(7))
+
+    def test_push_log_balance_and_ordinary_edges(self):
+        t0, t1, t2, t3 = "2025-12-31T00:00:00Z", "2026-01-01T12:00:00Z", "2026-01-01T12:30:00Z", "2026-01-01T13:00:00Z"
+        def act(*rows):
+            return [{"id": i, "activity_type": k, "before": a, "after": b, "timestamp": t} for i, (k, a, b, t) in enumerate(rows, 1)]
+        def run_case(edges, activity, checks, required=("c",), pulls=None, runs=()):
+            pr = dict(PR, headRefOid="c")
+            api = self.api(runs, pulls or [pr])
+            api.replacements = lambda n: iter(edges)
+            api.activity = lambda ref: iter(activity)
+            listed = api.pages
+            def pages(endpoint, key, **k):
+                if not endpoint.startswith("commits/"):
+                    return listed(endpoint, key, **k)
+                got = checks.get(endpoint.split("/")[1], ([], []))
+                return iter(got[1] if key is None else got[0] if k["check_name"] == "c" else [])
+            api.pages = pages
+            return report.observe(api, START, END, required=dict.fromkeys(required))
+        fp = lambda i, a, b, t: {"id": i, "createdAt": t, "beforeCommit": {"oid": a}, "afterCommit": {"oid": b}}
+        green = {sha: ([CHECK], []) for sha in "abc"}
+        # Force a->b, ordinary b->a, force a->c: 3 edges when b->a stated; 2 edges and no upper bound when b->a missing.
+        full = act(("branch_creation", "0" * 40, "a", t0), ("force_push", "a", "b", t1), ("push", "b", "a", t2), ("force_push", "a", "c", t3))
+        out = run_case([fp("f1", "a", "b", t1), fp("f2", "a", "c", t3)], full, green)
+        self.assertEqual((out["G3"]["edges"], out["G3"]["replacements"], out["G3"]["ordinary_pushes"], out["G3"]["high"], out["G3"]["push_log_unbalanced"]),
+                         (3, 2, 1, 3.0, []))
+        # Closed-loop missing rows and deleted/edited check runs are printed limits.
+        self.assertTrue(any("closed loop" in line for line in out["limits"]))
+        self.assertTrue(any("edit its own check run" in line for line in out["limits"]))
+        out = run_case([fp("f1", "a", "b", t1), fp("f2", "a", "c", t3)], full[:2] + full[3:], green)
+        self.assertEqual((out["G3"]["edges"], out["G3"]["high"], out["G3"]["push_log_unbalanced"]), (2, None, [7]))
+        # Two ordinary pushes in one second keep distinct ends by row id; a late workflow run adds no edge.
+        same_sec = act(("branch_creation", "0" * 40, "a", t0), ("push", "a", "b", t1), ("push", "b", "c", t1), ("branch_deletion", "c", "0" * 40, START))
+        out = run_case([], same_sec, green, runs=[dict(RUN, head_sha="a", created_at=t3)])
+        self.assertEqual(sorted((e["before"], e["after"]) for e in out["pulls"][0]["pushes"]), [("a", "b"), ("b", "c")])
+        self.assertEqual((out["G3"]["edges"], out["G3"]["high"]), (2, 2.0))
+        # One force push in timeline and activity (different times) counts once, balances; missing in either source drops upper bound.
+        diff_time = act(("branch_creation", "0" * 40, "a", t0), ("force_push", "a", "c", t2))
+        out = run_case([fp("f1", "a", "c", t1)], diff_time, green)
+        self.assertEqual((out["G3"]["edges"], out["G3"]["high"]), (1, 1.0))
+        for bad_edges, bad_act in (
+                ([], diff_time),  # activity has force push, timeline lacks it
+                ([fp("f1", "a", "c", t1)], act(("branch_creation", "0" * 40, "a", t0), ("push", "a", "c", t1))),  # timeline has force push, activity lacks it
+                ([], act(("branch_creation", "0" * 40, "a", t0), ("branch_deletion", "a", "0" * 40, t1), ("branch_creation", "0" * 40, "c", t2))),  # recreated
+                ([], act(("branch_deletion", "a", "0" * 40, t1), ("branch_creation", "0" * 40, "c", t2))),  # pre-merge deletion + creation
+                ([], act(("branch_creation", "0" * 40, "a", t0), ("branch_deletion", "a", "0" * 40, t1), ("push", "a", "c", t2))),  # pre-merge deletion before push
+                ([], act(("branch_creation", "0" * 40, "c", t0), ("branch_deletion", "a", "0" * 40, START))),  # deletion of wrong SHA at merge
+                ([], act(("branch_creation", "0" * 40, "c", t0), ("branch_deletion", "c", "0" * 40, t1))),  # pre-merge deletion of headRefOid
+                ([], act(("branch_creation", "0" * 40, "a", t0), ("push", "a", "b", t1))),  # does not end at headRefOid
+                ([], act(("branch_creation", "0" * 40, "a", t0), ("pr_merge", "a", "c", t1))),  # pr_merge dropped
+                ([], act(("branch_creation", "0" * 40, "c", t0), ("pr_merge", "c", "b", t1), ("pr_merge", "b", "c", t2))),  # pr_merge loop
+                ([], [])):  # missing all rows
+            out = run_case(bad_edges, bad_act, green)
+            self.assertEqual((out["G3"]["high"], out["G3"]["push_log_unbalanced"]), (None, [7]))
+        # Fork PR has no upper bound.
+        out = run_case([], [], green, pulls=[dict(PR, headRefOid="c", isCrossRepository=True)])
+        self.assertEqual((out["G3"]["high"], out["G3"]["push_log_unbalanced"]), (None, [7]))
+        # Head left, returned to, and left again: judged at each push's own time.
+        ret = act(("branch_creation", "0" * 40, "a", t0), ("push", "a", "b", "2026-01-01T11:20:00Z"),
+                  ("push", "b", "a", "2026-01-01T11:25:00Z"), ("push", "a", "c", t1))
+        out = run_case([], ret, {"a": ([CHECK], []), "b": ([dict(CHECK, conclusion="failure")], [])})
+        # a->b at 11:20 (CHECK ends 11:30: after push -> never green), b->a (failed -> never green), a->c at 12:00 (green!).
+        self.assertEqual((out["G3"]["edges"], out["G3"]["high_count"]), (3, 1))
+
+    def test_upper_bound_check_rules_rounding_and_verdict(self):
+        t0, t_early, t_first, t_late = "2025-12-31T00:00:00Z", "2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z", "2026-01-01T12:00:00Z"
+        s_first = dict(SAID, context="s", created_at=t_first)
+        def pr_with(num, push_at, before, head_checks, fp_at=None, required=("c", "s")):
+            pr = dict(PR, number=num, headRefOid="end")
+            if fp_at is not None:
+                act_rows = [{"id": 1, "activity_type": "branch_creation", "before": "0" * 40, "after": before, "timestamp": t0},
+                            {"id": 2, "activity_type": "force_push", "before": before, "after": "end", "timestamp": t_late}]
+                fps = [{"id": f"f{num}", "createdAt": fp_at or None, "beforeCommit": {"oid": before}, "afterCommit": {"oid": "end"}}]
+            else:
+                act_rows = [{"id": 1, "activity_type": "branch_creation", "before": "0" * 40, "after": before, "timestamp": t0},
+                            {"id": 2, "activity_type": "push", "before": before, "after": "end", "timestamp": push_at}]
+                fps = []
+            return pr, fps, act_rows, head_checks
+        # Window establishes `s` as statuses-only from t_first (11:00), and `c` as check-runs.
+        c_early = dict(CHECK, started_at="2026-01-01T09:00:00Z", completed_at="2026-01-01T09:30:00Z")
+        cases = [
+            pr_with(1, t_late, "h1", ([CHECK], [s_first])),                                         # green -> in high
+            pr_with(2, t_late, "h2", ([CHECK], [])),                                                # statuses-only s missing AFTER t_first -> never green
+            pr_with(3, t_early, "h3", ([c_early], [])),                                             # statuses-only s missing BEFORE t_first -> maybe green
+            pr_with(4, t_late, "h4", ([dict(CHECK, conclusion="skipped")], [s_first])),             # skipped before push -> maybe green
+            pr_with(5, t_late, "h5", ([dict(CHECK, conclusion="neutral")], [s_first])),             # neutral before push -> maybe green
+            pr_with(6, t_late, "h6", ([], [s_first])),                                              # check-run c missing -> maybe green
+            pr_with(7, t_late, "h7", ([dict(CHECK, completed_at="2026-01-01T12:00:01Z")], [s_first])),  # check ended AFTER push -> never green
+            pr_with(8, t_late, "h8", ([dict(CHECK, completed_at=t_late)], [s_first])),              # check ended IN push's second -> maybe green
+            pr_with(9, t_late, "h9", ([CHECK, dict(CHECK, id=99, conclusion="failure")], [s_first])),  # several attempts, one success <= push -> maybe green
+            pr_with(10, t_late, "h10", ([CHECK], [s_first]), fp_at=""),                             # force push with no time -> maybe green
+            pr_with(11, t_late, "h11", ([CHECK], [dict(s_first, created_at="2026-01-01T12:00:01Z")])),  # status ended AFTER push -> never green
+            pr_with(12, t_late, "h12", ([CHECK], [dict(s_first, created_at=t_late)])),              # status ended IN push's second -> maybe green
+        ]
+        pulls = [c[0] for c in cases]
+        fps_by, act_by = {c[0]["number"]: c[1] for c in cases}, {c[0]["number"]: c[2] for c in cases}
+        checks_by = {c[2][0]["after"]: c[3] for c in cases}
+        api = self.api([], pulls)
+        api.replacements = lambda n: iter(fps_by[n])
+        by_ref = {f"topic/{n}": act_by[n] for n in act_by}
+        for p in pulls:
+            p["headRefName"] = f"topic/{p['number']}"
+        api.activity = lambda ref: iter(by_ref[ref])
+        listed = api.pages
+        def pages(endpoint, key, **k):
+            if not endpoint.startswith("commits/"):
+                return listed(endpoint, key, **k)
+            got = checks_by[endpoint.split("/")[1]]
+            return iter(got[1] if key is None else got[0] if k["check_name"] == "c" else [])
+        api.pages = pages
+        out = report.observe(api, START, END, required={"c": None, "s": None})
+        g3 = out["G3"]
+        # 9 of 12 in high (h2, h7 and h11 proven never green); 0 in low (no patches compared).
+        self.assertEqual((g3["high_count"], g3["low_count"], g3["high"], g3["low"], g3["value"], g3["status_only_from"]),
+                         (9, 0, 0.75, 0.0, "unknown", {"s": t_first}))
+        # Context posting BOTH check runs and statuses is not statuses-only, so empty head stays in high.
+        both = [pr_with(1, t_late, "b1", ([CHECK], [dict(SAID, context="c", created_at=t_first)])), pr_with(2, t_late, "b2", ([], []))]
+        for p, _, _, _ in both:
+            p["headRefName"] = f"b/{p['number']}"
+        api2 = self.api([], [c[0] for c in both])
+        api2.replacements = lambda n: iter([])
+        api2.activity = lambda ref: iter(both[int(ref.split("/")[1]) - 1][2])
+        bchecks = {"b1": both[0][3], "b2": both[1][3]}
+        listed2 = api2.pages
+        api2.pages = lambda ep, key, **k: listed2(ep, key, **k) if not ep.startswith("commits/") else iter(bchecks[ep.split("/")[1]][1 if key is None else 0])
+        g3_both = report.observe(api2, START, END, required={"c": None})["G3"]
+        self.assertEqual((g3_both["high_count"], g3_both["status_only_from"]), (2, {}))
+        # Pinned app_id keeps pre-push success statuses intact alongside a failed/post-push check run from that app.
+        for bad_run in (dict(CHECK, conclusion="failure", app={"id": 5}), dict(CHECK, completed_at="2026-01-01T12:00:01Z", app={"id": 5})):
+            pinned = [pr_with(1, t_late, "p1", ([bad_run], [dict(SAID, context="c", created_at=t_first)]))]
+            pinned[0][0]["headRefName"] = "p/1"
+            api_p = self.api([], [pinned[0][0]])
+            api_p.replacements = lambda n: iter([])
+            api_p.activity = lambda ref: iter(pinned[0][2])
+            listed_p = api_p.pages
+            api_p.pages = lambda ep, key, br=bad_run, **k: listed_p(ep, key, **k) if not ep.startswith("commits/") else iter(
+                [dict(SAID, context="c", created_at=t_first)] if key is None else [br])
+            g3_pin = report.observe(api_p, START, END, required={"c": 5})["G3"]
+            self.assertEqual((g3_pin["high_count"], g3_pin["high"], g3_pin["value"]), (1, 1.0, "unknown"))
+        # Rounding outwards (low down, high up) and met / missed / unknown verdicts; at_least keeps force pushes alone.
+        mk_pr = lambda n, fps=(), pushes=(): {"number": n, "createdAt": PR["createdAt"], "headRefOid": "end", "isCrossRepository": False,
+                                              "heads": {"end": [{"id": 1, "activity_type": "branch_creation", "side": "after", "timestamp": t0}]},
+                                              "replacements": list(fps), "pushes": list(pushes)}
+        ok_push = {"at": t_late, "head": "green", "patch": "unchanged", "unread": None, "contexts": {}}
+        maybe_push = {"at": t_late, "head": "unknown", "patch": "unknown", "unread": None, "contexts": {}}
+        # 1 unchanged force push + 1 unchanged ordinary push over 3 landings -> at_least 0.33 (force only), low 0.66, high 0.67, missed.
+        fp_pr = {"number": 1, "createdAt": PR["createdAt"], "headRefOid": "end", "isCrossRepository": False,
+                 "heads": {"a": [{"id": 1, "activity_type": "branch_creation", "side": "after", "timestamp": t0},
+                                 {"id": 2, "activity_type": "force_push", "side": "before", "timestamp": t_late}],
+                           "end": [{"id": 2, "activity_type": "force_push", "side": "after", "timestamp": t_late}]},
+                 "replacements": [{"at": t_late, "before": "a", "after": "end", "head": "green", "patch": "unchanged", "unread": None, "contexts": {}}],
+                 "pushes": []}
+        g3_miss = report.replaced([fp_pr, mk_pr(2, pushes=[ok_push]), mk_pr(3)], {})
+        self.assertEqual((g3_miss["at_least"], g3_miss["low"], g3_miss["high"], g3_miss["value"]), (0.33, 0.66, 0.67, "missed"))
+        # 1 maybe over 3 landings -> low 0.0, high 0.34 <= 0.35 -> value met!
+        g3_met = report.replaced([mk_pr(1, pushes=[maybe_push]), mk_pr(2), mk_pr(3)], {})
+        self.assertEqual((g3_met["low"], g3_met["high"], g3_met["value"]), (0.0, 0.34, "met"))
+        # 1 unchanged + 1 maybe over 3 landings -> low 0.33, high 0.67 -> straddles 0.35 -> unknown.
+        g3_mid = report.replaced([mk_pr(1, pushes=[ok_push, maybe_push]), mk_pr(2), mk_pr(3)], {})
+        self.assertEqual((g3_mid["low"], g3_mid["high"], g3_mid["value"]), (0.33, 0.67, "unknown"))
 
 
 @unittest.skipUnless(REPLAY_PEERS, "replay cases need the optional keel and wharf peers")
@@ -987,7 +1161,7 @@ class Patches(SourceRepo):
                 self.assertEqual(report.main(), 2)
             self.assertEqual(call.call_args.args[-1], want)
         data = json.loads(out.getvalue())
-        self.assertEqual([(e["patch"], e["patch_reason"]) for e in data["pulls"][0]["replacements"]], [p[2:] for p in pairs] + [(None, None)])
+        self.assertEqual([(e["patch"], e["patch_reason"]) for e in data["pulls"][0]["replacements"]], [p[2:] for p in pairs] + [("unchanged", None)])
         g3 = data["G3"]
         self.assertEqual([g3[k] for k in ("replacements", "unchanged", "changed", "unknown_patch", "unknown_check", "not_green", "at_least", "value")],
                          [10, 1, 2, 6, 1, 0, 0.25, "unknown"])
@@ -998,6 +1172,19 @@ class Patches(SourceRepo):
             self.assertEqual(old.required(), {})  # no protection file there
             report.compare(old, seen)  # the heads fork past this pin, so main's own commits would read as theirs
             self.assertEqual((seen["G3"]["unknown_patch_reasons"], seen["G3"]["changed"]), ({"not_on_main": 9}, 0))
+        # A patch failure on an edge that already failed checks preserves both unread reasons on edge and G3.
+        both_unread = {"id": 77, "at": AT, "before": head["green"], "after": head["torn"], "head": "unknown",
+                       "head_reasons": ["unread"], "contexts": {}, "patch": None, "patch_reason": None,
+                       "unread": "checks of green: gh: bad gateway (HTTP 502)"}
+        seen2 = {"pulls": [{"heads": {}, "mergeCommit": {"oid": head["m2"]}, "replacements": [both_unread], "pushes": []}],
+                 "G3": {"required": {"c": None}}}
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            report.compare(report.Replay(self.repo, head["m2"], root), seen2)
+        self.assertEqual(both_unread["unread"], "checks of green: gh: bad gateway (HTTP 502)")
+        self.assertTrue(both_unread["patch_unread"].startswith("patch: "))
+        self.assertEqual(seen2["G3"]["unread"]["count"], 2)
+        self.assertTrue(any(r.startswith("checks of ") for r in seen2["G3"]["unread"]["reasons"]))
+        self.assertTrue(any(r.startswith("patch: ") for r in seen2["G3"]["unread"]["reasons"]))
 
     def test_a_replay_failure_is_not_named_as_g3s(self):
         seen = {"limits": [], "landings": 0, "base": "main", "pulls": [], "G3": report.replaced([], {})}
@@ -1007,6 +1194,124 @@ class Patches(SourceRepo):
             self.assertEqual(report.main(), 2)
         self.assertEqual(json.loads(out.getvalue())["G3"]["unread"], {"count": 0, "reasons": []})
         self.assertIn("commit object unavailable", err.getvalue())
+
+    def test_fetch_missing_heads_into_scratch_and_refused_sha(self):
+        # Set up a bare remote holding unreferenced commits that the local clone lacks, beside a SHA the remote refuses.
+        remote = self.root / "remote.git"
+        report.run(["git", "init", "--bare", "-q", str(remote)], env=self.env)
+        report.run(["git", "-C", str(remote), "config", "uploadpack.allowAnySHA1InWant", "true"], env=self.env)
+        work = self.root / "upstream-work"
+        report.run(["git", "clone", "-q", str(self.repo), str(work)], env=self.env)
+        for k, v in (("user.name", "fixture"), ("user.email", "fixture@example.test"), ("commit.gpgsign", "false")):
+            report.run(["git", "-C", str(work), "config", k, v], env=self.env)
+        def wgit(*a):
+            return report.run(["git", "-C", str(work), *a], env=self.env).decode().strip()
+        wgit("checkout", "-q", "--detach", self.base)
+        (work / "code").write_text("base\n")
+        wgit("add", "code")
+        wgit("commit", "-qm", "m1")
+        m1 = wgit("rev-parse", "HEAD")
+        (work / "other").write_text("window\n")
+        wgit("add", "other")
+        wgit("commit", "-qm", "m2")
+        m2 = wgit("rev-parse", "HEAD")
+        wgit("push", "-q", str(remote), f"{m2}:refs/heads/main")
+        # Clone only main (m2) into local `--repo` clone, then create unreferenced replaced heads on remote alone.
+        clone = self.root / "local-clone"
+        report.run(["git", "clone", "-q", str(remote), str(clone)], env=self.env)
+        for k, v in (("maintenance.auto", "false"), ("gc.auto", "0")):
+            report.run(["git", "-C", str(clone), "config", k, v], env=self.env)
+        # Re-point origin to a bogus URL rewritten by caller's GIT_CONFIG_* to prove fetch uses caller settings, not Replay.env.
+        report.run(["git", "-C", str(clone), "config", "remote.origin.url", "https://example.test/sample/repo.git"], env=self.env)
+        def make_head(on, content, ref):
+            wgit("checkout", "-q", "--detach", on)
+            (work / "feat").write_text(content)
+            wgit("add", "feat")
+            wgit("commit", "-qm", ref)
+            sha = wgit("rev-parse", "HEAD")
+            wgit("push", "-q", str(remote), f"{sha}:refs/heads/{ref}")
+            report.run(["git", "-C", str(remote), "update-ref", "-d", f"refs/heads/{ref}"], env=self.env)
+            return sha
+        h_before = make_head(m1, "same\n", "tmp-b")
+        h_same = make_head(m2, "same\n", "tmp-s")
+        h_changed = make_head(m2, "different\n", "tmp-c")
+        refused_sha = "f" * 40
+        clone_state = lambda: {str(p.relative_to(clone)): hashlib.sha256(p.read_bytes()).hexdigest() for p in clone.rglob("*") if p.is_file()}
+        before = clone_state()
+        # Verify the local clone lacks all three replaced heads before compare.
+        for sha in (h_before, h_same, h_changed):
+            with self.assertRaises(RuntimeError):
+                report.run(["git", "-C", str(clone), "cat-file", "-e", sha], env=self.env)
+        t0 = "2025-12-31T00:00:00Z"
+        mk_act = lambda a, b, c: {a: [{"id": 1, "activity_type": "branch_creation", "side": "after", "timestamp": t0},
+                                      {"id": 2, "activity_type": "push", "side": "before", "timestamp": AT}],
+                                  b: [{"id": 2, "activity_type": "push", "side": "after", "timestamp": AT},
+                                      {"id": 3, "activity_type": "push", "side": "before", "timestamp": AT}],
+                                  c: [{"id": 3, "activity_type": "push", "side": "after", "timestamp": AT}]}
+        e_unchanged = {"id": 2, "at": AT, "before": h_before, "after": h_same, "head": "green", "head_reasons": [],
+                       "contexts": {}, "patch": "unknown", "patch_reason": "not compared", "unread": None}
+        e_changed_unk_check = {"id": 3, "at": AT, "before": h_same, "after": h_changed, "head": "unknown", "head_reasons": ["missing_context"],
+                               "contexts": {}, "patch": None, "patch_reason": None, "unread": None}
+        e_refused_maybe = {"id": 4, "at": AT, "before": refused_sha, "after": h_same, "head": "unknown", "head_reasons": ["missing_context"],
+                           "contexts": {}, "patch": None, "patch_reason": None, "unread": None}
+        e_refused_never = {"id": 5, "at": AT, "before": refused_sha, "after": h_same, "head": "not_green", "head_reasons": [],
+                           "contexts": {}, "patch": None, "patch_reason": None, "unread": None}
+        p1 = {"number": 1, "createdAt": PR["createdAt"], "headRefOid": h_changed, "isCrossRepository": False,
+              "mergeCommit": {"oid": m2}, "heads": mk_act(h_before, h_same, h_changed),
+              "replacements": [], "pushes": [e_unchanged, e_changed_unk_check]}
+        p2 = {"number": 2, "createdAt": PR["createdAt"], "headRefOid": h_same, "isCrossRepository": False,
+              "mergeCommit": {"oid": m2},
+              "heads": {refused_sha: [{"id": 1, "activity_type": "branch_creation", "side": "after", "timestamp": t0},
+                                      {"id": 4, "activity_type": "push", "side": "before", "timestamp": AT}],
+                        h_same: [{"id": 4, "activity_type": "push", "side": "after", "timestamp": AT}]},
+              "replacements": [], "pushes": [e_refused_maybe, e_refused_never]}
+        seen = {"pulls": [p1, p2], "G3": {"required": {"c": None}}}
+        caller_cfg = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{remote.as_uri()}.insteadOf",
+                      "GIT_CONFIG_VALUE_0": "https://example.test/sample/repo.git",
+                      "GIT_COMMON_DIR": str(clone / ".git"), "GIT_NAMESPACE": "other",
+                      "GIT_SHALLOW_FILE": str(clone / "shallow"), "GIT_QUARANTINE_PATH": str(clone / ".git/objects"),
+                      "GIT_TRACE": str(clone / "trace.log"), "GIT_TRACE2_EVENT": str(clone / "trace2.log")}
+        with patch.dict(os.environ, caller_cfg), tempfile.TemporaryDirectory(dir=self.root) as root:
+            replay = report.Replay(clone, m2, root)
+            report.compare(replay, seen)
+        g3 = seen["G3"]
+        self.assertEqual((e_unchanged["patch"], e_changed_unk_check["patch"]), ("unchanged", "changed"))
+        self.assertEqual((e_refused_maybe["patch"], e_refused_maybe["patch_reason"]), ("unknown", "commit object unavailable"))
+        # p1: e_unchanged in both low & high; e_changed_unk_check proven changed -> in neither!
+        # p2: e_refused_maybe in high alone; e_refused_never never green -> in neither!
+        self.assertEqual((g3["low_count"], g3["high_count"], g3["low"], g3["high"], g3["value"],
+                          g3["fetched_heads"], g3["refused_heads"], g3["unread"]),
+                         (1, 2, 0.5, 1.0, "missed", 3, 1, {"count": 0, "reasons": []}))
+        # Source clone is byte-for-byte untouched (no pack or trace written) and still lacks the fetched heads.
+        self.assertEqual(clone_state(), before)
+        self.assertFalse((clone / "trace.log").exists())
+        self.assertFalse((clone / "trace2.log").exists())
+        with self.assertRaises(RuntimeError):
+            report.run(["git", "-C", str(clone), "cat-file", "-e", h_before], env=self.env)
+        # Bisect path when a remote refuses without naming the SHA, and transport failure stops without leaking URL.
+        real_bounded = report.bounded
+        def nameless_refusal(argv, limit, **kw):
+            if "fetch" in argv and refused_sha in argv:
+                return subprocess.CompletedProcess(argv, 128, b"", b"fatal: upload-pack: not our ref\n")
+            return real_bounded(argv, limit, **kw)
+        with patch.dict(os.environ, caller_cfg), patch.object(report, "bounded", side_effect=nameless_refusal), \
+                tempfile.TemporaryDirectory(dir=self.root) as root:
+            got = report.Replay(clone, m2, root).fetch([h_before, refused_sha, h_same])
+        self.assertEqual((got[0], got[1], got[2]), (2, {refused_sha}, None))
+        down_url = "https://" + "acct-a" + "@" + "example.test/down-remote.git"
+        report.run(["git", "-C", str(clone), "config", "remote.origin.url", down_url], env=self.env)
+        down_calls = []
+        def down_fetch(argv, limit, **kw):
+            if "fetch" in argv:
+                down_calls.append(argv)
+                return subprocess.CompletedProcess(argv, 128, b"", f"fatal: unable to access '{down_url}': Connection refused\n".encode())
+            return real_bounded(argv, limit, **kw)
+        with patch.object(report, "bounded", side_effect=down_fetch), tempfile.TemporaryDirectory(dir=self.root) as root:
+            fetched, refused, err = report.Replay(clone, m2, root).fetch([h_before, h_same])
+        self.assertEqual((fetched, refused, len(down_calls)), (0, set(), 1))
+        self.assertIn("fetch of missing heads failed", err)
+        self.assertNotIn("acct-a", err)
+        self.assertNotIn("down-remote", err)
 
 
 class Measures(SourceRepo):

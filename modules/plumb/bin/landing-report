@@ -3,7 +3,8 @@
 landing-report OWNER/REPO --since ISO --until ISO [--required CONTEXT] [--repo DIR --main REF --pair BASE OLD TIP] [--json]
 Times require offsets; both boundaries are inclusive. --repo adds the replay measures of the window's landings: G1, G2,
 G4, lag, the paths that lead tier 2, where main's own re-test rule fires and the paths that fire it for every module.
-G3 is a lower bound: GitHub's own force-push events whose replaced head is proven green, patches compared with --repo.
+G3 reports force pushes alone as `at_least` and both force and ordinary pushes as `low` and `high` (with `high` only
+where every landing's push log proves whole), fetching missing edge heads by SHA into scratch without writing --repo.
 It needs git 2.43+ and writes nothing to the source (git may refresh a source object file's mtime).
 Exit 2: something could not be read; a report whose replays, re-tests or patches alone failed is still printed, those counted unknown.
 """
@@ -43,11 +44,46 @@ except Exception:  # cq: broad-except no core: gh is PATH's first, as before
     pass
 
 
+class CommandError(RuntimeError):
+    def __init__(self, message: str, stdout: bytes = b"") -> None:
+        super().__init__(message)
+        self.stdout = stdout
+
+
 def run(argv: list[str], **kw: object) -> bytes:
     r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, **kw)
     if r.returncode:
-        raise RuntimeError(r.stderr.decode(errors="replace")[:300] or f"command exited {r.returncode}")
+        raise CommandError(r.stderr.decode(errors="replace")[:300] or f"command exited {r.returncode}", r.stdout)
     return r.stdout
+
+
+REFUSED_SHA = re.compile(r"not our ref|couldn't find remote ref|no such ref|unadvertised object|invalid want", re.I)
+
+
+def fetch_environment(alternates: str) -> dict:
+    """Caller's git settings (auth, proxies, rewrites) for fetching missing SHAs into scratch, never touching --repo."""
+    drop = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+            "GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_QUARANTINE_PATH")
+    env = {k: v for k, v in os.environ.items() if k not in drop and not k.startswith("GIT_TRACE")}
+    env.update(GIT_ALTERNATE_OBJECT_DIRECTORIES=alternates, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def origin_url(repo: str | Path) -> str | None:
+    """Configured remote.origin.url of --repo (never git remote get-url, which expands credentials); never printed."""
+    r = subprocess.run(["git", *trusted_directories(), "-C", str(repo), "config", "--get", "remote.origin.url"],
+                       env=git_environment(), stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    if r.returncode != 0:
+        return None
+    url = os.fsdecode(r.stdout).rstrip("\r\n")
+    if not url:
+        return None
+    if "://" not in url and not url.startswith("/") and ":" not in url.split("/", 1)[0]:
+        candidate = Path(repo) / url
+        if candidate.exists():
+            return str(candidate.resolve())
+    return url
 
 
 def git_environment() -> dict:
@@ -162,6 +198,7 @@ class Replay:
     limit: float = 120  # seconds for one merge, its drivers included
 
     def __init__(self, repo: str | Path, main: str, root: str | Path) -> None:
+        self.repo = Path(repo)
         self.root = Path(root).resolve()
         self.trees: dict[str, str] = {}  # commits proved whole, each with its root tree
         self.docs: set[str] = set()  # those whose files under docs/ all read; `whole` holds the blobs read
@@ -312,6 +349,61 @@ print(json.dumps(lines))
                     **{c["context"]: None if c.get("app_id") in (None, -1) else c["app_id"] for c in rule.get("checks") or []}}
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
             return {}
+
+    def fetch(self, shas: list[str]) -> tuple[int, set[str], str | None]:
+        """Fetch missing full-OID commits by SHA into scratch alone, using the caller's git settings.
+        One SHA the remote refuses fails only that batch; the rest are asked again without it."""
+        want = sorted({s for s in shas if isinstance(s, str) and re.fullmatch("[0-9a-f]{%d}" % self.oid, s)})
+        if not want:
+            return 0, set(), None
+        r = subprocess.run(self.cmd + ["cat-file", "--batch-check"], input=("\n".join(want) + "\n").encode(),
+                           env=self.env, cwd=self.root, capture_output=True, timeout=120)
+        if r.returncode:
+            raise RuntimeError(r.stderr.decode(errors="replace")[:300] or "cat-file failed")
+        missing = [line.split()[0] for line in r.stdout.decode(errors="replace").splitlines() if line.endswith("missing")]
+        if not missing:
+            return 0, set(), None
+        url = origin_url(self.repo)
+        if not url:
+            return 0, set(), None
+        env = fetch_environment(self.env["GIT_ALTERNATE_OBJECT_DIRECTORIES"])
+        base = ["git", "--git-dir=" + str(self.root / "git"), "-c", "core.hooksPath=" + os.devnull,
+                "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", url]
+        fetched, refused, error = 0, set(), None
+
+        def grab(batch: list[str]) -> None:
+            nonlocal fetched, error
+            if not batch or error:
+                return
+            try:
+                res = bounded(base + batch, 300, env=env, cwd=self.root)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                error = f"fetch of missing heads failed: {type(e).__name__}"
+                return
+            if res.returncode == 0:
+                fetched += len(batch)
+                return
+            err = res.stderr.decode(errors="replace")
+            if not REFUSED_SHA.search(err):
+                clean = re.sub(r"\S*(?:://|@)\S+", "<remote>", " ".join(err.replace(url, "<remote>").split()))
+                error = "fetch of missing heads failed: " + (clean[:200] or f"exited {res.returncode}")
+                return
+            named = {sha for sha in batch if sha in err}
+            if named:
+                refused.update(named)
+                grab([sha for sha in batch if sha not in named])
+            elif len(batch) == 1:
+                refused.add(batch[0])
+            else:
+                mid = len(batch) // 2
+                grab(batch[:mid])
+                grab(batch[mid:])
+
+        for i in range(0, len(missing), 200):
+            if error:
+                break
+            grab(missing[i:i + 200])
+        return fetched, refused, error
 
     def patch(self, head: str) -> tuple[str | None, str | None]:
         """A digest of the head's own diff on its fork from pinned main, or why there is none. Blob ids and hunk headers
@@ -745,18 +837,25 @@ def measure(replay: Replay, pulls: list[dict], since: str, until: str) -> dict:
 
 
 def compare(replay: Replay, seen: dict) -> None:
-    """Judge the patches of each replacement whose head is proven green, in place; one unread pair costs no other."""
+    """Fetch missing edge heads into scratch, then judge every edge's patch in place; one unread pair costs no other."""
     patches, main = functools.lru_cache(None)(replay.patch), set(replay.git("rev-list", replay.main).decode().split())
-    for p, e in ((p, e) for p in seen["pulls"] for e in p["replacements"] if e["patch"] is not None):
+    edges = [(p, e) for p in seen["pulls"] for e in (*p["replacements"], *p.get("pushes", ()))]
+    want = [sha for p, e in edges if (p["mergeCommit"] or {}).get("oid") in main for sha in (e["before"], e["after"]) if sha]
+    fetched, refused, fetch_err = replay.fetch(want)
+    for p, e in edges:
         if (p["mergeCommit"] or {}).get("oid") not in main:  # its heads may fork past the pin: main's own commits would read as theirs
             e.update(patch="unknown", patch_reason="not_on_main")
             continue
         try:
-            (a, why), (b, other) = patches(e["before"]), patches(e["after"]) if e["after"] else (None, "missing_endpoint")
+            (a, why) = patches(e["before"]) if e["before"] else (None, "missing_endpoint")
+            (b, other) = patches(e["after"]) if e["after"] else (None, "missing_endpoint")
             e["patch"], e["patch_reason"] = "unknown" if None in (a, b) else "unchanged" if a == b else "changed", why or other
         except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as x:
-            e.update(patch="unknown", patch_reason="unread", unread=f"patch: {x}"[:300])
-    seen["G3"] = replaced(seen["pulls"], seen["G3"]["required"])
+            why = f"patch: {x}"[:300]
+            e.update(patch="unknown", patch_reason="unread", patch_unread=why)
+            if not e.get("unread"):
+                e["unread"] = why
+    seen["G3"] = replaced(seen["pulls"], seen["G3"]["required"], fetched=fetched, refused=len(refused), fetch_error=fetch_err)
 
 
 def measured(repo: str | Path, main: str, pulls: list[dict], since: str, until: str, seen: dict | None = None) -> dict:
@@ -782,20 +881,44 @@ def timestamp(value: str) -> str:
     return moment(value).isoformat().replace("+00:00", "Z")
 
 
+def split_http(raw: bytes) -> tuple[bytes, bytes]:
+    header, body = b"", raw
+    while re.match(br"HTTP/\d(?:\.\d)? \d{3}\b", body) and re.search(br"\r?\n\r?\n", body):
+        header, body = re.split(br"\r?\n\r?\n", body, maxsplit=1)
+    return header, body
+
+
+def rate_headers(raw: bytes) -> tuple[int, int] | None:
+    header, _ = split_http(raw)
+    rem = re.search(br"^x-ratelimit-remaining:\s*(\d+)\r?$", header, re.I | re.M)
+    reset = re.search(br"^x-ratelimit-reset:\s*(\d+)\r?$", header, re.I | re.M)
+    return (int(rem[1]), int(reset[1])) if rem and reset else None
+
+
 def ask(args: list[str]) -> bytes:
     """One gh call. Where the hour's request limit is spent it waits for the reset GitHub states and asks once more: a busy
-    week holds more reads than one hour allows. A secondary limit states no reset, so it stays an error."""
+    week holds more reads than one hour allows. Reads X-RateLimit-Remaining and X-RateLimit-Reset from the refused reply
+    first, falling back to the rate_limit endpoint only when headers are absent. A secondary limit stays an error."""
+    included = "--include" in args
+    call = args if included else [*args, "--include"]
     try:
-        return run(args)
+        raw = run(call)
+        return raw if included else split_http(raw)[1]
     except RuntimeError as e:
         if not re.search("rate limit", str(e), re.I) or re.search("secondary", str(e), re.I):
             raise
-    left = json.loads(run(["gh", "api", "rate_limit"]))["resources"]["graphql" if args[2] == "graphql" else "core"]
-    if not left["remaining"]:
-        wait = min(max(0, left["reset"] - time.time()), 3600) + 5  # the window is an hour; the rest is clock skew
+        stated = rate_headers(getattr(e, "stdout", b""))
+    if stated is None:
+        left = json.loads(run(["gh", "api", "rate_limit"]))["resources"]["graphql" if args[2] == "graphql" else "core"]
+        remaining, reset = left["remaining"], left["reset"]
+    else:
+        remaining, reset = stated
+    if not remaining:
+        wait = min(max(0, reset - time.time()), 3600) + 5  # the window is an hour; the rest is clock skew
         print(f"landing-report: GitHub's hourly limit is spent; waiting {wait / 60:.0f} min for its reset", file=sys.stderr, flush=True)
         time.sleep(wait)
-    return run(args)
+    raw = run(call)
+    return raw if included else split_http(raw)[1]
 
 
 class GitHub:
@@ -863,7 +986,7 @@ class GitHub:
             if cursor:
                 params["after"] = cursor
             raw = ask(["gh", "api", f"repos/{self.slug}/activity?" + urlencode(params), "--include"])
-            header, body = re.split(br"\r?\n\r?\n", raw, maxsplit=1)
+            header, body = split_http(raw)
             rows = json.loads(body)
             if not isinstance(rows, list):
                 raise RuntimeError("GitHub activity returned no list")
@@ -928,8 +1051,20 @@ def heads(api: GitHub, p: dict, unknown: collections.Counter) -> dict:
     if p["isCrossRepository"]:
         unknown["cross_repository"] += 1
     else:
-        rows = [a for a in api.activity(p["headRefName"]) if a["activity_type"] in ("push", "force_push", "branch_creation")
-                and moment(a["timestamp"]) <= moment(p["mergedAt"])]
+        all_rows = list(api.activity(p["headRefName"]))
+        merged = moment(p["mergedAt"])
+        seen = [a for a in all_rows if a.get("timestamp") and moment(a["timestamp"]) <= merged]
+        rows = [a for a in seen if a["activity_type"] in ("push", "force_push", "branch_creation")]
+        deletes = [a for a in seen if a["activity_type"] == "branch_deletion"]
+        bad_delete = bool(deletes) and (
+            len(deletes) > 1 or not p.get("headRefOid")
+            or deletes[0].get("before") != p.get("headRefOid")
+            or bool((deletes[0].get("after") or "").strip("0"))
+            or moment(deletes[0]["timestamp"]) != merged)
+        if bad_delete or any(not a.get("timestamp") for a in all_rows) or any(
+                a["activity_type"] not in ("push", "force_push", "branch_creation", "branch_deletion") for a in seen) or any(
+                a["activity_type"] in ("push", "force_push") and not ((a.get("before") or "").strip("0") and (a.get("after") or "").strip("0")) for a in rows):
+            p["other_activity"] = True
         unknown["missing_push_activity"] += not rows
         if rows:
             oldest = min(moment(a["timestamp"]) for a in rows)
@@ -939,8 +1074,8 @@ def heads(api: GitHub, p: dict, unknown: collections.Counter) -> dict:
             for side in ("before", "after"):
                 sha = a[side]
                 if sha and sha.strip("0"):
-                    got.setdefault(sha, []).append({"activity_type": a["activity_type"], "side": side,
-                                                   "timestamp": a["timestamp"]})
+                    got.setdefault(sha, []).append({"id": a["id"], "activity_type": a["activity_type"], "side": side,
+                                                    "timestamp": a["timestamp"]})
     return {sha: sources or [{"activity_type": "commits", "timestamp": None}] for sha, sources in got.items()}
 
 
@@ -989,25 +1124,35 @@ def proof(runs: list[dict], said: list[dict], app: int | None, at: dt.datetime) 
     return ("green", None) if verdict == "success" else ("not_green", None) if verdict in FAILED else ("unknown", "no_verdict")
 
 
-def replacements(api: GitHub, p: dict, required: dict, checks: dict, unknown: collections.Counter) -> list[dict]:
-    """Each force-push GitHub records on the PR up to its merge, once, with what is proved of the head it replaced. Neither
-    joined to one another nor to any other observation: that would take an order no source states."""
+G3_TARGET = 0.35
+
+
+def ordinary_events(p: dict) -> list[dict]:
+    """Each ordinary push row in p['heads'] while the PR was open, paired by its activity row id."""
+    created, merged = moment(p["createdAt"]), moment(p["mergedAt"])
+    by_id: dict[object, dict] = {}
+    for sha, sources in p["heads"].items():
+        for s in sources:
+            if s["activity_type"] == "push" and s.get("timestamp") and created <= moment(s["timestamp"]) <= merged:
+                row = by_id.setdefault(s["id"], {"id": s["id"], "at": s["timestamp"], "before": None, "after": None})
+                row[s["side"]] = sha
+    return list(by_id.values())
+
+
+def judge_edges(api: GitHub, events: list[dict], required: dict, checks: dict) -> list[dict]:
     rows = []
-    for e in {e["id"]: e for e in api.replacements(p["number"])}.values():
-        if e["createdAt"] and moment(e["createdAt"]) > moment(p["mergedAt"]):
-            unknown["replaced_after_merge"] += 1
-            continue
-        before, after = ((e[side] or {}).get("oid") for side in ("beforeCommit", "afterCommit"))
-        row = {"id": e["id"], "at": e["createdAt"], "before": before, "after": after, "contexts": {}, "patch": None, "patch_reason": None, "unread": None}
+    for e in events:
+        before, after, at = e["before"], e["after"], e["at"]
+        row = {"id": e["id"], "at": at, "before": before, "after": after, "contexts": {}, "patch": None, "patch_reason": None, "unread": None}
         rows.append(row)
-        why = "missing_endpoint" if not before else "missing_event_time" if not e["createdAt"] else None if required else "no_required_contexts"
+        why = "missing_endpoint" if not before else "missing_event_time" if not at else None if required else "no_required_contexts"
         if not why:
             if before not in checks:
                 checks[before] = api.checks(before, required)
             row["unread"] = checks[before] if isinstance(checks[before], str) else None
             why = "unread" if row["unread"] else "unavailable_head" if checks[before] is None else None
         for name, (runs, said) in ({} if why else checks[before]).items():
-            state, reason = proof(runs, said, required[name], moment(e["createdAt"]))
+            state, reason = proof(runs, said, required[name], moment(at))
             row["contexts"][name] = {"state": state, "reason": reason, "check_runs": runs, "statuses": said}
         states = {c["state"] for c in row["contexts"].values()}
         row["head"] = "not_green" if "not_green" in states else "green" if states == {"green"} else "unknown"
@@ -1017,18 +1162,107 @@ def replacements(api: GitHub, p: dict, required: dict, checks: dict, unknown: co
     return rows
 
 
-def replaced(pulls: list[dict], required: dict) -> dict:
-    """G3's direct evidence. Every edge is in one of the five counts, and only `unchanged` ones raise the bound."""
-    edges = [e for p in pulls for e in p["replacements"]]
+def replacements(api: GitHub, p: dict, required: dict, checks: dict, unknown: collections.Counter) -> list[dict]:
+    """Each force-push GitHub records on the PR up to its merge, once, with what is proved of the head it replaced. Neither
+    joined to one another nor to any other observation: that would take an order no source states."""
+    events = []
+    for e in {e["id"]: e for e in api.replacements(p["number"])}.values():
+        if e["createdAt"] and moment(e["createdAt"]) > moment(p["mergedAt"]):
+            unknown["replaced_after_merge"] += 1
+            continue
+        events.append({"id": e["id"], "at": e["createdAt"],
+                       "before": (e["beforeCommit"] or {}).get("oid"), "after": (e["afterCommit"] or {}).get("oid")})
+    return judge_edges(api, events, required, checks)
+
+
+def balanced(p: dict) -> bool:
+    """Order-free: one creation, every other head entered as often as left ending at headRefOid, not a fork, no dropped
+    mutation row (pr_merge), and the log's open force pushes matching the timeline's replaced heads, counted, times aside."""
+    if p.get("isCrossRepository") or p.get("other_activity") or not p.get("headRefOid") or not p.get("createdAt"):
+        return False
+    count: collections.Counter[str] = collections.Counter()
+    forced: collections.Counter[str] = collections.Counter()
+    starts, created = 0, moment(p["createdAt"])
+    for sha, sources in p["heads"].items():
+        for s in sources:
+            if s.get("timestamp"):
+                count[sha] += 1 if s["side"] == "after" else -1
+                starts += s["activity_type"] == "branch_creation" and s["side"] == "after"
+                forced[sha] += s["activity_type"] == "force_push" and s["side"] == "before" and moment(s["timestamp"]) >= created
+    told = collections.Counter(e["before"] for e in p["replacements"])
+    return starts == 1 and +forced == told and {k: v for k, v in count.items() if v} == {p["headRefOid"]: 1}
+
+
+def maybe(name: str, runs: list[dict], said: list[dict], app: int | None, at: dt.datetime, posted: dict[str, dt.datetime]) -> bool:
+    if app is not None:
+        runs = [r for r in runs if r.get("app") == app]
+        if not runs:
+            return True
+    if not runs and not said:
+        return name not in posted or at <= posted[name]
+    # A skipped or neutral run is no failure: whatever landing-report does not call one may have passed.
+    ends = [r["completed_at"] for r in runs if r["conclusion"] and r["conclusion"] not in FAILED]
+    ends += [s["created_at"] for s in said if s["state"] == "success"]
+    return any(not end or moment(end) <= at for end in ends)
+
+
+def bound_head(edge: dict, required: dict, posted: dict[str, dt.datetime]) -> str:
+    if edge["head"] == "green":
+        return "green"
+    if edge["head"] == "not_green":
+        return "never green"
+    if not edge["at"] or not required or not edge.get("contexts"):
+        return "maybe green"
+    at = moment(edge["at"])
+    return "maybe green" if all(maybe(n, c["check_runs"], c["statuses"], required[n], at, posted)
+                                for n, c in edge["contexts"].items()) else "never green"
+
+
+def replaced(pulls: list[dict], required: dict, fetched: int = 0, refused: int = 0, fetch_error: str | None = None) -> dict:
+    """G3's direct evidence: S10's force-push lower bound (`at_least`) beside `low` and `high` over force and ordinary pushes."""
+    force = [e for p in pulls for e in p["replacements"]]
+    ordinary = [e for p in pulls for e in p.get("pushes", ())]
+    edges = force + ordinary
     count = collections.Counter("unknown_check" if e["head"] == "unknown" else "not_green" if e["head"] == "not_green" else
-                                "unknown_patch" if e["patch"] == "unknown" else e["patch"] for e in edges)
+                                "unknown_patch" if e["patch"] == "unknown" else e["patch"] for e in force)
     ties = [n for p in pulls for n in collections.Counter(moment(e["at"]) for e in p["replacements"] if e["at"]).values() if n > 1]
-    unread = [e["unread"] for e in edges if e["unread"]]
-    return {"value": "unknown", "reason": "a lower bound only: an ordinary push, and history GitHub no longer has, replaces heads unseen here",
-            "at_least": count["unchanged"] * 100 // len(pulls) / 100 if pulls else None, "landings": len(pulls), "required": required,
-            "replacements": len(edges), **{k: count[k] for k in ("unchanged", "changed", "unknown_patch", "unknown_check", "not_green")},
-            "unknown_check_reasons": dict(collections.Counter(r for e in edges if e["head"] == "unknown" for r in e["head_reasons"])),
-            "unknown_patch_reasons": dict(collections.Counter(e["patch_reason"] for e in edges if e["patch"] == "unknown")),
+    unread = [r for e in edges for r in dict.fromkeys(r for r in (e.get("unread"), e.get("patch_unread")) if r)] + ([fetch_error] if fetch_error else [])
+    # A status cannot be edited or deleted; a workflow run can be. So only a context these heads show as statuses alone proves,
+    # by having no row on a head, that it never answered there; and only for a push after its first row here.
+    posted: dict[str, dt.datetime] = {}
+    for name, app in required.items():
+        if app is not None:
+            continue
+        ctxs = [e["contexts"][name] for e in edges if name in e.get("contexts", {})]
+        if ctxs and not any(c["check_runs"] for c in ctxs):
+            times = [moment(s["created_at"]) for c in ctxs for s in c["statuses"] if s.get("created_at")]
+            if times:
+                posted[name] = min(times)
+    low_count = sum(bound_head(e, required, posted) == "green" and e["patch"] == "unchanged" for e in edges)
+    high_count = sum(bound_head(e, required, posted) != "never green" and e["patch"] != "changed" for e in edges)
+    unbalanced = sorted((p.get("number") for p in pulls if not balanced(p)), key=lambda n: (n is None, n))
+    low = low_count * 100 // len(pulls) / 100 if pulls else None
+    high = -(-high_count * 100 // len(pulls)) / 100 if pulls and not unbalanced else None
+    if high is not None and high <= G3_TARGET:
+        value, why = "met", f"upper bound {high:.2f} is at or under {G3_TARGET:.2f}"
+    elif low is not None and low > G3_TARGET:
+        value, why = "missed", f"lower bound {low:.2f} is over {G3_TARGET:.2f}"
+    else:
+        value = "unknown"
+        why = ("no landings in window" if not pulls else
+               f"push log did not prove whole for PRs {unbalanced}" if unbalanced else
+               f"bounds {low:.2f}..{high:.2f} straddle {G3_TARGET:.2f}")
+    return {"value": value, "reason": why,
+            "at_least": count["unchanged"] * 100 // len(pulls) / 100 if pulls else None,
+            "low": low, "high": high, "low_count": low_count, "high_count": high_count,
+            "landings": len(pulls), "required": required,
+            "edges": len(edges), "replacements": len(force), "ordinary_pushes": len(ordinary),
+            **{k: count[k] for k in ("unchanged", "changed", "unknown_patch", "unknown_check", "not_green")},
+            "unknown_check_reasons": dict(collections.Counter(r for e in force if e["head"] == "unknown" for r in e["head_reasons"])),
+            "unknown_patch_reasons": dict(collections.Counter(e["patch_reason"] for e in force if e["head"] == "green" and e["patch"] == "unknown")),
+            "push_log_unbalanced": unbalanced,
+            "status_only_from": {n: posted[n].isoformat().replace("+00:00", "Z") for n in sorted(posted)},
+            "fetched_heads": fetched, "refused_heads": refused,
             "unread": {"count": len(unread), "reasons": sorted(set(unread))[:5]},
             "ambiguous_groups": {"count": len(ties), "replacements": sum(ties)},
             "ordinary_pushes_seen": sum(s["activity_type"] == "push" and s.get("side") == "after" and moment(s["timestamp"]) >= moment(p["createdAt"])
@@ -1043,6 +1277,7 @@ def observe(api: GitHub, since: str, until: str, all_pulls: list[dict] | None = 
     for p in pulls:
         p["heads"] = heads(api, p, unknown)
         p["replacements"] = replacements(api, p, required, checks, unknown)
+        p["pushes"] = judge_edges(api, ordinary_events(p), required, checks)
         for sha in p["heads"]:
             head_pulls.setdefault(sha, []).append(p)
     for sha, members in head_pulls.items():
@@ -1080,15 +1315,19 @@ def observe(api: GitHub, since: str, until: str, all_pulls: list[dict] | None = 
                        "Runs carry no completion time; updated_at is not one, so none is reported.",
                        "Attempts created after until are counted as after_until, never reported.",
                        "Tied counts count observations sharing a timestamp within a PR, not chronology.",
-                       "G3 counts force-push events alone, each once by its id. at_least is unchanged ones over every landing: under the "
-                       "target it proves nothing, since each unknown edge and every ordinary push could add to it.",
+                       "G3's at_least counts force-push events alone, each once by its id; low and high judge both force pushes and "
+                       "ordinary pushes GitHub's activity states while the PR was open, paired by row id. low rounds down, high rounds "
+                       "up, and high is printed only where every landing's push log proves whole (balances to headRefOid with one "
+                       "creation, not a fork, and its open force pushes match the timeline's replaced heads).",
+                       "Rows missing from the activity log that together form a closed loop (a->b with b->a) still balance, so G3's "
+                       "upper bound can be too low.",
+                       "A deleted workflow run among several leaves no trace, and an app can edit its own check run; neither G3 bound can see it.",
                        "A replaced head is green only where each required context has one attempt, wholly timed, that succeeded in a second "
                        "before the push; several attempts, or a check run beside a status, stay unknown whatever they say. A status "
                        "with no pending counts by its verdict's time. The contexts are pinned main's now, not those of the push's day.",
                        "Patches leave TODO.md and CHANGELOG.md out, as main's carry does: heads that differ there alone are unchanged. "
                        "Hunk headers are left out too, so the same lines moved elsewhere in a file read as unchanged.",
-                       "ambiguous_groups are replacements of one PR sharing a second: each counts, their order does not read.",
-                       "ordinary_pushes_seen are pushes GitHub's activity states while the PR was open; no head is judged by them."]}
+                       "ambiguous_groups are force-push replacements of one PR sharing a second: each counts, their order does not read."]}
 
 
 REPLAY_LIMITS = [

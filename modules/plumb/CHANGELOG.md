@@ -8,6 +8,14 @@
   sub-`min-n` `landing-s1` rail, which still waits out the rework tail. A new cohort with no landing read stands on its
   own floor, the weeks' Traps alone, against a reference read per landing, and on the weeks' whole rate against another
   week rate; only that last comparison, its own floor not over the rail, can show a tightening improved its rail.
+- `landing-report` judges G3 from both ends (`landing-g3-evidence` S1): keeps each activity row's `id` so same-second
+  ordinary pushes stay apart, judges ordinary pushes alongside timeline force pushes with the same check proof and patch
+  comparison, fetches missing edge heads by SHA from `origin` into the scratch store with the caller's git settings
+  without writing `--repo` (retrying without any SHA the remote refuses), compares patches for every edge (not only
+  proven-green ones), and prints `low` (rounded down) and `high` (rounded up, only where every landing's push log proves
+  whole and matches the timeline's force pushes; else naming the PRs) beside S10's force-push `at_least`, setting
+  `value` to `met`, `missed` or `unknown`. `ask()` reads `X-RateLimit-Remaining` and `X-RateLimit-Reset` from the
+  refused reply's own headers before falling back to `rate_limit`.
 - `hooks/attention.py` gains the `gate` channel (`GATE_KINDS`: `manager`, `deliverable:sent`, `deliverable:doc`,
   `deliverable:keel line`) for `StopGate` events from keel's Stop hook. `bin/interruptions` counts only those four
   labels on a row of their own, outside the total like `relay` (`repeat` already counts the block), ignores unknown
