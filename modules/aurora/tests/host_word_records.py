@@ -93,6 +93,14 @@ common._host = "zeta-agent"
 for br, made, _raw in records(T / "projects" / "open", "pub"):
     assert not made and "<no host word>" in br, (br, made)
 assert git(T / "projects" / "open", "for-each-ref", "--format=%(refname:short)", "refs/heads/claude/") == OWN
+# a core that has own_word but lets a bad entry's own error out: no records branch named, never a crash
+real_own = common.own_word
+for err in (PermissionError(13, "no", "/srv/shut"), ValueError("/srv/shut"), RuntimeError("/srv/shut")):
+    def own_raises(*_a, err=err):
+        raise err
+    common.own_word = own_raises
+    assert scope_pass.NO_HOST_WORD in scope_pass.records_branch(DAY, T / "projects" / "open"), type(err).__name__
+common.own_word = real_own
 # a core from before the rule (modules install apart): the host's own name and git's own identity, in the shell's face too
 (T / "repos.json").write_text(json.dumps({"repos": {"open": {}}, "scopes": {
     "zeta": {"confidential": True, "repos": []}, "pub": {"repos": ["open"]}}}))

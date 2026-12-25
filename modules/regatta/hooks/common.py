@@ -1205,20 +1205,44 @@ def neutral_word(scopes, refuses=None):
     raise HostWordError("no outbound host stand-in is free of every confidential scope's names and scan%s" % (last or ""))
 
 
+def _looped(entry: object) -> bool:
+    """True when ENTRY, one of a scope's `repos`, is a literal absolute path through a symlink loop. A glob is matched by
+    its text, so it is never looked up here."""
+    if not (isinstance(entry, str) and entry.startswith("/")) or is_glob(entry):
+        return False
+    try:
+        os.stat(entry)
+    except OSError as e:
+        return e.errno == errno.ELOOP
+    except ValueError:   # a NUL: what judges the entry says so itself
+        return False
+    return False
+
+
 def _outbound_scopes(repo, path=None):
     """The confidential scopes whose names may not leave in REPO's branches and commits, from one checked parse of the
     registry (PATH, else repos_json()): every one of them, or none where REPO is in a confidential scope by its git
-    checkout. A folder and a checkout that disagree read as an open repo. HostWordError on a torn registry."""
-    reg, torn = read_registry(path)
-    if torn:
-        raise HostWordError("the scope registry cannot be read, so whether this host's name may leave cannot be told "
-                            "(fails closed)")
-    scopes = confidential_scopes(reg=reg or {})
-    if scopes:
-        mine, split = scope_resolver(reg).target(str(repo))
-        if mine and not split:
-            return {}
-    return scopes
+    checkout. A folder and a checkout that disagree read as an open repo. HostWordError on a torn registry, and on one
+    with an entry no call here can judge (a folder this login may not search, a NUL). An entry through a symlink
+    loop (repo_key raises on one before Python 3.13) places no repo here, so a repo it alone would name reads open, which
+    holds the names back: the safe side. Every fence still judges such an entry itself."""
+    untold = "so whether this host's name may leave cannot be told (fails closed)"
+    try:
+        reg, torn = read_registry(path)
+        if torn:
+            raise HostWordError("the scope registry cannot be read, " + untold)
+        scopes = confidential_scopes(reg=reg or {})
+        if scopes:
+            placed = {n: dict(sc, repos=[e for e in sc["repos"] if not _looped(e)]) if isinstance(sc.get("repos"), list) else sc
+                      for n, sc in scopes.items()}
+            mine, split = scope_resolver(dict(reg, scopes=placed)).target(str(repo))
+            if mine and not split:
+                return {}
+        return scopes
+    except HostWordError:
+        raise
+    except (OSError, RuntimeError, ValueError) as e:   # its words may name the entry: only its kind is said
+        raise HostWordError("the scope registry holds an entry that cannot be judged (%s), %s" % (type(e).__name__, untold)) from None
 
 
 def host_word(repo, host=None, path=None):
@@ -2612,9 +2636,15 @@ def _safe_realpath(path: str) -> object:
 
 
 def _guard_repo_key(path: str) -> tuple:
-    """(repo_key(PATH), failed): repo_key resolves an absolute path, which raises on a symlink loop
-    before Python 3.13; the guard reads that as a key it could not read, never a crash."""
+    """(repo_key(PATH), failed): an absolute path through a symlink loop, or one repo_key cannot resolve, is a key
+    the guard could not read, never a crash. repo_key answers for a loop from Python 3.13, so it is asked for here."""
     try:
+        if str(path or "").startswith("/"):
+            try:
+                os.stat(path)
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    return None, True
         return repo_key(path), False
     except (OSError, RuntimeError, ValueError):
         return None, True

@@ -370,6 +370,9 @@ def resolve(scope, day):
             why = f"{anchor}'s {info['words-error']} — the scan would hold nothing of that family"
     info.setdefault("main", "main")
     info["records-branch"] = records_branch(day, top)
+    if not why and NO_HOST_WORD in info["records-branch"]:
+        why = ("no records branch can be named: the scope registry holds an entry that cannot be judged, so whether this "
+               "host's name may leave cannot be told")
     return info, why
 
 
@@ -384,6 +387,9 @@ def repo_names(keys, repos):
     return list(dict.fromkeys(out))
 
 
+NO_HOST_WORD = "<no host word>"   # no branch can have it: git refuses it where a record would be made
+
+
 def records_branch(day, top):
     """The anchor TOP's records branch for DAY on this host (kl-s5 D1-B): one a day, whatever the scope —
     the anchor is the scope's own repo, and the name carries no term of it: in an open scope's anchor a host
@@ -392,8 +398,8 @@ def records_branch(day, top):
     try:
         rule = getattr(common, "own_word", lambda _top: common.host_name())   # none: a core from before the rule
         word = rule(top) if top else "<no anchor>"
-    except common.HostWordError:
-        word = "<no host word>"
+    except (OSError, RuntimeError, ValueError):   # HostWordError (a RuntimeError), or an older core's own_word error
+        word = NO_HOST_WORD
     return f"claude/{word}/{day}-scope-pass"
 
 

@@ -110,6 +110,11 @@ check "$(wh pub ready)" "yes" "  no workflow.json in the anchor: nothing denies 
 check "$(wh np ready | grep -c 'add "dreams/" to its "in_place" list on a claude/\* branch')" 1 "  naming the exact edit, not only a command that reports ok on an existing anchor"
 check "$(wh node records-branch)" "$rb" "  the records branch: claude/<host>/<day>-scope-pass, no term of the scope"
 check "$(wh ghost ready | grep -c 'not cloned here')" 1 "an anchor not cloned here: not ready"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["scopes"]["zz-nul"] = {"file": "l", "repos": ["/srv/a\0b"], "confidential": True}; json.dump(d, open(sys.argv[2], "w"))' \
+  "$CLAUDE_REPOS_JSON" "$T/nul-repos.json"
+CLAUDE_REPOS_JSON="$T/nul-repos.json" "$S" where bare > "$T/out" 2>&1; rc=$?
+check "$rc $(grep -c '^ready no — no records branch can be named' "$T/out") $(grep -c 'Traceback\|/srv/a' "$T/out")" "1 1 0" \
+  "another scope's entry that cannot be judged: not ready, as no record could be made, and the entry is not named"
 "$S" where nw >/dev/null 2>&1; check "$? $(wh nw ready | grep -c 'no .claude/words.txt')" "1 1" "a confidential scope with no word list: not ready"
 "$S" where globby > "$T/out" 2>&1; check "$? $(grep -c 'has no anchor' "$T/out") $(grep -c Traceback "$T/out")" "1 1 0" "  a glob first: no anchor, one line, no traceback"
 "$S" where nope > /dev/null 2> "$T/err"; check "$? $(grep -c "no scope 'nope'" "$T/err")" "2 1" "an unknown scope: exit 2"
@@ -436,7 +441,7 @@ d["scopes"]["odd"] = {"file": "l", "repos": bad, "confidential": True}
 d["scopes"]["empty"] = {"file": "l", "confidential": True}
 json.dump(d, open(out, "w"))
 json.dump(dict(d, guarded="hidden-one"), open(out + ".torn-guard", "w"))
-# apart: the core's own_word resolves every scope's paths, so one of these stops resolve() for each scope beside it
+# apart: the core's own_word resolves every scope's paths, so the NUL one stops resolve() for each scope beside it
 json.dump(dict(d, scopes={n: {"file": "l", "repos": [p], "confidential": True} for n, p in
                           {"loop": off + "/loop/hid", "nul": "/srv/a\0b"}.items()}), open(out + ".no-path", "w"))
 PY
@@ -463,7 +468,7 @@ check "$said" "1 (a guard-listed repo): unlistable, no checkout here
 1 team/hid: unlistable, no checkout here" "  an anchor by another home's path, guard-listed by its GitHub name: not named by its path either, with a slash at its end, a folder below it or another letter case; an unguarded one, and another repo of that last name, are"
 mk "$O/anchor"; ln -s loop "$O/loop"
 ls_ slash; check "$? $(sed '$d' "$T/ls.out")" "0 $O/anchor//: 1 file(s), 1 in its history" "  a plain clone by its path with slashes at the end: listed"
-L="$L.no-path" ls_ loop; rc=$?   # Python before 3.13 cannot read the scope (2), a later one lists it unnamed (1), beside the registered key it matches
+L="$L.no-path" ls_ loop; rc=$?   # listed unnamed (1), beside the registered key it matches; the core before Python 3.13 cannot read the scope (2)
 check "$({ [ "$rc" = 2 ] && grep -q 'does not resolve' "$T/ls.err"; } || [ "$rc $(sed '$d' "$T/ls.out")" = "1 (a guard-listed repo): unlistable, its folder does not open
 (a guard-listed repo): unlistable, no checkout here" ] || echo "rc $rc: $(cat "$T/ls.out")") $(grep -c 'Traceback\|hid' "$T/ls.out" "$T/ls.err" | tr '\n' ' ')" \
   " $T/ls.out:0 $T/ls.err:0 " "  a path through a symlink loop: said in our words or unlistable, no traceback and no name"

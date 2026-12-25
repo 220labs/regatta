@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `own_word()`, `host_word()` and `commit_env()` answer where a confidential scope lists an absolute path through a
+  symlink loop, which stopped them for every repo before Python 3.13: such an entry places no repo there. Every fence still
+  judges the entry itself (`tests/host_word.py`). `repo_name_guard()` withholds a path through a loop on every Python, and
+  so does wharf's `scopes`. An entry that cannot be judged (a folder this login may not search, a NUL) ends in
+  `HostWordError`.
 - `hooks/runner_claim.py`: the check that takes an idle self-hosted runner out of service and never one that holds a job,
   moved here from lighthouse's `burst` so that wharf's `ci-provider --runner fit` runs the same text.
 - `libexec/agy-rehearse` (agy-kit S7, 2026-12-25): `regatta agy-rehearse RELEASE [NEXT] [--signer FILE]` installs a kit release and its

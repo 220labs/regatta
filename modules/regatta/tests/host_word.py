@@ -149,6 +149,64 @@ def cases(common, projects, tmp):
         assert set(common.COMMIT_FALLBACKS) <= {w.strip() for w in line.rstrip(")").split("|")}, "dispatch's case: " + line
     assert own.endswith("-" + common.own_mark("acme-agent"))
 
+    # a confidential scope listing an absolute path through a symlink loop: host_word, own_word and commit_env still answer
+    # before Python 3.13 (where repo_key raises on it) as since
+    loop_a, loop_b = tmp / "loop-a", tmp / "loop-b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    try:
+        loop_a.resolve(strict=True)
+    except (OSError, RuntimeError):
+        pass
+    else:
+        raise AssertionError("fixture is not a symlink loop")
+    loop_repo = str(loop_a / "r")
+    scopes("acme", acme={"confidential": True, "repos": [loop_repo, "secret"]})
+    assert common.host_word(op, "acme-agent") == "node" and common.own_word(op, "acme-agent") == own
+    assert common.own_word(op, "studio") == "studio" and common.own_word(sec, "acme-agent") == "acme-agent"
+    assert common.commit_identity(op) == {} and common.commit_env(op) == dict(os.environ)
+    # a fence judges such an entry itself: before 3.13 it refuses, as it did
+    if sys.version_info < (3, 13):
+        for ask in (lambda: common.repo_key(loop_repo), lambda: common.scope_of_repo(op, reg=json.loads(reg.read_text()))):
+            try:
+                got = ask()
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("a looped entry was judged: %r" % (got,))
+        assert "does not walk" in str(common.vendor_refusal(str(op), "codex")), common.vendor_refusal(str(op), "codex")
+    # a glob is matched by its text: no lookup under a share that may not answer
+    real_stat, seen = os.stat, []
+    with mock.patch.object(os, "stat", side_effect=lambda p, *a, **k: (seen.append(str(p)), real_stat(p, *a, **k))[1]):
+        assert not common._looped("/net-share/x/*") and not common._looped("open") and common._looped(loop_repo)
+    assert seen == [loop_repo], seen
+
+    # an entry no call can judge, or a registry nested too deep: HostWordError, whose words name no entry, never a crash
+    shut = tmp / "shut"
+    shut.mkdir()
+    shut.chmod(0)
+
+    def told(ask):   # the word, or None where HostWordError says it cannot be told; anything else is a crash
+        try:
+            return ask(op, "studio")
+        except common.HostWordError as e:
+            assert "scope registry" in str(e) and str(shut) not in str(e) and "/srv" not in str(e), str(e)
+            return None
+
+    asks = (common.own_word, common.host_word)
+    try:
+        scopes("acme", acme={"confidential": True, "repos": [str(shut / "r" / "s"), "secret"]})
+        # a newer Python answers for a folder it may not search, an older one raises: the word or None, never a crash
+        assert all(told(ask) in ("studio", None) for ask in asks)
+    finally:
+        shut.chmod(0o700)
+    scopes("acme", acme={"confidential": True, "repos": ["/srv/a\0b", "secret"]})
+    assert [told(ask) for ask in asks] == [None, None]
+    scopes("acme", acme={"confidential": True, "repos": ["secret"]})
+    for where, err in (("scope_resolver", PermissionError(13, "no", str(shut))), ("read_registry", RecursionError("deep"))):
+        with mock.patch.object(common, where, side_effect=err):
+            assert [told(ask) for ask in asks] == [None, None], where
+
     # a registry that does not read: no word, no identity; none at all: today's
     for torn in ('{"scopes":', '{"scopes": {"acme": {"confidential": true, "repos": 5}}}'):
         reg.write_text(torn)

@@ -233,6 +233,11 @@ printf '{"main": "main", "in_place": ["dreams/", "evolve/"]}\n' > "$P/regatta-re
 git -C "$P/regatta-repo" commit -qam "add evolve/ to in_place"
 "$E" where regatta --day 2026-11-06 > "$T/w-reg2.txt"; rc=$?
 check "$rc $(grep -c '^ready yes$' "$T/w-reg2.txt")" "0 1" "with dreams/ and evolve/ in in_place -> ready yes (exit 0)"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["scopes"]["zz-nul"] = {"repos": ["/srv/a\0b"], "confidential": True}; json.dump(d, open(sys.argv[2], "w"))' \
+  "$CLAUDE_REPOS_JSON" "$T/nul-repos.json"
+CLAUDE_REPOS_JSON="$T/nul-repos.json" "$E" where regatta --day 2026-11-06 > "$T/w-nul.txt" 2>&1; rc=$?
+check "$rc $(grep -c '^ready no — no records branch can be named' "$T/w-nul.txt") $(grep -c 'Traceback\|/srv/a' "$T/w-nul.txt")" "1 1 0" \
+  "another scope's entry that cannot be judged -> ready no (exit 1), the entry not named"
 
 # ---- 4. evolve open: rotating deep lens, research status, quiet earned vs refused --------------------------
 echo "evolve open — rotating deep lens, outside: stale vs complete, quiet receipt earned and refused"
@@ -346,6 +351,9 @@ check "$(grep -c '^findings cap: 5 (default)$' "$T/open-reg.txt")" 1 "open's tex
 mkdir -p "$P/regatta-repo/evolve"
 cp "$T/reg-good.json" "$P/regatta-repo/evolve/2026-11-06.findings.json"
 printf '# Evolve — regatta — 2026-11-06\n\nOne validated finding.\n' > "$P/regatta-repo/evolve/2026-11-06.md"
+CLAUDE_REPOS_JSON="$T/nul-repos.json" "$E" record regatta --day 2026-11-06 --cost 0.42 > "$T/rec-nul.txt" 2>&1; rc=$?
+check "$rc $(grep -c 'no records branch can be named' "$T/rec-nul.txt") $([ -e "$P/regatta-repo/evolve/2026-11-06-receipt.json" ] && echo wrote)" "1 1 " \
+  "evolve record where no records branch can be named: refused before anything is written"
 "$E" record regatta --day 2026-11-06 --cost 0.42 > "$T/rec-reg.txt"; check "$?" 0 "evolve record regatta lands complete (exit 0)"
 br=$("$E" where regatta --day 2026-11-06 | sed -n 's/^records-branch //p')
 check "$(git -C "$P/regatta-repo" cat-file -t "$br:evolve/2026-11-06.findings.json") $([ ! -e "$P/regatta-repo/evolve/2026-11-06.findings.json" ] && echo cleaned)" \

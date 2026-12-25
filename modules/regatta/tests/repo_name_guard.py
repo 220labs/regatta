@@ -558,10 +558,10 @@ try:
     gfile.write_text("secret-repo\n" + abs_loop + "\n", encoding="utf-8")
     write_reg({"repos": {"loop-repo": {}, abs_loop: {}, "open-app": {}}})
     try:
-        # Python 3.12 and older raise on the loop and the guard reads it withheld; 3.13+ resolve without an error,
-        # where an unguarded loop key may read open: either way no crash, the guarded loop withheld, open-app named
+        # repo_key answers for a loop on every Python, so the guard asks for one itself: withheld, guarded or not
         g = common.repo_name_guard()
-        g("loop-repo"), g(os.path.join(PJ_ROOT, "loop-repo"))
+        for looped in ("loop-repo", os.path.join(PJ_ROOT, "loop-repo"), os.path.join(abs_loop, "x")):
+            check(g(looped), f"a path through a symlink loop reads open: {looped}")
         check(g(abs_loop) and not g("open-app"),
               "a guarded symlink-loop entry should read withheld and leave open repos named")
     except (OSError, RuntimeError) as e:

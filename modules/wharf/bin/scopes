@@ -148,6 +148,7 @@ Python 3.9, stdlib only.
 import collections
 import concurrent.futures
 import datetime
+import errno
 import fcntl
 import fnmatch
 import json
@@ -1836,14 +1837,20 @@ def _taken_by_outside_glob(key: str, outside_globs: set) -> bool:
     written, folded, by its repo key or through any of its leading folders: scope_paths expands a glob over
     registry keys only, so a folder the registry lacks would read open (traps-guards). Both the raw path and
     its lexically folded form are resolved so a symlink before `..` cannot hide its target. A path that will
-    not resolve reads taken."""
+    not resolve, or runs through a symlink loop, reads taken."""
     if not key or not outside_globs:
         return False
     norm = posixpath.normpath(key)
     cands = {key, norm}
     for raw_k in (key, norm):
+        full = raw_k if raw_k.startswith("/") else str(common.PROJECTS / raw_k)
         try:
-            rk = common.repo_key(os.path.realpath(raw_k if raw_k.startswith("/") else str(common.PROJECTS / raw_k)))
+            os.stat(full)
+        except (OSError, ValueError) as e:
+            if getattr(e, "errno", None) == errno.ELOOP:
+                return True
+        try:
+            rk = common.repo_key(os.path.realpath(full))
         except (OSError, RuntimeError, ValueError):
             return True
         if rk:

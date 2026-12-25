@@ -1559,6 +1559,22 @@ if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "a confidential scope this sess
    && ! printf '%s' "$out" | NOPATH | grep -q 'glink'; then
   echo "  ok   …a symlink followed by .. into an outside scope's glob stays hidden"
 else echo "  FAIL write --from, symlink + .. under a confidential glob (rc $rc): $out"; fails=$((fails+1)); fi
+# A path through a symlink loop cannot be followed to what it hides: taken on every Python, though repo_key answers
+ln -s qz-loop "$XP/qz-loop"
+out=$(python3 - "$B/scopes" "$XP" <<'PY'
+import importlib.machinery, importlib.util, sys
+from pathlib import Path
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_loader("scopes_loop", importlib.machinery.SourceFileLoader("scopes_loop", sys.argv[1]))
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.common.PROJECTS = Path(sys.argv[2])
+print(*[m._taken_by_outside_glob(k, {"client-*"}) for k in ("qz-loop", "qz-loop/x", sys.argv[2] + "/qz-loop", "pub", "no-such")])
+PY
+)
+rm -f "$XP/qz-loop"
+if [ "$out" = "True True True False False" ]; then echo "  ok   …a path through a symlink loop reads taken by an outside scope's glob"
+else echo "  FAIL _taken_by_outside_glob through a symlink loop: $out"; fails=$((fails+1)); fi
 # An absolute non-trailing-wildcard glob outside PROJECTS (even through a symlinked parent) hides descendants & symlinks
 mkdir -p "$X/ext-real/foo-priv/drafts"
 ln -s "$X/ext-real" "$X/ext-sym"

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `scopes` takes a path through a symlink loop as an outside scope's glob would, on Python 3.13 and newer too, where such
+  a path resolves without an error.
 - `ci-provider --runner fit` no longer stops a runner that has just been given a job. It judged a runner idle by "no
   `Runner.Worker`" alone, which is so for a second or more after the listener takes a job; its stop now asks the listener
   too, by the text lighthouse's `burst` drain runs (the core's `runner_claim`), and leaves up a runner whose listener

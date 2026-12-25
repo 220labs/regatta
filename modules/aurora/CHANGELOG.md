@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `scope-pass where` and `evolve where` say `ready no` where the scope registry holds an entry that cannot be judged, as no
+  records branch could be named then, and a complete `evolve record` refuses there before it writes.
 - `scope-pass listing` also counts the names each scope repo's history holds, by its refs, its HEAD and its worktrees' HEADs, and the
   files on each open repo's local main (names-open S18). A ref folder, a ref or a worktree's `HEAD` that does not read, or a clone
   with no trees, makes the scope repo unlistable. An open repo is not read where a folder a confidential scope names, by key, path or glob, has the

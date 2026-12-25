@@ -2164,13 +2164,18 @@ def cycle_for_day(day, cycle=None):
     return (dt.date.fromisoformat(day) + dt.timedelta(days=1)).strftime("%G-W%V")
 
 
+NO_HOST_WORD = "<no host word>"   # scope-pass's: no branch can have it, git refuses it where a record would be made
+NO_BRANCH_WHY = ("no records branch can be named: the scope registry holds an entry that cannot be judged, so whether this "
+                 "host's name may leave cannot be told")
+
+
 def records_branch_name(day, top):
     """scope-pass's records_branch, for the anchor TOP: the host as a branch of it may carry it (common.own_word)."""
     try:
         rule = getattr(common, "own_word", lambda _top: common.host_name())   # none: a core from before the rule
         word = rule(top) if top else "<no anchor>"
-    except common.HostWordError:
-        word = "<no host word>"   # no branch can have it: git refuses it where a record would be made
+    except (OSError, RuntimeError, ValueError):   # HostWordError (a RuntimeError), or an older core's own_word error
+        word = NO_HOST_WORD
     return "claude/%s/%s-scope-pass" % (word, day)
 
 
@@ -2436,7 +2441,8 @@ def cmd_where(a):
     day = day_or_today(a.day)
     reg, sc, own_fence, vpath, vname, lens_doc = resolve_scope_one(a.scope)
     now = dt.datetime.now().astimezone()
-    why = scope_readiness(sc, vpath)
+    branch = records_branch_name(day, vpath if sc.vault_records else sc.anchor)
+    why = scope_readiness(sc, vpath) or (NO_BRANCH_WHY if NO_HOST_WORD in branch else None)
     stg = staging_dir(sc, day)
     rs = research_status(day, now)
     dl = deep_lens_for(reg, sc, lens_doc, day)
@@ -2456,7 +2462,7 @@ def cmd_where(a):
         ("vault", str(vpath or "MISSING")),
         ("vault-name", vname),
         ("inbox", str(vpath / "inbox" / "upstream" / ("%s.md" % sc.name)) if vpath else "MISSING"),
-        ("records-branch", records_branch_name(day, vpath if sc.vault_records else sc.anchor)),
+        ("records-branch", branch),
         ("ready", "yes" if not why else "no — %s" % why),
     ]
     for k, v in rows:
@@ -3019,6 +3025,9 @@ def cmd_record(a):
         return 1
 
     br = records_branch_name(day, vpath if sc.vault_records else sc.anchor)
+    if NO_HOST_WORD in br:   # before the first write: a receipt must not say complete over a record no branch can hold
+        print("%s record: %s" % (PROG, NO_BRANCH_WHY), file=sys.stderr)
+        return 1
     if sc.vault_records:
         if not vpath or not (vpath / ".git").exists():
             print("%s record: atlas's vault is not configured" % PROG, file=sys.stderr)
