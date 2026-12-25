@@ -31,10 +31,13 @@ ship's digest. Claimed here at once when this host has room; else any host with 
 grace it gives up the moment its claim finds no room (the queue's --prefer). Pinned here instead when only this host
 can judge or run it: `--on here`; the landing ladder (a hold, a mode, a mode or ship launch, `--by brief|handed`,
 rule M — landing() reads this host's plans; ladder_stay; off a host that cannot claim a finish only `--on here`, a
-ship, a brief, a lander (whose caps are this host's lander.json), a prepared brief's local evidence and a chain resolved to another --by keep that pin,
+ship, a brief, a lander (whose caps are this host's lander.json), a prepared build whose evidence is not proved on origin and a chain resolved to another --by keep that pin,
 and a ladder hold rides as `hold`; on any host a hand-over or a mode `default` launch whose verdict rides whole goes to
 the fleet too, this host first: ladder_travels, landing-pin-waits); a tip origin lacks after a push that failed, or a worktree
-holding what origin lacks (the queue's held_here at the put). Nothing of the run is written here: no state, no lock,
+holding what origin lacks (the queue's held_here at the put). A prepared build (build-review prepare) is pinned by its
+preparation only where the put cannot prove its evidence on origin (build-review's put_evidence) or another pin is left;
+proved, and with no other pin, its rights name the commit (`evidence`), and any host installs that very commit or hands
+the claim back (finish-evidence-redo S5). Nothing of the run is written here: no state, no lock,
 no waiter; only the put's own record (`<git dir>/claude/autofinish-put.json`, which a detached `put-watch` settles to
 queued, landed, `refused: <why>` or not confirmed and logs once the caller stopped waiting; a put unanswered within
 put_bound prints `not confirmed: …` with that path, exit 0). It prints `queued: QID (a finish of <tip>), …` with the window's name and exits 0 (every caller reads 0
@@ -7018,10 +7021,24 @@ def put_detached(t, args, cmd: list, put_env: dict) -> tuple:
     return r, parse_put_json(out_text)
 
 
+def proved_evidence(t):
+    """(commit, None) where the put may name the intent commit the prepared build's evidence is in, else (None, why):
+    build-review's put_evidence, one bounded call to origin. It judges the worktree's HEAD, so nothing is proved of a tip
+    HEAD has left, and whatever fails here leaves the put main's, its cause in the pin's words."""
+    try:
+        commit, why, _ = load_bin("build-review").put_evidence(t.path, left(t, 30))
+        if commit and git(t.path, "rev-parse", "HEAD") != t.tip:
+            commit, why = None, "the worktree has left the tip queued"
+    except Exception as ex:   # noqa: BLE001  # cq: broad-except a proof that failed is none: the put is main's, and says so
+        commit, why = None, "it could not be judged: %s: %s" % (type(ex).__name__, str(ex)[:160])
+    # the entry that holds the pin's words is shared: one line of them, scanned as a park's are
+    return (commit, None) if commit else (None, load_bin("holdcode.py").park_why(why, "why is not shown"))
+
+
 def enqueue(t, args, by, via):
     """The finish put in the queue (dispatch --queue-finish): one entry of kind finish at this tip, with its rights
     (by, rule, merge, hold, from, digest), claimed here at once with room, else by any host with room — pinned here
-    when only this host can judge or run it (`--on here`, the ladder's pin where this host can claim the finish and the verdict cannot travel, ladder_travels; a tip origin lacks). The warm run of the branch
+    when only this host can judge or run it (`--on here`, the ladder's pin where this host can claim the finish and the verdict cannot travel, ladder_travels; a prepared build's evidence not proved on origin; a tip origin lacks). The warm run of the branch
     here is ended first and the tip pushed when origin lacks it, so the host that claims it lands this tip. Nothing
     of the run is written here: no state, no lock, no waiter (the claiming host's start writes its own), only the put's
     own record (PUT_STATE, put_detached)."""
@@ -7055,16 +7072,10 @@ def enqueue(t, args, by, via):
             if stop:
                 raise TipMoved(stop)
     pin = "--on here" if args.on == "here" else ladder_stay(t, args, by)
-    # Ordinary finish puts do not transport preparation receipts or their source
-    # objects. Keep the landing where its tier and step evidence can be read.
     try:
         prepared = load_bin("build-review").prepared_intent(t.path)
     except Exception as ex:
         return refuse(t, args, "the prepared brief does not read: %s" % ex)
-    if prepared:
-        # beside the chain hold's reason it leads: the queue lets go of a pin that is the hold's alone (died_unpin)
-        evidence = "the prepared brief's evidence is on this host"
-        pin = "%s; %s" % (evidence, pin) if pin == CHAIN_HOLD_WHY else pin or evidence
     # the ladder's pin goes where this host cannot run a finish: the entry goes to the fleet, and a hold the ladder
     # judged here rides in its rights (a ready PR wherever it is claimed), so no other host merges what this one holds
     # at the put; a mode changed here later is not seen there. The hold rides as `--hold`, which the claimer records as
@@ -7076,9 +7087,7 @@ def enqueue(t, args, by, via):
     # word; a ship (the claimer's ship_refusal reads the keel's yes from its own plans, and its exit 2 tombstones the
     # tip `failed`); a brief (its yes file lives in this host's git dir, used up only where the run ends); and a chain
     # whose launch resolved to another --by here (the rights carry `chain`, which the claimer judges as plain);
-    # a lander, whose caps and stop are this host's alone (stuck-ships S1), and
-    # preparation evidence that this queue road does not transport.
-    unpinned = None
+    # a lander, whose caps and stop are this host's alone (stuck-ships S1).
     fr_verified = _fix_round_verified(t, args, asked_by, by) if head_moved else fr_verified0
     landings_off_here = landings_off(asked_by, by, fr_verified)
     claimable_here = runs_here and not landings_off_here
@@ -7088,46 +7097,53 @@ def enqueue(t, args, by, via):
     limit_relaunch = (asked_by == "chain" and (bool(getattr(args, "skip_login", None)) or is_limit_stop)
                       and by in ("chain", HANDED) and mode_here not in LAND_BY and args.rule != "M")
     limit_chain = limit_relaunch and not getattr(t, "chain_holds", False)
-    if (prepared and args.on != "here" and by not in ("ship", "brief", "lander")
-            and (asked_by == by or (asked_by == "chain" and by == HANDED)) and not claimable_here):
-        # the prepared evidence keeps the finish here, and this host cannot claim it (no finish-queue, or handed with
-        # this host's landing switch off): a pin no host could take would wait unclaimed for good, so the landing is
-        # refused with its reason instead (overhead-s7's round 2, logbook #3427), until the queue carries the evidence
-        # (TODO.md [overhead-s7-finish-host]); a chain relaunch of a handed landing too.
-        why_no = ("which claims no finish (no finish-queue)" if not runs_here
-                  else "which claims no handed finish (the landing switch is off here: bin/autofinish arm --landings)")
-        return refuse(t, args, "the prepared brief's evidence is on this host, %s: land it with /finish here" % why_no)
+    here_only = args.on == "here" or by in ("ship", "brief", "lander")
+    same_by = asked_by == by or (asked_by == "chain" and by == HANDED)
+    unpinned = unpin_say = None
     if none_here:
-        pin = pin or "forge none: the repo has no remote, so this host alone holds it"   # never unpinned (S4)
-    elif pin and not prepared and args.on != "here" and by not in ("ship", "brief", "lander") and not getattr(t, "chain_holds", False):
-        if (asked_by == by or (asked_by == "chain" and by == HANDED)) and not runs_here:
-            unpinned, pin = pin, None
-            print("autofinish-run: not pinned here (%s): this host cannot claim a finish (no finish-queue), so any host "
-                  "with room takes it%s" % (unpinned, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""), file=say_out)
+        pass   # never unpinned (S4), and no origin to prove evidence by
+    elif pin and not here_only and not getattr(t, "chain_holds", False):
+        if same_by and not runs_here:
+            unpin_say = "this host cannot claim a finish (no finish-queue), so any host with room takes it"
         elif limit_chain:
-            unpinned, pin = pin, None
-            print("autofinish-run: not pinned here (%s): a usage-limit relaunch goes to any host with a login with room%s"
-                  % (unpinned, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""), file=say_out)
-        elif (asked_by == by or (asked_by == "chain" and by == HANDED)) and ladder_travels(t, args, by):
-            unpinned, pin = pin, None
-            print("autofinish-run: not pinned here (%s): its verdict rides in the entry, so any host with room takes it%s%s"
-                  % (unpinned, " whose landing switch is on" if landings_off_here else ", this one first",
-                     ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""), file=say_out)
-        elif (asked_by == by or (asked_by == "chain" and by == HANDED)) and landings_off_here:
-            unpinned, pin = pin, None
-            print("autofinish-run: not pinned here (%s): this host cannot claim a handed finish (the landing switch is "
-                  "off here: bin/autofinish arm --landings), so any host with room takes it%s"
-                  % (unpinned, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""), file=say_out)
-    elif (pin == CHAIN_HOLD_WHY and limit_relaunch and not prepared and not args.dry
-          and not login_room_here(t, args)):
+            unpin_say = "a usage-limit relaunch goes to any host with a login with room"
+        elif same_by and ladder_travels(t, args, by):
+            unpin_say = "its verdict rides in the entry, so any host with room takes it%s" % (
+                " whose landing switch is on" if landings_off_here else ", this one first")
+        elif same_by and landings_off_here:
+            unpin_say = ("this host cannot claim a handed finish (the landing switch is off here: bin/autofinish arm "
+                         "--landings), so any host with room takes it")
+    elif pin == CHAIN_HOLD_WHY and limit_relaunch and not args.dry and not login_room_here(t, args):
         # lander-limit-pin (2026-12-15): chain_holds keeps a relaunch onto a ready PR here, where start_here takes its
         # relaunch hold; after a stop on the login's limit with no other login here that has room, that pin waited for
         # the week's reset (3 days, held 11 h until a person relaunched it from another Mac). A login with no room is a
         # wait another host's login clears: the fleet takes it, unheld, as every other usage-limit relaunch goes
+        unpin_say = "no login here has room after the usage-limit stop, so any host with a login with room takes it"
+    evidence = None   # the intent commit the entry names (finish-evidence-redo R20), only where nothing else pins it
+    if prepared:
+        stays = "the prepared brief's evidence is on this host"
+        alone = not none_here and (not pin or bool(unpin_say))   # nothing else pins it: an unprepared build would leave
+        if alone:
+            evidence, why_not = proved_evidence(t)
+            stays += "" if evidence else " (%s)" % why_not
+        if not evidence:
+            # main's entry: its host's preparation is what its landing reads
+            unpin_say = None
+            if not here_only and same_by and not claimable_here:
+                # a pin no host could take would wait unclaimed for good, so the landing is refused with its reason
+                # instead (overhead-s7's round 2, logbook #3427); a chain relaunch of a handed landing too
+                why_no = ("which claims no finish (no finish-queue)" if not runs_here else
+                          "which claims no handed finish (the landing switch is off here: bin/autofinish arm --landings)")
+                return refuse(t, args, "%s, %s: land it with /finish here" % (stays, why_no))
+            # its reason and cause where it alone pins (R12), never the ladder's, which would have let go; beside the chain
+            # hold's it leads: the queue lets go of a pin that is the hold's alone (died_unpin)
+            pin = "%s; %s" % (stays, pin) if pin == CHAIN_HOLD_WHY else stays if alone else pin or stays
+    if none_here:
+        pin = pin or "forge none: the repo has no remote, so this host alone holds it"
+    if unpin_say:
         unpinned, pin = pin, None
-        print("autofinish-run: not pinned here (%s): no login here has room after the usage-limit stop, so any host "
-              "with a login with room takes it%s" % (unpinned, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""),
-              file=say_out)
+        print("autofinish-run: not pinned here (%s): %s%s"
+              % (unpinned, unpin_say, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""), file=say_out)
     pushed_fail = None
     cached_origin = t.__dict__.pop("origin_tip", _UNSET)
     remote = read_origin(t) if cached_origin is _UNSET or warm_stopped or head_moved else cached_origin
@@ -7172,6 +7188,8 @@ def enqueue(t, args, by, via):
             # its reason lapsed: the put runs it forced where the branch's entry vouches and the login is set up there,
             # else queues it unforced, kept suspended (dispatch-queue's resume_force, D2-A)
             rights["forced_resume"] = True
+    if evidence:
+        rights["evidence"] = evidence
     if digest0 and merge0:
         rights["digest"] = digest0
     if by0 == "chain" and by == HANDED and unpinned:
@@ -7205,17 +7223,25 @@ def enqueue(t, args, by, via):
     # the tip so an armed peer claims at its next poll or sweep, never first waiting PREFER_GRACE for a host that cannot claim it.
     switch_free = bool(landings_off_here and runs_here and origin_has_tip and not pushed_fail and not pin)
     held_here = None
-    if (fleet_limit or switch_free) and not args.dry:
+    # a ledger settle judges nothing, so a spec that names its evidence asks whatever the switch says (R20); so does any
+    # named put of a host that claims no finish, where the queue would pin held work to the host that may not take it
+    named_ask = bool(evidence and (spec_mode or not runs_here))
+    if (fleet_limit or switch_free or named_ask) and not args.dry:
         # the queue judges held_here for the put's preferred host alone: a put with none asks it here first
-        held_here = fleet_held(t)
+        held_here = fleet_held(t, bool(evidence))
+        if named_ask and held_here and not runs_here:
+            # a pin no host could take, as an unproved build's above: refused with its reason
+            return refuse(t, args, "its work is held here (%s), and this host claims no finish (no finish-queue): land it with "
+                                   "/finish here" % held_here)
         if held_here:
-            print("autofinish-run: the %s finish keeps this host first — %s"
-                  % ("limit stop's" if fleet_limit else "handed", held_here), file=sys.stderr)
+            print("autofinish-run: the %s finish %s — %s"
+                  % ("limit stop's" if fleet_limit else by, "is pinned here" if named_ask else "keeps this host first", held_here),
+                  file=sys.stderr)
             fleet_limit = False
     no_prefer = bool(fleet_limit or (switch_free and not held_here))
     # a put's queue pins such a finish itself (held_here on its preferred host); a ledger settle judges nothing, so the
     # spec carries that same held pin (no pin_kind), which this host's sweep judges again each pass and lifts
-    spec_held = str(held_here) if switch_free and held_here else ""
+    spec_held = str(held_here) if (switch_free or named_ask) and held_here else ""
     where_args = ["--pin", self_host(), "--why=" + pin] if pin else ([] if no_prefer else ["--prefer", self_host()])
     if spec_mode:
         if pushed_fail:
@@ -12112,12 +12138,13 @@ def lander_after_start(t, args, prev):
         print("autofinish-run: lander.json not written (the reset) — %s" % e, file=sys.stderr)
 
 
-def fleet_held(t):
+def fleet_held(t, evidence=False):
     """Why a usage-limit chain finish must keep this host first, or None: dispatch-queue judges held_here only for the
     put's preferred host, so an unpinned put would leave a skipper's pending answers, uncommitted work or unpushed
-    commits behind on another host's claim (overhead S12's landing review). No verdict holds, as the pin always held."""
+    commits behind on another host's claim (overhead S12's landing review). No verdict holds, as the pin always held.
+    EVIDENCE: the put names its evidence's commit, so the preparation is no reason (R13)."""
     try:
-        return load_bin("dispatch-queue").held_here(t.primary, t.branch)
+        return load_bin("dispatch-queue").held_here(t.primary, t.branch, evidence=evidence)
     except Exception as e:
         return "could not judge (%s)" % (str(e)[:120] or type(e).__name__)
 

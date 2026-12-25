@@ -1278,6 +1278,20 @@ rc, e, err = guarded([row(rel=BRIEF)], **typed)
 check((rc, e.get("kind"), "pinned elsewhere" in err), (7, "finish", True), "  of a landing a person pinned elsewhere: refused for good, as a doc's is")
 rc, e, err = guarded([row(), dict(row("D7", rel=BRIEF), lost=True)])
 check((rc, e.get("kind")), (0, "finish"), "  a brief's row its doc refused already waits for its notice alone: the landing %s" % err[-200:])
+# a landing that names its evidence, clean here (finish-evidence-redo S5): its preparation still says there is something to
+# resume, and the pin that writes is one the next sweep finds no reason for
+two_ = {"branch": BR, "tip": two, "intent_ref": "4" * 40}
+with open(gd + "/landing-ready.json", "w") as f:
+    json.dump(two_, f)
+with open(gd + "/build-review.json", "w") as f:
+    json.dump({"branch": BR, "ended": 1, "outcome": "clean", "preparation": two_}, f)
+was_ = g(BAY + ".git", "rev-parse", BR)
+subprocess.run(["git", "--git-dir=%s.git" % BAY, "fetch", "-q", BAY, "+refs/heads/%s:refs/heads/%s" % (BR, BR)], check=True)
+rc, e, err = guarded([], finish={"by": "handed", "rule": "C", "origin_has_tip": True, "evidence": "e" * 40})
+check((rc, e.get("kind"), e["state"], e.get("host"), "restorable only here" in str(e.get("pinned_why")), q.held_here(BAY, BR, evidence=True)),
+      (0, "finish", "queued", "laptop", True, None), "  a clean landing that names its evidence resumes here, for no longer than a sweep %s" % err[-200:])
+os.remove(gd + "/landing-ready.json"), os.remove(gd + "/build-review.json")
+g(BAY + ".git", "update-ref", "refs/heads/" + BR, was_)
 os.remove(gd + "/pending-answers.jsonl")
 g(BAY, "worktree", "remove", "--force", T + "/wt-bay")
 rc, err, e = woken(BAY, two, [row(rel=BRIEF)])

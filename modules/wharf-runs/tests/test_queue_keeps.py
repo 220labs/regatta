@@ -3476,7 +3476,7 @@ ok((sdl.get("park") or {}).get("live_on") == "laptop" and sdl["state"] == "parke
    "live run's hold (the fresh loop's round 3: %s %s)" % (sdl.get("park"), sdl.get("seen_at")))
 sp = s4_stuck_park("s4sp")
 cli("started", "--repo", REPO, "--branch", sp["branch"], "--session", "sess-lp", *CTX, host="laptop", at=60000, **s4_fenv)
-with patch.object(q, "held_here", lambda repo, br: "its worktree here holds 2 commits origin lacks"):
+with patch.object(q, "held_here", lambda repo, br, **kw: "its worktree here holds 2 commits origin lacks"):
     s4_sweep("laptop", [], None)
 spp = entry("s4sp")
 ok(spp["state"] == "parked" and "live_on" not in (spp.get("park") or {}) and (spp.get("host") or "").lower() == "laptop"

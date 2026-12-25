@@ -2878,6 +2878,147 @@ class LandingReadyTests(unittest.TestCase):
             self.end_clean()
         self.assertEqual(self.verb(self.wt), (0, self.origin_intent(), ""))
 
+    # finish-evidence-redo S5: the put, by the real enqueue over this worktree and its origin; dispatch alone is stood in
+
+    def put(self, by="handed", armed=True, runs=True, ladder=(None, "default", False, None), on=None, spec=False,
+            holds=False, forge="github"):
+        """(the rights put, the pin's words or "", the host preferred or ""), or the refusal's words."""
+        from types import SimpleNamespace
+        af = importlib.machinery.SourceFileLoader("evidence_put", str(B / "autofinish-run")).load_module()
+        real, lines, out = subprocess.Popen, [], io.StringIO()
+        def popen(cmd, stdout=None, **kw):
+            if "--queue-finish" not in cmd:
+                return real(cmd, stdout=stdout, **kw)
+            lines.append(list(cmd))
+            stdout.write('{"key": "k", "result": "queued"}\n')
+            return SimpleNamespace(args=cmd, returncode=0, pid=os.getpid(), wait=lambda timeout=None: 0, poll=lambda: 0)
+        t = af.Tree(str(self.wt))
+        t.deadline, t.warm_ended, t.chain_holds, t.ladder, t.asked = time.time() + 60, True, holds, ladder, (by, False, None)
+        a = SimpleNamespace(on=on, by=by, rule="C", dry=False, merge=False, digest=None, hold=False, priority=None,
+                            session=None, queue=None, road=None, finish_spec=spec)
+        with patch.object(af.common, "autofinish_landings", return_value={"by": "test"} if armed else None), \
+                patch.object(af, "finish_runs_here", return_value=runs), patch.object(af, "forge_of", return_value=forge), \
+                patch.object(af, "read_origin", return_value=t.tip), patch.object(af, "self_host", return_value="buildhost"), \
+                patch.object(af, "last_stop", return_value=""), patch.object(af, "log"), patch.object(af, "count_chain"), \
+                patch.object(af, "refuse", side_effect=lambda t, a, why: "refused: " + why), \
+                patch.object(af.subprocess, "Popen", side_effect=popen), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = af.enqueue(t, a, by, "")
+        if isinstance(rc, str):
+            return rc
+        if spec:
+            d = json.loads(out.getvalue().strip().splitlines()[-1])
+            self.assertEqual((d["meta"]["pin_kind"], bool(d["meta"]["host"])), ("", bool(d["meta"]["pinned_why"])))
+            return d["finish"], d["meta"]["pinned_why"], d["meta"]["prefer"]
+        cmd = lines[-1]
+        return (json.loads(cmd[cmd.index("--finish") + 1]), next((w[6:] for w in cmd if w.startswith("--why=")), ""),
+                cmd[cmd.index("--prefer") + 1] if "--prefer" in cmd else "")
+
+    KEPT = "the prepared brief's evidence is on this host"
+
+    def test_a_proved_put_names_its_evidence_and_is_pinned_no_more_than_an_unprepared_one(self):
+        self.end_clean()
+        commit = self.origin_intent()
+        for by, kw, prefer in (("handed", {}, "buildhost"), ("handed", {"armed": False}, ""), ("typed", {}, "buildhost"),
+                               ("handed", {"runs": False}, "buildhost"), ("sweep", {"spec": True}, "buildhost"),
+                               ("handed", {"armed": False, "spec": True}, "")):
+            with self.subTest(by=by, **kw):
+                rights, pin, to = self.put(by, **kw)
+                self.assertEqual((rights.get("evidence"), rights["hold"], pin, to), (commit, False, "", prefer))
+        # a hold the ladder judged rides where this host cannot claim, as for an unprepared build
+        rights, pin, _ = self.put(armed=False, ladder=("a binary", "default", False, None))
+        self.assertEqual((rights["evidence"], rights["hold"], pin), (commit, True, ""))
+
+    def test_a_put_that_keeps_another_pin_is_mains_whole_and_asks_origin_nothing(self):
+        self.end_clean()
+        plain = {"ladder": (None, None, False, None)}
+        asked, real = [], subprocess.run
+        def run(argv, *a, **kw):
+            asked.extend(w for w in argv if "ls-remote" in argv and "build-intent" in str(w))
+            return real(argv, *a, **kw)
+        with patch.object(subprocess, "run", run):
+            for want, by, kw in (
+                    ("the landing ladder holds it (a binary)", "handed", {"ladder": ("a binary", "default", False, None)}),
+                    ("a mode ask launch is judged", "handed", {"ladder": (None, "ask", False, None)}),
+                    ("a mode ask launch is judged", "handed", {"ladder": (None, "ask", False, None), "spec": True}),
+                    ("--on here", "typed", {"on": "here"}), ("a --by lander start", "lander", plain),
+                    (self.KEPT + "; a chain relaunch onto a ready PR", "chain", dict(plain, holds=True)),
+                    (self.KEPT, "typed", dict(plain, forge="none"))):
+                with self.subTest(want=want):
+                    got = self.put(by, **kw)
+                    self.assertEqual(len(got), 3, got)
+                    rights, pin, to = got
+                    self.assertTrue(pin.startswith(want), pin)
+                    self.assertEqual((rights.get("evidence"), to), (None, ""))
+            self.assertIn(self.KEPT + ", which claims no handed finish (the landing switch is off here",
+                          self.put(armed=False, holds=True))
+            self.assertEqual(asked, [])
+            self.put()
+            self.assertEqual(len(asked), 1)   # one with no other pin asks, or the line above could not fail
+
+    def test_a_put_whose_evidence_is_not_proved_is_mains_and_its_words_give_the_cause(self):
+        self.end_clean()
+        def unproved(cause):
+            for spec in (False, True):
+                rights, pin, to = self.put(spec=spec)
+                self.assertTrue(pin.startswith("%s (%s" % (self.KEPT, cause)), pin)
+                self.assertEqual((rights.get("evidence"), to), (None, ""))
+            for kw, why in (({"armed": False}, "which claims no handed finish (the landing switch is off here"),
+                            ({"runs": False}, "which claims no finish")):
+                said = self.put(**kw)
+                self.assertTrue(said.startswith("refused: %s (%s" % (self.KEPT, cause)), said)
+                self.assertIn("), " + why, said)
+        with self.refusing_git("ls-remote"):
+            unproved("origin did not say")
+        moved = self.carry(self.carried())
+        unproved("origin holds %s, not this clone's" % moved[:7])
+        self.git("push", "-q", "origin", ":" + ready.intent_ref(self.branch))
+        unproved("origin holds none")
+        self.git("commit", "-q", "--amend", "-m", "curated")
+        unproved("it is for another tip")
+        (self.gd / "build-review.json").unlink()
+        unproved("its review loop has not ended here")
+
+    def test_a_put_is_proved_for_the_tip_it_queues_and_a_broken_proof_is_said(self):
+        self.end_clean()
+        af = importlib.machinery.SourceFileLoader("evidence_tip", str(B / "autofinish-run")).load_module()
+        t = af.Tree(str(self.wt))
+        self.assertEqual(af.proved_evidence(t), (self.origin_intent(), None))
+        t.tip = self.raw
+        self.assertEqual(af.proved_evidence(t), (None, "the worktree has left the tip queued"))
+        t.deadline = time.time()
+        self.assertIn("OutOfTime", af.proved_evidence(t)[1])
+        t.deadline = time.time() + 60
+        real = af.load_bin
+        for broken, said in ((KeyError("tip"), "it could not be judged: KeyError: 'tip'"),
+                             (OSError("fatal: x\n  y"), "it could not be judged: OSError: fatal: x y"),   # the shared entry's words
+                             (OSError("ghp_" + "a1B2" * 9), "why is not shown")):
+            stub = Mock(put_evidence=Mock(side_effect=broken))
+            with patch.object(af, "load_bin", side_effect=lambda name, stub=stub: stub if name == "build-review" else real(name)):
+                self.assertEqual(af.proved_evidence(t), (None, said))
+
+    def test_a_proved_spec_with_answers_waiting_is_named_and_pinned_until_they_go(self):
+        self.end_clean()
+        commit, waiting = self.origin_intent(), self.gd / "pending-answers.jsonl"
+        waiting.write_text(json.dumps({"branch": self.branch, "doc": "docs/d.md", "item": "D1", "answer": "A"}) + "\n")
+        for armed in (True, False):
+            rights, pin, to = self.put(armed=armed, spec=True)
+            self.assertEqual((rights["evidence"], to), (commit, ""))
+            self.assertIn("answers wait", pin)
+        self.assertRegex(self.put(runs=False, spec=True), r"^refused: its work is held here \(answers wait.*this host claims no finish")
+        waiting.unlink()
+        self.assertIsNone(queue.held_here(str(self.repo), self.branch, evidence=True))
+        self.assertIn("restorable only here", queue.held_here(str(self.repo), self.branch))   # as main, for one that names none
+
+    def test_a_reviewed_end_is_mains_put_and_a_checked_one_names_its_evidence(self):
+        self.end_reviewed()
+        rights, pin, _ = self.put()
+        self.assertEqual(rights.get("evidence"), None)
+        self.assertTrue(pin.startswith(self.KEPT + " (its loop's end left none on origin"), pin)
+        self.check_green()
+        rights, pin, _ = self.put()
+        self.assertEqual((rights["evidence"], pin), (self.origin_intent(), ""))
+
     def test_a_publish_that_landed_but_read_as_failed_is_still_retired(self):
         real = ready._net
         def late(wt, *args):

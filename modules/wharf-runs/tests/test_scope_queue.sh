@@ -846,7 +846,7 @@ python3 - "$QB" > "$T/out" 2>&1 <<'PY'
 import importlib.machinery, importlib.util, sys
 ld = importlib.machinery.SourceFileLoader("dq", sys.argv[1])
 q = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(q)
-def unread(*a):
+def unread(*a, **kw):
     raise RuntimeError("stand-in: git did not answer")
 q.held_here = unread
 q.migrate_local("laptop")
@@ -990,6 +990,25 @@ check "$(outget store):$(lget vault vault--no-wt10 host)" "local=vault:laptop" "
 git -C "$VR" push -q origin claude/laptop/2026-11-16-no-wt10
 migrate
 check "$(lget vault vault--no-wt10 state):$(sget vault--no-wt10 state host)" ":queued " "once pushed, the unchecked head's automatic pin clears and migration proceeds"
+
+echo "  finish-evidence-redo S5: a prepared build's landing moves to the scope's store where it names its evidence"
+for named in ', "evidence": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"' ''; do
+  k=ev${#named}; reset; reg "" '["laptop", "buildbox"]'; branch "$VR" $k
+  git -C "$VR" worktree add -q "$T/wt-$k" claude/laptop/2026-11-16-$k
+  python3 - "$(git -C "$T/wt-$k" rev-parse --absolute-git-dir)/claude" claude/laptop/2026-11-16-$k "$(git -C "$T/wt-$k" rev-parse HEAD)" <<'PY'
+import json, os, sys
+d, branch, tip = sys.argv[1:]
+os.makedirs(d)
+rec = {"branch": branch, "tip": tip, "intent_ref": "4" * 40}
+json.dump(rec, open(d + "/landing-ready.json", "w"))
+json.dump({"branch": branch, "ended": 1, "outcome": "clean", "preparation": rec}, open(d + "/build-review.json", "w"))
+PY
+  enq laptop "$VR" $k --kind finish --tip "$(git -C "$T/wt-$k" rev-parse HEAD)" --prefer laptop \
+    --finish "{\"by\": \"sweep\", \"rule\": \"C\", \"from\": \"laptop\"$named}"
+  reg "$VK" '["laptop", "buildbox"]'; migrate
+  check "$(lget vault vault--$k state):$(sget vault--$k state)" "$([ -n "$named" ] && echo :queued || echo queued:)" \
+    "  $([ -n "$named" ] && echo "its evidence named: moved" || echo "naming none, held for the preparation: kept here")"
+done
 
 echo "  confirmed follow-up: a writes-only migration rechecks automatic finish pins"
 reset; reg "" '["laptop", "buildbox"]'; branch "$VR" finish-pin10

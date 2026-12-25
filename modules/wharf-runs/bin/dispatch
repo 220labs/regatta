@@ -259,7 +259,8 @@
 #               the queue's eligibility and autofinish-run's claim judge against the tip's history before they pass
 #               the switch. A first build keeps the switch's word on a host with no shared fleet queue; with one,
 #               its landing is queued for a host whose switch is on (fleet_handover_ok, logbook #3427). With one, a
-#               fix round its review loop prepared parks with no hand-over until this host's switch is on.
+#               build its review loop prepared goes too where its evidence is proved on origin (`build-review evidence`,
+#               finish-evidence-redo S5), else it parks with no hand-over until this host's switch is on.
 #   --on auto   the host berth picks (skipper-modes S6b; modules/wharf-runs/bin/berth): the repo's scope's
 #               `berths` in repos.json crossed with its clone hosts, then slots and load. The default
 #               where a host would have been defaulted (Where, below): DISPATCH_DEFAULT_ON is `auto` unless
@@ -9098,7 +9099,7 @@ no_handover() {   # RC — a default or ask run with no hand-over: its record sa
   # NO_HANDOVER card for a done build reads "its launch never started" (the fix round's review)
   ho_declined=1
 }
-ho_judged=0; ho_spec_defer=0; ho_rule=""; ho_by=""; ho_m=""
+ho_judged=0; ho_spec_defer=0; ho_rule=""; ho_by=""; ho_m=""; ho_prep=0; ho_unproved=""   # the last two: prepared_stays' answer
 # claude_excepted: may a Claude run start on a landing round's brief, or one that cannot be told? 0 yes: a standing Redesign?
 # hit, a Claude-only Cap park answer or stored answers that wait; 1 none of them; 2 none found, but a reader could not tell
 # (only `hit`'s and `stands`' exit 3, and a count of 0 the store gave, say none; no helm here cannot ask the store). A brief
@@ -9122,10 +9123,11 @@ claude_excepted() {   # <landing_brief's exit>
   fi
   return $((unsure + 1))
 }
-# A prepared build's evidence is on this host alone (TODO.md [overhead-s7-finish-host]), so where its landing switch is
-# off no host claims its landing: autofinish-run would refuse the put (launch-declined, which the lander never puts). It
-# keeps main's no-hand-over park instead, which the lander puts once this host's switch is on (LAND_PUT_CODES). A read
-# that fails counts as prepared: the park is the old road, never a lost landing.
+# A prepared build whose evidence origin is not proved to hold (`build-review evidence`, what the put asks too) is this
+# host's alone to land, so where its landing switch is off no host claims it: autofinish-run would refuse the put
+# (launch-declined, which the lander never puts). It keeps the no-hand-over park instead, which the lander puts once this
+# host's switch is on (LAND_PUT_CODES). A read that fails counts as prepared and not proved: the park is the old road,
+# never a lost landing. Asked of a hand-over on such a host alone: ho_prep says it was prepared, ho_unproved why it stays.
 prepared_stays() {
   python3 -I -B -c 'import sys
 sys.path.insert(0, sys.argv.pop(1))  # cq: path-load handover, beside this script
@@ -9134,11 +9136,24 @@ try:
     intent = handover.prepared_intent(sys.argv[1])
 except (Exception, SystemExit):  # the where() of build-review ends in sys.exit(2) where the folder is no checkout
     sys.exit(0)
-sys.exit(1 if intent is None else 0)' "$here/bin" "$wt" 2>/dev/null
+sys.exit(1 if intent is None else 0)' "$here/bin" "$wt" 2>/dev/null || return 1
+  ho_prep=1
+  if ho_unproved=$(python3 "$here/bin/build-review" evidence "$wt" 2>&1 >/dev/null); then return 1; fi
 }
-park_prepared() {
-  note_launch "no launch — no hand-over: its build review prepared it on this host, whose landing switch is off, and a prepared landing does not travel to another host (bin/autofinish arm --landings); to land: run /finish on this branch"
-  queue_declined "no hand-over: the build was prepared on this host and its landing switch is off" no-handover
+park_prepared() {   # WHY it stays
+  local w="${1//$'\n'/; }"
+  note_launch "no launch — no hand-over: its build review prepared it on this host, whose landing switch is off (bin/autofinish arm --landings), and it could not be queued for another: $w; to land: run /finish on this branch"
+  queue_declined "no hand-over: the build was prepared on this host and its landing switch is off ($w)" no-handover
+}
+put_refused() {   # EXIT OUTPUT: autofinish-run's refusal of a put. A prepared build's, on a host whose switch is off, parks
+  # as an unproved one does whatever refused it (R14): the lander puts it once the switch is on, never launch-declined
+  if [ "$ho_prep" = 1 ]; then
+    # the refusal's own line, not what autofinish-run said before it: a park keeps 200 characters
+    local w="${2##*autofinish-run: not starting }"
+    [ "$w" = "$2" ] || { w="${w%%$'\n'*}"; w="${w#* — }"; }
+    park_prepared "autofinish-run exit $1: $w"; ho_declined=1; return
+  fi
+  declined "autofinish-run exit $1: ${2//$'\n'/; }"
 }
 
 # handover-settled-redo S3 (docs/handover-settled-redo-2026-12-23.md, R5, R6): a run's end reads its mode once, here, the
@@ -9310,11 +9325,16 @@ PY
       if [ "$lv_gwkind" = no-account ] && ! forced_pin > /dev/null; then
         declined "$lv_gwhy"; ho_judged=1; return 1
       fi
-      # a prepared fix round on a queue host with the switch off: the preparation took the brief off the tip, which is
-      # all the queue's claim reads to pass the switch, so its finish would wait here for good (no queue: it starts).
+      # a prepared fix round on a queue host with the switch off, its evidence not proved: the preparation took the brief
+      # off the tip, which is all the queue's claim reads to pass the switch, so its finish would wait here for good (no
+      # queue: it starts).
       # Parked past the tree, origin and review checks below, which a fix round has always met: unfinished work is
       # declined with its reason, never noted as waiting for a /finish alone
-      if [ "$lv_landings" != 1 ] && queue_on && prepared_stays; then park_prep=1; fi
+      # One proved is parked too where its entry stays this host's whoever could land it (a typed pin, a local store)
+      if [ "$lv_landings" != 1 ] && queue_on; then
+        if prepared_stays; then park_prep=1
+        elif [ "$ho_prep" = 1 ] && ! fleet_handover_ok; then park_prep=1; ho_unproved="its queue entry is this host's alone"; fi
+      fi
     elif ! fleet_handover_ok; then
       if [ "$fleet_handover" = 1 ]; then
         # handed over by the fleet road at its start, but the road no longer reads open (a torn registry, a route
@@ -9326,7 +9346,7 @@ PY
       fi
       declined "the landing switch is off on this Mac (bin/autofinish arm --landings)"; ho_judged=1; return 1
     elif prepared_stays; then
-      park_prepared; ho_declined=1; ho_judged=1; return 1
+      park_prepared "$ho_unproved"; ho_declined=1; ho_judged=1; return 1
     fi
   elif [ "$lv_gwkind" = disarmed ] || { [ "$lv_gwkind" = no-account ] && ! forced_pin > /dev/null; }; then
     declined "$lv_gwhy"; ho_judged=1; return 1
@@ -9354,6 +9374,8 @@ except Exception as e:
     print("origin could not vouch for this build tip (%s)" % type(e).__name__)
 PY
     ) || why="origin tip check failed"
+    # a prepared first build proved a moment ago parks as an unproved one, which never got here (R14)
+    if [ -n "$why" ] && [ "$ho_prep" = 1 ] && [ "$fix_round" != 1 ]; then park_prepared "$why"; ho_declined=1; ho_judged=1; return 1; fi
     if [ -n "$why" ]; then declined "$why"; ho_judged=1; return 1; fi
   fi
   # build-review: a loop this run stopped (cap, held) or never ended leaves findings unfixed. The prompt asks
@@ -9367,7 +9389,7 @@ PY
   if [ "$m" != handed ] && [ -n "$lv_open" ]; then   # handed read the docs above, including legacy landing-only asks
     declined "open for $who: $lv_open"; ho_judged=1; return 1
   fi
-  if [ "$park_prep" = 1 ]; then park_prepared; ho_declined=1; ho_judged=1; return 1; fi
+  if [ "$park_prep" = 1 ]; then park_prepared "$ho_unproved"; ho_declined=1; ho_judged=1; return 1; fi
   # The sweep's rule M takes a deployed branch only with a `taken` doc (bin/autofinish land_verdict(): rule
   # L's /finish would read its taken answers as open, and its held slice never applied); without one,
   # rule L launches it at once, `--by sweep`: live ahead of main is drift, and dnd's slice could hold a
@@ -9464,7 +9486,7 @@ open(sys.argv[1], "w").write(json.dumps(spec) + "\n")' "$spec_out" 2>/dev/null; 
     fi
     rm -f "$spec_out"
     [ -z "$aout" ] || printf '%s\n' "$aout"
-    declined "autofinish-run exit $arc: ${aout//$'\n'/; }"
+    put_refused "$arc" "$aout"
     ho_judged=1
     return 1
   fi
@@ -9531,7 +9553,7 @@ yolo_launch() {   # RC — the build run's exit
     return 0
   fi
   # a refusal (same tip, a lock, no account) wrote no run state, so "started" would hide the hand-over from helm
-  [ "$arc" = 0 ] || declined "autofinish-run exit $arc: ${aout//$'\n'/; }"
+  [ "$arc" = 0 ] || put_refused "$arc" "$aout"
   [ "$arc" = 0 ] && [ "$tries" = 2 ] && note_launch "started: autofinish-run --rule $rule --by $by"
   # queue_claim leaves this slot to the landing's session; the yard starts none (its line says so: autofinish-run's
   # YARD_MARK), so this run's own end claims as any run's does (framework-overhead S8's review, round 1)
@@ -10648,7 +10670,7 @@ $(cat "$here/prompts/build.md")"
   elif [ "$fix_round" = 1 ]; then
     handed=1
     land="Whether to land the branch is never such a decision: no D-item for it, and no WAITING line asks it — this branch's fix round hands a done build's landing to dispatch, as below (which names the one exception): its landing was asked already, before the review stopped it."
-    echo "== fix round: the brief's last section is a \`## Fix round\` — a done build hands its landing to dispatch whatever the landing switch (autofinish-run --by handed), bar one prepared here on a queue host whose switch is off"
+    echo "== fix round: the brief's last section is a \`## Fix round\` — a done build hands its landing to dispatch whatever the landing switch (autofinish-run --by handed), bar one prepared here on a queue host whose switch is off, its evidence not proved on origin"
   elif [ "$mode" = default ] && [ "$mode_torn" = 0 ] && [ "$probe" = 0 ] && fleet_handover_ok; then
     # logbook #3427: on a fleet host whose landing switch is off, a done default build still hands its landing to the
     # fleet queue, where any host whose switch is on claims it; this host's switch gates only its own landing claims.
@@ -10771,8 +10793,8 @@ The owner's do-not-disturb (mode dnd, skipper-modes D1-A): where the brief would
     default)
     # the switch's own words, or a fix round's (framework-overhead S11), which hands over whatever the switch says
     handwhy="The landing switch is on on this Mac (task-shape S3; \`autofinish arm --landings\`): a done build hands its landing to dispatch."
-    [ "$fleet_handover" = 1 ] && handwhy="This host's landing switch is off, so a done build queues its landing in the fleet queue for a host whose landing switch is on (\`autofinish arm --landings\`); a build its review loop prepared here (\`build-review prepare\`) parks instead, landed once this host's switch is on, since a prepared landing does not travel (TODO.md [overhead-s7-finish-host])."
-    [ "$fix_round" = 1 ] && handwhy="This run is a fix round (its brief ends on a \`## Fix round\` section): its landing was asked already, before the review stopped it, so a done build hands its landing to dispatch whatever this Mac's landing switch says (framework-overhead S11), bar one its review loop prepared here (\`build-review prepare\`) on a host with a fleet queue whose switch is off: that one parks, landed once the switch is on."
+    [ "$fleet_handover" = 1 ] && handwhy="This host's landing switch is off, so a done build queues its landing in the fleet queue for a host whose landing switch is on (\`autofinish arm --landings\`); a build its review loop prepared here (\`build-review prepare\`) goes too where origin is proved to hold its evidence (\`build-review evidence\`), and else parks, landed once this host's switch is on."
+    [ "$fix_round" = 1 ] && handwhy="This run is a fix round (its brief ends on a \`## Fix round\` section): its landing was asked already, before the review stopped it, so a done build hands its landing to dispatch whatever this Mac's landing switch says (framework-overhead S11), bar one its review loop prepared here (\`build-review prepare\`) on a host with a fleet queue whose switch is off, where origin is not proved to hold its evidence: that one parks, landed once the switch is on."
     [ "$handed" = 1 ] && prompt="$prompt
 
 $handwhy Do not run /finish, whatever the brief says: once this run ends, dispatch starts the launch (autofinish-run --by handed), today's /finish run unattended — rebase, review, check, push, the pull request — judged as a typed /finish. When this is the branch's last step (no dispatch --next scheduled), the implementation is done, the review loop above ended clean (or land-split, its findings carried to the split's step, or cap with park's land road) where one runs, no real decision is open, nothing relayed waits unanswered and the work is committed, end on exactly \`$handover\`, nothing after it but links. That is the preferred hand-over line. Dispatch judges the committed build, including a WAITING FOR NOTHING ending, an obsolete landing-only D-item or a wait solely for a step stamp. Never create or relay a D-item asking to land, launch or finish this branch; a missing step stamp is named as owed, never a request to land. If a step stamp cannot be made, leave that bookkeeping to the landing, which lists it in the PR: where the step's doc is not on this branch, the hand-over line above is enough; where it is, end instead on exactly \`${pendpre}Stamp owed: <doc> S<n>\` (that doc and step, nothing else on the line). A step not started, blocked or missing from its doc is unfinished work, never a stamp owed. A real unanswered decision, unfinished work, a stopped review loop or a ⚠ still holds the landing, and launches nothing: the run ends a minute after its closing line, as any run's, and $who or the skipper starts the landing. A step that scheduled the next one waits for no launch: it ends on the line dispatch --next told it to end on, when it printed one (the queue holds the step), else on \`$handnext\`."

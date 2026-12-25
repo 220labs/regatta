@@ -2007,6 +2007,46 @@ evclean; evfin h1 - --pin h1 --why test
 check "$(evrun h1 "$REV" "$T/ev-git") $(evmarks)" "started claimed - -" "forge none with a remote left over: its own put starts, and that remote is not asked"
 git -C "$REV" reset -q --hard "$evmain"
 TEV=$PEV
+
+echo "finish-evidence-redo S5: a prepared build's own put names its evidence, is pinned nowhere, and lands on another host"
+git -C "$T/repo" push -q -f origin "$CEV:$IEV" "$TEV:refs/heads/$BR-ev" 2>/dev/null
+git -C "$WEV" fetch -q origin "$BR-ev"; git -C "$WEV" reset -q --hard "$TEV"
+DEV=$(git -C "$T/wt-ev" rev-parse --absolute-git-dir)/claude; export AUTOFINISH_STATE_DIR="$T/fq-armed"
+evput() {   # PATH's first folder ("": none) FLAGS…: the build host's real put; the entry's host, pin kind and evidence
+  local p=$1; shift; qreset; evclean; rm -f "$DEV/autofinish.json"
+  PATH="${p:+$p:}$PATH" DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true \
+    CLAUDE_CODE_SESSION_ID=s-ev "$B/autofinish-run" "$T/wt-ev" "$@" > "$T/out" 2>&1
+  evpinned
+}
+evpinned() { qget repo--ev host pin_kind finish | python3 -c 'import json, re, sys
+pin, f = re.match(r"(.*?)(\{.*)", sys.stdin.read(), re.S).groups()
+print(" ".join(pin.split()) or "-", json.loads(f).get("evidence") or "-")'; }
+evsweep() { DISPATCH_HOST=buildbox python3 "$QB" sweep "${QB2[@]}" --cap 0 > "$T/sweep" 2>&1; evpinned; }
+check "$(evput "" --by handed)" "- $CEV" "proved: named, and pinned nowhere"
+check "$(qget repo--ev prefer)" "buildbox" "  its own host first"
+has "$T/out" "not pinned here" "  its words say so"
+python3 "$QB" claim "${QB2[@]}" --host buildbox > /dev/null 2>&1; check "$(claimed_by ev)" "claimed buildbox" "  which may claim it as any build"
+check "$(evput "" --by typed)" "- $CEV" "  a person's put alike"
+check "$(AUTOFINISH_STATE_DIR="$T/fq-disarmed" evput "" --by handed) $(qget repo--ev prefer)" "- $CEV " "put on a host whose landing switch is off: named, and any armed host's"
+check "$(evrun h1 "$REV") $(evmarks)" "started claimed $CEV $CEV" "  another host claims it: origin's evidence installed there, and its landing started"
+check "$(evput "$T/ev-git" --by handed)" "buildbox typed -" "origin silent at the put: main's entry, pinned to its host, and names none"
+has <(qget repo--ev pin_why) "the prepared brief's evidence is on this host (origin did not say" "  the pin says why"
+evsweep > /dev/null; check "$(evpinned)" "buildbox typed -" "  and no sweep lifts it"
+printf '{"branch": "%s", "doc": "docs/d.md", "item": "D1", "answer": "A"}\n' "$BR-ev" > "$DEV/pending-answers.jsonl"
+check "$(evput "" --by typed)" "buildbox $CEV" "answers waiting in its worktree: named, and held there"
+check "$(evsweep)" "buildbox $CEV" "  a sweep keeps it while they wait"
+rm -f "$DEV/pending-answers.jsonl"
+check "$(evsweep)" "- $CEV" "  and lets it go with them, its name kept"
+printf '{"branch": "%s", "doc": "docs/d.md", "item": "D1", "answer": "A"}\n' "$BR-ev" > "$DEV/pending-answers.jsonl"
+printf 'buildbox:-finish-queue\n' > "$(cfg_own wharf-runs/features)"
+for by in typed handed; do
+  evput "" --by $by > /dev/null 2>&1
+  check "$(qget repo--ev state)" "" "  held on a host that claims no finish (--by $by): nothing is queued, for no host could take that pin"
+  has "$T/out" "its work is held here (answers wait" "  and the refusal says what holds it"
+done
+rm -f "$(cfg_own wharf-runs/features)"
+rm -f "$DEV/pending-answers.jsonl"
+unset AUTOFINISH_STATE_DIR
 "${QGIT[@]}" update-ref -d refs/regatta/hosts
 
 echo "Argon's finish travels to an owner's row with its evidence"

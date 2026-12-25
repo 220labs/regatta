@@ -796,7 +796,7 @@ ok(r == [(False, "retired host holds its branch")], "nor does the lander's put f
 
 E, k = live_park("hb5p", code="stuck-key")
 HELD_WHY = "its worktree here holds 2 commits origin lacks"
-with patch.object(q, "held_here", lambda repo, br: HELD_WHY):
+with patch.object(q, "held_here", lambda repo, br, **kw: HELD_WHY):
     r = apply(E, q.park_free_op(k, E[k], str(REPO), "laptop", 6000, "fleet:" + k))
 ok(r[0] is True and E[k]["state"] == "parked" and "live_on" not in E[k]["park"] and E[k].get("host") == "laptop"
    and E[k].get("pinned_why") == HELD_WHY,
@@ -4940,6 +4940,125 @@ with patch.object(q, "split_qid", return_value=(st_, st_.e["key"])), patch.objec
                                           pr="", head="", heads="", job_id=None, lease_n=None, line="", fault=fault), None)
 ok([o.get("fault") for o in st_.ops] == [q.WORKFLOW_NEED, None],
    "`finished --fault` carries a known fault into the op, and no other word (%s)" % [o.get("fault") for o in st_.ops])
+
+print("  finish-evidence-redo S5: a landing that names its evidence is held for no preparation, by any judge")
+ev_t = own(T / "ev-pin")
+shutil.rmtree(ev_t, ignore_errors=True)
+ev_t.mkdir()
+EV, ev_br, ev_k = "e" * 40, branch("evpin"), "r--evpin"
+EV_WHY = "the prepared brief's evidence is on this host"
+
+
+def _ev(*a, at="r"):
+    return subprocess.run(["git", "-C", str(ev_t / at), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+subprocess.run(["git", "init", "-q", "-b", "main", str(ev_t / "r")], check=True)
+(ev_t / "r/a").write_text("1\n")
+_ev("add", ".")
+_ev("commit", "-qm", "base")
+_ev("checkout", "-qb", ev_br)
+_ev("commit", "-q", "--allow-empty", "-m", "work")
+subprocess.run(["git", "clone", "-q", "--bare", str(ev_t / "r"), str(ev_t / "o.git")], check=True)
+_ev("remote", "add", "origin", str(ev_t / "o.git"))
+_ev("fetch", "-q", "origin")
+ev_tip, ev_repo = _ev("rev-parse", "HEAD"), q.repo_word(ev_t / "r")
+ev_c = ev_t / "r/.git/claude"
+ev_c.mkdir()
+ev_rec = {"branch": ev_br, "tip": ev_tip, "intent_ref": "4" * 40}
+(ev_c / "landing-ready.json").write_text(json.dumps(ev_rec))
+(ev_c / "build-review.json").write_text(json.dumps({"branch": ev_br, "ended": 1, "outcome": "clean", "preparation": ev_rec}))
+
+
+def ev_job(named=True, by="handed", tip=ev_tip, i="ev1", **kw):
+    rights = dict({"by": by, "rule": "C", "from": "laptop", "origin_has_tip": True}, **({"evidence": EV} if named else {}))
+    return finish_job("evpin", id=i, key=ev_k, repo=ev_repo, branch=ev_br, tip=tip, finish=rights, **kw)
+
+
+def ev_freed(e):
+    with patch.object(q, "event"), patch.object(q, "card"), patch.object(q, "laptop_prefer", return_value="laptop"):
+        return q.free_fields(e, ev_repo, "laptop", 5, "fleet:" + ev_k)
+
+
+def ev_landed(named, **pin):
+    meta = dict({"host": "", "pin_kind": "", "pinned_why": "", "prefer": "laptop"}, **pin)
+    with patch.object(q, "eligibility", return_value=None), patch.object(q, "doc_priority", return_value=None), \
+            patch.object(q, "event"), patch.object(q, "card"):
+        return q.land_meta(argparse.Namespace(name="fleet"), ev_k, ev_job(named), meta, "laptop", [], named)[0]
+
+
+def ev_why():
+    """[(an entry that names none, the same one named)]: why the run's end holds it here, and why the lander's put does."""
+    return [[str(f(n).get("pinned_why") or "-") for n in (False, True)] for f in (lambda n: ev_freed(ev_job(n)), ev_landed)]
+
+
+why_ = ev_why()
+ok(all(a.startswith("its brief is restorable only here") and b == "-" for a, b in why_),
+   "prepared and clean: main's entry is held, the named one free (%s)" % why_)
+(ev_t / "r/a").write_text("dirty\n")
+why_ = ev_why()
+ok(all(b == q.UNCOMMITTED_HERE for _, b in why_), "  uncommitted work holds a named one too, by its own reason (%s)" % why_)
+(ev_t / "r/a").write_text("1\n")
+f_ = ev_freed(ev_job(host="laptop", pinned_why=q.UNCOMMITTED_HERE))
+ok((f_["host"], f_["pinned_why"]) == ("", None), "  its work gone, that pin is let go (%s)" % f_)
+ok(ev_freed(ev_job(False, host="laptop", pinned_why=EV_WHY))["host"] == "laptop", "  an entry queued before names none, and keeps its pin")
+_ev("commit", "-q", "--allow-empty", "-m", "the brief, written back at an end")
+why_ = ev_why()
+ok(all(b.startswith("commits origin lacks") for _, b in why_), "an end that wrote the brief back: its next start is here (%s)" % why_)
+_ev("reset", "-q", "--hard", ev_tip)
+os.rename(ev_t / "o.git", ev_t / "gone")
+why_ = ev_why()
+ok(all(b.startswith("origin did not answer") for _, b in why_), "  origin silent: held until it answers (%s)" % why_)
+os.rename(ev_t / "gone", ev_t / "o.git")
+_ev("update-ref", "refs/heads/" + ev_br, _ev("commit-tree", "-p", "main", "-m", "rewritten", "main^{tree}", at="o.git"), at="o.git")
+f_ = ev_freed(ev_job())
+said_ = str(q.claimable(ev_job(**f_), "laptop", now))
+ok(f_["host"] == "laptop" and f_["pinned_why"].startswith("diverged work:") and "diverged" in said_,
+   "  origin's branch rewritten: diverged work, which holds the start here too (%s; %s)" % (f_.get("pinned_why"), said_))
+_ev("update-ref", "refs/heads/" + ev_br, ev_tip, at="o.git")
+
+ASK_WHY = "a mode ask launch is judged by this host's plans"   # a ladder's pin, as --finish-spec hands it to the settle
+f_ = ev_landed(False, host="laptop", prefer="", pinned_why=ASK_WHY)
+ladder_ = {x: f_[x] for x in ("host", "pin_kind", "pin_why")}
+f_ = ev_landed(True, host="laptop", prefer="", pinned_why="answers wait in its worktree here")
+ok((f_["host"], f_.get("pin_kind") or "", f_.get("pinned_why")) == ("laptop", "", "answers wait in its worktree here"),
+   "the lander's put of a named landing keeps its pin a held one, which a sweep may lift (%s)" % f_)
+for named, why, pin, want in ((True, q.UNCOMMITTED_HERE, {}, ""), (True, EV_WHY, {}, ""), (False, EV_WHY, {}, "laptop"),
+                              (False, None, ladder_, "laptop")):   # a whole sweep
+    reset()
+    now = q.now()
+    e_ = ev_job(named, **dict({"host": "laptop", "pinned_why": why, "queued_at": now, "put_at": now}, **pin))
+    fleet().do([{"op": "put", "key": ev_k, "entry": e_, "at": now}], "put")
+    rc, out, err = cli("sweep", *CTX)
+    got = entry(ev_k) or {}
+    ok((got.get("host"), got.get("state"), (got.get("finish") or {}).get("evidence")) == (want, "queued", EV if named else None),
+       "a sweep over %s held for %r: %s (%s %s)" % ("a named landing" if named else "main's", (why or pin["pin_why"])[:24], "kept" if want else "let go", got.get("host"), err[-200:]))
+
+print("  what a put over a named landing leaves of its name and its pin (probe_roads.py)")
+TYPED = {"host": "laptop", "pin_kind": "typed", "pin_why": EV_WHY}
+for what, cur, new, want in (
+        ("a sweep's, the same tip", ev_job(), ev_job(False, "sweep", i="ev2"), (EV, "", False)),
+        ("a person's, the same tip", ev_job(), ev_job(False, "typed", i="ev2"), (None, "", False)),
+        ("a sweep's, a new tip", ev_job(), ev_job(False, "sweep", SHA, "ev2"), (None, "", False)),
+        ("a person's, over one held here", ev_job(host="laptop", pinned_why=q.UNCOMMITTED_HERE), ev_job(False, "typed", i="ev2"), (None, "laptop", False)),
+        ("the same session's, named, over its own typed pin (L6)", ev_job(False, **TYPED), ev_job(tip=SHA, i="ev2"), (EV, "laptop", True))):
+    E = {ev_k: copy.deepcopy(cur)}
+    r = apply(E, {"op": "put", "key": ev_k, "entry": new, "at": 400, "person": new["finish"]["by"] == "typed"})
+    e = E[ev_k]
+    ok((e["finish"].get("evidence"), e.get("host") or "", e.get("pin_kind") == "typed") == want, "%s: %s %s" % (what, r, want))
+chain_pin = q.LANDER_HOLD_PIN + ", this host's lander.json)"
+ok(q.died_unpin(ev_job(False, "chain", **dict(TYPED, pin_why=chain_pin)))
+   and not q.died_unpin(ev_job(False, "chain", **dict(TYPED, pin_why=EV_WHY + "; " + chain_pin))),
+   "a run that died lets go of the chain hold's pin alone, never of one its evidence leads")
+# finish_bad as code before S3 has it: the one list of a finish's words without this one
+old_fn = ast.unparse(next(n for n in ast.parse(Path(QB).read_text()).body if isinstance(n, ast.FunctionDef) and n.name == "finish_bad"))
+old_ = dict(vars(q))
+exec(old_fn.replace("'evidence', ", "", 1), old_)
+resumed = q.resume_copy(dict(ev_job(), state=q.PARKED), {"copy_id": "c", "key": ev_k, "at": 5, "from": "laptop", "tip": SHA})
+ok(resumed["finish"].get("evidence") == EV and not old_["finish_bad"](ev_job(False))
+   and all(old_["finish_bad"](e) and not q.finish_bad(e) for e in (ev_job(), resumed)),
+   "code that does not know the word refuses the entry and its resume, and no other (%s)" % old_["finish_bad"](resumed))
 
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

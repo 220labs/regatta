@@ -2173,7 +2173,7 @@ print("limit-chain-unpinned")
 # fleet_held: a held_here that raises is no verdict, and holds
 class DQ:
     def __init__(self, r): self.r = r
-    def held_here(self, repo, branch):
+    def held_here(self, repo, branch, evidence=False):
         if isinstance(self.r, Exception): raise self.r
         return self.r
 for r, want in ((None, None), ("answers wait", "answers wait"), (RuntimeError("git timed out"), "could not judge (git timed out)")):

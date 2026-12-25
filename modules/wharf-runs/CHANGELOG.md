@@ -243,6 +243,13 @@
 - judge-one-side-file (2026-12-24): the merge judge reads safe one-sided files from their changed side to the merge, with labelled comparisons that expose extra edits and deletions without repeating a large added file; an optional whole view past every cap by its path headers or refused by Git's argument limit falls back to the decided paths, and classification batches tree and ancestor reads by encoded pathname bytes before splitting.
 - queue-issues S9: `dispatch-queue moves --cached-code` exits 5 where the queue's home did not answer and the lines are
   this host's last fetch. Without the flag it exits 0, as before.
+- finish-evidence-redo S5 (2026-12-25): a finish put of a prepared build whose evidence is proved on origin names that commit
+  and is pinned to its build host no more than an unprepared build would be, so any host lands it. A put the proof fails
+  for, or that keeps another pin, is what it was, and where the evidence alone pins it the pin's words give the cause. The
+  queue's judges of held work (the put, the sweep, a run's end, the lander's put, a scope's move) leave the preparation out
+  for an entry that names its evidence, so such a pin ends with its reason. On a host whose landing switch is off,
+  `dispatch` queues a proved prepared build for an armed host and parks it `no-handover` only where the proof fails or the
+  put is refused all the same, the park saying why.
 - finish-evidence-redo S4 (2026-12-24): the claim of a finish entry that names no evidence asks origin for it, unless this
   host put the entry from a preparation of its own or the entry carries a vendor's record. What origin holds for the tip is
   installed before the start; where it holds none, or a newer review loop stands here, the landing starts as before; where

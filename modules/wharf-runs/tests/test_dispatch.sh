@@ -10646,7 +10646,7 @@ print(d.get("handed"), (d.get("launch") or "").startswith("no launch — no hand
   "None True" "  mode ask run record stays unhanded with its ask no-hand-over note"
 
 # the round-1 review of #3427: a build its review loop prepared on the disarmed host keeps main's no-hand-over park
-# (its preparation does not travel: TODO.md [overhead-s7-finish-host]), which the lander puts once the switch is on,
+# where origin is not proved to hold its evidence, which the lander puts once the switch is on,
 # never a launch-declined autofinish-run refusal
 cat > "$T/s4prep.sh" <<'SH'
 set -e
@@ -10671,10 +10671,75 @@ QP=$(qplists "$HA" | head -1)
   AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4REPLY="Built." S4AFTER="sh $T/s4prep.sh"; qfire "$QP") > /dev/null 2>&1
 check "$(s4get repo--s4q state kind park.cls park.code)" "parked - landing no-handover" \
   "S4 handover-switch-off (prepared): a prepared build on a disarmed host parks no-handover, no finish queued"
-check "$(s4get repo--s4q park.why)" "no hand-over: the build was prepared on this host and its landing switch is off" \
-  "  its park names the preparation and the switch"
+has <(s4get repo--s4q park.why) "no hand-over: the build was prepared on this host and its landing switch is off (build-review: the prepared build's evidence is not proved: " \
+  "  its park names the preparation, the switch and why it stays"
 [ -d "$S4WT" ] && rm -f "$(git -C "$S4WT" rev-parse --absolute-git-dir 2>/dev/null)/claude/landing-ready.json"
 rm -f $(qplists "$HA")
+# ...but one origin holds the evidence of goes to the queue, named and unpinned (finish-evidence-redo S5), and one whose put
+# is refused all the same parks as the unproved one does, never launch-declined: origin stopped proving it between
+# dispatch's ask and the put (the settle's road, --finish-spec), or anything else refused it (the direct put's road)
+cat > "$T/s5prep.py" <<'PY'
+import json, os, sys, time
+from pathlib import Path
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import landingready as r
+wt = Path.cwd()
+branch = r.git(wt, "branch", "--show-current")
+receipt = r.prepare(wt, "origin/main", "Tool: finish s4q\n\nBuilt.\n\nCo-Authored-By: Bot <t@t>\n", wt / "docs/handoff/2026-11-30-s4q.md")
+loop = dict(branch=branch, project="repo", session=os.environ["S4SID"], started=int(time.time()) - 9, ended=int(time.time()), outcome="clean",
+            tip=receipt["tip"], rounds=[dict(round=1, found=0, left=0, check="green", reviewed=receipt["tip"])])
+(Path(r.git(wt, "rev-parse", "--absolute-git-dir")) / "claude/build-review.json").write_text(json.dumps(loop))
+assert r.retire_intent(wt, branch, receipt=receipt, landing=r.landing_evidence(wt, receipt, loop)) is None
+PY
+printf '#!/bin/sh\n# --finish-spec\ngit --git-dir="%s/origin.git" update-ref -d "refs/build-intent/%s"\nexec "%s/autofinish-run" "$@"\n' "$T" "$S4B" "$B" > "$T/s5gone"
+printf '#!/bin/sh\necho "autofinish-run: another start on this worktree is under way"\nexit 3\n' > "$T/s5busy"
+chmod +x "$T/s5gone" "$T/s5busy"
+for S5RUN in "$B/autofinish-run" "$T/s5gone" "$T/s5busy"; do
+  s4reset
+  rm -f "$T/s4afstate/landings"
+  python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --priority high --arg=--headless --claim "${QC[@]}" > /dev/null
+  QP=$(qplists "$HA" | head -1)
+  (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$S5RUN" \
+    AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4REPLY="Built." S4AFTER="python3 $T/s5prep.py $B"; qfire "$QP") > "$T/out" 2>&1
+  if [ "$S5RUN" != "$B/autofinish-run" ]; then
+    S5WHY="the prepared brief's evidence is on this host (origin holds none"; [ "$S5RUN" = "$T/s5gone" ] || S5WHY="another start on this worktree is under way"
+    check "$(s4get repo--s4q state kind park.cls park.code)" "parked - landing no-handover" \
+      "S5 (${S5RUN##*/}): a proved build's put refused all the same parks no-handover, never launch-declined"
+    has <(s4get repo--s4q park.why) "its landing switch is off (autofinish-run exit 3: " "  in the park's own words"
+    has <(s4get repo--s4q park.why) "$S5WHY" "  which say what refused it"
+  else
+    S5EV=$(git --git-dir="$T/origin.git" rev-parse "refs/build-intent/$S4B" 2>/dev/null)
+    check "$(s4get repo--s4q state kind host finish.by finish.evidence)" "queued finish  handed $S5EV" \
+      "S5 (proved): a prepared build on a disarmed host is queued for any armed one, its evidence named, and pinned nowhere"
+  fi
+  git --git-dir="$T/origin.git" update-ref -d "refs/build-intent/$S4B" 2>/dev/null
+  [ -d "$S4WT" ] && rm -f "$(git -C "$S4WT" rev-parse --absolute-git-dir 2>/dev/null)/claude/landing-ready.json"
+  rm -f $(qplists "$HA")
+done
+# ...and so does one whose one read of the tip, between dispatch's ask and the put, goes unanswered
+s4reset
+rm -f "$T/s4afstate/landings"
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --priority high --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+mkdir -p "$HA/.local/bin"
+cat > "$HA/.local/bin/git" <<SH
+#!/bin/sh
+case "\$*" in
+  *"ls-remote"*"refs/build-intent/"*) : > "$T/s5asked";;
+  *"ls-remote --exit-code origin refs/heads/"*) if [ -e "$T/s5asked" ]; then rm -f "$T/s5asked"; : > "$T/s5blipped"; exit 128; fi;;
+esac
+exec "$(command -v git)" "\$@"
+SH
+chmod +x "$HA/.local/bin/git"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4REPLY="Built." S4AFTER="python3 $T/s5prep.py $B; rm -f $T/s5asked"; qfire "$QP") > "$T/out" 2>&1
+check "$(s4get repo--s4q state kind park.cls park.code) $([ -e "$T/s5blipped" ] && echo blipped)" "parked - landing no-handover blipped" \
+  "S5 (a silent tip read): a proved build parks no-handover, never launch-declined"
+has <(s4get repo--s4q park.why) "its landing switch is off (origin could not vouch for this build tip" "  in the park's own words"
+rm -f "$HA/.local/bin/git" "$T/s5asked" "$T/s5blipped" $(qplists "$HA")
+git --git-dir="$T/origin.git" update-ref -d "refs/build-intent/$S4B" 2>/dev/null
+[ -d "$S4WT" ] && rm -f "$(git -C "$S4WT" rev-parse --absolute-git-dir 2>/dev/null)/claude/landing-ready.json"
 # ...a prepared fix round too: the preparation took the brief off the tip, all the queue's claim reads to pass the switch
 s4reset
 rm -f "$T/s4afstate/landings"
@@ -10693,6 +10758,26 @@ check "$(s4get repo--s4q state kind park.cls park.code)" "parked - landing no-ha
   "  prepared on a disarmed queue host, it parks no-handover, never launch-declined"
 [ -d "$S4WT" ] && rm -f "$(git -C "$S4WT" rev-parse --absolute-git-dir 2>/dev/null)/claude/landing-ready.json"
 rm -f $(qplists "$HA")
+# ...and a proved one whose entry is this host's alone, by a typed pin or a local store: queued, it would wait with no word
+printf '{"repos": {}, "scopes": {"loconly": {"repos": ["%s"], "confidential": true}}}\n' "$(cd "$T/repo" && pwd -P)" > "$T/s5loc.json"
+for S5ON in typed local; do
+  s4reset
+  git -C "$T/repo" update-ref "refs/heads/$S4B" "$(git -C "$T/s4fr" rev-parse HEAD)"
+  git --git-dir="$T/repo/.git" send-pack --force "$T/origin.git" "$S4B:refs/heads/$S4B" >/dev/null 2>&1
+  (S5PIN=(--pin laptop --why "a live system"); [ "$S5ON" = typed ] || { S5PIN=(); export CLAUDE_REPOS_JSON="$T/s5loc.json"; }
+    python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --priority high --arg=--headless --claim ${S5PIN[@]+"${S5PIN[@]}"} "${QC[@]}" > /dev/null
+    export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
+      AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4REPLY="Built." S4AFTER="python3 $T/s5prep.py $B"; qfire "$(qplists "$HA" | head -1)") > "$T/out" 2>&1
+  S5Q="$HA/Library/Caches/run-seed/queue-local/loconly/repo--s4q.json"
+  [ "$S5ON" = local ] || { S5Q="$T/s5q.json"; "${QGIT[@]}" show refs/regatta/queue:queue/repo--s4q.json > "$S5Q" 2>/dev/null; }
+  check "$(python3 -c 'import json, sys; p = json.load(open(sys.argv[1])).get("park") or {}; print(p.get("cls"), p.get("code"), p.get("reason") or p.get("why"))' "$S5Q" 2>&1)" \
+    "landing no-handover no hand-over: the build was prepared on this host and its landing switch is off (its queue entry is this host's alone)" \
+    "S5 (a proved fix round, $S5ON): an entry no other host may take parks no-handover, and says why"
+  git --git-dir="$T/origin.git" update-ref -d "refs/build-intent/$S4B" 2>/dev/null
+  [ -d "$S4WT" ] && rm -f "$(git -C "$S4WT" rev-parse --absolute-git-dir 2>/dev/null)/claude/landing-ready.json"
+  rm -f "$S5Q" $(qplists "$HA")
+done
+rm -rf "$HA/Library/Caches/run-seed/queue-local/loconly" "$T/s5loc.json"
 # ...and one with an untidy tree meets the tree check first, as on main: its record never says it only waits for /finish
 # (a stopped loop never gets here on a queue host: queue_ended's classifier asks the review gate before)
 s4reset

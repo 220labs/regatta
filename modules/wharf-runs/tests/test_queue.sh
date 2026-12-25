@@ -2364,15 +2364,15 @@ for state in ("running", "queued"):   # the mine road (a --next beside the run) 
     q.apply_op(es, {"op": "put", "key": "k", "entry": new, "guard": "s-t"})
     out.append("%s/%s/%s" % (es["k"].get("host"), es["k"].get("pin_kind"), es["k"].get("pinned_why")))
 e = {"id": "x", "host": "laptop", "pin_kind": "", "pinned_why": "commits origin lacks", "branch": "claude/x/2026-10-31-t"}
-q.held_here = lambda repo, branch: None
+q.held_here = lambda repo, branch, **kw: None
 f = q.free_fields(e, "/nonexistent", "laptop", 5, "fleet:k")
 out.append("%s/%s/%s" % (f.get("host") or "-", f.get("prefer") or "-", "pinned_why" in f and f["pinned_why"] is None))
-q.held_here = lambda repo, branch: "uncommitted work in its worktree here"
+q.held_here = lambda repo, branch, **kw: "uncommitted work in its worktree here"
 f = q.free_fields(e, "/nonexistent", "laptop", 5, "fleet:k")
 out.append("%s/%s" % (f.get("host"), f.get("pinned_why")))
 f = q.free_fields(e, "/nonexistent", "buildbox", 5, "fleet:k")
 out.append("%s" % ("host" in f))
-def broke(repo, branch):
+def broke(repo, branch, **kw):
     raise ValueError("a test")
 q.held_here = broke
 f = q.free_fields(dict(e, prefer="laptop"), "/nonexistent", "laptop", 5, "fleet:k")

@@ -10240,7 +10240,7 @@ def lander_put(e):
     return r.returncode, lines[-1] if lines else "exit %d" % r.returncode, None
 
 
-def land_meta(s, k, e, meta, h, said):
+def land_meta(s, k, e, meta, h, said, evidence=False):
     """(META, a landing spec's `meta`, with what a finish's put from host H judges and autofinish-run leaves to it, None),
     or (None, why it is refused here). As cmd_enqueue: work this worktree holds that origin lacks, or answers waiting in
     it, pin the landing here, or refuse it where this host may not take one (held_here, S12: the tree may have changed
@@ -10249,17 +10249,18 @@ def land_meta(s, k, e, meta, h, said):
     is better than the build's rank. SAID takes the reroute's event, for the caller to log once its write holds
     (reroute_said). Refused as there too where no host may take it by the config (its berths, main's check-needs), so it
     stays a built park that says why. A pin of autofinish-run's own (the landing ladder's) is typed, as its put writes
-    it: untyped it would read as work held here, which the next sweep clears."""
+    it: untyped it would read as work held here, which the next sweep clears. A landing that names its EVIDENCE carries
+    none of those: the pin beside its name is work held here, and stays a held one, which a sweep lifts with its reason."""
     meta, scope = dict(_as_dict(meta)), s.scope if isinstance(s, Scope) else None
     repo, branch, qid = str(repo_path(e.get("repo") or "/nonexistent")), e.get("branch") or "", "%s:%s" % (s.name, k)
-    if meta.get("host") and meta.get("pinned_why") and not meta.get("pin_kind"):
+    if meta.get("host") and meta.get("pinned_why") and not meta.get("pin_kind") and not evidence:
         meta.update(pin_kind="typed", pin_why=meta["pinned_why"], pinned_why="")
     # the landing's own login, never the build's (landing_bad), which without its args would read as a hard need
     probe = dict(e, kind=FINISH, needs=sorted({FINISH_NEED, KEEP_NEED}), args=[], env={}, host="",
                  account=str(meta.get("account") or ""), account_why="")
     if not meta.get("host"):
         try:
-            need = held_here(repo, branch)
+            need = held_here(repo, branch, evidence=evidence)
         except Exception as x:   # noqa: BLE001  # cq: broad-except as the put's: a scope's own berths wait, the fleet's go on
             need = "its worktree here could not be judged" if scope else None
             event("held-here-unread", key=qid, host=h, why="%s: %s" % (type(x).__name__, x))
@@ -10347,7 +10348,7 @@ def land_put_step(s, k, e, h, t, ctx=None):
         rc, why, spec = lander_put(e)
         meta, said = None, []
         if spec:
-            meta, why = land_meta(s, k, e, spec.get("meta"), h, said)
+            meta, why = land_meta(s, k, e, spec.get("meta"), h, said, bool(_as_dict(spec.get("finish")).get("evidence")))
         if meta is not None:
             op, why = land_op(k, e, dict(cond, land_put=mark), dict(spec, meta=meta), h, now())
             if op:
@@ -21820,7 +21821,7 @@ def cmd_enqueue(a, ctx):
         # run's end judges it, later and fresher (free_fields)
         need_unread = False
         try:
-            need = held_here(repo, a.branch)
+            need = held_here(repo, a.branch, evidence=names_evidence(e))
         except Exception as x:
             need_unread = scoped
             need = "its worktree here could not be judged" if scoped else None
@@ -25754,7 +25755,8 @@ def _sweep(a, ctx, vendor_rescued=()):
                 # A relayed entry's too (ask-resume-road S1): its RELAYED end pinned it here for work origin lacked,
                 # and the resumed run must not wait on a pin that work's push has spent
                 try:
-                    need = held_here(str(repo_path(e.get("repo") or "/nonexistent")), e.get("branch") or "")
+                    need = held_here(str(repo_path(e.get("repo") or "/nonexistent")), e.get("branch") or "",
+                                     evidence=names_evidence(e))
                 except Exception as x:
                     need = e.get("pinned_why")
                     event("held-here-unread", key=qid, host=h, why="%s: %s" % (type(x).__name__, x))
@@ -30839,7 +30841,8 @@ def free_fields(e, repo, h, t, qid, said=None):
     held = bool(e.get("host") and e["host"].lower() == h.lower() and e.get("pinned_why") and not e.get("pin_kind"))
     broke = False
     try:
-        need = None if (e.get("host") and not held) else held_here(repo, e.get("branch") or "")
+        need = None if (e.get("host") and not held) else held_here(
+            repo, e.get("branch") or "", evidence=names_evidence(e))
     except Exception as x:   # a judge that broke frees the branch, said, never a stuck running_on; a held pin stays
         need, broke = None, True
         event("held-here-unread", key=qid, host=h, why="%s: %s" % (type(x).__name__, x))
@@ -31052,11 +31055,18 @@ def worktrees_of(repo):
     return trees
 
 
-def held_here(repo, branch, prepared_only=False, quiet=False):
+def names_evidence(e):
+    """Whether entry E is a finish whose rights name the intent commit its prepared build's evidence is in: held_here's
+    EVIDENCE, read from the entry at each judgement and kept nowhere else (finish-evidence-redo R13)."""
+    return e.get("kind") == FINISH and bool(_as_dict(e.get("finish")).get("evidence"))
+
+
+def held_here(repo, branch, prepared_only=False, quiet=False, evidence=False):
     """Why the next step of BRANCH needs this host's copy of it (S12), or None: commits current origin lacks, uncommitted
     work, answers waiting in any worktree's pending-answers file or retained batches (their branch fields survive a
     checkout switch), a brief only its preparation receipt restores (prepared_here; PREPARED_ONLY: that and the answers
-    alone), or origin unanswered. A local tip diverged from origin's is `diverged work:` (both tips and a count), which
+    alone; EVIDENCE, for a finish that names its commit: never that, any host installs it), or origin unanswered. A local
+    tip diverged from origin's is `diverged work:` (both tips and a count), which
     holds every automatic start for a person and files a redacted queue-diverged card (not under QUIET, a caller that
     holds nothing). No clone or local branch: None. A read past the local tip that fails holds (unread_hold); an earlier
     one raises, and the callers keep a held pin rather than read "nothing held"."""
@@ -31094,7 +31104,7 @@ def held_here(repo, branch, prepared_only=False, quiet=False):
     checked_out = bool(wt and Path(wt).is_dir())
     if checked_out:
         prep = None
-        if wt in claudes:
+        if wt in claudes and not evidence:
             try:
                 prep = prepared_here(claudes[wt], wt, branch)
             except RuntimeError:
@@ -33035,7 +33045,7 @@ def migrate_local(h=None):
                             # what this host's worktree holds that origin lacks pins the step here, as enqueue's put judges it
                             try:
                                 repo = str(repo_path(new.get("repo") or "/nonexistent"))
-                                need = held_here(repo, new.get("branch") or "")
+                                need = held_here(repo, new.get("branch") or "", evidence=names_evidence(new))
                                 if not need and new.get("kind") == FINISH and not origin_holds(
                                         repo, new.get("branch") or "", new.get("tip") or "", origin_tip(repo, new.get("branch") or "")):
                                     need = "origin lacks its tip yet"
