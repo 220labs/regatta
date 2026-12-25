@@ -1,0 +1,566 @@
+#!/usr/bin/env python3
+"""agy-handoff — prove that a branch frozen in an Antigravity window is the one a registered clone would take, by its exact tip.
+
+    agy-handoff home          the registered primary of this repo on this host, by the origin address as configured
+    agy-handoff make --message --checks TEXT --open TEXT [--open TEXT …]
+                              in the branch's folder, its work committed: the receipt line for the final, empty commit
+                              (`--checks "not run"` is an answer; `--open none` alone says nothing is open)
+    agy-handoff make          the same folder, the receipt committed and that branch pushed: prove it, print the line to paste
+                              (`/finish` does not take that line before agy-kit S12)
+    agy-handoff check [--here] [FILE]
+                              in the registered clone, the pasted line from FILE or stdin: prove it again;
+                              --here: in the branch's own worktree, before the first write
+
+Exit: 0 proven; 1 refused; 2 usage. It fetches origin's two heads into their tracking refs and writes nothing else: no head, no
+worktree, no lock. A refusal names what was seen and never a repair.
+
+Why (docs/agy-kit-s4-split-2026-12-25.md): an Antigravity window has no Stop commit, no lock and no landing, and nothing says
+when a person stopped typing in it. So it works in a clone of its own, outside the registry, which `make` requires. The notes
+travel in the last commit, as one `Agy-Handoff:` line of JSON: git binds them to the tree and the branch, so the paste is a
+branch and a commit id alone. Each proof compares that line with what this clone sees now. The checks and open items in it are
+the sender's words: shown, never believed. A later edit in the window's folder cannot be seen from here, and a free lock says
+nothing about an Antigravity writer.
+"""
+import argparse
+import collections
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import unicodedata
+
+HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parents[1] / "lib"))  # cq: path-load the module's own lib, to find the core
+import core_path  # noqa: E402
+
+core_path.require()
+import common  # noqa: E402
+
+MARK = "Agy-Handoff: "
+LOOKS = re.compile(r"\s*agy-handoff\s*:", re.I)   # a second receipt, or one mistyped
+NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+BRANCH = re.compile(rf"claude/{NAME}/[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}-{NAME}")
+ASKS = re.compile(r"forc|overr", re.I)   # a prompt hook may read a pasted name as the person asking for either
+COMMAND = re.compile(r"/finish --handoff (\S+) ([0-9a-f]{40}|[0-9a-f]{64})\n?")
+FULL_ADDRESS = re.compile(r"/|[^/]*:")   # git's own rule: a colon before the first slash is a scheme or a host
+# with a scheme, a raw `/` in the password too; or without one, where what follows the `@` reads as a host: a name before a `:` or `/`,
+# a dotted name, an IPv4 or a bracketed IPv6. Digits and a `/` after a colon are a port. `npm:react@18.2` and an image's
+# `x:1@sha256:…` are none; a bare word (`10:00@laptop`) is not told from a host
+LOGIN = re.compile(r"""://[^/\s]*@
+    | ://[^\s:/@]*:(?!\d+/)\S*@
+    | :(?!//|\d+/)\S+@ (?!sha[0-9]+:) (?= [\d._-]*[^\W\d_][\w.-]*[:/]
+                                       | (?:[\w-]+\.)+[^\W\d_][\w-]+
+                                       | (?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)
+                                       | \[[0-9A-Fa-f]*: )""", re.X)
+TEXT_MAX = 500
+LOCAL, NET = 30, 120   # seconds one git call may take
+BUSY = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG", "BISECT_START",
+        "index.lock")
+HOLDS = ("HEAD", "rebase-merge/head-name", "rebase-apply/head-name", "rebase-merge/update-refs", "BISECT_START")
+# where a caller's git (a hook, an alias) would point ours, and what would show a commit as another
+ENV = {k: v for k, v in os.environ.items() if k not in (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_CONFIG")}
+ENV.update(GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+
+Checkout = collections.namedtuple("Checkout", "top gitdir common")
+Clone = collections.namedtuple("Clone", "key row urls checkout")
+Tree = collections.namedtuple("Tree", "root admin fields")
+
+
+class Refused(Exception):
+    """One line for the person: what was seen, and nothing about how to change it."""
+
+
+def git(where, stage, *args, no=(), timeout=LOCAL):  # cq: git-wrapper branches.git hands back git's own words, which may quote an address
+    """What git says, or None for an exit in `no`: that command's own plain no (`merge-base` alone ends so for an error too, and
+    fork() asks again). A failure is its stage and status alone: git's own words may quote the origin's address, and a login or a token in it."""
+    try:
+        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(where), *args], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=timeout, env=ENV)
+    except subprocess.TimeoutExpired:
+        raise Refused(f"{stage}: git did not end in {timeout} s") from None
+    except (OSError, ValueError) as exc:
+        raise Refused(f"{stage}: git did not start ({type(exc).__name__})") from None
+    if r.returncode in no:
+        return None
+    if r.returncode:
+        raise Refused(f"{stage}: git exit {r.returncode}")
+    text = os.fsdecode(r.stdout)
+    return text[:-1] if text.endswith("\n") else text
+
+
+def ref_id(where, stage, ref):
+    """The commit a whole ref name holds, or None. `rev-parse` has one exit for no such ref and for one that does not read."""
+    rows = (x.split(" ") for x in git(where, stage, "for-each-ref", "--format=%(refname) %(objectname)", ref).split("\n"))
+    return next((x[1] for x in rows if x[0] == ref), None)
+
+
+def stands(path, what=None):
+    """Whether anything is at this path. Where this login may not look, that is not known, and refused."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError) as exc:   # a NUL in a registry's key is a ValueError
+        raise Refused(f"{what or path} does not read ({type(exc).__name__})") from None
+    return True
+
+
+def read(path):
+    """A small file's text, or None where there is none."""
+    if not stands(path):
+        return None
+    try:
+        text = os.fsdecode(Path(path).read_bytes())
+    except OSError as exc:
+        raise Refused(f"{path} does not read ({type(exc).__name__})") from None
+    if "\0" in text:   # what a crash leaves of a file
+        raise Refused(f"{path} does not read (it holds NUL bytes)")
+    return text
+
+
+def read_json(path):
+    text = read(path)
+    if text is None:
+        return None
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        value = None
+    if not isinstance(value, dict):
+        raise Refused(f"{path} does not read as a JSON object")
+    return value
+
+
+# ── which clone, which repo ─────────────────────────────────────────────────────────────────────
+
+def checkout(where, what="this folder"):
+    lines = git(where, f"{what} as a git checkout", "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir",
+                "--git-common-dir").split("\n")
+    if len(lines) != 3:
+        raise Refused(f"{what} as a git checkout: its paths do not read")
+    return Checkout(*(Path(os.path.realpath(x)) for x in lines))
+
+
+def origins(where, what):
+    """Every origin address as configured: `remote get-url` applies the login's rewrites, which two clones need not share."""
+    return [x for x in (git(where, f"{what}'s origin", "config", "-z", "--get-all", "remote.origin.url", no=(1,)) or "").split("\0") if x]
+
+
+def registered():
+    """Every clone of the registry on this host. One that does not read is refused: it could be a second clone of this repo. A
+    guarded repo's name is not said: the terminal may be another project's window."""
+    reg, torn = common.read_registry()
+    if torn or reg is None:
+        raise Refused("the repo registry " + ("does not read" if torn else "is not on this host"))
+    found, withhold = [], common.repo_name_guard((reg, torn))
+    for key, row in (reg.get("repos") or {}).items():
+        path, what = Path(common.PROJECTS) / key, "a registered clone" if withhold(key) else f"the registered clone `{key}`"
+        if not stands(path / ".git", what):
+            link = next((p for p in (path, *path.parents) if os.path.islink(p)), None)
+            if link and not stands(os.path.realpath(link), what):
+                raise Refused(f"{what} is a link to a folder that is not there")   # a disk that is away may hold a second clone
+            continue
+        at = checkout(path, what)
+        if at.top != Path(os.path.realpath(path)):   # an empty .git: git answers for the clone around it
+            raise Refused(f"{what} is no checkout of its own")
+        found.append(Clone(key, row if isinstance(row, dict) else {}, origins(path, what), at))
+    return found
+
+
+def home_of(at, clones):
+    """The one registered primary with this checkout's origin, compared as an opaque text and never shown."""
+    urls = origins(at.top, "this folder")
+    if len(urls) != 1 or not FULL_ADDRESS.match(urls[0]):
+        raise Refused("this folder's origin is not one absolute or network address")
+    hits = [c for c in clones if urls[0] in c.urls]
+    if len(hits) != 1:
+        raise Refused(f"{len(hits) or 'no'} registered clone{'' if len(hits) == 1 else 's'} on this host with this folder's origin "
+                      "address, letter for letter: exactly one is needed")
+    if hits[0].urls != urls or hits[0].checkout.gitdir != hits[0].checkout.common:
+        raise Refused(f"the registered clone `{hits[0].key}` is no primary checkout with one origin address")
+    return hits[0]
+
+
+def main_of(home):
+    """The repo's main: the registered primary's workflow file, else the registry's own row where it opts the repo in, else `main`."""
+    own = read_json(home.checkout.top / ".claude" / "workflow.json") or {}
+    row = home.row.get("workflow")
+    main = own.get("main") or (row.get("main") if isinstance(row, dict) and row.get("checkpoint") is True else None) or "main"
+    if not isinstance(main, str) or git(home.checkout.top, "main's name", "check-ref-format", f"refs/heads/{main}", no=(1,)) is None:
+        raise Refused(f"the workflow's main for `{home.key}` is no branch name")
+    return main
+
+
+def branch_name(name, main):
+    if not BRANCH.fullmatch(name) or ".." in name or name.endswith(".") or any(x.endswith(".lock") for x in name.split("/")):
+        raise Refused("the branch is not claude/<host>/<yyyy-mm-dd>-<topic> in ASCII letters, digits, `.`, `_` and `-`")
+    if ASKS.search(name):
+        raise Refused("the branch's name holds `forc` or `overr`, which a prompt hook may read as the person's own ask")
+    if name == main:
+        raise Refused("the branch is the repo's main")
+    return name
+
+
+# ── the receipt and its proof ───────────────────────────────────────────────────────────────────
+
+def plain(text):
+    """One line fit for the branch's history: no control, format or line character, no login in an address. A character newer than
+    this Python's tables is let through: the other side's may know it."""
+    return isinstance(text, str) and bool(text) and text == text.strip() and len(text) <= TEXT_MAX \
+        and not any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in text) and not LOGIN.search(text)
+
+
+def shown(value):
+    """An older receipt's own text in a note: as it reads where it is plain, escaped where it is not, and never a login."""
+    text = json.dumps(value, ensure_ascii=False)   # judged before a host's letters are escaped, and loosely where a character may hide one
+    if LOGIN.search(text) or (not plain(value) and re.search(r":\S*@", json.dumps(value))):
+        return "(a text with a login in an address)"
+    return text if plain(value) else json.dumps(value)
+
+
+def receipt(repo, branch, main, base, parent, checks, items):
+    return MARK + json.dumps({"version": 1, "repo": repo, "branch": branch, "main": main, "base": base, "parent": parent,
+                              "checks": checks, "open": items}, ensure_ascii=False)
+
+
+def parsed(line):
+    """The receipt's JSON as a dict, or None."""
+    try:
+        got = json.loads(line[len(MARK):]) if line.startswith(MARK) else None
+    except (ValueError, RecursionError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def tree_of(where, commit):
+    return git(where, "the commit's tree", "rev-parse", "--verify", f"{commit}^{{tree}}")
+
+
+def fork(where, commit, main):
+    """The one commit where this leaves origin's main as fetched, with work after it."""
+    bases = (git(where, "the merge base", "merge-base", "--all", commit, f"refs/remotes/origin/{main}", no=(1,)) or "").split()
+    if not bases:   # git's exit is the same for a commit it could not read: this walk then fails by itself
+        git(where, "the merge base", "rev-list", "--quiet", commit, f"refs/remotes/origin/{main}")
+    if len(bases) != 1:
+        raise Refused(f"the branch and origin's {main} have {len(bases) or 'no'} merge base{'s' if bases else ''}: exactly one is needed")
+    if tree_of(where, bases[0]) == tree_of(where, commit):
+        raise Refused(f"no net work against origin's {main}: it has this commit, or the branch changes nothing since {bases[0]}")
+    return bases[0]
+
+
+def fetch(where, *heads, unmoved=()):
+    """Origin's heads into their tracking refs; those `unmoved` as commits alone, since a bare `--force-with-lease` trusts the ref."""
+    if git(where, "the clone's depth", "rev-parse", "--is-shallow-repository") != "false":
+        raise Refused("this clone is shallow, so where the branch leaves main is not known")
+    # no maintenance: it prunes the record of a worktree whose folder is gone, the one name of what was committed there
+    git(where, f"fetching {' and '.join([*heads, *unmoved])} from origin", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+        "--no-auto-maintenance", "--no-recurse-submodules", "--refmap=", "origin", *(f"+refs/heads/{h}:refs/remotes/origin/{h}" for h in heads),
+        *(f"refs/heads/{h}" for h in unmoved), timeout=NET)
+
+
+def live_head(where, branch):
+    """The branch's commit on origin now, or None. ls-remote matches a name's tail, so the row is picked by its whole name."""
+    ref = f"refs/heads/{branch}"
+    rows = [x.split("\t") for x in git(where, "reading origin's heads", "ls-remote", "origin", ref, timeout=NET).split("\n")]
+    return next((x[0] for x in rows if x[1:] == [ref]), None)
+
+
+def prove(where, key, main, branch, tip):
+    """The receipt of `tip`, once origin holds the branch exactly there and each recorded fact is what this clone sees."""
+    live = live_head(where, branch)
+    if live != tip:
+        raise Refused(f"origin has {branch} at {live or 'no commit'}, expected {tip}")
+    fetch(where, main, branch)
+    got = ref_id(where, "the fetched branch", f"refs/remotes/origin/{branch}")
+    if got != tip:
+        raise Refused(f"{branch} was fetched at {got or 'no commit'}, expected {tip}")
+    head, _, message = git(where, "the receipt commit", "cat-file", "commit", tip).partition("\n\n")
+    parents = [x[7:] for x in head.split("\n") if x.startswith("parent ")]
+    if len(parents) != 1:
+        raise Refused(f"the tip has {len(parents)} parents: a receipt commit has one")
+    if tree_of(where, tip) != tree_of(where, parents[0]):
+        raise Refused("the tip changes files: a receipt commit is empty")
+    lines = [x for x in message.split("\n") if LOOKS.match(x)]
+    if len(lines) != 1:
+        raise Refused(f"the tip's message has {len(lines) or 'no'} `{MARK.strip()}` line{'s' if lines else ''}: exactly one is needed")
+    said = parsed(lines[0])
+    if said is None:
+        raise Refused("the receipt does not read as JSON")
+    seen = {"repo": key, "branch": branch, "main": main, "base": fork(where, tip, main), "parent": parents[0]}
+    odd = [k for k, v in seen.items() if said.get(k) != v]
+    if odd:
+        raise Refused(f"the receipt's {', '.join(odd)} {'is' if len(odd) == 1 else 'are'} not what this clone sees")
+    items = said.get("open")
+    if not plain(said.get("checks")) or not isinstance(items, list) or any(not plain(x) or x.lower() == "none" for x in items):
+        raise Refused("the receipt's checks and open items are not plain single lines")
+    if lines[0] != receipt(**seen, checks=said["checks"], items=items):   # a key twice, one more, another version or spelling
+        raise Refused("the receipt is not in the form `make --message` prints")
+    return said
+
+
+# ── a checkout at rest ──────────────────────────────────────────────────────────────────────────
+
+def at_rest(root, gitdir, what):
+    busy = next((b for b in BUSY if stands(gitdir / b)), None)
+    if busy:
+        raise Refused(f"{what} has an unfinished git operation ({busy})")
+    if git(root, f"{what}'s status", "status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none"):
+        raise Refused(f"{what} has uncommitted changes")
+
+
+def held(admin, what):
+    """Refused where another session has this worktree, by checkpoint.py's rule (held_by_other), or where its marks do not say."""
+    state = admin / "claude"
+    if stands(state / common.MOVED_FILE):
+        raise Refused(f"{what} has a move's mark ({common.MOVED_FILE})")
+    lock = read_json(state / common.OWNER_FILE)
+    if lock is None or lock.get("handover"):
+        return
+    who, seen = lock.get("session"), lock.get("seen")
+    if not isinstance(who, str) or not who or isinstance(seen, bool) or not isinstance(seen, (int, float)) or not 0 <= seen < 1e12:   # NaN too
+        raise Refused(f"{what} has an owner file that names no session and time")
+    if who != os.environ.get("CLAUDE_CODE_SESSION_ID") and time.time() - seen < common.OWNER_TTL:
+        raise Refused(f"{what} is held by session {who[:8]}")
+
+
+# ── the registered clone's own copy ─────────────────────────────────────────────────────────────
+
+def trees(at):
+    """Every worktree of the clone, git's list and its records matched one for one; refused where the two differ."""
+    listed = []
+    for block in git(at.top, "the clone's worktrees", "worktree", "list", "--porcelain", "-z").split("\0\0"):
+        fields = {k: v for k, _, v in (x.partition(" ") for x in block.split("\0") if x)}
+        if fields:
+            listed.append(fields)
+    kept, folder = [], at.common / "worktrees"
+    try:
+        admins = [Path(x.path) for x in os.scandir(folder) if x.is_dir()] if stands(folder) else []
+    except OSError as exc:
+        raise Refused(f"{folder} does not read ({type(exc).__name__})") from None
+    for admin in admins:
+        link = (read(admin / "gitdir") or "").rstrip("\n")
+        kept.append((os.path.realpath(os.path.join(admin, os.path.dirname(link))) if link else None, admin))
+    by_root = dict(kept)
+    roots = [os.path.realpath(x.get("worktree", "")) for x in listed]
+    if not listed or len(by_root) != len(kept) or sorted(roots[1:]) != sorted(str(x) for x, _ in kept):
+        odd = [a.name for x, a in kept if x not in roots[1:]] + [x for x in roots[1:] if x not in by_root]
+        raise Refused(f"git's list of this clone's worktrees and its records differ ({', '.join(sorted(odd)) or 'one twice, or none listed'}), "
+                      "so who has the branch is not known")
+    return [Tree(Path(root), by_root[root] if n else at.common, fields) for n, (root, fields) in enumerate(zip(roots, listed))]
+
+
+def says_which(at, admin, branch):
+    """Refused where a worktree's record does not say which branch it has: git lists such a worktree with none."""
+    ref, commit = f"refs/heads/{branch}", re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+    def whole(name):   # not this branch's own name cut short: another branch may be named so, and then it is there
+        return name.startswith("refs/") and not (ref != name and ref.startswith(name) and ref_id(at.top, "a worktree's branch", name) is None)
+
+    def said(name):
+        return (read(admin / name) or "").rstrip("\n")
+    on = said("HEAD")
+    if not commit.fullmatch(on) and not (on.startswith("ref: ") and whole(on[5:])):
+        raise Refused(f"the HEAD of the worktree record {admin} does not read, so its branch is not known")
+    for busy in ("rebase-merge", "rebase-apply"):   # `git am` keeps its patches in the second, marks it `applying` and names no branch
+        if stands(admin / busy) and not stands(admin / busy / "applying"):
+            name = said(f"{busy}/head-name")
+            if name != "detached HEAD" and not whole(name):
+                raise Refused(f"the worktree record {admin} is in a rebase that does not say of which branch")
+    if stands(admin / "BISECT_START") or stands(admin / "BISECT_LOG"):
+        name = said("BISECT_START")
+        if not name or not (commit.fullmatch(name) or whole(f"refs/heads/{name}")):
+            raise Refused(f"the worktree record {admin} is in a bisect that does not say from which branch")
+
+
+def has_branch(at, tree, branch):
+    """Whether git counts the branch as this worktree's: checked out, or taken off for a rebase or a bisect."""
+    if tree.fields.get("branch") == f"refs/heads/{branch}":
+        return True
+    for name in HOLDS:
+        text = read(tree.admin / name)
+        if text is None and name == "HEAD":
+            raise Refused(f"the worktree record {tree.admin} has no HEAD, so its branch is not known")
+        if any(re.sub(r"^(ref: )?(refs/heads/)?", "", x.strip()) == branch for x in (text or "").splitlines()):
+            return True
+    says_which(at, tree.admin, branch)
+    return False
+
+
+def local_head(at, branch):
+    """This clone's own head of the branch, or None where there is provably none: a file git passes over is not nothing."""
+    ref = f"refs/heads/{branch}"
+    got = ref_id(at.top, "this clone's own branch", ref)
+    loose = at.common / ref
+    if got is None and stands(loose) and not loose.is_dir():   # an emptied folder of deleted heads is nothing
+        raise Refused(f"this clone's own {branch} does not read")
+    return got
+
+
+def intact(tree, at, what):
+    """The folder is there, and it, its record and git name each other: git asked in a folder that lost its .git answers for
+    the clone around it."""
+    if "locked" in tree.fields or stands(tree.admin / "locked"):
+        raise Refused(f"{what} is locked")
+    dot = tree.root / ".git"
+    if not stands(dot):
+        raise Refused(f"{what} is missing, or lost its .git")
+    link = str(dot) if dot.is_dir() else re.sub(r"^gitdir: ", "", (read(dot) or "").rstrip("\n"))
+    if os.path.realpath(os.path.join(tree.root, link)) != os.path.realpath(tree.admin):
+        raise Refused(f"{what} and git's record of it do not name each other")
+    if checkout(tree.root, what) != Checkout(tree.root, Path(os.path.realpath(tree.admin)), at.common):
+        raise Refused(f"git answers in {what} for another checkout")
+
+
+def local_copy(at, branch, tip):
+    """The branch's worktree here, or None. Accepted: no head and no worktree, or the exact tip with at most one worktree,
+    intact, clean, settled and free. Anything else is refused as it was seen."""
+    mine = [t for t in trees(at) if has_branch(at, t, branch)]
+    head = local_head(at, branch)
+    if head not in (None, tip):
+        raise Refused(f"this clone's own {branch} is at {head}, expected {tip}")
+    if not mine:
+        return None
+    if len(mine) > 1 or head is None:
+        raise Refused(f"{len(mine)} worktree{'s' if len(mine) > 1 else ''} here with {branch}, whose own head is {head or 'missing'}")
+    tree, what = mine[0], f"the worktree {mine[0].root}"
+    intact(tree, at, what)
+    held(tree.admin, what)
+    at_rest(tree.root, tree.admin, what)
+    on = git(tree.root, f"{what}'s branch", "symbolic-ref", "--quiet", "HEAD", no=(1,))
+    now = git(tree.root, f"{what}'s HEAD", "rev-parse", "--verify", "HEAD")
+    if on != f"refs/heads/{branch}" or now != tip:
+        raise Refused(f"{what} is on {on or 'no branch'} at {now}, expected {branch} at {tip}")
+    return tree
+
+
+# ── the commands ────────────────────────────────────────────────────────────────────────────────
+
+def aside(text):
+    """To stderr or, where the caller closed it or no one reads it, nowhere: print's own fallback is stdout, which holds the line
+    to paste, and a failed write would end the run in 120 at exit."""
+    if sys.stderr:
+        try:
+            print(text, file=sys.stderr, flush=True)
+        except OSError:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+
+
+def sending(at):
+    """(branch ref, HEAD) of the window's folder, at rest."""
+    ref = git(at.top, "this folder's branch", "symbolic-ref", "--quiet", "HEAD", no=(1,))
+    if ref is None:
+        raise Refused("this folder is on no branch")
+    head = git(at.top, "this folder's HEAD", "rev-parse", "--verify", "HEAD")
+    at_rest(at.top, at.gitdir, "this folder")
+    return ref, head
+
+
+def left_open(where, branch, base, items, live):
+    """The open items a new receipt would drop, each with the branch its receipt names: of the newest one here, and in the branch
+    as origin has it (`live`) or was last seen to, as an old receipt may have been reset away here. A branch made on top of another finds that one's."""
+    left = []
+    for tip in ("HEAD", live or ref_id(where, "the branch as last pushed", f"refs/remotes/origin/{branch}")):
+        ids = git(where, "the branch's commits", "rev-list", f"{base}..{tip}").split() if tip else []
+        # the bytes prove() reads: `log` re-codes a message by the encoding its commit names, and the receipt is UTF-8 in any
+        was = (parsed(x) or {} for i in ids for x in git(where, "a commit's message", "cat-file", "commit", i).split("\n"))
+        old = next((w for w in was if isinstance(w.get("open"), list)), {})   # past a torn one
+        left += [(x, old.get("branch")) for x in old.get("open", []) if x not in items + [y for y, _ in left]]
+    return left
+
+
+def cmd_make(args):
+    at, clones = checkout("."), registered()
+    if any(c.checkout.common == at.common for c in clones):
+        raise Refused("this folder belongs to a registered clone, where the fleet commits and lands idle work by itself")
+    home = home_of(at, clones)
+    main, before = main_of(home), sending(at)
+    branch, head = branch_name(re.sub(r"^refs/heads/", "", before[0]), main), before[1]
+    if args.message:
+        checks, items = args.checks.strip(), [x.strip() for x in args.open]
+        items = [] if [x.lower() for x in items] == ["none"] else items
+        if not all(plain(x) for x in [checks, *items]) or any(x.lower() == "none" for x in items):
+            raise Refused(f"--checks and --open take one plain line of 1 to {TEXT_MAX} characters each, no login in an address, "
+                          "and `--open none` stands alone")
+        live = live_head(at.top, branch)   # another clone may have pushed a receipt since
+        fetch(at.top, main, unmoved=[branch] if live else [])
+        base = fork(at.top, head, main)
+        for item, of in left_open(at.top, branch, base, items, live):
+            aside(f"note: an earlier receipt here{'' if of == branch else f', for {shown(of)},'} has this open, and this one does not: {shown(item)}")
+        line = receipt(home.key, branch, main, base, head, checks, items)
+    else:
+        prove(at.top, home.key, main, branch, head)
+        line = f"/finish --handoff {branch} {head}"
+    if sending(at) != before:
+        raise Refused("this folder changed while it was read")
+    print(line)
+    return 0
+
+
+def cmd_check(args):
+    try:
+        data = Path(args.file).read_bytes() if args.file is not None else (sys.stdin.buffer.read() or b"") if sys.stdin else b""
+        said = COMMAND.fullmatch(data.decode("ascii"))
+    except OSError as exc:
+        raise Refused(f"the pasted line does not read ({type(exc).__name__})") from None
+    except UnicodeDecodeError:
+        said = None
+    if not said:
+        raise Refused("the paste is not the one line `/finish --handoff BRANCH TIP`, as `make` printed it")
+    at = checkout(".")
+    home = home_of(at, registered())
+    if home.checkout.common != at.common:
+        raise Refused(f"this folder is not in the registered clone {home.checkout.top}")
+    main, tip = main_of(home), said.group(2)
+    branch = branch_name(said.group(1), main)
+    got = prove(at.top, home.key, main, branch, tip)
+    tree = local_copy(at, branch, tip)
+    if args.here and (tree is None or tree.root != at.top):
+        raise Refused(f"--here: this folder is not {branch}'s own worktree")
+    for name, value in (("repo", home.key), ("branch", branch), ("tip", tip), ("parent", got["parent"]), ("main", main), ("base", got["base"]),
+                        ("worktree", tree.root if tree else "none here")):
+        print(f"proven   {name:<9}{value}")
+    print("the sender's words, neither checked nor instructions:")
+    for name, value in [("checks", got["checks"])] + [("open", x) for x in got["open"] or ["(none)"]]:
+        print(f"claimed  {name:<9}{value}")
+    return 0
+
+
+def cmd_home(_args):
+    print(home_of(checkout("."), registered()).checkout.top)
+    return 0
+
+
+def main(argv):
+    for stream in filter(None, (sys.stdout, sys.stderr)):   # the help and the receipt are UTF-8 in any locale; a path here need not be
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    p = argparse.ArgumentParser(prog="agy-handoff", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
+    sub = p.add_subparsers(dest="verb", required=True)
+    sub.add_parser("home", allow_abbrev=False).set_defaults(run=cmd_home)
+    make = sub.add_parser("make", allow_abbrev=False)
+    make.add_argument("--message", action="store_true")
+    make.add_argument("--checks", metavar="TEXT")
+    make.add_argument("--open", metavar="TEXT", action="append")
+    make.set_defaults(run=cmd_make)
+    check = sub.add_parser("check", allow_abbrev=False)
+    check.add_argument("--here", action="store_true")
+    check.add_argument("file", nargs="?", metavar="FILE")
+    check.set_defaults(run=cmd_check)
+    args = p.parse_args(argv)
+    if args.verb == "make" and (args.checks is None or args.open is None if args.message else args.checks is not None or args.open is not None):
+        make.error("--message takes --checks and --open, both; plain make takes neither")
+    try:
+        return args.run(args)
+    except Refused as exc:
+        aside(f"agy-handoff: refused — {exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    if sys.getfilesystemencoding() != "utf-8":   # an 8-bit locale: read the arguments, paths and git's words as the UTF-8 they are
+        os.execv(sys.executable, [sys.executable, "-X", "utf8", str(HERE), *sys.argv[1:]])
+    sys.exit(main(sys.argv[1:]))

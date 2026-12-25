@@ -8,6 +8,12 @@
   stays accepted once a review loop ends there and takes the mark off that receipt.
 - node-scratch-tidy-redo S7 (2026-12-25): the reviewers' shared body keeps scratch work in the session's scratch folder,
   never under a name of its own in the temp root, and has a reviewer remove its clones before its final message.
+- `bin/agy-handoff` (agy-kit S4, 2026-12-25): a branch frozen in an Antigravity window is proven by its exact tip. The notes (repo,
+  branch, main, base, checks, open items) travel in the last, empty commit as one `Agy-Handoff:` line; `make --message` prints that
+  line, `make` proves the pushed branch and prints `/finish --handoff BRANCH TIP`, `check` and `check --here` prove it again in the
+  registered clone, and `home` names that clone. Any other local tip, a dirty, busy, locked, held or damaged worktree, or a
+  record that does not read stops it, and nothing is repaired. `/finish` does not take the line yet: that is S12.
+  Cases in `tests/test_agy_handoff.py`, sync's 2 h and autofinish's 40 min windows among them.
 - `scopes check` fails on an address in a guard list (`regatta/guarded`, the registry's `guarded`), which fences no
   contents (bar a clone's under that very path, for `github.com/…` with no scheme) and may hide every repo name on the host. It gives the line's place, never its text, and asks for the registry
   key. A path that names no registry key is a note (names-open S14).

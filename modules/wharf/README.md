@@ -48,6 +48,7 @@ the vendor fence against that login. Another enabled row's native sign-in cannot
 | `templates/ci/` | the CircleCI part `ci-provider` writes; its Actions file is `templates/code/`'s check.yml |
 | `bin/list-merge` | git's merge driver for `TODO.md`, `CHANGELOG.md` and `.claude/rules/traps-*.md` / `docs/traps/traps-*.md` (by item: a done stands, a continuation stays under its bullet, a CHANGELOG line stays under `## Unreleased`). Traps take their own `merge=traps` driver; their uncertainty, a rewrite it cannot pair included, takes git's plain merge, never union, and a clone without the driver text-merges them; other union files use union. `install <repo>` registers the union, traps and keel drivers without replacing an owner's driver; sync.py installs them in each tended clone. The keel driver delegates plan headers to keel's Status reader, else text-merges; `--union-only` checks or installs the union and traps drivers alone, for restacking |
 | `bin/todo-md` | a repo's `TODO.md` items by id (`/todo`'s shape): `lint` (an item without an id, a duplicate, a numbered citation, a cited id `TODO.md` lacks, the `merge=union` line; `--base <ref>`: an item done there that a union merge brought back; an item a `todo-moved.json` in the repo (not ignored) says `move` filed, or such a record that does not read), `list`, `done <id>`, `migrate` from a numbered list; `route` and `file`: a confirmed defect as a quiet logbook issue where the registry's `issues` key says so (else `todo <why>`, today's road), three a review loop (`wharf/bug-file-max`, `limit`), judged before the outbox (`lib/todo_gate.py`: refuses an own-diff small class A fix-here finding with exit 5 unless `not_here` says `host <name>`, `landed` or `brief` or `wharf/fix-here` is `off`, refuses a class B the loop's `build-review*.json` calls A, labels class B `latent` and larger/non-auto/non-reversible class A `held`, and records `not_here`, own-diff class B, overflow-comment findings and exit-5 refusals in `bug-filings.jsonl`), a lost reply settled by its marker, a failed filing in the outbox (`drain`, which sends without re-judging); before a create, an open bug or 30-day `expired` close the gate row `todo.same` calls the same defect takes the finding as a `Seen again` comment (reopening and restoring its own state, clock reset; cite that bug's key, printed), and a similar one is linked from the new issue's `Related:` line; `issue [<key>]` cites one; `touched [--base REF]` lists the open bugs whose `Where:` names a file the branch changed, for `/finish`'s `Covers:` lines (issue-loop S27; reads only); `manifest` (a dry sort of every item) and `move` (its defect items filed as `imported` issues and taken out of the list, `lib/todo_import.py`) |
+| `bin/agy-handoff` | a branch frozen in an Antigravity window, proven by its exact tip in that window's clone (`make`) and in the registered one (`check`), its notes in the last commit ("From an Antigravity window") |
 | `bin/quality` | the code-quality gate in the check line: `--base <ref>\|auto` holds a change's files to its base (a diff ratchet of eleven metrics, the trap lint's 19 rules, `/bin/bash -n`, a new trap's `rule:` or `prose:`, and each `.claude/rules/traps-*.md` file's closed `paths:` frontmatter and its row in AGENTS.md's Traps index), `--whole` runs the hard rules over the tree; ruff over every Python file and shellcheck's ratchet on the change's shell files, the two binaries pinned by sum in `settings/tools.json` (`--fetch-tools <dir>` fetches them; `hooks/sync.py` at a session start); a legitimate hit takes `# cq: <rule> <reason>`, printed as WAIVER (`lib/qualitylib.py` holds the rules) |
 | `bin/tend` | `sync.py`'s worktree pass over every registered repo cloned here, after the transcript mirror (`--mirror` alone: the clock's hourly job, which `install.sh --schedule` installs), which pulls the other hosts' transcripts into the config dir for aurora's week-digest, a confidential scope's folders never copied |
 | `bin/finish-stuck-rebase` | finishes a rebase a session-end commit left stuck in a records repo, keeping both sides of the append-only files |
@@ -689,6 +690,35 @@ and a job names them directly. A runner's name stays an identity for people: no 
 A repo may use a capability of its own; the table above is wharf's vocabulary, not a closed list.
 A capability is what a job needs from the machine, never whether the machine is there: being awake
 or on the network is availability, which no label routes on (the owner, 2026-10-31).
+
+## From an Antigravity window
+
+An Antigravity window gets no checkpoint, no lock and no landing, and nothing says when a person stopped typing in it. So it
+edits in a clone of its own, outside the registry. wharf-runs' `autofinish` lands a worktree idle 40 min in registered clones
+alone; `sync.py` rescues a dirty one idle 2 h in whichever clone a Claude session starts in, so start none in the window's.
+
+1. In that clone, on `claude/<host>/<yyyy-mm-dd>-<topic>`: the work is committed and the repo's check was run.
+   `agy-handoff make --message --checks TEXT --open TEXT …` prints one `Agy-Handoff:` line. `--checks "not run"` is an answer,
+   and `--open none` alone says nothing is open. A receipt that replaces another carries its open items on: it names the ones left out.
+2. The line goes into the message of a final `git commit --allow-empty`, and that branch alone is pushed. Everyone who can
+   read the repo can read the line.
+3. `agy-handoff make` proves the pushed tip and prints `/finish --handoff BRANCH TIP`. Editing has ended: close the window.
+4. In the registered clone (`agy-handoff home` names it), `agy-handoff check` reads that line from a file or stdin, and
+   `check --here` reads it again inside the branch's worktree, before the first write.
+
+Each proof fetches origin's main and the branch and compares them with the receipt: the repo's registry key, the branch, main,
+the one merge base and the checked parent. Main may move on; a rewritten base stops it. The registered clone must hold no copy of the
+branch, or the exact tip with at most one worktree that is intact, clean, settled and free. Anything else is refused
+as it was seen, and the person decides which copy stands: the tool never says a side lacks work and never repairs one. Both
+clones need the same single origin address, letter for letter, and the registry must read whole on both hosts. A refusal never
+quotes git or an address.
+
+What it cannot see: an edit made in the window's folder after the push, work left there in `git stash`, a file git ignores or was
+told to pass over (`assume-unchanged`, `skip-worktree`), a second registered clone whose origin is spelled another way, a login
+in a note whose password starts with digits and a `/` (that reads as a port) or, without a scheme, whose host is one bare word, a
+token or a password written any other way than as a login in an address, a submodule's commit that was never pushed, a
+`/finish` under way whose session let the owner file go stale, and a writer that takes no lock. The checks and open items are
+the sender's words. `/finish` does not take the line yet (agy-kit S12), so do not paste it into a session.
 
 ## Without GitHub
 
