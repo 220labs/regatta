@@ -437,6 +437,10 @@ try:
     check(not g(os.path.join(PJ_ROOT, "open-app", ".claude", "worktrees", "notes"))
           and not g("https://github.com/pkg/errors"), "repo-name guard withheld an open worktree's topic or address")
     # a folder of a ghq layout under the projects folder: `github.com/<o>/<n>` is judged as an address and as a path
+    # (registered, as names-open S14 asks: an address no entry ties closes the policy)
+    ghq = base_reg()
+    ghq["repos"].update({"github.com/acme/foo": {}, "github.com/pkg/kit": {}})
+    write_reg(ghq)
     gfile.write_text("github.com/acme\ngithub.com/pkg/kit\n", encoding="utf-8")
     g = common.repo_name_guard()
     for blocked in ("github.com/acme/foo", "github.com/pkg/kit", "pkg/kit", "https://github.com/pkg/kit.git"):
@@ -456,6 +460,81 @@ try:
           "repo-name guard withheld an open repo's address over its host's case")
     write_reg(base_reg())
     gfile.write_text("notes\n", encoding="utf-8")
+
+    # 7c. An address in the guard list (names-open S14): tied by the `github` of an entry it hides that repo alone; one
+    # nothing ties closes the policy. Addresses with a user are in two parts: the publish gate reads an e-mail address
+    A, OWN, AT = "https://github.com/acme/zz-app", {"github": "acme/zz-app"}, "git" + "@"
+    zz, bare, kit = {"zz-app": OWN}, {"zz-app": {}}, {"kit": {}}
+    ghq_key = {"github.com/acme/zz-app": {}, "open": {}}
+    for label, line, repos, asked, hidden, closed in (
+        ("the entry gives the github", A, zz, "zz-app", True, False),
+        ("the entry gives none", A, bare, "zz-app", True, True),
+        ("it gives none, the key differs", A, kit, "kit", True, True),
+        ("unregistered, a folder of that name", A, {}, "zz-app", True, True),
+        ("unregistered, another folder name", A, {}, "copy", True, True),
+        ("an ssh alias", "ssh://" + AT + "gh-alias/acme/zz-app", zz, "zz-app", True, True),
+        ("an scp alias, the key differs", "gh:acme/zz-app", {"kit": OWN}, "kit", True, True),
+        ("another host", "https://git.example/acme/zz-app.git", kit, "kit", True, True),
+        ("a host that only ends so", "https://notgithub.com/acme/zz-app", {**kit, "m": OWN}, "kit", True, True),
+        ("github.com/ in the path", "https://git.example/github.com/acme/zz-app", {**kit, "m": OWN}, "kit", True, True),
+        ("the host in capitals", "https://GitHub.com/acme/zz-app", {**zz, "open": {}}, "open", False, False),
+        ("tied, an open sibling", A, {**zz, "open": {}}, "open", False, False),
+        ("untied, an open repo", A, {"open": {"github": "acme/open"}}, "open", True, True),
+        ("untied, another owner's repo of that name", A, {"zz-app": {"github": "other/zz-app"}}, "zz-app", True, True),
+        ("a key, no address", "zz-app", {**zz, "open": {}}, "open", False, False),
+        ("a port in the line", "https://github.com:443/acme/zz-app", zz, "zz-app", True, True),
+        ("ssh with a port", "ssh://" + AT + "github.com:22/acme/zz-app.git", zz, "zz-app", True, True),
+        ("a doubled slash", "https://github.com//acme/zz-app", zz, "zz-app", True, True),
+        ("a slash after the colon", AT + "github.com:/acme/zz-app", zz, "zz-app", True, True),
+        ("slashes at the end", A + "//", zz, "zz-app", True, True),
+        ("a port in the entry", A, {"zz-app": {"github": "https://github.com:443/acme/zz-app"}}, "zz-app", True, True),
+        ("a user, no scheme", AT + "github.com/acme/zz-app", bare, "zz-app", True, True),
+        ("www.", "www.github.com/acme/zz-app", bare, "zz-app", True, True),
+        ("no scheme, no user", "github.com/acme/zz-app", bare, "zz-app", True, True),
+        ("a ghq key, its sibling", "github.com/acme/zz-app", ghq_key, "open", False, False),
+        ("a ghq key", "github.com/acme/zz-app", ghq_key, "github.com/acme/zz-app", True, False),
+        ("a bare owner/name, the github given", "acme/zz-app", zz, "zz-app", True, False),
+        ("a bare owner/name, none given: the stated limit", "acme/zz-app", bare, "zz-app", False, False),
+        # beyond the split's 28
+        ("the scp form, tied", AT + "github.com:acme/zz-app.git", {"kit": OWN, "open": {}}, "kit", True, False),
+        ("an entry on another host ties nothing", A, {"m": {"github": "https://notgithub.com/acme/zz-app"}, **kit}, "kit", True, True),
+        ("github.com's own path is another repo's", "https://github.com/x/github.com/acme/zz-app", {**kit, "m": OWN}, "kit", True, True),
+        ("www. behind a scheme, tied", "https://www.github.com/acme/zz-app", {**zz, "open": {}}, "open", False, False),
+        ("www. in the entry, tied", A, {"kit": {"github": "https://www.github.com/acme/zz-app"}}, "kit", True, False),
+        ("www. in the entry, no scheme", A, {"kit": {"github": "www.github.com/acme/zz-app"}, "open": {}}, "kit", True, False),
+        ("  its open sibling", A, {"kit": {"github": "www.github.com/acme/zz-app"}, "open": {}}, "open", False, False),
+        ("www. in capitals, which the entry's reader misses", A, {"kit": {"github": "www.GitHub.com/acme/zz-app"}}, "kit", True, True),
+        ("a longer name before the tied one", "https://github.com/acme/zz-app-more/github.com/acme/zz-app",
+         {"zz-app-more": {"github": "acme/zz-app-more"}, "m": OWN}, "zz-app-more", True, True),
+        ("a path that folds to nothing", "https://github.com/acme/..", kit, "kit", True, True),
+        ("a bare host that folds to nothing", "github.com/..", kit, "kit", True, True),
+    ):
+        for where, lines, listed in (("the config dir's list", line + "\n", []), ("the registry's guarded", "", [line])):
+            gfile.write_text(lines, encoding="utf-8")
+            g = common.repo_name_guard({"repos": repos, "scopes": {}, "guarded": listed})
+            check(g(asked) is hidden and g.unreadable is closed,
+                  f"a guard-list address in {where}, {label}: hidden {g(asked)}, closed {g.unreadable}")
+    kinds = common.guard_kinds({"repos": {**zz, "grp/app": {}}, "guarded": [A, "gh:acme/x"]}, [
+        "grp", "GRP/app/", os.path.join(PJ_ROOT, "grp", "app"), "acme/zz-app", "acme/other", "gone"])
+    check(list(kinds.values()) == ["tied", "untied", "key", "key", "key", "key", "unknown", "word", "word"],
+          f"guard_kinds misread a line: {kinds}")
+
+    # a scope's label may hold a colon or an `@`: listed to keep the label hidden, it is no address (any case)
+    for label in ("acme:legal", "Acme:Legal", "team@acme"):
+        gfile.write_text(label + "\n", encoding="utf-8")
+        g = common.repo_name_guard({"repos": {"open": {}}, "scopes": {label.lower(): {"repos": []}}})
+        check(g(label) and not g("open") and not g.unreadable, f"a listed scope label closed the policy, or showed: {label}")
+    gfile.write_text("acme:legal\n", encoding="utf-8")
+    check(common.repo_name_guard({"repos": {"open": {}}, "scopes": {"legal": {}}}).unreadable, "a label no scope has is an address")
+    gfile.write_text("", encoding="utf-8")
+
+    # a path is judged where it stands: `~`, the projects folder and one above it; an absolute path elsewhere is no key
+    pj = "~" + "/proj"   # in two parts: the publish gate reads a home path
+    with patch.dict(os.environ, {"HOME": T}):
+        kinds = common.guard_kinds({"repos": {**zz, "grp/app": {}, "/x/own/repo": {}}}, [
+            pj + "/grp", pj + "/gone/app", PJ_ROOT, pj, T, "/x/own", "/grp/app", "/acme/zz-app", "../grp/app"])
+    check(list(kinds.values()) == ["key", "unknown", "key", "key", "key", "key", "unknown", "unknown", "unknown", "word"],
+          f"guard_kinds misread a path: {kinds}")
 
     # 7b. A single-segment guard on a repo's GitHub repo name reaches its registered local key (the built-in
     # `transcripts` too), while an org-named guard poisons no open repo of that org; a symlink loop in a

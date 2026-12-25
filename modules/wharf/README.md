@@ -187,7 +187,8 @@ other publish modes. The owner's account deploys, so no account or key is stored
 the block, restoring the page fence (its sessions send status); use it with `--open` to open a configured scope. `scopes check` refuses
 invalid blocks, and a block on a member that is guarded (the core's `scope_sheep` never gives it the Team),
 shares its folder with another registry name, or lies inside another confidential scope's paths (two the
-hook cannot judge at run time and may grant, so the check fails them). A Team
+hook cannot judge at run time and may grant, so the check fails them). It also fails on an address in a guard list
+(`regatta/guarded`, the registry's `guarded`), naming the line and never its text: write the repo's registry key (for `github.com/…` with no scheme, register that path: a clone there is fenced by it). A Team
 reaches only a repository the registry names as the scope's member; nothing is inferred from a path's
 spelling. `pages` permits Course pages in that Team; its sessions, like a scope's with no block, send
 status only (keel's gate: folder, repo, branch, title, model, state, never a transcript or a tool event)

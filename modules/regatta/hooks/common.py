@@ -2412,6 +2412,80 @@ def _guard_slug(raw: str) -> object:
     return repo_slug(re.sub(r"github\.com", "github.com", raw, count=1, flags=re.I))   # a host's case names nothing
 
 
+# a guard-list line that is an address: a scheme, `host:path` as git reads one, `user@host`, or github.com with no scheme
+_GUARD_ADDRESS = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://|[^/\s:]+:|[^/\s@]+@|(?:www\.)?github\.com/)", re.I)
+_GUARD_GITHUB_HOST = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:[^/@\s]*@)?(?:www\.)?github\.com[:/]", re.I)
+
+
+def _guard_entry_slug(spec: object) -> tuple:
+    """(github as written, its folded parts) of a registry entry SPEC, ("", ()) where it gives none."""
+    raw = spec.get("github").strip() if isinstance(spec, dict) and isinstance(spec.get("github"), str) else ""
+    return raw, _guard_parts(_norm_guard_rel(_guard_slug(raw) or repo_slug(raw) or raw)) if raw else ()
+
+
+def _guard_github_parts(raw: str) -> tuple:
+    """The folded `owner/name` of RAW where its own host is github.com and _guard_slug, the guard's reader, reads it;
+    else (): another host with `github.com/` in its path, a port, a doubled slash."""
+    host = _GUARD_GITHUB_HOST.match(raw)
+    slug = _guard_slug(raw) if host else None
+    if not slug or not re.fullmatch(re.escape(slug) + r"(?:\.git)?/?", raw[host.end():], re.I):
+        return ()
+    return _guard_parts(_norm_guard_rel(slug))
+
+
+def guard_kinds(reg: object = None, lines: object = None) -> dict:
+    """{line: kind} for each of guarded_raw(REG, LINES) (names-open S14), read from the text and the registry alone:
+      "key"      a registry key, a folder above one, or a bare `owner/name` some entry's `github` gives
+      "tied"     an address of github.com that some entry's `github` gives: names stay hidden, no content is
+                 fenced (bar a clone's under that very path, where the line has no scheme)
+      "untied"   any other address: nothing says which repo it means, so repo_name_guard withholds every name
+      "unknown"  a path of two parts or more that is none of these: it reads as a folder, though it may be an `owner/name`
+      "word"     one name, or a scope's label, `acme:legal` too"""
+    home = _guard_parts(str(PROJECTS))
+
+    def spot(text: str) -> tuple:
+        """(TEXT's own parts, its parts from the root): a relative one stands under the projects folder, an absolute one
+        elsewhere is no key spelt alike, and one that climbs out or folds to nothing stands nowhere."""
+        exp = os.path.expanduser(text) if text.startswith("~") else text
+        if os.path.isabs(exp):
+            rel = projects_rel(exp)
+            if not rel:
+                ps = _guard_parts(_norm_guard_rel(exp))
+                return ps, ps
+            exp = rel
+        ps = _guard_parts(_norm_guard_rel(exp))
+        return ps, home + ps if ps and ps[0] != ".." else ()
+
+    keys, slugs, ties = [], set(), set()
+    scopes = (reg or {}).get("scopes")
+    labels = {_guard_parts(k.strip()) for k in scopes if isinstance(k, str)} if isinstance(scopes, dict) else set()
+    for k, spec in ((reg or {}).get("repos") or {}).items():
+        if not isinstance(k, str) or not k.strip():
+            continue
+        keys.append(spot(k)[1])
+        raw, slug = _guard_entry_slug(spec)
+        slugs.add(slug)
+        # an entry on another host gives no github.com address, though repo_slug finds one in its path; `www.` with no
+        # scheme ties only as the entry's own reader reads it, or the line would open what the guard then misses
+        own = _guard_github_parts(re.sub(r"^www\.(?=github\.com/)", "", raw, flags=re.I))
+        ties.add((own if own == slug else ()) if _GUARD_ADDRESS.match(raw) or repo_slug(raw) else slug)
+
+    def kind(raw: str) -> str:
+        ps, full = spot(raw)
+        if full and any(k[:len(full)] == full for k in keys):
+            return "key"
+        if ps and ps in labels:
+            return "word"
+        if _GUARD_ADDRESS.match(raw):
+            own = _guard_github_parts(raw)
+            return "tied" if own and own in ties else "untied"
+        if len(ps) < 2:
+            return "word"
+        return "key" if ps in slugs and not os.path.isabs(raw) else "unknown"
+
+    return {raw: kind(raw) for raw in guarded_raw(reg, lines)}
+
+
 def _add_guard_entry(entry: object, parts_set: set, seqs_set: set, abs_set: set, exact: bool = False) -> None:
     """Register one guarded name, key, slug or path into the folded matcher sets."""
     if not isinstance(entry, str) or not entry.strip():
@@ -2553,10 +2627,11 @@ def repo_name_guard(parsed: object = None, path: object = None) -> object:
     (never cached at import). Guard-listed names (config `regatta/guarded`, registry `guarded`,
     `transcripts`, whole group/child keys and known registry aliases) stay withheld; confidential scope
     membership and scope labels do not (D1-A). Any unreadable, torn, malformed or required-missing
-    policy fails closed (`withhold.unreadable` is True, every call returns True)."""
+    policy fails closed (`withhold.unreadable` is True, every call returns True), and so does a guard list holding
+    an address no registry entry's `github` gives (guard_kinds' "untied"; names-open S14)."""
     reg, torn = _unpack_guard_registry(parsed, path)
     glines, guard_bad = _read_guarded_config()
-    if torn or guard_bad:
+    if torn or guard_bad or "untied" in guard_kinds(reg, glines).values():
         def closed(*_names: object) -> bool:
             return True
         closed.unreadable = True
@@ -2572,9 +2647,7 @@ def repo_name_guard(parsed: object = None, path: object = None) -> object:
         rk, _failed = _guard_repo_key(k)
         if rk and rk != k:
             local_keys.append(rk)
-        slug_raw = spec.get("github").strip() if isinstance(spec, dict) and isinstance(spec.get("github"), str) else ""
-        slug_ps = _guard_parts(_norm_guard_rel(_guard_slug(slug_raw) or repo_slug(slug_raw) or slug_raw)) if slug_raw else ()
-        entries.append((local_keys, slug_ps))
+        entries.append((local_keys, _guard_entry_slug(spec)[1]))
     while True:
         added = False
         for local_keys, slug_ps in entries:

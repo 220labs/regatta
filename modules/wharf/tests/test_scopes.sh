@@ -687,6 +687,55 @@ R.write_text(json.dumps({"repos": {"a": {}, "b": {}}, "guarded": ["a"], "scopes"
     "two": {"file": "two.code-workspace", "repos": ["b"]}}}))
 r = sheep_cli("check")
 check(r.returncode == 1 and "member a is guarded (a)" in r.stdout, "check: the registry's own guarded list fails a sheep member")
+# An address in a guard list fences nothing: check fails on it by its place, never its text (names-open S14)
+G = cfg / "regatta/guarded"
+def guard_check(lines, listed=(), sheep=False):
+    R.write_text(json.dumps({"repos": {"a": {"github": "acme/zz-app"}, "b": {}, "grp/c": {}}, "guarded": list(listed), "scopes": {
+        "one": {"file": "one.code-workspace", "repos": ["a"], "confidential": True, **({"sheep": sb} if sheep else {})},
+        "two": {"file": "two.code-workspace", "repos": ["b", "grp/c"]}}}))
+    G.write_text(lines)
+    try:
+        return sheep_cli("check")
+    finally:
+        G.unlink()
+check(not G.exists(), "the fixture's config dir has no guard list of its own")
+r = guard_check("b\n\nhttps://github.com/acme/qq-gone\n")
+check(r.returncode == 1 and "✗ line 2 of regatta/guarded" in r.stdout and "every repo name is withheld here" in r.stdout
+      and "registry key" in r.stdout and "qq-gone" not in r.stdout + r.stderr, "check: an address no entry ties fails, by its line")
+r = guard_check("https://github.com/acme/zz-app\n")
+check(r.returncode == 1 and "✗ line 1 of regatta/guarded" in r.stdout and "every repo name" not in r.stdout
+      and "zz-app" not in r.stdout + r.stderr, "  and one an entry's github gives, which fences no contents either")
+# with no scheme the line is a path too: a clone there is fenced by it, so the message never says to just swap the line
+for line, tied in (("github.com/acme/zz-app", True), ("github.com/acme/qq-gone", False)):
+    r = guard_check(line + "\n")
+    check(r.returncode == 1 and "but a clone's under that very path" in r.stdout and "register that path" in r.stdout
+          and "write the repo's registry key there" not in r.stdout and ("every repo name" in r.stdout) is not tied
+          and line.split("/")[-1] not in r.stdout + r.stderr, f"  and github.com/ with no scheme asks for that path as a key (tied: {tied})")
+r = guard_check("", ["b", "gh:acme/qq-gone"])
+check(r.returncode == 1 and "✗ entry 2 of repos.json's guarded" in r.stdout and "qq-gone" not in r.stdout + r.stderr,
+      "  and one in the registry's own list")
+r = guard_check("acme/qq-bare\n")
+check(r.returncode == 0 and "  line 1 of regatta/guarded" in r.stdout
+      and "names no registry key" in r.stdout and "qq-bare" not in r.stdout,
+      "check: a bare owner/name nothing gives is a note, no fault")
+r = guard_check("b\ngrp\ngrp/c\nacme/zz-app\n", ["b"])
+check(r.returncode == 0 and "guarded" not in r.stdout, "check: a list of keys, a folder above one and a known github is clean")
+r = guard_check("https://github.com/acme/qq-gone\ngone-word\n", sheep=True)
+check(r.returncode == 1 and "guarded gone-word has no folder" in r.stdout and "qq-gone" not in r.stdout + r.stderr,
+      "check: with a sheep block the missing-folder note leaves the address out")
+R.write_text(json.dumps({"repos": {"a": {}}, "scopes": {"acme:legal": {"file": "one.code-workspace", "repos": ["a"], "confidential": True}}}))
+G.write_text("acme:legal\n")
+r = sheep_cli("check")
+G.unlink()
+check(r.returncode == 0 and "is an address" not in r.stdout, "check: a scope's label with a colon in the list is no address")
+kinds_now = s.common.guard_kinds
+del s.common.guard_kinds
+try:
+    f, n = s.guard_faults({"repos": {"a": {}}, "guarded": ["gh:acme/x"]})
+    check(f == [] and len(n) == 1 and "too old" in n[0], "guard_faults: beside a core with no guard_kinds, a note and no crash")
+    check("guarded gone-here has no folder" in sf({"a": {}, "b": {}}, two, guarded=["gone-here"])[1][0], "  and sheep_faults' own note stands")
+finally:
+    s.common.guard_kinds = kinds_now
 R.write_text(json.dumps({"repos": {"a": {}, "b": {}}, "guarded": "a", "scopes": {
     "one": {"file": "one.code-workspace", "repos": ["a"], "confidential": True, "sheep": sb},
     "two": {"file": "two.code-workspace", "repos": ["b"]}}}))

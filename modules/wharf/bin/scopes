@@ -43,7 +43,10 @@
                           guarded, shares its folder with another registry name, or lies inside
                           another confidential scope's paths (a guarded member never gets the
                           Team; the other two the hook cannot judge and may grant, so check
-                          fails them; a guarded name with no folder here is a note), or a window
+                          fails them; a guarded name with no folder here is a note), or a line of
+                          a guard list (`regatta/guarded`, repos.json's `guarded`) is an address
+                          and no registry key (said by its place, never its text; a path that names
+                          no key is a note), or a window
                           (below) has a bad anchor, file, folder or setting, or holds a
                           confidential scope's repo (the check runs this through tests/test_scopes.sh)
   scopes set SCOPE [--confidential | --open] [--login LABEL | --no-login] [--yard HOST|none] [--dry-run]
@@ -440,6 +443,35 @@ def confidential_faults(repos, scopes, base):
     return out, notes
 
 
+def guard_faults(data: dict) -> tuple:
+    """(faults, notes) for the lines of the two guard lists (names-open S14), each by its place and never its text: an
+    address fences no contents (bar `github.com/…` with no scheme: a clone's under that very path), and one no registry
+    entry's `github` gives hides every name on this host."""
+    judge = getattr(common, "guard_kinds", None)   # an unpinned plugin install may hold an older core
+    if judge is None:
+        return [], ["the regatta core here is too old to say which lines of the guard lists are addresses: update it"]
+    lines, _why = common.config_read("regatta/guarded")
+    g = data.get("guarded")
+    kinds, out, notes = judge(data, lines), [], []
+    for where, listed in (("line %d of regatta/guarded (blank lines not counted)", lines or []),
+                          ("entry %d of repos.json's guarded", g if isinstance(g, list) else [])):
+        for n, raw in enumerate(listed, 1):
+            kind, at = kinds.get(raw.strip()) if isinstance(raw, str) else None, where % n
+            if kind in ("tied", "untied"):
+                # with no scheme it is a path too: swapped for another key, a clone standing there would lose its fence
+                path = re.match(r"(?:www\.)?github\.com/", raw.strip(), re.I)
+                out.append(f"{at} is an address, which fences no contents" + (
+                    " but a clone's under that very path" if path else "") + (
+                    ", and no registry entry's github gives it, so every repo name is withheld here"
+                    if kind == "untied" else "") + (
+                    ": register that path as the repo's registry key, or, with no clone there, write the key it has"
+                    if path else ": write the repo's registry key there"))
+            elif kind == "unknown":
+                notes.append(f"{at} names no registry key and no folder above one, so it reads as a folder:"
+                             " if it is a GitHub owner/name, write the repo's registry key there")
+    return out, notes
+
+
 def sheep_faults(repos, scopes, guarded=None, home=None, data=None):
     """(faults, notes): configuration said at check time rather than judged by the hook
     (docs/sheep-scope-rule-2026-11-07.md, S2). Only scopes carrying a valid sheep block are judged: a member
@@ -447,7 +479,7 @@ def sheep_faults(repos, scopes, guarded=None, home=None, data=None):
     a confidential scope's literal entries) for one folder, and a member inside another confidential scope's
     paths (the hook cannot judge these, and grants when the registry places them alike); and a
     note per guarded name with no folder in the projects folder here (a case-sensitive disk spelling it
-    otherwise is fenced by key only). GUARDED: the guarded names (the core's guarded_raw over DATA, the registry's
+    otherwise is fenced by key only; an address is guard_faults' to say). GUARDED: the guarded names (the core's guarded_raw over DATA, the registry's
     one parse, when None)."""
     out, notes = [], []
     carrying = {n: sc for n, sc in scopes.items() if isinstance(sc, dict) and isinstance(sc.get("sheep"), dict)
@@ -470,8 +502,10 @@ def sheep_faults(repos, scopes, guarded=None, home=None, data=None):
     under = common._under   # the hook's own compare, folded as the disk folds names
     gdirs = {g: folder(g) for g in guarded}
     gfold = {common._fold(g): g for g in guarded}
+    judge = getattr(common, "guard_kinds", None)   # as guard_faults
+    kinds = judge({"repos": repos, "scopes": scopes}, guarded) if judge else {}
     for g in guarded:
-        if not os.path.lexists(base / g):
+        if kinds.get(g) not in ("tied", "untied") and not os.path.lexists(base / g):   # an address: guard_faults' line
             notes.append(f"guarded {g} has no folder in {base} here: a checkout spelt otherwise is fenced by its key only")
     conf = {n: sc for n, sc in scopes.items() if isinstance(sc, dict) and sc.get("confidential") is True}
     named = set(repos) | {e for sc in conf.values() for e in (sc.get("repos") or [])
@@ -2333,8 +2367,9 @@ def main(argv):
         bad = faults(repos, scopes, windows, known) + gbad
         more, notes = confidential_faults(repos, scopes, projects())
         sheep_bad, sheep_notes = sheep_faults(repos, scopes, data=data)
-        bad += more + sheep_bad
-        notes += sheep_notes
+        guard_bad, guard_notes = guard_faults(data)
+        bad += more + sheep_bad + guard_bad
+        notes += sheep_notes + guard_notes
         if bad:
             print("\n".join([f"✗ {b}" for b in bad] + [f"  {n}" for n in notes]))
             return 1

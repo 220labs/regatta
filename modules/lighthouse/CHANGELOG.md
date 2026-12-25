@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The overlay's `bootstrap.sh --check --own-repo` prints an address in this host's `regatta/guarded`, on which `scopes
+  check` now fails, as a `--` line: no records branch can clear it. One in the registry's own `guarded` still fails.
 - burst's rule can take each billing account's limits (`judge`'s `guard`, `burst_limits.Guard`; spend-guard-s2-redo S4). An
   account that holds starts and calls back nothing, and its nodes leave the start order before anything is sized, so the
   other account serves the queue. One that drains or stops has its VMs withdrawn at once, held or cooling or not, and no job, hold or
