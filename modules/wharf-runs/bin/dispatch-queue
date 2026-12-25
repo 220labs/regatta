@@ -246,6 +246,13 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            alone, LIGHTHOUSE_DESK=1) writes drain.json at refs/regatta/hosts' root; `copy`
                                            (each sweep's, detached) copies it to the log dir's drain-copy.json, which
                                            account reads; exit 0, 2 refused, 4 the ref does not read, 6 not written
+    dispatch-queue ship-schedule put | drop --label L [--of HOST] | get [--repo R --doc D]
+                                           the record of `dispatch --ship DOC --at WHEN` (ship-at S3): `put` (the host
+                                           the job stands on) writes the doc's row (host, label, fire time, picks) in
+                                           scheduled-ships.json at refs/regatta/hosts' root, none for a confidential
+                                           repo, and says whose row it replaced; `drop` takes off this host's rows
+                                           (HOST's: a dead host's, cleared by hand) holding a label; exit 0, 2 refused,
+                                           3 damaged (get), 4 the ref does not read, 6 not written, 7 no home (get). `list --all` prints them
     Every verb: exit 5 for a crash, never 1, which dispatch reads as "the queue alone refused it"
     (`moves --cached-code`: 4, its 5 being a cached read).
     dispatch-queue requeue TOPIC|--all [--repo R] [--why W] [--dry-run] CTX
@@ -3217,6 +3224,40 @@ class Hosts(Fleet):
         return _sha(self.git("commit-tree", root, "-m", "hosts: drain plan by %s\n\nwrite %s"
                              % (str(raw.get("by") or "?")[:64], uuid.uuid4().hex)), "the commit")
 
+    def scheduled_ships_raw(self, sha: str) -> dict[str, Any]:
+        """The scheduled ships at the root of SHA (SHIP_SCHEDULE_FILE) as written, {} for none: Unreachable when git itself
+        fails, Torn when the file is no JSON object (switches_raw's rules; _normalize_ship_row judges each row)."""
+        if not sha:
+            return {}
+        r = self.git("ls-tree", sha, "--", SHIP_SCHEDULE_FILE)
+        if r.returncode != 0:
+            raise Unreachable("the scheduled ships did not list (%s)" % ((r.stderr or "").strip().splitlines() or ["exit %d" % r.returncode])[-1][:160])
+        if not r.stdout.strip():
+            return {}
+        r = self.gitb("show", "%s:%s" % (sha, SHIP_SCHEDULE_FILE))
+        if r.returncode != 0:
+            raise Unreachable("the scheduled ships did not read (%s)" % ((r.stderr or b"").decode("utf-8", "replace").strip().splitlines() or ["exit %d" % r.returncode])[-1][:160])
+        try:
+            raw = json.loads(r.stdout.decode("utf-8"))
+            assert isinstance(raw, dict)
+        except (ValueError, AssertionError, TypeError, RecursionError):
+            raise Torn("the scheduled ships file (%s) does not parse" % SHIP_SCHEDULE_FILE)
+        return raw
+
+    def scheduled_ships_commit(self, base: str, raw: dict[str, Any], said: str) -> str:
+        """A hosts commit of BASE's tree with SHIP_SCHEDULE_FILE at its root holding RAW (no file for none); every other
+        entry kept, as every writer of this ref keeps what it did not write (switch_commit's rule)."""
+        top = [e for e in self.root_entries(base) if e.split(b"\t", 1)[-1] != SHIP_SCHEDULE_FILE.encode()]
+        if raw:
+            blob = _sha(self.git("hash-object", "-w", "--no-filters", "--stdin",
+                                 input=json.dumps(raw, indent=1, sort_keys=True) + "\n"), "the scheduled ships")
+            top.append(b"100644 blob %s\t%s" % (blob.encode("ascii"), SHIP_SCHEDULE_FILE.encode()))
+        rr = self.gitb("mktree", "-z", input=(b"\0".join(sorted(top, key=lambda e: e.split(b"\t", 1)[-1])) + b"\0") if top else b"")
+        root = _sha(subprocess.CompletedProcess(rr.args, rr.returncode, rr.stdout.decode("ascii", "replace"),
+                                                rr.stderr.decode("utf-8", "replace")), "the hosts root tree")
+        return _sha(self.git("commit-tree", root, "-m", "hosts: scheduled ships\n\n%s\nwrite %s"
+                             % (said[:300], uuid.uuid4().hex)), "the commit")
+
     def listing(self, sha):
         """{host: blob sha} of the rows at SHA: hosts/<host>.json blobs; Torn when the tree does not list."""
         return {n[:-len(".json")]: b for n, (_, t, b) in self.entries_at(sha).items() if t == "blob" and n.endswith(".json")}
@@ -3901,6 +3942,8 @@ ROT_MAX = 2 * 1024 * 1024   # a host's copy larger than this is no copy (shippab
 SWITCH_FILE = "switches.json"
 # account-drain S4: the desk's drain plan, one file at the root beside the switches (the section "The drain plan" below)
 DRAIN_FILE = "drain.json"
+# ship-at S3: the ships `dispatch --ship DOC --at WHEN` scheduled, one row a doc (the section "Scheduled ships" below)
+SHIP_SCHEDULE_FILE = "scheduled-ships.json"
 LANES = ("builds", "finishes")
 LANE_WORD = {"builds": "build", "finishes": "finish"}
 BUILDER_SUFFIXES = common.BUILDER_SUFFIXES
@@ -4375,6 +4418,316 @@ def write_drain_copy(body):
     tmp = p.with_name(".%s.%d" % (DRAIN_COPY, os.getpid()))
     tmp.write_text(json.dumps(dict(body, copied=now()), sort_keys=True) + "\n")
     os.replace(tmp, p)
+
+
+# ---- Scheduled ships (ship-at S3, docs/ship-at-steps-2026-12-21.md) ---------------------------------------
+# `dispatch --ship DOC --at WHEN` writes a one-shot on one host; its row here is what every other host sees of it. For
+# display: the job's plist is the one truth, no fire decides by a row, and all a row prompts is one cancel on the host it names.
+# SHIP_SCHEDULE_FILE at the hosts ref's root, which every writer of that ref keeps: {"<repo>:<doc>": {host, label, when,
+# picks}}. Only the host holding the job writes its row, once the job stands, and takes it off by its label; another
+# takes it off (--of) once that host says no such job stands there, and a person where the host is gone.
+SHIP_PUT_BUDGET = 20     # s of tries for one write: dispatch holds its schedule lock meanwhile (its waiters give it 180)
+SHIP_LINKS_S = 5         # s for the projects folder's links to say where they lead
+SHIP_LATE = 3600         # s past its fire time: a row still here is listed overdue (its host was off, or is gone)
+SHIP_LABEL = re.compile(r"[A-Za-z0-9._-]{1,300}")
+SHIP_PATHISH = re.compile(r"(?:^|(?<=[\s(\[\"'=,:`<|]))(?:~/|/[A-Za-z])[^\s,;)\]\"'`>|]*")
+SHIP_URLISH = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+|git@\S+")
+SHIP_ADDRISH = re.compile(r"[^\s@()<>\"',;]+@[^\s@()<>\"',;]+")
+
+
+def _ship_scrub(text: Any, n: int = 160) -> str:
+    """TEXT on one line, cut to N, its paths, URLs and addresses out: what leaves this host for the fleet's ref."""
+    s = "".join(c for c in " ".join(str(text or "").split()) if c.isprintable())
+    return SHIP_ADDRISH.sub("<address>", SHIP_PATHISH.sub("<path>", SHIP_URLISH.sub("<url>", s)))[:n]
+
+
+def _ship_repo_names(repo: str, also: list[str]) -> tuple[list[str], bool]:
+    """(REPO, its other spellings ALSO, and its place through each link in the projects folder that leads to it, then to a
+    folder above it; whether every link there was read): a scope or another host may know the repo by the link alone. The
+    links are followed in a child left behind past SHIP_LINKS_S, since one may lead to a mount that does not answer."""
+    names, real = [repo, *also], os.path.realpath(repo)
+    try:
+        with os.scandir(common.PROJECTS) as it:
+            links = sorted(e.path for e in it if e.is_symlink())
+    except FileNotFoundError:
+        return names, True
+    except OSError:
+        return names, False
+    if not links:
+        return names, True
+    try:
+        r = subprocess.Popen([sys.executable, "-I", "-B", "-c", "import os, sys\nsys.stdout.buffer.write(b'\\0'.join("
+                              "os.fsencode(os.path.realpath(p)) for p in sys.argv[1:]))", *links],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return names, False
+    try:
+        got = r.communicate(timeout=SHIP_LINKS_S)[0].split(b"\0")
+    except subprocess.TimeoutExpired:
+        r.kill()   # and never waited for: a kill does not end a call stuck in the kernel
+        return names, False
+    if r.returncode or len(got) != len(links):
+        return names, False
+    found = [os.path.normpath(os.path.join(p, os.path.relpath(real, to))) for p, to in zip(links, map(os.fsdecode, got)) if (real + "/").startswith(to.rstrip("/") + "/")]
+    # the link the caller came through first (--also may name a folder under it), then one to the checkout itself, which is
+    # likelier its name on another host
+    roots = (str(common.PROJECTS), os.path.realpath(common.PROJECTS))
+    found.sort(key=lambda p: (not any((a + os.sep).startswith(r + p[len(roots[0]):] + os.sep) for a in also for r in roots), p not in links))
+    return names + [p for p in found if p not in names], True
+
+
+def _ship_repo_words(names: list[str]) -> list[str]:
+    """The repo of NAMES (_ship_repo_names) as the hosts name it: its place in the projects folder, or each link's there, in
+    NAMES' order, the one the caller typed first, where the checkout lies outside (a row under any is the doc's, as a
+    caller may type either and a host may hold one); with neither its name alone, since its path differs per host and
+    names the login. Two repos of one name, one of them outside, share a doc's row."""
+    w, words = repo_word(names[0]), []
+    if not Path(w).is_absolute():
+        return [w]
+    for p in names:
+        if os.path.realpath(p) != os.path.realpath(names[0]):
+            continue
+        for root in (str(common.PROJECTS), os.path.realpath(common.PROJECTS)):
+            if p.startswith(root + os.sep):
+                words.append(os.path.normpath(p[len(root) + 1:]))
+    return list(dict.fromkeys(words)) or [Path(w).name]
+
+
+def ship_schedule_keys(names: list[str], doc: str) -> list[str]:
+    """The keys DOC's row may stand under, the one a write uses first."""
+    return ["%s:%s" % (w, os.path.normpath(doc)) for w in _ship_repo_words(names)]
+
+
+def _ship_repo_confidential(*repos: str) -> bool:
+    """True when a spelling of the repo is in a confidential scope or split across scopes, or the registry is torn: such a
+    repo gets no row, as its queue entries never reach the fleet's ref. A link is judged by both its names (ship-at S2)."""
+    reg, torn = common.read_registry()
+    if torn:
+        return True
+    at = common.scope_resolver(reg or {})
+    for p in repos:
+        scopes, split = at.target(p)
+        if scopes or split or at.scopes(p):
+            return True
+    return False
+
+
+def _normalize_ship_row(key: Any, v: Any) -> Optional[dict[str, Any]]:
+    """Row V of KEY as readers take it, or None for one that does not read: a row is data any host may put."""
+    repo, sep, doc = key.partition(":") if isinstance(key, str) else ("", "", "")
+    if not (sep and repo and doc and isinstance(v, dict)):
+        return None
+    host, label, when = _low(v.get("host")), v.get("label"), v.get("when")
+    if not (SWITCH_NAME.fullmatch(host) and isinstance(label, str) and SHIP_LABEL.fullmatch(label)
+            and isinstance(when, int) and not isinstance(when, bool) and 0 < when < 1 << 33):
+        return None
+    picks = v.get("picks") if isinstance(v.get("picks"), list) else []
+    return {"key": key, "repo": _ship_scrub(repo), "doc": "".join(c for c in doc if c.isprintable())[:300], "host": host, "label": label, "when": when,
+            "picks": [_ship_scrub(x) for x in picks if isinstance(x, str)]}
+
+
+def scheduled_ships_view(wait: bool = False, cached: bool = False) -> dict[str, Any]:
+    """{"ships": rows by fire time, "bad": keys of rows that do not read, as they stand, "offline", "unreadable", "torn":
+    the home's own file does not parse, so no retry mends it} of the scheduled ships,
+    by switch_view's fetch of the same ref (one a process) or, the home away, its last copy here. WAIT: a fetch of its
+    own, which waits for a busy clone as a write does: a --cancel acts on what it reads. CACHED: the last copy here alone,
+    no fetch ("offline" says so)."""
+    out: dict[str, Any] = {"ships": [], "bad": [], "offline": None, "unreadable": None, "torn": False}
+    url = home()
+    if not url:
+        return out
+    try:
+        hs = Hosts(url)
+        if wait:
+            try:
+                switch_fetch(hs, url, 15)
+            except Unreachable as x:
+                out["offline"] = str(x)
+        else:
+            out["offline"] = switch_view(cached=cached)["offline"]
+        sha = hs.cached()
+        if cached and not sha:
+            raise Unreachable("the hosts ref was never fetched here, and this read asks nothing")
+        if out["offline"] and not sha:
+            raise Unreachable("the hosts ref did not answer and was never fetched here (%s)" % out["offline"])
+        for k, v in hs.scheduled_ships_raw(sha).items():
+            row = _normalize_ship_row(k, v)
+            if row:
+                out["ships"].append(dict(row, overdue=now() - row["when"] > SHIP_LATE))
+            else:
+                out["bad"].append(k)
+        out["ships"].sort(key=lambda r: (r["when"], r["key"]))
+    except (Torn, Unreachable, OSError) as x:
+        out["ships"], out["unreadable"], out["torn"] = [], str(x), isinstance(x, Torn) and not out["offline"]
+    return out
+
+
+def _ships_listed(cached: bool) -> dict[str, Any]:
+    """scheduled_ships_view for `list --all`: a listing every reader polls never fails on the record."""
+    try:
+        return scheduled_ships_view(cached=cached)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except as store_notes and switch_footer: the entries print whatever broke
+        return {"ships": [], "bad": [], "offline": None, "unreadable": "not read here (%s)" % type(x).__name__, "torn": False}
+
+
+def _ships_whole(v: dict[str, Any]) -> tuple[str, int]:
+    """`ship-schedule get --plain` with no --repo: its lines, or why there are none, and the exit (cmd_ship_schedule's)."""
+    why = v["unreadable"]
+    if not (why or v["ships"]) and v["offline"]:
+        why = "no fresh read of the queue home (%s), and its last copy here has no row that reads" % " ".join(str(v["offline"]).split())
+    elif not (why or v["ships"]) and v["bad"]:
+        why = "no row of the record reads"
+    if why:
+        return why, 3 if v["torn"] or v["bad"] and not v["offline"] else 4
+    mark = (" damaged" if v["bad"] else "") + (" offline" if v["offline"] else "")
+    return "\n".join("%(host)s %(label)s %(when)d" % r + mark for r in v["ships"]), 0
+
+
+def _print_scheduled_ships(v: Optional[dict[str, Any]]) -> None:
+    """`list --all`'s block of V (scheduled_ships_view), nothing where there is none."""
+    if v is None:
+        return
+    if v["unreadable"]:
+        print("scheduled ships: unreadable (%s)" % v["unreadable"])
+        return
+    if v["offline"] and not (v["ships"] or v["bad"]):
+        print("scheduled ships: none in this host's last copy (%s)" % _ship_scrub(v["offline"]))
+    if v["ships"]:
+        print("scheduled ships (this host's time%s):" % (", as last read here: " + _ship_scrub(v["offline"]) if v["offline"] else ""))
+    for r in v["ships"]:
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["when"]))
+        bits = ["overdue: was to fire %s" % when if r["overdue"] else "fires %s" % when, "on " + r["host"]]
+        if r["picks"]:
+            bits.append(" ".join(r["picks"]))
+        # the repo by its place in the projects folder, as a link there is known by that name alone. Its first part alone is
+        # looked at, never followed: a mount may not answer. None there: its bare name says too little to type
+        off = "dispatch --ship %s --cancel" % shlex.quote(r["doc"])
+        there = os.path.lexists(common.PROJECTS / r["repo"].split("/", 1)[0])
+        off += " --repo %s" % shlex.quote(str(common.PROJECTS / r["repo"])) if there else ", from its repo"
+        print("  %s %s · %s  (%s)" % (r["repo"], r["doc"], " · ".join(bits), off))
+        if r["overdue"]:
+            print("    %s still holds its row: that host was off or is gone, or the fire could not take it off (cleared by "
+                  "hand: dispatch-queue ship-schedule drop --of %s --label %s)" % (r["host"], r["host"], r["label"]))
+    for k in v["bad"]:
+        print("scheduled ships: the row of %s does not read" % (_ship_scrub(k) or "?"))
+
+
+def _ship_schedule_write(url: str, change: Any, stands: Any, said: str) -> tuple[str, str]:
+    """("ok" | "same" | "down" | "refused" | "lost", why): the scheduled ships as CHANGE(rows) leaves them, under the
+    hosts ref's lease. CHANGE edits the rows it is given, read afresh on every try. STANDS(rows) says, changing nothing,
+    whether they are as wanted: then nothing is written, and a push whose answer was lost has landed."""
+    hs, st, last, started = Hosts(url), "lost", "", time.monotonic()
+    for i in range(HOSTS_PUT_TRIES):
+        try:
+            base = switch_fetch(hs, url, 15)
+            raw = hs.scheduled_ships_raw(base)
+            if stands(raw):
+                return "same", ""
+            change(raw)
+            st, last = hs.push(hs.scheduled_ships_commit(base, raw, said), base)
+            if st == "down" and stands(hs.scheduled_ships_raw(switch_fetch(hs, url, 15))):
+                return "ok", ""
+        except (Unreachable, Torn, OSError) as x:
+            return "down", str(x)
+        if st != "lost" or i + 1 == HOSTS_PUT_TRIES or time.monotonic() - started > SHIP_PUT_BUDGET:
+            break
+        time.sleep(random.uniform(0.2, 0.8) * (i + 1))
+    if st == "lost":   # another host's write each time, or a home that refuses in words push_verdict does not know
+        event("ship-schedule-lost", tries=i + 1, push=(hs.push_out or last)[:1000])
+        last = "the queue home took the write in none of %d tries" % (i + 1)
+    return st, last
+
+
+def cmd_ship_schedule(a: argparse.Namespace) -> int:
+    """`ship-schedule put --repo R [--also R2] --doc D --label L --when EPOCH [--pick=WORD]... [--gone L]... | drop --label L [--label
+    L2]... [--of HOST] | get [--repo R [--also R2] --doc D]`: this host's row of a scheduled ship (dispatch's --ship --at, --cancel and
+    fire call it). One JSON line, or with --plain dispatch's words, one line for each row the doc has (several
+    where hosts made them under several names of the repo): put `HOST LABEL` of those it replaced, bar one that names L or
+    a --gone job (this host's jobs L replaced, their rows taken off), `? ?` for one that did not read, get `HOST LABEL
+    WHEN` (more words: `damaged` where another row, of the doc if one is named, does not read, `partial` where the projects folder's links did not read, so
+    one under another name of the repo may stand, `offline` where the home did not answer, or this host's clone was busy, and
+    the row is this host's last copy), nothing for none, and the reason on a failure. Exit 0; 2 refused; 3 (get) the record or the doc's row is
+    damaged, which no retry mends; 4 (get) unreadable, or no row where that proves none (a last copy, a repo whose links
+    did not read), bar a confidential repo's, which has none; 6 not written; 7 (get) no queue home here."""
+    def said(out: dict[str, Any], plain: str, code: int = 0) -> int:
+        if a.plain:
+            print(plain, end="\n" if plain else "")
+        else:
+            print(json.dumps(out, sort_keys=True))
+        return code
+    if a.ss_verb != "drop" and bool(a.repo) != bool(a.doc) or a.ss_verb == "put" and not (a.repo and a.when):
+        raise Refused("dispatch-queue ship-schedule %s: --repo and --doc go together%s" % (
+            a.ss_verb, ", with --label and --when" if a.ss_verb == "put" else ""))
+    if a.ss_verb == "get":
+        if not home():
+            return said({"ships": [], "damaged": False, "offline": None, "unreadable": "no-home"}, "no queue home here (wharf-runs/queue-repo)", 7)
+        v = scheduled_ships_view(wait=bool(a.repo))
+        if not a.repo:
+            return said(v, *_ships_whole(v))
+        names, whole = _ship_repo_names(a.repo, a.also)
+        keys = ship_schedule_keys(names, a.doc)
+        rows = [r for k in keys for r in v["ships"] if r["key"] == k]
+        hurt = any(k in v["bad"] for k in keys)
+        bad = hurt and not rows
+        why = v["unreadable"] or ("the doc's row does not read" if bad else None)
+        if not (why or rows) and v["offline"]:
+            why = "no fresh read of the queue home (%s), and its last copy here has no row of the doc" % " ".join(str(v["offline"]).split())
+        # one inside the folder is keyed by its place there
+        part = not whole and Path(repo_word(a.repo)).is_absolute()
+        if part and not (why or rows):
+            why = "the projects folder's links did not read, so the doc's row may stand under another name"
+        if why and not bad and not common.read_registry()[1] and _ship_repo_confidential(*names):
+            why = None
+        return said({"ships": rows, "damaged": hurt, "offline": v["offline"], "unreadable": why},
+                    why or "\n".join("%(host)s %(label)s %(when)d" % r + (" damaged" if hurt else "") + (" partial" if part else "")
+                                     + (" offline" if v["offline"] else "") for r in rows),
+                    0 if not why else 3 if v["torn"] or bad and not v["offline"] else 4)
+    if not a.label or not all(SHIP_LABEL.fullmatch(x) for x in a.label) or a.ss_verb == "put" and len(a.label) > 1:
+        raise Refused("dispatch-queue ship-schedule %s: --label names a job (put: one)" % a.ss_verb)
+    url, me, former = home(), host_name(), []
+    if not url:
+        return said({"result": "no-home"}, "no queue home here (wharf-runs/queue-repo)", 6 if a.ss_verb == "put" else 0)
+    if a.ss_verb == "drop":
+        of = (a.of or me).lower()
+
+        def gone(raw: dict[str, Any]) -> list[str]:
+            # by host and label: two hosts whose homes are spelled alike give one doc's jobs of one minute one label
+            return [k for k, v in raw.items() if isinstance(v, dict) and _low(v.get("host")) == of and v.get("label") in a.label]
+
+        def change(raw: dict[str, Any]) -> None:
+            for k in gone(raw):
+                del raw[k]
+        st, why = _ship_schedule_write(url, change, lambda raw: not gone(raw), "drop by %s" % me)
+        done = {"ok": "dropped", "same": "absent"}
+    else:
+        names, whole = _ship_repo_names(a.repo, a.also)
+        keys, row = ship_schedule_keys(names, a.doc), {"host": me, "label": a.label[0], "when": a.when, "picks": [_ship_scrub(x) for x in a.pick]}
+        shut = _ship_repo_confidential(*names)
+        if not (whole or shut):
+            why = "the projects folder's links did not read, so whether the repo is confidential is not known"
+            event("ship-schedule-failed", verb=a.ss_verb, why=why)
+            return said({"result": "not written", "why": why}, why, 6)
+
+        def gone(raw: dict[str, Any]) -> list[str]:   # the doc's rows under another name of the repo, and a replaced job's
+            return [k for k, v in raw.items() if k in keys[0 if shut else 1:]
+                    or k != keys[0] and isinstance(v, dict) and _low(v.get("host")) == me and v.get("label") in a.gone]
+
+        def change(raw: dict[str, Any]) -> None:
+            nonlocal former
+            # every row it takes the place of is handed back: the job of one that is not still fires, on no list
+            olds = [_normalize_ship_row(k, raw[k]) or {"host": "?", "label": "?"} for k in keys if k in raw]
+            former = [{"host": r["host"], "label": r["label"]} for r in olds if r["host"] != me or r["label"] not in [*a.label, *a.gone]]
+            for k in gone(raw):   # where SHUT, a row from before the scope was confidential too
+                del raw[k]
+            if not shut:
+                raw[keys[0]] = row
+        st, why = _ship_schedule_write(url, change, lambda raw: not gone(raw) and (shut or raw.get(keys[0]) == row), "put by %s" % me)
+        done = dict.fromkeys(("ok", "same"), "skipped-confidential" if shut else "pushed")
+    if st in done:
+        return said({"result": done[st], "former": former}, "\n".join("%(host)s %(label)s" % r for r in former))
+    event("ship-schedule-failed", verb=a.ss_verb, why=str(why)[:200])
+    why = (str(why)[:200] or st) + "".join("; it was to replace %(host)s's %(label)s" % r for r in former if r["host"] != "?")
+    return said({"result": "not written", "why": why, "former": former}, why, 6)
 
 
 def cmd_drain(a, ctx):
@@ -25860,13 +26213,14 @@ def _list_json_row(s, k, e, floor, notes, t_now, health=None, own=frozenset(), l
     return row
 
 
-def _list_json(rs, bad, bad_stores, floor, notes, healths=None, own=frozenset()):
+def _list_json(rs, bad, bad_stores, floor, notes, healths=None, own=frozenset(), ships=None):
     """`list --json`: every entry with this host's holds beside it (cmd_list's, under _wip_list_quiet)."""
     # bad_stores: which store did not read (queue_holds.py holds only the branches that route there); a
     # failure no store names ("*") holds every branch
     t_now, lholds = now(), admission_holds()
     print(json.dumps({"entries": [_list_json_row(s, k, e, floor, notes, t_now, (healths or {}).get(s.name), own, lholds)
                                   for s, k, e in rs],
+                      **({"scheduled_ships": ships} if ships else {}),
                       "unreadable": bool(bad), "why": bad, "bad_stores": bad_stores}, sort_keys=True))
 
 
@@ -25991,14 +26345,18 @@ def cmd_list(a, ctx):
         notes = store_notes(rs)
     except Exception as x:   # noqa: BLE001 — a listing every reader polls never fails on a note
         notes = {s.name: "this host only (%s)" % type(x).__name__ for s, _, _ in rs if isinstance(s, Local)}
+    # ship-at S3: what `dispatch --ship --at` holds, on any host. Under --json this host's last copy, never a fetch: that road
+    # makes none of the hosts ref, and its readers bound the call. The text's is switch_footer's own
+    ships = _ships_listed(a.json) if a.all and not a.status else None
     with _wip_list_quiet():
         if a.json:
-            _list_json(rs, bad, bad_stores, floor, notes, healths, own)
+            _list_json(rs, bad, bad_stores, floor, notes, healths, own, ships)
             return 0
         if not rs and not bad:
             if not a.status:
                 print("the queue is empty")
             if a.all:
+                _print_scheduled_ships(ships)
                 print(switch_footer())
             return 0
         h, memo = host_name(), []   # memo: takers_bit's reads, once a listing
@@ -26068,6 +26426,7 @@ def cmd_list(a, ctx):
         for b in bad:
             print("queue unreadable — %s" % b)
     if a.all:
+        _print_scheduled_ships(ships)
         print(switch_footer())
     return 0
 
@@ -32799,6 +33158,18 @@ def main(argv=None):
     dr.add_argument("drain_verb", choices=("put", "get", "copy"))
     dr.add_argument("--cached", action="store_true")
     dr.add_argument("--no-wait", action="store_true")
+    ss = sub.add_parser("ship-schedule")
+    ctxargs(ss)
+    ss.add_argument("ss_verb", choices=("put", "drop", "get"))
+    ss.add_argument("--repo", default="")
+    ss.add_argument("--also", action="append", default=[])   # the repo's other spelling: a link it was named by
+    ss.add_argument("--doc", default="")
+    ss.add_argument("--label", action="append", default=[])
+    ss.add_argument("--of", default="")   # drop: the host whose row it is, this one's by default
+    ss.add_argument("--gone", action="append", default=[])   # put: a job of this host's that the new one replaced
+    ss.add_argument("--when", type=int)
+    ss.add_argument("--pick", action="append", default=[])
+    ss.add_argument("--plain", action="store_true")
     sw = sub.add_parser("switch")
     ctxargs(sw)
     sw.add_argument("switch_verb", nargs="?", choices=("on", "off", "list"))
@@ -32880,6 +33251,8 @@ def main(argv=None):
             return cmd_switch(a, a)
         if a.verb == "drain":
             return cmd_drain(a, a)
+        if a.verb == "ship-schedule":
+            return cmd_ship_schedule(a)
         if a.verb == "fresh":
             return cmd_fresh(a, a)
         if a.verb == "list":

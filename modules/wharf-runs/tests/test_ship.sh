@@ -3239,6 +3239,9 @@ cd "$FH" && exec env -u REGATTA_UNATTENDED -u CLAUDE_UNATTENDED -u AUTOFINISH_CA
 EOF
 chmod +x "$T/far-ssh"
 DD=docs/deep-2026-12-22.md
+export DISPATCH_SSH=false   # a call with no stand-in of its own reaches no host (S3's cancel on the host a row names)
+# S2's cases are of a schedule with no record (made before S3, or one whose write failed): its row taken off
+norow() { "$B/dispatch-queue" ship-schedule drop --of buildbox --label "$(basename "$(ls "$FJ"/*dispatch-ship.shiprepo.deep-2026-12-22.*.plist)" .plist)" > /dev/null; }
 far()   { DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/far-ssh" "$B/dispatch" --ship "$DD" --repo "$R" "$@"; }
 fjobs() { ls "$FJ"/*dispatch-ship.shiprepo.deep-2026-12-22.*.plist 2>/dev/null | wc -l | tr -d ' '; }
 "$B/dispatch" --ship "$DD" --repo "$R" --cancel > /dev/null 2>&1
@@ -3280,7 +3283,7 @@ far --cancel > "$T/sa.out" 2>&1; check "$?$(fjobs)" "00" "--cancel from here tak
 FP=$(ls "$FJ"/*dispatch-ship.shiprepo.deep-2026-12-22.*.plist)
 has "$FP" "<key>DISPATCH_DEPTH</key><string>3</string>" "  its depth crosses"; has "$FP" "<key>REGATTA_UNATTENDED</key>" "  its unattended mark too"
 has "$FP" "<key>DISPATCH_ORIGIN</key><string>$FH/projects/brepo</string>" "  and its folder, as that host names it"
-: > "$T/far.calls"
+norow; : > "$T/far.calls"
 (cd "$SR" && CLAUDE_REPOS_JSON="$T/seal-repos.json" far --at "$AT3C") > /dev/null 2> "$T/sa.err"; check "$?$(wc -l < "$T/far.calls" | tr -d ' ')" "20" "a caller inside a confidential scope is refused before any ssh"
 echo '{"repos": {"shiprepo": {}}, "scopes": {"open": {"repos": ["shiprepo"], "berths": ["laptop"]}}}' > "$T/berth-repos.json"
 CLAUDE_REPOS_JSON="$T/berth-repos.json" far --at "$AT3C" > /dev/null 2> "$T/sa.err"; check "$?$(wc -l < "$T/far.calls" | tr -d ' ')" "20" "a repo whose berths leave the dispatch host out: refused, no ssh"
@@ -3391,13 +3394,17 @@ CLAUDE_UNATTENDED=1 far --at "$AT2C" --on here > /dev/null 2> "$T/sa.err"; has "
 far --cancel > /dev/null 2>&1; check "$?$(sjobs deep-2026-12-22)$(fjobs)" "000" "  a plain --cancel then clears both"
 # a dispatch there from before this road
 mkdir -p "$T/old-cfg" "$T/old-home/modules/wharf-runs/bin"; printf '%s\n' "$T/old-home" > "$T/old-cfg/home"
-printf '#!/bin/sh\necho usage >&2\nexit 2\n' > "$T/old-home/modules/wharf-runs/bin/dispatch"; chmod +x "$T/old-home/modules/wharf-runs/bin/dispatch"
+printf '#!/bin/sh\n# from before a schedule could be sent to it\necho usage >&2\nexit 2\n' > "$T/old-home/modules/wharf-runs/bin/dispatch"; chmod +x "$T/old-home/modules/wharf-runs/bin/dispatch"
 printf '#!/bin/sh\nexec env REGATTA_CONFIG="%s" "%s" "$@"\n' "$T/old-cfg" "$T/far-ssh" > "$T/old-ssh"; chmod +x "$T/old-ssh"
 old() { DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/old-ssh" "$B/dispatch" --ship "$DD" --repo "$R" "$@"; }
 old --at "$AT3C" > /dev/null 2> "$T/sa.err"; check "$?$(sjobs deep-2026-12-22)" "20" "a dispatch host whose copy predates this: refused"
 has "$T/sa.err" "pull its regatta main, or give --on here" "  naming the pull and the way to keep it here"
 old --cancel > /dev/null 2> "$T/sa.err"; check "$?" "1" "  its --cancel exits 1"; has "$T/sa.err" "what is scheduled there is not known" "  saying why"
 old --dry-run > "$T/sa.out" 2>&1; check "$?$(grep -c "^ship $DD" "$T/sa.out")" "01" "  and its --dry-run still prints the plan"
+printf '#!/bin/sh\n# DISPATCH_SHIP_LIST: takes a schedule, keeps no record\ncase "$*" in *--cancel*) echo "cancelled the scheduled ship LX";; *--dry-run*) echo "scheduled here: LX fires T — dispatch --ship x";; *) exit 2;; esac\n' > "$T/old-home/modules/wharf-runs/bin/dispatch"
+old --at "$AT3C" > /dev/null 2> "$T/sa.err"; check "$?$(sjobs deep-2026-12-22)" "20" "one that takes a schedule and keeps no record: --at refused"; has "$T/sa.err" "pull its regatta main" "  naming the pull"
+old --cancel > "$T/sa.out" 2>&1; check "$?" "0" "  a --cancel still takes one off there"; has "$T/sa.out" "cancelled the scheduled ship LX" "  in its words"
+old --dry-run > "$T/sa.out" 2>&1; has "$T/sa.out" "LX fires T" "  and a --dry-run lists it"
 # the next 01:30 that comes twice, both its passes: the launcher can fire at one alone
 twice=$(python3 -c '
 import datetime, time, zoneinfo
@@ -3429,6 +3436,372 @@ far --at "$AT3C" --size-why "small on purpose" > /dev/null 2>&1
 has "$T/far.calls" "DISPATCH_SHIP_LIST=1" "a --dry-run asks that host for its schedules alone"
 check "$(DISPATCH_SHIP_LIST=1 "$B/dispatch" --ship "$DD" --repo "$R" --dry-run --on here 2>&1 | grep -c "^ship $DD")" "0" "  which prints no plan of its own"
 far --cancel > /dev/null 2>&1
+
+echo "ship-at S3: the host that holds a schedule keeps its row on the hosts ref, for display and one cancel"
+row() { "${QGIT[@]}" show refs/regatta/hosts:scheduled-ships.json 2>/dev/null | python3 -c '
+import json, sys
+t = sys.stdin.read()
+r = (json.loads(t) if t else {}).get("shiprepo:" + sys.argv[1])
+print("%s %s %s" % (r["host"], r["label"], " ".join(r["picks"])) if r else "none")' "${1:-$DD}"; }
+fplist() { basename "$(ls "$FJ"/*dispatch-ship.shiprepo.deep-2026-12-22.*.plist)" .plist; }
+hplist() { basename "$(ls "$SJ"/*dispatch-ship.shiprepo.deep-2026-12-22.*.plist)" .plist; }
+setrow() {   # HOST LABEL: the doc's row as HOST wrote it
+  DISPATCH_HOST="$1" "$B/dispatch-queue" ship-schedule put --repo "$R" --doc "$DD" --label "$2" --when "$AT3" > /dev/null; }
+check "$(row)" "none" "no row is left once every schedule is off"
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" --dry-run > /dev/null 2>&1; check "$(row)" "none" "a --dry-run writes none"
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" --only S1 > "$T/sa.out" 2>&1; check "$?" "0" "a schedule on this host"
+check "$(row)" "laptop $(hplist) --only S1" "  has its row: the host, the job's label and the picks"
+DISPATCH_HOST=buildbox "$B/dispatch" --queue --all > "$T/sa.out" 2>&1
+has "$T/sa.out" "shiprepo $DD · fires $AT3C · on laptop · --only S1" "  which dispatch --queue --all lists from another host"
+"$B/dispatch" --ship "$DD" --repo "$R" --dry-run > "$T/sa.out" 2>&1
+has "$T/sa.out" "the fleet's record: $(hplist) on laptop, for $AT3C" "  and the doc's --dry-run too"
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT2C" > "$T/sa.out" 2>&1; check "$(row)" "laptop $(hplist) " "a second --at: the row is the new job's"
+hasnt "$T/sa.out" "the fleet's record named" "  and no other host is asked for one of this host's own"
+L=$(hplist); LC_FAIL_BOOT=1 "$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > /dev/null 2>&1; check "$(row)" "laptop $L " "  one whose bootstrap fails leaves the row"
+LC_FAIL_OUT=1 "$B/dispatch" --ship "$DD" --repo "$R" --cancel > /dev/null 2>&1; check "$(row)" "laptop $L " "  so does a --cancel whose job the launcher keeps"
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel --dry-run > /dev/null 2>&1; check "$(row)" "laptop $L " "  and a --cancel --dry-run"
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel > /dev/null 2>&1; check "$?$(row)" "0none" "a --cancel takes the row off with the job"
+setrow laptop "$L"; "$B/dispatch" --ship "$DD" --repo "$R" --cancel > "$T/sa.out" 2>&1; check "$?$(row)" "0none" "  and one its job left behind"
+far --at "$AT3C" > "$T/sa.out" 2>&1; check "$?$(row)" "0buildbox $(fplist) " "a schedule sent to the dispatch host: that host's row"
+far --cancel > /dev/null 2>&1; check "$(row)" "none" "  gone with a --cancel from here"
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > /dev/null 2>&1; : > "$T/far.calls"
+far --at "$AT3C" > "$T/sa.out" 2>&1; check "$?$(row)$(sjobs deep-2026-12-22)" "0buildbox $(fplist) 0" "this host's own schedule moves there, its row with it"
+check "$(wc -l < "$T/far.calls" | tr -d ' ')" "1" "  in one ssh call: that host asks this one for nothing"
+hasnt "$T/sa.out" "the fleet's record named" "  nor says it did"
+far --cancel > /dev/null 2>&1   # a second schedule typed on this host while the first one's ssh is out
+printf '#!/bin/sh\nDISPATCH_SSH=false "%s" --ship "%s" --repo "%s" --at "%s" --on here > /dev/null 2>&1\nexec "%s" "$@"\n' "$B/dispatch" "$DD" "$R" "$AT3C" "$T/far-ssh" > "$T/mid-ssh"; chmod +x "$T/mid-ssh"
+DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/mid-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(sjobs deep-2026-12-22)$(fjobs)" "111" "one made here while another's ssh is out: both stand, exit 1"
+has "$T/sa.out" "was made on this host meanwhile, $(hplist), so both may fire" "  and it is said"; far --cancel > /dev/null 2>&1
+printf '#!/bin/sh\n"%s" "$@"; rc=$?\n[ -e "%s/once" ] || { : > "%s/once"; DISPATCH_SSH="%s/far-ssh" "%s" --ship "%s" --repo "%s" --at "%s" --on here > /dev/null 2>&1; }\nexit $rc\n' "$T/far-ssh" "$T" "$T" "$T" "$B/dispatch" "$DD" "$R" "$AT3C" > "$T/mid-ssh"
+DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/mid-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(row)$(sjobs deep-2026-12-22)$(fjobs)" "1laptop $(hplist) 10" "  one made once the dispatch host's stood took its place"
+has "$T/sa.out" "a newer schedule of the doc was made on this host meanwhile, $(hplist)" "  and it is said"; hasnt "$T/sa.out" "takes this one off" "  with no cancel of the one that is left"; hasnt "$T/sa.out" "scheduled on buildbox for" "  nor the other called scheduled"; far --cancel > /dev/null 2>&1; far --at "$AT3C" > /dev/null 2>&1
+: > "$T/far.calls"
+far --at "$AT2C" --on here > "$T/sa.out" 2>&1; check "$?$(row)$(sjobs deep-2026-12-22)$(fjobs)" "0laptop $(hplist) 10" "--on here over a schedule the record names elsewhere: that one is cancelled there"
+check "$(grep -c -- '--cancel --on here$' "$T/far.calls")$(wc -l < "$T/far.calls" | tr -d ' ')" "11" "  by one --cancel --on here"
+hasnt "$T/sa.out" "looked at no other host" "  and nothing is said to fire beside it"
+far --cancel > /dev/null 2>&1; far --at "$AT3C" > /dev/null 2>&1
+FAR_RC=255 far --at "$AT2C" --on here > "$T/sa.out" 2>&1; check "$?$(row)$(fjobs)" "0laptop $(hplist) 1" "  that host away: this schedule stands, its row too"
+has "$T/sa.out" "buildbox's schedule of the doc may stand beside this one" "  and says what may fire beside it"
+hasnt "$T/sa.out" "run --cancel again" "  never naming a cancel that would take this one off"
+far --cancel > /dev/null 2>&1; check "$?$(row)$(sjobs deep-2026-12-22)$(fjobs)" "0none00" "  a plain --cancel takes both off"
+# the dispatch host changed: the schedule stands on the former one, which only the record names
+far --at "$AT3C" > /dev/null 2>&1
+was() { DISPATCH_DEFAULT_ON=laptop DISPATCH_SSH="$T/far-ssh" "$B/dispatch" --ship "$DD" --repo "$R" "$@"; }
+was --cancel --dry-run > "$T/sa.out" 2>&1; check "$?$(row)$(fjobs)" "0buildbox $(fplist) 1" "the dispatch host changed since: --cancel --dry-run"
+has "$T/sa.out" "would cancel the scheduled ship $(fplist)" "  looks on the host the row names, and changes nothing"
+FAR_RC=255 was --cancel > "$T/sa.out" 2>&1; check "$?$(fjobs)" "11" "  that host away: --cancel exits 1"
+has "$T/sa.out" "ship-schedule drop --of buildbox --label $(fplist)" "  naming what clears its row should it be gone for good"
+CLAUDE_UNATTENDED=1 was --cancel > "$T/sa.out" 2>&1; check "$?$(fjobs)" "11" "  an unattended --cancel is refused there, a person's schedule"
+hasnt "$T/sa.out" "is gone for good" "  with no word of a host that answered being gone"
+was --cancel --on here > /dev/null 2>&1; check "$?$(fjobs)" "01" "  --cancel --on here looks at this host alone"
+CLAUDE_UNATTENDED=1 was --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(sjobs deep-2026-12-22)$(fjobs)" "011" "  an unattended --at never takes a person's off there"
+has "$T/sa.out" "both would fire" "  and says both stand"; hasnt "$T/sa.out" "from this host the command is" "  naming no cancel from here, which would take the new one off"
+hasnt "$T/sa.out" "end with the WAITING line" "  nor one for a person to run, as this schedule stands"
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel --on here > /dev/null 2>&1; setrow buildbox "$(fplist)"
+was --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(row)$(sjobs deep-2026-12-22)$(fjobs)" "0laptop $(hplist) 10" "  a new --at cancels the former host's"
+was --cancel > /dev/null 2>&1; far --at "$AT3C" > /dev/null 2>&1; was --cancel > "$T/sa.out" 2>&1; check "$?$(row)$(fjobs)" "0none0" "  and so does a --cancel"
+far --at "$AT3C" > /dev/null 2>&1; echo "laptop:writes" > "$(cfg_own wharf-runs/queue-mode)"; was --cancel > "$T/sa.out" 2>&1; check "$?$(row)$(fjobs)" "0none0" "  from a host that only writes to the queue home too"; rm -f "$(cfg_own wharf-runs/queue-mode)"
+was --at "$AT3C" > /dev/null 2>&1; was --cancel > /dev/null 2>&1   # this host's last copy holds no row
+far --at "$AT3C" > /dev/null 2>&1; "$B/dispatch-queue" ship-schedule get > /dev/null; mv "$T/queue.git" "$T/queue.away"
+was --cancel --dry-run > "$T/sa.out" 2>&1; has "$T/sa.out" "the fleet's record is as this host last read it" "the home away: a --cancel says it reads its last copy"
+has "$T/sa.out" "would cancel the scheduled ship $(fplist)" "  and looks on the host that names"
+was --cancel --on here > /dev/null 2>&1; check "$?" "0" "  --cancel --on here, which asks for this host alone, exits 0"
+was --cancel > "$T/sa.out" 2>&1; check "$?$(fjobs)" "10" "  a plain one takes that host's off and exits 1: a newer schedule elsewhere may stand"
+mv "$T/queue.away" "$T/queue.git"; far --at "$AT3C" > /dev/null 2>&1
+# the cancel a new schedule sends names the job it replaced: one written there since is a newer word
+L=$(fplist); far --at "$AT2C" > /dev/null 2>&1; setrow buildbox "$L"
+was --at "$AT3C" > "$T/sa.out" 2>&1; check "$?$(sjobs deep-2026-12-22)$(fjobs)" "011" "a job written on the former host since its row was read stays"
+hasnt "$T/sa.out" "cancelled the scheduled ship" "  untouched"; has "$T/sa.out" "buildbox's schedule of the doc may stand beside this one" "  and is said to"
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel --on here > /dev/null 2>&1
+L=$(fplist); P=${L%.*}.202001010900; cp "$FJ/$L.plist" "$FJ/$P.plist"; setrow buildbox "$L"
+was --at "$AT3C" > "$T/sa.out" 2>&1; check "$?$(sjobs deep-2026-12-22)$(fjobs)" "011" "  one whose minute is long past too"
+has "$T/sa.out" "named: $P was to fire 2020-01-01 09:00 and did not" "  as a fire that never came"; rm -f "$FJ/$P.plist"
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel --on here > /dev/null 2>&1; far --at "$AT2C" > /dev/null 2>&1; L=$(fplist)
+# the home away for the former host alone: its words name no cancel, which typed here would take the new schedule off
+printf '#!/bin/sh\nmv "%s/queue.git" "%s/queue.away"\n"%s/far-ssh" "$@"; rc=$?\nmv "%s/queue.away" "%s/queue.git"\nexit $rc\n' "$T" "$T" "$T" "$T" "$T" > "$T/away-ssh"; chmod +x "$T/away-ssh"
+DISPATCH_DEFAULT_ON=laptop DISPATCH_SSH="$T/away-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > "$T/sa.out" 2>&1; check "$?$(sjobs deep-2026-12-22)$(fjobs)" "010" "the former host cannot reach the home: its schedule is off"
+has "$T/sa.out" "is not known" "  and it says what it could not read"; hasnt "$T/sa.out" "run --cancel again" "  naming no cancel, which would take the new one off"
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel --on here > /dev/null 2>&1; far --at "$AT2C" > /dev/null 2>&1; L=$(fplist)
+# a row whose host holds the repo no more
+mv "$FR" "$FR.away"; P=$(ls "$FJ"/*dispatch-ship.shiprepo.deep-2026-12-22.*.plist); mv "$P" "$T/plist.away"; setrow buildbox "$L"
+far --cancel > "$T/sa.out" 2>&1; check "$?$(row)" "0none" "the dispatch host has no clone and no job: a --cancel takes its row off"
+mv "$FR.away" "$FR"
+setrow gonehost org.t.dispatch-ship.x.y.h0.1; was --cancel > "$T/sa.out" 2>&1; check "$?" "1" "a row of a host with no ssh alias: --cancel exits 1"
+has "$T/sa.out" "the fleet's record names gonehost, which has no line in wharf-runs/ssh" "  saying so"
+git init -q "$T/outrepo"; DISPATCH_HOST=buildbox "$B/dispatch-queue" ship-schedule put --repo "$T/outrepo" --doc docs/o.md --label org.t.dispatch-ship.o.o.h0.1 --when "$AT3" > /dev/null
+DISPATCH_DEFAULT_ON=laptop "$B/dispatch" --ship docs/o.md --repo "$T/outrepo" --cancel > "$T/sa.out" 2>&1; check "$?" "1" "a row of a checkout outside the projects folder: no host can be told which it is"
+has "$T/sa.out" "drop --of buildbox --label org.t.dispatch-ship.o.o.h0.1" "  and what clears its row is named"; "$B/dispatch-queue" ship-schedule drop --of buildbox --label org.t.dispatch-ship.o.o.h0.1 > /dev/null
+setrow buildbox org.t.dispatch-ship.x.y.h0.1; was --cancel > "$T/sa.out" 2>&1; check "$?$(row)" "0none" "a row whose host holds no such job goes once that host says so"
+# a host back on a copy from before the record, which a row names: it takes its job off, and the row goes from here
+setrow buildbox org.t.dispatch-ship.x.y.h0.1; old --cancel > "$T/sa.out" 2>&1; check "$?$(row)" "1buildbox org.t.dispatch-ship.x.y.h0.1 " "a row of a host back on a copy that keeps no record: --cancel exits 1, the row kept"
+has "$T/sa.out" "pull its regatta main" "  naming the pull"
+OLDL=org.t.dispatch-ship.x.y.h0.1
+printf '#!/bin/sh\n# DISPATCH_SHIP_LIST: takes a schedule, keeps no record\ncase "$*" in *--dry-run*) echo "would cancel the scheduled ship %s (it fires T)";; *) echo "cancelled the scheduled ship %s (it was to fire T)";; esac\n' "$OLDL" "$OLDL" > "$T/old-home/modules/wharf-runs/bin/dispatch"
+oldwas() { DISPATCH_DEFAULT_ON=laptop DISPATCH_SSH="$T/old-ssh" "$B/dispatch" --ship "$DD" --repo "$R" "$@"; }
+for x in old oldwas; do
+  setrow buildbox "$OLDL"; $x --cancel --dry-run > "$T/sa.out" 2>&1; check "$?$(row)" "0buildbox $OLDL " "  ($x) one that holds the job: a --cancel --dry-run exits 0, the row kept"
+  has "$T/sa.out" "would cancel the scheduled ship $OLDL" "  listing the job"
+  $x --cancel > "$T/sa.out" 2>&1; check "$?$(row)" "0none" "  its --cancel exits 0 and the row goes"
+  has "$T/sa.out" "cancelled the scheduled ship $OLDL" "  the job taken off there"
+done
+# nothing scheduled here and no file can be made here: the call goes to the dispatch host all the same
+if [ "$(id -u)" != 0 ]; then
+  chmod 555 "$SJ"; far --at "$AT3C" > "$T/sa.out" 2>&1; x="$?$(fjobs)"; chmod 755 "$SJ"; check "$x" "01" "a jobs folder here that takes no file, no job in it: scheduled on the dispatch host"; far --cancel > /dev/null 2>&1
+fi
+# a dispatch host that writes its rows under another name than wharf-runs/ssh gives it
+sed 's/DISPATCH_HOST=buildbox /DISPATCH_HOST=buildbox-new /' "$T/far-ssh" > "$T/named-ssh"; chmod +x "$T/named-ssh"
+named() { DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/named-ssh" "$B/dispatch" --ship "$DD" --repo "$R" "$@"; }
+named --at "$AT3C" > /dev/null 2>&1; check "$(row)" "buildbox-new $(fplist) " "the dispatch host names itself otherwise"
+named --cancel > "$T/sa.out" 2>&1; check "$?$(row)$(fjobs)" "0none0" "  a --cancel that took its schedule off exits 0"; hasnt "$T/sa.out" "has no line in wharf-runs/ssh" "  and looks for no third host"
+named --at "$AT3C" > /dev/null 2>&1; named --cancel --dry-run > "$T/sa.out" 2>&1; check "$?" "0" "  its --dry-run too"; has "$T/sa.out" "would cancel the scheduled ship $(fplist)" "  listing the job"
+CLAUDE_UNATTENDED=1 named --cancel > "$T/sa.out" 2>&1; check "$?$(fjobs)" "11" "  an unattended --cancel is refused there, a person's schedule"
+has "$T/sa.out" "unless that is the name buildbox gives itself" "  the row's name said to be that host's, maybe"; hasnt "$T/sa.out" "is gone for good" "  and no command that would clear a standing schedule's row"
+echo "buildbox-new:buildbox-ssh" >> "$(cfg_own wharf-runs/ssh)"; named --at "$AT3C" > "$T/sa.out" 2>&1; check "$?$(row)$(fjobs)" "0buildbox-new $(fplist) 1" "  the same minute again, an ssh line for that name too: the new job stands"
+has "$T/sa.out" "unless that is the name buildbox gives itself" "  and no cancel is sent for it"; sedi '$d' "$(cfg_own wharf-runs/ssh)"
+named --cancel --dry-run > "$T/sa.out" 2>&1
+hasnt "$T/sa.out" "has no line in wharf-runs/ssh" "  and no third host"; named --cancel > /dev/null 2>&1
+# this host renamed since it scheduled, no ssh line for its earlier name
+as2() { DISPATCH_HOST=laptop-2 "$B/dispatch" --ship "$DD" --repo "$R" "$@"; }
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > /dev/null 2>&1; as2 --cancel > "$T/sa.out" 2>&1; check "$?$(row)$(sjobs deep-2026-12-22)" "0none0" "a host renamed since: --cancel takes job and row off"
+hasnt "$T/sa.out" "names laptop" "  and looks for no host of its earlier name"
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > /dev/null 2>&1; as2 --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(row)$(sjobs deep-2026-12-22)" "0laptop-2 $(hplist) 1" "  a new --at takes its place"
+hasnt "$T/sa.out" "both would fire" "  with no word of a twin"; as2 --cancel > /dev/null 2>&1
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > /dev/null 2>&1
+DISPATCH_HOST=laptop-2 far --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(row)$(sjobs deep-2026-12-22)$(fjobs)" "0buildbox $(fplist) 01" "  and so does one on the dispatch host"
+hasnt "$T/sa.out" "both would fire" "  which looks for no host of that name either"; far --cancel > /dev/null 2>&1
+printf '#!/bin/sh\nread -r _ new _\ncase "$(git log -1 --format=%%B "$new")" in *"put by buildbox"*) exit 1;; esac\n' > "$T/queue.git/hooks/pre-receive"; chmod +x "$T/queue.git/hooks/pre-receive"
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > /dev/null 2>&1
+DISPATCH_HOST=laptop-2 far --at "$AT2C" > "$T/sa.out" 2>&1; rm -f "$T/queue.git/hooks/pre-receive"; check "$?$(row)$(sjobs deep-2026-12-22)$(fjobs)" "0none01" "  one that writes no row there leaves none under the earlier name"; has "$T/sa.out" "the fleet's record of it was not written" "  its write refused"; far --cancel > /dev/null 2>&1
+# a --cancel that meets the job as it fires, its row under the earlier name: its own, no other host's
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > /dev/null 2>&1; L=$(hplist); mv "$SJ/$L.plist" "$T/plist.away"
+DISPATCH_HOST=laptop-2 python3 -c 'import fcntl, subprocess, sys
+f = open(sys.argv[1], "w"); fcntl.flock(f, fcntl.LOCK_EX); sys.exit(subprocess.call(sys.argv[2:]))' "$SJ/.$L.firing" "$B/dispatch" --ship "$DD" --repo "$R" --cancel > "$T/sa.out" 2>&1; check "$?$(row)" "1laptop $L " "a host renamed since whose job is firing: --cancel exits 1, its row kept"
+has "$T/sa.out" "$L is firing now: NOT cancelled" "  saying so"; hasnt "$T/sa.out" "names laptop" "  and takes its earlier name for no other host"
+rm -f "$SJ/.$L.firing"; mv "$T/plist.away" "$SJ/$L.plist"; as2 --cancel > /dev/null 2>&1; check "$(row)$(sjobs deep-2026-12-22)" "none0" "  cancelled once it fires no more"
+# a job that stands for another checkout of the repo (a link that led elsewhere, a clone made again): said, its row kept
+apart() { local l="${1%.h*}.h00000000.${1##*.}"; mv "$2/$1.plist" "$2/$l.plist"; echo "$l"; }
+far --at "$AT3C" > /dev/null 2>&1; P=$(apart "$(fplist)" "$FJ"); setrow buildbox "$P"
+far --cancel --dry-run > "$T/sa.out" 2>&1; check "$?" "0" "a job of the row's under another checkout there: --cancel --dry-run"; has "$T/sa.out" "for another checkout of its repo: $P" "  names it"
+far --cancel > "$T/sa.out" 2>&1; check "$?$(row)$(fjobs)" "1buildbox $P 1" "  a --cancel exits 1, its row kept"
+has "$T/sa.out" "typed on buildbox, DISPATCH_SHIP_ONLY=$P dispatch --ship $DD --repo $FR --cancel --on here takes it off" "  naming what takes it off"
+cp -R "$REGATTA_CONFIG" "$T/config-lost"; echo "$T/no-such-home.git" > "$T/config-lost/wharf-runs/queue-repo"
+printf '#!/bin/sh\nREGATTA_CONFIG="%s" exec "%s/far-ssh" "$@"\n' "$T/config-lost" "$T" > "$T/lost-ssh"; chmod +x "$T/lost-ssh"
+DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/lost-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --cancel > "$T/sa.out" 2>&1; check "$?$(row)$(fjobs)" "1buildbox $P 1" "  so too where that host reads no record: the caller names it the job"
+was --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(sjobs deep-2026-12-22)$(fjobs)" "011" "  a new --at elsewhere"; has "$T/sa.out" "buildbox's schedule of the doc may stand beside this one" "  says both stand"
+rm -f "$FJ/$P.plist"; P=$(apart "$(hplist)" "$SJ"); setrow laptop "$P"
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel > "$T/sa.out" 2>&1; check "$?$(row)$(sjobs deep-2026-12-22)" "1laptop $P 1" "  the same on this host: --cancel exits 1, row and job kept"
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > "$T/sa.out" 2>&1; check "$?$(sjobs deep-2026-12-22)" "02" "  a new --at beside it"; has "$T/sa.out" "both would fire" "  says so"
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel --on here > /dev/null 2>&1; setrow laptop "$P"
+sed "s#<string>--repo</string><string>[^<]*#<string>--repo</string><string>$T/no-checkout#" "$SJ/$P.plist" > "$T/p.plist"; mv "$T/p.plist" "$SJ/$P.plist"
+far --at "$AT3C" > "$T/sa.out" 2>&1; check "$?$(row)$(sjobs deep-2026-12-22)$(fjobs)" "1buildbox $(fplist) 11" "  one sent to the dispatch host exits 1, both standing"; has "$T/sa.out" "both would fire" "  and says so"
+has "$T/sa.out" "--repo $T/no-checkout --cancel --on here takes it off, once that folder is a checkout of the repo again" "  naming a checkout that is gone as gone"
+rm -f "$SJ/$P.plist"; far --cancel > /dev/null 2>&1
+# the printed command takes off that one job: the new schedule stands
+mkdir -p "$T/old"; git clone -q "$T/origin.git" "$T/old/swap"; ln -s "$T/old/swap" "${R%/*}/swap"
+swap() { "$B/dispatch" --ship "$DD" --repo "$1" "${@:2}"; }; swjobs() { ls "$SJ"/*dispatch-ship.swap.*.plist 2>/dev/null; }
+swap "${R%/*}/swap" --at "$AT3C" > /dev/null 2>&1; P=$(basename "$(swjobs)" .plist); rm "${R%/*}/swap"; git clone -q "$T/origin.git" "${R%/*}/swap"
+swap "${R%/*}/swap" --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(swjobs | wc -l | tr -d ' ')" "02" "a link that became a clone: the old checkout's job and the new one's"
+has "$T/sa.out" "DISPATCH_SHIP_ONLY=$P dispatch --ship $DD --repo $T/old/swap --cancel --on here takes it off" "  the command named"
+DISPATCH_SHIP_ONLY="$P" swap "$T/old/swap" --cancel --on here > "$T/sa.out" 2>&1; check "$?$(swjobs | wc -l | tr -d ' ')$(ls "$SJ/$P.plist" 2>/dev/null)" "01" "  takes the old one off alone, exit 0"
+hasnt "$T/sa.out" "takes it off" "  naming no second command"; "$B/dispatch" --queue --all > "$T/sa.out" 2>&1; has "$T/sa.out" "swap $DD · fires $AT2C" "  the new one's row kept"
+swap "${R%/*}/swap" --cancel > /dev/null 2>&1; rm -rf "$T/old" "$T/u/projects/swap"
+# a caller with no queue home, whose dispatch host reads the record for it
+cp -R "$REGATTA_CONFIG" "$T/config-nohome"; rm -f "$T/config-nohome/wharf-runs/queue-repo"
+printf '#!/bin/sh\nREGATTA_CONFIG="%s" exec "%s/far-ssh" "$@"\n' "$REGATTA_CONFIG" "$T" > "$T/home-ssh"; chmod +x "$T/home-ssh"
+nohome() { REGATTA_CONFIG="$T/config-nohome" DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/home-ssh" "$B/dispatch" --ship "$DD" --repo "$R" "$@"; }
+setrow thirdhost org.t.dispatch-ship.x.y.h0.1
+nohome --cancel > "$T/sa.out" 2>&1; check "$?$(row)" "1thirdhost org.t.dispatch-ship.x.y.h0.1 " "no queue home here, the row names a third host: --cancel exits 1"
+has "$T/sa.out" "the fleet's record names thirdhost" "  naming that host"
+nohome --cancel --dry-run > /dev/null 2>&1; check "$?" "0" "  its --dry-run exits 0"
+echo off > "$T/config-nohome/wharf-runs/queue-repo"; nohome --cancel > "$T/sa.out" 2>&1; check "$?$(grep -c "the fleet's record names thirdhost" "$T/sa.out")" "11" "  a home that is off is none: the same"
+nohome --dry-run > "$T/sa.out" 2>&1; has "$T/sa.out" "the fleet's record was not read" "  and its plan says so"; rm -f "$T/config-nohome/wharf-runs/queue-repo"
+far --cancel --on here > /dev/null 2>&1; check "$?" "0" "  and a --cancel --on here typed with a home still asks for this host alone"
+"$B/dispatch-queue" ship-schedule drop --of thirdhost --label org.t.dispatch-ship.x.y.h0.1 > /dev/null
+nohome --cancel > /dev/null 2>&1; check "$?" "0" "  with no row it exits 0"
+mv "$FR" "$FR.away"; nohome --cancel > "$T/sa.out" 2>&1; check "$?" "1" "  a dispatch host with no clone, which reads no record: exit 1"; has "$T/sa.out" "nor did it read the fleet's record" "  saying so"
+check "$(grep -nE 'has no clone of|nor did it read' "$T/sa.out" | sed -E 's/.*(no clone of|nor did).*/\1/' | tr '\n' ,)" "no clone of,nor did," "  after the line it speaks of"
+nohome --cancel --dry-run > /dev/null 2>&1; check "$?" "0" "  its --dry-run exits 0"; mv "$FR.away" "$FR"
+printf '#!/bin/sh\nREGATTA_CONFIG="%s" exec "%s/far-ssh" "$@"\n' "$T/config-nohome" "$T" > "$T/noone-ssh"; chmod +x "$T/noone-ssh"
+REGATTA_CONFIG="$T/config-nohome" DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/noone-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --cancel > "$T/sa.out" 2>&1; check "$?" "1" "  one with a clone and no queue home of its own: exit 1"; has "$T/sa.out" "neither host has a queue home" "  saying so"
+# a dispatch host on a copy from before the record: it takes its job off for a caller with no queue home too
+oldnohome() { REGATTA_CONFIG="$T/config-nohome" DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/old-ssh" "$B/dispatch" --ship "$DD" --repo "$R" "$@"; }
+oldnohome --cancel --dry-run > "$T/sa.out" 2>&1; check "$?" "0" "no queue home here, a dispatch host from before the record: --cancel --dry-run exits 0"; has "$T/sa.out" "would cancel the scheduled ship $OLDL" "  listing the job"
+oldnohome --cancel > "$T/sa.out" 2>&1; check "$?" "1" "  its --cancel exits 1"; has "$T/sa.out" "cancelled the scheduled ship $OLDL" "  the job taken off there"
+has "$T/sa.out" "buildbox did not read the fleet's record" "  saying what is not known"; hasnt "$T/sa.out" "pull its regatta main" "  and refusing nothing there"
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > /dev/null 2>&1; nohome --cancel --dry-run > "$T/sa.out" 2>&1; hasnt "$T/sa.out" "the fleet's record names laptop" "  a job of this host's own, its home gone since: --cancel --dry-run names no third host"
+nohome --cancel > "$T/sa.out" 2>&1; check "$?$(row)$(sjobs deep-2026-12-22)" "0none0" "  --cancel takes it off, and the dispatch host its row"
+nohome --dry-run > "$T/sa.out" 2>&1; has "$T/sa.out" "the fleet's record was not read" "  a --dry-run says the record was not read"
+# the dispatch host itself with no queue home: no other host is asked for the record, so it says so (the landing review)
+atnohome() { REGATTA_CONFIG="$T/config-nohome" DISPATCH_DEFAULT_ON='' DISPATCH_SSH="$T/home-ssh" "$B/dispatch" --ship "$DD" --repo "$R" "$@"; }
+atnohome --cancel > "$T/sa.out" 2>&1; check "$?" "1" "the dispatch host has no queue home: its own --cancel exits 1"; has "$T/sa.out" "so the fleet's record was not read" "  saying so"
+atnohome --cancel --on here > /dev/null 2>&1; check "$?" "0" "  one with --on here asks for this host alone: exit 0"
+atnohome --dry-run > "$T/sa.out" 2>&1; has "$T/sa.out" "so the fleet's record was not read" "  its --dry-run says so too"
+rm "$T/config-nohome/wharf-runs/ssh"; atnohome --cancel > "$T/sa.out" 2>&1; check "$?" "0" "  a machine that names no other host: exit 0"; hasnt "$T/sa.out" "was not read" "  and no word of the record"
+# two links to one checkout outside the projects folder: the replaced job's row goes whatever name it was written under
+git clone -q "$T/origin.git" "$T/outclone"; ln -s "$T/outclone" "${R%/*}/alink"; ln -s "$T/outclone" "${R%/*}/zlink"
+# the doc's own rows alone: an earlier case's fire with no queue home leaves its doc's
+rows() { "${QGIT[@]}" show refs/regatta/hosts:scheduled-ships.json 2>/dev/null | python3 -c 'import json, sys; t = sys.stdin.read(); print(" ".join(sorted(k for k in (json.loads(t) if t else {}) if k.endswith(sys.argv[1]))))' ":$DD"; }
+"$B/dispatch" --ship "$DD" --repo "${R%/*}/zlink" --at "$AT3C" > /dev/null 2>&1; check "$?$(rows)" "0zlink:$DD" "a checkout with two links, scheduled by the second: the one typed keys its row"
+"$B/dispatch" --ship "$DD" --repo "${R%/*}/zlink/docs" --at "$AT2C" > /dev/null 2>&1; check "$?$(rows)" "0zlink:$DD" "  a folder under it too"
+"$B/dispatch" --ship "${R%/*}/zlink/$DD" --at "$AT3C" > /dev/null 2>&1; check "$?$(rows)" "0zlink:$DD" "  and the doc's own path through it, with no --repo"
+# another host holds the repo under that name alone; a call typed there, and a third host whose jobs are its own
+TH="$T/third"; mkdir -p "$TH/projects" "$TH/Library/LaunchAgents" "$TH/.claude/projects" "$TH/.claude/sessions"
+git clone -q "$T/origin.git" "$FH/projects/zlink"; git clone -q "$T/origin.git" "$FH/projects/alink"; git clone -q "$T/origin.git" "$TH/projects/zlink"
+sed -e "s#$FH#$TH#g" -e 's/DISPATCH_HOST=buildbox /DISPATCH_HOST=thirdhost /' "$T/far-ssh" > "$T/third-ssh"; chmod +x "$T/third-ssh"
+printf '#!/bin/sh\ncase " $* " in *" third-alias "*) exec "%s" "$@";; esac\nexec "%s" "$@"\n' "$T/third-ssh" "$T/far-ssh" > "$T/two-ssh"; chmod +x "$T/two-ssh"
+there() { "$T/$1-ssh" "$1-alias" "'$B/dispatch' --ship $DD --repo \"\$HOME\"/projects/$2 $3"; }
+tjobs() { ls "$TH/.local/state/wharf-runs/jobs"/*.dispatch-ship.*.plist 2>/dev/null | wc -l | tr -d ' '; }
+there far zlink --cancel > "$T/sa.out" 2>&1; check "$?$(rows)" "1zlink:$DD" "  so a --cancel on a host that knows the repo by that name alone finds it"; has "$T/sa.out" "the fleet's record names laptop" "  naming this host"
+"$B/dispatch" --ship "$DD" --repo "$T/outclone" --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(rows)" "0alink:$DD" "  then by its path: one row, the new job's"; has "$T/sa.out" "replaced the scheduled ship" "  the first replaced"
+"$B/dispatch" --ship "$DD" --repo "$T/outclone" --cancel > /dev/null 2>&1; check "$?$(rows)" "0" "  and none once it is cancelled"
+# two other hosts, each with a schedule of its own under one of those names
+cp "$REGATTA_CONFIG/wharf-runs/ssh" "$T/ssh.keep"; echo "thirdhost:third-alias" >> "$(cfg_own wharf-runs/ssh)"
+two() { DISPATCH_SSH="$T/two-ssh" "$B/dispatch" --ship "$DD" --repo "${R%/*}/alink" "$@"; }
+there far alink "--on here --at '$AT3C'" > /dev/null 2>&1; there third zlink "--on here --at '$AT3C'" > /dev/null 2>&1; check "$(rows)$(tjobs)" "alink:$DD zlink:${DD}1" "two hosts, each with a schedule under its own name of the repo"
+two --dry-run > "$T/sa.out" 2>&1; check "$(grep -c "the fleet's record: .* on \(buildbox\|thirdhost\), for" "$T/sa.out")" "2" "  a plan here lists both"; has "$T/sa.out" "--repo ${R%/*}/alink --cancel looks there too" "  naming the repo by its link, which those hosts can be told"
+two --cancel --dry-run > "$T/sa.out" 2>&1; has "$T/sa.out" "on buildbox:" "  a --cancel --dry-run asks the one"; has "$T/sa.out" "on thirdhost:" "  and the other"
+two --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(rows)$(ls "$FJ"/*dispatch-ship.alink.*.plist 2>/dev/null)" "0alink:$DD" "  a new --at here cancels the one of the name typed"
+check "$(tjobs)$(grep -c "thirdhost's schedule of the doc may stand beside this one" "$T/sa.out")" "11" "  and says the other stands, which that name does not reach"
+two --cancel > /dev/null 2>&1; there third zlink --cancel > /dev/null 2>&1; check "$(tjobs)$(rows)" "0" "  each cancelled where it stands"
+there far alink "--on here --at '$AT3C'" > /dev/null 2>&1; there third zlink "--on here --at '$AT3C'" > /dev/null 2>&1; two --cancel > "$T/sa.out" 2>&1
+check "$?$(rows)$(tjobs)" "1zlink:${DD}1" "  a --cancel here takes the one off and exits 1 for the other, its row kept"; there third zlink --cancel > /dev/null 2>&1
+there third zlink "--on here --at '$AT3C'" > /dev/null 2>&1; DISPATCH_DEFAULT_ON=auto two --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(rows)$(tjobs)" "0alink:$DD zlink:${DD}1" "one sent to the dispatch host, which knows no other name"
+has "$T/sa.out" "thirdhost's schedule of the doc may stand beside this one" "  says a third host's stands"; DISPATCH_DEFAULT_ON=auto two --cancel > /dev/null 2>&1; there third zlink --cancel > /dev/null 2>&1
+there third zlink "--on here --at '$AT3C'" > /dev/null 2>&1; rm -f "$TH/.local/state/wharf-runs/jobs"/*.plist; DISPATCH_DEFAULT_ON=auto two --at "$AT2C" > /dev/null 2>&1; check "$?$(rows)" "0alink:$DD" "  a third host's row with no job left there goes"
+there far zlink "--on here --at '$AT3C'" > /dev/null 2>&1; DISPATCH_DEFAULT_ON=auto two --at "$AT2C" > "$T/sa.out" 2>&1; has "$T/sa.out" "holds several schedules of the doc on buildbox" "  a second one on the dispatch host itself, under its other name, is said"
+has "$T/sa.out" "--repo ${R%/*}/NAME --cancel takes off the one listed under NAME" "  naming a --cancel for each"
+DISPATCH_DEFAULT_ON=auto two --cancel > /dev/null 2>&1; check "$?$(rows)" "1zlink:$DD" "  a --cancel by the one name leaves the other's, exit 1"
+DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/two-ssh" "$B/dispatch" --ship "$DD" --repo "${R%/*}/zlink" --cancel > /dev/null 2>&1; check "$?$(rows)" "0" "  by the other name takes the last one off"
+# this host's first read of the record fails: said, and the third host's schedule is found by the read after the ssh
+"$B/dispatch-queue" ship-schedule get > /dev/null; there third zlink "--on here --at '$AT3C'" > /dev/null 2>&1; mv "$T/queue.git" "$T/queue.away"
+printf '#!/bin/sh\n[ ! -d "%s/queue.away" ] || mv "%s/queue.away" "%s/queue.git"\nexec "%s/two-ssh" "$@"\n' "$T" "$T" "$T" "$T" > "$T/back-ssh"; chmod +x "$T/back-ssh"
+DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/back-ssh" "$B/dispatch" --ship "$DD" --repo "${R%/*}/alink" --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(rows)" "0alink:$DD zlink:$DD" "the home away as a schedule is sent, back for the dispatch host"
+has "$T/sa.out" "may be missed, and fires too" "  what could not be looked for is said"; has "$T/sa.out" "thirdhost's schedule of the doc may stand beside this one" "  and a third host's still found"
+hasnt "$T/sa.out" "on thirdhost:" "  with no cancel sent, as it may be the newer one"; there third zlink --cancel > /dev/null 2>&1
+# the same where the last copy here holds the doc's own earlier row
+"$B/dispatch-queue" ship-schedule get > /dev/null; there third zlink "--on here --at '$AT3C'" > /dev/null 2>&1; mv "$T/queue.git" "$T/queue.away"
+DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/back-ssh" "$B/dispatch" --ship "$DD" --repo "${R%/*}/alink" --at "$AT3C" > "$T/sa.out" 2>&1; check "$?$(rows)$(tjobs)" "0alink:$DD zlink:${DD}1" "  the last copy here with a row of the doc"
+has "$T/sa.out" "names thirdhost" "  the third host's named too"
+DISPATCH_DEFAULT_ON=auto two --cancel > /dev/null 2>&1; there third zlink --cancel > /dev/null 2>&1; check "$(rows)$(tjobs)" "0" "  each cancelled there"
+# a third host with two rows, one of this very minute: the other counts until its schedule is off there
+ln -s "$T/outclone" "${R%/*}/mlink"; git clone -q "$T/origin.git" "$TH/projects/alink"; git clone -q "$T/origin.git" "$TH/projects/mlink"
+there third mlink "--on here --at '$AT3C'" > /dev/null 2>&1; there third zlink "--on here --at '$AT2C'" > /dev/null 2>&1; check "$(rows)$(tjobs)" "mlink:$DD zlink:${DD}2" "a third host with a schedule under each of two names"
+DISPATCH_DEFAULT_ON=auto two --at "$AT2C" > "$T/sa.out" 2>&1; has "$T/sa.out" "holds several schedules of the doc on thirdhost" "  one whose cancel there failed is counted"
+rm -f "$TH/.local/state/wharf-runs/jobs"/*.dispatch-ship.mlink.*.plist
+DISPATCH_DEFAULT_ON=auto two --at "$AT2C" > "$T/sa.out" 2>&1; check "$(rows)$(tjobs)" "alink:$DD zlink:${DD}1" "  one with no job left there: its row goes"; hasnt "$T/sa.out" "holds several schedules" "  and is not counted"
+DISPATCH_DEFAULT_ON=auto two --cancel > /dev/null 2>&1; there third zlink --cancel > /dev/null 2>&1; check "$(rows)$(tjobs)" "0" "  each cancelled there"
+rm -rf "${R%/*}/mlink" "$TH/projects/alink" "$TH/projects/mlink"
+sed 's/DISPATCH_HOST=buildbox /DISPATCH_HOST=buildbox-new /' "$T/far-ssh" > "$T/named-ssh"; chmod +x "$T/named-ssh"
+there named zlink "--on here --at '$AT3C'" > /dev/null 2>&1; DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/named-ssh" "$B/dispatch" --ship "$DD" --repo "${R%/*}/alink" --at "$AT2C" > "$T/sa.out" 2>&1; has "$T/sa.out" "holds several schedules of the doc on buildbox-new" "  also where that host writes its rows under another name"
+there named zlink --cancel > /dev/null 2>&1; there named alink --cancel > /dev/null 2>&1; check "$(rows)" "" "  each cancelled there"
+rawrows() { "${QGIT[@]}" update-ref refs/regatta/hosts "$("${QGIT[@]}" commit-tree -m raw "$({ "${QGIT[@]}" ls-tree refs/regatta/hosts | grep -v scheduled-ships.json; printf '100644 blob %s\tscheduled-ships.json\n' "$(printf '%s' "$1" | "${QGIT[@]}" hash-object -w --stdin)"; } | "${QGIT[@]}" mktree)")"; }
+there far zlink "--on here --at '$AT3C'" > /dev/null 2>&1
+rawrows "$("${QGIT[@]}" show refs/regatta/hosts:scheduled-ships.json | sed 's/"when": *[0-9]*/"when": 1700000000/')"; DISPATCH_DEFAULT_ON=auto two --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(rows)" "0alink:$DD zlink:$DD" "a second row there whose time is long past"
+hasnt "$T/sa.out" "holds several schedules" "  is no schedule that may fire"; there far zlink --cancel > /dev/null 2>&1; DISPATCH_DEFAULT_ON=auto two --cancel > /dev/null 2>&1; check "$(rows)" "" "  each cancelled again"
+there far alink "--on here --at '$AT3C'" > /dev/null 2>&1; L=$(basename "$(ls "$FJ"/*dispatch-ship.alink.*.plist)" .plist)
+rawrows "{\"alink:$DD\": {\"host\": \"buildbox\", \"label\": \"$L\", \"when\": $AT3, \"picks\": []}, \"zlink:$DD\": {\"host\": \"thirdhost\", \"when\": \"soon\"}}"
+two --cancel > "$T/sa.out" 2>&1; check "$?$(ls "$FJ"/*dispatch-ship.alink.*.plist 2>/dev/null)" "1" "a row that does not read beside a good one: --cancel takes the good one's job off and exits 1"; has "$T/sa.out" "another row of the doc does not read" "  saying why"
+two --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(rows)" "0alink:$DD" "  a new --at takes its place"; has "$T/sa.out" "an earlier row of the doc did not read" "  and says a schedule may stand elsewhere"; two --cancel > /dev/null 2>&1
+rm -f "${R%/*}/alink" "${R%/*}/zlink"
+# a third host whose job has the dispatch host's label (homes spelled alike): a dry run asks it too, as the cancel would
+far --at "$AT3C" > /dev/null 2>&1; L=$(fplist); setrow thirdhost "$L"; : > "$T/far.calls"
+DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/far-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --cancel --dry-run > "$T/sa.out" 2>&1; check "$?$(grep -c ' third-alias ' "$T/far.calls")" "01" "a row of another host under the dispatch host's label: --cancel --dry-run asks that host too"
+far --cancel > /dev/null 2>&1; "$B/dispatch-queue" ship-schedule drop --of thirdhost --label "$L" > /dev/null; cp "$T/ssh.keep" "$(cfg_own wharf-runs/ssh)"; rm -rf "$TH" "$FH/projects/alink" "$FH/projects/zlink"
+# a host renamed since with a row under each name, the second's link led to the first's checkout since: that job is said
+git clone -q "$T/origin.git" "$T/outclone2"; ln -s "$T/outclone" "${R%/*}/la"; ln -s "$T/outclone2" "${R%/*}/lb"; git clone -q "$T/origin.git" "$FH/projects/la"
+DISPATCH_HOST=laptop-old "$B/dispatch" --ship "$DD" --repo "${R%/*}/la" --at "$AT3C" > /dev/null 2>&1; "$B/dispatch" --ship "$DD" --repo "${R%/*}/lb" --at "$AT3C" > /dev/null 2>&1; P=$(basename "$(ls "$SJ"/*dispatch-ship.outclone2.*.plist)" .plist)
+"$B/dispatch" --queue --all > "$T/sa.out" 2>&1; has "$T/sa.out" "(dispatch --ship $DD --cancel --repo ${R%/*}/lb)" "a repo known by its link: the list's cancel names it by that link"
+rm "${R%/*}/lb"; ln -s "$T/outclone" "${R%/*}/lb"
+DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/far-ssh" "$B/dispatch" --ship "$DD" --repo "${R%/*}/la" --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(ls "$SJ/$P.plist")" "1$SJ/$P.plist" "rows under both names of a renamed host, one's job for another checkout: exit 1, that job left"
+has "$T/sa.out" "for another checkout of its repo: $P" "  named"; has "$T/sa.out" "both would fire" "  and said to fire too"
+DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/far-ssh" "$B/dispatch" --ship "$DD" --repo "${R%/*}/la" --cancel > /dev/null 2>&1
+rm "${R%/*}/lb"; ln -s "$T/outclone2" "${R%/*}/lb"; "$B/dispatch" --ship "$DD" --repo "${R%/*}/lb" --cancel > /dev/null 2>&1; check "$(rows)$(ls "$SJ" | grep -c 'dispatch-ship.outclone')" "0" "  each cancelled again"
+# that link led elsewhere again, its first checkout's job firing: said, its row kept
+"$B/dispatch" --ship "$DD" --repo "${R%/*}/lb" --at "$AT3C" > /dev/null 2>&1; P=$(basename "$(ls "$SJ"/*dispatch-ship.outclone2.*.plist)" .plist); mv "$SJ/$P.plist" "$T/plist.away"
+rm "${R%/*}/lb"; ln -s "$T/outclone" "${R%/*}/lb"
+locked() { python3 -c 'import fcntl, subprocess, sys
+f = open(sys.argv[1], "w"); fcntl.flock(f, fcntl.LOCK_EX); sys.exit(subprocess.call(sys.argv[2:]))' "$SJ/.$P.firing" "$B/dispatch" --ship "$DD" --repo "${R%/*}/lb" "$@"; }
+locked --cancel --dry-run > "$T/sa.out" 2>&1; check "$?" "0" "a row's job firing for another checkout: --cancel --dry-run"; has "$T/sa.out" "$P, made for another checkout of the repo, is firing now" "  names it"
+locked --cancel > "$T/sa.out" 2>&1; check "$?$(rows)" "1lb:$DD" "  --cancel exits 1, its row kept"; has "$T/sa.out" "$P, made for another checkout of the repo, is firing now: NOT taken off" "  saying so"
+hasnt "$T/sa.out" "nothing scheduled for" "  and never that nothing is"
+locked --at "$AT2C" > "$T/sa.out" 2>&1; has "$T/sa.out" "$P, made for another checkout of the repo, is firing now" "  a new --at says so too"
+rm -f "$SJ/.$P.firing"; "$B/dispatch" --ship "$DD" --repo "${R%/*}/lb" --cancel > /dev/null 2>&1; check "$(rows)$(ls "$SJ" | grep -c 'dispatch-ship.outclone')" "0" "  each cancelled again"
+# the projects folder's links not read: a row under the repo's other name is not known, and a --cancel says so
+if [ "$(id -u)" != 0 ]; then
+  "$B/dispatch" --ship "$DD" --repo "${R%/*}/la" --at "$AT3C" > /dev/null 2>&1; chmod 300 "${R%/*}"
+  "$B/dispatch" --ship "$DD" --repo "${R%/*}/la" --cancel > "$T/sa.out" 2>&1; x=$?; chmod 755 "${R%/*}"; check "$x$(rows)" "1" "links that do not read beside a row that does: --cancel takes its job off and exits 1"; has "$T/sa.out" "under another name of the repo" "  saying what is not known"
+fi
+# a dispatch host renamed since, whose link the row was written under is gone: its row goes by the name its plist holds
+rm -rf "$FH/projects/la"; git clone -q "$T/origin.git" "$FH/outc"; ln -s "$FH/outc" "$FH/projects/la"; ln -s "$FH/outc" "$FH/projects/lb"
+DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/far-ssh" "$B/dispatch" --ship "$DD" --repo "${R%/*}/lb" --at "$AT3C" > /dev/null 2>&1; check "$(rows)" "lb:$DD" "a schedule on the dispatch host under one link of two"
+rm "$FH/projects/lb"; sed 's/DISPATCH_HOST=buildbox /DISPATCH_HOST=buildbox-2 /' "$T/far-ssh" > "$T/ren-ssh"; chmod +x "$T/ren-ssh"
+DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/ren-ssh" "$B/dispatch" --ship "$DD" --repo "${R%/*}/la" --cancel > "$T/sa.out" 2>&1; check "$?$(rows)$(ls "$FJ" | grep -c 'dispatch-ship.outc\.')" "00" "  that host renamed, that link gone there: a --cancel by the other takes job and row off"
+rm -rf "${R%/*}/la" "${R%/*}/lb" "$T/outclone2" "$FH/projects/la" "$FH/outc"
+# this machine under its earlier name: the row's alias reaches this same home
+setrow buildbox org.t.dispatch-ship.x.y.h0.1
+DISPATCH_DEFAULT_ON= DISPATCH_HOST=buildbox-2 DISPATCH_SSH="$T/self-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > "$T/sa.out" 2>&1; check "$?$(sjobs deep-2026-12-22)" "01" "a row under this machine's earlier name: the new job is never cancelled by its own call"
+hasnt "$T/sa.out" "both would fire" "  nor said to have a twin"; check "$(ls -A "$SJ" | grep -c 'dispatch-ship.mark')" "0" "  no mark file left behind"
+DISPATCH_HOST=buildbox-2 "$B/dispatch" --ship "$DD" --repo "$R" --cancel > /dev/null 2>&1; check "$(row)" "none" "  and its --cancel clears the row"
+# the row's job is here still, for another checkout of the repo: named, as under this host's present name
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > /dev/null 2>&1; P=$(apart "$(row | cut -d' ' -f2)" "$SJ"); "$B/dispatch-queue" ship-schedule drop --label "$(row | cut -d' ' -f2)" > /dev/null; setrow buildbox "$P"
+DISPATCH_DEFAULT_ON= DISPATCH_HOST=buildbox-2 DISPATCH_SSH="$T/self-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --at "$AT2C" > "$T/sa.out" 2>&1; check "$?$(row | cut -d' ' -f1)" "0buildbox-2" "a row under the earlier name whose job stands here for another checkout: the new one is made"
+has "$T/sa.out" "for another checkout of its repo: $P" "  the old one named"; has "$T/sa.out" "both would fire" "  and said to fire too"
+rm -f "$SJ/$P.plist"; DISPATCH_HOST=buildbox-2 "$B/dispatch" --ship "$DD" --repo "$R" --cancel > /dev/null 2>&1; check "$(row)" "none" "  its --cancel clears the row"
+# a schedule made again on the dispatch host, for the same minute, right after its own cancel answered: its row stays
+printf '#!/bin/sh\n"%s" "$@"; rc=$?\ncase "$*" in *--cancel*) DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="%s" "%s/dispatch" --ship "%s" --repo "%s" --at "%s" > /dev/null 2>&1;; esac\nexit "$rc"\n' "$T/far-ssh" "$T/far-ssh" "$B" "$DD" "$R" "$AT3C" > "$T/again-ssh"; chmod +x "$T/again-ssh"
+far --at "$AT3C" > /dev/null 2>&1; L=$(fplist)
+DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/again-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --cancel > "$T/sa.out" 2>&1; check "$?$(row)$(fjobs)" "0buildbox $L 1" "a schedule made again there before the caller is done: its row stays"
+has "$T/sa.out" "cancelled the scheduled ship $L" "  the far host's words shown"; far --cancel > /dev/null 2>&1; check "$(row)$(fjobs)" "none0" "  cancelled for good"
+far --at "$AT3C" > /dev/null 2>&1; L=$(fplist); DISPATCH_DEFAULT_ON=laptop DISPATCH_SSH="$T/again-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --cancel > /dev/null 2>&1; check "$?$(row)$(fjobs)" "0buildbox $L 1" "  the same on a host that was the dispatch host before"; far --cancel > /dev/null 2>&1; check "$(row)$(fjobs)" "none0" "  cancelled for good too"
+# a dispatch host that takes its job off and cannot take off the row: the caller does
+far --at "$AT3C" > /dev/null 2>&1; DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/lost-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --cancel > "$T/sa.out" 2>&1; check "$?$(row)$(fjobs)" "0none0" "its queue home does not answer: the job goes there, the row from here"
+has "$T/sa.out" "the fleet's record may still hold" "  as that host's words ask"
+far --at "$AT3C" > /dev/null 2>&1; DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/noone-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --cancel > /dev/null 2>&1; check "$?$(row)$(fjobs)" "0none0" "  the same with no queue home there"
+# the same where that host was renamed since it scheduled, its ssh line still the old name, and the home refuses its write
+printf '#!/bin/sh\nmkdir -p "%s/queue.git/hooks"; printf "#!/bin/sh\\nexit 1\\n" > "%s/queue.git/hooks/pre-receive"; chmod +x "%s/queue.git/hooks/pre-receive"\n"%s/named-ssh" "$@"; rc=$?\nrm -f "%s/queue.git/hooks/pre-receive"\nexit $rc\n' "$T" "$T" "$T" "$T" "$T" > "$T/refuse-ssh"; chmod +x "$T/refuse-ssh"
+far --at "$AT3C" > /dev/null 2>&1; L=$(fplist); DISPATCH_DEFAULT_ON=auto DISPATCH_SSH="$T/refuse-ssh" "$B/dispatch" --ship "$DD" --repo "$R" --cancel > "$T/sa.out" 2>&1; check "$?$(row)$(fjobs)" "0none0" "  the same for a host renamed since, whose row has its earlier name"
+has "$T/sa.out" "the fleet's record may still hold $L" "  its words name the job"
+far --at "$AT3C" > /dev/null 2>&1; far --cancel >&- 2> /dev/null; check "$(row)$(fjobs)" "none0" "a --cancel with its output closed still reaches that host"
+# the fire
+AH=docs/allheld-2026-11-23.md
+"$B/dispatch" --ship "$AH" --repo "$R" --at "$AT2C" > /dev/null 2>&1; L=$(basename "$(ls "$SJ"/*dispatch-ship.shiprepo.allheld-2026-11-23.*.plist)" .plist)
+check "$(row "$AH")" "laptop $L " "a ship scheduled"; "$B/dispatch" --ship "$DD" --repo "$R" --at "$AT2C" > /dev/null 2>&1; : > "$T/calls"
+DISPATCH_LABEL="$L" DISPATCH_SHIP_AT=1 "$B/dispatch" --ship "$AH" --repo "$R" > "$T/sa.out" 2>&1; check "$?$(row "$AH")" "0none" "  its fire takes its row off"
+check "$(row)" "laptop $(hplist) " "  and no other doc's"; check "$(tail -n 1 "$T/calls")" "bootout gui/$(id -u)/$L" "  its bootout still the last launchctl call"
+"$B/dispatch" --ship "$AH" --repo "$R" --at "$AT2C" > /dev/null 2>&1; has "$SJ/$L.plist" "<key>DISPATCH_SHIP_HOST</key><string>laptop</string>" "  its plist names the host as it scheduled"
+DISPATCH_HOST=laptop-2 DISPATCH_SHIP_HOST=laptop DISPATCH_LABEL="$L" DISPATCH_SHIP_AT=1 "$B/dispatch" --ship "$AH" --repo "$R" > /dev/null 2>&1; check "$?$(row "$AH")" "0none" "  so a fire under a name changed since takes the row off"
+"$B/dispatch" --ship "$AH" --repo "$R" --at "$AT2C" > /dev/null 2>&1
+DISPATCH_LABEL="$L" DISPATCH_SHIP_AT=1 "$B/dispatch" --ship "$AH" --repo "$T/moved-away" > /dev/null 2>&1; check "$?$(row "$AH")" "2none" "  a fire whose repo is gone does too"
+"$B/dispatch" --ship "$AH" --repo "$R" --at "$AT2C" > /dev/null 2>&1; "$B/dispatch-queue" ship-schedule drop --host laptop --label "$L" > /dev/null
+DISPATCH_LABEL="$L" DISPATCH_SHIP_AT=1 "$B/dispatch" --ship "$AH" --repo "$R" > "$T/sa.out" 2>&1; check "$?" "0" "a job from before the record (no row) fires as ever"
+has "$T/sa.out" "the scheduled ship's fire ended, exit 0" "  to its end"; hasnt "$T/sa.out" "the fleet's record" "  with no word of a row"
+# a put that lands after the job's minute: its fire has been, and found no row
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel > /dev/null 2>&1
+printf '#!/bin/sh\ncat > /dev/null\nrm -f "%s"/*dispatch-ship.shiprepo.deep-2026-12-22.*.plist\n' "$SJ" > "$T/queue.git/hooks/post-receive"; chmod +x "$T/queue.git/hooks/post-receive"
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > "$T/sa.out" 2>&1; check "$?$(sjobs deep-2026-12-22)$(row)" "00none" "a job that fired while its row was written leaves none"
+has "$T/sa.out" "fired meanwhile" "  and is said to have fired"; hasnt "$T/sa.out" "(host-local): it runs" "  not to be scheduled"
+rm -f "$T/queue.git/hooks/post-receive"
+# a confidential repo, and a home that takes no write
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel > /dev/null 2>&1
+echo '{"repos": {"shiprepo": {}}, "scopes": {"qzone": {"repos": ["shiprepo"], "confidential": true}}}' > "$T/qz-row.json"
+(cd "$R" && CLAUDE_REPOS_JSON="$T/qz-row.json" "$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C") > "$T/sa.out" 2>&1; check "$?$(sjobs deep-2026-12-22)$(row)" "01none" "a confidential repo's schedule has no row"
+hasnt "$T/sa.out" "was not written" "  and no warning of it"; mv "$T/queue.git" "$T/queue.away"
+CLAUDE_REPOS_JSON="$T/qz-row.json" "$B/dispatch" --ship "$DD" --repo "$R" --cancel > "$T/sa.out" 2>&1; check "$?$(sjobs deep-2026-12-22)" "00" "  its --cancel needs no home, as it can have no row"; has "$T/sa.out" "may list it still" "  and says no more than that a row may stand"; mv "$T/queue.away" "$T/queue.git"
+# a record that does not parse: what may stand elsewhere is not known, and no retry mends it
+H=$("${QGIT[@]}" rev-parse refs/regatta/hosts); rawrows '{torn'
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel > "$T/sa.out" 2>&1; check "$?" "1" "a torn record: --cancel exits 1"
+has "$T/sa.out" "no retry mends the record" "  saying a person mends it"; hasnt "$T/sa.out" "run --cancel again" "  and never to run it again"
+"${QGIT[@]}" update-ref refs/regatta/hosts "$H"
+printf '#!/bin/sh\ncat > /dev/null\nexit 1\n' > "$T/queue.git/hooks/pre-receive"; chmod +x "$T/queue.git/hooks/pre-receive"
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" > "$T/sa.out" 2>&1; check "$?$(sjobs deep-2026-12-22)$(row)" "01none" "a home that refuses the row: the schedule stands, exit 0"
+check "$(grep -c "the fleet's record of it was not written" "$T/sa.out")" "1" "  warned of once"
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel > /dev/null 2>&1; check "$?$(sjobs deep-2026-12-22)" "00" "  and cancelled as ever"
+mv "$T/queue.git/hooks/pre-receive" "$T/pre-receive"
+"$B/dispatch" --ship "$AH" --repo "$R" --at "$AT3C" > /dev/null 2>&1; mv "$T/pre-receive" "$T/queue.git/hooks/pre-receive"
+"$B/dispatch" --ship "$AH" --repo "$R" --at "$AT2C" > "$T/sa.out" 2>&1; has "$T/sa.out" "or lists an earlier one still" "one refused over an earlier row: said"
+rm -f "$T/queue.git/hooks/pre-receive"; L=$(basename "$(ls "$SJ"/*dispatch-ship.shiprepo.allheld-2026-11-23.*.plist)" .plist)
+check "$([ "$(row "$AH")" = "laptop $L " ] && echo same || echo other)" "other" "  the row names the job that went"
+DISPATCH_LABEL="$L" DISPATCH_SHIP_AT=1 "$B/dispatch" --ship "$AH" --repo "$R" > /dev/null 2>&1; check "$?$(row "$AH")" "0none" "  and the new job's fire takes it off"
 
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; fi
 [ "$fails" -eq 0 ]

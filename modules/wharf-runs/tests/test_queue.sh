@@ -5534,6 +5534,11 @@ python3 "$(dirname "$0")/test_queue_drain.py" "$QB" "$T" > "$T/drain.out" 2>&1
 check "$?" "0" "S4's cases (tests/test_queue_drain.py)"
 cat "$T/drain.out"
 qreset
+echo "ship-at S3: the ships scheduled ahead, scheduled-ships.json at the hosts ref's root: put, drop, get and list --all"
+python3 "$(dirname "$0")/test_queue_ships.py" "$QB" "$T" > "$T/ships.out" 2>&1
+check "$?" "0" "S3's cases (tests/test_queue_ships.py)"
+cat "$T/ships.out"
+qreset
 echo "queue-no-eat S1, the moves log: a line per move in its write's commit, two writers on one host, an older writer, a lost race"
 python3 "$(dirname "$0")/test_queue_moves.py" "$QB" "$T" > "$T/moves.out" 2>&1
 check "$?" "0" "S1's cases (tests/test_queue_moves.py)"

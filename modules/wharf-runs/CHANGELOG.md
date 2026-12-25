@@ -231,6 +231,21 @@
 - end-mode-pipe (2026-12-23): a run's end takes the first two lines of its verdict by parameter expansion, so no writer is
   left on a closed pipe and no temp file is needed. On a busy CI runner the pipe printed "Broken pipe" and failed
   `tests/test_handover.sh` at random; its new case, a verdict longer than a pipe holds, fails every time without the fix.
+- ship-at S3 (2026-12-24): `dispatch --queue --all` lists the ships `dispatch --ship DOC --at WHEN` scheduled, from any
+  host, in text and in `--json` (`scheduled_ships`, as that host last read it), a row `overdue` an hour past its fire time. The host that holds a
+  schedule writes the doc's row (host, label, fire time, picks) in `scheduled-ships.json` at the root of
+  `refs/regatta/hosts` once the job stands, and takes it off at the fire and at a cancel, through the new `dispatch-queue
+  ship-schedule put|drop|get`. The row is for display: no fire decides by it, a write that fails warns once and fails nothing,
+  and a confidential repo has none. Its one act is a cancel: a new schedule that replaces a row naming another host (the
+  dispatch host changed since, or `--on here`) sends that host one `--cancel --on here` for the job that row held, and a plain `--cancel` looks on
+  the row's host too. `--ship DOC --dry-run` prints the row. `drop` matches host and label, since two hosts whose homes
+  are spelled alike give one doc's jobs of one minute the same label; `--of HOST` clears a dead host's row by hand.
+  A `--cancel` exits 1 where the record cannot say what stands elsewhere, and one that is damaged is said to need a person.
+  A host back on a dispatch copy from before the record still has its job taken off by a `--cancel`; the row goes from the
+  host that asked, and one whose job that copy did not name stays, exit 1, naming the pull.
+  A repo that hosts know by several names (links to a checkout outside the projects folder) may have a row under each: the
+  name typed writes, and every host the rows name is asked (one that holds the very minute scheduled is
+  named, not asked, as its job may be the one just made).
 - `check` runs lighthouse's private-name scan (`libexec/private_names.py`) on the machine beside CI, which has no overlay's
   list; a vendor build's check leaves it to the landing, as it does the publish gate (coding-scope S4).
 - answer-road-redo S8 (2026-12-24): an answer that wakes a parked finish now queues what the answer asks for. A question
