@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- park-wakes-redo S13 (2026-12-25): `lander_tick.py` reads the lander's roads `stop` and `restart`, which the queue's sweep
+  alone puts. The tick picks neither, and starts neither if a stall names one.
 - idea-start S2, its tail (2026-12-25): the README says that words that hold, said again after other words that hold,
   stand only until the idea is released (after a yes refused while a Go stood they still hold it). Four more
   cases of an old tab's Save after a refused yes; no answer reads differently.

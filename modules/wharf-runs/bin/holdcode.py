@@ -521,6 +521,14 @@ def _line_asks(e: dict, code: str) -> bool:
     return bool(_OWNER_RE.search(said)) or _hands_over(said)
 
 
+def stop_asks(line: str, code: str) -> bool:
+    """Whether a landing's own last LINE, ended at gate CODE, leaves its next move to a person: _line_asks, and, since
+    this answers for a restart, any words that do, whatever the gate, though the line names its step, quoted or not."""
+    return _line_asks({"line": line}, code) or any(
+        _hands_over(said) or any(rx.search(said) for rx in (_ASKED_STOP_RE, _YOURS_RE, _OWNER_RE))
+        for said in (line, _unquoted(line)))
+
+
 def _open_parts(words: str) -> "tuple[bool, bool, bool]":
     """What an unproved end's WORDS ask: whether a question is open, a scaffold is blank, an answered hold stands."""
     asks, blank, held = False, False, False

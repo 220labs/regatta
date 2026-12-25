@@ -3223,7 +3223,7 @@ os.environ["ITEM_STUB_LOG"] = os.path.join(T, "item-stub.log")
 SID_W = str(uuid.uuid4())
 os.environ["CLAUDE_CODE_SESSION_ID"] = SID_W
 PR.clear()   # no open PR: a road takes no hold (S5), so the start reads the road alone
-armed = patch.multiple(m, lander_armed=lambda: None, roads_dead=lambda p: None)
+armed = patch.multiple(m, lander_armed=lambda road=None: None, roads_dead=lambda p: None)
 set_prev(session=SID_W, ended=None, outcome=None, gate=None)
 with armed:
     check(verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D2")[0], 0, "an item wait on an armed host: exit 0")
@@ -3251,7 +3251,7 @@ with armed:
     check(judge("sweep")[0], 3, "a wait in a shape no writer makes: the store's entry does not read")
     check(verb("reset", "--worktree", W)[0], 0, "  `lander reset` on it")
     check(("wait" in entry(), judge("sweep")[1].startswith("the lander's store")), (False, False), "  drops it: the entry reads again")
-with patch.multiple(m, lander_armed=lambda: "the relaunch gate is off", roads_dead=lambda p: None):
+with patch.multiple(m, lander_armed=lambda road=None: "the relaunch gate is off", roads_dead=lambda p: None):
     clear_store()
     rc, said = verb("wait", "--worktree", W, "--on", "item", "--what", "docs/wait.md#D2")
     check((rc, m.WAIT_RECORDED in said, entry().get("wait")), (3, False, None),

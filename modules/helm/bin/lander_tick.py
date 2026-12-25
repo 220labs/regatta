@@ -23,6 +23,7 @@ The roads, by class (the design's stop table; each an `autofinish-run` exit read
               `autofinish-run W --by lander --road unblocked`,
               which waits (exit 3) until the wait reads settled, starts the landing once per wait, and answers STUCK_RC
               for a wait whose restart is spent — the key then set `stuck` and raised, as every road's
+    (`stop` and `restart`, park-wakes-redo S13, are the queue sweep's: decoded here, never started)
     settle    each pass, every hold this Mac's store keeps on a branch with a worktree here: `lander settle` (S5)
     reset     a store entry with counts or a state whose branch is gone from this repo: `lander reset` (S1's list)
 A landing's usage-limit stop stays decide()'s S4 (overhead S12: a chain relaunch, or
@@ -67,6 +68,7 @@ import stalls  # noqa: E402
 
 KEY_KIND = "lander"
 STALL_ROADS = ("login", "stand", "round", "done", "main-red", "unblocked")   # the launch/build judges' tags; refinish: pr stuck
+SWEEP_ROADS = ("stop", "restart")   # autofinish-run's, put by the queue's sweep alone: read here, never driven
 WAIT_RCS = (3, 5, 6)                        # a plain wait, dispatch's refusal (REFUSED_RC), the origin gate (ORIGIN_RC)
 MAIN_RED_WAIT = "waiting on the shared main-red helm card"   # wharf-runs' main_red.py MAIN_RED_WAIT
 DEAD_ROAD_RC, STUCK_RC = 8, 9               # autofinish-run's; test_lander_tick.sh compares them with its constants
@@ -267,6 +269,8 @@ def drive(road, s, mode_now, t, deadline=0, brake=None, fire=None):
     raise marked `lander: dead | stuck | failed`."""
     import stalls_tick
     wt = s.get("worktree")
+    if road in SWEEP_ROADS:
+        return {"action": "wait", "why": "the %s road is the queue sweep's to start, never the tick's" % road}
     if not wt:
         return {"action": "raise", "lander": "failed", "why": "no worktree here for the %s road" % road}
     if mode_now != "armed":

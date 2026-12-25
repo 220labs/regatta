@@ -111,6 +111,16 @@
   end keeps its branch. A parked merge or sandbox hold is its skipper's, as a remedy only takes a hold as it ends. A landing whose
   stop nobody read keeps one budget of asks, whatever tip it is given next, and an ask or a start the brake or the
   switch stops after its reservation gets its try back.
+- park-wakes-redo S13 (2026-12-25): two lander roads for the queue's sweep, both off until a park handler serves them. `stop`
+  starts a landing again on its own head once its cause is proved gone: a required check red at the stop has passed since (G1),
+  a clean review covers the head (G1r), the interruption cleared (no-landing), or the branch holds an unlanded change against
+  main (nothing-to-land). `restart` takes G11, failed or died where the exact tips of origin's branch and main merge cleanly.
+  Three and one starts per tip; a run's own rebase starts no new count. A hold, mode ask, a stop that asks a person, work left in
+  the worktree, main's red and a ready, merged or closed pull request keep both away. `lander armed --road stop|restart` asks this host's own sweep;
+  every other ask still needs helm's tick, bar a road a handler serves, asked for by its name
+  (in process: the command line takes `verdict`, `stop` and `restart`).
+- park-wakes-redo S13 (2026-12-25): `lander wait` asks for the `unblocked` road by name, so an owner's stop is never left on a
+  promise that a sweep serving other roads made. With no tick it answers 3, writes nothing and keeps the manual line.
 - fix-size-cap (2026-12-24): a bug fix waits for a person's yes only past 450 inserted code lines or 1,200 test lines,
   up from 150 and 400: the old cap would have held 22 of the first 59 fixes landed, this one 6. Each extra bug a fix
   also settles still adds 150 and 400. The review tiers and the small-code rule keep their own 150 and 400.

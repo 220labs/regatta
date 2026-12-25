@@ -45,6 +45,58 @@ git -C "$R" update-ref refs/remotes/origin/main main
 echo "== the roads, the caps, the mode flag (lander_cases.py)"
 python3 "$D/lander_cases.py" "$B" "$W" "$R" "$T"; check "$?" "0" "every lander case above passed"
 
+echo "== the sweep's two roads (sweep_road_cases.py)"
+python3 "$D/sweep_road_cases.py" "$B" "$R" "$T"; check "$?" "0" "every sweep road case above passed"
+
+echo "== a seed nobody built on, main merged into it or not (seed_alone)"
+python3 - "$B" "$T/seeded" <<'PY'
+import subprocess, sys
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, str(Path(sys.argv[1]).parents[1] / "regatta/hooks"))
+import common
+m = common.load_source("afr_seed_alone", sys.argv[1] + "/autofinish-run")
+landed, r, bad = m.load_bin("landed.py"), Path(sys.argv[2]), 0
+def git(*a):
+    return subprocess.run(["git", "-C", str(r), *a], capture_output=True, text=True, check=True).stdout.strip()
+def commit(said, **files):
+    for name, text in files.items():
+        p = r / {"brief": "docs/handoff/a.md", "next": "docs/handoff/b.md", "plan": "docs/blueprints/a.md"}.get(name, name)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    git("add", "-A")
+    git("commit", "-q", "-m", said)
+def check(want, label):
+    global bad
+    tip = git("rev-parse", "HEAD")
+    got = m.seed_alone(SimpleNamespace(path=str(r), tip=tip), landed.branches_mod(), landed.merge_base(str(r), tip, git("rev-parse", "main")))
+    print("  %s %s" % ("ok  " if got is want else "FAIL", label))
+    bad += got is not want
+r.mkdir()
+git("init", "-q", "-b", "main")
+commit("start", f="1")
+git("checkout", "-q", "-b", "topic")
+commit("Seed: a topic\n\nSeeded-By: repo/12345678 on host", brief="a brief", plan="a blueprint")
+check(True, "a pristine seed with a blueprint")
+git("checkout", "-q", "main")
+commit("main went on", g="2")
+git("checkout", "-q", "topic")
+git("merge", "-q", "--no-edit", "main")
+check(True, "the same with main merged in, as dispatch does at a start")
+commit("Brief: the next step of a topic (pickup brief)", next="the next")
+check(True, "and with the brief pickup adds")
+git("checkout", "-q", "main")
+commit("main went on again", h="3")
+git("checkout", "-q", "topic")
+git("merge", "-q", "--no-commit", "main")
+commit("merged by hand", work="an edit")
+check(False, "an edit a merge commit holds is work")
+commit("built", work="more")
+check(False, "and so is a commit of its own")
+sys.exit(bad > 0)
+PY
+check "$?" "0" "every seed case above passed"
+
 echo "== the command line"
 AFR="$B/autofinish-run"
 "$AFR" "$W" --by lander --dry > "$T/out" 2>&1; check "$?" "2" "a lander start without --road: refused (exit 2)"

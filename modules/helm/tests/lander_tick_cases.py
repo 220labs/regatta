@@ -1258,5 +1258,16 @@ check(p.returncode, 2, "a lander start with no road: the stand-in exits 2, as au
 p = subprocess.run([os.environ["STALLS_PR"], "stuck"], capture_output=True, text=True, cwd=str(R))
 check(p.returncode, 2, "pr stuck without --json: the stand-in refuses it")
 
+print("the queue sweep's roads (park-wakes-redo S13): read here, never started")
+rcs()
+fresh_log()
+for road in lander_tick.SWEEP_ROADS:
+    n = len(calls())
+    line = lander_tick.drive(road, {"worktree": str(T)}, "armed", NOW)
+    check((lander_tick.road_cmds(road, "W")[-1][1:], line["action"], len(calls()) - n),
+          (["W", "--by", "lander", "--road", road], "wait", 0), "%s: its command decodes, and the tick makes no call" % road)
+    ld, _ = lander_tick.road_decisions([dict(by[BRANCHES["login"]], lander_road=road)], stalls_tick.Memory([]), NOW, "armed", True)
+    check((ld[0][1]["action"], len(calls()) - n), ("wait", 0), "  nor for a stall tagged with it")
+
 print("all passed" if fails == 0 else "%d failed" % fails)
 sys.exit(1 if fails else 0)

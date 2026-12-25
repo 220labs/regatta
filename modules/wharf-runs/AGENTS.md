@@ -39,8 +39,8 @@ Read `README.md` first: it is the chart. For an agent:
   waiting; fixture children need concurrent reaping and exit cleanup.
   prose: pipe closure, child exit and reaping depend on scheduling.
 - A new lander road updates the launcher's `ROADS`, `ROAD_CAPS` and `ROAD_PREDICATES`, the queue's
-  independent `FINISH_ROADS` validator, and helm's `lander_tick.STALL_ROADS`. Prove both the stopped
-  outcome and the tick's queued put: a passing predicate alone can still leave the queue refusing
+  independent `FINISH_ROADS` validator, and helm's `lander_tick.STALL_ROADS`, or, for a road the queue's sweep alone
+  puts, `SWEEP_ROADS` in both the launcher and `lander_tick`. Prove both the stopped outcome and the queued put: a passing predicate alone can still leave the queue refusing
   every retry (`tests/test_main_red.sh`). prose: the protocol crosses independent readers and writers.
 - An embedded Python heredoc inside `"$(…)"` in a bash file holds no apostrophe, not even in a
   comment: bash 3.2 parses quotes there and the whole substitution goes wrong.

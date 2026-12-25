@@ -780,6 +780,35 @@ def kept_states():
     return {k: e["state"] for k, e in S.entries().items()}
 
 
+print("  the sweep's word for the lander's roads (S13)")
+word = q.qdir() / rd.SEEN
+start = tuple(rd.Handler("start", lambda *a: "no", lambda *a: "wait", road) for road in ("stop", "stand"))
+
+
+def vouched(road="stop"):
+    return rd.vouches(q.common, q.queue_blame(), road)
+
+
+ok("no park handler serves" in vouched() and rd.HANDLERS == {}, "  no handler names a road, so none is served")
+with patch.dict(rd.HANDLERS, {"G1": start}, clear=True), patch.object(rd, "snapshots", lambda *a: ([], [])), \
+        patch.object(rd, "chosen", lambda *a: []):
+    for mode, hand in (("dry", False), ("off", False), ("on", True)):
+        setting("redrive", mode)
+        rd.run(q, hand=hand)
+        ok(not word.exists() and vouched() is not None, "  a pass %s vouches for nothing" % ("by hand" if hand else "switched " + mode))
+    with patch.object(rd, "stands", lambda q_, whole=True: "the brake"):
+        rd.run(q)
+    ok(not word.exists() and "no sweep's park pass" in vouched(), "  nor does one that was held")
+    with patch.object(q.common, "read_registry", lambda *a: (None, "torn")):
+        ok("registry" in rd.run(q)["held"] and not word.exists(), "  nor one whose scope registry does not read")
+    rd.run(q)
+    ok((vouched(), vouched("stand")) == (None, None) and "serves the restart road" in vouched("restart") and vouched("") is not None,
+       "  a sweep's pass, switched on, vouches for the roads its handlers name alone")
+    setting("redrive", "dry")
+    ok("is not on here" in vouched(), "  until the switch leaves on")
+word.unlink()
+setting("redrive", None)
+
 seen, clock[0] = [], NOW
 print("  the order, the cap and the two callers")
 AGES = {"m": 3, "z": 9, "c": 5, "k": 7}

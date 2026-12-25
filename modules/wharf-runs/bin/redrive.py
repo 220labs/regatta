@@ -25,6 +25,7 @@ import subprocess
 import sys
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple, Optional
 
 WITHHELD = "(withheld: its text did not pass the scan)"
@@ -742,10 +743,11 @@ class Handler(NamedTuple):
     """One cause's move. PROVE(q, s, k, e, until) reads the current evidence, by the monotonic time UNTIL, and changes
     nothing: a dict for `operation` (its `why`, and the live `tip` of a wake or a start), or the reason it stays, a str.
     EFFECT(q, s, k, e, op) makes a reserved start or send and returns the word `close` takes; None, or a crash, is an end
-    nobody knows, and leaves the reservation standing."""
+    nobody knows, and leaves the reservation standing. ROAD: the lander road (autofinish-run's ROADS) an effect starts by."""
     act: str
     prove: Callable[..., Any]
     effect: Optional[Callable[..., Optional[str]]] = None
+    road: str = ""
 
 
 def ask_due(q: Any, s: Any, k: str, e: dict, until: float) -> "dict | str":
@@ -821,6 +823,33 @@ ASK_ROWS = ("no-commit", "prompt-cap", "other", "landing-timeout", "landing-stop
             "wake-spent", "unclassified", "merge", "sandbox")
 # a holdcode row: its moves, the first the ledger would take now made. A step adds its own once whole, with ASK after it
 HANDLERS: "dict[str, tuple[Handler, ...]]" = {name: (ASK,) for name in ASK_ROWS}
+
+
+SEEN = "redrive-sweep.json"   # in qdir(): when a sweep last reached its park pass here, switched on and held by nothing
+SEEN_S = 2 * 3600   # s: a sweep starts every 10 min and a loaded host's pass has run past 40
+
+
+def vouches(common: Any, qb: Any, road: str) -> Optional[str]:
+    """None when this host's sweep moves parks by the lander's ROAD, else why not (autofinish-run's sweep_vouches). A
+    road no HANDLERS row starts by is served nowhere, whatever the switch says."""
+    if not road or not any(h.road == road for moves in HANDLERS.values() for h in moves):
+        return "no park handler serves the %s road" % (road or "unnamed")
+    mode, bad = qb.parse_limit(MODE, *common.config_read(MODE))
+    if bad or mode != "on":
+        return "%s is not on here" % MODE
+    try:
+        at = json.loads((Path.home() / "Library/Caches/run-seed/queue" / SEEN).read_text(encoding="utf-8"))["at"]
+        age = time.time() - at
+    except (OSError, ValueError, TypeError, KeyError):
+        return "no sweep's park pass has run here"
+    return None if -60 <= age <= SEEN_S else "no sweep's park pass has run here for %d min" % (age // 60)
+
+
+def _seen(q: Any) -> None:
+    p = q.qdir() / SEEN
+    tmp = p.with_name(".%s.%d.tmp" % (p.name, os.getpid()))
+    tmp.write_text(json.dumps({"at": time.time()}), encoding="utf-8")
+    os.replace(tmp, p)
 
 
 def brake(q: Any) -> str:
@@ -1076,12 +1105,14 @@ def chosen(q: Any, read: list, unread: list, say: Any, registry: tuple) -> list:
     return sorted(rows, key=lambda r: r[:3])
 
 
-def _walk(q: Any, got: dict) -> None:
-    """The pass itself, GOT filled in: oldest first, from where the last one's time ran out."""
+def _walk(q: Any, got: dict, seen: bool = False) -> None:
+    """The pass itself, GOT filled in: oldest first, from where the last one's time ran out. SEEN: a sweep's, switched on."""
     until, registry = time.monotonic() + PASS_BUDGET, q.common.read_registry()
     if registry[1]:
         got["held"] = "the scope registry does not read"   # no scope's fence can be judged
         return
+    if seen:
+        _seen(q)   # before any move: a start this pass makes asks for it
     say = scanner(q, registry)
     read, got["unread"] = snapshots(q, registry, say)
     rows, start = chosen(q, read, got["unread"], say, registry), _resume(q)
@@ -1134,7 +1165,7 @@ def run(q: Any, hand: bool = False) -> dict:
         got["held"] = "another pass of this host is running" if not alone else \
             "an unattended session moves no park" if q.caller_unattended() else stands(q)
         if not got["held"]:
-            _walk(q, got)
+            _walk(q, got, seen=got["mode"] == "on" and not hand)
     q.event("redrive-pass", host=q.host_name(), mode=got["mode"], hand=hand, held=got["held"], moves=len(got["moves"]),
             **{f: got[f] for f in ("stay", "left", "unexamined")}, unread=len(got["unread"]))
     return got
