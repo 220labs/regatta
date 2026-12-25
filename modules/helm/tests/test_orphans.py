@@ -1,9 +1,10 @@
-"""The held orphans' read rule and `helm orphans` (bin/orphanlib.py, bin/orphan_reads.py; held-orphans-steps S1, S6): every
+"""The held orphans' read rule and `helm orphans` (bin/orphanlib.py, bin/orphan_reads.py; held-orphans-steps S1, S6, S7): every
 input against every fault on a fake, the readers over their tools' raw output, and the verb. A stub queue, a stub GitHub
 answer, scratch checkouts and mirrors; nothing leaves the machine."""
 import ast
 import contextlib
 import dataclasses
+import functools
 import io
 import json
 import os
@@ -26,7 +27,8 @@ ENV = patch.dict(os.environ, {
     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "HELM_DISPATCH_QUEUE": str(T / "queue"),
 })
 ENV.start()
-for k in ("STALLS_DEADLINE", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "ASK_CACHE_DIR", "GIT_NO_LAZY_FETCH"):
+for k in ("STALLS_DEADLINE", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "ASK_CACHE_DIR", "GIT_NO_LAZY_FETCH",
+          "GIT_OBJECT_DIRECTORY", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS"):
     os.environ.pop(k, None)
 sys.path.insert(0, str(ROOT / "modules/regatta/tests"))
 import own_config  # noqa: E402
@@ -57,23 +59,36 @@ import orphan_reads as reads  # noqa: E402
 import orphanlib as lib  # noqa: E402
 
 COMMON = helmlib._common()
+KEEL = COMMON.load_source("keel_for_test_orphans", str(ROOT / "modules/keel/bin/keel"))
 B = "claude/box/2026-12-01-one"
 DAY = 86400
 AT = 1_700_000_000   # when a branch's first commit in a mirror was made
+PLAN = "docs/plan.md"
+LOAD, LOADED = reads.Readers._keel, functools.lru_cache(None)(reads.Readers._keel)
+OURS = "x\n\nCo-Authored-By: Claude <x>"   # a session's commit; any other is the owner's to keel
+NOPICK = "  > **Reopened.** no listed option picked: answer again\n"
 
 
 def put(repo, branch, *versions):
-    """BRANCH of REPO's mirror afresh from main, one commit for each of VERSIONS, {path: text}, a minute apart; its
-    head's sha."""
+    """BRANCH of REPO's mirror afresh from main, one commit for each of VERSIONS, a minute apart: {path: text, None for a
+    removal}, or (that, message). Its head's sha."""
     out = []
-    for n, files in enumerate(versions):
-        out.append("commit refs/heads/%s\nauthor A <a> %d +0000\ncommitter A <a> %d +0000\ndata 1\nx\n" % (
-            branch, AT - 9 * DAY, AT + 60 * n))   # written days before, as a rebased commit is
+    for n, v in enumerate(versions):
+        files, said = v if isinstance(v, tuple) else (v, "x")
+        out.append("commit refs/heads/%s\nauthor A <a> %d +0000\ncommitter A <a> %d +0000\ndata %d\n%s\n" % (
+            branch, AT - 9 * DAY, AT + 60 * n, len(os.fsencode(said)), said))   # written days before, as a rebased commit is
         if not n and branch != "main":
             out.append("from refs/heads/main^0\n")
-        out += ["M 100644 inline %s\ndata %d\n%s\n" % (path, len(text), text) for path, text in files.items()]
-    git(repo, "fast-import", "--quiet", "--force", input="".join(out).encode())
+        out += ["D %s\n" % path if text is None else "M 100644 inline %s\ndata %d\n%s\n" % (path, len(text.encode()), text)
+                for path, text in files.items()]
+    git(repo, "fast-import", "--quiet", "--force", input=os.fsencode("".join(out)))
     return git(repo, "rev-parse", "refs/heads/" + branch).decode().strip()
+
+
+def ask(answer="", under="", n=1, title="Which road"):
+    """A doc with one D-item: its box holds ANSWER, and the replies UNDER follow it."""
+    return ("# x\n\n- **D%d — %s**\n  - A — one\n  - B — two\n\n  Reversible: no\n\n  ➤ Recommended: A\n\n"
+            "  ➤ Answer: %s\n%s" % (n, title, answer, "\n" + under if under else ""))
 
 
 def git(repo, *args, **kw):
@@ -104,7 +119,8 @@ def soon():
 
 def good():
     return {"guard": lib.Guard(None), "queue": (lib.Entry(B, "done", "cancelled", 5.0),),
-            "prs": (lib.PR(7, B, SHA, ("hold",)),), "mirror": lib.Mirror(BASE), "head": lib.Head(time.time() - 3 * DAY)}
+            "prs": (lib.PR(7, B, SHA, ("hold",)),), "mirror": lib.Mirror(BASE), "head": lib.Head(time.time() - 3 * DAY),
+            "docs": lib.Docs(())}
 
 
 def fake(**faults):
@@ -137,7 +153,8 @@ class Rule(unittest.TestCase):
                     got = lib.gather("demo", fake(**{name: f}), soon())
                     if name in lib.OF_BRANCH:   # its row alone, named by the input
                         row, = lib.report([got])["rows"]
-                        self.assertEqual((row["pr"], row["class"], row["input"], row["age_s"]), (7, "unread", name, None))
+                        self.assertEqual((row["pr"], row["class"], row["input"], row["open"], row["age_s"] is None), (
+                            7, "unread", name, None, name == "head"))   # its docs unread, it keeps the head's age
                         self.assertTrue(row["because"])
                         self.assertNotIn(B, row["because"])
                         continue
@@ -149,14 +166,33 @@ class Rule(unittest.TestCase):
                     self.assertEqual([u["input"] for u in rep["unread"]], [name])
 
     def test_one_branch_unread_leaves_the_others(self):
-        for fault, f in FAULTS.items():
-            with self.subTest(fault=fault):
-                some = fake(prs=tuple(lib.PR(n, "claude/x/%d" % n, SHA, ("hold",)) for n in (1, 2, 3)))
-                whole, torn = some["head"], fake(head=f)["head"]
-                some["head"] = lambda repo, deadline, pr, mirror: (torn if pr.number == 2 else whole)(repo, deadline)
-                rows = lib.classify(lib.gather("demo", some, soon()))
-                self.assertEqual([(r.kind, r.input, r.age is None) for r in rows],
-                                 [("read", None, False), ("unread", "head", True), ("read", None, False)])
+        for name in lib.OF_BRANCH:
+            for fault, f in FAULTS.items():
+                with self.subTest(input=name, fault=fault):
+                    some = fake(prs=tuple(lib.PR(n, "claude/x/%d" % n, SHA, ("hold",)) for n in (1, 2, 3)))
+                    whole, torn = some[name], fake(**{name: f})[name]
+                    some[name] = lambda repo, deadline, pr, mirror: (torn if pr.number == 2 else whole)(repo, deadline)
+                    rows = lib.classify(lib.gather("demo", some, soon()))
+                    self.assertEqual([(r.kind, r.input, r.age is None) for r in rows], [
+                        ("read", None, False), ("unread", name, name == "head"), ("read", None, False)])
+
+    def test_the_docs_of_an_unread_head_are_not_asked_for(self):
+        some, asked = fake(head=FAULTS["timeout"]), []
+        some["docs"] = lambda *of: asked.append(of)
+        self.assertEqual(lib.classify(lib.gather("demo", some, soon()))[0].input, "head")
+        self.assertEqual(asked, [])
+
+    def test_a_branch_waits_for_any_open_item(self):
+        def item(n, waits):
+            return lib.Item(PLAN, n, "Which", True, waits, False, "A")
+        some, docs = fake(prs=tuple(lib.PR(n, "claude/x/%d" % n, SHA, ("hold",)) for n in (1, 2, 3))), {
+            1: (item(1, False), item(2, True), item(3, True)), 2: (item(1, False),), 3: ()}
+        some["docs"] = lambda repo, deadline, pr, mirror: lib.Docs(docs[pr.number])
+        rep = lib.report([lib.gather("demo", some, soon())])
+        self.assertEqual([(r["class"], r["open"], r["because"]) for r in rep["rows"]], [
+            ("waits-on-owner", 2, ""), ("read", 0, ""), ("read", 0, "")])
+        self.assertIn("demo #1 claude/x/1: waits-on-owner (2 open); head 3 d old, no queue entry", rep["lines"])
+        self.assertIn("orphans: 1 of these PR(s) with a question open for the owner", rep["lines"])
 
     def test_the_table_is_closed(self):
         fields = {f.name for f in dataclasses.fields(lib.Snapshot)} - {"repo", "at"}
@@ -213,7 +249,8 @@ class Rule(unittest.TestCase):
 class Candidates(unittest.TestCase):
     def rows(self, prs, queue=()):
         return lib.classify(lib.Snapshot("demo", 1000.0, lib.Guard(None), tuple(queue), tuple(prs), lib.Mirror(BASE),
-                                         tuple((p.number, lib.Head(self.at)) for p in lib.candidates(queue, prs))))
+                                         *(tuple((p.number, own) for p in lib.candidates(queue, prs)) for own in (
+                                             lib.Head(self.at), lib.Docs(())))))
 
     def setUp(self):
         self.at = 400.0
@@ -248,9 +285,10 @@ class Read(unittest.TestCase):
         self.queue(entry())
         self.registry(REGISTRY)
         (T / "queue.calls").write_text("")
-        p = patch.object(COMMON, "api", self.api)
-        p.start()
-        self.addCleanup(p.stop)
+        # keel is loaded once for the suite: a load is most of a pass's time here
+        for p in (patch.object(COMMON, "api", self.api), patch.object(reads.Readers, "_keel", staticmethod(LOADED))):
+            p.start()
+            self.addCleanup(p.stop)
 
     def api(self, method, path, **kw):
         self.assertEqual(method, "GET")
@@ -406,7 +444,7 @@ class Read(unittest.TestCase):
         self.assertIsInstance(self.got(), lib.Snapshot)
 
     def test_a_callers_git_dir_names_no_origin(self):
-        with patch.dict(os.environ, GIT_DIR=str(PROJECTS / "other/.git")):
+        with patch.dict(os.environ, GIT_DIR=str(PROJECTS / "other/.git"), GIT_CONFIG=str(PROJECTS / "other/.git/config")):
             self.assertIsInstance(self.got(), lib.Snapshot)
 
     def test_a_ready_pr(self):
@@ -443,6 +481,7 @@ class Read(unittest.TestCase):
                 ("no bare clone", config("core.bare", "false")), ("partial", config("remote.origin.promisor", "true")),
                 ("partial", config("remote.origin.partialclonefilter", "blob:none")),
                 ("partial", lambda d: (d / "objects/pack/pack-1.promisor").write_text("")),
+                ("shallow", lambda d: (d / "shallow").write_text(BASE + "\n")),
                 ("exit 128", lambda d: (d / "config").write_text("[torn")),
                 ("FileNotFoundError", lambda d: shutil.rmtree(d / "objects/pack")),
                 ("holds no main", lambda d: git("demo", "update-ref", "-d", "refs/heads/main"))):
@@ -471,6 +510,19 @@ class Read(unittest.TestCase):
         top.symlink_to(T / "elsewhere.git")
         self.addCleanup(top.unlink)
         self.unread("mirror", "holds no mirror")
+
+    def test_a_main_that_does_not_read_is_not_the_master_beside_it(self):
+        top, main = helmlib.ask_mirror(PROJECTS / "demo"), "refs/heads/main"
+        kept = git("demo", "rev-parse", main).decode()
+        git("demo", "update-ref", "refs/heads/master", SHA)
+        self.addCleanup(git, "demo", "update-ref", "-d", "refs/heads/master")
+        self.addCleanup((top / main).write_text, kept)
+        for text in ("b" * 40 + "\n", "", "torn\n"):   # a lost commit, a file a full disk left empty, a garbled one
+            with self.subTest(text=text):
+                (top / main).write_text(text)
+                self.unread("mirror", "git rev-parse")
+        (top / main).write_text(kept)
+        self.assertEqual(self.got().mirror, lib.Mirror(BASE))
 
     # ---- head
 
@@ -510,6 +562,7 @@ class Read(unittest.TestCase):
 
     def test_a_callers_git_does_not_reach_the_mirror(self):
         caller = {"GIT_DIR": str(PROJECTS / "other/.git"), "GIT_COMMON_DIR": str(PROJECTS / "other/.git"),
+                  "GIT_OBJECT_DIRECTORY": str(PROJECTS / "other/.git/objects"), "GIT_CONFIG": os.devnull,
                   "GIT_CONFIG_PARAMETERS": "'safe.bareRepository'='explicit' 'core.bare'='false'", "GIT_CONFIG_COUNT": "1",
                   "GIT_CONFIG_KEY_0": "core.quotePath", "GIT_CONFIG_VALUE_0": "true"}
         seen, real = [], subprocess.run
@@ -528,9 +581,227 @@ class Read(unittest.TestCase):
             self.assertEqual(dict(os.environ), before)
         self.assertTrue(seen)
         for env, config in seen:
-            self.assertEqual(env, {"GIT_DIR": None, "GIT_WORK_TREE": None, "GIT_COMMON_DIR": None,
-                                   "GIT_CONFIG_PARAMETERS": None, "GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "1"})
+            self.assertEqual(env, dict(dict.fromkeys(("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                                                      "GIT_CONFIG", "GIT_CONFIG_PARAMETERS")), GIT_NO_LAZY_FETCH="1",
+                                       GIT_LITERAL_PATHSPECS="1", GIT_NO_REPLACE_OBJECTS="1"))
             self.assertEqual(config, reads.PINS)   # over the caller's own core.quotePath, counted before them
+
+    # ---- docs
+
+    def row(self, *versions):
+        """The row of demo's PR 7, whose branch holds VERSIONS, beside PR 8's, whose docs read whole."""
+        self.addCleanup(put, "demo", B, {"tool.py": "pass"})
+        eight = "claude/box/2026-12-01-eight"
+        self.pages = [[pull(n, b, head={"ref": b, "sha": put("demo", b, *v)}) for n, b, v in (
+            (7, B, versions), (8, eight, ({PLAN: ask("A")},)))]]
+        self.shot = self.got()
+        one, other = lib.classify(self.shot)
+        self.assertEqual((other.kind, other.waits), ("read", 0))
+        return one
+
+    def says(self, want, *versions):
+        """That demo's PR 7 waits for the owner (WANT) with VERSIONS on its branch; the one item's Item."""
+        row = self.row(*versions)
+        self.assertEqual((row.kind, row.waits), ("waits-on-owner", 1) if want else ("read", 0), row)
+        items = dict(self.shot.docs)[7].items
+        return items[0] if items else None
+
+    def test_an_item_is_open_by_its_text(self):
+        reopened, applied = "  > **Reopened.** the base moved\n", "  > **Applied.** done\n"
+        for answer, under, waits in (("", "", True), ("A", "", False), ("", applied, False), ("A", reopened, True),
+                                     ("A", reopened + applied, False), ("A", applied + reopened, True)):
+            with self.subTest(answer=answer, under=under):
+                got = self.says(waits, ({PLAN: ask(answer, under)}, OURS))
+                self.assertEqual(got, lib.Item(PLAN, 1, "Which road", bool(answer), waits, False, answer))
+
+    def test_every_doc_the_head_changed(self):
+        for name, waits in (("docs/a b/\u00e9.md", True), (":a.md", True), ("docs/plan.txt", False), ("docs/TEMPLATE.md", False),
+                            ("x/tests/a.md", False), ("docs/backlog/a.md", False)):
+            with self.subTest(name=name):
+                self.says(waits, {name: ask()})
+        self.says(False, {PLAN: ask()}, {PLAN: None})
+        self.says(False, {PLAN: "# x\n\n- **D1 — a note**\n"})   # no Answer box: no ask, as the poll has it
+        # the plan is main's already, and the branch adds a question to it
+        self.addCleanup(put, "demo", B, {"tool.py": "pass"})   # after main is back
+        self.addCleanup(put, "demo", "main", {"README.md": "one"})
+        put("demo", "main", {"README.md": "one", PLAN: ask("A")})
+        self.assertEqual(self.row({PLAN: ask("A") + ask(n=2)[4:]}).waits, 1)
+        put("demo", "main", {"README.md": "one", PLAN: ask()})
+        self.assertEqual(self.row({PLAN: None}).kind, "read")   # main's own question, in a doc the branch removed
+        put("demo", "main", {"README.md": "one"})
+        # a sibling's question in the plan, and one in an older brief, beside the branch's own answered one
+        row = self.row({PLAN: ask("A") + ask(n=2)[4:], "docs/" + "handoff/2026-11-01-old.md": ask(), "a.md": ask("B")})
+        self.assertEqual((row.kind, row.waits), ("waits-on-owner", 2))
+        self.assertEqual([(i.doc[-6:], i.n, i.waits) for i in dict(self.shot.docs)[7].items], [
+            ("a.md", 1, False), ("old.md", 1, True), ("lan.md", 1, False), ("lan.md", 2, True)])
+
+    def test_a_doc_only_main_changed(self):
+        self.addCleanup(put, "demo", B, {"tool.py": "pass"})   # after main is back
+        self.addCleanup(put, "demo", "main", {"README.md": "one"})
+        put("demo", "main", {"README.md": "one"}, {PLAN: ask()})   # open at the fork, and asked again on main since
+        sha = put("demo", B, {"tool.py": "7"})
+        put("demo", "main", {"README.md": "one"}, {PLAN: ask()}, {PLAN: ask("A") + ask(n=2)[4:]})
+        self.pages = [[pull(head={"ref": B, "sha": sha})]]
+        self.assertEqual([(r.kind, r.waits) for r in lib.classify(self.got())], [("read", 0)])
+
+    def test_a_no_pick_answer_holds_until_it_is_released(self):
+        words, took = {PLAN: ask("none of these")}, KEEL.YOLO_ANSWER % ("2026-12-02", "B")
+        back, picked = ({PLAN: ask("none of these", NOPICK)}, OURS), "  > **Picked.** B, taken in\n"
+        self.assertTrue(KEEL.taken_answer(took))
+        for case, waits, versions in (
+                ("the owner's words", True, (words,)),
+                ("a session's own words", False, ((words, OURS),)),
+                ("a session's edit of the box", True, (words, ({PLAN: ask("A")}, OURS))),
+                ("a reply alone", True, (words, ({PLAN: ask("", "  > **Applied.** done\n")}, OURS))),
+                ("an unattended take", True, (words, back, ({PLAN: ask(took, NOPICK + picked)}, OURS))),
+                ("the owner's letter", False, (words, {PLAN: ask("B")})),
+                ("the owner's letter, taken in", False, (words, back, ({PLAN: ask("B", NOPICK + picked)}, OURS))),
+                ("a design pass by its line", False, (words, back, (
+                    {PLAN: ask("none of these", NOPICK + "  > **Design pass.** redrawn\n")}, OURS))),
+                # the trailer ends the hold in git, and the text still reads reopened
+                ("a design pass by its trailer alone", True, (words, back, (
+                    {PLAN: ask("none of these", NOPICK) + "\nmore\n"}, "x\n\nDesign-pass: %s D1" % PLAN)))):
+            with self.subTest(case):
+                self.says(waits, *versions)
+
+    def test_a_void_and_a_new_answer(self):
+        void = "  > **Void.** another road was taken\n"
+        for versions, want in ((({PLAN: ask("A")}, {PLAN: ask("A", void)}), (True, True, "A")),
+                               (({PLAN: ask("A", void)}, {PLAN: ask("B", void)}), (True, False, "B")),
+                               (({PLAN: ask()}, {PLAN: ask("", void)}), (False, True, ""))):
+            with self.subTest(want=want):
+                got = self.says(False, *versions)
+                self.assertEqual((got.said, got.retired, got.pick), want)
+        # keel's history lets no Void end a no-pick's hold, and the poll says open too
+        got = self.says(True, {PLAN: ask("none of these")}, ({PLAN: ask("none of these", void)}, OURS))
+        self.assertEqual((got.waits, got.retired), (True, True))
+
+    def test_what_keel_reads_in_an_answer(self):
+        said = "B - once the base has landed"
+        it, = KEEL.parse(ask(said))[1]
+        grant = KEEL._conditions().candidate(KEEL, it["answer"], it["options"])[2]
+        for judged, waits, pick in ((grant, False, "B"), ("0" * 16, True, "")):
+            with self.subTest(judged=judged):
+                got = self.says(waits, {PLAN: ask(said, "  > **Picked.** B, taken in (judged %s)\n" % judged)})
+                self.assertEqual(got.pick, pick)
+        self.assertEqual(self.says(False, {PLAN: ask("as recommended")}).pick, "recommended")
+        both = ask("A + B").replace("  Reversible", "  Pick: any\n\n  Reversible")
+        self.assertEqual(self.says(False, {PLAN: both}).pick, "set A + B")
+
+    def test_a_moved_doc_keeps_its_hold(self):
+        many = {"docs/n%d.txt" % n: "%d\n" % n * 9 for n in range(4)}
+        many[os.fsdecode(b"docs/\xe9.txt")] = "e\n" * 9   # no UTF-8, and moved in the same commit
+        for old, new in ((PLAN, "docs/plan2.md"), (":a.md", "docs/\u00e9 b.md"), ('docs/a"b.md', "docs/a\rc.md")):
+            fast = ['"%s"' % x.replace('"', '\\"').replace("\r", "\\r") for x in (old, new)]   # as fast-import reads a name
+            moved = ({fast[0]: ask("none of these")}, dict(many), (dict(
+                {k: None for k in many}, **{"docs/m%d.txt" % n: "%d\n" % n * 9 + "z" for n in range(4)}, **{
+                    os.fsdecode(b"docs/\xe8.txt"): "e\n" * 9 + "z",
+                    fast[0]: None, fast[1]: ask("A") + "\nmore\n"}), OURS))
+            for config in ({}, {"diff.renameLimit": "1", "diff.renames": "false", "safe.bareRepository": "explicit"}):
+                with self.subTest(new=new, config=config), patch.dict(os.environ, dict(
+                        {"GIT_CONFIG_%s_%d" % (w, k): x for k, kv in enumerate(config.items()) for w, x in zip(("KEY", "VALUE"), kv)},
+                        GIT_CONFIG_COUNT=str(len(config)))):
+                    self.assertEqual(self.says(True, *moved).doc, new)
+
+    def test_a_hold_that_began_after_the_doc_moved(self):
+        new = "docs/plan2.md"
+        with patch.dict(os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="log.follow", GIT_CONFIG_VALUE_0="true"):
+            self.says(True, {PLAN: ask("B")}, ({PLAN: None, new: ask("B")}, OURS), {new: ask("none of these")}, (
+                {new: ask("A")}, OURS))
+
+    def test_a_message_that_is_not_utf8(self):
+        for said, encoding in ((os.fsdecode(b"caf\xe9"), "UTF-8"), ("caf\u00e9", "UTF-16")):
+            with self.subTest(encoding=encoding), patch.dict(
+                    os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="i18n.logOutputEncoding", GIT_CONFIG_VALUE_0=encoding):
+                self.says(True, ({PLAN: ask("none of these")}, said))
+
+    def test_a_doc_removed_and_put_back(self):
+        for name in (PLAN, "-x.md"):   # git would read the second as an option
+            with self.subTest(name=name):
+                self.says(True, {name: ask("A")}, {name: None}, {name: ask()})
+
+    def test_a_signed_commit_under_a_login_that_checks_signatures(self):
+        (T / "gpg").write_text("#!/bin/sh\necho 'gpg: no key' >&2\nexit 1\n")
+        (T / "gpg").chmod(0o755)
+        put("demo", B, {PLAN: ask("none of these")}, ({PLAN: ask("A")}, OURS))
+        plain = git("demo", "cat-file", "commit", B)
+        signed = plain.replace(b"\n\n", b"\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n", 1)
+        sha = git("demo", "hash-object", "-t", "commit", "-w", "--stdin", input=signed).decode().strip()
+        git("demo", "update-ref", "refs/heads/" + B, sha)
+        self.addCleanup(put, "demo", B, {"tool.py": "pass"})
+        self.pages = [[pull(head={"ref": B, "sha": sha})]]
+        with patch.dict(os.environ, GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="log.showSignature", GIT_CONFIG_VALUE_0="true",
+                        GIT_CONFIG_KEY_1="gpg.program", GIT_CONFIG_VALUE_1=str(T / "gpg")):
+            self.assertEqual([(r.kind, r.because) for r in lib.classify(self.got())], [("waits-on-owner", "")])
+
+    def test_a_read_that_fails_leaves_that_branch_unread(self):
+        text, real = ask("none of these"), subprocess.run
+        moved = ({PLAN: text}, ({PLAN: None, "docs/plan2.md": text}, OURS))
+        self.assertEqual(self.says(True, *moved).doc, "docs/plan2.md")
+        sha = put("demo", B, *moved)
+
+        def harm(verb, fault):
+            def run(cmd, *a, **kw):
+                words = b" ".join(str(w).encode() for w in cmd) + (kw.get("input") or b"")
+                if verb in cmd and sha.encode() in words:
+                    if fault == "timeout":
+                        raise subprocess.TimeoutExpired(cmd, 1)
+                    cmd = ["false"]
+                return real(cmd, *a, **kw)
+            return patch.object(subprocess, "run", run)
+        for verb, fault, why in (
+                ("--no-renames", "exit", "git diff in the ask poll's mirror: exit 1"), ("--no-renames", "timeout", "TimeoutExpired"),
+                ("blob", "exit", "git cat-file in the ask poll's mirror: exit 1"), ("blob", "timeout", "TimeoutExpired"),
+                ("log", "exit", "history of an answer (Stop)"), ("log", "timeout", "history of an answer (TimeoutExpired)"),
+                ("--batch", "exit", "history of an answer (Stop)"), ("--batch", "timeout", "history of an answer (Stop)"),
+                ("-M", "exit", "git diff in the ask poll's mirror: exit 1"), ("-M", "timeout", "history of an answer (TimeoutExpired)")):
+            with self.subTest(verb=verb, fault=fault), harm(verb, fault):
+                self.unread_docs(self.row(*moved), why)
+                self.assertEqual(self.verb()[0], 3)
+        self.unread_docs(self.row({PLAN: ask() + ask()[4:]}), "keel cannot parse a doc it changed")   # D1 twice
+        with patch.object(reads.Readers, "_keel", staticmethod(LOAD)), patch.object(
+                helmlib, "peer", lambda name: None if name == "keel" else str(T / "queue")):
+            rows = lib.classify(self.got())
+        self.assertEqual([(r.kind, r.because) for r in rows], [("unread", "keel is not installed here")] * 2)
+
+    def unread_docs(self, row, why):
+        self.assertEqual((row.kind, row.input, row.waits), ("unread", "docs", None))
+        self.assertIn(why, row.because)
+        self.assertNotIn("plan", row.because)
+        self.assertGreater(row.age, 0)
+
+    def test_a_lost_version_is_not_a_removed_doc(self):
+        top = helmlib.ask_mirror(PROJECTS / "demo")
+        shutil.copytree(top, T / "whole.git")
+        self.addCleanup((T / "whole.git").rename, top)
+        self.addCleanup(shutil.rmtree, top)
+        versions = {PLAN: ask("none of these")}, ({PLAN: ask("A")}, OURS)
+        sha = put("demo", B, *versions)
+        self.pages = [[pull(head={"ref": B, "sha": sha})]]
+        for at, why in ((sha + "^", "lacks an older version of a doc"), (sha, "git cat-file")):
+            lost = git("demo", "rev-parse", "%s:%s" % (at, PLAN)).decode().strip()
+            (top / "objects" / lost[:2] / lost[2:]).unlink()   # fast-import leaves so few objects loose
+            self.unread_docs(lib.classify(self.got())[0], why)
+
+    def test_keels_gits_share_the_deadline_and_the_mirrors_environment(self):
+        sha, seen, real = put("demo", B, {PLAN: ask("none of these")}), [], subprocess.run
+        self.addCleanup(put, "demo", B, {"tool.py": "pass"})
+        self.pages = [[pull(head={"ref": B, "sha": sha})]]
+
+        def run(cmd, *a, **kw):
+            if str(helmlib.ask_mirror(PROJECTS / "demo")) in cmd and "--git-dir" not in cmd:   # keel's own
+                seen.append((cmd[3], kw["timeout"], {k: os.environ.get(k) for k in reads.CALLER_VARS + tuple(reads.READ_VARS)}))
+            return real(cmd, *a, **kw)
+        with patch.dict(os.environ, GIT_DIR=str(PROJECTS / "other/.git"), GIT_CONFIG_PARAMETERS="'log.follow'='true'"), \
+                patch.object(subprocess, "run", run):
+            shot = lib.gather("demo", reads.Readers().inputs(), time.time() + 100)
+        self.assertIsInstance(shot, lib.Snapshot, shot)
+        row, = lib.classify(shot)
+        self.assertEqual(row.kind, "waits-on-owner")
+        self.assertEqual([x[0] for x in seen], ["log", "cat-file", "diff"])
+        for verb, bound, env in seen:
+            self.assertLess(bound, 100, verb)   # keel's own is 120 s for the batch, and none for the others
+            self.assertEqual(env, dict(dict.fromkeys(reads.CALLER_VARS), **reads.READ_VARS))
 
     # ---- the verb
 
@@ -557,6 +828,10 @@ class Read(unittest.TestCase):
         self.pages = [[pull(head={"ref": B, "sha": BASE})]]   # each row unread: a fenced one says so, and not why
         said += [self.verb()[1], self.verb("--json")[1]]
         self.assertIn("a confidential repo's PR: unread; head's age not read, no queue entry\n", said[-2])
+        self.addCleanup(put, "sealed", B, {"tool.py": "pass"})
+        self.pages = [[pull(head={"ref": B, "sha": put("sealed", B, {PLAN: ask()})})]]
+        said += [self.verb()[1], self.verb("--json")[1]]
+        self.assertRegex(said[-2], r"(?m)^a confidential repo's PR: waits-on-owner; head \d+ d old, no queue entry$")
         self.assertEqual([sorted(r) for r in json.loads(said[-1])["rows"] if "fence" in r],
                          [["age_s", "class", "entry", "fence"]] * 2)
         for text in said:

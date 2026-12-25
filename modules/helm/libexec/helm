@@ -44,8 +44,9 @@
                                      #   yard reads a ship's task, every task's status the queue's and main's word;
                                      #   --dry-run writes nothing; refused (2) while helm/adopt says off. The tick runs
                                      #   it on a scope's yard after wharf's: dry while helm/adopt says dry, acting on on
-    helm orphans [--json]           # open hold PRs with no live queue entry, each with its head's age and why
-                                     #   (bin/orphanlib.py, held-orphans-steps S1, S6); writes nothing; exit 3 where a
+    helm orphans [--json]           # open hold PRs with no live queue entry, each with its head's age and why, and how many
+                                     #   questions its docs still ask the owner
+                                     #   (bin/orphanlib.py, held-orphans-steps S1, S6, S7); writes nothing; exit 3 where a
                                      #   repo or a branch did not read
     helm tug --dry --project SCOPE [--peek] [--json]   # the dry tug (bin/tug.py, queue-root-cause S2): each step's next
                                      #   move, mover and deadline, logged here; moves nothing. --peek: printed alone
@@ -1034,8 +1035,8 @@ def cmd_adopt(a):
 
 
 def cmd_orphans(a):
-    """`helm orphans`: each open hold PR here that no live queue entry speaks for, its head's age and why
-    (bin/orphanlib.py). Writes nothing. Exit 0 with every repo and branch read whole, 3 with one unread, or with the guard
+    """`helm orphans`: each open hold PR here that no live queue entry speaks for, its head's age and why, and
+    whether a doc it changed waits for the owner (bin/orphanlib.py). Writes nothing. Exit 0 with every repo and branch read whole, 3 with one unread, or with the guard
     unread and none judged."""
     import orphan_reads
     import orphanlib

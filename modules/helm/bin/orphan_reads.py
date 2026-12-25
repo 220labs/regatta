@@ -1,10 +1,11 @@
-"""Held orphans, the readers (held-orphans-steps S1, S6): one for each name in orphanlib.INPUTS, and the sweep over the
+"""Held orphans, the readers (held-orphans-steps S1, S6, S7): one for each name in orphanlib.INPUTS, and the sweep over the
 repos cloned here. Every reader returns its value or raises; none returns less than it was asked for, because a
 candidate is judged by what is *not* there (no live entry), so a row dropped here would make one up.
 
 What a raise says is printed for a confidential or guarded repo too, so no message here names a repo, a scope, a branch
 or an address. The sweep writes nothing: git's config, the registry, `dispatch-queue list`, GitHub's pulls and the ask
-poll's bare mirror are read. The mirror is the poll's to refresh; nothing here fetches.
+poll's bare mirror are read. The mirror is the poll's to refresh; nothing here fetches. Whether an item of a doc waits for
+the owner is keel's word, by the doc's text and its history there.
 Not seen from here: an entry in another host's node-local store (a confidential scope that names no shared queue, a
 spawn's), and an open repo's spawn in a scope's queue with no store here, which the report counts.
 """
@@ -26,13 +27,15 @@ QUEUE_S = 90
 GIT_S = 30
 DEADLINE = 300    # one pass by hand, every repo cloned here
 WORD = re.compile(r"[a-z][a-z-]{0,30}")   # a queue word shown as it is
-REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")   # a hook's caller sets them, and they win over `git -C`
+# a hook's caller sets them, and they win over `git -C`, over its objects and over its config
+REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_CONFIG")
 CALLER_VARS = REPO_VARS + ("GIT_CONFIG_PARAMETERS",)   # the last is a caller's `git -c`, which wins over PINS
-READ_VARS = {"GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "1"}   # a doc may be named `:a.md`
-# a login's own values would list a doc's old path, garble the raw rows, change what `-m` prints, print no row for a root
-# commit, quote a path, or refuse the mirror to keel's git, which names no --git-dir: S7 reads the docs in this environment
-PINS = {"log.follow": "false", "log.showSignature": "false", "log.diffMerges": "separate", "log.showRoot": "true",
-        "core.quotePath": "false", "safe.bareRepository": "all"}
+# a doc may be named `:a.md`, and a replace ref shows another commit under a sha
+READ_VARS = {"GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
+# a login's own values would drop the commits after a doc's move, put a signature's check among the rows, print a message in
+# another encoding, quote a path, miss a move among many files, or refuse the mirror to keel's git, which names no --git-dir
+PINS = {"log.follow": "false", "log.showSignature": "false", "i18n.logOutputEncoding": "UTF-8",
+        "core.quotePath": "false", "diff.renameLimit": "0", "safe.bareRepository": "all"}
 PARTIAL = re.compile(r"remote\..*\.(promisor|partialclonefilter)|extensions\.partialclone")   # helmlib.mirror_partial's
 STAMPS = ("event_at", "done_at", "ended_at", "put_at", "queued_at")
 
@@ -82,6 +85,24 @@ def _git(repo, deadline, *args, ok=(0,)):
     return r.returncode, r.stdout
 
 
+def _text_at(repo, deadline, spec):
+    return _git(repo, deadline, "cat-file", "blob", spec)[1].decode("utf-8", "replace")
+
+
+class _Bounded:
+    """`subprocess` as this file's load of keel sees it: each of its gits ends by DEADLINE, its batch read too, which keel
+    times by itself."""
+    deadline = 0
+
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+    def run(self, *args, timeout=None, **kw):
+        if kw.get("text"):
+            kw["errors"] = "replace"   # one odd byte in a commit's message is no failed read
+        return subprocess.run(*args, timeout=_left(self.deadline, timeout or GIT_S), **kw)
+
+
 def _origin(repo, deadline):
     """The address REPO's checkout is configured with, "" with none: never `remote get-url`, which applies a login's
     rewrites, tokens included."""
@@ -104,7 +125,8 @@ class Readers:
         self._kept = {}
 
     def inputs(self):
-        return {"guard": self.guard, "queue": self.queue, "prs": self.prs, "mirror": self.mirror, "head": self.head}
+        return {"guard": self.guard, "queue": self.queue, "prs": self.prs, "mirror": self.mirror, "head": self.head,
+                "docs": self.docs}
 
     def _once(self, name, fn, *args):
         if name not in self._kept:
@@ -231,7 +253,7 @@ class Readers:
     # ---- mirror
 
     def mirror(self, repo, deadline):
-        """Main's commit in the ask poll's mirror of REPO, once that is a bare clone holding every blob: an old partial one
+        """Main's commit in the ask poll's mirror of REPO, once that is a bare clone holding every blob and commit: an old partial one
         reads a doc it lacks as a failed read, or fetches it."""
         top = _mirror(repo)
         if not os.path.isdir(top) or os.path.islink(top):
@@ -243,10 +265,12 @@ class Readers:
         if any(PARTIAL.fullmatch(k) for k in keys) or any(
                 n.endswith(".promisor") for n in os.listdir(top / "objects" / "pack")):
             _raise("the ask poll's mirror is a partial clone")
-        for name in ("main", "master"):   # the poll's own rule
-            rc, out = _git(repo, deadline, "rev-parse", "-q", "--verify", "refs/heads/%s^{commit}" % name, ok=(0, 1))
-            if rc == 0:
-                return orphanlib.Mirror(out.decode().strip())
+        if _git(repo, deadline, "rev-parse", "--is-shallow-repository")[1].strip() != b"false":
+            _raise("the ask poll's mirror is a shallow clone")   # a doc's history would end at the cut, unsaid
+        for ref in ("refs/heads/main", "refs/heads/master"):   # the poll's own rule
+            # a main that stands and does not read is no word for the master beside it
+            if not _git(repo, deadline, "rev-parse", "-q", "--verify", ref, ok=(0, 1))[0] or os.path.isfile(top / ref):
+                return orphanlib.Mirror(_git(repo, deadline, "rev-parse", "-q", "--verify", ref + "^{commit}")[1].decode().strip())
         _raise("the ask poll's mirror holds no main")
 
     # ---- head
@@ -260,6 +284,80 @@ class Readers:
                 return orphanlib.Head(float(at)) if sha == pr.sha else _raise(
                     "the ask poll's mirror holds another head of the branch")
         _raise("the ask poll's mirror does not hold the branch")
+
+    # ---- docs
+
+    @staticmethod
+    def _keel():
+        """keel, two of its reads replaced in this load alone: where git failed or lacks a version, that is no word that a
+        doc was not moved or not there."""
+        exe = helmlib.peer("keel") or _raise("keel is not installed here")
+        keel = helmlib._common().load_source("keel_for_orphans", str(exe))
+        keel.subprocess, batch = _Bounded(), keel._blobs_at
+
+        def renamed_from(top, parent, sha, rel, unread=None):
+            r = keel.subprocess.run(["git", "-C", str(top), "diff", "-M", "--name-status", "-z", "--diff-filter=R",
+                                     parent, sha], capture_output=True, stdin=subprocess.DEVNULL)
+            if r.returncode:
+                _raise("git diff in the ask poll's mirror: exit %d" % r.returncode)
+            row = r.stdout.split(b"\0")   # bytes: a name may hold a carriage return, or be no UTF-8
+            old = dict(zip(row[2::3], row[1::3])).get(os.fsencode(rel))
+            return None if old is None else os.fsdecode(old)
+
+        def blobs_at(top, specs):
+            got = batch(top, specs)
+            for spec, (oid, _) in zip(specs, got):
+                rev, path = spec.split(":", 1)
+                if oid is None and " blob " in keel.git(top, "ls-tree", "-z", rev, "--", path).stdout.split("\t")[0]:
+                    _raise("the ask poll's mirror lacks an older version of a doc")
+            return got
+        keel.renamed_from, keel._blobs_at = renamed_from, blobs_at
+        return keel
+
+    def docs(self, repo, deadline, pr, mirror):
+        """The D-items of the docs PR's head added or changed since it left main. Git lists the docs from both trees, so each
+        stands at the head, and one that does not read then is a failed read."""
+        keel = self._once("keel", self._keel)
+        keel.subprocess.deadline = deadline
+        names = _git(repo, deadline, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM",
+                     "%s...%s" % (mirror.base, pr.sha))[1]
+        items = []
+        for rel in (os.fsdecode(n) for n in names.split(b"\0") if n.endswith(b".md")):
+            if not helmlib.not_an_ask(rel):
+                text = _text_at(repo, deadline, "%s:%s" % (pr.sha, rel))
+                if "➤ Answer" in text:   # the poll's own rule: no such mark, no ask
+                    items += self._items(keel, repo, pr, rel, text)
+        return orphanlib.Docs(tuple(items))
+
+    @staticmethod
+    def _items(keel, repo, pr, rel, text):
+        """Each Item of the doc REL. One is open by its text, or by its history: a no-pick answer holds past a session's edit
+        of the box until the owner or a design pass releases it."""
+        lines, items, _ = _parse(keel, text)
+        holds, void = {}, {}
+        if items:
+            try:
+                with _mirror_env():
+                    holds = keel.nopick_holds(_mirror(repo), pr.sha, rel, retired=void)
+            except adoptlib.Unread:
+                raise
+            except Exception as e:   # noqa: BLE001  # cq: broad-except its message names the doc: its type alone is said
+                _raise("keel did not read the history of an answer (%s)" % type(e).__name__)
+        out = []
+        for it in items:
+            cls, pick = keel.item_pick_of(it)
+            out.append(orphanlib.Item(
+                rel, it["n"], it["title"], bool((it.get("answer") or "").strip()),
+                not keel.answered(it, lines) or it["id"] in holds, it["id"] in void,
+                {"letter": pick, "set": "set %s" % pick, "recommended": cls}.get(cls) or ""))
+        return out
+
+
+def _parse(keel, text):
+    try:
+        return keel.parse(text)
+    except Exception:   # noqa: BLE001  # cq: broad-except keel's Stop, and whatever a torn doc raises in it
+        _raise("keel cannot parse a doc it changed")
 
 
 def _path(e):

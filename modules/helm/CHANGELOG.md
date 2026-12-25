@@ -83,6 +83,14 @@
   dropped, no other field moves, and beside a keel without the detector nothing is flagged. The flag is in a board's
   version and not in a card's hash, so no snoozed card wakes.
 
+- held-orphans-steps S7: `helm orphans` says which branches wait for the owner. A row reads `waits-on-owner (N open)`, and
+  `open` holds the count in `--json`, where a doc the branch added or changed since it left main has an open D-item by keel's own word:
+  no answer, a last `Reopened.`, or a no-pick answer nobody released. A template's, a test's and the backlog's items ask
+  nobody. A doc, its history or keel that does not read leaves that branch `unread` with its age, and the verb exits 3.
+  keel's gits share the pass's deadline, its batch read too, and a lost older version is a failed read, never a
+  removed doc. A `main` in the mirror that names a lost commit, or whose file is empty, leaves the repo unread, where the
+  `master` beside it was read in its place; so does a shallow mirror.
+
 - held-orphans-steps S6: `helm orphans` checks each PR's head in the ask poll's mirror and shows that head's age, in place
   of the PR's own. A row reads `read`, or `unread` with the input and why: a branch the mirror lacks or holds at another
   head leaves its own row unread, the others judged. A missing, torn, partial or non-bare mirror, or one with no main,
