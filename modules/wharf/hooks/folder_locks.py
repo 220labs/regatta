@@ -11,19 +11,34 @@ Beside a window file a name in either list is the hook's when the last record na
 live, or when it has the dated shape of a launched branch. So a lost record, or a run cut between two writes,
 leaves no dead lock behind. Every other entry and setting is the owner's and stays. With no window file, only
 the recorded names are the hook's, and the file is made, excluded and deleted as before.
+
+Git overwrites an ignored file in silence once main tracks its path. So each session start first copies a folder file
+that holds anything of the owner's into the git dir (`keep_settings`), and says where the copy is once they are gone.
 """
+import contextlib
+import fcntl
+import hashlib
 import json
 import locale
+import os
 import re
+import stat
 import subprocess
+import tempfile
+import time
 from pathlib import Path
-from typing import Any, Callable, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 KEY = "git.branchProtection"
 REL = ".vscode/settings.json"
+COPY, TOLD = "folder-settings.json", "folder-settings.told.json"  # in <git dir>/claude: the owner's settings, and once named
+EARLIER = "folder-settings.earlier-"  # and a hash: settings the copy took the place of
+EARLIER_KEPT = 5
+LOCK_WAIT = 3  # seconds for another start's pass over the copies, which takes a few git calls
 HIDES = f"and its {KEY} hides the window's"
 UNREAD = f"{REL} cannot be read"
 DATED = re.compile(r"claude/[\w.-]+/\d{4}-\d\d-\d\d-[^\s*?\[\]{}()!]+")  # a launched branch's shape, never a glob
+UNDATED = re.compile(r"claude/[^\s*?\[\]{}()!]+")  # what may be a lock name the record has dropped, never a glob
 LINK_WAIT = 5  # seconds for a linked folder file's target, which may sit on a share that never answers
 FAULTS = (OSError, ValueError, RecursionError, subprocess.SubprocessError)
 Git = Callable[..., "subprocess.CompletedProcess[str]"]
@@ -97,6 +112,194 @@ def entries(settings: dict) -> list:
 def owners(settings: dict, ours: Set[str]) -> list:
     """The list's entries that are not the hook's: neither in `ours` nor of the dated shape."""
     return [x for x in entries(settings) if not (isinstance(x, str) and (x in ours or DATED.fullmatch(x)))]
+
+
+def theirs(raw: bytes, ours: Set[str]) -> bytes:
+    """What the folder file's bytes hold that is not the hook's, in one spelling to compare; empty when nothing is."""
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict) and isinstance(data.get(KEY, []), (str, list)):
+            left = owners(data, ours)
+            data.pop(KEY, None)
+            data.update({KEY: left} if left else {})
+        return b"" if data == {} else json.dumps(data, sort_keys=True).encode()
+    except (ValueError, RecursionError):
+        return raw.replace(b"\r\n", b"\n").strip()  # no JSON: the text, whose line ends a checkout may change
+
+
+def apart(raw: bytes, ours: Set[str]) -> bytes:
+    """theirs, with every claude/<name> entry taken for a lock's: the record forgets an undated one as its lock goes."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        data = None
+    listed = entries(data) if isinstance(data, dict) else []
+    return theirs(raw, ours | {x for x in listed if isinstance(x, str) and UNDATED.fullmatch(x)})
+
+
+def save(path: Path, raw: bytes) -> None:
+    """Replace the file with these bytes in one step, for this login alone: the owner's settings may hold a secret."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)  # 0600 whatever the umask
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+        os.replace(tmp, path)
+    except OSError:
+        os.unlink(tmp)
+        raise
+
+
+@contextlib.contextmanager
+def copies(claude: Path) -> Iterator[bool]:
+    """One start at a time reads and replaces the copies. A holder stuck past LOCK_WAIT, or a share with
+    no locks, is not waited for: a copy made beside another beats none. False beside such a holder: then no copy is ended."""
+    claude.mkdir(parents=True, exist_ok=True)
+    with contextlib.ExitStack() as stack:
+        until = time.monotonic() + LOCK_WAIT
+        f, alone = None, True
+        with contextlib.suppress(OSError):  # another login's file
+            f = stack.enter_context(open(claude / "folder-settings.lock", "w"))
+        while f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > until:
+                    alone = False
+                    break
+                time.sleep(0.05)
+            except OSError:
+                break
+        yield alone
+
+
+def take(claude: Path, raw: bytes, ours: Set[str]) -> None:
+    """Make `raw` the copy. Other settings it takes the place of stay beside it: git writes the file before its index says so,
+    and a merge or checkout cut short leaves it there, where nothing tells it from the owner's."""
+    old = claude / COPY
+    try:
+        kept = read(old)
+    except PermissionError:  # another login's, or its mode was changed: moved aside unread, so that this one is made
+        os.replace(old, claude / f"{EARLIER}{old.stat().st_mtime_ns:x}.json")
+        kept = None
+    if kept == raw:
+        return
+    if not kept or apart(kept, ours) in (b"", apart(raw, ours)):
+        return save(claude / COPY, raw)
+    set_aside(claude, kept, ours)
+    save(claude / COPY, raw)
+
+
+def set_aside(claude: Path, kept: bytes, ours: Set[str]) -> None:
+    aside = claude / f"{EARLIER}{hashlib.sha256(apart(kept, ours)).hexdigest()[:12]}.json"  # the same settings, one file
+    save(aside, kept)
+    with contextlib.suppress(OSError):  # a fault here never costs the copy that comes next
+        older = sorted((p for p in claude.glob(f"{EARLIER}*.json") if p != aside), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        for old in older[EARLIER_KEPT - 1:]:  # never the one just written, whatever the clock says
+            old.unlink()
+
+
+def git_dir(repo: Path, git: Git) -> Path:
+    """The folder of ours in the repo's common git dir, where the copies are."""
+    claude = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()) / "claude"
+    if not claude.is_absolute():
+        raise OSError("git names no git dir")
+    return claude
+
+
+def keep_settings(repo: Path, record: str, git: Git, name_it: bool) -> List[str]:
+    """Copy an ignored folder file that holds anything of the owner's into the git dir. With `name_it`, the note for a copy
+    whose settings are no longer in the file (main tracks the path, the file is gone, or the hook's list alone is in it):
+    it names a second file of the same bytes, and `named` ends the copy once the note is out. `record` is the indicator's, by
+    its name there."""
+    there = found(repo)[1]
+    if not there and not name_it:
+        return []
+    claude = git_dir(repo, git)
+    if not there and not (claude / COPY).is_file():
+        return []
+    with copies(claude) as alone:
+        return judge(repo, claude, record, git, name_it and alone)
+
+
+def found(repo: Path) -> Tuple[Optional[Path], bool]:
+    """(the link on the way to the folder file, whether the file itself is there: a folder in its place is none). Never
+    through a link: git replaces the link, not what it leads to."""
+    path = repo / REL
+    aside = path.parent if path.parent.is_symlink() else path if path.is_symlink() else None
+    if aside:
+        return aside, False
+    try:
+        return None, stat.S_ISREG(path.lstat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return None, False
+
+
+def judge(repo: Path, claude: Path, record: str, git: Git, name_it: bool) -> List[str]:
+    """keep_settings' pass, one start at a time. Another road may move main during it, and git writes the file before its
+    index. So the file is read before git is asked and again after: bytes read once main tracks the path are main's, and
+    where the two differ on a path git ignores or tracks, the first stay in a file too."""
+    aside, there = found(repo)
+    path = repo / REL
+
+    def tracks() -> bool:
+        spot = str((aside or path).relative_to(repo))  # a linked folder's lists any file main has in that folder, too
+        return bool({spot, REL} & set(git(repo, "ls-files", spot).stdout.splitlines()))
+    first = read(path) if there else None
+    try:
+        tracked = tracks()
+        seen = git(repo, "check-ignore", "-q", REL).returncode if there else 1
+        if seen not in (0, 1):
+            raise OSError("git cannot say whether it is ignored")
+        raw = read(path) if found(repo)[1] else None
+        now = tracked or first != raw and tracks()
+    except FAULTS:  # a link main brings in the folder's place, a git that does not answer
+        if first and theirs(first, set()):
+            set_aside(claude, first, set())
+        raise
+    last = load(claude / record)
+    ours = set((last if isinstance(last, dict) else {}).get("names") or [])
+    mine = theirs(raw, ours) if raw else b""
+    if first != raw and tracked and first and theirs(first, ours):
+        set_aside(claude, first, ours)  # main's last version, or the owner's when main came to track the path just now
+    if first != raw and not tracked:  # main moved, or the owner's save is under way: no time to name anything
+        if first and theirs(first, ours) and (now or seen == 0):
+            take(claude, first, ours)
+        if mine and seen == 0 and not now:
+            take(claude, raw, ours)
+        return []
+    if mine and seen == 0:
+        take(claude, raw, ours)
+        return []
+    kept = read(claude / COPY)
+    if not name_it or kept is None or ((mine or aside) and not tracked and not tracks()):
+        return []  # nothing to name; or in git's sight, which then never overwrites it, or a link of the owner's
+    if not theirs(kept, ours):  # a lock name the record did not hold when it was copied
+        (claude / COPY).unlink()
+        return []
+    lead = f"the settings last copied from {REL} are no longer in it"  # git's own, maybe, from a merge cut short
+    if mine and apart(kept, ours) == apart(raw, ours):
+        if not any(claude.glob(f"{EARLIER}*.json")):
+            return []  # nothing is lost
+        lead = f"the tracked {REL} holds the settings last copied from it"
+    told = read(claude / TOLD)
+    if told and apart(told, ours) != apart(kept, ours):
+        set_aside(claude, told, ours)  # the owner may not have taken them back yet
+    save(claude / TOLD, kept)
+    beside = ", earlier ones beside it" if any(claude.glob(f"{EARLIER}*.json")) else ""
+    return [f"{repo.name}: {lead}; a copy is in {claude / TOLD}{beside}"]
+
+
+def named(repo: Path, git: Git, said: List[str]) -> None:
+    """End the copy the notes in `said` name, now that they are out: a start that failed before then leaves it to the next, and
+    one that took newer settings since is not what they name."""
+    if any(TOLD in note for note in said):
+        claude = git_dir(repo, git)
+        if any(str(claude / TOLD) in note for note in said):
+            with copies(claude) as alone:
+                if alone and read(claude / COPY) == read(claude / TOLD):
+                    (claude / COPY).unlink(missing_ok=True)
 
 
 def lists(path: Path, names: List[str]) -> Optional[bool]:

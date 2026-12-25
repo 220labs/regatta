@@ -1,6 +1,7 @@
 """Offline tests for hooks/sync.py worktree rescue: never-pushed branches, cursor resume,
 deleted-tree checkpoint refusal, and closed/merged PR non-fast-forward settlement."""
 import contextlib
+import errno
 import io
 import json
 import os
@@ -12,7 +13,7 @@ import tempfile
 import time
 import unittest
 import urllib.parse
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 MOD = Path(__file__).resolve().parents[1]
 
@@ -87,7 +88,7 @@ class SyncWorktreeTests(unittest.TestCase):
         gitconfig.write_text("[user]\n\tname = Fixture\n\temail = t@t\n"
                              "[init]\n\tdefaultBranch = main\n")
         clean_env = {k: v for k, v in os.environ.items()
-                     if not k.startswith(("CLAUDE", "DISPATCH_", "REGATTA"))}
+                     if not k.startswith(("CLAUDE", "DISPATCH_", "REGATTA", "AUTOFINISH"))}
         clean_env.update({
             "HOME": str(client),
             "REGATTA_CONFIG": str(cfg),
@@ -2617,6 +2618,521 @@ class SyncWorktreeTests(unittest.TestCase):
         (self.repo / ".gitignore").write_text("*.code-workspace\n!.vscode/settings.json\n")
         self.assertIn("is not ignored", self.locks(self.B)["problem"])
         self.assertEqual(json.loads(self.folder.read_text()), {})
+
+    # ---- The owner's settings, copied before main moves (folder_locks.keep_settings) ------------
+
+    THEIRS = '{"theirs": 1}'  # what origin's main brings at the path
+
+    def owned(self, text=None, window=True):
+        """The hook's folder file with a setting of the owner's in it, or `text`; its bytes."""
+        self.lock_fixture(self.A, window=window)
+        self.locks(self.A)
+        self.put_folder(text or json.dumps(dict(json.loads(self.folder.read_text()), mine=1)))
+        self.copy = self.record.with_name("folder-settings.json")
+        self.told = self.record.with_name("folder-settings.told.json")
+        self.note = f"demo: the settings last copied from .vscode/settings.json are no longer in it; a copy is in {self.told}"
+        return self.folder.read_bytes()
+
+    def origin_tracks_it(self, text=THEIRS):
+        other = self.case / "other"
+        _run_git(self.case, "clone", "-q", str(self.case / "demo-origin.git"), str(other))
+        (other / ".vscode").mkdir()
+        (other / ".vscode" / "settings.json").write_bytes(text if isinstance(text, bytes) else text.encode())
+        _run_git(other, "add", "-f", ".vscode/settings.json")
+        _run_git(other, "commit", "-qm", "their settings")
+        _run_git(other, "push", "-q", "origin", "HEAD:main")
+
+    def start(self, *argv, **env):
+        """One session start's pass over the repo, or `sync.py <argv>`; what it says of the settings."""
+        self.record.with_name("synced").unlink(missing_ok=True)
+        states = [(self.repo / "wt", self.A, "launched", "x", "0" * 40)]
+        said = re.compile(r"the settings last copied|copying \.vscode/settings\.json")
+        out = io.StringIO()
+        with patch.dict(os.environ, CLAUDE_INDICATOR_INLINE="1", **env), contextlib.redirect_stdout(out), \
+                patch.object(self.branches, "worktree_states", lambda *a, **k: states), \
+                patch.object(sys, "argv", ["sync.py", *argv]):
+            if argv:
+                self.sync.main()
+                return [out.getvalue()] if said.search(out.getvalue()) else []
+            notes = [n for n in self.sync.tend_repo(self.repo, self.repo)[0] if said.search(n)]
+            self.sync.settings_named([self.repo], notes)  # as main() does once they are out
+            return notes
+
+    def assert_named(self, raw):
+        self.assertEqual(self.start(), [self.note])
+        self.assertEqual((self.told.read_bytes(), self.copy.exists()), (raw, False))
+        self.assertEqual(self.start(), [], "named once")
+        self.assertEqual(self.told.read_bytes(), raw)
+
+    def test_settings_main_replaces_are_copied_first_and_named(self):
+        listed = json.dumps({self.LOCK: ["main", self.A]})
+        odd = json.dumps({self.LOCK: {"main": True}})
+        for text, window in ((None, True), (None, False), (listed, True), ('// mine\n{"mine": 1}', True), (odd, True), ('["mine"]', True)):
+            with self.subTest(text=text, window=window):
+                self.setUp()
+                raw = self.owned(text, window)
+                self.origin_tracks_it()
+                self.assert_named(raw)
+                self.assertEqual((self.folder.read_text(), self.status()), (self.THEIRS, ""))
+
+    def test_a_fast_forward_cut_short_never_costs_the_copy(self):
+        for came in (self.THEIRS.encode(), '// caf\u00e9\r\n{"theirs": 1}\r\n'.encode(), b'// caf\xe9\n{"theirs": 1}\n'):
+            with self.subTest(came=came):
+                self.setUp()
+                raw = self.owned()
+                self.assertEqual(self.start(), [])
+                self.origin_tracks_it(came)
+                _run_git(self.repo, "fetch", "-q")
+                self.folder.write_bytes(came)  # git writes the file before the index that tracks it
+                with patch.object(self.sync, "sync", lambda *a: ([], [])):
+                    self.assertEqual(self.start(), [])
+                    self.assertEqual(self.start(), [], "the lock names the last start put in it are no owner's")
+                self.assertEqual(self.start(), [f"demo: the tracked .vscode/settings.json holds the settings last copied from it; "
+                                                f"a copy is in {self.told}, earlier ones beside it"])
+                self.assertEqual((self.start(), self.status(), self.earlier()), ([], "", [raw]))
+
+    def earlier(self):
+        return sorted(p.read_bytes() for p in self.copy.parent.glob("folder-settings.earlier-*"))
+
+    def test_settings_the_copy_replaces_are_kept_a_few_deep(self):
+        raw = self.owned()
+        self.assertEqual(self.start(), [])
+        for n in range(3):  # a checkout under way, a pull request's file: git's or the owner's, no start can tell
+            self.folder.write_text(json.dumps({"git": n}))
+            self.assertEqual(self.start(), [])
+        self.assertIn(raw, self.earlier())
+        self.assertEqual({p.stat().st_mode & 0o777 for p in self.copy.parent.glob("folder-settings.earlier-*")}, {0o600})
+        self.folder.unlink()
+        self.assertEqual(self.start(), [self.note + ", earlier ones beside it"])
+        self.assertIn(raw, self.earlier())
+        for n in range(3, 9):
+            self.folder.write_text(json.dumps({"git": n}))
+            self.assertEqual(self.start(), [])
+        self.assertEqual([json.loads(e)["git"] for e in self.earlier()], [3, 4, 5, 6, 7], "the newest five")
+        for p in self.copy.parent.glob("folder-settings.earlier-*"):
+            os.utime(p, (time.time() + 86400,) * 2)  # written under a clock that was ahead
+        self.folder.write_text(json.dumps({"git": 9}))
+        self.assertEqual(self.start(), [])
+        self.assertIn(b'{"git": 8}', self.earlier())
+        self.assertEqual(len(self.earlier()), 5)
+
+    def test_main_moved_by_another_road_during_the_pass_costs_nothing(self):
+        for naming, copied in ((False, False), (False, True), (True, True)):
+            with self.subTest(naming=naming, copied=copied):
+                self.setUp()
+                self.owned('{"mine": "older"}')
+                if copied:
+                    self.assertEqual(self.start(), [])
+                self.put_folder('{"mine": "newest"}')
+                if naming:  # the call that names the copy, with the newest copied already
+                    self.assertEqual(self.start(), [])
+                self.origin_tracks_it()
+                _run_git(self.repo, "fetch", "-q")
+                real, moved = self.sync.git, []
+
+                def racing(repo, *args, **kw):
+                    out = real(repo, *args, **kw)
+                    if "check-ignore" in args and not moved:
+                        moved.append(_run_git(self.repo, "merge", "-q", "--ff-only", "origin/main"))
+                    return out
+                with patch.object(self.sync, "sync", lambda *a: ([], [])), patch.object(self.sync, "git", racing):
+                    said = self.sync.keep_settings(self.repo, naming)
+                self.assertEqual((len(moved), self.folder.read_text()), (1, self.THEIRS))
+                kept = [json.loads(p.read_bytes()).get("mine") for p in self.copy.parent.glob("folder-settings*.json")]
+                self.assertIn("newest", kept, said)
+                self.assertEqual("older" in kept, copied)
+                self.assertEqual((said, self.start()), ([], [self.note + (", earlier ones beside it" if copied else "")]))
+                self.assertEqual(json.loads(self.told.read_text())["mine"], "newest")
+
+    def test_one_start_at_a_time_reads_the_copies(self):
+        self.owned()
+        import fcntl
+        import folder_locks
+        with open(self.copy.with_name("folder-settings.lock"), "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            clock = MagicMock(monotonic=time.monotonic, sleep=MagicMock(side_effect=lambda _: fcntl.flock(f, fcntl.LOCK_UN)))
+            with patch.object(folder_locks, "time", clock):  # the holder ends while this one waits
+                self.assertEqual((self.sync.keep_settings(self.repo, False), clock.sleep.call_count), ([], 1))
+            self.copy.unlink()
+            fcntl.flock(f, fcntl.LOCK_EX)
+            with patch.object(folder_locks, "LOCK_WAIT", 0.1):
+                self.assertEqual((self.start(), self.copy.exists()), ([], True), "a stuck start costs no copy")
+        self.copy.unlink()
+        with patch.object(folder_locks.fcntl, "flock", side_effect=OSError(errno.ENOLCK, "No locks available")):
+            self.assertEqual((self.start(), self.copy.exists()), ([], True), "nor does a share with no locks")
+        self.copy.unlink()
+        lock = self.copy.with_name("folder-settings.lock")
+        lock.unlink()
+        lock.mkdir()
+        self.assertEqual((self.start(), self.copy.exists()), ([], True), "nor does a lock this login cannot open")
+
+    def test_main_moving_its_own_file_during_a_pass_is_no_loss(self):
+        raw = self.owned()
+        self.origin_tracks_it()
+        self.assert_named(raw)
+        other = self.case / "other"
+        (other / ".vscode" / "settings.json").write_text('{"theirs": 2}')
+        _run_git(other, "commit", "-qam", "again")
+        _run_git(other, "push", "-q", "origin", "HEAD:main")
+        _run_git(self.repo, "fetch", "-q")
+        real, moved = self.sync.git, []
+
+        def racing(repo, *args, **kw):
+            if "check-ignore" in args and not moved:
+                moved.append(_run_git(self.repo, "merge", "-q", "--ff-only", "origin/main"))
+            return real(repo, *args, **kw)
+        with patch.object(self.sync, "sync", lambda *a: ([], [])), patch.object(self.sync, "git", racing):
+            self.assertEqual((self.start(), len(moved)), ([], 1))
+        self.assertEqual((self.copy.exists(), self.told.read_bytes()), (False, raw))
+
+    def test_what_a_pass_read_before_main_tracked_the_path_stays_in_a_file(self):
+        self.owned('{"mine": 1}')
+        self.origin_tracks_it()
+        _run_git(self.repo, "fetch", "-q")
+        real, moved = self.sync.git, []
+
+        def racing(repo, *args, **kw):
+            if "ls-files" in args and not moved:
+                moved.append(_run_git(self.repo, "merge", "-q", "--ff-only", "origin/main"))
+            return real(repo, *args, **kw)
+        with patch.object(self.sync, "git", racing):
+            self.assertEqual(self.sync.keep_settings(self.repo, True), [])
+        self.assertEqual((self.folder.read_text(), self.earlier()), (self.THEIRS, [b'{"mine": 1}']))
+
+    def test_a_fault_after_the_read_costs_nothing_read(self):
+        self.owned('{"mine": 1}')
+        real = self.sync.git
+
+        def failing(repo, *args, **kw):
+            if "check-ignore" in args:
+                return subprocess.CompletedProcess(args, 128, "", "fatal: beyond a symbolic link")
+            return real(repo, *args, **kw)
+        with patch.object(self.sync, "git", failing):
+            (said,) = self.sync.keep_settings(self.repo, True)
+        self.assertIn("git cannot say whether it is ignored", said)
+        self.assertEqual(self.earlier(), [b'{"mine": 1}'])
+        self.setUp()
+        self.owned('{"mine": 1}')
+        asked = []
+
+        def stalling(repo, *args, **kw):
+            asked.extend(a for a in args if a == "ls-files")
+            if len(asked) == 2:
+                raise subprocess.TimeoutExpired("git ls-files", 30)
+            if "check-ignore" in args:
+                self.folder.write_text(self.THEIRS)
+            return real(repo, *args, **kw)
+        with patch.object(self.sync, "git", stalling):
+            (said,) = self.sync.keep_settings(self.repo, True)
+        self.assertEqual(("timed out" in said, self.earlier()), (True, [b'{"mine": 1}']))
+
+    def test_a_file_that_comes_back_during_a_pass_is_not_called_gone(self):
+        raw = self.owned()
+        self.assertEqual(self.start(), [])
+        self.folder.unlink()
+        real = self.sync.git
+
+        def back(repo, *args, **kw):
+            if "ls-files" in args:
+                self.folder.write_bytes(raw)
+            return real(repo, *args, **kw)
+        with patch.object(self.sync, "git", back):
+            self.assertEqual(self.sync.keep_settings(self.repo, True), [])
+        self.assertEqual((self.copy.read_bytes(), self.told.exists()), (raw, False))
+
+    def test_what_a_save_under_way_replaces_is_copied_with_what_it_writes(self):
+        self.owned()
+        real, saved = self.sync.git, []
+
+        def racing(repo, *args, **kw):
+            if "check-ignore" in args and not saved:
+                saved.append(self.folder.write_text('{"mine": "after"}'))
+            return real(repo, *args, **kw)
+        with patch.object(self.sync, "git", racing):
+            self.assertEqual(self.sync.keep_settings(self.repo, False), [])
+        self.assertEqual((self.copy.read_text(), [json.loads(e)["mine"] for e in self.earlier()]), ('{"mine": "after"}', [1]))
+        for ignored, left in ((True, ""), (False, '{"mine": "later"}')):  # an editor's empty moment; a file git sees
+            with self.subTest(ignored=ignored):
+                self.setUp()
+                self.owned()
+                self.assertEqual(self.start(), [])
+                raw, saved[:] = self.copy.read_bytes(), []
+                if not ignored:
+                    (self.repo / ".git" / "info" / "exclude").write_text("")
+                    self.folder.write_text('{"mine": "seen by git"}')
+
+                def saving(repo, *args, **kw):
+                    if "check-ignore" in args and not saved:
+                        saved.append(self.folder.write_text(left))
+                    return real(repo, *args, **kw)
+                real = self.sync.git
+                with patch.object(self.sync, "git", saving):
+                    self.assertEqual(self.sync.keep_settings(self.repo, True), [])
+                self.assertEqual((self.copy.read_bytes(), self.told.exists(), self.earlier()), (raw, False, []))
+
+    def test_a_later_note_keeps_what_the_last_one_named(self):
+        raw = self.owned()
+        self.assertEqual(self.start(), [])
+        self.folder.unlink()
+        self.assert_named(raw)
+        self.folder.write_text('{"mine": 2}')
+        self.assertEqual(self.start(), [])
+        self.folder.unlink()
+        self.assertEqual(self.start(), [self.note + ", earlier ones beside it"])
+        self.assertEqual((json.loads(self.told.read_text())["mine"], self.earlier()), (2, [raw]))
+
+    def test_new_lock_names_alone_set_nothing_aside(self):
+        self.owned()
+        self.assertEqual(self.start(), [])
+        data = json.loads(self.folder.read_text())
+        self.put_folder(json.dumps(dict(data, **{self.LOCK: [self.A, self.B]})))
+        raw = self.folder.read_bytes()
+        self.assertEqual((self.start(), self.copy.read_bytes(), self.earlier()), ([], raw, []))
+
+    def test_undated_lock_names_that_come_and_go_set_nothing_aside(self):
+        self.owned('{"mine": 1}')
+        for name in ("claude/one", "claude/two"):
+            self.record.write_text(json.dumps(dict(json.loads(self.record.read_text()), names=[name])))
+            self.folder.write_text(json.dumps({"mine": 1, self.LOCK: [name]}))
+            self.assertEqual(self.sync.keep_settings(self.repo, False), [])
+        self.assertEqual((json.loads(self.copy.read_text())[self.LOCK], self.earlier()), (["claude/two"], []))
+        import folder_locks
+        for name in ("claude/one", "claude/two"):  # set aside by a fault: one file for the same settings
+            folder_locks.set_aside(self.copy.parent, json.dumps({"mine": 1, self.LOCK: [name]}).encode(), set())
+        self.assertEqual([json.loads(e)[self.LOCK] for e in self.earlier()], [["claude/two"]])
+
+    def test_a_copy_this_login_cannot_read_stops_no_new_one(self):
+        raw = self.owned()
+        self.assertEqual(self.start(), [])
+        self.folder.write_text('{"mine": 2}')
+        real = Path.read_bytes
+
+        def refused(path):  # by hand: root reads any mode
+            if path == self.copy and real(path) == raw:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+        with patch.object(Path, "read_bytes", refused):
+            self.assertEqual(self.start(), [])
+        self.assertEqual((self.copy.read_text(), self.earlier()), ('{"mine": 2}', [raw]))
+        self.folder.unlink()
+        self.assertEqual(self.start(), [self.note + ", earlier ones beside it"])
+
+    def test_a_folder_main_brings_in_the_files_place_is_a_loss(self):
+        raw = self.owned()
+        self.assertEqual(self.start(), [])
+        self.folder.unlink()
+        self.folder.mkdir()
+        self.assert_named(raw)
+
+    def test_a_glob_of_the_owners_is_no_lock_name(self):
+        raw = self.owned(json.dumps({"mine": 1, self.LOCK: ["claude/*"]}))
+        self.origin_tracks_it('{"mine": 1}')
+        self.assert_named(raw)
+        self.setUp()
+        raw = self.owned(json.dumps({self.LOCK: ["claude/*"]}))
+        self.assertEqual(self.start(), [])
+        self.folder.write_text(self.THEIRS)
+        self.assertEqual((self.start(), self.earlier()), ([], [raw]))
+
+    def test_a_copy_beside_a_start_that_holds_the_lock_is_neither_named_nor_ended(self):
+        import fcntl
+        import folder_locks
+        raw = self.owned()
+        self.origin_tracks_it()
+        with open(self.record.with_name("folder-settings.lock"), "w") as f, patch.object(folder_locks, "LOCK_WAIT", 0.1):
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.assertEqual((self.start(), self.copy.read_bytes(), self.told.exists()), ([], raw, False))
+            self.told.write_bytes(raw)
+            folder_locks.named(self.repo, self.sync.git, [self.note])
+            self.assertTrue(self.copy.exists())
+        self.assert_named(raw)
+
+    def test_a_linked_folder_main_has_another_file_in_is_the_owners(self):
+        raw = self.owned()
+        (self.folder.parent / "ext.json").write_text("{}")
+        _run_git(self.repo, "add", "-f", ".vscode/ext.json")
+        _run_git(self.repo, "commit", "-qm", "another file")
+        with patch.object(self.sync, "sync", lambda *a: ([], [])):
+            self.assertEqual(self.start(), [])
+            self.folder.parent.rename(self.case / "elsewhere")
+            self.folder.parent.symlink_to(self.case / "elsewhere")
+            self.assertEqual((self.start(), self.copy.read_bytes()), ([], raw))
+
+    def test_a_copy_of_the_hooks_name_alone_is_not_named(self):
+        self.owned(json.dumps({self.LOCK: ["claude/one"]}))  # the record does not hold it yet
+        self.assertEqual((self.sync.keep_settings(self.repo, False), self.copy.exists()), ([], True))
+        self.record.write_text(json.dumps(dict(json.loads(self.record.read_text()), names=["claude/one"])))
+        self.assertEqual((self.sync.keep_settings(self.repo, True), self.copy.exists(), self.told.exists()), ([], False, False))
+
+    def test_an_undated_lock_gone_since_the_copy_is_no_loss(self):
+        self.owned('{"mine": 1}')
+        self.origin_tracks_it('{"mine": 1}')
+        self.copy.write_text(json.dumps({"mine": 1, self.LOCK: ["claude/one"]}))  # the record has dropped the name
+        self.folder.unlink()
+        self.assertEqual((self.start(), self.told.exists()), ([], False))
+
+    def test_settings_still_in_the_file_main_tracks_are_not_called_gone(self):
+        self.owned('{"mine": 1}')
+        self.origin_tracks_it('{"mine": 1}')
+        self.assertEqual(self.start(), [])
+        self.assertEqual((_run_git(self.repo, "ls-files", self.folder), self.copy.exists(), self.told.exists()),
+                         (".vscode/settings.json", True, False))
+        other = self.case / "other"
+        (other / ".vscode" / "settings.json").write_text(self.THEIRS)
+        _run_git(other, "commit", "-qam", "changed")
+        _run_git(other, "push", "-q", "origin", "HEAD:main")
+        self.assertEqual((self.start(), json.loads(self.told.read_text())["mine"]), ([self.note], 1))
+
+    def test_settings_a_typed_pull_replaced_are_named_at_the_next_start(self):
+        raw = self.owned()
+        self.assertEqual(self.start(), [])
+        self.origin_tracks_it()
+        _run_git(self.repo, "pull", "-q", "--ff-only", "origin", "main")
+        self.assert_named(raw)
+
+    def test_settings_lost_to_a_look_at_another_branch_are_named(self):
+        for window in (True, False):
+            with self.subTest(window=window):
+                self.setUp()
+                raw = self.owned(window=window)
+                self.assertEqual(self.start(), [])
+                self.origin_tracks_it()
+                _run_git(self.repo, "fetch", "-q")
+                _run_git(self.repo, "checkout", "-q", "-B", "other", "origin/main")
+                _run_git(self.repo, "checkout", "-q", "main")
+                self.assertFalse(self.folder.exists())
+                with patch.object(self.sync, "sync", lambda *a: ([], [])):
+                    self.assert_named(raw)
+
+    def test_settings_the_owner_took_out_are_named_once(self):
+        for left in (None, "", "{}", json.dumps({self.LOCK: [self.A]})):  # gone; emptied; the hook's list alone
+            with self.subTest(left=left):
+                self.setUp()
+                raw = self.owned()
+                self.assertEqual(self.start(), [])
+                self.assertEqual(self.copy.read_bytes(), raw)
+                self.folder.unlink() if left is None else self.folder.write_text(left)
+                self.assert_named(raw)
+
+    def test_only_an_attended_start_names_the_copy(self):
+        for argv, env in (((), {"CLAUDE_UNATTENDED": "1"}), ((), {"REGATTA_UNATTENDED": "1"}),
+                          ((), {"CLAUDE_CODE_SESSION_ATTENDED": "0"}), ((), {"AUTOFINISH_CALLER_UNATTENDED": "1"}), (("--tend",), {})):
+            with self.subTest(argv=argv, env=env):
+                self.setUp()
+                raw = self.owned()
+                self.origin_tracks_it()
+                self.assertEqual(self.start(*argv, *([str(self.repo)] if argv else []), **env), [])
+                self.assertEqual((self.folder.read_text(), self.copy.read_bytes()), (self.THEIRS, raw))
+                self.assert_named(raw)
+
+    def test_an_older_core_still_names_the_copy(self):
+        raw = self.owned()
+        self.origin_tracks_it()
+        with patch.object(self.common, "unattended_caller"):
+            del self.common.unattended_caller
+            self.assertEqual((self.start(), self.told.read_bytes()), ([self.note], raw))
+
+    def test_a_start_that_fails_before_its_notes_are_out_leaves_the_copy_to_the_next(self):
+        raw = self.owned()
+        self.origin_tracks_it()
+        quiet = ("overlay_workflow", "scope_files_notes", "drive_limits_notes", "tools_notes", "config_notes", "merge_driver_note",
+                 "sheep_notes", "sitting_notes", "record_account", *(n for n in vars(self.sync) if n.startswith("spawn_")))
+
+        def main(secrets=lambda *a: [], flush=lambda: None):
+            with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()) as out:
+                out.flush = flush
+                for name in quiet:
+                    stack.enter_context(patch.object(self.sync, name, lambda *a, **k: []))
+                stack.enter_context(patch.object(self.sync, "secrets_notes", secrets))
+                stack.enter_context(patch.object(self.sync, "user_settings_notes", lambda: ([], [])))
+                stack.enter_context(patch.object(self.sync, "KNOWLEDGE", []))
+                stack.enter_context(patch.object(self.sync.knowledge, "missing", lambda: []))
+                stack.enter_context(patch.object(sys, "argv", ["sync.py"]))
+                stack.enter_context(patch.object(sys, "stdin", io.StringIO(json.dumps({"cwd": str(self.repo)}))))
+                self.sync.main()
+            return out.getvalue()
+        for fault, how in ((subprocess.TimeoutExpired("git", 30), "secrets"), (BrokenPipeError(), "flush")):
+            with self.assertRaises(type(fault)):
+                main(**{how: MagicMock(side_effect=fault)})
+            self.assertEqual((self.folder.read_text(), self.copy.read_bytes()), (self.THEIRS, raw))
+        self.assertIn(self.note, main())
+        self.assertEqual((self.copy.exists(), self.told.read_bytes(), self.earlier()), (False, raw, []))
+        self.assertNotIn(self.note, main())
+        self.copy.write_bytes(raw)
+
+        def newer(*_):
+            self.copy.write_text('{"mine": 2}')  # another start's copy, of settings typed since the note was made
+            return []
+        self.assertIn(self.note, main(newer))
+        self.assertEqual((self.copy.read_text(), self.told.read_bytes()), ('{"mine": 2}', raw))
+
+    def test_the_hooks_own_list_is_neither_copied_nor_named(self):
+        self.owned(json.dumps({self.LOCK: [self.A]}))
+        self.origin_tracks_it()
+        self.assertEqual(self.start(), [])
+        self.assertEqual((self.folder.read_text(), self.copy.exists(), self.told.exists()), (self.THEIRS, False, False))
+        self.setUp()
+        self.owned("{}")
+        self.locks(self.U)  # an undated name, which the record alone knows
+        self.assertEqual(json.loads(self.folder.read_text()), {self.LOCK: [self.U]})
+        self.assertEqual((self.start(), self.copy.exists()), ([], False))
+
+    def test_the_copy_is_the_owners_bytes_for_this_login_alone(self):
+        self.owned()
+        raw = b'{"mine": "\xe9"}'
+        self.folder.write_bytes(raw)
+        mask = os.umask(0)
+        try:
+            self.assertEqual(self.start(), [])
+        finally:
+            os.umask(mask)
+        self.assertEqual((self.copy.read_bytes(), self.copy.stat().st_mode & 0o777), (raw, 0o600))
+        first = self.copy.stat().st_ino
+        self.assertEqual(self.start(), [])
+        self.assertEqual(self.copy.stat().st_ino, first, "written only when it differs")
+        self.put_folder('{"mine": 2}')
+        self.assertEqual(self.start(), [])
+        self.assertEqual(json.loads(self.copy.read_text())["mine"], 2)
+
+    def test_a_copy_that_cannot_be_written_costs_neither_the_start_nor_the_lock(self):
+        self.owned()
+        (self.copy / "x").mkdir(parents=True)
+        self.origin_tracks_it()
+        self.record.unlink()
+        said = self.start()
+        self.assertEqual(len(said), 1, said)
+        self.assertTrue(said[0].startswith("⚠ demo: copying .vscode/settings.json into the git dir failed: "), said)
+        self.assertEqual((self.folder.read_text(), self.lock_record()["names"]), (self.THEIRS, [self.A]))
+
+    def test_a_fault_that_names_a_new_temp_file_each_time_is_said_once(self):
+        self.owned()
+        import folder_locks
+        faults = [PermissionError(13, "Permission denied", f"/x/.folder-settings.json.{n}") for n in "ab"]
+        with patch.object(folder_locks, "save", side_effect=faults) as save:
+            self.assertEqual(self.start(), ["⚠ demo: copying .vscode/settings.json into the git dir failed: Permission denied"])
+        self.assertEqual(save.call_count, 2)
+
+    def test_a_file_git_guards_and_a_linked_one_are_not_copied(self):
+        self.owned()
+        (self.repo / ".git" / "info" / "exclude").write_text("")
+        self.assertEqual((self.start(), self.copy.exists()), ([], False))  # visible: no fast-forward replaces it
+        self.copy.write_text('{"mine": 0}')
+        self.assertEqual((self.start(), self.copy.exists()), ([], True), "settings still there: nothing to say")
+        self.folder.rename(self.case / "mine.json")
+        self.folder.symlink_to(self.case / "mine.json")
+        self.assertEqual((self.start(), self.copy.read_text()), ([], '{"mine": 0}'))
+        real = self.case / "elsewhere"
+        self.folder.parent.rename(real)
+        self.folder.parent.symlink_to(real)
+        self.assertEqual((self.start(), self.copy.read_text()), ([], '{"mine": 0}'))
+        self.folder.parent.unlink()
+        self.folder.parent.symlink_to(self.folder.parent)  # a look through it raises
+        self.assertEqual((self.start(), self.copy.read_text()), ([], '{"mine": 0}'))
+
+    def test_a_repo_with_no_folder_file_asks_git_nothing_first(self):
+        self.lock_fixture()
+        with patch.object(self.sync, "git", side_effect=AssertionError("git ran")):
+            self.assertEqual(self.sync.keep_settings(self.repo, False), [])
 
 
 def merged_row(number, tip, base="main", fork=False, **lists):

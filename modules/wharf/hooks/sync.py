@@ -175,7 +175,8 @@ Two exceptions to the rate limit, each costing the start nothing: every start al
 `bin/scopes write --from <the session's primary>` detached (scope_files, below), and the INDICATOR, detached — the launched and probably-launched claude/* worktrees go into VS Code's
 `git.branchProtection`, which draws a lock on their branch in the Repositories view (the owner's
 D1, 2026-09-29, docs/record/landed-indicator-2026-09-29.md; the files: hooks/folder_locks.py). Its one message, a file it cannot
-write, reaches the owner at the next start, once.
+write, reaches the owner at the next start, once. Before the fast-forward, which would replace that folder file unsaid
+once main tracks it, every start copies one that holds the owner's settings to `<git dir>/claude/folder-settings.json`.
 """
 import json
 import os
@@ -2791,7 +2792,7 @@ def main():
         repo = primary(Path(sys.argv[2]).expanduser())
         if repo is None:
             sys.exit("sync.py --tend: not inside a git repo")
-        u, m = tend_repo(repo, repo)
+        u, m = tend_repo(repo, repo, tell=False)
         emit(u, m)
         return
     try:
@@ -2887,6 +2888,7 @@ def main():
     for_user.extend(sitting)
     for_model.extend(sitting)
     emit(for_user, for_model)
+    settings_named(repos, for_user)
 
 
 def record_account(data):
@@ -2936,9 +2938,34 @@ def record_account(data):
         pass
 
 
-def tend_repo(repo, cwd):
-    """sync() and the launched-worktree lock for one repo: (notes for the owner, notes for the model)."""
+def keep_settings(repo: Path, name_it: bool) -> list:
+    """folder_locks.keep_settings, whose fault costs neither the start nor the lock: a note."""
+    try:
+        import folder_locks  # noqa: E402
+        return folder_locks.keep_settings(repo, STATES_NAME, git, name_it)
+    except Exception as exc:  # cq: broad-except a copy's fault never costs the session start
+        return [f"⚠ {repo.name}: copying .vscode/settings.json into the git dir failed: {getattr(exc, 'strerror', None) or exc}"]  # no temp name: said once
+
+
+def settings_named(repos: list, said: list) -> None:
+    """folder_locks.named for each repo, once the notes are out."""
+    for repo in repos:
+        try:
+            import folder_locks  # noqa: E402
+            folder_locks.named(repo, git, said)
+        except Exception as exc:  # cq: broad-except the next start says the note again
+            print(f"sync: {repo.name}: {exc}", file=sys.stderr)
+
+
+def tend_repo(repo, cwd, tell=True):
+    """sync() and the launched-worktree lock for one repo: (notes for the owner, notes for the model). The owner's
+    settings in the lock's folder file are copied before sync() may move main; only an attended start (`tell`) says where."""
+    kept = keep_settings(repo, False)
     u, m = sync(repo, cwd)
+    # common.unattended_caller's markers, by name: an older core has no such function. `claude -p` sets the first, and none of those
+    tell = tell and os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") != "0" and not any(
+        os.environ.get(n) for n in ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED"))
+    u = u + list(dict.fromkeys(kept + keep_settings(repo, tell)))
     try:
         u = u + indicator_notes(repo)
         spawn_indicator(repo)
@@ -2956,7 +2983,7 @@ def emit(for_user, for_model):
         if for_model:
             out["hookSpecificOutput"] = {"hookEventName": "SessionStart",
                                         "additionalContext": "⇣ " + " · ".join(for_model)}
-        print(json.dumps(out, ensure_ascii=False))
+        print(json.dumps(out, ensure_ascii=False), flush=True)  # out before settings_named acts on it
 
 
 if __name__ == "__main__":

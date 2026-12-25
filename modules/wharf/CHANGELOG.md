@@ -31,6 +31,11 @@
   object, or a `remoteControlAtStartup` that is neither true nor false, is a `✗`, as the CLI would drop the whole file. An open
   repo gets none of them. `crossSessionInbound` and `DISABLE_TELEMETRY` are left alone: the first makes the CLI drop hails,
   the second stops the feature flags a session started from another device needs.
+- sync-lock-target-move-redo S2 (2026-12-24): each session start copies a git-ignored `.vscode/settings.json` that holds
+  anything of the owner's to `<git dir>/claude/folder-settings.json` (mode 0600) before it may move main, since git
+  replaces an ignored file unsaid once main tracks its path. The next attended start after those settings are gone from
+  the file names the copy, once, and renames it to `folder-settings.told.json`. Settings it takes the place of stay
+  beside it as `folder-settings.earlier-<hash>.json`, the newest five. A copy that fails is a `⚠` line.
 - cr-s4-redo S5 (2026-12-24): a confidential scope's own list, `.regatta/edit-deny` in its anchor, adds one path a line to
   the wall of each of its members, for folders outside the projects folder. `scopes write` sets it to mode 0600 and keeps it
   out of git. A line no rule can spell, or that touches the scope's own folders, is skipped with a `⚠` by line number, never
