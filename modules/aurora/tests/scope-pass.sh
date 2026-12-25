@@ -6,7 +6,7 @@
 # whose in_place lacks dreams/, `ne` one that has dreams/ but not evolve/ (evolve where refuses it), `sealq` its confidential twin, `ghost` an anchor not cloned. where says what
 # the pass reads and when it may not run; check holds a confidential scope's repos, paths and words;
 # listing counts
-# the files each of its repos has here, in the one layout it reads; record (Evolve S2) puts the dream
+# the files each of its repos has or had here, and an open repo's main, in the one layout it reads; record (Evolve S2) puts the dream
 # on the anchor's records branch, pushed with a ready pull request (SCOPE_PASS_PR stands in for GitHub), and the draft — its heading made
 # export-safe, scanned, judged, its SHA-256 the receipt — as the vault's inbox file, or holds it back
 # inside the anchor; proof
@@ -341,7 +341,7 @@ except subprocess.TimeoutExpired:
 PY
 check "$(CLAUDE_REPOS_JSON="$forms" python3 "$T/long.py" "$S" "$f")" "1 read" "long runs of slashes, folders, tags, dots, colons and names: read to the end inside 60 s"
 
-echo "listing — the files each repo of a confidential scope has here (names-open S17)"
+echo "listing — the files each repo of a confidential scope has or had here, and an open one's main (names-open S17, S18)"
 # Repos in the suite's own projects folder, under a registry of theirs, $L: scope `odd` holds one repo a layout. The reasons
 # are compared whole, so a fixture that never got made fails its row (`bare-clone`, whose reason a missing one has too, apart).
 L="$T/lst.json"; O="$T/off"; mkdir -p "$O"   # $O: what stands outside the projects folder
@@ -350,9 +350,10 @@ wt() { git -C "$1" worktree add -q --detach "$2"; }
 mk "$P/whole"; echo p > "$P/whole/plan é.md"; git -C "$P/whole" add -A; git -C "$P/whole" commit -qm b
 wt "$P/whole" "$P/whole/wt/in"; echo d > "$P/whole/wt/in/in-draft.md"; wt "$P/whole" "$O/out"; echo d > "$O/out/out-draft.md"
 wt "$P/whole" "$P/whole/wt/gone"; rm -rf "$P/whole/wt/gone"
+: > "$P/whole/.git/refs/heads/x.lock"; chmod 000 "$P/whole/.git/refs/heads/x.lock"   # git's own, midway: no broken ref
 echo '*.log' > "$P/whole/.git/info/exclude"; echo i > "$P/whole/ignored.log"
 mk "$P/linked-ignore"; ln -s nowhere "$P/linked-ignore/.gitignore"
-mk "$P/away"; mk "$P/hidden-one"
+mk "$P/away"; mk "$P/hidden-one"; mk "$P/gl"; ln -s pub-knowledge "$P/o-link"
 for r in wt-lost wt-mount wt-bare rec-empty rec-odd rec-shut recs-shut wt-shut; do mk "$P/$r"; done
 wt "$P/wt-lost" "$O/lost"; rm -rf "$O/lost"; wt "$P/wt-mount" "$O/mount"; rm -rf "$O/mount"; mkdir "$O/mount"
 wt "$P/wt-bare" "$P/wt-bare/w"; rm "$P/wt-bare/w/.git"
@@ -374,7 +375,12 @@ echo b > "$P/plain-src/b.md"; git -C "$P/plain-src" add -A; git -C "$P/plain-src
 mkdir -p "$P/new-workdir/.git"; for x in config refs objects info packed-refs; do ln -s "$P/plain-src/.git/$x" "$P/new-workdir/.git/$x"; done
 cp "$P/plain-src/.git/HEAD" "$P/plain-src/.git/index" "$P/new-workdir/.git/"
 ln -s "$P/plain-src" "$P/a-link"; mk "$P/dir-shut"; mkdir "$P/dir-shut/d"; mk "$P/repo-shut"
-shut=("$P/rec-shut/.git/worktrees/w/gitdir" "$P/recs-shut/.git/worktrees" "$O/shut" "$P/dir-shut/d" "$P/repo-shut"); chmod 000 "${shut[@]}"
+for r in head-empty head-shut head-lost; do mk "$P/$r"; wt "$P/$r" "$P/$r/w"; rm -rf "$P/$r/w"; done   # gone, and git drops its commits
+h=.git/worktrees/w/HEAD; : > "$P/head-empty/$h"; rm "$P/head-lost/$h"
+mk "$P/ref-shut"; git -C "$P/ref-shut" branch d/x; mk "$P/ref-broken"; echo zzz > "$P/ref-broken/.git/refs/heads/x"
+git -C "$P/whole" config uploadpack.allowFilter true; git -C "$P/whole" config uploadpack.allowAnySHA1InWant true
+git clone -q --filter=tree:0 "file://$P/whole" "$P/no-trees"
+shut=("$P/head-shut/$h" "$P/ref-shut/.git/refs/heads/d" "$P/rec-shut/.git/worktrees/w/gitdir" "$P/recs-shut/.git/worktrees" "$O/shut" "$P/dir-shut/d" "$P/repo-shut"); chmod 000 "${shut[@]}"
 odd="a layout the listing does not read"; rec="a worktree's record"
 want="a-link: $odd
 apart-git-wt: $odd
@@ -385,14 +391,20 @@ bare-clone: no checkout here
 bare-set-wt: $odd
 bare-set: git rev-parse could not read it
 dir-shut: a folder in it does not open
+head-empty: $rec does not read
+head-lost: $rec or folder does not open
+head-shut: $rec or folder does not open
 new-workdir: $odd
 no-checkout: no checkout here
 no-index: a checkout with no index
+no-trees: git diff-tree could not read it
 plain-wt: $odd
 rec-empty: $rec does not read
 rec-odd: $rec does not read
 rec-shut: $rec or folder does not open
 recs-shut: $rec or folder does not open
+ref-broken: git rev-list could not read it
+ref-shut: a folder of its refs does not open
 repo-shut: its folder does not open
 shallow: $odd
 sparse: git ls-files could not read it
@@ -408,8 +420,8 @@ import json, sys
 src, out, projects, want = sys.argv[1:]
 d, bad = json.load(open(src)), [l.split(":")[0] for l in want.split("\n")]
 good = ["linked-ignore", "hidden-one", "super"]
-d["repos"].update({k: {} for k in ["whole", "away", *good, *bad]}, **{"hid": {"github": "own/unsaid"}, "team/hid": {}})
-d["repos"]["shut-one"] = {}; d["guarded"] = ["hidden-one", "unsaid", "shut-one"]
+d["repos"].update({k: {} for k in ["whole", "away", "o-link", "gl", *good, *bad]}, **{"hid": {"github": "own/unsaid"}, "team/hid": {}})
+d["repos"]["shut-one"] = {}; d["guarded"] = ["hidden-one", "unsaid", "shut-one", "gl"]
 d["scopes"]["far"] = {"file": "l", "repos": ["/srv/x/projects/hid"], "confidential": True}
 d["scopes"]["far-slash"] = {"file": "l", "repos": ["/srv/x/projects/hid/"], "confidential": True}
 d["scopes"]["far-child"] = {"file": "l", "repos": ["/srv/x/projects/hid/sub"], "confidential": True}
@@ -428,12 +440,17 @@ json.dump(dict(d, guarded="hidden-one"), open(out + ".torn-guard", "w"))
 json.dump(dict(d, scopes={n: {"file": "l", "repos": [p], "confidential": True} for n, p in
                           {"loop": off + "/loop/hid", "nul": "/srv/a\0b"}.items()}), open(out + ".no-path", "w"))
 PY
-ls_() { CLAUDE_REPOS_JSON="$L" "$S" listing "$1" > "$T/ls.out" 2> "$T/ls.err"; }
+ls_() {  # the scope's rows and the total in ls.out, the open repos' in ls.open
+  CLAUDE_REPOS_JSON="$L" "$S" listing "$1" > "$T/ls.all" 2> "$T/ls.err"; local rc=$?
+  grep '^open \| open repo(s)' "$T/ls.all" > "$T/ls.open"; grep -v '^open \| open repo(s)' "$T/ls.all" > "$T/ls.out"; return $rc
+}
 GIT_INDEX_FILE=/nonexistent ls_ good; rc=$?
-check "$rc $(sed '$d' "$T/ls.out" | LC_ALL=C sort | tr '\n' ';')" "0 (a guard-listed repo): 1 file(s);away: 1 file(s);linked-ignore: 2 file(s);super: 3 file(s);whole: 4 file(s);" \
+check "$rc $(sed '$d' "$T/ls.out" | LC_ALL=C sort | tr '\n' ';')" "0 (a guard-listed repo): 1 file(s), 1 in its history;away: 1 file(s), 1 in its history;linked-ignore: 2 file(s), 1 in its history;super: 3 file(s), 1 in its history;whole: 4 file(s), 2 in its history;" \
   "each repo once: worktrees in and out with their drafts, a gone one, a linked .gitignore, an anchor by its path, one by another home's path, a submodule as its folder's name"
 check "$(sed -n '$p' "$T/ls.out" | sed 's/[0-9.]* s of git/N s/') $(grep -c 'a\.md\|draft\|plan\|hidden' "$T/ls.out" "$T/ls.err" | tr '\n' ' ')" "5 repo(s), 0 unlistable, N s $T/ls.out:0 $T/ls.err:0 " \
   "  the total and git's seconds; no file's name, nor the guard-listed repo's"
+check "$(grep -c "^open .*: not read, a confidential scope's folder does not open\$" "$T/ls.open") $(sed -n '$p' "$T/ls.open") $(grep -c 'gl\|sec' "$T/ls.open")" "4 7 open repo(s), 2 with no checkout here 0" \
+  "  a member of another scope that does not open: no open repo read, each saying why, the exit the scope's own"
 ls_ odd; rc=$?
 check "$rc $([ -f "$P/bare-clone/HEAD" ] || echo "no bare clone made")$(cat "$T/ls.err")$(sed '$d; s/: unlistable, /: /' "$T/ls.out" | LC_ALL=C sort)" "1 $(echo "$want" | LC_ALL=C sort)" "every other layout, a record or a folder that does not read: unlistable, each saying why; exit 1"
 chmod 700 "${shut[@]}"
@@ -445,7 +462,7 @@ check "$said" "1 (a guard-listed repo): unlistable, no checkout here
 1 /srv/x/projects/other: unlistable, no checkout here
 1 team/hid: unlistable, no checkout here" "  an anchor by another home's path, guard-listed by its GitHub name: not named by its path either, with a slash at its end, a folder below it or another letter case; an unguarded one, and another repo of that last name, are"
 mk "$O/anchor"; ln -s loop "$O/loop"
-ls_ slash; check "$? $(sed '$d' "$T/ls.out")" "0 $O/anchor//: 1 file(s)" "  a plain clone by its path with slashes at the end: listed"
+ls_ slash; check "$? $(sed '$d' "$T/ls.out")" "0 $O/anchor//: 1 file(s), 1 in its history" "  a plain clone by its path with slashes at the end: listed"
 L="$L.no-path" ls_ loop; rc=$?   # Python before 3.13 cannot read the scope (2), a later one lists it unnamed (1), beside the registered key it matches
 check "$({ [ "$rc" = 2 ] && grep -q 'does not resolve' "$T/ls.err"; } || [ "$rc $(sed '$d' "$T/ls.out")" = "1 (a guard-listed repo): unlistable, its folder does not open
 (a guard-listed repo): unlistable, no checkout here" ] || echo "rc $rc: $(cat "$T/ls.out")") $(grep -c 'Traceback\|hid' "$T/ls.out" "$T/ls.err" | tr '\n' ' ')" \
@@ -453,9 +470,9 @@ check "$({ [ "$rc" = 2 ] && grep -q 'does not resolve' "$T/ls.err"; } || [ "$rc 
 L="$L.no-path" ls_ nul; check "$? $(grep -c 'does not resolve' "$T/ls.err") $(grep -c Traceback "$T/ls.err")" "2 1 0" "  a path no system call takes: exit 2 in our words"
 mk "$P/shut-one"; chmod 000 "$P/shut-one"; ls_ shut; rc=$?; chmod 700 "$P/shut-one"
 check "$rc $(sed '$d' "$T/ls.out")$(cat "$T/ls.err")" "1 (a guard-listed repo): unlistable, its folder does not open
-whole: 4 file(s)" "  an anchor whose folder does not open, guard-listed: a row like any other, unnamed, and the rest listed"
-CLAUDE_REPOS_JSON="$L.torn-guard" "$S" listing node > "$T/ls.out" 2>&1; check "$(sed -n 1p "$T/ls.out"); $(sed '1d;$d; s/:.*//' "$T/ls.out" | sort -u)" \
-  "the guard list does not read, so no repo is named; (a repo not named)" "  a guard list that does not read: no repo named, and why"
+whole: 4 file(s), 2 in its history" "  an anchor whose folder does not open, guard-listed: a row like any other, unnamed, and the rest listed"
+CLAUDE_REPOS_JSON="$L.torn-guard" "$S" listing node > "$T/ls.out" 2>&1; check "$(sed -n 1p "$T/ls.out"); $(sed '1d;$d; s/:.*//' "$T/ls.out" | grep -v '^0 open' | sort -u)" \
+  "the guard list does not read, so no repo is named, nor read as an open one; (a repo not named)" "  a guard list that does not read: no repo named, and why"
 ls_ empty; check "$? $(sed 's/[0-9.]* s of git/N s/' "$T/ls.out")" "0 0 repo(s), 0 unlistable, N s" "  a scope that lists no repo: none"
 ls_ pub; check "$? $(cat "$T/ls.out")" "0 pub is an open scope: nothing to list" "  an open scope: one line, exit 0"
 ls_ nope; rc=$?; CLAUDE_REPOS_JSON="$T/torn.json" "$S" listing node > /dev/null 2> "$T/err"; check "$rc $? $(grep -c 'torn.json cannot be read' "$T/err")" "2 2 1" "  no such scope, a torn registry: exit 2"
@@ -466,7 +483,13 @@ case " $* " in *" core.fsmonitor=false "*) printf '%s\n' "$GIT_ALLOW_PROTOCOL $G
 exec "$real" "$@"
 EOS
 } > "$T/gitbin/git"; chmod +x "$T/gitbin/git"
-PATH="$T/gitbin:$PATH" ls_ good; check "$? $(LC_ALL=C sort -u "$T/git.calls" | tr '\n' ';')" "0 none 1 ls-files;none 1 rev-parse;" "git is asked for a layout and for files alone, with no transport and no lazy fetch"
+PATH="$T/gitbin:$PATH" ls_ good; check "$? $(LC_ALL=C sort -u "$T/git.calls" | tr '\n' ';')" "0 none 1 diff-tree;none 1 ls-files;none 1 ls-tree;none 1 rev-list;none 1 rev-parse;" "git is asked for a layout, files and commits alone, with no transport and no lazy fetch"
+check "$(cat "$T/ls.open")" "open pub-knowledge: 0 file(s) on its main
+open bare-anchor: 1 file(s) on its main
+open np-knowledge: 1 file(s) on its main
+open ne-knowledge: 1 file(s) on its main
+open o-link: not read, $odd
+7 open repo(s), 2 with no checkout here" "  each open repo with a checkout here: its main's count, or why it is not read; the rest counted, a guard-listed one in no row"
 t0=$SECONDS; : > "$T/git.calls"; PATH="$T/gitbin:$PATH" SLEEP_GIT=20 SCOPE_PASS_LIST_SECONDS=5 ls_ good; rc=$?
 check "$rc $(grep -c "unlistable, past the run's 5 s of git" "$T/ls.out") $([ $((SECONDS - t0)) -lt 15 ] && echo ended) $(grep -c ls-files "$T/git.calls")" "1 5 ended 1" "git asleep past the bound: that repo unlistable, and each one after it, git not asked again"
 cat > "$T/listing.py" <<'PY'
@@ -478,10 +501,100 @@ sp = importlib.util.module_from_spec(spec); spec.loader.exec_module(sp)
 info, _ = sp.resolve("good", "2026-03-01")
 open(sys.argv[2], "w").write('{"repos": {')   # torn once resolve() has read it
 files = sp.Listing(info["registry"], "good", 30.0)
-print(*files.repos, "|", *(ascii(n) for n in sorted(files.ask("whole").names)), "|", len(files.ask("away").names), files.ask("open"))
+print(*files.repos, "|", *(ascii(n) for n in sorted(files.ask("whole").names)), "|", len(files.ask("away").names), files.ask("nope"))
 PY
-check "$(CLAUDE_REPOS_JSON="$L" python3 "$T/listing.py" "$S" "$L")" "whole away linked-ignore hidden-one super | 'a.md' 'in-draft.md' 'out-draft.md' 'plan \\xe9.md' | 1 Listed(names=None, why='not a repo of the scope')" \
+check "$(CLAUDE_REPOS_JSON="$L" python3 "$T/listing.py" "$S" "$L")" "whole away linked-ignore hidden-one super | 'a.md' 'in-draft.md' 'out-draft.md' 'plan \\xe9.md' | 1 Listed(names=None, why='neither a repo of the scope nor an open one', now=0, ever=0)" \
   "the registry torn after resolve() read it: the same repos, each name as git has it"
+
+# S18: `hist` holds each way a name can be in history alone; the open repos' cases name their own scopes
+G() { git -C "$P/hist" "$@"; }; mk "$P/hist"; G mv a.md "new é.md"; G commit -qm mv; G rm -q "new é.md"; echo k > "$P/hist/k.md"
+printf '[submodule "s"]\n\tpath = subm\n\turl = x\n\tignore = all\n' > "$P/hist/.gitmodules"; G update-index --add --cacheinfo "160000,$(G rev-parse HEAD),subm"
+G add k.md .gitmodules; G commit -qm rm; G branch side; echo k2 > "$P/hist/k.md"; G commit -qam k2
+G checkout -q side; echo s > "$P/hist/side.md"; G add side.md; G commit -qm s; G checkout -q main
+G merge -q --no-commit side > /dev/null 2>&1; echo m > "$P/hist/merge-alone.md"; G add merge-alone.md; G commit -qm merge; G branch -q -D side
+echo u > "$P/hist/stashed.md"; G stash -q -u; wt "$P/hist" "$P/hist/w"
+echo d > "$P/hist/w/detached.md"; git -C "$P/hist/w" add detached.md; git -C "$P/hist/w" commit -qm d; rm -rf "$P/hist/w"
+wt "$P/hist" "$P/hist/v"; echo o > "$P/hist/v/odd.md"; git -C "$P/hist/v" add odd.md; git -C "$P/hist/v" commit -qm o; rm -rf "$P/hist/v"
+mv "$P/hist/.git/worktrees/v" "$P/hist/.git/worktrees/v 1"   # a name no ref may have: git's --all skips it
+for r in o m other o-linked o-wt o-moved o-glob o-deep o-two o-far grp/plain; do mk "$P/$r"; done; mkdir -p "$P/grp/x/.dot" "$P/mono"; mk "$P/mono"; mkdir "$P/mono/sub"
+G() { git -C "$P/o" "$@"; }; G branch side; G checkout -q side; echo s > "$P/o/side.md"; G add -A; G commit -qm s; echo u > "$P/o/untracked.md"   # `side` stays checked out
+mk "$P/big"; mk "$P/big/in"; ln -s ../o-glob "$P/big/on"; ln -s ../o-linked/sub "$P/big/sub"; mkdir "$P/o-linked/sub"; ln -s big "$P/nest-l"; mk "$P/mono/cl/o"; ln -s mono/cl "$P/sub-l"
+mk "$P/src"; git -C "$P/src" branch -m master; git clone -q "$P/src" "$P/o-master"
+ln -s o-linked "$P/m-link"; ln -s ../../../o-deep "$P/grp/x/.dot/l"; ln -s o-glob "$P/client-a"; ln -s grp "$P/team-g"
+wt "$P/m" "$P/of-m"; wt "$P/other" "$P/of-other"; wt "$P/gl" "$P/of-gl"; wt "$P/o-wt" "$P/m-wt"; wt "$P/o-moved" "$O/mv"; mv "$O/mv" "$P/m-moved"; wt "$P/o-two" "$P/grp/x/w"
+mk "$P/shut-in/m"; mkdir -p "$P/torn/.git"
+mk "$P/pick-a"; ln -s ../grp "$P/pick-a/data"; ln -s grp "$P/pick-g"
+mkdir -p "$(cfg_own lighthouse)"; printf '%s\n' "$O/nas" > "$(cfg_own lighthouse/nas)"; mk "$P/far-in"; ln -s "$O/nas/x" "$P/far-l"; ln -s "$O/nas/x" "$P/far-in/l"   # no $O/nas: looked up, a link to nowhere
+cat > "$T/open.py" <<'PY'
+import importlib.util, os, subprocess, sys
+from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_loader("scope_pass", SourceFileLoader("scope_pass", sys.argv[1]))
+sp = importlib.util.module_from_spec(spec); spec.loader.exec_module(sp)
+P, O = sys.argv[2:4]
+bad = 0
+def listing(mine, other=(), limit=30.0, keys=()):
+    keys = [*keys, "o", "o-link", "of-m", "of-other", "of-gl", "o-linked", "o-wt", "o-moved", "o-glob", "o-deep", "o-two", "o-far", "mono", "gl", "hist", "big", "big/in", "mono/cl/o", "o-master"]
+    return sp.Listing({"repos": dict.fromkeys(keys, {}), "guarded": ["gl"], "scopes": {
+        "mine": {"repos": ["hist", *mine], "confidential": True}, "two": {"repos": list(other), "confidential": True}}}, "mine", limit)
+def case(what, got, want):
+    global bad
+    bad += got != want
+    print("  ok " if got == want else "  FAIL", "", what, "" if got == want else f"\n       got:  {got}\n       want: {want}")
+def shut(files, *keys):   # the keys not read
+    return [k for k in keys or files.open_repos if files.ask(k).names is None]
+hist = lambda *a: subprocess.run(["git", "-C", P + "/hist", *a], check=True, capture_output=True, text=True).stdout.strip()
+f = listing([]); got = f.ask("hist")
+want = {"a.md", "new \xe9.md", "k.md", ".gitmodules", "subm", "side.md", "merge-alone.md", "stashed.md", "detached.md", "odd.md"}
+case("history: a first commit's file, a renamed one's old name, a deleted one, a merge's own, a stashed untracked one, a detached worktree's, a submodule told to be ignored", (got.names, got.ever), (want, len(want)))
+case("  no open repo read, nor a confidential folder asked for, by that", (sorted(f.got), f.taken), (["hist"], None))
+tip, root = hist("rev-parse", "HEAD"), hist("rev-list", "--max-parents=0", "main")
+hist("replace", tip, root)
+os.makedirs(P + "/hist/.git/info", exist_ok=True); open(P + "/hist/.git/info/grafts", "w").write(tip + "\n")
+for k, v in {"diff.orderFile": "/nonexistent", "diff.renames": "copies", "log.diffMerges": "off", "diff.ignoreSubmodules": "all", "diff.relative": "true"}.items():
+    hist("config", k, v)
+case("  the same under a replace ref, a graft and the login's diff and log settings", listing([]).ask("hist"), got)
+
+f = listing(["m"], ["other"])
+case("open: main's files, no other branch's and no untracked one", f.ask("o"), sp.Listed(frozenset({"a.md"}), None))
+case("  a link, a worktree of a member, of another scope's repo, of a guard-listed one: not read", (shut(f), {f.ask(k).why for k in shut(f)}), (["o-link", "of-m", "of-other", "of-gl"], {sp.ODD}))
+case("  a guard-listed key, a member of another scope: refused", [listing([], ["o"]).ask(k).why for k in ("gl", "o")], ["neither a repo of the scope nor an open one"] * 2)
+odd = shut(f)
+for what, entry, *keys in [("a member that is a link to it", "m-link", "o-linked"), ("a member that is its worktree", "m-wt", "o-wt"), ("one moved by hand", "m-moved", "o-moved"),
+                           ("a link a glob takes", "client-*", "o-glob"), ("an absolute glob's", P + "/client-*", "o-glob"),
+                           ("a link a glob takes, with a repo and a link below its end", "nest-*", "o-linked", "o-glob", "big", "big/in"), ("one to a plain folder of a repo, with a repo in it", "sub-*", "mono", "mono/cl/o"),
+                           ("a link under a dot-named folder, and a worktree, both two folders deep", "grp/x*", "o-deep", "o-two"),
+                           ("a subfolder of it", "mono/sub", "mono"), ("a subfolder a glob takes", "mon*/sub", "mono"), ("a glob below it", "mono/s*", "mono")]:
+    for where in ([entry], []), ([], [entry]):
+        f = listing(*where)
+        case(f"  {what}, in {'this' if where[0] else 'another'} scope: not read, the others are", ([k for k in shut(f) if k not in odd], {f.ask(k).why for k in keys}),
+             (keys, {"a confidential scope's checkout"}))
+case("  one a scope lists by a path in another home: not open", listing([], ["/srv/h/projects/o-far"]).ask("o-far").why, "neither a repo of the scope nor an open one")
+case("  its worktree, that a scope lists so and the registry names: not read", listing([], ["/srv/h/projects/m-wt"], keys=["m-wt"]).ask("o-wt").why, "a confidential scope's checkout")
+os.environ["GIT_DIR"] = P + "/m/.git"
+case("  main by the repo's own word under a hook's GIT_DIR, which stays set", (listing([]).ask("o-master").names, os.environ.pop("GIT_DIR")), ({"a.md"}, P + "/m/.git"))
+os.chmod(P + "/shut-in", 0)
+for what, entry, why in [("a member in a folder that does not open", "shut-in/m", " does not open"), ("a glob over one", "shut-*", " does not open"), ("a link a glob takes to a plain group folder", "team-*", "s do not read: a link a glob could reach a repo through"),
+                         ("a link on the way to what a glob takes", "team-*/m", "s do not read: a link a glob could reach a repo through"), ("a member git does not answer for", "torn", "s do not read: git rev-parse could not read it"),
+                         *[(f"{w} under the NAS root", e, "s do not read: one leads under the NAS root, where nothing is looked up") for w, e in [("a member", "far-l"), ("a link a glob takes", "far-l*"), ("a link below a glob's folder", "far-i*"), ("a glob's own prefix", "far-l/*")]]]:
+    f = listing([], [entry])
+    case(f"  {what}: no open repo read", (len(shut(f)), f.ask("o").why, f.ask("hist").why), (len(f.open_repos), "a confidential scope's folder" + why, None))
+os.chmod(P + "/shut-in", 0o700)
+for path in (O + "/loop/hid", "/srv/a\0b"):   # the first raises in the core before Python 3.13, and reads as a folder that does not open since
+    f = listing([], [path, "o"])
+    case("  another scope's path that does not resolve: no open repo read, its own not called open, this scope's repos listed", (shut(f), "o" in f.open_repos, f.ask("hist").why), (f.open_repos, False, None))
+case("  that a path no system call takes leaves no key told open", (f.open_repos, str(f.taken)), ([], "a confidential scope's path does not resolve"))
+for what, entry in [("a plain group folder", "grp"), ("a member not on this host", "nowhere/m"), ("a glob that takes nothing here", "nowhere-*"),
+                    ("a glob that takes no key as long as a link below its folder", "pick-?"), ("one of its links to a plain folder, with nothing longer to take", "pick-[!a-f]")]:
+    case(f"  a scope that names {what}: the others read", shut(listing([], [entry])), odd)
+f = listing([])
+try:
+    print("  FAIL  a walk past the bound ended", list(f.walk(P, "*-x", 0))); bad += 1
+except sp.Unlisted as e:
+    case("  a walk past the bound: no open repo read", str(e), "past the run's 30 s")
+sys.exit(bool(bad))
+PY
+python3 "$T/open.py" "$S" "$P" "$O"; check $? 0 "each case of S18's own, above"; rm -f "$(cfg_own lighthouse/nas)"
 
 echo "check --judge --json — a brief leaving the node (confidential-reach S5)"
 # The judge is the gate's scope.brief row, read from a table of the suite's own; `claude` is a stand-in

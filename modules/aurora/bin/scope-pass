@@ -9,10 +9,12 @@
                                         clean scan then goes to a judge (the draft: record's `scope.upstream`; another FILE: `scope.brief`), exit 1
                                         on its `leak`; 2 when either cannot tell; --json: one verdict
                                         object on stdout, the lines on stderr
-    scope-pass listing SCOPE            each repo of a confidential scope: how many files git lists in it here, or
-                                        why it cannot be listed, and git's seconds, SCOPE_PASS_LIST_SECONDS (30) at
-                                        most; never a file's name. Exit 1 where one is unlistable, 2 no such
-                                        scope, or a path in the registry that does not
+    scope-pass listing SCOPE            each repo of a confidential scope: how many files git lists in it here and
+                                        how many names its history holds, or why it cannot be listed; each open
+                                        repo with a checkout here: its main's files, or why it is not read; and git's
+                                        seconds, SCOPE_PASS_LIST_SECONDS (30) at most; never a file's name. Exit 1
+                                        where one of the scope's is unlistable (an open one never), 2 no such
+                                        scope, or a path of this scope's that does not
                                         resolve (before Python 3.13 a symlink loop is
                                         one); an open scope has none
     scope-pass record SCOPE [--day D]   land the pass: the dream on the anchor's records branch, pushed, its
@@ -184,6 +186,7 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 import find_core  # noqa: E402  the regatta core's hooks/; none: one line, exit 2
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402  read_registry, scope_members, scope_match, PROJECTS, tool
+import nolookup  # noqa: E402  what the NAS root holds, which no lookup may touch
 
 PROG = "scope-pass"
 SITE = "scope.brief"   # the gate's row for the judge (check --judge)
@@ -844,16 +847,19 @@ class Unlisted(Exception):
     """A repo whose files cannot be listed. Its text is the reason, never git's own words, which may name a file."""
 
 
-Listed = collections.namedtuple("Listed", "names why")   # names None: the repo cannot be listed, and WHY
+# names None: the repo cannot be listed, and WHY. NOW and EVER count a scope repo's files here and its history's names
+Listed = collections.namedtuple("Listed", "names why now ever", defaults=(0, 0))
 ODD = "a layout the listing does not read"
+ABSENT = "no checkout here"
 
 
 class Listing:
-    """The file names each repo of the confidential SCOPE has on disk here, for one run (names-open S17). REG is
-    resolve()'s copy of the registry, never the file. `repos`: each registered key the scope alone takes, one it
-    lists by a path in another home too, and its anchor. `ask(key)`: a Listed, read once a run, its names as git
-    writes them from the repo's top. LIMIT bounds git's seconds over the run; past it a repo not yet listed is
-    unlistable.
+    """The file names each repo of the confidential SCOPE has or ever had here, and those on an open repo's main, for
+    one run (names-open S17, S18). REG is resolve()'s copy of the registry, never the file. `repos`: each registered
+    key the scope alone takes, one it lists by a path in another home too, and its anchor. `open_repos`: each key no
+    confidential scope takes and the guard list (`withhold`, read once) does not name. `ask(key)`: a Listed, read once
+    a run and only when asked, its names as git writes them from the repo's top. LIMIT bounds git's seconds over the
+    run; past it a repo not yet listed is unlistable.
 
     One layout is read, the plain one: the registry folder reached by no link, `.git` a folder in it with its own
     refs, not shallow, and each linked worktree on that same `.git`. In the odd ones git leaves files out and exits
@@ -864,30 +870,44 @@ class Listing:
         alone = dict(reg, scopes={scope: reg["scopes"][scope]})   # the core's one rule, asked of this scope
         first = (alone["scopes"][scope].get("repos") or [])[:1]
         anchor = [common.repo_key(e) for e in first if e and not common.is_glob(e)]
-        self.repos = list(dict.fromkeys(anchor + [k for k in reg.get("repos") or {} if common.confidential_takes(alone, k)]))
+        keys = reg.get("repos") or {}
+        self.repos = list(dict.fromkeys(anchor + [k for k in keys if common.confidential_takes(alone, k)]))
+        self.withhold = common.repo_name_guard((reg, False))
+        self.taken = None   # closed()'s answer, once an open repo is asked for; Unlisted from here where no key can be told open
+        self.owners = {}   # owner()'s answer by the folder that holds the `.git`
+        try:
+            private = [k for k in keys if common.confidential_takes(reg, k)]
+            self.open_repos = [k for k in keys if k not in private and not self.withhold(k)]
+        except (OSError, RuntimeError, ValueError):   # another scope's path, through a symlink loop say: this scope's repos list still
+            private, self.open_repos, self.taken = [], [], Unlisted("a confidential scope's path does not resolve")
+        # what a confidential scope names, this one or another: its registered repos, and its entries as written
+        self.named = list(dict.fromkeys(private + [e for s in common.confidential_scopes(reg=reg).values()
+                                                   for e in s.get("repos") or [] if e and isinstance(e, str)]))
         # nothing is fetched, a clone's missing objects included; a replace ref or a graft changes nothing read
         self.env = dict(common._git_clean_env(), GIT_ALLOW_PROTOCOL="none", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0",
-                        GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull, LC_ALL="C")
+                        GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull, GIT_REF_PARANOIA="1", LC_ALL="C")
 
     def ask(self, key):
         if key not in self.got:
             try:
-                if key not in self.repos:
-                    raise Unlisted("not a repo of the scope")
-                self.got[key] = Listed(self.files(key), None)
+                if key not in self.repos and key not in self.open_repos:
+                    raise Unlisted("neither a repo of the scope nor an open one")
+                self.got[key] = self.scoped(key) if key in self.repos else self.on_main(key)
             except Unlisted as e:
                 self.got[key] = Listed(None, str(e))
+            except OSError:
+                self.got[key] = Listed(None, "its folder does not open")
         return self.got[key]
 
-    def git(self, folder, *a, warned=None):   # cq: git-wrapper its own environment, one clock over the run, a reason in our words
-        """git's stdout as bytes; Unlisted where it fails, runs out of time, warns of WARNED or says `error:`, as
-        ls-files does before it leaves a sparse index's unread folder out and exits 0."""
+    def git(self, folder, *a, feed=b"", warned=None):   # cq: git-wrapper its own environment, one clock over the run, a reason in our words
+        """git's stdout as bytes, FEED its stdin; Unlisted where it fails, runs out of time, warns of WARNED or says
+        `error:`, as ls-files does before it leaves a sparse index's unread folder out and exits 0."""
         late, t0 = f"past the run's {self.limit:g} s of git", time.monotonic()
         if self.spent >= self.limit:
             raise Unlisted(late)
         try:
             r = subprocess.run(["git", "-C", folder, "-c", "core.fsmonitor=false", *a], env=self.env,
-                               stdin=subprocess.DEVNULL, capture_output=True, timeout=self.limit - self.spent)
+                               input=feed, capture_output=True, timeout=self.limit - self.spent)
         except subprocess.TimeoutExpired:
             raise Unlisted(late) from None
         except (OSError, ValueError):
@@ -920,7 +940,7 @@ class Listing:
         refs = os.path.join(top, ".git", "refs")
         try:
             if not here(os.path.join(top, ".git")):
-                raise Unlisted("no checkout here")
+                raise Unlisted(ABSENT)
             if os.path.realpath(refs) != refs:
                 raise Unlisted(ODD)
         except (OSError, ValueError):
@@ -929,16 +949,20 @@ class Listing:
         return top
 
     def trees(self, top):
-        """TOP and each linked worktree, by the records in its git dir: `git worktree list` drops one it cannot
-        read without a word. One that is not there is taken as gone where it was inside TOP (one moved by hand reads
-        so too, a stated cut); elsewhere its disk may only be unmounted, and the repo is unlistable."""
-        out, home = [top], os.path.join(top, ".git", "worktrees")
+        """TOP and each linked worktree, by the records in its git dir. git leaves one out without a word: `git worktree
+        list` where its record does not read, and rev-list its detached commits where its HEAD does not. One that is not
+        there is taken as gone where it was inside TOP (one moved by hand reads so too, a stated cut); elsewhere its disk
+        may only be unmounted, and the repo is unlistable. With them, the commit of each HEAD that names no branch."""
+        out, detached, home = [top], [], os.path.join(top, ".git", "worktrees")
         try:
             for record in sorted(os.listdir(home)) if here(home) else []:
                 with open(os.path.join(home, record, "gitdir"), "rb") as f:
                     link = f.read().rstrip(b"\n")
-                if not link.endswith(b"/.git"):
+                with open(os.path.join(home, record, "HEAD"), "rb") as f:
+                    head = f.read()
+                if not (link.endswith(b"/.git") and re.fullmatch(rb"ref: \S.*\n?|(?:[0-9a-f]{40}|[0-9a-f]{64})\n?", head)):
                     raise Unlisted("a worktree's record does not read")
+                detached += [] if head.startswith(b"ref:") else [head.strip().decode()]
                 folder = os.path.realpath(os.path.join(home, record, os.fsdecode(link[:-len(b"/.git")])))
                 if here(folder):
                     self.plain(folder, os.path.join(top, ".git"))
@@ -948,16 +972,158 @@ class Listing:
                                    "`git worktree prune` drops one that is gone)")
         except (OSError, ValueError):
             raise Unlisted("a worktree's record or folder does not open") from None
-        return out
+        return out, detached
 
-    def files(self, key):
-        """Every file git tracks or would add in KEY's checkout and its worktrees. A name ending in a slash is a
-        repo of its own inside it (a worktree's folder), not a file; a submodule stands as its folder's name."""
-        out = set()
-        for tree in self.trees(self.checkout(key)):
-            raw = self.git(tree, "ls-files", "-co", "--exclude-standard", "-z", warned=b"could not open directory")
-            out.update(os.fsdecode(n) for n in raw.split(b"\0") if n and not n.endswith(b"/"))
-        return frozenset(out)
+    def scoped(self, key):
+        """KEY's files now, every one git tracks or would add in its checkout and its worktrees, and each name its
+        history holds. A submodule stands as its folder's name."""
+        top = self.checkout(key)
+        trees, detached = self.trees(top)
+        now = frozenset().union(*(paths(self.git(tree, "ls-files", "-co", "--exclude-standard", "-z",
+                                                 warned=b"could not open directory")) for tree in trees))
+        ever = self.history(top, detached)
+        return Listed(now | ever, None, len(now), len(ever))
+
+    def history(self, top, detached):
+        """Each name a commit adds, changes or drops that TOP's refs, its HEAD or a worktree's reach (not a worktree's own
+        refs, the reflog alone, nor one behind a link in `.git/refs`), by plumbing, which no `log.*` or `diff.*` setting
+        changes. git skips the refs of a folder that does not open without a word."""
+        def shut(e):
+            if not isinstance(e, FileNotFoundError):   # git drops an emptied ref folder at any time
+                raise Unlisted("a folder of its refs does not open")
+        for _ in os.walk(os.path.join(top, ".git", "refs"), onerror=shut):
+            pass
+        # each detached commit by its id too: `--all` skips a worktree whose record has a name no ref may have
+        commits = self.git(top, "rev-list", "--all", *detached)
+        # --ignore-submodules: a `.gitmodules` may say `ignore = all`, which leaves the submodule's name out
+        return paths(self.git(top, "diff-tree", "--stdin", "--root", "-r", "-m", "--no-commit-id", "--name-only", "--no-renames",
+                              "--ignore-submodules=none", "-z", feed=commits))
+
+    def on_main(self, key):
+        """The files on the open repo KEY's local main, never fetched."""
+        top = self.checkout(key)
+        if identity(os.path.join(top, ".git")) in self.closed():
+            raise Unlisted("a confidential scope's checkout")
+        kept = {k: os.environ.pop(k) for k in [*os.environ] if k.startswith("GIT_")}   # primary_branch asks git with them: a hook's GIT_DIR
+        try:
+            branch = common.primary_branch(top)
+        finally:
+            os.environ.update(kept)
+        return Listed(paths(self.git(top, "ls-tree", "-r", "-z", "--full-tree", "--name-only", "refs/heads/" + branch)), None)
+
+    def closed(self):
+        """The identity of the git dir behind each folder here a confidential scope names: a checkout of one is not open,
+        whatever its key. Kept for the run, a failure too, which leaves no open repo read."""
+        if self.taken is None:
+            root, end = str(common.PROJECTS), time.monotonic() + self.limit - self.spent
+            try:
+                folders = {f for e in self.named for f in (self.walk(root, e, end) if common.is_glob(e) else [os.path.join(root, e)])}
+                self.taken = {self.owner(f) for f in folders} - {None}
+            except Unlisted as e:
+                self.taken = Unlisted(f"a confidential scope's folders do not read: {e}")
+            except (OSError, ValueError):
+                self.taken = Unlisted("a confidential scope's folder does not open")
+        if isinstance(self.taken, Unlisted):
+            raise Unlisted(str(self.taken))
+        return self.taken
+
+    def owner(self, folder):
+        """The identity of the git dir FOLDER belongs to, by git's word, so a worktree or a subfolder answers with its
+        repo's; None where FOLDER is not there, or has no `.git` at it or above."""
+        off_nas(folder)
+        try:
+            os.stat(folder)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        at = os.path.realpath(folder)
+        while not here(os.path.join(at, ".git")):
+            if at == os.path.dirname(at):
+                return None
+            at = os.path.dirname(at)
+        if at not in self.owners:
+            self.owners[at] = identity(os.fsdecode(self.git(at, "rev-parse", "--path-format=absolute", "--git-common-dir")[:-1]))
+        return self.owners[at]
+
+    def walk(self, root, entry, end):
+        """The folders the glob ENTRY names, one a repo: its fixed prefix and, below it, each folder or link the core's
+        entry_takes takes (`*` crosses `/` and takes a leading dot, as glob.glob does not), a folder with no `.git` as
+        the nearest one above it that has one. A link it takes into a repo names each repo behind() finds; one to a
+        folder of no repo, or one a taken key could only start with, is Unlisted, as is a walk past END; a folder that
+        does not list raises its OSError. Below a key as long as any it can take, nothing is read."""
+        longest = None if "*" in entry else len(re.sub(r"\[!?\]?[^]]*\]", "x", entry))   # each `[…]` one character, as `?` is
+        fixed = entry[:re.search(r"[*?[]", entry).start()]   # as far as each key it takes is spelt
+        top = os.path.join(root, fixed.rpartition("/")[0] or ("/" if entry.startswith("/") else ""))
+        off_nas(top)
+        yield top
+        todo, seen = [(top, None)], set()
+        while todo:
+            folder, repo = todo.pop()
+            for x in self.inside(folder, end):
+                key = x.path if entry.startswith("/") else os.path.relpath(x.path, root)
+                if not (key + "/").startswith(fixed):
+                    continue
+                took, below = common.entry_takes(entry, key), longest is None or len(key) < longest
+                if not took and not below:
+                    continue
+                if x.is_symlink():
+                    if not leads(x):
+                        continue
+                    if below and (not took or self.owner(x.path) is None):
+                        raise Unlisted("a link a glob could reach a repo through")
+                    yield x.path
+                    yield from self.behind(x.path, end, seen) if below else ()
+                    continue
+                its = x.path if here(os.path.join(x.path, ".git")) else repo
+                if took and its:
+                    yield its
+                todo += [(x.path, its)] if below else []
+
+    def behind(self, link, end, seen):
+        """Each repo at or below what LINK leads to, through the links there too: `*` crosses `/`, so a glob that takes LINK
+        may take them all. SEEN: the folders read already, each once however it is reached."""
+        todo = [link]
+        while todo:
+            folder = todo.pop()
+            if identity(folder) in seen:
+                continue
+            seen.add(identity(folder))
+            if os.path.islink(folder) or here(os.path.join(folder, ".git")):   # a link may end in a subfolder: owner() finds its repo
+                yield folder
+            todo += [x.path for x in self.inside(folder, end) if leads(x)]
+
+    def inside(self, folder, end):
+        """The folders and links in FOLDER, its `.git` apart; none where it is gone. Unlisted past END."""
+        if time.monotonic() > end:
+            raise Unlisted(f"past the run's {self.limit:g} s")
+        try:
+            with os.scandir(folder) as it:
+                return [x for x in it if x.name != ".git" and (x.is_symlink() or x.is_dir())]
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+
+
+def paths(raw):
+    """The names in git's NUL-ended output. One ending in a slash is a repo of its own there (a worktree's folder), no file."""
+    return frozenset(os.fsdecode(n) for n in raw.split(b"\0") if n and not n.endswith(b"/"))
+
+
+def identity(folder):
+    """What tells FOLDER from any other, however either is spelt."""
+    st = os.stat(folder)
+    return st.st_dev, st.st_ino
+
+
+def off_nas(path):
+    """Unlisted where PATH leads under the NAS root: a lookup there may never return, so none is made."""
+    if nolookup.walk(path)[0] != path:   # as given where it never meets the root, by its links either
+        raise Unlisted("one leads under the NAS root, where nothing is looked up")
+
+
+def leads(entry):
+    """The scandir ENTRY is a folder, or a link to one."""
+    if entry.is_symlink():
+        off_nas(entry.path)
+    return entry.is_dir()
 
 
 def here(path):
@@ -977,11 +1143,11 @@ def cmd_listing(info):
         files = Listing(info["registry"], info["scope"], seconds("SCOPE_PASS_LIST_SECONDS", 30.0))
     except (OSError, RuntimeError, ValueError):   # as the core's _guard_repo_key; the words may name a guard-listed repo's path
         die("listing: a path in the registry does not resolve (a symlink loop?), so no repo of the scope is listed", 2)
-    withhold, short = common.repo_name_guard((info["registry"], False)), 0
+    withhold, short = files.withhold, 0
     unnamed = "(a guard-listed repo)"
     if withhold.unreadable:
         unnamed = "(a repo not named)"
-        print("the guard list does not read, so no repo is named")
+        print("the guard list does not read, so no repo is named, nor read as an open one")
     for key in files.repos:
         got = files.ask(key)
         short += got.names is None
@@ -990,7 +1156,15 @@ def cmd_listing(info):
         parts = [p for p in os.path.normpath(key).split("/") if p] if key.startswith("/") else []
         same = ["/".join(parts[i:]) for i in range(len(parts))]
         print(f"{unnamed if withhold(key, *same) else key}: "
-              + (f"unlistable, {got.why}" if got.names is None else f"{len(got.names)} file(s)"))
+              + (f"unlistable, {got.why}" if got.names is None else f"{got.now} file(s), {got.ever} in its history"))
+    if files.taken:   # before the first ask
+        print(f"open repos: none told, {files.taken}")
+    opened = [(key, files.ask(key)) for key in files.open_repos]
+    away = sum(got.why == ABSENT for _, got in opened)
+    for key, got in opened:
+        if got.why != ABSENT:
+            print(f"open {key}: " + (f"not read, {got.why}" if got.names is None else f"{len(got.names)} file(s) on its main"))
+    print(f"{len(opened)} open repo(s), {away} with {ABSENT}")
     print(f"{len(files.repos)} repo(s), {short} unlistable, {files.spent:.1f} s of git")
     return 1 if short else 0
 

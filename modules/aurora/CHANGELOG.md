@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `scope-pass listing` also counts the names each scope repo's history holds, by its refs, its HEAD and its worktrees' HEADs, and the
+  files on each open repo's local main (names-open S18). A ref folder, a ref or a worktree's `HEAD` that does not read, or a clone
+  with no trees, makes the scope repo unlistable. An open repo is not read where a folder a confidential scope names, by key, path or glob, has the
+  same git dir; none is where such a folder cannot be placed. The exit stays the scope's own, and no scan reads any of it yet.
 - `scope-pass listing <scope>` counts the files each repo of a confidential scope has here, its linked worktrees' and
   untracked ones included, or says why a repo cannot be listed (names-open S17). Only a plain clone is read: a link, a git dir
   apart, a shallow clone, a worktree as the repo's folder, no index or a worktree's record that does not read makes the repo
