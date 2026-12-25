@@ -5634,9 +5634,10 @@ def watch(path):
     # load: the settle may take seconds under load, and a save of a copy read before it would drop what --end or
     # --requeue wrote meanwhile (force-any's landing review)
     ws = proc_start_settled(os.getpid())   # blank kept no watcher's identity
-    st = load(path)
-    st.update(watcher=os.getpid(), watcher_start=ws)
-    save(path, st)
+    with record_lock(path):   # its read and save, as the record's other writers
+        st = load(path)
+        st.update(watcher=os.getpid(), watcher_start=ws)
+        save(path, st)
     publish_slots(refresh=False)   # the shared run cap: the other user's next count sees this run (no-op without slot-share)
     refresh_soon()   # the owner's Antigravity block, detached: the watch loop never waits on its probe
     start, busy = time.time(), False

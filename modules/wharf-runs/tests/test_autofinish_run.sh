@@ -828,6 +828,88 @@ for path in pathlib.Path(sys.argv[1]).glob("*.json"):
         print(rec.get("end_reason"))
 PY
 check "$(cat "$T/end.reason")" "ended with its autofinish waiter" "  this session's dispatch record says why it ended"
+# waiter-end-lock (2026-12-24): the watcher's locked write reads the record, works, then saves its copy. The waiter's
+# mark waits for it; written in between, it was lost and the end read "claude exited by itself" (two landings red in one evening)
+check "$(python3 - "$B/autofinish-run" "$T/lock.json" <<'PY' 2>&1
+import importlib.machinery, importlib.util, json, sys, threading, time
+def load_file(name, path):
+    ld = importlib.machinery.SourceFileLoader(name, path)
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, ld))
+    ld.exec_module(m)
+    return m
+afr, path = load_file("afr_lock", sys.argv[1]), sys.argv[2]
+rc = afr.load_bin("dispatch-rc")
+json.dump({"session": "s-lock"}, open(path, "w"))
+rc.same, rc.end_session, rc.finish = (lambda st: True), (lambda st, **k: True), (lambda *a, **k: None)
+afr.load_bin, afr.run_record = (lambda name: rc), (lambda sid: (path, None))
+held = threading.Event()
+def watcher():
+    with rc.record_lock(path):
+        cur = rc.load(path)
+        held.set()
+        time.sleep(1)
+        cur["attempt"] = "confirmed"
+        rc.save(path, cur)
+t = threading.Thread(target=watcher)
+t.start()
+held.wait(10)
+live = afr.end_live_run("s-lock")
+t.join()
+cur = rc.load(path)
+print(live, cur.get("ending"), cur.get("attempt"))
+# the run ends its own way while the waiter waits on the lock: the waiter neither marks it nor ends it
+json.dump({"session": "s-lock"}, open(path, "w"))
+held.clear()
+def own_end():
+    with rc.record_lock(path):
+        cur = rc.load(path)
+        held.set()
+        time.sleep(1)
+        cur.update(ended=1, end_reason="claude exited by itself")
+        rc.save(path, cur)
+t = threading.Thread(target=own_end)
+t.start()
+held.wait(10)
+live = afr.end_live_run("s-lock")
+t.join()
+cur = rc.load(path)
+print(live, cur.get("ending"), cur.get("end_reason"))
+PY
+)" "True ended with its autofinish waiter confirmed
+False None claude exited by itself" "  a write the watcher has under way keeps the waiter's reason, and its own; a run that ended meanwhile gets no mark"
+# the other way round: the watcher's first save (its pid) waits for a write under way, and neither drops the other's
+check "$(python3 - "$B/dispatch-rc" "$T/lock-watch.json" <<'PY' 2>&1
+import importlib.machinery, importlib.util, json, os, sys, threading, time
+ld = importlib.machinery.SourceFileLoader("rc_lock", sys.argv[1])
+rc = importlib.util.module_from_spec(importlib.util.spec_from_loader("rc_lock", ld))
+ld.exec_module(rc)
+path = sys.argv[2]
+json.dump({"session": "s-lock"}, open(path, "w"))
+class Saved(Exception):
+    pass
+def stop_here(**k):
+    raise Saved   # the first step after the save: the watch itself never starts
+rc.proc_start_settled, rc.publish_slots = (lambda pid: "start"), stop_here
+held = threading.Event()
+def ender():
+    with rc.record_lock(path):
+        cur = rc.load(path)
+        held.set()
+        time.sleep(1)
+        cur["ending"] = "ended by hand"
+        rc.save(path, cur)
+t = threading.Thread(target=ender)
+t.start()
+held.wait(10)
+try:
+    rc.watch(path)
+except Saved:
+    pass
+t.join()
+cur = rc.load(path)
+print(cur.get("ending"), cur.get("watcher") == os.getpid())
+PY
+)" "ended by hand True" "  the watcher's first save and a write under way both keep their marks"
 
 echo "a lock held by a session at work is never taken (review, 2026-10-05)"
 next_tip "locks"

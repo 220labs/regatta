@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- waiter-end-lock (2026-12-24): when a landing's waiter ends its run, the reason is written under the run record's lock.
+  Written without it, a start receipt being saved at that moment could drop it: the end then read "claude exited by
+  itself", which can relaunch a landing that was ended on purpose, and turned the landing suite red at random.
 - fix-size-cap (2026-12-24): a bug fix waits for a person's yes only past 450 inserted code lines or 1,200 test lines,
   up from 150 and 400: the old cap would have held 22 of the first 59 fixes landed, this one 6. Each extra bug a fix
   also settles still adds 150 and 400. The review tiers and the small-code rule keep their own 150 and 400.

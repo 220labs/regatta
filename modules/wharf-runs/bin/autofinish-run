@@ -5612,9 +5612,15 @@ def end_live_run(sid):
     if st.get("ended") or not rc.same(st):
         return False
     reason = "ended with its autofinish waiter"
-    cur = rc.load(path)
-    cur["ending"] = reason
-    rc.save(path, cur)
+    # under the record's lock, as `dispatch --end` writes it: the watcher's own locked write (its start receipt) saves
+    # the copy it read, and unlocked this mark was lost under it. The end then read "claude exited by itself", which
+    # is also what relaunches a landing (waiter-end-lock, 2026-12-24)
+    with rc.record_lock(path):
+        cur = rc.load(path)
+        if cur.get("ended"):   # it ended its own way while this waited on the lock
+            return False
+        cur["ending"] = reason
+        rc.save(path, cur)
     if rc.end_session(st):
         rc.finish(path, rc.load(path), reason)
     return True
