@@ -65,21 +65,23 @@ def run_tests(root):
     suite.check("M2 CLI without terminal refuses", rc, 2)
     rc, out, err = suite._run_pty_cli(["migrate", "--apply"], box, dict(os.environ), [])
     data = json.loads(pub.read_text())
-    suite.check("M3 apply makes the other two accounts, and no iMessage entry",
-                (rc, [r["rig"] for r in data["accounts"]], data["contacts"]), (0, ["whatsapp", "telegram"], []))
+    suite.check("M3 apply makes WhatsApp's account alone, and moves neither messenger's list",
+                (rc, [r["rig"] for r in data["accounts"]], data["contacts"], "switched" in data), (0, ["whatsapp"], [], False))
     suite.check("M3 and still owes iMessage", owed in out, True)
     suite.check("M3 source bytes kept", legacy.read_bytes(), before["config/imessage-rig/config.json"])
     suite.check("M3 shared book 0600", pub.stat().st_mode & 0o777, 0o600)
     saved = snapshot()
     suite.check("M3 repeat apply is idempotent", migrate(True)[1], 0)
     suite.check("M3 repeat changes no bytes", snapshot(), saved)
-    suite.check("M3 check owes iMessage alone", (migrate()[1], sum(x.startswith("owed") for x in migrate()[0])), (1, 1))
+    telegram = "owed  telegram: on its old list, where it may stay: comms migrate --rig telegram --check"
+    suite.check("M3 check owes the two lists alone", (migrate()[1], [x for x in migrate()[0] if x.startswith("owed")]), (1, [telegram, owed]))
+    (cfg / "telegram-rig/bot.json").unlink()
     # An iMessage list that does not read is named, and holds back no other rig.
     legacy.write_text("{")
     pub.write_text(json.dumps(empty))
     lines, rc = migrate(True)
-    suite.check("M4 a torn iMessage list fails, the others are applied",
-                (rc, lines[-1][:15], len(json.loads(pub.read_text())["accounts"])), (1, "FAIL  imessage:", 2))
+    suite.check("M4 a torn iMessage list fails, the other is applied",
+                (rc, lines[-1][:15], len(json.loads(pub.read_text())["accounts"])), (1, "FAIL  imessage:", 1))
     legacy.write_text(json.dumps({"chats": "torn"}))
     suite.check("M4 so does one whose chats are no list", (migrate(True)[1], migrate()[0][-1][:15]), (1, "FAIL  imessage:"))
     legacy.unlink()

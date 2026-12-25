@@ -17,6 +17,8 @@ comms drafts [--json]
 comms sends --report [--days N] [--json]
 comms migrate --check|--apply
 comms migrate --rig imessage --check
+comms migrate --rig telegram [--rollback] --check
+comms migrate --rig telegram [--rollback] --apply --plan TOKEN
 ```
 
 Exit codes: `0` done or ready, `1` not ready (`check` when something is owed or `FAIL`), `2` refused or usage error.
@@ -55,11 +57,23 @@ book does not read. WhatsApp's preview counts today's readable chats and those r
 after migration, without naming them. List contacts with `comms contact add NAME --channel
 whatsapp`, or set the account's `read` to `all` to keep read reach; sends still need contacts.
 
-The owner runs `comms migrate --apply` at a terminal on each host. It adds the public WhatsApp and
-Telegram accounts. iMessage's list is not moved by it: its line says where the list is. `--check` exits
-`1` while it is owed; an apply does not.
-The rigs' old configs, self settings, ideas and transport settings stay in place. WhatsApp
-starts using the book when its account is present; iMessage and Telegram integrate separately.
+The owner runs `comms migrate --apply` at a terminal on each host. It adds the public WhatsApp
+account. iMessage's and Telegram's lists are not moved by it: a line for each says where that list is, `owed` on the
+old one. `--check` exits `1` while one is owed; an apply does not. A host with none of telegram-rig's files has nothing to
+move there. The rigs' old configs, self settings, ideas and transport settings stay in place. WhatsApp
+starts using the book when its account is present; the other two integrate separately, a list at a time.
+
+`comms migrate --rig telegram` moves Telegram's one list, the public one, from outside every confidential scope. It may as
+well stay: the book holds no Telegram chats yet, so a switch stops `chats`, `read` and `send --to` on every host that shares
+the book, and puts comms' daily cap on unattended `send --self`, counted on each host. `--check` says so, with what the account
+will be, a scope's book that does not read (it holds `send --self` back, never the switch) and a shared book that is a link
+into a cloud drive, where the scheduled intake may stop filing while `check` in a session is well. It writes nothing. At the
+owner's terminal it ends with a plan token, sixteen letters over the book and all it said; `--apply --plan TOKEN` writes that plan
+there and refuses once either has moved. Only Telegram's account, added where there is none, and its switch record change.
+`--rollback` takes the same two steps back: the record becomes `legacy`, the account stays, and the three verbs return.
+Exit `1` means there is a plan or something to mend, `0` that the list is where it was asked to be, `2` a refusal. A switch or a way back
+reaches the other hosts at their next call that can read the book: after a way back, one whose job may not open a link into a
+drive goes on refusing until `telegram-rig check` runs there in a session. On the host that runs the intake, look at its log after the first run on the book.
 
 `comms migrate --rig imessage --check` previews the caller's own old iMessage list: the public one from outside every
 confidential scope, a scope's from inside it. It writes nothing, not even the host's memory below. At the owner's terminal
@@ -112,7 +126,7 @@ A confidential scope's file carries `"scope": "<scope>"` at the top level and en
 For `imessage` and `telegram`, a record in a list's book file says which list the rig reads, never both:
 `{"switched": {"imessage": {"v": 1, "source": "book"}}}`, or `"source": "legacy"` for a list moved back. The
 public list's record is in the shared book, a confidential scope's in its own. `commslib.rig_source(rig, unit)`
-is the only judge of it: `imessage_units`, and `allow_imessage` before it writes, look at the record once more, in the file they then read. It answers `old`, `book` or `refuse`, with a reason that names no scope.
+is the only judge of it: `imessage_units`, and `allow_imessage` before it writes, look at the record once more, in the file they then read, and `comms migrate --rig telegram` asks `comms_switch.look`, the same table for a preview, which writes nothing, says `lost` for a list this host remembers and the book holds no record of, and refuses a list on the book that this host could not remember. It answers `old`, `book` or `refuse`, with a reason that names no scope.
 
 Each host remembers which lists it has seen on the book, in `$REGATTA_CONFIG/comms/on-book.json` (`0600`; a scope
 stands there as a digest). `rig_source` writes it by itself before it first answers `book`, and clears the list's row

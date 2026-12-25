@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Switching Telegram, and back (imessage-book-split S15): `comms migrate --rig telegram --check` says what moving Telegram's list to the
+  shared book changes (`chats`, `read` and `send --to` stop on every host that shares it; the daily cap), and `--apply --plan TOKEN`, at the
+  owner's terminal, adds the account where there is none and writes the record. `--rollback` goes back by the same two steps. A plan
+  is refused once the book, or anything it said, has moved. A plain `comms migrate` no longer adds Telegram's account: it says where the list is. `API` stays 1.
+
 - One count per messenger send (imessage-book-split S14): `reserve_send` counts, asks `decide` and writes a send's ledger row (exit 3) under
   one lock before the rig sends, and `settle_send` settles it to 0 or 2 after. A send cut short or not proved stays at 3 and counts. `API` stays 1.
 

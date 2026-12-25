@@ -33,7 +33,8 @@ run `ideas`; `bot set`, `bot pair`, `api set` and `login` are the owner's on a t
 
 On the comms book (`check` says so) only `send --self` and `ideas` run, from a session outside every confidential
 scope; `chats`, `read` and `send --to` refuse. Say so, and look for no other road. There an unattended
-`send --self` also refuses once the day's cap is used: say that too, and send no more that day.
+`send --self` also refuses once the day's cap is used: say that too, and send no more that day. The switch and the way back
+(`comms migrate --rig telegram`) are the owner's at a terminal; a session runs its `--check` alone.
 
 ## Read
 

@@ -1,7 +1,8 @@
 #!/bin/sh
 # telegram-rig's shell and scheduler face: the standing 15-minute ideas intake job.
 #
-#   install.sh --check                 readiness (`telegram-rig check`) and whether the job is loaded
+#   install.sh --check                 readiness (`telegram-rig check`), whether the job is loaded, and whether it
+#                                      would find comms, as --schedule asks
 #   install.sh --schedule [--dry-run]  check (`--as-job`, `ideas --dry-run`, and whether the job would find a
 #                                      comms that knows the switch, as this session does: `owed` on the old
 #                                      list, refused on the book), write the standing job
@@ -248,6 +249,8 @@ last_run_failed() {
   return 0
 }
 
+unfound_why="this session finds a comms that knows the switch and the scheduled job would not (a plugin of one project, or a core only \$REGATTA_HOME names, or an older comms): install comms for the user, or run install.sh from the core's checkout"
+
 if [ "$action" = --check ]; then
   rc=0
   "$self_tool" check || rc=1
@@ -256,6 +259,14 @@ if [ "$action" = --check ]; then
     rc=1
   elif tool_current; then
     echo "ok    the main checkout's tool is this one"
+    if ! unfound=$(render_job finds-comms 2>/dev/null); then
+      echo "owed  whether the scheduled job finds comms could not be asked"
+    elif [ "$unfound" = old ]; then  # said, and no failure: nothing asks comms for a list before the switch
+      echo "owed  before Telegram is switched to the comms book: $unfound_why"
+    elif [ -n "$unfound" ]; then
+      echo "FAIL  on the comms book: $unfound_why"
+      rc=1
+    fi
   else
     echo "owed  the main checkout's tool is this one (it differs: land this branch or fast-forward main)"
     rc=1
@@ -373,12 +384,11 @@ fi
 "$self_tool" ideas --dry-run
 unfound=$(render_job finds-comms)
 if [ -n "$unfound" ]; then
-  why="this session finds a comms that knows the switch and the scheduled job would not (a plugin of one project, or a core only \$REGATTA_HOME names, or an older comms): install comms for the user, or run install.sh from the core's checkout"
   if [ "$unfound" != old ]; then
-    echo "telegram-rig: $why" >&2
+    echo "telegram-rig: $unfound_why" >&2
     exit 1
   fi
-  echo "owed  before Telegram is switched to the comms book: $why"
+  echo "owed  before Telegram is switched to the comms book: $unfound_why"
 fi
 
 log_dir=$(render_job log-dir)

@@ -16,6 +16,11 @@
   comms migrate --check|--apply                   preview migration, or apply at the owner's terminal
   comms migrate --rig imessage --check            what each entry of this folder's old iMessage list grants and hides,
                                                   with a plan token at the owner's terminal and counts elsewhere
+  comms migrate --rig telegram [--rollback] --check
+                                                  what switching Telegram's list to the book, or back, changes; a plan
+                                                  token at the owner's terminal
+  comms migrate --rig telegram [--rollback] --apply --plan TOKEN
+                                                  do it, at the owner's terminal, as that preview said
 
 No verb takes or prints an address or a phone number. Rigs load `commslib` (`API == 1`) in
 process to ask who the caller is and whether a verb sends, drafts or refuses; handles stay
@@ -106,6 +111,10 @@ def cmd_accounts(a: argparse.Namespace) -> int:
 
 
 def cmd_migrate(a: argparse.Namespace) -> int:
+    if a.rig == "telegram":
+        return _migrate_telegram(a)
+    if a.rollback or a.plan is not None:
+        raise commslib.Refused("refused: --rollback and --plan go with --rig telegram")
     if a.rig == "imessage":
         return _preview_imessage(a)
     import comms_migrate
@@ -124,6 +133,18 @@ def _preview_imessage(a: argparse.Namespace) -> int:
     lines, code = comms_imessage.preview(book, caller)
     for line in lines:
         print(line)  # each name was scrubbed alone: over the whole line a long `#N` would read as a phone number
+    return code
+
+
+def _migrate_telegram(a: argparse.Namespace) -> int:
+    import comms_telegram
+    if a.apply != (a.plan is not None):
+        raise commslib.Refused("refused: --apply takes the --plan TOKEN its --check printed, and --check takes none")
+    caller = commslib.caller_scope()  # not _open_book: a scope's book that does not read holds nothing of Telegram's list
+    lines, code = (comms_telegram.apply(caller, a.plan, rollback=a.rollback) if a.apply
+                   else comms_telegram.preview(caller, rollback=a.rollback))
+    for line in lines:
+        print(_clean_out(line))
     return code
 
 
@@ -315,7 +336,9 @@ def build_parser() -> SafeParser:
     mode = mig.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--apply", action="store_true")
-    mig.add_argument("--rig", choices=("imessage",))
+    mig.add_argument("--rig", choices=("imessage", "telegram"))
+    mig.add_argument("--rollback", action="store_true")
+    mig.add_argument("--plan", metavar="TOKEN")
     mig.set_defaults(fn=cmd_migrate)
     con = ws.add_parser("contacts")
     con.add_argument("--channel", choices=commslib.CHANNELS)

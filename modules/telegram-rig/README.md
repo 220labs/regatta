@@ -249,6 +249,12 @@ and an attended one goes on your word; attended sends stand in the ledger but us
 confidential scope's book does not read; `ideas` does not wait on either, and `check` names what holds the send.
 `--dry-run` judges the same and writes no row.
 
+The owner switches the list at a terminal: `comms migrate --rig telegram --check` says what changes, and its plan token goes to
+`--apply --plan TOKEN`; `--rollback` with the same two steps goes back. Until the book holds Telegram chats a switch costs more
+than it gives, so the list may stay. Run `install.sh --check` on the intake's host first: it says if the job would not find comms.
+After the switch, look at the job's log once it has run: where the shared book is a link into a cloud drive, a job that may
+not open it keeps the old rules until this host remembers the switch and then files nothing, while `check` in a session is well.
+
 ## The roads not taken, for the record
 
 - **lighthouse's beacon bot** receives by webhook, so its token cannot be polled. A house bot already

@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 import commslib as c
+import comms_telegram
 
 
 def peer(rig):
@@ -87,7 +88,7 @@ def plan(book, caller):
     raw.setdefault("contacts", [])
     original = copy.deepcopy(raw)
     lines, failed = [], False
-    for rig in ("whatsapp", "telegram"):
+    for rig in ("whatsapp",):
         before = copy.deepcopy(raw)
         if scope:
             # the shared book's accounts are judged outside every confidential scope, never "ok" here
@@ -127,8 +128,6 @@ def plan(book, caller):
                 if not marked:
                     lines.append("      whatsapp: list people with comms contact add NAME --channel whatsapp; "
                                  'or keep read reach with "read": "all" (sends still listed)')
-            else:
-                active = active or present(cfg / "telegram-rig/bot.json")
             if active:
                 added = ensure_account(raw, rig, book)
                 if added and detail == "nothing to move":
@@ -149,7 +148,8 @@ def plan(book, caller):
 
 
 def migrate(book, caller, *, apply=False):
-    """(lines, exit code) for every rig but iMessage, whose own list is only reported on."""
+    """(lines, exit code) for the other rigs. Telegram's and iMessage's own lists are only reported on: `--rig` is for them."""
+    cfg = c.comms_state.resolve_roots(book=book)[1]
     if apply:
         decision = c.decide(book, caller, "migrate-apply")
         if decision != "runs at the terminal":
@@ -164,8 +164,8 @@ def migrate(book, caller, *, apply=False):
             if changed and not failed:
                 c.comms_state._save_raw_book(path, raw, scope, anchor, fresh)
                 lines = [line.replace("owed  ", "ok    ", 1) for line in lines]
-            lines.append(imessage_line(fresh, caller))
-            return lines, 1 if failed or lines[-1].startswith("FAIL") else 0
+            own = [comms_telegram.line(caller, cfg), imessage_line(fresh, caller)]
+            return lines + own, 1 if failed or any(line.startswith("FAIL") for line in own) else 0
     _path, _anchor, _scope, _raw, changed, failed, lines = plan(book, caller)
-    lines.append(imessage_line(book, caller))
-    return lines, 1 if changed or failed or not lines[-1].startswith("ok") else 0
+    own = [comms_telegram.line(caller, cfg), imessage_line(book, caller)]
+    return lines + own, 1 if changed or failed or any(line.startswith(("owed", "FAIL")) for line in own) else 0

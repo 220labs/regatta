@@ -470,8 +470,11 @@ def on_the_book(lib: object, typed: bool = False) -> tuple:
         raise Refused("only a session outside every confidential scope may")
     ids = [a["id"] for a in lib.visible_accounts(book, caller, "telegram") if a["tier"] == lib.PUBLIC]
     if len(ids) != 1:
-        raise Refused("the book holds %d valid public Telegram accounts, and it takes exactly one" % len(ids))
+        raise Refused("the book holds %d valid public Telegram accounts, and it takes exactly one (%s --check`)" % (len(ids), MIGRATE))
     return caller, book, ids[0]
+
+
+MIGRATE = "`comms migrate --rig telegram"
 
 
 def cause(e: Exception) -> str:
@@ -607,7 +610,7 @@ def which_list() -> dict:
     said = ask_comms()
     if said["source"] is None:
         seen = remembered() or ("a call is at comms' switch record" if said.get("held") else "")
-        said = {"source": "refuse" if seen else "old",
+        said = {"source": "refuse" if seen else "old", "unasked": True,
                 "why": "; ".join(x for x in (said["why"] or (seen and "comms is not installed"), seen) if x)}
     return said
 
@@ -619,10 +622,11 @@ def ask_the_list(verb: str, account: bool = False) -> bool:
     if said["source"] == "old":
         return False
     if said["source"] != "book":
-        raise Refused("%s: Telegram's list on the comms book does not read (%s)" % (verb, said["why"]))
+        raise Refused("%s: Telegram's list on the comms book does not read (%s)%s" % (
+            verb, said["why"], "" if said.get("unasked") else ": %s --check` says what to do" % MIGRATE))
     if account:
         raise Refused("%s: Telegram is on the comms book, which holds no Telegram chats yet: chats, read and send --to "
-                      "refuse there" % verb)
+                      "refuse there; %s --rollback --check` shows the way back" % (verb, MIGRATE))
     if said["refused"]:
         raise Refused("%s: Telegram is on the comms book: %s" % (verb, said["refused"]))
     return True

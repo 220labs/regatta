@@ -304,6 +304,45 @@ def unfound_case(box: Path, base: str) -> None:
         said = "the scheduled job would not"
         check("B12 a comms the job would not find, on " + name,
               (r.returncode, r.stdout.count(said), r.stderr.count(said), agents.exists()), want)
+        r = subprocess.run(["sh", str(h.tool.parents[1] / "install.sh"), "--check"], capture_output=True, text=True,
+                           env={**h.env, "TELEGRAM_RIG_LAUNCHCTL": str(ctl), "TELEGRAM_RIG_LAUNCH_DIR": str(agents)},
+                           cwd=str(cwd), stdin=subprocess.DEVNULL, timeout=120)
+        check("B12 --check names it too, and fails on the book alone, on " + name,
+              (r.returncode, [ln[:4] for ln in r.stdout.splitlines() if said in ln]), (0, ["owed"]) if want is old else (1, ["FAIL"]))
+
+
+def migrate_cases(T: Path, base: str) -> None:
+    """comms' own switch and the way back, as the owner types them, and what each verb does after it."""
+    h = Host(T / "migrate", base)
+    comms = rig.HERE.parents[1] / "comms/bin/comms"
+
+    def typed(*flags: str) -> str:
+        ours, theirs = pty.openpty()
+        try:
+            r = subprocess.run([sys.executable, str(comms), "migrate", "--rig", "telegram", *flags], capture_output=True,
+                               text=True, cwd=str(h.T), stdin=theirs, timeout=60,
+                               env={k: v for k, v in h.env.items() if k != "CLAUDE_CODE_SESSION_ATTENDED"})
+        finally:
+            os.close(ours)
+            os.close(theirs)
+        return r.stdout + r.stderr
+
+    def own() -> dict:
+        return {str(p.relative_to(h.T)): p.read_bytes() for d in ("config/telegram-rig", "state/telegram-rig")
+                for p in (h.T / d).iterdir() if p.name in ("bot.json", "config.json", "api.json", "user.session")}
+    check("B13 before: every verb runs", h.exits(EVERY), RUNS)
+    before = own()
+    check("B13 the credentials are there to compare", len(before), 4)
+    for flags, want in (((), {**{v: RUNS[v] for v in BOTH}, **{v: (2, False) for v in ACCOUNT}}), (("--rollback",), RUNS), ((), None)):
+        plan = re.search(r"^plan  (\w+)$", typed(*flags, "--check"), re.M)
+        out = typed(*flags, "--apply", "--plan", plan.group(1) if plan else "none")
+        check("B13 applied%s" % (" back" * bool(flags)), out[:16], "ok    telegram: ")
+        if want is not None:
+            check("B13 what runs after it%s" % (" and back" * bool(flags)), h.exits(EVERY), want)
+    check("B13 a refusal names the way back", "comms migrate --rig telegram --rollback --check" in h.run("chats")[1], True)
+    (h.comms / "book.json").unlink()
+    check("B13 a lost book's names the preview", "comms migrate --rig telegram --check" in h.run("ideas")[1], True)
+    check("B13 the credentials stay byte for byte", own(), before)
 
 
 def stalled(box: Path, base: str, wait: float) -> tuple:
@@ -574,6 +613,7 @@ def switched_group(T: Path, base: str) -> None:
 
 
 GROUPS = {
+    "migrate": migrate_cases,
     "count": count_cases,
     "race": race_cases,
     "ledger": ledger_faults,

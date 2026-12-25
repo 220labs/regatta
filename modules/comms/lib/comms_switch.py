@@ -1,7 +1,7 @@
 """comms_switch — which list a rig reads: the switch record in a unit's book file, and this host's memory of it.
 
-`commslib.rig_source` is the one caller of `source`, and of `look`, its form for a preview: it finds the unit's book file and
-hands either a reader of it.
+`commslib.rig_source` is the one caller of `source`: it finds the unit's book file and hands `source` a reader of it, or
+`look`, its form for a preview. `comms_telegram` hands `look` the book as it would be written too.
 A unit is one list: the public one, or one confidential scope's. The memory keeps a lost book from bringing
 an outdated old list back; it names a scope by a digest alone. A memory whose folder does not read may hold any
 list, so it refuses them all, on a host that never switched one too. Stdlib only, Python 3.9+.
@@ -168,9 +168,22 @@ def source(cfg: Path, rig: str, unit: str, read: Reader) -> Source:
     return _answer(state, why, seen)
 
 
+def _unwritable(cfg: Path) -> str | None:
+    """Why `source` could not write the memory here, as far as can be told without a write."""
+    folder, lock = (cfg / MEMORY_REL).parent, cfg / LOCK_REL
+    if os.path.islink(folder):
+        return "its folder is a link"
+    if os.path.isdir(folder) and os.stat(folder).st_uid != os.geteuid():
+        return "its folder is another user's"
+    if os.path.lexists(lock) and not (os.path.isfile(lock) and os.access(lock, os.R_OK | os.W_OK)):
+        return "its lock is no file this user can open"
+    return None
+
+
 def look(cfg: Path, rig: str, unit: str, read: Reader) -> Source:
     """The switch table for a preview: nothing is written, so a list first met on the book is not remembered. A list
-    this host has seen on the book, whose book file is gone or holds no record of it, is `lost`: `source` refuses there."""
+    this host has seen on the book, whose book file is gone or holds no record of it, is `lost`: `source` refuses there, as it
+    does for a list on the book that it could not remember."""
     state, why = _record(read, rig)
     try:
         seen = memory_key(unit) in _read_memory(cfg).get(rig, [])
@@ -178,5 +191,8 @@ def look(cfg: Path, rig: str, unit: str, read: Reader) -> Source:
         return _unremembered(state, why, str(e))
     if seen and state in (_NONE, _UNREAD):  # as `source`: another call's switch may fall between the two reads
         state, why = _record(read, rig)
+    fault = _unwritable(cfg) if state == _BOOK and not seen else None
+    if fault is not None:
+        return _unremembered(state, why, "comms/on-book.json cannot be written (%s)" % fault)
     answer = _answer(state, why, seen)
     return Source(LOST, answer.why) if seen and state == _NONE else answer
