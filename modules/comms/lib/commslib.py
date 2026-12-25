@@ -1590,11 +1590,13 @@ def imessage_entries(raw_book: object, unit: str, reg: dict[str, Any] | None) ->
 
 
 class ImessageUnit(NamedTuple):
-    """One iMessage list: `answer` and `why` as `rig_source` gives them, and what the list holds on the book."""
+    """One iMessage list: `answer` and `why` as `rig_source` gives them, and what the list holds on the book.
+    `notes` says what the book sets there that no rig follows."""
 
     answer: str
     why: str | None
     entries: tuple[ImessageEntry, ...] = ()
+    notes: tuple[str, ...] = ()
 
 
 def _imessage_fault(book: Mapping[str, Any], unit: str) -> str | None:
@@ -1612,6 +1614,11 @@ def _imessage_fault(book: Mapping[str, Any], unit: str) -> str | None:
     accounts = [a for a in book["accounts"] if a["_file"] is None and a["rig"] == "imessage" and PUBLIC in a["scopes"]]
     return None if len(accounts) == 1 else "the book holds %s valid public iMessage account" % (
         "more than one" if accounts else "no")
+
+
+def _read_all_note(book: Mapping[str, Any]) -> tuple[str, ...]:
+    return ("`read: all` on the iMessage account is not in use: only a listed chat is read",) if any(
+        a["_file"] is None and a["rig"] == "imessage" and PUBLIC in a["scopes"] and a["read"] == "all" for a in book["accounts"]) else ()
 
 
 def imessage_units(
@@ -1638,16 +1645,17 @@ def imessage_units(
         return out
     book = load_book(reg=reg, include_state=False, **roots)
     live = {c["_index"] for c in book["contacts"] if c["_file"] is None}
-    for unit, (answer, _why, _none) in out.items():
-        if answer != comms_switch.BOOK:
+    for unit, source in out.items():
+        if source.answer != comms_switch.BOOK:
             continue
         fault = _imessage_fault(book, unit)
         if fault is not None:
             out[unit] = ImessageUnit(comms_switch.REFUSE, fault)
             continue
         entries = imessage_entries(book["_raw"][unit], unit, reg)
-        out[unit] = ImessageUnit(answer, None, tuple(
-            e if unit != PUBLIC or e.position - 1 in live else e._replace(grants=(), overridden=bool(e.grants)) for e in entries))
+        out[unit] = ImessageUnit(comms_switch.BOOK, None, tuple(
+            e if unit != PUBLIC or e.position - 1 in live else e._replace(grants=(), overridden=bool(e.grants)) for e in entries),
+            _read_all_note(book) if unit == PUBLIC else ())
     return out
 
 

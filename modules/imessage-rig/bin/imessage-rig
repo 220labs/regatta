@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """imessage-rig — your iMessage, read and listed from a session behind the messenger rig verbs.
 
-  imessage-rig check                          the app, the stores, own addresses, lists; exit 0 ready
+  imessage-rig check                          the app, the stores, own addresses, each list and what its
+                                              move to comms' book still owes; exit 0 ready
   imessage-rig chats [--limit N] [--json]     listed chats visible to this caller, newest first (#N)
   imessage-rig chats --unlisted [--match TEXT] [--limit N] [--json]
                                               unlisted named chats by name, kind and #N alone
@@ -169,16 +170,22 @@ def on_book_memory() -> bool:
     return bool(rows[0])
 
 
-def load_comms() -> Any:
-    """comms' library, or None where it is absent, too old or does not load."""
+def comms_or_why() -> tuple[Any, str]:
+    """(comms' library, ""), or (None, why there is none): absent, too old, or raising as it loads."""
     try:
         mod = common.module_path("comms")
-        lib = common.load_source("imessage_comms", str(Path(mod) / "lib" / "commslib.py")) if mod else None
-        known = lib is not None and lib.API == 1 and all(
-            callable(getattr(lib, name, None)) for name in ("imessage_key", "imessage_units"))
-    except Exception:  # cq: broad-except any comms that does not load: `book_comms` judges what that means here
-        return None
-    return lib if known else None
+        if not mod:
+            return None, "it is not installed here"
+        lib = common.load_source("imessage_comms", str(Path(mod) / "lib" / "commslib.py"))
+        known = getattr(lib, "API", None) == 1 and all(callable(getattr(lib, name, None)) for name in ("imessage_key", "imessage_units"))
+    except Exception as e:  # cq: broad-except any comms that does not load: `book_comms` judges what that means here
+        return None, "it raises %s as it loads" % type(e).__name__
+    return (lib, "") if known else (None, "its version is not one this rig reads")
+
+
+def load_comms() -> Any:
+    """comms' library, or None where it is absent, too old or does not load."""
+    return comms_or_why()[0]
 
 
 def book_comms() -> Any:
@@ -1032,6 +1039,11 @@ def split_entries(raw: list[Any], want_scope: str) -> tuple[list[dict[str, Any]]
     return good, bad
 
 
+def old_list_path(sc: dict[str, Any], repos: dict[str, Any]) -> Optional[Path]:
+    anchor, _ = anchor_checkout(sc, repos)
+    return anchor / ".regatta" / "imessage-rig.json" if anchor else None
+
+
 def read_scope_list(name: str, sc: dict[str, Any], repos: dict[str, Any]) -> dict[str, Any]:
     anchor, anchor_err = anchor_checkout(sc, repos)
     if anchor_err:
@@ -1061,9 +1073,9 @@ def read_scope_list(name: str, sc: dict[str, Any], repos: dict[str, Any]) -> dic
 
 
 def load_lists(reg: Optional[dict[str, Any]], units: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """The old lists, and under `book` the entries of each list that `units` says is on comms' book: that one's
-    old file is not read."""
-    book = {unit: u.entries for unit, u in (units or {}).items() if u.answer == "book"}
+    """The old lists, and under `book` the entries of each list that `units` says is on comms' book, none for one
+    that refuses there: that one's old file is not read."""
+    book = {unit: u.entries for unit, u in (units or {}).items() if u.answer in ("book", "refuse")}
     cfg, cfg_err = read_config_raw(old_list="public" not in book)
     old_shared = [] if cfg_err or "public" in book else cfg.get("chats") or []
     shared_good, shared_bad = split_entries(old_shared, "public")
@@ -1071,8 +1083,8 @@ def load_lists(reg: Optional[dict[str, Any]], units: Optional[dict[str, Any]] = 
     if reg is not None:
         repos = reg.get("repos") or {}
         for sname, sc in sorted(common.confidential_scopes(reg=reg).items()):
-            scopes_info[sname] = ({"status": "on_book", "good": [], "bad": []} if sname in book
-                                  else read_scope_list(sname, sc, repos))
+            scopes_info[sname] = ({"status": "on_book", "good": [], "bad": [], "path": old_list_path(sc, repos)}
+                                  if sname in book else read_scope_list(sname, sc, repos))
     return {"cfg": cfg, "cfg_err": cfg_err, "shared_good": shared_good, "shared_bad": shared_bad,
             "scopes": scopes_info, "book": book}
 
@@ -1360,17 +1372,20 @@ def time_now() -> float:
 
 
 def check_lists_report(lists: dict[str, Any], role: str, own_scope: Optional[str]) -> bool:
+    """The old lists still in force; `check_units_report` has those on the book."""
     ok = True
     if lists["cfg_err"]:
-        print("FAIL  the shared list: %s" % lists["cfg_err"])
+        print("FAIL  %s: %s" % ("the rig's config" if "public" in lists["book"] else "the shared list", lists["cfg_err"]))
         ok = False
-    else:
+    elif "public" not in lists["book"]:
         print("ok    the shared list: %d entries" % len(lists["shared_good"]))
         for entry, why in lists["shared_bad"]:
             print("FAIL  the shared list: closed entry %s (%s)" % (safe_entry_label(entry), why))
             ok = False
     absent_others, unread_others, bad_others, checked_others = 0, 0, 0, 0
     for sname, info in lists["scopes"].items():
+        if info["status"] == "on_book":
+            continue
         if role == "own" and sname == own_scope:
             ok = _report_own_scope_list(sname, info) and ok
         elif info["status"] == "absent_checkout":
@@ -1408,18 +1423,144 @@ def _report_own_scope_list(sname: str, info: dict[str, Any]) -> bool:
     return ok
 
 
-def check_units_report(units: dict[str, Any], own_scope: Optional[str]) -> bool:
+def unit_label(unit: str) -> str:
+    return "the shared list" if unit == "public" else "scope %s list" % unit
+
+
+def _entry_lines(label: str, entries: list[Any], stored: Optional[set[Any]], places: bool) -> list[str]:
+    """One list's entries on the book: those that list a chat, and those that list none. With `places`, by the
+    contact's place in its file, never by name; else counted. `stored`: the keys of the chats it may tell of."""
+    def said(rows: list[Any]) -> str:
+        spots = sorted({e.position for e in rows})
+        return ("contact%s %s" % ("s" if len(spots) > 1 else "", ", ".join(map(str, spots))) if places
+                else "%d entries" % len(rows))
+
+    live = [e for e in entries if e.grants]
+    gone = [e for e in live if stored is not None and e.key not in stored]
+    lines = ["ok    %s: %d entries%s" % (label, len(live), "; no chat %s for %s" % (
+        "you can see" if places else "in the store", said(gone)) if gone else "")]
+    listing = {e.position for e in live} if places else set()
+    dead = [e for e in entries if not e.grants]
+    for keyless in (True, False):
+        for beside in (False, True):  # a contact that lists a chat by one handle may hold another that lists none
+            rows = [e for e in dead if (e.key is None) == keyless and (e.position in listing) == beside]
+            if rows:
+                lines.append("FAIL  %s: %s %s (%s%s)" % (
+                    label, "another handle lists no chat:" if beside else "no chat is listed by", said(rows), "no key" if keyless else "closed",
+                    ", so iMessage is closed outside its scope" if keyless and any(e.hides for e in rows) else ""))
+    return lines
+
+
+def _on_book_lines(units: dict[str, Any], lists: dict[str, Any], chats: Optional[list[dict[str, Any]]],
+                   role: str, own_scope: Optional[str]) -> list[str]:
+    """The lists on the book. Another scope's entries, and a shared contact that names one, are counted. A chat hidden
+    from this caller is told of as one that has left the store."""
+    seen = told_of(units, lists, chats, role, own_scope, need_all_scopes=False)
+    stored, visible = (None if rows is None else {c["key"] for c in rows} for rows in (chats, seen))
+    lines: list[str] = []
+    others: list[Any] = []
+    counted = False
+    for unit, u in units.items():
+        if u.answer != "book":
+            continue
+        if unit not in ("public", own_scope):
+            counted = True
+            others += u.entries
+            continue
+        label = "%s on the comms book" % unit_label(unit)
+        lines += _entry_lines(label, [e for e in u.entries if set(e.hides) <= {own_scope}], visible, places=True)
+        naming = [e for e in u.entries if not set(e.hides) <= {own_scope}]
+        if naming:
+            lines.append("FAIL  %s: %d entries name a confidential scope, and list no chat%s" % (
+                label, len(naming), "; one has no key, so iMessage is closed outside that scope" if any(e.key is None for e in naming) else ""))
+        lines += ["owed  %s: %s" % (label, note) for note in getattr(u, "notes", ())]
+    if counted:
+        lines += _entry_lines("confidential scope lists on the comms book", others, stored, places=False)
+    return lines
+
+
+def told_of(units: dict[str, Any], lists: dict[str, Any], chats: Optional[list[dict[str, Any]]], role: str,
+            own_scope: Optional[str], need_all_scopes: bool) -> Optional[list[dict[str, Any]]]:
+    """The chats the other verbs would tell this caller of, by their own gates and view: None where they refuse, where
+    iMessage is closed to it, and where no store was read. `check` says no more of a chat than they do."""
+    try:
+        require_units_ready(units, own_scope)
+        require_lists_ready(lists, role, own_scope, need_all_scopes)
+    except Refused:
+        return None
+    if chats is None or hidden_by_book([], lists, own_scope) is None:
+        return None
+    return visible_view(chats, lists, role, own_scope)[0]
+
+
+def entries_off_book(rows: Any, chats: list[dict[str, Any]], entries: Any) -> int:
+    """How many entries of the old shared list, no longer read, listed one of `chats` that the book lacks: a second
+    address counts too, and an entry whose chat is not there does not."""
+    keys = {e.key for e in entries} | {None}  # a chat with no key can be on no book
+    good, _ = split_entries(rows if isinstance(rows, list) else [], "public")
+    return sum(any(entry_matches_chat(e, c) and c["key"] not in keys for c in chats) for e in good)
+
+
+def _switch_lines(units: dict[str, Any], lists: dict[str, Any], chats: Optional[list[dict[str, Any]]], role: str,
+                  own_scope: Optional[str]) -> list[str]:
+    """What the move to the book still owes, and the old lists it left. On a host where no list has moved that is
+    one line, for the caller's own list."""
+    cfg, scopes = lists["cfg"], lists["scopes"]
+    moved = units["public"].answer == "book"
+    waiting = sum(name != own_scope and (info["status"] == "unreadable" or bool(info["good"] or info["bad"]))
+                  for name, info in scopes.items())
+    closed = all(u.answer != "refuse" for u in units.values()) and hidden_by_book([], lists, own_scope) is None
+    lines: list[str] = []
+
+    def there(unit: str) -> bool:
+        return "chats" in cfg if unit == "public" else bool(scopes[unit]["path"]) and os.path.lexists(scopes[unit]["path"])
+
+    mine = {"open": "public", "own": own_scope}.get(role)
+    if mine in units and units[mine].answer == "old" and units[mine].why is None:
+        torn = bool(lists["cfg_err"]) if mine == "public" else scopes[mine]["status"] == "unreadable"
+        if torn or (os.path.lexists(config_path()) if mine == "public" else moved or there(mine)):  # as comms' own `owed` line
+            more = ""
+            if mine == "public" and waiting:
+                more = "; %d confidential scope lists here move first, each from inside its scope" % waiting
+            elif mine != "public" and moved:
+                more = "; the shared list is there, so until this one moves `allow` refuses here" + (
+                    ", and an entry that names a person closes iMessage outside the scope" if there(mine) else "")
+            if (config_root() / "comms").is_symlink():
+                more += "; the config dir's comms is a link, which cannot hold this Mac's record of a move: make it a folder first"
+            lines.append("owed  %s is not on the book: %scomms migrate --rig imessage --check%s" % (
+                unit_label(mine), "repair it, then " if torn else "", more))
+    if moved and waiting:
+        lines.append("owed  confidential scope lists: %d not on the book: each moves from inside its scope" % waiting)
+    if moved and there("public"):
+        # Closed by a scope that has yet to move: what this caller will see once it has, by main's rule for that list.
+        by_name = dict(lists, book={unit: rows for unit, rows in lists["book"].items() if unit != "public"})
+        seen = told_of(units, by_name if closed else lists, chats, role, own_scope, need_all_scopes=True)
+        lacks = entries_off_book(cfg["chats"], seen, units["public"].entries) if role == "open" and seen else 0
+        lines.append("ok    the old shared list: not in use%s" % (
+            "; %d of its entries name a chat the book lacks, taken off there or never moved from this Mac: "
+            "`imessage-rig allow` lists one still wanted%s" % (lacks, " once iMessage is open here" if closed else "") if lacks else ""))
+    if mine != "public" and mine in units and units[mine].answer == "book" and there(mine):
+        lines.append("ok    scope %s old list: not in use" % own_scope)
+    if closed:
+        lines.append("FAIL  iMessage is closed to this caller, all but the chat with yourself: a list here that hides chats holds "
+                     "an entry with no key%s" % (", or has yet to move to the book" if moved and waiting else ""))
+    return lines
+
+
+def check_units_report(units: dict[str, Any], lists: dict[str, Any], chats: Optional[list[dict[str, Any]]], role: str,
+                       own_scope: Optional[str], lost: str) -> bool:
     """What comms says of each list: one that refuses fails; a book file that does not read, beside an old list
-    still in force, is owed. Another scope's is counted, never named."""
+    still in force, is owed. Another scope's is counted, never named. `lost` is
+    `lost_hint`'s."""
     others = {"refuse": 0, "old": 0}
     lines: list[str] = []
     for unit, u in units.items():
         if u.why is None:
             continue
         if unit in ("public", own_scope):
-            lines.append("%s  %s on the comms book: %s" % (
-                "FAIL" if u.answer == "refuse" else "owed",
-                "the shared list" if unit == "public" else "scope %s list" % unit, u.why))
+            hint = lost if unit == (own_scope or "public") else ""
+            lines.append("%s  %s on the comms book: %s%s" % (
+                "FAIL" if u.answer == "refuse" else "owed", unit_label(unit), u.why, hint))
         else:
             others[u.answer] += 1
     if others["refuse"]:
@@ -1427,8 +1568,28 @@ def check_units_report(units: dict[str, Any], own_scope: Optional[str]) -> bool:
     if others["old"]:
         lines.append("owed  confidential scope lists: %d with a comms book, or this host's memory of it, "
                      "that does not read" % others["old"])
+    lines += _on_book_lines(units, lists, chats, role, own_scope) + _switch_lines(units, lists, chats, role, own_scope)
     print("\n".join(lines), end="\n" if lines else "")
     return not any(line.startswith("FAIL") for line in lines)
+
+
+def lost_hint(comms: Any, reg: Optional[dict[str, Any]], units: dict[str, Any], lists: dict[str, Any], role: str,
+              own_scope: Optional[str]) -> str:
+    """What to do where the caller's own list refuses because the book has lost its record: its old list can be
+    previewed, unless another list cannot be judged."""
+    mine = {"open": "public", "own": own_scope}.get(role)
+    lost = getattr(getattr(comms, "comms_switch", None), "LOST", None)  # a comms with no preview has none
+    if not lost or mine not in units or units[mine].answer != "refuse":
+        return ""
+    try:
+        now = comms.imessage_units(reg, config_dir=config_root(), projects_dir=common.PROJECTS, peek=True)
+    except comms.Refused:
+        return ""
+    if now[mine].answer != lost:
+        return ""
+    alone = all(u.answer not in (lost, "refuse") for unit, u in now.items() if unit != mine) and all(
+        info["status"] not in ("unreadable", "absent_checkout") for name, info in lists["scopes"].items() if name != mine)
+    return "; restore that file" + (", or see what its old list would bring back: comms migrate --rig imessage --check" if alone else "")
 
 
 def check_outbox_and_ideas(cfg: dict[str, Any]) -> bool:
@@ -1482,7 +1643,15 @@ def check_readiness() -> int:
     ok = app.exists()
     print(("ok    " if ok else "owed  ") + "the app: %s" % app)
     role, own_scope, reg, torn = caller_scope()
-    lists = load_lists(reg)
+    comms, comms_why = comms_or_why()
+    units: dict[str, Any] = {}
+    units_err, chats = None, None
+    if not torn:
+        try:
+            units = book_units(comms, reg)
+        except Refused as e:
+            units_err = str(e)
+    lists = load_lists(reg, units)
     cfg = lists["cfg"]
     try:
         names = Names(books_path())
@@ -1508,7 +1677,8 @@ def check_readiness() -> int:
             print(("ok    " if own else "owed  ") + ("own addresses: %d known" % len(own) if own else "own addresses: none known"))
             ok = ok and bool(own)
             if names is not None:
-                self_chats = [c for c in store.chats(names, config_self_addresses(cfg)) if c["kind"] == "self"]
+                chats = store.chats(names, config_self_addresses(cfg), comms)
+                self_chats = [c for c in chats if c["kind"] == "self"]
                 print(("ok    " if self_chats else "owed  ") + "the chat with yourself: %s"
                       % (", ".join("#%d (%d messages)" % (c["id"], c["messages"]) for c in self_chats)
                          if self_chats else "none yet"))
@@ -1525,12 +1695,15 @@ def check_readiness() -> int:
         conf_n = len(lists["scopes"])
         print("ok    the registry: %d confidential scope(s), caller %s" % (conf_n, role))
     ok = check_lists_report(lists, role, own_scope) and ok
-    comms = load_comms()
     if comms is None and on_book_memory():
-        print("FAIL  the comms book: %s" % NO_COMMS)
+        print("FAIL  the comms book: %s (%s)" % (NO_COMMS, comms_why))
         ok = False
-    if not torn:
-        ok = check_units_report(book_units(comms, reg), own_scope) and ok
+    if units_err:
+        print("FAIL  %s" % units_err)
+        ok = False
+    if units:
+        lost = lost_hint(comms, reg, units, lists, role, own_scope)
+        ok = check_units_report(units, lists, chats, role, own_scope, lost) and ok
     return 0 if ok else 1
 
 

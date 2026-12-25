@@ -6,7 +6,7 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
 
 | Piece | What it does |
 | --- | --- |
-| `bin/imessage-rig check [--json]` | checks the Messages app, `chat.db`, own addresses, `self` chat, Contacts store, outbox, ideas inbox, registry and chat lists; exits 0 when ready |
+| `bin/imessage-rig check [--json]` | checks the Messages app, `chat.db`, own addresses, `self` chat, Contacts store, outbox, ideas inbox, registry, and each chat list where it is read, with what its move to the contact book owes; exits 0 when ready |
 | `bin/imessage-rig chats [--limit N] [--json]` | lists chats the caller may see (`public` or `own`), newest first, each with `#N` |
 | `bin/imessage-rig chats --unlisted [--match TEXT] [--limit N] [--json]` | proposes unlisted named chats by name, kind and `#N` alone (no count or date); unnamed chats appear as one total |
 | `bin/imessage-rig read --chat NAME\|#N\|self [--last N] [--since ISO] [--all] [--json]` | reads a listed chat's messages (`--last` defaults to 30 unless `--since` is set, `--all` adds tapbacks and group events), printed as data under a non-instruction header |
@@ -43,6 +43,14 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
   still on its old list hides a group by its id, and any other entry of its closes in the same way. A list
   there that does not read, or a shared one without exactly one valid public iMessage account, refuses every
   verb but `check`.
+- **`check` and the contact book.** Before a list moves, one `owed` line names the preview for the caller's own list, `comms migrate
+  --rig imessage --check` (the scopes' lists move first, the shared one last), and a broken old list still in force is to be
+  repaired. For a list on the book `check` counts its entries and names, by their place in the book file, the contacts with no
+  key, the closed ones (both fail it) and those with no chat this caller can see (they do not); the old list is "not in use", whatever it holds.
+  Another scope's entries, those whose chat has left the store among them, and shared contacts that name one, are counts alone. It fails where iMessage is closed to the caller,
+  and counts the entries of the old shared list that name a chat the book lacks and the caller may see: taken off there since, or never
+  moved from this Mac. A list whose
+  book file is lost or torn fails: restore that file. Never delete `on-book.json` to get past it, or an outdated old list comes back.
 - **`allow` on the contact book** lists a chat by its key, through `comms`'s `allow_imessage`: `#N`, or a title only
   one visible unlisted chat has. The contact goes by the chat's title, `Harbour (2)` where that name is taken, or
   `Group (2)` where `comms` takes no such name or its digits would be masked, and the line it prints says so. A person who shares a name, or a

@@ -672,11 +672,193 @@ def never_switched_cases(w: World) -> None:
         suite.check("and nothing is remembered", w.memory.exists(), False)
 
 
+def report(w: World, caller: str, **more: str) -> tuple[int, list[str]]:
+    """(exit, what `check` says of the lists): the lines after the registry's, without the send counts."""
+    rc, out, _ = w.run(caller, "check", **more)
+    lines = out.splitlines()
+    start = next(i for i, line in enumerate(lines) if " the registry: " in line)
+    return rc, [line for line in lines[start + 1:] if not line.startswith("ok    sends ")]
+
+
+MOVE = "comms migrate --rig imessage --check"
+CLOSED = "FAIL  iMessage is closed to this caller, all but the chat with yourself: a list here that hides chats holds an entry with no key"
+LACKS = "ok    the old shared list: not in use; %d of its entries name a chat the book lacks, taken off there or never moved from this Mac: `imessage-rig allow` lists one still wanted"
+SHARED, ACME, OTHERS = "the shared list on the comms book: ", "scope acme list on the comms book: ", "confidential scope lists on the comms book: "
+
+
+def check_owed_cases(w: World) -> None:
+    """`check` before the switch: one owed line, for the caller's own list, and main's lines and exits."""
+    w.put()
+    first = "; 2 confidential scope lists here move first, each from inside its scope"
+    owed = {"open": "owed  the shared list is not on the book: %s%s" % (MOVE, first), "acme": "owed  scope acme list is not on the book: " + MOVE}
+    got = {caller: report(w, caller) for caller in ("open", "acme", "mixed")}
+    suite.check("never switched: main's lines, then one owed line for the caller's own list", got, {
+        "open": (0, ["ok    the shared list: 3 entries", "ok    confidential scope lists: 2 checked", owed["open"]]),
+        "acme": (0, ["ok    the shared list: 3 entries", "ok    scope acme list: 3 entries", "ok    confidential scope lists: 1 checked", owed["acme"]]),
+        "mixed": (0, ["ok    the shared list: 3 entries", "ok    confidential scope lists: 2 checked"])})
+    for unit in ("acme", "beta"):
+        w.put_old(unit, [])
+    suite.check("no scope here has an entry: the shared list may go", report(w, "open")[1][-1], owed["open"].replace(first, ""))
+    w.old["public"].write_text(json.dumps({"ideas": {"inbox": str(w.root / "inbox")}}))
+    suite.check("a config with no list yet is an empty one, as comms has it", report(w, "open"), (0, [
+        "ok    the shared list: 0 entries", "ok    confidential scope lists: 2 checked", owed["open"].replace(first, "")]))
+    w.old["public"].unlink()
+    suite.check("no config: nothing to move", [x for x in report(w, "open")[1] if x.startswith("owed")], [])
+    w.old["acme"].unlink()
+    suite.check("a scope with no old list has none to move", report(w, "acme")[1][-1], "ok    confidential scope lists: 1 checked")
+    for unit, caller, label in (("public", "open", "the shared list"), ("acme", "acme", "scope acme list")):
+        w.put()
+        w.old[unit].write_text('{"chats": "torn"}')
+        rc, lines = report(w, caller)
+        suite.check("a broken old list in force is to be repaired: " + unit, (rc, any(line.startswith("FAIL  %s: " % label) for line in lines),
+                    [line.split(MOVE)[0] for line in lines if "not on the book" in line]), (1, True, ["owed  %s is not on the book: repair it, then " % label]))
+    w.put()
+    folder, real = w.memory.parent, w.root / "comms-real"
+    folder.rename(real)
+    folder.symlink_to(real)
+    rc, lines = report(w, "open")
+    folder.unlink()
+    real.rename(folder)
+    suite.check("a comms folder that is a link is named before the move", (rc, len(lines), "comms is a link" in lines[-1]), (0, 3, True))
+
+
+def check_book_cases(w: World) -> None:
+    """`check` with a list on the book: what each holds, by place in the caller's own lists and as counts of another's."""
+    w.put("public", "acme", "beta")
+    plain = BOOK["public"][:2]  # the third is closed: acme's book lists its chat too
+    w.put_book("public", plain)
+    suite.check("every list on the book: no old file is judged, and none is called removable", {c: report(w, c) for c in ("open", "acme")}, {
+        "open": (0, ["ok    %s2 entries" % SHARED, "ok    %s4 entries" % OTHERS, "ok    the old shared list: not in use"]),
+        "acme": (0, ["ok    %s2 entries" % SHARED, "ok    %s3 entries" % ACME, "ok    %s1 entries" % OTHERS,
+                     "ok    the old shared list: not in use", "ok    scope acme old list: not in use"])})
+    suite.check("and a torn old list hides nothing else of the config", [
+        line for line in w.run("open", "check")[1].splitlines() if "config" in line and "does not read" in line], [])
+
+    gone, typed = person_key("+1" + "5550009999"), contact("Sam Sample", "acme", "Sam Sample")
+    w.put_book("public", [*BOOK["public"], contact("Old Friend", "public", gone), contact("Typed", "public", "Typed"),
+                          contact("Nowhere", "nowhere", person_key(suite.YARA_PHONE)), {**contact("Nat", "public", person_key(suite.NAT8_HANDLE)), "scopes": ["acme"]}])
+    w.put_book("acme", [*BOOK["acme"], contact("Gone", "acme", "group:" + "0" * 12)])
+    shared = ["ok    %s3 entries; no chat you can see for contact 4" % SHARED, "FAIL  %sno chat is listed by contact 5 (no key)" % SHARED]
+    suite.check("keyless, closed and gone: by place in the caller's own, as counts of another's", {c: report(w, c) for c in ("open", "acme")}, {
+        "open": (1, [*shared, "FAIL  %sno chat is listed by contacts 3, 6 (closed)" % SHARED,
+                     "FAIL  %s1 entries name a confidential scope, and list no chat" % SHARED, "ok    %s5 entries; no chat in the store for 1 entries" % OTHERS,
+                     "ok    the old shared list: not in use"]),
+        "acme": (1, [*shared, "FAIL  %sno chat is listed by contacts 3, 6, 7 (closed)" % SHARED,
+                     "ok    %s4 entries; no chat you can see for contact 4" % ACME, "ok    %s1 entries" % OTHERS,
+                     "ok    the old shared list: not in use", "ok    scope acme old list: not in use"])})
+    w.put("public", "acme", "beta")
+    w.put_book("public", plain)
+    w.put_book("acme", [typed])
+    suite.check("a scope's entry with no key: closed outside, by place inside", {c: [x for x in report(w, c)[1] if x[:4] == "FAIL"] for c in ("open", "acme", "beta")}, {
+        "open": ["FAIL  %sno chat is listed by 1 entries (no key, so iMessage is closed outside its scope)" % OTHERS, CLOSED],
+        "acme": ["FAIL  %sno chat is listed by contact 1 (no key, so iMessage is closed outside its scope)" % ACME],
+        "beta": ["FAIL  %sno chat is listed by 1 entries (no key, so iMessage is closed outside its scope)" % OTHERS, CLOSED]})
+    w.put("public", "acme", "beta")
+    w.put_book("public", plain, ({**ACCOUNT, "read": "all"},))
+    rc, lines = report(w, "open")
+    suite.check("`read: all` on the account is said to be ignored", (rc, [x for x in lines if x.startswith("owed")]),
+                (0, ["owed  %s`read: all` on the iMessage account is not in use: only a listed chat is read" % SHARED]))
+    for unit in OLD:
+        w.put_old(unit, OLD[unit])
+    w.put_old("public", [*OLD["public"], old("Gone group", "public", "grp_gone")])
+    suite.check("the old shared list whole: the chat acme hides and the group that is gone are not offered, Jane's second address is",
+                report(w, "open")[1][-1], LACKS % 1)
+    shutil.move(str(w.repo["beta"]), str(w.root / "away"))
+    lines = report(w, "open")[1]
+    shutil.move(str(w.root / "away"), str(w.repo["beta"]))
+    suite.check("a scope's checkout is not here, so `allow` refuses: no count", lines[-1], "ok    the old shared list: not in use")
+    w.put_book("public", [*plain, contact("Sam mail", "public", person_key(SAM_MAIL)), contact("Old Friend", "public", gone)])
+    suite.check("a contact whose chat acme hides by the card reads as one whose chat is gone", report(w, "open")[1][0],
+                "ok    %s4 entries; no chat you can see for contacts 3, 4" % SHARED)
+    whole = w.book["acme"].read_text()
+    w.book["acme"].write_text("{")
+    lines = report(w, "open")[1]
+    w.book["acme"].write_text(whole)
+    suite.check("a scope's list that does not read: nothing is told of any chat", [x for x in lines if "no chat you can" in x or "the book lacks" in x], [])
+    good, second = contact("Sam Sample", "acme", person_key(suite.SAM_PHONE)), contact("Two", "acme", group_key("grp_acme"))
+    good["handles"]["signal"], second["handles"]["iMessage"] = "sam", person_key(JANE_MAIL)
+    w.put_book("acme", [good, second])
+    suite.check("a second handle that lists no chat is not taken for its contact", report(w, "acme")[1][1:4], [
+        "ok    %s2 entries" % ACME, "FAIL  %sanother handle lists no chat: contact 1 (no key, so iMessage is closed outside its scope)" % ACME,
+        "FAIL  %sanother handle lists no chat: contact 2 (closed)" % ACME])
+    w.put("public")
+    for unit in ("acme", "beta"):
+        w.put_old(unit, [])
+    w.put_book("public", [*plain, {**contact("Nat", "public", "Nat"), "scopes": ["acme"]}])
+    suite.check("a shared contact that names a scope is the shared book's fault, not a scope list's", report(w, "open"), (1, [
+        "ok    confidential scope lists: 2 checked", "ok    %s2 entries" % SHARED,
+        "FAIL  %s1 entries name a confidential scope, and list no chat; one has no key, so iMessage is closed outside that scope" % SHARED,
+        "ok    the old shared list: not in use", CLOSED]))
+    w.put("acme")
+    w.put_book("acme", [*BOOK["acme"][:2], contact("Harbour", "acme", group_key("grp_harbour_64")), contact("Gone", "acme", gone)])
+    asks = ([], [old("Harbour", "beta", "grp_harbour_64"), old("Sam Sample", "beta")])
+    got = []
+    for rows in asks:
+        w.put_old("beta", rows)
+        got += [x for x in report(w, "acme")[1] if x.startswith("ok    " + ACME)]
+    suite.check("the shared list still old: what beta's old list hides from acme reads as gone too", got, [
+        "ok    %s4 entries; no chat you can see for contact%s" % (ACME, x) for x in (" 4", "s 1, 3, 4")])
+    w.old["beta"].write_text("{")
+    suite.check("and with beta's list torn nothing is told", [x for x in report(w, "acme")[1] if "no chat you can" in x], [])
+    w.put("public", "acme", "beta")
+    w.put_book("public", plain)
+    rc, lines = report(w, "open", IMESSAGE_RIG_DB=str(w.root / "none.db"))
+    suite.check("no store: nothing is said to be gone from it", (rc, lines[0]), (1, "ok    %s2 entries" % SHARED))
+
+
+def check_missed_cases(w: World) -> None:
+    """A host the shared book reached before its scopes moved, and one whose book is lost."""
+    w.put("public")
+    for unit in OLD:
+        w.put_old(unit, OLD[unit])
+    w.put_old("public", [*OLD["public"], old("Yara Example", "public"), old("Gone Friend", "public"), old("Harbour", "public", "grp_harbour_64")])
+    got = {c: report(w, c) for c in ("open", "acme")}
+    closed = CLOSED + ", or has yet to move to the book"
+    suite.check("from outside: closed, the scopes still to move, and what the book lacks: Yara, a Harbour, Jane's second address", got["open"], (1, [
+        "ok    confidential scope lists: 2 checked", "ok    %s3 entries" % SHARED,
+        "owed  confidential scope lists: 2 not on the book: each moves from inside its scope",
+        LACKS % 3 + " once iMessage is open here", closed]))
+    w.put_old("public", [*OLD["public"], old("Sam Sample", "public"), old("Acme launch", "public", "grp_acme")])
+    suite.check("the chats a scope still to move names are not in that count", LACKS % 1 + " once iMessage is open here" in report(w, "open")[1], True)
+    w.old["acme"].unlink()
+    suite.check("a scope with no old list is owed its move once the shared one is there", [x for x in report(w, "acme")[1] if MOVE in x],
+                ["owed  scope acme list is not on the book: %s; the shared list is there, so until this one moves `allow` refuses here" % MOVE])
+    suite.check("from inside acme: its own move, and what waits on it", (got["acme"][0], [x[:62] for x in got["acme"][1] if x[:4] == "owed"], closed in got["acme"][1]), (
+        0, ["owed  scope acme list is not on the book: " + MOVE[:20], "owed  confidential scope lists: 1 not on the book: each moves "], False))
+    for unit, caller in (("public", "open"), ("acme", "acme")):
+        w.put(unit)
+        w.put_old(unit, OLD[unit])
+        w.run(caller, "chats")
+        whole = w.book[unit].read_text()
+        for label, text, hint in (("gone", None, True), ("torn", "{", False)):
+            w.book[unit].unlink() if text is None else w.book[unit].write_text(text)
+            rc, lines = report(w, caller)
+            suite.check("%s's book %s: it fails, its old list is not called in force, and a preview is named where one runs" % (unit, label), (
+                rc, [MOVE in x for x in lines if x.startswith("FAIL") and "this list is on the book" in x],
+                [x for x in lines if x.startswith("ok    " + ("the shared list" if unit == "public" else "scope acme"))]), (1, [hint], []))
+            w.book[unit].write_text(whole)
+            w.book[unit].chmod(0o600)
+            w.old["beta"].write_text("{")
+            w.book[unit].unlink()
+            suite.check("nor with another scope's old list torn: " + unit, [MOVE in x for x in report(w, caller)[1] if "this list is on the book" in x], [False])
+            w.book[unit].write_text(whole)
+            w.book[unit].chmod(0o600)
+            w.put_old("beta", OLD["beta"])
+    w.put("public", "acme")
+    w.run("open", "chats")
+    for unit in ("public", "acme"):
+        w.book[unit].unlink()
+    suite.check("two books lost: no preview would run, and none is named", [
+        [(MOVE in x, x.endswith("; restore that file")) for x in report(w, c)[1] if x.startswith("FAIL  " + label)]
+        for c, label in (("open", SHARED), ("acme", ACME))], [[(False, True)]] * 2)
+
+
 def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="imessage-view-")).resolve()
     try:
         w = World(root)
-        for cases in (mix_cases, key_cases, old_list_cases, name_cases, sender_cases, edit_cases, allow_cases, disallow_cases, refusal_cases, never_switched_cases):
+        for cases in (mix_cases, key_cases, old_list_cases, name_cases, sender_cases, edit_cases, allow_cases, disallow_cases, refusal_cases, never_switched_cases,
+                      check_owed_cases, check_book_cases, check_missed_cases):
             cases(w)
         said = "".join(w.said)
         found = [x for x in (*(r["handles"]["imessage"] for rows in BOOK.values() for r in rows), SAM_MAIL, suite.SAM_PHONE)

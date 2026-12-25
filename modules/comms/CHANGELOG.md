@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- iMessage's account and `read: all` (imessage-book-split S7): `imessage_units` says in the public list's `notes` that the setting is
+  not followed there, for imessage-rig's `check` to print. `API` stays 1.
+
 - Switching Telegram, and back (imessage-book-split S15): `comms migrate --rig telegram --check` says what moving Telegram's list to the
   shared book changes (`chats`, `read` and `send --to` stop on every host that shares it; the daily cap), and `--apply --plan TOKEN`, at the
   owner's terminal, adds the account where there is none and writes the record. `--rollback` goes back by the same two steps. A plan

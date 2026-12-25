@@ -233,6 +233,13 @@ def unit_cases(c: Any, root: Path) -> None:
         got = ask()
         suite.check("U3 %s account: the public list refuses, a scope's stands" % label, (got["public"], got["acme"][0]),
                     (("refuse", [], "the book holds %s valid public iMessage account" % word), "book"))
+    notes = {}
+    for read in ("listed", "all"):  # a second account, of an open scope, is not the public list's
+        put("public", [kim], accounts=({**account, "read": read}, {**account, "id": "second", "scopes": ["venture"], "read": "all"}))
+        with_open = {**reg, "scopes": {**reg["scopes"], "venture": {"repos": []}}}
+        notes[read] = [(u, len(x.notes)) for u, x in c.imessage_units(with_open, config_dir=cfg).items()]
+    suite.check("U7 `read: all` on the account is noted on the public list alone, and closes nothing", (notes, ask()["public"][0]),
+                ({"listed": [(u, 0) for u in files], "all": [("public", 1), ("acme", 0), ("beta", 0)]}, "book"))
     put("public", [kim])
     files["beta"].write_text("{")
     suite.check("U4 a scope's book that does not read refuses the public list, not another scope's",

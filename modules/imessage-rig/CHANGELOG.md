@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `check` and the contact book (imessage-book-split S7): each list is reported from where it is read. A list not moved gets one `owed`
+  line that names the preview, `comms migrate --rig imessage --check`; a broken one is to be repaired first. For a list on the book
+  `check` counts the entries, names by their place the contacts with no key, the closed ones and those with no chat to
+  see, and calls the old list "not in use" without judging it; another scope's entries are counts. It also says when iMessage is
+  closed to the caller, which scopes have yet to move, what the old shared list names that the book lacks, that `read: all`
+  is ignored, and why `comms` does not load.
+
 - `disallow` on the contact book (imessage-book-split S6): on a list that is on the book, `disallow` takes one contact's key off it, by
   the contact's name, `#N` or a title, once the chat has left the store too. Another chat of the same title stays listed. An
   old list is edited as before.

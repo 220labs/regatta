@@ -201,6 +201,9 @@ def comms_cases(rig: Rig, root: Path, keys: list[str]) -> None:
     here = rig.every_verb(suite.TOOL)
     suite.check("the verbs run with comms loaded", [row[1] for row in here],
                 [0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 0, 0, 2, 2, 0])
+    owed = "owed  the shared list is not on the book: comms migrate --rig imessage --check"
+    suite.check("check names the move, where comms is there to make it", [owed in row[2] for row in here[:2]], [True] * 2)
+    here = [(verb, code, out.replace(owed + "\n", "").replace(', "%s"' % owed, ""), *rest) for verb, code, out, *rest in here]
     tool = alone(root / "alone")
     suite.check("no comms and no memory: every verb as it is with comms", rig.every_verb(tool), here)
 
@@ -215,7 +218,8 @@ def comms_cases(rig: Rig, root: Path, keys: list[str]) -> None:
                         ("with a list that is none", '{"v": 1, "imessage": "public"}'),
                         ("with a broken Telegram row", '{"v": 1, "telegram": [1]}')):
         memory.write_text(text)
-        suite.check("no comms, a memory %s: refused, and check says so" % label, refused_all(rig, tool), (True, True))
+        suite.check("no comms, a memory %s: refused, and check says so" % label,
+                    refused_all(rig, tool, line="failing closed (it is not installed here)"), (True, True))
     memory.write_text(listed)
     suite.check("comms loaded, a list seen on the book and the book gone: refused, never the old list",
                 refused_all(rig, suite.TOOL, "this list is on the book", "FAIL  the shared list on the comms book: "), (True, True))
@@ -224,10 +228,11 @@ def comms_cases(rig: Rig, root: Path, keys: list[str]) -> None:
     (peer / ".claude-plugin").mkdir(parents=True)
     (peer / ".claude-plugin" / "plugin.json").write_text("{}")
     (peer / "lib").mkdir()
-    for label, text in (("that raises", "raise RuntimeError('no')\n"), ("too old to make a key", "API = 1\n")):
+    for label, text, cause in (("that raises", "raise RuntimeError('no')\n", "it raises RuntimeError as it loads"),
+                               ("too old to make a key", "API = 1\n", "its version is not one this rig reads")):
         (peer / "lib" / "commslib.py").write_text(text)
         memory.write_text(listed)
-        suite.check("a comms %s, with a memory: refused" % label, refused_all(rig, tool), (True, True))
+        suite.check("a comms %s, with a memory: refused" % label, refused_all(rig, tool, line="(%s)" % cause), (True, True))
         memory.unlink()
         suite.check("a comms %s, no memory: as without one" % label, rig.every_verb(tool), here)
     shutil.rmtree(peer)
