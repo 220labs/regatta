@@ -35,3 +35,6 @@ lighthouse/login-grant  host  none  bin/account login-grant {host}
 # the most logbook issues one pass of `ops sweep` closes (issue-loop S30; lib/ops_sweep.py): a whole number, 0 pauses it. A
 # value that does not read closes nothing.
 lighthouse/sweep-max  plain  50  bin/ops sweep --limit
+# the most bugs `ops judge` has a vendor read in any seven days (issue-loop S28; lib/ops_judge.py): a whole number, 0 pauses
+# it, its closes too (a bug `ops land` already follows for it still closes on proof). A value that does not read reads nothing.
+lighthouse/judge-max  plain  100  bin/ops judge --limit

@@ -49,6 +49,9 @@ in a repo fenced here, is held and never touched):
             names `Covers: issue [<key>]` (or by ref) that the desk does not follow already joins the same way and closes
             on the same proof, comment and reopen watch. Each target's own cursor (ops-land.json's `covers`) says where
             the last look ended, so a desk that was off misses none (`covers`)
+  judged    (S28) a bug whose fix `ops judge` names by its commit joins the same way (`follow`); a comment on it after
+            the judge's read ends that, as if no fix had been named (`reworded`), as does a close or reopen not the desk's, and a merged pull request that names
+            the bug itself (a Lead or a Covers line, a lead's rider) takes its place (`guess`)
 Every write is the machine account's gh, armed only (`ops arm`), each named and made once. A comment is posted only
 after the issue's comments were read for its marker, so a POST whose reply was lost, or a pass that died before its
 state was saved, never posts twice; a close or reopen whose reply was lost is the desk's when the issue reads so. A
@@ -61,6 +64,7 @@ again. Two followed bugs with one number aimed at one target (a logbook's and a 
 each then links only a pull request whose body names its issue, and no pull request another followed bug linked; one
 with none is held, never failed, as nothing writes that line yet (TODO.md [il-twin-issue]).
 """
+import contextlib
 import csv
 import datetime
 import json
@@ -69,6 +73,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import Any, Iterator, Optional
 
 # days after a bug was taken (ops:auto) with no pull request: the attempt failed. Counted from the desk's first sight of
 # ops:auto, which S10's starter puts on before its seed, so the run's wait in the fleet queue is inside it, and a fix at
@@ -184,7 +189,7 @@ class GitHub:
         """The newest pull request of `tslug` whose head branch carries the fix's topic, `bl-bug-<n>`, from the repo
         itself (never a fork's branch of that name), made since `since` (the bug's label, less PR_SLACK: an older one
         is an earlier bug's of that number, a pruned one's or another tracker's), none of `skip` (linked by another
-        bug), and where `ref` is given (an issue's slug), one whose body names that issue; or None. Newest first, page
+        bug, on more than the judge's guess: S28), and where `ref` is given (an issue's slug), one whose body names that issue; or None. Newest first, page
         by page, until a page reaches past `since`, PR_PAGES at most."""
         rx = re.compile(r"(?:^|[/-])bl-bug-%d(?:-|$)" % int(number))
         names = re.compile(r"(?<![\w/.-])%s#%d(?!\d)|/%s/issues/%d(?!\d)" % (re.escape(ref), int(number), re.escape(ref), int(number))) if ref else None
@@ -773,6 +778,8 @@ class Pass:
         return " Its run cost %s." % self.o.common.cost_text(c) if c else ""
 
     def end(self, key, b, state, event, **kw):
+        if state == "gone" and b.get("judged"):
+            b.pop("pr", None)   # S28: the judge's guess was no attempt at the bug: its next fix is taken up (unattempted)
         b.update({"state": state, "%s_at" % state: int(self.now)})
         self.ev(key, b, event, **kw)
 
@@ -818,7 +825,7 @@ class Pass:
             return True
         others = [x for k, x in self.bugs.items() if k != key and x.get("target") == b.get("target")]
         twin = any(x.get("number") == b["number"] for x in others)
-        pr = self.gh.fix_pr(tslug, b["number"], b.get("since") or self.now, skip={x.get("pr") for x in others if x.get("pr")},
+        pr = self.gh.fix_pr(tslug, b["number"], b.get("since") or self.now, skip={x.get("pr") for x in others if x.get("pr") and not x.get("judged")},
                             ref=b["slug"] if twin else None)
         if pr is None:
             if twin:
@@ -855,7 +862,7 @@ class Pass:
                 return True
         others = [x for k, x in self.bugs.items() if k != key and x.get("target") == b.get("target")]
         twin = any(x.get("number") == b["number"] for x in others)
-        newer = self.gh.fix_pr(tslug, b["number"], b.get("since") or self.now, skip={x.get("pr") for x in others if x.get("pr")} | {b["pr"]},
+        newer = self.gh.fix_pr(tslug, b["number"], b.get("since") or self.now, skip={x.get("pr") for x in others if x.get("pr") and not x.get("judged")} | {b["pr"]},
                                ref=b["slug"] if twin else None)
         if newer is not None and (newer.get("number") or 0) > b["pr"]:
             old, branch = b["pr"], (newer.get("head") or {}).get("ref")
@@ -882,6 +889,8 @@ class Pass:
 
     def close(self, key, b, tslug):
         """R9: the bug closes on its three facts, each read back; a fact that does not hold leaves it open, said once."""
+        if b.get("judged") and not self.unsaid(key, b):
+            return None
         on = self.gh.holds(tslug, b["landed"], b["base"])
         if on is not True:
             return self.note(key, b, "waiting", why="its landed commit is %s" % (
@@ -912,6 +921,31 @@ class Pass:
                 key, b, "close:%d" % n, "PATCH", "repos/%s/issues/%d" % (b["slug"], b["number"]), {"state": "closed", "state_reason": reason}):
             self.end(key, b, "closed", "closed", run=run.get("html_url"))
         return None
+
+    def unsaid(self, key: str, b: dict) -> bool:
+        """S28: whether judged bug B may go on to its proof: nobody commented on it since the judge's read. A comment ends
+        the entry on the first pass after it, before any proof, with no pull request and at the comment's own time: the
+        fix that follows it is then taken up on any road. A close comment whose close never landed is taken back first."""
+        word, said = self.reworded(b), "close comment:" + self.nth(b, int(b.get("reopened") or 0))
+        if word is None:
+            self.note(key, b, "unread", what="judged comments", why="what was said on it since the judge's read")
+        elif word and (not (b.get("done", {}).get(said) or self.tried(b, said))
+                       or self.comment(key, b, "not closed:" + self.nth(b, 0), "Not closed after all: a comment on this bug came first.")
+                       or self.now - word > WRITE_DAYS * 86400):   # tried once at least, however long the desk was off
+            self.end(key, b, "gone", "gone", why="a comment on it since the judge read it")
+            b["gone_at"] = int(word)
+        return word == 0
+
+    def reworded(self, b: dict) -> Optional[float]:
+        """The time of the newest comment but the desk's own on bug B since `ops judge` read it, 0 for none, None when they
+        do not read. Its fix is a vendor's word, so a later one on the bug outweighs it."""
+        try:
+            cs = self.o.gh_lines("repos/%s/issues/%d/comments?per_page=100" % (b["slug"], b["number"]))
+        except self.o.Refused:
+            return None
+        at = [self.o.epoch(c.get("updated_at") or c.get("created_at")) or self.now for c in cs
+              if not re.search(r"<!-- ops-desk: [^\n]* -->\s*\Z", str(c.get("body") or ""))]
+        return max([t for t in at if t > b["seen"]] or [0])
 
     def ride(self, key, b, tslug):
         """S23: each bug lead B's merged pull request names (`named`, read at its merge) and the starter's marker on the
@@ -944,7 +978,7 @@ class Pass:
             # an entry with no attempt (classify took its label back, `gone` with no take and no pull request) is free
             # to ride, as take_up reads it never tried; one taken, linked, another's rider, closed or failed is not
             why = "not on the lead's riders marker" if ref.casefold() not in listed else \
-                "followed on its own road" if old is not None and unattempted(old) is None and (
+                "followed on its own road" if old is not None and not guess(old) and unattempted(old) is None and (
                     old.get("taken_at") or old.get("pr") or old.get("lead") or old.get("state") in ENDED) else None
             why = why or self.rider_why(b, n)
             if why is None:
@@ -955,6 +989,9 @@ class Pass:
                 continue
             # in place: a candidate the desk labelled (followed, never taken) is that dict in this pass's own list
             r = self.bugs.setdefault(rk, {})
+            if r.get("judged"):
+                r.clear()   # S28: nothing of the judge's guess rides along, ended or giving way; an earlier close may have
+                r["by_pr"] = True   # left its comment on the issue, so this one's is named by its pull request (nth)
             for k in ("done", "tries", "verdict_ts", "gone_at", "why"):
                 r.pop(k, None)
             r.update(slug=b["slug"], number=n, repo=b.get("repo"), target=b.get("target"), lead=key, role=role,
@@ -1054,7 +1091,11 @@ class Pass:
         per = ":%d" % b["pr"] if b.get("relinked") else ""   # a relinked PR's own writes, never the first one's done
         if not b.get("hand"):   # a hand seed's is merged already, no run of the desk's: no label, no cost (`hand`)
             self.act(key, b, "pr label" + per, "POST", "repos/%s/issues/%d/labels" % (tslug, b["pr"]), {"labels": [o.AUTO]})
-        self.comment(key, b, "linked comment" + per, "Its pull request: %s" % b.get("pr_url"))
+        if b.get("judged") and not b.get("done", {}).get("linked comment" + per) and not self.unsaid(key, b):
+            return None   # a comment came before the desk's first word on it: the guess is never announced after that
+        self.comment(key, b, "linked comment" + per, "Its pull request: %s%s" % (b.get("pr_url"), (
+            "\n\nThe weekly judge read this bug beside its file's changes and names commit %s as the fix." % b["judged"][:12])
+            if b.get("judged") else ""))
         if not b.get("hand"):
             self.cost(key, b)
         if not pr.get("merged"):
@@ -1170,9 +1211,10 @@ class Pass:
     def followed(self, rk, pr, merged):
         """True when bug RK is on a road of its own: taken, linked or a rider, or ended after an attempt. One closed, by
         the desk or a person, and followed no more is free again for another pull request PR merged (MERGED) after that
-        close: a second fix of a bug a person reopened (unfit judges it against the reopen). A failed one is not (R11)."""
+        close: a second fix of a bug a person reopened (unfit judges it against the reopen). A failed one is not (R11).
+        One followed on the judge's guess alone is free: an author's own line outranks it."""
         old = self.bugs.get(rk)
-        if old is None or (old.get("state") in ENDED and unattempted(old) is not None):
+        if old is None or guess(old) or (old.get("state") in ENDED and unattempted(old) is not None):
             return False
         if old.get("state") in ("closed", "gone") and old.get("pr") != pr.get("number"):
             return merged <= (old.get("closed_at") or old.get("gone_at") or merged)
@@ -1347,10 +1389,34 @@ def read_json(path):
     return d if isinstance(d, dict) else {}
 
 
+@contextlib.contextmanager
+def lock_held(o: Any) -> Iterator[bool]:
+    """The land lock for one act of classify's, or False where another pass holds it: `ops judge` joins a bug under it."""
+    lock = o.land_lock()
+    try:
+        yield lock is not None
+    finally:
+        if lock is not None:
+            lock.close()
+
+
+def handed(o: Any, key: str) -> dict:
+    """S27: the bug KEY as this file's state has it now, where a merged pull request names it (`Lead:`, `Covers:`, the
+    judge's guess) and its close waits for proof, so a label would start a second run; else {}."""
+    bugs = read_json(state_file(o)).get("bugs")
+    b = bugs.get(key) if isinstance(bugs, dict) else None
+    return b if isinstance(b, dict) and b.get("hand") and b.get("state") not in ENDED else {}
+
+
 def labelled(cst):
     """{key: candidate} of the bugs classify holds as labelled."""
     cand = (cst.get("cand") if isinstance(cst, dict) else None) or {}
     return {k: c for k, c in cand.items() if isinstance(c, dict) and c.get("state") == "labelled"}
+
+
+def guess(b: dict) -> bool:
+    """S28: whether bug B is followed on `ops judge`'s word alone, still open."""
+    return bool(b.get("judged")) and b.get("state") not in ENDED
 
 
 def unattempted(b):
@@ -1385,6 +1451,44 @@ def write_rows(path, rows):
         os.write(fd, "".join(json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n" for r in rows).encode())
     finally:
         os.close(fd)
+
+
+def read_state(o: Any) -> dict:
+    """ops-land.json for another pass than land's own: {} where there is none, o.Refused where it does not read, so a
+    torn file is never written back as an empty one."""
+    path = state_file(o)
+    try:
+        st = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise o.Refused("%s does not read (%s)" % (path, type(e).__name__))
+    if not isinstance(st, dict):
+        raise o.Refused("%s holds no state" % path)
+    return st
+
+
+def write_state(o: Any, st: dict) -> None:
+    path = state_file(o)
+    os.makedirs(path.parent, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(st, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def follow(o: Any, now: float, log: str, logkey: str, n: int, tkey: str, pr: dict, sha: str, seen: Any) -> str:
+    """S28: bug N of logbook LOG joined as `covers` joins one, on `ops judge`'s word that commit SHA of merged pull request
+    PR fixed it, the bug read as it stood at SEEN: "" once joined, else why not. The caller holds the land lock; the next pass closes it on R9's facts."""
+    st, merged, rk = read_state(o), o.epoch(pr.get("merged_at")), "%s#%d" % (logkey, n)
+    bugs = st["bugs"] = {k: b for k, b in (st.get("bugs") or {}).items() if isinstance(b, dict)}
+    p = Pass(o, now, True, bugs)
+    why = "followed on its own road" if guess(bugs.get(rk) or {}) or p.followed(rk, pr, merged) else p.unfit(log, n, tkey, None, merged)
+    if not why:
+        p.join(rk, log, logkey, n, tkey, pr, "the weekly judge names its commit %s" % sha[:12])
+        bugs[rk].update(judged=sha, seen=o.epoch(seen) or now)
+        write_rows(log_file(o), p.events)
+        write_state(o, st)
+    return why
 
 
 def land(o, now=None):
@@ -1427,11 +1531,7 @@ def land(o, now=None):
         o.append_verdicts(p.amends[kept[0]:])
         write_rows(log_file(o), p.events[kept[1]:])
         kept[:] = [len(p.amends), len(p.events)]
-        path = state_file(o)
-        os.makedirs(path.parent, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(st, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        write_state(o, st)
     for key, b in sorted(bugs.items()):
         if b.get("state") in ENDED and now - (b.get("closed_at") or b.get("failed_at") or b.get("gone_at") or now) > LAND_KEEP_DAYS * 86400:
             bugs.pop(key)
@@ -1526,5 +1626,6 @@ def cmd_arm(o, a):
                               sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, p)
     print("ops arm: %s (%s)" % ("off: the desk labels, comments and closes nothing" if a.off
-                                 else "armed: the desk labels takeable bugs, links and closes their fixes", p))
+                                 else "armed: the desk labels takeable bugs, links and closes their fixes, sends bugs whose file "
+                                 "changed to a vendor to read, and closes one whose code is gone", p))
     return 0

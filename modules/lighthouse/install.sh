@@ -14,6 +14,8 @@
 #                environment, its own job (`<label>.ingest`).
 #                And the overflow tick (runner-overflow): `ops overflow` every minute, the same host rule
 #                and environment, `<label>.overflow`.
+#                And the weekly judge (issue-loop S28): `ops judge` every hour, a share of its week's reads each,
+#                `<label>.judge`; it reads nothing until `ops arm`, nor where no vendor's arm can be fenced.
 #   --remove     unload the agents and delete their plists
 #   --vendor     the same guards and global rules in Codex's and Antigravity's own sockets: bin/vendor-hooks
 #                apply, which names the main checkout's modules (vendor-hooks, 2026-10-29); --check reports them
@@ -45,6 +47,7 @@ uid=$(id -u)
 plist="$la/$label.plist"
 iplist="$la/$label.ingest.plist"
 oplist="$la/$label.overflow.plist"
+jplist="$la/$label.judge.plist"
 
 case "${1:-}" in
   --check)
@@ -64,7 +67,7 @@ for t in ("fork_claude_session.py", "worktree_allow.py", "tend", "sync.py", "rc-
           "knowledge-commit", "usage-report", "headroom", "dispatch", "dispatch-queue"):
     print("%-9s %s" % ("peer" if common.tool(t) else "--", t + ("" if common.tool(t) else " not installed: its verb says so")))
 PY
-    for j in "$label|$plist|15|ops job" "$label.ingest|$iplist|10|ingest" "$label.overflow|$oplist|1|overflow"; do
+    for j in "$label|$plist|15|ops job" "$label.ingest|$iplist|10|ingest" "$label.overflow|$oplist|1|overflow" "$label.judge|$jplist|60|judge"; do
       l=${j%%|*}; r=${j#*|}; p=${r%%|*}; r=${r#*|}; m=${r%%|*}; n=${r#*|}
       if [ -n "$lc" ] && "$lc" print "gui/$uid/$l" >/dev/null 2>&1; then
         echo "$n:  loaded ($l, every $m min)"
@@ -97,6 +100,8 @@ PY
       || { echo "lighthouse: not scheduling the desk's intake — $job/bin/ops has no ingest verb" >&2; exit 1; }
     python3 "$job/bin/ops" overflow --help >/dev/null 2>&1 \
       || { echo "lighthouse: not scheduling the overflow tick — $job/bin/ops has no overflow verb" >&2; exit 1; }
+    python3 "$job/bin/ops" judge --help >/dev/null 2>&1 \
+      || { echo "lighthouse: not scheduling the weekly judge — $job/bin/ops has no judge verb" >&2; exit 1; }
     [ -n "$lc" ] || { echo "lighthouse: not scheduling the desk's jobs — no systemd-launchctl here to load them (the wharf-runs module)" >&2; exit 1; }
     mkdir -p "$la"
     write_plist() {
@@ -123,32 +128,37 @@ PY
     write_plist "$label" "$plist" sample 900
     write_plist "$label.ingest" "$iplist" ingest 600
     write_plist "$label.overflow" "$oplist" overflow 60
+    write_plist "$label.judge" "$jplist" judge 3600
     # each job loads on its own: a sampler that will not bootstrap never leaves the intake unloaded (set -e)
     failed=""
     if load "$label" "$plist"; then echo "lighthouse: scheduled $label (ops sample every 15 min) — $plist"
     else failed="$label"; fi
-    # a running intake is left as it is loaded: a reload would cut a classify pass it has paid for, before its verdicts are written
-    rc=0; now=$("$lc" print "gui/$uid/$label.ingest" 2>&1) || rc=$?
-    case "$rc:$now" in
-      0:*"state = running"*) run=yes ;;
-      0:*|*"Could not find service"*) run="" ;;
-      *) run=unread ;;
-    esac
-    if [ "$run" = yes ]; then echo "lighthouse: $label.ingest is running now, so left as it is loaded; run this again once it ends"
-    elif [ "$run" = unread ]; then
-      echo "lighthouse: $label.ingest left as it is: whether it runs now did not read (exit $rc: $(printf '%s\n' "$now" | tail -n 1))" >&2
-      failed="${failed:+$failed and }$label.ingest"
-    elif load "$label.ingest" "$iplist"; then echo "lighthouse: scheduled $label.ingest (ops ingest every 10 min) — $iplist"
-    else failed="${failed:+$failed and }$label.ingest"; fi
+    # a running intake or judge is left as it is loaded: a reload would cut a pass it has paid a model for, before its
+    # verdicts are written
+    for j in "ingest|$iplist|10 min" "judge|$jplist|hour"; do
+      v=${j%%|*}; r=${j#*|}; p=${r%%|*}; m=${r#*|}
+      rc=0; now=$("$lc" print "gui/$uid/$label.$v" 2>&1) || rc=$?
+      case "$rc:$now" in
+        0:*"state = running"*) run=yes ;;
+        0:*|*"Could not find service"*) run="" ;;
+        *) run=unread ;;
+      esac
+      if [ "$run" = yes ]; then echo "lighthouse: $label.$v is running now, so left as it is loaded; run this again once it ends"
+      elif [ "$run" = unread ]; then
+        echo "lighthouse: $label.$v left as it is: whether it runs now did not read (exit $rc: $(printf '%s\n' "$now" | tail -n 1))" >&2
+        failed="${failed:+$failed and }$label.$v"
+      elif load "$label.$v" "$p"; then echo "lighthouse: scheduled $label.$v (ops $v every $m) — $p"
+      else failed="${failed:+$failed and }$label.$v"; fi
+    done
     if load "$label.overflow" "$oplist"; then echo "lighthouse: scheduled $label.overflow (ops overflow every minute) — $oplist"
     else failed="${failed:+$failed and }$label.overflow"; fi
     [ -z "$failed" ] || { echo "lighthouse: $(basename "$lc") did not load $failed (install.sh --check says which runs)" >&2; exit 1; }
     ;;
   --remove)
     [ -n "$lc" ] || { echo "lighthouse: nothing removed — no systemd-launchctl here to unload the jobs (the wharf-runs module)" >&2; exit 1; }
-    for l in "$label" "$label.ingest" "$label.overflow"; do "$lc" bootout "gui/$uid/$l" 2>/dev/null || true; done
-    rm -f "$plist" "$iplist" "$oplist"
-    echo "lighthouse: removed $label, $label.ingest and $label.overflow"
+    for l in "$label" "$label.ingest" "$label.overflow" "$label.judge"; do "$lc" bootout "gui/$uid/$l" 2>/dev/null || true; done
+    rm -f "$plist" "$iplist" "$oplist" "$jplist"
+    echo "lighthouse: removed $label, $label.ingest, $label.overflow and $label.judge"
     ;;
   "") echo "lighthouse: nothing to install outside the plugin; for cc, add to the shell's rc file: . '$here/shell/cc.zsh'; --schedule adds the desk's sampler and intake on the ops host; --vendor wires the guards into Codex and Antigravity" ;;
   *) echo "usage: install.sh [--check | --schedule | --remove | --vendor]" >&2; exit 2 ;;

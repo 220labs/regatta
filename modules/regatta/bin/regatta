@@ -299,7 +299,8 @@ ROLE_JOBS = {"night": {"aurora": [("weekly-run", "aurora")], "sextant": [("weekl
              "intake": {"ideas intake": [("sextant-host",), ("sparks-launcher",)]},
              "rc": {"rc-reap": [("rc-hosts", "--reap")]},
              "desk": {"ops sample": [("ops", "sample")], "ops ingest": [("ops", "ingest")],
-                      "ops overflow": [("ops", "overflow")], "backlog": [("helm", "backlog", "start")]},
+                      "ops overflow": [("ops", "overflow")], "ops judge": [("ops", "judge")],
+                      "backlog": [("helm", "backlog", "start")]},
              "publish": {"helloworld nightly": [("helloworld", "nightly")]}}
 
 

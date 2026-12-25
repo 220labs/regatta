@@ -1807,6 +1807,7 @@ out=$(RL publish --check); check "$?:$(echo "$out" | grep -c -- '--    helloworl
 job idle.pub /opt/x/helloworld nightly; RL publish --check > /dev/null; check "$?" 1 "  a plist launchd does not hold is no job"
 job held.pub /opt/x/launcher /opt/x/helloworld nightly; out=$(RL publish --check); check "$?:$(echo "$out" | grep -c 'ok    helloworld nightly: held.pub')" "0:1" "  loaded, behind a launcher, under any label: exit 0"
 out=$(RL desk --check); check "$?:$(echo "$out" | grep -c '^  ..    ops sample: not loaded here')" "0:1" "  a standby with none: a note, exit 0"
+check "$(echo "$out" | grep -c '^  ..    ops judge: not loaded here')" 1 "  the weekly judge's job among the desk's (issue-loop S28)"
 RL intake --check > /dev/null; check "$?" 1 "  a line that does not read: exit 1"
 roles "{\"night\": [\"$H\"]}"; mkdir -p "$WH/wharf-runs"; printf '%s:aurora\n%s:sextant\n' "$H" "$H" > "$WH/wharf-runs/clock-jobs"
 RL night --check > /dev/null; check "$?" 1 "  the night's sessions declared to the clock on this host, tidy's own job missing: exit 1"

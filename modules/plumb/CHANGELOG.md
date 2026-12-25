@@ -21,6 +21,7 @@
   (`lib/step_report.py`): each line's owner by its store, repo and spawn marker, a line whose owner is unknown, ambiguous
   or disputed counted and left out, a confidential scope's lines read by its own name alone. It prints counts only, for
   now; the measures follow in S21 to S27. An absent, torn or malformed registry is refused (`tests/step-report.sh`).
+- The day report reads `ops judge`'s close of a bug whose code is gone as a closer's, not as nobody's (issue-loop S28).
 - `trim report` says under its Scorecard how many drawn arms that did not start their build were drawn again, by cause and
   by arms (wharf-runs' `dispatch-queue rotation redraws --cached`, this host's last fetch; queue-root-cause S37), since
   those assignments are not random.

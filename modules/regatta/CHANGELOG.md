@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `settings/models.json`: `lighthouse.judge.codex` and `lighthouse.judge.antigravity`, the two vendors `ops judge` has read a
+  bug whose file changed since it was filed (issue-loop S28). `regatta role desk --check` knows its job.
 - The suites of `jev`, `gate`, `cost` and `secrets` move in from the layer (`tests/<name>.sh`), each on a config dir of its
   own; `tests/check.sh` runs the four side by side (coding-scope S5).
 - `common.repo_name_guard()` withholds every name while a guard list (`regatta/guarded`, the registry's `guarded`) holds

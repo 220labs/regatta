@@ -25,6 +25,19 @@
 - The overlay installer wires comms' `contacts_scope.py` where the regatta checkout holds it, the overlay's own otherwise, and
   the next `--hooks` moves an entry from one to the other. `tests/overlay.sh` judges the overlay's real model table and its
   organization profiles through the modules that read them (coding-scope S5).
+- `ops judge` (issue-loop S28): an open logbook bug whose `Where:` file changed on main since it was filed is read
+  once by a vendor, Codex through council's arm, else Antigravity, with its text, the machine account's and the
+  owner's comments and those changes. Only a commit after the last comment on the bug counts, whoever wrote it. A
+  `fixed` that cites one of those commits, held by a merged pull request that has no `Left:` line for the bug, joins
+  the bugs `ops land` follows, which closes it on the same proof unless someone commented on the bug meanwhile, and lets a merged pull request that names
+  the bug itself take its place; a `gone`
+  closes as not planned only when main held a symbol the bug names as it was filed and still at the last comment, and
+  no file under `modules/` holds any it names now; any other answer keeps the bug, and so does a word on the issue
+  since the read. A change too long for its share of the prompt is cut short, and no `fixed` may cite that commit. A bug
+  whose file the secrets guard closes goes to no vendor. A verdict that cannot be acted on is tried again for a week, never asked again meanwhile. At most
+  `lighthouse/judge-max` (new, 100) reads a week, by the desk's own hourly job, once `ops arm` armed the desk. No arm
+  starts off macOS, so a desk on Linux reads nothing and says so. `ops judge --dry-run` lists the bugs due anywhere.
+  `install.sh --schedule` loads the job: run it again on the desk's host.
 - `secrets_guard`, `scratch_allow` and `vendor_hook` judge a path near the NAS root (`lighthouse/nas`) by the core's walk,
   so every spelling that leads there is one: the key's, a link above the root, a link elsewhere into it, a link and a `..`.
   Before, all but the key's own was looked up on the share, by a guard with a 5 s budget and an adapter with none, and a

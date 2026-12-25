@@ -229,7 +229,7 @@ desk() { printf '{"repos": {}, "scopes": {}, "roles": {"desk": %s}}\n' "$1" > "$
 desk "[\"$HOSTNAME_\"]"; check "$(smp is-host > /dev/null 2>&1; echo $?)" "0" "the registry's role desk names this host and lighthouse/ops-host another: the line wins"
 echo "$HOSTNAME_" > "$(cfg_own lighthouse/ops-host)"
 desk "[\"other-host\", \"$HOSTNAME_\"]"; check "$(smp is-host > /dev/null 2>&1; echo $?)" "6" "a standby of the role: is-host 6, though the key names it"
-for v in sample ingest overflow; do
+for v in sample ingest overflow judge; do
   smp $v > "$T/out" 2>&1; check "$? $(wc -l < "$T/out" | tr -d ' ') $(grep -c "role desk runs on other-host" "$T/out")" "0 1 1" "…ops $v there: one skip line, exit 0"
 done
 check "$(test -e "$T/logs/ops.jsonl" && echo there || echo absent)" "absent" "…no row written"
@@ -2769,28 +2769,30 @@ check "$(python3 -c 'import plistlib,sys; p=plistlib.load(open(sys.argv[1],"rb")
   "True ingest 600 1 True 1" "the intake beside it (S4): ops ingest every 600 s, LIGHTHOUSE_DESK=1, its own log, loaded"
 check "$(python3 -c 'import plistlib,sys; p=plistlib.load(open(sys.argv[1],"rb")); a=p["ProgramArguments"]; print(a[-2].endswith("modules/lighthouse/bin/ops"), a[-1], p["StartInterval"], p["EnvironmentVariables"]["LIGHTHOUSE_DESK"], p["StandardOutPath"].endswith("ops-overflow.log"))' "$LA/test.ops.overflow.plist") $(grep -c "bootstrap gui/$(id -u) $LA/test.ops.overflow.plist" "$T/lc.calls")" \
   "True overflow 60 1 True 1" "the overflow tick beside them: ops overflow every 60 s, LIGHTHOUSE_DESK=1, its own log, loaded"
+check "$(python3 -c 'import plistlib,sys; p=plistlib.load(open(sys.argv[1],"rb")); a=p["ProgramArguments"]; print(a[-2].endswith("modules/lighthouse/bin/ops"), a[-1], p["StartInterval"], p["EnvironmentVariables"]["LIGHTHOUSE_DESK"], p["StandardOutPath"].endswith("ops-judge.log"))' "$LA/test.ops.judge.plist") $(grep -c "bootstrap gui/$(id -u) $LA/test.ops.judge.plist" "$T/lc.calls")" \
+  "True judge 3600 1 True 1" "the weekly judge (issue-loop S28): ops judge every hour, LIGHTHOUSE_DESK=1, its own log, loaded"
 cp "$T/repos.json" "$T/repos.keep-roles"; echo other-host > "$(cfg_own lighthouse/ops-host)"; sched --remove > /dev/null 2>&1
 printf '{"repos": {}, "roles": {"desk": ["other-host", "%s"]}}\n' "$HOSTNAME_" > "$T/repos.json"
 LIGHTHOUSE_UNAME=Darwin sched --schedule > "$T/out" 2>&1; check "$? $(test -e "$LA/test.ops.plist" && echo there || echo absent)" "0 there" "a standby of the role desk: loaded too, its starts tell them apart"
 cp "$T/repos.keep-roles" "$T/repos.json"; echo "$HOSTNAME_" > "$(cfg_own lighthouse/ops-host)"
-sched --remove > /dev/null 2>&1; check "$(test -e "$LA/test.ops.plist" && echo there || echo absent) $(test -e "$LA/test.ops.ingest.plist" && echo there || echo absent) $(test -e "$LA/test.ops.overflow.plist" && echo there || echo absent)" "absent absent absent" "--remove: every plist gone"
+sched --remove > /dev/null 2>&1; check "$(test -e "$LA/test.ops.plist" && echo there || echo absent) $(test -e "$LA/test.ops.ingest.plist" && echo there || echo absent) $(test -e "$LA/test.ops.overflow.plist" && echo there || echo absent) $(test -e "$LA/test.ops.judge.plist" && echo there || echo absent)" "absent absent absent absent" "--remove: every plist gone"
 # off a Mac (a yard node): the same plists, loaded by wharf-runs' systemd-launchctl beside the module, here a stand-in
 mkdir -p "$T/modules/wharf-runs/bin"; printf '#!/bin/sh\necho "$*" >> "%s"\n[ "$1" != bootstrap ] || ! [ -e "%s" ]\n' "$T/sl.calls" "$T/sl.fails" > "$T/modules/wharf-runs/bin/systemd-launchctl"
 chmod +x "$T/modules/wharf-runs/bin/systemd-launchctl"; : > "$T/lc.calls"
 lsched() { env -u LIGHTHOUSE_LAUNCHCTL LIGHTHOUSE_UNAME=Linux LIGHTHOUSE_LAUNCH_DIR="$LA" LIGHTHOUSE_LABEL=test.ops PATH="$T:$PATH" sh "$IN" "$@"; }
-lsched --schedule > "$T/out" 2>&1; check "$? $(ls "$LA" | LC_ALL=C sort | tr '\n' ' ')" "0 test.ops.ingest.plist test.ops.overflow.plist test.ops.plist " "Linux: the three jobs' plists written"
-check "$(grep -c "^bootstrap gui/$(id -u) $LA/test.ops" "$T/sl.calls") $(wc -c < "$T/lc.calls" | tr -d ' ')" "3 0" "…each loaded by systemd-launchctl, launchctl never called"
+lsched --schedule > "$T/out" 2>&1; check "$? $(ls "$LA" | LC_ALL=C sort | tr '\n' ' ')" "0 test.ops.ingest.plist test.ops.judge.plist test.ops.overflow.plist test.ops.plist " "Linux: the four jobs' plists written"
+check "$(grep -c "^bootstrap gui/$(id -u) $LA/test.ops" "$T/sl.calls") $(wc -c < "$T/lc.calls" | tr -d ' ')" "4 0" "…each loaded by systemd-launchctl, launchctl never called"
 grep -q ':/snap/bin:' "$LA/test.ops.overflow.plist"; check "$?" "0" "…the tick's PATH holds a node's snaps, where its gcloud may be"
-lsched --check > "$T/out" 2>&1; check "$(grep -c 'loaded (test.ops' "$T/out")" "3" "…and --check asks it: loaded"
+lsched --check > "$T/out" 2>&1; check "$(grep -c 'loaded (test.ops' "$T/out")" "4" "…and --check asks it: loaded"
 : > "$T/sl.fails"; lsched --schedule > "$T/out" 2>&1; check "$?" "1" "…a user manager that takes none: refused"
-grep -q "systemd-launchctl did not load test.ops and test.ops.ingest and test.ops.overflow" "$T/out"; check "$?" "0" "…naming each"; rm "$T/sl.fails"
+grep -q "systemd-launchctl did not load test.ops and test.ops.ingest and test.ops.judge and test.ops.overflow" "$T/out"; check "$?" "0" "…naming each"; rm "$T/sl.fails"
 cp "$T/modules/wharf-runs/bin/systemd-launchctl" "$T/sl.keep"
 for w in 'printf "\tstate = running\n"' '{ echo "systemctl did not answer" >&2; exit 113; }'; do
   printf '#!/bin/sh\necho "$*" >> "%s"\n[ "$1" != print ] || %s\n' "$T/sl.calls" "$w" > "$T/modules/wharf-runs/bin/systemd-launchctl"; : > "$T/sl.calls"
-  lsched --schedule > "$T/out" 2>&1; echo "$? $(grep -c '^boot.*ingest' "$T/sl.calls") $(grep -c '^bootstrap' "$T/sl.calls") $(grep -c 'ingest is running now\|ingest left as it is: whether it runs now did not read' "$T/out")"
-done > "$T/two"; check "$(tr '\n' '|' < "$T/two")" "0 0 2 1|1 0 2 1|" "…an intake running now, or not read, is neither unloaded nor loaded again; the other two are"
+  lsched --schedule > "$T/out" 2>&1; echo "$? $(grep -c '^boot.*\(ingest\|judge\)' "$T/sl.calls") $(grep -c '^bootstrap' "$T/sl.calls") $(grep -c 'is running now\|left as it is: whether it runs now did not read' "$T/out")"
+done > "$T/two"; check "$(tr '\n' '|' < "$T/two")" "0 0 2 2|1 0 2 2|" "…an intake or a judge running now, or not read, is neither unloaded nor loaded again; the other two are"
 cp "$T/sl.keep" "$T/modules/wharf-runs/bin/systemd-launchctl"
-: > "$T/sl.calls"; lsched --remove > "$T/out" 2>&1; check "$? $(ls "$LA" | wc -l | tr -d ' ') $(grep -c '^bootout' "$T/sl.calls")" "0 0 3" "…--remove unloads the three and deletes their plists"
+: > "$T/sl.calls"; lsched --remove > "$T/out" 2>&1; check "$? $(ls "$LA" | wc -l | tr -d ' ') $(grep -c '^bootout' "$T/sl.calls")" "0 0 4" "…--remove unloads the four and deletes their plists"
 echo other-host > "$(cfg_own lighthouse/ops-host)"; : > "$T/sl.calls"
 lsched --schedule > "$T/out" 2>&1; check "$? $(ls "$LA" | wc -l | tr -d ' ') $(wc -c < "$T/sl.calls" | tr -d ' ')" "1 0 0" "…and the host rule holds there: refused, nothing written or loaded"
 echo "$HOSTNAME_" > "$(cfg_own lighthouse/ops-host)"

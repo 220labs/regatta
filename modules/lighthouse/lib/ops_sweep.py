@@ -52,11 +52,11 @@ KINDS = ("queue", "step", "landing", "breaker")
 MARK = "<!-- ops-sweep: %s -->"
 
 
-def read_cap(o: Any) -> int:
-    words, why = o.common.config_read(CAP_KEY)
-    value = " ".join(words) if words else str(CAP_DEFAULT)
+def read_cap(o: Any, key: str = CAP_KEY, default: int = CAP_DEFAULT) -> int:
+    words, why = o.common.config_read(key)
+    value = " ".join(words) if words else str(default)
     if why or not re.fullmatch(r"[0-9]{1,6}", value):
-        raise o.Refused("%s does not read as a whole number" % CAP_KEY)
+        raise o.Refused("%s does not read as a whole number" % key)
     return int(value)
 
 

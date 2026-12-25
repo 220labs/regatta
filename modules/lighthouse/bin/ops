@@ -37,6 +37,8 @@ issue loop's S7, docs/issue-loop-2026-11-21.md, the desk judges and closes: take
     ops prs [--dry-run] [--round URL]  the pull-request round, after land in the ingest job (lib/ops_prs.py's header)
     ops sweep [--dry-run] [--limit]  a stalled or parked job's logbook issue closed on its own fresh reading, after land
                                      in the ingest job, once armed; --dry-run anywhere (lib/ops_sweep.py's header)
+    ops judge [--dry-run] [--limit]  an open bug whose own file changed on main since it was filed, read once by a vendor,
+                                     hourly, once armed; --dry-run anywhere (lib/ops_judge.py's header)
     ops arm [--off|--check]          arm the desk's writes (S7): the owner's word, on the ops host, refused to an
                                      unattended caller and to the desk's own job; --off takes it back, from anyone
                                      there; --check exit 0 armed, 3 not; on another host each refuses (exit 2)
@@ -199,6 +201,7 @@ import burst_live  # noqa: E402
 import desk_gate as desk_gate_lib  # noqa: E402  (whether this host is the desk's)
 import issue_classes  # noqa: E402
 import ops_intake  # noqa: E402  (extra sources, poll order, `ops intake --check`, lib/ops_intake.py)
+import ops_judge  # noqa: E402  (S28's vendor read of a bug whose file moved, lib/ops_judge.py)
 import ops_land  # noqa: E402  (S7's land pass, lib/ops_land.py)
 import ops_prs  # noqa: E402  (the desk's pull-request round, lib/ops_prs.py; docs/pr-desk-2026-12-14.md)
 import ops_s13  # noqa: E402  (S13's closers, outcomes and recurrence)
@@ -2485,8 +2488,9 @@ def gh_write(method, path, body):
     except OSError as e:
         raise Refused("gh did not start (%s)" % (e.strerror or type(e).__name__))
     if cp.returncode:
-        last = (cp.stderr or "").strip().splitlines()[-1:]
-        raise Refused("gh exited %d%s" % (cp.returncode, (": " + last[0][:200]) if last else ""))
+        import re
+        last, m = (cp.stderr or "").strip().splitlines()[-1:], re.search(r"\(HTTP (\d{3})\)", cp.stderr or "")
+        raise Refused("gh exited %d%s" % (cp.returncode, (": " + last[0][:200]) if last else ""), status=int(m.group(1)) if m else None)
     try:
         return json.loads(cp.stdout) if cp.stdout.strip() else None
     except ValueError:
@@ -2618,9 +2622,6 @@ def classify(now=None):
     lb, le = lst.get("bugs"), lst.get("ended")
     settled = {k for k, b in (lb if isinstance(lb, dict) else {}).items() if isinstance(b, dict) and (b.get("pr") or b.get("state") in ops_land.ENDED)}
     settled |= set(le if isinstance(le, (dict, list)) else ())
-    # S27: a merged pull request names it (`Lead:`, `Covers:`) and its close waits for proof: a label would start a second run
-    fixed = {k for k, b in (lb if isinstance(lb, dict) else {}).items()
-             if isinstance(b, dict) and b.get("hand") and b.get("state") not in ops_land.ENDED}
     ctx["labelled"] = {k for k, c in cand.items() if c.get("state") == "labelled" and k not in settled}
 
     def verdict(key, r, **kw):
@@ -2632,10 +2633,10 @@ def classify(now=None):
         done[key] = [r.get("body_sha"), r.get("label")]
         queue.pop(key, None)
 
-    def take(key, v, f, r):
+    def take(key, v, f, r, held):
         """S7's two passes. Rung 1 refused by no cap but a room cap (the counts, the week) is a candidate: pass 1, or,
         a day after the candidate's verdict at the same body, pass 2, the confirmation, takeable when `would` is lay,
-        and then labelled ops:takeable when armed — once. Unarmed, a write that failed or no room: this verdict starts
+        and then labelled ops:takeable when armed — once. Unarmed, no land lock HELD, a write that failed or no room: this verdict starts
         the next pair. Anything else drops the candidate, and takes back a label the desk may have put (armed)."""
         refused = {k for k, x in (v.get("caps") or {}).items() if x != "ok"}
         low = {x.lower() for x in f["labels"]}
@@ -2661,8 +2662,10 @@ def classify(now=None):
             v["labelled_before"] = True
             cand[key] = dict(entry, state="labelled", ts=v["ts"], by=(cand.get(key) or {}).get("by"))
             return
-        if key in fixed:
+        if handed := ops_land.handed(OPS, key):   # asked now: `ops judge` may hand one over during the gate's calls (S28)
             cand.pop(key, None)
+            if handed.get("judged"):   # S28: a comment may end that guess, the bug still open: a candidate again, a day on
+                cand[key], v["pass"] = dict(entry, ts=v["ts"], sha=f["sha"]), 1
             return
         c = cand.get(key)
         # the same body: the one fetched and judged now, never the queued row's (an edit the intake missed)
@@ -2670,7 +2673,7 @@ def classify(now=None):
             v["pass"] = 2
             if v["would"] == "lay":
                 v["takeable"] = True
-                if arm:
+                if arm and held:
                     try:
                         gh_write("POST", "repos/%s/issues/%d/labels" % (f["slug"], r["number"]), {"labels": [TAKEABLE]})
                         v["laid"] = True
@@ -2812,7 +2815,8 @@ def classify(now=None):
                         held=f["held"], target=f["target"])
             v["caps"] = judge_caps(cfg, rung, v, f, ctx)
             v["would"] = would_of(rung, v["caps"], f)
-            take(key, v, f, r)
+            with ops_land.lock_held(OPS) as held:   # no hand-over between the look and the label
+                take(key, v, f, r, held)
             rows.append(v)
             if v.get("laid"):
                 ctx["day"].append(v)   # this pass's labels count against the day's caps too
@@ -2977,6 +2981,7 @@ def main(argv):
     o.add_argument("--dry-run", action="store_true")
     ops_prs.add_parser(sub)
     ops_sweep.add_parser(sub)
+    ops_judge.add_parser(sub)
     k = sub.add_parser("pick")
     k.add_argument("--apply", action="store_true")
     k.add_argument("repo", nargs="*")
@@ -2985,7 +2990,7 @@ def main(argv):
             "is-host": cmd_is_host, "ingest": cmd_ingest, "intake": cmd_intake, "classify": cmd_classify,
             "digest": lambda a: ops_s13.cmd_digest(OPS, a), "overflow": cmd_overflow, "land": cmd_land,
             "arm": lambda a: ops_land.cmd_arm(OPS, a), "prs": lambda a: ops_prs.cmd_prs(OPS, a),
-            "sweep": lambda a: ops_sweep.cmd(OPS, a)}[a.verb](a)
+            "sweep": lambda a: ops_sweep.cmd(OPS, a), "judge": lambda a: ops_judge.cmd(OPS, a)}[a.verb](a)
     return burst_live.after_overflow(OPS, a, rc) if a.verb == "overflow" else rc
 
 
