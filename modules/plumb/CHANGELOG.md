@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `trim judge` and `trim advise` now blame a thinly read new cohort's escapes floor only when it is also worse than its
+  reference — the old cohort, else the four-week baseline (overhead-roi S14, D6-A). A crossed floor at or below its
+  reference blames nothing, and a loosening with no readable reference reads `thin`, without masking a failing
+  sub-`min-n` `landing-s1` rail, which still waits out the rework tail. A new cohort with no landing read stands on its
+  own floor, the weeks' Traps alone, against a reference read per landing, and on the weeks' whole rate against another
+  week rate; only that last comparison, its own floor not over the rail, can show a tightening improved its rail.
 - `hooks/attention.py` gains the `gate` channel (`GATE_KINDS`: `manager`, `deliverable:sent`, `deliverable:doc`,
   `deliverable:keel line`) for `StopGate` events from keel's Stop hook. `bin/interruptions` counts only those four
   labels on a row of their own, outside the total like `relay` (`repeat` already counts the block), ignores unknown
@@ -260,9 +266,9 @@
   week (its Traps may be recorded on either side of the change). A judge revert R14 holds through the list's own window
   (read from the entry's own age where its hosts carry no `days`, the file-default road) waits and holds the
   loosenings, as a printed revert does; a night's landings past its time are not judged.
-  A new cohort with fewer than min-n landings stamped per landing, none included, reads its floor rate (unread landings
+  A new cohort with fewer than min-n landings stamped per landing reads its floor rate (unread landings
   as zero escapes)
-  and is blamed when that crosses the rail, whatever the old cohort or the baseline reads, as before (fails closed); the
+  and is blamed only as overhead-roi S14's entry says; the
   old cohort and the baseline never take it, and a floor below the old cohort never reads as a tightening that
   improved its rail. In `trim judge`, an escapes rail with no
   cohort to compare masks no other rail (a landing-s1 revert still fires) and only keeps a loosening from `held`.
