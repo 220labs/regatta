@@ -137,6 +137,9 @@ interface"). The doc stays the source; GitHub and the page are the other ways in
   page is a copy of the commit it was deployed from: the take-in's commit redeploys it once it is on
   GitHub (else the session's next push does). Off a `claude/*` branch, or where the tool cannot tell
   the owner, the take-in is written, not committed, and the output says why.
+- **An Approve is a record: start nothing for it.** The page's Approve writes `approved <date>` on the doc's Status
+  line; the wait's `next:` line says so, or gives the refusal to tell the owner. The doc lands as any does, and a session asked for the
+  build then runs `dispatch --ship`. The rule below is for answers.
 - **After Save, go on — no prompt needed** (the owner's D6–D7, docs/subagent-cache-2026-10-04.md).
   Apply the answers (an architect's doc: agents/architect.md's revision rule), then take the next
   stage. Where the next stage is a Course doc's build (its Action plan has open steps), queue the whole
@@ -182,18 +185,19 @@ subcommand (below), so a title containing "open" is filtered as `/keel list open
 
 ## `/keel open` — what is still open
 
-`python3 <bin>/keel open [--json]` (2026-10-10; no git, about a second): one list
+`python3 <bin>/keel open [--json]` (2026-10-10; about a second, and git is asked only for a plan that reads as approved): one list
 across every repo up to four levels under `~/projects` — open **post-mortems** first (a
 `docs/*.md` named or headed post-mortem, open until its `Status:` line says `resolved`; a resolved
 one still outside `docs/record/` is listed as "not archived"), then docs with **unanswered
 D-items** (or a D-list that does not parse, e.g. a duplicate id: `unparseable — …`), then any doc
-with `Status: open — …` in its first 15 lines. `docs/record/` is the archive and is skipped. Show the rows as printed (kind, repo, title, what is open, path) and ask which to pick up.
+with `Status: open — …` in its first 15 lines, then each **approved plan** main holds with no step begun, with
+its `dispatch --ship` command. `docs/record/` is the archive and is skipped. Show the rows as printed (kind, repo, title, what is open, path) and ask which to pick up.
 
 The Status convention: a post-mortem's first lines carry `Status: open — <what remains, who owes
 it>`. When every item is done and verified it becomes `Status: resolved <yyyy-mm-dd> — <how
 verified>`, and the file is `git mv`'d to `docs/record/` in the same commit. Any design doc may use
 `Status: open — …` to be tracked the same way. The session start prints
-`📂 Open: N post-mortems, M decision docs, K open docs — /keel open` when anything is open
+`📂 Open: N post-mortems, M decision docs, K open docs, J approved plans — /keel open` when anything is open
 (hooks/bulletin.py).
 
 ## `/keel <doc>` — the line, checked

@@ -15,6 +15,10 @@ keel_git_config() {  # <dir>: no caller's Git discovery, config, identity or tem
   export GIT_CONFIG_GLOBAL="$d/config" GIT_CONFIG_NOSYSTEM=1 GIT_TEMPLATE_DIR="$d/template"
 }
 
+keel_midday() {  # a fixed TZ in which it is now 12:xx, so no suite's day changes under it (config_fixture.sh's pin_midday)
+  TZ="MIDDAY$(printf '%+d' $((10#$(date -u +%H) - 12)))"; export TZ
+}
+
 keel_config() {  # <dir>
   local src="${REGATTA_CONFIG:-"$HOME"/.config/regatta}" d="$1"
   mkdir -p "$d/regatta" "$d/atlas"

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `keel sheep pull` takes in a page's Approve: a Save with `approve: true`, the seal of the text its page drew (its SHA-256,
+  now in the page's data) and no words. It counts only from a viewer `keel/owner-viewers` lists, where the pull takes
+  nothing else in, the doc's text is the one the page drew and the doc is approvable. The pull then writes
+  `approved <date>` on the Status line, which every stamp and merge keeps, and a line under Open feedback. Nothing starts.
+  A refusal is one sentence on the page's receipt, and the pull redraws the page, though the doc asks nothing. Where main
+  holds the doc, or origin let its branch go, nothing is written, pushed or redrawn. Where origin cannot be read, the
+  Approve stays in the pin. Each verdict is a row in the lookout's log. A page's words that spell a Status line are
+  written as a quote, or indented in an answer. `keel open` lists each approved plan on main with no step begun. No page shows the button yet
+  (keel-approve-split S1).
+
 - A prompt that holds picks and nothing else (`D1: B / D2: A`, a bullet each, `D2 B, as recommended`) gets a note before the
   reply (`hooks/doc_answers.py`): the picks, helm's `ask answer` that records one, and to say they are taken. It names no doc
   and grants nothing, since a prompt hook cannot tell who typed. Silent in an unattended run, on a launcher's brief or

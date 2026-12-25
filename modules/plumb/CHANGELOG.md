@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `knowledge-numbers` G6 leaves out `keel open`'s approved plans: a plan ready to build is no open doc (keel-approve-split S1).
 - `landing-report` gives G3 the evidence GitHub states directly (landing-conflicts S10): every force-push event of a landed PR,
   once, with whether the head it replaced was green (each required context with one whole attempt that succeeded in a second
   before the push) and, with `--repo`, whether the patch changed. `at_least` is the unchanged ones over every landing, a lower

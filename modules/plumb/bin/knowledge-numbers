@@ -245,6 +245,7 @@ def course_goals(now, root=None, projects=None):
         rows = keel_json("open", "--root", str(projects), "--json")
         if rows is None:
             raise NotMeasured("`keel open --json` printed nothing")
+        rows = [r for r in rows if r.get("kind") != "approved"]   # a plan ready to build is no open doc
         old = sum(1 for r in rows if DATE_IN_NAME.search(r["path"])
                   and now - dt.datetime.strptime(DATE_IN_NAME.search(r["path"]).group(1), "%Y-%m-%d").timestamp() > 7 * day)
         return "%d of %d (age from the file name)" % (old, len(rows))

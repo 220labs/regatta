@@ -18,7 +18,7 @@ rc=0
 # the parts, each a file under tests/ (plugin: the module's own validate, below)
 PRE="plugin landing overruled plan_merge keel"
 SIDE="paste-paths owed test_lookout sheep_gate sheep_row"
-POST="sheep_control sheep_trust sheep_wait routed ui decision picks course watch_job scope_pages mirror_scope never_mirrored reader"
+POST="sheep_control sheep_trust sheep_wait approve routed ui decision picks course watch_job scope_pages mirror_scope never_mirrored reader"
 SHARDS="dlist side rest"
 shard_parts() {
   case "$1" in

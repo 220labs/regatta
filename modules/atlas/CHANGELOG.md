@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The session start's Open line counts the approved plans on main with no step begun, where keel lists them
+  (keel-approve-split S1).
 - `bin/linked-notes` (agy-kit S5, 2026-12-24): local notes per project, and links that let another registered project
   recall one, for a person working in Antigravity. A project is its Git common directory, so worktrees share notes and a
   same-name clone does not. A note is saved and shared only by the token of the preview shown; an edit, its day,

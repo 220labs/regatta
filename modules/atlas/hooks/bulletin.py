@@ -27,9 +27,9 @@ Modes:
 Besides the entries, the hook prints lines of its own, each once per session: the dream awaiting
 /embark; `⚓ Stood …`, one per doc whose recommendations stood by default in the last 7 days
 (the keel module's stood.jsonl, written by `keel stand --apply` — no banner, no mail); and
-`📂 Open: N post-mortems, M decision docs, K open docs — /keel open` while `keel open` finds any
+`📂 Open: N post-mortems, M decision docs, K open docs, J approved plans — /keel open` while `keel open` finds any
 (post-mortems not yet resolved and archived, docs with unanswered or unparseable D-items, docs
-marked `Status: open`; a kind with none is left out). The scan is one pass over every repo in the
+marked `Status: open`, plans on main approved with no step begun; a kind with none is left out). The scan is one pass over every repo in the
 projects folder (the core's `regatta/projects`), about a second, guarded by a marker written
 before it runs. Keel is an optional peer, found through the core (`common.tool`, G19): without
 it, or without the core, there is no Open line and nothing else changes.
@@ -230,8 +230,9 @@ def open_docs():
         counts = mod.open_counts(mod.open_memos(root))
     except BaseException:
         return None
-    names = (("post-mortem", "post-mortem"), ("decisions", "decision doc"), ("open", "open doc"))
-    parts = [f"{counts[k]} {w}{'' if counts[k] == 1 else 's'}" for k, w in names if counts[k]]
+    names = (("post-mortem", "post-mortem"), ("decisions", "decision doc"), ("open", "open doc"),
+             ("approved", "approved plan"))   # an older keel counts no such kind
+    parts = [f"{counts[k]} {w}{'' if counts[k] == 1 else 's'}" for k, w in names if counts.get(k)]
     return f"📂 Open: {', '.join(parts)} — /keel open" if parts else None
 
 

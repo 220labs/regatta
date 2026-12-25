@@ -100,6 +100,8 @@ check "$rc|$(echo "$out" | grep -c '^📂')|$(wc -c < "$T/g1.err" | tr -d ' ')" 
 mkdir -p "$S/modules/keel/bin"
 printf 'def open_memos(root):\n    return [{"kind": "open"}]\ndef open_counts(rows):\n    return {"post-mortem": 0, "decisions": 0, "open": len(rows)}\n' > "$S/modules/keel/bin/keel"
 check "$(echo '{"session_id":"g2"}' | MEMO_ROOT="$OD" $BU | grep '^📂')" "📂 Open: 1 open doc — /keel open" "keel present beside atlas: found by common.tool, its count shown"
+printf 'def open_memos(root):\n    return []\ndef open_counts(rows):\n    return {"post-mortem": 0, "decisions": 0, "open": 0, "approved": 2}\n' > "$S/modules/keel/bin/keel"
+check "$(echo '{"session_id":"g2b"}' | MEMO_ROOT="$OD" $BU | grep '^📂')" "📂 Open: 2 approved plans — /keel open" "approved plans are counted, and nothing for a keel without the kind (above)"
 printf 'def open_memos(root):\n    raise RuntimeError("boom")\n' > "$S/modules/keel/bin/keel"
 out=$(echo '{"session_id":"g3"}' | MEMO_ROOT="$OD" $BU 2>"$T/g3.err"); rc=$?
 check "$rc|$(echo "$out" | grep -c '^📂')|$(wc -c < "$T/g3.err" | tr -d ' ')" "0|0|0" "keel raising: exit 0, no Open line, nothing on stderr"

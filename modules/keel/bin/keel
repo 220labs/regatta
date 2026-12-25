@@ -3158,6 +3158,8 @@ KEEL_STATUS_RE = re.compile(r"^Status:\s*(?P<word>%s)\s+—\s+(?P<tail>.*)$" % "
 # crosstalk S3's check-in: ` · crew: <who> since|done <date>`, the line's last part (keel checkin)
 CREW_RE = re.compile(r"(?:^|·)\s*crew:\s*(?P<who>[^·]+?)\s+(?P<state>since|done)\s+(?P<date>\d{4}-\d{2}-\d{2})\s*(?=·|$)")
 CREW_SEG_RE = re.compile(r"\s*·\s*crew:[^·]*")
+# keel-approve-split: ` · approved <date>`, the page's Approve; approve_text alone writes it, approval_of reads it
+APPROVED_RE = re.compile(r"(?:^|·)\s*approved\s+(\d{4}-\d{2}-\d{2})\s*(?=·|$)")
 KEEL_HEAD = 15  # status_of's window: the line sits at 3–5, the title and `Written by` above it
 DATE_RE = r"\d{4}-\d{2}-\d{2}"
 SET_STEM_RE = re.compile(r"^(?P<topic>.+)-(?P<date>\d{4}-\d{2}-\d{2})$")
@@ -3494,6 +3496,8 @@ def keel_status_fields(m):
     h = re.search(r"handed over (%s)" % DATE_RE, tail)
     f = re.search(r"first answer (%s)" % DATE_RE, tail)
     out["handed_over"], out["first_answer"] = h and h.group(1), f and f.group(1)
+    ap = APPROVED_RE.search(tail)
+    out["approved"] = ap and ap.group(1)
     c = CREW_RE.search(tail)
     out["crew"] = c and {"who": c.group("who").strip(), "state": c.group("state"), "date": c.group("date")}
     out["crew_bad"] = bool(re.search(r"(?:^|·)\s*crew:", tail)) and not c
@@ -4068,6 +4072,8 @@ def keel_line(d, handed_over=None, first_answer=None):
         parts.append("handed over " + ho)
     if fa:
         parts.append("first answer " + fa)
+    if st.get("approved"):   # kept by every stamp, never derived
+        parts.append("approved " + st["approved"])
     if st.get("crew"):
         parts.append("crew: %(who)s %(state)s %(date)s" % st["crew"])
     return "Status: %s — %s" % (d["word"], " · ".join(parts))
@@ -4726,7 +4732,7 @@ def merge_plan_text(base, ours, theirs, rebase=False):
     def metadata(h):
         st = h[3]
         return (st["word"] == "superseded", st["handed_over"], st["first_answer"],
-                st["crew"], st["crew_bad"], st["built_by"])
+                st["crew"], st["crew_bad"], st["built_by"], st["approved"])
     mo, ma, mb = map(metadata, heads)
     if ma == mo:
         seed = heads[2]
@@ -11376,7 +11382,7 @@ def _render_form(text, source_name, post=None, sheep=None, figs=None, draw=True,
         data["post"] = post
     if sheep:
         data["emit"], data["open"], data["read"], data["sha"] = SAVE_EVENT, OPEN_EVENT, READ_EVENT, sheep["sha"]
-        data["receipt_id"] = RECEIPT_ID
+        data["receipt_id"], data["seal"] = RECEIPT_ID, seal(text)   # what an Approve from this page names (approve_verdict)
     if sheep and sheep.get("site"):  # the page's own address on the site, for Copy browser link (in JS)
         data["site"] = base64.b64encode(sheep["site"].encode()).decode()
     n = len(items)
@@ -11879,6 +11885,7 @@ def merge(text, answers, today=None, others=(), judged=None):
         new = answers["items"].get(it["id"])
         if new is None:
             continue
+        new = lf(new)
         if same_answer(it, new, it["answer"]):
             unchanged.append(it["id"])
             continue
@@ -11894,7 +11901,8 @@ def merge(text, answers, today=None, others=(), judged=None):
             if it["answer_line"] is not None:
                 guard_block(it, lines, ind)
             body = block_text("", new.split("\n")).split("\n")
-            rep = [prefix + ANSWER] + [ind + l if l.strip() else "" for l in body]
+            # indented where it would read as the doc's Status line (R4): never quoted, since a `>` line ends an answer
+            rep = [prefix + ANSWER] + [(ind or " " * bool(KEEL_STATUS_RE.match(l))) + l if l.strip() else "" for l in body]
             if end < len(lines):
                 rep.append("")
             edits.append((start, end, rep))
@@ -11918,7 +11926,7 @@ def merge(text, answers, today=None, others=(), judged=None):
         if not text_:
             continue
         row, quote = ((c.get(f) or "").strip() for f in ("row", "quote"))
-        both = ["(row “%s”) %s" % (w, text_) if w else text_ for w in (row, markless(row))]   # as it came, and cleaned
+        both = [lf("(row “%s”) %s" % (w, text_) if w else text_) for w in (row, markless(row))]   # as it came, and cleaned
         if reader:
             text_, quote = both[1], markless(quote)
         else:
@@ -11936,13 +11944,14 @@ def merge(text, answers, today=None, others=(), judged=None):
             continue
         rep = ["", ind + "**%s, %s:** %s" % (OWNER, today, body[0].strip())] + [
             # a space before a later line that reads `Priority: <word>`: a note's words are never the header's line
-            (ind or " " * bool(PRIORITY_RE.match(l.strip()))) + l.strip() if l.strip() else "" for l in body[1:]]
+            (ind or " " * bool(PRIORITY_RE.match(l.strip()))) + no_approve_line(l.strip()) if l.strip() else ""
+            for l in body[1:]]
         nxt = lines[at + 1] if at + 1 < len(lines) else ""
         if nxt.strip():   # above a list row too: a note's words end at a blank line (owner_lines)
             rep.append("")
         edits.append((at + 1, at + 1, rep, idx))
         placed += 1
-    fb = "\n\n".join([answers.get("feedback", "").strip()] + stray).strip()
+    fb = no_approve("\n\n".join([answers.get("feedback", "").strip()] + stray).strip())
     fb_added = False
     if fb:
         block = ["", "**%s, %s:** %s" % (OWNER, today, fb), ""]
@@ -11966,6 +11975,21 @@ def merge(text, answers, today=None, others=(), judged=None):
     return out, {"changed": changed, "unchanged": unchanged, "feedback": fb_added, "priority": pr,
                  "notes": placed, "notes_to_feedback": len(stray), "reopened": nopick,
                  "unknown": sorted(set(answers["items"]) - {it["id"] for it in items})}
+
+
+def lf(text):
+    """`text` with each carriage return a newline, as a later read of the file has it: a guard on lines sees them all."""
+    return re.sub(r"\r\n?", "\n", text)
+
+
+def no_approve_line(line):
+    """A line of a page's note or feedback as merge writes it: one that reads as the doc's Status line, whose `approved <date>`
+    approves the doc, is quoted, so only approve_text writes one (keel-approve-split R4)."""
+    return "> " + line if KEEL_STATUS_RE.match(line.strip()) else line
+
+
+def no_approve(words):
+    return "\n".join(no_approve_line(l) for l in lf(words).split("\n"))
 
 
 def priority_part(rep: dict) -> str:
@@ -12831,11 +12855,12 @@ PM_HEAD_RE = re.compile(r"^#{1,6}\s+[*_`]*post-?mortem", re.I)
 # a word of its own: `open-sourced`, `opened` and `resolvedish` are not statuses
 OPEN_RE = re.compile(r"open(?![\w-])", re.I)
 RESOLVED_RE = re.compile(r"resolved(?![\w-])", re.I)
-OPEN_KINDS = ("post-mortem", "decisions", "open")
+OPEN_KINDS = ("post-mortem", "decisions", "open", "approved")
 NOT_ARCHIVED = "resolved, not archived — git mv to docs/record/"
 OPEN_LEGEND = ("post-mortem: open until its Status line says `resolved <date> — <how verified>` and it is "
                "`git mv`'d to docs/record/ (resolved but still outside it is listed too) · decisions: D-items "
-               "nobody answered, or a doc that will not parse · open: `Status: open — …` in the first 15 lines")
+               "nobody answered, or a doc that will not parse · open: `Status: open — …` in the first 15 lines · "
+               "approved: a plan on main the owner approved, with no step begun")
 
 
 def status_of(lines):
@@ -12848,14 +12873,36 @@ def status_of(lines):
     return None
 
 
+def not_begun(word, steps):
+    """Whether a plan of Status `word` waits for its first step: none is wip or done, and it is not over."""
+    return bool(steps) and word not in ("superseded", "built", "measured") and not any(x["status"] in ("wip", "done") for x in steps)
+
+
+def approved_waiting(top, rel):
+    """`approved <date>, no step begun — dispatch --ship <doc>` for a plan main holds approved with no step begun, else
+    None: read at main's own ref, so a branch's stamp, or one this checkout holds alone, lists nothing. A doc whose
+    D-list does not parse is None too: its `decisions` row says so."""
+    ref = main_ref(top)
+    try:
+        text = git(top, "show", "%s:%s" % (ref, rel), check=False).stdout if ref else ""
+        day = approval_of(text)
+        d = keel_derive(text) if day else {"steps": []}
+    except (Stop, UnicodeDecodeError):
+        return None
+    return "approved %s, no step begun — dispatch --ship %s" % (day, rel) if day and not_begun(d["word"], d["steps"]) else None
+
+
 def open_memos(root):
-    """One row per open doc under root, of three kinds (docs/opensource.md, post-mortems; the owner,
+    """One row per open doc under root, of four kinds (docs/opensource.md, post-mortems; the owner,
     2026-10-10: "track all open postmortems together with the decisions and open design docs"):
     `post-mortem` — a docs/*.md named or headed post-mortem, open unless its Status line says
     `resolved` (resolved but still outside docs/record/ is a row too: it was never archived);
     `decisions` — D-items nobody answered (`answered()`'s rule, as `list`), or a doc whose D-list
     does not parse (a duplicate id): it is never silently dropped; `open` — any other doc with
-    `Status: open`. Files are `list`'s (memo_files), minus docs/record/, which is the archive. No
+    `Status: open`; `approved` — a plan main holds with the owner's Approve and no step begun
+    (approved_waiting, which asks git for a doc this checkout's copy reads as approved and not begun alone, so a
+    checkout behind main lists the plan once it catches up). Files are `list`'s (memo_files), minus docs/record/,
+    which is the archive. No
     git (but memo_files' one log in a repo where a doc's path has a twin in another, and repo_label's for
     a worktree's record memo named as an archived doc), no review
     column: the session start calls this. A file that vanishes or cannot be read is
@@ -12906,6 +12953,11 @@ def open_memos(root):
             found.append(("decisions", decided))
         elif is_open:
             found.append(("open", tail))
+        own = keel_parse(lines) if "@" not in repo and any(APPROVED_RE.search(l) for l in lines[:KEEL_HEAD]) else {}
+        st = own.get("status")   # this copy's own words first: a plan begun or finished keeps its date, and costs no git
+        plan = approved_waiting(top, "/".join(rel)) if st and st["approved"] and not_begun(st["word"], own["steps"]) else None
+        if plan:
+            found.append(("approved", plan))
         for kind, what in found:
             rows.append({"kind": kind, "repo": repo, "title": title, "what": what, "path": str(p),
                          "modified": dt.datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M"),
@@ -13311,11 +13363,11 @@ def locate(memo, github=True):
     return p, top, branch, p.relative_to(top).as_posix(), m.group(1) if m else None
 
 
-def fetch(top, branch, into=None):
+def fetch(top, branch, into=None, timeout=None):
     """Update origin/<branch> (or only the ref `into`: a fetch naming a branch also moves the remote-tracking ref unless
     `--refmap=` is empty). Returns None, or why the branch is not on GitHub."""
-    r = (git(top, "fetch", "-q", "--refmap=", "origin", "+%s:%s" % (branch, into), check=False) if into else
-         git(top, "fetch", "-q", "origin", "+%s:refs/remotes/origin/%s" % (branch, branch), check=False))
+    r = (git(top, "fetch", "-q", "--refmap=", "origin", "+%s:%s" % (branch, into), check=False, timeout=timeout) if into else
+         git(top, "fetch", "-q", "origin", "+%s:refs/remotes/origin/%s" % (branch, branch), check=False, timeout=timeout))
     if r.returncode == 0:
         return None
     if "couldn't find remote ref" in r.stderr:
@@ -14568,6 +14620,7 @@ READ_REPEAT = 30  # s: a second heartbeat from one viewer within this is another
 # docs/sheep-listen-2026-10-24.md): a reply in a thread is a turn of talk, and 120/60 took up to 3 min.
 WAIT_QUIET = 20
 WAIT_POLL = 15
+APPROVE_ASK = 300   # s between two asks of origin about an Approve that waits: the wait listens on meanwhile
 # `sheep reply`'s optional line under every reply, from the regatta config dir (never a literal here).
 REPLY_SIGNATURE_KEY = "keel/reply-signature"
 # Thread words quoted into a lookout run's brief: each comment cut at TALK_COMMENT_MAX, the whole brief
@@ -15390,7 +15443,7 @@ def moved_page(key, pin):
 # its replies' ids (part D), or a landing would take a question in as an answer (finish review, 2026-10-26).
 ADOPT_ALWAYS = ("space", "url", "ss", "aliases", "dropped_with", "taken", "seen_replies", "resolved_seen", "events_after",
                 "events_at", "opens_seen", "reads_seen", "old_space", "talking", "sent", "team", "team_id", "account",
-                "team_space", "team_miss", "checkout", "let_go", "version")
+                "team_space", "team_miss", "checkout", "let_go", "version", "approve_drawn")
 # What a pin drops with a page it lets go under a scope's Team (sheep-teams S4): the page and the cursors that
 # were that page's, as M19's lost space drops them, and the Team it was checked into; the owner's Saves (drained
 # from the page first: team_let_go), refused Saves, taken threads, block ids, the strays left for the owner and the checkout
@@ -16242,6 +16295,8 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
                     q.pop("version", None)
                 if fork:
                     q["fork"] = fork
+                if ctx.get("approve"):
+                    q["approve_drawn"] = now_ts()
                 return q
             update_pin(key, took)
             warn = sheep_book(sheep_bin(), rel, cached=deadline is not None)
@@ -16541,6 +16596,8 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
             pin.pop("version", None)
         if fork:  # where the branch left main, for branch_landed once it lands (R3)
             pin["fork"] = fork
+        if ctx.get("approve"):   # when the page last showed the Approve button; a page drawn without it keeps the time
+            pin["approve_drawn"] = now_ts()
         if block:  # the Team the page was checked into (S4): a pin without it is never written to under a block
             pin["team"], pin["team_space"], pin["checkout"] = block["team"], space, team_checkout(top)
             # back within its Team's own rule: a narrow keel owed is settled, on an answer that says who may open the page
@@ -17040,19 +17097,19 @@ def in_doc(words, doc, feedback=False):
     `**<owner>, <date>:** <first line>` with its other lines after it; feedback the same in the
     feedback section, or as a paragraph of one that joined several. Never a substring anywhere in
     the doc: a note "No" or feedback "ship" is in nearly every memo (review, 2026-10-16)."""
-    want = [l.strip() for l in words.splitlines() if l.strip()]
+    want = [no_approve_line(l.strip()) for l in words.splitlines() if l.strip()]   # as merge quotes one
     if not want:
         return False
     try:
         fb_line = parse(doc)[2]
     except Stop:
         return False
-    lines = [l.strip() for l in doc.split("\n")]
+    lines = [no_approve_line(l.strip()) for l in doc.split("\n")]
     pre = re.compile(r"^\*\*%s, \d{4}-\d\d-\d\d:\*\* " % OWNER_RE)
     for k, l in enumerate(lines):
         m = pre.match(l)
         if m:
-            first = l[m.end():]
+            first = no_approve_line(l[m.end():])
         elif feedback and fb_line is not None and k > fb_line:
             first = l  # a later paragraph of a feedback block that joined several threads
         else:
@@ -17854,6 +17911,164 @@ def session_takein(p, text, new_text, what, saved_by, items, unsure=None):
                "needs it" % (note, rel))
 
 
+# ----------------------------------------------------------------------------- the page's Approve
+# docs/keel-approve-split-2026-12-24.md, S1. An Approve is a Save that holds `approve: true` and the seal of the text its
+# page drew, and no words. It is a record: the pull writes `approved <date>` on the doc's Status line, and nothing starts.
+
+def seal(text):
+    """The SHA-256 of a doc's committed text, its line ends as every reader here has them."""
+    import hashlib
+    return hashlib.sha256(lf(text).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def is_approve(sv):
+    return isinstance(sv.get("data"), dict) and sv["data"].get("approve") is True
+
+
+def approve_alone(sv):
+    """Whether Save `sv` is an Approve and carries no word of its own: no answer, note, feedback or priority."""
+    d = sv.get("data")
+    return is_approve(sv) and not any(d.get(k) for k in ("comments", "feedback", "priority")) and not (
+        any(d["items"].values()) if isinstance(d.get("items"), dict) else d.get("items"))
+
+
+def approval_of(text):
+    """The date the doc was approved, its Status line's `approved <date>`, or None: the one reader of an approval."""
+    st = keel_parse(text.split("\n"))["status"]
+    return st["approved"] if st else None
+
+
+def approvable(text, rel, branch):
+    """None where the doc takes an Approve, else why not, in the page's words."""
+    if rel == COURSE_REL and re.fullmatch(COURSE_BRANCH, branch):
+        return "this is helm's backlog, which has no plan to approve"
+    lines, items, _ = parse(text)
+    st = keel_parse(lines)["status"]
+    if not st:
+        return "the doc has no Status line"
+    if st["built_by"] is not None:
+        return "this is one part of a set, whose first doc is the one to approve"
+    word = keel_derive(text)["word"]
+    if word not in ("proposed", "answered"):
+        return "the plan is under way or over (Status: %s)" % word
+    if blanks(text):
+        return "a blank is still to be filled in"
+    left = [it["id"] for it in items if not answered(it, lines)]
+    return "%s %s open" % (", ".join(left), "is" if len(left) == 1 else "are") if left else None
+
+
+def fence_closer(lines):
+    """The line that closes a code fence `lines` leave open (feedback with a lone fence in it), in a list, else []:
+    what is written after them would read as code."""
+    if not fenced(lines + ["x"])[-1]:
+        return []
+    for l in reversed(lines):
+        m = re.match(r"\s*(?:`{3,}|~{3,})", l)
+        if m and not fenced(lines + [m.group(0), "x"])[-1]:
+            return [m.group(0)]
+    return []
+
+
+def approve_text(text, today):
+    """`text`, which approvable takes, with the owner's Approve in it: `approved <date>` on the Status line, before a
+    `crew:` part, and the owner's line at the end of Open feedback."""
+    lines, _, feedback_line = parse(text)
+    k = keel_parse(lines)["status"]["line"]
+    crew = CREW_SEG_RE.search(lines[k])
+    head, tail = (lines[k][:crew.start()], lines[k][crew.start():]) if crew else (lines[k].rstrip(), "")
+    lines[k] = "%s · approved %s%s" % (head, today, tail)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines + fence_closer(lines) + ([] if feedback_line is not None else ["", "## Open feedback"])
+                     + ["", "**%s, %s (page):** approved" % (OWNER, today), ""])
+
+
+def approve_ground(top, branch, rel):
+    """What origin says of the doc before an Approve is judged: {"main": its text on main, or None, "dropped": whether
+    origin let the branch go}. Stop where that cannot be told: a failed fetch, no origin, a branch it never held; or a
+    branch keel commits nothing on, asked last, since a doc main holds is answered from any checkout (R7)."""
+    if git(top, "remote", "get-url", "origin", check=False).returncode:
+        raise Stop("the repo has no origin, so nothing says where the doc stands")
+    why = fetch(top, LANDED, timeout=SERVE_NET_TIMEOUT)
+    if why:
+        raise Stop(why)
+    main = "refs/remotes/origin/" + LANDED
+    if git(top, "ls-tree", "--name-only", main, "--", rel).stdout.strip():
+        return {"main": git(top, "show", "%s:%s" % (main, rel)).stdout, "dropped": False}
+    ref = "refs/remotes/origin/" + branch
+    seen = git(top, "rev-parse", "-q", "--verify", ref, check=False).stdout.strip() or git(
+        top, "for-each-ref", "--format=%(upstream) %(upstream:track)", "refs/heads/" + branch).stdout.strip() == ref + " [gone]"
+    why = fetch(top, branch, timeout=SERVE_NET_TIMEOUT)
+    if why and not seen:
+        raise Stop(why)
+    if not why and not branch.startswith("claude/"):
+        raise Stop("%s is no claude/* branch, the only kind a doc is answered on" % branch)
+    return {"main": None, "dropped": bool(why)}
+
+
+def approve_verdict(sv, text, changed, ground, rel, branch):
+    """(verdict, the page's sentence) of Approve `sv` on `text`, the doc as the pull found it: `approved`, `already`,
+    `landed` (main holds the doc), `dropped` (origin let the branch go) or `refused`. `changed`: the pull took words in."""
+    sent = sv["data"].get("seal")
+    if ground["main"] is not None:
+        plan = bool(keel_parse(ground["main"].split("\n"))["steps"])
+        if sent == seal(ground["main"]):
+            return "landed", "Not recorded: main already holds this doc, and an approval there is not built yet." + (
+                " Ask a session to run dispatch --ship %s." % rel if plan else "")
+        return "landed", "Not recorded: main's copy of this doc differs from this page. Ask a session to read it%s." % (
+            ", then to run dispatch --ship %s" % rel if plan else "")
+    if ground["dropped"]:
+        return "dropped", "Not recorded: this doc's branch is no longer on GitHub."
+    if not team_owner_viewer(save_viewer(sv)):   # unset lists nobody
+        return "refused", "Not approved: this page is open under a name that %s does not list." % OWNER_VIEWERS_KEY
+    if approval_of(text):
+        return "already", "Approved %s, recorded in the doc already." % approval_of(text)
+    if changed or not approve_alone(sv):
+        return "refused", "Not approved: other words were taken in with it. Read them here, and approve again."
+    if sent != seal(text):
+        return "refused", "Not approved: the doc changed after this page was drawn. Reload, read it, and approve again."
+    why = approvable(text, rel, branch)
+    return ("refused", "Not approved: %s." % why) if why else (
+        "approved", "Approved %s, recorded in the doc." % dt.date.today().isoformat())
+
+
+def approve_log(key, space, verdicts):
+    """One row a verdict in the lookout's log: a pass holds its lock already, any other caller takes it. Returns why
+    nothing was logged, or None: the doc is written by then, so a pass that keeps the lock costs the rows alone."""
+    if not verdicts:
+        return None
+    lock = None
+    try:
+        lock = None if PASS_ROWS else lookout_lock("keel sheep pull")
+        for sv, verdict, why in verdicts:
+            d = sv["data"]
+            lookout_log({"event": "approve", "doc": key, "id": "verdict:%s" % save_event_id(space, sv)[:16], "items": [],
+                         "action": "approve " + verdict, "why": why, "saved_by": [viewer_name(save_viewer(sv))],
+                         "seal": str(d.get("seal") or "")[:64], "sha": str(d.get("sha") or "")[:40],
+                         "at": epoch(str(sv.get("at") or "")), "ts": now_ts()})
+    except (Stop, OSError) as e:
+        return str(e)
+    finally:
+        if lock:
+            lock.close()
+    return None
+
+
+def approve_said(out, verdicts, write):
+    """The pull's lines on its Approves, and `out`'s `approves`: after the write, so neither says of one that failed."""
+    out["approves"] = [(v, why) for _, v, why in verdicts]
+    for sv, _, why in verdicts:
+        print("  [save %s, by %s] Approve → %s" % (sv.get("seq"), viewer_name(save_viewer(sv)), why if write else "would say: " + why))
+
+
+def approve_pages(ps):
+    """The keys of the pages this host drew with the Approve button in the last LOOKOUT_DAYS, whatever was drawn on them
+    since, and of each pin that holds an Approve no pull took."""
+    since = now_ts() - LOOKOUT_DAYS * 86400
+    return {k for k, p in ps.items() if not p.get("moved_to") and (
+        float(p.get("approve_drawn") or 0) >= since or any(map(is_approve, p.get("saves") or [])))}
+
+
 def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, save_prepare=None, out=None):
     """Comments and the page's Saves → the memo, through `merge`. Without --write: what would
     change, nothing written or posted (Saves are drained into the pin, never applied). With it: the
@@ -17877,7 +18092,9 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     Without `plumb`, a write on a `claude/*` branch is committed by this tool too (session_takein), as the plumbed
     road commits it: a session's own commit of the take-in carries its agent trailer and reads to owners_commit as no
     answer, so a gate would ask the owner again (save-owner-road). `out` (sheep wait's): a dict that gets `committed`
-    (sha) or `held` (why the write was not committed)."""
+    (sha) or `held` (why the write was not committed), and `approves`, each page Approve's (verdict, sentence).
+    An Approve (is_approve) is judged once the words are merged (approve_verdict) and one stamp serves them all; one
+    that cannot be judged yet, or that `separate_saves` meets, stays in the pin (keel-approve-split S1)."""
     if (separate_saves and not (write and plumb)) or (save_prepare and not separate_saves):
         raise Stop("individual Saves require a write-enabled plumbing pull")
     out = {} if out is None else out
@@ -17953,10 +18170,28 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         pin = dict(pin, **{k: away[k] for k in ("space", "url") + MISS_KEEPS[4:] if k in away})
     if separate_saves:
         pin = recover_save_progress(key, loc, pin)
+    # what origin says of the doc, asked where a Save is an Approve and before the doc is read: an edit a session makes
+    # while the fetches run is then read, never written over
+    ground = unjudged = None
+    if any(map(is_approve, pin.get("saves") or [])):
+        try:
+            if separate_saves:
+                raise Stop("this road commits each Save's words apart, and takes no Approve")
+            ground = approve_ground(top, branch, rel)
+        except Stop as e:
+            unjudged = str(e)
     # the commit a Save's priority is judged at, taken before the text: another pull of the same Saves may commit from here on
     base = loc["base"] if loc else git(top, "rev-parse", "HEAD").stdout.strip()
     text = p.read_text() if p else loc["text"]
     saves = team_seamed(pin.get("saves") or [], key, pin, top, p, text)   # one held raw (a let-go page's too): S6
+    if p and ground and ground["main"] is None and not ground["dropped"]:   # a stamp written here must be committed here
+        road = serve_commit_road(p, text, unattended_ok=True)
+        unjudged = None if road[0] else "nothing could be committed here: %s" % road[2]
+    if unjudged:
+        print("  an Approve waits in the pin, not judged: %s" % unjudged)
+        out["approve_waits"] = unjudged
+        saves = [sv for sv in saves if not is_approve(sv)]
+    approves, verdicts = [sv for sv in saves if is_approve(sv)], []
     answers, taken, skipped = sheep_answers(threads, pin, doc=text, take=take)
     try:
         now, _ = answers_of(text)
@@ -17988,7 +18223,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         refused = held_back + refused
         batch_saves = []  # these versions already folded the Saves and retain their separate viewers
     else:
-        batch_saves = saves
+        batch_saves = [sv for sv in saves if not approve_alone(sv)]
     others, saved, other_viewer = set(), set(), False   # the items a Save under a name not the owner's answered, and every Save's
     for sv in sorted(batch_saves, key=lambda x: x.get("seq") or 0):
         if team_refused(sv):
@@ -18026,6 +18261,9 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     stranger = any(own_words(c) and c.get("owner_known") and not c.get("owner_trusted")
                    for t, w in taken if re.match(r"^D\d+$", w or "")
                    for c in [t] + list(t.get("replies") or []))
+    # a comment that answered an item and whose account cannot be told: session_takein writes such a take-in, uncommitted
+    nameless = any(own_words(c) and not c.get("owner_known") for t, w in taken if re.match(r"^D\d+$", w or "")
+                   for c in [t] + list(t.get("replies") or []))
     if versions is None:
         answers["priority"] = saves_priority([sv for sv in saves if all(sv is not x for x, _ in refused)], top, base, rel)
         others_ = takein_others(answers, saved, others or other_viewer or stranger)
@@ -18036,6 +18274,10 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                                       # the take-in commits as the owner's, bar session_takein's `unsure` road
                                       owner_road=plumb or any(n.strip() for n in (_config_lines(OWNER_VIEWERS_KEY) or [])))
         new_text, rep = merge(text, answers, others=others_, judged=judged)
+        out["words"] = new_text != text
+        verdicts = [(sv,) + approve_verdict(sv, text, new_text != text or bool(p and nameless), ground, rel, branch) for sv in approves]
+        if any(v == "approved" for _, v, _ in verdicts):
+            new_text = approve_text(new_text, dt.date.today().isoformat())
     talking = talking_ids(pin, take, threads)
     # a talking thread's replies are the session's to answer: never late, never marked seen below
     late = [(t, rs) for t, rs in late_replies(threads, pin) if t["id"] not in talking]
@@ -18061,6 +18303,8 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     for sv, why in refused:
         print("  %s save %s (%s): %s — set aside in the pin's `refused_saves`; its words are there to copy"
               % ("refused" if write else "would refuse", sv.get("seq"), str(sv.get("at") or "")[:16].replace("T", " "), why))
+    # an Approve that is not taken is a refused Save, with no words to set aside
+    refused += [(sv, why) for sv, v, why in verdicts if v not in ("approved", "already") and approve_alone(sv)]
     summary = "changed: %s; unchanged: %s; feedback: %s; notes: %d%s" % (
         ", ".join(rep["changed"]) or "none", ", ".join(rep["unchanged"]) or "none",
         "added" if rep["feedback"] else "none", rep["notes"],
@@ -18071,6 +18315,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                               if len(saves) > len(refused) else "")
     parse(new_text)  # each part passed alone; the whole is checked again before a write
     if not write:
+        approve_said(out, verdicts, write)
         print("%s: would merge %s — %s (preview; --write to apply and reply in them)" % (rel, what, summary))
         return 0
     committed = None
@@ -18103,8 +18348,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         unsure = None
         if took and not any(n.strip() for n in (_config_lines(OWNER_VIEWERS_KEY) or [])):
             unsure = "%s is unset, so a Save's viewer cannot be told from the owner" % OWNER_VIEWERS_KEY
-        elif any(own_words(c) and not c.get("owner_known") for t, w in taken if re.match(r"^D\d+$", w or "")
-                 for c in [t] + list(t.get("replies") or [])):
+        elif nameless:
             unsure = ("no owner address is known (%s, or a reply of ours on the page), or a comment names no address of its own, "
                       "so a comment's account cannot be told from the owner's" % OWNER_EMAIL_KEY)
         committed, out["held"] = session_takein(p, text, new_text, what, saved_by, carried, unsure)
@@ -18124,12 +18368,13 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         print("  committed %s on %s (%s)" % (committed[0][:7], branch, committed[1]))
         touch_row(pin_row(key, pin), "save")
     out["committed"] = committed[0] if committed else None
+    approve_said(out, verdicts, write)
     # session_takein's commit is on GitHub already, so the checkpoint's push never names the doc and never redeploys it:
     # this pull does; one not pushed rides the session's next push, whose checkpoint deploys it (it shows only what
-    # GitHub holds)
+    # GitHub holds; a judged Approve alone redraws the page from the branch's text here, pushed or not: R6)
     deploy_now = bool(p and committed and committed[1] in ("pushed", "no origin"))
     done = {(s.get("seq"), s.get("at")) for s in saves}
-    set_aside = [dict(sv, why=why) for sv, why in refused]
+    set_aside = [dict(sv, why=why) for sv, why in refused if not approve_alone(sv)]
     # what became of each of the page's Saves, for the lookout's outcome lines (page_saves_outcome): set aside or written,
     # each by its seq and its own time (a Save carried from a lost space, M19, or a room that restarted its seqs shares a
     # seq with another), with the items the doc kept its own answer for; and whether the write is on origin, decided
@@ -18169,27 +18414,37 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         receipt = {"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                    "saves": sorted(filter(None, (stamp_of(sv) for sv in saves if (sv.get("seq"), sv.get("at")) not in bad))),
                    "what": receipt_what(rep), "kept": kept, "priority": doc_priority(new_text.split("\n")),
-                   "refused": [{"saved": stamp_of(sv), "why": why[:200]} for sv, why in refused]}
+                   "refused": [{"saved": stamp_of(sv), "why": why[:200]} for sv, why in refused if not approve_alone(sv)]
+                   + [{"saved": stamp_of(sv), "why": why, "approve": True} for sv, v, why in verdicts
+                      if v not in ("approved", "already")]}
+        if any(v in ("approved", "already") for _, v, _ in verdicts):
+            receipt["approved"] = approval_of(new_text)
+            receipt["what"] = "the approval of %s" % receipt["approved"] + (", " + receipt["what"] if out["words"] else "")
         update_pin(key, lambda pin: dict(pin, receipt=receipt))
         if held_only or away:   # no page to show it on (or one about to be deleted): the doc's next page carries it
             print("  receipt: kept on the pin; the doc's next page shows it")
         else:
             print("  receipt: %s" % push_receipt(mcp, pin["space"], receipt))
+        # an Approve judged on the branch's text redraws the page whatever else the pull took; one refused for main's
+        # copy, or for a branch origin let go, redraws nothing (keel-approve-split R6, R7)
+        judged_here = any(v not in ("landed", "dropped") for _, v, _ in verdicts)
         if held_only or away:
             pass
-        elif new_text == text and pin.get("from_line"):   # the page is another host's pin: it redeploys (finding J)
+        elif verdicts and not judged_here and not deploy_now and all(map(approve_alone, saves)):
+            print("  page: left as it is")
+        elif (new_text == text or judged_here and not deploy_now) and pin.get("from_line"):   # the page is another host's pin: it redeploys (finding J)
             print("  receipt: the host holding the page's pin redeploys it")
-        elif new_text == text or deploy_now:  # no rewrite, or session_takein's pushed commit, which no checkpoint deploys
+        elif new_text == text or deploy_now or judged_here:  # no rewrite, or session_takein's pushed commit, which no checkpoint deploys
             try:
                 # past a diverged branch the page is deployed from origin's tip, which the take-in moved, never from
                 # this host's stale branch (the landing review, item 7)
-                sheep(p) if p else sheep_blob(key, ref=("refs/remotes/origin/" + branch) if loc and loc.get("origin_only") else None)
+                sheep(p, plain=True) if p else sheep_blob(key, ref=("refs/remotes/origin/" + branch) if loc and loc.get("origin_only") else None)
                 print("  receipt: the page redeployed with it")
             except Exception as e:  # Stop (the CLI, the network) — the pull has done its part
                 print("  receipt: not redeployed (%s); the next deploy carries it" % e)
     if deploy_now and not saves and not away:   # comments alone, committed and pushed here: the page shows them now, as a Save's receipt does
         try:
-            sheep(p)
+            sheep(p, plain=True)
             print("  page: redeployed with the take-in")
         except Exception as e:  # cq: broad-except a failed redeploy never undoes the take-in
             print("  page: not redeployed (%s); the next deploy carries it" % e)
@@ -18197,6 +18452,10 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     replies = [(t, "%s taken into %s as %s; %s."
                 % (ACK, rel, what + "'s answer" if re.match(r"^D\d+$", what) else what, reach)) for t, what in taken]
     replies += [(t, "%s %s; left out of %s." % (ACK, why, rel)) for t, why, sup in skipped if sup]
+    # after the page is redrawn, since a pass can hold the log's lock, and before a reply can fail: the Save has left the pin
+    unlogged = approve_log(key, pin.get("space"), verdicts)
+    if unlogged:
+        print("  the Approve's verdict is not in the lookout's log: %s" % unlogged)
     for t, body in replies:
         update_pin(key, lambda pin: dict(pin, taken=sorted(set(pin.get("taken") or []) | {t["id"]})))
         mark = posted_id(mcp.call("add_comment", {"uuid": pin["space"], "parent_id": t["id"], "body": body}))
@@ -18214,6 +18473,8 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                 else "run this again for the doc's own page")))
         except Stop as e:
             print("  its missed page %s stays: %s" % (away.get("url") or away["space"], str(e)[:200]))
+    if verdicts and not taken and all(map(approve_alone, saves)):
+        return 0   # an Approve starts nothing, so it wakes nothing
     # the owner's answers from the page wake the job parked on them, once on origin (save-wakes-park), on every road:
     # the lookout's plumbed take-in too, and a pull with nothing new (a commit not pushed yet waits for a later pull)
     if not committed or committed[1] == "pushed":
@@ -18484,13 +18745,33 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
         base = dict(woke.get("words") or {})
     if woke:
         update_pin(key, lambda pin: {kk: v for kk, v in pin.items() if kk != "woke"})
+    asked, waits = 0.0, None
+
+    def due():
+        """Whether the pin holds a Save to take in now. An Approve alone that origin cannot answer for yet is none: it is
+        asked about again every APPROVE_ASK, and the wait listens on."""
+        nonlocal asked, waits
+        saves = pin_of(key).get("saves") or []
+        if not saves or not all(map(is_approve, saves)):
+            return bool(saves)
+        if waits and time.time() < asked + APPROVE_ASK:
+            return False
+        asked, was = time.time(), waits
+        try:
+            approve_ground(top, branch, rel)
+            return True
+        except Stop as e:
+            waits = str(e)
+        if waits != was:
+            print("keel sheep wait: an Approve waits in the pin, not judged yet: %s" % waits, flush=True)
+        return False
     # a Save a preview pull already drained into the pin wakes nobody later: take it now
-    why = "a Save already drained from the page" if (pins().get(key) or {}).get("saves") else None
+    why = "a Save already drained from the page" if due() else None
     while time.time() < end and not why:
         # every round, not only at the start: a preview `sheep pull` (or a wait that died) drains a
         # Save into the pin while this one listens, and no later drain would find it (review 2026-10-16);
         # pin_of parses sheep.json only when it changed (P13)
-        if pin_of(key).get("saves"):
+        if due():
             why = "a Save already drained from the page"
             break
         try:
@@ -18511,7 +18792,7 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
                 break
             hold = max(0, min(25, int(min(end, (since + quiet) if seen else end, next_poll) - time.time())))
             t0 = time.time()
-            if drain_saves(mcp, key, space, wait=hold, path=p):
+            if drain_saves(mcp, key, space, wait=hold, path=p) and due():
                 why = "a Save from the page"
             elif hold and time.time() - t0 < 1:
                 time.sleep(1)  # a room that answered at once though asked to hold: never a busy loop
@@ -18526,6 +18807,10 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
                       "%s sheep pull %s once it answers" % (fails, e, keel_cmd(), p))
                 return 1
             time.sleep(min(60, 5 * fails))
+    if not why and waits and pin_of(key).get("saves"):
+        print("keel sheep wait: an Approve still waits in the pin after %d min, not judged: %s — stopped; `%s sheep pull %s "
+              "--write` takes it once that is fixed" % (idle // 60, waits, keel_cmd(), p))
+        return 0
     if not why:
         print("keel sheep wait: nothing on the page in %d min — stopped; start it again to keep listening" % (idle // 60))
         return 0
@@ -18550,6 +18835,16 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
         print("keel sheep wait: not taken in — %s; the page's Saves stay in the pin, so `%s sheep pull %s --write` "
               "takes them once that is fixed" % (e, keel_cmd(), p))
         return 1
+    alone = took.get("approves") and not took.get("words") and not took.get("held")
+    if took.get("approve_waits") and not took.get("words"):
+        print("keel sheep wait: the Approve is not taken in — %s; it stays in the pin, so `%s sheep pull %s --write` "
+              "takes it once that is fixed" % (took["approve_waits"], keel_cmd(), p))
+        return 1
+    for v, why in took.get("approves") or ():
+        print("%s the Approve: %s %s" % ("next:" if alone else "     ", why, "It is a record: start nothing for it"
+              if v in ("approved", "already") else "Tell the owner, and start nothing for it"))
+    if alone:
+        return 0
     # save-owner-road: the take-in is the tool's own commit, never a session's, whose agent trailer reads as no answer
     if took.get("held"):
         print("next: commit %s on %s yourself — the tool did not (%s); a session's commit reads as no owner's answer, so "
@@ -20513,7 +20808,8 @@ def sheep_blob(key, ref=None, gd=None):
     # the figure folder counts, as a checkout's deploy counts it (sheep), and its figures come from the ref
     sha = git(gd, "log", "-1", "--format=%H", ref, "--", rel, posixpath.splitext(rel)[0]).stdout.strip()
     return sheep(None, src={"top": top, "branch": branch, "rel": rel, "slug": m.group(1) if m else None, "key": key,
-                            "repo": name, "text": text, "sha": sha, "figs": figs_in_git(gd, ref, rel)})
+                            "repo": name, "text": text, "sha": sha, "figs": figs_in_git(gd, ref, rel)},
+                 plain=bool(pin.get("space")))   # a page already up is redrawn though its doc asks nothing
 
 
 def sheep_watch(as_json=False):
@@ -27883,7 +28179,7 @@ def lookout_redeploy(asks, pinned, dry, only=None):
     check-in, a GitHub answer — is redeployed from origin's blob, so the page the owner reads carries it.
     Never back: a page ahead of origin (a session's unpushed commit) is the checkout's to deploy."""
     since = now_ts() - LOOKOUT_DAYS * 86400
-    keys = set(asks) | {r["doc"] for r in pass_rows() if (r.get("ts") or 0) >= since and r.get("doc")}
+    keys = set(asks) | {r["doc"] for r in pass_rows() if (r.get("ts") or 0) >= since and r.get("doc")} | approve_pages(pinned)
     if only is not None:
         keys &= only
     tops, out = repo_tops(pinned), []
@@ -29717,7 +30013,7 @@ def main(argv=None):
     ls.add_argument("--root", default=os.environ.get("MEMO_ROOT", str(Path.home() / "projects")))
     ls.add_argument("--limit", type=int, default=12, help="0 = all")
     ls.add_argument("--json", action="store_true")
-    op = sub.add_parser("open", help="every open post-mortem, doc with unanswered decisions and `Status: open` doc")
+    op = sub.add_parser("open", help="every open post-mortem, doc with unanswered decisions, `Status: open` doc and approved plan not begun")
     op.add_argument("--root", default=os.environ.get("MEMO_ROOT", str(Path.home() / "projects")))
     op.add_argument("--json", action="store_true")
     load_lib("stop_docs").register(sub)
