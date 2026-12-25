@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- sweep-one-reader (2026-12-24): a queue sweep asks its small git questions of one process a repo instead of starting one
+  for each. `landed.pass_open` keeps a `cat-file` open for the pass, which says whether a commit is here and what a ref names
+  now, and one `rev-list` answers which commit holds which and most merge-bases; where either cannot say (two best bases,
+  a shallow clone, a reader that ended) git is asked as before. A branch's reflog is read again only once its file changed.
+  Over the evening's queue (180 regatta entries) the same 984 decisions took 971 git calls, from 3,535. Issue [sweep-serial-judge].
 - course-priority-steps-s3-redo S2 (2026-12-25): a landing that waits for a D-item's answer restarts by itself where the
   same Save, or the same edit on GitHub, also changed the doc's `Priority:` line. It was refused as "changed outside its
   D-list", and waited until its card 3 hours later. Any other edit of the doc still refuses.

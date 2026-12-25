@@ -16579,9 +16579,15 @@ def _wf_origin_main(repo, g):
     return info["main"]
 
 
-def _commits_at(g, names):
-    """{name: sha} for those of NAMES that peel to a commit now, read by G (a git caller) in one process. A batch git did
-    not answer in full is asked name by name, as every read was: a torn ref among them never hides the others."""
+def _commits_at(g, names, repo, env_add):
+    """{name: sha} for those of NAMES that peel to a commit now, read by the pass's one git process for REPO with G's
+    own ENV_ADD (landed.pass_commits), else by G (a git caller) in one of its own. A batch git did not answer in full
+    is asked name by name, as every read was: a torn ref among them never hides the others."""
+    # a pass is open only where landed.py has loaded; one that does not load, or an older copy, never stops this judge
+    ask = getattr(_LANDED[0], "pass_commits", None) if _LANDED else None
+    got = ask(repo, names, env_add) if ask else None
+    if got is not None:
+        return {n: sha for n, sha in zip(names, got) if sha}
     rc, out = g("cat-file", "--batch-check=%(objectname) %(objecttype)", input="".join("%s^{commit}\n" % n for n in names))
     rows = [x.partition(" ") for x in out.splitlines()]
     if rc or len(rows) != len(names):
@@ -16608,10 +16614,11 @@ def workflow_change(e, fetch=False):
         return False   # the checkout's git did not answer this pass (repo_check_needs): no second wait, nothing held
     branch = e.get("branch") or ""
 
+    # anchored to this repo's own .git, as repo_check_needs reads it
+    env = dict(WF_GIT_ENV, GIT_CEILING_DIRECTORIES=os.path.dirname(os.path.realpath(repo)))
+
     def g(*args, timeout=30, input=None):
-        # anchored to this repo's own .git, as repo_check_needs reads it
-        return git_in(repo, *args, timeout=timeout, ceiling=os.path.dirname(os.path.realpath(repo)), env_add=WF_GIT_ENV,
-                      input=input)
+        return git_in(repo, *args, timeout=timeout, env_add=env, input=input)
     tip = str(e.get("tip") or "") if e.get("kind") == FINISH else ""
     if e.get("kind") == FINISH and not SHA_RE.fullmatch(tip):
         return False   # finish_bad refuses such an entry before any run
@@ -16626,7 +16633,7 @@ def workflow_change(e, fetch=False):
     # a build's tip and main, read together and afresh at every call: a branch that moved is a new key below
     tips = [tip] if tip else ["refs/remotes/origin/" + branch, "refs/heads/" + branch]
     mains = ["origin/" + info["name"], "main"]
-    at = _commits_at(g, tips + mains)
+    at = _commits_at(g, tips + mains, repo, env)
     held = next((at[n] for n in tips if n in at), "")   # "": no such branch here, or a finish tip this clone lacks
     tip = tip or held
     if not tip:
@@ -24405,6 +24412,10 @@ def cmd_sweep(a, ctx):
         _LANDED[0].reset()   # one origin snapshot per pass (bug-1701), read anew after the lock
     _SWEEPING[0] = True
     try:
+        try:
+            landed_mod().pass_open()   # one git reader a repo for the whole pass, never a process a question
+        except Exception as x:   # cq: broad-except a landed.py that will not load stops its judge, never the hosts row before it
+            event("sweep-readers", host=host_name(), why="%s: %s" % (type(x).__name__, str(x)[:200]))
         with words_ticks():
             # the ticker spans vendor_tend too: a slow node spends minutes there before _sweep's own start call
             with ag_tend():
@@ -24419,6 +24430,8 @@ def cmd_sweep(a, ctx):
         try:
             _SWEEPING[0] = False
             _SWEEP_JUDGED.clear()
+            if _LANDED and hasattr(_LANDED[0], "pass_close"):   # an older copy has none, and the upkeep below still runs
+                _LANDED[0].pass_close()
             if ctx is not None:
                 ctx._fleet_unreadable = None
             # every pass, whichever road _sweep returned by: a writes-only host returns early, and tends the nodes' word

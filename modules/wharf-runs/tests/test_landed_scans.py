@@ -85,8 +85,13 @@ def count(verb):
 
 def scans():
     """Road 1's content scans: main's walk is one `git log` of the paths a branch changed (main's one-pass walk,
-    2026-12-12), or the `rev-list` a cached candidate is checked against."""
-    return count("log") + count("rev-list")
+    2026-12-12), or the `rev-list --first-parent` a cached candidate is checked against."""
+    return count("log") + sum("rev-list" in args and "--first-parent" in args for args in calls)
+
+
+def pass_reads():
+    """The git processes sweep-one-reader spares: what is here and which commit holds which, bar the pass's history."""
+    return count("cat-file") + count("merge-base"), sum("--parents" in args for args in calls)
 
 
 def sweep(repo):
@@ -123,6 +128,7 @@ with patch.object(rc, "slot_share", return_value=str(share)), \
             calls.clear()
             sweep(repo)
             assert count("ls-remote") == 1, (i, count("ls-remote"))
+            assert pass_reads() == (0, 1), (i, pass_reads())
             if i == 0:
                 assert scans() == 75, scans()
                 assert 0 < count("ls-tree") <= 75 + 20, count("ls-tree")
@@ -664,3 +670,187 @@ with patch.object(lm, "_git", side_effect=lambda r, *a, **k: subprocess.Complete
     assert lm._commits(str(pair_repo), names) == alone
 broken.unlink()
 print("  ok   refs read in one process peel as rev-parse peels them; a batch git did not answer is asked one by one")
+
+# sweep-one-reader: between pass_open and pass_close one git process a repo says which commits are here and what a ref
+# names, still read from disk at each question, and one history says which commit holds which.
+R = str(pair_repo)
+left = pair_commit(pair_base, "left", "left\n")
+right = pair_commit(pair_base, "right", "right\n")
+cross = [git(pair_repo, "commit-tree", left + "^{tree}", "-p", x, "-p", y, input="cross %s\n" % x)
+         for x, y in ((left, right), (right, left))]
+lone = git(pair_repo, "commit-tree", left + "^{tree}", input="no parent\n")
+every = [pair_base, tip, onward, left, right, lone, *cross]
+
+
+def by_git(a, b):
+    r = real_run(["git", "-C", R, "merge-base", a, b], capture_output=True, text=True)
+    return (real_run(["git", "-C", R, "merge-base", "--is-ancestor", a, b]).returncode == 0,
+            r.stdout.strip() if r.returncode == 0 else None)
+
+
+def by_judge(a, b):
+    try:
+        return lm._anc(R, a, b), lm.merge_base(R, a, b)
+    except lm.Unknown:
+        return lm._anc(R, a, b), None
+
+
+lm.reset()
+lm.pass_open()
+calls.clear()
+with patch.object(subprocess, "run", side_effect=counted):
+    answers = {(a, b): by_judge(a, b) for a in every for b in every}
+    assert lm._commits(R, names) == [tip, tip, "", "", "", tip]
+    assert all(lm._exists(R, x) for x in every) and not lm._exists(R, "e" * 40)
+assert answers == {(a, b): by_git(a, b) for a in every for b in every}
+assert len(git(pair_repo, "merge-base", "--all", *cross).split()) == 2, "the fixture's two best bases"
+told = [c for c in calls if c[3] == "merge-base"]
+# git is asked where it alone picks: two best bases, and none
+assert told and all({c[-2], c[-1]} == set(cross) or lone in c[-2:] for c in told), told
+assert {c[3] for c in calls} == {"merge-base", "rev-parse", "rev-list"}, calls   # no `cat-file`, for the missing one either
+print("  ok   a pass's one reader and one history answer as git does, a criss-cross and unrelated commits included")
+
+# the reader sees what the pass itself, or another process, writes meanwhile
+moving = "refs/heads/claude/laptop/2026-12-24-moving"
+assert lm._commits(R, [moving]) == [""]
+for at in (left, right):
+    git(pair_repo, "update-ref", moving, at)
+    assert lm._commits(R, [moving]) == [at]
+git(pair_repo, "pack-refs", "--all")
+git(pair_repo, "update-ref", moving, left)
+git(pair_repo, "pack-refs", "--all")
+assert lm._commits(R, [moving]) == [left]
+late = pair_commit(right, "late", "late\n")   # no ref holds it, and it is newer than the history's read
+assert lm._exists(R, late) and lm._anc(R, right, late) and not lm._anc(R, late, right)
+assert lm.merge_base(R, late, left) == pair_base
+git(pair_repo, "repack", "-q", "-a", "-d", "-k")
+assert lm._commits(R, [moving, late]) == [left, late]
+print("  ok   a ref that moved, a commit made and a repack during the pass are read as they stand")
+
+# no answer from the shared process: asked of git as outside a pass, and never waited for again
+proc = lm._PASS["readers"][R, ()].proc
+proc.kill()
+proc.wait()
+assert lm._commits(R, [moving, "refs/pair/none"]) == [left, ""]
+lm._OBJECTS.clear()
+assert lm._exists(R, tip) and lm._PASS["readers"][R, ()].proc is None
+lm.pass_open()
+with patch.object(lm, "GIT_TIMEOUT", .2), patch.object(lm.select, "select", return_value=([], [], [])):
+    assert lm.pass_commits(R, [tip]) is None
+assert lm._commits(R, [tip]) == [tip]
+lm.pass_open()
+assert lm.pass_commits(R, ["two\nlines"]) is None and lm.pass_commits(str(shallow), [top]) == [top]
+assert lm._pass_history(str(shallow), "anc", top, top) is None and lm._pass_history(R, "anc", "main", tip) is None
+assert lm.pass_commits(R, [tip], {"GIT_NO_LAZY_FETCH": "1"}) == [tip] and len(lm._PASS["readers"]) == 3
+held = [r.proc for r in lm._PASS["readers"].values() if r.proc]
+lm.reset()
+assert lm._PASS is None and held and all(p.poll() is not None for p in held)
+assert lm.pass_commits(R, [tip]) is None and lm._commits(R, [tip]) == [tip]
+print("  ok   a reader that ended or hangs, a shallow clone and a closed pass fall back to git; no process is left")
+
+# a tip that is no text is a name git does not know, as outside a pass, never the end of the sweep
+lm.pass_open()
+assert lm.pass_commits(R, [12345, None, tip]) == ["", "", tip] and not lm._exists(R, 12345)
+assert lm._pass_history(R, "anc", 12345, tip) is None
+
+
+class Stopped(BaseException):
+    """What no handler of the reader names."""
+
+
+reader = lm._PASS["readers"][R, ()]
+with patch.object(lm.select, "select", side_effect=Stopped):
+    try:
+        lm.pass_commits(R, [left])
+        raise AssertionError("the stop was swallowed")
+    except Stopped:
+        pass
+assert reader.proc is None and lm._commits(R, [right]) == [right]
+lm.reset()
+print("  ok   a tip that is a number names nothing; a reader stopped before its answer is never asked again")
+
+# a history that does not load is read once, and one absent commit retires nothing but itself
+hurt = pair_repo.parent / "hurt-history"
+hurt.mkdir()
+git(hurt, "init", "-q")
+blank = git(hurt, "write-tree")
+line = []
+for n in range(6):
+    line.append(git(hurt, "commit-tree", blank, *(("-p", line[-1]) if line else ()), input="c%d\n" % n))
+git(hurt, "update-ref", "refs/heads/main", line[-1])
+sides = [git(hurt, "commit-tree", blank, "-p", line[-1], input="side %d\n" % n) for n in range(4)]
+H = str(hurt)
+
+
+def told_of(ask, x):
+    try:
+        return ask(H, line[-1], x)
+    except lm.Unknown:   # git's own walk may meet the lost commit
+        return "unknown"
+
+
+def reads(tips, shared=True):
+    lm.reset()
+    if shared:
+        lm.pass_open()
+    calls.clear()
+    with patch.object(subprocess, "run", side_effect=counted):
+        got = [(told_of(lm._anc, x), told_of(lm.merge_base, x)) for x in tips]
+    return got, count("rev-list"), count("merge-base")
+
+
+assert reads(sides) == ([(True, line[-1])] * 4, 5, 0), calls   # the whole once, then each tip no ref holds
+lm.reset()
+lm.pass_open()
+assert lm._pass_history(H, "anc", "e" * 40, line[-1]) is None and lm._pass_history(H, "anc", line[0], line[-1]) is True
+(hurt / ".git/objects" / line[1][:2] / line[1][2:]).unlink()
+alone = reads(sides, shared=False)
+assert alone[1:] == (0, 8) and reads(sides) == (alone[0], 2, 8), alone
+lm.reset()
+print("  ok   a history that does not load is read once a pass, then git is asked")
+
+# a sweep opens the readers and closes them whichever way it ends
+for end in (None, RuntimeError("stop")):
+    seen = []
+
+    def body(*a, **k):
+        seen.append(lm.pass_commits(R, [tip]))
+        seen.append(lm._PASS["readers"][R, ()].proc)
+        if end:
+            raise end
+        return 0
+    with patch.object(q, "_sweep", side_effect=body), patch.object(q, "vendor_tend", return_value=set()), \
+            patch.multiple(q, primary_ff_soon=lambda: None, words_tend=lambda: None, rotation_tend=lambda: None,
+                           drain_tend=lambda: None, watch_tend=lambda: None, event=lambda *a, **k: None,
+                           ag_tend=contextlib.nullcontext, words_ticks=contextlib.nullcontext):
+        try:
+            assert q.cmd_sweep(None, None) == 0 and end is None
+        except RuntimeError as x:
+            assert x is end
+    assert seen[0] == [tip] and seen[1].poll() is not None and lm._PASS is None
+print("  ok   a sweep that ends or dies leaves no reader running")
+
+# a landed.py older than its readers: the sweep runs without them, and its upkeep still follows
+kept = []
+with patch.object(q, "_LANDED", [SimpleNamespace(reset=lambda: None)]), patch.object(q, "_sweep", return_value=0), \
+        patch.object(q, "vendor_tend", return_value=set()), \
+        patch.multiple(q, primary_ff_soon=lambda: None, words_tend=lambda: None, rotation_tend=lambda: None,
+                       drain_tend=lambda: None, watch_tend=lambda: kept.append("tended"),
+                       event=lambda what, **k: kept.append(what),
+                       ag_tend=contextlib.nullcontext, words_ticks=contextlib.nullcontext):
+    assert q.cmd_sweep(None, None) == 0
+assert kept == ["sweep-readers", "tended"], kept
+print("  ok   an older landed.py costs a sweep its readers alone")
+
+# a branch's reflog is read again only once its file changed
+log_br = "claude/laptop/2026-12-24-log"
+git(pair_repo, "update-ref", "--create-reflog", "-m", "branch: Created from main", "refs/heads/" + log_br, pair_base)
+calls.clear()
+with patch.object(subprocess, "run", side_effect=counted):
+    first = lm._reflog(R, log_br)
+    assert first == "%s branch: Created from main" % pair_base == lm._reflog(R, log_br)
+    git(pair_repo, "update-ref", "-m", "commit: work", "refs/heads/" + log_br, tip)
+    assert lm._reflog(R, log_br).splitlines() == ["%s commit: work" % tip, first]
+    assert lm._reflog(R, "claude/laptop/none") == ""
+assert sum(c[3] == "reflog" for c in calls) == 3, calls
+print("  ok   a reflog is kept while its file stands unwritten")

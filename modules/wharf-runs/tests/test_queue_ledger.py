@@ -4677,6 +4677,27 @@ with patch.dict(os.environ, {"PATH": str(GHB) + os.pathsep + os.environ.get("PAT
         q.workflow_change(fin("wf-ci", CI_TIP))
         asked.clear()
         ok(q.workflow_change(fin("wf-ci", CI_TIP)) is True and not asked, "  a finish asked again, at its fixed tip, costs none (%s)" % asked)
+        # sweep-one-reader: the same readings inside a sweep's pass, where its one reader answers for the refs
+        wf_case(gh_says("repo, workflow"))
+        q._wf_repo(str(WR))
+        q.landed_mod().pass_open()
+        try:
+            asked.clear()
+            first = q.workflow_change(job("wf-ci", repo=str(WR)))
+            wg("update-ref", "refs/remotes/origin/" + branch("wf-ci"), DOC_TIP)
+            moved = q.workflow_change(job("wf-ci", repo=str(WR)))
+            wg("update-ref", "refs/remotes/origin/" + branch("wf-ci"), CI_TIP)
+            ok((first, moved) == (True, False) and "cat-file" not in asked and q.workflow_change(job("wf-new", repo=str(WR))) is False,
+               "  in a sweep's pass no ref read starts a process, and a moved branch is judged at its new tip (%s)" % asked)
+        finally:
+            q.landed_mod().pass_close()
+
+    def no_landed():
+        raise SyntaxError("landed.py does not load")
+    for loaded, what in (([], "that does not load"), ([SimpleNamespace()], "older than its readers")):
+        wf_case(gh_says("repo, workflow"))
+        with patch.object(q, "_LANDED", loaded), patch.object(q, "landed_mod", no_landed):
+            ok(q.workflow_change(job("wf-ci", repo=str(WR))) is True, "  a landed.py %s stops no judging of a workflow change" % what)
     wf_case(gh_says("repo"))
     with patch.object(q, "git_in", torn_batch):
         ok(q.workflow_change(job("wf-ci", repo=str(WR))) is True and q.workflow_change(fin("wf-doc", DOC_TIP)) is False

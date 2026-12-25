@@ -52,9 +52,12 @@ file's own git, road 3 not asked. Python 3.9, stdlib.
 import json
 import os
 import re
+import select
 import subprocess
 import sys
+import threading
 import time
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 
@@ -75,13 +78,18 @@ class Unknown(Exception):
     """A step that could not tell: the verdict is `unknown`, which holds."""
 
 
-def _git(repo, *args, timeout=GIT_TIMEOUT, errors="replace", raw=False, input=None):
+def _git_env():
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
     for k in [k for k in env if k.startswith("GIT_") and k not in ("GIT_TERMINAL_PROMPT", "GIT_SSH", "GIT_SSH_COMMAND",
                                                                        "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")]:
         env.pop(k, None)   # a hook's GIT_DIR or GIT_INDEX_FILE would aim every step at the caller's repo
     if not env.get("GIT_SSH_COMMAND"):
         env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=15"
+    return env
+
+
+def _git(repo, *args, timeout=GIT_TIMEOUT, errors="replace", raw=False, input=None):
+    env = _git_env()
     try:
         # errors="replace": a file or message holding a byte that is not UTF-8 reads with U+FFFD, never a
         # UnicodeDecodeError out of every reader (ship-queue's landing review: next-guard refused a plain chain's --next)
@@ -107,10 +115,190 @@ def _must(repo, *args):
     return r.stdout
 
 
+# A pass's shared readers (pass_open): a queue sweep asks git some 2,500 times whether a commit is here, what a ref
+# names and which commit holds which, and on a busy Mac starting a process for each costs far more than its answer
+# (issue sweep-serial-judge). One `cat-file` a repo answers the first two, still read from disk at each question, and
+# one `rev-list` the third, which never changes for two full hashes. A reader that cannot say answers None, and the
+# caller asks git as it does outside a pass. "From disk" is as git's own long-lived process reads it: it keeps an object
+# it has opened, and sees a packed-refs rewrite by the file's stat.
+_PASS = None   # {"readers": {}, "histories": {}} between pass_open and pass_close, else None
+_PASS_LOCK = threading.RLock()   # the sweep's tickers run on threads
+
+
+class _Reader:
+    """One `cat-file --batch-check` of REPO, with ENV_ADD in its environment, asked many times."""
+
+    def __init__(self, repo, env_add):
+        self.proc, self.rest = None, b""
+        try:
+            self.proc = subprocess.Popen(["git", "-C", str(repo), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                         bufsize=0, env=dict(_git_env(), **env_add))
+        except OSError:
+            pass
+
+    def ask(self, names):
+        """The commit each of NAMES peels to now, "" for none, or None: it did not answer, and is not asked again."""
+        if self.proc is None or any("\n" in n or "\0" in n for n in names):
+            return None
+        until, rows, whole = time.monotonic() + GIT_TIMEOUT, [], False
+        try:
+            for name in names:   # one at a time: a pipe full of questions would never read its answers
+                self.proc.stdin.write(("%s^{commit}\n" % name).encode("utf-8", "surrogateescape"))
+                while b"\n" not in self.rest:
+                    left = until - time.monotonic()
+                    if left <= 0 or not select.select([self.proc.stdout], [], [], left)[0]:
+                        raise OSError("no answer in time")
+                    got = os.read(self.proc.stdout.fileno(), 65536)
+                    if not got:
+                        raise OSError("it ended")
+                    self.rest += got
+                row, _, self.rest = self.rest.partition(b"\n")
+                sha, _, kind = row.decode("utf-8", "replace").partition(" ")
+                rows.append(sha if kind == "commit" and SHA_FULL.fullmatch(sha) else "")
+            whole = True
+        except (OSError, ValueError):
+            return None
+        finally:
+            if not whole:   # an answer left unread would be taken as the next question's
+                self.close()
+        return rows
+
+    def close(self):
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        for end in (proc.stdin, proc.stdout):
+            try:
+                end.close()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=2)   # its questions ended, so it does
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+class _History:
+    """REPO's commits and their parents, from one `rev-list` of every ref and one more for a tip no ref held then."""
+
+    def __init__(self, repo):
+        self.repo, self.parents, self.base, self.sets = repo, {}, None, OrderedDict()
+        self.dead, self.lost = False, set()   # no read of the whole answered; tips no read listed: neither is read again
+
+    def _load(self, *args):
+        r = _git(self.repo, "rev-list", "--parents", *args)
+        if r.returncode:
+            return False
+        for line in r.stdout.splitlines():
+            sha, *held = line.split(" ")
+            self.parents[sha] = held
+        return True
+
+    def _holds(self, sha):
+        if sha in self.parents:
+            return True
+        if self.dead or sha in self.lost:
+            return False
+        if self.base is None:
+            # SHA with every ref; a ref whose commit is lost fails that whole read, so then SHA alone
+            if self._load(sha, "--all", "--") or self._load(sha, "--"):
+                self.base = sha
+            else:
+                self.dead = _exists(self.repo, sha)   # a commit that is not here says nothing of the others
+        else:
+            self._load(sha, "^" + self.base, "--")   # what base holds is here already, so the walk below never ends early
+        if sha not in self.parents:
+            self.lost.add(sha)
+        return sha in self.parents
+
+    def held(self, sha):
+        """Every commit SHA holds, itself included."""
+        if sha in self.sets:
+            self.sets.move_to_end(sha)
+            return self.sets[sha]
+        seen, stack = {sha}, [sha]
+        while stack:
+            for up in self.parents[stack.pop()]:
+                if up not in seen:
+                    seen.add(up)
+                    stack.append(up)
+        self.sets[sha] = seen
+        if len(self.sets) > 32:
+            self.sets.popitem(last=False)
+        return seen
+
+    def anc(self, a, b):
+        return a in self.held(b) if self._holds(a) and self._holds(b) else None
+
+    def base_of(self, a, b):
+        """Their merge-base, or None where there is not exactly one best (git picks by its own order then)."""
+        if not self._holds(a) or not self._holds(b):
+            return None
+        other, first, seen, stack = self.held(b), set(), {a}, [a]
+        while stack:   # from A down to the first commits B holds too: every best one is among them
+            sha = stack.pop()
+            if sha in other:
+                first.add(sha)
+                continue
+            for up in self.parents[sha]:
+                if up not in seen:
+                    seen.add(up)
+                    stack.append(up)
+        best = [x for x in first if not any(x != y and x in self.held(y) for y in first)] if len(first) <= 8 else []
+        return best[0] if len(best) == 1 else None
+
+
+def pass_open():
+    """Share one reader a repo until pass_close, for a process that judges many branches in one go."""
+    global _PASS
+    pass_close()
+    _PASS = {"readers": {}, "histories": {}}
+
+
+def pass_close():
+    global _PASS
+    with _PASS_LOCK:
+        shared, _PASS = _PASS, None
+        for reader in (shared or {}).get("readers", {}).values():
+            reader.close()
+
+
+def pass_commits(repo, names, env_add=None):
+    """The commit each of NAMES peels to now, "" for none, read by the pass's one process for REPO and ENV_ADD; None
+    outside a pass or where it did not answer."""
+    with _PASS_LOCK:
+        if _PASS is None:
+            return None
+        env_add = dict(env_add or {})
+        key = (str(repo), tuple(sorted(env_add.items())))
+        if key not in _PASS["readers"]:
+            _PASS["readers"][key] = _Reader(repo, env_add)
+        return _PASS["readers"][key].ask([str(n) for n in names])   # a queue entry's tip is data: any host may put a number
+
+
+def _pass_history(repo, ask, a, b):
+    """ASK ("anc" or "base_of") of the pass's history of REPO, or None: no pass, no two full hashes, a shallow clone,
+    whose history can deepen, or a commit its reads did not list."""
+    if _PASS is None or not (SHA_FULL.fullmatch(str(a or "")) and SHA_FULL.fullmatch(str(b or ""))):
+        return None
+    with _PASS_LOCK:
+        if _PASS is None or os.path.lexists(os.path.join(git_dir(str(repo)), "shallow")):
+            return None
+        history = _PASS["histories"].setdefault(str(repo), _History(repo))
+        try:
+            return getattr(history, ask)(a, b)
+        except KeyError:   # a parent no read listed: this history is not whole, so git says
+            return None
+
+
 def _exists(repo, sha):
     key = (repo, sha)
-    if key not in _OBJECTS and sha and _git(repo, "cat-file", "-e", "%s^{commit}" % sha).returncode == 0:
-        _OBJECTS.add(key)
+    if key not in _OBJECTS and sha:
+        got = pass_commits(repo, [sha])
+        if got[0] if got else _git(repo, "cat-file", "-e", "%s^{commit}" % sha).returncode == 0:
+            _OBJECTS.add(key)
     return key in _OBJECTS
 
 
@@ -118,6 +306,9 @@ def _exists(repo, sha):
 def _anc(repo, a, b):
     """True, False — or Unknown: `merge-base --is-ancestor` says 1 for no and anything else for a failure, which
     read as "no" handed a branch on main to a proof that then called it merged (the landing review)."""
+    known = _pass_history(repo, "anc", a, b)
+    if known is not None:
+        return known
     r = _git(repo, "merge-base", "--is-ancestor", a, b)
     if r.returncode in (0, 1):
         return r.returncode == 0
@@ -126,7 +317,7 @@ def _anc(repo, a, b):
 
 @lru_cache(maxsize=8192)
 def _pair_base(repo, a, b):
-    return _must(repo, "merge-base", a, b).strip()   # a failure raises, and lru_cache keeps no raise
+    return _pass_history(repo, "base_of", a, b) or _must(repo, "merge-base", a, b).strip()   # a failure raises, and lru_cache keeps no raise
 
 
 def merge_base(repo, a, b):
@@ -141,6 +332,9 @@ def merge_base(repo, a, b):
 def _commits(repo, names):
     """The commit each of NAMES peels to now, "" for one that names none, in NAMES' order: `rev-parse --verify` of
     `<name>^{commit}`, read in one git process. A batch git did not answer in full is asked name by name."""
+    got = pass_commits(repo, names)
+    if got is not None:
+        return got
     r = _git(repo, "cat-file", "--batch-check=%(objectname) %(objecttype)", input="".join("%s^{commit}\n" % n for n in names))
     rows = r.stdout.splitlines()
     if r.returncode or len(rows) != len(names):
@@ -794,12 +988,32 @@ def keep_proof(repo, branch, **fields):
         pass
 
 
+_REFLOGS = {}   # (repo, branch) -> (its log file's identity, what git read): a pass asks one branch's three times
+
+
+def _reflog(repo, branch):
+    """BRANCH's reflog, `<commit> <what>` a line, newest first. Kept while its file is the same one, unwritten since;
+    a repo that keeps no such file is asked each time."""
+    try:
+        st = os.stat(os.path.join(git_dir(str(repo)), "logs/refs/heads", branch))
+        at = (st.st_ino, st.st_size, st.st_mtime_ns)
+    except (OSError, ValueError, Unknown):
+        at = None
+    kept = _REFLOGS.get((str(repo), branch))
+    if at and kept and kept[0] == at:
+        return kept[1]
+    r = _git(repo, "reflog", "show", "--format=%H %gs", "refs/heads/%s" % branch)
+    if at and not r.returncode:
+        _REFLOGS[str(repo), branch] = at, r.stdout.strip()   # AT was read first: a line written since reads as changed
+    return r.stdout.strip() if not r.returncode else ""
+
+
 def reflog_fork(repo, branch, tip, main):
     """The local branch's fork, from its reflog's creation entry (`branch: Created from …`), when that commit is
     on MAIN — dispatch's `git branch … origin/<branch>` records a creation at the branch's own work tip, and a
     fork there drops every earlier commit from the proof (the second landing review) — and TIP still holds a
     `commit` entry of that reflog (wharf's own_work rule); else None."""
-    lines = [l.partition(" ") for l in (_out(repo, "reflog", "show", "--format=%H %gs", "refs/heads/%s" % branch) or "").splitlines()]
+    lines = [l.partition(" ") for l in _reflog(repo, branch).splitlines()]
     if not lines or not lines[-1][2].startswith("branch: Created from"):
         return None
     fork = lines[-1][0]
@@ -1232,6 +1446,8 @@ def reset():
     _RETRIED.clear()
     _ASKED.clear()
     _RECENT.clear()
+    _REFLOGS.clear()
+    pass_close()
     for fn in (git_dir, remote_key, main_name, _anc, _pair_base, changed, own_work, tree_entries):
         fn.cache_clear()
 
