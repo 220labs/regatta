@@ -19,7 +19,7 @@ question takes instead of a prompt nobody would answer, and the board that shows
 | `bin/engine_adapter.js`, `engine.js`, `engine.css` | the Engine room, inlined with the shell: the adapter maps `engine.json` (the poll's `hosts --json`, `ops status --json`, `ops intake --json` and the two CI budget files, through the page's field allowlist, each source with its state and `at`) onto the view — the hosts, the fleet queue, the logins and CI, Intake, and what needs a hand — and a source that did not read says unread, never zero; a press goes to `helm act` by the page's road (engine-room S5: its receipt where the button stood), Limits opens a host's sheet and Ceiling a login's strip, and the Hosts tab draws each host's load from its row's `history` and each login's week from the usage log (`engine.json`'s `usage`, usage-report's plan samples) |
 | `bin/scope_doc.py` | `regatta helm board --scope NAME`: a confidential scope's own document, written inside the scope to `console/` in its anchor's git common dir, never deployed; its cards whole, each guarded one keyed to the shared page's placeholder (`shared_key`), host and cost as typed fields. The shared board never opens it |
 | `bin/scope_reports.py`, `bin/scope_job.py` | the scope's reports, backlog and weekly passes, read inside its anchor by bounded children; its own five-minute job on the scope's yard, else the configured primary laptop (`install.sh --plist-scope`, attended `--schedule-scope` or `--remove-scope`) |
-| `bin/backlog.py`, `backlog_sources.py`, `backlog_ideas.py`, `backlog_rows.py`, `backlog_course.py`, `backlog_start.py`, `backlog.js`, `backlog.css` | `regatta helm backlog`: the derived items, estimates and rank, the rolling Course branch and its words, the hourly starter; the board's read-only Backlog view, through an output field allowlist into `backlog.json` beside `state.json` |
+| `bin/backlog.py`, `backlog_sources.py`, `backlog_ideas.py`, `backlog_answers.py`, `backlog_rows.py`, `backlog_course.py`, `backlog_start.py`, `backlog.js`, `backlog.css` | `regatta helm backlog`: the derived items, estimates and rank, the rolling Course branch and its words, the hourly starter; the board's read-only Backlog view, through an output field allowlist into `backlog.json` beside `state.json` |
 | `bin/issues.py` | `regatta helm issues setup`: sets up and checks the GitHub Issues and Project home for ships, steps and jobs (`--check` anywhere: the keys, the 11 labels, the Project, its `Status` and `Host` fields and `Ships` and `Steps` views, no auto-add filter taking `job`, the machine account's `WRITER` role and its token's `project` scope; `--create` under the owner's login creates them) |
 | `bin/issues_writer.py` | `regatta helm issues pass`: writes job issues under their step's issue, or their San Francisco day's where they implement no step, a step labelled with its newest job's state and closed once its doc on main reads it done, one comment of queue lines per job per pass, the job's queue state as one label (a person's labels kept), the issue closed at its entry's end and opened again at a re-put, a day's issue closed with its last job; a doc's ship above its steps, every step of the plan under it and blocked by the open or done steps its `after:` names, with a table edited every 15 minutes at most, closed once the doc on main reads built, measured or superseded; ships, steps and days on the Project with `Status` and `Host`; GitHub's limits waited out, a gone issue dropped or made anew, a refused write counted, a write whose answer was lost found by its marker; file/index cursors and quiet text, guarded repos skipped; on a host with no state the map is read back from the issues' markers and the log before anything is written; closed jobs leave the map after 60 days; attended and `helm/issues-armed=yes` only until S5. `pass --dry-run` prints the writes on any host with no token; `issues report` reads delays and call counts from the writer's own record; `issues timer --plist\|--check\|--install\|--remove` is the 60-second job, for the issues host |
 | `bin/sendlib.py` | `regatta helm send`: a blueprint file, a branch that adds a blueprint or a `--text` task handed to its scope's skipper — pinned on a pushed `claude/*` branch with `skipper: scope`, laid on the scope's yard over ssh (`wharf apply --yard`), then a charter of it (below) and a wait for the pickup (`PICKED UP … this session may close`); `--listen` pulls `helm skipper --line` every 5 minutes into the sending session instead of the charter, `--detach` returns once laid, neither |
@@ -297,14 +297,30 @@ doubled key, a number that is not finite, or a malformed lease, branch or idea r
 and starts nothing (a malformed entry among the words or asks is not judged yet). Each save is on disk before it returns, and leaves `backlog-course.initialized` beside it. With that marker there
 and the state gone, the pass refuses too: restore the file, or remove the marker to start afresh, which forgets every
 hold and kill. Version 2 of the state adds one row per idea (`backlog_rows.py`), found by a digest of its note's
-location, so an edited note keeps its stops. No pass makes those rows yet: the state stays at version 1 until the
-Course's answers are read through them.
+location, so an edited note keeps its stops. The first pass on which the ideas' source answers makes the rows (a note
+without a readable proposal gets its row later, and a stop on it waits for that; a source that names no idea at all makes
+none while earlier answers wait). It takes the holds and
+kills recorded before over first, then a Go or a way where the proposal and the owner's commit on the branch still bear
+it out; any other idea is asked again, and a recorded word no idea answers to is named under Refused answers.
+
+An idea's answers are read by `backlog_answers.py`, on every road alike. Only the question's own words or their bare
+letters count: go, another offered way, hold or kill. A Go or a way needs the question's current number and an owner
+commit. Anything else said in the box holds the idea until the owner releases it: "not now", "A - but later" and the
+page's `= recommended` included, on an old page, in a doc that does not parse (bar a question standing in it twice, or one whose title lost its key) or
+after the lease ended too; but not a line typed on GitHub under the Answer line that starts with `>` or `#`, or is `---`, which keel reads as an empty box. The same words sent again from a tab left open, once the idea has moved on, are no new stop;
+after other words on the same question they are a change of mind, and the last ones stand: words that hold, or a yes Saved there and refused while a Go stood, from another open tab too (not a yes refused while nothing stood, nor a letter that page already showed, nor a release that counted already: to hold again then, answer the current question); a hold given again after its
+release holds the idea until the next page asks afresh, also where an open tab only sent it again. A hold Saved on the page and a
+release typed on GitHub within five minutes of each other have no known order, so the hold stands. A release Saved before a commit whose doc does not parse, where an agent has written its own release since, lifts nothing either: it is asked again. Words Saved from an older page, on a question that has
+left the page or whose box shows another answer by the time the Save is read, hold the idea too, and go to Open feedback under that question's number, once. A second
+choice of the owner's beside a first holds as well, whether or not a pass has read the first (not where it was typed in a doc that does not parse: only a stop is taken there, so answer again once the page is rewritten; until the first pass makes the rows, the last choice stands instead, bar a Save over a commit no pass has read, which holds); a choice of an agent's or a guest's gives way to the owner's. The box shows a standing Go by its letter, and a release question answered with a plain hold keeps its number, and its box the hold as the doc has it: empty where a release stood there or the doc did not parse (answered with other words, it is asked again under a new number). A stop from a page Save is on disk before keel takes the Save. Each new question,
+release or not, has a new number and an empty box, so an old page's answer grants nothing. Two ideas with one location
+stop the pass.
 
 The local Course state holds D-number leases for fourteen days after their last offer; numbers
 are never reused. Every D-item title carries its key. A key mismatch produces a refusal card.
 Sail, approve and raise require `keel.owners_commit`; hold and kill accept any commit. Yolo/dnd
 picks never count. A display-title edit keeps the unchanged answer's original provenance.
-An answer taking the recommendation uses the letter committed in that item's Recommended line.
+Except on an idea, an answer taking the recommendation uses the letter committed in that item's Recommended line.
 While a lease lives, a late hold or kill can still narrow an item removed from the page: its old
 page commit must identify the same D-number, key and offered action. Late widening is refused.
 Held and killed candidates are removed before sailing slots are selected. An unanswered standing
@@ -406,6 +422,8 @@ building its own. `--dry-run`, a session's form, pulls no Saves, takes no lock a
 logs, fetches and writes for the board nothing; `--repo` narrows a dry run only.
 
 `regatta helm backlog hold <key>` and `kill <key>` write the same answer on the Course branch;
+an idea's goes straight into the Course state, onto its row, on the backlog host alone, and the next pass shows it (where
+no idea reads under the key, it says that the stop waits);
 a `bug:` key is refused (a bug is the desk's: remove its `ops:takeable` label),
 bar answering the release of a hold already on one, and a hold or kill of a bug you approved.
 They refuse every unattended marker, including dispatch's depth and ship markers. `regatta helm backlog approve

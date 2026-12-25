@@ -15,6 +15,7 @@ from unittest.mock import ANY, patch
 
 import test_backlog as fixtures
 import backlog_course as c
+import backlog_answer_cases as answer_cases
 import backlog_row_cases as row_cases
 
 b = fixtures.b
@@ -140,7 +141,8 @@ class Course(unittest.TestCase):
         self.now = c.time.time()
         for row in self.state["numbers"].values():
             row["seen"] = self.now
-        return [{"seq": n, "at": "2026-11-23T08:00:00Z", "from": viewer,
+        at = c.dt.datetime.fromtimestamp(self.now, c.dt.timezone.utc).isoformat()
+        return [{"seq": n, "at": at, "from": viewer,
                  "data": {"sha": sha, "items": items, "comments": [], "feedback": ""}}
                 for n, (viewer, items) in enumerate(rows, 1)]
 
@@ -148,9 +150,10 @@ class Course(unittest.TestCase):
         proposer, _ = c.ideas.libraries(self.core)
         p = proposer.check_proposal(dict(kind="code", home="demo", size="s", held=[]), "", {"demo": {}})
         i = b.item("demo", "idea", "note-abcdef123456", "Idea · code", proposal=p,
-                   start=None, guarded_home=False, decisions=1, group="word")
+                   start=None, guarded_home=False, decisions=1, group="word", identity=c.ideas.identity("pool/one.md"))
         i["est"] = b.estimate(i, b.PRIORS, .02, {})
         self.doc["items"] = [i]
+        c.constrain(self.doc["items"], self.state, self.now)
         selected = c.choose(self.doc, self.state, self.now)
         text = c.render(self.doc, self.state, selected, keel=self.keel)
         tip = c.commit(self.repo, self.branch, self.state["cursor"], text, "idea proposal")
@@ -171,27 +174,37 @@ class Course(unittest.TestCase):
         with self.assertRaises(c.Refused):
             c.location({}, self.repo, 1780000000)
 
+    def idea_row(self, i):
+        return c.answers.row_of(self.state, i["key"])[1]
+
+    def idea_stop(self, i, at, word="hold"):
+        c.answers.session_stop(self.state, i["key"], word, at)
+
     def test_idea_go_way_and_hold_use_the_offered_lease_and_owner_road(self):
         i, row = self.idea_page()
+        state, tip = self.state, self.state["cursor"]
         for answer, wanted in (("A", "go"), ("B", "way:design"), ("C", "hold"), ("D", "kill")):
             for owner in (True, False):
+                self.state = copy.deepcopy(state)
+                self.git("update-ref", "refs/heads/" + self.branch, tip)
                 self.answer(row["id"], answer, "Web edit" if owner else "Edit\n\nCo-Authored-By: Codex")
                 self.read()
-                actual = self.state["words"].get(i["key"], {}).get("word")
+                now = self.idea_row(i)
+                actual = now["stop"]["kind"] if now["state"] == "held" else now.get("grant", {}).get("choice")
                 self.assertEqual(actual, wanted if owner or wanted in ("hold", "kill") else None)
-                self.state["words"].pop(i["key"], None)
-                self.answer(row["id"], "")
-                self.state["cursor"] = self.git("rev-parse", "refs/heads/" + self.branch)
+        self.state = copy.deepcopy(state)
+        self.git("update-ref", "refs/heads/" + self.branch, tip)
         self.state["numbers"][i["key"]]["seen"] = self.now - c.LEASE - 10
         self.answer(row["id"], "go")
         self.read()
-        self.assertNotIn(i["key"], self.state["words"])
+        self.assertEqual((self.idea_row(i)["state"], self.state["words"]), ("waiting", {}))
 
     def test_idea_delayed_save_cannot_approve_a_changed_proposal(self):
         i, row = self.idea_page()
         old_id = row["id"]
         save = self.saves(("Sam", {old_id: "A"}))[0]
         i["proposal"]["size"] = "xs"
+        c.constrain(self.doc["items"], self.state, self.now)
         selected = c.choose(self.doc, self.state, self.now)
         text = c.render(self.doc, self.state, selected, keel=self.keel)
         self.assertNotEqual(old_id, self.state["numbers"][i["key"]]["id"])
@@ -201,14 +214,15 @@ class Course(unittest.TestCase):
     def test_idea_key_and_action_survive_final_page_scrub_and_answers(self):
         idea, row = self.idea_page()
         self.common.registry["repos"]["sealed-repo"] = {}
+        first = self.state
         for scope in ("note", "go", "release"):
             self.common.registry["scopes"] = {scope: dict(repos=["sealed-repo"], confidential=True)}
             fence = b.Fence(self.common)
             for held in (False, True):
                 with self.subTest(scope=scope, held=held):
-                    self.state["words"].clear()
+                    self.state = dict(copy.deepcopy(first), cursor=self.state["cursor"], next_id=self.state["next_id"])
                     if held:
-                        self.state["words"][idea["key"]] = dict(word="hold", at=self.now)
+                        self.idea_stop(idea, self.now - 1000)
                     raw = copy.deepcopy(self.doc)
                     raw["items"][0].update(title=scope + " private display", group="blocked" if held else "word")
                     doc = b.public(raw, fence)
@@ -232,7 +246,7 @@ class Course(unittest.TestCase):
                     self.assertEqual(prepared["data"]["items"], {row["id"]: "A"})
                     self.answer(row["id"], "A", "Web edit")
                     self.read()
-                    self.assertEqual(self.state["words"].get(idea["key"], {}).get("word"), None if held else "go")
+                    self.assertEqual(self.idea_row(idea)["state"], "waiting" if held else "go")
                     other = c.render(doc, self.state, [], keel=self.keel)
                     other = c.scrub_page(other, fence, self.keel, doc, self.state)
                     self.assertIn(" · " + idea["key"] + "\n", other)
@@ -267,23 +281,21 @@ class Course(unittest.TestCase):
             self.assertEqual(once.count(words), 1)
 
     def check_off_page_idea_word(self, word):
-        i, old = self.idea_page()
+        i, _ = self.idea_page()
         text = c.render(dict(self.doc, items=[]), self.state, [], keel=self.keel)
         self.state["cursor"] = c.commit(self.repo, self.branch, self.state["cursor"], text, "remove offered item")
         self.git("push", "-q", "origin", "refs/heads/" + self.branch)
         self.state["origin_tip"] = self.state["cursor"]
         c.save(self.state)
         args = argparse.Namespace(key=i["key"], action=word, repo=None, course_repo=None)
-        with patch.object(b, "build", return_value=self.doc), patch("charterlib.unattended", return_value=False), \
+        with patch.object(c, "pushed", return_value=False), patch("charterlib.unattended", return_value=False), \
                 contextlib.redirect_stdout(io.StringIO()):
-            c.narrow(args)
+            c.narrow(args)   # nothing to push: a refused origin loses no stop
+        self.assertEqual(self.git("rev-parse", "refs/heads/" + self.branch), self.state["cursor"])
         self.state = c.load()
-        row = self.state["numbers"][i["key"]]
-        self.assertEqual(row["action"], "go")
-        self.assertEqual(row["options"], list(c.ideas.options(i)))
-        self.assertEqual(row["proposal"], c.ideas.signature(i))
-        self.read()
-        self.assertEqual(self.state["words"][i["key"]]["word"], word)
+        self.assertEqual(self.idea_row(i)["stop"]["kind"], word)
+        selected = c.choose(self.doc, self.state, self.now + 1)
+        self.assertEqual([a for _, a in selected], ["release"] if word == "hold" else [])
 
     def test_idea_detail_suffixes_and_owner_steps_survive_rewrites(self):
         idea, _ = self.idea_page()
@@ -350,6 +362,7 @@ class Course(unittest.TestCase):
         idea["proposal"]["home"] = "design"
         fence = b.Fence(self.common)
         self.state["asked"].clear()
+        self.now += 1
         original_id = None
         for days in (0, 1, 8):
             at = self.now + days * c.DAY
@@ -366,16 +379,9 @@ class Course(unittest.TestCase):
                 original_id = original_id or row["id"]
                 self.assertEqual(row["id"], original_id)
                 self.assertEqual(self.state["asked"][idea["key"]], self.now)
+                c.backlog_rows.transition(self.state, idea["identity"], dict(event="published", offer=row["id"], at=at))
             else:
-                self.assertEqual(self.state["words"][idea["key"]]["word"], "hold")
-        # A real replacement still retires a widening word when the old home's
-        # displayed name was redacted.
-        other = copy.deepcopy(idea)
-        other["proposal"]["home"] = "demo"
-        self.state["words"][idea["key"]] = dict(word="go", proposal=c.ideas.signature(idea))
-        c.constrain([other], self.state, self.now + 9 * c.DAY)
-        self.assertNotIn(idea["key"], self.state["words"])
-        self.assertNotIn(idea["key"], self.state["asked"])
+                self.assertEqual(self.idea_row(idea)["stop"]["kind"], "unanswered")
 
     def aged_build(self, row):
         """The real build over one idea row, as `sparks acts` gives it."""
@@ -392,21 +398,25 @@ class Course(unittest.TestCase):
     def aged_row(self):
         proposer, _ = c.ideas.libraries(self.core)
         proposal = proposer.check_proposal(dict(kind="code", home="demo", size="s", held=[]), "", {"demo": {}})
-        return dict(kind="note", id="note-abcdef123456", day="2026-01-01", proposal=proposal)
+        return dict(kind="note", id="note-abcdef123456", day="2026-01-01", proposal=proposal, rel="pool/one.md")
 
     def test_released_old_idea_is_asked_afresh(self):
         row = self.aged_row()
         key, now = row["id"], c.time.time()
         self.state["asked"][key] = now - 8 * c.DAY
+        self.aged_build(row)
+        identity, asked = c.answers.row_of(self.state, key)
+        c.backlog_rows.transition(self.state, identity, dict(event="published", offer=asked["offer"], at=now - 8 * c.DAY))
         self.doc = self.aged_build(row)
         selected = c.choose(self.doc, self.state, now)
         self.assertEqual([a for _, a in selected], ["release"])
         text = c.render(self.doc, self.state, selected, keel=self.keel)
         self.state["cursor"] = c.commit(self.repo, self.branch, self.state["cursor"], text, "held idea")
         self.now = now + 30
-        self.answer(self.state["numbers"][key]["id"], "release", "Web edit")
+        with patch.dict(os.environ, GIT_COMMITTER_DATE="%d +0000" % (now + 20)):
+            self.answer(self.state["numbers"][key]["id"], "release", "Web edit")
         self.read()
-        self.assertNotIn(key, self.state["words"])
+        self.assertEqual(c.answers.row_of(self.state, key)[1]["state"], "waiting")
         self.assertEqual([a for _, a in c.choose(self.aged_build(row), self.state, now + 60)], ["go"])
         self.assertEqual(self.state["asked"][key], now + 60)
 
@@ -436,16 +446,18 @@ class Course(unittest.TestCase):
     def test_off_page_hold_keeps_other_ideas_rows_known(self):
         i, _ = self.pushed_idea()
         other = copy.deepcopy(i)
-        other["key"] = "note-123456abcdef"
+        other.update(key="note-123456abcdef", identity=c.ideas.identity("pool/two.md"))
         i["est"]["cost_eff"] = (i["est"].get("cost_eff") or 0) + 7
         self.doc["items"] = [i, other]
+        c.constrain(self.doc["items"], self.state, self.now)
+        c.save(self.state)
         args = argparse.Namespace(key=other["key"], action="hold", repo=None, course_repo=None)
         with patch.object(b, "build", return_value=self.doc), patch("charterlib.unattended", return_value=False), \
                 contextlib.redirect_stdout(io.StringIO()):
             c.narrow(args)
         self.state = c.load()
         self.read()
-        self.assertEqual(self.state["words"][other["key"]]["word"], "hold")
+        self.assertEqual(self.idea_row(other)["state"], "held")
         c.constrain(self.doc["items"], self.state, self.now + 2)
         self.assertNotIn("## Open feedback", self.rerender(self.blob()))
 
@@ -465,9 +477,9 @@ class Course(unittest.TestCase):
         save, page = self.saves(("Sam", {row["id"]: "hold"}))[0], self.blob()
         self.doc["items"] = []
         text = c.render(self.doc, self.state, [], page, self.keel)
-        text, _ = c.prepare_save(self.keel, self.repo, self.branch, self.state, text, save)
-        self.assertIn("  Proposal: code", text)
-        self.assertNotIn("> Proposal:", c.render(self.doc, self.state, [], text, self.keel))
+        after, sent = c.prepare_save(self.keel, self.repo, self.branch, self.state, text, save)
+        self.assertEqual((after, sent["data"]["items"], sent["data"]["feedback"]), (text, {}, ""), "the stop is on the row alone")
+        self.assertEqual(self.idea_row(dict(key="note-abcdef123456"))["state"], "held")
 
     def test_owner_line_among_generated_rows_carries_alone(self):
         idea, _ = self.idea_page()
@@ -580,24 +592,27 @@ class Course(unittest.TestCase):
 
     def test_idea_hold_release_discards_way_options_and_restarts_answer_window(self):
         i, row = self.idea_page()
-        self.state["words"][i["key"]] = dict(word="hold", at=self.now)
+        self.idea_stop(i, self.now - 1000)
         i.update(group="blocked", blocked=True)
         selected = c.choose(self.doc, self.state, self.now)
+        self.assertNotEqual(self.state["numbers"][i["key"]]["id"], row["id"], "a release has its own number")
+        row = self.state["numbers"][i["key"]]
         self.assertNotIn("options", self.state["numbers"][i["key"]])
         text = c.render(self.doc, self.state, selected, keel=self.keel)
         self.state["cursor"] = c.commit(self.repo, self.branch, self.state["cursor"], text, "release request")
         self.answer(row["id"], "A", "Web edit")
         self.read()
-        self.assertNotIn(i["key"], self.state["words"])
+        self.assertEqual(self.idea_row(i)["state"], "waiting")
         self.assertNotIn(i["key"], self.state["asked"])
 
     def answered_page(self, ident, answer):
         """The page the next pass renders over `answer`, as publish() does: the old leases judge its boxes."""
         self.answer(ident, answer, "Web edit")
+        self.now += 1   # the passes are not in one second
         self.read()
         numbers = copy.deepcopy(self.state["numbers"])
         for i in self.doc["items"]:
-            held = self.state["words"].get(i["key"], {}).get("word") == "hold"
+            held = self.idea_row(i)["state"] == "held"
             i.update(group="blocked" if held else "word", blocked=held)
         previous = self.git("show", self.state["cursor"] + ":" + c.DOC)
         selected = c.choose(self.doc, self.state, self.now)
@@ -613,7 +628,7 @@ class Course(unittest.TestCase):
         for answer, word in ((letter, "hold"), ("A", None), ("hold", "hold"), ("release", None)):
             with self.subTest(answer=answer):
                 text = self.answered_page(ident(), answer)
-                self.assertEqual(self.state["words"].get(i["key"], {}).get("word"), word)
+                self.assertEqual(self.idea_row(i).get("stop", {}).get("kind"), word)
                 self.assertNotIn("no word picked", text)
         self.assertIn("> maybe after the audit", self.answered_page(ident(), "maybe after the audit"))
 
@@ -2826,6 +2841,9 @@ class TornState(unittest.TestCase):
         with self.assertRaisesRegex(c.Refused, "share one identity"):
             c.backlog_rows.migrate(s, [items[0], dict(items[1], identity=items[0]["identity"])], 1000)
         self.assertEqual(s, was)
+
+
+Answers = answer_cases.cases(Course)   # what an answer says to an idea's row
 
 
 if __name__ == "__main__":

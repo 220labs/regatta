@@ -35,9 +35,12 @@ def fresh(day, now):
 
 
 def listed(i, state, now):
-    """An old idea stays only while the Course holds an ask, a word or a D-number lease on it, or its start stamp owes
-    an ask. The lease is what a release or a retired Go leaves, until the next ask (or its fourteen days) comes."""
+    """An old idea stays only while the Course holds an ask, a word or a D-number lease on it, its row says more than
+    offers nobody answered (an ended kill's next question waits for its turn), or its start stamp owes an ask. The lease is
+    what a release or a retired Go leaves, until the next ask (or its fourteen days) comes."""
+    row = state.get("ideas", {}).get(i.get("identity"))
     return bool(fresh(i.get("day"), now) or i.get("start")
+                or row and (row["state"] != "waiting" or "grant" in row or row["seen"] or row["published"] is not None)
                 or any(i["key"] in state[k] for k in ("asked", "words", "numbers")))
 
 
@@ -78,6 +81,7 @@ def collect(source, rows):
             # only ideas are bound by it: the steps, TODO items and bugs still build, and the words wait in the state
             source.states["ideas"] = "unread: the proposal binding key does not read"
             return
+    source.ideas_whole = True   # the list answered; a note it could not offer is said above, and its words wait
     source.items.extend(found)
 
 
@@ -125,35 +129,9 @@ def signature(i):
                                               sort_keys=True).encode(), hashlib.sha256).hexdigest()
 
 
-def answered(i, state):
-    """The owner's go or way on the proposal as it stands: nothing is owed on it until the starter takes it."""
-    taken = state["words"].get(i["key"], {})
-    w = str(taken.get("word") or "")
-    return i.get("kind") == "idea" and (w == "go" or w.startswith("way:")) and taken.get("proposal") == signature(i)
-
-
 def options(i):
     p = i["proposal"]
     return ("go",) + tuple("way:" + w["id"] for w in p["ways"] if w["id"] != p["pick"]) + ("hold", "kill")
-
-
-def retire_word(i, state):
-    """A replacement asks anew; narrowing words still bind the idea's opaque key."""
-    key = i["key"]
-    taken, row = state["words"].get(key, {}), state["numbers"].get(key, {})
-    if taken.get("word") == "hold":
-        return
-    sig = signature(i)
-    if taken.get("word") == "kill":
-        # A question asked once the kill had expired: its replacement gets its own seven days.
-        again = state["asked"].get(key, 0) >= taken["at"] + 90 * 86400
-        if again and row.get("action") == "go" and row.get("proposal") != sig:
-            state["asked"].pop(key, None)
-        return
-    widening = taken.get("word") == "go" or str(taken.get("word", "")).startswith("way:")
-    if (widening and taken.get("proposal") != sig) or (row.get("action") == "go" and row.get("proposal") != sig):
-        state["words"].pop(key, None)
-        state["asked"].pop(key, None)
 
 
 def public_proposal(original, scrubbed, proposer):

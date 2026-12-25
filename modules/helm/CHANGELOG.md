@@ -182,7 +182,13 @@
   an event that does not fit changes nothing. A row is found by a digest of its note's location (`identity`, on this host
   alone), so an edited note keeps its holds and its spent start word. The Course state is validated whole on read and
   before each save, replaced by a synced temporary file, and marked by `backlog-course.initialized`, so a lost or torn state
-  refuses the pass where a lost one read as a first run. No pass makes rows yet (S2 switches `migrate()` on).
+  refuses the pass where a lost one read as a first run.
+
+- idea-start S2: `bin/backlog_answers.py` reads every Course answer on an idea, from a Save, a commit, a doc that does not
+  parse or `helm backlog hold`, and gives it to the idea's row. Only an offered word or its bare letter is a yes, on the
+  current question and in the owner's commit; anything else holds the idea, on an old page too, before the Save is taken.
+  A new question has a new number and an empty box. The first pass the ideas' source answers makes the rows from the words
+  recorded before, and a stop on a note that does not read is kept until it does.
 
 - `limit_wait` reads dispatch's `node-up tenancy is pending` refusal as a wait, on a named login too, so an entry a
   node's first handover turned away raises no stuck stall.

@@ -318,6 +318,7 @@ class Sources:
         self.common, self.fence, self.fetch_entries = common, fence, bool(fetch_entries)
         self.states, self.docs, self.items, self.sea, self.takeable = {}, {}, [], set(), {}
         self.sea_by = {}   # key -> what read it at sea (a branch's name, `pr:<head>`): the starter's retry road reads it
+        self.ideas_whole = False   # the ideas' source answered, be some notes without a proposal
         self.repos = {}
         roots = [Path(p).expanduser().absolute() for p in repos] if repos else [common.PROJECTS / k for k in (fence.reg.get("repos") or {})]
         if not roots and not repos:

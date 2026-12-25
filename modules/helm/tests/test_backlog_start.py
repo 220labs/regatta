@@ -2028,7 +2028,7 @@ class BugStarts(unittest.TestCase):
             with self.subTest(word=w):
                 doc = {"items": [self.approved(group="word")], "limits": {k: str(v) for k, v in b.LIMITS.items()},
                        "counts": {}, "counts_real": {}, "budgets": {"attention": {}}, "course": {}}
-                state = {"words": {"bug:k12": {"word": w, "at": self.T0}}, "numbers": {}, "asked": {}}
+                state = {"version": 1, "words": {"bug:k12": {"word": w, "at": self.T0}}, "numbers": {}, "asked": {}}
                 bc.constrain(doc["items"], state, self.T0)
                 i = bc.apply(doc, state, self.T0)["items"][0]
                 self.assertEqual((i["group"], i["approval"]), ("blocked", None))

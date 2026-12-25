@@ -33,6 +33,9 @@ class Common:
         self.LOG_DIR = root / "logs"
         self.registry, self.reads = registry, 0
 
+    def weekly_host(self, job):
+        return "run", "", []
+
     def read_registry(self):
         self.reads += 1
         return self.registry, self.registry is False

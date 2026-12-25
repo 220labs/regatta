@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 def cases(fixtures):
     b, s = fixtures.b, fixtures.s
+    import backlog_answers as answers
     import backlog_course as c
+    import backlog_rows as rows
     import backlog_ideas as ideas
 
     class Ideas(unittest.TestCase):
@@ -31,9 +33,21 @@ def cases(fixtures):
             return dict(kind="note", id="note-abcdef123456", proposal=p, start=start,
                         title="canary-secret-slug", path="canary-secret-path", text="canary-secret-body")
 
-        def read(self, rows):
+        def stand(self, i, state, at, **event):
+            """One event on the idea's row, made first where it has none; the row."""
+            if not answers.row_of(state, i["key"])[1]:
+                c.constrain([i], state, at)
+            if event:
+                rows.transition(state, i["identity"], dict(dict(at=at, id="e%s" % at), **event))
+            return answers.row_of(state, i["key"])[1]
+
+        def go(self, i, state, at, choice="go"):
+            return self.stand(i, state, at, event="choose", choice=choice, by="course", offer=self.stand(i, state, at)["offer"])
+
+        def read(self, notes):
             r = self.reader()
-            with patch.object(s, "peer_read", return_value=rows):
+            notes = notes and [dict(dict(rel="pool/%s.md" % n["id"]), **n) for n in notes]
+            with patch.object(s, "peer_read", return_value=notes):
                 r.ideas()
             return r
 
@@ -65,6 +79,7 @@ def cases(fixtures):
                 bad["proposal"].update(changes)
                 self.assertEqual(self.read([bad]).items, [], changes)
             self.assertIn("unread", self.read(None).states["ideas"])
+            self.assertFalse(self.read(None).ideas_whole)
 
         def test_urgent_addition_keeps_offered_course_and_board_cards(self):
             rows = [dict(self.row(), id="note-%012x" % n) for n in range(10)]
@@ -75,6 +90,7 @@ def cases(fixtures):
             doc = dict(b.empty("ok"), items=ordinary, limits=limits, budgets={"attention": {}})
             for i in ordinary:
                 i["est"] = b.estimate(i, b.PRIORS, .02, {})
+            c.constrain(ordinary, state, 1000)
             b.rank(doc["items"], limits)
             c.apply(doc, state, 1000)
             c.choose(b.public(doc, self.fence), state, 1000)
@@ -84,6 +100,7 @@ def cases(fixtures):
             urgent["size"] = urgent["proposal"]["size"] = "xs"
             urgent["est"] = b.estimate(urgent, b.PRIORS, .02, {})
             doc["items"].append(urgent)
+            c.constrain(doc["items"], state, 1001)
             b.rank(doc["items"], limits)
             c.apply(doc, state, 1001)
             projected = b.public(doc, self.fence)
@@ -112,7 +129,8 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
                 projected = b.public(doc, fence)
                 self.assertEqual(projected["items"][0]["key"], i["key"])
                 self.assertEqual(b.public(projected, fence)["items"][0]["key"], i["key"])
-                state = dict(version=1, numbers={}, words={}, asked={}, cards=[], next_id=1)
+                state = self.state()
+                c.constrain([i], state, 999)
                 self.assertEqual([x["key"] for x, _ in c.choose(projected, state, 1000, only=i["key"])], [i["key"]])
             self.reg["scopes"] = {"note": dict(repos=["sealed-repo"], confidential=True)}
             fence = b.Fence(self.c)
@@ -143,7 +161,7 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
         def test_cap_timeout_and_course_privacy(self):
             ordinary = self.read([self.row()]).items[0]
             urgent = copy.deepcopy(ordinary)
-            urgent.update(key="note-123456abcdef", start=dict(when="unparsed", road="memo", mode="spoken", strength="clause"))
+            urgent.update(key="note-123456abcdef", identity=ideas.identity("pool/two.md"), start=dict(when="unparsed", road="memo", mode="spoken", strength="clause"))
             for i in (ordinary, urgent):
                 i.update(group="word", est=b.estimate(i, b.PRIORS, .02, {}))
                 ideas.start_state(i, self.c)
@@ -152,7 +170,8 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
             self.assertFalse(ordinary["shown"])
             self.assertTrue(urgent["shown"], "a stamped question has a visible card even over the ask cap")
             urgent.update(group="blocked", blocked=True, barred=True, blocked_why="starter's test refused")
-            state = dict(version=1, numbers={}, words={}, asked={}, cards=[], next_id=1)
+            state = self.state()
+            c.constrain([ordinary, urgent], state, 999)
             selected = c.choose(doc, state, 1000)
             self.assertEqual([i["key"] for i, _ in selected], [urgent["key"]])
             text = c.render(doc, state, selected, keel=self.keel)
@@ -160,11 +179,8 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
             self.assertIn("way:design", text)
             self.assertIn("starter's test refused", text)
             self.assertIn("time did not parse", urgent["word_why"])
-            state["words"][urgent["key"]] = dict(word="kill", at=1000)
+            self.stand(urgent, state, 1000, event="stop", kind="kill")
             self.assertEqual(c.choose(doc, state, 1001), [], "a failed test must not reopen a kill")
-            state["words"].clear()
-            c.constrain([urgent], state, 1000 + 7 * c.DAY)
-            self.assertEqual(state["words"][urgent["key"]]["word"], "hold")
 
         def test_an_edited_body_changes_the_key_and_keeps_the_identity_no_surface_shows(self):
             proposer, _ = ideas.libraries(self.core)
@@ -176,7 +192,11 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
             self.assertNotEqual(one["key"], edited["key"])
             self.assertEqual(one["identity"], edited["identity"])
             self.assertNotEqual(one["identity"], other["identity"])
-            self.assertIsNone(self.read([self.row()]).items[0]["identity"], "a sparks with no rel gives none")
+            bare = self.read([dict(self.row(), rel=None)]).items
+            self.assertIsNone(bare[0]["identity"], "a sparks with no rel gives none")
+            state = self.state()
+            self.assertEqual(c.constrain(bare, state, 1000), "1 ideas name no location; not offered")
+            self.assertEqual((bare, state["ideas"]), ([], {}))
             text = json.dumps(b.public(dict(b.empty("ok"), items=[one]), b.Fence(self.c)))
             for private in (one["identity"], "canary-secret", "identity"):
                 self.assertNotIn(private, text)
@@ -185,12 +205,14 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
             i = self.read([self.row()]).items[0]
             i.update(group="word", est=b.estimate(i, b.PRIORS, .02, {}))
             doc = dict(b.empty("ok"), items=[i], limits=b.LIMITS, budgets={"attention": {}})
-            state = dict(version=1, numbers={}, words={}, asked={}, cards=[], next_id=1)
+            state = self.state()
+            c.constrain([i], state, 999)
             c.choose(doc, state, 1000)
             row = copy.deepcopy(state["numbers"][i["key"]])
-            state["words"][i["key"]] = dict(word="go", at=1000, proposal=row["proposal"])
+            self.go(i, state, 1000)
             self.assertEqual(c.apply(doc, state, 1001)["items"][0]["approval"], "go")
             i["proposal"]["size"] = "xs"
+            c.constrain([i], state, 1002)
             c.choose(doc, state, 1002)
             self.assertNotEqual(row["id"], state["numbers"][i["key"]]["id"])
             self.assertIsNone(c.apply(doc, state, 1002)["items"][0]["approval"])
@@ -201,33 +223,36 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
                     i = self.read([self.row()]).items[0]
                     i.update(group="word", est=b.estimate(i, b.PRIORS, .02, {}))
                     doc = dict(b.empty("ok"), items=[i], limits=b.LIMITS)
-                    state = dict(version=1, numbers={}, words={}, asked={}, cards=[], next_id=1)
+                    state = self.state()
+                    c.constrain([i], state, 1000)
                     c.choose(doc, state, 1000)
                     old = copy.deepcopy(state["numbers"][i["key"]])
-                    state["words"][i["key"]] = dict(word=word, at=1001, proposal=old["proposal"])
+                    self.stand(i, state, 1000, event="published", offer=old["id"])
+                    self.go(i, state, 1001, word)
                     i["proposal"]["size"] = "xs"
                     replaced = 1000 + 6 * c.DAY
                     c.constrain([i], state, replaced)
-                    self.assertNotIn(i["key"], state["words"])
+                    self.assertNotIn("grant", self.stand(i, state, replaced))
                     c.choose(doc, state, replaced)
                     self.assertEqual(state["asked"][i["key"]], replaced)
                     self.assertNotEqual(old["id"], state["numbers"][i["key"]]["id"])
+                    self.stand(i, state, replaced, event="published", offer=state["numbers"][i["key"]]["id"])
                     c.constrain([i], state, replaced + 6 * c.DAY)
                     self.assertFalse(i["blocked"])
                     c.constrain([i], state, replaced + 7 * c.DAY)
-                    self.assertEqual(state["words"][i["key"]]["word"], "hold")
+                    self.assertEqual(self.stand(i, state, 0)["stop"]["kind"], "unanswered")
 
         def test_replacement_keeps_hold_and_kill(self):
             for word in ("hold", "kill"):
                 i = self.read([self.row()]).items[0]
                 i.update(group="word")
-                state = dict(numbers={}, words={}, asked={i["key"]: 1000}, next_id=1)
+                state = dict(self.state(), asked={i["key"]: 1000})
+                c.constrain([i], state, 1000)
                 c.lease(i, "go", state, 1000)
-                taken = dict(word=word, at=1001)
-                state["words"][i["key"]] = taken.copy()
+                self.stand(i, state, 1001, event="stop", kind=word)
                 i["proposal"]["size"] = "xs"
                 c.constrain([i], state, 1002)
-                self.assertEqual(state["words"][i["key"]], taken)
+                self.assertEqual((self.stand(i, state, 0)["stop"]["kind"], self.stand(i, state, 0)["stop"]["at"]), (word, 1001))
                 self.assertEqual(state["asked"][i["key"]], 1000)
                 self.assertTrue(i["blocked"])
 
@@ -240,7 +265,8 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
             projected = b.public(doc, self.fence)
             self.assertEqual(projected["items"][0]["proposal"], i["proposal"])
             self.assertEqual(projected["items"][0]["title"], "<scope> owner words")
-            state = dict(version=1, numbers={}, words={}, asked={}, cards=[], next_id=1)
+            state = self.state()
+            c.constrain([i], state, 999)
             selected = c.choose(projected, state, 1000)
             row = state["numbers"][i["key"]]
             with patch.object(b.helmlib, "_common", return_value=self.c):
@@ -249,11 +275,11 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
             text = c.render(projected, state, selected, keel=self.keel) + "\n## Open feedback\n\ndesign private words\n"
             text = c.scrub_page(text, self.fence, self.keel, projected, state)
             item = self.keel.parse(text)[1][0]
-            self.assertEqual(c.word(self.keel, dict(item, answer="B"), "go", row["options"]), "way:design")
+            self.assertEqual(answers.read("B", item["options"], row["options"]), "way:design")
             self.assertNotIn("design private words", text)
-            state["words"][i["key"]] = dict(word="go", at=1001, proposal=row["proposal"])
+            self.go(i, state, 1001)
             c.constrain([i], state, 1002)
-            self.assertEqual(state["words"][i["key"]]["word"], "go")
+            self.assertEqual(self.stand(i, state, 0)["grant"]["choice"], "go")
             guarded = self.read([self.row("sealed-repo")]).items[0]
             guarded["est"] = i["est"]
             self.assertIsNone(b.public(dict(doc, items=[guarded]), self.fence)["items"][0]["proposal"]["home"])
@@ -267,6 +293,7 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
             for row in (bad, dict(plain, start=stamp)):
                 r = self.read([row, self.row()])
                 self.assertEqual((len(r.items), r.states["ideas"]), (1, "1 ideas unread or without a proposal"))
+                self.assertTrue(r.ideas_whole, "a note without a proposal keeps no other idea off the page")
                 self.assertEqual(self.read([dict(row, day="2020-01-01")]).states["ideas"], "ok", "an old one is past telling")
 
         def test_scoped_read_leaves_out_other_scopes_ideas_and_guards_confidential_ones(self):
@@ -327,10 +354,34 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
             self.assertTrue(ideas.listed(dict(i, start={"when": "now"}), state, now))
             for field, value in (("asked", now), ("words", dict(word="hold", at=now)), ("numbers", dict(seen=now))):
                 self.assertTrue(ideas.listed(i, dict(state, **{field: {i["key"]: value}}), now), field)
+            self.stand(i, state, now)
+            self.assertFalse(ideas.listed(i, state, now), "a row whose question nobody saw keeps nothing")
+            c.constrain([dict(i, key="note-123456abcdef")], state, now)
+            self.assertFalse(ideas.listed(dict(i, key="note-123456abcdef"), state, now), "nor does one edited since")
+            c.constrain([i], state, now)
+            self.stand(i, state, now, event="stop", kind="hold")
+            self.assertTrue(ideas.listed(i, state, now), "a held row stays")
+            state = self.state()
+            self.stand(i, state, now, event="stop", kind="kill")
+            c.constrain([i], state, now + rows.KILL)
+            self.assertEqual(self.stand(i, state, now)["state"], "waiting")
+            self.assertTrue(ideas.listed(i, state, now + rows.KILL), "an ended kill waits for room to be asked")
             r = self.reader()
             with patch.object(s, "peer_read", return_value=[]) as read:
                 r.ideas()
             read.assert_called_once_with("sparks", ["acts", "--days", str(ideas.READ_DAYS)])
+
+        def test_a_partial_look_lists_ideas_before_the_rows_exist(self):
+            i = self.read([self.row()]).items[0]
+            def collect(r):
+                r.selected, r.ideas_whole = ["demo"], True
+                return [copy.deepcopy(i)]
+            with patch.object(s.Sources, "collect", collect), patch.object(c, "load", side_effect=self.state):
+                for repos, scope in ((None, None), ([self.repo], None)):
+                    self.assertEqual([x["key"] for x in b.build(repos, scope)["items"]], [i["key"]])
+                state = self.state()
+                self.assertEqual(b.build([self.repo], course_state=state)["items"], [], "a pass offers none")
+                self.assertEqual((state["version"], "ideas" in state), (1, False))
 
         def asks(self, count, start=None):
             out = [self.read([dict(self.row(start=start), id="note-%012x" % n)]).items[0] for n in range(count)]
@@ -348,19 +399,22 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
             stamped = self.asks(limit, dict(when="now", strength="clause", mode="typed", road="board"))
             words, state = self.words(3), self.state()
             doc = dict(b.empty("ok"), items=stamped + words, limits=limits, budgets={"attention": {}})
+            c.constrain(stamped, state, 999)
             for at in (1000, 1000 + c.DAY):
                 selected = c.choose(doc, state, at)
                 self.assertEqual(sum(i["kind"] == "step" for i, _ in selected), 3)
                 self.assertEqual({state["asked"][i["key"]] for i in stamped}, {1000}, "the answer window never restarts")
             self.assertEqual(c.weekly_asks(state, 1001), 3)
+            for i in stamped:
+                self.stand(i, state, 1000, event="published", offer=state["numbers"][i["key"]]["id"])
             c.constrain(stamped, state, 1000 + 7 * c.DAY)
-            self.assertEqual({w["word"] for w in state["words"].values()}, {"hold"})
+            self.assertEqual({r["state"] for r in state["ideas"].values()}, {"held"})
             self.assertEqual({i["blocked_why"] for i in stamped}, {"held: unanswered for seven days"})
 
         def test_an_expired_kill_asked_again_becomes_a_hold(self):
             killed, state = self.asks(1), self.state()
             key, step = killed[0]["key"], self.words(1)
-            state["words"][key] = dict(word="kill", at=1000)
+            self.stand(killed[0], state, 1000, event="stop", kind="kill")
             state["asked"][key] = 1000 - c.DAY
             limits = dict({k: str(v) for k, v in b.LIMITS.items()}, **{"decisions-week": "1"})
             def day(n):
@@ -369,19 +423,22 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
                 c.constrain(items, state, at)
                 items[0]["group"] = "blocked" if items[0]["blocked"] else "word"
                 doc = dict(b.empty("ok"), items=items, limits=limits)
-                return {i["key"]: action for i, action in c.choose(doc, state, at)}
+                out = {i["key"]: action for i, action in c.choose(doc, state, at)}
+                if out.get(key) == "go":
+                    self.stand(killed[0], state, at, event="published", offer=state["numbers"][key]["id"])
+                return out
             self.assertNotIn(key, day(89))
             self.assertEqual(day(96).get(key), "go", "the cooldown ended: asked once, its old ask no timeout")
-            self.assertEqual(state["words"][key]["word"], "kill")
+            self.assertEqual(self.stand(killed[0], state, 0)["state"], "waiting")
             self.assertEqual(day(102).get(key), "go")
             self.assertEqual(day(103), {key: "release", step[0]["key"]: "approve"})
-            self.assertEqual(state["words"][key]["why"], "unanswered for seven days")
+            self.assertEqual(self.stand(killed[0], state, 0)["stop"]["kind"], "unanswered")
             self.assertEqual(state["asked"][key], 1000 + 96 * c.DAY, "no second question was spent on it")
 
         def test_a_replacement_after_an_expired_kill_gets_its_own_week(self):
             killed, state = self.asks(1), self.state()
             key = killed[0]["key"]
-            state["words"][key] = dict(word="kill", at=1000)
+            self.stand(killed[0], state, 1000, event="stop", kind="kill")
             limits = {k: str(v) for k, v in b.LIMITS.items()}
             def day(n, size="s"):
                 items = copy.deepcopy(killed)
@@ -390,12 +447,14 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
                 at = 1000 + n * c.DAY
                 c.constrain(items, state, at)
                 items[0]["group"] = "blocked" if items[0]["blocked"] else "word"
-                return [a for _, a in c.choose(dict(b.empty("ok"), items=items, limits=limits), state, at)]
+                asked = [a for _, a in c.choose(dict(b.empty("ok"), items=items, limits=limits), state, at)]
+                if asked == ["go"]:
+                    self.stand(killed[0], state, at, event="published", offer=state["numbers"][key]["id"])
+                return asked
             self.assertEqual(day(95), ["go"])
             first = state["numbers"][key]["id"]
             self.assertEqual(day(101, "m"), ["go"])
             self.assertNotEqual(state["numbers"][key]["id"], first)
-            self.assertEqual(state["words"][key]["word"], "kill")
             self.assertEqual(day(103, "m"), ["go"], "the old question's clock never holds the new one")
             self.assertEqual(day(108, "m"), ["release"])
 
@@ -419,9 +478,10 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
             limits = {k: str(v) for k, v in b.LIMITS.items()}
             answered, state = self.asks(int(limits["decisions-week"])), self.state()
             doc = dict(b.empty("ok"), items=answered, limits=limits, budgets={"attention": {}})
+            c.constrain(answered, state, 999)
             c.choose(doc, state, 1000)
             for i in answered:
-                state["words"][i["key"]] = dict(word="go", at=1001, proposal=ideas.signature(i))
+                self.go(i, state, 1001)
             words, at = self.words(3), 1000 + 8 * c.DAY
             doc["items"] = answered + words
             c.constrain(doc["items"], state, at)

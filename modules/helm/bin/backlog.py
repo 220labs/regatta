@@ -1112,13 +1112,15 @@ def refence(doc, fence):
                        counts_real=counts, items_real=len(items)), fence)
 
 
-def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetch_entries=False, bar=None, extra=0):
+def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetch_entries=False, bar=None, extra=0,
+          preview=None):
     """The public backlog. KEEP, a dict, also receives the applied doc before its projection (`raw`, with each read
     repo's root under `roots`) and the fence: the starter judges a start by fields the page never shows. BAR, the
     starter's, is item, root, CI lanes -> why it could never start the item, or None: such an item is blocked before
     rank() fills Sailing next, so it holds no slot the items behind it could take. EXTRA, the starter's too, is the
     starts the drain plan's slack grants this pass (lifted()): Sailing next fills to the lifted limits, while the doc's
-    `limits` stay the owner's."""
+    `limits` stay the owner's. PREVIEW: ideas that cannot be told apart leave the list, where a pass refuses (the default
+    without COURSE_STATE)."""
     from backlog_sources import Sources
     import backlog_course
     common = fence.common if fence is not None else helmlib._common()
@@ -1150,7 +1152,12 @@ def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetc
         i["est"] = estimate(i, prior, ratios, ci.get(i["project"], {}))
         if i["kind"] == "idea":
             backlog_ideas.start_state(i, common)
-    backlog_course.constrain(items, state, now)
+    # the state read here is never saved: a partial read may make its rows there
+    why = backlog_course.constrain(items, state, now, whole=course_state is None or not scope and sources.selected is None
+                                   and sources.ideas_whole, preview=course_state is None if preview is None else preview)
+    if why:
+        read = sources.states.get("ideas", "ok")   # why the source itself did not read comes first
+        sources.states["ideas"] = why if read == "ok" else "%s; %s" % (read, why)
     if bar is not None:
         for i in items:
             why = None if i["blocked"] else bar(i, sources.repos.get(i["project"]), ci)

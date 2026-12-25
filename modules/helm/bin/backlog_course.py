@@ -4,6 +4,7 @@ The branch has no worktree. Its commits are the word ledger; local state keeps t
 D-number leases, the consumed tip and grace clocks. All remote page work goes through keel.
 """
 import contextlib
+import copy
 import datetime as dt
 import fcntl
 import io
@@ -15,8 +16,10 @@ import re
 import subprocess
 import tempfile
 import time
+import uuid
 
 import backlog as b
+import backlog_answers as answers
 import backlog_ideas as ideas
 import backlog_rows
 from backlog_rows import Refused
@@ -24,6 +27,7 @@ import helmlib
 
 DOC = "docs/backlog/backlog.md"
 DAY = 86400
+CLOCKS = 300  # s two hosts' clocks may differ: a Save and a commit closer than this have no known order
 LEASE = 14 * DAY  # a D-number is held per item key this long after its last pass
 OPTIONS = {"sail": ("sail", "hold", "kill"), "approve": ("approve", "hold", "kill"),
            "raise": ("raise", "hold", "kill"), "release": ("release", "hold"), "go": ("go", "hold", "kill")}
@@ -100,7 +104,7 @@ def check(s):
                 for n, line in enumerate(rows))
             for key, rows in details.items()):
         raise Refused("helm backlog: Course detail manifest unreadable; no words taken")
-    if not isinstance(s.get("urgent", []), list) or not all(isinstance(k, str) for k in s.get("urgent", [])):
+    if any(not isinstance(s.get(f, []), list) or not all(isinstance(k, str) for k in s.get(f, [])) for f in ("urgent", "told")):
         raise Refused("helm backlog: Course ask state unreadable; no words taken")
     return backlog_rows.check(s)
 
@@ -201,18 +205,18 @@ def yolo(keel, answer):
     return answer.startswith("Taken unattended") or bool(keel.YOLO_ANSWER_RE.match(answer))
 
 
-def fixed_item(action, answer, offered=None):
+def fixed_item(action, answer):
     """A D-item as render writes it for `action`, holding `answer`: what a box read by title alone
     (a doc that does not parse) is judged against, so `word` reads it as it reads a parsed one."""
-    return {"answer": answer, "options": list(zip("ABCDE", offered or OPTIONS[action])),
+    return {"answer": answer, "options": list(zip("ABC", OPTIONS[action])),
             "recommended": "B" if action in ("approve", "release") else "A"}
 
 
-def word(keel, it, action, offered=None):
+def word(keel, it, action):
     answer = (it.get("answer") or "").strip()
     if not answer or yolo(keel, answer):
         return None
-    offered = tuple(offered or OPTIONS[action])
+    offered = OPTIONS[action]
     if answer.lower() in ("hold", "kill") and answer.lower() in offered:
         return answer.lower()  # an explicit narrowing word needs no option-letter interpretation
     opts = dict(it.get("options") or [])
@@ -228,13 +232,55 @@ def word(keel, it, action, offered=None):
     return dict(zip("ABCDE", offered)).get(pick)
 
 
+def told(state, events):
+    """Remember the stops whose words the page now carries, by their events: it may show the words rewritten. Only once
+    they are there, for words a failed pass or a refused Save held are carried again."""
+    state["told"] = ([e for e in state.get("told", []) if e not in events] + list(events))[-200:]
+
+
+OTHERS_KEY = "answer title key differs from the D-number lease; refused"
+
+
+def salvage_idea(state, ident, title, answer, at, sha):
+    """An idea's stop from a doc that does not parse; a yes waits for the commit that fixes the doc, under a reworded
+    title too. IDENT is the box's number. With no lease nothing says what a letter past A meant: it stops, for the pass rewrites this doc whole."""
+    row = answers.lease_of(state, ident) or state["numbers"].get(answers.key_of(title)) or {}
+    words = answers.asked(row, title, []) if row else ()
+    if not words and answers.YES.fullmatch(answer.strip().lower()):
+        return
+    if answers.read(answer, list(zip("ABCDE", words)), words) in answers.STOPS:
+        why = answers.take(state, row.get("id") or ident, title, answer, list(zip("ABCDE", words)), at, "gap:%s:%s" % (sha, title[-17:]),
+                           False, False, sha)
+        if why:
+            save_card(state, row.get("id") or "commit " + sha[:12], why)
+
+
 def salvage(keel, repo, sha, state, before, at, gap=None):
     """Hold and kill from a commit whose doc does not parse, each box read by the title above it
     (keel's gap_answers: a title two items share reads as no answer). Only narrowing words: they
-    need no owner commit, and a letter means the fixed option render writes for that action."""
+    need no owner commit, and a letter means the fixed option render writes for that action. `gap`
+    holds the unparseable commits before this one."""
     text = git(repo, "show", sha + ":" + DOC, optional=True) or ""
     by_lease = {key: row for key, row in state["numbers"].items()}
+    # an idea's box is known by its number, so that a reworded title makes no old answer a new one: its newest answer counts
+    was = {ident: folded(it) for ident, it in before.items()}
+    last = {(g[5], answers.key_of(t)): g[0] for t, g in (gap or {}).items()}   # another item's box may stand under its number there
+    lines = text.split("\n")
+    fence = keel.fenced(lines)
+    heads = [m for m in (None if fence[k] else keel.item_match(line) for k, line in enumerate(lines)) if m]
+    idents = {keel.split_title(m.group("rest"))[0]: "D" + m.group("n") for m in heads}
+    numbers = ["D" + m.group("n") for m in heads]
     for title, answer in keel.gap_answers(text).items():
+        if answer and answers.key_of(title):
+            ident, own = idents.get(title), (by_lease.get(answers.key_of(title)) or {}).get("id")
+            if numbers.count(ident) > 1 and own and own not in numbers:
+                ident = own   # the idea's heading was retyped as another item's: its own number is gone, that one stands twice
+            if not answers.is_idea(state, ident, title):   # another item's box, its title edited to name an idea
+                save_card(state, ident, OTHERS_KEY)
+                continue
+            if not yolo(keel, answer) and answer != last.get((ident, answers.key_of(title)), was.get(ident)):
+                salvage_idea(state, ident, title, answer, at, sha)
+            continue
         m = TITLE.fullmatch(title or "")
         row = by_lease.get(m.group(2)) if m else None
         if not answer or not row or row["action"] != m.group(1) or yolo(keel, answer):
@@ -246,8 +292,7 @@ def salvage(keel, repo, sha, state, before, at, gap=None):
         if gap and title in gap and gap[title][0] == answer and gap[title][1] != sha:
             continue  # unchanged since an earlier unparseable commit: its word and time stand
         # Read as a parsed box is (a plain word, a letter, "as recommended"), never by letter alone.
-        offered = row.get("options")
-        w = word(keel, fixed_item(row["action"], answer, offered), row["action"], offered)
+        w = word(keel, fixed_item(row["action"], answer), row["action"])
         if w is None and row["action"] == "sail":
             w = "hold"  # a sail stands only while its box is empty, as read_answers holds it
         if w in ("hold", "kill"):
@@ -257,14 +302,15 @@ def salvage(keel, repo, sha, state, before, at, gap=None):
 def gap_boxes(keel, repo, sha, before, gap, gap_shared, at):
     """Record who wrote each box of an unparseable commit `sha`, and when (`at`): a box whose words
     equal its last version (the doc before the gap, or an earlier gap commit) keeps that version's
-    author and time."""
+    author and time. The box's number comes last."""
     text = git(repo, "show", sha + ":" + DOC, optional=True) or ""
     body = git(repo, "show", "-s", "--format=%B", sha)
     parents = len(git(repo, "show", "-s", "--format=%P", sha).split())
     lines = text.split("\n")
     fence = keel.fenced(lines)
-    titles = [keel.split_title(m.group("rest"))[0] for k, m in
-              ((k, None if fence[k] else keel.item_match(line)) for k, line in enumerate(lines)) if m]
+    heads = [(keel.split_title(m.group("rest"))[0], "D" + m.group("n")) for m in
+             (None if fence[k] else keel.item_match(line) for k, line in enumerate(lines)) if m]
+    titles, idents = [t for t, _ in heads], dict(heads)
     gap_shared.update(t for t in titles if titles.count(t) > 1)
     was = {it["title"]: " ".join((it.get("answer") or "").split()) for it in before.values()}
     for title, answer in keel.gap_answers(text).items():
@@ -274,7 +320,25 @@ def gap_boxes(keel, repo, sha, before, gap, gap_shared, at):
             continue  # unchanged since an earlier gap commit: its author stands
         if title not in gap and answer == was.get(title, ""):
             continue  # unchanged since the last doc that parsed
-        gap[title] = (answer, sha, body, parents, at)
+        gap.pop(title, None)   # the newest box stands last
+        gap[title] = (answer, sha, body, parents, at, idents.get(title))
+
+
+def idea_answer(keel, state, ident, it, author, when):
+    """Take one changed answer on an idea's question; AUTHOR is (sha, body, parents), its body None where
+    no one commit can be named."""
+    said = it.get("answer") or ""
+    if yolo(keel, said):
+        why = "no explicit backlog word picked; refused"
+    else:
+        lease = answers.lease_of(state, ident)
+        why = answers.take(state, ident, it["title"], said, it["options"], when, "save:%s:%s" % (author[0], ident),
+                           author[1] is not None and keel.owners_commit(author[1], author[2]),
+                           bool(lease) and lease["seen"] >= when - LEASE, author[0])
+        if why == answers.ROOM and author[1] is None:
+            why = "answer written in an unparseable commit; retype it; refused"
+    if why:
+        save_card(state, ident, why)   # once: a stop from a broken doc is read again at the commit that mends it
 
 
 def read_answers(keel, repo, branch, state, now):
@@ -306,16 +370,16 @@ def read_answers(keel, repo, branch, state, now):
     gap, gap_shared = {}, set()
     for sha in reversed(unparsed):
         gap_boxes(keel, repo, sha, before, gap, gap_shared, int(git(repo, "show", "-s", "--format=%ct", sha)))
-    for sha in git(repo, "rev-list", "--reverse", "--first-parent", cursor + ".." + tip).splitlines():
+    for place, sha in enumerate(git(repo, "rev-list", "--reverse", "--first-parent", cursor + ".." + tip).splitlines()):
         at = int(git(repo, "show", "-s", "--format=%ct", sha))
         try:
             after = snapshot(keel, repo, sha)
         except keel.Stop:
-            gap_boxes(keel, repo, sha, before, gap, gap_shared, at)
             # One unparseable commit never stops the ledger: a later commit that fixes the doc is read.
             # Its narrowing words are taken now: the pass rewrites an unparseable tip whole, so a hold
             # typed in the same edit would otherwise never become a word (build review, 2026-11-27).
-            salvage(keel, repo, sha, state, before, min(at, now), gap)
+            salvage(keel, repo, sha, state, before, min(at, now) + place * answers.TICK, gap)
+            gap_boxes(keel, repo, sha, before, gap, gap_shared, at)
             state["cards"].append({"id": "commit " + sha[:12],
                                    "why": "Course doc unparseable in this commit; only hold and kill taken"})
             continue
@@ -327,16 +391,25 @@ def read_answers(keel, repo, branch, state, now):
             if not it.get("answer") or (ident not in confirmed and
                     (it.get("answer"), it["title"]) == (old.get("answer"), old.get("title"))):
                 continue
+            folded = " ".join(it["answer"].split())
+            if answers.is_idea(state, ident, it["title"]):
+                if ident in confirmed or folded != " ".join((old.get("answer") or "").split()):
+                    author, when = (sha, body, len(parents)), at
+                    if ident not in confirmed and it["title"] in gap and gap[it["title"]][0] == folded:
+                        author, when = gap[it["title"]][1:4], gap[it["title"]][4]
+                    elif ident not in confirmed and it["title"] in gap_shared:
+                        author = (sha, None, 0)
+                    idea_answer(keel, state, ident, it, author, min(when, now) + place * answers.TICK)
+                continue
             expected = by_id.get(ident)
             title = TITLE.fullmatch(it["title"])
             if not expected or not title or title.group(2) != expected[0] or title.group(1) != expected[1]["action"]:
-                state["cards"].append({"id": ident, "why": "answer title key differs from the D-number lease; refused"})
+                state["cards"].append({"id": ident, "why": OTHERS_KEY})
                 continue
             if ident not in confirmed and " ".join(it["answer"].split()) == " ".join((old.get("answer") or "").split()):
                 continue  # a display-title edit never changes the answer's original author
             key, row = expected
             author, when = (sha, body, len(parents)), min(at, now)
-            folded = " ".join(it["answer"].split())
             if ident not in confirmed and it["title"] in gap and gap[it["title"]][0] == folded:
                 # Typed in an unparseable commit: its author, and its time for the lease and the word.
                 author, when = gap[it["title"]][1:4], min(gap[it["title"]][4], now)
@@ -345,7 +418,7 @@ def read_answers(keel, repo, branch, state, now):
             if row["seen"] < when - LEASE:
                 state["cards"].append({"id": ident, "why": "D-number lease had expired when written; refused"})
                 continue
-            w = word(keel, it, row["action"], row.get("options"))
+            w = word(keel, it, row["action"])
             if not w and row["action"] == "sail" and not yolo(keel, it.get("answer")):
                 # An answer that picks no word still says "not as is": a sail stands only while its
                 # box is empty, so the item is held until released (keel's no-pick rule holds too).
@@ -362,11 +435,8 @@ def read_answers(keel, repo, branch, state, now):
                 continue
             if w == "release":
                 state["words"].pop(key, None)  # an owner's release lifts a hold; the item is judged afresh
-                if row["action"] == "release" and key.startswith("note-"):
-                    state["asked"].pop(key, None)  # a fresh seven-day answer window
                 continue
-            state["words"][key] = {"word": w, "at": when, "sha": author[0] if author else sha,
-                                   **({"proposal": row["proposal"]} if row.get("proposal") else {})}
+            state["words"][key] = {"word": w, "at": when, "sha": author[0] if author else sha}
         before, gap, gap_shared = after, {}, set()
     state["cursor"] = tip
     state["cards"] = state["cards"][-40:]
@@ -375,9 +445,31 @@ def read_answers(keel, repo, branch, state, now):
 
 def stopped(taken):
     """What a hold or a kill shows as its reason."""
-    if taken["word"] == "kill":
-        return "killed: 90-day cooldown"
-    return "held: unanswered for seven days" if taken.get("why") == "unanswered for seven days" else "held on the Course doc"
+    return "killed: 90-day cooldown" if taken["word"] == "kill" else "held on the Course doc"
+
+
+def proved(state, key, taken):
+    """Whether the Course branch still shows the owner giving TAKEN, a Go or a way recorded before the rows, whole, on the
+    question leased then. Anything unread or changed since is asked again."""
+    keel, row, sha = b.load_peer("keel"), state["numbers"].get(key) or {}, str(taken.get("sha"))
+    if not keel or not state.get("repo") or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) \
+            or row.get("action") != "go" or row["proposal"] != taken.get("proposal"):
+        return False
+    repo, ident = state["repo"], row["id"]
+    with repository_env():
+        try:
+            if git(repo, "merge-base", "--is-ancestor", sha, "refs/heads/" + state["branch"], optional=True) is None:
+                return False
+            body, parents = (git(repo, "show", "-s", "--format=" + f, sha) for f in ("%B", "%P"))
+            it, old = snapshot(keel, repo, sha).get(ident), snapshot(keel, repo, sha + "^").get(ident, {})
+        except (Refused, keel.Stop):
+            return False
+    said = " ".join((it.get("answer") or "").split()) if it else ""
+    match = TITLE.fullmatch(it["title"]) if it else None
+    fresh = said != " ".join((old.get("answer") or "").split()) or (
+        keel.saved_event(body) and ident in (keel.saved_items(body) or set()))
+    return bool(match and match.groups() == ("go", key) and fresh and keel.owners_commit(body, len(parents.split()))
+                and answers.read(said, it["options"], row["options"]) == taken["word"])
 
 
 def weekly_asks(state, now):
@@ -386,24 +478,23 @@ def weekly_asks(state, now):
     return sum(t > now - 7 * DAY for k, t in state["asked"].items() if k not in urgent)
 
 
-def constrain(items, state, now):
-    """Narrow raw candidates before rank spends sailing slots; eligibility is still available here."""
+def constrain(items, state, now, whole=True, preview=False):
+    """Narrow raw candidates before rank spends sailing slots; eligibility is still available here. Each idea is brought
+    to its row first (answers.settle, whose word on the ideas that left ITEMS this returns)."""
+    why = answers.settle(items, state, now, whole, lambda key, taken: proved(state, key, taken), preview)
     for i in items:
-        taken = state["words"].get(i["key"], {})
         if i.get("kind") == "idea":
-            ideas.retire_word(i, state)
-            taken = state["words"].get(i["key"], {})
-            asked = state["asked"].get(i["key"])
-            # a kill whose cooldown ended is asked again: that ask, never the one before the kill, times out too
-            ended = taken["at"] + 90 * DAY if taken.get("word") == "kill" else None
-            owed = not taken or ended is not None and asked is not None and asked >= ended
-            if owed and asked is not None and now >= asked + 7 * DAY:
-                taken = state["words"][i["key"]] = {"word": "hold", "at": now, "why": "unanswered for seven days"}
+            row = answers.row_of(state, i["key"])[1]
+            if row["state"] == "held":
+                i.update(blocked=True, blocked_why=answers.held_why(row, now))
+            continue
+        taken = state["words"].get(i["key"], {})
         w = taken.get("word")
         if w == "hold" or w == "kill" and now < taken["at"] + 90 * DAY:
             i.update(blocked=True, blocked_why=stopped(taken))
         elif w == "kill":
             i.update(decisions=max(1, i["decisions"]), word_why="kill cooldown ended; a new word is owed")
+    return why
 
 
 def apply(doc, state, now):
@@ -416,7 +507,13 @@ def apply(doc, state, now):
         i["approval"] = None
         i["approval_at"] = None   # never public: the starter judges an ops:failed bug's approve by it (S19)
         i["sail_after"] = None
-        if w == "hold" or w == "kill" and now < taken["at"] + 90 * DAY:
+        if i.get("kind") == "idea":
+            idea = answers.row_of(state, key)[1] or {}
+            if idea.get("state") == "held" and i["group"] != "at_sea":
+                i.update(group="blocked", blocked=True, blocked_why=answers.held_why(idea, now))
+            elif idea.get("state") in ("waiting", "go", "refused") and "grant" in idea:
+                i["approval"], i["approval_at"] = idea["grant"]["choice"], idea["grant"]["at"]
+        elif w == "hold" or w == "kill" and now < taken["at"] + 90 * DAY:
             if i["group"] != "at_sea":
                 i.update(group="blocked", blocked=True, blocked_why=stopped(taken))
         elif w == "kill":
@@ -426,9 +523,6 @@ def apply(doc, state, now):
             i["approval"], i["approval_at"] = w, taken.get("at")
             if i["group"] not in ("at_sea", "blocked") and not i.get("blocked"):
                 i["group"] = "sailing"
-        elif i.get("kind") == "idea" and (w == "go" or str(w).startswith("way:")):
-            if taken.get("proposal") == ideas.signature(i):
-                i["approval"], i["approval_at"] = w, taken.get("at")
         elif row.get("action") == "sail" and i["group"] in ("sailing", "ready"):
             since = row.get("published")
             i["sail_after"] = since + grace if since is not None else None
@@ -449,23 +543,17 @@ def apply(doc, state, now):
 
 
 def lease(i, action, state, now):
-    """Keep the action, offered options and proposal binding together on every writer road."""
+    """An item's D-number, kept while its lease lives; an idea's follows its row (answers.lease)."""
+    if i.get("kind") == "idea":
+        return answers.lease(i, action, state, now)
     key = i["key"]
     row = state["numbers"].get(key)
-    opts = ideas.options(i) if action == "go" else None
-    sig = ideas.signature(i) if action == "go" else None
-    if row and action == "go" and (row.get("proposal") != sig or tuple(row.get("options") or ()) != opts):
-        row = None  # another proposal gets another D-id; a delayed Save cannot approve it
     if row is None:
         row = state["numbers"][key] = {"id": "D%d" % state["next_id"], "seen": now, "action": action}
         state["next_id"] += 1
     if row["action"] != action:
         row.pop("published", None)
-    for field in ("options", "proposal"):
-        row.pop(field, None)
     row.update(seen=now, action=action)
-    if action == "go":
-        row.update(options=list(opts), proposal=sig)
     return row
 
 
@@ -475,7 +563,7 @@ def choose(doc, state, now, only=None):
     state["numbers"] = {k: r for k, r in state["numbers"].items() if r["seen"] >= now - LEASE}
     for i in doc["items"]:
         if i.get("kind") == "idea":
-            ideas.retire_word(i, state)
+            answers.reask(i["key"], state)
     only = {only} if isinstance(only, str) else set(only or ())
     week = {k: t for k, t in state["asked"].items() if t > now - 7 * DAY}
     stamped = {k for k in state.get("urgent") or [] if k in state["asked"]}
@@ -488,17 +576,18 @@ def choose(doc, state, now, only=None):
     sails = int((doc.get("lift") or {}).get("starts-pass") or owner)
     cap = owner + int(doc["limits"]["decisions-week"])
     selected, free = [], set()  # free: listed keys that take none of the page's capacity
-    held = {k for k, t in state["words"].items() if t.get("word") == "hold"}
+    held = {k for k, t in state["words"].items() if t.get("word") == "hold"} | {
+        r["revision"]["key"] for r in state.get("ideas", {}).values() if r["state"] == "held"}
     offered = sorted(doc["items"], key=lambda i: (-1 if i.get("kind") == "idea" and i.get("start") else
         {"sailing": 0, "word": 1, "ready": 2}.get(i["group"], 3 if i["key"] in held else 4)))
     for i in offered:
-        release = i["key"] in held and i["group"] == "blocked"
         idea = i.get("kind") == "idea" and i["group"] != "at_sea"
-        taken = state["words"].get(i["key"], {})
-        if idea and taken.get("word") == "kill" and now < taken["at"] + 90 * DAY:
+        asks = answers.action_of(answers.row_of(state, i["key"])[1], now) if idea else None
+        if idea and not asks:
             continue
+        release = asks == "release" or not idea and i["key"] in held and i["group"] == "blocked"
         urgent = idea and bool(i.get("start")) and not release
-        settled = idea and not release and ideas.answered(i, state)  # a Go stands: listed, owing no question
+        settled = idea and not release and answers.answered(i, state)  # a Go stands: listed, owing no question
         if only and i["key"] not in only and i["key"] not in state["numbers"]:
             continue
         if i["group"] not in ("sailing", "word", "ready") and not release and not idea:
@@ -526,7 +615,7 @@ def choose(doc, state, now, only=None):
         action = "release" if release else "go" if idea else {"sailing": "sail", "word": "approve", "ready": "raise"}[i["group"]]
         if urgent or settled:
             free.add(key)
-        if action in ("approve", "go") and not settled and key not in week:
+        if action in ("approve", "go") and not settled and key not in week and not (idea and answers.pending(i, state)):
             if room <= 0 and not urgent:
                 continue
             state["asked"][key] = week[key] = now
@@ -566,7 +655,7 @@ INTRO = ("Sail, approve, raise and release need an owner commit. Hold lasts unti
 # Every refusal card's reason, as the passes append it: a Refused answers row is helm's only whole,
 # so a comment typed after one carries (a case holds each append site to this list).
 CARD_WHYS = ("answer title key differs from the D-number lease; refused",
-             "unanswered for seven days",
+             *answers.WHYS,
              "answer written in an unparseable commit; retype it; refused",
              "Course doc unparseable in this commit; only hold and kill taken",
              "Course doc unparseable; Saves wait one pass",
@@ -704,7 +793,7 @@ def detail_rows(lines: list, fence: list, details: dict) -> dict:
     """Only an idea's exact generated rows belong to helm, each once, wherever they stand in its block: a line
     the owner typed among them claims none. A changed row stays the owner's; a suffix appended to a generated row
     carries alone. The manifest of the page on the branch recognizes old values after the proposal changes; it
-    may hold several renders' rows (narrow adds one), four to each.
+    may hold several renders' rows, four to each.
     """
     out = {}
     for k, line in enumerate(lines):
@@ -861,13 +950,20 @@ def no_pick_boxes(keel, state, text, numbers=None):
         row = leased.get(m.group(2)) if m else None
         if not raw or not row or m.group(2) in seen or yolo(keel, raw):
             continue
-        if word(keel, it or fixed_item(m.group(1), raw, row.get("options")), m.group(1), row.get("options")) is None:
+        if answers.key_of(title):
+            words = answers.asked(row, title, it["options"]) if it else answers.offered(row, [])
+            none = answers.read(raw, it["options"] if it else list(zip("ABCDE", words)), words) == "ambiguous"
+        else:
+            none = word(keel, it or fixed_item(m.group(1), raw), m.group(1)) is None
+        if none:
             seen.add(m.group(2))
-            out.append((row["id"], m.group(1), raw))
+            out.append((it["id"] if it else row["id"], m.group(1), raw))
     return out
 
 
-def render(doc, state, selected, previous="", keel=None, dropped=(), numbers=None):
+def render(doc, state, selected, previous="", keel=None, dropped=(), numbers=None, outgoing=None):
+    """The page's text. OUTGOING, a list, gets the event of every box whose words it takes to Open feedback: the caller
+    hands them to told() once the page is out."""
     details = {i["key"]: ideas.lines(i) for i in doc["items"] if i.get("kind") == "idea"}
     # Old state has no manifest: use today's exact rows as a conservative migration.
     # Unrecognized edits carry whole rather than being discarded by vocabulary.
@@ -887,6 +983,8 @@ def render(doc, state, selected, previous="", keel=None, dropped=(), numbers=Non
         box = ["> %s, %s's answer box (no word picked):" % (ident, action)]
         box += ["> " + l.strip() if l.strip() else "" for l in raw.splitlines()]
         keep += [""] + box if keep else box
+    if outgoing is not None:
+        outgoing += [answers.said(ident, raw) for ident, _, raw in boxes]
     previous = {i["id"]: i for i in keel.parse(previous)[1]} if previous and keel and parses(keel, previous) else {}
     lines = ["# Backlog", "", "Status: proposed — the rolling backlog; no build starts on this page.", "",
              *INTRO[:3], INTRO[3] % (doc["limits"]["decisions-week"], doc["limits"]["grace"]), ""]
@@ -897,7 +995,11 @@ def render(doc, state, selected, previous="", keel=None, dropped=(), numbers=Non
         match = TITLE.fullmatch(old.get("title", ""))
         answer = (old.get("answer") or "") if match and match.groups() == (action, key) else ""
         taken = state["words"].get(key)
-        if answer and (not keel or not taken or word(keel, old, action, row.get("options")) != taken.get("word")):
+        if i.get("kind") == "idea":
+            # the hold that answered a release question stands as the doc has it: keel knows the words it folded there, no others
+            kept = row.get("kept") and answers.read(answer, old.get("options") or [], answers.RELEASE) == "hold"
+            answer = answer if kept else answers.shown(answers.row_of(state, key)[1], row)
+        elif answer and (not keel or not taken or word(keel, old, action) != taken.get("word")):
             answer = ""  # the refusal card keeps the receipt; the owner can now give a fresh Save
         lines += ["- **%s — %s: %s · %s**" % (row["id"], action, clean(i["title"]), key)]
         est = i.get("est") or {}
@@ -930,7 +1032,7 @@ def render(doc, state, selected, previous="", keel=None, dropped=(), numbers=Non
         if state.get("page"):
             page = state["page"]
             text = keel.with_routed(text, page["at"], page["space"], state["branch"])
-    # A departed idea's rows stay known while its lease does: a late narrowing Save puts its block back.
+    # A departed idea's rows stay known while its lease does: a dropped commit's page may still show them.
     state["idea_details"] = {**{k: rows for k, rows in state.get("idea_details", {}).items() if k in state["numbers"]},
                              **details}
     return text
@@ -1068,8 +1170,8 @@ def push_or_rewind(repo, branch, base, sha, state, leases=None):
     (an owner's GitHub edit landed meanwhile, origin unreachable or stalled) moves the branch back
     to `base` and the cursor with it, so the next pass fast-forwards onto the edit and reads it; a
     local commit left past origin's tip would jam every later pass as diverged. `leases`: the
-    number leases, asks and idea rows as they stood before this pass chose, put back so the live page's
-    titles still match them (`next_id` stays advanced: a number is never given twice)."""
+    number leases, asks and ideas' detail rows as they stood before this pass chose, put back so the live page's
+    titles still match them (`next_id` stays advanced: a number is never given twice). `state["ideas"]` keeps what the pass recorded."""
     if not pushed(repo, branch, sha):
         git(repo, "update-ref", "refs/heads/" + branch, base, sha)
         state["cursor"] = base
@@ -1114,15 +1216,240 @@ def page_identity(keel, key, state, text, now):
     return bool(space)
 
 
-def prepare_save(keel, repo, branch, state, text, sv):
-    """Validate each answer against its offered version; restore only retained narrowing items."""
+def on_page(keel, text):
+    """TEXT's questions by number; none where it does not read."""
+    try:
+        return {it["id"]: it for it in keel.parse(text)[1]}
+    except keel.Stop:
+        return {}
+
+
+def freed(state, current):
+    """Whether CURRENT is the release question a held idea still leases, and its box shows the release."""
+    lease = answers.lease_of(state, current["id"]) if current else None
+    return bool(lease) and lease["action"] == "release" \
+        and answers.read(folded(current), current["options"], answers.asked(lease, current["title"], current["options"])) == "release"
+
+
+def stop_ideas(keel, state, historical, data, text="", kept=(), at=None, before=None):
+    """Every non-yes a Save gives an idea stops it here, on disk before keel folds, refuses or acknowledges the Save.
+    HISTORICAL: the items of the page it was typed on, None where that version does not read; a box that page already
+    held is no new word, unless TEXT, the doc now, shows a release there since. KEPT: the answers keel folds in this pull, by
+    number, whose commits tell their own order: AT, from the second before the pass began, is earlier than them all. BEFORE(number, words):
+    the Save's own instant where it is surely older than the commit that put WORDS in that box, else None. Returns {number: (the stop, its words' standing)}, the standing None where an open tab only sent
+    them again, else answers.typed's word, or why the stop waits for its note."""
+    old, heard, now = {it["id"]: it for it in historical or []}, {}, on_page(keel, text)
+    for ident, said in (data.get("items") or {}).items():
+        it = old.get(ident) or {}
+        if not isinstance(said, str) or not said.strip() or yolo(keel, said) or not answers.is_idea(state, ident, it.get("title")) \
+                or " ".join(said.split()) == folded(it) and not freed(state, now.get(ident)) \
+                or not it and answers.YES.fullmatch(said.strip().lower()):
+            continue
+        lease = answers.lease_of(state, ident)
+        options = it.get("options") or []
+        if not it and lease:   # the page does not read, but a number's options never change
+            options = list(zip(answers.LETTERS, answers.offered(lease, [])))
+        w = answers.read(said, options, answers.asked(lease, it.get("title"), options))
+        if w not in answers.STOPS:
+            continue
+        key = answers.note_of(state, ident, it.get("title"))
+        targets = answers.named(state, ident, answers.key_of(it.get("title")))
+        if targets:
+            over = freed(state, now.get(ident)) and folded(now[ident]) != dict(kept).get(ident) \
+                and any("stop" in state["ideas"][n] for n in targets)   # else that release was read, and the stop came after it
+            older = before(ident, folded(now[ident])) if over and before else None
+            when = older or (time.time() if over or at is None else at)
+            heard[ident] = w, answers.typed(state, ident, targets, said, w, when, over and not older)
+            if w == "hold" and heard[ident][1] is None and freed(state, now.get(ident)):
+                heard[ident] = w, "stands"   # said before, but later than the release in the box: read_answers judges its commit
+        elif key:
+            taken, event = state["words"].get(key), answers.said(ident, said)
+            if isinstance(taken, dict) and taken.get("event") == event:
+                heard[ident] = w, "stands"
+                continue
+            answers.record(state, key, w, time.time(), event=event)
+            heard[ident] = w, answers.KEPT if "ideas" in state else "new"
+    if any(standing for _, standing in heard.values()):
+        save(state)
+    return heard
+
+
+def folded(it):
+    return " ".join(((it or {}).get("answer") or "").split())
+
+
+def save_card(state, ident, why):
+    """A refusal card, once, for a pass that failed after it kept the Save and reads it again; and the newest, for the cut
+    takes the oldest."""
+    card = {"id": ident, "why": why}
+    state["cards"] = [k for k in state["cards"] if k != card] + [card]
+
+
+def off_page(keel, state, it, answer, heard, text):
+    """What a stop that keel folds into no box still owes the owner on the page: its card, and its words for Open feedback
+    ("" when none). Words the page carried, or TEXT (the doc as keel has folded it so far) holds, owe nothing again."""
+    w, standing = heard
+    if not standing or w != "ambiguous" and standing != answers.KEPT:
+        return ""
+    title = TITLE.fullmatch(it["title"])
+    words = "%s, %s's answer box (no word picked):\n%s" % (it["id"], title.group(1) if title else "go", answer.strip())
+    if w == "ambiguous" and (answers.said(it["id"], answer) in state.get("told", []) or keel.in_doc(words, text, feedback=True)):
+        return ""
+    save_card(state, it["id"], answers.KEPT if standing == answers.KEPT else answers.UNPICKED)
+    return words if w == "ambiguous" else ""
+
+
+def wrote(keel, repo, branch, sha, ident, words):
+    """The newest commit since the page at SHA that put WORDS in IDENT's box, or None where no version tells."""
+    for one in git(repo, "rev-list", "--first-parent", sha + "..refs/heads/" + branch).splitlines():
+        try:
+            if words != folded(snapshot(keel, repo, one).get(ident)) or words == folded(snapshot(keel, repo, one + "^").get(ident)):
+                continue
+        except keel.Stop:
+            continue
+        return one
+    return None
+
+
+def not_owners(keel, repo, branch, sha, ident, words):
+    """Whether the commit that put WORDS in IDENT's box, since the page at SHA, is an agent's or a guest's. One whose
+    author no version tells reads as the owner's, for two choices of the owner's only hold."""
+    one = wrote(keel, repo, branch, sha, ident, words)
+    if not one:
+        return False
+    body, parents = (git(repo, "show", "-s", "--format=" + f, one) for f in ("%B", "%P"))
+    return not keel.owners_commit(body, len(parents.split()))
+
+
+def older_save(keel, repo, branch, sv, ident, words, last=None):
+    """The instant of Save SV where it is surely older than the commit that put WORDS in IDENT's box, else None: within
+    CLOCKS of each other, or with either unread, no order is known, and the caller takes the stop as the later. Words on no
+    commit yet are a comment's of this pull, whose commit comes after LAST, the pull's instant for SV, and before SV's own."""
+    if words != folded(on_page(keel, git(repo, "show", "refs/heads/%s:%s" % (branch, DOC), optional=True) or "").get(ident)):
+        return last
+    at, one = keel.epoch(str(sv.get("at") or "")), wrote(keel, repo, branch, sv["data"]["sha"], ident, words)
+    return at if at and one and at + CLOCKS < int(git(repo, "show", "-s", "--format=%ct", one)) else None
+
+
+def stopped_since(keel, repo, branch, sv, it, lease):
+    """Whether a commit since the page of Save SV put a stop in IT's box that is not surely older than the Save, though other
+    words stand over it now. A commit that only leaves the stop there is not the one that gave it. A doc that does
+    not parse counts as such a stop, its next version's box as a new one: which of its boxes salvage() took for the idea
+    turns on the numbers leased then, so none is read a second time here, and the release is only asked again."""
+    at = keel.epoch(str(sv.get("at") or "")) or 0
+    for one in git(repo, "rev-list", "--first-parent", sv["data"]["sha"] + "..refs/heads/" + branch).splitlines():
+        if int(git(repo, "show", "-s", "--format=%ct", one)) + CLOCKS < at:
+            continue
+        try:
+            box = snapshot(keel, repo, one).get(it["id"])
+        except keel.Stop:
+            return True
+        said, was = folded(box), ""
+        with contextlib.suppress(keel.Stop):
+            was = folded(snapshot(keel, repo, one + "^").get(it["id"]))
+        if said and said != was and not yolo(keel, said) and answers.read(
+                said, box["options"], answers.asked(lease and lease[1], box["title"], box["options"])) in answers.STOPS:
+            return True
+    return False
+
+
+def as_shown(keel, text, it):
+    """TEXT with IT's answer box as the page it was asked on showed it."""
+    lines, items, _ = keel.parse(text)
+    now = next(i for i in items if i["id"] == it["id"])
+    head = lines[now["answer_line"]]
+    lines[now["answer_line"]:now["answer_end"]] = [head[:len(head) - len(head.lstrip())] + keel.ANSWER, ""]
+    return keel.merge("\n".join(lines), {"items": {it["id"]: folded(it)} if folded(it) else {}, "comments": [], "feedback": ""})[0]
+
+
+def idea_save(keel, state, it, current, answer, lease, moved, others):
+    """What becomes of one idea answer of a Save: folded by keel onto its question ("keep"); settled here, where keel would
+    drop it, for its question left the page, lost its title or shows another answer since ("gone", a stop's; "changed",
+    another choice than the Go that stands, or than one typed on the branch that no pass has read yet); refused; or None
+    where its box held it already. MOVED: the box shows another answer than its page did, and no Save of this pull put it
+    there. OTHERS: an agent or a guest did."""
+    if " ".join(answer.split()) == folded(it) and not freed(state, current):
+        return None
+    if yolo(keel, answer):
+        return "refuse"
+    title, now = TITLE.fullmatch(it["title"]), TITLE.fullmatch(current["title"]) if current else None
+    here = title and now and now.groups() == title.groups()
+    offered = answers.asked(lease and lease[1], it["title"], it["options"])
+    w = answers.read(answer, it["options"], offered)
+    if w in answers.STOPS:
+        return None if current and folded(current) == " ".join(answer.split()) else "keep" if here and (not moved or w == "hold" and freed(state, current)) else "gone"
+    asked = [state["ideas"][n] for n in answers.named(state, it["id"])]
+    if w == "release" and any("stop" not in r and it["id"] in r["spent"] for r in asked):
+        return None   # it counted already: an open tab sends every box again
+    if not (here and lease and title.groups() == (lease[1]["action"], lease[0]) and it["options"] == current["options"]):
+        return "refuse"
+    row = answers.row_of(state, lease[0])[1] or {}
+    stands = row["grant"]["choice"] if row.get("state") == "go" and row["offer"] == it["id"] else w
+    typed = answers.read(folded(current), current["options"], offered) if moved and not others and folded(current) else w
+    return "changed" if moved and (stands != w or typed not in answers.STOPS + (w,)) else "keep"
+
+
+def folds(keel, text, ident, answer):
+    """Whether keel, folding ANSWER into IDENT's box, reads the same words back: a line that starts with a Markdown mark is no answer."""
+    try:
+        after = keel.merge(text, {"items": {ident: answer}, "comments": [], "feedback": ""})[0]
+    except keel.Stop:
+        return False
+    return folded(on_page(keel, after).get(ident)) == " ".join(answer.split())
+
+
+def unanswered(keel, state, it, current, lease):
+    """Whether CURRENT's box holds a mere refused yes: the question is the page's own, and no Go stands on it."""
+    said, row = folded(current), (answers.row_of(state, lease[0])[1] or {}) if lease else {}
+    return bool(lease) and row.get("state") != "go" and not folded(it) and current["answer_line"] is not None \
+        and current["title"] == it["title"] and current["options"] == it["options"] \
+        and (yolo(keel, said) or answers.read(said, it["options"], answers.asked(lease[1], it["title"], it["options"])) not in answers.STOPS)
+
+
+def keeps_words(state, data, historical, rejected):
+    """Whether a Save whose every answer is refused still folds, for its feedback or comments: an idea's old number, like an
+    unchanged or resent box, is no reason to lose them."""
+    comments = data.get("comments")
+    return any([data.get("feedback"), *(comments if isinstance(comments, list) else [])]) \
+        and all(answers.is_idea(state, it["id"], it["title"]) for it in historical if it["id"] in rejected)
+
+
+def second_choice(state, ident, answer, key, owner):
+    """Another choice than the one standing on question IDENT: the owner's holds the idea, a guest's only gets its card."""
+    if not owner:
+        save_card(state, ident, answers.ROOM)
+        return
+    both, at = answers.named(state, ident), time.time()
+    if both:
+        answers.typed(state, ident, both, answer, "ambiguous", at)
+    else:   # no row yet: the ledger holds the stop for the pass that makes them
+        answers.record(state, key, "ambiguous", at, event=answers.said(ident, answer))
+    save_card(state, ident, answers.CHANGED)
+    save(state)
+
+
+def prepare_save(keel, repo, branch, state, text, sv, pulled=None):
+    """Validate each answer against its offered version; restore only retained narrowing items. PULLED is one pull's own
+    memory: the idea answers keel folds for it by number (`kept`), the words its Saves carry, by event (`sent`), and `at`, the last of its Saves' instants."""
+    pulled = {"kept": {}, "sent": {}} if pulled is None else pulled
     data = sv.get("data") or {}
     sha = data.get("sha")
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) or git(
             repo, "merge-base", "--is-ancestor", sha, "refs/heads/" + branch, optional=True) is None:
+        stop_ideas(keel, state, None, data, text)
         raise Refused("helm backlog: Save's offered page version unreadable; refused")
     then = git(repo, "show", sha + ":" + DOC, optional=True) or ""
-    lines, historical, _ = keel.parse(then)
+    try:
+        lines, historical, _ = keel.parse(then)
+    except keel.Stop:
+        stop_ideas(keel, state, None, data, text)
+        raise
+    if "at" in pulled:
+        pulled["at"] += answers.TICK   # a later Save's words are the newer
+    heard = stop_ideas(keel, state, historical, data, text, pulled["kept"], pulled.get("at"),
+                       lambda ident, words: older_save(keel, repo, branch, sv, ident, words, pulled.get("at")))
+    settled = {n for n, (_, standing) in heard.items() if not standing}   # boxes with nothing left to fold or refuse
+    owed, owner = [], keel.owner_viewer(keel.save_viewer(sv))
     present = {it["id"]: it for it in keel.parse(text)[1]}
     by_id = {row["id"]: (key, row) for key, row in state["numbers"].items()
              if row["seen"] >= time.time() - LEASE}
@@ -1131,19 +1458,50 @@ def prepare_save(keel, repo, branch, state, text, sv):
         lease = by_id.get(it["id"])
         answer = (data.get("items") or {}).get(it["id"])
         title = TITLE.fullmatch(it["title"])
-        if not isinstance(answer, str) or not answer.strip():
+        if not isinstance(answer, str) or not answer.strip() or it["id"] in settled:
             continue
         old_action = title.group(1) if title else None
         current = present.get(it["id"])
-        offered = word(keel, dict(it, answer=answer), old_action, lease[1].get("options") if lease else None) if old_action else None
+        if answers.is_idea(state, it["id"], it["title"]):
+            moved = folded(current) not in (folded(it), pulled["kept"].get(it["id"]))
+            others = moved and bool(folded(current)) and not_owners(keel, repo, branch, sha, it["id"], folded(current))
+            # an agent may respell a release of the owner's that is later than this Save's stop
+            stale = it["id"] in heard and freed(state, current) and older_save(keel, repo, branch, sv, it["id"], folded(current))
+            if owner and others and unanswered(keel, state, it, current, lease) and not stale \
+                    and not stopped_since(keel, repo, branch, sv, it, lease):
+                text = as_shown(keel, text, it)   # else keel keeps the refused yes over the owner's answer
+                present = {i["id"]: i for i in keel.parse(text)[1]}
+                current, moved = present[it["id"]], False
+            verdict = idea_save(keel, state, it, current, answer, lease, moved, others)
+            if verdict == "keep" and it["id"] in heard and not folds(keel, text, it["id"], answer):
+                verdict = "gone"   # keel would show an empty box: its card and its words go the way of an old page's
+            if verdict == "refuse":
+                rejected.append(it["id"])
+                if owner and not yolo(keel, answer):
+                    answers.refused_yes(state, it["id"], time.time())
+            elif verdict == "keep":
+                allowed[it["id"]] = answer
+                if not moved or folded(current) != " ".join(answer.split()):   # where keel keeps the box, it shows other words
+                    pulled["kept"][it["id"]] = " ".join(answer.split())
+            else:
+                settled.add(it["id"])
+                if verdict == "gone" and it["id"] in heard:
+                    words = off_page(keel, state, it, answer, heard[it["id"]], text)
+                    if words:
+                        owed.append(words)
+                        pulled["sent"][answers.said(it["id"], answer)] = words
+                if verdict == "changed":
+                    second_choice(state, it["id"], answer, lease[0], owner)
+            continue
+        offered = word(keel, dict(it, answer=answer), old_action) if old_action else None
         current_title = TITLE.fullmatch(current["title"]) if current else None
         same_lease = lease and title and title.group(2) == lease[0]
         stable = same_lease and current_title and current_title.groups() == (lease[1]["action"], lease[0]) and \
             old_action == lease[1]["action"] and it["options"] == current["options"] and \
-            offered == word(keel, dict(current, answer=answer), lease[1]["action"], lease[1].get("options"))
+            offered == word(keel, dict(current, answer=answer), lease[1]["action"])
         narrowing = same_lease and offered in ("hold", "kill") and (not current or
             current_title and current_title.groups() == (lease[1]["action"], lease[0]) and
-            offered == word(keel, dict(current, answer=answer), lease[1]["action"], lease[1].get("options")))
+            offered == word(keel, dict(current, answer=answer), lease[1]["action"]))
         if not stable and not narrowing:
             rejected.append(it["id"])
             continue
@@ -1154,21 +1512,32 @@ def prepare_save(keel, repo, branch, state, text, sv):
                 continue
             text = above_feedback(keel, text, "## Retained narrowing Save", lines[it["start"]:it["end"]])
         allowed[it["id"]] = answer
-    if rejected and not allowed:
+    if rejected and not allowed and not settled and not keeps_words(state, data, historical, rejected):
         raise Refused("helm backlog: Save's offered action or options changed; widening refused")
     for ident in rejected:
-        state["cards"].append({"id": ident, "why": "Save's offered action or options changed; refused"})
+        save_card(state, ident, "Save's offered action or options changed; refused")
+    if owed:
+        own = data["feedback"].strip() if isinstance(data.get("feedback"), str) else ""
+        if own and keel.in_doc(own, text, feedback=True):
+            own = ""   # keel knows a resent feedback by its whole text, which the words below would change
+        data = dict(data, feedback="\n\n".join(filter(None, [own, *owed])))
     return text, dict(sv, data=dict(data, items=allowed))
 
 
-def pull(keel, key, repo, branch, state):
+def pull(keel, key, repo, branch, state, since=None):
+    """Fold the page's Saves, one commit each. SINCE: the pass's clock, which read_answers takes no commit to be later than."""
     if not callable(getattr(keel, "recover_save_progress", None)):
         raise Refused("helm backlog: keel cannot preserve individual Saves; Course rewrite held")
+    pulled = {"kept": {}, "sent": {}, "at": int(time.time() if since is None else since) - 1}
     with contextlib.redirect_stdout(io.StringIO()):
-        keel.sheep_pull(key, write=True, plumb=True, separate_saves=True,
-            save_prepare=lambda text, sv: prepare_save(keel, repo, branch, state, text, sv))
-    # keel has taken the Saves off the pin: a refusal card lives nowhere else, so keep it now
-    save(state)
+        try:
+            keel.sheep_pull(key, write=True, plumb=True, separate_saves=True,
+                save_prepare=lambda text, sv: prepare_save(keel, repo, branch, state, text, sv, pulled))
+        finally:   # a pull that fails has committed the Saves before
+            now = git(repo, "show", "refs/heads/%s:%s" % (branch, DOC), optional=True) or ""
+            told(state, [e for e, words in pulled["sent"].items() if keel.in_doc(words, now, feedback=True)])
+            # keel has taken the Saves off the pin: a refusal card lives nowhere else, so keep it now
+            save(state)
 
 
 def scrub_page(text, fence, keel, public_doc, state):
@@ -1197,6 +1566,8 @@ def scrub_page(text, fence, keel, public_doc, state):
                         fence.scrub(lines[it["start"]][len(head):]))
             if row and title.group(1) == row["action"] and row["action"] in ("go", "release") and row["id"] == it["id"]:
                 offered = list(zip("ABCDE", row["options"] if row["action"] == "go" else OPTIONS["release"]))
+                if row.get("kept") and answers.read(folded(it), it["options"], answers.RELEASE) == "hold":
+                    protected.update((n, lines[n]) for n in range(it["answer_line"] + 1, it["answer_end"]))
                 if it["options"] == offered and all(w in allowed for _, w in offered):
                     safe.update("  - %s — %s" % pair for pair in offered)
     except keel.Stop:
@@ -1257,19 +1628,21 @@ def publish(args):
             save(state)
             if parses(keel, exists):
                 # A failed pull holds the rewrite: an unread Save never loses its page version.
-                pull(keel, key, repo, branch, state)
+                pull(keel, key, repo, branch, state, now)
             else:
                 # A hand edit left the tip unparseable, and keel cannot fold a Save onto it. This
                 # pass rewrites the doc whole; the page keeps its Saves for the next pass's pull.
-                state["cards"].append({"id": "branch tip", "why": "Course doc unparseable; Saves wait one pass"})
+                save_card(state, "branch tip", "Course doc unparseable; Saves wait one pass")
         tip = read_answers(keel, repo, branch, state, now)
+        save(state)   # a stop outlives a build or a deploy that fails after it
         previous = git(repo, "show", tip + ":" + DOC, optional=True) or ""
         doc, cache = built(args, state, fence, only, bar, now)
         leases = json.loads(json.dumps({"numbers": state["numbers"], "asked": state["asked"],
                                         "urgent": state.get("urgent", []), "idea_details": state.get("idea_details", {})}))
         selected = choose(doc, state, now, only=only)
         dropped = [git(repo, "show", sha + ":" + DOC, optional=True) or "" for sha in state.get("dropped", [])]
-        text = scrub_page(render(doc, state, selected, previous, keel, dropped, leases["numbers"]), fence, keel, doc, state)
+        outgoing = []
+        text = scrub_page(render(doc, state, selected, previous, keel, dropped, leases["numbers"], outgoing), fence, keel, doc, state)
         same = bool(previous) and text.rstrip("\n") == previous.rstrip("\n") and b.course_url(state.get("url")) \
             and not state.get("publication_pending") and not state.get("dropped")
         if same and state.get("deployed") == tip and state.get("origin_tip") == tip:
@@ -1294,6 +1667,7 @@ def publish(args):
                 raise Refused("helm backlog: the Course push was refused (origin moved or unreachable); "
                               "the page keeps its last version")
             confirmed(state, tip)
+        told(state, outgoing)
         state.pop("dropped", None)  # on origin now, in this page's Open feedback
         state["publication_pending"] = True
         save(state)
@@ -1331,6 +1705,9 @@ def publication_done(doc, state, selected, tip, url, fence, args, cache):
     for i, action in selected:
         if action == "sail":
             state["numbers"][i["key"]].setdefault("published", published)
+        elif action == "go":   # the seven days of an idea's question run from its page
+            backlog_rows.transition(state, state["numbers"][i["key"]]["idea"], {
+                "event": "published", "offer": state["numbers"][i["key"]]["id"], "at": published})
     state.update(url=url, publication_pending=False, deployed=tip)
     save(state)
     doc = b.public(apply(doc, state, published), fence)
@@ -1358,6 +1735,14 @@ def pass_extra(args, state, now):
     return x if ok else 0
 
 
+def at_home(word):
+    """Refuse WORD, which goes into this host's Course state, off the backlog host: no pass would read it there."""
+    where, line, _notes = helmlib._common().weekly_host("backlog")
+    if where != "run":
+        raise Refused("helm backlog: %s is the backlog host's word, where its pass reads it (%s); give it "
+                      "there, or answer the Course page" % (word, line))
+
+
 def approve(args):
     """`helm backlog approve bug:<Key>` (issue loop S19): the owner's approve of a logbook bug outside the unattended
     class, given in an attended session. It writes no Course commit: keel takes no session's commit as the owner's
@@ -1371,10 +1756,7 @@ def approve(args):
         raise Refused("helm backlog: approve takes a logbook bug's key (bug:<Key>); any other item's is a Course answer")
     # the word, the start record and the desk's verdicts are this host's files, and only the backlog host's starter
     # reads them: elsewhere a word would sit unread, or be refused for a verdict that never arrives (S19's build review)
-    where, line, _notes = helmlib._common().weekly_host("backlog")
-    if where != "run":
-        raise Refused("helm backlog: approve is the backlog host's word, where its starter reads it (%s); give it "
-                      "there, or answer the Course page" % line)
+    at_home("approve")
     import backlog_start   # the starter's own bar, so an approve is refused where its start would be (round 2)
     keep, at = {}, time.time()
     try:
@@ -1422,6 +1804,28 @@ def spend_approve(key):
     return None
 
 
+def narrow_idea(args, state):
+    """An idea's hold or kill goes straight onto its row, so no refused push, stale page or edited note loses it; the next
+    pass shows it. The row is found by the key as the board or the page showed it, or by the note's location where its
+    edit was read by no pass yet; an idea with no row keeps its stop in the ledger, for a word that publishes no page makes
+    no rows and no new numbers."""
+    at_home(args.action)
+    now, keep = time.time(), {}
+    took = answers.session_stop(state, args.key, args.action, now)
+    if not took:
+        if args.key not in {i["key"] for i in b.build(getattr(args, "repo", None), None, keep=keep)["items"]}:
+            raise Refused("helm backlog: item key is absent or fenced; no answer written")
+        raw = (keep.get("raw") or {}).get("items") or []
+        identity = next((i.get("identity") for i in raw if i["key"] == args.key), None)
+        if not answers.session_stop(state, args.key, args.action, now, identity):
+            answers.record(state, args.key, args.action, now, event="session:" + uuid.uuid4().hex)
+    save(state)
+    if took == "kept" and "ideas" in state:
+        print("Backlog %s kept: %s." % (args.action, answers.KEPT))
+    else:
+        print("Backlog %s recorded; the next Course pass shows it." % args.action)
+
+
 def narrow(args):
     from charterlib import unattended
     if unattended():
@@ -1436,6 +1840,8 @@ def narrow(args):
         if not state.get("repo") or not state.get("branch"):
             raise Refused("helm backlog: publish the Course doc before writing a word")
         repo, branch = location(state, args.course_repo or state["repo"], time.time())
+        if answers.key_of(args.key):
+            return narrow_idea(args, state)
         sync_branch(repo, branch, state)
         row = state["numbers"].get(args.key)
         if row and row["seen"] < time.time() - LEASE:
@@ -1452,7 +1858,7 @@ def narrow(args):
         if it and (not title or title.group(2) != args.key or title.group(1) != row["action"]):
             raise Refused("helm backlog: answer title key differs from the D-number lease; refused")
         if not it:
-            doc = b.build(getattr(args, "repo", None), None, course_state=state)
+            doc = b.build(getattr(args, "repo", None), None, course_state=copy.deepcopy(state), preview=True)
             item = next((i for i in doc["items"] if i["key"] == args.key), None)
             if not item or not re.fullmatch(r"[^\s*|`<>]+", args.key):
                 raise Refused("helm backlog: item key is absent or fenced; no answer written")
@@ -1462,21 +1868,15 @@ def narrow(args):
             # Off the page, the lease's action may be stale (a release the owner already gave):
             # judge the item as it stands now, a release only while a hold is on it.
             action = ("release" if state["words"].get(args.key, {}).get("word") == "hold" else
-                      "go" if item.get("kind") == "idea" else
                       {"sailing": "sail", "word": "approve", "ready": "raise"}.get(item["group"], "approve"))
             row = lease(item, action, state, time.time())
             known = state.get("idea_details", {})
             piece = render(doc, state, [(item, row["action"])])
-            # Only this item's block joins the page: the others' rows there are still the last publish's, and its
-            # own old rows may stand under Other items, so both renders' are known until the next publish.
-            now_rows = state["idea_details"].get(args.key)
-            state["idea_details"] = dict(known)
-            if now_rows:
-                state["idea_details"][args.key] = known.get(args.key, []) + now_rows
+            state["idea_details"] = known   # this item's block alone joins the page: the ideas' rows are the last publish's
             lines, items, _ = keel.parse(piece)
             text = above_feedback(keel, text, "## Session word", lines[items[0]["start"]:items[0]["end"]])
             save(state)
-        if args.action not in (row.get("options") or OPTIONS[row["action"]]):
+        if args.action not in OPTIONS[row["action"]]:
             # A held item's D-item offers release or hold: a kill written there reads as no word.
             raise Refused("helm backlog: this item is held; release it before a kill")
         ask_mode(repo, branch)

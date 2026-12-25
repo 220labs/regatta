@@ -168,6 +168,12 @@ def _published(d, r, e):
         r["published"] = e["at"]
 
 
+def _numbered(d, r, e):
+    """Another number the idea was asked under (a release's, one from before the rows): a stop on it finds the row."""
+    if e["offer"] != r["offer"] and e["offer"] not in r["spent"]:
+        r["spent"].append(e["offer"])
+
+
 def _choose(d, r, e):
     need(r["state"] in ("waiting", "go", "refused") and e["offer"] == r["offer"], "this answer is not on the current offer")
     need(e["by"] in TAPS and e["choice"] in r["revision"]["options"][:-2], "this answer picks nothing the offer holds")
@@ -318,7 +324,7 @@ def _again(d, r, e):
     _choose(d, r, dict(e, offer=r["offer"]))
 
 
-EVENTS = {"propose": _propose, "published": _published, "choose": _choose, "word": _word, "defer": _defer, "due": _due,
+EVENTS = {"propose": _propose, "published": _published, "numbered": _numbered, "choose": _choose, "word": _word, "defer": _defer, "due": _due,
           "retry": _retry, "start": _start, "fail": _fail, "stop": _stop, "release": _release, "admitted": _proof,
           "sealed": _proof, "ended": _proof, "reoffer": _reoffer, "again": _again}
 NAMED = ("choose", "word", "stop", "again")   # an owner's input carries its own id, so its replay is known
@@ -359,6 +365,23 @@ def _apply(state, identity, event):
     return True
 
 
+def ledger_stop(state, identity, key, taken, at):
+    """A stop from the ledger at its own time, after the kill it was given under; AT where it has none."""
+    word, when, killed = taken.get("word"), taken.get("at"), taken.get("killed")
+    kind, row = word if word in ("hold", "kill") else "ambiguous", state["ideas"][identity]
+    if taken.get("why") == "unanswered for seven days" and number(when) and when > UNANSWERED + 1 and not number(killed) \
+            and row["state"] == "waiting" and "grant" not in row and row["published"] is None:
+        transition(state, identity, {"event": "published", "at": when - UNANSWERED - 1, "offer": row["offer"]})   # a second for rounding
+        kind = "unanswered"
+    if number(killed):
+        transition(state, identity, {"event": "stop", "id": "s4:kill:" + key, "at": killed, "kind": "kill"})
+    when = when if number(when) else at
+    for event in taken.get("earlier") or []:   # stops the ledger's last one replaced: their resend is known, the last one stands
+        transition(state, identity, {"event": "stop", "id": event, "at": when - 1, "kind": "ambiguous"})
+    transition(state, identity, {"event": "stop", "id": taken["event"] if text(taken.get("event")) else "s4:" + key,
+                                 "at": when, "kind": kind})
+
+
 def migrate(state, items, at):
     """Give STATE its rows, once, from the ideas as they read now: a stop comes with its own time, a word nobody can
     read is held, and a Go or a way is left for the caller to verify, its idea asked meanwhile. `words` stays as it is.
@@ -376,9 +399,7 @@ def migrate(state, items, at):
         if key not in draft["words"]:
             continue
         taken = draft["words"][key] if isinstance(draft["words"][key], dict) else {}
-        word, when = taken.get("word"), taken.get("at")
-        if word != "go" and not re.fullmatch(r"way:[a-z-]+", str(word)):
-            transition(draft, identity, {"event": "stop", "id": "s4:" + key, "at": when if number(when) else at,
-                                         "kind": word if word in ("hold", "kill") else "ambiguous"})
+        if taken.get("word") != "go" and not re.fullmatch(r"way:[a-z-]+", str(taken.get("word"))):
+            ledger_stop(draft, identity, key, taken, at)
     state.update(draft)
     return sorted(k for k in state["words"] if k.startswith("note-") and k not in keys)
