@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""shipforeign — a ship's step built in another project (docs/ship-other-project-redo-2026-12-21.md, S1 to S4): which
+"""shipforeign — a ship's step built in another project (docs/ship-other-project-redo-2026-12-21.md, S1 to S5): which
 clones qualify, the one road by which another clone's text may be read, and the briefs and the notes of the step's two
 branches, the build in the project's clone and the return in the doc's. shipqueue.py imports it; it is no command.
 
@@ -25,6 +25,7 @@ projects folder, as `--after F:<branch>` spells a repo already.
     return_note(...)        the paragraph a return's run is given: the carry files its build left, and the stamp
     clone_of(repo, named)   the clone the plan seeds a step's build in, admitted, for the projects its who: names
     paired(...)             the plan's state of a step from its return's and its build's (the doc's states.md)
+    plan_lines(text), carry_notes(text, sid), own_lines(text)   what a Course doc's plan and a brief say, fences apart
 
 Unread is a failure of this host or this moment (no clone here, an origin that does not answer, a registry that does not
 read): another host or the next try may read it. Final is not: the two repos' confidential scopes differ (Apart), a word
@@ -46,7 +47,9 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))   # cq: path-load the sibling landed.py reader
+sys.path.insert(0, str(HERE))   # cq: path-load the sibling landed.py, blueprintlib.py and holdcode.py readers
+import blueprintlib  # noqa: E402
+import holdcode  # noqa: E402
 import landed  # noqa: E402
 
 git = landed._git
@@ -55,6 +58,13 @@ PUBLIC_KEY = "wharf-runs/public-repos"   # the config key harness's public_repo 
 NOTE_MAX = 65536   # a build's note, in bytes: half of what Linux takes as one argument; dispatch's own prompt has the rest
 SHIP_CARRY = "docs/ship-carry"   # where a build leaves its carry files, in its own repo: <stem>/S<m>-from-S<n>.md
 UNBUILT = ("none", "finished")   # find_build's words for a step with no build in F: the ship seeds one
+TO_PUT = (*UNBUILT, "seed")   # and for a build the ship puts on the queue
+STEP_LINE = re.compile(r"^(?P<ind>\s*)[-*]\s+\*\*S(?P<n>\d+)\s*[—–-]")
+CARRY_RE = re.compile(r"^(?P<ind>\s+)[-*]\s+(?:\*\*)?carry(?:\*\*)?\s*:\s*(?:\*\*)?\s*(?P<text>.*)$", re.I)
+BULLET_RE = re.compile(r"^(?P<ind>\s*)[-*]\s+")
+PLAN_HEAD = re.compile(r"^(?P<h>#{1,6})\s+(?:\d+(?:\.\d+)*\.?\s+)?[*_]*action plan\b", re.I)   # keel's action_plan()
+ANY_HEAD = re.compile(r"^(?P<h>#{1,6})\s")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 FETCH_TRIES = 2   # another session's fetch of the same clone holds the ref's lock for a moment
 
 
@@ -584,31 +594,153 @@ def leftover(root: Path, name: str) -> str:
 
 def paired(state: str, there: str, word: str, why: str, alone: bool) -> Tuple[str, str]:
     """(state, why) of a foreign step's row (states.md): STATE its return's own, `seed` for none yet; THERE and WHY
-    find_build's answer on its build WORD (F:<branch>); ALONE, no person behind this run. Only a queued or live return, and
-    a step nothing stands for, passes a build that is neither landed nor on its way."""
+    find_build's answer on its build WORD (F:<branch>); ALONE, no person behind this run. A build seed with no queue entry is put
+    again by a person's run, `put` where its return is queued already. Only a queued or live return, and a step nothing
+    stands for, passes a build that is neither landed, on its way nor to be put."""
     if state == "live" or there in ("moving", "landed", "none"):
         return state, ""
     if there == "finished":
         return ("held", why + ": run --ship attended to seed it anew") if alone else (state, why + ": seeded anew")
     if there == "unproved":
         return "held", why
-    if there == "seed":
-        return "held", "its build %s is seeded and has no queue entry: put it (`dispatch %s --repo <projects>/%s`), then run --ship again" % (
-            word, word.split(":")[1], word.split(":")[0])
+    if there == "seed":   # a run cut short, or a person's cancel, which no record tells apart: as main holds a seed
+        if alone:
+            return "held", "its build %s has no queue entry: run --ship attended to put it again" % word
+        return ("put", "its return is queued already: the build alone is put again") if state == "queued" else (state, "")
     if there == "gone":
         return "held", "its build %s is gone from its origin and never landed%s" % (word, why)
-    said = "this host cannot tell whether its build %s, gone from its origin, landed%s" % (word, why)
+    said = "this host cannot tell whether its build %s, not on its origin now, landed%s" % (word, why)
     return (state if state == "queued" else "held"), said
 
 
+def restore_line(repo: Path, doc: str, clone: Path, branch: str, trace: str, sid: str, work: bool, brief: bool) -> str:
+    """What puts a lost build back: BRANCH pushed to CLONE's origin again from TRACE, the ref of it left here, under its own name,
+    which its return and the steps after it wait on; then DOC of REPO shipped, whose step is SID, which puts a seed and holds what the plan holds. The
+    line makes no other put, which would pass over those holds. WORK: no queue entry, and more than a seed, which no ship puts: that
+    put is said apart. BRIEF: a run of it would find one; without, its fire is refused for good, so the steps that write one are said."""
+    at = "--repo " + shlex.quote(str(clone))
+    push = "git -C %s push origin %s:refs/heads/%s" % (shlex.quote(str(clone)), trace, branch)
+    again = "dispatch --ship %s --repo %s" % (shlex.quote(doc), shlex.quote(str(repo)))
+    said = "; to put it back, a person runs: `%s && %s`" % (push, again) if brief else (
+        "; no brief a run could start on is left of it: to put it back, a person runs `%s`, writes one with the line `Ship: %s:%s %s` "
+        "(`pickup brief %s --text - %s < FILE`), then runs `%s`" % (push, repo.name, doc, sid, branch, at, again))
+    return said + ("; a ship puts no branch with work of its own: `dispatch %s %s` does, once nothing else holds the step" % (branch, at) if work else "")
+
+
+def park_words(what: str, clone: Path, branch: str, entry: Optional[dict]) -> str:
+    """What a row says of WHAT, one of its two branches (BRANCH of CLONE), whose queue ENTRY is parked: the park's own words, and
+    the put that clears it, a person's; "" for any other entry. Built work, a landing and an owner's question take no such put."""
+    if not entry or entry.get("state") not in ("parked", "relayed"):
+        return ""
+    # a relayed question is kept with no park of its own: dispatch-queue's park_of
+    park = entry["park"] if isinstance(entry.get("park"), dict) else {
+        "why": "its run relayed a question", "code": "ask", "wake": "answer"} if entry["state"] == "relayed" else {}
+    said = " ".join(str(park.get("why") or park.get("reason") or park.get("code") or "no reason kept").split())
+    if entry.get("shown_built") or entry.get("kind") == "finish":
+        gone = entry.get("kind") == "finish" and park.get("code") == "branch-gone"   # nothing wakes that one
+        return "%s is parked (%s)%s" % (what, said, ": with its branch back on origin, a person's /finish of it lands it" if gone else "")
+    if park.get("wake") == "answer" and holdcode.describe(entry, park)["move"] == holdcode.ROWS["ask"]["move"]:   # not every question's answer does
+        return "%s is parked (%s): the answer starts it again" % (what, said)
+    return "%s is parked (%s): once that is settled, `dispatch %s --repo %s --person` puts it again" % (
+        what, said, branch, shlex.quote(str(clone)))
+
+
+def tier_apart(text: str, tier: str) -> str:
+    """The `Tier:` line of a build's brief TEXT as written ("none" for no line) where it names another tier than TIER, the doc's
+    own for the step, else "": the build runs at its brief's (R13), so the plan says so (R15)."""
+    line = blueprintlib.TIER_LINE_RE.search(text)
+    if blueprintlib.brief_tier(text) == blueprintlib.brief_tier("Tier: " + tier):
+        return ""
+    return line.group(1).strip() if line else "none"
+
+
 def build_lines(repo: str, row: dict) -> str:
-    """The plan's lines on ROW's build, REPO the doc's: the return waits on it alone, and one still to be seeded waits on
+    """The plan's lines on ROW's build, REPO the doc's: the return waits on it alone, and one this run seeds or puts waits on
     the step's predecessors, branches of REPO (R6)."""
-    said = "\n         waits on: its build %s:%s (%s)" % (row["project"], row["build"], (
-        "seed+queue" if row["build_state"] in UNBUILT else row["build_state"]) if row["state"] == "seed" else row["build_state"])
-    if row["state"] == "seed" and row["build_state"] in UNBUILT:
+    there, goes = row["build_state"], row["state"] in ("seed", "put")
+    todo = {"seed": "queue", **dict.fromkeys(UNBUILT, "seed+queue")}.get(there) if goes else None
+    said = "\n         waits on: its build %s:%s (%s)" % (row["project"], row["build"], todo or there)
+    if todo:
         said += "\n         the build waits on: %s" % (", ".join("%s:%s (%s)" % (repo, b, i) for i, b in row["waits"]) or "—")
+    if row.get("build_tier"):
+        said += "\n         its build's brief says `Tier: %s`, the doc `%s`" % (row["build_tier"], row["tier"] or "none")
     return said
+
+
+def plan_lines(text):
+    """The Action plan section's lines (keel's action_plan(): a heading that opens "Action plan", to the next heading
+    of its level or higher), fenced lines blanked."""
+    out, depth, fence = [], None, None
+    for line in text.splitlines():
+        f = FENCE.match(line)
+        if fence or f:
+            if not fence:
+                fence = f.group(1)
+            elif f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence):
+                fence = None
+            if depth:
+                out.append("")
+            continue
+        h = ANY_HEAD.match(line)
+        if depth is None:
+            m = PLAN_HEAD.match(line)
+            if m:
+                depth = len(m.group("h"))
+            continue
+        if h and len(h.group("h")) <= depth:
+            break
+        out.append(line)
+    return out
+
+
+def carry_notes(text, sid):
+    """The `carry:` sub-bullets under step SID's entry in the Action plan, each with its continuation lines folded in."""
+    n = sid[1:] if sid[:1] in "Ss" else sid
+    lines, notes, inside, cur, cind = plan_lines(text), [], False, None, 0
+    for line in lines:
+        m = STEP_LINE.match(line)
+        if m:
+            if inside:
+                break
+            inside = m.group("n") == n
+            continue
+        if not inside:
+            continue
+        if line.strip() and not line[:1].isspace():   # the entry ends at the next line that is not indented
+            break
+        c = CARRY_RE.match(line)
+        if c:
+            if cur is not None:
+                notes.append(cur)
+            cur, cind = c.group("text").strip(), len(c.group("ind"))
+            continue
+        b = BULLET_RE.match(line)
+        if cur is not None and line.strip() and len(line) - len(line.lstrip()) > cind and not (b and len(b.group("ind")) <= cind):
+            cur += " " + line.strip()
+            continue
+        if cur is not None and (b or not line.strip() or len(line) - len(line.lstrip()) <= cind):
+            notes.append(cur)
+            cur = None
+    if cur is not None:
+        notes.append(cur)
+    return [x for x in notes if x]
+
+
+def own_lines(text):
+    """TEXT with fenced lines and lines indented 4+ spaces (or a tab) blanked: a brief that quotes a Ship:, Steps: or
+    heading line in a code block names no step of its own (round 5 of the landing review)."""
+    out, fence = [], None
+    for line in (text or "").splitlines():
+        f = FENCE.match(line)
+        if fence or f:
+            if not fence:
+                fence = f.group(1)
+            elif f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence):
+                fence = None
+            out.append("")
+            continue
+        out.append("" if re.match(r"^(?: {4}|\t)", line) else line)
+    return "\n".join(out)
 
 
 def carry_files(docfile: Path, sid: str, shown: Optional[Dict[str, str]] = None) -> List[str]:

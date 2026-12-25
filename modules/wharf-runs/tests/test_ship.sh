@@ -3221,8 +3221,13 @@ echo "a build of another repo's step, fired: given that doc, judged against it, 
 python3 "$(dirname "$0")/ship_foreign_fire.py" "$B" "$T" "$R" 2>&1 | tee "$T/foreign-fire"
 check "$(tail -n 1 "$T/foreign-fire")" "foreign fire: all passed" "every case of ship_foreign_fire.py"
 echo "a step in another project, shipped: its build and its return seeded, queued, and met again (ship-other-project-redo S4)"
+python3 "$(dirname "$0")/ship_foreign_repair.py" "$B" "$T" "$R" > "$T/foreign-repair" 2>&1 &   # clones and files of its own: beside the plan's
+repair=$!
 python3 "$(dirname "$0")/ship_foreign_plan.py" "$B" "$T" "$R" 2>&1 | tee "$T/foreign-plan"
 check "$(tail -n 1 "$T/foreign-plan")" "foreign plan: all passed" "every case of ship_foreign_plan.py"
+echo "  a pair left half made, or its build lost or parked: put right by the next run, or said (ship-other-project-redo S5)"
+wait "$repair"; cat "$T/foreign-repair"
+check "$(tail -n 1 "$T/foreign-repair")" "foreign repair: all passed" "every case of ship_foreign_repair.py"
 echo "the single-repo ship, byte for byte as main printed it before any step went elsewhere (ship-other-project-redo G4)"
 check "$(python3 "$(dirname "$0")/ship_golden.py" "$B" "$T")" "same" "ship_golden.txt: the plan, the ship, its briefs and its puts"
 

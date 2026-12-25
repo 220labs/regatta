@@ -106,22 +106,17 @@ top_of = shipforeign.top_of
 sized_keys, sized_stamp = blueprintlib.sized_keys, blueprintlib.sized_stamp
 _left_behind, closing, show = shipforeign.left_behind, shipforeign.closing, shipforeign.show
 carry_files, carry_lines, carry_at = shipforeign.carry_files, shipforeign.carry_lines, shipforeign.carry_at
-tips_of = shipforeign.tips_of
+tips_of, STEP_LINE = shipforeign.tips_of, shipforeign.STEP_LINE
+plan_lines, carry_notes, own_lines = shipforeign.plan_lines, shipforeign.carry_notes, shipforeign.own_lines
 ship_sizes, ship_why, topo = blueprintlib.ship_sizes, blueprintlib.ship_why, blueprintlib.topo
 
 KEEL = Path(os.environ.get("SHIP_KEEL") or HERE.parent.parent / "keel" / "bin" / "keel")
 TOPIC_MAX = 40   # pickup's TOPIC_RE: 3–40 characters of a-z, 0-9 and -
 STEM_RE = re.compile(r"^(?P<slug>.+?)-\d{4}-\d{2}-\d{2}$")
-STEP_LINE = re.compile(r"^(?P<ind>\s*)[-*]\s+\*\*S(?P<n>\d+)\s*[—–-]")
-CARRY_RE = re.compile(r"^(?P<ind>\s+)[-*]\s+(?:\*\*)?carry(?:\*\*)?\s*:\s*(?:\*\*)?\s*(?P<text>.*)$", re.I)
-BULLET_RE = re.compile(r"^(?P<ind>\s*)[-*]\s+")
 SHIP_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?Ship(?:\*\*)?:(?:\*\*)?\s*`?(?P<doc>[^\s`]+)`?\s+(?P<step>S\d+)\b", re.M)
 BUILT_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Built in(?:\*\*)?:(?:\*\*)?[ \t]*`?(?P<word>[^\s`]*)`?(?P<rest>.*)$", re.M)
 AFTER_RE = re.compile(r"^(?:(?P<doc>[\w-]+)\s+)?(?P<id>[SDG])(?P<n>\d+)$")   # keel_derive's after: reading
 KEEL_STEP_CMD_RE = re.compile(r"\bkeel\s+step\s+`?(?P<doc>[^\s`<>]+\.md)`?\s+(?P<id>S\d+)\b")   # keel's, kept identical
-PLAN_HEAD = re.compile(r"^(?P<h>#{1,6})\s+(?:\d+(?:\.\d+)*\.?\s+)?[*_]*action plan\b", re.I)   # keel's action_plan()
-ANY_HEAD = re.compile(r"^(?P<h>#{1,6})\s")
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 # keel's step_human_part, as written there (test_ship.sh holds the two copies together)
 HUMAN_PART = re.compile(r"\|\s*human\b(?!\s*\(\s*(?:no|none|—|-|–)\s*\))")
 DONE = ("done", "superseded")
@@ -652,10 +647,11 @@ def _intent_refs(repo):
     return out
 
 
-def _intent_briefs(repo, name, topic):
-    """[text] of TOPIC briefs in NAME's live (intent.json) or retired (carried.json) build-intent ref."""
+def _intent_briefs(repo, name, topic, live=False):
+    """[text] of TOPIC briefs in NAME's live (intent.json) or retired (carried.json) build-intent ref; LIVE: the live one's
+    alone, and origin's: a fire restores no other."""
     pat = re.compile(r"^docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic))
-    for ref in ("refs/build-intent-origin/" + name, "refs/build-intent/" + name):
+    for ref in ("refs/build-intent-origin/" + name, "refs/build-intent/" + name)[:1 if live else 2]:
         r = git(repo, "ls-tree", "--name-only", ref)
         if r.returncode != 0:
             continue
@@ -677,7 +673,7 @@ def _intent_briefs(repo, name, topic):
                 for pair in rec.get(key) or []:
                     if isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(x, str) for x in pair):
                         entries.append((pair[0], pair[1]))
-        elif "carried.json" in files:
+        elif "carried.json" in files and not live:
             s = git(repo, "show", "%s:carried.json" % ref)
             if s.returncode != 0:
                 continue
@@ -1169,13 +1165,15 @@ def seed_only(repo, name, main):
             tips.append(r.stdout.strip())
     if not tips:
         return False
-    for t in tips:
-        # --no-merges: dispatch's --after merge of origin/<main> is no work (round 2's verifier)
-        r = git(repo, "log", "--no-merges", "--format=%s", "refs/remotes/origin/%s..%s" % (main, t))
-        subs = [x for x in r.stdout.splitlines() if x.strip()]
-        if r.returncode or not subs or not all(x.startswith(("Seed: ", "Brief: ")) for x in subs):
-            return False
-    return True
+    return all(seed_tip(repo, main, t) for t in tips)
+
+
+def seed_tip(repo, main, tip):
+    """True when TIP has only seed or brief commits past origin/<main>, and one at least."""
+    # --no-merges: dispatch's --after merge of origin/<main> is no work (round 2's verifier)
+    r = git(repo, "log", "--no-merges", "--format=%s", "refs/remotes/origin/%s..%s" % (main, tip))
+    subs = [x for x in r.stdout.splitlines() if x.strip()]
+    return not r.returncode and bool(subs) and all(x.startswith(("Seed: ", "Brief: ")) for x in subs)
 
 
 def queue_entries(dispatch, repo=None, topics=()):
@@ -1611,7 +1609,9 @@ def settle_far(repo: Path, rel: str, row: dict, side: tuple, fetch: bool) -> Non
         there, build, why = find_build(root, (repo.name, rel, row["id"]), row["topic"], entries, row.get("build") or "", fetch)
         # one to be seeded has the row's own name; a finished entry's old one is in WHY alone
         row["project"], row["build"], row["build_state"] = root.name, back if there in shipforeign.UNBUILT else build or back, there
-        state, why = shipforeign.paired(state, there, "%s:%s" % (root.name, build), why, unattended())
+        was, (state, why) = state, shipforeign.paired(state, there, "%s:%s" % (root.name, build), why, unattended())
+        if state != "live":   # whatever its build reads, a live return is told nothing
+            state, why = far_words(repo, rel, row, (root, there, build), entries, was, state, why)
     elif state in ("queued", "live"):
         why = "its build was not looked at: " + why
     else:
@@ -1620,6 +1620,37 @@ def settle_far(repo: Path, rel: str, row: dict, side: tuple, fetch: bool) -> Non
         hold(row, why)
     else:
         row["state"], row["why"] = state, why or row["why"]
+
+
+def far_words(repo: Path, rel: str, row: dict, found: tuple, entries: list, was: str, state: str, why: str) -> tuple:
+    """settle_far's last word, (state, why): paired()'s STATE and WHY of ROW, whose return read WAS, with what clears it. FOUND
+    is the build: its clone, find_build's word for it and its branch. A queued return whose build is to be put again
+    is kept off the put (`back_queued`), and a blocked step's build stays off the queue, as main holds a blocked seed."""
+    (root, there, build), back = found, row["branch"]
+    own = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", (build or "").rsplit("/", 1)[-1])   # its fire reads the brief of the branch's own topic
+    if there in ("seed", "moving"):
+        # the newer tip's; one whose preparation took it off, the saved intent's own (first there, the older ones it took after
+        # it); a copy here last, which may be the bare seed
+        new, old = tips_of(root, build)
+        texts = briefs_at(root, new, own) or _intent_briefs(root, build, own)[:1] or briefs_at(root, old, own)
+        apart = shipforeign.tier_apart(texts[-1], row["tier"]) if texts else ""
+        if apart:
+            row["build_tier"] = apart
+    if row["status"] == "blocked" and was == "queued" and (there, state) in (("seed", "put"), ("seed", "held"), ("gone", "held")):
+        return "held", "%s%s is blocked: unblock it in the doc, then run `dispatch --ship %s` again" % (why + "; " if there == "gone" else "", row["id"], rel)
+    if there == "seed" and was == "queued" and state == "put":
+        row["back_queued"] = True
+    pair = [("its build", root, build)] * (there in ("moving", "gone", "unknown")) + [("its return", repo, back)] * (was != "seed")
+    held = [(what, at, b, next((e for e in entries if e.get("branch") == b and _entry_repo_matches(e, at.name) and entry_holds(e)), None))
+            for what, at, b in pair]
+    if there == "gone" and state == "held" and was != "seed":
+        # `gone` is said of a branch this clone holds a trace of: a copy, or an archive's
+        trace = git(root, "for-each-ref", "--sort=-committerdate", "--count=1", "--format=%(refname)",
+                    *(at + build for at in ("refs/heads/", "refs/archive/", "refs/archive/origin/"))).stdout.strip()
+        entry = held[0][3]
+        brief = bool(entry and entry.get("kind") == "finish" or briefs_at(root, trace, own) or _intent_briefs(root, build, own, live=True))   # a landing's is off its tip
+        why += shipforeign.restore_line(repo, rel, root, build, trace, row["id"], not entry and not seed_tip(root, landed.main_name(root), trace), brief) if trace else ""
+    return state, "; ".join(w for w in [why, *(shipforeign.park_words(*x) for x in held)] if w)
 
 
 def settle_moved(repo: Path, rel: str, row: dict) -> None:
@@ -1632,12 +1663,12 @@ def settle_moved(repo: Path, rel: str, row: dict) -> None:
 
 
 def far_fit(repo: Path, main: str, rel: str, text: str, rows: list, let: Optional[set]):
-    """resolve_waits' last word on a row whose build this run would seed in another project: held, named, where the
+    """resolve_waits' last word on a row whose build this run would seed, or put again, in another project: held, named, where the
     step is outside the step-size rule (R18; LET, the keys the ship's recorded --size-why let through, None for one typed
     now: the key a reason let through stays on the row, for the stamp) or its note is past what a prompt can hold (R10)."""
     def fit(row: dict) -> None:
-        if row["state"] != "seed" or row.get("build_state") not in shipforeign.UNBUILT:
-            return
+        if row["state"] not in ("seed", "put") or row.get("build_state") not in shipforeign.TO_PUT:
+            return   # a local step, or a return alone, whose build stands
         sizes = blueprintlib.plan_size_problems(text, only_ids={row["id"]}, keyed=True,
                                                 count_ids={r["id"] for r in rows if r["state"] != "done"})
         for key, said in sizes:
@@ -1726,8 +1757,8 @@ def hold(row, why):
         row["state"], row["why"], row["branch"] = "held", why, None   # no planned name: nothing may wait on it
     elif row["state"] == "put":
         row["state"], row["why"] = "held", why
-    elif row.get("stray") and why not in row["why"]:
-        row["why"] += "; " + why   # an unanswered D is the owner's to see beside the seed that holds the topic
+    elif row["why"] and why not in row["why"] and (row.get("stray") or row.get("far") and (row["state"] in ("queued", "live") or row.get("build_state") == "gone")):
+        row["why"] += "; " + why   # an unanswered D is the owner's to see beside the seed that holds the topic, or a build's park
     elif not row["why"] and row["state"] != "done":
         row["why"] = why   # queued or live already: said, never undone
 
@@ -1784,6 +1815,8 @@ def refresh_after(top, row, pickup, failed):
     lines = text.splitlines()
     at = [i for i, l in enumerate(lines) if AFTER_LINE.match(l)]
     have = landed.brief_afters("\n".join(AFTER_LINE.match(lines[i]).group("names") for i in at), str(top)) if at else []
+    if row.get("doc_repo"):   # a build elsewhere: the plan names branches of the doc's repo alone, any other wait is its author's
+        want += [n for n in have if not n.startswith(row["doc_repo"] + ":")]
     if sorted(set(have)) == sorted(set(want)):
         return True
     new = [l for i, l in enumerate(lines) if i not in at]
@@ -1848,7 +1881,7 @@ def find_build(root: Path, word: tuple, topic: str, entries: list, built: str = 
     one that landed, else one that holds work, else the newest seed. FETCH: a merged pull request's head may be fetched. The state is one of
         moving (a queue entry, or work of its own), seed (neither), landed
         gone, unknown       off origin (a copy left here is no build that stands), GitHub's word asked: not landed, or
-                            this host cannot tell
+                            this host cannot tell, a bare seed here that origin lacks too
         unproved, finished  not named by BUILT: a branch or an entry of the topic is no proved build (WHY says what it
                             lacks), whatever proved one stands beside it; an entry that ended, and no branch
         none                nothing holds the topic"""
@@ -1906,7 +1939,10 @@ def find_build(root: Path, word: tuple, topic: str, entries: list, built: str = 
     at_queue = any(not over(e) and e.get("branch") == built and _entry_repo_matches(e, name) for e in entries)
     if at_queue or any(e.get("branch") in (None, "", built) for e in live):
         return "moving", built, ""
-    return ("seed" if seed_only(root, built, landed.main_name(root)) else "moving"), built, ""
+    if not seed_only(root, built, landed.main_name(root)):
+        return "moving", built, ""
+    # off origin, and GitHub's word not had: put again, one that landed would be built twice
+    return ("seed" if shown or v != "unknown" else "unknown"), built, ""
 
 
 UNPUT = "no queue entry: run `dispatch --ship %s` attended to put it again"
@@ -2118,8 +2154,8 @@ def put_seeded(top, r, dispatch, pickup, failed, size_why, doc):
 
 
 def far_refused(top: Path, head: dict, r: dict, dispatch: Path, pickup: Path) -> Optional[tuple]:
-    """(why, branch, whether it stops the run short) where neither branch of row R, a step whose build is still to be seeded
-    in another project, may be seeded now; else None. A return another host has pushed since the plan is taken up only where
+    """(why, branch, whether it stops the run short) where the return of row R, a step whose build is still to be seeded or put
+    in another project, may not be seeded now; else None. A return another host has pushed since the plan is taken up only where
     it names a build that is open there."""
     root, found = top.resolve().parent / r["project"], (head["doc"], r["id"])
     no = shipforeign.seed_refused(pickup, top, r["topic"], shipforeign.return_brief(head, r, root.name, r["branch"] or "claude/x"))
@@ -2145,7 +2181,7 @@ def dry_refused(top: Path, head: dict, rows: list, dispatch: Path, pickup: Path)
         behind = refused and next((i for i, _ in r["waits"] if by(rows, i)["state"] == "held"), None)
         if r["state"] in ("seed", "put") and behind:
             hold(r, "waits on %s, held" % behind)
-        elif r["state"] == "seed" and r.get("build_state") in shipforeign.UNBUILT:
+        elif r["state"] == "seed" and r.get("build_state") in shipforeign.TO_PUT:
             no = far_refused(top, head, r, dispatch, pickup)
             if no:
                 hold(r, no[0])
@@ -2154,15 +2190,18 @@ def dry_refused(top: Path, head: dict, rows: list, dispatch: Path, pickup: Path)
 
 def queue_far(top: Path, head: dict, r: dict, dispatch: Path, pickup: Path, failed: list, size_why: Optional[str]) -> None:
     """Row R, a step built in another project (R7): its build seeded there, its return seeded here, both on origin, then the
-    build put and the return put, waiting on that build alone. So no build runs without the `Built in:` line that records it,
-    and what fails holds the row, and its dependents with it."""
+    build put and the return put, waiting on that build alone; what an earlier run left done is passed over. So no build runs
+    without the `Built in:` line that records it, and what fails holds the row, and its dependents with it."""
     root, sid = top.resolve().parent / r["project"], r["id"]
     build = back = None
 
     def stop(why: str) -> None:
         r["state"], r["why"], r["branch"] = "held", why, back and back["branch"]
-    if r["state"] == "seed" and r["build_state"] in shipforeign.UNBUILT:
-        no = far_refused(top, head, r, dispatch, pickup)
+    fresh = r["state"] == "seed" and r["build_state"] in shipforeign.UNBUILT
+    if fresh or r["build_state"] == "seed":
+        build = dict(r, id=sid + " build", doc_repo=top.name, waits=[(i, "%s:%s" % (top.name, b)) for i, b in r["waits"]],
+                     **({} if fresh else {"state": "put", "branch": r["build"]}))
+        no = far_refused(top, head, r, dispatch, pickup) if r["state"] == "seed" else None
         if no:   # the build would stand alone
             r["state"], (r["why"], r["branch"], stopped) = "held", no
             if stopped:
@@ -2170,7 +2209,7 @@ def queue_far(top: Path, head: dict, r: dict, dispatch: Path, pickup: Path, fail
             else:   # another host's, a moment old: no failure, as _seed_row has it
                 print("%s held %s (%s)" % (sid, r["branch"], r["why"]))
             return None
-        build = dict(r, id=sid + " build", waits=[(i, "%s:%s" % (top.name, b)) for i, b in r["waits"]])
+    if fresh:
         there = dict(head, main=landed.main_name(root), word=(top.name, head["doc"], sid))
         seeded = _seed_row(root, there, build, dispatch, pickup, failed, shipforeign.build_brief(head, r))
         if not seeded and build["state"] != "queued":
@@ -2178,7 +2217,7 @@ def queue_far(top: Path, head: dict, r: dict, dispatch: Path, pickup: Path, fail
         r["build"] = build["branch"]
         build = build if seeded else None   # another host's run queued it in the meantime
     word = "%s:%s" % (root.name, r["build"])
-    back = dict(r, waits=[(sid + " build", word)])
+    back = dict(r, waits=[(sid + " build", word)], **({"state": "queued"} if r.get("back_queued") else {}))
     if r["state"] == "seed":
         seeded = _seed_row(top, head, back, dispatch, pickup, failed, shipforeign.return_brief(head, r, root.name, r["build"]))
         if back["branch"] and not back.get("fresh"):   # a second host's, made at once, on the queue already or not
@@ -2187,12 +2226,10 @@ def queue_far(top: Path, head: dict, r: dict, dispatch: Path, pickup: Path, fail
                 failed.append("%s: %s" % (sid, "%s names another build than %s%s: %s" % (
                     back["branch"], word, ", which stays off the queue" if build else "", said) if said else shipforeign.no_word(back["branch"], top.name, sid)))
                 return stop("its return names %s" % ("another build" if said else "no build"))
-        if not seeded:
-            if build and back["state"] == "queued":   # as the next plan reads it (states.md): a return waiting on a build no queue has
-                return stop(shipforeign.paired("queued", "seed", word, "", unattended())[1])
+        if not seeded and not (build and back["state"] == "queued"):   # queued, its build on no queue: that one is put below
             r.update({k: back[k] for k in ("state", "why", "branch")})
             return None
-    pair = [(root, build), (top, back)] if build else [(top, back)]
+    pair = [(at, row) for at, row in ((root, build), (top, back)) if row and row["state"] != "queued"]
     if all([ensure_pushed(at, row, failed) for at, row in pair]):   # both, before either is put
         for at, row in pair:
             put_seeded(at, row, dispatch, pickup, failed, size_why, head["doc"] if row is back else "%s:%s" % (top.name, head["doc"]))
@@ -2238,82 +2275,6 @@ def put_row(top, r, dispatch, failed, size_why=None, doc=""):
 
 def by(rows, sid):
     return next(r for r in rows if r["id"] == sid)
-
-
-def plan_lines(text):
-    """The Action plan section's lines (keel's action_plan(): a heading that opens "Action plan", to the next heading
-    of its level or higher), fenced lines blanked."""
-    out, depth, fence = [], None, None
-    for line in text.splitlines():
-        f = FENCE.match(line)
-        if fence or f:
-            if not fence:
-                fence = f.group(1)
-            elif f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence):
-                fence = None
-            if depth:
-                out.append("")
-            continue
-        h = ANY_HEAD.match(line)
-        if depth is None:
-            m = PLAN_HEAD.match(line)
-            if m:
-                depth = len(m.group("h"))
-            continue
-        if h and len(h.group("h")) <= depth:
-            break
-        out.append(line)
-    return out
-
-
-def carry_notes(text, sid):
-    """The `carry:` sub-bullets under step SID's entry in the Action plan, each with its continuation lines folded in."""
-    n = sid[1:] if sid[:1] in "Ss" else sid
-    lines, notes, inside, cur, cind = plan_lines(text), [], False, None, 0
-    for line in lines:
-        m = STEP_LINE.match(line)
-        if m:
-            if inside:
-                break
-            inside = m.group("n") == n
-            continue
-        if not inside:
-            continue
-        if line.strip() and not line[:1].isspace():   # the entry ends at the next line that is not indented
-            break
-        c = CARRY_RE.match(line)
-        if c:
-            if cur is not None:
-                notes.append(cur)
-            cur, cind = c.group("text").strip(), len(c.group("ind"))
-            continue
-        b = BULLET_RE.match(line)
-        if cur is not None and line.strip() and len(line) - len(line.lstrip()) > cind and not (b and len(b.group("ind")) <= cind):
-            cur += " " + line.strip()
-            continue
-        if cur is not None and (b or not line.strip() or len(line) - len(line.lstrip()) <= cind):
-            notes.append(cur)
-            cur = None
-    if cur is not None:
-        notes.append(cur)
-    return [x for x in notes if x]
-
-
-def own_lines(text):
-    """TEXT with fenced lines and lines indented 4+ spaces (or a tab) blanked: a brief that quotes a Ship:, Steps: or
-    heading line in a code block names no step of its own (round 5 of the landing review)."""
-    out, fence = [], None
-    for line in (text or "").splitlines():
-        f = FENCE.match(line)
-        if fence or f:
-            if not fence:
-                fence = f.group(1)
-            elif f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence):
-                fence = None
-            out.append("")
-            continue
-        out.append("" if re.match(r"^(?: {4}|\t)", line) else line)
-    return "\n".join(out)
 
 
 def brief_ship(text):

@@ -11,6 +11,15 @@
   no judge, and a lost answer stays spent across hosts, continues and a replay. It draws the step's A/B arm from a hash
   (`wharf-runs/diverge-early-ab-share`, new, 0.5), notes the gated stratum, and `approach_row` makes the log line
   (`kind: early-redesign`). Nothing calls it yet, and `diverge-early-mode` `shadow` reserves nothing.
+- ship-other-project-redo S5 (2026-12-25): a pair of branches that a run cut short, a cancel or the queue's cap left half made
+  is put right by the next attended `dispatch --ship`; until now its step was held and a person put the build by hand. A build seed with no
+  queue entry is put again, its return seeded first where none stands; under a return that is queued already the build
+  alone is put. Its brief's `After:` line is made the plan's first, a seed on this machine only is pushed first, and it is
+  held as a new one is for its size or its note. An unattended run holds the step, since no record tells a cut run from a
+  cancel, and a blocked step's build stays off the queue. A row whose build or return is parked says why and names the
+  put or the answer that clears it (none for built work). A lost build's hold carries one line that puts its
+  branch back on origin, from the copy or archive left here, and ships the doc again; a put a ship does not make (work of its own, a parked entry) is named beside it. A hand-made build keeps its own `After:` names. The
+  plan says where a build's `Tier:` line differs from the doc's. `tests/ship_foreign_repair.py`, run beside the plan's cases.
 - builder-sweep-priority (2026-12-25): a builder's queue sweep on a Mac runs at the normal priority, as the owner's has
   since 2026-12-24. In the Background class, at load 30 to 40, a builder's pass had 0.03 s of processor time in 45 s
   against 8.8 s for the owner's, and ran for over 40 minutes. A Mac that has builders takes it with `builder-host make

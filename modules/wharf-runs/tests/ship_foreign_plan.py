@@ -5,152 +5,17 @@ states.md). test_ship.sh builds the scratch HOME and its queue home, then runs t
 
     ship_foreign_plan.py BIN SCRATCH SHIPREPO
 
-Three clones of its own under the scratch projects folder; the real shipqueue.py and `pickup seed`, a stand-in dispatch that
-keeps a queue in a file and may refuse a put, and once the real dispatch. Prints one line a case."""
+On ship_foreign_fixture.py's clones and stand-in dispatch, and once the real dispatch. Prints one line a case."""
 import datetime
 import json
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 from unittest.mock import patch
 
-BIN, SCRATCH, SHIPREPO = (Path(a).resolve() for a in sys.argv[1:4])
-sys.path.insert(0, str(BIN))
-import shipforeign as f  # noqa: E402
-import shipqueue as q  # noqa: E402
-
-PROJECTS, ORIGINS, STANDIN, PICKUP = SHIPREPO.parent, SCRATCH / "plan-origins", SCRATCH / "plan-dispatch", SCRATCH / "plan-pickup"
-QUEUE, PUTS, NOT = SCRATCH / "plan-queue.json", SCRATCH / "plan-puts", SCRATCH / "plan-refused"
-MINE = "claude/laptop/%s-" % datetime.date.today().isoformat()
-DESK = "claude/desk/2026-12-04-"
-LINE = "- **S%d — part %d** — a part · session `worker` | project `%s` | — · after: %s · lines: %s · status: not started\n"
-fails = 0
-
-
-def case(name, got, want):
-    global fails
-    if got == want:
-        print("  ok   " + name)
-        return
-    fails += 1
-    print("  FAIL %s:\n         got  %r\n         want %r" % (name, got, want))
-
-
-def git(repo, *args, **kw):
-    return subprocess.run(["git", "-C", str(repo), *map(str, args)], check=True, capture_output=True, text=True, **kw).stdout
-
-
-def write(at, files, message, to):
-    for path, text in files.items():
-        (at / path).parent.mkdir(parents=True, exist_ok=True)
-        (at / path).write_text(text, encoding="utf-8")
-    git(at, "add", "-A")
-    git(at, "commit", "-q", "--allow-empty", "-m", message)
-    git(at, "push", "-q", "origin", "HEAD:refs/heads/" + to)
-
-
-def clone(name):
-    at, origin = PROJECTS / name, ORIGINS / (name + ".git")
-    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
-    subprocess.run(["git", "clone", "-q", str(origin), str(at)], check=True, capture_output=True)
-    write(at, {".claude/workflow.json": '{"checkpoint": true, "main": "main"}', "AGENTS.md": "# Test repository\n"}, "init", "main")
-    return at
-
-
-def course(slug, *steps, extra="", carry=()):
-    """The path of a new Course doc on R's origin/main: a step for each (project, after, lines)."""
-    rel = "docs/%s-2026-12-05.md" % slug
-    write(R, dict({rel: "# %s (design, 2026-12-05)\n\n## Action plan\n\n" % slug.capitalize() + "".join(
-        LINE % (n, n, *step) for n, step in enumerate(steps, 1)) + extra}, **dict(carry)), "the doc " + slug, "main")
-    return rel
-
-
-def branch(repo, name, brief=None, message="Seed: x", files=None):
-    """Branch NAME of REPO's origin alone, at main, with its topic's BRIEF and FILES in one commit."""
-    at = SCRATCH / "plan-branch"
-    git(repo, "worktree", "add", "-q", "--detach", at, "origin/main")
-    topic = name.rsplit("/", 1)[-1][11:]
-    write(at, dict(files or {}, **({"docs/handoff/2026-12-04-%s.md" % topic: brief} if brief else {})), message, name)
-    git(repo, "worktree", "remove", "--force", at)
-    return name
-
-
-def drop(repo, name):
-    git(repo, "push", "-q", "origin", ":" + name)
-    subprocess.run(["git", "-C", str(repo), "branch", "-D", name], capture_output=True)
-
-
-def queue(*entries, **more):
-    QUEUE.write_text(json.dumps(dict({"entries": list(entries)}, **more)), encoding="utf-8")
-
-
-def entry(repo, name, state="queued", **more):
-    return dict({"repo": str(repo), "branch": name, "topic": name.rsplit("/", 1)[-1][11:], "state": state}, **more)
-
-
-def listed():
-    return json.loads(QUEUE.read_text(encoding="utf-8"))["entries"]
-
-
-def ship(rel, *flags, alone=False, refuse=""):
-    """(exit, output, the puts) of the real shipqueue.py; REFUSE, `put <repo>`, `seed <repo>` or `gate <repo>` (its dry run too), is a call that fails."""
-    PUTS.write_text("")
-    NOT.write_text(refuse)
-    env = dict(os.environ, **({"REGATTA_UNATTENDED": "1"} if alone else {}))
-    ran = subprocess.run([sys.executable, str(BIN / "shipqueue.py"), "queue", rel, "--repo", str(R), "--dispatch", str(STANDIN),
-                          "--pickup", str(PICKUP), *flags], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
-    return ran.returncode, ran.stdout + ran.stderr, PUTS.read_text().splitlines()
-
-
-def rows(rel, **kw):
-    return {r["id"]: r for r in q.plan(R, rel, STANDIN, **kw)[1]}
-
-
-def state(rel, sid="S1", verdict=None, alone=False, **kw):
-    """(state, why) of a step in the plan, landed.py answering VERDICT, a word or {branch: word}, where one is given."""
-    real = q.landed_verdict
-
-    def said(repo, b, github=None, fetch=False):
-        return (verdict.get(b) or real(repo, b)) if isinstance(verdict, dict) else verdict if Path(repo) == F else real(repo, b)
-    with patch.object(q, "landed_verdict", said if verdict else real), patch.dict(
-            os.environ, {"REGATTA_UNATTENDED": "1"} if alone else {}):
-        row = rows(rel, **kw)[sid]
-    return row["state"], row["why"]
-
-
-def refs(repo):
-    return git(repo, "ls-remote", "origin", "refs/heads/claude/*")
-
-
-ORIGINS.mkdir()
-registry = SCRATCH / "plan-repos.json"
-registry.write_text('{"repos": {}, "scopes": {}}')
-os.environ["CLAUDE_REPOS_JSON"] = str(registry)
-for var in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED"):
-    os.environ.pop(var, None)
-R, F, G = clone("docrepo"), clone("buildrepo"), clone("restrepo")
-STANDIN.write_text("""#!%s -I
-import json, os, sys
-a, put, puts, no = sys.argv[1:], %r, %r, open(%r).read()
-if a[0] == "--queue":
-    print(open(put).read()); sys.exit()
-repo = a[a.index("--repo") + 1]
-open(puts, "a").write(" ".join([repo.rsplit("/", 1)[-1], a[0], *(a[i + 1] for i, x in enumerate(a) if x == "--after")]) + "\\n")
-open(puts + "-steps", "a").write(os.environ.get("DISPATCH_SHIP_STEP", "") + "\\n")
-if no == "put " + repo.rsplit("/", 1)[-1]:
-    sys.exit("dispatch: no")
-d = json.load(open(put))
-d["entries"].append({"repo": repo, "branch": a[0], "topic": a[0].rsplit("/", 1)[-1][11:], "state": "queued",
-                     "size_why": a[a.index("--size-why") + 1] if "--size-why" in a else None})
-json.dump(d, open(put, "w"))
-""" % (sys.executable, str(QUEUE), str(PUTS), str(NOT)))
-PICKUP.write_text("#!/bin/sh\nhere=$(basename \"$6\"); case \"$*\" in *' --dry-run') real=dry;; *) real=seed;; esac\n"
-                  "case \"$(cat '%s')\" in \"gate $here\"|\"$real $here\") echo 'pickup: no' >&2; exit 1;; esac\nexec '%s' \"$@\"\n"
-                  % (NOT, BIN / "pickup"))
-STANDIN.chmod(0o755)
-PICKUP.chmod(0o755)
+from ship_foreign_fixture import (BIN, DESK, F, MINE, ORIGINS, PICKUP, PUTS, R, SCRATCH, STANDIN, branch, case, course, drop,
+                                  entry, f, git, listed, over, q, queue, refs, registry, rows, ship, state, write)
 
 print("  a step in another project, from nothing: two branches, in one order (R5 to R7)")
 queue()
@@ -185,25 +50,25 @@ print("  the return and the build as a later ship finds them (states.md)")
 WHOLE = listed()
 BUILD, BACK = entry(F, S2), entry(R, S2)
 WORD = "buildrepo:" + S2
-UNPUT = ("held", "its build %s is seeded and has no queue entry: put it (`dispatch %s --repo <projects>/buildrepo`), then run "
-         "--ship again" % (WORD, S2))
-GONE = ("held", "its build %s is gone from its origin and never landed" % WORD)
-TELL = "this host cannot tell whether its build %s, gone from its origin, landed" % WORD
+UNPUT = ("held", "its build %s has no queue entry: run --ship attended to put it again" % WORD)
+AGAIN = ("put", "its return is queued already: the build alone is put again")
+GONE = ("held", "its build %s is gone from its origin and never landed" % WORD)   # no trace of it here: `gone` is this case's word
+TELL = "this host cannot tell whether its build %s, not on its origin now, landed" % WORD
 ATTEND = ("held", "no queue entry: run `dispatch --ship %s` attended to put it again" % DOC)
 queue(BUILD, BACK)
 case("queued, its build landed", state(DOC, "S2", "landed"), ("queued", ""))
 queue(BACK)
-case("queued, its build a seed with no entry: held until S5", state(DOC, "S2"), UNPUT)
+case("queued, its build a seed with no entry: that build to be put again, attended", state(DOC, "S2"), AGAIN)
+case("  held, unattended", state(DOC, "S2", alone=True, fetch=False), UNPUT)
 queue(BACK, dict(BUILD, state="ended", job_id="j", outcome="cancelled"))
-case("  a cancelled entry is none", state(DOC, "S2"), UNPUT)
+case("  a cancelled entry is none", state(DOC, "S2"), AGAIN)
 queue(BUILD, *(e for e in WHOLE if e["branch"] != S2))
 case("a return with no entry, its build moving: put, attended", state(DOC, "S2"), ("put", ""))
 case("  held, unattended", state(DOC, "S2", alone=True, fetch=False), ATTEND)
 rc, out, puts = ship(DOC)
 case("  and the ship puts that return alone, on its build", (rc, puts), (0, ["docrepo %s buildrepo:%s" % (S2, S2)]))
 queue()
-case("neither has one: held until S5, its dependents behind it, S1 free", [(r["state"], r["why"]) for r in rows(DOC).values()], [
-    ("put", ""), UNPUT, ("held", "waits on S2, held")])
+case("neither has one: each step is put again", [(r["state"], r["why"]) for r in rows(DOC).values()], [("put", "")] * 3)
 tip = git(F, "rev-parse", "refs/remotes/origin/" + S2).strip()
 drop(F, S2)
 for entries, verdict, want in (((BACK,), "gone", GONE), ((BACK,), "unknown", ("queued", TELL)), ((), "gone", GONE),
@@ -241,8 +106,8 @@ ROW = {"id": "S1", "what": "part 1", "tier": "worker", "waits": []}
 HEAD = {"repo": str(R), "doc": DOC2, "main": "main", "slug": "adopt"}
 branch(F, HAND, f.build_brief(HEAD, ROW))
 queue()
-case("one with the word and no entry: held until S5", state(DOC2)[1].split(": put it")[0],
-     "its build buildrepo:%s is seeded and has no queue entry" % HAND)
+case("one with the word and no entry is put with its return, inside the step-size rule (R18)", (state(DOC2)[1].startswith(WIDE), state(
+    DOC2, size_why="big")), (True, ("seed", "")))
 queue(entry(F, HAND))
 rc, out, puts = ship(DOC2)
 case("with its entry, its return alone is seeded and put, whatever the step's size (R18)", (rc, puts, "S1 build" in out), (
@@ -452,7 +317,7 @@ git(F, "worktree", "remove", "--force", at)
 git(F, "push", "-q", "origin", ":" + LEFT)
 PRS = SCRATCH / "plan-prs.json"
 os.environ["LANDED_PRS"] = str(PRS)
-UNTOLD = "\n         (this host cannot tell whether its build buildrepo:%s, gone from its origin, landed)" % LEFT
+UNTOLD = "\n         (this host cannot tell whether its build buildrepo:%s, not on its origin now, landed)" % LEFT
 
 
 def merged(sha):
@@ -653,9 +518,9 @@ for alone in (True, False):
     PUTS.write_text("")
     with patch.dict(os.environ, {"REGATTA_UNATTENDED": "1"} if alone else {}):
         q.queue_far(R, head, row, STANDIN, PICKUP, failed, None)
-    case("another host's pair, %s: held as the next plan holds it, no failure" % ("neither queued yet, unattended" if alone else "its return queued without its build"), (
-        row["state"], row["branch"], ("no queue entry: run `dispatch --ship" if alone else "is seeded and has no queue entry") in row["why"], failed, PUTS.read_text()), (
-            "held", BOTH, True, [], ""))
+    case("another host's pair, %s: %s, no failure" % (("neither queued yet, unattended", "held as the next plan holds it") if alone else ("its return queued without its build", "that build put")), (
+        row["state"], row["branch"], "no queue entry: run `dispatch --ship" in row["why"], failed, PUTS.read_text()), (
+            ("held", BOTH, True, [], "") if alone else ("queued", BOTH, False, [], "buildrepo %s\n" % BOTH)))
 case("no row can go on, one of a step's two branches queued or not: the closing line claims no empty queue", [
     said in q.closing([], rel, [dict({"id": "S1", "state": "held", "why": "x"}, **far)]) for far in ({"far": True}, {}) for said in (
         "no step of %s can go on" % rel, "nothing of %s is queued" % rel)], [True, False, False, True])
@@ -672,5 +537,4 @@ held = {e["key"] if e.get("key") else Path(str(e["repo"])).name + "--" + e["topi
     if "real-s" in e["branch"]}
 case("  the queue holds the build, the return on it, and S2 on the return", (held.get("buildrepo--real-s1"), held.get("docrepo--real-s1"), [
     b for _, b in held.get("docrepo--real-s2") or []]), ([], [("buildrepo", names[0])], [names[0]]))
-print("foreign plan: %s" % ("%d failed" % fails if fails else "all passed"))
-sys.exit(1 if fails else 0)
+over("foreign plan")
