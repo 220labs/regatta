@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `bin/navigate`, the navigator, and its suite move in from the layer (coding-scope S5). The organization profiles are read
+  through the config dir's `sextant/organizations` (else the overlay's `organizations/` until its links make the key), and a
+  folder that cannot be read is an error: no meeting reads as the owner's own for want of the profiles. The Google client
+  is read from the config dir's `regatta/.env`. A companions pass that cannot read every profile stops before it writes
+  (it deleted the companions, notes included), and each `claude -p`, the brief's included, takes a token login's token
+  (an organization's login may now be one, refused at the start when its token does not read). A Mac's two jobs keep the
+  old path until `navigate listen --install` and `navigate companions --install` run again from here; both refuse from a
+  worktree whose primary checkout has no navigate yet, and the hourly one keeps the config dir it was installed under. A
+  hung `say`, or `afconvert` reading a recording, is an error (the one that archives a stopped meeting's audio still has no
+  limit), and a profile that cannot be opened is named. `NAVIGATE_SUITE=0` skips its suite, macOS only.
 - cr-s4-redo S2: Ring 0 (`lib/portfoliolib.py`) takes in wharf's `lib/scope_wall.py`, the wall around a confidential scope's file writes.
 - Sparks files from a config that names no `host` on the Mac it runs on, whichever host holds the registry's role `intake`:
   such an inbox (an own meeting's notes) is that Mac's alone, and the role's gate skipped it on every other.

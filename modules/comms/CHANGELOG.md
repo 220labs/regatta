@@ -31,6 +31,9 @@
   left as it is. `comms contact add`, `propose` and `accept` refuse `--channel imessage` and name `imessage-rig allow`: a typed
   name is no key. A proposal for iMessage recorded before can no longer be accepted, and is no longer listed or counted as waiting. `API` stays 1.
 
+- `hooks/contacts_scope.py` moves in with its cases (coding-scope S5): which contact books a session's login may text from,
+  failing closed. The seat map is the config dir's `comms/seats.json`, else the
+  overlay's own file until its links make the key.
 - Every iMessage list at once (imessage-book-split S4): `imessage_units(reg)` gives, for the public list and each confidential
   scope's, `rig_source`'s answer and, on the book, its entries, all from one read of the files made after it. A shared contact that a scope's
   book closes grants nothing. It refuses a list whose file does not read or is not in force, and the public one also where a

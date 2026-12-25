@@ -47,6 +47,15 @@ An account of a mail rig with a `playbook` (the path of a plain text or Markdown
 - A pass holds its account until its replies are made, up to two minutes a thread. Meanwhile gmail-rig refuses a send from that account, naming the lock, and outlook-rig waits.
 - `check` names a playbook that is missing, empty or over 16,000 characters, or a damaged `reply-calls.json`, on the host that watches the account.
 
+## The work-contacts hook
+
+`hooks/contacts_scope.py` (SessionStart) names, in the session's environment, the contact books the owner's texting
+skill may use. The owner's own login gets every book; a seat gets the books the config dir's `comms/seats.json` lists
+for its label (`{"seats": {"<label>": ["<book>", …]}}`); a login it cannot establish gets none, and while the map is
+missing or names no seat a session with `CLAUDE_CONFIG_DIR` set gets none, the owner's too. It asks lighthouse's
+`account` whose login the session is on. The overlay's installer wires it; a plugin install does not. It is held from
+the public copy for now.
+
 ## Moving existing messenger configs
 
 `comms migrate --check` writes nothing and reports `ok`, `owed` or `FAIL` per rig (inside a confidential scope, `skip` for the shared

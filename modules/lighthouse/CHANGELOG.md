@@ -22,6 +22,9 @@
   row; one that stops being one is a card again. beacon's sink is left out of the rule:
   a visitor's contact is one whatever its labels say.
 
+- The overlay installer wires comms' `contacts_scope.py` where the regatta checkout holds it, the overlay's own otherwise, and
+  the next `--hooks` moves an entry from one to the other. `tests/overlay.sh` judges the overlay's real model table and its
+  organization profiles through the modules that read them (coding-scope S5).
 - `secrets_guard`, `scratch_allow` and `vendor_hook` judge a path near the NAS root (`lighthouse/nas`) by the core's walk,
   so every spelling that leads there is one: the key's, a link above the root, a link elsewhere into it, a link and a `..`.
   Before, all but the key's own was looked up on the share, by a guard with a 5 s budget and an adapter with none, and a

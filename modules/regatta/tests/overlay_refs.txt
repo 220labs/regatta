@@ -64,3 +64,5 @@ marker modules/wharf/hooks/sync.py 1 — the docstring: config on move finds the
 marker modules/lighthouse/libexec/private_names.py 2 — the private-name scan reads the list of the overlay the marker names (its docstring and the read of the marker; coding-scope S4; private file)
 root modules/lighthouse/libexec/private_names.py 2 — overlay(), its own reader of REGATTA_OVERLAY, else the marker, and the one call (coding-scope S4; private file)
 marker modules/lighthouse/libexec/overlay 9 — the installer writes the marker, and reads it as its own root when neither REGATTA_OVERLAY nor a shim names one (coding-scope S4; private file)
+root modules/comms/hooks/contacts_scope.py 1 — the seat map's fallback, the overlay's own file, until its links make comms/seats.json on every host (coding-scope S5; it goes with S9; private file)
+root modules/sextant/bin/navigate 1 — the organization profiles' fallback, the overlay's own folder, until its links make sextant/organizations on every host (coding-scope S5; it goes with S9; private file)

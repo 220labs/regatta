@@ -2,11 +2,14 @@
 
 ## Unreleased
 
+- The suites of `jev`, `gate`, `cost` and `secrets` move in from the layer (`tests/<name>.sh`), each on a config dir of its
+  own; `tests/check.sh` runs the four side by side (coding-scope S5).
 - `common.repo_name_guard()` withholds every name while a guard list (`regatta/guarded`, the registry's `guarded`) holds
   an address no registry entry's `github` gives: an ssh alias, another host (spelt with its scheme or user), a port, an unregistered repo (names-open S14).
   Such a repo's name showed before. The predicate is the one a torn list gives, so a tool that asks it for leave
   (`github-repo`) refuses there too. A list of registry keys, or of folders above them, reads as before; a ghq layout's
   `github.com/<owner>/<name>` is listed by registering that key. `common.guard_kinds()` says what each line is.
+- The model table gains navigate's four rows (`navigate.fast`, `.research`, `.notes`, `.brief`), each `skip` when off.
 - `common.scope_paths()`: a git that runs out of time or refuses the repo no longer takes a confidential scope's linked
   worktrees out of every fence built on it. They are then read from git's own records (`worktree_records()`), which adds
   no wait on a disk that answers and has no time bound of its own on a mount that does not. A worktree path holding a

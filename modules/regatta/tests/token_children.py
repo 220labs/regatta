@@ -387,8 +387,10 @@ check(arm_token(OAUTH_HOME), ("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", oauth_a
 # --- every claude -p built on a gate row takes claude_env -------------------------------------------------------
 # A function that builds a `claude -p` list with a gate row's flags (claude_flags, or a `flags` sparks resolves through
 # model_flags) must pass claude_env() in the same function. The council's arm is fenced: its login comes from
-# fence.arm_home (the cases above), never from its environment.
-FENCED = {("modules/wharf/bin/council", "run_claude")}
+# fence.arm_home (the cases above), never from its environment. navigate's fast_command builds the list alone, as
+# its oneshot_command does (two lists, which this scan does not see): the environment of every claude navigate starts is
+# login_run_env's, which calls claude_env (sextant's tests/navigate.sh holds it for the fast loop and the brief).
+FENCED = {("modules/wharf/bin/council", "run_claude"), ("modules/sextant/bin/navigate", "fast_command")}
 
 
 def python_files():

@@ -2278,6 +2278,16 @@ bash "$M/tests/attribution.sh" | sed 's/^/  /'
 check "${PIPESTATUS[0]}" 0 "tests/attribution.sh: common.attribution resolves and regatta attribution appends as it says"
 bash "$M/tests/limit.sh" | sed 's/^/  /'
 check "${PIPESTATUS[0]}" 0 "tests/limit.sh: regatta limit sets, reads and refuses live limits, and every reader reads the live layer first"
+# The suites of bin/jev, gate, cost and secrets, the overlay's until coding-scope S5: each on a config dir and a HOME of
+# its own, no two writing one file, so they run side by side and are read in order.
+pids=
+for s in jev gate cost secrets; do
+  ( bash "$M/tests/$s.sh" > "$T/$s.log" 2>&1; echo $? > "$T/$s.rc" ) & pids="$pids $!"
+done
+wait $pids   # these four alone: a bare wait would wait on every job this suite still holds
+for s in jev gate cost secrets; do
+  sed 's/^/  /' "$T/$s.log"; check "$(cat "$T/$s.rc")" 0 "tests/$s.sh: bin/$s, on fixture config"
+done
 
 
 # Every module targets going public, and nothing forces it (the owner, 2026-10-23: "target every

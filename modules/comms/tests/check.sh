@@ -24,4 +24,6 @@ python3 "$D/imessage_preview.py" "$T" || exit $?
 python3 "$D/reserve.py" "$T" || exit $?
 python3 "$D/migration.py" "$T" || exit $?
 python3 "$D/telegram_switch.py" "$T" || exit $?
-python3 "$D/reply.py" "$T"
+python3 "$D/reply.py" "$T" || exit $?
+echo "== the contacts_scope hook"
+if [ -f "$D/contacts_scope.sh" ]; then bash "$D/contacts_scope.sh"; else echo "  skipped: this copy holds no contacts_scope hook"; fi

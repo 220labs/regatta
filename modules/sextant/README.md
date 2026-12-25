@@ -12,6 +12,7 @@ caps, weekly ceilings and non-goals the owner decided. Candidates and the portfo
 | `bin/sparks` | a recording, a written note or an Apple Note → one Markdown note per idea, filed into a folder or a project; `sparks drop` atomically drops text or audio into the ideas inbox |
 | `lib/startword.py` | deterministic start-word parser (`<head> <when>`), configured by `sextant/start-word` (default `cast off {when}`), cut before shaping and stamped on `start:` |
 | `lib/proposelib.py` | advisory kind, home, size and held acts per idea, validated against closed sets and keel's held rules; ways and pick built by code |
+| `bin/navigate` | the navigator: a meeting's live page fed by the mic and a brief, its notes, the launch link beside each calendar invite (`navigate --help`). It reads the organization profiles from `sextant/organizations`; without a folder there no meeting is taken as the owner's own. Held from the public copy until its publish review |
 | `bin/redactions` | what Sparks' redaction step hid, per recording, and putting it back on the owner's word |
 | `launcher.c.in`, `install.sh` | the launchd job that runs Sparks on a Mac, and the small launcher Full Disk Access is granted to |
 | `bin/soundings` | the sounding queue: the proposals the owner chose to have sounded, three a week and five open at most, each started by Sextant at the weekly reset with the week read when it fires |
@@ -96,7 +97,8 @@ names its own `state`).
 **Private values** come through the config dir, one file each, written by whoever installs the
 modules: `sextant/sparks.json` (the default config), `sextant/sextant.json` (a second root
 config `redactions` reads), `sextant/log` (the log file's path, one line; else
-`Library/Logs/sparks.log` in the home folder), `sextant/source` (the guarded source a recording counts as for
+`Library/Logs/sparks.log` in the home folder), `sextant/organizations` (the folder of organization profiles
+`navigate` reads, one `<name>.md` each; an empty folder means none), `sextant/source` (the guarded source a recording counts as for
 the core's model gate; where an overlay is installed it is required, and without it redaction
 refuses rather than send under a name the gate does not guard) and `sextant/start-word` (optional;
 lines joined into one `<head> <when>` template, defaulting to `cast off {when}`; a configured template

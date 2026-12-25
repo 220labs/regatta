@@ -12,15 +12,22 @@
 # `afconvert` (tests/say_hang.sh, on a stand-in that never returns).
 # `sparks --help` prints its usage and an unknown argument exits 2 before anything runs (both
 # checked below); a bare `sparks` is still a live pass on the Mac's own config.
-#   bash modules/sextant/tests/check.sh            SPARKS_SUITE=0 skips the suite (about 6 min)
+# The navigator's suite (tests/navigate.sh, coding-scope S5: fake recogniser, model, calendar and CLI) needs macOS too.
+#   bash modules/sextant/tests/check.sh            SPARKS_SUITE=0 skips Sparks' suite (about 6 min), NAVIGATE_SUITE=0 navigate's
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd)"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+nav=   # navigate's suite, run beside the rest: stopped with this one (a background job ignores Ctrl-C by itself)
+T=$(mktemp -d); trap '[ -z "$nav" ] || kill "$nav" 2>/dev/null; rm -rf "$T"' EXIT
 rc=0
 echo "== sparks"
 if [ "${SPARKS_SUITE:-1}" = 0 ]; then echo "  skipped: SPARKS_SUITE=0"
 elif [ "$(uname)" = Darwin ]; then bash "$D/tests/sparks.sh" || rc=1
 else echo "  skipped: the suite needs macOS (say, afconvert), not run on this host (a macOS run of this line covers it; where a pull request's check runs on a Mac, pr merge waits for it)"; fi
+echo "== navigate"
+if [ ! -f "$D/tests/navigate.sh" ]; then echo "  skipped: this copy holds no navigate"
+elif [ "${NAVIGATE_SUITE:-1}" = 0 ]; then echo "  skipped: NAVIGATE_SUITE=0"
+elif [ "$(uname)" = Darwin ]; then bash "$D/tests/navigate.sh" > "$T/navigate.log" 2>&1 & nav=$!   # beside the rest, its log read at the end
+else echo "  skipped: the suite needs macOS (afconvert, launchctl), not run on this host (a macOS run of this line covers it; where a pull request's check runs on a Mac, pr merge waits for it)"; fi
 echo "== the rest"
 bash "$D/tests/say_hang.sh" || rc=1
 python3 "$D/tests/redactions.py" || rc=1
@@ -554,6 +561,9 @@ fi
 
 # pitch (renders S1): the renders' checker and builder, stdlib Python and temp dirs, any OS
 bash "$D/tests/pitch.sh" >"$T/pitch.log" 2>&1; pr=$?; grep -E '^  FAIL|passed in|failed in' "$T/pitch.log"; [ "$pr" = 0 ] || tail -n 30 "$T/pitch.log"; ok "$pr" "pitch's suite (tests/pitch.sh)"
+if [ -n "$nav" ]; then
+  wait "$nav"; nr=$?; nav=; echo "== navigate's log"; cat "$T/navigate.log"; ok "$nr" "tests/navigate.sh: the navigator, on fakes"
+fi
 sh -n "$D/install.sh"; ok $? "install.sh parses"
 sh "$D/install.sh" --bogus >/dev/null 2>&1; [ $? = 2 ]; ok $? "install.sh refuses an unknown verb"
 exit $rc
